@@ -211,6 +211,7 @@ maphash-reset h = case h of
     MapHashState k0 k1 (init-lane0 k0 k1) (init-lane1 k0 k1) 0 0 0
 
 -- | Pack trailing bytes from b starting at pos in little-endian order at the given bit shift.
+#[diverges]
 read-tail-bytes: Bytes -> I64 -> U32 -> U64 -> U64
 read-tail-bytes b pos shift acc = with (add = WrappingAddU32) in
   if 0 <= pos && pos < bytes-len-i64 b then
@@ -231,6 +232,7 @@ read-tail b pos =
     read-tail-bytes b pos 0 0
 
 -- | Fill a partial 8-byte buffer from b, absorb when full, and delegate remaining aligned blocks.
+#[diverges]
 write-fill-buf: U64 -> U64 -> U64 -> U64 -> U64 -> U8 -> U64 -> Bytes -> I64 -> MapHash
 write-fill-buf k0 k1 s0 s1 buf buf-len total-len b pos =
   with (add8 = WrappingAddU8) in with (add64 = WrappingAddU64) in with (mul = WrappingMulU128) in
@@ -273,6 +275,7 @@ write-aligned-tail k0 k1 s0 s1 total-len b pos =
     MapHashState k0 k1 s0 s1 0 0 total-len
 
 -- | Absorb complete 8-byte little-endian blocks from b and buffer the remaining 0..7 bytes.
+#[diverges]
 write-aligned: (lim8-n + 8 <= bytes-len b) => U64 -> U64 -> U64 -> U64 -> U64 -> (b: Bytes) -> I64 -> (lim8-n: Nat) -> MapHash
 write-aligned k0 k1 s0 s1 total-len b pos lim8-n =
   with (add = WrappingAddU64) in with (mul = WrappingMulU128) in
@@ -365,6 +368,7 @@ hash-bytes-tail s0 s1 total-len b pos =
     finalize-hash s0 s1 0 total-len
 
 -- | Process complete 8-byte blocks directly into registers and finalize the trailing 0..7 bytes.
+#[diverges]
 hash-bytes-loop: (lim8-n + 8 <= bytes-len b) => U64 -> U64 -> U64 -> (b: Bytes) -> I64 -> (lim8-n: Nat) -> U64
 hash-bytes-loop s0 s1 total-len b pos lim8-n =
   with (add = WrappingAddU64) in with (mul = WrappingMulU128) in

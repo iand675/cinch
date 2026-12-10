@@ -127,8 +127,8 @@ watchdog-body d = case ioSleep (nat-from-u64 (duration-millis d)) of
 #[diverges]
 run-timeout: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Result (Timeout a) (Unit, Unit)
 run-timeout d work = withScope $ \s -> do
-  h <- spawn s (\() -> worker-body work)
-  h2 <- spawn s (\() -> watchdog-body d)
+  h <- spawn s (worker-body work)
+  h2 <- spawn s (watchdog-body d)
   joinAllOrCancel s h h2
 
 -- Run `work` under the deadline `d`: `Finished` its value when it

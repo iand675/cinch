@@ -319,6 +319,7 @@ vec-to-list v =
   let s = store-of v in
   list-down s (len-of v) Nil
 
+#[diverges]
 list-down: forall a. Array a -> U64 -> List a -> List a
 list-down s i acc =
   if eq-u64 i 0 then acc
@@ -333,7 +334,8 @@ vec-fold f z v =
   let s = store-of v in
   fold-from f z s 0 (len-of v)
 
-fold-from: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
+#[diverges]
+fold-from: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
 fold-from f z s i n =
   if lt-u64 i n then fold-from f (f z (slots-read s i)) s (inc i) n else z
 
@@ -343,6 +345,7 @@ fold-from f z s i n =
 vec-for-each: forall r a. Vec r a -> (a -> [Mut r] Unit) -> [Mut r] Unit
 vec-for-each v act = each-from v act 0
 
+#[diverges]
 each-from: forall r a. Vec r a -> (a -> [Mut r] Unit) -> U64 -> [Mut r] Unit
 each-from v act i =
   if lt-u64 i (len-of v) then
@@ -358,6 +361,7 @@ vec-map-in-place f v =
   let s = store-of v in
   map-from f s 0 (len-of v)
 
+#[diverges]
 map-from: forall a. (a -> a) -> Array a -> U64 -> U64 -> Unit
 map-from f s i n =
   if lt-u64 i n then
@@ -374,6 +378,7 @@ vec-reverse v =
     let s = store-of v in
     reverse-range s 0 (dec n)
 
+#[diverges]
 reverse-range: forall a. Array a -> U64 -> U64 -> Unit
 reverse-range s i j =
   if lt-u64 i j then
@@ -396,6 +401,7 @@ vec-freeze v =
   let copied = copy-into out s 0 n in
   out
 
+#[diverges]
 copy-into: forall a. Array a -> Array a -> U64 -> U64 -> Unit
 copy-into out s i n =
   if lt-u64 i n then
@@ -435,9 +441,11 @@ vec-sort-less less v =
 
 -- 2 * floor(log2 n): the depth past which quicksort hands its range to
 -- heapsort, so a hostile input still costs O(n log n).
+#[diverges]
 depth-limit: U64 -> U64 -> U64
 depth-limit n acc = if lt-u64 n 2 then acc else depth-limit (wrapping-shr-u64 n 1) (wrapping-add-u64 acc 2)
 
+#[diverges]
 sort-range: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64 -> Unit
 sort-range less s lo hi depth =
   let n = wrapping-sub-u64 hi lo in
@@ -455,6 +463,7 @@ sort-range less s lo hi depth =
       sort-range less s lo p (dec depth)
 
 -- Insert s[i] into the sorted run s[lo .. i), for i up to hi.
+#[diverges]
 insertion-sort: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64 -> Unit
 insertion-sort less s lo i hi =
   if lt-u64 i hi then
@@ -464,6 +473,7 @@ insertion-sort less s lo i hi =
   else ()
 
 -- The hole is at j; shift greater elements up until x fits.
+#[diverges]
 sift-back: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> a -> Unit
 sift-back less s lo j x =
   if lt-u64 lo j then
@@ -495,6 +505,7 @@ order2: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> Unit
 order2 less s i j =
   if less (slots-read s j) (slots-read s i) then swap-slots s i j else ()
 
+#[diverges]
 hoare: forall a. (a -> a -> Bool) -> Array a -> a -> U64 -> U64 -> U64 -> U64
 hoare less s pivot lo i j =
   let i2 = scan-up less s pivot i j in
@@ -504,12 +515,14 @@ hoare less s pivot lo i j =
     hoare less s pivot lo (inc i2) (dec j2)
   else j2
 
+#[diverges]
 scan-up: forall a. (a -> a -> Bool) -> Array a -> a -> U64 -> U64 -> U64
 scan-up less s pivot i bound =
   if le-u64 i bound then
     if less (slots-read s i) pivot then scan-up less s pivot (inc i) bound else i
   else i
 
+#[diverges]
 scan-down: forall a. (a -> a -> Bool) -> Array a -> a -> U64 -> U64 -> U64
 scan-down less s pivot lo j =
   if lt-u64 lo j then
@@ -523,6 +536,7 @@ heap-sort less s lo hi =
   let built = heapify less s lo n (wrapping-shr-u64 n 1) in
   pop-max less s lo n
 
+#[diverges]
 heapify: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64 -> Unit
 heapify less s lo n i =
   if eq-u64 i 0 then ()
@@ -531,6 +545,7 @@ heapify less s lo n i =
     let down = sift-down less s lo n k in
     heapify less s lo n k
 
+#[diverges]
 pop-max: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> Unit
 pop-max less s lo n =
   if lt-u64 n 2 then ()
@@ -540,6 +555,7 @@ pop-max less s lo n =
     let down = sift-down less s lo last 0 in
     pop-max less s lo last
 
+#[diverges]
 sift-down: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64 -> Unit
 sift-down less s lo n i =
   let l = inc (wrapping-add-u64 i i) in

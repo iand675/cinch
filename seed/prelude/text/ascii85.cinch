@@ -86,6 +86,7 @@ emit out i word =
   else let written = store-five out i (encode-word word) in i + 5
 
 -- | Encode full words with unboxed machine indices before returning the final positions.
+#[diverges]
 encode-blocks-i64: Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 encode-blocks-i64 b i out oi =
   let nb = bytes-len-i64 b in
@@ -125,6 +126,7 @@ encode-blocks b i out oi =
   else (prefix out oi, EncodeState 0 0)
 
 -- | Complete a carried word or retain the final bytes, then resume the full-word loop.
+#[diverges]
 encode-fringe: Bytes -> Nat -> Bytes -> Nat -> U32 -> Nat -> (Bytes, Ascii85Encoder)
 encode-fringe b i out oi acc count =
   if i < bytes-len b && oi + 5 <= bytes-len out then
@@ -168,6 +170,7 @@ read-five b i =
     (wrapping-shl-u64 (u8-to-u64 (bytes-get-u8 b (i + 4))) 32)
 
 -- | Decode full five-symbol groups in an unboxed machine loop before returning to scalar handling.
+#[diverges]
 decode-fast-i64: Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 decode-fast-i64 b i out oi =
   let nb = bytes-len-i64 b in
@@ -209,6 +212,7 @@ decode-from b i out oi acc count offset =
   else decode-byte b i out oi acc count offset
 
 -- | Process one original byte, preserving global offsets across feeds and ignored controls.
+#[diverges]
 decode-byte: Bytes -> Nat -> Bytes -> Nat -> U32 -> Nat -> Nat -> Result Ascii85Error (Bytes, Ascii85Decoder)
 decode-byte b i out oi acc count offset =
   if i < bytes-len b then
@@ -329,6 +333,7 @@ encode-to input i out oi =
   else oi
 
 -- | Assemble at most three final bytes in input order without extending the caller's interval.
+#[diverges]
 encode-tail-word: Bytes -> Nat -> U32 -> Nat -> (U32, Nat)
 encode-tail-word input i acc count =
   if i < bytes-len input && count < 3 then
@@ -379,6 +384,7 @@ ascii85-decode-prefix input finish =
     (end, consumed, error) -> (prefix out end, consumed, error)
 
 -- | Decode complete five-symbol groups before exact control, shorthand and error handling.
+#[diverges]
 decode-to: Bytes -> Nat -> Bytes -> Nat -> Nat -> U32 -> Nat -> Bool -> (Nat, Nat, Option Ascii85Error)
 decode-to input i out oi boundary acc count finish =
   if i < bytes-len input then

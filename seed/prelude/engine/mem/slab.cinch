@@ -166,6 +166,7 @@ raw-slab-stride: RawSlab -> U32
 raw-slab-stride slab = slab.raw-slab-stride
 
 -- Initialize per-slot metadata: `gen[i] = 1`, `next-free[i] = i + 1` (or `slab-none`).
+#[diverges]
 raw-slab-init-meta: U64 -> U32 -> U32 -> [MVar] Unit
 raw-slab-init-meta base idx cap =
   if ge-u32 idx cap then ()
@@ -369,6 +370,7 @@ data Slab (r: Region) a
     -> MutArray r (Option a)
     -> Slab r a
 
+#[diverges]
 slab-init-freelist: forall (r: Region). MutArray r U32 -> U32 -> U32 -> [Mut r] Unit
 slab-init-freelist nexts idx cap =
   if ge-u32 idx cap then ()

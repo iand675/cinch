@@ -968,6 +968,7 @@ data IntParseRes = {
 -- | Accumulate unsigned digits in `[pos, end)` checking against `limit` (9223372036854775807
 -- for positive or 9223372036854775808 for negative).
 #[no-alloc]
+#[diverges]
 parse-u64-bounded: I64 -> U32 -> U32 -> U64 -> U64 -> U8 -> [MVar] IntParseRes
 parse-u64-bounded base pos end acc max-div10 max-last =
   if ge-u32 pos end then IntParseRes resp-ok 0 0 0 (wrapping-u64-to-i64 acc)
@@ -1006,6 +1007,7 @@ parse-resp-i64 base start end =
 
 -- | Check that `[pos, end)` consists exclusively of ASCII digits `'0'..'9'`.
 #[no-alloc]
+#[diverges]
 all-ascii-digits: I64 -> U32 -> U32 -> [MVar] Bool
 all-ascii-digits base pos end =
   if ge-u32 pos end then b-true
@@ -1137,6 +1139,7 @@ validate-bignum-line base start end =
     else all-ascii-digits base s end
 
 #[no-alloc]
+#[diverges]
 skip-digits: I64 -> U32 -> U32 -> [MVar] U32
 skip-digits base pos end =
   if ge-u32 pos end then pos
@@ -1195,6 +1198,7 @@ validate-double-finite base s end =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 parse-cmd-bulk-args: I64 -> U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] RespCmdView
 parse-cmd-bulk-args base start-off pos end buf-id args-out arg-base argc i arg0-off arg0-len =
   if ge-u32 i argc then
@@ -1266,6 +1270,7 @@ is-inline-ws: U8 -> Bool
 is-inline-ws b = either (eq-u8 b 32) (eq-u8 b 9)
 
 #[no-alloc]
+#[diverges]
 skip-inline-ws: I64 -> U32 -> U32 -> [MVar] U32
 skip-inline-ws base pos end =
   if ge-u32 pos end then pos
@@ -1274,6 +1279,7 @@ skip-inline-ws base pos end =
   else pos
 
 #[no-alloc]
+#[diverges]
 scan-inline-word: I64 -> U32 -> U32 -> [MVar] U32
 scan-inline-word base pos end =
   if ge-u32 pos end then pos
@@ -1312,6 +1318,7 @@ scan-one-inline-tok base t-start line-end =
     InlineTokRes resp-ok 0 0 t-start (wrapping-sub-u32 t-end t-start) t-end
 
 #[no-alloc]
+#[diverges]
 parse-inline-tokens: I64 -> U32 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] RespCmdView
 parse-inline-tokens base start-off pos line-end buf-id args-out arg-base max-args count arg0-off arg0-len =
   let t-start = skip-inline-ws base pos line-end in
@@ -1408,6 +1415,7 @@ pack-batch-u128 st parsed end-pos total-args =
 -- Takes 8 register arguments (`x0..x7` on ARM64) and returns packed `U128`.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 extract-pipeline-slow: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 -> [MVar] U128
 extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd =
   let parsed = wrapping-u64-to-u32 parsed-total in
@@ -1459,6 +1467,7 @@ extract-pipeline-slow rx-base cmds-out args-out pos rx-end parsed-total buf-maxc
 --     inline commands, >=3-digit lengths, partial input, or any protocol/DoS error.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 extract-pipeline-loop: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 -> [MVar] U128
 extract-pipeline-loop rx-base cmds-out args-out pos rx-end parsed-total buf-maxcmds maxargs-percmd =
   let parsed = wrapping-u64-to-u32 parsed-total in
@@ -1528,6 +1537,7 @@ extract-pipeline-loop rx-base cmds-out args-out pos rx-end parsed-total buf-maxc
 -- | 128-bit SIMD midpoint candidate command finder (`simd-mask-eq-byte` for `'*'`).
 -- Fast-paths the first `'*'` hit inline so common batches avoid any nested call.
 #[no-alloc]
+#[diverges]
 find-cand-in-mask: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 find-cand-in-mask rx-base base-off rx-end mask =
   if eq-u32 mask 0 then 0
@@ -1544,6 +1554,7 @@ find-cand-in-mask rx-base base-off rx-end mask =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 find-cand-cmd-simd: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 find-cand-cmd-simd rx-base cur limit rx-end =
   if gt-u32 (wrapping-add-u32 cur 16) limit then 0
@@ -1568,6 +1579,7 @@ find-cand-cmd-simd rx-base cur limit rx-end =
 
 -- | 128-bit pointer-stepping leftward compaction of Stream B's `ByteSpan` arg slots.
 #[no-alloc]
+#[diverges]
 compact-dual-args-ptr: I64 -> I64 -> U32 -> [MVar] Unit
 compact-dual-args-ptr dst-p src-p rem =
   if eq-u32 rem 0 then ()
@@ -1577,6 +1589,7 @@ compact-dual-args-ptr dst-p src-p rem =
 
 -- | Pointer-stepping in-place `rc-arg-offset` fixup for Stream B's `RespCmdView` slots.
 #[no-alloc]
+#[diverges]
 fixup-dual-cmds-ptr: I64 -> U32 -> U32 -> [MVar] Unit
 fixup-dual-cmds-ptr aoff-p rem arg-delta =
   if eq-u32 rem 0 then ()
@@ -1589,6 +1602,7 @@ fixup-dual-cmds-ptr aoff-p rem arg-delta =
 -- `u32-to-u64 arg-delta` from the packed 64-bit `(rc-arg-offset | (rc-consumed << 32))` word
 -- never borrows into `rc-consumed`.
 #[no-alloc]
+#[diverges]
 compact-dual-cmds-ptr: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 compact-dual-cmds-ptr dp sp rem arg-delta =
   if eq-u32 rem 0 then ()
@@ -1740,6 +1754,7 @@ step-bulk-arg-ptr-ge8 rx-base cur lim-end arg-dst buf-id =
 -- subsumes `pos >= end` in a single branch.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 extract-pipeline-dual: I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> [MVar] U128
 extract-pipeline-dual rx-base cmds-out args-out posAB ptA ptB endAB cfg =
   let posA = wrapping-u64-to-u32 posAB in
@@ -2040,6 +2055,7 @@ is-aggregate-kind k =
     (either (eq-u8 k resp-kind-map) (either (eq-u8 k resp-kind-set) (eq-u8 k resp-kind-push)))
 
 #[no-alloc]
+#[diverges]
 skip-children: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] SkipRes
 skip-children rx-base pos rx-end rem depth =
   if eq-u32 rem 0 then SkipRes resp-ok 0 0 pos
@@ -2105,6 +2121,7 @@ u64-dec-digits v =
   else 20
 
 #[no-alloc]
+#[diverges]
 write-u64-dec-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-dec-back base end-pos v rem =
   if eq-u32 rem 0 then ()

@@ -239,6 +239,7 @@ table-build lens = Table (levels-from 1 0 lens)
 
 -- Level `n` starts at `first` and the next length starts at
 -- `(first + count) * 2`; lengths above 15 exist in no DEFLATE code.
+#[diverges]
 levels-from: Nat -> Nat -> List Nat -> List Level
 levels-from n first lens = case n > 15 of
   True -> Nil
@@ -519,6 +520,7 @@ stored-copy src o at n =
   else stored-copy src (out-push o (bytes-get src at)) (at + 1) (n - 1)
 
 -- The last block ends the stream; any other continues the block loop.
+#[diverges]
 next-block: (seq: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
 next-block st final = if final == 1 then Ok st else blocks st
 
@@ -530,6 +532,7 @@ huff-block st final ltab dtab = do
   r <- huff-decode (st-bits st) ltab
   case r of (b1, sym) -> huff-symbol (St b1 (st-sink st)) final ltab dtab sym
 
+#[diverges]
 huff-symbol: (seq: ResultSequencing ZlibError) => St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
 huff-symbol st final ltab dtab sym =
   if sym < 256 then huff-block (push-byte st sym) final ltab dtab
@@ -539,6 +542,7 @@ huff-symbol st final ltab dtab sym =
 -- A length/distance pair: the length's extra bits fix the length, the
 -- distance symbol's extra bits fix the distance, and the copy runs
 -- backwards from the write head over the distance.
+#[diverges]
 huff-match: (seq: ResultSequencing ZlibError) => St -> Nat -> Table -> Table -> Nat -> Result ZlibError St
 huff-match st final ltab dtab sym = do
   linfo <- case length-info sym of None -> Err InvalidCode; Some p -> Ok p
@@ -577,6 +581,7 @@ data Tables
 -- code-length count, the code-length alphabet's own lengths in their
 -- transmitted order, then HLIT + HDIST lengths under that table with
 -- the repeat codes expanded.
+#[diverges]
 dynamic-block: (seq: ResultSequencing ZlibError) => St -> Nat -> Result ZlibError St
 dynamic-block st final = do
   t <- dyn-tables st
@@ -631,6 +636,7 @@ cl-pairs order vals = case order of
 cl-slot-lens: List (Nat, Nat) -> List Nat
 cl-slot-lens pairs = cl-slots pairs 0 19
 
+#[diverges]
 cl-slots: List (Nat, Nat) -> Nat -> Nat -> List Nat
 cl-slots pairs slot n =
   if slot == n then Nil
@@ -645,6 +651,7 @@ pair-lookup pairs slot = case pairs of
 -- repeats the previous length 3..6 times, 17 repeats zero 3..10
 -- times, 18 zero 11..138 times. Overrunning the two arrays, or a 16
 -- with no previous length, is InvalidCode.
+#[diverges]
 lens-read: (seq: ResultSequencing ZlibError) => Bits -> Table -> Nat -> Nat -> Option Nat -> List Nat -> Result ZlibError (Bits, List Nat)
 lens-read b cltab n k prev acc =
   if k == n then Ok (b, reverse acc)
@@ -822,12 +829,14 @@ put-symbol out bit symbol =
   else put-code out bit 8 (192 + (symbol - 280))
 
 -- | Count a distance-one match against the preceding decoded byte.
+#[diverges]
 run-length: Bytes -> Nat -> Nat -> Nat -> Nat
 run-length src at previous n =
   if n < 258 && at + n < bytes-len src then
     if bytes-get src (at + n) == previous then run-length src at previous (n + 1) else n
   else n
 
+#[diverges]
 encode-runs: Bytes -> Nat -> Bytes -> Nat -> Nat
 encode-runs src at out bit =
   if at < bytes-len src then
@@ -868,6 +877,7 @@ allocate-stream end trailer = case trailer of
 -- header bytes at least), so no size is computed apart from the
 -- writes. A block is final exactly when what is left fits in one
 -- (at most 65535 bytes).
+#[diverges]
 write-blocks: (from <= bytes-len src) => (at: Nat) -> (src: Bytes) -> (from: Nat) -> Option Nat -> { out: Bytes | at + 5 <= bytes-len out }
 write-blocks at src from adler =
   if from + 65535 < bytes-len src then

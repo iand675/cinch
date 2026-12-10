@@ -395,6 +395,7 @@ pad9: U64 -> String
 pad9 n = pad-left (string-from-u64 n) 9
 
 -- | Left-pad a decimal string with `'0'` to at least `width` characters.
+#[diverges]
 pad-left: String -> U64 -> String
 pad-left s width =
   let len = wrapping-i64-to-u64 (bytes-len-i64 (string-to-bytes s)) in
@@ -466,6 +467,7 @@ needs-quoting s =
   else needs-quoting-loop bs 0 n
 
 -- | Scan UTF-8 bytes for whitespace, quotes, equals, or control bytes.
+#[diverges]
 needs-quoting-loop: Bytes -> I64 -> I64 -> Bool
 needs-quoting-loop bs i n =
   if ge-i64 i n then False
@@ -496,6 +498,7 @@ escape-byte b c =
   else builder-add-bytes (bytes-from-u8s [c]) b
 
 -- | Append escaped bytes to a `Builder`.
+#[diverges]
 escape-bytes: Builder -> Bytes -> I64 -> I64 -> Builder
 escape-bytes b src i n =
   if ge-i64 i n then b
@@ -537,6 +540,7 @@ slog-format-text opts rec = case rec of
     builder-run b5
 
 -- | Format a list of attributes in logfmt.
+#[diverges]
 append-text-attrs: SlogOptions -> List String -> Builder -> Bool -> List SlogAttr -> (Builder, Bool)
 append-text-attrs opts groups b has-prev xs = case xs of
   Nil -> (b, has-prev)
@@ -545,6 +549,7 @@ append-text-attrs opts groups b has-prev xs = case xs of
       (b1, p1) -> append-text-attrs opts groups b1 p1 rest
 
 -- | Format one attribute (flattening groups with dotted key prefixes) in logfmt.
+#[diverges]
 append-text-attr: SlogOptions -> List String -> Builder -> Bool -> SlogAttr -> (Builder, Bool)
 append-text-attr opts groups b has-prev raw =
   let a = apply-replace opts groups raw in
@@ -604,6 +609,7 @@ slog-format-json opts rec = case rec of
     builder-run b5
 
 -- | Format a list of attributes as JSON object fields.
+#[diverges]
 append-json-attrs: SlogOptions -> List String -> Builder -> Bool -> List SlogAttr -> (Builder, Bool)
 append-json-attrs opts groups b has-prev xs = case xs of
   Nil -> (b, has-prev)
@@ -612,6 +618,7 @@ append-json-attrs opts groups b has-prev xs = case xs of
       (b1, p1) -> append-json-attrs opts groups b1 p1 rest
 
 -- | Format one attribute as a JSON key/value field (nested object for named groups, inlined for empty-key groups).
+#[diverges]
 append-json-attr: SlogOptions -> List String -> Builder -> Bool -> SlogAttr -> (Builder, Bool)
 append-json-attr opts groups b has-prev raw =
   let a = apply-replace opts groups raw in

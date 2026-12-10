@@ -418,6 +418,7 @@ broker-wy-mix a b =
 
 -- | Tail byte mixer for `broker-wyhash-dma` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 broker-wyhash-tail: I64 -> U32 -> U64 -> [MVar] U64
 broker-wyhash-tail ptr rem acc =
   if eq-u32 rem 0 then acc
@@ -428,6 +429,7 @@ broker-wyhash-tail ptr rem acc =
 
 -- | 8-byte-strided wyhash body loop over raw DMA bytes (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 broker-wyhash-loop8: I64 -> U32 -> U64 -> [MVar] U64
 broker-wyhash-loop8 ptr rem acc =
   if ge-u32 rem 8 then
@@ -528,6 +530,7 @@ data BrokerXCorePool = {
 
 }
 -- | Initialize freelist links for one origin core.
+#[diverges]
 init-bxp-links: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-bxp-links next-base core-idx s spc =
   if ge-u32 s spc then ()
@@ -538,6 +541,7 @@ init-bxp-links next-base core-idx s spc =
     init-bxp-links next-base core-idx (wrapping-add-u32 s 1) spc
 
 -- | Initialize per-core headers and freelists for all `cores`.
+#[diverges]
 init-bxp-all: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-bxp-all base next-base c cores spc =
   if ge-u32 c cores then ()
@@ -1153,6 +1157,7 @@ broker-wire-encode-commit-reply dst-addr dst-cap corr-id status part-id group-id
 
 -- | Helper loop encoding per-partition `(partition-id, owner-core, hwm)` descriptors.
 #[no-alloc]
+#[diverges]
 encode-metadata-parts: StreamBroker -> I64 -> U32 -> U32 -> [MVar] Unit
 encode-metadata-parts b dst p num-parts =
   if ge-u32 p num-parts then ()
@@ -1335,6 +1340,7 @@ broker-mesh-exec-envelope ops b req =
       (u16-to-u64 broker-status-err-bad-op) 0 0 0 0
 
 -- | Spin-push reply `MsgEnvelope` back over `CoreMesh` SPSC.
+#[diverges]
 push-reply-spin: CoreMesh -> CoreId -> CoreId -> MsgEnvelope -> U32 -> [MVar] Bool
 push-reply-spin mesh src dst reply budget =
   if core-mesh-send mesh src dst reply then bk-true
@@ -1344,6 +1350,7 @@ push-reply-spin mesh src dst reply budget =
     push-reply-spin mesh src dst reply (wrapping-sub-u32 budget 1)
 
 -- | Drain up to `max-per-peer` inbound request envelopes from peer `peer-idx`.
+#[diverges]
 poll-peer-inbox: forall (r: Region). WalDiskOps r -> StreamBroker -> U32 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] U32
 poll-peer-inbox ops b peer-idx handled limit =
   if ge-u32 handled limit then handled
@@ -1361,6 +1368,7 @@ poll-peer-inbox ops b peer-idx handled limit =
 
 -- | Loop across all peer cores (optionally skipping `skip-peer`, pass `0xFFFFFFFF`
 -- to poll every peer) draining inbound `CoreMesh` SPSC requests.
+#[diverges]
 poll-all-peers-except: forall (r: Region). WalDiskOps r -> StreamBroker -> U32 -> U32 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] U32
 poll-all-peers-except ops b peer-idx skip-peer max-per-peer total =
   if ge-u32 peer-idx b.sb-num-cores then total
@@ -1415,6 +1423,7 @@ await-remote-step ops b owner-raw expect-seq =
 
 -- | Tail-recursive deadlock-free waiter for matching `broker-msg-reply` from
 -- `owner-raw`. Returns `1` if reply stored in `sb-off-reply-w0..`, `0` on timeout.
+#[diverges]
 await-remote-reply: forall (r: Region). WalDiskOps r -> StreamBroker -> U16 -> U64 -> U32 -> [IO, IO r, MVar, Mut r] U32
 await-remote-reply ops b owner-raw expect-seq budget =
   let step = await-remote-step ops b owner-raw expect-seq in
@@ -1678,6 +1687,7 @@ mesh-exec-envelope-darwin b req =
       (u16-to-u64 broker-status-err-bad-op) 0 0 0 0
 
 -- | Drain inbound envelopes from one peer core (`{IO, MVar}`).
+#[diverges]
 poll-peer-inbox-darwin: StreamBroker -> U32 -> U32 -> U32 -> [IO, MVar] U32
 poll-peer-inbox-darwin b peer-idx handled limit =
   if ge-u32 handled limit then handled
@@ -1694,6 +1704,7 @@ poll-peer-inbox-darwin b peer-idx handled limit =
         poll-peer-inbox-darwin b peer-idx handled limit
 
 -- | Drain inbound envelopes across all peer cores except `skip-peer` (`{IO, MVar}`).
+#[diverges]
 poll-all-peers-except-darwin: StreamBroker -> U32 -> U32 -> U32 -> U32 -> [IO, MVar] U32
 poll-all-peers-except-darwin b peer-idx skip-peer max-per-peer total =
   if ge-u32 peer-idx b.sb-num-cores then total
@@ -1729,6 +1740,7 @@ await-remote-step-darwin b owner-raw expect-seq =
     0
 
 -- | Tail-recursive deadlock-free reply waiter pumping inbound cross-core requests (`{IO, MVar}`).
+#[diverges]
 await-remote-reply-darwin: StreamBroker -> U16 -> U64 -> U32 -> [IO, MVar] U32
 await-remote-reply-darwin b owner-raw expect-seq budget =
   let step = await-remote-step-darwin b owner-raw expect-seq in

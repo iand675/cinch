@@ -336,6 +336,7 @@ exact-short specs ch = case specs of
 -- A short cluster: each character is a short option; a value option
 -- consumes the rest of the cluster (or the next word) and ends it, a
 -- flag binds presence and the cluster continues.
+#[diverges]
 walk-cluster: List OptionSpec -> String -> List String -> List (String, OptionValue) -> List String -> Result OptionParseError ParsedOptions
 walk-cluster specs body rest bs ps =
   if string-length body == 0 then walk specs rest bs ps False
@@ -387,6 +388,7 @@ split-eq s = case eq-index s 0 of
   None -> (s, None)
   Some i -> (string-slice s 0 i, Some (string-slice s (i + 1) (string-length s)))
 
+#[diverges]
 eq-index: String -> Nat -> Option Nat
 eq-index s i =
   if i >= string-length s then None
@@ -459,6 +461,7 @@ int-digits s i n neg =
   if i >= n then None
   else fold-digits s i n neg (int-from-i64 0)
 
+#[diverges]
 fold-digits: String -> Nat -> Nat -> Bool -> Int -> Option Int
 fold-digits s i n neg acc =
   if i >= n then Some (if neg then int-neg acc else acc)
@@ -488,6 +491,7 @@ float-digits s i n phase =
     None -> None
     Some _ -> float-run s (i + 1) n phase
 
+#[diverges]
 float-run: String -> Nat -> Nat -> Nat -> Option F64
 float-run s i n phase =
   if i >= n then Some (f64-of s)

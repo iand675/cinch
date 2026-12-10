@@ -297,6 +297,7 @@ data KvXCorePool = {
 
 }
 -- | Initialize freelist links for one origin core `c`.
+#[diverges]
 init-xcore-core-links: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-xcore-core-links next-base core-idx s spc total =
   if ge-u32 s spc then ()
@@ -307,6 +308,7 @@ init-xcore-core-links next-base core-idx s spc total =
     init-xcore-core-links next-base core-idx (wrapping-add-u32 s 1) spc total
 
 -- | Initialize headers and freelists for all `cores`.
+#[diverges]
 init-xcore-all-cores: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-xcore-all-cores base next-base c cores spc =
   if ge-u32 c cores then ()
@@ -596,6 +598,7 @@ kv-mesh-exec-envelope srv req =
 
 -- | Spin-push reply `MsgEnvelope` back to `dst`, yielding with `cpu-pause ()`
 -- if the return ring is momentarily full.
+#[diverges]
 push-reply-spin: CoreMesh -> CoreId -> CoreId -> MsgEnvelope -> U32 -> [MVar] Bool
 push-reply-spin mesh src dst reply budget =
   if core-mesh-send mesh src dst reply then sv-true
@@ -607,6 +610,7 @@ push-reply-spin mesh src dst reply budget =
 -- | Drain inbound `kv-msg-req` envelopes from peer core `peer` up to `rem`
 -- envelopes, executing each on `srv`'s local `KvShard` and pushing its
 -- `kv-msg-reply` back over `CoreMesh` SPSC.
+#[diverges]
 poll-peer-inbox: KvMeshServer -> U32 -> U32 -> U32 -> [MVar] U32
 poll-peer-inbox srv peer rem handled =
   if eq-u32 rem 0 then handled
@@ -627,6 +631,7 @@ poll-peer-inbox srv peer rem handled =
 -- | Sweep all peer cores `0..num-cores-1` (excluding self), draining up to
 -- `budget-per-peer` inbound cross-core requests per peer and returning total
 -- requests executed on this core's shard.
+#[diverges]
 poll-all-peers-loop: KvMeshServer -> U32 -> U32 -> U32 -> [MVar] U32
 poll-all-peers-loop srv peer budget acc =
   if ge-u32 peer srv.ks-num-cores then acc
@@ -646,6 +651,7 @@ kv-mesh-poll-inbox srv budget-per-peer =
 -- | Wait for the matching `kv-msg-reply` from `owner-raw` while actively
 -- pumping any inbound requests arriving from `owner-raw` (and other peers)
 -- so bidirectional cross-core SPSC forwarding can never deadlock!
+#[diverges]
 await-reply-loop: KvMeshServer -> U16 -> U32 -> U32 -> [MVar] PopEnvelope
 await-reply-loop srv owner-raw slot-id spins =
   let self-cid = core-id srv.ks-core-raw in
@@ -722,6 +728,7 @@ parse-set-ttl-opt rx-base args-addr arg-off argc =
     else -1
 
 -- | Multi-key loop for local `DEL` counting deleted keys.
+#[diverges]
 exec-del-local-loop: KvShard -> I64 -> I64 -> U32 -> U32 -> U32 -> U64 -> [MVar] U64
 exec-del-local-loop sh rx-base args-addr arg-off i argc deleted =
   if ge-u32 i argc then deleted
@@ -733,6 +740,7 @@ exec-del-local-loop sh rx-base args-addr arg-off i argc deleted =
 
 -- | Multi-key loop for local `EXISTS` counting live keys.
 #[no-alloc]
+#[diverges]
 exec-exists-local-loop: KvShard -> I64 -> I64 -> U32 -> U32 -> U32 -> U64 -> [MVar] U64
 exec-exists-local-loop sh rx-base args-addr arg-off i argc found =
   if ge-u32 i argc then found
@@ -744,6 +752,7 @@ exec-exists-local-loop sh rx-base args-addr arg-off i argc found =
 
 -- | Multi-key loop for local `MGET` writing array elements into `tx-base`.
 #[no-alloc]
+#[diverges]
 exec-mget-local-loop: KvShard -> I64 -> I64 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U8 -> [MVar] U32
 exec-mget-local-loop sh rx-base args-addr arg-off i argc tx-base tx-pos tx-cap proto-ver =
   if ge-u32 i argc then tx-pos
@@ -758,6 +767,7 @@ exec-mget-local-loop sh rx-base args-addr arg-off i argc tx-base tx-pos tx-cap p
     exec-mget-local-loop sh rx-base args-addr arg-off (wrapping-add-u32 i 1) argc tx-base p1 tx-cap proto-ver
 
 -- | Multi-key loop for local `MSET`.
+#[diverges]
 exec-mset-local-loop: KvShard -> I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] U8
 exec-mset-local-loop sh rx-base args-addr arg-off i argc =
   if ge-u32 i argc then kv-ok
@@ -881,6 +891,7 @@ next-proto-for-cmd cv rx-base args-addr cur-proto =
   else cur-proto
 
 -- | Loop executing a pipelined batch of local commands from `cmds-buf`.
+#[diverges]
 handle-local-batch-loop: KvShard -> I64 -> I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U8 -> U8 -> U32 -> U8 -> [MVar] KvConnResult
 handle-local-batch-loop sh rx-base cmds-buf args-buf i count tx-base tx-pos tx-cap proto should-close consumed status =
   if ge-u32 i count then
@@ -963,6 +974,7 @@ exec-cmd-mesh-single srv cv rx-base args-addr tx-base tx-pos tx-cap proto-ver =
     pack-tx-rem (kv-exec-cmd-local-dma srv.ks-shard cv rx-base args-addr tx-base tx-pos tx-cap proto-ver) 0
 
 -- | Mesh-aware `MGET` dispatching each key to its deterministic owner core.
+#[diverges]
 exec-mget-mesh-loop: KvMeshServer -> I64 -> I64 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U8 -> U8 -> [MVar] U64
 exec-mget-mesh-loop srv rx-base args-addr aoff i argc tx-base tx-pos tx-cap proto-ver any-remote =
   if ge-u32 i argc then pack-tx-rem tx-pos any-remote
@@ -982,6 +994,7 @@ exec-mget-mesh-loop srv rx-base args-addr aoff i argc tx-base tx-pos tx-cap prot
       exec-mget-mesh-loop srv rx-base args-addr aoff (wrapping-add-u32 i 1) argc tx-base p1 tx-cap proto-ver 1
 
 -- | Loop executing a pipelined batch through `KvMeshServer`.
+#[diverges]
 handle-mesh-batch-loop: KvMeshServer -> I64 -> I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U8 -> U8 -> U32 -> U32 -> U32 -> U8 -> [MVar] KvConnResult
 handle-mesh-batch-loop srv rx-base cmds-buf args-buf i count tx-base tx-pos tx-cap proto should-close consumed local-ops remote-ops status =
   if ge-u32 i count then
@@ -1017,6 +1030,7 @@ kv-mesh-handle-conn-dma srv rx-base rx-len tx-base tx-cap cmds-buf args-buf prot
 -- =========================================================================
 
 -- | Non-blocking send-all loop over `darwin-send-dma`.
+#[diverges]
 send-all-dma: Fd -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] Bool
 send-all-dma fd buf sent total budget =
   if ge-u32 sent total then sv-true

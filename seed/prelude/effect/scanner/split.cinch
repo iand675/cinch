@@ -149,6 +149,7 @@ scan-lines input terminal = case Scan/find-byte input 0 (wrapping-i64-to-u64 (by
     else ScanStep 0 None None
 
 -- | Advance over complete Unicode whitespace, using machine lanes for consecutive ASCII whitespace.
+#[diverges]
 skip-space: Bytes -> Nat -> Nat
 skip-space input at = let next = u64-to-nat-exact (Scan/ascii-spaces input (nat-to-u64-clamped at) (wrapping-i64-to-u64 (bytes-len-i64 input))) in
   if next < bytes-len input then
@@ -157,6 +158,7 @@ skip-space input at = let next = u64-to-nat-exact (Scan/ascii-spaces input (nat-
   else next
 
 -- | Find a word's Unicode whitespace boundary, preserving raw bytes rather than repairing malformed encodings.
+#[diverges]
 word-end: Bytes -> Nat -> Nat -> Bool -> ScanStep
 word-end input start at terminal = let next = u64-to-nat-exact (Scan/ascii-word input (nat-to-u64-clamped at) (wrapping-i64-to-u64 (bytes-len-i64 input))) in
   if next < bytes-len input then

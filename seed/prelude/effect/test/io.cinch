@@ -116,6 +116,7 @@ one-byte-reader: forall r. ByteReader r -> ByteReader r
 one-byte-reader source = stream-reader (\n -> one-byte-step source n)
 
 -- | Perform a single-byte read against the wrapped source and preserve the adapter.
+#[diverges]
 one-byte-step: forall r. ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 one-byte-step source n =
   if eq-u64 n 0 then (Ok (bytes-new 0), one-byte-reader source)
@@ -127,6 +128,7 @@ half-reader: forall r. ByteReader r -> ByteReader r
 half-reader source = stream-reader (\n -> half-step source n)
 
 -- | Request (n + 1) / 2 bytes from the underlying reader.
+#[diverges]
 half-step: forall r. ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 half-step source n =
   if eq-u64 n 0 then (Ok (bytes-new 0), half-reader source)
@@ -140,6 +142,7 @@ data-err-reader: forall r. ByteReader r -> ByteReader r
 data-err-reader source = data-err-state source (bytes-new 0) None False
 
 -- | Build a lookahead reader continuation carrying buffered bytes, a pending error, and an EOF flag.
+#[diverges]
 data-err-state: forall r. ByteReader r -> Bytes -> Option StreamError -> Bool -> ByteReader r
 data-err-state source unread pending eof =
   stream-reader (\n -> data-err-step source unread pending eof n)
@@ -195,6 +198,7 @@ timeout-state: forall r. ByteReader r -> U64 -> ByteReader r
 timeout-state source count = stream-reader (\n -> timeout-step source count n)
 
 -- | Fail with err-timeout on the second positive read and delegate otherwise.
+#[diverges]
 timeout-step: forall r. ByteReader r -> U64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 timeout-step source count n =
   if eq-u64 n 0 then (Ok (bytes-new 0), timeout-state source count)
@@ -208,6 +212,7 @@ err-reader: forall r. StreamError -> ByteReader r
 err-reader err = stream-reader (\n -> err-step err n)
 
 -- | Yield the configured error on any positive read request.
+#[diverges]
 err-step: forall r. StreamError -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 err-step err n =
   if eq-u64 n 0 then (Ok (bytes-new 0), err-reader err)
@@ -218,6 +223,7 @@ truncate-writer: forall r. ByteWriter r -> U64 -> ByteWriter r
 truncate-writer sink limit = stream-writer (\chunk -> truncate-step sink limit chunk)
 
 -- | Write the allowed prefix to the wrapped sink and report full acceptance on success.
+#[diverges]
 truncate-step: forall r. ByteWriter r -> U64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 truncate-step sink limit chunk =
   let total = bytes-len-u64 chunk in
@@ -233,6 +239,7 @@ truncate-step sink limit chunk =
         (Ok total, truncate-writer next remaining)
 
 -- | Wrap a reader and invoke the supplied effectful logger with prefix and observed bytes on every read.
+#[diverges]
 read-logger: forall r. String -> (String -> Bytes -> [IO r] Unit) -> ByteReader r -> ByteReader r
 read-logger prefix logger source = stream-reader (\n -> read-logger-step prefix logger source n)
 
@@ -252,6 +259,7 @@ write-logger: forall r. String -> (String -> Bytes -> [IO r] Unit) -> ByteWriter
 write-logger prefix logger sink = stream-writer (\chunk -> write-logger-step prefix logger sink chunk)
 
 -- | Delegate a write and log the accepted prefix before returning the result and advanced writer.
+#[diverges]
 write-logger-step: forall r. String -> (String -> Bytes -> [IO r] Unit) -> ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 write-logger-step prefix logger sink chunk =
   case stream-write sink chunk of
@@ -298,6 +306,7 @@ test-reader-loop source expected total acc step =
   else test-reader-read source expected total acc step
 
 -- | Perform one positive read step in the verification loop.
+#[diverges]
 test-reader-read: forall r. ByteReader r -> Bytes -> U64 -> List Bytes -> U64 -> [IO r] Result IoTestError Unit
 test-reader-read source expected total acc step =
   let req = test-chunk-size step in
@@ -317,6 +326,7 @@ test-reader-read source expected total acc step =
           Some next-total -> test-reader-loop next expected next-total (Cons chunk acc) (saturating-add-u64 step 1)
 
 -- | Confirm that zero-length and positive reads after EOF consistently return empty buffers without errors.
+#[diverges]
 check-eof-idempotent: forall r. ByteReader r -> U64 -> [IO r] Result IoTestError Unit
 check-eof-idempotent source remaining =
   if eq-u64 remaining 0 then Ok ()

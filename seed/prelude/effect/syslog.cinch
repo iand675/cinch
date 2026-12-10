@@ -278,6 +278,7 @@ slice-bytes buf start end =
   else bytes-new 0
 
 -- | Compute the byte length after trimming trailing CR and LF bytes.
+#[diverges]
 trimmed-end: Bytes -> I64 -> I64
 trimmed-end buf n =
   if 0 < n && n <= bytes-len-i64 buf then
@@ -289,6 +290,7 @@ trimmed-end buf n =
   else n
 
 -- | Walk bytes in [i, stop), flushing clean spans and replacing CR/LF/NUL with a single space.
+#[diverges]
 sanitize-loop: Bytes -> I64 -> I64 -> I64 -> Builder -> Builder
 sanitize-loop buf start i stop acc =
   if not (0 <= i && i < stop && i < bytes-len-i64 buf) then
@@ -317,6 +319,7 @@ syslog-sanitize msg =
   builder-run (sanitize-loop raw 0 0 stop builder-new)
 
 -- | Sanitize a single RFC 5424 header token by replacing control characters and spaces with hyphens.
+#[diverges]
 sanitize-token-loop: Bytes -> I64 -> I64 -> Builder -> Builder
 sanitize-token-loop buf i stop acc =
   if not (0 <= i && i < stop && i < bytes-len-i64 buf) then acc

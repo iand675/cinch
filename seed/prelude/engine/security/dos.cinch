@@ -1306,6 +1306,7 @@ load-policy-slab base =
     (raw-load-u32 (addr-at base g-off-shed-pct))
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 n p =
   if ge-u32 p n then p
@@ -1431,6 +1432,7 @@ data ProbeRes = {
 
 }
 #[no-alloc]
+#[diverges]
 probe-ip-loop: U64 -> U32 -> U32 -> IpKey -> U32 -> U32 -> U32 -> U64 -> [MVar] ProbeRes
 probe-ip-loop base h0 mask ip i first-empty best-evict best-seen =
   if ge-u32 i ip-probe-window then
@@ -1461,6 +1463,7 @@ probe-ip-loop base h0 mask ip i first-empty best-evict best-seen =
           probe-ip-loop base h0 mask ip (wrapping-add-u32 i 1) first-empty best-evict best-seen
 
 #[no-alloc]
+#[diverges]
 find-existing-ip-loop: U64 -> U32 -> U32 -> IpKey -> U32 -> [MVar] U32
 find-existing-ip-loop base h0 mask ip i =
   if ge-u32 i ip-probe-window then slot-none

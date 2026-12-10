@@ -224,6 +224,7 @@ same a b = if a < b then False else if b < a then False else True
 lower-bound: forall k. (o: Ord k) => Array k -> U64 -> U64 -> k -> U64
 lower-bound ks x n key = lb-from ks x key 0 n
 
+#[diverges]
 lb-from: forall k. (o: Ord k) => Array k -> U64 -> k -> U64 -> U64 -> U64
 lb-from ks x key lo hi =
   if lt-u64 lo hi then
@@ -235,6 +236,7 @@ lb-from ks x key lo hi =
 upper-bound: forall k. (o: Ord k) => Array k -> U64 -> U64 -> k -> U64
 upper-bound ks x n key = ub-from ks x key 0 n
 
+#[diverges]
 ub-from: forall k. (o: Ord k) => Array k -> U64 -> k -> U64 -> U64 -> U64
 ub-from ks x key lo hi =
   if lt-u64 lo hi then
@@ -247,6 +249,7 @@ holds: forall k. (o: Ord k) => Array k -> U64 -> U64 -> U64 -> k -> Bool
 holds ks x i n key = if lt-u64 i n then same (slots-read ks (kat x i)) key else False
 
 -- The key/value slot of `key`, or `none`.
+#[diverges]
 find: forall k. (o: Ord k) => Array U64 -> Array k -> U64 -> k -> U64
 find ns ks x key =
   let n = count-of ns x in
@@ -408,6 +411,7 @@ split-child m ns ks vs x i =
 -- Insert into a node known not to be full: `True` when the key is new.
 -- A full child is split before the descent enters it, so the node the
 -- recursion reaches always has room.
+#[diverges]
 insert-nonfull: forall k v. (o: Ord k) => Array U64 -> Array U64 -> Array k -> Array v -> U64 -> k -> v -> Bool
 insert-nonfull m ns ks vs x key val =
   let n = count-of ns x in
@@ -474,6 +478,7 @@ shrink-root m ns =
 
 -- Delete from the subtree at x, which holds at least 8 keys unless it is
 -- the root.
+#[diverges]
 del: forall k v. (o: Ord k) => Array U64 -> Array U64 -> Array k -> Array v -> U64 -> k -> Option v
 del m ns ks vs x key =
   let n = count-of ns x in
@@ -522,9 +527,11 @@ del-internal m ns ks vs x i key =
     let merged = merge m ns ks vs x i in
     del m ns ks vs y key
 
+#[diverges]
 rightmost: Array U64 -> U64 -> U64
 rightmost ns x = if is-leaf ns x then x else rightmost ns (child ns x (count-of ns x))
 
+#[diverges]
 leftmost: Array U64 -> U64 -> U64
 leftmost ns x = if is-leaf ns x then x else leftmost ns (child ns x 0)
 
@@ -674,6 +681,7 @@ floor-in: forall k v. (o: Ord k) => Pool k v -> U64 -> k -> Option (k, v)
 floor-in p root key = case p of
   Pool ns ks vs -> entry-at ks vs (floor-node ns ks root key none)
 
+#[diverges]
 floor-node: forall k. (o: Ord k) => Array U64 -> Array k -> U64 -> k -> U64 -> U64
 floor-node ns ks x key best =
   let n = count-of ns x in
@@ -695,6 +703,7 @@ ceiling-in: forall k v. (o: Ord k) => Pool k v -> U64 -> k -> Option (k, v)
 ceiling-in p root key = case p of
   Pool ns ks vs -> entry-at ks vs (ceiling-node ns ks root key none)
 
+#[diverges]
 ceiling-node: forall k. (o: Ord k) => Array U64 -> Array k -> U64 -> k -> U64 -> U64
 ceiling-node ns ks x key best =
   let n = count-of ns x in
@@ -725,11 +734,13 @@ fold-node f z ns ks vs x =
   let n = count-of ns x in
   if is-leaf ns x then fold-keys f z ks vs x 0 n else fold-inner f z ns ks vs x 0 n
 
-fold-keys: forall k v b. (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> U64 -> b
+#[diverges]
+fold-keys: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 fold-keys f z ks vs x i n =
   if lt-u64 i n then fold-keys f (f z (slots-read ks (kat x i)) (slots-read vs (kat x i))) ks vs x (inc i) n else z
 
-fold-inner: forall k v b. (b -> k -> v -> b) -> b -> Array U64 -> Array k -> Array v -> U64 -> U64 -> U64 -> b
+#[diverges]
+fold-inner: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array U64 -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 fold-inner f z ns ks vs x i n =
   let below = fold-node f z ns ks vs (child ns x i) in
   if lt-u64 i n then fold-inner f (f below (slots-read ks (kat x i)) (slots-read vs (kat x i))) ns ks vs x (inc i) n
@@ -755,14 +766,16 @@ range-node f z lo hi ns ks vs x =
   let i = lower-bound ks x n lo in
   if is-leaf ns x then range-keys f z hi ks vs x i n else range-inner f z lo hi ns ks vs x i n
 
-range-keys: forall k v b. (o: Ord k) => (b -> k -> v -> b) -> b -> k -> Array k -> Array v -> U64 -> U64 -> U64 -> b
+#[diverges]
+range-keys: forall k v b. (o: Ord k, Nonempty b) => (b -> k -> v -> b) -> b -> k -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 range-keys f z hi ks vs x i n =
   if lt-u64 i n then
     let k = slots-read ks (kat x i) in
     if k < hi then range-keys f (f z k (slots-read vs (kat x i))) hi ks vs x (inc i) n else z
   else z
 
-range-inner: forall k v b. (o: Ord k) => (b -> k -> v -> b) -> b -> k -> k -> Array U64 -> Array k -> Array v -> U64 -> U64 -> U64 -> b
+#[diverges]
+range-inner: forall k v b. (o: Ord k, Nonempty b) => (b -> k -> v -> b) -> b -> k -> k -> Array U64 -> Array k -> Array v -> U64 -> U64 -> U64 -> b
 range-inner f z lo hi ns ks vs x i n =
   let below = range-node f z lo hi ns ks vs (child ns x i) in
   if lt-u64 i n then
@@ -787,6 +800,7 @@ list-node ns ks vs x acc =
   let n = count-of ns x in
   if is-leaf ns x then list-keys ks vs x n acc else list-inner ns ks vs x n acc
 
+#[diverges]
 list-keys: forall k v. Array k -> Array v -> U64 -> U64 -> List (k, v) -> List (k, v)
 list-keys ks vs x i acc =
   if eq-u64 i 0 then acc
@@ -795,6 +809,7 @@ list-keys ks vs x i acc =
     list-keys ks vs x j (Cons (slots-read ks (kat x j), slots-read vs (kat x j)) acc)
 
 -- Right to left: child i, then key i - 1, down to child 0.
+#[diverges]
 list-inner: forall k v. Array U64 -> Array k -> Array v -> U64 -> U64 -> List (k, v) -> List (k, v)
 list-inner ns ks vs x i acc =
   let withchild = list-node ns ks vs (child ns x i) acc in
@@ -902,6 +917,7 @@ verify-node ns x is-root depth =
   else if eq-u64 n 0 then none
   else verify-children ns x 0 n (dec depth) n
 
+#[diverges]
 verify-children: Array U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
 verify-children ns x i n depth acc =
   if lt-u64 n i then acc

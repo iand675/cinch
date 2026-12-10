@@ -242,6 +242,7 @@ color-table input at-offset fields =
   else let out = bytes-new (4 * n) in let filled = rgba input at-offset out 0 n in Some (out, at-offset + 3 * n)
 
 -- | Expand RGB triples into opaque RGBA quadruples.
+#[diverges]
 rgba: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 rgba input from out i n =
   if i >= n then ()
@@ -259,6 +260,7 @@ decode input keep = case screen input of
   Ok (s, next) -> blocks input keep s next GifPlayOnce (Control 0 0 None) Nil
 
 -- | Read blocks until the trailer. frames are in reverse.
+#[diverges]
 blocks: Bytes -> Bool -> Screen -> Nat -> GifLoop -> Control -> List GifFrame -> Result GifError Gif
 blocks input keep s i loop control frames =
   if i >= bytes-len input then Err GifTruncated
@@ -335,10 +337,12 @@ is-netscape: Bytes -> Nat -> Bool
 is-netscape input i = same-bytes input i (string-to-bytes "NETSCAPE2.0") 0
 
 -- | Whether input at i starts with the given bytes.
+#[diverges]
 same-bytes: Bytes -> Nat -> Bytes -> Nat -> Bool
 same-bytes input i want k = if k >= bytes-len want then True else if at input (i + k) == at want k then same-bytes input i want (k + 1) else False
 
 -- | Skip sub-blocks through the zero-length terminator.
+#[diverges]
 skip-blocks: Bytes -> Nat -> GifLoop -> Control -> Result GifError (Nat, GifLoop, Control)
 skip-blocks input i loop control =
   if i >= bytes-len input then Err GifTruncated
@@ -411,6 +415,7 @@ pixels input i w h fields palette left top delay disposal =
                   Some r -> Ok (GifFrame r left top delay (disposal-of disposal), next)
 
 -- | Concatenate sub-blocks through the terminator; the offset after it (the input length when it is missing).
+#[diverges]
 sub-blocks: Bytes -> Nat -> List Bytes -> (Bytes, Nat)
 sub-blocks input i acc =
   if i >= bytes-len input then (bytes-concat (reverse acc), i)
@@ -433,6 +438,7 @@ indices-below indices n =
   else below-vec indices (wrapping-i64-to-u8 (nat-to-i64 n)) 0
 
 -- | Validate sixteen-byte chunks using portable SIMD comparisons, then finish the scalar tail.
+#[diverges]
 below-vec: Bytes -> U8 -> I64 -> Bool
 below-vec indices limit i =
   let n = bytes-len-i64 indices in
@@ -449,6 +455,7 @@ below-vec indices limit i =
   else below-tail indices limit i
 
 -- | Validate remaining bytes one at a time.
+#[diverges]
 below-tail: Bytes -> U8 -> I64 -> Bool
 below-tail indices limit i =
   if 0 <= i && i < bytes-len-i64 indices then
@@ -467,10 +474,12 @@ deinterlace indices w h =
   out
 
 -- | Rows y = start, start + step, ... below h.
+#[diverges]
 rows-in: Nat -> Nat -> Nat -> Nat
 rows-in h start step = if start >= h then 0 else 1 + rows-in h (start + step) step
 
 -- | Copy one pass's rows, read sequentially from source row src, into their places.
+#[diverges]
 pass: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
 pass indices out w h y step src =
   if y >= h then ()
@@ -560,6 +569,7 @@ tight r =
   else let out = bytes-new (raster-width r * raster-height r) in let copied = tight-rows r out 0 in out
 
 -- | Copy rows into a tight buffer.
+#[diverges]
 tight-rows: Raster -> Bytes -> Nat -> Unit
 tight-rows r out y =
   if y >= raster-height r then ()
@@ -589,6 +599,7 @@ graphic-control-bytes delay code transparent = case transparent of
   None -> bytes-concat [bytes-from-u8s [33, 249, 4], one (4 * code), le16-bytes delay, one 0, one 0]
 
 -- | The first palette entry with alpha zero.
+#[diverges]
 first-transparent: Bytes -> Nat -> Nat -> Option Nat
 first-transparent palette i n = if i >= n then None else if at palette (4 * i + 3) == 0 then Some i else first-transparent palette (i + 1) n
 
@@ -597,6 +608,7 @@ tables-match: Bytes -> Bytes -> Nat -> Option Nat -> Bool
 tables-match global local n transparent = match-from global local 0 (3 * n) (case transparent of Some t -> 3 * t; None -> 3 * n + 3)
 
 -- | Compare bytes below end, skipping the three at skip.
+#[diverges]
 match-from: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
 match-from global local i end skip =
   if i >= end then True
@@ -613,6 +625,7 @@ padded: Nat -> Nat
 padded n = padded-from n 0
 
 -- | Search upwards.
+#[diverges]
 padded-from: Nat -> Nat -> Nat
 padded-from n k = if k >= 7 || power2 (k + 1) >= n then k else padded-from n (k + 1)
 
@@ -626,6 +639,7 @@ color-table-bytes palette =
   out
 
 -- | Drop the alpha channel.
+#[diverges]
 rgb: Bytes -> Bytes -> Nat -> Nat -> Unit
 rgb palette out i n =
   if i >= n then ()
@@ -636,6 +650,7 @@ rgb palette out i n =
     rgb palette out (i + 1) n
 
 -- | Split compressed bytes into sub-blocks of up to 255 bytes and the terminator; pieces gather in reverse.
+#[diverges]
 chunks: Bytes -> Nat -> List Bytes -> Bytes
 chunks stream i acc =
   if i >= bytes-len stream then bytes-concat (reverse (Cons (one 0) acc))
@@ -706,6 +721,7 @@ default-gif-palette limit =
   out
 
 -- | Fill up to `limit` entries of the 6x6x6 RGB color cube (`0, 51, 102, 153, 204, 255`).
+#[diverges]
 fill-cube-palette: Bytes -> Nat -> Nat -> Unit
 fill-cube-palette out i limit =
   if i >= limit then ()
@@ -720,6 +736,7 @@ fill-cube-palette out i limit =
     fill-cube-palette out (i + 1) limit
 
 -- | Fill remaining slots above 216 with a grayscale ramp.
+#[diverges]
 fill-gray-tail: Bytes -> Nat -> Nat -> Unit
 fill-gray-tail out i limit =
   if i >= limit || i < 216 then ()
@@ -742,6 +759,7 @@ rgba-dist2 r0 g0 b0 a0 r1 g1 b1 a1 =
   dr * dr + dg * dg + db * db + da * da
 
 -- | Find the nearest palette entry index for an RGBA8 pixel.
+#[diverges]
 nearest-palette-index: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat
 nearest-palette-index pal n r g b a i best-idx best-dist =
   if i >= n then best-idx
@@ -787,6 +805,7 @@ zero-err-buf n =
   out
 
 -- | Write zero bias `32768` (`0x00, 0x80`) into every error cell.
+#[diverges]
 fill-zero-err: Bytes -> Nat -> Nat -> Unit
 fill-zero-err buf i n =
   if i >= n then ()
@@ -804,6 +823,7 @@ div16: Int -> Int
 div16 v = if v >= 0 then nat-to-int (nat-div (safe-nat v) 16) else int-neg (nat-to-int (nat-div (safe-nat (int-neg v)) 16))
 
 -- | Quantize one pixel row, optionally diffusing Floyd-Steinberg error to neighbors.
+#[diverges]
 quantize-row: Raster -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 quantize-row src pal pal-n dither out cur-err nxt-err x y w =
   if x >= w then ()
@@ -837,6 +857,7 @@ diffuse-cell buf base er eg eb ea weight =
   err-add buf (base + 3) (div16 (int-mul ea weight))
 
 -- | Quantize all rows of `src` into indexed byte buffer `out`.
+#[diverges]
 quantize-rows: Raster -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 quantize-rows src pal pal-n dither out cur-err y w h =
   if y >= h then ()

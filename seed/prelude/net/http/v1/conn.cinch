@@ -889,6 +889,7 @@ u64-dec-digits v =
   else 20
 
 #[no-alloc]
+#[diverges]
 write-u64-dec-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-dec-back base end-pos v rem =
   if eq-u32 rem 0 then ()
@@ -1039,6 +1040,7 @@ hex-nibble-char n =
   else wrapping-add-u8 87 n -- 'a' - 10
 
 #[no-alloc]
+#[diverges]
 write-u32-hex-back: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 write-u32-hex-back base end-pos v rem =
   if eq-u32 rem 0 then ()
@@ -1161,6 +1163,7 @@ is-host-byte ch =
     ne-u64 (bit-and-u64 (wrapping-shr-u64 0x47FFFFFEAFFFFFFE (u8-to-u32 (wrapping-sub-u8 ch 64))) 1) 0
 
 #[no-alloc]
+#[diverges]
 validate-target-tail: I64 -> U32 -> U32 -> [MVar] Bool
 validate-target-tail addr pos len =
   if ge-u32 pos len then b-true
@@ -1169,6 +1172,7 @@ validate-target-tail addr pos len =
   else b-false
 
 #[no-alloc]
+#[diverges]
 validate-target-loop16: I64 -> U32 -> U32 -> [MVar] Bool
 validate-target-loop16 addr pos len =
   let rem = wrapping-sub-u32 len pos in
@@ -1180,6 +1184,7 @@ validate-target-loop16 addr pos len =
   else validate-target-tail addr pos len
 
 #[no-alloc]
+#[diverges]
 validate-host-loop: I64 -> U32 -> U32 -> [MVar] Bool
 validate-host-loop addr pos len =
   if ge-u32 pos len then b-true
@@ -1317,6 +1322,7 @@ method-expects-cl addr len =
   else b-false
 
 #[no-alloc]
+#[diverges]
 write-extra-headers-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] U32
 write-extra-headers-loop base pos cap arr-addr i cnt =
   if ge-u32 i cnt then pos

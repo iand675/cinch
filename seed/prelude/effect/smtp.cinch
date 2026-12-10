@@ -81,6 +81,7 @@ net-text e = case e of
 
 -- | Read one line (without its line end), reading more from the socket as needed; a final unterminated line
 -- is returned as it is, and an exhausted stream is SmtpEof.
+#[diverges]
 read-line: forall r. SmtpClient -> [IO r] (Result SmtpError String, SmtpClient)
 read-line c = case c of
   SmtpClient sock pending sv local g open ->
@@ -94,6 +95,7 @@ read-line c = case c of
           else read-line (SmtpClient sock (bytes-concat [pending, more]) sv local g open))
 
 -- | The first LF from i.
+#[diverges]
 newline-at: Bytes -> Nat -> Option Nat
 newline-at b i = if i >= bytes-len b then None else if bytes-get b i == 10 then Some i else newline-at b (i + 1)
 
@@ -110,6 +112,7 @@ read-reply: forall r. SmtpClient -> Nat -> [IO r] (Result SmtpError SmtpReply, S
 read-reply c expect = feed c (smtp-reply-reader expect)
 
 -- | Feed lines to a reply reader until the reply completes.
+#[diverges]
 feed: forall r. SmtpClient -> ReplyReader -> [IO r] (Result SmtpError SmtpReply, SmtpClient)
 feed c reader = case read-line c of
   (Err e, c2) -> (Err e, c2)
@@ -181,6 +184,7 @@ smtp-auth c auth = case greet c of
         exchange auth (cmd c2 0 first)))
 
 -- | One round of the authentication exchange: decode the server's reply and answer it.
+#[diverges]
 exchange: forall r. SmtpAuth -> (Result SmtpError SmtpReply, SmtpClient) -> [IO r] (Result SmtpError Unit, SmtpClient)
 exchange auth sent = case sent of
   (Err e, c) -> (Err e, c)
@@ -399,6 +403,7 @@ smtp-starttls c cfg = case greet c of
                 Ok conn -> Ok (SmtpTlsClient conn (bytes-new 0) sv local NotGreeted True)
 
 -- | Read one decrypted line (without CR/LF) from a TLS SMTP connection.
+#[diverges]
 tls-read-line: forall r. SmtpTlsClient r -> [IO r] (Result SmtpError String, SmtpTlsClient r)
 tls-read-line c = case c of
   SmtpTlsClient conn pending sv local g open ->
@@ -418,6 +423,7 @@ tls-read-reply: forall r. SmtpTlsClient r -> Nat -> [IO r] (Result SmtpError Smt
 tls-read-reply c expect = tls-feed c (smtp-reply-reader expect)
 
 -- | Feed decrypted lines to a reply reader until the SMTP reply completes.
+#[diverges]
 tls-feed: forall r. SmtpTlsClient r -> ReplyReader -> [IO r] (Result SmtpError SmtpReply, SmtpTlsClient r)
 tls-feed c reader = case tls-read-line c of
   (Err e, c2) -> (Err e, c2)
@@ -482,6 +488,7 @@ smtp-tls-auth c auth = case tls-greet c of
         tls-exchange auth (tls-cmd c2 0 first)))
 
 -- | Run one round of a SASL authentication exchange over TLS.
+#[diverges]
 tls-exchange: forall r. SmtpAuth -> (Result SmtpError SmtpReply, SmtpTlsClient r) -> [IO r] (Result SmtpError Unit, SmtpTlsClient r)
 tls-exchange auth sent = case sent of
   (Err e, c) -> (Err e, c)

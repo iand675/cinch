@@ -140,6 +140,7 @@ is-name-byte c =
 -- A scan with two words of state: the length of the component so
 -- far and whether every byte of it has been a dot. A component ends
 -- at `/` or at the end and is refused when empty, `.` or `..`.
+#[diverges]
 valid-from: Bytes -> Nat -> I64 -> Bool -> Bool
 valid-from b i comp-len all-dots =
   let c = byte-at b i in
@@ -212,6 +213,7 @@ lookup-error e = case e of
 
 -- The index of the first byte at or after `i` that is a space or a
 -- control character (the end of the first word).
+#[diverges]
 word-end: Bytes -> Nat -> Nat
 word-end b i = if gt-i64 (byte-at b i) 32 then word-end b (i + 1) else i
 

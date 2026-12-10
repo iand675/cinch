@@ -397,6 +397,7 @@ mod-start: F64 -> F64 -> F64
 mod-start r y = case frexp-f64 y of (yfr, yexp) -> mod-loop r y yfr yexp
 
 -- | Subtract scaled copies of y until r is below it.
+#[diverges]
 mod-loop: F64 -> F64 -> F64 -> I64 -> F64
 mod-loop r y yfr yexp = if fge-f64 r y then mod-loop (mod-step r y yfr yexp) y yfr yexp else r
 
@@ -749,6 +750,7 @@ pow-take-exp: I64 -> I64 -> U64 -> I64
 pow-take-exp ae xe i = if eq-u64 (bit-and-u64 i 1) 1 then wrapping-add-i64 ae xe else ae
 
 -- | Renormalize the squared base into [1/2, 1).
+#[diverges]
 pow-square: F64 -> I64 -> F64 -> I64 -> U64 -> F64 -> F64
 pow-square a1 ae x2 xe i y = if flt-f64 x2 half then pow-loop a1 ae (add-f64 x2 x2) (wrapping-sub-i64 xe 1) i y else pow-loop a1 ae x2 xe i y
 
@@ -1359,14 +1361,17 @@ stirling-split: F64 -> F64 -> F64 -> (F64, F64)
 stirling-split w ex v = (v, mul-f64 (mul-f64 (f64-from-bits 0x40040D931FF62706) w) (div-f64 v ex))
 
 -- | Reduce x below 3 by Gamma(x) = (x - 1) Gamma(x - 1).
+#[diverges]
 gamma-up: F64 -> F64 -> F64
 gamma-up x z = if fge-f64 x 3 then gamma-up (sub-f64 x 1) (mul-f64 z (sub-f64 x 1)) else gamma-negative x z
 
 -- | Raise negative x toward zero by Gamma(x) = Gamma(x + 1) / x.
+#[diverges]
 gamma-negative: F64 -> F64 -> F64
 gamma-negative x z = if flt-f64 x 0 then (if fgt-f64 x (f64-from-bits 0xBE112E0BE826D695) then gamma-tiny x z else gamma-negative (add-f64 x 1) (div-f64 z x)) else gamma-low x z
 
 -- | Raise x into [2, 3), then the rational approximation.
+#[diverges]
 gamma-low: F64 -> F64 -> F64
 gamma-low x z = if flt-f64 x 2 then (if flt-f64 x (f64-from-bits 0x3E112E0BE826D695) then gamma-tiny x z else gamma-low (add-f64 x 1) (div-f64 z x)) else if feq-f64 x 2 then z else gamma-poly x z
 
@@ -1587,6 +1592,7 @@ jn-up: F64 -> F64 -> I64 -> I64 -> F64 -> F64
 jn-up a b i n x = if lt-i64 i n then jn-up b (sub-f64 (mul-f64 b (div-f64 (i64-to-f64 (wrapping-add-i64 i i)) x)) a) (wrapping-add-i64 i 1) n x else b
 
 -- | The leading power-series term (x/2)^n / n!.
+#[diverges]
 jn-tiny: F64 -> F64 -> F64 -> I64 -> I64 -> F64
 jn-tiny temp b a i n = if le-i64 i n then jn-tiny temp (mul-f64 b temp) (mul-f64 a (i64-to-f64 i)) (wrapping-add-i64 i 1) n else div-f64 b a
 
@@ -1600,10 +1606,12 @@ jn-backward n x =
   jn-normalize n x t
 
 -- | The number of continued-fraction terms: until the recurrence passes 10^9.
+#[diverges]
 cf-terms: F64 -> F64 -> F64 -> F64 -> I64 -> I64
 cf-terms q0 q1 z h k = if flt-f64 q1 (f64-from-bits 0x41CDCD6500000000) then cf-terms q1 (sub-f64 (mul-f64 (add-f64 z h) q1) q0) (add-f64 z h) h (wrapping-add-i64 k 1) else k
 
 -- | The continued fraction evaluated from its tail.
+#[diverges]
 cf-value: F64 -> I64 -> I64 -> F64 -> F64
 cf-value t i m x = if ge-i64 i m then cf-value (div-f64 1 (sub-f64 (div-f64 (i64-to-f64 i) x) t)) (wrapping-sub-i64 i 2) m x else t
 
@@ -1628,6 +1636,7 @@ down-scaled: F64 -> F64 -> I64 -> F64 -> F64 -> (F64, F64)
 down-scaled a b i x t = if gt-i64 i 0 then down-rescale b (down-next a b i x) i x t else (b, t)
 
 -- | Rescale after a step when the value is large.
+#[diverges]
 down-rescale: F64 -> F64 -> I64 -> F64 -> F64 -> (F64, F64)
 down-rescale b nb i x t = if fgt-f64 nb (f64-from-bits 0x54B249AD2594C37D) then down-scaled (div-f64 b nb) 1 (wrapping-sub-i64 i 1) x (div-f64 t nb) else down-scaled b nb (wrapping-sub-i64 i 1) x t
 
@@ -1649,6 +1658,7 @@ yn-magnitude: I64 -> F64 -> F64
 yn-magnitude n x = if fge-f64 x (f64-from-bits 0x52D0000000000000) then bessel-asymptotic-second n x else yn-up (y0-f64 x) (y1-f64 x) 1 n x
 
 -- | Forward recurrence until order n or -Inf.
+#[diverges]
 yn-up: F64 -> F64 -> I64 -> I64 -> F64 -> F64
 yn-up a b i n x = if lt-i64 i n && not (is-inf-f64 b (wrapping-neg-i64 1)) then yn-up b (sub-f64 (mul-f64 (div-f64 (i64-to-f64 (wrapping-add-i64 i i)) x) b) a) (wrapping-add-i64 i 1) n x else b
 

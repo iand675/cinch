@@ -261,6 +261,7 @@ decode-finish options value frames error = case frames of
           Cons first more -> decode-node options (json-member-value first) (Cons (DecodeObject more next (json-member-name first) path) rest) (Cons (json-member-name first) path) error
 
 -- | Decode one source node; all nested descent and completion are tail calls through managed frames.
+#[diverges]
 decode-node: JsonReadOptions -> JsonValue -> List DecodeFrame -> List String -> Option JsonError -> JsonDecoded JsonAny
 decode-node options source frames path error = case json-value-kind source of
   JsonNullKind -> decode-finish options AnyNull frames error
@@ -349,6 +350,7 @@ encode-primitive descriptor options value tasks pieces = case json-marshal-value
   Ok output -> encode-tasks options tasks (Cons output pieces)
 
 -- | Encode depth-first with linear fragment joining and complete name preparation before child callbacks.
+#[diverges]
 encode-tasks: JsonWriteOptions -> List EncodeTask -> List Bytes -> Result JsonError Bytes
 encode-tasks options tasks pieces = case tasks of
   Nil -> Ok (fragments-join pieces)

@@ -868,6 +868,7 @@ charge-ctrl-budget base =
 -- Scan decoded `HpackHeader` list for `hdr-priority` (RFC 9218) and apply it
 -- to `slot` in `st`.
 #[no-alloc]
+#[diverges]
 apply-priority-from-headers: H2StreamTable -> U32 -> I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 apply-priority-from-headers st slot hdrs-addr text-addr i count =
   if ge-u32 i count then ()
@@ -883,6 +884,7 @@ apply-priority-from-headers st slot hdrs-addr text-addr i count =
 -- Parse & apply 6-byte SETTINGS entries from `[rx-addr + pos, rx-addr + end)`.
 -- Returns `h2-err-no-error` (0) or an RFC 9113 connection error code.
 #[no-alloc]
+#[diverges]
 apply-settings-loop: H2Conn -> I64 -> I64 -> U32 -> U32 -> [MVar] U32
 apply-settings-loop conn base rx-addr pos end =
   if ge-u32 pos end then h2-err-no-error
@@ -932,6 +934,7 @@ apply-settings-loop conn base rx-addr pos end =
 
 -- Scan decoded `HpackHeader` list for empty header names (CVE-2019-9516).
 #[no-alloc]
+#[diverges]
 has-empty-header-name: I64 -> U32 -> U32 -> [MVar] Bool
 has-empty-header-name hdrs-addr i count =
   if ge-u32 i count then b-false
@@ -1818,6 +1821,7 @@ encode-authority-header enc scratch auth-addr auth-len dst pos cap =
 -- Encode contiguous 20-byte `HeaderPair` array `[hdr-pairs-addr, +count*20)`
 -- referencing names & values inside `[hdr-text-addr, +hdr-text-len)`.
 #[no-alloc]
+#[diverges]
 encode-extra-headers-loop: HpackEncoder -> I64 -> U32 -> I64 -> U32 -> U32
   -> I64 -> U32 -> U32
   -> [MVar] HpackWriteResult

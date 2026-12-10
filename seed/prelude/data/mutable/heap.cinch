@@ -165,6 +165,7 @@ heap-push-by less hp x =
 -- climb stops at `top`, the root of the subtree being repaired (0 for a
 -- push).
 -- | Fill a tracked hole by moving parents down until the new element fits.
+#[diverges]
 sift-up: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> a -> Unit
 sift-up less s top i x =
   if eq-u64 i top then slots-write s i x
@@ -221,6 +222,7 @@ sift-down less s i n x = sift-up less s i (hole-down less s i n) x
 -- Move the hole at i down to a leaf, promoting the least child at each
 -- level; the leaf's index.
 -- | Promote the least child repeatedly, returning the final tracked hole position.
+#[diverges]
 hole-down: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64
 hole-down less s i n =
   if ge-u64 n 2 && le-u64 i (wrapping-shr-u64 (wrapping-sub-u64 n 2) 2) then
@@ -233,6 +235,7 @@ hole-down less s i n =
 
 -- The index of the least of s[best], s[j .. end).
 -- | Find the first least child among the initialized positions in one four-way child range.
+#[diverges]
 least-child: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> U64 -> U64
 least-child less s best j end =
   if lt-u64 j end then
@@ -281,6 +284,7 @@ write-all hp xs i = case xs of
 
 -- Sift down every node below `i`, from i - 1 to 0.
 -- | Repair internal subtrees in descending root order.
+#[diverges]
 heapify: forall a. (a -> a -> Bool) -> Array a -> U64 -> U64 -> Unit
 heapify less s n i =
   if eq-u64 i 0 then ()
@@ -298,6 +302,7 @@ heap-to-list hp =
   list-down s (len-of hp) Nil
 
 -- | Copy initialized positions into a list in storage order without growing the call stack.
+#[diverges]
 list-down: forall a. Array a -> U64 -> List a -> List a
 list-down s i acc =
   if eq-u64 i 0 then acc
@@ -316,6 +321,7 @@ heap-drain-by: forall r a. (a -> a -> Bool) -> Heap r a -> [Mut r] List a
 heap-drain-by less hp = drain-into less hp Nil
 
 -- | Collect popped elements in reverse order before one final reversal.
+#[diverges]
 drain-into: forall r a. (a -> a -> Bool) -> Heap r a -> List a -> [Mut r] List a
 drain-into less hp acc = case heap-pop-by less hp of
   None -> reverse-onto acc Nil

@@ -278,6 +278,7 @@ ack-map-on-recv m pn recv-ns ack-eliciting =
 -- Count contiguous 1-bits starting at bit index `pos` (`0 <= pos <= 256`),
 -- stopping at the first 0-bit or at `limit` (to avoid underflowing PN 0).
 #[no-alloc]
+#[diverges]
 count-ones-from: AckMap -> U32 -> U32 -> U32 -> U32
 count-ones-from m pos limit acc =
   if ge-u32 pos limit then acc
@@ -297,6 +298,7 @@ count-ones-from m pos limit acc =
 -- Count contiguous 0-bits starting at bit index `pos` (`0 <= pos <= 256`),
 -- stopping at the first 1-bit or at `limit`.
 #[no-alloc]
+#[diverges]
 count-zeros-from: AckMap -> U32 -> U32 -> U32 -> U32
 count-zeros-from m pos limit acc =
   if ge-u32 pos limit then acc
@@ -336,6 +338,7 @@ ack-map-first-range m =
     else u32-to-u64 (wrapping-sub-u32 ones 1)
 
 #[no-alloc]
+#[diverges]
 extract-ranges-loop: AckMap -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] U32
 extract-ranges-loop m pos lim out-addr max-ranges written =
   if ge-u32 written max-ranges then written

@@ -182,6 +182,7 @@ read-more current attempts = case current of
       else failed current ScanTooLong
 
 -- | Request more input only after split processing found no token and no terminal error.
+#[diverges]
 refill: forall r. Scanner r -> [IO r] (Bool, Scanner r)
 refill current = let ready = grow (compact current) in
   case ready of
@@ -196,6 +197,7 @@ stop-empty current = case current of
     Window owner start end -> Scanning source split maximum (Window owner 0 0) error None empties started done
 
 -- | Apply one legal advance, preserving absent versus empty tokens and terminal nonprogress accounting.
+#[diverges]
 advance-token: forall r. Scanner r -> Int -> Option Bytes -> [IO r] (Bool, Scanner r)
 advance-token current advance next-token = case current of
   Scanning source split maximum window error token empties started done -> case window of

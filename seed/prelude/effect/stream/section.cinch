@@ -123,6 +123,7 @@ section-read section count = case section of
         Some next-pos -> (Ok bytes, Section source start size next-pos)
 
 -- | Consume a section through the generic sequential reader protocol.
+#[diverges]
 section-reader: forall (r: Region). ByteSection r -> ByteReader r
 section-reader section = stream-reader (\count -> case section-read section count of
   (result, next) -> (result, section-reader next))

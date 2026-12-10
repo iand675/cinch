@@ -198,6 +198,7 @@ dma-copy-raw dst src rem =
   else ()
 
 #[no-alloc]
+#[diverges]
 shift-left-dma: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 shift-left-dma buf i consumed rem =
   if ge-u32 i rem then ()
@@ -405,6 +406,7 @@ parse-method-bytes-dma addr len =
   else method-code-custom
 
 #[no-alloc]
+#[diverges]
 detect-h2-hdrs-loop: I64 -> I64 -> U32 -> U32 -> U8 -> U8 -> U8 -> [MVar] U8
 detect-h2-hdrs-loop hdrs-addr text-addr i count is-grpc is-connect is-ws-proto =
   if ge-u32 i count then
@@ -441,6 +443,7 @@ http-server-detect-h2-stream-proto hdrs-addr text-addr hdr-count =
   else detect-h2-hdrs-loop hdrs-addr text-addr 0 hdr-count 0 0 0
 
 #[no-alloc]
+#[diverges]
 find-h1-header-loop: RequestView -> U16 -> U8 -> [MVar] HeaderPair
 find-h1-header-loop rv idx want-known =
   if ge-u16 idx rv.rv-header-count then header-pair-empty ()
@@ -1015,6 +1018,7 @@ wrap-err-srv: IoError -> Result IoError HttpServer
 wrap-err-srv e = id-res (Err e)
 
 -- Bind both TCP and UDP SO_REUSEPORT sockets on the exact same port number!
+#[diverges]
 bind-tcp-udp-pair: U16 -> U8 -> U32 -> [IO, MVar] Result IoError (Fd, Fd, U16)
 bind-tcp-udp-pair req-port want-h3 tries =
   case darwin-tcp-listen-reuseport req-port 128 of
@@ -1029,6 +1033,7 @@ bind-tcp-udp-pair req-port want-h3 tries =
             bind-tcp-udp-pair 0 want-h3 (wrapping-sub-u32 tries 1)
           else wrap-err-pair e
 
+#[diverges]
 init-conns-loop: U64 -> U32 -> [MVar] Unit
 init-conns-loop base i =
   if ge-u32 i s-conn-cap then ()
@@ -1040,6 +1045,7 @@ init-conns-loop base i =
     let _3 = raw-store-u64 (addr-at cb 32) 0 in
     init-conns-loop base (wrapping-add-u32 i 1)
 
+#[diverges]
 init-h3-slots-loop: U64 -> U32 -> [MVar] Unit
 init-h3-slots-loop base i =
   if ge-u32 i s-max-h3-slots then ()
@@ -1182,6 +1188,7 @@ http-server-new-embedded cfg router =
   let p = if eq-u16 cfg.srv-cfg-port 0 then (443: U16) else cfg.srv-cfg-port in
   init-server-common cfg router 0 (fd-invalid ()) (fd-invalid ()) p
 
+#[diverges]
 destroy-tcp-conns-loop: HttpServer -> U32 -> [IO, MVar] Unit
 destroy-tcp-conns-loop srv i =
   if ge-u32 i s-conn-cap then ()
@@ -1540,6 +1547,7 @@ data ExtractedPseudo = {
 
 }
 #[no-alloc]
+#[diverges]
 extract-h2-pseudo-loop: I64 -> I64 -> U32 -> U32 -> U8 -> U32 -> U32 -> [MVar] ExtractedPseudo
 extract-h2-pseudo-loop hdrs-addr text-addr i count m poff plen =
   if ge-u32 i count then ExtractedPseudo m 0 0 poff plen
@@ -1586,6 +1594,7 @@ http-server-dispatch-h2-dma srv h2conn rx-addr rx-off rx-len tx-addr tx-pos tx-c
 
 -- Extract `(:method, :path-off, :path-len)` from decoded H3 QPACK headers.
 #[no-alloc]
+#[diverges]
 extract-h3-pseudo-loop: I64 -> I64 -> U32 -> U32 -> U8 -> U32 -> U32 -> [MVar] ExtractedPseudo
 extract-h3-pseudo-loop hdrs-addr text-addr i count m poff plen =
   if ge-u32 i count then ExtractedPseudo m 0 0 poff plen
@@ -1627,6 +1636,7 @@ http-server-dispatch-h3-dma srv h3conn sid rx-addr rx-len fin out-addr out-off o
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 find-free-tcp-slot: U64 -> U32 -> U32 -> [MVar] U32
 find-free-tcp-slot base i max-c =
   if ge-u32 i max-c then 4294967295
@@ -1678,6 +1688,7 @@ close-tcp-slot srv slot =
     let _6 = raw-store-u32 (addr-at cb 16) 0 in
     raw-store-u32 (addr-at cb 20) 0
 
+#[diverges]
 accept-pending-tcp-loop: HttpServer -> Fd -> U64 -> U32 -> U32 -> [IO, MVar] U32
 accept-pending-tcp-loop srv listen-fd now-ns budget done =
   if ge-u32 done budget then done
@@ -1752,6 +1763,7 @@ flush-tcp-tx cb fd =
 
 -- Check if path starts with server's static prefix (e.g. "/static") and strip it.
 #[no-alloc]
+#[diverges]
 has-prefix-dma: I64 -> U32 -> I64 -> U32 -> U32 -> [MVar] Bool
 has-prefix-dma s slen p plen i =
   if ge-u32 i plen then b-true
@@ -1818,6 +1830,7 @@ queue-dos-rejection srv cb v =
   raw-store-u8 (addr-at cb 5) c-proto-closing
 
 -- Pump pipelined HTTP/1.1 requests in `rx-buf[off..rx-len)`.
+#[diverges]
 pump-h1-loop: HttpServer -> U32 -> Fd -> U64 -> U32 -> U32 -> U64
   -> (HttpServer -> I64 -> I64 -> I64 -> U32 -> U32 -> U8 -> [MVar] U32)
   -> [IO, MVar] U32
@@ -1921,6 +1934,7 @@ pump-h1-loop srv slot fd cb rx-off rx-len now-ns compat-fn =
     else rx-off
 
 -- Pump WebSocket frames on an upgraded TCP slot.
+#[diverges]
 pump-ws-loop: HttpServer -> U64 -> U32 -> U32 -> U64 -> [MVar] U32
 pump-ws-loop srv cb rx-off rx-len now-ns =
   let rx-buf = addr-at cb 4096 in
@@ -1965,6 +1979,7 @@ pump-ws-loop srv cb rx-off rx-len now-ns =
         pump-ws-loop srv cb next-off rx-len now-ns
 
 -- Pump HTTP/2 (+ gRPC + RFC 8441 WS) frames on an H2C TCP slot.
+#[diverges]
 pump-h2-loop: HttpServer -> H2Conn -> U64 -> U32 -> U32 -> [MVar] U32
 pump-h2-loop srv h2conn cb rx-off rx-len =
   let rx-buf = addr-at cb 4096 in
@@ -2125,6 +2140,7 @@ service-tcp-slot srv slot now-ns compat-fn =
         else ()) in
       if gt-i32 nr 0 || gt-u32 consumed 0 then 1 else 0
 
+#[diverges]
 service-all-tcp-loop: HttpServer -> U32 -> U32 -> U64
   -> (HttpServer -> I64 -> I64 -> I64 -> U32 -> U32 -> U8 -> [MVar] U32)
   -> U32 -> [IO, MVar] U32
@@ -2155,6 +2171,7 @@ h3-conn-for-slot srv qslot =
   else srv.srv-h3-d
 
 -- Poll H3 streams & RFC 9297 H3 Datagrams on one established QUIC server connection.
+#[diverges]
 pump-h3-streams-loop: HttpServer -> H3Conn -> QuicConn -> U32 -> U32 -> [MVar] U32
 pump-h3-streams-loop srv h3 qconn budget work =
   if eq-u32 budget 0 then work
@@ -2175,6 +2192,7 @@ pump-h3-streams-loop srv h3 qconn budget work =
       pump-h3-streams-loop srv h3 qconn (wrapping-sub-u32 budget 1) (wrapping-add-u32 work 1)
     else work
 
+#[diverges]
 pump-h3-dgrams-loop: HttpServer -> H3Conn -> QuicConn -> U32 -> U32 -> [MVar] U32
 pump-h3-dgrams-loop srv h3 qconn budget work =
   if eq-u32 budget 0 then work
@@ -2187,6 +2205,7 @@ pump-h3-dgrams-loop srv h3 qconn budget work =
       let _echo = h3-conn-send-datagram h3 qconn dg.h3dg-stream-id dg-buf dg.h3dg-payload-len in
       pump-h3-dgrams-loop srv h3 qconn (wrapping-sub-u32 budget 1) (wrapping-add-u32 work 1)
 
+#[diverges]
 pump-all-h3-conns-loop: HttpServer -> U32 -> U32 -> [IO, MVar] U32
 pump-all-h3-conns-loop srv qslot work =
   if ge-u32 qslot s-max-h3-slots then work
@@ -2204,6 +2223,7 @@ pump-all-h3-conns-loop srv qslot work =
       else 0) in
     pump-all-h3-conns-loop srv (wrapping-add-u32 qslot 1) (wrapping-add-u32 work w)
 
+#[diverges]
 drain-udp-rx-loop: HttpServer -> Fd -> U64 -> U32 -> U32 -> [IO, MVar] U32
 drain-udp-rx-loop srv ufd now-ns budget done =
   if ge-u32 done budget then done
@@ -2232,6 +2252,7 @@ drain-udp-rx-loop srv ufd now-ns budget done =
         else ()) in
       drain-udp-rx-loop srv ufd now-ns budget (wrapping-add-u32 done 1)
 
+#[diverges]
 drain-udp-tx-loop: HttpServer -> Fd -> U64 -> U32 -> U32 -> [IO, MVar] U32
 drain-udp-tx-loop srv ufd now-ns budget sent =
   if ge-u32 sent budget then sent

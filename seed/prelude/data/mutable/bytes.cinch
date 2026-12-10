@@ -63,6 +63,7 @@ mut-bytes-fill: forall (r: Region). MutBytes r -> U8 -> [Mut r] Unit
 mut-bytes-fill mb v = case mb of
   MkMutBytes b -> fill-loop b 0 (bytes-len-i64 b) v
 
+#[diverges]
 fill-loop: Bytes -> I64 -> I64 -> U8 -> Unit
 fill-loop b i n v =
   if 0 <= i && i < bytes-len-i64 b && i < n then
@@ -97,7 +98,7 @@ mut-bytes-copy dst di src si n = case dst of
 bytes-with-mut: Bytes -> (forall (r: Region). MutBytes r -> [Mut r] Unit) -> Bytes
 bytes-with-mut b body =
   let u = bytes-ensure-unique b in
-  let done = prim-run-mut (\z -> body (MkMutBytes u)) in
+  let done = prim-run-mut (body (MkMutBytes u)) in
   u
 
 -- | Like `bytes-with-mut`, also returning a pure result computed inside the
@@ -105,5 +106,5 @@ bytes-with-mut b body =
 bytes-with-mut-result: forall a. Bytes -> (forall (r: Region). MutBytes r -> [Mut r] a) -> (Bytes, a)
 bytes-with-mut-result b body =
   let u = bytes-ensure-unique b in
-  let res = prim-run-mut (\z -> body (MkMutBytes u)) in
+  let res = prim-run-mut (body (MkMutBytes u)) in
   (u, res)

@@ -212,6 +212,7 @@ parse-port s =
     Some v -> if le-u64 v 65535 then Some v else None
 
 -- | Parse ASCII decimal digits in `s[i..n)` into an unsigned 64-bit integer.
+#[diverges]
 decimal-value: String -> I64 -> I64 -> U64 -> Option U64
 decimal-value s i n acc =
   if ge-i64 i n then Some acc

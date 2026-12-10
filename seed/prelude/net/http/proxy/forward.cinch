@@ -404,6 +404,7 @@ skip-ows-fwd base pos end =
   else end
 
 #[no-alloc]
+#[diverges]
 trim-ows-back: I64 -> U32 -> U32 -> [MVar] U32
 trim-ows-back base start pos =
   if gt-u32 pos start then
@@ -414,6 +415,7 @@ trim-ows-back base start pos =
 
 -- Check if `target-name` appears as a comma-separated token inside a `Connection:` value.
 #[no-alloc]
+#[diverges]
 match-conn-tokens: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] Bool
 match-conn-tokens rx-base pos end name-base name-off name-len =
   let t-start = skip-ows-fwd rx-base pos end in
@@ -432,6 +434,7 @@ match-conn-tokens rx-base pos end name-base name-off name-len =
 -- | Check whether header name `[rx-base+name-off, +name-len)` is nominated as
 -- hop-by-hop inside any `Connection:` header present in `rv` (RFC 9110 §7.6.1).
 #[no-alloc]
+#[diverges]
 scan-conn-headers: RequestView -> I64 -> U32 -> U32 -> U16 -> [MVar] Bool
 scan-conn-headers rv rx-base name-off name-len i =
   if ge-u16 i rv.rv-header-count then b-false
@@ -461,6 +464,7 @@ append-header-slice tx-base pos cap rx-base name-off name-len val-off val-len =
 -- Scan incoming headers for existing `X-Forwarded-For` or `Via` value offset/len
 -- (returns `0xFFFF` if not found).
 #[no-alloc]
+#[diverges]
 find-xff-index: RequestView -> I64 -> U16 -> [MVar] U16
 find-xff-index rv rx-base i =
   if ge-u16 i rv.rv-header-count then 65535
@@ -470,6 +474,7 @@ find-xff-index rv rx-base i =
     else find-xff-index rv rx-base (wrapping-add-u16 i 1)
 
 #[no-alloc]
+#[diverges]
 find-via-index: RequestView -> U16 -> [MVar] U16
 find-via-index rv i =
   if ge-u16 i rv.rv-header-count then 65535
@@ -481,6 +486,7 @@ find-via-index rv i =
 -- Emit all non-hop-by-hop headers (skipping existing XFF, X-Forwarded-Proto, Via
 -- which are emitted canonically below).
 #[no-alloc]
+#[diverges]
 copy-filtered-headers: RequestView -> I64 -> I64 -> U32 -> U32 -> Bool -> U16 -> [MVar] U32
 copy-filtered-headers rv rx-base tx-base pos cap allow-upgrade i =
   if gt-u32 pos cap then wrapping-add-u32 cap 1
@@ -656,6 +662,7 @@ proxy-rewrite-request-dma rv rx-base tx-base tx-pos tx-cap client-ip-addr client
 -- and appending `Via: 1.1 cinch-proxy` and `Connection: keep-alive|close`.
 -- Returns new `tx-pos`, or `0` if input is incomplete, or `tx-cap + 1` on error/overflow.
 #[no-alloc]
+#[diverges]
 rewrite-resp-headers-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> Bool -> Bool -> [MVar] U32
 rewrite-resp-headers-loop rx-base pos end tx-base tx-pos tx-cap keep-alive allow-upgrade =
   if gt-u32 tx-pos tx-cap then wrapping-add-u32 tx-cap 1

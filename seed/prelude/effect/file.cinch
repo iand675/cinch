@@ -234,6 +234,7 @@ file-close f = case f of
     Ok u -> Ok u
 
 -- | Adapt an open `File` as an `Effect.Stream.ByteReader r` (borrows handle; caller closes it).
+#[diverges]
 file-reader: forall r. File -> ByteReader r
 file-reader f = stream-reader (\n ->
   case file-read f n of
@@ -241,6 +242,7 @@ file-reader f = stream-reader (\n ->
     Ok chunk -> (Ok chunk, file-reader f))
 
 -- | Adapt an open `File` as an `Effect.Stream.ByteWriter r` (borrows handle; caller closes it).
+#[diverges]
 file-writer: forall r. File -> ByteWriter r
 file-writer f = stream-writer (\chunk ->
   case file-write f chunk of

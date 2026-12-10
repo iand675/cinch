@@ -97,6 +97,7 @@ render-shellwords-error e = case e of
 shellwords-split: String -> Result ShellwordsError (List String)
 shellwords-split s = split-loop (unpack s) Nil False Nil
 
+#[diverges]
 split-loop: List Char -> List Char -> Bool -> List String -> Result ShellwordsError (List String)
 split-loop input word started acc = case input of
   Nil -> Ok (reverse (finish started word acc))

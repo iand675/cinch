@@ -255,6 +255,7 @@ lower-sixteen v =
   bit-or-u128 v (bit-and-u128 upper (simd-u8x16-splat 32))
 
 -- | Lowercase proved sixteen-byte windows with portable 128-bit SIMD and exact scalar tails.
+#[diverges]
 lower-ascii-loop: Bytes -> I64 -> Bytes -> I64 -> Unit
 lower-ascii-loop input src out dst =
   let in-len = bytes-len-i64 input in
@@ -273,6 +274,7 @@ lower-ascii-loop input src out dst =
   else lower-ascii-tail input src out dst
 
 -- | Lowercase remaining tail bytes one byte at a time within both buffer bounds.
+#[diverges]
 lower-ascii-tail: Bytes -> I64 -> Bytes -> I64 -> Unit
 lower-ascii-tail input src out dst =
   if 0 <= src && src < bytes-len-i64 input && 0 <= dst && dst < bytes-len-i64 out then
@@ -307,6 +309,7 @@ scalar-bytes: Char -> Bytes
 scalar-bytes scalar = utf8-encode-rune (wrapping-u32-to-i32 (char-to-u32 scalar))
 
 -- | Lowercase every decoded scalar; each malformed byte becomes U+FFFD separately.
+#[diverges]
 lower-pieces: Bytes -> Nat -> List Bytes -> Bytes
 lower-pieces input at reversed = if at < bytes-len input then
   let end = scan-end 5 input at (bytes-len input) in
@@ -324,6 +327,7 @@ lower-bytes: Bytes -> Bytes
 lower-bytes input = lower-pieces input 0 Nil
 
 -- | Skip leading Unicode whitespace while retaining original byte offsets.
+#[diverges]
 skip-space: Bytes -> Nat -> Nat
 skip-space input at = if at < bytes-len input then
   let step = utf8-decode-at input at in
@@ -366,6 +370,7 @@ data ParsedValue
   | ValueMissing: ParsedValue
 
 -- | Decode quoted transport punctuation escapes while retaining other backslashes literally.
+#[diverges]
 quoted-value: Bytes -> Nat -> List Bytes -> ParsedValue
 quoted-value input at pieces = if at < bytes-len input then
   let byte = bytes-get input at in
@@ -424,6 +429,7 @@ hex-value byte = if byte >= 48 && byte <= 57 then Some ((byte - 48): Nat)
   else None
 
 -- | Decode a percent-escaped segment, rejecting the whole segment on its first malformed escape.
+#[diverges]
 percent-pieces: Bytes -> Nat -> List Bytes -> Option Bytes
 percent-pieces input at pieces = if at < bytes-len input then
   let byte = bytes-get input at in
@@ -479,6 +485,7 @@ numbered-key base number = join-pieces (Cons base (Cons (string-to-bytes "*") (C
 
 -- | Stitch contiguous segments, preferring a simple segment over its encoded spelling.
 -- Malformed encoded pieces contribute empty bytes; a missing first segment changes no primary value.
+#[diverges]
 stitch-pieces: Bytes -> MimeParameters -> Nat -> Bool -> List Bytes -> Option Bytes
 stitch-pieces base bucket number valid pieces =
   let simple = numbered-key base number in
@@ -506,6 +513,7 @@ finish-continuations entries primary = case entries of
         Some bytes -> finish-continuations rest (insert-owned base bytes primary)
 
 -- | Parse all parameters, retaining only a normalized base on ordinary parameter syntax failure.
+#[diverges]
 parse-parameters: Bytes -> Nat -> String -> MimeParameters -> HashMap MimeKey MimeParameters -> MimeMediaResult
 parse-parameters input at base primary continuations =
   let start = skip-space input at in
@@ -556,6 +564,7 @@ escaped-byte marker byte = let out = bytes-new 3 in
   let low = bytes-set out 2 (upper-digit (nat-rem byte 16)) in out
 
 -- | Encode extended parameter bytes without UTF-8 repair or implicit transcoding.
+#[diverges]
 percent-encode: Bytes -> Nat -> List Bytes -> Bytes
 percent-encode input at pieces = if at < bytes-len input then
   let end = scan-end 3 input at (bytes-len input) in
@@ -622,6 +631,7 @@ token-u8 b =
   ne-u8 b 93 && ne-u8 b 63 && ne-u8 b 61
 
 -- | Scan a media token run sixteen bytes at a time, then finish the scalar tail.
+#[diverges]
 scan-token-at: Bytes -> I64 -> I64 -> I64
 scan-token-at input i limit =
   let n = bytes-len-i64 input in
@@ -692,6 +702,7 @@ classify-sixteen-mask v mode =
   else simd-u8x16-movemask (token-invalid-lanes v)
 
 -- | Scan plain transfer-encoding-free bytes (tab and 32..126) sixteen bytes at a time.
+#[diverges]
 scan-plain-at: Bytes -> I64 -> I64 -> I64
 scan-plain-at input i limit =
   let n = bytes-len-i64 input in
@@ -718,6 +729,7 @@ scan-plain-tail input i bound =
   else i
 
 -- | Scan unescaped Q-encoding literal bytes sixteen bytes at a time.
+#[diverges]
 scan-q-at: Bytes -> I64 -> I64 -> I64
 scan-q-at input i limit =
   let n = bytes-len-i64 input in
@@ -744,6 +756,7 @@ scan-q-tail input i bound =
   else i
 
 -- | Scan unescaped RFC 2231 extended-parameter attribute bytes sixteen bytes at a time.
+#[diverges]
 scan-attr-at: Bytes -> I64 -> I64 -> I64
 scan-attr-at input i limit =
   let n = bytes-len-i64 input in
@@ -770,6 +783,7 @@ scan-attr-tail input i bound =
   else i
 
 -- | Scan plain quoted-value bytes (excluding quote, backslash, CR and LF) sixteen bytes at a time.
+#[diverges]
 scan-quoted-at: Bytes -> I64 -> I64 -> I64
 scan-quoted-at input i limit =
   let n = bytes-len-i64 input in
@@ -796,6 +810,7 @@ scan-quoted-tail input i bound =
   else i
 
 -- | Scan ASCII bytes (below 128) sixteen bytes at a time via high-bit lane masks.
+#[diverges]
 scan-ascii-at: Bytes -> I64 -> I64 -> I64
 scan-ascii-at input i limit =
   let n = bytes-len-i64 input in
@@ -839,6 +854,7 @@ mime-word-encoder-byte: MimeWordEncoder -> U8
 mime-word-encoder-byte encoder = case encoder of MimeWordEncoder byte -> byte
 
 -- | Compare complete charset labels through Unicode simple-fold equivalence.
+#[diverges]
 equal-fold-from: Bytes -> Nat -> Bytes -> Nat -> Bool
 equal-fold-from first a last b =
   if a == bytes-len first then b == bytes-len last
@@ -861,6 +877,7 @@ open-word: MimeWordEncoder -> Bytes -> Bytes
 open-word encoder charset = join-pieces (Cons (string-to-bytes "=?") (Cons charset (Cons (string-to-bytes "?") (Cons (one-byte (u8-to-nat (mime-word-encoder-byte encoder))) (Cons (string-to-bytes "?") Nil)))))
 
 -- | Encode one complete Q body with underscores for spaces and uppercase hexadecimal escapes.
+#[diverges]
 q-body: Bytes -> Nat -> List Bytes -> Bytes
 q-body input at pieces = if at < bytes-len input then
   let end = scan-end 2 input at (bytes-len input) in
@@ -893,6 +910,7 @@ q-scalar-size input at width = if at < bytes-len input then
 
 -- | Split UTF-8-labelled words only at decoded scalar boundaries; malformed bytes remain one-byte units.
 -- Base64 pieces use at most 45 source bytes; Q pieces use at most 63 encoded bytes.
+#[diverges]
 split-words: MimeWordEncoder -> Bytes -> Bytes -> Nat -> Nat -> Nat -> List Bytes -> Bytes
 split-words encoder charset input start at used reversed =
   if at < bytes-len input then
@@ -1071,6 +1089,7 @@ quote-scalar scalar = let code = char-code scalar in
   else string-concat "\\U" (unicode-escape code 8)
 
 -- | Quote arbitrary bytes without collapsing distinct malformed byte sequences.
+#[diverges]
 quote-pieces: Bytes -> Nat -> List Bytes -> Bytes
 quote-pieces input at pieces = if at < bytes-len input then
   let step = utf8-decode-at input at in
@@ -1092,6 +1111,7 @@ data MimeHeaderPart
   | MimeHeaderWord: Bytes -> Bytes -> Nat -> Result MimeError MimeWordToken -> MimeHeaderPart
 
 -- | Find one two-byte marker without reading beyond the complete input.
+#[diverges]
 find-pair: Nat -> Nat -> Bytes -> Nat -> Nat
 find-pair first last input at = if at + 1 < bytes-len input then
   if bytes-get input at == first && bytes-get input (at + 1) == last then at else find-pair first last input (at + 1)

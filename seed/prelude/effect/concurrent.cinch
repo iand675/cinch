@@ -78,7 +78,7 @@ par-map-cons: forall r a err e. (Concurrent e) => ( [..e] Result err a) %1 -> Li
 par-map-cons t rest =
   case withScope (\s ->
     let h1 = spawn s t in
-    let h2 = spawn s (\() -> par-map-scope rest) in
+    let h2 = spawn s (par-map-scope rest) in
     joinAllOrCancel s h1 h2) of
     Err err -> Err err
     Ok (y, ys) -> Ok (Cons y ys)
@@ -94,7 +94,7 @@ par-for-each-cons: forall r err e. (Concurrent e) => ( [..e] Result err Unit) %1
 par-for-each-cons t rest =
   case withScope (\s ->
     let h1 = spawn s t in
-    let h2 = spawn s (\() -> par-for-each rest) in
+    let h2 = spawn s (par-for-each rest) in
     joinAllOrCancel s h1 h2) of
     Err err -> Err err
     Ok (_, _) -> Ok ()

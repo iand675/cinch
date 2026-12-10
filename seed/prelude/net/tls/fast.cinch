@@ -856,6 +856,7 @@ aes-portable-last state rk =
 #[inline(always)]
 #[no-alloc]
 #[multiversion]
+#[diverges]
 aes-enc10-loop: I64 -> U8 -> U32 -> U128 -> [MVar] U128
 aes-enc10-loop base hw-aes r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -868,6 +869,7 @@ aes-enc10-loop base hw-aes r st =
 #[inline(always)]
 #[no-alloc]
 #[multiversion]
+#[diverges]
 aes-enc14-loop: I64 -> U8 -> U32 -> U128 -> [MVar] U128
 aes-enc14-loop base hw-aes r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -908,6 +910,7 @@ aes-sub-word: U32 -> U32
 aes-sub-word w = wrapping-u128-to-u32 (aes-sub-bytes-na (u32-to-u128 w))
 
 #[no-alloc]
+#[diverges]
 expand-aes128-dma: I64 -> U32 -> [MVar] Unit
 expand-aes128-dma base i =
   if ge-u32 i 44 then ()
@@ -920,6 +923,7 @@ expand-aes128-dma base i =
     expand-aes128-dma base (wrapping-add-u32 i 1)
 
 #[no-alloc]
+#[diverges]
 expand-aes256-dma: I64 -> U32 -> [MVar] Unit
 expand-aes256-dma base i =
   if ge-u32 i 60 then ()
@@ -1459,6 +1463,7 @@ ghash-x16-dma-eor3 base gy q =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 ghash-aad-loop-hw: I64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U128 -> [MVar] U128
 ghash-aad-loop-hw base h1l h1h h1x addr off len gy =
   if ge-u32 off len then gy
@@ -1529,6 +1534,7 @@ aes-enc14-hw s0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 rk13 rk14 =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 raw-load-partial-u128: I64 -> U32 -> U32 -> U128 -> [MVar] U128
 raw-load-partial-u128 addr i len acc =
   if ge-u32 i len then acc
@@ -1538,6 +1544,7 @@ raw-load-partial-u128 addr i len acc =
     raw-load-partial-u128 addr (wrapping-add-u32 i 1) len (bit-or-u128 acc shifted)
 
 #[no-alloc]
+#[diverges]
 raw-xor-partial-in-place: I64 -> U32 -> U32 -> U128 -> [MVar] Unit
 raw-xor-partial-in-place addr i len ks =
   if ge-u32 i len then ()
@@ -1549,6 +1556,7 @@ raw-xor-partial-in-place addr i len ks =
     raw-xor-partial-in-place addr (wrapping-add-u32 i 1) len (wrapping-shr-u128 ks 8)
 
 #[no-alloc]
+#[diverges]
 raw-zero-bytes: I64 -> U32 -> U32 -> [MVar] Unit
 raw-zero-bytes addr i len =
   if ge-u32 i len then ()
@@ -1646,6 +1654,7 @@ gcm-inc32-preserves-iv96 block = by bv_decide
 
 -- | Pure portable AES-128 / AES-256 block encryption (zero ISA prim dependencies).
 #[no-alloc]
+#[diverges]
 aes-enc10-portable-loop: I64 -> U32 -> U128 -> [MVar] U128
 aes-enc10-portable-loop base r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -1653,6 +1662,7 @@ aes-enc10-portable-loop base r st =
   else aes-enc10-portable-loop base (wrapping-add-u32 r 1) (aes-portable-round st rk)
 
 #[no-alloc]
+#[diverges]
 aes-enc14-portable-loop: I64 -> U32 -> U128 -> [MVar] U128
 aes-enc14-portable-loop base r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -1669,6 +1679,7 @@ aes-encrypt-block-portable-dma base suite block =
 
 -- | Absorb a raw DMA buffer `[addr .. addr + len)` into GHASH accumulator `y` (portable).
 #[no-alloc]
+#[diverges]
 ghash-dma-portable: U128 -> U128 -> I64 -> U32 -> U32 -> [MVar] U128
 ghash-dma-portable h y addr off len =
   if ge-u32 off len then y
@@ -1716,6 +1727,7 @@ ghash-length-block-ct-bits aad ct = by bv_decide
 
 -- | Pure portable in-place GCTR encryption/decryption over `[buf-addr .. buf-addr + len)`.
 #[no-alloc]
+#[diverges]
 gctr-dma-in-place-portable: I64 -> U8 -> U128 -> I64 -> U32 -> U32 -> [MVar] Unit
 gctr-dma-in-place-portable key-base suite ctr buf-addr off len =
   if ge-u32 off len then ()
@@ -1790,6 +1802,7 @@ aes-enc10-base-hw base s0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal128-tail-hw: I64 -> U128 -> I64 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal128-tail-hw base iv96-rk0 p rem ctr gy =
   if eq-u32 rem 0 then gy
@@ -2353,6 +2366,7 @@ gcm-stitch128-x16-hw iv96-rk0 base p ctr gy q =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal128-x16-loop-eor3: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal128-x16-loop-eor3 iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2394,6 +2408,7 @@ gcm-seal128-x16-run-eor3 base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open128-x16-loop-eor3: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open128-x16-loop-eor3 iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2440,6 +2455,7 @@ gcm-open128-x16-run-eor3 base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal128-x16-loop: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal128-x16-loop iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2480,6 +2496,7 @@ gcm-seal128-x16-run base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open128-tail-hw: I64 -> U128 -> I64 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open128-tail-hw base iv96-rk0 p rem ctr gy =
   if eq-u32 rem 0 then gy
@@ -2510,6 +2527,7 @@ gcm-open128-tail-hw base iv96-rk0 p rem ctr gy =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open128-x16-loop: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open128-x16-loop iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2574,6 +2592,7 @@ aes-enc14-base-hw base s0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal256-tail-hw: I64 -> U128 -> I64 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal256-tail-hw base iv96-rk0 p rem ctr gy =
   if eq-u32 rem 0 then gy
@@ -2852,6 +2871,7 @@ aes-ctr256-x8-block iv96-rk0 rk1 rk2 rk3 rk4 rk5 rk6 rk7 rk8 rk9 rk10 rk11 rk12 
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal256-x16-loop-eor3: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal256-x16-loop-eor3 iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2898,6 +2918,7 @@ gcm-seal256-x16-run-eor3 base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open256-x16-loop-eor3: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open256-x16-loop-eor3 iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2949,6 +2970,7 @@ gcm-open256-x16-run-eor3 base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-seal256-x16-loop: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-seal256-x16-loop iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -2994,6 +3016,7 @@ gcm-seal256-x16-run base iv96-rk0 buf-addr end128 gy0 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open256-tail-hw: I64 -> U128 -> I64 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open256-tail-hw base iv96-rk0 p rem ctr gy =
   if eq-u32 rem 0 then gy
@@ -3024,6 +3047,7 @@ gcm-open256-tail-hw base iv96-rk0 p rem ctr gy =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 gcm-open256-x16-loop: U128 -> I64 -> I64 -> U32 -> U32 -> U32 -> U128 -> [MVar] U128
 gcm-open256-x16-loop iv96-rk0 base buf-addr off end ctr gy =
   if ge-u32 off end then gy
@@ -3781,6 +3805,7 @@ chacha-qr-invertible s = by simp [chacha-half-qr2-inv, chacha-half-qr1-inv]
 -- | Pure GP U32 scalar ChaCha20 1-block rounds (zero fmov, zero NEON-GP bounce).
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 chacha1-gp-xor-rounds: U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] Unit
 chacha1-gp-xor-rounds rem base ctr p rem-len v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   if eq-u32 rem 0 then
@@ -3839,6 +3864,7 @@ chacha1-gp-xor-rounds rem base ctr p rem-len v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 chacha1-xor-tail-loop: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 chacha1-xor-tail-loop base p rem ctr =
   if eq-u32 rem 0 then ()
@@ -3962,6 +3988,7 @@ poly64-init-powers base rk =
 
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 chacha1-otk-gp-rounds: U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U128
 chacha1-otk-gp-rounds rem base v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   if eq-u32 rem 0 then
@@ -4135,6 +4162,7 @@ poly64-step4-pp pp q h0 h1 h2 =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 poly64-absorb-dma: I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 -> [MVar] PolyState
 poly64-absorb-dma base addr off len h0 h1 h2 =
   if ge-u32 off len then PolyState h0 h1 h2
@@ -4219,6 +4247,7 @@ chacha4-finalize-xor base ctr p v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v1
 
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 c8s-diag-b: U32 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> [MVar] PolyState
 c8s-diag-b rem prem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
@@ -4233,6 +4262,7 @@ c8s-diag-b rem prem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x
 
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 c8s-diag-a: U32 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> [MVar] PolyState
 c8s-diag-a rem prem base pp p q ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
   let e0 = simd-u32x4-add v0 v5 in let h3 = simd-u32x4-rotl (bit-xor-u128 v15 e0) 16 in let g2 = simd-u32x4-add v10 h3 in let f1 = simd-u32x4-rotl (bit-xor-u128 v5 g2) 12 in
@@ -4247,6 +4277,7 @@ c8s-diag-a rem prem base pp p q ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v
 
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 c8s-col-b: U32 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> [MVar] PolyState
 c8s-col-b rem prem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 =
   let a0 = simd-u32x4-add v0 v4 in let d0 = simd-u32x4-rotl (bit-xor-u128 v12 a0) 16 in let c0 = simd-u32x4-add v8 d0 in let b0 = simd-u32x4-rotl (bit-xor-u128 v4 c0) 12 in
@@ -4262,6 +4293,7 @@ c8s-col-b rem prem base pp p q ctr h0 h1 h2 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x1
 #[inline(always)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 c8s-col-a: U32 -> U32 -> I64 -> I64 -> I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> [MVar] PolyState
 c8s-col-a rem prem base pp p q ctr h0 h1 h2 v0 v1 v2 v3 v4 v5 v6 v7 v8 v9 v10 v11 v12 v13 v14 v15 y0 y1 y2 y3 y4 y5 y6 y7 y8 y9 y10 y11 y12 y13 y14 y15 =
   if eq-u32 rem 0 then
@@ -4313,6 +4345,7 @@ chacha8-xor-blk512 base p ctr =
 #[inline(never)]
 #[unroll(0)]
 #[no-alloc]
+#[diverges]
 chacha8-poly64-stitched-loop: I64 -> I64 -> I64 -> U32 -> U32 -> U64 -> U64 -> U64 -> [MVar] PolyState
 chacha8-poly64-stitched-loop base chacha-p poly-p rem512 ctr h0 h1 h2 =
   if eq-u32 rem512 0 then PolyState h0 h1 h2
@@ -4474,6 +4507,7 @@ tls-fast-record-seal-in-place key seq rec-addr plaintext-len inner-type =
 -- or `-1` on format/overflow error.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 unpad-inner-dma: I64 -> U32 -> [MVar] I64
 unpad-inner-dma body-addr idx =
   let b = raw-load-u8 (wrapping-add-i64 body-addr (u32-to-i64 idx)) in

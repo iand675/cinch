@@ -117,6 +117,7 @@ ht-put ht k v = hash-table-insert ht k v
 
 -- | Byte-wise tail copy helper (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -127,6 +128,7 @@ copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma dst src len =
   if ge-u32 len 8 then
@@ -137,6 +139,7 @@ copy-dma dst src len =
 
 -- | Lexicographically compare two raw DMA byte slices (`-1`, `0`, or `1`).
 #[no-alloc]
+#[diverges]
 cmp-bytes-loop: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] I32
 cmp-bytes-loop a a-len b b-len i min-len =
   if ge-u32 i min-len then
@@ -268,6 +271,7 @@ data LsmStorageOps (r: Region) = {
 
 }
 -- | Count decimal digits of a `U32`.
+#[diverges]
 dec-digits-u32: U32 -> Nat
 dec-digits-u32 n =
   if lt-u32 n 10 then 1
@@ -492,6 +496,7 @@ lsm-engine-init ops eng =
   wal-init-segment ops.lsm-disk-ops eng.lsm-wal
 
 -- | Close every open SSTable descriptor tracked in `vm` via `ops.lsm-close-sst`.
+#[diverges]
 close-all-manifest-fds: forall (r: Region). LsmStorageOps r -> VersionManifest -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Unit
 close-all-manifest-fds ops vm i n =
   if ge-u32 i n then ()
@@ -662,6 +667,7 @@ engine-runner eng =
 
 -- | Run automatic leveled compaction passes until all levels are below their
 -- configured triggers (L0 -> L1 and L1 -> L2).
+#[diverges]
 lsm-compact-auto: forall (r: Region). LsmStorageOps r -> LsmEngine -> [IO, IO r, MVar, Mut r] CompactionResult
 lsm-compact-auto ops eng =
   let st = eng.lsm-state-addr in
@@ -873,6 +879,7 @@ lookup-memtable-into mt key-addr key-len out-val-addr out-val-cap =
 -- | Search all SSTables at `level` in reverse manifest order (newest-to-oldest!)
 -- using ONLY `S3FifoPool` cache hits (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 lookup-level-cached-loop: LsmEngine -> VersionManifest -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> [MVar] LsmGetResult
 lookup-level-cached-loop eng vm target-lvl rem key-addr key-len out-val-addr out-val-cap =
   if eq-u32 rem 0 then LsmGetResult lsm-status-not-found 0 0 target-lvl 0
@@ -931,6 +938,7 @@ lsm-get-cached-raw eng key-addr key-len out-val-addr out-val-cap =
 -- | Search all SSTables at `level` in reverse manifest order (newest-to-oldest!),
 -- using `S3FifoPool` hits with zero heap allocations and transparently reading
 -- 4 KiB blocks via `ops` on buffer-pool misses.
+#[diverges]
 lookup-level-disk-loop: forall (r: Region). LsmStorageOps r -> LsmEngine -> VersionManifest -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> [IO, IO r, MVar, Mut r] LsmGetResult
 lookup-level-disk-loop ops eng vm target-lvl rem key-addr key-len out-val-addr out-val-cap =
   if eq-u32 rem 0 then LsmGetResult lsm-status-not-found 0 0 target-lvl 0
@@ -1014,6 +1022,7 @@ lsm-get ops eng key =
 
 -- | Open `SstTableIter`s for every SSTable overlapping `[start-key, end-key]`,
 -- seeking each to `start-key`.
+#[diverges]
 open-scan-sst-iters: forall (r: Region). WalDiskOps r -> VersionManifest -> I64 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] U32
 open-scan-sst-iters ops vm start-addr start-len end-addr end-len iters-arr i n count =
   if ge-u32 i n || ge-u32 count 64 then count
@@ -1031,6 +1040,7 @@ open-scan-sst-iters ops vm start-addr start-len end-addr end-len iters-arr i n c
       open-scan-sst-iters ops vm start-addr start-len end-addr end-len iters-arr (wrapping-add-u32 i 1) n count
 
 -- | Destroy all `n` temporary `SstTableIter`s opened for a range scan.
+#[diverges]
 close-scan-sst-iters: I64 -> U32 -> U32 -> [IO, MVar] Unit
 close-scan-sst-iters iters-arr i n =
   if ge-u32 i n then ()
@@ -1052,6 +1062,7 @@ is-better-entry ka kla sa kb klb sb =
 
 -- | Find the best (smallest `(key ASC, seq DESC)`) among `sst-iters[0..n-1]`.
 #[no-alloc]
+#[diverges]
 pick-best-sst-iter: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 pick-best-sst-iter iters-arr i n best =
   if ge-u32 i n then best
@@ -1067,6 +1078,7 @@ pick-best-sst-iter iters-arr i n best =
 
 -- | Check whether any SSTable scan iterator encountered a CRC32C error.
 #[no-alloc]
+#[diverges]
 any-scan-corrupt: I64 -> U32 -> U32 -> [MVar] Bool
 any-scan-corrupt iters-arr i n =
   if ge-u32 i n then na-false
@@ -1077,6 +1089,7 @@ any-scan-corrupt iters-arr i n =
 
 -- | Multi-source K-way merge loop for `lsm-range-scan-raw` across Active
 -- MemTable + Immutable MemTable + `n-sst` overlapping SSTables.
+#[diverges]
 range-scan-loop: forall (r: Region). WalDiskOps r -> I64 -> U32 -> I64 -> U32 -> LsmMemIter -> LsmMemIter -> (I64 -> U32 -> I64 -> U32 -> U64 -> [IO, IO r, MVar, Mut r] Bool) -> [IO, IO r, MVar, Mut r] U32
 range-scan-loop ops sc n-sst end-addr end-len act-it imm-it on-kv =
   let iters-arr = wrapping-add-i64 sc 64 in

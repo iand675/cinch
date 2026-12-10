@@ -138,6 +138,7 @@ arraylist-replicate count x =
   let filled = fill-replicate s 0 cap x in
   MkArrayList s 0 cap cap
 
+#[diverges]
 fill-replicate: forall a. Array a -> U64 -> U64 -> a -> Unit
 fill-replicate s i n x =
   if lt-u64 i n then
@@ -152,6 +153,7 @@ arraylist-tabulate count f =
   let filled = fill-tabulate s 0 cap f in
   MkArrayList s 0 cap cap
 
+#[diverges]
 fill-tabulate: forall a. Array a -> U64 -> U64 -> (U64 -> a) -> Unit
 fill-tabulate s i n f =
   if lt-u64 i n then
@@ -182,6 +184,7 @@ arraylist-to-list: forall a. ArrayList a -> List a
 arraylist-to-list xs = case xs of
   MkArrayList store off len _ -> read-to-list store off len Nil
 
+#[diverges]
 read-to-list: forall a. Array a -> U64 -> U64 -> List a -> List a
 read-to-list store off n acc =
   if eq-u64 n 0 then acc
@@ -196,6 +199,7 @@ arraylist-from-array a =
   let filled = copy-from-array s a 0 count in
   MkArrayList s 0 count count
 
+#[diverges]
 copy-from-array: forall a. Array a -> Array a -> U64 -> U64 -> Unit
 copy-from-array s a i n =
   if lt-u64 i n then
@@ -444,6 +448,7 @@ arraylist-reverse xs = case xs of
       let u = reverse-slots s 0 (dec len) in
       MkArrayList s 0 len (slots-len s)
 
+#[diverges]
 reverse-slots: forall a. Array a -> U64 -> U64 -> Unit
 reverse-slots s lo hi =
   if lt-u64 lo hi then
@@ -461,6 +466,7 @@ arraylist-map f xs = case xs of
     let u = map-slots f store off out 0 len in
     MkArrayList out 0 len len
 
+#[diverges]
 map-slots: forall a b. (a -> b) -> Array a -> U64 -> Array b -> U64 -> U64 -> Unit
 map-slots f src off dst i n =
   if lt-u64 i n then
@@ -478,6 +484,7 @@ arraylist-map-in-place f xs = case xs of
     let u = map-inplace-loop f s 0 len in
     MkArrayList s 0 len (slots-len s)
 
+#[diverges]
 map-inplace-loop: forall a. (a -> a) -> Array a -> U64 -> U64 -> Unit
 map-inplace-loop f s i n =
   if lt-u64 i n then
@@ -495,6 +502,7 @@ arraylist-filter pred xs = case xs of
     let kept = filter-compact pred s 0 0 len in
     MkArrayList s 0 kept (slots-len s)
 
+#[diverges]
 filter-compact: forall a. (a -> Bool) -> Array a -> U64 -> U64 -> U64 -> U64
 filter-compact pred s read-i write-i n =
   if lt-u64 read-i n then
@@ -510,7 +518,8 @@ arraylist-foldl: forall a b. (b -> a -> b) -> b -> ArrayList a -> b
 arraylist-foldl f acc xs = case xs of
   MkArrayList store off len _ -> foldl-loop f acc store off 0 len
 
-foldl-loop: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> U64 -> b
+#[diverges]
+foldl-loop: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> U64 -> b
 foldl-loop f acc store off i n =
   if lt-u64 i n then
     foldl-loop f (f acc (slots-read store (wrapping-add-u64 off i))) store off (inc i) n
@@ -520,7 +529,8 @@ arraylist-foldr: forall a b. (a -> b -> b) -> b -> ArrayList a -> b
 arraylist-foldr f acc xs = case xs of
   MkArrayList store off len _ -> foldr-loop f acc store off len
 
-foldr-loop: forall a b. (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
+#[diverges]
+foldr-loop: forall a b. (Nonempty b) => (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
 foldr-loop f acc store off n =
   if eq-u64 n 0 then acc
   else
@@ -535,6 +545,7 @@ arraylist-zip-with f xs ys = case (xs, ys) of
     let u = zip-loop f sx ox sy oy out 0 n in
     MkArrayList out 0 n n
 
+#[diverges]
 zip-loop: forall a b c. (a -> b -> c) -> Array a -> U64 -> Array b -> U64 -> Array c -> U64 -> U64 -> Unit
 zip-loop f sx ox sy oy out i n =
   if lt-u64 i n then
@@ -560,7 +571,7 @@ arraylist-with-mut xs body = case xs of
     let u1 = slots-write m 0 len in
     let c = slots-new 1 in
     let u2 = slots-write c 0 unique in
-    let done = prim-run-mut (\z -> body (MkVec m c)) in
+    let done = prim-run-mut (body (MkVec m c)) in
     let final-len = slots-read m 0 in
     let final-store = slots-take c 0 in
     let final-cap = slots-len final-store in
@@ -577,7 +588,7 @@ arraylist-with-mut-result xs body = case xs of
     let u1 = slots-write m 0 len in
     let c = slots-new 1 in
     let u2 = slots-write c 0 unique in
-    let res = prim-run-mut (\z -> body (MkVec m c)) in
+    let res = prim-run-mut (body (MkVec m c)) in
     let final-len = slots-read m 0 in
     let final-store = slots-take c 0 in
     let final-cap = slots-len final-store in
@@ -594,6 +605,7 @@ arraylist-sort-by cmp xs = arraylist-with-mut xs (vec-sort-by cmp)
 -- Standard instances
 -- ------------------------------------------------------------------
 
+#[diverges]
 eq-range: forall a. (e: Eq a) => Array a -> U64 -> Array a -> U64 -> U64 -> U64 -> Bool
 eq-range sa oa sb ob i n =
   if lt-u64 i n then
@@ -602,6 +614,7 @@ eq-range sa oa sb ob i n =
     else False
   else True
 
+#[diverges]
 cmp-range: forall a. (o: Ord a) => Array a -> U64 -> U64 -> Array a -> U64 -> U64 -> U64 -> Ordering
 cmp-range sa oa la sb ob lb i =
   if lt-u64 i la && lt-u64 i lb then

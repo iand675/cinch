@@ -217,6 +217,7 @@ read-span b p k =
 
 -- Bytes from the cursor through the next LF, inclusive; the whole
 -- remainder when no LF follows (the last line has no terminator).
+#[diverges]
 line-span: Bytes -> U64 -> U64
 line-span b p = case checked-u64-to-i64 p of
   Some pi ->

@@ -95,6 +95,7 @@ trim-start buf pos end =
   else pos
 
 -- | Find one past the last non-whitespace byte offset in `[start, end)`.
+#[diverges]
 trim-end: Bytes -> I64 -> I64 -> I64
 trim-end buf start end =
   if start < end && end <= bytes-len-i64 buf then
@@ -156,6 +157,7 @@ read-io-error path reason =
 -- ---------------------------------------------------------------------------
 
 -- | Read up to `limit` 4096-byte chunks from an open descriptor until EOF.
+#[diverges]
 read-fd-chunks: forall r. I64 -> U64 -> List Bytes -> I64 -> [IO r] Result SysError Bytes
 read-fd-chunks fd limit chunks total =
   if eq-u64 limit 0 then Ok (concat-chunks (reverse chunks) total)
@@ -238,6 +240,7 @@ env-entry-matches buf pos end key =
   else False
 
 -- | Compare `klen` bytes of `buf` starting at `pos` against `key` starting at `0`.
+#[diverges]
 env-bytes-eq: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 env-bytes-eq buf pos key idx klen =
   if ge-i64 idx klen then True
@@ -256,6 +259,7 @@ lookup-environ-bytes buf key =
   lookup-environ-scan buf 0 (bytes-len-i64 buf) key-bytes
 
 -- | Scan NUL-terminated entries in an environ buffer for a matching key prefix.
+#[diverges]
 lookup-environ-scan: Bytes -> I64 -> I64 -> Bytes -> Option String
 lookup-environ-scan buf pos total key-bytes =
   if lt-i64 pos 0 || ge-i64 pos total then None
@@ -309,6 +313,7 @@ synthesize-from-proc-environ uid gid =
 -- ---------------------------------------------------------------------------
 
 -- | Drain up to `limit` chunks from a child process's stdout pipe.
+#[diverges]
 read-child-chunks: forall r. Child -> U64 -> List Bytes -> I64 -> [IO r] Option Bytes
 read-child-chunks child limit chunks total =
   if eq-u64 limit 0 then Some (concat-chunks (reverse chunks) total)

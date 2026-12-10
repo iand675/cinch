@@ -422,6 +422,7 @@ is-digit-byte: U8 -> Bool
 is-digit-byte b = ge-u8 b 48 && le-u8 b 57
 
 -- | Check whether `buf[pos .. pos + len(pat))` equals `pat` byte-for-byte.
+#[diverges]
 match-bytes-at: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Bool
 match-bytes-at buf pos end pat pi plen =
   if ge-i64 pi plen then True
@@ -448,6 +449,7 @@ contains-bytes-range buf pos end pat =
     let lim = wrapping-sub-i64 end plen in
     contains-bytes-loop buf pos lim end pat plen first
 
+#[diverges]
 contains-bytes-loop: Bytes -> I64 -> I64 -> I64 -> Bytes -> I64 -> U8 -> Bool
 contains-bytes-loop buf pos lim end pat plen first =
   if gt-i64 pos lim then False
@@ -505,6 +507,7 @@ strip-leading-underscore s =
 
 -- | Find the earliest occurrence of specialization/multiversion suffix markers in a symbol name.
 -- When `strip-mv` is True, strips `$`, `#`, `.sp`, `.shared`; when False, strips only `.sp`, `.shared`.
+#[diverges]
 find-suffix-cut: Bytes -> I64 -> I64 -> Bool -> I64
 find-suffix-cut b pos n strip-mv =
   if ge-i64 pos n then n
@@ -681,6 +684,7 @@ make-ir-needles =
     (string-to-bytes "shufflevector")
 
 -- | Scan forward to the next newline byte (or `end`).
+#[diverges]
 skip-to-eol: Bytes -> I64 -> I64 -> I64
 skip-to-eol buf pos end =
   if ge-i64 pos end then end
@@ -688,6 +692,7 @@ skip-to-eol buf pos end =
   else skip-to-eol buf (wrapping-add-i64 pos 1) end
 
 -- | Find byte `needle` in `[pos .. end)`, returning `-1` if absent.
+#[diverges]
 find-byte-range: Bytes -> I64 -> I64 -> U8 -> I64
 find-byte-range buf pos end needle =
   if ge-i64 pos end then -1
@@ -713,6 +718,7 @@ parse-define-name buf pos line-end =
       else Some (slice-bytes-to-string buf after-at open-p)
 
 -- | Find the closing `}` at column 0 (`\n}`) ending an LLVM IR function definition.
+#[diverges]
 find-body-end: Bytes -> I64 -> I64 -> I64
 find-body-end buf pos end =
   if ge-i64 pos end then end
@@ -723,6 +729,7 @@ find-body-end buf pos end =
     else find-body-end buf (wrapping-add-i64 eol 1) end
 
 -- | Scan an entire `.ll` buffer in one linear pass and collect all `(name, body-start, body-end)` spans.
+#[diverges]
 parse-ir-defs-loop: Bytes -> I64 -> I64 -> Bytes -> List IrDefSpan -> List IrDefSpan
 parse-ir-defs-loop buf pos end def-pat acc =
   if ge-i64 pos end then reverse acc
@@ -769,6 +776,7 @@ data BodyCounts
   | BodyCounts: U64 -> U64 -> U64 -> U64 -> BodyCounts
 
 -- | Single-pass unboxed `I64` scanner for allocs, atomic RC ops, indirect applies, and `.shared` calls.
+#[diverges]
 scan-hot-body: Bytes -> I64 -> I64 -> I64 -> IrNeedles -> U64 -> U64 -> U64 -> U64 -> BodyCounts
 scan-hot-body buf start pos end nd allocs atomics applies shared-calls =
   if ge-i64 pos end then BodyCounts allocs atomics applies shared-calls
@@ -811,6 +819,7 @@ scan-hot-body buf start pos end nd allocs atomics applies shared-calls =
           scan-hot-body buf start (wrapping-add-i64 pos 1) end nd allocs atomics applies shared-calls
 
 -- | Check whether `[start .. end)` contains a native LLVM vector type `<N x iM>` (e.g. `<16 x i8>`).
+#[diverges]
 has-llvm-vector-type: Bytes -> I64 -> I64 -> Bool
 has-llvm-vector-type buf pos end =
   if ge-i64 pos end then False
@@ -830,12 +839,14 @@ has-llvm-vector-type buf pos end =
     else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
   else has-llvm-vector-type buf (wrapping-add-i64 pos 1) end
 
+#[diverges]
 skip-digits: Bytes -> I64 -> I64 -> I64
 skip-digits buf pos end =
   if lt-i64 pos end && is-digit-byte (byte-at buf pos) then
     skip-digits buf (wrapping-add-i64 pos 1) end
   else pos
 
+#[diverges]
 skip-spaces: Bytes -> I64 -> I64 -> I64
 skip-spaces buf pos end =
   if lt-i64 pos end && eq-u8 (byte-at buf pos) 32 then
@@ -849,6 +860,7 @@ body-has-asm-token buf start end pat =
   if lt-i64 (wrapping-sub-i64 end start) plen then False
   else body-has-asm-token-loop buf start start (wrapping-sub-i64 end plen) end pat (byte-at pat 0)
 
+#[diverges]
 body-has-asm-token-loop: Bytes -> I64 -> I64 -> I64 -> I64 -> Bytes -> U8 -> Bool
 body-has-asm-token-loop buf start pos lim end pat first =
   if gt-i64 pos lim then False
@@ -1184,6 +1196,7 @@ audit-arm64-code buf off len =
     let end = wrapping-u64-to-i64 (wrapping-add-u64 off actual) in
     audit-arm64-loop buf start end 0 0 0 0 actual
 
+#[diverges]
 audit-arm64-loop: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> CodeSpillStats
 audit-arm64-loop buf pos end vec gp fp bl total-len =
   if gt-i64 (wrapping-add-i64 pos 4) end then CodeSpillStats vec gp fp bl total-len
@@ -1254,6 +1267,7 @@ decode-x86-modrm buf mpos end rex-b =
 data X86Prefixes
   | X86Prefixes: I64 -> Bool -> Bool -> Bool -> U64 -> X86Prefixes
 
+#[diverges]
 consume-x86-prefixes: Bytes -> I64 -> I64 -> Bool -> Bool -> Bool -> U64 -> X86Prefixes
 consume-x86-prefixes buf pos end h66 hf2 hf3 cnt =
   if ge-i64 pos end || ge-u64 cnt 8 then X86Prefixes pos h66 hf2 hf3 cnt
@@ -1292,6 +1306,7 @@ audit-x86_64-code buf off len =
     let end = wrapping-u64-to-i64 (wrapping-add-u64 off actual) in
     audit-x86-loop buf start end 0 0 0 0 actual
 
+#[diverges]
 audit-x86-loop: Bytes -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> CodeSpillStats
 audit-x86-loop buf pos end vec gp fp bl total-len =
   if ge-i64 pos end then CodeSpillStats vec gp fp bl total-len
@@ -1482,6 +1497,7 @@ merge-syms xs ys acc = case xs of
         merge-syms xs yr (Cons y acc)
 
 -- | O(N log N) merge sort of executable text symbols by ascending virtual address.
+#[diverges]
 sort-text-syms: List TextSym -> List TextSym
 sort-text-syms xs = case xs of
   Nil -> Nil

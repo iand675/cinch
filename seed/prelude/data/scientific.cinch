@@ -73,6 +73,7 @@ normalize-scientific s = case s of
     if eq-i64 (int-cmp c 0) 0 then Scientific 0 0
     else normalize-loop c e
 
+#[diverges]
 normalize-loop: Int -> I64 -> Scientific
 normalize-loop c e =
   if eq-i64 (int-cmp (int-rem c 10) 0) 0 then
@@ -139,6 +140,7 @@ int-digit-count n =
   if lt-i64 (int-cmp n 0) 0 then int-digit-count-pos (int-neg n) 1
   else int-digit-count-pos n 1
 
+#[diverges]
 int-digit-count-pos: Int -> Nat -> Nat
 int-digit-count-pos n acc =
   if ge-i64 (int-cmp n 10) 0 then int-digit-count-pos (int-div n 10) (acc + 1)
@@ -491,6 +493,7 @@ push-slice-bytes src start end b =
     push-slice-loop src start end b
   else b
 
+#[diverges]
 push-slice-loop: Bytes -> Nat -> Nat -> BytesBuilder %1 -> BytesBuilder
 push-slice-loop src i end b =
   if i < end && i < bytes-len src then

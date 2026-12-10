@@ -271,6 +271,7 @@ unicode-category-keys-a index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-category-names-from: U64 -> List String -> List String
 unicode-category-names-from count out = if gt-u64 count 0 && le-u64 count 38 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-category-key (wrapping-u64-to-u32 index) in
@@ -1364,6 +1365,7 @@ unicode-script-keys-c index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-script-names-from: U64 -> List String -> List String
 unicode-script-names-from count out = if gt-u64 count 0 && le-u64 count 174 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-script-key (wrapping-u64-to-u32 index) in
@@ -1633,6 +1635,7 @@ unicode-property-keys-a index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-property-names-from: U64 -> List String -> List String
 unicode-property-names-from count out = if gt-u64 count 0 && le-u64 count 39 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-property-key (wrapping-u64-to-u32 index) in
@@ -1704,6 +1707,7 @@ unicode-fold-category-keys-a index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-fold-category-names-from: U64 -> List String -> List String
 unicode-fold-category-names-from count out = if gt-u64 count 0 && le-u64 count 6 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-fold-category-key (wrapping-u64-to-u32 index) in
@@ -1757,6 +1761,7 @@ unicode-fold-script-keys-a index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-fold-script-names-from: U64 -> List String -> List String
 unicode-fold-script-names-from count out = if gt-u64 count 0 && le-u64 count 3 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-fold-script-key (wrapping-u64-to-u32 index) in
@@ -3392,6 +3397,7 @@ unicode-table-keys-e index = case index of
   other -> ""
 
 -- | Collect the catalog keys in sorted order with bounded traversal stack.
+#[diverges]
 unicode-table-names-from: U64 -> List String -> List String
 unicode-table-names-from count out = if gt-u64 count 0 && le-u64 count 262 then
   let index = wrapping-sub-u64 count 1 in let key = unicode-table-key (wrapping-u64-to-u32 index) in

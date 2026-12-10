@@ -367,6 +367,7 @@ append-characters tree value = case tree of
       Building mode (Cons (Open name attrs ns text (extend-text children value) fostered flags) rest) nodes formatting skip
 
 -- | Close the top frame, adding it and any fostered siblings to its parent.
+#[diverges]
 close-top: Tree -> Tree
 close-top tree = case tree of
   Building mode stack nodes active skip -> case stack of
@@ -413,6 +414,7 @@ add-head-children siblings late = case siblings of
   TextRun latest parts rest -> TextRun latest parts (add-head-children rest late)
 
 -- | Join a finite sibling list to a second list in document order.
+#[diverges]
 join-siblings: HtmlNode -> HtmlNode -> HtmlNode
 join-siblings first tail = case first of
   HtmlNodesEnd -> tail
@@ -431,6 +433,7 @@ on-stack stack name = case stack of
   Cons (Open key _ _ _ _ _ _) rest -> name == key || on-stack rest name
 
 -- | Close through the named frame, including it.
+#[diverges]
 pop-through: Tree -> String -> Tree
 pop-through tree name = case tree of
   Building _ stack _ _ _ -> case stack of
@@ -440,6 +443,7 @@ pop-through tree name = case tree of
       if name == key then after else pop-through after name
 
 -- | Close an HTML container even when a foreign node has the same local name.
+#[diverges]
 pop-through-html: Tree -> String -> Tree
 pop-through-html tree name = case tree-stack tree of
   Nil -> tree
@@ -448,6 +452,7 @@ pop-through-html tree name = case tree-stack tree of
     if name == key && ns == "" then after else pop-through-html after name
 
 -- | Leave the named frame open and close any intervening frames.
+#[diverges]
 pop-back: Tree -> List String -> Tree
 pop-back tree names = case tree of
   Building _ stack _ _ _ -> case stack of
@@ -658,6 +663,7 @@ close-formatting: Tree -> String -> Tree
 close-formatting tree name = adopt-formatting tree name 0
 
 -- | Follow Wireform's bounded adoption agency loop, including a detached last entry.
+#[diverges]
 adopt-formatting: Tree -> String -> U8 -> Tree
 adopt-formatting tree name round =
   if eq-u8 round 8 then tree
@@ -796,6 +802,7 @@ close-list-item tree name = case tree of
     else tree
 
 -- | Implied closures for list, paragraph, option and ruby annotation elements.
+#[diverges]
 implied-end-tags: Tree -> String -> Tree
 implied-end-tags tree except = case tree of
   Building _ stack _ _ _ ->
@@ -836,6 +843,7 @@ table-tag: String -> Bool
 table-tag tag = tag == "table" || tag == "tr" || cell-tag tag || row-group tag || tag == "caption" || tag == "col" || tag == "colgroup"
 
 -- | Close the current cell, row, and section, if present.
+#[diverges]
 table-close-section: Tree -> Tree
 table-close-section tree = case tree of
   Building _ stack _ _ _ -> case table-context stack of
@@ -949,6 +957,7 @@ foreign-breakout tag attrs =
   (tag == "font" && some-item (\entry -> case entry of (key, _) -> member key ["color", "face", "size"]) attrs)
 
 -- | Pop back to HTML or a foreign integration point.
+#[diverges]
 leave-foreign: Tree -> String -> Tree
 leave-foreign tree tag = case tree of
   Building _ stack _ _ _ ->
@@ -969,6 +978,7 @@ open-body-tag tree name attrs self = case tree of
       push state name attrs element-ns
 
 -- | Dispatch an HTML start tag in the body or template contents.
+#[diverges]
 body-start: Tree -> String -> List (String, String) -> Bool -> Tree
 body-start tree tag attrs self = case tree of
   Building _ stack _ _ _ ->
@@ -1004,6 +1014,7 @@ body-start tree tag attrs self = case tree of
       else ordinary-start tree stack tag attrs self
 
 -- | In table insertion mode the form stays attached but leaves the open-element stack.
+#[diverges]
 form-start: Tree -> List Frame -> List (String, String) -> Tree
 form-start tree stack attrs =
   let context = table-context stack in
@@ -1068,6 +1079,7 @@ retire-anchor stack = case stack of
       else Cons frame (retire-anchor rest)
 
 -- | Dispatch template contents using the persistent insertion-mode stack.
+#[diverges]
 template-start: Tree -> List Frame -> String -> List (String, String) -> Bool -> U8 -> Tree
 template-start tree stack tag attrs self mode =
   if head-tag tag then open-body-tag tree tag attrs self
@@ -1158,6 +1170,7 @@ frameset-element name attrs kids =
   frameset-name name attrs ns && (if ns == "" then frameset-node kids else frameset-foreign-children kids)
 
 -- | The foreign text flag already accounts for character data in these children.
+#[diverges]
 frameset-foreign-children: HtmlNode -> Bool
 frameset-foreign-children node = case node of
   HtmlElement name attrs children rest -> frameset-element name attrs children && frameset-foreign-children rest
@@ -1165,6 +1178,7 @@ frameset-foreign-children node = case node of
   _ -> frameset-foreign-children (html-next node)
 
 -- | Check a completed node stored in the pending body.
+#[diverges]
 frameset-node: HtmlNode -> Bool
 frameset-node node = case node of
   HtmlElement name attrs children next -> frameset-element name attrs children && frameset-node next
@@ -1204,6 +1218,7 @@ select-start tree tag attrs self = case tree of
     else open-body-tag (reconstruct tree) tag attrs self
 
 -- | Implied end tags close intervening elements within their scope.
+#[diverges]
 body-end: Tree -> String -> Tree
 body-end tree tag = case tree of
   Building _ stack _ _ _ ->
@@ -1338,6 +1353,7 @@ leading-nonspace b i end =
   then leading-nonspace b (wrapping-add-i64 i 1) end else i
 
 -- | Preserve every whitespace run while ignoring other frameset text.
+#[diverges]
 frameset-text: Bytes -> I64 -> I64 -> Tree -> Tree
 frameset-text b i end tree =
   if i >= end then tree else
@@ -1366,6 +1382,7 @@ append-foreign-characters tree text white = case tree of
     append-characters ready text
 
 -- | Route text around tables and coalesce ordinary character tokens.
+#[diverges]
 body-text: Tree -> String -> Bool -> Tree
 body-text tree text white = case tree of
   Building _ stack _ _ _ ->
@@ -1392,6 +1409,7 @@ append-raw-characters tree value = case tree of
     _ -> append-characters tree value
 
 -- | Process a character run in the current insertion mode.
+#[diverges]
 characters: Tree -> String -> Bool -> Tree
 characters tree value white = case tree of
   Building mode stack _ _ _ ->
@@ -1466,6 +1484,7 @@ trailing-comment stack parent node = case stack of
     else Cons (Open name attrs ns mode kids nearby flags) (trailing-comment rest parent node)
 
 -- | Dispatch a start tag through the document insertion modes.
+#[diverges]
 start: Tree -> String -> List (String, String) -> Bool -> Tree
 start tree tag attrs self = case tree of
   Building mode stack _ _ _ -> case mode of
@@ -1529,6 +1548,7 @@ after-frameset-start tree tag attrs self =
   else if tag == "noframes" then open-body-tag tree tag attrs self else tree
 
 -- | Dispatch an end tag through the document insertion modes.
+#[diverges]
 end-tag: Tree -> String -> Tree
 end-tag tree tag = case tree of
   Building mode stack _ _ _ ->
@@ -1593,12 +1613,14 @@ insert-token b tree token = case tree of
       HtmlEnd -> tree
 
 -- | Tokenize and insert in one pass without allocating a token list.
+#[diverges]
 parse-from: Bytes -> I64 -> Tree -> Tree
 parse-from b at tree = case html-token b at (top-mode tree) of
   (HtmlEnd, _) -> tree
   (token, after) -> if at < after then parse-from b after (insert-token b tree token) else tree
 
 -- | Insert missing document elements at EOF.
+#[diverges]
 complete-document: Tree -> Tree
 complete-document tree = case tree of
   Building mode stack _ _ _ -> case mode of
@@ -1613,6 +1635,7 @@ complete-document tree = case tree of
     _ -> tree
 
 -- | Close all open frames and return the resulting top-level spine.
+#[diverges]
 finish: Tree -> HtmlNode
 finish tree = case tree of
   Building _ stack nodes _ _ -> case stack of
@@ -1634,6 +1657,7 @@ html-parse-nodes source =
       if ne-u8 (bit-and-u8 flags 8) 0 then populate-selected nodes else nodes
 
 -- | Find a select's first explicitly selected option or its first option in tree order.
+#[diverges]
 find-option: HtmlNode -> Bool -> Option HtmlNode
 find-option nodes explicit = case nodes of
   HtmlNodesEnd -> None
@@ -1648,6 +1672,7 @@ find-option nodes explicit = case nodes of
   _ -> find-option (html-next nodes) explicit
 
 -- | Test for a selectedcontent descendant before copying select children.
+#[diverges]
 contains-selected-content: HtmlNode -> Bool
 contains-selected-content nodes = case nodes of
   HtmlElement name _ children rest ->
@@ -1656,6 +1681,7 @@ contains-selected-content nodes = case nodes of
   _ -> contains-selected-content (html-next nodes)
 
 -- | Replace each selectedcontent subtree with the chosen option's children.
+#[diverges]
 fill-selected-content: HtmlNode -> HtmlNode -> HtmlNode
 fill-selected-content nodes selected = case nodes of
   HtmlNodesEnd -> nodes
@@ -1665,6 +1691,7 @@ fill-selected-content nodes selected = case nodes of
   _ -> link nodes (fill-selected-content (html-next nodes) selected)
 
 -- | Populate nested selects before visiting a select's own selectedcontent elements.
+#[diverges]
 populate-selected: HtmlNode -> HtmlNode
 populate-selected nodes = case nodes of
   HtmlNodesEnd -> nodes
@@ -1682,6 +1709,7 @@ populate-selected nodes = case nodes of
   _ -> link nodes (populate-selected (html-next nodes))
 
 -- | Select the optional doctype from the document's top-level nodes.
+#[diverges]
 find-doctype: HtmlNode -> Option HtmlDoctype
 find-doctype node = case node of
   HtmlDoctypeNode name public system _ -> Some (Doctype (Some name) public system)
@@ -1689,6 +1717,7 @@ find-doctype node = case node of
   _ -> find-doctype (html-next node)
 
 -- | Select and detach the first HTML element.
+#[diverges]
 find-root: HtmlNode -> HtmlNode
 find-root nodes = case nodes of
   HtmlElement "html" attrs children _ -> HtmlElement "html" attrs children HtmlNodesEnd
@@ -1701,6 +1730,7 @@ html-parse source =
   let nodes = finish (parse-document-tree source) in Document (find-doctype nodes) (find-root nodes)
 
 -- | The synthetic fragment root is excluded from the result.
+#[diverges]
 fragment-result: Tree -> HtmlNode
 fragment-result tree = case tree of
   Building _ stack _ _ _ -> case stack of
@@ -1738,6 +1768,7 @@ collect-text node builder = case node of
   _ -> builder
 
 -- | Collect a child spine in document order.
+#[diverges]
 collect-children: HtmlNode -> StringBuilder %1 -> StringBuilder
 collect-children node builder = case node of
   HtmlNodesEnd -> builder
@@ -1756,6 +1787,7 @@ write-entity builder c =
   else bb-push-u16-le (bb-push-u32-le builder 0x6f757126) 0x3b74 -- &quot;
 
 -- | Search for the first escapable byte in a checked source interval.
+#[diverges]
 escape-tail: Bytes -> I64 -> Bool -> I64
 escape-tail b i attribute =
   if 0 <= i && i < bytes-len-i64 b then
@@ -1765,6 +1797,7 @@ escape-tail b i attribute =
   else i
 
 -- | The serializer's SIMD scan for characters requiring entity escaping.
+#[diverges]
 escape-scan: Bytes -> I64 -> Bool -> I64
 escape-scan b i attribute =
   let len = bytes-len-i64 b in
@@ -1784,6 +1817,7 @@ escape-scan b i attribute =
   else escape-tail b i attribute
 
 -- | Bulk-copy clean bytes and emit entities for the intervening bytes.
+#[diverges]
 write-escaped: Bytes -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 write-escaped b i attribute builder =
   let stop = escape-scan b i attribute in
@@ -1839,6 +1873,7 @@ write-element name attrs children builder =
     bb-push-u8 (bb-push-bytes (bb-push-u16-le body 12092) raw) 62
 
 -- | Emit all elements in a child spine.
+#[diverges]
 write-children: HtmlNode -> BytesBuilder %1 -> BytesBuilder
 write-children nodes builder = case nodes of
   HtmlNodesEnd -> builder

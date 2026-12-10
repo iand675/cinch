@@ -483,6 +483,7 @@ blocks-from-arm words input offset =
   else words
 
 -- | Fully unrolled 64-round ARMv8 SHA-256 multi-block loop with hoisted I64 bounds and zero Nat boxing.
+#[diverges]
 sha256-arm-loop: (lim16-n + 16 <= bytes-len input) => (input: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> Sha256Words
 sha256-arm-loop input lim16-n lim16 pos h0 h1 = with (add = WrappingAddI64) in
   let
@@ -597,6 +598,7 @@ blocks-from-shani words input offset =
   else words
 
 -- | Fully unrolled 64-round x86_64 SHA-NI multi-block loop (`s0 = [f,e,b,a]`, `s1 = [h,g,d,c]`).
+#[diverges]
 sha256-shani-loop: (lim16-n + 16 <= bytes-len input) => (input: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> Sha256Words
 sha256-shani-loop input lim16-n lim16 pos h0 h1 = with (add = WrappingAddI64) in
   let
@@ -719,6 +721,7 @@ blocks-loop input offset len h0 h1 h2 h3 h4 h5 h6 h7 =
   else ShaWords (pack-pair h0 h1) (pack-pair h2 h3) (pack-pair h4 h5) (pack-pair h6 h7)
 
 -- | Inner four-round compression loop over the sliding SIMD schedule window, returning to blocks-loop.
+#[diverges]
 sha256-rounds: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U128 -> U128 -> U128 -> U128 -> Sha256Words
 sha256-rounds input next-off len r h0 h1 h2 h3 h4 h5 h6 h7 a b c d e f g h g0 g1 g2 g3 =
   with (add = WrappingAddU32) in

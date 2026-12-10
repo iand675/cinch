@@ -32,6 +32,7 @@ adler32-update: U32 -> Bytes -> U32
 adler32-update previous input = segments input 0 previous
 
 -- | Normalize after at most 5552 bytes, bounding ordinary accumulator growth.
+#[diverges]
 segments: Bytes -> I64 -> U32 -> U32
 segments input start previous = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   let n = bytes-len-i64 input in
@@ -46,6 +47,7 @@ segments input start previous = with (add = WrappingAddI64) in with (sub = Wrapp
 
 -- | Advance complete 16-byte blocks and exact tail bytes within one bounded segment.
 -- The weighted sum includes sixteen copies of the preceding low accumulator.
+#[diverges]
 accumulate: Bytes -> I64 -> I64 -> U32 -> U32 -> (U32, U32)
 accumulate input i end low high =
   let n = bytes-len-i64 input in
@@ -71,6 +73,7 @@ accumulate input i end low high =
   else accumulate-tail input i end low high
 
 -- | Finish remaining bytes after the final complete 16-byte block within one segment.
+#[diverges]
 accumulate-tail: Bytes -> I64 -> I64 -> U32 -> U32 -> (U32, U32)
 accumulate-tail input i end low high = with (add = WrappingAddI64) in with (add = WrappingAddU32) in
   if 0 <= i && i < end && i < bytes-len-i64 input then

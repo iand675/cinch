@@ -671,8 +671,8 @@ select-recv-any-timeout timeout-ms chs = case chs of
 #[diverges]
 run-race2: forall r a b e. (Concurrent e) => ( [..e] a) %1 -> ( [..e] b) %1 -> [Async r, IO r, Cancel r, ..e] Result (Select2 a b) (Select2 a b, Select2 a b)
 run-race2 left right = withScope $ \s -> do
-  h1 <- spawn s (\() -> Err (SelectFirst (left)))
-  h2 <- spawn s (\() -> Err (SelectSecond (right)))
+  h1 <- spawn s (Err (SelectFirst (left)))
+  h2 <- spawn s (Err (SelectSecond (right)))
   joinAllOrCancel s h1 h2
 
 -- | Race two computations in a structured scope. The first to finish wins; the loser is cooperatively cancelled and awaited to cleanup completion.
@@ -685,9 +685,9 @@ race left right = case run-race2 left right of
 #[diverges]
 run-race3: forall r a b c e. (Concurrent e) => ( [..e] a) %1 -> ( [..e] b) %1 -> ( [..e] c) %1 -> [Async r, IO r, Cancel r, ..e] Result (Select3 a b c) (Select3 a b c, Select3 a b c, Select3 a b c)
 run-race3 first second third = withScope $ \s -> do
-  h1 <- spawn s (\() -> Err (Select3First (first)))
-  h2 <- spawn s (\() -> Err (Select3Second (second)))
-  h3 <- spawn s (\() -> Err (Select3Third (third)))
+  h1 <- spawn s (Err (Select3First (first)))
+  h2 <- spawn s (Err (Select3Second (second)))
+  h3 <- spawn s (Err (Select3Third (third)))
   joinAllOrCancel s h1 h2 h3
 
 -- | Race three computations in a structured scope. The first to finish wins; both losers are cooperatively cancelled and awaited to cleanup completion.
@@ -710,8 +710,8 @@ invert-second res = case res of
 #[diverges]
 run-race-ok2: forall r x a b e. (Concurrent e) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, IO r, Cancel r, ..e] Result (Select2 a b) (x, x)
 run-race-ok2 left right = withScope $ \s -> do
-  h1 <- spawn s (\() -> invert-first (left))
-  h2 <- spawn s (\() -> invert-second (right))
+  h1 <- spawn s (invert-first (left))
+  h2 <- spawn s (invert-second (right))
   joinAllOrCancel s h1 h2
 
 -- | Hedged/fallback race: the first `Ok` cancels the sibling, awaits its cleanup, and returns `Ok (SelectFirst a)` or `Ok (SelectSecond b)`. Fails with `Err (e1, e2)` only if both fail.
@@ -739,9 +739,9 @@ invert-three-third res = case res of
 #[diverges]
 run-race-ok3: forall r x a b c e. (Concurrent e) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> ( [..e] Result x c) %1 -> [Async r, IO r, Cancel r, ..e] Result (Select3 a b c) (x, x, x)
 run-race-ok3 first second third = withScope $ \s -> do
-  h1 <- spawn s (\() -> invert-three-first (first))
-  h2 <- spawn s (\() -> invert-three-second (second))
-  h3 <- spawn s (\() -> invert-three-third (third))
+  h1 <- spawn s (invert-three-first (first))
+  h2 <- spawn s (invert-three-second (second))
+  h3 <- spawn s (invert-three-third (third))
   joinAllOrCancel s h1 h2 h3
 
 -- | Three-way hedged/fallback race: the first `Ok` cancels both siblings and awaits their cleanup; returns `Err (e1, e2, e3)` only if all three fail.
@@ -759,11 +759,11 @@ race-first left right = race left right
 #[diverges]
 run-race-timeout: forall r a e. (Concurrent e) => U64 -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Result (Option a) (Unit, Unit)
 run-race-timeout ms work = withScope $ \s -> do
-  h1 <- spawn s (\() -> case work of
+  h1 <- spawn s (case work of
     val -> case pollCancel () of
       True -> Err None
       False -> Err (Some val))
-  h2 <- spawn s (\() -> case ioSleep (u64-to-nat ms) of _ -> Err None)
+  h2 <- spawn s (case ioSleep (u64-to-nat ms) of _ -> Err None)
   joinAllOrCancel s h1 h2
 
 -- | Race a computation against a millisecond deadline. If the deadline fires first, the computation is cooperatively cancelled and awaited to cleanup completion before returning `None`.
@@ -777,6 +777,6 @@ race-timeout ms work = case run-race-timeout ms work of
 #[diverges]
 concurrently-or-cancel: forall r x a b e. (Concurrent e) => ( [..e] Result x a) %1 -> ( [..e] Result x b) %1 -> [Async r, IO r, Cancel r, ..e] Result x (a, b)
 concurrently-or-cancel left right = withScope $ \s -> do
-  h1 <- spawn s (\() -> left)
-  h2 <- spawn s (\() -> right)
+  h1 <- spawn s (left)
+  h2 <- spawn s (right)
   joinAllOrCancel s h1 h2

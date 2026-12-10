@@ -159,6 +159,7 @@ find-byte b i end needle =
   else end
 
 -- | Find the last occurrence of a byte in `[0, len)`, or `None` if absent.
+#[diverges]
 rfind-byte: Bytes -> I64 -> U8 -> Option I64
 rfind-byte b pos needle =
   if pos <= 0 then None
@@ -361,6 +362,7 @@ parse-addr s =
   parse-addr-dispatch b 0 (bytes-len-i64 b)
 
 -- | Scan for the first `.`, `:`, or `%` to choose the IPv4 or IPv6 parser.
+#[diverges]
 parse-addr-dispatch: Bytes -> I64 -> I64 -> Result NetIpError Addr
 parse-addr-dispatch b i n = with (add = WrappingAddI64) in
   if 0 <= i && i < n && i < bytes-len-i64 b then
@@ -379,6 +381,7 @@ parse-ipv4-slice: Bytes -> I64 -> I64 -> Result NetIpError U32
 parse-ipv4-slice b start end = parse-ipv4-loop b start start end 0 0 0 0
 
 -- | Tail-recursive strict IPv4 scanner rejecting leading zeros, empty fields, and overflow.
+#[diverges]
 parse-ipv4-loop: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> U32 -> Result NetIpError U32
 parse-ipv4-loop b start i end pos dig-len val acc =
   with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
@@ -441,6 +444,7 @@ parse-ipv6-body b end =
     else parse-ipv6-loop b 0 end buf 0 None
 
 -- | Scan up to four hexadecimal digits starting at `pos` in `b[0..end)`.
+#[diverges]
 scan-hex-group: Bytes -> I64 -> I64 -> I64 -> U32 -> Result NetIpError (I64, I64, U32)
 scan-hex-group b pos end digits acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < end && pos < bytes-len-i64 b then
@@ -455,6 +459,7 @@ scan-hex-group b pos end digits acc = with (add = WrappingAddI64) in
   else Ok (pos, digits, acc)
 
 -- | Tail-recursive IPv6 parser supporting `::` compression and trailing embedded IPv4.
+#[diverges]
 parse-ipv6-loop: Bytes -> I64 -> I64 -> Bytes -> I64 -> Option I64 -> Result NetIpError U128
 parse-ipv6-loop b pos end buf out-idx ellipsis = with (add = WrappingAddI64) in
   if out-idx >= 16 then
@@ -850,6 +855,7 @@ find-longest-zero-run: U128 -> (U64, U64)
 find-longest-zero-run v = scan-zero-runs v 0 0 0 8 8
 
 -- | Tail-recursive scan over the 8 groups of an IPv6 address for RFC 5952 zero compression.
+#[diverges]
 scan-zero-runs: U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64)
 scan-zero-runs v i cur-start cur-len best-start best-end =
   if ge-u64 i 8 then
@@ -876,6 +882,7 @@ format-v6-bare v =
       bytes-to-string-ascii (bytes-slice buf 0 used)
 
 -- | Tail-recursive RFC 5952 formatter writing compressed IPv6 groups into `buf`.
+#[diverges]
 format-v6-loop: U128 -> U64 -> U64 -> U64 -> Bytes -> I64 -> I64
 format-v6-loop v i z-start z-end buf pos = with (add = WrappingAddI64) in
   let blen = bytes-len-i64 buf in
@@ -923,6 +930,7 @@ addr-string-expanded a = case a of
     append-zone (bytes-to-string-ascii buf) z
 
 -- | Tail-recursive loop writing all 8 zero-padded 4-digit hex groups into `buf`.
+#[diverges]
 format-v6-expanded-loop: U128 -> U64 -> Bytes -> I64 -> Unit
 format-v6-expanded-loop v i buf pos = with (add = WrappingAddI64) in
   if ge-u64 i 8 then ()
@@ -1035,6 +1043,7 @@ fnv-mix-u64 h w =
   fnv-mix-u32 h0 (wrapping-u64-to-u32 w)
 
 -- | Fold a `Bytes` buffer into an FNV-1a 64-bit accumulator.
+#[diverges]
 fnv-mix-bytes: U64 -> Bytes -> I64 -> U64
 fnv-mix-bytes h b i = with (add = WrappingAddI64) in
   if 0 <= i && i < bytes-len-i64 b then
@@ -1100,6 +1109,7 @@ parse-port-slice b start end =
   else parse-port-loop b start end 0
 
 -- | Tail-recursive decimal port parser checking overflow against `65535`.
+#[diverges]
 parse-port-loop: Bytes -> I64 -> I64 -> U64 -> Result NetIpError U16
 parse-port-loop b i end acc = with (add = WrappingAddI64) in
   if 0 <= i && i < end && i < bytes-len-i64 b then
@@ -1266,6 +1276,7 @@ parse-prefix-bits b start end max-bits = with (sub = WrappingSubI64) in
     else parse-prefix-bits-loop b start end max-bits 0
 
 -- | Tail-recursive decimal scanner for prefix bit lengths.
+#[diverges]
 parse-prefix-bits-loop: Bytes -> I64 -> I64 -> U64 -> U64 -> Result NetIpError U64
 parse-prefix-bits-loop b i end max-bits acc = with (add = WrappingAddI64) in
   if 0 <= i && i < end && i < bytes-len-i64 b then

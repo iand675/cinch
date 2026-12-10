@@ -69,6 +69,7 @@ merge-counts total chunk =
   bit-or-u64 count (bit-and-u64 (bit-or-u64 total chunk) 9223372036854775808)
 
 -- | Count percent-escaped bytes across a scalar tail for one fixed policy mode.
+#[diverges]
 count-tail: Bytes -> I64 -> U8 -> U64 -> U64
 count-tail input i mode total =
   if 0 <= i && i < bytes-len-i64 input then
@@ -78,6 +79,7 @@ count-tail input i mode total =
   else total
 
 -- | Count path replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-path: Bytes -> I64 -> U64 -> U64
 count-path input i total =
   let n = bytes-len-i64 input in
@@ -93,6 +95,7 @@ count-path input i total =
   else count-tail input i 1 total
 
 -- | Count segment replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-segment: Bytes -> I64 -> U64 -> U64
 count-segment input i total =
   let n = bytes-len-i64 input in
@@ -108,6 +111,7 @@ count-segment input i total =
   else count-tail input i 2 total
 
 -- | Count host replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-host: Bytes -> I64 -> U64 -> U64
 count-host input i total =
   let n = bytes-len-i64 input in
@@ -123,6 +127,7 @@ count-host input i total =
   else count-tail input i 3 total
 
 -- | Count user replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-user: Bytes -> I64 -> U64 -> U64
 count-user input i total =
   let n = bytes-len-i64 input in
@@ -138,6 +143,7 @@ count-user input i total =
   else count-tail input i 5 total
 
 -- | Count query replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-query: Bytes -> I64 -> U64 -> U64
 count-query input i total =
   let n = bytes-len-i64 input in
@@ -158,6 +164,7 @@ count-query input i total =
   else count-tail input i 6 total
 
 -- | Count fragment replacements with a constant 16-byte SIMD policy and exact scalar tail.
+#[diverges]
 count-fragment: Bytes -> I64 -> U64 -> U64
 count-fragment input i total =
   let n = bytes-len-i64 input in
@@ -195,6 +202,7 @@ special-one byte mode decoding =
   else let action = classify-one byte mode in ne-u8 action 0
 
 -- | Find a special byte in an exact scalar fringe.
+#[diverges]
 find-fringe: Bytes -> I64 -> U8 -> Bool -> I64
 find-fringe input i mode decoding =
   if 0 <= i && i < bytes-len-i64 input then
@@ -203,6 +211,7 @@ find-fringe input i mode decoding =
   else bytes-len-i64 input
 
 -- | Skip ordinary complete 16-byte blocks when scanning for percent/plus decoding boundaries.
+#[diverges]
 find-decode-from: Bytes -> I64 -> U8 -> I64
 find-decode-from input i mode =
   let n = bytes-len-i64 input in
@@ -224,6 +233,7 @@ find-decode-from input i mode =
   else find-fringe input i mode True
 
 -- | Skip ordinary complete 16-byte blocks when scanning for encoder escaping boundaries.
+#[diverges]
 find-encode-from: Bytes -> I64 -> U8 -> I64
 find-encode-from input i mode =
   let n = bytes-len-i64 input in
@@ -253,6 +263,7 @@ next-special input start mode decoding =
   else bytes-len input
 
 -- | Copy ordinary spans and write plus substitutions or one checked percent-triplet copy.
+#[diverges]
 encode-from: Bytes -> Nat -> Bytes -> Nat -> U8 -> Bytes -> Unit
 encode-from input start out oi mode table =
   let stop = next-special input start mode False in
@@ -335,6 +346,7 @@ validation-special byte mode =
   else False
 
 -- | Inspect only an exact validation fringe over checked buffer bounds.
+#[diverges]
 validation-fringe: Bytes -> I64 -> U8 -> I64
 validation-fringe input i mode =
   if 0 <= i && i < bytes-len-i64 input then
@@ -343,6 +355,7 @@ validation-fringe input i mode =
   else bytes-len-i64 input
 
 -- | Skip ordinary 16-byte validation blocks with portable SIMD classification.
+#[diverges]
 validation-skip: Bytes -> I64 -> U8 -> I64
 validation-skip input i mode =
   let n = bytes-len-i64 input in
@@ -374,6 +387,7 @@ validate-from input i mode counts = if i < bytes-len input then
   else Ok counts
 
 -- | Check one scalar percent, plus or host byte with precise original component offsets.
+#[diverges]
 validate-one: Bytes -> Nat -> U8 -> U64 -> Result UrlFailure U64
 validate-one input i mode counts = if i < bytes-len input then
   let byte = bytes-get input i in
@@ -389,6 +403,7 @@ validate-one input i mode counts = if i < bytes-len input then
   else Ok counts
 
 -- | Decode already validated input, copying complete ordinary spans exactly once.
+#[diverges]
 decode-from: Bytes -> Nat -> Bytes -> Nat -> U8 -> Unit
 decode-from input start out oi mode =
   let stop = next-special input start mode True in
@@ -432,6 +447,7 @@ hint-valid-from input i mode =
   else None
 
 -- | Scan a raw path/fragment hint in 16-byte SIMD blocks, returning the first disallowed offset or length.
+#[diverges]
 hint-scan-i64: Bytes -> I64 -> U8 -> I64
 hint-scan-i64 input i mode =
   let n = bytes-len-i64 input in
@@ -449,6 +465,7 @@ hint-scan-i64 input i mode =
   else hint-scan-tail input i mode
 
 -- | Identify the first disallowed hint byte in a scalar tail, or return input length when all pass.
+#[diverges]
 hint-scan-tail: Bytes -> I64 -> U8 -> I64
 hint-scan-tail input i mode =
   if 0 <= i && i < bytes-len-i64 input then

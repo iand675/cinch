@@ -110,6 +110,7 @@ random-hex n = hex-of-bytes (random-bytes n)
 
 -- | Repeat draws until one lies below the largest whole multiple of `bound`.
 -- Each residue then has the same number of accepted inputs.
+#[diverges]
 draw-below-u64: forall r. U64 -> U64 -> [IO r] Result RandomError U64
 draw-below-u64 bound w =
   let buf = random-bytes w in
@@ -162,6 +163,7 @@ byte-width-u64 bound =
     u32-to-u64 (wrapping-shr-u32 (wrapping-add-u32 bits 7) 3)
 
 -- | Fill `out` with two lowercase hexadecimal bytes per input byte starting at `i` / `oi`.
+#[diverges]
 hex-fill: Bytes -> I64 -> Bytes -> I64 -> Unit
 hex-fill b i out oi =
   if 0 <= i && i < bytes-len-i64 b && 0 <= oi && oi < bytes-len-i64 out then

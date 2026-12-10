@@ -73,18 +73,22 @@ text b = case string-from-bytes b of
   None -> ""
 
 -- | Occurrences of a byte from i.
+#[diverges]
 count-byte: Bytes -> Nat -> Nat -> Nat -> Nat
 count-byte b v i acc = if i >= bytes-len b then acc else count-byte b v (i + 1) (if at b i == v then acc + 1 else acc)
 
 -- | The first index of a byte from i.
+#[diverges]
 index-of: Bytes -> Nat -> Nat -> Option Nat
 index-of b v i = if i >= bytes-len b then None else if at b i == v then Some i else index-of b v (i + 1)
 
 -- | The last index of a byte before end.
+#[diverges]
 last-of: Bytes -> Nat -> Nat -> Option Nat
 last-of b v end = if end == 0 then None else if at b (minus end 1) == v then Some (minus end 1) else last-of b v (minus end 1)
 
 -- | Whether bytes from i hold "]:".
+#[diverges]
 has-bracket-colon: Bytes -> Nat -> Bool
 has-bracket-colon b i = if i + 1 >= bytes-len b then False else (at b i == 93 && at b (i + 1) == 58) || has-bracket-colon b (i + 1)
 

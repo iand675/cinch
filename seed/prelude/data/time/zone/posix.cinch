@@ -149,9 +149,11 @@ is-quoted-char: I64 -> Bool
 is-quoted-char c = is-alpha c || is-digit c || eq-i64 c 43 || eq-i64 c 45
 
 -- The index of the first byte at or after `i` that is not a letter.
+#[diverges]
 skip-alpha: Bytes -> Nat -> Nat
 skip-alpha b i = if is-alpha (byte-at b i) then skip-alpha b (i + 1) else i
 
+#[diverges]
 skip-quoted: Bytes -> Nat -> Nat
 skip-quoted b i = if is-quoted-char (byte-at b i) then skip-quoted b (i + 1) else i
 
@@ -193,6 +195,7 @@ name-of b start stop after =
 data Digits
   | MkDigits: I64 -> I64 -> Nat -> Digits
 
+#[diverges]
 scan-digits: Bytes -> Nat -> I64 -> I64 -> I64 -> Digits
 scan-digits b i left acc count =
   let c = byte-at b i in
@@ -457,6 +460,7 @@ year-of t = case DT/from-epoch-seconds-nanos-utc t 0 of
 -- a start; `best` begins at `I64`'s minimum, meaning none. Within a
 -- year the end is considered before the start and a later equal
 -- instant replaces an end, so a start wins a tie.
+#[diverges]
 dst-at: I64 -> DstRule -> I64 -> I64 -> I64 -> I64 -> Bool -> Bool
 dst-at std d t k last best kind =
   if gt-i64 k last then kind
@@ -477,6 +481,7 @@ dst-at std d t k last best kind =
 
 -- The least transition instant strictly after `t` over years
 -- `k..=last`; `best` begins at `I64`'s maximum, meaning none.
+#[diverges]
 least-after: I64 -> DstRule -> I64 -> I64 -> I64 -> I64 -> I64
 least-after std d t k last best =
   if gt-i64 k last then best
@@ -492,6 +497,7 @@ least-after std d t k last best =
     least-after std d t (wrapping-add-i64 k 1) last b2
 
 -- The greatest transition instant strictly before `t`.
+#[diverges]
 greatest-before: I64 -> DstRule -> I64 -> I64 -> I64 -> I64 -> I64
 greatest-before std d t k last best =
   if gt-i64 k last then best

@@ -157,6 +157,7 @@ flate-write writer input =
       drain-full-blocks level init-dict window combined bitbuf nbits sink (bytes-len input)
 
 -- | Emit full 32 KiB non-final blocks while pending input meets the block threshold.
+#[diverges]
 drain-full-blocks: forall r. FlateCompression -> Bytes -> Bytes -> Bytes -> U64 -> Nat -> ByteWriter r -> Nat -> [IO r] (Result StreamError Nat, FlateWriter r)
 drain-full-blocks level init-dict window pending bitbuf nbits sink accepted =
   if bytes-len pending < flate-window-size then
@@ -218,10 +219,12 @@ flate-finish writer = case writer of
 -- ---------------------------------------------------------------------
 
 -- | Retain a sticky terminal failure across all subsequent positive reads.
+#[diverges]
 failed-flate-reader: forall r. StreamError -> ByteReader r
 failed-flate-reader err = stream-reader (\n -> (Err err, failed-flate-reader err))
 
 -- | An exhausted reader returning EOF on all subsequent reads.
+#[diverges]
 eof-flate-reader: forall r. ByteReader r
 eof-flate-reader = stream-reader (\n -> (Ok (bytes-new 0), eof-flate-reader))
 
@@ -247,6 +250,7 @@ decoding-flate-reader source in-buf in-bit in-eof window pending ppos rem-limit 
 
 -- | Serve pending decoded bytes first; otherwise decode the next DEFLATE block,
 -- pulling more input from the source only when the buffered block is incomplete.
+#[diverges]
 read-flate-step: forall r. ByteReader r -> Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> Nat -> Bool -> Nat -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-flate-step source in-buf in-bit in-eof window pending ppos rem-limit done in-base n =
   if n == 0 then

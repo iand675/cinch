@@ -285,6 +285,7 @@ linux-reactor-pending-sqes r =
 -- =========================================================================
 
 -- Zero `n-words` 64-bit words starting at `addr`.
+#[diverges]
 zero-u64-words: I64 -> U32 -> [MVar] Unit
 zero-u64-words addr n-words =
   if eq-u32 n-words 0 then ()
@@ -376,6 +377,7 @@ linux-write-cmsg-txtime cmsg-addr txtime-ns =
 -- | Scan a `recvmsg` ancillary control buffer (`cmsg-addr`, `cmsg-len` bytes)
 -- for a `SOL_UDP / UDP_GRO` (`level = 17, type = 104`) record and return its
 -- 16-bit coalesced datagram segment size (or `0` if absent).
+#[diverges]
 linux-read-cmsg-udp-gro: I64 -> U64 -> [MVar] U16
 linux-read-cmsg-udp-gro cmsg-addr cmsg-len =
   if eq-i64 cmsg-addr 0 || lt-u64 cmsg-len 18 then 0
@@ -430,6 +432,7 @@ linux-write-timespec addr tv-sec tv-nsec =
 -- =========================================================================
 
 -- Initialize `sq_array[i] = i` for identity SQE slot indexing.
+#[diverges]
 init-sq-array: I64 -> U32 -> U32 -> [MVar] Unit
 init-sq-array array-ptr count i =
   if ge-u32 i count then ()
@@ -815,6 +818,7 @@ linux-reactor-submit-sqe rx sqe =
 -- 7. Batched CQE reaping & single-syscall `linux-reactor-tick`
 -- =========================================================================
 
+#[diverges]
 reap-cqe-loop: LinuxReactor -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] U32
 reap-cqe-loop rx head tail out-addr max-cqes count =
   if ge-u32 count max-cqes || eq-u32 head tail then count

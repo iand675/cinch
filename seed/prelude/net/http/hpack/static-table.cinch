@@ -126,6 +126,7 @@ swar-has-upper-u64 w =
 -- Check that DMA bytes `[addr, addr + len)` contain no uppercase ASCII `'A'..'Z'`
 -- using 8-byte SWAR fast path with scalar tail.
 #[no-alloc]
+#[diverges]
 dma-has-no-upper: I64 -> U32 -> U32 -> [MVar] Bool
 dma-has-no-upper addr len i =
   let rem = wrapping-sub-u32 len i in

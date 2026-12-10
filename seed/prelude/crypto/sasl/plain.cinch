@@ -172,6 +172,7 @@ hmac-md5-bytes key msg =
   let inner = digest-bytes DigestMd5 (bytes-concat [ipad, msg]) in
   digest-bytes DigestMd5 (bytes-concat [opad, inner])
 
+#[diverges]
 fill-md5-pads: Bytes -> Bytes -> Bytes -> I64 -> Unit
 fill-md5-pads k ipad opad i =
   if 0 <= i && i < 64 then

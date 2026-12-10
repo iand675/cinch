@@ -125,6 +125,7 @@ reader-from-string: forall r. String -> ByteReader r
 reader-from-string text = memory-reader (string-to-bytes text) 0
 
 -- | Build a memory-source continuation whose cursor stays within the buffer.
+#[diverges]
 memory-reader: forall r. Bytes -> Nat -> ByteReader r
 memory-reader b pos = ReaderStep (\n -> memory-read b pos n)
 
@@ -155,6 +156,7 @@ reader-from-fd: forall r. I64 -> ByteReader r
 reader-from-fd fd = ReaderStep (\n -> descriptor-read fd n)
 
 -- | Read a bounded OS-sized chunk and trim a short read without exposing slack.
+#[diverges]
 descriptor-read: forall r. I64 -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 descriptor-read fd n =
   let count = bounded-chunk n in
@@ -178,6 +180,7 @@ reader-limit: forall r. U64 -> ByteReader r -> ByteReader r
 reader-limit limit source = ReaderStep (\n -> limited-read limit source n)
 
 -- | Retain the source continuation while reducing the remaining byte allowance.
+#[diverges]
 limited-read: forall r. U64 -> ByteReader r -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 limited-read limit source n =
   if eq-u64 limit 0 then (Ok (bytes-new 0), reader-limit 0 source)
@@ -193,6 +196,7 @@ reader-concat: forall r. List (ByteReader r) -> ByteReader r
 reader-concat sources = ReaderStep (\n -> concatenated-read sources n)
 
 -- | Advance only the current source, then remove it at EOF.
+#[diverges]
 concatenated-read: forall r. List (ByteReader r) -> U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
 concatenated-read sources n = case sources of
   Nil -> (Ok (bytes-new 0), reader-concat Nil)
@@ -211,6 +215,7 @@ writer-discard: forall r. ByteWriter r
 writer-discard = DiscardSink
 
 -- | Borrow a descriptor for writing; the caller retains close responsibility.
+#[diverges]
 writer-from-fd: forall r. I64 -> ByteWriter r
 writer-from-fd fd = WriterStep (\b -> descriptor-write fd b)
 
@@ -291,6 +296,7 @@ copy-chunks out pos chunks = case chunks of
 -- | Write a full chunk despite short writes. Zero progress becomes a named
 -- short-write error. The first offer borrows the original input; after a
 -- short write, private backing and fresh adaptive windows keep copying linear.
+#[diverges]
 stream-write-all: forall r. ByteWriter r -> Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
 stream-write-all sink b = write-rest sink b 0
 
@@ -339,6 +345,7 @@ write-rest sink input sent =
 
 -- | Drain fresh windows from private backing; earlier offers are never mutated or offered again.
 -- Each window is at most twice the preceding accepted count, bounding aggregate copies by input size.
+#[diverges]
 write-windows: forall r. ByteWriter r -> Bytes -> U64 -> U64 -> U64 -> U64 -> [IO r] (Result StreamError U64, ByteWriter r)
 write-windows sink backing total sent at window =
   let blen = bytes-len-u64 backing in
@@ -401,6 +408,7 @@ stream-read-at-least source minimum maximum =
   else read-minimum source minimum maximum 0 Nil
 
 -- | Accumulate only until the requested minimum is reached; never overread maximum.
+#[diverges]
 read-minimum: forall r. ByteReader r -> U64 -> U64 -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-minimum source minimum maximum got chunks =
   if ge-u64 got minimum then (Ok (join-chunks got (reverse chunks)), source)
@@ -422,6 +430,7 @@ stream-read-all chunk source =
   else read-all-chunks chunk source 0 Nil
 
 -- | Collect sequential chunks without repeatedly copying the existing prefix.
+#[diverges]
 read-all-chunks: forall r. U64 -> ByteReader r -> U64 -> List Bytes -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-all-chunks chunk source total chunks = case stream-read source chunk of
   (Err e, next) -> (Err e, next)
@@ -440,6 +449,7 @@ stream-copy chunk source sink =
   else copy-chunks-to chunk source sink 0
 
 -- | Transfer one chunk completely before asking the source for the next one.
+#[diverges]
 copy-chunks-to: forall r. U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 copy-chunks-to chunk source sink transferred = case stream-read source chunk of
   (Err e, next) -> (Err e, (next, sink))
@@ -459,6 +469,7 @@ stream-copy-n chunk count source sink =
   else copy-count chunk count source sink 0
 
 -- | Bound each source request by the remaining transfer allowance.
+#[diverges]
 copy-count: forall r. U64 -> U64 -> ByteReader r -> ByteWriter r -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, ByteWriter r))
 copy-count chunk count source sink transferred =
   if ge-u64 transferred count then (Ok transferred, (source, sink))

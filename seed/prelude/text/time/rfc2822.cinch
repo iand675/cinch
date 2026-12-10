@@ -260,6 +260,7 @@ in-fixed-zone r = case r of
 -- comments. A negative answer `-(p + 1)` is a refusal at `p`: a `(`
 -- in strict mode, an unclosed comment in lenient mode
 -- (`skip-error`).
+#[diverges]
 skip: Bool -> Bytes -> I64 -> I64
 skip lenient b i =
   let c = scan-byte-at b i in
@@ -275,6 +276,7 @@ skip lenient b i =
 -- The position after the `)` that closes a comment opened `depth`
 -- deep, scanning from `i`; -1 when the input ends first. `\` quotes
 -- the next byte.
+#[diverges]
 comment-end: Bytes -> I64 -> I64 -> I64
 comment-end b i depth =
   let c = scan-byte-at b i in
@@ -296,6 +298,7 @@ is-alpha c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
 
 -- The index of the three-letter name at `i` (any letter case) in a
 -- table of `count` lower case three-letter names, or -1.
+#[diverges]
 name-index: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64
 name-index b i table k count =
   if k >= count then -1
@@ -457,6 +460,7 @@ st-zone-name lenient b i date h mi s =
     Some o -> st-end lenient b (plus i n) date h mi s o
 
 -- The length of the run of letters at `i` (counted from `k`).
+#[diverges]
 letters: Bytes -> I64 -> I64 -> I64
 letters b i k = if is-alpha (scan-byte-at b (plus i k)) then letters b i (plus k 1) else k
 

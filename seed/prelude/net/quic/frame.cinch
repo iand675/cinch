@@ -289,6 +289,7 @@ quic-ack-range-ok r = ne-u8 r.ack-ok 0
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 raw-copy-bytes: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 raw-copy-bytes dst src i n =
   if ge-u32 i n then ()
@@ -302,6 +303,7 @@ raw-copy-bytes dst src i n =
     raw-copy-bytes dst src (wrapping-add-u32 i 1) n
 
 #[no-alloc]
+#[diverges]
 raw-fill-zero: I64 -> U32 -> U32 -> [MVar] Unit
 raw-fill-zero dst i n =
   if ge-u32 i n then ()
@@ -332,6 +334,7 @@ quic-ack-range-decode-raw buf-addr off len =
 -- | Skip contiguous `0x00` PADDING bytes starting at `off`, returning the
 -- number of zero bytes skipped.
 #[no-alloc]
+#[diverges]
 skip-pad-loop: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 skip-pad-loop buf-addr off len count =
   if ge-u32 off len then count
@@ -348,6 +351,7 @@ quic-frame-skip-padding-raw buf-addr off len = skip-pad-loop buf-addr off len 0
 -- RFC 9000 §19.3.1 packet-number non-negativity (`smallest >= 0`).
 -- Returns the ending offset on success, or `0xFFFFFFFF` on truncation or underflow.
 #[no-alloc]
+#[diverges]
 skip-ack-ranges: I64 -> U32 -> U32 -> U64 -> U64 -> [MVar] U32
 skip-ack-ranges buf-addr pos len rem-count smallest =
   if eq-u64 rem-count 0 then pos

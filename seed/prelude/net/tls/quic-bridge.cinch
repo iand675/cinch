@@ -486,6 +486,7 @@ is-known-varint-tp id =
     || eq-u64 id 0x06 || eq-u64 id 0x07 || eq-u64 id 0x08 || eq-u64 id 0x09
     || eq-u64 id 0x0a || eq-u64 id 0x0b || eq-u64 id 0x0e || eq-u64 id 0x20
 
+#[diverges]
 decode-tp-loop: Bytes -> Nat -> QuicTransportParams -> List U64 -> Result String QuicTransportParams
 decode-tp-loop buf pos acc seen =
   if pos >= bytes-len buf then Ok acc
@@ -581,6 +582,7 @@ anti-replay-is-valid: AntiReplayFilter -> Bool
 anti-replay-is-valid f = ne-u64 f.ar-dma-base 0
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 goal acc =
   if ar-or (ge-u32 acc goal) (ge-u32 acc 1048576) then acc
@@ -638,6 +640,7 @@ gen-base-addr f gen-idx =
   wrapping-u64-to-i64 (wrapping-add-u64 f.ar-dma-base off)
 
 #[no-alloc]
+#[diverges]
 zero-gen-words: I64 -> U32 -> U32 -> [MVar] Unit
 zero-gen-words base i words =
   if ge-u32 i words then ()

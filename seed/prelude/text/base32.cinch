@@ -78,6 +78,7 @@ alphabet-value alphabet c =
       else None
 
 -- | Encode scalar fringe bytes with a bounded machine accumulator and at most twelve live bits.
+#[diverges]
 encode-from: Base32Alphabet -> Bytes -> Nat -> U64 -> Nat -> List Char -> List Char
 encode-from alphabet b i acc bits out =
   if bits >= 5 && bits <= 12 then
@@ -120,6 +121,7 @@ tail-symbols: Bytes -> Nat -> List Char
 tail-symbols b i = reverse (tail-symbols-from b i Nil)
 
 -- | Collect the scalar suffix with one tail-recursive traversal and a bounded call stack.
+#[diverges]
 tail-symbols-from: Bytes -> Nat -> List Char -> List Char
 tail-symbols-from b i out = case utf8-at b i of
   None -> out
@@ -269,6 +271,7 @@ store-ten-bytes out oi p0 p1 =
   else ()
 
 -- | Encode ten-byte chunks into sixteen-byte SIMD stores using an unboxed I64 loop.
+#[diverges]
 encode-loop10-i64: Bytes -> I64 -> Bytes -> I64 -> U8 -> (Nat, Nat)
 encode-loop10-i64 input i out oi mode =
   let n = bytes-len-i64 input in
@@ -297,6 +300,7 @@ encode-loop10 input i out oi mode =
   else (i, oi)
 
 -- | Decode consecutive sixteen-byte standard-alphabet chunks into ten-byte output blocks.
+#[diverges]
 decode-fast16-std: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
 decode-fast16-std input i out oi =
   let n = bytes-len-i64 input in
@@ -328,6 +332,7 @@ decode-fast16-std input i out oi =
   else (if 0 <= i then nat-from-i64 i else 0, if 0 <= oi then nat-from-i64 oi else 0)
 
 -- | Decode consecutive sixteen-byte extended-hex chunks into ten-byte output blocks.
+#[diverges]
 decode-fast16-hex: Bytes -> I64 -> Bytes -> I64 -> (Nat, Nat)
 decode-fast16-hex input i out oi =
   let n = bytes-len-i64 input in
@@ -365,6 +370,7 @@ alphabet-mode alphabet = case alphabet of
   Base32Hex -> 1
 
 -- | Encode remaining five-byte quanta and the at-most-seven character scalar tail.
+#[diverges]
 encode-tail5: Base32Alphabet -> Bytes -> Nat -> Bytes -> Nat -> Unit
 encode-tail5 alphabet b i out oi =
   if i + 5 <= bytes-len b && oi + 8 <= bytes-len out then
@@ -386,6 +392,7 @@ encode-into alphabet b i out oi =
 -- | Decode complete ASCII quanta in SIMD lanes. Padding, newlines, Unicode
 -- errors and short tails use the scalar decoder from the first such block,
 -- preserving the already decoded prefix and the full error contract.
+#[diverges]
 decode-blocks: Base32Alphabet -> Bool -> Bytes -> Nat -> List (InRange 0 255 Nat) -> Result Base32Error Bytes
 decode-blocks alphabet padded b i out =
   if i + 8 <= bytes-len b then
@@ -459,6 +466,7 @@ base32-encoding alphabet = if bytes-len alphabet == 32 then
   else Err (Base32AlphabetLength (bytes-len alphabet))
 
 -- | Store symbol indices plus one in a zero-initialized private inverse table, preserving first-error precedence.
+#[diverges]
 validate-alphabet: Bytes -> Bytes -> Nat -> Result Base32ConfigError Base32Encoding
 validate-alphabet alphabet inverse i =
   if i < 32 && i < bytes-len alphabet then
@@ -571,6 +579,7 @@ pad-config-output out at end byte = if at < end && at < bytes-len out && byte <=
   else ()
 
 -- | Write remaining five-byte quanta and one exact scalar fringe into an already sized output interval.
+#[diverges]
 encode-config-tail: Base32Encoding -> Bytes -> Nat -> Bytes -> Nat -> Unit
 encode-config-tail encoding input at out oi =
   if at + 5 <= bytes-len input && oi + 8 <= bytes-len out then
@@ -720,6 +729,7 @@ try-decode-fast16 input i out oi encoding digits pads ended =
 
 -- | Carry scalar fields through one direct tail loop and construct persistent state only on return.
 -- Every recursive arithmetic result is named before the call, preserving bounded native tail lowering.
+#[diverges]
 decode-config-fields: Bytes -> Nat -> Bytes -> Nat -> Base32Encoding -> U64 -> Nat -> Nat -> Nat -> Nat -> Bool -> Option Base32InputError -> (Nat, Base32Decoder)
 decode-config-fields input i out oi encoding word digits position start pads ended error = case error of
   Some failure -> (oi, ConfigDecoder encoding word digits position start pads ended error)

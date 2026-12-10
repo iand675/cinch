@@ -1096,6 +1096,7 @@ sim-disk-pwrite-body w fd-raw byte-off payload =
           Ok (if lt-u64 write-n 4294967295 then wrapping-u64-to-u32 write-n else 4294967295)
 
 -- | Sector-by-sector helper for `sim-disk-pwrite`.
+#[diverges]
 pwrite-loop: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> U64 -> U64 -> [Mut r] Unit
 pwrite-loop w disk payload cur-off pos rem =
   if eq-u64 rem 0 then ()
@@ -1155,6 +1156,7 @@ sim-disk-pread-body w fd-raw byte-off req-len =
           Ok out
 
 -- | Sector-by-sector helper for `sim-disk-pread`.
+#[diverges]
 pread-loop: forall r. SimWorld r -> SimDisk r -> Bytes -> U64 -> U64 -> U64 -> [Mut r] Unit
 pread-loop w disk out cur-off pos rem =
   if eq-u64 rem 0 then ()
@@ -1331,6 +1333,7 @@ wake-tcp-recvs w fd =
     Some q -> wake-tcp-recvs-loop w fd q
 
 -- | Loop draining parked TCP `OpRecv` SQEs while data, EOF, or RST is ready.
+#[diverges]
 wake-tcp-recvs-loop: forall r. SimWorld r -> Fd -> Deque r BoxedSqe -> [IO r, Mut r] Unit
 wake-tcp-recvs-loop w fd q =
   case dq-front q of
@@ -1368,6 +1371,7 @@ wake-udp-recvs w fd =
     Some q -> wake-udp-recvs-loop w fd q
 
 -- | Loop draining parked UDP `OpRecvMsg` SQEs while datagrams are queued.
+#[diverges]
 wake-udp-recvs-loop: forall r. SimWorld r -> Fd -> Deque r BoxedSqe -> [IO r, Mut r] Unit
 wake-udp-recvs-loop w fd q =
   case dq-front q of
@@ -1496,6 +1500,7 @@ sim-world-step w =
       True
 
 -- | Helper dispatching all events with `ev-deliver-ns <= goal-ns`.
+#[diverges]
 advance-loop: forall r. SimWorld r -> U64 -> U64 -> [IO r, Mut r] U64
 advance-loop w goal-ns count =
   case ev-heap-peek w.sim-heap of
@@ -1528,6 +1533,7 @@ sim-world-run-for w delta-ns =
   sim-world-advance-to w (time-ns-of goal-ns)
 
 -- | Helper draining the min-heap until empty.
+#[diverges]
 run-idle-loop: forall r. SimWorld r -> U64 -> [IO r, Mut r] U64
 run-idle-loop w count =
   if sim-world-step w then run-idle-loop w (wrapping-add-u64 count 1)
@@ -1641,6 +1647,7 @@ exec-sqe w sqe =
       push-cqe w (completion-make tok (neg-io-err IoUnsupported) 0)
 
 -- | Drain all queued SQEs and return the flushed count.
+#[diverges]
 flush-sqes-loop: forall r. SimWorld r -> I32 -> [IO r, Mut r] I32
 flush-sqes-loop w count =
   case dq-pop-front w.sim-sqes of
@@ -1653,6 +1660,7 @@ flush-sqes-loop w count =
 
 -- | Step the event heap until at least one CQE is available or the next
 -- event exceeds `deadline-ns`.
+#[diverges]
 wait-until-cqe: forall r. SimWorld r -> U64 -> [IO r, Mut r] Unit
 wait-until-cqe w deadline-ns =
   if not (deque-is-empty w.sim-cqes) then ()
@@ -1709,7 +1717,7 @@ sim-reactor-ops w = ReactorOps {
       let _ = deque-push-back w.sim-sqes (BoxedSqe sqe) in
       let _ = record-trace w 501 (u8-to-u64 sqe.sqe-op) sqe.sqe-token in
       IoOk),
-  reactor-flush = (\_ ->
+  reactor-flush = (
     if var-read w.sim-closed then neg-io-err IoBadFd
     else flush-sqes-loop w 0),
   reactor-wait = (\timeout-ns ->
@@ -1726,9 +1734,9 @@ sim-reactor-ops w = ReactorOps {
                   var-write w.sim-now-ns deadline
                 else ()) in
         wrapping-u32-to-i32 (u64-to-u32 (deque-length w.sim-cqes))),
-  reactor-cqe-count = (\_ -> u64-to-u32 (deque-length w.sim-cqes)),
-  reactor-pop-cqe = (\_ -> sim-pop-cqe-impl w),
-  reactor-close = (\_ ->
+  reactor-cqe-count = (u64-to-u32 (deque-length w.sim-cqes)),
+  reactor-pop-cqe = (sim-pop-cqe-impl w),
+  reactor-close = (
     let _ = var-write w.sim-closed True in
     let _ = record-trace w 502 0 0 in
     IoOk)
@@ -1738,14 +1746,14 @@ sim-reactor-ops w = ReactorOps {
 -- virtual monotonic and wall clocks.
 sim-clock-ops: forall r. SimWorld r -> ClockOps r
 sim-clock-ops w = ClockOps {
-  clock-mono-ns = (\_ -> sim-world-now w),
-  clock-wall-ns = (\_ -> sim-world-wall-now w)
+  clock-mono-ns = (sim-world-now w),
+  clock-wall-ns = (sim-world-wall-now w)
 }
 
 -- | Build an `Engine.Types.EntropyOps r` capability backed by `SimWorld r`'s
 -- dedicated forked deterministic PRNG stream.
 sim-entropy-ops: forall r. SimWorld r -> EntropyOps r
 sim-entropy-ops w = EntropyOps {
-  entropy-next-u64 = (\_ -> sim-entropy-u64-impl w),
-  entropy-next-u32 = (\_ -> sim-entropy-u32-impl w)
+  entropy-next-u64 = (sim-entropy-u64-impl w),
+  entropy-next-u32 = (sim-entropy-u32-impl w)
 }

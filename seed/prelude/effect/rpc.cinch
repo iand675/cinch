@@ -282,6 +282,7 @@ slice-bytes buf start stop =
   else bytes-new 0
 
 -- | Write an entire byte buffer to a TCP socket, looping until every byte is transmitted.
+#[diverges]
 write-all-bytes: forall r. Socket -> Bytes -> [IO r] Result RpcCallError Unit
 write-all-bytes sock bs =
   if bytes-len bs == 0 then Ok ()
@@ -319,6 +320,7 @@ is-blank-bytes buf pos =
 
 -- | Read one newline-delimited message line from a socket and pending read buffer, enforcing max-size.
 -- Returns Ok (None, empty) on clean EOF with no buffered trailing bytes.
+#[diverges]
 read-json-line: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-json-line sock buf max-size = case find-lf buf 0 of
   Some idx ->
@@ -342,6 +344,7 @@ read-json-line sock buf max-size = case find-lf buf 0 of
 
 -- | Read one 4-byte length-prefixed binary frame from a socket and pending buffer, enforcing max-size.
 -- Returns Ok (None, empty) on clean EOF between frames.
+#[diverges]
 read-binary-frame: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-binary-frame sock buf max-size =
   if bytes-len buf > 0 then
@@ -352,6 +355,7 @@ read-binary-frame sock buf max-size =
   else pull-binary-frame sock buf max-size
 
 -- | Read the next socket chunk into a binary frame buffer and retry frame decoding.
+#[diverges]
 pull-binary-frame: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 pull-binary-frame sock buf max-size = case net-read sock 4096 of
   Err ne -> Err (RpcNetError ne)
@@ -368,6 +372,7 @@ pull-binary-frame sock buf max-size = case net-read sock 4096 of
 -- ---------------------------------------------------------------------
 
 -- | Tail-recursive newline-delimited JSON-RPC 1.0/2.0 connection loop.
+#[diverges]
 serve-jsonrpc-loop: forall r. RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
 serve-jsonrpc-loop srv sock pending served =
   case read-json-line sock pending (server-max-frame srv) of
@@ -387,6 +392,7 @@ rpc-serve-jsonrpc-socket: forall r. RpcServer r -> Socket -> [IO r] Result RpcCa
 rpc-serve-jsonrpc-socket srv sock = serve-jsonrpc-loop srv sock (bytes-new 0) 0
 
 -- | Tail-recursive JSON-RPC listener accept loop bounded by max-conns.
+#[diverges]
 serve-jsonrpc-accept-loop: forall r. RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
 serve-jsonrpc-accept-loop srv listener max-conns conns total =
   if conns >= max-conns then Ok total
@@ -406,6 +412,7 @@ rpc-serve-jsonrpc-listener: forall r. RpcServer r -> Listener -> Nat -> [IO r] R
 rpc-serve-jsonrpc-listener srv listener max-conns = serve-jsonrpc-accept-loop srv listener max-conns 0 0
 
 -- | Tail-recursive length-prefixed gob-RPC connection loop.
+#[diverges]
 serve-gob-loop: forall r. RpcServer r -> Socket -> Bytes -> Nat -> [IO r] Result RpcCallError Nat
 serve-gob-loop srv sock pending served =
   let limit = server-max-frame srv in
@@ -429,6 +436,7 @@ rpc-serve-gob-socket: forall r. RpcServer r -> Socket -> [IO r] Result RpcCallEr
 rpc-serve-gob-socket srv sock = serve-gob-loop srv sock (bytes-new 0) 0
 
 -- | Tail-recursive gob-RPC listener accept loop bounded by max-conns.
+#[diverges]
 serve-gob-accept-loop: forall r. RpcServer r -> Listener -> Nat -> Nat -> Nat -> [IO r] Result RpcCallError Nat
 serve-gob-accept-loop srv listener max-conns conns total =
   if conns >= max-conns then Ok total
@@ -507,6 +515,7 @@ rpc-dial-jsonrpc1: forall r. String -> Nat -> [IO r] Result RpcCallError RpcClie
 rpc-dial-jsonrpc1 host port = dial-with-codec RpcCodecJson1 host port
 
 -- | Read the next non-blank newline-delimited JSON response line from a socket.
+#[diverges]
 read-nonblank-json-line: forall r. Socket -> Bytes -> Nat -> [IO r] Result RpcCallError (Option Bytes, Bytes)
 read-nonblank-json-line sock buf limit = case read-json-line sock buf limit of
   Err err -> Err err

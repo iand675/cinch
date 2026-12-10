@@ -56,6 +56,7 @@ clamp-alloc: U64 -> U64
 clamp-alloc n = if gt-u64 n max-i64-u64 then max-i64-u64 else n
 
 -- The smallest power of two at least `n` (and at least 4), clamped to `i64::MAX`.
+#[diverges]
 pow2-at-least: U64 -> U64 -> U64
 pow2-at-least n p =
   if le-u64 n p then clamp-alloc p
@@ -217,6 +218,7 @@ deque-clear q =
   let reset = set-head q 0 in
   set-len q 0
 
+#[diverges]
 drop-from: forall a. Array a -> U64 -> U64 -> U64 -> Unit
 drop-from s h n cap =
   if eq-u64 n 0 then ()
@@ -243,6 +245,7 @@ deque-to-list q =
   let s = ring-of q in
   list-down s (head-of q) (len-of q) (slots-len s) Nil
 
+#[diverges]
 list-down: forall a. Array a -> U64 -> U64 -> U64 -> List a -> List a
 list-down s h i cap acc =
   if eq-u64 i 0 then acc
@@ -256,7 +259,8 @@ deque-fold f z q =
   let s = ring-of q in
   fold-from f z s (head-of q) 0 (len-of q) (slots-len s)
 
-fold-from: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> U64 -> U64 -> b
+#[diverges]
+fold-from: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> U64 -> U64 -> b
 fold-from f z s h i n cap =
   if lt-u64 i n then fold-from f (f z (slots-read s (phys h i cap))) s h (inc i) n cap else z
 
@@ -265,6 +269,7 @@ fold-from f z s h i n cap =
 deque-for-each: forall r a. Deque r a -> (a -> [Mut r] Unit) -> [Mut r] Unit
 deque-for-each q act = each-from q act 0
 
+#[diverges]
 each-from: forall r a. Deque r a -> (a -> [Mut r] Unit) -> U64 -> [Mut r] Unit
 each-from q act i =
   if lt-u64 i (len-of q) then

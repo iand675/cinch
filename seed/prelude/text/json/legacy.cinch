@@ -47,6 +47,7 @@ from-finish value frames = case frames of
         other -> Err (JsonTargetError "legacy object tail is not an object spine")
 
 -- | Convert one legacy node, preserving integer precision and every binary64 payload bit.
+#[diverges]
 from-node: Legacy/Json -> List FromFrame -> Result JsonError JsonAny
 from-node value frames = case value of
   Legacy/JNull -> from-finish json-any-null frames
@@ -122,6 +123,7 @@ number-to-legacy number = case json-number-check number of
     else case json-number-float64 checked of Err error -> Err error; Ok value -> Ok (Legacy/JFloat value)
 
 -- | Convert one dynamic node while checking every projection that the established representation cannot retain.
+#[diverges]
 to-node: JsonAny -> List ToFrame -> Result JsonError Legacy/Json
 to-node value frames =
   if json-any-container-is-null value then to-finish Legacy/JNull frames

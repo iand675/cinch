@@ -92,6 +92,7 @@ base64-encoding alphabet = if bytes-len alphabet == 64 then
   else Err (Base64AlphabetLength (bytes-len alphabet))
 
 -- | Populate inverse entries, reporting the first newline or duplicate in source order.
+#[diverges]
 validate-alphabet: Bytes -> Bytes -> Nat -> Result Base64ConfigError Base64Encoding
 validate-alphabet alphabet inverse at =
   if at < 64 && at < bytes-len alphabet then
@@ -197,6 +198,7 @@ pad-output out at end byte = if at < end && at < bytes-len out && byte <= 255 th
   else ()
 
 -- | Encode twelve-byte blocks to sixteen fixed-alphabet ASCII bytes with 128-bit SIMD.
+#[diverges]
 encode-loop12: U8 -> Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 encode-loop12 mode input at out oi =
   let ni-len = bytes-len-i64 input in
@@ -225,6 +227,7 @@ encode-loop12 mode input at out oi =
   else (at, oi)
 
 -- | Encode six-byte blocks and at most one partial six-byte fringe.
+#[diverges]
 encode-buffer-tail: Base64Encoding -> Bytes -> Nat -> Bytes -> Nat -> Unit
 encode-buffer-tail encoding input at out oi =
   if at + 6 <= bytes-len input && oi + 8 <= bytes-len out then
@@ -389,6 +392,7 @@ store-twelve-bytes out oi out-lo out-hi =
   else ()
 
 -- | Decode sixteen fixed-alphabet ASCII bytes to twelve output bytes per 128-bit SIMD step.
+#[diverges]
 decode-fast16-i64: U8 -> Bytes -> I64 -> Bytes -> I64 -> (I64, I64)
 decode-fast16-i64 mode input at out oi =
   let ni-len = bytes-len-i64 input in
@@ -438,6 +442,7 @@ encoding-mode-byte encoding = case encoding of Encoding mode alphabet inverse pa
 
 -- | Carry scalar decoder fields through one direct tail loop, allocating state only at return.
 -- Recursive arguments are sequenced before each call to preserve bounded lowering across frontends.
+#[diverges]
 decode-fields: Base64Encoding -> U64 -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> Option Base64InputError -> Bytes -> Nat -> Bytes -> Nat -> (Nat, Base64Decoder)
 decode-fields encoding word digits position start last pads ended error input at out oi = case error of
   Some failure -> (oi, DecodeState encoding word digits position start last pads ended error)

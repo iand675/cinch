@@ -104,7 +104,7 @@ fold-shared: forall r a (effects: Row). Nat -> (a -> XmlSaxEvent -> [..effects] 
 fold-shared capacity step initial input =
   withScope (\scope ->
     let queue = xml-stream-channel capacity in
-    let producer = spawn scope (\() -> xml-stream-send queue input) in
+    let producer = spawn scope (xml-stream-send queue input) in
     let result = receive-events queue step initial in
     let _ = close-on-error queue result in
     case joinAllOrCancel scope producer of
@@ -127,7 +127,7 @@ send-events queue cursor = case xml-sax-next cursor of
     None -> send-finish queue (SAXFailure (XmlSyntaxError "invalid UTF-8 in XML event" 1))
     Some shared -> do
       queued <- enqueue queue (SAXItem shared)
-      if queued then send-events queue next else Err (XmlSyntaxError "XML stream cancelled" 1)
+      if not queued then Err (XmlSyntaxError "XML stream cancelled" 1) else if pollCancel () then Err (XmlSyntaxError "XML stream cancelled" 1) else send-events queue next
 
 #[diverges]
 send-finish: forall r. XmlSaxChannel -> QueueEntry -> [STM, Cancel r] Result XmlError Unit

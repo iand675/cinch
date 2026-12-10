@@ -360,6 +360,7 @@ prefix-max-u8 n =
   else wrapping-sub-u8 (wrapping-shl-u8 1 (u8-to-u32 n)) 1
 
 #[no-alloc]
+#[diverges]
 encode-int-cont: I64 -> U32 -> U32 -> U64 -> [MVar] QpackEncodeResult
 encode-int-cont out-addr pos out-cap rem =
   if ge-u32 pos out-cap then QpackEncodeResult pos qpack-err-buf-too-small 0 0
@@ -395,6 +396,7 @@ qpack-encode-int out-addr out-pos out-cap prefix-mask n val =
       encode-int-cont out-addr (wrapping-add-u32 out-pos 1) out-cap (wrapping-sub-u64 val pmax64)
 
 #[no-alloc]
+#[diverges]
 decode-int-cont: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] QpackIntResult
 decode-int-cont in-addr pos in-len acc shift =
   if ge-u32 pos in-len then QpackIntResult 0 pos qpack-err-truncated 0 0
@@ -499,6 +501,7 @@ huff-dfa-is-accept state = case state of
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 huff-len-loop: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 huff-len-loop src i len bits =
   if ge-u32 i len then bits
@@ -518,6 +521,7 @@ qpack-huffman-encoded-len src len =
 -- Tail-recursive flush for remaining bytes (<32 bits) + EOS pad at end of Huffman encode.
 -- Returns packed U64: `(err << 32) | pos`.
 #[no-alloc]
+#[diverges]
 huff-enc-finish-tco: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U64
 huff-enc-finish-tco dst pos cap acc nbits =
   if eq-u32 nbits 0 then
@@ -538,6 +542,7 @@ huff-enc-finish-tco dst pos cap acc nbits =
 -- 1-byte tail / long-code fallback for `huff-enc-tco` (handles odd final byte or 2-byte >64b pair).
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 huff-enc-tail-tco: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U64
 huff-enc-tail-tco src i len dst pos cap acc nbits =
   if ge-u32 i len then
@@ -563,6 +568,7 @@ huff-enc-tail-tco src i len dst pos cap acc nbits =
 -- Zero switches, zero `.shared` outlining, zero stack spills.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 huff-enc-tco: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U64
 huff-enc-tco src i len dst pos cap acc nbits =
   if lt-u32 (wrapping-sub-u32 len i) 2 then
@@ -659,6 +665,7 @@ huff-dec-deep-step state b dst out-pos =
 -- zero switches, zero `.shared`. Precondition: `2 * (end - pos) < out-cap - out-pos`.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 huff-dec-fast-tco: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] U64
 huff-dec-fast-tco src pos end dst out-pos state =
   if ge-u32 pos end then
@@ -692,6 +699,7 @@ huff-dec-fast-tco src pos end dst out-pos state =
 -- Checked fallback pure-TCO nibble Huffman decoder when output headroom is tight.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 huff-dec-nib-tco: I64 -> U32 -> U32 -> U32 -> U8 -> I64 -> U32 -> U32 -> U32 -> [MVar] U64
 huff-dec-nib-tco src pos end phase cur-b dst out-pos out-cap state =
   if ge-u32 pos end then
@@ -978,6 +986,7 @@ tbl-slots t = case t of MkQpackDynamicTable _ s _ -> s
 tbl-ring: QpackDynamicTable -> I64
 tbl-ring t = case t of MkQpackDynamicTable _ _ r -> r
 
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 need cur =
   if ge-u32 cur need then cur
@@ -1123,6 +1132,7 @@ ring-read-bytes ring mask off len dst =
 
 -- Evict oldest entries until `cur-size <= goal`.
 #[no-alloc]
+#[diverges]
 evict-to-size: QpackDynamicTable -> U64 -> [MVar] Unit
 evict-to-size t goal =
   let hdr = tbl-hdr t in
@@ -1319,6 +1329,7 @@ qpack-enc-duplicate out-addr out-pos out-cap rel-idx =
   qpack-encode-int out-addr out-pos out-cap 0 5 rel-idx
 
 #[no-alloc]
+#[diverges]
 process-enc-step: QpackDynamicTable -> I64 -> U32 -> U32 -> [MVar] QpackEncodeResult
 process-enc-step t in-addr pos in-len =
   if ge-u32 pos in-len then QpackEncodeResult pos qpack-ok 0 0
@@ -1612,6 +1623,7 @@ encode-zero-hol-fast-exact known vaddr vlen =
 -- Returns packed U64: `(err << 32) | pos`.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 encode-zero-hol-tco: I64 -> U32 -> U64 -> I64 -> I64 -> U32 -> U32 -> [MVar] U64
 encode-zero-hol-tco pairs-addr i cfg src-base out-addr pos out-cap =
   let count = wrapping-u64-to-u32 cfg in
@@ -1803,6 +1815,7 @@ decode-zero-hol-one-slow in-addr pos in-len txt-addr txt-pos txt-cap pairs-addr 
 -- Returns U128: `(err << 64) | (hcnt << 32) | txt-pos` in registers `(x0, x1)` (zero sret!).
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 decode-zero-hol-tco: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> I64 -> U32 -> [MVar] U128
 decode-zero-hol-tco in-addr pos in-len txt-addr txt-pos caps pairs-addr hcnt =
   let txt-cap = wrapping-u64-to-u32 caps in
@@ -1965,6 +1978,7 @@ qpack-decode-section-zero-hol in-addr in-len txt-addr txt-cap pairs-addr pairs-c
 
 -- Full field-section decode loop (static + dynamic relative + dynamic post-base).
 #[no-alloc]
+#[diverges]
 decode-section-loop: QpackDynamicTable -> U64 -> U64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> [MVar] QpackDecodeResult
 decode-section-loop t ric base in-addr pos in-len txt-addr txt-pos txt-cap pairs-addr hcnt pairs-cap =
   if ge-u32 pos in-len then

@@ -91,6 +91,7 @@ image-magic-match magic input =
   else match-loop magic input 0 (bytes-len magic)
 
 -- | Bytewise magic pattern check.
+#[diverges]
 match-loop: Bytes -> Bytes -> Nat -> Nat -> Bool
 match-loop magic input i n =
   if i >= n then True

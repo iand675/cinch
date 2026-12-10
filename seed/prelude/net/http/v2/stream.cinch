@@ -353,6 +353,7 @@ h2-stream-table-valid tbl =
   both (ne-u64 tbl.st-slab-addr 0) (gt-u32 tbl.st-max-streams 0)
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 goal cur =
   if ge-u32 cur goal then cur
@@ -393,6 +394,7 @@ hash-sid sid mask =
   bit-and-u32 (bit-xor-u32 x1 (wrapping-shr-u32 x1 16)) mask
 
 #[no-alloc]
+#[diverges]
 init-freelist: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-freelist base free-off i cap =
   if ge-u32 i cap then ()
@@ -480,6 +482,7 @@ h2-stream-table-total-closed tbl =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 hash-lookup-loop: I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 hash-lookup-loop base hash-off mask sid idx steps =
   if gt-u32 steps mask then h2-slot-none
@@ -491,6 +494,7 @@ hash-lookup-loop base hash-off mask sid idx steps =
     else hash-lookup-loop base hash-off mask sid (bit-and-u32 (wrapping-add-u32 idx 1) mask) (wrapping-add-u32 steps 1)
 
 #[no-alloc]
+#[diverges]
 hash-insert-loop: I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] Bool
 hash-insert-loop base hash-off mask sid slot idx steps =
   if gt-u32 steps mask then b-false
@@ -508,6 +512,7 @@ hash-insert-loop base hash-off mask sid slot idx steps =
 
 -- Knuth Algorithm R backward-shift deletion: preserves probe chains with 0 tombstones.
 #[no-alloc]
+#[diverges]
 hash-backshift-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] Unit
 hash-backshift-loop base hash-off mask hole cur =
   let ba = bucket-addr base hash-off cur in
@@ -531,6 +536,7 @@ hash-backshift-loop base hash-off mask hole cur =
       hash-backshift-loop base hash-off mask hole nxt
 
 #[no-alloc]
+#[diverges]
 hash-delete-find: I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 hash-delete-find base hash-off mask sid idx steps =
   if gt-u32 steps mask then h2-slot-none
@@ -911,6 +917,7 @@ h2-stream-credit-recv-window tbl slot inc =
 -- with `h2-err-flow-control-error`. Signed `I64` permits temporary negative
 -- send windows when `SETTINGS_INITIAL_WINDOW_SIZE` decreases.
 #[no-alloc]
+#[diverges]
 adjust-all-loop: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U32
 adjust-all-loop base slots-off i cap delta =
   if ge-u32 i cap then h2-err-no-error

@@ -245,6 +245,7 @@ y-advance1 s = case s of
       else YState b (o + 1) l (c + 1)
     else s
 
+#[diverges]
 y-advance-to: YState -> Nat -> YState
 y-advance-to s goal =
   if y-off s >= goal || y-at-eof s then s else y-advance-to (y-advance1 s) goal
@@ -257,6 +258,7 @@ y-line-end s = scan-eol (y-src s) (y-off s)
 -- passes the end (`y-advance1` and `y-advance-to` stop there), so a scan
 -- that starts at one reaches its end exactly at `bytes-len b`: the
 -- same offset as answering `i`, now one the range helpers can read.
+#[diverges]
 scan-eol: (b: Bytes) -> Nat -> { r: Nat | r <= bytes-len b }
 scan-eol b i =
   if i >= bytes-len b then bytes-len b
@@ -306,6 +308,7 @@ y-space-after s = case y-peek-n s 1 of
   None -> True
   Some c -> c == 32 || c == 9 || c == 10 || c == 13
 
+#[diverges]
 y-skip-spaces: YState -> YState
 y-skip-spaces s = case y-peek s of
   Some b -> if b == 32 || b == 9 then y-skip-spaces (y-advance1 s) else s
@@ -316,6 +319,7 @@ y-skip-to-line-end s = y-advance-to s (y-line-end s)
 
 -- The leading space run of a line (block-scalar content may hold tabs
 -- after its indentation, so this one does not refuse them).
+#[diverges]
 y-indent-spaces: YState -> (Nat, YState)
 y-indent-spaces s = case y-peek s of
   Some b -> if b == 32 then case y-indent-spaces (y-advance1 s) of
@@ -342,6 +346,7 @@ y-line-blank-or-comment s = case y-line-indent s of
 
 -- Skip the blank and comment-only lines from a line start, landing on
 -- the next line that carries content (or the end of the input).
+#[diverges]
 y-skip-blank-lines: YState -> Result YamlError YState
 y-skip-blank-lines s =
   if y-at-eof s then Ok s
@@ -414,6 +419,7 @@ comment-begins b start i =
 -- token scanners). Past the end it answers the end, as `scan-eol` does:
 -- every start is a state's offset or one past a peeked byte, never
 -- beyond the end, so this is the offset the scan reached.
+#[diverges]
 token-end: (b: Bytes) -> Nat -> { r: Nat | r <= bytes-len b }
 token-end b i =
   if i >= bytes-len b then bytes-len b
@@ -423,6 +429,7 @@ token-end b i =
     else token-end b (i + 1)
 
 -- The end of a token that stops at a flow indicator as well.
+#[diverges]
 name-end: (b: Bytes) -> Nat -> { r: Nat | r <= bytes-len b }
 name-end b i =
   if i >= bytes-len b then bytes-len b
@@ -436,6 +443,7 @@ starts-with-text s p =
   if string-length s < string-length p then False
   else eq-i64 (string-compare (string-slice s 0 (string-length p)) p) 0
 
+#[diverges]
 contains-text: String -> String -> Bool
 contains-text s pat =
   if string-length pat == 0 then True
@@ -526,6 +534,7 @@ tag-constructs-object t = case strip-bangs t of
     || starts-with-text body "java/" || starts-with-text body "php/" || starts-with-text body "dotnet/"
     || starts-with-text body "golang/" || starts-with-text body "lua/"
 
+#[diverges]
 strip-bangs: String -> String
 strip-bangs t = case string-char-at t 0 of
   Some c -> if c == '!' then strip-bangs (string-slice t 1 (string-length t)) else t
@@ -542,6 +551,7 @@ scan-single s = case y-peek s of
   Some b -> if b == 39 then scan-single-body (y-advance1 s) Nil else y-err s YamlSyntaxError "expected a single-quoted scalar"
   None -> y-err s YamlSyntaxError "expected a single-quoted scalar"
 
+#[diverges]
 scan-single-body: YState -> List Char -> Result YamlError (String, YState)
 scan-single-body s acc = case y-peek s of
   None -> y-err s YamlSyntaxError "an unterminated single-quoted scalar"
@@ -561,6 +571,7 @@ scan-double s = case y-peek s of
   Some b -> if b == 34 then scan-double-body (y-advance1 s) Nil else y-err s YamlSyntaxError "expected a double-quoted scalar"
   None -> y-err s YamlSyntaxError "expected a double-quoted scalar"
 
+#[diverges]
 scan-double-body: YState -> List Char -> Result YamlError (String, YState)
 scan-double-body s acc = case y-peek s of
   None -> y-err s YamlSyntaxError "an unterminated double-quoted scalar"
@@ -663,6 +674,7 @@ parse-block-scalar s ind = case y-peek s of
                 (body, s3) -> case body of
                   BsBody lines pending -> Ok (YText (bs-render folded chomp lines pending), s3)
 
+#[diverges]
 bs-scan: YState -> BsChomp -> Bool -> Nat -> Result YamlError (BsHead, YState)
 bs-scan s chomp has-chomp indent = case y-peek s of
   None -> Ok (BsHead chomp indent, s)
@@ -679,6 +691,7 @@ bs-content s ind explicit =
 
 -- The block's indentation: the explicit digit relative to the parent,
 -- otherwise the first non-empty content line's indentation.
+#[diverges]
 bs-detect-indent: YState -> Nat -> Nat
 bs-detect-indent s parent =
   if y-at-eof s then parent + 1
@@ -690,13 +703,15 @@ bs-detect-indent s parent =
 -- Content lines plus the trailing blank-line count. A blank line is
 -- held back until a later content line claims it (an internal blank),
 -- so the trailing ones stay distinguishable for the chomping rule.
+#[diverges]
 bs-collect: YState -> Nat -> List BsLine -> Nat -> Result YamlError (BsBody, YState)
 bs-collect s bind acc pending =
   if y-at-eof s then Ok (BsBody (reverse acc) pending, s)
   else case y-indent-spaces s of
     (n, s1) -> if y-at-eol s1 then bs-collect (y-next-line s) bind acc (pending + 1)
       else if n >= bind then
-        let line = bs-line-text (y-src s) (y-off s + bind) (y-line-end s) in
+        let end = y-line-end s in
+        let line = bs-line-text (y-src s) (y-off s + bind) end in
         bs-collect (y-next-line s) bind (Cons (BsLine line (n > bind)) (flush-blanks pending acc)) 0
       else Ok (BsBody (reverse acc) pending, s)
 
@@ -767,6 +782,7 @@ apply-chomp chomp body trailing = case chomp of
 -- flow indicator follows.
 -- ---------------------------------------------------------------------------
 
+#[diverges]
 y-skip-flow-ws: YState -> YState
 y-skip-flow-ws s = case y-peek s of
   None -> s
@@ -804,6 +820,7 @@ parse-flow-node s0 =
       else if b == 44 || b == 93 || b == 125 then y-err s YamlSyntaxError "expected a flow node"
       else parse-flow-plain s
 
+#[diverges]
 parse-flow-seq: YState -> Result YamlError (YNode, YState)
 parse-flow-seq s =
   let s1 = y-skip-flow-ws s in
@@ -824,6 +841,7 @@ flow-seq-rest s acc = case y-peek s of
     else if b == 44 then flow-seq-after-comma (y-skip-flow-ws (y-advance1 s)) acc
     else y-err s YamlSyntaxError "expected ',' or ']' in a flow sequence"
 
+#[diverges]
 flow-seq-after-comma: YState -> List YNode -> Result YamlError (YNode, YState)
 flow-seq-after-comma s acc = case y-peek s of
   None -> y-err s YamlSyntaxError "an unterminated flow sequence"
@@ -846,6 +864,7 @@ parse-flow-map-items s acc keys = case parse-flow-entry s of
           Err (YamlError YamlDuplicateKey (y-line s) (y-col s) (string-concat "duplicate mapping key " key))
         else flow-map-rest (y-skip-flow-ws s1) (Cons (key, value) acc) (Cons key keys)
 
+#[diverges]
 flow-map-rest: YState -> List (String, YNode) -> List String -> Result YamlError (YNode, YState)
 flow-map-rest s acc keys = case y-peek s of
   None -> y-err s YamlSyntaxError "an unterminated flow mapping"
@@ -865,6 +884,7 @@ parse-flow-entry s = case parse-flow-key s of
     (key, s1) -> flow-entry-value key (y-skip-flow-ws s1)
 
 -- `{a: 1}` and `{a}` (an implicit null value, the spec's flow form).
+#[diverges]
 flow-entry-value: String -> YState -> Result YamlError ((String, YNode), YState)
 flow-entry-value key s = case y-peek s of
   None -> y-err s YamlSyntaxError "an unterminated flow mapping"
@@ -898,6 +918,7 @@ scan-flow-key-plain s =
   if stop == y-off s then y-err s YamlSyntaxError "expected a scalar"
   else Ok (text-range (y-src s) (y-off s) stop, y-advance-to s stop)
 
+#[diverges]
 flow-key-end: Bytes -> Nat -> Nat -> Nat -> Nat
 flow-key-end b start i last =
   if i >= bytes-len b then last
@@ -924,6 +945,7 @@ scan-flow-plain s =
     if non-finite-text text then y-err s YamlUnsupportedScalar (string-concat "scalar " text)
     else Ok (text, y-advance-to s stop)
 
+#[diverges]
 flow-plain-end: Bytes -> Nat -> Nat -> Nat -> Nat
 flow-plain-end b start i last =
   if i >= bytes-len b then last
@@ -970,6 +992,7 @@ parse-alias s = case y-peek s of
 
 -- In a value position: the anchored node is the rest of the line, or
 -- the following block when the line ends after the anchor.
+#[diverges]
 parse-anchor-value: YState -> Nat -> Result YamlError (YNode, YState)
 parse-anchor-value s ind = case scan-anchor-name s of
   Err e -> Err e
@@ -1001,6 +1024,7 @@ parse-anchor-item s ind = case scan-anchor-name s of
         Ok q -> case q of
           (v, s2) -> Ok (YAnchoredNode name v, s2)
 
+#[diverges]
 parse-anchor-flow: YState -> Result YamlError (YNode, YState)
 parse-anchor-flow s = case scan-anchor-name s of
   Err e -> Err e
@@ -1053,6 +1077,7 @@ parse-inline-value s ind = case y-peek s of
 
 -- A sequence item's content: a nested block collection may start on
 -- the dash's line (`- a: 1`, `- - 1`).
+#[diverges]
 parse-item-node: YState -> Nat -> Result YamlError (YNode, YState)
 parse-item-node s ind = case y-peek s of
   None -> Ok (YPlain empty-string, s)
@@ -1102,6 +1127,7 @@ parse-plain-scalar s =
 
 -- The end of a plain scalar on its line: trailing spaces drop, a ` #`
 -- begins a comment, the break ends it (the named boundary).
+#[diverges]
 plain-end: Bytes -> Nat -> Nat -> Nat -> Nat
 plain-end b start i last =
   if i >= bytes-len b then last
@@ -1117,6 +1143,7 @@ plain-end b start i last =
 y-find-colon: YState -> Option Nat
 y-find-colon s = colon-scan (y-src s) (y-off s) (y-off s) 0
 
+#[diverges]
 colon-scan: Bytes -> Nat -> Nat -> Nat -> Option Nat
 colon-scan b start i depth =
   if i >= bytes-len b then None
@@ -1141,6 +1168,7 @@ colon-ends-key b i =
 skip-single: Bytes -> Nat -> Nat
 skip-single b j = skip-single-body b (j + 1)
 
+#[diverges]
 skip-single-body: Bytes -> Nat -> Nat
 skip-single-body b j =
   if j >= bytes-len b then j
@@ -1153,6 +1181,7 @@ skip-single-body b j =
 skip-double: Bytes -> Nat -> Nat
 skip-double b j = skip-double-body b (j + 1)
 
+#[diverges]
 skip-double-body: Bytes -> Nat -> Nat
 skip-double-body b j =
   if j >= bytes-len b then j
@@ -1174,6 +1203,7 @@ parse-seq s ind = case parse-seq-item (y-skip-spaces (y-advance1 s)) ind of
   Ok p -> case p of
     (v, s1) -> parse-seq-more s1 ind (Cons v Nil)
 
+#[diverges]
 parse-seq-more: YState -> Nat -> List YNode -> Result YamlError (YNode, YState)
 parse-seq-more s0 ind acc = case y-skip-blank-lines (y-next-line-from s0) of
   Err e -> Err e
@@ -1190,6 +1220,7 @@ parse-seq-more s0 ind acc = case y-skip-blank-lines (y-next-line-from s0) of
               (v, s2) -> parse-seq-more s2 ind (Cons v acc)
           else Ok (build-seq (reverse acc), s)
 
+#[diverges]
 parse-seq-item: YState -> Nat -> Result YamlError (YNode, YState)
 parse-seq-item s ind =
   if y-at-eol-or-comment s then parse-block-node (y-next-line s) (ind + 1)
@@ -1206,6 +1237,7 @@ parse-map s ind = case parse-map-entry s ind of
     (entry, s1) -> case entry of
       (key, value) -> parse-map-more s1 ind (Cons (key, value) Nil) (Cons key Nil)
 
+#[diverges]
 parse-map-more: YState -> Nat -> List (String, YNode) -> List String -> Result YamlError (YNode, YState)
 parse-map-more s0 ind acc keys = case y-skip-blank-lines (y-next-line-from s0) of
   Err e -> Err e
@@ -1227,6 +1259,7 @@ parse-map-more s0 ind acc keys = case y-skip-blank-lines (y-next-line-from s0) o
                     Err (YamlError YamlDuplicateKey (y-line s1) (y-col s1) (string-concat "duplicate mapping key " key))
                   else parse-map-more s2 ind (Cons (key, value) acc) (Cons key keys)
 
+#[diverges]
 parse-map-entry: YState -> Nat -> Result YamlError ((String, YNode), YState)
 parse-map-entry s ind = case parse-key s of
   Err e -> Err e
@@ -1405,6 +1438,7 @@ resolve-node env ip node = case node of
 -- The sequence spine walk. The last arm covers a malformed spine (a
 -- tail outside the family, which the parser never builds): it resolves
 -- as one trailing item, so the resolver is total like the printer.
+#[diverges]
 resolve-seq: List YAnchor -> List String -> YNode -> List Json -> Result YamlError (Json, List YAnchor)
 resolve-seq env ip spine acc = case spine of
   YSeqEnd -> Ok (build-arr (reverse acc), env)
@@ -1417,6 +1451,7 @@ resolve-seq env ip spine acc = case spine of
     Ok p -> case p of
       (v, env2) -> Ok (build-arr (reverse (Cons v acc)), env2)
 
+#[diverges]
 resolve-map: List YAnchor -> List String -> YNode -> List (String, Json) -> Result YamlError (Json, List YAnchor)
 resolve-map env ip spine acc = case spine of
   YMapEnd -> Ok (build-obj (reverse acc), env)
@@ -1497,6 +1532,7 @@ is-int-text t = is-digits-only (sign-body t)
 is-digits-only: String -> Bool
 is-digits-only t = if string-length t == 0 then False else digits-from t 0
 
+#[diverges]
 digits-from: String -> Nat -> Bool
 digits-from t i =
   if i >= string-length t then True
@@ -1517,6 +1553,7 @@ int-of-text t = case string-char-at t 0 of
   None -> int-from-i64 0
 
 -- Called only on a digit-only spelling (the `is-int-text` guard).
+#[diverges]
 fold-digits: String -> Nat -> Int -> Int
 fold-digits t i acc =
   if i >= string-length t then acc
@@ -1530,6 +1567,7 @@ fold-digits t i acc =
 is-float-text: String -> Bool
 is-float-text t = float-go (sign-body t) 0 0
 
+#[diverges]
 float-go: String -> Nat -> Nat -> Bool
 float-go t i s =
   if i >= string-length t then float-end s
@@ -1594,6 +1632,7 @@ write-scalar v = case v of
 
 -- A value in block context: inline for a scalar, a nested block
 -- (indented to `ind`) for a collection.
+#[diverges]
 write-value-block: Nat -> Json -> String
 write-value-block ind v = case v of
   JArr h t -> string-concat "\n" (write-seq ind h t)
@@ -1668,6 +1707,7 @@ plain-indicator c =
     || c == '#' || c == '&' || c == '*' || c == '!' || c == '|' || c == '>' || c == '\'' || c == '"'
     || c == '%' || c == '@' || c == '`' || c == ' '
 
+#[diverges]
 plain-body-ok: String -> Nat -> Bool
 plain-body-ok s i =
   if i >= string-length s then True
@@ -1687,6 +1727,7 @@ control-char c = char-code c < 32 || char-code c == 127
 quote-text: String -> String
 quote-text s = string-concat "\"" (string-concat (quote-chars s 0) "\"")
 
+#[diverges]
 quote-chars: String -> Nat -> String
 quote-chars s i =
   if i >= string-length s then empty-string

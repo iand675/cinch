@@ -30,6 +30,7 @@ find-byte-tail owner at stop value =
   else -1
 
 -- | Seek a target byte across complete sixteen-byte SIMD blocks before the scalar fringe.
+#[diverges]
 find-byte-blocks: Bytes -> I64 -> I64 -> U8 -> I64
 find-byte-blocks owner at stop value =
   let n = bytes-len-i64 owner in
@@ -68,6 +69,7 @@ ascii-spaces-tail owner at stop =
   else stop
 
 -- | Advance past ASCII whitespace across complete sixteen-byte SIMD blocks before the scalar fringe.
+#[diverges]
 ascii-spaces-blocks: Bytes -> I64 -> I64 -> I64
 ascii-spaces-blocks owner at stop =
   let n = bytes-len-i64 owner in
@@ -107,6 +109,7 @@ ascii-word-tail owner at stop =
   else stop
 
 -- | Advance past ASCII non-whitespace across complete sixteen-byte SIMD blocks before stopping at spaces or non-ASCII bytes.
+#[diverges]
 ascii-word-blocks: Bytes -> I64 -> I64 -> I64
 ascii-word-blocks owner at stop =
   let n = bytes-len-i64 owner in

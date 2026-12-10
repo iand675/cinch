@@ -157,6 +157,7 @@ slice-bytes b start stop =
   else None
 
 -- The first index in `[i, stop)` holding byte `c`, or -1.
+#[diverges]
 find-byte: Bytes -> I64 -> I64 -> I64 -> I64
 find-byte b c i stop =
   if ge-i64 i stop then -1
@@ -201,6 +202,7 @@ block-size h width = case h of
 
 -- Transition instants `i` down to 0, consed onto `acc`, so the list
 -- comes out in file order.
+#[diverges]
 collect-instants: Bytes -> I64 -> I64 -> I64 -> List I64 -> List I64
 collect-instants b base width i acc =
   if lt-i64 i 0 then acc
@@ -209,6 +211,7 @@ collect-instants b base width i acc =
     let v = if eq-i64 width 8 then be-i64 b p else be-i32 b p in
     collect-instants b base width (wrapping-sub-i64 i 1) (Cons v acc)
 
+#[diverges]
 collect-indices: Bytes -> I64 -> I64 -> List I64 -> List I64
 collect-indices b base i acc =
   if lt-i64 i 0 then acc
@@ -236,6 +239,7 @@ read-type b types-at chars-at chars k =
             Some abbr -> Ok (offset-info o (eq-i64 flag 1) abbr)
 
 -- Types `k` down to 0, consed onto `acc`.
+#[diverges]
 collect-types: Bytes -> I64 -> I64 -> I64 -> I64 -> List OffsetInfo -> Result TzifError (List OffsetInfo)
 collect-types b types-at chars-at chars k acc =
   if lt-i64 k 0 then Ok acc

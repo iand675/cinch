@@ -239,6 +239,7 @@ csv-parse-with-headers text = case scan-rows (scan-start text) of
       Err e -> Err e
       Ok keyed -> Ok (row-fields first, keyed)
 
+#[diverges]
 scan-rows: Scan -> Result CsvError (List CsvRow)
 scan-rows s = case scan-char s of
   None -> Ok Nil
@@ -261,6 +262,7 @@ scan-row s0 =
     Ok f -> case f of
       (first, stop, s1) -> scan-row-rest start stop s1 (Cons first Nil)
 
+#[diverges]
 scan-row-rest: Span -> FieldStop -> Scan -> List String -> Result CsvError (CsvRow, Scan)
 scan-row-rest start stop s acc = case stop of
   StopComma -> case scan-field (scan-take s) of
@@ -325,6 +327,7 @@ scan-field s0 = case scan-char s0 of
 -- which either closes the field or, doubled, stands for one quotation
 -- mark. The opening mark's span is where an unterminated field is
 -- reported.
+#[diverges]
 scan-quoted: Scan -> Scan -> List Char -> Result CsvError (String, FieldStop, Scan)
 scan-quoted origin s acc = case scan-char s of
   None -> Err (CsvUnterminatedQuote (scan-span origin))
@@ -349,6 +352,7 @@ close-quoted after acc = case scan-char after of
 -- A bare field: scalars up to the delimiter, a terminator or the end
 -- of input; a quotation mark here is refused rather than taken as
 -- text (Ruby's default refusal).
+#[diverges]
 scan-bare: Scan -> List Char -> Result CsvError (String, FieldStop, Scan)
 scan-bare s acc = case scan-char s of
   None -> Ok (finish-field acc, StopEof, s)

@@ -361,6 +361,7 @@ limit-of r =
 -- -----------------------------------------------------------------
 
 -- The number of decimal digits of a non-negative `I64`.
+#[diverges]
 digits64: I64 -> I64
 digits64 v = if v < 10 then 1 else plus 1 (digits64 (scan-quot v 10))
 
@@ -368,6 +369,7 @@ digits64 v = if v < 10 then 1 else plus 1 (digits64 (scan-quot v 10))
 -- 10^18 (every span field) take the `I64` path; a larger one (the
 -- hours of a huge `Duration`) is written as its head and its low 18
 -- digits.
+#[diverges]
 put-wide: Bytes -> I64 -> I128 -> I64
 put-wide b i n =
   if lt-i128 n 1000000000000000000 then
@@ -455,6 +457,7 @@ duration-parts x =
 -- The nanoseconds in the units of rank `r` and smaller (`r` in
 -- 4..=9). For a span this is below 2^72 (Data.Time.Span's header);
 -- for a duration it is at most the duration's own count.
+#[diverges]
 nanos-from: Parts -> I64 -> I128
 nanos-from x r =
   if r > 9 then 0
@@ -609,6 +612,7 @@ fraction-nanos r f9 =
 -- Spreads `rem` nanoseconds over the units of rank `k` and smaller,
 -- largest first. Each value is below its unit's natural bound (60
 -- minutes, 1000 milliseconds, ...), far inside the limits.
+#[diverges]
 spread: I64 -> I64 -> Acc -> Acc
 spread k rem acc =
   if k > 9 || rem == 0 then acc
@@ -633,6 +637,7 @@ read-wide b i n =
   if n <= 18 then wide (scan-digits b i n)
   else read-wide-loop b i n 0
 
+#[diverges]
 read-wide-loop: Bytes -> I64 -> I64 -> I128 -> I128
 read-wide-loop b i n acc =
   if n <= 0 then acc
@@ -714,6 +719,7 @@ st-iso-start tg lenient b =
     else if p == 112 then Err (DurationTextLowercaseDesignator i)
     else Err (DurationTextMissingP i)
 
+#[diverges]
 st-iso-date: Target -> Bool -> Bytes -> I64 -> I64 -> Acc -> Result DurationTextError Acc
 st-iso-date tg lenient b i last acc =
   let c = scan-byte-at b i in
@@ -750,6 +756,7 @@ st-iso-number tg lenient in-time b i last acc =
 
 -- `at` is the number's first digit, `d` the designator's position,
 -- `fpos` the fraction separator's position (-1 without a fraction).
+#[diverges]
 st-iso-designator: Target -> Bool -> I128 -> Bool -> Bytes -> I64 -> I64 -> I64 -> Acc -> I64 -> I64 -> Result DurationTextError Acc
 st-iso-designator tg lenient v in-time b at d last acc fpos f9 =
   let c = scan-byte-at b d in
@@ -834,6 +841,7 @@ is-word-byte c = (c >= 97 && c <= 122) || c >= 128
 
 -- The length of the run of lower case letters and non-ASCII bytes at
 -- `i`, counted to at most 15 (one more than any key holds).
+#[diverges]
 word-length: Bytes -> I64 -> I64 -> I64
 word-length b i k =
   if k >= 15 then k
@@ -841,6 +849,7 @@ word-length b i k =
   else k
 
 -- The key of the `n` bytes (at most 7) at `i`; 0 for none.
+#[diverges]
 word-key: Bytes -> I64 -> I64 -> I64 -> I64
 word-key b i n acc =
   if n <= 0 then acc
@@ -854,6 +863,7 @@ designator-rank b i n =
   else word-rank (word-key b i 7 0) (word-key b (plus i 7) (minus n 7) 0)
 
 -- Writes a key's bytes, most significant first.
+#[diverges]
 put-key: Bytes -> I64 -> I64 -> I64
 put-key b i k =
   if k <= 0 then i
@@ -1036,6 +1046,7 @@ label-verbose-many-tail r =
 -- long parameter list); likewise in st-iso-designator.
 -- -----------------------------------------------------------------
 
+#[diverges]
 skip-space: Bytes -> I64 -> I64
 skip-space b i = if scan-is-space (scan-byte-at b i) then skip-space b (plus i 1) else i
 
@@ -1098,6 +1109,7 @@ fr-designator tg b v at d last acc signed fpos k f9 =
       else fr-after tg b (plus d n) r acc2 signed False
 
 -- `i` is just after a designator.
+#[diverges]
 fr-after: Target -> Bytes -> I64 -> I64 -> Acc -> Bool -> Bool -> Result DurationTextError Acc
 fr-after tg b i last acc signed fraction =
   let c = scan-byte-at b i in
@@ -1469,6 +1481,7 @@ put-unit p b start i r v =
   else put-label p b (put-wide b (put-separator p b start i) v) r (eq-i128 v 1 == False)
 
 -- The units of rank `r` up to but not including `stop`.
+#[diverges]
 put-units: FriendlyPrinter -> Parts -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 put-units p x b start i r stop =
   if r >= stop then i

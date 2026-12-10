@@ -497,6 +497,7 @@ reduce-pi x =
     mul-f64 pi-f64 x2
 
 -- | Tail-recursive Taylor series loop for `cosh(2y) - cos(2x)` near poles.
+#[diverges]
 tan-series-loop: F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64 -> F64
 tan-series-loop x y x2 y2 f rn d =
   let rn1 = add-f64 rn 1 in

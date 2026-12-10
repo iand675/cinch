@@ -126,7 +126,7 @@ buffer-sink-with-transfer: forall r. BufferSink r -> ((U64 -> [IO r] ReadEvent) 
 buffer-sink-with-transfer sink transfer = case sink of
   SinkStep step -> SinkTransferStep step transfer
   SinkTransferStep step ignored -> SinkTransferStep step transfer
-  SinkProxyStep step query ignored text-query text flush-query flush -> SinkProxyStep step (\unit -> True) (\read -> attached-sink-transfer transfer read) text-query text flush-query flush
+  SinkProxyStep step query ignored text-query text flush-query flush -> SinkProxyStep step (True) (\read -> attached-sink-transfer transfer read) text-query text flush-query flush
   SinkTextStep sink text -> SinkTextStep (buffer-sink-with-transfer sink transfer) text
   SinkFlushStep sink flush -> SinkFlushStep (buffer-sink-with-transfer sink transfer) flush
 
@@ -135,14 +135,14 @@ buffer-source-has-transfer: forall r. BufferSource r -> [IO r] Bool
 buffer-source-has-transfer source = case source of
   SourceStep step -> False
   SourceTransferStep step transfer -> True
-  SourceProxyStep step query transfer -> query ()
+  SourceProxyStep step query transfer -> query
 
 -- | Observe the current direct-transfer capability without invoking any transport operation.
 buffer-sink-has-transfer: forall r. BufferSink r -> [IO r] Bool
 buffer-sink-has-transfer sink = case sink of
   SinkStep step -> False
   SinkTransferStep step transfer -> True
-  SinkProxyStep step query transfer text-query text flush-query flush -> query ()
+  SinkProxyStep step query transfer text-query text flush-query flush -> query
   SinkTextStep sink text -> buffer-sink-has-transfer sink
   SinkFlushStep sink flush -> buffer-sink-has-transfer sink
 
@@ -163,8 +163,9 @@ buffer-sink-write sink input = case sink of
   SinkFlushStep sink flush -> buffer-sink-write sink input
 
 -- | Build a source proxy over a managed continuation cell without storing the proxy inside that cell.
+#[diverges]
 source-proxy: forall r. Cell/IoCell r (BufferSource r) -> BufferSource r
-source-proxy cell = SourceProxyStep (\wanted -> source-proxy-read cell wanted) (\unit -> source-proxy-query cell) (\write -> source-proxy-transfer cell write)
+source-proxy cell = SourceProxyStep (\wanted -> source-proxy-read cell wanted) (source-proxy-query cell) (\write -> source-proxy-transfer cell write)
 
 -- | Advance the underlying source first, then return another view of the same coherent continuation cell.
 source-proxy-read: forall r. Cell/IoCell r (BufferSource r) -> U64 -> [IO r] (ReadEvent, BufferSource r)
@@ -183,8 +184,9 @@ source-proxy-transfer cell write = let current = Cell/cell-read cell in
     (event, next) -> let stored = Cell/cell-write cell next in (event, source-proxy cell)
 
 -- | Build a sink proxy whose callbacks keep the authoritative continuation in managed private storage.
+#[diverges]
 sink-proxy: forall r. Cell/IoCell r (BufferSink r) -> BufferSink r
-sink-proxy cell = SinkProxyStep (\input -> sink-proxy-write cell input) (\unit -> sink-proxy-query cell) (\read -> sink-proxy-transfer cell read) (\unit -> sink-proxy-text-query cell) (\input -> sink-proxy-text cell input) (\unit -> sink-proxy-flush-query cell) (\unit -> sink-proxy-flush cell)
+sink-proxy cell = SinkProxyStep (\input -> sink-proxy-write cell input) (sink-proxy-query cell) (\read -> sink-proxy-transfer cell read) (sink-proxy-text-query cell) (\input -> sink-proxy-text cell input) (sink-proxy-flush-query cell) (sink-proxy-flush cell)
 
 -- | Advance the underlying sink without retaining a stale pre-callback continuation.
 sink-proxy-write: forall r. Cell/IoCell r (BufferSink r) -> Bytes -> [IO r] (WriteEvent, BufferSink r)
@@ -265,6 +267,7 @@ buffer-source-from-stream: forall r. ByteReader r -> BufferSource r
 buffer-source-from-stream source = buffer-source (\wanted -> source-stream-step source wanted)
 
 -- | Translate one existing source event without inventing simultaneous progress on a failure-only result.
+#[diverges]
 source-stream-step: forall r. ByteReader r -> U64 -> [IO r] (ReadEvent, BufferSource r)
 source-stream-step source wanted = case stream-read source wanted of
   (Err error, next) -> (ReadEvent 0 (bytes-new 0) (Some (BufferSourceError error)), buffer-source-from-stream next)
@@ -275,6 +278,7 @@ source-stream-step source wanted = case stream-read source wanted of
 
 -- | Adapt an existing sink, preserving its original structured errors and authoritative next handle.
 -- A failure-only stream result reports zero progress; richer raw callbacks can report data and error together.
+#[diverges]
 buffer-sink-from-stream: forall r. ByteWriter r -> BufferSink r
 buffer-sink-from-stream sink = buffer-sink (\input -> sink-stream-step sink input)
 
@@ -298,7 +302,7 @@ buffer-sink-with-text sink text = case sink of
 buffer-sink-has-text: forall r. BufferSink r -> [IO r] Bool
 buffer-sink-has-text sink = case sink of
   SinkTextStep plain text -> True
-  SinkProxyStep step query transfer text-query text flush-query flush -> text-query ()
+  SinkProxyStep step query transfer text-query text flush-query flush -> text-query
   SinkFlushStep plain flush -> buffer-sink-has-text plain
   other -> False
 
@@ -333,7 +337,7 @@ buffer-sink-has-flush: forall r. BufferSink r -> [IO r] Bool
 buffer-sink-has-flush sink = case sink of
   SinkFlushStep plain flush -> True
   SinkTextStep plain text -> buffer-sink-has-flush plain
-  SinkProxyStep step query transfer text-query text flush-query flush -> flush-query ()
+  SinkProxyStep step query transfer text-query text flush-query flush -> flush-query
   other -> False
 
 -- | Invoke an advertised flush and return its advanced handle, preserving absence separately from successful flushing.
@@ -341,9 +345,9 @@ buffer-sink-has-flush sink = case sink of
 -- Some (Some failure) retains its original structured failure and continuation.
 buffer-sink-flush: forall r. BufferSink r -> [IO r] (Option (Option BufferError), BufferSink r)
 buffer-sink-flush sink = case sink of
-  SinkFlushStep plain flush -> case flush () of (status, next) -> (Some status, next)
+  SinkFlushStep plain flush -> case flush of (status, next) -> (Some status, next)
   SinkTextStep plain text -> buffer-sink-flush plain
-  SinkProxyStep step query transfer text-query text flush-query flush -> flush ()
+  SinkProxyStep step query transfer text-query text flush-query flush -> flush
   other -> (None, sink)
 
 -- | Query a transfer proxy's actual current flush capability, including later retained-callback advances.

@@ -35,6 +35,7 @@ scheme-end: Bytes -> Nat
 scheme-end input = url-scheme-colon input
 
 -- | Lowercase a bounded ASCII scheme into independently owned bytes.
+#[diverges]
 lower-from: Bytes -> Bytes -> Nat -> Bytes
 lower-from input out at = if at < bytes-len input && at < bytes-len out then
   let byte = bytes-get input at in let lower = if byte >= 65 && byte <= 90 then byte + 32 else byte in
@@ -50,6 +51,7 @@ valid-port: Bytes -> Nat -> Bool
 valid-port input at = at == bytes-len input || (at-is input at 58 && port-digits input (at + 1))
 
 -- | Locate an exact percent-encoded zone introducer without interpreting other escapes.
+#[diverges]
 zone-at: Bytes -> Nat -> Nat
 zone-at input start = let percent = url-find-byte input start (bytes-len input) 37 in
   if percent + 2 < bytes-len input then

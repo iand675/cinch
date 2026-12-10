@@ -368,6 +368,7 @@ conn-slot-addr p bid slot =
   addr-at p.up-base (wrapping-add-u64 soff (wrapping-mul-u64 flat conn-slot-stride))
 
 #[no-alloc]
+#[diverges]
 init-backend-slots: I64 -> U32 -> U32 -> [MVar] Unit
 init-backend-slots sbase i max-c =
   if ge-u32 i max-c then ()
@@ -383,6 +384,7 @@ init-backend-slots sbase i max-c =
     init-backend-slots sbase next max-c
 
 #[no-alloc]
+#[diverges]
 init-backends-loop: U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> [MVar] Unit
 init-backends-loop base boff soff i max-b max-c =
   if ge-u32 i max-b then ()
@@ -879,6 +881,7 @@ pool-release-close p bid slot =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 scan-allowable-backend: UpstreamPool -> U32 -> U32 -> U64 -> [MVar] U16
 scan-allowable-backend p start i now-ns =
   if ge-u32 i p.up-max-backends then pool-no-backend
@@ -942,6 +945,7 @@ pool-select-p2c p rng-seed now-ns =
       scan-allowable-backend p start 0 now-ns
 
 #[no-alloc]
+#[diverges]
 sync-health-loop: UpstreamPool -> MaglevTable -> U32 -> U64 -> [MVar] Unit
 sync-health-loop p mt i now-ns =
   if ge-u32 i p.up-max-backends then ()

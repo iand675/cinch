@@ -76,6 +76,7 @@ hex-upper-nibble n =
   if lt-u8 n 10 then wrapping-add-u8 n 48
   else wrapping-add-u8 (wrapping-sub-u8 n 10) 65
 
+#[diverges]
 uri-encode-loop: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 uri-encode-loop src i n encode-slash bb =
   if ge-i64 i n then bb
@@ -186,6 +187,7 @@ norm-headers hs = case hs of
   Cons (k, v) rest -> Cons (str-to-lower k, normalize-header-val v) (norm-headers rest)
 
 -- | Merge duplicate sorted headers with comma separation per SigV4 spec.
+#[diverges]
 merge-sorted-headers: List (String, String) -> List (String, String)
 merge-sorted-headers xs = case xs of
   Nil -> Nil

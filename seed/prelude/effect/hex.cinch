@@ -69,6 +69,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
     nat-add (nat-mul hi 4294967296) lo
 
 -- | Carry encoding state through a generic writer callback without losing failures.
+#[diverges]
 encoding-adapter: forall r. HexWriter r -> ByteWriter r
 encoding-adapter writer = stream-writer (\input -> case hex-write writer input of
   (result, next) ->
@@ -91,6 +92,7 @@ join first last =
   let b = bytes-copy-range out last n 0 (bytes-len last) in out
 
 -- | Preserve an underlying or decoding failure across every later positive read.
+#[diverges]
 failed-reader: forall r. StreamError -> ByteReader r
 failed-reader error = stream-reader (\n -> (Err error, failed-reader error))
 
@@ -113,6 +115,7 @@ decoding-reader: forall r. ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Optio
 decoding-reader source tail pending cursor offset failure = stream-reader (\n -> read-decoded source tail pending cursor offset failure (u64-to-nat-exact n))
 
 -- | Drain completed output before a delayed error or a bounded fetch of more source bytes.
+#[diverges]
 read-decoded: forall r. ByteReader r -> Bytes -> Bytes -> Nat -> Nat -> Option StreamError -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-decoded source tail pending cursor offset failure n =
   if n == 0 then (Ok (bytes-new 0), decoding-reader source tail pending cursor offset failure)

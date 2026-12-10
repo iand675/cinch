@@ -149,6 +149,7 @@ xml-tokens: Bytes -> Result XmlError (List XmlToken)
 xml-tokens input = all-tokens (xml-decoder input) Nil
 
 -- | Tokens until the end, gathered in reverse.
+#[diverges]
 all-tokens: XmlDecoder -> List XmlToken -> Result XmlError (List XmlToken)
 all-tokens d acc = case xml-next d of
   Err error -> Err error
@@ -318,12 +319,14 @@ xml-sax-decoder input =
   SaxProlog (XmlDecoder input (space input offset) Nil Nil None 0)
 
 -- | Read an event, preserving CDATA and each source prefix.
+#[diverges]
 xml-sax-next: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, XmlSaxDecoder))
 xml-sax-next cursor = case sax-next-event cursor True of
   Ok (Some (SaxSkipped, next)) -> xml-sax-next next
   outcome -> outcome
 
 -- | Read an event and its source byte interval. A synthetic close has an empty interval.
+#[diverges]
 xml-sax-next-span: XmlSaxDecoder -> Result XmlError (Option (XmlSaxEvent, Nat, Nat, XmlSaxDecoder))
 xml-sax-next-span cursor = case sax-next-event cursor True of
   Err error -> Err error
@@ -398,6 +401,7 @@ sax-prolog decoder = case decoder of
     else Ok (Some (XmlStartDocument None, SaxContent decoder Nil 1048576 True))
 
 -- | Read the quoted declaration fields using XML whitespace and name rules.
+#[diverges]
 sax-declaration: Bytes -> Nat -> String -> Option String -> Option Bool -> Result XmlError XmlDeclaration
 sax-declaration input offset version encoding standalone =
   let start = space input offset in
@@ -502,6 +506,7 @@ xml-fold-sax: forall a. (a -> XmlSaxEvent -> a) -> a -> Bytes -> Result XmlError
 xml-fold-sax step initial input = sax-fold-from step initial (xml-sax-decoder input)
 
 -- | Apply a fold through the remaining events.
+#[diverges]
 sax-fold-from: forall a. (a -> XmlSaxEvent -> a) -> a -> XmlSaxDecoder -> Result XmlError a
 sax-fold-from step acc cursor = case xml-sax-next cursor of
   Err error -> Err error
@@ -576,6 +581,7 @@ with-xml-input cursor source = case cursor of
   XmlDecoder _ _ frames bindings owed limit -> XmlDecoder source 0 frames bindings owed limit
 
 -- | Match lexical boundaries before exposing bytes to the SAX decoder.
+#[diverges]
 scan-boundaries: Bytes -> Nat -> XmlBoundary -> Nat -> (Nat, XmlBoundary, Nat)
 scan-boundaries input offset mode safe =
   if offset >= bytes-len input then (safe, mode, offset)
@@ -632,6 +638,7 @@ scan-markup-byte input offset quote depth directive safe =
   else scan-boundaries input next (BoundaryMarkup 0 depth directive) safe
 
 -- | Collect the available events without emitting an end-of-document event.
+#[diverges]
 drain-chunk: XmlSaxDecoder -> List XmlSaxEvent -> Result XmlError (List XmlSaxEvent, XmlSaxDecoder)
 drain-chunk cursor events = case sax-next-event cursor False of
   Err error -> Err error
@@ -650,6 +657,7 @@ syntax: forall a. Bytes -> Nat -> String -> Result XmlError a
 syntax s i message = Err (XmlSyntaxError message (line-of s i 0 1))
 
 -- | One plus the number of line feeds before an offset.
+#[diverges]
 line-of: Bytes -> Nat -> Nat -> Nat -> Nat
 line-of s i j line = if j >= i || j >= bytes-len s then line else line-of s i (j + 1) (if bytes-get s j == 10 then line + 1 else line)
 
@@ -725,6 +733,7 @@ pseudo-attribute: Bytes -> Bytes -> Bytes
 pseudo-attribute content param = pseudo-from content param 0
 
 -- | Search for the parameter from an offset.
+#[diverges]
 pseudo-from: Bytes -> Bytes -> Nat -> Bytes
 pseudo-from content param i =
   if i >= bytes-len content then bytes-new 0
@@ -765,6 +774,7 @@ comment-body s start i = case find-pair s i 45 45 of
     else syntax s (k + 3) "invalid sequence \"--\" not allowed in comments"
 
 -- | "CDATA[" after "<![", then raw text through "]]>".
+#[diverges]
 cdata: Bytes -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
 cdata s i k =
   if k >= 6 then (case text s i 256 True Nil None Nil of
@@ -775,6 +785,7 @@ cdata s i k =
   else syntax s (i + 1) "invalid <![ sequence"
 
 -- | Scan through the matching directive close. Inner comments become a space.
+#[diverges]
 directive: Bytes -> Nat -> List Nat -> Nat -> Nat -> Result XmlError (Option (XmlToken, Nat, Bool))
 directive source offset kept quote depth =
   if offset >= bytes-len source then syntax source offset "unexpected EOF"
@@ -795,6 +806,7 @@ directive source offset kept quote depth =
     else directive source next (Cons byte kept) 0 depth
 
 -- | Skip a comment's body through "-->"; the offset after it.
+#[diverges]
 skip-comment: Bytes -> Nat -> Nat -> Nat -> Option Nat
 skip-comment s i b0 b1 =
   if i >= bytes-len s then None
@@ -811,6 +823,7 @@ start-tag s i entities = case ns-name s i of
     Some (name, next) -> attributes s next name Nil entities
 
 -- | Attributes (reversed so far) until the tag closes.
+#[diverges]
 attributes: Bytes -> Nat -> XmlName -> List XmlAttr -> List XmlEntity -> Result XmlError (Option (XmlToken, Nat, Bool))
 attributes s i name attrs entities =
   let j = space s i in
@@ -841,6 +854,7 @@ attributes s i name attrs entities =
                 Ok (value, after) -> attributes s after name (Cons (XmlAttr attr (text-of value)) attrs) entities
 
 -- | Skip spaces, tabs, carriage returns and line feeds.
+#[diverges]
 space: Bytes -> Nat -> Nat
 space s i = if i < bytes-len s && (at s i == 32 || at s i == 9 || at s i == 13 || at s i == 10) then space s (i + 1) else i
 
@@ -877,6 +891,7 @@ name s i =
       if is-name raw then Ok (Some (text-of raw, j)) else syntax s j (string-concat "invalid XML name: " (lossy raw))
 
 -- | The end of a run of name bytes.
+#[diverges]
 name-run: Bytes -> Nat -> Nat
 name-run s i = if i < bytes-len s && (at s i >= 128 || name-byte (at s i)) then name-run s (i + 1) else i
 
@@ -889,6 +904,7 @@ is-name: Bytes -> Bool
 is-name b = if bytes-len b == 0 then False else name-chars b 0 True
 
 -- | Check each code point from an offset.
+#[diverges]
 name-chars: Bytes -> Nat -> Bool -> Bool
 name-chars b i leading =
   if i >= bytes-len b then True
@@ -913,6 +929,7 @@ data Bad
 
 -- | Character data or an attribute value from i. quote is the closing quote (256 for character data);
 -- cdata reads a CDATA section through "]]>". pieces gather in reverse.
+#[diverges]
 text: Bytes -> Nat -> Nat -> Bool -> List Bytes -> Option Bad -> List XmlEntity -> Result XmlError (Bytes, Nat)
 text s i quote cdata pieces bad entities =
   if i + 16 <= bytes-len s then
@@ -958,6 +975,7 @@ brackets s i j cdata pieces bad entities =
   else text s j 256 cdata (Cons (slice s i j) pieces) bad entities
 
 -- | The end of consecutive "]" bytes at i.
+#[diverges]
 bracket-end: Bytes -> Nat -> Nat
 bracket-end s i = if i < bytes-len s && at s i == 93 then bracket-end s (i + 1) else i
 
@@ -980,6 +998,7 @@ hex-digits: Nat -> List Nat -> List Nat
 hex-digits c acc = let d = nat-rem c 16 in let digit = if d < 10 then 48 + d else 55 + d in if c < 16 then Cons digit acc else hex-digits (nat-div c 16) (Cons digit acc)
 
 -- | Left-pad digits with zeros to a width.
+#[diverges]
 pad-hex: List Nat -> Nat -> Bytes
 pad-hex digits width = if list-length digits >= width then from-list digits else pad-hex (Cons 48 digits) width
 
@@ -1014,6 +1033,7 @@ numeric s i k =
         else syntax s (m + 1) (string-concat "invalid character entity " (lossy (slice s i (m + 1))))
 
 -- | The end of a run of digits in the base.
+#[diverges]
 digits-end: Bytes -> Nat -> Bool -> Nat
 digits-end s i hexadecimal = if i < bytes-len s && is-digit (at s i) hexadecimal then digits-end s (i + 1) hexadecimal else i
 
@@ -1022,6 +1042,7 @@ is-digit: Nat -> Bool -> Bool
 is-digit b hexadecimal = (b >= 48 && b <= 57) || (hexadecimal && ((b >= 97 && b <= 102) || (b >= 65 && b <= 70)))
 
 -- | The value of digits, saturating above the code-point range.
+#[diverges]
 digits-value: Bytes -> Nat -> Nat -> Bool -> Nat -> Nat
 digits-value s i end hexadecimal acc =
   if i >= end then acc
@@ -1071,6 +1092,7 @@ read-entities source =
       Ok declarations -> resolve-declarations source declarations Nil 0 (0, 0)
 
 -- | Search outside quotes for a structural delimiter.
+#[diverges]
 dtd-boundary: Bytes -> Nat -> Nat -> Option Nat
 dtd-boundary source at-offset delimiter =
   if at-offset >= bytes-len source then None else
@@ -1083,6 +1105,7 @@ dtd-boundary source at-offset delimiter =
     else dtd-boundary source (at-offset + 1) delimiter
 
 -- | Gather declarations, keeping the first declaration of a name.
+#[diverges]
 entity-declarations: Bytes -> Nat -> Nat -> List (String, Bytes) -> Result XmlError (List (String, Bytes))
 entity-declarations source offset count acc =
   let start = space source offset in
@@ -1128,6 +1151,7 @@ has-declaration key decls = case decls of
   Cons (name, _) rest -> key == name || has-declaration key rest
 
 -- | Canonicalize numeric references and line endings in a declaration literal.
+#[diverges]
 cook-entity: Bytes -> Nat -> Nat -> List Bytes -> Nat -> Result XmlError Bytes
 cook-entity source offset end parts size =
   if offset >= end then Ok (bytes-concat (reverse parts))
@@ -1163,6 +1187,7 @@ strict-entity-number source offset =
   else syntax source offset "invalid numeric XML entity reference"
 
 -- | Resolve one dependency layer per pass, bounding depth and total stored expansion.
+#[diverges]
 resolve-declarations: Bytes -> List (String, Bytes) -> List XmlEntity -> Nat -> (Nat, Nat) -> Result XmlError (List XmlEntity)
 resolve-declarations source pending resolved depth size = case pending of
   Nil -> Ok resolved
@@ -1194,6 +1219,7 @@ resolve-entity-layer source pending prior ready deferred size = case pending of
             else resolve-entity-layer source rest prior (Cons (Entity key text attribute) ready) deferred (next-text, next-attr)
 
 -- | Expand general references without rescanning replacement bytes from nested entities.
+#[diverges]
 expand-entity-literal: Bytes -> Nat -> List XmlEntity -> Bool -> List Bytes -> Nat -> Result XmlError (Option Bytes)
 expand-entity-literal source offset entities attribute parts size =
   if size > 1048576 then syntax source offset "XML entity expansion limit exceeded"
@@ -1230,6 +1256,7 @@ token-budget source offset entities budget =
   else reference-budget source offset (find-byte-from source 60 offset) entities False budget
 
 -- | Check all quoted values in a start tag against the same document budget.
+#[diverges]
 attribute-budget: Bytes -> Nat -> List XmlEntity -> Nat -> Result XmlError Nat
 attribute-budget source offset entities budget =
   if offset >= bytes-len source || at source offset == 62 then Ok budget
@@ -1244,6 +1271,7 @@ attribute-budget source offset entities budget =
     else attribute-budget source (offset + 1) entities budget
 
 -- | Accumulate the covered reference costs in a text or attribute span.
+#[diverges]
 reference-budget: Bytes -> Nat -> Nat -> List XmlEntity -> Bool -> Nat -> Result XmlError Nat
 reference-budget source offset stop entities attribute budget =
   let open = find-within source offset stop 38 in
@@ -1259,6 +1287,7 @@ reference-budget source offset stop entities attribute budget =
         else reference-budget source (close + 1) stop entities attribute (minus budget size)
 
 -- | Search only within the current token, even when the byte is absent.
+#[diverges]
 find-within: Bytes -> Nat -> Nat -> Nat -> Nat
 find-within source offset stop byte =
   if offset >= stop || at source offset == byte then offset
@@ -1392,6 +1421,7 @@ url-for: List (String, String) -> String -> Option String
 url-for prefixes p = case prefixes of Nil -> None; Cons b rest -> case b of (u, q) -> if q == p then Some u else url-for rest p
 
 -- | The first free numbered prefix from n, and the number used.
+#[diverges]
 fresh: List (String, String) -> String -> Nat -> (String, Nat)
 fresh prefixes base n =
   let candidate = string-concat-all [base, "_", nat-to-string n] in
@@ -1431,6 +1461,7 @@ write-end e name = case e of
           Ok (pop-scope (emit indented (string-to-bytes (string-concat-all ["</", xml-name-local name, ">"]))))
 
 -- | Drop the prefixes declared in the innermost element's scope.
+#[diverges]
 pop-scope: XmlEncoder -> XmlEncoder
 pop-scope e = case e of
   XmlEncoder out tags scopes prefixes seq margin indent depth opened newline written -> case scopes of
@@ -1460,6 +1491,7 @@ indent-step e opening = case e of
       XmlEncoder out2 tags scopes prefixes seq margin indent (if opening then depth + 1 else level) opening True (written || bytes-len text > 0)
 
 -- | A directive's markers balance outside quotes and comments.
+#[diverges]
 valid-directive: Bytes -> Nat -> Nat -> Nat -> Bool -> Bool
 valid-directive b i depth quote incomment =
   if i >= bytes-len b then depth == 0 && quote == 0 && not incomment
@@ -1486,6 +1518,7 @@ escape: Bytes -> Bool -> Bytes
 escape b newlines = bytes-concat (reverse (escape-from b newlines 0 Nil))
 
 -- | Escape from an offset; pieces gather in reverse.
+#[diverges]
 escape-from: Bytes -> Bool -> Nat -> List Bytes -> List Bytes
 escape-from b newlines i acc =
   if i >= bytes-len b then acc
@@ -1543,6 +1576,7 @@ xml-document: Bytes -> Result XmlError XmlNode
 xml-document input = build-tree (xml-decoder input) Nil Nil
 
 -- | Build state: the decoder, open elements (innermost first) and the completed top-level nodes (reversed).
+#[diverges]
 build-tree: XmlDecoder -> List Open -> List XmlNode -> Result XmlError XmlNode
 build-tree d stack top = case xml-next d of
   Err error -> Err error
@@ -1621,6 +1655,7 @@ find-attr attrs local = case attrs of
   Cons a rest -> case a of XmlAttr n v -> if xml-name-local n == local && xml-name-space n == "" then Some v else find-attr rest local
 
 -- | The character data of a node and its descendants, in document order.
+#[diverges]
 xml-text: XmlNode -> Bytes
 xml-text node = case node of
   XmlElementNode n attrs children next -> bytes-concat (map xml-text (xml-nodes children))
@@ -1678,6 +1713,7 @@ lossy: Bytes -> String
 lossy b = text-of (escape-invalid b 0 Nil)
 
 -- | Replace bytes of invalid sequences with U+FFFD.
+#[diverges]
 escape-invalid: Bytes -> Nat -> List Bytes -> Bytes
 escape-invalid b i acc =
   if i >= bytes-len b then bytes-concat (reverse acc)
@@ -1686,6 +1722,7 @@ escape-invalid b i acc =
     if n == 0 then escape-invalid b (i + 1) (Cons (replacement ()) acc) else escape-invalid b (i + n) (Cons (slice b i (i + n)) acc)
 
 -- | The first offset of a byte at or after i, or the length.
+#[diverges]
 find-byte-from: Bytes -> Nat -> Nat -> Nat
 find-byte-from b v i = if i >= bytes-len b || at b i == v then i else find-byte-from b v (i + 1)
 
@@ -1694,10 +1731,12 @@ find-byte: Bytes -> Nat -> Nat -> Option Nat
 find-byte b v i = let k = find-byte-from b v i in if k < bytes-len b then Some k else None
 
 -- | The offset of two consecutive bytes at or after i.
+#[diverges]
 find-pair: Bytes -> Nat -> Nat -> Nat -> Option Nat
 find-pair b i x y = if i + 1 >= bytes-len b then None else if at b i == x && at b (i + 1) == y then Some i else find-pair b (i + 1) x y
 
 -- | The offset of a byte string at or after i.
+#[diverges]
 find-bytes: Bytes -> Bytes -> Nat -> Option Nat
 find-bytes b needle i =
   if i + bytes-len needle > bytes-len b then None
@@ -1705,6 +1744,7 @@ find-bytes b needle i =
   else find-bytes b needle (i + 1)
 
 -- | Whether needle occurs at i.
+#[diverges]
 matches: Bytes -> Bytes -> Nat -> Nat -> Bool
 matches b needle i k = if k >= bytes-len needle then True else if at b (i + k) == at needle k then matches b needle i (k + 1) else False
 
@@ -1713,6 +1753,7 @@ contains: Bytes -> Bytes -> Bool
 contains b needle = case find-bytes b needle 0 of Some k -> True; None -> False
 
 -- | Occurrences of a byte.
+#[diverges]
 count-byte: Bytes -> Nat -> Nat -> Nat -> Nat
 count-byte b v i n = if i >= bytes-len b then n else count-byte b v (i + 1) (if at b i == v then n + 1 else n)
 
@@ -2714,6 +2755,7 @@ name-second c =
 
 -- | Advance past plain XML text bytes sixteen bytes at a time, stopping at controls other than tab
 -- and line feed, non-ASCII bytes, ']' and an optional attribute quote. In CDATA, '<' and '&' are literal.
+#[diverges]
 text-span-end: Bytes -> I64 -> U8 -> Bool -> I64
 text-span-end s i extra cdata =
   let n = bytes-len-i64 s in
@@ -2744,6 +2786,7 @@ text-span-end s i extra cdata =
 
 -- | Advance past bytes that XML escaping leaves unchanged, sixteen bytes at a time with a scalar tail.
 -- Stops at controls, non-ASCII bytes, quotes, '&', '<' and '>'.
+#[diverges]
 escape-span-end: Bytes -> I64 -> I64
 escape-span-end b i =
   let n = bytes-len-i64 b in
@@ -2770,6 +2813,7 @@ escape-span-end b i =
   else escape-span-tail b i
 
 -- | Scalar tail for bytes that XML escaping leaves unchanged.
+#[diverges]
 escape-span-tail: Bytes -> I64 -> I64
 escape-span-tail b i =
   if 0 <= i && i < bytes-len-i64 b then

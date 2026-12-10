@@ -387,6 +387,7 @@ list-move-after list element marker = case membership-error list element of
 -- | Copy a bounded original sequence directly into owned nodes without constructing unused element handles.
 -- Read the next original link before insertion can change it, including when
 -- both roots alias and the copied endpoint gains a new neighbor.
+#[diverges]
 copy-members: forall r s a. LinkedList r a -> LinkedList s a -> Bool -> U64 -> U64 -> [Mut r, Mut s] Result LinkedListError Unit
 copy-members destination source front index remaining = if eq-u64 remaining 0 then Ok () else
   let node = node-at source index in
@@ -432,6 +433,7 @@ reverse-values: forall a. List a -> List a -> List a
 reverse-values values reversed = case values of Nil -> reversed; Cons first rest -> reverse-values rest (Cons first reversed)
 
 -- | Traverse the current links without callbacks or ownership of any exposed element handle.
+#[diverges]
 collect-values: forall r a. LinkedList r a -> U64 -> List a -> List a
 collect-values list index reversed = if eq-u64 index no-slot then reverse-values reversed Nil else
   let node = node-at list index in

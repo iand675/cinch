@@ -202,6 +202,7 @@ fresh-table chunks =
   Table w (slots-new slots) (slots-new slots)
 
 -- The smallest power-of-two chunk count holding `n` entries.
+#[diverges]
 chunks-for: U64 -> U64 -> U64
 chunks-for n chunks =
   if ge-u64 chunks 1152921504606846976 || ge-u64 (limit-of (dec chunks)) n then chunks
@@ -217,6 +218,7 @@ table-of t = case t of
 
 -- The slot holding `key`, or `absent`. `probes` bounds the walk by the
 -- chunk count, so it ends even on a table whose counts were wrong.
+#[diverges]
 find-slot: forall k. (eq: Eq k) => Array U64 -> Array k -> k -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
 find-slot w ks key t stride mask g probes =
   let c = ctrl-at w g in
@@ -226,6 +228,7 @@ find-slot w ks key t stride mask g probes =
   else if lt-u64 mask probes then absent
   else find-slot w ks key t stride mask (bit-and-u64 (wrapping-add-u64 g stride) mask) (inc probes)
 
+#[diverges]
 scan-match: forall k. (eq: Eq k) => Array k -> k -> U64 -> U64 -> U64
 scan-match ks key base m =
   if eq-u64 m 0 then absent
@@ -242,6 +245,7 @@ place w ks vs key val d =
   let mask = mask-of w in
   place-from w ks vs key val t (stride-of t) mask (bit-and-u64 d mask)
 
+#[diverges]
 place-from: forall k v. Array U64 -> Array k -> Array v -> k -> v -> U64 -> U64 -> U64 -> U64 -> Unit
 place-from w ks vs key val t stride mask g =
   let c = ctrl-at w g in
@@ -262,6 +266,7 @@ place-into tb key val d = case tb of
 
 -- Retrace a deleted key's probe from its home chunk to the chunk that
 -- held it, taking back the overflow each passed chunk counted.
+#[diverges]
 uncount: Array U64 -> U64 -> U64 -> U64 -> U64 -> Unit
 uncount w stride mask g until =
   if eq-u64 g until then ()
@@ -292,6 +297,7 @@ room-for ht need = case ht of
 
 -- Move the entries of chunks g .. n into `into`, clearing each old
 -- control word before its slots are taken.
+#[diverges]
 move-all: forall k v. (h: Hash k) => Array U64 -> Array k -> Array v -> Table k v -> U64 -> U64 -> Unit
 move-all w ks vs into g n =
   if lt-u64 g n then
@@ -302,6 +308,7 @@ move-all w ks vs into g n =
   else case into of
     Table w2 ks2 vs2 -> slots-write w2 0 (size-of w)
 
+#[diverges]
 move-chunk: forall k v. (h: Hash k) => Array k -> Array v -> Table k v -> U64 -> U64 -> Unit
 move-chunk ks vs into base m =
   if eq-u64 m 0 then ()
@@ -592,12 +599,14 @@ hash-table-fold: forall r k v b. (b -> k -> v -> b) -> b -> HashTable r k v -> [
 hash-table-fold f z ht = case table-of ht of
   Table w ks vs -> fold-chunks f z w ks vs 0 (inc (mask-of w))
 
-fold-chunks: forall k v b. (b -> k -> v -> b) -> b -> Array U64 -> Array k -> Array v -> U64 -> U64 -> b
+#[diverges]
+fold-chunks: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array U64 -> Array k -> Array v -> U64 -> U64 -> b
 fold-chunks f z w ks vs g n =
   if lt-u64 g n then fold-chunks f (fold-chunk f z ks vs (wrapping-shl-u64 g 3) (fulls (ctrl-at w g))) w ks vs (inc g) n
   else z
 
-fold-chunk: forall k v b. (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> b
+#[diverges]
+fold-chunk: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> b
 fold-chunk f z ks vs base m =
   if eq-u64 m 0 then z
   else

@@ -26,7 +26,7 @@ heap-view size less swap append remove-last = View size less swap append remove-
 
 -- | Observe the current sequence length through its callback.
 heap-view-length: forall r a. HeapView r a -> [Mut r] U64
-heap-view-length view = case view of View size less swap append remove-last -> size ()
+heap-view-length view = case view of View size less swap append remove-last -> size
 
 -- | Compare two existing positions, preserving the callback's visible sequencing.
 before: forall r a. HeapView r a -> U64 -> U64 -> [Mut r] Bool
@@ -42,13 +42,14 @@ append-slot view value = case view of View size less swap append remove-last -> 
 
 -- | Remove the last existing position without applying a heap repair.
 remove-slot: forall r a. HeapView r a -> [Mut r] Option a
-remove-slot view = case view of View size less swap append remove-last -> remove-last ()
+remove-slot view = case view of View size less swap append remove-last -> remove-last
 
 -- | Restore every subtree bottom-up in linear comparison work.
 heap-view-init: forall r a. HeapView r a -> [Mut r] Unit
 heap-view-init view = let count = heap-view-length view in build view count (wrapping-shr-u64 count 1)
 
 -- | Repair the subtree roots below a descending exclusive position.
+#[diverges]
 build: forall r a. HeapView r a -> U64 -> U64 -> [Mut r] Unit
 build view count remaining = if eq-u64 remaining 0 then () else
   let index = wrapping-sub-u64 remaining 1 in
@@ -96,6 +97,7 @@ heap-view-fix view index =
     True
 
 -- | Exchange an element with its parent until it satisfies the rootward heap relation.
+#[diverges]
 up: forall r a. HeapView r a -> U64 -> [Mut r] Unit
 up view index = if eq-u64 index 0 then () else
   let parent = wrapping-shr-u64 (wrapping-sub-u64 index 1) 1 in
@@ -106,6 +108,7 @@ up view index = if eq-u64 index 0 then () else
   else ()
 
 -- | Descend through the smaller child, returning whether at least one exchange occurred.
+#[diverges]
 down: forall r a. HeapView r a -> U64 -> U64 -> Bool -> [Mut r] Bool
 down view index count changed =
   if lt-u64 count 2 || gt-u64 index (wrapping-shr-u64 (wrapping-sub-u64 count 2) 1) then changed else

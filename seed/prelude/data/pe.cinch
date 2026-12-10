@@ -688,6 +688,7 @@ slice-checked buf off len label =
   else Err (PeTruncated off label)
 
 -- | Replace any non-ASCII bytes with '?' for safe decoding of non-UTF-8 strings.
+#[diverges]
 sanitize-ascii: Bytes -> Bytes -> I64 -> Unit
 sanitize-ascii src dst i =
   if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
@@ -710,6 +711,7 @@ bytes-to-text buf = case string-from-bytes buf of
       None -> empty-string
 
 -- | Measure a NUL-terminated string starting at pos up to at most limit bytes.
+#[diverges]
 cstr-len-bounded: Bytes -> U64 -> U64 -> U64 -> U64
 cstr-len-bounded buf pos limit acc =
   if ge-u64 acc limit then acc
@@ -743,6 +745,7 @@ read-strtab strtab off =
   else Ok (read-cstr-bounded strtab off (wrapping-sub-u64 sl off))
 
 -- | Parse an unsigned ASCII decimal integer from buf[pos .. end).
+#[diverges]
 parse-ascii-decimal: Bytes -> U64 -> U64 -> U64 -> Option U64
 parse-ascii-decimal buf pos end acc =
   if ge-u64 pos end then Some acc
@@ -790,6 +793,7 @@ resolve-symbol-name buf pos strtab =
       else Ok (read-cstr-bounded buf pos 8)
 
 -- | Parse COFF symbols while skipping auxiliary symbol records.
+#[diverges]
 parse-symbols-loop: Bytes -> Bytes -> U64 -> U64 -> U64 -> List PeSymbol -> Result PeError (List PeSymbol)
 parse-symbols-loop buf strtab base idx total acc =
   if ge-u64 idx total then Ok (reverse acc)
@@ -833,6 +837,7 @@ load-coff-symbols buf strtab sym-ptr num-syms =
 -- ---------------------------------------------------------------------
 
 -- | Parse n DataDirectory entries (8 bytes each) tail-recursively.
+#[diverges]
 parse-data-dirs: Bytes -> U64 -> U64 -> U64 -> List PeDataDirectory -> Result PeError (List PeDataDirectory)
 parse-data-dirs buf pos idx count acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -974,6 +979,7 @@ parse-section buf strtab pos =
                       Ok ch -> Ok (PeSection name vs va sz off rp lp nr nl ch)
 
 -- | Parse all section headers tail-recursively.
+#[diverges]
 parse-sections-loop: Bytes -> Bytes -> U64 -> U64 -> U64 -> List PeSection -> Result PeError (List PeSection)
 parse-sections-loop buf strtab pos idx count acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -1137,6 +1143,7 @@ read-rva-cstr f rva = case f of
 -- ---------------------------------------------------------------------
 
 -- | Walk 20-byte IMAGE_IMPORT_DESCRIPTOR records until a zero terminator.
+#[diverges]
 parse-import-dirs-loop: PeFile -> Bytes -> U64 -> U64 -> List PeImportDirectory -> Result PeError (List PeImportDirectory)
 parse-import-dirs-loop f buf pos limit acc =
   let bl = bytes-len-u64 buf in
@@ -1191,6 +1198,7 @@ pe-imported-libraries f = case pe-import-directories f of
   Ok dirs -> Ok (extract-dll-names dirs Nil)
 
 -- | Parse one DLL's Import Lookup Table (32-bit or 64-bit thunks) into structured PeImportSymbol entries.
+#[diverges]
 parse-thunks-loop: PeFile -> Bytes -> String -> Bool -> U64 -> U64 -> List PeImportSymbol -> Result PeError (List PeImportSymbol)
 parse-thunks-loop f buf dll is64 pos limit acc =
   let step = if is64 then (8: U64) else 4 in
@@ -1282,6 +1290,7 @@ pe-imported-symbols f = case pe-imported-symbol-entries f of
 -- ---------------------------------------------------------------------
 
 -- | Parse named export entries from the Export Name Pointer, Ordinal, and Address tables.
+#[diverges]
 parse-exports-loop: PeFile -> Bytes -> U32 -> U32 -> U32 -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> List PeExport -> Result PeError (List PeExport)
 parse-exports-loop f buf exp-va exp-end base nfuncs funcs-off names-off ords-off idx count acc =
   if ge-u64 idx count then Ok (reverse acc)

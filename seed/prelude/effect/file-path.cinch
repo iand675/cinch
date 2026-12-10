@@ -45,6 +45,7 @@ append-strs: List String -> List String -> List String
 append-strs a b = case a of Nil -> b; Cons x rest -> Cons x (append-strs rest b)
 
 -- | Return all filesystem paths matching shell pattern `pattern` (sorted lexically per directory).
+#[diverges]
 filepath-glob: forall r. String -> [IO r] Result PathPatternError (List String)
 filepath-glob pattern =
   if not (has-meta pattern) then

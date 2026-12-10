@@ -75,6 +75,7 @@ str-eq-ci a b =
   else str-eq-ci-loop a b 0 la
 
 -- | Byte-by-byte case-insensitive comparison loop.
+#[diverges]
 str-eq-ci-loop: String -> String -> I64 -> I64 -> Bool
 str-eq-ci-loop a b i len =
   if ge-i64 i len then True
@@ -202,6 +203,7 @@ compat-client-serialize-request-dma req keep-alive tx-base pos cap =
 -- =========================================================================
 
 -- | Materialize all headers from `ResponseView` in exact arrival order.
+#[diverges]
 materialize-resp-headers: ResponseView -> I64 -> U16 -> List (String, String) -> [MVar] List (String, String)
 materialize-resp-headers rv rx-base idx acc =
   if ge-u16 idx rv.respv-header-count then reverse acc

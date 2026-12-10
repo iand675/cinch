@@ -197,6 +197,7 @@ peek-char s = case peek-pair s of
 
 -- The n-th character ahead of the cursor (0 is the cursor), the
 -- compiler's `peek_at`.
+#[diverges]
 peek-at: Scan -> U64 -> Option Char
 peek-at s n = case peek-pair s of
   None -> None
@@ -326,6 +327,7 @@ data ResultScan
   | SROk: Scan -> ResultScan
   | SRErr: Span -> LexErrorKind -> ResultScan
 
+#[diverges]
 skip-blank: Scan -> ResultScan
 skip-blank s = case peek-char s of
   None -> SROk s
@@ -348,6 +350,7 @@ skip-blank s = case peek-char s of
         _ -> SROk s
     else SROk s
 
+#[diverges]
 skip-line-comment: Scan -> Scan
 skip-line-comment s = case peek-char s of
   None -> s
@@ -355,6 +358,7 @@ skip-line-comment s = case peek-char s of
 
 -- Inside `depth` nested comments, at least one: the closing `-}` at
 -- depth one ends the run, so every deeper close has a level to drop.
+#[diverges]
 skip-block-comment: Scan -> U64 -> ResultScan
 skip-block-comment s depth = case peek-char s of
   None -> SRErr (scan-span s) UnterminatedComment
@@ -398,6 +402,7 @@ data TokenStep
 scan-ident: Scan -> PairScan
 scan-ident s = scan-ident-acc s Nil
 
+#[diverges]
 scan-ident-acc: Scan -> List Char -> PairScan
 scan-ident-acc s acc = case peek-char s of
   None -> Pair s (reverse acc)
@@ -563,6 +568,7 @@ lex-symbol: Scan -> TokenStep
 lex-symbol s = case lex-symbol-acc s Nil of
   Pair s2 cs -> Tok1 s2 (symbol-token (case string-from-bytes (chars-bytes cs) of Some s -> s; None -> empty-string))
 
+#[diverges]
 lex-symbol-acc: Scan -> List Char -> PairScan
 lex-symbol-acc s acc = case peek-char s of
   None -> Pair s (reverse acc)
@@ -604,6 +610,7 @@ lex-multiplicity s =
         _ -> None
     _ -> None
 
+#[diverges]
 skip-n-chars: Scan -> U64 -> Scan
 skip-n-chars s n = if eq-u64 n 0 then s else skip-n-chars (skip-char s) (wrapping-sub-u64 n 1)
 
@@ -636,6 +643,7 @@ is-zero-x s = case peek-char s of
   _ -> False
 
 -- Hex digits with underscores skipped; the value folds into a Nat.
+#[diverges]
 scan-hex-digits: Scan -> Nat -> Bool -> HexScan
 scan-hex-digits s acc any = case peek-char s of
   None -> HS s acc any
@@ -648,6 +656,7 @@ scan-hex-digits s acc any = case peek-char s of
 
 -- Decimal digits with underscores skipped: the value folds into a
 -- Nat and the digit text accumulates reversed (underscores dropped).
+#[diverges]
 scan-dec-digits: Scan -> Nat -> List Char -> NumScan
 scan-dec-digits s acc rev = case peek-char s of
   None -> NumScan s acc rev
@@ -691,6 +700,7 @@ scan-float-frac s rev = case peek-char s of
       _ -> None
   _ -> scan-float-exp s rev
 
+#[diverges]
 scan-decimals-rev: Scan -> List Char -> PairScan
 scan-decimals-rev s acc = case peek-char s of
   None -> Pair s acc
@@ -733,6 +743,7 @@ lex-escape s = case peek-char s of
         _ -> CRErr (scan-span s) BadEscape
     else CRErr (scan-span s) BadEscape
 
+#[diverges]
 lex-escape-hex: Scan -> U32 -> ResultChar
 lex-escape-hex s acc = case peek-char s of
   None -> CRErr (scan-span s) MalformedUnicodeEscape
@@ -755,6 +766,7 @@ lex-string s = case lex-string-acc (skip-char s) Nil of
   ErrS sp k -> ErrAt sp k
   OkS s2 cs -> Tok1 s2 (TStr (chars-bytes cs))
 
+#[diverges]
 lex-string-acc: Scan -> List Char -> ResultStr
 lex-string-acc s acc = case peek-char s of
   None -> ErrS (scan-span s) UnterminatedString
@@ -818,6 +830,7 @@ tick-name-step is-type s = case scan-ident s of
 is-attr-name-char: Char -> Bool
 is-attr-name-char c = is-ident-char c || eq-char c '.' || eq-char c '-'
 
+#[diverges]
 scan-attr-name: Scan -> Scan
 scan-attr-name s = case peek-char s of
   Some c | is-attr-name-char c -> scan-attr-name (skip-char s)
@@ -840,6 +853,7 @@ attr-name-valid name =
 -- The balanced `(...)` region of an attribute's arguments, string
 -- literals skipped so a `)` inside one does not close the group. At
 -- least one group is open (`depth`), so a deeper close drops a level.
+#[diverges]
 scan-attr-parens: Scan -> U64 -> ResultScan
 scan-attr-parens s depth = case peek-char s of
   None -> SRErr (scan-span s) RefusedAttr
@@ -853,6 +867,7 @@ scan-attr-parens s depth = case peek-char s of
 
 -- Consume a `"..."` string (the closing quote included), with `\`
 -- escapes; used only to keep a `)` inside one opaque.
+#[diverges]
 skip-attr-string: Scan -> Scan
 skip-attr-string s = case peek-char s of
   None -> s
@@ -861,6 +876,7 @@ skip-attr-string s = case peek-char s of
     else if eq-char c '"' then skip-char s
     else skip-attr-string (skip-char s)
 
+#[diverges]
 skip-attr-spaces: Scan -> Scan
 skip-attr-spaces s = case peek-char s of
   Some c | eq-char c ' ' || eq-char c '\t' -> skip-attr-spaces (skip-char s)
@@ -869,6 +885,7 @@ skip-attr-spaces s = case peek-char s of
 -- The `= literal` tail ends only at an unquoted bracket. Keep quoted
 -- delimiters opaque just as in a parenthesized attribute argument.
 -- https://doc.rust-lang.org/reference/tokens.html#string-literals
+#[diverges]
 scan-attr-to-bracket: Scan -> Scan
 scan-attr-to-bracket s = case peek-char s of
   None -> s
@@ -898,6 +915,7 @@ bytes-to-string-at b i j =
 -- The compiler trims an attribute's `= value` text, so the inner text
 -- `#[flag=true ]` carries is `flag=true`: walk back over the
 -- whitespace before the `]`.
+#[diverges]
 trim-attr-end: Bytes -> U64 -> U64
 trim-attr-end b j =
   if eq-u64 j 0 then 0
@@ -989,6 +1007,7 @@ lex-fragment: Scan -> FragmentResult
 lex-fragment s0 = fragment-loop (skip-char s0) (scan-off (skip-char s0)) 1 False
 
 -- At least one brace is open (`depth`), so a deeper close drops a level.
+#[diverges]
 fragment-loop: Scan -> U64 -> U64 -> Bool -> FragmentResult
 fragment-loop s start depth in-str = case peek-char s of
   None -> FragErr (scan-span s) RefusedPrim
@@ -1199,6 +1218,7 @@ span-end-at sp s = case sp of
 lex-tokens: Bytes -> Lexed
 lex-tokens b = scan-all (LexCtx None None None False False) (Scan b 0 1 1 True None) Nil
 
+#[diverges]
 scan-all: LexCtx -> Scan -> List LToken -> Lexed
 scan-all ctx s acc = case skip-blank s of
   SRErr sp k -> LexedFail sp k
@@ -1206,31 +1226,31 @@ scan-all ctx s acc = case skip-blank s of
     let sp0 = scan-span s2 in
     let at-line-start = scan-leading s2 in
     case peek-char s2 of
-      None -> LexedTokens (reverse (Cons (LTok sp0 False TEOF) acc))
+      None -> LexedTokens (reverse (Cons (mk-ltoken sp0 False TEOF) acc))
       Some c ->
         if eq-char c '{' && at-prim-fragment ctx then
           case lex-fragment s2 of
             FragErr sp k -> LexedFail sp k
             FragOk text close s3 ->
               scan-all (set-lex-last ctx None) s3
-                (Cons (LTok close False (TPunct ("}")))
-                  (Cons (LTok sp0 False (TPrimFrag text))
-                    (Cons (LTok sp0 False (TPunct ("{"))) acc)))
+                (Cons (mk-ltoken close False (TPunct ("}")))
+                  (Cons (mk-ltoken sp0 False (TPrimFrag text))
+                    (Cons (mk-ltoken sp0 False (TPunct ("{"))) acc)))
         else if eq-char c '$' && is-dollar-paren s2 then
           let s3 = skip-char (skip-char s2) in
           let sp1 = span-end-at sp0 s3 in
           let ctx1 = note-token at-line-start (span-col sp0) (TPunct ("$")) ctx in
-          scan-all ctx1 s3 (Cons (LTok sp1 False (TPunct ("(")))
-            (Cons (LTok sp1 False (TPunct ("$"))) acc))
+          scan-all ctx1 s3 (Cons (mk-ltoken sp1 False (TPunct ("(")))
+            (Cons (mk-ltoken sp1 False (TPunct ("$"))) acc))
         else case scan-token (lex-ctx-after-qual ctx) (lex-ctx-last-ident ctx) s2 sp0 of
           ErrAt sp k -> LexedFail sp k
           Tok1 s3 t ->
             let ctx1 = note-token at-line-start (span-col sp0) t ctx in
-            scan-all ctx1 s3 (Cons (LTok (span-end-at sp0 s3) False t) acc)
+            scan-all ctx1 s3 (Cons (mk-ltoken (span-end-at sp0 s3) False t) acc)
           Tok2 s3 t1 t2 ->
             let ctx1 = note-token at-line-start (span-col sp0) t1 ctx in
             let sp1 = span-end-at sp0 s3 in
-            scan-all ctx1 s3 (Cons (LTok sp1 False t2) (Cons (LTok sp1 False t1) acc))
+            scan-all ctx1 s3 (Cons (mk-ltoken sp1 False t2) (Cons (mk-ltoken sp1 False t1) acc))
 
 -- scan_token: the dispatch order is the compiler's exactly. The two
 -- flags are the tightness inputs: whether the previous token was a
@@ -1364,6 +1384,7 @@ is-qual-slash-rhs s = case peek-at s 1 of
 looks-like-paren-op: Scan -> Bool
 looks-like-paren-op s = paren-op-loop (skip-char s) 0
 
+#[diverges]
 paren-op-loop: Scan -> U64 -> Bool
 paren-op-loop s n = case peek-char s of
   None -> False
@@ -1409,7 +1430,7 @@ shift-span byte-off line-delta sp = case sp of
 shift-ltokens: U64 -> U64 -> List LToken -> List LToken -> List LToken
 shift-ltokens byte-off line-delta toks acc = case toks of
   Nil -> reverse acc
-  Cons (LTok sp v t) rest -> shift-ltokens byte-off line-delta rest (Cons (LTok (shift-span byte-off line-delta sp) v t) acc)
+  Cons tok rest -> shift-ltokens byte-off line-delta rest (Cons (mk-ltoken (shift-span byte-off line-delta (lt-span tok)) (lt-virtual tok) (lt-token tok)) acc)
 
 lex-source-slice: Bytes -> U64 -> U64 -> U64 -> Lexed
 lex-source-slice b start end start-line =

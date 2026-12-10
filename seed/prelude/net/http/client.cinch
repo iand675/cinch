@@ -251,6 +251,7 @@ dma-copy-raw dst src rem =
   else ()
 
 #[no-alloc]
+#[diverges]
 shift-left-dma: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 shift-left-dma buf i consumed rem =
   if ge-u32 i rem then ()
@@ -260,6 +261,7 @@ shift-left-dma buf i consumed rem =
     shift-left-dma buf (wrapping-add-u32 i 1) consumed rem
 
 #[no-alloc]
+#[diverges]
 dma-bytes-eq: I64 -> I64 -> U32 -> U32 -> [MVar] Bool
 dma-bytes-eq a b i len =
   if ge-u32 i len then b-true
@@ -817,6 +819,7 @@ http-client-new cfg =
           Ok (HttpClient slab hc-slab-total pool rx cfg)
 
 -- Drain & close all idle FDs on backend `bid` during client teardown.
+#[diverges]
 drain-backend-idle-fds: UpstreamPool -> U16 -> U32 -> [IO, MVar] Unit
 drain-backend-idle-fds pool bid guard =
   if eq-u32 guard 0 then ()
@@ -842,6 +845,7 @@ drain-backend-idle-fds pool bid guard =
           ()
         else ()
 
+#[diverges]
 drain-all-origins: UpstreamPool -> U32 -> U32 -> [IO, MVar] Unit
 drain-all-origins pool i cnt =
   if ge-u32 i cnt then ()
@@ -875,6 +879,7 @@ origin-slot-addr base idx =
   addr-at base (wrapping-add-u64 c-off-origins (wrapping-mul-u64 (u32-to-u64 idx) c-origin-stride))
 
 #[no-alloc]
+#[diverges]
 find-origin-loop: U64 -> U32 -> U32 -> U32 -> U16 -> U8 -> U8 -> [MVar] U16
 find-origin-loop base i cnt ipv4 port tls-flag proto =
   if ge-u32 i cnt then pool-no-backend
@@ -972,6 +977,7 @@ data AltSvcParsed = {
 
 }
 #[no-alloc]
+#[diverges]
 parse-u32-dec-dma: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 parse-u32-dec-dma base pos end acc =
   if ge-u32 pos end then acc
@@ -984,6 +990,7 @@ parse-u32-dec-dma base pos end acc =
     else acc
 
 #[no-alloc]
+#[diverges]
 skip-ws-dma: I64 -> U32 -> U32 -> [MVar] U32
 skip-ws-dma base pos end =
   if ge-u32 pos end then end
@@ -993,6 +1000,7 @@ skip-ws-dma base pos end =
     else pos
 
 #[no-alloc]
+#[diverges]
 find-byte-dma-range: I64 -> U32 -> U32 -> U8 -> [MVar] U32
 find-byte-dma-range base pos end needle =
   if ge-u32 pos end then end
@@ -1001,6 +1009,7 @@ find-byte-dma-range base pos end needle =
 
 -- Scan for `ma=<digits>` inside `[pos, end)` (case-insensitive `ma=`), default 86400.
 #[no-alloc]
+#[diverges]
 scan-alt-svc-ma: I64 -> U32 -> U32 -> [MVar] U32
 scan-alt-svc-ma base pos end =
   if ge-u32 (wrapping-add-u32 pos 3) end then 86400
@@ -1018,6 +1027,7 @@ scan-alt-svc-ma base pos end =
 
 -- Scan for `h3="..."` inside `[pos, end)`.
 #[no-alloc]
+#[diverges]
 scan-alt-svc-h3: I64 -> U32 -> U32 -> U16 -> [MVar] AltSvcParsed
 scan-alt-svc-h3 base pos end origin-port =
   if ge-u32 (wrapping-add-u32 pos 4) end then AltSvcParsed 0 0 0 0 0
@@ -1074,6 +1084,7 @@ alt-svc-slot-addr base idx =
   addr-at base (wrapping-add-u64 c-off-alt-svc (wrapping-mul-u64 (u32-to-u64 idx) c-alt-svc-stride))
 
 #[no-alloc]
+#[diverges]
 find-alt-svc-slot: U64 -> U32 -> U32 -> U16 -> [MVar] U32
 find-alt-svc-slot base i ipv4 origin-port =
   if ge-u32 i c-max-alt-svc then 4294967295
@@ -1085,6 +1096,7 @@ find-alt-svc-slot base i ipv4 origin-port =
     else find-alt-svc-slot base (wrapping-add-u32 i 1) ipv4 origin-port
 
 #[no-alloc]
+#[diverges]
 pick-alt-svc-evict-slot: U64 -> U32 -> U32 -> U32 -> [MVar] U32
 pick-alt-svc-evict-slot base i best-idx best-seq =
   if ge-u32 i c-max-alt-svc then best-idx
@@ -1213,6 +1225,7 @@ is-smuggling-parse-err e =
             (either (eq-u8 e h1-err-bare-lf) (eq-u8 e h1-err-space-before-colon))))))
 
 #[no-alloc]
+#[diverges]
 find-resp-header-loop: ResponseView -> U16 -> U8 -> [MVar] HeaderPair
 find-resp-header-loop rv idx want-known =
   if ge-u16 idx rv.respv-header-count then header-pair-empty ()
@@ -1262,6 +1275,7 @@ http-client-h1-prepare-request-dma hc ipv4 port tls-flag method-addr method-len 
 
 -- Drain all available events from `h1-client-conn-step-dma` over `rx-buf[rx-off..rx-len)`.
 #[no-alloc]
+#[diverges]
 step-h1-rx-loop: HttpClient -> U32 -> U16 -> U64
   -> I64 -> U32 -> U32
   -> I64 -> U32 -> U32
@@ -1473,7 +1487,8 @@ acquire-slot-loop hc bid now-ns tries =
   else res
 
 -- Poll a non-blocking TCP connect via `kqueue` (or cooperative tick) until writable or deadline.
-wait-connect-ready: HttpClient -> Fd -> U64 -> ( [IO, MVar] Unit) -> Bool -> [IO, MVar] Bool
+#[diverges]
+wait-connect-ready: HttpClient -> Fd -> U64 -> ( [IO, MVar] Unit) %many -> Bool -> [IO, MVar] Bool
 wait-connect-ready hc fd deadline-ns peer-tick use-coop =
   let _t = if use-coop then peer-tick else () in
   let now-ns = darwin-clock-monotonic-ns in
@@ -1499,7 +1514,8 @@ data SendWritevResult = {
 
 }
 -- Send `[head, body]` via single-syscall `darwin-writev-dma` + tail drain if partial.
-send-head-body-writev: HttpClient -> Fd -> I64 -> U32 -> I64 -> U32 -> U64 -> ( [IO, MVar] Unit) -> Bool -> U8
+#[diverges]
+send-head-body-writev: HttpClient -> Fd -> I64 -> U32 -> I64 -> U32 -> U64 -> ( [IO, MVar] Unit) %many -> Bool -> U8
   -> [IO, MVar] SendWritevResult
 send-head-body-writev hc fd head-addr head-len body-addr body-len deadline-ns peer-tick use-coop sent-any =
   let _t = if use-coop then peer-tick else () in
@@ -1528,15 +1544,16 @@ send-head-body-writev hc fd head-addr head-len body-addr body-len deadline-ns pe
     else SendWritevResult client-err-send-failed sent-any 0
 
 -- Receive & step response until complete, error, or phase deadline expiry.
+#[diverges]
 recv-h1-until-done: HttpClient -> Fd -> U32 -> U16
   -> U64 -> U64 -> U64
   -> ClientH1StepState -> I64 -> U32
-  -> ( [IO, MVar] Unit) -> Bool
+  -> ( [IO, MVar] Unit) %many -> Bool
   -> [IO, MVar] ClientH1StepState
 recv-h1-until-done hc fd ipv4 port total-deadline hdr-deadline body-deadline st body-out body-cap peer-tick use-coop =
   if eq-u8 st.st-phase 2 || eq-u8 st.st-phase 3 then st
   else
-    let _t = if use-coop then peer-tick () else () in
+    let _t = if use-coop then peer-tick else () in
     let now-ns = darwin-clock-monotonic-ns in
     let phase-dl = if eq-u16 st.st-status 0 then hdr-deadline else body-deadline in
     let eff-dl = min-u64 total-deadline phase-dl in
@@ -1581,7 +1598,7 @@ http-client-h1-exchange-dma-coop: HttpClient -> U32 -> U16 -> U8
   -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
   -> I64 -> U32 -> I64 -> U32
   -> I64 -> U32
-  -> ( [IO, MVar] Unit) -> Bool
+  -> ( [IO, MVar] Unit) %many -> Bool
   -> [IO, MVar] ClientH1Result
 http-client-h1-exchange-dma-coop hc ipv4 port tls-flag method-addr method-len target-addr target-len host-addr host-len extra-hdrs-addr extra-hdr-count body-addr body-len body-out body-cap peer-tick use-coop =
   if not (http-client-valid hc) then client-h1-result-err client-err-invalid-arg 0 0 h1-ok
@@ -1745,6 +1762,7 @@ h2c-body-addr base idx =
   addr-at base (wrapping-add-u64 h2c-off-bodies (wrapping-mul-u64 (u32-to-u64 idx) h2c-body-stride))
 
 #[no-alloc]
+#[diverges]
 h2c-find-slot: U64 -> U32 -> U32 -> [MVar] U32
 h2c-find-slot base i sid =
   if ge-u32 i h2c-max-slots then 4294967295
@@ -1754,6 +1772,7 @@ h2c-find-slot base i sid =
     else h2c-find-slot base (wrapping-add-u32 i 1) sid
 
 #[no-alloc]
+#[diverges]
 h2c-alloc-slot: U64 -> U32 -> [MVar] U32
 h2c-alloc-slot base i =
   if ge-u32 i h2c-max-slots then 4294967295
@@ -1896,6 +1915,7 @@ http-client-h2-send-request hc c method-code scheme-addr scheme-len auth-addr au
 
 -- Parse `:status` 3-digit decimal code from decoded H2 response headers (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 extract-h2-status-loop: I64 -> I64 -> U32 -> U32 -> [MVar] U16
 extract-h2-status-loop hdrs-addr text-addr i cnt =
   if ge-u32 i cnt then 0
@@ -1915,6 +1935,7 @@ extract-h2-status-loop hdrs-addr text-addr i cnt =
     else extract-h2-status-loop hdrs-addr text-addr (wrapping-add-u32 i 1) cnt
 
 #[no-alloc]
+#[diverges]
 h2c-feed-loop: HttpClient -> ClientH2Conn -> I64 -> U32 -> U32 -> [MVar] U32
 h2c-feed-loop hc c rx-addr rx-off rx-len =
   if ge-u32 rx-off rx-len then rx-off
@@ -2072,7 +2093,8 @@ http-client-h2-stream-result c sid =
         (raw-load-u32 (wrapping-add-i64 sp 16))
         0
 
-wait-h2-stream-loop: HttpClient -> ClientH2Conn -> U32 -> U64 -> ( [IO, MVar] Unit) -> Bool -> [IO, MVar] ClientH2StreamResult
+#[diverges]
+wait-h2-stream-loop: HttpClient -> ClientH2Conn -> U32 -> U64 -> ( [IO, MVar] Unit) %many -> Bool -> [IO, MVar] ClientH2StreamResult
 wait-h2-stream-loop hc c sid deadline-ns peer-tick use-coop =
   let _t = if use-coop then peer-tick else () in
   let _pl = http-client-h2-poll-fd hc c in
@@ -2185,7 +2207,8 @@ http-client-h3-exchange-quic hc cli-h3 cli-q srv-h3 srv-q method-code path-addr 
       let _so = if ok && lt-u16 st 500 then stat-inc hc.hc-slab c-off-stat-ok else () in
       ClientH3Result (if ok then client-err-ok else client-err-protocol) dg-rx.h3dg-ok st take sid body-out dg-rx.h3dg-payload-len 0
 
-pump-h3-udp-client-loop: Fd -> QuicConn -> H3Conn -> I64 -> I64 -> I64 -> U64 -> U32 -> ( [IO, MVar] Unit)
+#[diverges]
+pump-h3-udp-client-loop: Fd -> QuicConn -> H3Conn -> I64 -> I64 -> I64 -> U64 -> U32 -> ( [IO, MVar] Unit) %many
   -> [IO, MVar] U64
 pump-h3-udp-client-loop cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa now-ns rounds peer-tick =
   if eq-u32 rounds 0 then now-ns
@@ -2194,7 +2217,7 @@ pump-h3-udp-client-loop cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa now-ns rounds
     let _ci = if quic-conn-is-established cli-q then let _ = h3-conn-init-quic-streams cli-h3 cli-q in () else () in
     let tx = quic-conn-poll-tx cli-q pkt-buf 2048 now-ns in
     let _sd = if ne-u8 tx.tx-ok 0 then let _ = darwin-udp-sendto-dma cli-ufd pkt-buf tx.tx-len srv-sa in () else () in
-    let _tk = peer-tick () in
+    let _tk = peer-tick in
     let nr = darwin-udp-recvfrom-dma cli-ufd pkt-buf 2048 src-sa 0 in
     let t1 = wrapping-add-u64 now-ns 2000000 in
     let _rx = if gt-i32 nr 0 then let _ = quic-conn-on-datagram cli-q pkt-buf (wrapping-i32-to-u32 nr) 1 t1 in () else () in
@@ -2208,7 +2231,7 @@ pump-h3-udp-client-loop cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa now-ns rounds
 http-client-h3-exchange-udp: HttpClient -> U32 -> U16 -> U8
   -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
   -> I64 -> U32 -> I64 -> U32 -> I64 -> U32
-  -> ( [IO, MVar] Unit)
+  -> ( [IO, MVar] Unit) %many
   -> [IO, MVar] ClientH3Result
 http-client-h3-exchange-udp hc ipv4 port method-code path-addr path-len auth-addr auth-len body-addr body-len body-out body-cap dg-tx-addr dg-tx-len dg-rx-out dg-rx-cap peer-tick =
   if not (http-client-valid hc) then ClientH3Result client-err-invalid-arg 0 0 0 h3-sid-unset 0 0 0
@@ -2574,10 +2597,11 @@ redirect-decision-to-client-err d = case d of
   RedirectErrorSsrfBlocked -> client-err-ssrf-blocked
   _ -> client-err-ok
 
+#[diverges]
 policy-loop-h1: HttpClient -> ClientUrl -> U8 -> Bytes
   -> String -> String -> String -> String -> String
   -> U8 -> U8 -> U64
-  -> ( [IO, MVar] Unit) -> Bool
+  -> ( [IO, MVar] Unit) %many -> Bool
   -> [IO, MVar] ClientResponse
 policy-loop-h1 hc url method body auth pauth cookie xname xval hops retries total-dl peer-tick use-coop =
   let ssrf-pol = hc-ssrf-policy hc in
@@ -2793,6 +2817,7 @@ sim-single-h1-attempt w hc url ipv4 method body auth pauth cookie xname xval sim
           let _fn = http-client-h1-finish-slot-dma hc bid slot err-c st1.st-status lat-ns done-ns in
           H1ExchangePair (client-h1-result-err err-c reused 1 st1.st-parse-err) (bytes-new 0)
 
+#[diverges]
 sim-policy-loop: forall (r: Region).
      SimWorld r -> HttpClient -> ClientUrl -> U8 -> Bytes
   -> String -> String -> String -> String -> String
@@ -2957,6 +2982,7 @@ str-slice-i64 s start end =
       None -> ""
   else ""
 
+#[diverges]
 str-copy-range: String -> Bytes -> I64 -> I64 -> I64 -> Unit
 str-copy-range s out src-off dst-off rem =
   if le-i64 rem 0 then ()
@@ -2965,12 +2991,14 @@ str-copy-range s out src-off dst-off rem =
     str-copy-range s out (wrapping-add-i64 src-off 1) (wrapping-add-i64 dst-off 1) (wrapping-sub-i64 rem 1)
   else ()
 
+#[diverges]
 str-find-u8: String -> I64 -> I64 -> U8 -> I64
 str-find-u8 s i end needle =
   if ge-i64 i end then end
   else if eq-u8 (string-get-u8-at s i) needle then i
   else str-find-u8 s (wrapping-add-i64 i 1) end needle
 
+#[diverges]
 str-rfind-u8: String -> I64 -> I64 -> U8 -> I64
 str-rfind-u8 s start end needle =
   if le-i64 end start then (-1)
@@ -2986,6 +3014,7 @@ str-eq-ci-local a b =
   if ne-i64 la lb then False
   else str-eq-ci-local-loop a b 0 la
 
+#[diverges]
 str-eq-ci-local-loop: String -> String -> I64 -> I64 -> Bool
 str-eq-ci-local-loop a b i len =
   if ge-i64 i len then True
@@ -3004,6 +3033,7 @@ str-to-lower-local s =
       None -> ""
   else ""
 
+#[diverges]
 str-to-lower-copy: String -> Bytes -> I64 -> I64 -> Unit
 str-to-lower-copy s out i len =
   if ge-i64 i len then ()
@@ -3052,6 +3082,7 @@ check-parsed-v6 pol v6 =
   if ssrf-ipv6-is-blocked pol hi lo then wrap-err-ip client-err-ssrf-blocked
   else wrap-ok-ip (client-ip-v6 hi lo)
 
+#[diverges]
 resolved-port-valid: String -> I64 -> I64 -> U32 -> Bool
 resolved-port-valid s pos end value =
   if ge-i64 pos end then False
@@ -3101,6 +3132,7 @@ parse-and-check-resolved-line pol line =
 
 -- Scan ALL newline-separated lines from `net-resolve`, checking EVERY resolved
 -- IPv4 and IPv6 address against `SsrfPolicy` before returning the chosen address.
+#[diverges]
 scan-resolved-lines: SsrfPolicy -> String -> I64 -> I64 -> Option ClientIpAddr -> Option ClientIpAddr -> Result U8 ClientIpAddr
 scan-resolved-lines pol s pos len first-v4 first-v6 =
   if ge-i64 pos len then
@@ -3333,10 +3365,10 @@ wrap-ok-tls c = id-res (Ok c)
 wrap-err-tls: U8 -> Result U8 ClientTlsConn
 wrap-err-tls e = id-res (Err e)
 
-noop-peer-tick-pure: Unit -> Unit
-noop-peer-tick-pure _ = ()
+noop-peer-tick-pure: Unit
+noop-peer-tick-pure = ()
 
-wait-connect-ready-r: forall ef. HttpClient -> Fd -> U64 -> ( [..ef] Unit) -> Bool -> [IO, MVar, ..ef] Bool
+wait-connect-ready-r: forall ef. HttpClient -> Fd -> U64 -> ( [..ef] Unit) %many -> Bool -> [IO, MVar, ..ef] Bool
 wait-connect-ready-r hc fd deadline-ns peer-tick use-coop =
   let _t = if use-coop then peer-tick else () in
   let now-ns = darwin-clock-monotonic-ns in
@@ -3353,7 +3385,7 @@ wait-connect-ready-r hc fd deadline-ns peer-tick use-coop =
       wait-connect-ready-r hc fd deadline-ns peer-tick use-coop
 
 -- Transmit `[addr + off, addr + len)` completely over non-blocking `fd`.
-send-raw-all-coop: forall ef. Fd -> I64 -> U32 -> U32 -> U64 -> ( [..ef] Unit) -> Bool -> [IO, MVar, ..ef] Bool
+send-raw-all-coop: forall ef. Fd -> I64 -> U32 -> U32 -> U64 -> ( [..ef] Unit) %many -> Bool -> [IO, MVar, ..ef] Bool
 send-raw-all-coop fd addr off len deadline-ns peer-tick use-coop =
   if ge-u32 off len then True
   else
@@ -3487,7 +3519,7 @@ finalize-client-tls-handoff hc fd hs early-app peer-eof =
 -- Drive RFC 8446 TLS 1.3 client handshake over non-blocking `fd`, then hand off to `Net.Tls.Fast`.
 drive-tls-handshake-coop: forall ef.
      HttpClient -> Fd -> TlsFastClientHandshake -> Bytes -> Bool -> I64 -> U64
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO, MVar, ..ef] Result U8 ClientTlsConn
 drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-tick use-coop =
   if tls-fast-client-handshake-complete hs then
@@ -3496,7 +3528,7 @@ drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-t
     let _cl = darwin-close-fd fd in
     wrap-err-tls client-err-unexpected-eof
   else
-    let _t = if use-coop then peer-tick () else () in
+    let _t = if use-coop then peer-tick else () in
     let now-ns = darwin-clock-monotonic-ns in
     if ge-u64 now-ns deadline-ns then
       let _to = stat-inc hc.hc-slab c-off-stat-timeouts in
@@ -3541,7 +3573,7 @@ drive-tls-handshake-coop hc fd hs pending-app peer-eof rx-tmp deadline-ns peer-t
 -- and hand off real 1-RTT traffic keys directly into `Net.Tls.Fast` hardware
 -- AES-GCM / ChaCha20-Poly1305 record offload.
 http-client-tls-connect-addr-coop: forall r ef. HttpClient -> Option TlsConfig -> ClientIpAddr -> U16 -> String
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO r, IO, MVar, ..ef] Result U8 ClientTlsConn
 http-client-tls-connect-addr-coop hc tls-cfg-opt ip port host peer-tick use-coop =
   if not (http-client-valid hc) then wrap-err-tls client-err-invalid-arg
@@ -3658,7 +3690,7 @@ http-client-tls-send-record-dma c plain-addr plain-len =
 
 -- Seal and flush ALL plaintext bytes `[plain-addr, plain-addr + plain-len)` over `c`,
 -- chunking automatically at 16384B TLS 1.3 record boundaries with cooperative ticking.
-tls-send-all-coop: forall ef. ClientTlsConn -> I64 -> U32 -> U32 -> U64 -> ( [..ef] Unit) -> Bool -> [IO, MVar, ..ef] Bool
+tls-send-all-coop: forall ef. ClientTlsConn -> I64 -> U32 -> U32 -> U64 -> ( [..ef] Unit) %many -> Bool -> [IO, MVar, ..ef] Bool
 tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop =
   let _t = if use-coop then peer-tick else () in
   if ge-u32 off len then
@@ -3690,6 +3722,7 @@ tls-send-all-coop c plain-addr off len deadline-ns peer-tick use-coop =
 -- in `rx-wire-buf` in-place via `Net.Tls.Fast.tls-fast-conn-open-in-place*` (`#[no-alloc]`).
 -- Returns `0` on success (0 or more records opened), `-2` on protocol/AEAD error.
 #[no-alloc]
+#[diverges]
 tls-decrypt-buffered-records: ClientTlsConn -> [MVar] I32
 tls-decrypt-buffered-records c =
   let b = c.ctls-slab in
@@ -3875,6 +3908,7 @@ h2c-loc-cap = 512
 
 -- Extract `location` header from decoded H2 response headers into `ch2-slab + 2112` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 extract-h2-location-loop: U64 -> I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 extract-h2-location-loop slab hdrs-addr text-addr i cnt =
   if ge-u32 i cnt then ()
@@ -3958,7 +3992,7 @@ http-client-h2-poll-tls hc c ctls =
     if (eq-i32 nr 0 || (lt-i32 nr 0 && ne-i32 nr (-35) && ne-i32 nr (-4))) && eq-u32 consumed 0 then (-1)
     else wrapping-u32-to-i32 (raw-load-u32 (addr-at slab 20))
 
-wait-h2-tls-stream-loop: forall ef. HttpClient -> ClientH2Conn -> ClientTlsConn -> U32 -> U64 -> ( [..ef] Unit) -> Bool -> [IO, MVar, ..ef] Unit
+wait-h2-tls-stream-loop: forall ef. HttpClient -> ClientH2Conn -> ClientTlsConn -> U32 -> U64 -> ( [..ef] Unit) %many -> Bool -> [IO, MVar, ..ef] Unit
 wait-h2-tls-stream-loop hc c ctls sid deadline-ns peer-tick use-coop =
   let _t = if use-coop then peer-tick else () in
   let pl = http-client-h2-poll-tls hc c ctls in
@@ -4001,6 +4035,7 @@ http-client-h2-exchange-tls hc c ctls method-code scheme-addr scheme-len auth-ad
     let dl = saturating-add-u64 (darwin-clock-monotonic-ns) (hc-total-timeout-ns hc) in
     wait-h2-tls-stream-loop-io hc c ctls sid dl
 
+#[diverges]
 wait-h2-tls-stream-loop-io: HttpClient -> ClientH2Conn -> ClientTlsConn -> U32 -> U64 -> [IO, MVar] ClientH2StreamResult
 wait-h2-tls-stream-loop-io hc c ctls sid deadline-ns =
   let pl = http-client-h2-poll-tls hc c ctls in
@@ -4031,6 +4066,7 @@ tls-pool-slot-addr base idx =
   addr-at base (wrapping-add-u64 c-off-tls-pool (wrapping-mul-u64 (u32-to-u64 idx) c-tls-slot-stride))
 
 -- Independent 64-bit FNV-1a and 32-bit DJB2 lowercase hashes for strict SNI/origin isolation.
+#[diverges]
 fnv1a64-str-lower: String -> I64 -> I64 -> U64 -> U64
 fnv1a64-str-lower s i len acc =
   if ge-i64 i len then acc
@@ -4039,6 +4075,7 @@ fnv1a64-str-lower s i len acc =
     let next = wrapping-mul-u64 (bit-xor-u64 acc b) 1099511628211 in
     fnv1a64-str-lower s (wrapping-add-i64 i 1) len next
 
+#[diverges]
 djb32-str-lower: String -> I64 -> I64 -> U32 -> U32
 djb32-str-lower s i len acc =
   if ge-i64 i len then acc
@@ -4150,6 +4187,7 @@ close-tls-pool-slot hc-slab idx =
     let _c2 = raw-store-u64 (wrapping-add-i64 p 48) 0 in
     ()
 
+#[diverges]
 drain-all-tls-pool: U64 -> U32 -> U32 -> [IO, MVar] Unit
 drain-all-tls-pool hc-slab i cnt =
   if ge-u32 i cnt then ()
@@ -4157,12 +4195,14 @@ drain-all-tls-pool hc-slab i cnt =
     let _cl = close-tls-pool-slot hc-slab i in
     drain-all-tls-pool hc-slab (wrapping-add-u32 i 1) cnt
 
+#[diverges]
 find-tls-pool-slot: U64 -> U32 -> TlsOriginKey -> [MVar] U32
 find-tls-pool-slot base i k =
   if ge-u32 i c-max-tls-pool then 4294967295
   else if tls-pool-slot-matches (tls-pool-slot-addr base i) k then i
   else find-tls-pool-slot base (wrapping-add-u32 i 1) k
 
+#[diverges]
 pick-tls-pool-evict-slot: U64 -> U32 -> U32 -> U64 -> [MVar] U32
 pick-tls-pool-evict-slot base i best-idx best-seq =
   if ge-u32 i c-max-tls-pool then best-idx
@@ -4350,12 +4390,12 @@ recv-h1-tls-until-done: forall ef.
      HttpClient -> ClientTlsConn -> U32 -> U16
   -> U64 -> U64 -> U64
   -> ClientH1StepState -> I64 -> U32
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO, MVar, ..ef] BoxedH1Step
 recv-h1-tls-until-done hc ctls ipv4-hint port total-dl hdr-dl body-dl st body-out body-cap peer-tick use-coop =
   if eq-u8 st.st-phase 2 || eq-u8 st.st-phase 3 then BoxedH1Step st
   else
-    let _t = if use-coop then peer-tick () else () in
+    let _t = if use-coop then peer-tick else () in
     let now-ns = darwin-clock-monotonic-ns in
     let phase-dl = if eq-u16 st.st-status 0 then hdr-dl else body-dl in
     let eff-dl = min-u64 total-dl phase-dl in
@@ -4421,7 +4461,7 @@ ux-err-out e reused sent = UnifiedExchangeOut e reused sent 0 (bytes-new 0) "" 0
 run-https-h1-on-slot: forall ef.
      HttpClient -> U32 -> ClientTlsConn -> Bool -> ClientUrl -> ClientIpAddr -> U8
   -> List (String, String) -> Bytes -> U64
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO, MVar, ..ef] UnifiedExchangeOut
 run-https-h1-on-slot hc slot ctls reused url ip method headers body total-dl peer-tick use-coop =
   let base = hc.hc-slab in
@@ -4565,7 +4605,7 @@ run-https-h2-on-slot hc slot ctls reused url method headers body total-dl peer-t
 -- dispatch (`"h2"` -> `Net.Http.V2.Conn`, `"http/1.1"` / none -> `Net.Http.V1.Conn`).
 http-client-https-exchange-coop: forall r ef. HttpClient -> Option TlsConfig -> ClientUrl -> ClientIpAddr -> U8
   -> List (String, String) -> Bytes -> U64
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO r, IO, MVar, ..ef] UnifiedExchangeOut
 http-client-https-exchange-coop hc tls-cfg-opt url ip method headers body total-dl peer-tick use-coop =
   if not (http-client-valid hc) then ux-err-out client-err-invalid-arg False False
@@ -4632,12 +4672,12 @@ recv-h1-plain-fd-coop: forall ef.
      HttpClient -> Fd -> U32 -> U16
   -> U64 -> U64 -> U64
   -> ClientH1StepState -> I64 -> U32
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO, MVar, ..ef] BoxedH1Step
 recv-h1-plain-fd-coop hc fd ip4-hint port total-dl hdr-dl body-dl st body-out body-cap peer-tick use-coop =
   if eq-u8 st.st-phase 2 || eq-u8 st.st-phase 3 then BoxedH1Step st
   else
-    let _t = if use-coop then peer-tick () else () in
+    let _t = if use-coop then peer-tick else () in
     let now-ns = darwin-clock-monotonic-ns in
     let phase-dl = if eq-u16 st.st-status 0 then hdr-dl else body-dl in
     let eff-dl = min-u64 total-dl phase-dl in
@@ -4666,7 +4706,7 @@ recv-h1-plain-fd-coop hc fd ip4-hint port total-dl hdr-dl body-dl st body-out bo
 run-plain-http-exchange-coop: forall ef.
      HttpClient -> ClientUrl -> ClientIpAddr -> U8
   -> List (String, String) -> Bytes -> U64
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO, MVar, ..ef] UnifiedExchangeOut
 run-plain-http-exchange-coop hc url ip method headers body total-dl peer-tick use-coop =
   let base = hc.hc-slab in
@@ -4773,7 +4813,7 @@ wrap-err-cresp e = id-res (Err e)
 fetch-url-policy-loop: forall r ef. HttpClient -> Option TlsConfig -> ClientUrl -> U8
   -> List (String, String) -> Bytes
   -> U8 -> U8 -> U64
-  -> ( [..ef] Unit) -> Bool
+  -> ( [..ef] Unit) %many -> Bool
   -> [IO r, IO, MVar, ..ef] Result U8 ClientResponse
 fetch-url-policy-loop hc tls-cfg-opt url method headers body hops retries total-dl peer-tick use-coop =
   let ssrf-pol = hc-ssrf-policy hc in

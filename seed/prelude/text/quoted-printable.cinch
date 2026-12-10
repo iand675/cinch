@@ -142,6 +142,7 @@ hard-line line pos =
 
 -- | Append one escape, first emitting a soft line when three symbols do not fit.
 -- Escaping deliberately preserves the preceding text CR flag across mode changes.
+#[diverges]
 plan-escape: EncoderLine -> Nat -> InRange 0 255 Nat -> InRange 0 75 Nat -> Bool -> List (Nat, Bytes) -> EncodeWork
 plan-escape line checkpoint byte pos cr events =
   if pos <= 72 then
@@ -169,6 +170,7 @@ plan-newline line checkpoint byte pos cr events =
 
 -- | Append a proven raw input batch. Literal runs copy in bulk into the
 -- bounded line; CR/LF and wrapping retain their ordered scalar semantics.
+#[diverges]
 plan-raw: (at <= end, end <= bytes-len input) => EncoderLine -> (input: Bytes) -> (at: Nat) -> (end: Nat) -> Nat -> InRange 0 75 Nat -> Bool -> List (Nat, Bytes) -> EncodeWork
 plan-raw line input at end checkpoint pos cr events =
   if at < end then
@@ -193,6 +195,7 @@ plan-raw line input at end checkpoint pos cr events =
   else EncodeWork pos cr events
 
 -- | Preserve the writer's input-count checkpoints at transitions from raw runs to escapes.
+#[diverges]
 plan-input: (at <= bytes-len input) => QuotedPrintableMode -> EncoderLine -> (input: Bytes) -> (at: Nat) -> InRange 0 75 Nat -> Bool -> List (Nat, Bytes) -> (List (Nat, Bytes), QuotedPrintableEncoder)
 plan-input mode line input at pos cr events =
   let end = raw-end mode input at (bytes-len input) in
@@ -403,6 +406,7 @@ decode-equals line out origin at end written =
 
 -- | Decode initialized line content. Complete literal windows classify and copy
 -- in bulk; escapes and the first invalid byte retain ordered scalar behavior.
+#[diverges]
 decode-inline: (at <= end, end <= 4096, written <= at) => DecoderLine -> DecoderOutput -> Nat -> (at: Nat) -> (end: Nat) -> (written: InRange 0 4096 Nat) -> DecodeWork
 decode-inline line out origin at end written =
   if at < end then
@@ -472,6 +476,7 @@ decoder-output output = case output of
 
 -- | Fill remaining physical-line capacity in bulk and decode complete lines.
 -- A full non-newline fragment is terminal and does not consume later input.
+#[diverges]
 decode-feed: (at <= bytes-len input) => DecoderLine -> Option DecoderOutput -> InRange 0 4096 Nat -> Nat -> (input: Bytes) -> (at: Nat) -> List (Nat, Bytes) -> (Bytes, (Nat, QuotedPrintableDecoder))
 decode-feed line output count origin input at chunks =
   if count == 4096 then
@@ -593,6 +598,7 @@ classify-sixteen-mask v mode =
   else simd-u8x16-movemask (text-invalid-lanes v)
 
 -- | Scan text-mode raw encoder bytes (tab, CR, LF, 32..126 excluding '=') sixteen bytes at a time.
+#[diverges]
 scan-text-at: Bytes -> I64 -> I64 -> I64
 scan-text-at input i limit =
   let n = bytes-len-i64 input in
@@ -621,6 +627,7 @@ scan-text-tail input i bound =
   else i
 
 -- | Scan binary-mode raw encoder bytes (tab and 32..126 excluding '=') sixteen bytes at a time.
+#[diverges]
 scan-binary-at: Bytes -> I64 -> I64 -> I64
 scan-binary-at input i limit =
   let n = bytes-len-i64 input in
@@ -649,6 +656,7 @@ scan-binary-tail input i bound =
   else i
 
 -- | Scan decoded body literal runs (tab, CR, LF, and bytes >= 32 excluding '=' and DEL) sixteen bytes at a time.
+#[diverges]
 scan-body-at: Bytes -> I64 -> I64 -> I64
 scan-body-at input i limit =
   let n = bytes-len-i64 input in
@@ -677,6 +685,7 @@ scan-body-tail input i bound =
   else i
 
 -- | Scan physical-line bytes up to the next LF sixteen bytes at a time.
+#[diverges]
 scan-lf-at: Bytes -> I64 -> I64 -> I64
 scan-lf-at input i limit =
   let n = bytes-len-i64 input in

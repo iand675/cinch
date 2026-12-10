@@ -1134,6 +1134,7 @@ slice-checked buf off len label =
   else Err (ElfTruncated off label)
 
 -- | Replace any non-ASCII bytes with '?' so invalid UTF-8 in binary tables still decodes safely.
+#[diverges]
 sanitize-ascii: Bytes -> Bytes -> I64 -> Unit
 sanitize-ascii src dst i =
   if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
@@ -1156,6 +1157,7 @@ bytes-to-text buf = case string-from-bytes buf of
       None -> empty-string
 
 -- | Measure the length of a NUL-terminated string starting at pos.
+#[diverges]
 cstr-len: Bytes -> U64 -> U64 -> U64
 cstr-len buf pos acc = case checked-u64-to-i64 pos of
   Some pi ->
@@ -1260,6 +1262,7 @@ parse-raw-shdr cls order buf pos = case cls of
   ElfClassNone -> Err (ElfUnsupportedClass 0)
 
 -- | Parse all section headers tail-recursively.
+#[diverges]
 parse-raw-shdrs: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> List RawShdr -> Result ElfError (List RawShdr)
 parse-raw-shdrs cls order buf shoff shentsize idx count acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -1446,6 +1449,7 @@ parse-phdr64 order buf pos =
                   Ok al -> Ok (ElfProgHeader (decode-prog-type typ) fl off va pa fs ms al)
 
 -- | Parse all program headers tail-recursively.
+#[diverges]
 parse-phdrs: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> List ElfProgHeader -> Result ElfError (List ElfProgHeader)
 parse-phdrs cls order buf phoff phentsize idx count acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -1751,6 +1755,7 @@ parse-sym64 order symtab strtab pos =
                 Ok (ElfSymbol name info other (u16-to-u32 shndx) val sz)
 
 -- | Parse symbol entries starting at byte offset pos, omitting the initial null entry.
+#[diverges]
 parse-sym-loop: ElfClass -> ByteOrder -> Bytes -> Bytes -> U64 -> U64 -> List ElfSymbol -> Result ElfError (List ElfSymbol)
 parse-sym-loop cls order symtab strtab pos entsz acc =
   let sl = bytes-len-u64 symtab in
@@ -1796,6 +1801,7 @@ elf-dynamic-symbols f = get-symbols-by-type f ShtDynsym
 -- ---------------------------------------------------------------------
 
 -- | Parse SHT_REL entries tail-recursively.
+#[diverges]
 parse-rel-loop: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfRel -> Result ElfError (List ElfRel)
 parse-rel-loop cls order dat pos entsz acc =
   let dl = bytes-len-u64 dat in
@@ -1830,6 +1836,7 @@ elf-relocations-rel f sec = case elf-section-data f sec of
     else parse-rel-loop cls order dat 0 entsz Nil
 
 -- | Parse SHT_RELA entries tail-recursively.
+#[diverges]
 parse-rela-loop: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfRela -> Result ElfError (List ElfRela)
 parse-rela-loop cls order dat pos entsz acc =
   let dl = bytes-len-u64 dat in
@@ -1874,6 +1881,7 @@ elf-relocations-rela f sec = case elf-section-data f sec of
 -- ---------------------------------------------------------------------
 
 -- | Parse SHT_DYNAMIC entries tail-recursively.
+#[diverges]
 parse-dyn-loop: ElfClass -> ByteOrder -> Bytes -> U64 -> U64 -> List ElfDynEntry -> Result ElfError (List ElfDynEntry)
 parse-dyn-loop cls order dat pos entsz acc =
   let dl = bytes-len-u64 dat in

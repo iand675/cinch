@@ -54,6 +54,7 @@ mut-array-new n x =
   let filled = fill-from s x 0 (slots-len s) in
   MkMutArray s
 
+#[diverges]
 fill-from: forall a. Array a -> a -> U64 -> U64 -> Unit
 fill-from s x i n =
   if lt-u64 i n then
@@ -68,6 +69,7 @@ mut-array-tabulate n f =
   let filled = tabulate-from s f 0 (slots-len s) in
   MkMutArray s
 
+#[diverges]
 tabulate-from: forall a. Array a -> (U64 -> a) -> U64 -> U64 -> Unit
 tabulate-from s f i n =
   if lt-u64 i n then
@@ -147,6 +149,7 @@ mut-array-to-list m =
   let s = slots m in
   list-down s (slots-len s) Nil
 
+#[diverges]
 list-down: forall a. Array a -> U64 -> List a -> List a
 list-down s i acc =
   if eq-u64 i 0 then acc
@@ -159,7 +162,8 @@ mut-array-fold f z m =
   let s = slots m in
   fold-from f z s 0 (slots-len s)
 
-fold-from: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
+#[diverges]
+fold-from: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
 fold-from f z s i n =
   if lt-u64 i n then fold-from f (f z (slots-read s i)) s (inc i) n else z
 
@@ -180,6 +184,7 @@ mut-array-thaw a =
   let copied = copy-into out a 0 n in
   MkMutArray out
 
+#[diverges]
 copy-into: forall a. Array a -> Array a -> U64 -> U64 -> Unit
 copy-into out s i n =
   if lt-u64 i n then

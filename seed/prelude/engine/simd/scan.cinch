@@ -156,6 +156,7 @@ clamp-u64-to-len x b =
   else bl
 
 #[no-alloc]
+#[diverges]
 bytes-find-byte-tail: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> U8 -> I64
 bytes-find-byte-tail b pos end needle =
   if 0 <= pos then
@@ -166,6 +167,7 @@ bytes-find-byte-tail b pos end needle =
   else -1
 
 #[no-alloc]
+#[diverges]
 bytes-find-byte-loop16: (lim + 16 <= bytes-len b, end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (lim: Nat) -> (end: Nat) -> U8 -> I64
 bytes-find-byte-loop16 b pos lim end needle =
   if 0 <= pos then
@@ -197,6 +199,7 @@ simd-find-byte b start end needle =
   else None
 
 #[no-alloc]
+#[diverges]
 bytes-find-crlf-tail: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> I64
 bytes-find-crlf-tail b pos end =
   if 0 <= pos then
@@ -215,6 +218,7 @@ bytes-find-crlf-tail b pos end =
 
 -- | Test every `\r` lane in `mask` for an immediately following `\n` within `[pos, end)`.
 #[no-alloc]
+#[diverges]
 bytes-find-crlf-check-mask: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> U32 -> I64
 bytes-find-crlf-check-mask b pos end mask =
   if eq-u32 mask 0 then -1
@@ -230,6 +234,7 @@ bytes-find-crlf-check-mask b pos end mask =
     else -1
 
 #[no-alloc]
+#[diverges]
 bytes-find-crlf-loop16: (lim + 16 <= bytes-len b, end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (lim: Nat) -> (end: Nat) -> I64
 bytes-find-crlf-loop16 b pos lim end =
   if 0 <= pos then
@@ -264,6 +269,7 @@ simd-find-crlf b start end =
   else None
 
 #[no-alloc]
+#[diverges]
 bytes-scan-token-tail: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> I64
 bytes-scan-token-tail b pos end =
   if 0 <= pos then
@@ -275,6 +281,7 @@ bytes-scan-token-tail b pos end =
   else -1
 
 #[no-alloc]
+#[diverges]
 bytes-scan-token-loop16: (lim + 16 <= bytes-len b, end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (lim: Nat) -> (end: Nat) -> I64
 bytes-scan-token-loop16 b pos lim end =
   if 0 <= pos then
@@ -308,6 +315,7 @@ simd-scan-http-token b start end =
   else start-u
 
 #[no-alloc]
+#[diverges]
 bytes-scan-fv-tail: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> I32
 bytes-scan-fv-tail b pos end =
   if 0 <= pos then
@@ -321,6 +329,7 @@ bytes-scan-fv-tail b pos end =
   else -1
 
 #[no-alloc]
+#[diverges]
 bytes-scan-fv-loop16: (lim + 16 <= bytes-len b, end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (lim: Nat) -> (end: Nat) -> I32
 bytes-scan-fv-loop16 b pos lim end =
   if 0 <= pos then
@@ -361,6 +370,7 @@ simd-scan-field-value b start end =
   else -1
 
 #[no-alloc]
+#[diverges]
 bytes-ascii-eq-tail: (a-end <= bytes-len a, b-end <= bytes-len b) => (a: Bytes) -> (ai: I64) -> (a-end: Nat) -> (b: Bytes) -> (bi: I64) -> (b-end: Nat) -> Bool
 bytes-ascii-eq-tail a ai a-end b bi b-end =
   if 0 <= ai then
@@ -376,6 +386,7 @@ bytes-ascii-eq-tail a ai a-end b bi b-end =
   else eq-u32 0 1
 
 #[no-alloc]
+#[diverges]
 bytes-ascii-eq-loop16: (a-lim + 16 <= bytes-len a, a-end <= bytes-len a, b-lim + 16 <= bytes-len b, b-end <= bytes-len b)
   => (a: Bytes) -> (ai: I64) -> (a-lim: Nat) -> (a-end: Nat)
   -> (b: Bytes) -> (bi: I64) -> (b-lim: Nat) -> (b-end: Nat)
@@ -434,6 +445,7 @@ dma-find-byte-tail base pos end needle =
   else -1
 
 #[no-alloc]
+#[diverges]
 dma-find-byte-loop16: I64 -> U32 -> U32 -> U8 -> [MVar] I32
 dma-find-byte-loop16 base pos end needle =
   let rem = wrapping-sub-u32 end pos in
@@ -447,6 +459,7 @@ dma-find-byte-loop16 base pos end needle =
   else dma-find-byte-tail base pos end needle
 
 #[no-alloc]
+#[diverges]
 dma-find-byte-skip64: I64 -> U32 -> U32 -> U8 -> [MVar] U32
 dma-find-byte-skip64 base pos end needle =
   let rem = wrapping-sub-u32 end pos in
@@ -476,6 +489,7 @@ dma-find-byte base start end needle =
     dma-find-byte-loop16 base pos end needle
 
 #[no-alloc]
+#[diverges]
 dma-find-crlf-tail: I64 -> U32 -> U32 -> [MVar] I32
 dma-find-crlf-tail base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -489,6 +503,7 @@ dma-find-crlf-tail base pos end =
 
 #[inline(always)]
 #[no-alloc]
+#[diverges]
 dma-find-crlf-check-mask: I64 -> U32 -> U32 -> U32 -> [MVar] I32
 dma-find-crlf-check-mask base pos end mask =
   if eq-u32 mask 0 then -1
@@ -502,6 +517,7 @@ dma-find-crlf-check-mask base pos end mask =
     else -1
 
 #[no-alloc]
+#[diverges]
 dma-find-crlf-loop16: I64 -> U32 -> U32 -> [MVar] I32
 dma-find-crlf-loop16 base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -515,6 +531,7 @@ dma-find-crlf-loop16 base pos end =
   else dma-find-crlf-tail base pos end
 
 #[no-alloc]
+#[diverges]
 dma-find-crlf-skip64: I64 -> U32 -> U32 -> [MVar] U32
 dma-find-crlf-skip64 base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -555,6 +572,7 @@ dma-scan-token-tail base pos end =
   else end
 
 #[no-alloc]
+#[diverges]
 dma-scan-token-loop16: I64 -> U32 -> U32 -> [MVar] U32
 dma-scan-token-loop16 base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -587,6 +605,7 @@ dma-scan-fv-tail base pos end =
   else -1
 
 #[no-alloc]
+#[diverges]
 dma-scan-fv-loop16: I64 -> U32 -> U32 -> [MVar] I32
 dma-scan-fv-loop16 base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -613,6 +632,7 @@ dma-scan-field-value base start end =
   else dma-scan-fv-loop16 base start end
 
 #[no-alloc]
+#[diverges]
 dma-ascii-eq-tail: I64 -> I64 -> U32 -> [MVar] Bool
 dma-ascii-eq-tail a-ptr b-ptr rem =
   if eq-u32 rem 0 then eq-u32 0 0
@@ -624,6 +644,7 @@ dma-ascii-eq-tail a-ptr b-ptr rem =
     else eq-u32 0 1
 
 #[no-alloc]
+#[diverges]
 dma-ascii-eq-loop16: I64 -> I64 -> U32 -> [MVar] Bool
 dma-ascii-eq-loop16 a-ptr b-ptr rem =
   if ge-u32 rem 16 then

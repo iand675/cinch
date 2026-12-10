@@ -162,6 +162,7 @@ disruptor-capacity d = wrapping-i64-to-u64 d.dis-cap
 -- 2. Lifecycle & initialization
 -- =========================================================================
 
+#[diverges]
 init-avail-loop: I64 -> I64 -> I64 -> [MVar] Unit
 init-avail-loop arr-base i cap =
   if ge-i64 i cap then ()
@@ -225,6 +226,7 @@ disruptor-destroy d =
 -- 3. WaitStrategy spin / SeqCst Dekker adaptive park helpers
 -- =========================================================================
 
+#[diverges]
 pause-n: U64 -> [MVar] Unit
 pause-n n =
   if eq-u64 n 0 then ()
@@ -261,6 +263,7 @@ disruptor-try-claim-seq d =
   else
     try-claim-mp-cas prod-addr cons-addr d.dis-cap
 
+#[diverges]
 try-claim-mp-cas: I64 -> I64 -> I64 -> [MVar] I64
 try-claim-mp-cas prod-addr cons-addr cap =
   let cur = atomic-load-acquire-i64 prod-addr in
@@ -381,6 +384,7 @@ disruptor-highest-published: Disruptor -> I64 -> I64 -> [MVar] I64
 disruptor-highest-published d next-seq up-to =
   highest-pub-loop d next-seq up-to (wrapping-sub-i64 next-seq 1)
 
+#[diverges]
 highest-pub-loop: Disruptor -> I64 -> I64 -> I64 -> [MVar] I64
 highest-pub-loop d cur up-to best =
   if gt-i64 cur up-to then best

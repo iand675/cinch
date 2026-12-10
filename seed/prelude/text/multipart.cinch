@@ -176,6 +176,7 @@ canonical-byte upper byte = if upper && byte >= 97 && byte <= 122 then byte - 32
   else if not upper && byte >= 65 && byte <= 90 then byte + 32 else byte
 
 -- | Canonicalize ASCII letters after proving each destination byte index.
+#[diverges]
 canonical-fill: Bytes -> Bytes -> Nat -> Bool -> Unit
 canonical-fill out input at upper = if at < bytes-len input && at < bytes-len out then
   let byte = bytes-get input at in
@@ -292,6 +293,7 @@ escape-end input at =
   else at
 
 -- | Copy ordinary disposition runs in bulk and escape only exceptional bytes.
+#[diverges]
 escaped-pieces: Bytes -> Nat -> List Bytes -> List Bytes
 escaped-pieces input at pieces = if at < bytes-len input then
   let end = escape-end input at in
@@ -315,6 +317,7 @@ multipart-file-disposition: Bytes -> Bytes -> Bytes
 multipart-file-disposition name filename = join (Cons (multipart-field-disposition name) (Cons (string-to-bytes "; filename=\"") (Cons (escaped filename) (Cons (string-to-bytes "\"") Nil))))
 
 -- | Advance past unescaped disposition bytes sixteen bytes at a time, stopping at CR, LF, quote or backslash.
+#[diverges]
 escape-end-at: Bytes -> I64 -> I64
 escape-end-at input i =
   let n = bytes-len-i64 input in
@@ -337,6 +340,7 @@ escape-end-at input i =
   else escape-end-tail input i
 
 -- | Scalar tail for disposition bytes that need no escaping.
+#[diverges]
 escape-end-tail: Bytes -> I64 -> I64
 escape-end-tail input i =
   if 0 <= i && i < bytes-len-i64 input then
@@ -350,6 +354,7 @@ equal-sixteen-mask: U128 -> U8 -> U32
 equal-sixteen-mask v needle = simd-u8x16-movemask (simd-u8x16-cmpeq v (simd-u8x16-splat needle))
 
 -- | Scan sixteen bytes at a time for the first matching byte at or after i, or the buffer length.
+#[diverges]
 find-byte-at: Bytes -> I64 -> U8 -> I64
 find-byte-at input i needle =
   let n = bytes-len-i64 input in
@@ -367,6 +372,7 @@ find-byte-at input i needle =
   else find-byte-tail input i needle
 
 -- | Scalar tail for finding one exact byte at or after i, returning the buffer length when absent.
+#[diverges]
 find-byte-tail: Bytes -> I64 -> U8 -> I64
 find-byte-tail input i needle =
   if 0 <= i && i < bytes-len-i64 input then
@@ -388,6 +394,7 @@ multipart-find-byte: Bytes -> Nat -> U8 -> Nat
 multipart-find-byte input start needle = if start <= bytes-len input then find-byte input start needle else bytes-len input
 
 -- | Compare proved eight-byte words before the exact scalar prefix fringe.
+#[diverges]
 prefix-at: Bytes -> Nat -> Bytes -> Nat -> Bool
 prefix-at input at prefix index =
   let off = at + index in
@@ -429,6 +436,7 @@ suffix-prefix input at delimiter index = if at + index < bytes-len input then
   else True
 
 -- | Find the first complete delimiter using SIMD candidates and checked word prefixes.
+#[diverges]
 complete-delimiter: Bytes -> Bytes -> Nat -> Nat
 complete-delimiter input delimiter at = if at < bytes-len input then
   if prefix-at input at delimiter 0 then at
@@ -438,6 +446,7 @@ complete-delimiter input delimiter at = if at < bytes-len input then
   else bytes-len input
 
 -- | Remember the final candidate byte, preserving arbitrary reader-boundary semantics.
+#[diverges]
 last-candidate: Bytes -> U8 -> Nat -> Nat -> Nat
 last-candidate input needle at previous =
   let next = multipart-find-byte input at needle in

@@ -65,6 +65,7 @@ xxh32-finalize buf pos n h0 =
   let h2 = xxh32-tail1 buf p4 n h1 in
   xxh32-avalanche h2
 
+#[diverges]
 xxh32-tail4: Bytes -> I64 -> I64 -> U32 -> U32
 xxh32-tail4 buf pos n h =
   let blen = bytes-len buf in
@@ -78,6 +79,7 @@ xxh32-tail4 buf pos n h =
     else h
   else h
 
+#[diverges]
 xxh32-tail1: Bytes -> I64 -> I64 -> U32 -> U32
 xxh32-tail1 buf pos n h =
   if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then
@@ -87,6 +89,7 @@ xxh32-tail1 buf pos n h =
   else h
 
 -- | 4-lane SIMD XXH32 stripe loop (16 bytes per iteration, zero lane unpacking).
+#[diverges]
 xxh32-simd-loop: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> (U128, I64)
 xxh32-simd-loop buf lim16-n lim16 pos acc vp1 vp2 =
   if 0 <= pos && pos <= lim16 then
@@ -271,6 +274,7 @@ xxh64-avalanche h0 =
   bit-xor-u64 h2 (wrapping-shr-u64 h2 32)
 
 -- | 4-lane parallel XXH64 stripe loop (32 bytes per iteration via two U128 loads).
+#[diverges]
 xxh64-stripe-loop: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, I64)
 xxh64-stripe-loop buf lim16-n lim16 pos v1 v2 v3 v4 =
   let p16 = wrapping-add-i64 pos 16 in
@@ -292,6 +296,7 @@ xxh64-merge4 v1 v2 v3 v4 =
     (wrapping-add-u64 (rotate-left-u64 v3 12) (rotate-left-u64 v4 18))) in
   xxh64-merge-round (xxh64-merge-round (xxh64-merge-round (xxh64-merge-round h0 v1) v2) v3) v4
 
+#[diverges]
 xxh64-tail8: Bytes -> I64 -> I64 -> U64 -> (U64, I64)
 xxh64-tail8 buf pos n h =
   let blen = bytes-len buf in
@@ -305,6 +310,7 @@ xxh64-tail8 buf pos n h =
     else (h, pos)
   else (h, pos)
 
+#[diverges]
 xxh64-tail1: Bytes -> I64 -> I64 -> U64 -> U64
 xxh64-tail1 buf pos n h =
   if 0 <= pos && pos < bytes-len-i64 buf && lt-i64 pos n then
@@ -536,6 +542,7 @@ xxh3-derive-secret seed =
     let _ = derive-secret-loop base out seed 0 in
     out
 
+#[diverges]
 derive-secret-loop: Bytes -> Bytes -> U64 -> I64 -> Unit
 derive-secret-loop base out seed i =
   let bn = bytes-len base in
@@ -693,6 +700,7 @@ xxh3-run-stripes buf blim-n blim sec slim-n slim pos s count a0 a1 a2 a3 a4 a5 a
   else (a0, a1, a2, a3, a4, a5, a6, a7)
 
 -- | Fused single-loop 1024-byte block + 16-stripe + scramble runner (zero heap allocation across entire input).
+#[diverges]
 xxh3-run-blocks-fused: (blim-n + 16 <= bytes-len buf, slim-n + 16 <= bytes-len sec) => (buf: Bytes) -> (blim-n: Nat) -> (blim: { r: I64 | r == blim-n }) -> (sec: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> (U64, U64, U64, U64, U64, U64, U64, U64)
 xxh3-run-blocks-fused buf blim-n blim sec slim-n slim blk nb-blocks s p0 a0 a1 a2 a3 a4 a5 a6 a7 =
   if lt-i64 blk nb-blocks then

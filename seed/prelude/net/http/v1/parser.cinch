@@ -782,6 +782,7 @@ scan-tchar-tail base pos end =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 scan-tchar-loop16: I64 -> U32 -> U32 -> [MVar] U32
 scan-tchar-loop16 base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -811,6 +812,7 @@ dma-scan-target-tail base pos end =
   else end
 
 #[no-alloc]
+#[diverges]
 dma-scan-target: I64 -> U32 -> U32 -> [MVar] U32
 dma-scan-target base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -836,6 +838,7 @@ scan-target-q-tail base pos end qpos =
   else bit-or-u64 (wrapping-shl-u64 (u32-to-u64 qpos) 32) (u32-to-u64 end)
 
 #[no-alloc]
+#[diverges]
 scan-target-after-q: I64 -> U32 -> U32 -> U32 -> [MVar] U64
 scan-target-after-q base pos end qpos =
   let rem = wrapping-sub-u32 end pos in
@@ -987,6 +990,7 @@ scan-chunk64-cr base chunk-base has-extra =
   else movemask64 cr0 cr1 cr2 cr3
 
 #[no-alloc]
+#[diverges]
 scan-target-q-loop: I64 -> U32 -> U32 -> [MVar] U64
 scan-target-q-loop base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -1023,6 +1027,7 @@ scan-fv-fast-tail base pos end =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 scan-fv-fast: I64 -> U32 -> U32 -> [MVar] I32
 scan-fv-fast base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -1079,6 +1084,7 @@ match-method-dma base off len =
 -- | Validate partial prefix of `"HTTP/1.[01]\r\n"` when `< 10` bytes remain
 -- so malformed versions or bare LF/CR fail immediately without waiting.
 #[no-alloc]
+#[diverges]
 check-version-prefix: I64 -> U32 -> U32 -> U32 -> [MVar] U8
 check-version-prefix base v-start end idx =
   let pos = wrapping-add-u32 v-start idx in
@@ -1124,6 +1130,7 @@ skip-ows-fwd base pos end =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 trim-ows-back: I64 -> U32 -> U32 -> [MVar] U32
 trim-ows-back base start pos =
   if gt-u32 pos start then
@@ -1135,6 +1142,7 @@ trim-ows-back base start pos =
 -- | Cold error classifier after `dma-scan-field-value` returns `-2`:
 -- distinguishes bare `\n` (`ErrBareLf`) from other illegal CTLs (`ErrBadHeaderValue`).
 #[no-alloc]
+#[diverges]
 classify-fv-error: I64 -> U32 -> U32 -> [MVar] U8
 classify-fv-error base pos end =
   if ge-u32 pos end then h1-err-bad-header-value
@@ -1157,6 +1165,7 @@ data ClParseRes = {
 
 }
 #[no-alloc]
+#[diverges]
 parse-cl-loop: I64 -> U32 -> U32 -> U64 -> [MVar] ClParseRes
 parse-cl-loop base pos end acc =
   if ge-u32 pos end then ClParseRes 1 0 0 0 acc
@@ -1219,6 +1228,7 @@ is-tok-known-te-non-chunked base off len =
 -- | Parse comma-separated `Transfer-Encoding` value into 4-state automaton:
 --   0 = none, 1 = non-chunked coding(s) only, 2 = final `chunked`, 3 = invalid.
 #[no-alloc]
+#[diverges]
 parse-te-list: I64 -> U32 -> U32 -> U8 -> [MVar] U8
 parse-te-list base pos end st =
   if eq-u8 st 3 then 3
@@ -1278,6 +1288,7 @@ is-tok-upgrade-swar base off len =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 parse-connection-list-slow: I64 -> U32 -> U32 -> U8 -> [MVar] U8
 parse-connection-list-slow base pos end flags =
   let t-start = skip-ows-fwd base pos end in
@@ -1339,6 +1350,7 @@ is-host-char ch =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 host-val-tail: I64 -> U32 -> U32 -> [MVar] Bool
 host-val-tail base pos end =
   if ge-u32 pos end then b-true
@@ -1348,6 +1360,7 @@ host-val-tail base pos end =
 
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 host-val-is-valid: I64 -> U32 -> U32 -> [MVar] Bool
 host-val-is-valid base pos end =
   let rem = wrapping-sub-u32 end pos in
@@ -1602,6 +1615,7 @@ pack-fast-res status end-pos hdr-meta known-mask =
 --   * Universal `0xDFDFDFDFDFDFDFDF` 1-cycle ARM64 logical-immediate header matching.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 drain-burst3: I64 -> I64 -> U32 -> U64 -> U64 -> U64 -> U64 -> U64 -> [MVar] U128
 drain-burst3 base hdrs-ptr line-abs cb-safe cr-m m1-next m2-meta known-mask =
   let chunk-base = wrapping-u64-to-u32 cb-safe in
@@ -1733,6 +1747,7 @@ drain-burst3 base hdrs-ptr line-abs cb-safe cr-m m1-next m2-meta known-mask =
 -- General arbitrary-length 64B+32B parallel NEON TCO header loop (handles <129B and >160B).
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 parse-headers-fast64: I64 -> U64 -> U64 -> I64 -> U32 -> U64 -> U64 -> [MVar] U128
 parse-headers-fast64 base scan-end cr-m hdrs-ptr line-abs hdr-meta known-mask =
   let chunk-base = wrapping-u64-to-u32 scan-end in
@@ -1901,6 +1916,7 @@ parse-headers-fast64 base scan-end cr-m hdrs-ptr line-abs hdr-meta known-mask =
 -- and exact error classification).
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 parse-headers-loop: I64 -> U32 -> U32 -> I64 -> U64 -> U64 -> U64 -> [MVar] HeaderScanAcc
 parse-headers-loop base spos end hdrs-out sstate scl smask =
   if ge-u32 spos end then hsa-err h1-need-more
@@ -2355,6 +2371,7 @@ finish-chunk-size-crlf base start cr-pos end acc =
 -- | Scan RFC 9110 §5.6.4 `quoted-string` starting immediately after the opening `"`.
 -- Returns next byte offset after closing `"`, or `-1` (need more), `-2` (bare LF), `-3` (bad syntax).
 #[no-alloc]
+#[diverges]
 scan-chunk-ext-quoted: I64 -> U32 -> U32 -> [MVar] I32
 scan-chunk-ext-quoted base pos end =
   if ge-u32 pos end then -1
@@ -2379,6 +2396,7 @@ scan-chunk-ext-quoted base pos end =
 -- unterminated quoted strings. Outlined cleanly at top level so `parse-chunk-hex`
 -- stays flat and zero-alloc.
 #[no-alloc]
+#[diverges]
 parse-chunk-ext-loop: I64 -> U32 -> U32 -> U32 -> U64 -> [MVar] ChunkSizeResult
 parse-chunk-ext-loop base start pos end acc =
   let p = skip-ows-fwd base pos end in
@@ -2437,6 +2455,7 @@ finish-chunk-after-hex base start pos end acc ch =
     else parse-chunk-ext-loop base start ext-pos end acc
 
 #[no-alloc]
+#[diverges]
 parse-chunk-hex: I64 -> U32 -> U32 -> U32 -> U64 -> U32 -> [MVar] ChunkSizeResult
 parse-chunk-hex base start pos end acc digits =
   if ge-u32 pos end then chunk-size-result-err h1-need-more
@@ -2484,6 +2503,7 @@ h1-parse-chunk-crlf base start end =
 -- forbidden framing headers (`Content-Length`, `Transfer-Encoding`, `Host`),
 -- and exceeding `max-trailers`.
 #[no-alloc]
+#[diverges]
 parse-trailers-loop: I64 -> U32 -> U32 -> U32 -> U32 -> U16 -> [MVar] TrailersResult
 parse-trailers-loop base start pos end max-tr cnt =
   if ge-u32 pos end then trailers-result-err h1-need-more
@@ -2615,6 +2635,7 @@ scan-resp-chunk32 base chunk-base has-extra =
 -- RFC 9112 slow loop (`parse-resp-headers-loop`) on rare headers or edge cases.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 parse-resp-headers-fast64: I64 -> U64 -> U64 -> I64 -> U32 -> U64 -> U64 -> U64 -> [MVar] HeaderScanAcc
 parse-resp-headers-fast64 base scan-end cr-m hdrs-ptr line-abs hdr-meta cl-val known-mask =
   let chunk-base = wrapping-u64-to-u32 scan-end in
@@ -2815,6 +2836,7 @@ parse-resp-headers-fast64 base scan-end cr-m hdrs-ptr line-abs hdr-meta cl-val k
 -- bad `TE`), `obs-fold`, space-before-colon, non-`tchar`, forbidden CTL, bare CR/LF.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 parse-resp-headers-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> U64 -> U64 -> [MVar] HeaderScanAcc
 parse-resp-headers-loop base spos end hdrs-out max-hdrs sstate scl smask =
   if ge-u32 spos end then hsa-err h1-need-more
@@ -2991,6 +3013,7 @@ status-line-err code = StatusLineRes code 1 0 0 0 0
 -- or malformed status lines so errors fail immediately without waiting.
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 check-resp-version-prefix: I64 -> U32 -> U32 -> [MVar] U8
 check-resp-version-prefix base len idx =
   if ge-u32 idx len then h1-need-more
@@ -3106,6 +3129,7 @@ parse-status-line-slow base len =
 --   `cl-meta`:  `(cl-val << 32) | hdr-meta` (`hdr-meta`: `[hdr-cnt:8][extra:8][conn:8][te:8]`)
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 drain-resp-burst3: I64 -> I64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> [MVar] HeaderScanAcc
 drain-resp-burst3 base hdrs-ptr pos-pack cr-m m1-next m2-next cl-meta known-mask =
   let line-abs = wrapping-u64-to-u32 (bit-and-u64 pos-pack 0xFFFF) in

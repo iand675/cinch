@@ -169,6 +169,7 @@ oid-from-string text =
   else parse-oid-arcs buf 0 n Nil
 
 -- | Scan dotted decimal arcs from buf[i..n).
+#[diverges]
 parse-oid-arcs: Bytes -> Nat -> Nat -> List Nat -> Result PkixError (List Nat)
 parse-oid-arcs buf i n acc =
   case scan-decimal-arc buf i n 0 0 of
@@ -231,6 +232,7 @@ der-skip-tag buf start low =
   else der-skip-high-tag buf (start + 1) 0
 
 -- | Advance past base-128 high-tag continuation bytes.
+#[diverges]
 der-skip-high-tag: Bytes -> Nat -> Nat -> Option Nat
 der-skip-high-tag buf i count =
   if i >= bytes-len buf || count > 8 then None
@@ -277,6 +279,7 @@ der-split-sequence: Bytes -> Option (List Bytes)
 der-split-sequence buf = der-split-loop buf 0 (bytes-len buf) Nil
 
 -- | Tail-recursive loop collecting consecutive DER TLV slices across [i, n).
+#[diverges]
 der-split-loop: Bytes -> Nat -> Nat -> List Bytes -> Option (List Bytes)
 der-split-loop buf i n acc =
   if i == n then Some (reverse acc)
@@ -385,6 +388,7 @@ pkix-attr-for-string oid text =
   else PkixAttr oid (Asn1String tag-utf8-string bs)
 
 -- | Return True iff every byte in buf[i..n) is a valid ASN.1 PrintableString character (RFC 5280).
+#[diverges]
 is-printable-bytes: Bytes -> Nat -> Nat -> Bool
 is-printable-bytes buf i n =
   if i >= n then True
@@ -423,6 +427,7 @@ decode-bmp-string bs =
   else string-from-bytes (bytes-concat (bmp-to-utf8-chunks bs 0 n Nil))
 
 -- | Encode consecutive big-endian 16-bit BMP code units as UTF-8 chunks.
+#[diverges]
 bmp-to-utf8-chunks: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 bmp-to-utf8-chunks bs i n acc =
   if i + 2 <= n then
@@ -745,6 +750,7 @@ rfc4514-escape text =
     None -> text
 
 -- | Escape special RFC 4514 bytes: `,`, `+`, `"`, `\`, `<`, `>`, `;`, leading/trailing space, leading `#`.
+#[diverges]
 escape-bytes-loop: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 escape-bytes-loop bs i n acc =
   if i >= n then reverse acc

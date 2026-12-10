@@ -279,6 +279,7 @@ look-ahead-p p = MkJParser (\s0 -> case run-jparser-fn p s0 of
 many-p: forall a. JParser a -> JParser (List a)
 many-p p = MkJParser (\s0 -> many-run p s0 Nil)
 
+#[diverges]
 many-run: forall a. JParser a -> JState -> List a -> JReply (List a)
 many-run p s0 acc = case run-jparser-fn p s0 of
   JErr False e -> JOk False (reverse acc) s0 Nil
@@ -390,6 +391,7 @@ is-hex b =
 hex-value: Nat -> Nat
 hex-value b = b % 16 + 9 * (b / 64)
 
+#[diverges]
 skip-ws: JState -> JState
 skip-ws s = case peek-byte s of
   Some b -> if is-ws b then skip-ws (advance1 s) else s
@@ -477,6 +479,7 @@ scan-object s0 =
       else scan-object-rest s1 Nil
     None -> JErr True (EUnexpected (pos-span s1) (Some IEnd) value-items)
 
+#[diverges]
 scan-object-rest: JState -> List JEntry -> JReply Json
 scan-object-rest s acc = case scan-entry s of
   JErr c e -> JErr c e
@@ -530,6 +533,7 @@ scan-array s0 =
       else scan-array-rest s1 Nil
     None -> JErr True (EUnexpected (pos-span s1) (Some IEnd) value-items)
 
+#[diverges]
 scan-array-rest: JState -> List Json -> JReply Json
 scan-array-rest s acc = case run-jparser-fn json-value s of
   JErr c e -> JErr c e
@@ -652,6 +656,7 @@ scan-string-plain: JState -> JScan
 scan-string-plain s =
   scan-string-plain-from (state-src s) (state-off s) (state-line s) (state-col s)
 
+#[diverges]
 scan-string-plain-from: (src: Bytes) -> (i: Nat) -> (line: Nat) -> (c: Nat) -> JScan
 scan-string-plain-from src i line c =
   if i < bytes-len src then
@@ -669,6 +674,7 @@ scan-string-plain-from src i line c =
       None -> JScanRefused (EUnexpected (Span (json-nat-to-u64 i) (json-nat-to-u64 i) (json-nat-to-u64 line) (json-nat-to-u64 c)) (Some (byte-item b)) (label-items "string character"))
   else JScanRefused (EUnexpected (Span (json-nat-to-u64 i) (json-nat-to-u64 i) (json-nat-to-u64 line) (json-nat-to-u64 c)) (Some IEnd) (label-items "string"))
 
+#[diverges]
 scan-string-body: JState -> List Char -> JReply String
 scan-string-body s acc = case peek-byte s of
   None -> JErr True (EUnexpected (pos-span s) (Some IEnd) (label-items "string"))
@@ -748,6 +754,7 @@ expect-u-letter s = case peek-byte s of
 scan-hex4: JState -> JReply Nat
 scan-hex4 s = scan-hex4-at s 0 0
 
+#[diverges]
 scan-hex4-at: JState -> Nat -> Nat -> JReply Nat
 scan-hex4-at s i acc =
   if nat-cmp i 4 == 0 then JOk True acc s Nil
@@ -795,6 +802,7 @@ scan-number-after-zero origin s = case peek-byte s of
     else scan-number-frac origin s
   None -> scan-number-frac origin s
 
+#[diverges]
 scan-digits: JState -> JState
 scan-digits s = case peek-byte s of
   Some b -> if is-digit b then scan-digits (advance1 s) else s
@@ -948,6 +956,7 @@ plain-string-stop-mask16 chunk =
   simd-u8x16-movemask (bit-or-u128 (bit-or-u128 low high) (bit-or-u128 quote slash))
 
 -- Scan remaining scalar bytes for the closing quote of a plain ASCII JSON string.
+#[diverges]
 fast-string-end-tail: Bytes -> I64 -> I64
 fast-string-end-tail src at =
   if 0 <= at && at < bytes-len-i64 src then
@@ -958,6 +967,7 @@ fast-string-end-tail src at =
   else 0
 
 -- Scan complete sixteen-byte SIMD blocks for the closing quote of a plain ASCII JSON string.
+#[diverges]
 fast-string-end-blocks: Bytes -> I64 -> I64
 fast-string-end-blocks src at =
   let n = bytes-len-i64 src in
@@ -1046,6 +1056,7 @@ fast-integer-end src origin i negative magnitude =
     JFastOk (JNum (if negative then int-neg number else number)) i
 
 -- The value starting at `i`, which is not whitespace.
+#[diverges]
 fast-value: Bytes -> Nat -> JFast
 fast-value src i =
   if i < bytes-len src then
@@ -1080,6 +1091,7 @@ fast-entries src i acc =
      else JFastNo)
   else JFastNo
 
+#[diverges]
 fast-entry-value: Bytes -> String -> Nat -> List JEntry -> JFast
 fast-entry-value src key colon acc =
   if colon < bytes-len src then
@@ -1109,6 +1121,7 @@ fast-array src i =
     (if nat-cmp (bytes-get src i) 93 == 0 then JFastOk JArrEnd (i + 1) else fast-elements src i Nil)
   else JFastNo
 
+#[diverges]
 fast-elements: Bytes -> Nat -> List Json -> JFast
 fast-elements src i acc = case fast-value src i of
   JFastNo -> JFastNo
@@ -1137,6 +1150,7 @@ json-value-end src i =
   else 0
 
 -- Scan remaining scalar bytes for quote or backslash inside a JSON string.
+#[diverges]
 skip-string-end-tail: Bytes -> I64 -> I64
 skip-string-end-tail src at =
   if 0 <= at && at < bytes-len-i64 src then
@@ -1147,6 +1161,7 @@ skip-string-end-tail src at =
   else 0
 
 -- Scan complete sixteen-byte SIMD blocks for quote or backslash inside a JSON string.
+#[diverges]
 skip-string-end-blocks: Bytes -> I64 -> I64
 skip-string-end-blocks src at =
   let n = bytes-len-i64 src in
@@ -1177,6 +1192,7 @@ skip-string-end src i =
 
 -- After the bracket that closes the group `i` is inside; `inner` counts
 -- the groups opened within it and not yet closed.
+#[diverges]
 skip-nested-end: Bytes -> Nat -> Nat -> Nat
 skip-nested-end src i inner =
   if i < bytes-len src then
@@ -1260,6 +1276,7 @@ json-nat-to-i64: Nat -> I64
 json-nat-to-i64 n = if n <= 9223372036854775807 then nat-to-i64 n else 0
 
 -- `b` followed by the rendering of `v`.
+#[diverges]
 emit-value: Bool -> Json -> BytesBuilder %1 -> BytesBuilder
 emit-value sorted v b = case v of
   JNull -> bb-push-u8 (bb-push-u8 (bb-push-u8 (bb-push-u8 b 110) 117) 108) 108
@@ -1287,6 +1304,7 @@ write-float f =
 
 -- The array after its first item: each further item comma separated,
 -- closed by `]`.
+#[diverges]
 emit-array-rest: Bool -> Json -> BytesBuilder %1 -> BytesBuilder
 emit-array-rest sorted t b = case t of
   JArr h t2 -> emit-array-rest sorted t2 (emit-value sorted h (bb-push-u8 b 44))
@@ -1308,6 +1326,7 @@ entries-of t = case t of
   JObjEnd -> Nil
   other -> Cons (JEntry "" other) Nil
 
+#[diverges]
 emit-entry: Bool -> JEntry -> BytesBuilder %1 -> BytesBuilder
 emit-entry sorted e b = case e of
   JEntry k v -> emit-value sorted v (bb-push-u8 (emit-string k b) 58)
@@ -1342,6 +1361,7 @@ emit-string s b =
 
 -- Classify complete blocks as in Daniel Lemire's JSON escape scan:
 -- https://lemire.me/blog/2024/05/31/quickly-checking-whether-a-string-needs-escaping/
+#[diverges]
 emit-string-from: (n == bytes-len raw, i <= n) => (raw: Bytes) -> Nat -> (i: Nat) -> (n: Nat) -> BytesBuilder %1 -> BytesBuilder
 emit-string-from raw start i n b =
   if i + 16 <= n then
@@ -1371,6 +1391,7 @@ prim json-escape-mask: U128 -> U32
   } justify verify
 
 -- Consume every escape in the block before loading the next one.
+#[diverges]
 emit-escape-mask: (n == bytes-len raw, block + 16 <= n) => (raw: Bytes) -> Nat -> (block: Nat) -> (n: Nat) -> U32 -> BytesBuilder %1 -> BytesBuilder
 emit-escape-mask raw start block n mask b =
   if eq-u32 mask 0 then emit-string-from raw start (block + 16) n b

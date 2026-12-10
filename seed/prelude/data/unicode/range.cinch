@@ -257,6 +257,7 @@ strided-member cp lower upper stride =
   else False
 
 -- | Search complete private interval records using only machine indices and exact field loads.
+#[diverges]
 custom-member: Bytes -> U64 -> U64 -> U32 -> Bool
 custom-member bytes low high cp = if lt-u64 low high then
   let middle = wrapping-shr-u64 (wrapping-add-u64 low high) 1 in

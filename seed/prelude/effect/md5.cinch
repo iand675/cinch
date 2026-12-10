@@ -22,6 +22,7 @@ md5-write state input = (bytes-len-u64 input, md5-state-update state input)
 
 -- | Adapt a digest state to the generic byte-writer protocol.
 -- Use the explicit state or md5-copy when the advanced digest must be inspected.
+#[diverges]
 md5-hashing-writer: forall r. Md5State -> ByteWriter r
 md5-hashing-writer state = stream-writer (\input -> case md5-write state input of
   (count, next) -> (Ok count, md5-hashing-writer next))
@@ -34,6 +35,7 @@ md5-copy chunk source state =
   else copy-from chunk source state 0
 
 -- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
+#[diverges]
 copy-from: forall r. U64 -> ByteReader r -> Md5State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Md5State))
 copy-from chunk source state count = case stream-read source chunk of
   (Err error, next) -> (Err error, (next, state))

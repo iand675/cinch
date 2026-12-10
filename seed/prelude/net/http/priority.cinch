@@ -131,6 +131,7 @@ is-key-end c =
   if eq-u8 c 61 then b-true else is-delim c -- '=' or delim
 
 #[no-alloc]
+#[diverges]
 skip-ows: I64 -> U32 -> U32 -> [MVar] U32
 skip-ows addr pos len =
   if ge-u32 pos len then len
@@ -139,6 +140,7 @@ skip-ows addr pos len =
   else pos
 
 #[no-alloc]
+#[diverges]
 scan-key-end: I64 -> U32 -> U32 -> [MVar] U32
 scan-key-end addr pos len =
   if ge-u32 pos len then len
@@ -148,6 +150,7 @@ scan-key-end addr pos len =
 -- Skip forward to just past the next top-level ',' (or `len`), respecting
 -- RFC 8941 quoted strings `"..."` with `\"` / `\\` escapes.
 #[no-alloc]
+#[diverges]
 skip-to-next-member: I64 -> U32 -> U32 -> U8 -> U8 -> [MVar] U32
 skip-to-next-member addr pos len in-quote escaped =
   if ge-u32 pos len then len
@@ -179,6 +182,7 @@ pack-prio-u16 urg inc =
 -- Tail-recursive RFC 9218 dictionary member loop carrying `(urg, inc)`.
 -- Returns packed `U16`: `(urg << 8) | inc`.
 #[no-alloc]
+#[diverges]
 parse-priority-loop: I64 -> U32 -> U32 -> U8 -> U8 -> [MVar] U16
 parse-priority-loop addr pos len urg inc =
   let p0 = skip-ows addr pos len in
@@ -429,6 +433,7 @@ ring-unlink base u slot =
   node-store-next base slot prio-slot-none
 
 #[no-alloc]
+#[diverges]
 init-bucket-heads: U64 -> U8 -> [MVar] Unit
 init-bucket-heads base u =
   if ge-u8 u 8 then ()
@@ -437,6 +442,7 @@ init-bucket-heads base u =
     init-bucket-heads base (wrapping-add-u8 u 1)
 
 #[no-alloc]
+#[diverges]
 init-nodes-loop: U64 -> U32 -> U32 -> [MVar] Unit
 init-nodes-loop base i cap =
   if ge-u32 i cap then ()

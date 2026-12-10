@@ -290,6 +290,7 @@ data ClassAtom
 data Quant
   | Quant: Nat -> Option Nat -> Bool -> Cursor -> Quant
 
+#[diverges]
 parse-alt: Cursor -> Nat -> Result RegexError ParseStep
 parse-alt cs g = case parse-cat cs g of
   Err e -> Err e
@@ -306,6 +307,7 @@ parse-alt cs g = case parse-cat cs g of
 parse-cat: Cursor -> Nat -> Result RegexError ParseStep
 parse-cat cs g = parse-cat-acc AstEmpty cs g
 
+#[diverges]
 parse-cat-acc: RegexAst -> Cursor -> Nat -> Result RegexError ParseStep
 parse-cat-acc acc cs g = case cursor-peek cs of
   None -> Ok (ParseStep acc cs g)
@@ -406,6 +408,7 @@ check-repeat mn mx cs =
 parse-digits: Cursor -> Option (Nat, Cursor)
 parse-digits cs = parse-digits-acc cs 0 False
 
+#[diverges]
 parse-digits-acc: Cursor -> Nat -> Bool -> Option (Nat, Cursor)
 parse-digits-acc cs n seen = case cursor-peek cs of
   None -> if seen then Some (n, cs) else None
@@ -531,6 +534,7 @@ parse-hex-val cs = case cursor-peek cs of
           None -> Err (InvalidHexEscape (cursor-pos cs))
           Some d2 -> Ok (d1 * 16 + d2, cursor-pop (cursor-pop cs))
 
+#[diverges]
 parse-hex-digits: Cursor -> Nat -> Nat -> Option (Nat, Cursor)
 parse-hex-digits cs n seen = case cursor-peek cs of
   None -> if seen > 0 then Some (n, cs) else None
@@ -561,6 +565,7 @@ parse-class cs g = case cursor-peek cs of
       Ok p -> case p of
         ClassStep ranges cs2 -> Ok (ParseStep (AstClass (reverse ranges) neg) cs2 g)
 
+#[diverges]
 parse-class-items: Cursor -> List (Nat, Nat) -> Bool -> Result RegexError ClassStep
 parse-class-items cs acc first = case cursor-peek cs of
   None -> Err (UnterminatedClass (cursor-pos cs))
@@ -809,7 +814,8 @@ encode-from pc instrs = case instrs of
   Nil -> bytes-new (16 * pc)
   Cons i rest ->
     let out = encode-from (pc + 1) rest in
-    let u = bytes-set out (16 * pc) (nat-rem (instr-op i) 256) in
+    let op = instr-op i in
+    let u = bytes-set out (16 * pc) (nat-rem op 256) in
     let v = put-u32 out (16 * pc + 4) (instr-a i) in
     let w = put-u32 out (16 * pc + 8) (instr-b i) in
     let x = put-u32 out (16 * pc + 12) (instr-c i) in
@@ -955,6 +961,7 @@ escape-each cs = case cs of
 -- fallback, so the escape and template-walk code stays total and this
 -- module keeps to code points rather than character literals; used for
 -- the `\` and `$` code points).
+#[diverges]
 code-of-char: Nat -> Char
 code-of-char n = case char-from-code n of
   Some c -> c
@@ -1010,6 +1017,7 @@ scalar-at subj p = case utf8-at subj p of
   Some t -> case t of
     (ch, _) -> char-code ch
 
+#[diverges]
 run-iter: Regex -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Option (List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> (Option (List Nat), Nat)
 run-iter re subj pos prev cur next w matched clist visited steps =
   -- The unanchored start thread (lowest priority) is injected at
@@ -1097,6 +1105,7 @@ range-hit re i n cp =
 -- The epsilon closure at `pos`: save slots write the byte offset,
 -- assertions see (prev, cur), consuming and match instructions
 -- become list entries at their DFS (backtracking) priority.
+#[diverges]
 expand: Regex -> Bytes -> Nat -> Nat -> Nat -> List (Nat, List Nat) -> List (Nat, List Nat) -> Bytes -> Nat -> (List (Nat, List Nat), Nat)
 expand re subj pos prev cur work acc visited steps = case work of
   Nil -> (acc, steps)
@@ -1159,6 +1168,7 @@ mark-visited buf pc stamp = put-u32 buf (4 * pc) stamp
 prev-cp-at: Bytes -> Nat -> Nat
 prev-cp-at subj p = prev-walk subj 0 1114112 p
 
+#[diverges]
 prev-walk: Bytes -> Nat -> Nat -> Nat -> Nat
 prev-walk subj i prev p =
   if i >= p then prev
@@ -1188,6 +1198,7 @@ caps-at caps idx = case nth idx caps of
   None -> 4294967295
   Some v -> v
 
+#[diverges]
 group-texts: Bytes -> List Nat -> Nat -> Nat -> List (Option String)
 group-texts subj caps k g =
   if k > g then Nil
@@ -1270,6 +1281,7 @@ regex-scan re s = case re of
     let subj = string-to-bytes s in
     scan-from re subj g 0
 
+#[diverges]
 scan-from: Regex -> Bytes -> Nat -> Nat -> List Match
 scan-from re subj g pos =
   let prev = prev-cp-at subj pos in
@@ -1358,6 +1370,7 @@ regex-replace-first-template re templ s =
   let tpl = parse-template (unpack templ) Nil in
   regex-replace-first re (\m -> render-template tpl m) s
 
+#[diverges]
 parse-template: List Char -> List Tpl -> List Tpl
 parse-template cs acc = case cs of
   Nil -> reverse acc

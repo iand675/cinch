@@ -123,6 +123,7 @@ visit keep decide p k acc = case decide p of
 -- A directory's entries in `fs-list`'s order, depth-first: each
 -- entry's whole subtree lands in the accumulator before the next
 -- sibling starts.
+#[diverges]
 walk-names: forall r. (FileKind -> Bool) -> (Path -> Step) -> Path -> List String -> List Path -> [IO r] Walk
 walk-names keep decide dir names acc = case names of
   Nil -> Exhausted acc

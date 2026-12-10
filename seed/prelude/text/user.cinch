@@ -229,6 +229,7 @@ slice-string buf start end = case string-from-bytes (slice-bytes buf start end) 
   None -> empty-string
 
 -- | Trim trailing carriage return (`\r`) bytes from the end of a line range `[start, end)`.
+#[diverges]
 trim-cr-end: Bytes -> I64 -> I64 -> I64
 trim-cr-end buf start end =
   if lt-i64 start end && le-i64 end (bytes-len-i64 buf) then
@@ -264,6 +265,7 @@ split-on-byte: Bytes -> U8 -> I64 -> I64 -> List String
 split-on-byte buf delim start end = reverse (split-on-byte-acc buf delim start start end Nil)
 
 -- | Accumulator loop for splitting a byte slice on a single ASCII delimiter byte.
+#[diverges]
 split-on-byte-acc: Bytes -> U8 -> I64 -> I64 -> I64 -> List String -> List String
 split-on-byte-acc buf delim seg-start pos end acc =
   let hit = find-byte buf delim pos end in
@@ -286,6 +288,7 @@ scan-token-end buf pos end =
   else pos
 
 -- | Accumulator loop for extracting horizontal-whitespace-delimited tokens.
+#[diverges]
 split-hspace-acc: Bytes -> I64 -> I64 -> List String -> List String
 split-hspace-acc buf pos end acc =
   let tok-start = skip-hspace buf pos end in
@@ -338,6 +341,7 @@ parse-passwd content =
   else reverse (parse-passwd-lines raw 0 total Nil)
 
 -- | Scan newline-delimited lines of a passwd byte buffer and accumulate valid entries.
+#[diverges]
 parse-passwd-lines: Bytes -> I64 -> I64 -> List UserInfo -> List UserInfo
 parse-passwd-lines buf pos total acc =
   if ge-i64 pos total then acc
@@ -386,6 +390,7 @@ parse-group content =
   else reverse (parse-group-lines raw 0 total Nil)
 
 -- | Scan newline-delimited lines of a group byte buffer and accumulate valid entries.
+#[diverges]
 parse-group-lines: Bytes -> I64 -> I64 -> List GroupInfo -> List GroupInfo
 parse-group-lines buf pos total acc =
   if ge-i64 pos total then acc
@@ -444,6 +449,7 @@ parse-id-pair tokens = case tokens of
   Nil -> None
 
 -- | Walk `/proc/self/status` lines, capturing `Uid:`, `Gid:`, and `Groups:` fields.
+#[diverges]
 parse-proc-lines: Bytes -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> Option (String, String) -> Option (String, String) -> List String -> Option ProcIdentity
 parse-proc-lines buf pos total uid-pre gid-pre grp-pre uid-opt gid-opt supp =
   if ge-i64 pos total then

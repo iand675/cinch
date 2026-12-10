@@ -495,6 +495,7 @@ h3-settings-encode-raw buf off cap s =
 -- Scan previously parsed `(id, val)` pairs in `[start..cur)` to reject ANY
 -- duplicate setting identifier (known OR unknown/GREASE) with zero extra RAM.
 #[no-alloc]
+#[diverges]
 settings-id-seen-before: I64 -> U32 -> U32 -> U64 -> [MVar] Bool
 settings-id-seen-before buf pos stop target-id =
   if ge-u32 pos stop then b-false
@@ -509,6 +510,7 @@ settings-id-seen-before buf pos stop target-id =
       else settings-id-seen-before buf (wrapping-add-u32 vpos val-d.consumed) stop target-id
 
 #[no-alloc]
+#[diverges]
 decode-settings-loop: I64 -> U32 -> U32 -> U32 -> U64 -> U64 -> U64 -> U8 -> U8 -> [MVar] H3SettingsDecodeRes
 decode-settings-loop buf start pos end-pos qcap max-fs qblk en-conn en-dg =
   if eq-u32 pos end-pos then
@@ -656,12 +658,14 @@ h3-frame-decode-priority-update-raw buf pay-off pay-len =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 u64-dec-digits: U64 -> U32
 u64-dec-digits v =
   if lt-u64 v 10 then 1
   else wrapping-add-u32 1 (u64-dec-digits (div-u64 v 10))
 
 #[no-alloc]
+#[diverges]
 write-u64-dec-rev: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-dec-rev buf idx v rem =
   if eq-u32 rem 0 then ()

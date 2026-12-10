@@ -405,6 +405,7 @@ wy-mix a b =
 
 -- | Tail byte mixer for `kv-hash-dma` handling 1..7 trailing bytes.
 #[no-alloc]
+#[diverges]
 kv-hash-tail: I64 -> U32 -> U64 -> [MVar] U64
 kv-hash-tail ptr rem acc =
   if eq-u32 rem 0 then acc
@@ -415,6 +416,7 @@ kv-hash-tail ptr rem acc =
 
 -- | 8-byte-strided wyhash body loop over raw DMA bytes.
 #[no-alloc]
+#[diverges]
 kv-hash-loop8: I64 -> U32 -> U64 -> [MVar] U64
 kv-hash-loop8 ptr rem acc =
   if ge-u32 rem 8 then
@@ -506,6 +508,7 @@ align-up-u64 v align =
 
 -- | Decimal digit loop for `kv-parse-i64-dma`.
 #[no-alloc]
+#[diverges]
 parse-u64-digits: I64 -> U32 -> U32 -> U64 -> U64 -> [MVar] KvIntResult
 parse-u64-digits base pos len acc max-mag =
   if ge-u32 pos len then kv-int-ok (wrapping-u64-to-i64 acc)
@@ -570,6 +573,7 @@ kv-u64-digits v =
 
 -- | Write decimal digits backwards into DMA buffer `[end-pos - rem .. end-pos)`.
 #[no-alloc]
+#[diverges]
 kv-write-digits-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 kv-write-digits-back base end-pos v rem =
   if eq-u32 rem 0 then ()
@@ -779,6 +783,7 @@ erase-slot-raw sh idx =
 
 -- | Check every candidate lane in 16-bit H2 match mask `mm` for exact key match.
 #[no-alloc]
+#[diverges]
 check-group-matches: KvShard -> U32 -> U32 -> U64 -> I64 -> U32 -> [MVar] U32
 check-group-matches sh grp-base mm h key-addr key-len =
   if eq-u32 mm 0 then kv-invalid-off
@@ -799,6 +804,7 @@ check-group-matches sh grp-base mm h key-addr key-len =
 -- | Triangular SIMD probe searching for existing key `(key-addr, key-len)`.
 -- Returns matching slot index or `kv-invalid-off` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 probe-find-loop: KvShard -> U32 -> U32 -> U64 -> U8 -> I64 -> U32 -> [MVar] U32
 probe-find-loop sh grp step h h2 key-addr key-len =
   let grp-base = wrapping-shl-u32 grp 4 in
@@ -825,6 +831,7 @@ probe-find sh h key-addr key-len =
 -- | Triangular SIMD probe for insert/upsert, remembering the first reusable
 -- tombstone (`0xFE`) or empty (`0x80`) slot encountered along the probe chain.
 #[no-alloc]
+#[diverges]
 probe-insert-loop: KvShard -> U32 -> U32 -> U64 -> U8 -> I64 -> U32 -> U32 -> U8 -> [MVar] ProbeInsertRes
 probe-insert-loop sh grp step h h2 key-addr key-len first-avail first-tomb =
   let grp-base = wrapping-shl-u32 grp 4 in
@@ -879,6 +886,7 @@ stage-shard-expired slab tok =
     raw-store-u32 la (wrapping-add-u32 cnt 1)
 
 -- | Initialize all `cap` SwissTable control bytes to `0x80` (Empty) 16B at a time.
+#[diverges]
 init-ctrl-empty: I64 -> U32 -> U32 -> [MVar] Unit
 init-ctrl-empty ctrl-addr off cap =
   if ge-u32 off cap then ()
@@ -887,6 +895,7 @@ init-ctrl-empty ctrl-addr off cap =
     init-ctrl-empty ctrl-addr (wrapping-add-u32 off 16) cap
 
 -- | Initialize the 8 size-class arena freelist heads to `kv-invalid-off`.
+#[diverges]
 init-free-heads: I64 -> U32 -> [MVar] Unit
 init-free-heads slab cls =
   if ge-u32 cls 8 then ()
@@ -1418,6 +1427,7 @@ kv-shard-expire sh key-addr key-len ttl-sec =
 -- | Drain staged expired `IoToken`s from `kv-shard-tick`, verifying slot
 -- occupancy, generation match, and deadline `<= now-ms` before evicting (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 drain-expired-tokens: KvShard -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
 drain-expired-tokens sh i count now-ms evicted =
   if ge-u32 i count then evicted

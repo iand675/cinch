@@ -299,6 +299,7 @@ split-udp-packet: Bytes -> Result NetError (String, Bytes)
 split-udp-packet raw = split-udp-at raw 0 (bytes-len-i64 raw)
 
 -- | Locate the first newline byte separating peer address and datagram payload.
+#[diverges]
 split-udp-at: Bytes -> I64 -> I64 -> Result NetError (String, Bytes)
 split-udp-at raw i n =
   if not (0 <= i && i < n && i < bytes-len-i64 raw) then Err NetIoError

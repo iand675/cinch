@@ -319,6 +319,7 @@ blocks-loop input offset len h0 h1 h2 h3 h4 = with (add = WrappingAddI64) in wit
   else Words160 h0 h1 h2 h3 h4
 
 -- | Inner four-round compression loop over the sliding SIMD schedule window, returning to blocks-loop.
+#[diverges]
 sha1-rounds: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U32 -> U128 -> U128 -> U128 -> U128 -> Sha1Words
 sha1-rounds input next-off len r h0 h1 h2 h3 h4 a b c d e g0 g1 g2 g3 = with (add = WrappingAddU32) in
   if r >= 80 then

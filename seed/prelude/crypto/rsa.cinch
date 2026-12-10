@@ -170,6 +170,7 @@ copy-into dst src di si len =
   else ()
 
 -- | Fill a range of a byte buffer with one repeated byte value.
+#[diverges]
 fill-byte: Bytes -> Nat -> Nat -> Nat -> Unit
 fill-byte buf i stop val =
   if i < stop && i < bytes-len buf then do
@@ -236,6 +237,7 @@ rsa-os2ip: Bytes -> Nat
 rsa-os2ip buf = os2ip-loop buf 0 (bytes-len buf) 0
 
 -- | Tail-recursive big-endian byte accumulation.
+#[diverges]
 os2ip-loop: Bytes -> Nat -> Nat -> Nat -> Nat
 os2ip-loop buf i n acc =
   if i + 4 <= n && i + 4 <= bytes-len buf then
@@ -296,6 +298,7 @@ byte-len: Nat -> Nat
 byte-len n = nat-div (bit-len n + 7) 8
 
 -- | Greatest common divisor of two natural numbers.
+#[diverges]
 gcd-nat: Nat -> Nat -> Nat
 gcd-nat a b =
   if b == 0 then a
@@ -312,6 +315,7 @@ mod-inverse a m =
       eea-loop nz 0 1 (nat-to-int m) (nat-to-int (nat-rem a nz))
 
 -- | Extended Euclidean Algorithm loop computing Bezout coefficient for a mod m.
+#[diverges]
 eea-loop: NonZero Nat -> Int -> Int -> Int -> Int -> Option Nat
 eea-loop m t newt r newr =
   if newr == 0 then
@@ -402,6 +406,7 @@ modexp-nibble tbl nib m acc =
   else rem-nz (s4 * window-get tbl nib) m
 
 -- | Iterate big-endian exponent bytes two 4-bit windows at a time.
+#[diverges]
 modexp-win-bytes: Window16 -> Bytes -> Nat -> Nat -> NonZero Nat -> Nat -> Nat
 modexp-win-bytes tbl exp-bytes i len m acc =
   if i < len && i < bytes-len exp-bytes then
@@ -673,6 +678,7 @@ mgf1-xor h seed buf =
     mgf1-loop h seed out 0 (bytes-len out) 0
 
 -- | Iterate MGF1 counter blocks and XOR each digest into out.
+#[diverges]
 mgf1-loop: (seq: ResultSequencing RsaError) => RsaHash -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Result RsaError Bytes
 mgf1-loop h seed out offset total counter =
   if offset >= total then Ok out
@@ -880,6 +886,7 @@ check-pss-fixed-salt db db-len slen =
     else None
 
 -- | Return True iff every byte in buf[i..stop) is zero.
+#[diverges]
 all-zero-prefix: Bytes -> Nat -> Nat -> Bool
 all-zero-prefix buf i stop =
   if i >= stop then True
@@ -887,6 +894,7 @@ all-zero-prefix buf i stop =
   else all-zero-prefix buf (i + 1) stop
 
 -- | Locate the 0x01 separator after leading zeros for auto salt length verification.
+#[diverges]
 find-pss-auto-salt: Bytes -> Nat -> Nat -> Option Bytes
 find-pss-auto-salt db i db-len =
   if i >= db-len then None
@@ -981,6 +989,7 @@ oaep-unpad-ct first-byte db lhash hlen =
       else Err RsaDecryptionError
 
 -- | Scan every byte of db[i..db-len) without early exit to locate the 0x01 separator and verify zero padding.
+#[diverges]
 oaep-scan-ct: Bytes -> Nat -> Nat -> I64 -> I64 -> I64 -> (I64, I64, I64)
 oaep-scan-ct db i db-len looking invalid sep-idx =
   if i >= db-len then (looking, invalid, sep-idx)
@@ -1031,6 +1040,7 @@ rsa-encrypt-pkcs1v15-from-seed pub msg seed =
     in rsa-encrypt-pkcs1v15-with-pad pub msg pad
 
 -- | Return True iff every byte in buf[i..stop) is non-zero.
+#[diverges]
 all-nonzero: Bytes -> Nat -> Nat -> Bool
 all-nonzero buf i stop =
   if i >= stop then True
@@ -1095,6 +1105,7 @@ decrypt-pkcs1v15-em priv ciphertext =
           in Ok (valid, em, sep-idx)
 
 -- | Scan every byte of em[i..k) without early exit to find the first 0x00 separator.
+#[diverges]
 pkcs1v15-scan-ct: Bytes -> Nat -> Nat -> I64 -> I64 -> (I64, I64)
 pkcs1v15-scan-ct em i k looking sep-idx =
   if i >= k then (looking, sep-idx)
@@ -1140,6 +1151,7 @@ drbg-bytes: Drbg -> Nat -> Bytes
 drbg-bytes state count = case drbg-draw state count of (b, _) -> b
 
 -- | Fill out[pos..total) from the DRBG state.
+#[diverges]
 drbg-fill: Bytes -> Nat -> Nat -> Drbg -> Drbg
 drbg-fill out pos total state =
   if pos >= total then state
@@ -1163,6 +1175,7 @@ drbg-nonzero-bytes state count = do
   out
 
 -- | Fill out[pos..total) with non-zero bytes drawn from the DRBG.
+#[diverges]
 drbg-fill-nonzero: Bytes -> Nat -> Nat -> Drbg -> Unit
 drbg-fill-nonzero out pos total state =
   if pos >= total then ()
@@ -1186,6 +1199,7 @@ rsa-generate-key-from-seed bits seed =
     in generate-key-loop bits p-bits q-bits e state0
 
 -- | Search for distinct primes p and q whose product has exact bit length bits and satisfies gcd(e, phi) == 1.
+#[diverges]
 generate-key-loop: Nat -> Nat -> Nat -> Nat -> Drbg -> Result RsaError RsaPrivateKey
 generate-key-loop bits p-bits q-bits e state0 =
   case generate-prime p-bits e state0 of
@@ -1231,6 +1245,7 @@ shape-top-byte b top-bits =
     in u8-to-nat ((u & mask) | top2)
 
 -- | Walk odd candidates from start with small-prime sieving and Miller-Rabin verification.
+#[diverges]
 search-prime-step: Nat -> Nat -> Nat -> Drbg -> Nat -> (Nat, Drbg)
 search-prime-step cand bits e state attempts =
   if attempts > 4096 || bit-len cand /= bits then generate-prime bits e state
@@ -1281,12 +1296,14 @@ is-probable-prime n =
       (r, d) -> miller-rabin-bases n n1 r d mr-prime-bases 0
 
 -- | Write m = 2^r * d with d odd, returning (r, d).
+#[diverges]
 factor-twos: Nat -> Nat -> (Nat, Nat)
 factor-twos m r =
   if nat-rem m 2 == 0 then factor-twos (nat-div m 2) (r + 1)
   else (r, m)
 
 -- | Run Miller-Rabin witness checks across the flat prime-base byte table.
+#[diverges]
 miller-rabin-bases: Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Bool
 miller-rabin-bases n n1 r d bases i =
   if i >= bytes-len bases then True

@@ -321,6 +321,7 @@ wal-record-total-len payload-len =
 
 -- | Zero-fill `len` bytes starting at raw DMA address `dst` using 8-byte + 1-byte stores.
 #[no-alloc]
+#[diverges]
 wal-zero-dma-tail: I64 -> U32 -> [MVar] Unit
 wal-zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -330,6 +331,7 @@ wal-zero-dma-tail dst rem =
 
 -- | Zero-fill `len` bytes starting at raw DMA address `dst` using 8-byte stores + byte tail.
 #[no-alloc]
+#[diverges]
 wal-zero-dma-loop8: I64 -> U32 -> [MVar] Unit
 wal-zero-dma-loop8 dst len =
   if ge-u32 len 8 then
@@ -339,6 +341,7 @@ wal-zero-dma-loop8 dst len =
 
 -- | Zero-fill `len` bytes starting at raw DMA address `dst` using 16-byte SIMD stores + 8-byte tail.
 #[no-alloc]
+#[diverges]
 wal-zero-dma-loop16: I64 -> U32 -> [MVar] Unit
 wal-zero-dma-loop16 dst len =
   if ge-u32 len 16 then
@@ -348,6 +351,7 @@ wal-zero-dma-loop16 dst len =
 
 -- | Zero-fill `len` bytes at raw DMA address `dst` using 64B SIMD stores (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 wal-zero-dma: I64 -> U32 -> [MVar] Unit
 wal-zero-dma dst len =
   if ge-u32 len 64 then
@@ -360,6 +364,7 @@ wal-zero-dma dst len =
 
 -- | Byte-copy tail helper for `wal-copy-dma`.
 #[no-alloc]
+#[diverges]
 wal-copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 wal-copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -370,6 +375,7 @@ wal-copy-dma-tail dst src rem =
 
 -- | 8-byte copy tail helper for `wal-copy-dma`.
 #[no-alloc]
+#[diverges]
 wal-copy-dma-loop8: I64 -> I64 -> U32 -> [MVar] Unit
 wal-copy-dma-loop8 dst src len =
   if ge-u32 len 8 then
@@ -380,6 +386,7 @@ wal-copy-dma-loop8 dst src len =
 
 -- | 16-byte SIMD copy tail helper for `wal-copy-dma`.
 #[no-alloc]
+#[diverges]
 wal-copy-dma-loop16: I64 -> I64 -> U32 -> [MVar] Unit
 wal-copy-dma-loop16 dst src len =
   if ge-u32 len 16 then
@@ -390,6 +397,7 @@ wal-copy-dma-loop16 dst src len =
 
 -- | Copy `len` raw bytes from `src` to `dst` using 64B SIMD loads/stores (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 wal-copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 wal-copy-dma dst src len =
   if ge-u32 len 64 then
@@ -406,6 +414,7 @@ wal-copy-dma dst src len =
 
 -- | Byte-by-byte zero check tail helper for `wal-is-zero-dma`.
 #[no-alloc]
+#[diverges]
 wal-is-zero-dma-tail: I64 -> U32 -> [MVar] Bool
 wal-is-zero-dma-tail addr rem =
   if eq-u32 rem 0 then na-true
@@ -414,6 +423,7 @@ wal-is-zero-dma-tail addr rem =
 
 -- | 8-byte zero-check tail helper for `wal-is-zero-dma`.
 #[no-alloc]
+#[diverges]
 wal-is-zero-dma-loop8: I64 -> U32 -> [MVar] Bool
 wal-is-zero-dma-loop8 addr len =
   if ge-u32 len 8 then
@@ -423,6 +433,7 @@ wal-is-zero-dma-loop8 addr len =
 
 -- | Return `True` iff all `len` raw DMA bytes starting at `addr` are `0x00`.
 #[no-alloc]
+#[diverges]
 wal-is-zero-dma: I64 -> U32 -> [MVar] Bool
 wal-is-zero-dma addr len =
   if ge-u32 len 64 then
@@ -668,6 +679,7 @@ wal-validate-record-raw rec-addr avail-bytes expected-lsn expected-prev-crc =
 
 -- | Internal loop scanning records across a 4 KiB-aligned block buffer.
 #[no-alloc]
+#[diverges]
 wal-scan-block-loop: I64 -> U32 -> U32 -> U64 -> U32 -> U32 -> [MVar] WalBlockScan
 wal-scan-block-loop block-addr block-len off expected-lsn expected-prev-crc rec-count =
   if ge-u32 off block-len then

@@ -227,12 +227,14 @@ u64-hex-digits v =
   else u64-hex-digits-loop v 0
 
 #[no-alloc]
+#[diverges]
 u64-hex-digits-loop: U64 -> U32 -> U32
 u64-hex-digits-loop v acc =
   if eq-u64 v 0 then acc
   else u64-hex-digits-loop (wrapping-shr-u64 v 4) (wrapping-add-u32 acc 1)
 
 #[no-alloc]
+#[diverges]
 write-u64-hex-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-hex-back base end-pos v rem =
   if eq-u32 rem 0 then ()
@@ -267,6 +269,7 @@ u64-dec-digits v =
   else 20
 
 #[no-alloc]
+#[diverges]
 write-u64-dec-back: I64 -> U32 -> U64 -> U32 -> [MVar] Unit
 write-u64-dec-back base end-pos v rem =
   if eq-u32 rem 0 then ()
@@ -438,6 +441,7 @@ static-utf8-step st b =
 
 -- Reject NUL / control / CRLF smuggling in the query portion `[i..len)`.
 #[no-alloc]
+#[diverges]
 scan-query-safe: I64 -> U32 -> U32 -> [MVar] U8
 scan-query-safe addr i len =
   if ge-u32 i len then static-path-ok
@@ -460,6 +464,7 @@ scan-query-safe addr i len =
 
 -- Validate a caller-configured index filename (single safe path component).
 #[no-alloc]
+#[diverges]
 validate-index-loop: I64 -> U32 -> U32 -> Bool -> [MVar] Bool
 validate-index-loop addr len i all-dots =
   if ge-u32 i len then
@@ -482,6 +487,7 @@ is-valid-index-name addr len =
 
 -- Find effective length of request path stopping at '?' (query string).
 #[no-alloc]
+#[diverges]
 find-query-pos: I64 -> U32 -> U32 -> [MVar] U32
 find-query-pos addr i len =
   if ge-u32 i len then len
@@ -522,6 +528,7 @@ append-index-name out-addr pos cap idx-addr idx-len =
 -- (or multi-dot `"..."`, Tomcat `"..;"`, Windows drive `"C:"`) or invalid/
 -- overlong UTF-8 byte sequence (raw or percent-decoded) is strictly rejected.
 #[no-alloc]
+#[diverges]
 resolve-scan-loop: I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> Bool -> Bool -> U8 -> [MVar] StaticPathResult
 resolve-scan-loop req i eff-len idx-addr idx-len out-addr out-cap out-pos seg-pre-pos seg-len seg-all-dots ends-slash utf8-st =
   if ge-u32 i eff-len then
@@ -634,6 +641,7 @@ static-resolve-path-dma req-addr req-len idx-addr idx-len out-addr out-cap =
 
 -- Strip trailing '/' characters from `root-addr` (leaving 1 byte if root is "/").
 #[no-alloc]
+#[diverges]
 trim-root-slashes: I64 -> U32 -> [MVar] U32
 trim-root-slashes root-addr rlen =
   if le-u32 rlen 1 then rlen
@@ -800,6 +808,7 @@ mime-id-from-ext-packed elen packed =
   else mime-octet-stream
 
 #[no-alloc]
+#[diverges]
 find-last-dot-dma: I64 -> U32 -> [MVar] U32
 find-last-dot-dma addr i =
   if eq-u32 i 0 then 4294967295
@@ -811,6 +820,7 @@ find-last-dot-dma addr i =
     else find-last-dot-dma addr idx
 
 #[no-alloc]
+#[diverges]
 pack-ext-dma: I64 -> U32 -> U32 -> U32 -> U64 -> [MVar] U64
 pack-ext-dma addr pos end-pos shift acc =
   if ge-u32 pos end-pos then acc
@@ -835,6 +845,7 @@ static-mime-id-for-path-dma addr len =
         let packed = pack-ext-dma addr ext-start len 0 0 in
         mime-id-from-ext-packed elen packed
 
+#[diverges]
 find-last-dot-bytes: Bytes -> I64 -> I64
 find-last-dot-bytes b i =
   if le-i64 i 0 then -1
@@ -847,6 +858,7 @@ find-last-dot-bytes b i =
       else find-last-dot-bytes b idx
     else -1
 
+#[diverges]
 pack-ext-bytes: Bytes -> I64 -> I64 -> U32 -> U64 -> U64
 pack-ext-bytes b pos end-pos shift acc =
   if ge-i64 pos end-pos then acc
@@ -1030,6 +1042,7 @@ accept-enc-any: U8
 accept-enc-any = 7
 
 #[no-alloc]
+#[diverges]
 skip-ows-dma: I64 -> U32 -> U32 -> [MVar] U32
 skip-ows-dma addr i end-pos =
   if ge-u32 i end-pos then end-pos
@@ -1038,6 +1051,7 @@ skip-ows-dma addr i end-pos =
   else i
 
 #[no-alloc]
+#[diverges]
 find-comma-or-end: I64 -> U32 -> U32 -> [MVar] U32
 find-comma-or-end addr i end-pos =
   if ge-u32 i end-pos then end-pos
@@ -1045,6 +1059,7 @@ find-comma-or-end addr i end-pos =
   else find-comma-or-end addr (wrapping-add-u32 i 1) end-pos
 
 #[no-alloc]
+#[diverges]
 find-semi-or-end: I64 -> U32 -> U32 -> [MVar] U32
 find-semi-or-end addr i end-pos =
   if ge-u32 i end-pos then end-pos
@@ -1052,6 +1067,7 @@ find-semi-or-end addr i end-pos =
   else find-semi-or-end addr (wrapping-add-u32 i 1) end-pos
 
 #[no-alloc]
+#[diverges]
 trim-right-ows: I64 -> U32 -> U32 -> [MVar] U32
 trim-right-ows addr start-pos end-pos =
   if le-u32 end-pos start-pos then start-pos
@@ -1061,6 +1077,7 @@ trim-right-ows addr start-pos end-pos =
 
 -- Check whether q-value digits in `[i..end-pos)` are nonzero (any digit '1'..'9').
 #[no-alloc]
+#[diverges]
 qval-is-nonzero: I64 -> U32 -> U32 -> Bool -> [MVar] Bool
 qval-is-nonzero addr i end-pos saw-nonzero =
   if ge-u32 i end-pos then saw-nonzero
@@ -1072,6 +1089,7 @@ qval-is-nonzero addr i end-pos saw-nonzero =
 
 -- Inspect `;q=...` parameter inside `[semi-pos..item-end)`; returns True iff q > 0.
 #[no-alloc]
+#[diverges]
 check-q-params: I64 -> U32 -> U32 -> [MVar] Bool
 check-q-params addr pos item-end =
   if ge-u32 pos item-end then b-true
@@ -1111,6 +1129,7 @@ match-encoding-token addr tstart tend =
   else 0
 
 #[no-alloc]
+#[diverges]
 parse-ae-loop: I64 -> U32 -> U32 -> U8 -> U8 -> Bool -> [MVar] U8
 parse-ae-loop addr pos end-pos acc-mask rej-mask star-acc =
   if ge-u32 pos end-pos then
@@ -1211,6 +1230,7 @@ static-format-etag-dma out-addr out-cap size mtime-sec weak =
 
 -- Find end of quoted ETag starting at `pos` (pointing to opening `"`).
 #[no-alloc]
+#[diverges]
 scan-etag-quote-end: I64 -> U32 -> U32 -> [MVar] U32
 scan-etag-quote-end addr i end-pos =
   if ge-u32 i end-pos then end-pos
@@ -1219,6 +1239,7 @@ scan-etag-quote-end addr i end-pos =
 
 -- Skip to the byte after the next comma (or `end-pos`).
 #[no-alloc]
+#[diverges]
 advance-past-comma: I64 -> U32 -> U32 -> [MVar] U32
 advance-past-comma addr i end-pos =
   if ge-u32 i end-pos then end-pos
@@ -1226,6 +1247,7 @@ advance-past-comma addr i end-pos =
   else advance-past-comma addr (wrapping-add-u32 i 1) end-pos
 
 #[no-alloc]
+#[diverges]
 inm-loop: I64 -> U32 -> U32 -> I64 -> U32 -> [MVar] Bool
 inm-loop inm-addr pos inm-len etag-addr etag-len =
   let p0 = skip-ows-dma inm-addr pos inm-len in
@@ -1316,6 +1338,7 @@ data DecParseResult = {
 
 }
 #[no-alloc]
+#[diverges]
 parse-u64-dec-loop: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] DecParseResult
 parse-u64-dec-loop addr i end-pos acc digits =
   if ge-u32 i end-pos then
@@ -1596,6 +1619,7 @@ bucket-addr base b =
   addr-at base (wrapping-add-u64 off (wrapping-shl-u64 (u32-to-u64 b) 2))
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 cur goal =
   if ge-u32 cur goal then cur
@@ -1604,6 +1628,7 @@ next-pow2-u32 cur goal =
 
 -- 64-bit FNV-1a hash of `(key-addr[0..key-len), accept-mask)`.
 #[no-alloc]
+#[diverges]
 fnv1a-key-loop: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 fnv1a-key-loop addr i len h =
   if ge-u32 i len then h
@@ -1671,6 +1696,7 @@ bucket-link base idx b =
   raw-store-u32 ba idx
 
 #[no-alloc]
+#[diverges]
 bucket-unlink-walk: U64 -> U32 -> U32 -> U32 -> [MVar] Unit
 bucket-unlink-walk base want prev cur =
   if eq-u32 cur nil-slot then ()
@@ -1703,6 +1729,7 @@ bucket-unlink base idx =
 
 -- Lookup `(key-addr[0..key-len), accept-mask)` in hash chain; returns slot idx or `nil-slot`.
 #[no-alloc]
+#[diverges]
 bucket-find-loop: U64 -> U32 -> U64 -> I64 -> U32 -> U8 -> [MVar] U32
 bucket-find-loop base cur hv key-addr key-len accept-mask =
   if eq-u32 cur nil-slot then nil-slot
@@ -1731,6 +1758,7 @@ slot-to-view base idx hit-flag =
   let eaddr = addr-at sb 64 in
   StaticFileView static-lookup-ok mime enc elen fd idx hit-flag vary 0 sz mt eaddr
 
+#[diverges]
 init-buckets-loop: U64 -> U32 -> U32 -> [MVar] Unit
 init-buckets-loop base i n =
   if ge-u32 i n then ()
@@ -1738,6 +1766,7 @@ init-buckets-loop base i n =
     let _0 = raw-store-u32 (bucket-addr base i) nil-slot in
     init-buckets-loop base (wrapping-add-u32 i 1) n
 
+#[diverges]
 init-slots-loop: U64 -> U32 -> U32 -> [MVar] Unit
 init-slots-loop base i cap =
   if ge-u32 i cap then ()
@@ -1807,6 +1836,7 @@ static-cache-new root-dir index-file cap ttl-ns =
         let _is = init-slots-loop base 0 cap in
         Some (StaticFileCache base)
 
+#[diverges]
 close-all-slots-loop: U64 -> U32 -> U32 -> [IO, MVar] Unit
 close-all-slots-loop base i cap =
   if ge-u32 i cap then ()

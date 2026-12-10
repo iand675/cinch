@@ -673,6 +673,7 @@ binary-append-varint prefix value = join-fields prefix (binary-encode-varint val
 
 -- | Inspect at most eleven available bytes, retaining precise incomplete and overflow prefix counts.
 -- Ten continuation bytes are incomplete at buffer EOF; an available eleventh byte proves overflow.
+#[diverges]
 varint-prefix: Bytes -> Nat -> Nat -> U32 -> U64 -> Result BinaryLayoutError (U64, Nat)
 varint-prefix input start used shift acc =
   if used == 10 then

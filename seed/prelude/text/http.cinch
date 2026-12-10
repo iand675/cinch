@@ -505,6 +505,7 @@ bytes-same: Bytes -> Bytes -> Bool
 bytes-same a b = eq-i64 (bytes-compare a b) 0
 
 -- | Find the first occurrence of byte v at or after index i.
+#[diverges]
 find-byte-from: Bytes -> Nat -> Nat -> Option Nat
 find-byte-from b v i =
   if i >= bytes-len b then None
@@ -512,6 +513,7 @@ find-byte-from b v i =
   else find-byte-from b v (i + 1)
 
 -- | Find the last occurrence of byte v strictly before index end.
+#[diverges]
 find-last-byte: Bytes -> Nat -> Nat -> Option Nat
 find-last-byte b v end =
   if end == 0 then None
@@ -528,6 +530,7 @@ ascii-lower-string s =
   bytes-text out
 
 -- | Lowercase ASCII uppercase letters into a destination buffer.
+#[diverges]
 ascii-lower-loop: Bytes -> Bytes -> Nat -> Unit
 ascii-lower-loop src dst i =
   if i >= bytes-len src || i >= bytes-len dst then ()
@@ -550,12 +553,14 @@ trim-ows s =
   bytes-text (slice-range b start end)
 
 -- | Skip leading spaces and tabs.
+#[diverges]
 skip-ows: Bytes -> Nat -> Nat
 skip-ows b i =
   if i < bytes-len b && (bytes-get b i == 32 || bytes-get b i == 9) then skip-ows b (i + 1)
   else i
 
 -- | Trim trailing spaces and tabs not before start.
+#[diverges]
 back-ows: Bytes -> Nat -> Nat -> Nat
 back-ows b end start =
   if end > start && (byte-at b (sat-sub end 1) == 32 || byte-at b (sat-sub end 1) == 9) then back-ows b (sat-sub end 1) start
@@ -575,6 +580,7 @@ is-http-token s =
   bytes-len b > 0 && all-http-token-bytes b 0
 
 -- | Check every byte from index i is an HTTP token character.
+#[diverges]
 all-http-token-bytes: Bytes -> Nat -> Bool
 all-http-token-bytes b i =
   if i >= bytes-len b then True
@@ -587,6 +593,7 @@ parse-dec-bytes b =
   else parse-dec-loop b 0 0
 
 -- | Accumulate decimal digits from index i.
+#[diverges]
 parse-dec-loop: Bytes -> Nat -> Nat -> Option Nat
 parse-dec-loop b i acc =
   if i >= bytes-len b then Some acc
@@ -602,6 +609,7 @@ parse-hex-bytes b =
   else parse-hex-loop b 0 0
 
 -- | Accumulate hexadecimal digits from index i.
+#[diverges]
 parse-hex-loop: Bytes -> Nat -> Nat -> Option Nat
 parse-hex-loop b i acc =
   if i >= bytes-len b then Some acc
@@ -640,6 +648,7 @@ split-on-byte: String -> Nat -> List String
 split-on-byte s sep = split-bytes-loop (string-to-bytes s) sep 0 0 Nil
 
 -- | Tail-recursive byte splitter.
+#[diverges]
 split-bytes-loop: Bytes -> Nat -> Nat -> Nat -> List String -> List String
 split-bytes-loop b sep start i acc =
   if i >= bytes-len b then reverse (Cons (bytes-text (slice-range b start i)) acc)
@@ -879,6 +888,7 @@ raw-path-of-target before-q host =
         Some slash -> bytes-text (slice-range b slash (bytes-len b))
 
 -- | Locate the index immediately after "://" in a URI buffer.
+#[diverges]
 find-scheme-sep: Bytes -> Nat -> Option Nat
 find-scheme-sep b i =
   if i + 2 >= bytes-len b then None
@@ -1261,6 +1271,7 @@ http-chunk-encode body chunk-size =
   bytes-concat (reverse (Cons (string-to-bytes "0\r\n\r\n") parts))
 
 -- | Slice body into chunks of at most step bytes.
+#[diverges]
 chunk-encode-loop: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 chunk-encode-loop body pos step acc =
   let n = bytes-len body in
@@ -1283,6 +1294,7 @@ chunk-decode-limit: Bytes -> Nat -> Nat -> Result HttpProtoError (Bytes, HttpHea
 chunk-decode-limit input start max-body = chunk-decode-loop input start max-body Nil 0
 
 -- | Tail-recursive chunk decoder accumulating pieces in reverse order.
+#[diverges]
 chunk-decode-loop: Bytes -> Nat -> Nat -> List Bytes -> Nat -> Result HttpProtoError (Bytes, HttpHeader, Nat)
 chunk-decode-loop input pos max-body acc total =
   if pos >= bytes-len input then Err HttpProtoIncomplete
@@ -1330,6 +1342,7 @@ fst-str p = case p of (a, _) -> a
 
 -- | Locate the end of the HTTP header section (CRLFCRLF or LFLF).
 -- Returns Some (head-end, body-start) where head-end includes the final header line's CRLF/LF.
+#[diverges]
 find-head-end: Bytes -> Nat -> Option (Nat, Nat)
 find-head-end b i =
   let n = bytes-len b in
@@ -1740,6 +1753,7 @@ split-pattern-method s =
       (method, bytes-text (slice-range b after (bytes-len b)))
 
 -- | Find the first space or tab in a pattern string (separating optional METHOD from HOST/PATH).
+#[diverges]
 find-method-ws: Bytes -> Nat -> Option Nat
 find-method-ws b i =
   if i >= bytes-len b then None
@@ -1827,6 +1841,7 @@ is-ident-start: Nat -> Bool
 is-ident-start c = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 95
 
 -- | Whether all bytes from index i may continue a wildcard identifier.
+#[diverges]
 all-ident-cont: Bytes -> Nat -> Bool
 all-ident-cont b i =
   if i >= bytes-len b then True

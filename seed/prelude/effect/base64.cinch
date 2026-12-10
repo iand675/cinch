@@ -76,6 +76,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
     nat-add (nat-mul hi 4294967296) lo
 
 -- | Preserve a terminal error without advancing the underlying source on subsequent positive reads.
+#[diverges]
 failed-reader: forall r. StreamError -> ByteReader r
 failed-reader error = stream-reader (\n -> if eq-u64 n 0 then (Ok (bytes-new 0), failed-reader error) else (Err error, failed-reader error))
 
@@ -93,6 +94,7 @@ decoding-reader: forall r. ByteReader r -> Base64Decoder -> Bytes -> Nat -> Opti
 decoding-reader source state pending cursor failure = stream-reader (\n -> read-decoded source state pending cursor failure (u64-to-nat-exact n))
 
 -- | Drain only the requested prefix, then surface a delayed error or fetch another bounded chunk.
+#[diverges]
 read-decoded: forall r. ByteReader r -> Base64Decoder -> Bytes -> Nat -> Option StreamError -> Nat -> [IO r] (Result StreamError Bytes, ByteReader r)
 read-decoded source state pending cursor failure n =
   if n == 0 then (Ok (bytes-new 0), decoding-reader source state pending cursor failure)

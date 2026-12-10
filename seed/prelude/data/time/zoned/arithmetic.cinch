@@ -570,6 +570,7 @@ diff-zoned z a b largest =
 
 -- The day-correction loop. Running past `limit` cannot happen (the
 -- specification asserts it); it reads as out of range.
+#[diverges]
 correct: TimeZone -> DateTime -> Date -> I128 -> I64 -> I64 -> I64 -> TimeUnit -> Result ZonedError Parts
 correct z s edate n2 back c limit largest =
   if c > limit then Err ZonedOutOfRange
@@ -776,6 +777,7 @@ bubble-end sign p u = case p of
 -- each larger unit up to `largest` while the nudged instant reaches
 -- it. Weeks are tried only when `largest` is `Week`. `unit` is the
 -- unit already settled.
+#[diverges]
 bubble: TimeZone -> I128 -> DateTime -> I64 -> Parts -> I128 -> TimeUnit -> TimeUnit -> Result ZonedError Parts
 bubble z origin-ns origin sign p nudged largest unit =
   if unit-rank unit >= unit-rank largest then Ok p
@@ -1060,6 +1062,7 @@ span-balance-zoned largest x s = case goal x s of
   Err e -> Err e
   Ok g -> diff-rounded (zoned-time-zone x) (zoned-timestamp x) g largest Nanosecond 1 Trunc
 
+#[diverges]
 gcd128: I128 -> I128 -> I128
 gcd128 a b = if eq-i128 b 0 then a else case checked-rem-i128 a b of
   None -> a

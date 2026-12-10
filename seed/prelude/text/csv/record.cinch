@@ -324,6 +324,7 @@ contains-byte8 word wanted =
   wrapping-u32-to-u8 (bit-and-u32 mask 255)
 
 -- | Skip match-free sixteen-byte SIMD blocks and advance directly to the first matching byte.
+#[diverges]
 skip-match-blocks: Bytes -> I64 -> I64 -> U8 -> I64
 skip-match-blocks input start at wanted =
   let n = bytes-len-i64 input in
@@ -338,6 +339,7 @@ skip-match-blocks input start at wanted =
   else wrapping-sub-i64 at start
 
 -- | Skip special-byte-free sixteen-byte SIMD blocks and advance directly to the first special byte.
+#[diverges]
 skip-special-blocks: Bytes -> I64 -> I64 -> U8 -> U8 -> I64
 skip-special-blocks input start at first extra =
   let n = bytes-len-i64 input in
@@ -382,6 +384,7 @@ seek-byte input at wanted =
   if bytes-len input < 128 then seek-byte-small input at wanted else seek-byte-large input at wanted
 
 -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
+#[diverges]
 seek-byte-small: Bytes -> (at: Nat) -> InRange 0 255 Nat -> { out: Nat | at <= out }
 seek-byte-small input at wanted =
   if at + 8 <= bytes-len input && eq-u8 (contains-byte8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 wanted))) 0 then seek-byte-small input (at + 8) wanted
@@ -430,6 +433,7 @@ space-scalar: Nat -> Bool
 space-scalar n = (n >= 9 && n <= 13) || n == 32 || n == 133 || n == 160 || n == 5760 || (n >= 8192 && n <= 8202) || n == 8232 || n == 8233 || n == 8239 || n == 8287 || n == 12288
 
 -- | Skip leading Unicode whitespace while leaving the physical newline as the empty field's position.
+#[diverges]
 trim-start: Bytes -> Nat -> Nat
 trim-start input at = if at < bytes-len input then
   if bytes-get input at == 10 then at
@@ -483,6 +487,7 @@ plain-end input at delimiter first lazy =
   if bytes-len input < 128 then plain-end-small input at delimiter first lazy else plain-end-large input at delimiter first lazy
 
 -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
+#[diverges]
 plain-end-small: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool -> FieldEnd
 plain-end-small input at delimiter first lazy =
   if at + 8 <= bytes-len input && eq-u8 (special8 (bytes-read-le64 input (nat-to-i64 at)) (wrapping-i64-to-u8 (nat-to-i64 first))) 0 then plain-end-small input (at + 8) delimiter first lazy
@@ -503,6 +508,7 @@ plain-end-large input at delimiter first lazy =
   else plain-fringe input at 8 delimiter first lazy
 
 -- | Inspect one potentially special block, restarting bulk traversal only after a false delimiter lead or lazy quote.
+#[diverges]
 plain-fringe: Bytes -> Nat -> Nat -> Char -> InRange 0 255 Nat -> Bool -> FieldEnd
 plain-fringe input at remaining delimiter first lazy =
   if at >= bytes-len input then RecordEnd at
@@ -542,6 +548,7 @@ data Parsed
   | ParsedNeedInput: Parsed
 
 -- | Parse fields on a normalized physical line with an immutable document cursor.
+#[diverges]
 parse-fields: CsvOptions -> Bytes -> Bool -> Nat -> PhysicalLine -> Nat -> List Bytes -> List (Nat, Nat) -> Parsed
 parse-fields options input closed start current at fields positions = case options of
   Options delimiter comment policy lazy trim -> case current of
@@ -555,6 +562,7 @@ parse-fields options input closed start current at fields positions = case optio
         DelimiterEnd end -> parse-fields options input closed start current (end + utf8-encode-width (char-code delimiter)) (Cons (part bytes begin (saturating-sub end begin)) fields) (Cons (line, begin + 1) positions)
 
 -- | Parse a quoted field across normalized lines, recognizing escaped quotes and lazy literal quotes.
+#[diverges]
 parse-quoted: CsvOptions -> Bytes -> Bool -> Nat -> PhysicalLine -> Nat -> (Nat, Nat) -> List Bytes -> List Bytes -> List (Nat, Nat) -> Parsed
 parse-quoted options input closed start current at field-position pieces fields positions = case options of
   Options delimiter comment policy lazy trim -> case current of
@@ -601,6 +609,7 @@ finish-row options start fields positions error current = case options of
 
 -- | Read the next row, skipping blank/comment lines and retaining partial records on errors.
 -- Failed records advance through the physical line that exposed the error, permitting later reads.
+#[diverges]
 reader-read-bytes: CsvReader -> (CsvByteRead, CsvReader)
 reader-read-bytes reader = case reader of
   Reader options input cursor line origin closed -> case physical-line input cursor line of
@@ -637,6 +646,7 @@ csv-byte-reader-read-all: CsvByteReader -> Result CsvRecordError (List CsvByteRe
 csv-byte-reader-read-all reader = read-all-bytes-from reader Nil
 
 -- | Tail-recursively collect lossless byte records without converting their fields to text.
+#[diverges]
 read-all-bytes-from: CsvByteReader -> List CsvByteRecord -> Result CsvRecordError (List CsvByteRecord)
 read-all-bytes-from reader rows = case csv-byte-reader-read reader of
   (CsvByteEnd, next) -> Ok (reverse rows)
@@ -650,6 +660,7 @@ csv-reader-read-all: CsvReader -> Result CsvRecordError (List CsvRecord)
 csv-reader-read-all reader = read-all-from reader Nil
 
 -- | Tail-recursive whole-document collection preserving row and field metadata.
+#[diverges]
 read-all-from: CsvReader -> List CsvRecord -> Result CsvRecordError (List CsvRecord)
 read-all-from reader records = case csv-reader-read reader of
   (CsvEnd, next) -> Ok (reverse records)
@@ -658,6 +669,7 @@ read-all-from reader records = case csv-reader-read reader of
   (CsvReadRecord row None, next) -> read-all-from next (Cons row records)
 
 -- | Skip ordinary eight-byte spans, then test exact delimiter, quote, CR or LF scalars.
+#[diverges]
 field-special: Bytes -> Nat -> Char -> InRange 0 255 Nat -> Bool
 field-special input at delimiter first =
   if bytes-len input < 128 then field-special-small input at delimiter first else field-special-large input at delimiter first
@@ -707,6 +719,7 @@ quoted-size field at crlf total =
   if bytes-len field < 128 then quoted-size-small field at crlf total else quoted-size-large field at crlf total
 
 -- | Preserve the original short-buffer loop without allocating or entering bulk traversal setup.
+#[diverges]
 quoted-size-small: Bytes -> Nat -> Bool -> Nat -> Nat
 quoted-size-small field at crlf total =
   if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then quoted-size-small field (at + 8) crlf (total + 8)
@@ -718,6 +731,7 @@ quoted-size-small field at crlf total =
 
 
 -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
+#[diverges]
 quoted-size-large: Bytes -> Nat -> Bool -> Nat -> Nat
 quoted-size-large field at crlf total =
   if at + 8 <= bytes-len field && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then
@@ -754,6 +768,7 @@ write-quoted-small field at out oi crlf =
 
 
 -- | Traverse large buffers using retained owners and machine-counter SIMD spans.
+#[diverges]
 write-quoted-large: Bytes -> Nat -> Bytes -> Nat -> Bool -> Unit
 write-quoted-large field at out oi crlf =
   if at + 8 <= bytes-len field && oi + 8 <= bytes-len out && quoted-ordinary8 (bytes-read-le64 field (nat-to-i64 at)) then

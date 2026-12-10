@@ -84,6 +84,7 @@ qp-or: Bool -> Bool -> Bool
 qp-or a b = if a then qp-true else b
 
 #[no-alloc]
+#[diverges]
 qp-copy-raw: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 qp-copy-raw dst src i n =
   if ge-u32 i n then ()
@@ -97,6 +98,7 @@ qp-copy-raw dst src i n =
     qp-copy-raw dst src (wrapping-add-u32 i 1) n
 
 #[no-alloc]
+#[diverges]
 qp-zero-raw: I64 -> U32 -> U32 -> [MVar] Unit
 qp-zero-raw dst i n =
   if ge-u32 i n then ()
@@ -336,6 +338,7 @@ hp-aes-portable-last state rk =
   bit-xor-u128 (hp-aes-shift-rows (hp-aes-sub-bytes state)) rk
 
 #[no-alloc]
+#[diverges]
 hp-aes-enc10: I64 -> U8 -> U32 -> U128 -> [MVar] U128
 hp-aes-enc10 base hw-aes r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -346,6 +349,7 @@ hp-aes-enc10 base hw-aes r st =
     hp-aes-enc10 base hw-aes (wrapping-add-u32 r 1) next
 
 #[no-alloc]
+#[diverges]
 hp-aes-enc14: I64 -> U8 -> U32 -> U128 -> [MVar] U128
 hp-aes-enc14 base hw-aes r st =
   let rk = raw-load-u128 (wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 r) 4)) in
@@ -374,6 +378,7 @@ hp-aes-sub-word: U32 -> U32
 hp-aes-sub-word w = wrapping-u128-to-u32 (hp-aes-sub-bytes (u32-to-u128 w))
 
 #[no-alloc]
+#[diverges]
 hp-expand-aes128: I64 -> U32 -> [MVar] Unit
 hp-expand-aes128 base i =
   if ge-u32 i 44 then ()
@@ -386,6 +391,7 @@ hp-expand-aes128 base i =
     hp-expand-aes128 base (wrapping-add-u32 i 1)
 
 #[no-alloc]
+#[diverges]
 hp-expand-aes256: I64 -> U32 -> [MVar] Unit
 hp-expand-aes256 base i =
   if ge-u32 i 60 then ()
@@ -405,6 +411,7 @@ hp-chacha-sigma = simd-u32x4-pack 1634760805 857760878 2036477234 1797285236
 -- | Run 20 rounds of ChaCha20 and return the first 16 bytes of keystream
 -- (row 0 = `a + i0`) for RFC 9001 §5.4.4 Header Protection mask.
 #[no-alloc]
+#[diverges]
 hp-chacha-row0: I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128
 hp-chacha-row0 rem i0 i1 i2 i3 a b c d =
   if eq-i64 rem 0 then
@@ -788,6 +795,7 @@ quic-encode-short-header buf-addr cap dcid spin-bit key-phase full-pn pn-len =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 xor-pn-with-mask: I64 -> U32 -> U32 -> U64 -> [MVar] Unit
 xor-pn-with-mask pn-addr i pn-len mask =
   if ge-u32 i pn-len then ()
@@ -799,6 +807,7 @@ xor-pn-with-mask pn-addr i pn-len mask =
     xor-pn-with-mask pn-addr (wrapping-add-u32 i 1) pn-len mask
 
 #[no-alloc]
+#[diverges]
 unmask-and-read-pn: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
 unmask-and-read-pn pn-addr i pn-len mask acc =
   if ge-u32 i pn-len then acc

@@ -132,6 +132,7 @@ skip-equal key headers = case headers of
       if eq-i64 ordering 0 then skip-equal key rest else headers
 
 -- | Keep the first value in each sorted equal-key group and preserve byte order.
+#[diverges]
 unique-headers: List PemHeader -> List PemHeader -> List PemHeader
 unique-headers input result = case input of
   Nil -> reverse-headers result Nil
@@ -220,6 +221,7 @@ find-byte-tail source at end wanted =
   else end
 
 -- | Search complete 16-byte SIMD blocks, extracting the first matching lane in O(1).
+#[diverges]
 find-byte-blocks: Bytes -> I64 -> I64 -> I64 -> U8 -> I64
 find-byte-blocks source at end stop-lim wanted =
   let n = bytes-len-i64 source in
@@ -268,6 +270,7 @@ end-token source at =
   else False
 
 -- | Locate a newline-anchored END using dash prefilters and bounded positions.
+#[diverges]
 find-end-from: Bytes -> I64 -> I64 -> Option Nat
 find-end-from source at end =
   if 0 <= at && at < end then
@@ -294,6 +297,7 @@ find-end source at =
   else None
 
 -- | Retain the final raw BEGIN before an END without allocating a result per dash candidate.
+#[diverges]
 last-begin-from: Bytes -> I64 -> I64 -> I64 -> I64
 last-begin-from source at end best =
   if 0 <= at && at < end then
@@ -350,6 +354,7 @@ same-span source first second size = if size == 0 then True
   else False
 
 -- | Trim leading Unicode whitespace while malformed bytes remain ordinary metadata.
+#[diverges]
 trim-left: Bytes -> Nat -> Nat -> Nat
 trim-left source start end = if start < end then
   let step = utf8-decode-between source start end start in
@@ -379,6 +384,7 @@ blank-tail source at end =
   else end
 
 -- | Find the next space or tab in one linear pass with bounded 16-byte SIMD blocks.
+#[diverges]
 blank-blocks: Bytes -> I64 -> I64 -> I64 -> I64
 blank-blocks source at end stop-lim =
   let n = bytes-len-i64 source in
@@ -465,6 +471,7 @@ finish-candidate source type-start type-size body end trailer headers =
   else rejected body trailer
 
 -- | Read consecutive colon-bearing metadata lines, trimming keys/values by Unicode whitespace.
+#[diverges]
 read-headers: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> List PemHeader -> Attempt
 read-headers source type-start type-size cursor end trailer headers =
   if cursor >= bytes-len source then Stop
@@ -496,6 +503,7 @@ type-line source begin end trailer = let start = begin + 11 in case line source 
     else Retry trailer
 
 -- | Recover using first-END/final-BEGIN pairing while retaining the complete original owner.
+#[diverges]
 decode-from: Bytes -> Nat -> Option (PemBlock, Nat)
 decode-from source window =
   if window <= bytes-len source then
@@ -582,6 +590,7 @@ body-size size = let encoded = base64-encoded-length base64-standard-encoding si
   encoded + nat-div (encoded + 63) 64
 
 -- | Copy complete encoded lines through checked bulk writes, retaining only a bounded batch.
+#[diverges]
 put-lines: Bytes -> Nat -> Bytes -> Nat -> Nat
 put-lines encoded at out cursor = if at < bytes-len encoded then
   let remaining = bytes-len encoded - at in let count = if remaining < 64 then remaining else 64 in
@@ -592,6 +601,7 @@ put-lines encoded at out cursor = if at < bytes-len encoded then
   else cursor
 
 -- | Encode bounded payload batches while preserving canonical 64-column output lines.
+#[diverges]
 put-body: Bytes -> Nat -> Bytes -> Nat -> Nat
 put-body source at out cursor = if at < bytes-len source then
   let remaining = bytes-len source - at in let size = if remaining < 768 then remaining else 768 in
@@ -653,6 +663,7 @@ write-header-tail sink headers = case write-ordinary sink headers of
   (Ok unit, next) -> send next (string-to-bytes "\n")
 
 -- | Stream encoded payload in bounded 64-column chunks without exposing private block storage.
+#[diverges]
 write-body: forall r. ByteWriter r -> Bytes -> Nat -> [IO r] (Result PemError Unit, ByteWriter r)
 write-body sink source at = if at < bytes-len source then
   let remaining = bytes-len source - at in let size = if remaining < 768 then remaining else 768 in

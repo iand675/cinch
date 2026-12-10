@@ -146,6 +146,7 @@ str-slice-bytes s start end =
       None -> ""
   else ""
 
+#[diverges]
 str-slice-copy: String -> Bytes -> I64 -> I64 -> I64 -> Unit
 str-slice-copy s out src-off dst-off rem =
   if le-i64 rem 0 then ()
@@ -167,6 +168,7 @@ str-to-lower-ascii s =
       None -> ""
   else ""
 
+#[diverges]
 str-lower-copy: String -> Bytes -> I64 -> I64 -> Unit
 str-lower-copy s out idx len =
   if ge-i64 idx len then ()
@@ -188,6 +190,7 @@ str-eq-ci a b =
   if ne-i64 la lb then b-false
   else str-eq-ci-loop a b 0 la
 
+#[diverges]
 str-eq-ci-loop: String -> String -> I64 -> I64 -> Bool
 str-eq-ci-loop a b i len =
   if ge-i64 i len then b-true
@@ -203,6 +206,7 @@ str-ends-with-ci s suffix =
   if lt-i64 ls lp then b-false
   else str-ends-with-ci-loop s suffix (wrapping-sub-i64 ls lp) 0 lp
 
+#[diverges]
 str-ends-with-ci-loop: String -> String -> I64 -> I64 -> I64 -> Bool
 str-ends-with-ci-loop s suffix off i len =
   if ge-i64 i len then b-true
@@ -211,6 +215,7 @@ str-ends-with-ci-loop s suffix off i len =
   else b-false
 
 -- Find first byte `needle` in `s` within `[i, end)`, or return `end` if absent.
+#[diverges]
 str-find-byte: String -> I64 -> I64 -> U8 -> I64
 str-find-byte s i end needle =
   if ge-i64 i end then end
@@ -218,6 +223,7 @@ str-find-byte s i end needle =
   else str-find-byte s (wrapping-add-i64 i 1) end needle
 
 -- Find last byte `needle` in `s` within `[start, end)`, or return `-1`.
+#[diverges]
 str-rfind-byte: String -> I64 -> I64 -> U8 -> I64
 str-rfind-byte s start end needle =
   if le-i64 end start then (-1)
@@ -505,6 +511,7 @@ client-location-has-ctl: String -> Bool
 client-location-has-ctl loc =
   has-ctl-loop loc 0 (string-byte-length-i64 loc)
 
+#[diverges]
 has-ctl-loop: String -> I64 -> I64 -> Bool
 has-ctl-loop s i len =
   if ge-i64 i len then b-false
@@ -538,6 +545,7 @@ parse-port-range s start end =
   if either (le-i64 len 0) (gt-i64 len 5) then None
   else parse-port-loop s start end 0
 
+#[diverges]
 parse-port-loop: String -> I64 -> I64 -> U32 -> Option U16
 parse-port-loop s i end acc =
   if ge-i64 i end then
@@ -551,6 +559,7 @@ parse-port-loop s i end acc =
     else None
 
 -- Check that host bytes contain no forbidden characters (space, `\`, `<`, `>`, `"`, `#`, `?`, `/`, `@`).
+#[diverges]
 host-bytes-valid: String -> I64 -> I64 -> Bool
 host-bytes-valid s i end =
   if ge-i64 i end then b-true
@@ -568,6 +577,7 @@ host-bytes-valid s i end =
     else host-bytes-valid s (wrapping-add-i64 i 1) end
 
 -- Find end of authority: first `/`, `?`, or `#` from `i`.
+#[diverges]
 find-auth-end: String -> I64 -> I64 -> I64
 find-auth-end s i len =
   if ge-i64 i len then len
@@ -586,6 +596,7 @@ pop-segment xs = case xs of
   Nil -> Nil
   Cons _ rest -> rest
 
+#[diverges]
 collect-path-segments: String -> I64 -> I64 -> List String -> List String
 collect-path-segments s i end acc =
   if gt-i64 i end then acc
@@ -699,6 +710,7 @@ client-parse-url raw =
               Some (ClientUrl scheme host port path query)
 
 -- Check whether `loc` begins with a URI scheme before any `/`, `?`, or `#`.
+#[diverges]
 has-scheme-prefix: String -> I64 -> I64 -> Bool
 has-scheme-prefix s i len =
   if ge-i64 i len then b-false
@@ -911,6 +923,7 @@ parse-ipv4-octet s start end =
   else if both (gt-i64 len 1) (eq-u8 (string-get-u8-at s start) 48) then None
   else parse-ipv4-octet-loop s start end 0
 
+#[diverges]
 parse-ipv4-octet-loop: String -> I64 -> I64 -> U32 -> Option U8
 parse-ipv4-octet-loop s i end acc =
   if ge-i64 i end then
@@ -954,6 +967,7 @@ parse-v6-group s start end =
   if either (le-i64 len 0) (gt-i64 len 4) then None
   else parse-v6-group-loop s start end 0
 
+#[diverges]
 parse-v6-group-loop: String -> I64 -> I64 -> U32 -> Option U16
 parse-v6-group-loop s i end acc =
   if ge-i64 i end then Some (wrapping-u32-to-u16 acc)
@@ -963,6 +977,7 @@ parse-v6-group-loop s i end acc =
     else parse-v6-group-loop s (wrapping-add-i64 i 1) end (bit-or-u32 (wrapping-shl-u32 acc 4) (u8-to-u32 nib))
 
 -- Find `"::"` inside `[i, end)`, returning its starting index or `end` if absent.
+#[diverges]
 find-double-colon: String -> I64 -> I64 -> I64
 find-double-colon s i end =
   if ge-i64 (wrapping-add-i64 i 1) end then end
@@ -987,6 +1002,7 @@ v6-acc-fail _ = V6SideAcc 0 0 0 0 0 0
 
 -- Shift `(hi, lo)` left by `n` 16-bit groups (pushing zeros at the low end).
 #[no-alloc]
+#[diverges]
 v6-shift-groups: U64 -> U64 -> U8 -> V6SideAcc
 v6-shift-groups hi lo n =
   if eq-u8 n 0 then V6SideAcc 1 0 0 0 hi lo
@@ -997,6 +1013,7 @@ v6-shift-groups hi lo n =
 
 -- Parse a colon-separated side of IPv6 groups (optionally ending in an IPv4 dotted quad)
 -- directly into 128-bit `(hi, lo)` registers with zero heap allocation.
+#[diverges]
 parse-v6-side: String -> I64 -> I64 -> Bool -> U8 -> U64 -> U64 -> V6SideAcc
 parse-v6-side s i end allow-v4 count hi lo =
   if eq-i64 i end then V6SideAcc 1 count 0 0 hi lo
@@ -1074,12 +1091,14 @@ label-is-numeric-or-hex s start end =
   then all-hex-loop s (wrapping-add-i64 start 2) end
   else all-digits-loop s start end
 
+#[diverges]
 all-digits-loop: String -> I64 -> I64 -> Bool
 all-digits-loop s i end =
   if ge-i64 i end then b-true
   else if is-ascii-digit-u8 (string-get-u8-at s i) then all-digits-loop s (wrapping-add-i64 i 1) end
   else b-false
 
+#[diverges]
 all-hex-loop: String -> I64 -> I64 -> Bool
 all-hex-loop s i end =
   if ge-i64 i end then b-true
@@ -1339,6 +1358,7 @@ client-parse-retry-after-secs raw max-backoff-ns =
   if le-i64 e0 s0 then None
   else parse-retry-after-loop raw s0 e0 0 max-backoff-ns
 
+#[diverges]
 skip-ows-left: String -> I64 -> I64 -> I64
 skip-ows-left s i end =
   if ge-i64 i end then end
@@ -1347,6 +1367,7 @@ skip-ows-left s i end =
     if either (eq-u8 b 32) (eq-u8 b 9) then skip-ows-left s (wrapping-add-i64 i 1) end
     else i
 
+#[diverges]
 skip-ows-right: String -> I64 -> I64 -> I64
 skip-ows-right s start end =
   if le-i64 end start then start
@@ -1355,6 +1376,7 @@ skip-ows-right s start end =
     if either (eq-u8 b 32) (eq-u8 b 9) then skip-ows-right s start (wrapping-sub-i64 end 1)
     else end
 
+#[diverges]
 parse-retry-after-loop: String -> I64 -> I64 -> U64 -> U64 -> Option U64
 parse-retry-after-loop s i end secs max-ns =
   if ge-i64 i end then

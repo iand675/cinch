@@ -125,6 +125,7 @@ drop-u64 n xs = if eq-u64 n 0 then xs else case xs of
   Nil -> Nil
   Cons _ rest -> drop-u64 (wrapping-sub-u64 n 1) rest
 
+#[diverges]
 replicate-zero-u16: U64 -> List U16
 replicate-zero-u16 n = if eq-u64 n 0 then Nil else Cons 0 (replicate-zero-u16 (wrapping-sub-u64 n 1))
 
@@ -374,6 +375,7 @@ longer start len best = case best of
 render-group: U16 -> String
 render-group g = if eq-u16 g 0 then "0" else pack (render-group-chars g)
 
+#[diverges]
 render-group-chars: U16 -> List Char
 render-group-chars g =
   if eq-u16 g 0 then Nil

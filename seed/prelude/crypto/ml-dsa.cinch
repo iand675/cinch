@@ -319,6 +319,7 @@ mldsa-sign-with sk msg ctx rnd =
           in sign-attempt sk mu rho-pp 0
 
 -- | One rejection-sampling iteration of ML-DSA.Sign_internal starting at mask counter kappa.
+#[diverges]
 sign-attempt: MlDsaPrivateKey -> Bytes -> Bytes -> Nat -> Result MlDsaError Bytes
 sign-attempt sk mu rho-pp kappa = with (sub = WrappingSubI64) in case sk of
   MlDsaPrivateKey skb k-seed s1h s2h t0h pk -> case pk of
@@ -543,6 +544,7 @@ poly-zero: Bytes
 poly-zero = bytes-new 1024
 
 -- | Add `count` canonical `[0, q)` polynomials `src[src-slot+i]` into `dst[dst-slot+i]` in place using 4-wide SIMD.
+#[diverges]
 vec-add-inplace: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 vec-add-inplace dst dst-slot src src-slot count i =
   if i >= count then ()
@@ -552,6 +554,7 @@ vec-add-inplace dst dst-slot src src-slot count i =
     in vec-add-inplace dst dst-slot src src-slot count (i + 1)
 
 -- | Tail loop adding one polynomial at `src-off` into `dst-off` modulo q.
+#[diverges]
 poly-add-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-add-at dst dst-off src src-off off = with (add = WrappingAddI64) in
   if off < 1024 then
@@ -560,6 +563,7 @@ poly-add-at dst dst-off src src-off off = with (add = WrappingAddI64) in
   else ()
 
 -- | Subtract `count` canonical `[0, q)` polynomials `src[src-slot+i]` from `dst[dst-slot+i]` in place.
+#[diverges]
 vec-sub-inplace: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 vec-sub-inplace dst dst-slot src src-slot count i =
   if i >= count then ()
@@ -569,6 +573,7 @@ vec-sub-inplace dst dst-slot src src-slot count i =
     in vec-sub-inplace dst dst-slot src src-slot count (i + 1)
 
 -- | Tail loop subtracting one polynomial at `src-off` from `dst-off` modulo q.
+#[diverges]
 poly-sub-at: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-sub-at dst dst-off src src-off off = with (add = WrappingAddI64) in
   if off < 1024 then
@@ -577,6 +582,7 @@ poly-sub-at dst dst-off src src-off off = with (add = WrappingAddI64) in
   else ()
 
 -- | Subtract `count` unreduced NTT-domain polynomials `src` from `dst` in place without modular clamping.
+#[diverges]
 vec-sub-raw-inplace: Bytes -> Bytes -> Nat -> I64 -> Unit
 vec-sub-raw-inplace dst src count off = with (add = WrappingAddI64) in
   let lim = small (1024 * count) in
@@ -594,6 +600,7 @@ poly-pointwise-mul-at out out-off a a-off b b-off = with (add = WrappingAddI64) 
   else poly-mul-loop-at out out-off a a-off b b-off 0
 
 -- | Portable 4-wide SIMD pointwise Montgomery multiply loop at byte offsets.
+#[diverges]
 poly-mul-loop-at: Bytes -> I64 -> Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-mul-loop-at out out-off a a-off b b-off off = with (add = WrappingAddI64) in
   if off < 1024 then
@@ -610,6 +617,7 @@ poly-mul-acc-at acc acc-off a a-off b b-off = with (add = WrappingAddI64) in
   else poly-mul-acc-loop-at acc acc-off a a-off b b-off 0
 
 -- | Portable 4-wide SIMD pointwise Montgomery accumulate loop at byte offsets.
+#[diverges]
 poly-mul-acc-loop-at: Bytes -> I64 -> Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 poly-mul-acc-loop-at acc acc-off a a-off b b-off off = with (add = WrappingAddI64) in
   if off < 1024 then
@@ -621,6 +629,7 @@ poly-mul-acc-loop-at acc acc-off a a-off b b-off off = with (add = WrappingAddI6
   else ()
 
 -- | Multiply a single NTT polynomial `c-hat` by every polynomial of `vec` into `out` (`count` slots).
+#[diverges]
 vec-pointwise-mul-into: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 vec-pointwise-mul-into c-hat vec out count i =
   if i >= count then ()
@@ -631,6 +640,7 @@ vec-pointwise-mul-into c-hat vec out count i =
     in vec-pointwise-mul-into c-hat vec out count (i + 1)
 
 -- | Multiply `c-hat` by every polynomial of `vec` into `out` and apply Montgomery-fused inverse NTT in place.
+#[diverges]
 vec-mul-inv-ntt-into: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 vec-mul-inv-ntt-into c-hat vec out count i =
   if i >= count then ()
@@ -642,6 +652,7 @@ vec-mul-inv-ntt-into c-hat vec out count i =
     in vec-mul-inv-ntt-into c-hat vec out count (i + 1)
 
 -- | Shift every polynomial of `vec` (`count` slots) left by 13 bits and apply forward NTT in place.
+#[diverges]
 vec-shl13-ntt-inplace: Bytes -> Nat -> Nat -> Unit
 vec-shl13-ntt-inplace vec i count =
   if i >= count then ()
@@ -653,6 +664,7 @@ vec-shl13-ntt-inplace vec i count =
     in vec-shl13-ntt-inplace vec (i + 1) count
 
 -- | Tail loop shifting one polynomial at `base` left by 13 bits using 4-wide SIMD.
+#[diverges]
 poly-shl13-at: Bytes -> I64 -> I64 -> Unit
 poly-shl13-at buf base off = with (add = WrappingAddI64) in
   if off < 1024 then
@@ -661,6 +673,7 @@ poly-shl13-at buf base off = with (add = WrappingAddI64) in
   else ()
 
 -- | Split `count` polynomials of `t` into `t1` (high bits) and `t0` (low bits) via Power2Round in one pass.
+#[diverges]
 vec-power2round-into: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 vec-power2round-into t t1 t0 count i =
   if i >= count then ()
@@ -671,6 +684,7 @@ vec-power2round-into t t1 t0 count i =
     in vec-power2round-into t t1 t0 count (i + 1)
 
 -- | Tail loop computing Power2Round high & low bits simultaneously for one polynomial at `base`.
+#[diverges]
 poly-p2r-loop: Bytes -> Bytes -> Bytes -> I64 -> I64 -> Unit
 poly-p2r-loop t t1 t0 base j = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if j < 256 then
@@ -684,6 +698,7 @@ poly-p2r-loop t t1 t0 base j = with (add = WrappingAddI64) in with (sub = Wrappi
   else ()
 
 -- | Check whether any coefficient across `count` contiguous polynomials has infinity norm >= bound.
+#[diverges]
 vec-inf-norm-ge: Bytes -> Nat -> I64 -> Nat -> Bool
 vec-inf-norm-ge vs count bound i =
   if i >= count then False
@@ -691,6 +706,7 @@ vec-inf-norm-ge vs count bound i =
   else vec-inf-norm-ge vs count bound (i + 1)
 
 -- | Check whether any coefficient of polynomial at `base` has infinity norm >= bound.
+#[diverges]
 poly-inf-norm-ge-at: Bytes -> I64 -> I64 -> I64 -> Bool
 poly-inf-norm-ge-at buf base bound j = with (add = WrappingAddI64) in
   if j < 256 then
@@ -699,6 +715,7 @@ poly-inf-norm-ge-at buf base bound j = with (add = WrappingAddI64) in
   else False
 
 -- | Check whether any coefficient across `count` contiguous polynomials has |LowBits| >= bound.
+#[diverges]
 vec-low-bits-ge: Bytes -> Nat -> I64 -> I64 -> Nat -> Bool
 vec-low-bits-ge vs count gamma2 bound i =
   if i >= count then False
@@ -706,6 +723,7 @@ vec-low-bits-ge vs count gamma2 bound i =
   else vec-low-bits-ge vs count gamma2 bound (i + 1)
 
 -- | Check whether any coefficient of LowBits(poly at `base`) has magnitude >= bound.
+#[diverges]
 poly-low-bits-ge-at: Bytes -> I64 -> I64 -> I64 -> I64 -> Bool
 poly-low-bits-ge-at buf base gamma2 bound j = with (add = WrappingAddI64) in
   if j < 256 then
@@ -715,6 +733,7 @@ poly-low-bits-ge-at buf base gamma2 bound j = with (add = WrappingAddI64) in
   else False
 
 -- | Compute hints across `k` contiguous polynomials into `out`, returning total Hamming weight.
+#[diverges]
 make-hint-vec-into: I64 -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat
 make-hint-vec-into gamma2 ct0 w-cs2 out k i weight =
   if i >= k then weight
@@ -723,6 +742,7 @@ make-hint-vec-into gamma2 ct0 w-cs2 out k i weight =
     make-hint-vec-into gamma2 ct0 w-cs2 out k (i + 1) (weight + hw)
 
 -- | Tail loop computing hints for one polynomial at byte offset `base`.
+#[diverges]
 make-hint-loop-at: I64 -> Bytes -> Bytes -> Bytes -> I64 -> I64 -> Nat -> Nat
 make-hint-loop-at gamma2 ct0 w-cs2 out base j weight = with (add = WrappingAddI64) in
   if j < 256 then
@@ -736,6 +756,7 @@ make-hint-loop-at gamma2 ct0 w-cs2 out base j weight = with (add = WrappingAddI6
   else weight
 
 -- | Multiply contiguous NTT-domain matrix `a-hat` (`k * l * 1024` B) by vector `vec` (`l * 1024` B) into zeroed `out` (`k * 1024` B).
+#[diverges]
 mat-vec-mul-into: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 mat-vec-mul-into a-hat vec out k l row =
   if row >= k then ()
@@ -745,6 +766,7 @@ mat-vec-mul-into a-hat vec out k l row =
     in mat-vec-mul-into a-hat vec out k l (row + 1)
 
 -- | Accumulate inner product of matrix row `row` with `vec` into `out[out-off]`.
+#[diverges]
 dot-row-into: Bytes -> I64 -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 dot-row-into out out-off a-hat row vec l col =
   if col >= l then ()
@@ -1255,6 +1277,7 @@ prim mldsa-rej-bounded-hw: I64 -> I64 -> I64 -> I64 -> I64
   }
 
 -- | In-place forward NTT on all `count` polynomials of contiguous vector `vec` starting at slot `i`.
+#[diverges]
 ntt-vec-inplace: Bytes -> Nat -> Nat -> Unit
 ntt-vec-inplace vec i count =
   if i >= count then ()
@@ -1263,6 +1286,7 @@ ntt-vec-inplace vec i count =
     ntt-vec-inplace vec (i + 1) count
 
 -- | In-place Montgomery-fused inverse NTT on all `count` polynomials of contiguous vector `vec`.
+#[diverges]
 inv-ntt-mont-vec-inplace: Bytes -> Nat -> Nat -> Unit
 inv-ntt-mont-vec-inplace vec i count =
   if i >= count then ()
@@ -1283,6 +1307,7 @@ poly-ntt-at out base = with (add = WrappingAddI64) in
   else ()
 
 -- | Iterate outer NTT butterfly layers from len-bytes = 512 down to 16 at `base`.
+#[diverges]
 ntt-layer: Bytes -> I64 -> I64 -> I64 -> Unit
 ntt-layer out base len-b m =
   if len-b >= 16 then
@@ -1291,6 +1316,7 @@ ntt-layer out base len-b m =
   else ()
 
 -- | Process all blocks of byte-size 2 * len-b in one outer forward NTT layer at `base`.
+#[diverges]
 ntt-blocks: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 ntt-blocks out base len-b start-b m = with (add = WrappingAddI64) in
   if start-b < 1024 then
@@ -1302,6 +1328,7 @@ ntt-blocks out base len-b start-b m = with (add = WrappingAddI64) in
   else m
 
 -- | Cooley-Tukey 4-wide SIMD Montgomery butterfly loop for one forward NTT block at `base`.
+#[diverges]
 ntt-butterfly: Bytes -> I64 -> I64 -> I64 -> I64 -> U64 -> Unit
 ntt-butterfly out base off limit len-b zp = with (add = WrappingAddI64) in
   if off < limit then
@@ -1316,6 +1343,7 @@ ntt-butterfly out base off limit len-b zp = with (add = WrappingAddI64) in
   else ()
 
 -- | Fused forward NTT inner pass (`len = 2` and `len = 1`) over all 64 `<4 x i32>` lanes at `base`.
+#[diverges]
 ntt-inner-pass: Bytes -> I64 -> I64 -> I64 -> Unit
 ntt-inner-pass out base g off = with (add = WrappingAddI64) in
   if g < 64 then
@@ -1346,6 +1374,7 @@ poly-inv-ntt-from-at out base f z1f = with (add = WrappingAddI64) in
   else ()
 
 -- | Fused inverse NTT inner pass (`reduce32`, `len = 1`, `len = 2`) at `base`.
+#[diverges]
 inv-inner-pass: Bytes -> I64 -> I64 -> I64 -> Unit
 inv-inner-pass out base g off = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if g < 64 then
@@ -1359,6 +1388,7 @@ inv-inner-pass out base g off = with (add = WrappingAddI64) in with (sub = Wrapp
   else ()
 
 -- | Iterate middle inverse NTT layers from len-bytes = 16 up to 256 at `base`.
+#[diverges]
 inv-ntt-layer: Bytes -> I64 -> I64 -> I64 -> Unit
 inv-ntt-layer out base len-b m =
   if len-b < 512 then
@@ -1367,6 +1397,7 @@ inv-ntt-layer out base len-b m =
   else ()
 
 -- | Process all blocks of byte-size 2 * len-b in one middle inverse NTT layer at `base`.
+#[diverges]
 inv-ntt-blocks: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 inv-ntt-blocks out base len-b start-b m = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if start-b < 1024 then
@@ -1378,6 +1409,7 @@ inv-ntt-blocks out base len-b start-b m = with (add = WrappingAddI64) in with (s
   else m
 
 -- | Gentleman-Sande 4-wide SIMD Montgomery butterfly loop at `base`.
+#[diverges]
 inv-ntt-butterfly: Bytes -> I64 -> I64 -> I64 -> I64 -> U64 -> Unit
 inv-ntt-butterfly out base off limit len-b zp = with (add = WrappingAddI64) in
   if off < limit then
@@ -1391,6 +1423,7 @@ inv-ntt-butterfly out base off limit len-b zp = with (add = WrappingAddI64) in
   else ()
 
 -- | Final inverse NTT layer (`len = 128`) fused with `f` scaling and `caddq` canonicalization at `base`.
+#[diverges]
 inv-final-layer: Bytes -> I64 -> I64 -> U64 -> U64 -> Unit
 inv-final-layer out base off f z1f = with (add = WrappingAddI64) in
   if off < 512 then
@@ -1596,6 +1629,7 @@ expand-a rho k l =
   in mat
 
 -- | Fast portable rejection-sampling loop over an 840-byte slice of `buf` at `sbase` into `out[obase..]`.
+#[diverges]
 rej-ntt-fast-at: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> I64
 rej-ntt-fast-at buf sbase pos out obase count = with (add = WrappingAddI64) in
   if count >= 256 then count
@@ -1619,6 +1653,7 @@ rej-ntt-slow-into seed out obase = case shake-read (sha3-state-update shake128-s
   (stream, reader) -> rej-ntt-loop stream reader 0 out obase 0
 
 -- | Tail loop for RejNTTPoly streaming fallback.
+#[diverges]
 rej-ntt-loop: Bytes -> ShakeReader -> Nat -> Bytes -> I64 -> I64 -> Unit
 rej-ntt-loop stream reader pos out obase count = with (add = WrappingAddI64) in
   if count >= 256 then ()
@@ -1717,6 +1752,7 @@ expand-s-vec rho-p start count eta =
   in out
 
 -- | Fast portable loop for RejBoundedPoly over `buf[sbase..sbase+272)` into `out[obase..]`.
+#[diverges]
 rej-bounded-fast-at: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Nat -> I64
 rej-bounded-fast-at buf sbase pos out obase count eta = with (add = WrappingAddI64) in
   if count >= 256 then count
@@ -1738,6 +1774,7 @@ rej-bounded-slow-into seed out obase eta = case shake-read (sha3-state-update sh
   (stream, reader) -> rej-bounded-loop stream reader 0 out obase 0 eta
 
 -- | Tail loop for RejBoundedPoly streaming fallback.
+#[diverges]
 rej-bounded-loop: Bytes -> ShakeReader -> Nat -> Bytes -> I64 -> I64 -> Nat -> Unit
 rej-bounded-loop stream reader pos out obase count eta =
   if count >= 256 then ()
@@ -1821,6 +1858,7 @@ sample-in-ball ctilde tau =
   in if end-i >= 256 then poly else sample-in-ball-slow ctilde tau
 
 -- | Fast machine-integer loop for SampleInBall over a 136-byte one-shot SHAKE256 block.
+#[diverges]
 sample-ball-fast: Bytes -> I64 -> Bytes -> I64 -> U64 -> I64
 sample-ball-fast buf pos poly i signs = with (add = WrappingAddI64) in
   if i >= 256 then i
@@ -1848,6 +1886,7 @@ sample-in-ball-slow ctilde tau = case shake-read (sha3-state-update shake256-sta
     in poly
 
 -- | Tail loop for SampleInBall streaming fallback.
+#[diverges]
 sample-ball-loop: Bytes -> ShakeReader -> Nat -> Bytes -> Nat -> U64 -> Unit
 sample-ball-loop stream reader pos poly i signs =
   if i >= 256 then ()
@@ -1880,6 +1919,7 @@ pk-encode rho t1 k =
   in out
 
 -- | Encode `k` t1 polynomials directly into `out` starting at byte offset `dst-off`.
+#[diverges]
 pack-t1-vec-into: Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 pack-t1-vec-into t1 out dst-off i k =
   if i >= k then ()
@@ -1904,6 +1944,7 @@ sk-encode p rho k-seed tr s12 t0 =
   in out
 
 -- | Encode `count` secret polynomials from `src` into `out` at `dst-off`.
+#[diverges]
 pack-eta-vec-into: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
 pack-eta-vec-into src out dst-off i count eta sb =
   if i >= count then ()
@@ -1913,6 +1954,7 @@ pack-eta-vec-into src out dst-off i count eta sb =
     in pack-eta-vec-into src out dst-off (i + 1) count eta sb
 
 -- | Encode `k` t0 polynomials from `t0` into `out` at `dst-off`.
+#[diverges]
 pack-t0-vec-into: Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 pack-t0-vec-into t0 out dst-off i k =
   if i >= k then ()
@@ -1921,6 +1963,7 @@ pack-t0-vec-into t0 out dst-off i k =
     pack-t0-vec-into t0 out dst-off (i + 1) k
 
 -- | Fuse HighBits + w1Encode directly from `w` into `out[dst-off..]` without allocating an intermediate `w1` vector.
+#[diverges]
 w1-highbits-encode-into: MlDsaParameters -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 w1-highbits-encode-into p w out dst-off k i =
   if i >= k then ()
@@ -1932,6 +1975,7 @@ w1-highbits-encode-into p w out dst-off k i =
     in w1-highbits-encode-into p w out dst-off k (i + 1)
 
 -- | Fuse UseHint + w1Encode directly from `h` and `w` into `out[dst-off..]` without allocating an intermediate `w1` vector.
+#[diverges]
 use-hint-encode-into: MlDsaParameters -> I64 -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 use-hint-encode-into p gamma2 h w out dst-off k i =
   if i >= k then ()
@@ -1957,6 +2001,7 @@ sig-encode p ctilde z h =
   in out
 
 -- | Encode `l` z polynomials directly into `out` starting at `dst-off`.
+#[diverges]
 pack-z-vec-into: MlDsaParameters -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 pack-z-vec-into p z out dst-off i l zb =
   if i >= l then ()
@@ -1966,6 +2011,7 @@ pack-z-vec-into p z out dst-off i l zb =
     in pack-z-vec-into p z out dst-off (i + 1) l zb
 
 -- | Tail loop packing 4 ten-bit t1 coefficients from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-t1-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-t1-loop poly pbase out obase g = with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -1985,6 +2031,7 @@ pack-t1-loop poly pbase out obase g = with (add = WrappingAddI64) in with (mul =
   else ()
 
 -- | Unpack `k` packed t1 polynomials from `b[off..]` directly into contiguous `out`.
+#[diverges]
 unpack-t1-vec-into: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 unpack-t1-vec-into b off out i k =
   if i >= k then ()
@@ -1993,6 +2040,7 @@ unpack-t1-vec-into b off out i k =
     unpack-t1-vec-into b off out (i + 1) k
 
 -- | Tail loop unpacking 5 bytes into 4 ten-bit coefficients at `out[obase..]`.
+#[diverges]
 unpack-t1-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 unpack-t1-loop b off out obase g = with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -2012,6 +2060,7 @@ unpack-t1-loop b off out obase g = with (add = WrappingAddI64) in with (mul = Wr
   else ()
 
 -- | Tail loop packing 8 thirteen-bit t0 values from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-t0-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-t0-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 32 then
@@ -2043,6 +2092,7 @@ pack-t0-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub =
   else ()
 
 -- | Unpack `k` packed t0 polynomials from `b[off..]` directly into contiguous `out`.
+#[diverges]
 unpack-t0-vec-into: Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 unpack-t0-vec-into b off out i k =
   if i >= k then ()
@@ -2051,6 +2101,7 @@ unpack-t0-vec-into b off out i k =
     unpack-t0-vec-into b off out (i + 1) k
 
 -- | Tail loop unpacking 13 bytes into 8 thirteen-bit t0 coefficients at `out[obase..]`.
+#[diverges]
 unpack-t0-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 unpack-t0-loop b off out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 32 then
@@ -2090,6 +2141,7 @@ unpack-t0-loop b off out obase g = with (add = WrappingAddI64) in with (sub = Wr
   else ()
 
 -- | Tail loop packing 8 three-bit eta=2 values from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-eta2-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-eta2-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 32 then
@@ -2111,6 +2163,7 @@ pack-eta2-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub
   else ()
 
 -- | Tail loop unpacking 3 bytes into 8 bounded eta=2 coefficients at `out[obase..]`.
+#[diverges]
 unpack-eta2-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 unpack-eta2-loop b off out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 32 then
@@ -2143,6 +2196,7 @@ unpack-eta2-loop b off out obase g = with (add = WrappingAddI64) in with (sub = 
   else True
 
 -- | Tail loop packing 2 four-bit eta=4 values from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-eta4-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-eta4-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if g < 128 then
@@ -2155,6 +2209,7 @@ pack-eta4-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub
   else ()
 
 -- | Tail loop unpacking 1 byte into 2 bounded eta=4 coefficients at `out[obase..]`.
+#[diverges]
 unpack-eta4-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 unpack-eta4-loop b off out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
   if g < 128 then
@@ -2172,6 +2227,7 @@ unpack-eta4-loop b off out obase g = with (add = WrappingAddI64) in with (sub = 
   else True
 
 -- | Unpack `count` bounded secret polynomials from `b[off..]` directly into contiguous `out`.
+#[diverges]
 unpack-eta-vec-into: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Bool
 unpack-eta-vec-into b off out i count eta =
   if i >= count then True
@@ -2182,6 +2238,7 @@ unpack-eta-vec-into b off out i count eta =
     in if ok then unpack-eta-vec-into b off out (i + 1) count eta else False
 
 -- | Fused HighBits + 6-bit w1 packing (ML-DSA-44) from `w[wbase..]` into `out[obase..]`.
+#[diverges]
 pack-w1-six-hb-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> Unit
 pack-w1-six-hb-loop w wbase out obase gamma2 g = with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -2199,6 +2256,7 @@ pack-w1-six-hb-loop w wbase out obase gamma2 g = with (add = WrappingAddI64) in 
   else ()
 
 -- | Fused HighBits + 4-bit w1 packing (ML-DSA-65/87) from `w[wbase..]` into `out[obase..]`.
+#[diverges]
 pack-w1-four-hb-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> Unit
 pack-w1-four-hb-loop w wbase out obase gamma2 g = with (add = WrappingAddI64) in
   if g < 128 then
@@ -2211,6 +2269,7 @@ pack-w1-four-hb-loop w wbase out obase gamma2 g = with (add = WrappingAddI64) in
   else ()
 
 -- | Fused UseHint + 6-bit w1 packing (ML-DSA-44) from `h, w` at `base` into `out[obase..]`.
+#[diverges]
 pack-w1-six-uh-loop: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> Unit
 pack-w1-six-uh-loop h w base out obase gamma2 g = with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -2228,6 +2287,7 @@ pack-w1-six-uh-loop h w base out obase gamma2 g = with (add = WrappingAddI64) in
   else ()
 
 -- | Fused UseHint + 4-bit w1 packing (ML-DSA-65/87) from `h, w` at `base` into `out[obase..]`.
+#[diverges]
 pack-w1-four-uh-loop: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> Unit
 pack-w1-four-uh-loop h w base out obase gamma2 g = with (add = WrappingAddI64) in
   if g < 128 then
@@ -2240,6 +2300,7 @@ pack-w1-four-uh-loop h w base out obase gamma2 g = with (add = WrappingAddI64) i
   else ()
 
 -- | Tail loop packing 4 eighteen-bit z values from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-z18-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-z18-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -2263,6 +2324,7 @@ pack-z18-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub 
   else ()
 
 -- | Tail loop unpacking 9 bytes into 4 eighteen-bit z/y coefficients at `out[obase..]`.
+#[diverges]
 unpack-z18-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 unpack-z18-loop b off out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 64 then
@@ -2290,6 +2352,7 @@ unpack-z18-loop b off out obase g = with (add = WrappingAddI64) in with (sub = W
   else ()
 
 -- | Tail loop packing 2 twenty-bit z values from `poly[pbase..]` into `out[obase..]`.
+#[diverges]
 pack-z20-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-z20-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 128 then
@@ -2307,6 +2370,7 @@ pack-z20-loop poly pbase out obase g = with (add = WrappingAddI64) in with (sub 
   else ()
 
 -- | Tail loop unpacking 5 bytes into 2 twenty-bit z/y coefficients at `out[obase..]`.
+#[diverges]
 unpack-z20-loop: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 unpack-z20-loop b off out obase g = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (mul = WrappingMulI64) in
   if g < 128 then
@@ -2333,6 +2397,7 @@ unpack-z-poly-into p b off out obase = case p of
   MlDsa87 -> unpack-z20-loop b (small off) out obase 0
 
 -- | Unpack `l` packed z polynomials from a signature directly into contiguous `out`.
+#[diverges]
 unpack-z-vec-into: MlDsaParameters -> Bytes -> Nat -> Bytes -> Nat -> Nat -> Unit
 unpack-z-vec-into p b off out i l =
   if i >= l then ()
@@ -2346,6 +2411,7 @@ data HintLayout
   | HintLayout: Nat -> Nat -> Nat -> HintLayout
 
 -- | Encode `k` contiguous hint polynomials directly into `out[dst-off..dst-off+omega+k)`.
+#[diverges]
 hint-pack-polys-into: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 hint-pack-polys-into out dst-off h i idx omega k =
   if i >= k then ()
@@ -2356,6 +2422,7 @@ hint-pack-polys-into out dst-off h i idx omega k =
     in hint-pack-polys-into out dst-off h (i + 1) next-idx omega k
 
 -- | Scan one hint polynomial at `hbase` and append non-zero coefficient indices into `out[dst-off..]`.
+#[diverges]
 hint-pack-scan-at: Bytes -> Nat -> Bytes -> I64 -> I64 -> Nat -> Nat
 hint-pack-scan-at out dst-off h hbase j idx = with (add = WrappingAddI64) in
   if j < 256 then
@@ -2370,6 +2437,7 @@ hint-bit-unpack-into: Bytes -> HintLayout -> Bytes -> Bool
 hint-bit-unpack-into sig layout out = hint-unpack-polys-into sig layout out 0 0
 
 -- | Tail loop decoding each hint polynomial into `out` and verifying trailing zeros.
+#[diverges]
 hint-unpack-polys-into: Bytes -> HintLayout -> Bytes -> Nat -> Nat -> Bool
 hint-unpack-polys-into sig layout out i idx = case layout of
   HintLayout off omega k ->
@@ -2382,6 +2450,7 @@ hint-unpack-polys-into sig layout out i idx = case layout of
       else False
 
 -- | Set hint bits in `out[obase..]` for indices in [idx, limit), rejecting non-increasing positions.
+#[diverges]
 hint-unpack-indices-at: Bytes -> Nat -> Bytes -> I64 -> Nat -> Nat -> I64 -> Bool
 hint-unpack-indices-at sig off out obase idx limit prev =
   if idx >= limit then True
@@ -2393,6 +2462,7 @@ hint-unpack-indices-at sig off out obase idx limit prev =
       hint-unpack-indices-at sig off out obase (idx + 1) limit pos
 
 -- | Verify that all unused hint slots in [idx, omega) are zero.
+#[diverges]
 hint-zeros-tail: Bytes -> Nat -> Nat -> Nat -> Bool
 hint-zeros-tail sig off idx omega =
   if idx >= omega then True

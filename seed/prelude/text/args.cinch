@@ -168,6 +168,7 @@ split-option w =
     None -> (string-slice w 2 len, None)
     Some i -> (string-slice w 2 i, Some (string-slice w (i + 1) len))
 
+#[diverges]
 index-of-char: String -> Nat -> Char -> Option Nat
 index-of-char w i c =
   if nat-cmp i (string-length w) == 0 then None

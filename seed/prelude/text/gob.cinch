@@ -1067,6 +1067,7 @@ step-field-index has-prev prev-idx delta = case u64-to-nat-checked delta of
     else Ok (prev-idx + d)
 
 -- | Decode a CommonType struct (field 0: Name string, field 1: Id int).
+#[diverges]
 decode-common-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> Result GobError (String, I64, Nat)
 decode-common-type buf pos has-prev prev-idx name tid =
   case gob-decode-uint buf pos of
@@ -1108,6 +1109,7 @@ decode-field-type-slice buf pos remaining acc =
       (wf, next) -> decode-field-type-slice buf next (remaining - 1) (Cons wf acc)
 
 -- | Decode an arrayType struct (field 0: CommonType, field 1: Elem int, field 2: Len int).
+#[diverges]
 decode-array-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> I64 -> I64 -> Result GobError (String, I64, WireType, Nat)
 decode-array-type buf pos has-prev prev-idx name cid elem-id arr-len =
   case gob-decode-uint buf pos of
@@ -1139,6 +1141,7 @@ decode-array-type buf pos has-prev prev-idx name cid elem-id arr-len =
             else Err (GobMalformedWire "unknown field in arrayType")
 
 -- | Decode a sliceType struct (field 0: CommonType, field 1: Elem int).
+#[diverges]
 decode-slice-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> I64 -> Result GobError (String, I64, WireType, Nat)
 decode-slice-type buf pos has-prev prev-idx name cid elem-id =
   case gob-decode-uint buf pos of
@@ -1162,6 +1165,7 @@ decode-slice-type buf pos has-prev prev-idx name cid elem-id =
             else Err (GobMalformedWire "unknown field in sliceType")
 
 -- | Decode a structType struct (field 0: CommonType, field 1: Field []fieldType).
+#[diverges]
 decode-struct-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> List WireField -> Result GobError (String, I64, WireType, Nat)
 decode-struct-type buf pos has-prev prev-idx name cid fields =
   case gob-decode-uint buf pos of
@@ -1193,6 +1197,7 @@ decode-struct-type buf pos has-prev prev-idx name cid fields =
             else Err (GobMalformedWire "unknown field in structType")
 
 -- | Decode a mapType struct (field 0: CommonType, field 1: Key int, field 2: Elem int).
+#[diverges]
 decode-map-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> I64 -> I64 -> Result GobError (String, I64, WireType, Nat)
 decode-map-type buf pos has-prev prev-idx name cid key-id elem-id =
   case gob-decode-uint buf pos of
@@ -1221,6 +1226,7 @@ decode-map-type buf pos has-prev prev-idx name cid key-id elem-id =
             else Err (GobMalformedWire "unknown field in mapType")
 
 -- | Decode a gobEncoderType struct (field 0: CommonType).
+#[diverges]
 decode-opaque-type: Bytes -> Nat -> Bool -> Nat -> String -> I64 -> Result GobError (String, I64, WireType, Nat)
 decode-opaque-type buf pos has-prev prev-idx name cid =
   case gob-decode-uint buf pos of
@@ -1248,6 +1254,7 @@ accept-wire-variant current expected-tid common-id wt = case current of
     else Ok (Some wt)
 
 -- | Decode a top-level wireType struct defining expected-tid.
+#[diverges]
 decode-wire-type: Bytes -> Nat -> Bool -> Nat -> I64 -> Option WireType -> Result GobError (WireType, Nat)
 decode-wire-type buf pos has-prev prev-idx expected-tid found =
   case gob-decode-uint buf pos of
@@ -1315,6 +1322,7 @@ resolve-wire-fields state fields depth = case fields of
           Ok tail-fields -> Ok (GobFieldTypeCons fname fty tail-fields)
 
 -- | Resolve a positive wire type ID into a GobType descriptor using received wireTypes.
+#[diverges]
 resolve-type-id: GobDecoderState -> I64 -> Nat -> Result GobError GobType
 resolve-type-id state tid depth =
   if depth > max-gob-depth then Err GobDepthLimit
@@ -1393,6 +1401,7 @@ skip-zero-fields skip fields acc = case fields of
     else skip-zero-fields (skip - 1) rest (Cons (fname, gob-zero-value fty) acc)
 
 -- | Decode a delta-encoded struct body, populating omitted fields with canonical zero values.
+#[diverges]
 decode-struct-body: GobFieldTypes -> Bytes -> Nat -> Nat -> List (String, GobValue) -> Result GobError (GobStructFields, Nat)
 decode-struct-body remaining-fields buf pos depth acc =
   case gob-decode-uint buf pos of
@@ -1550,6 +1559,7 @@ gob-decoder-decode-message state payload =
                             else Ok (Some (ty, val), state)
 
 -- | Decode one gob value starting at byte offset pos, consuming any preceding type definitions.
+#[diverges]
 gob-decoder-decode-at: GobDecoderState -> Bytes -> Nat -> Result GobError (GobType, GobValue, Nat, GobDecoderState)
 gob-decoder-decode-at state input pos =
   if pos >= bytes-len input then Err GobTruncated
@@ -1616,6 +1626,7 @@ gob-encode-stream: List (GobType, GobValue) -> Result GobError Bytes
 gob-encode-stream items = encode-stream-loop gob-encoder-new items Nil
 
 -- | Decode all values in a gob stream buffer, reusing transmitted type descriptors across values.
+#[diverges]
 decode-stream-loop: GobDecoderState -> Bytes -> Nat -> List (GobType, GobValue) -> Result GobError (List (GobType, GobValue))
 decode-stream-loop state input pos acc =
   if pos >= bytes-len input then Ok (reverse acc)

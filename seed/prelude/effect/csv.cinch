@@ -156,6 +156,7 @@ contains8 word wanted =
   wrapping-u32-to-u8 (bit-and-u32 mask 255)
 
 -- | Skip match-free sixteen-byte SIMD blocks and advance directly to the first matching byte.
+#[diverges]
 skip-match-blocks: Bytes -> I64 -> I64 -> U8 -> I64
 skip-match-blocks input start at wanted =
   let n = bytes-len-i64 input in
@@ -170,6 +171,7 @@ skip-match-blocks input start at wanted =
   else wrapping-sub-i64 at start
 
 -- | Skip special-byte-free sixteen-byte SIMD blocks and advance directly to the first special byte.
+#[diverges]
 skip-special-blocks: Bytes -> I64 -> I64 -> U8 -> U8 -> I64
 skip-special-blocks input start at first extra =
   let n = bytes-len-i64 input in
@@ -248,6 +250,7 @@ frame-scalar code delimiter lazy trim frame = case frame of
     else if code == 10 || not lazy then FrameComplete else FrameMore QuotedField
 
 -- | Frame a physical line with SIMD skips, normalizing CRLF for quote decisions.
+#[diverges]
 frame-line: Bytes -> Nat -> Nat -> U8 -> Bool -> Bool -> Frame -> FrameResult
 frame-line input at delimiter first lazy trim frame =
   if at >= bytes-len input then FrameMore frame
@@ -298,6 +301,7 @@ skipped-line options input final =
     Some marker -> case utf8-at input 0 of None -> False; Some pair -> case pair of (scalar, width) -> char-code scalar == char-code marker
 
 -- | Find the first invalid UTF-8 byte only after validation has rejected a physical line.
+#[diverges]
 invalid-utf8-at: Bytes -> Nat -> Nat
 invalid-utf8-at input at =
   if at < bytes-len input then case utf8-at input at of
@@ -313,6 +317,7 @@ read-core reader = case reader of
   Input options source buffers text-mode -> consume-input text-mode options source buffers
 
 -- | Accumulate owned line fragments, fetching no more than 4096 source bytes at a time.
+#[diverges]
 consume-input: forall r. Bool -> CsvOptions -> ByteReader r -> Buffers -> [IO r] (Result StreamError CsvByteRead, CsvStreamReader r)
 consume-input text-mode options source buffers = case buffers of
   Buffered pending rows row-size lines line-size frame origin line ended ->
@@ -396,6 +401,7 @@ csv-byte-stream-read-all: forall r. CsvByteStreamReader r -> [IO r] (Result CsvS
 csv-byte-stream-read-all reader = collect-byte-records reader Nil
 
 -- | Tail-recursively collect raw records without attempting to interpret field bytes as UTF-8.
+#[diverges]
 collect-byte-records: forall r. CsvByteStreamReader r -> List CsvByteRecord -> [IO r] (Result CsvStreamFailure (List CsvByteRecord), CsvByteStreamReader r)
 collect-byte-records reader rows = case csv-byte-stream-read reader of
   (Err error, next) -> (Err (CsvSourceFailure error), next)
@@ -410,6 +416,7 @@ csv-stream-read-all: forall r. CsvStreamReader r -> [IO r] (Result CsvStreamFail
 csv-stream-read-all reader = collect-records reader Nil
 
 -- | Tail-recursively collect records while preserving the source continuation on either failure kind.
+#[diverges]
 collect-records: forall r. CsvStreamReader r -> List CsvRecord -> [IO r] (Result CsvStreamFailure (List CsvRecord), CsvStreamReader r)
 collect-records reader rows = case csv-stream-read reader of
   (Err error, next) -> (Err (CsvSourceFailure error), next)

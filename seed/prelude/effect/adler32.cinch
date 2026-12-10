@@ -29,6 +29,7 @@ adler32-write state input = (bytes-len input, adler32-state-update state input)
 
 -- | Adapt a checksum state to the generic byte-writer protocol.
 -- Use the explicit state or adler32-copy when the advanced checksum must be inspected.
+#[diverges]
 adler32-hashing-writer: forall r. Adler32State -> ByteWriter r
 adler32-hashing-writer state = stream-writer (\input -> case adler32-write state input of
   (count, next) -> (Ok (nat-to-u64-clamped count), adler32-hashing-writer next))
@@ -41,6 +42,7 @@ adler32-copy chunk source state =
   else copy-from chunk source state 0
 
 -- | Carry only the scalar state and accepted byte count through the bounded copying loop.
+#[diverges]
 copy-from: forall r. Nat -> ByteReader r -> Adler32State -> Nat -> [IO r] (Result StreamError Nat, (ByteReader r, Adler32State))
 copy-from chunk source state count = case stream-read source (nat-to-u64-clamped chunk) of
   (Err error, next) -> (Err error, (next, state))

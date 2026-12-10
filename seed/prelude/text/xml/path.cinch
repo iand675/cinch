@@ -62,6 +62,7 @@ xml-cursor-preceding cursor = case cursor of
   _ -> Nil
 
 -- | All ancestor cursors, nearest first.
+#[diverges]
 xml-cursor-ancestors: XmlCursor -> List XmlCursor
 xml-cursor-ancestors cursor = case xml-cursor-parent cursor of
   XmlCursorEnd -> Nil
@@ -72,6 +73,7 @@ xml-cursor-descendants: XmlCursor -> List XmlCursor
 xml-cursor-descendants cursor = descendants-of (xml-cursor-children cursor) Nil
 
 -- | Traverse child forests in preorder.
+#[diverges]
 descendants-of: List XmlCursor -> List XmlCursor -> List XmlCursor
 descendants-of cursors tail = case cursors of
   Nil -> tail
@@ -127,6 +129,7 @@ read-axis name deep = case name of
 named-axis: String -> Bool -> XmlPathStep
 named-axis name deep = if deep then XmlDescendant name else XmlChild name
 
+#[diverges]
 read-predicates: List Char -> List XmlPathStep -> Result String (List XmlPathStep)
 read-predicates chars acc = case chars of
   Cons c rest ->
@@ -216,6 +219,7 @@ apply-step step cursors = case cursors of
   Nil -> Nil
   Cons cursor rest -> apply-one step cursor <> apply-step step rest
 
+#[diverges]
 apply-one: XmlPathStep -> XmlCursor -> List XmlCursor
 apply-one step cursor = case step of
   XmlSelf -> [cursor]
@@ -238,6 +242,7 @@ named-cursors name cursors = case cursors of
 named-descendants: String -> List XmlCursor -> List XmlCursor
 named-descendants name cursors = named-cursors name cursors <> deeper name cursors
 
+#[diverges]
 deeper: String -> List XmlCursor -> List XmlCursor
 deeper name cursors = case cursors of
   Nil -> Nil

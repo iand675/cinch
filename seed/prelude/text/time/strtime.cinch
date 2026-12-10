@@ -707,6 +707,7 @@ items-error items = case items of
 
 -- State: outside a conversion. A `%` opens one; any other byte is a
 -- literal.
+#[diverges]
 fmt-literal: Bytes -> I64 -> Items
 fmt-literal f i =
   let c = scan-byte-at f i in
@@ -742,6 +743,7 @@ fmt-modifier f i start flag w =
 
 -- State: counting colons; then the conversion must be `z` and the
 -- count at most two.
+#[diverges]
 fmt-colons: Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Items
 fmt-colons f i start flag w n =
   let c = scan-byte-at f i in
@@ -1004,6 +1006,7 @@ pad-of flag w defpad =
 width-of: I64 -> I64 -> I64 -> I64
 width-of pad w defw = if pad == 0 then 0 else if w >= 0 then w else defw
 
+#[diverges]
 dec-length: I64 -> I64
 dec-length v = if v < 10 then 1 else plus 1 (dec-length (scan-quot v 10))
 
@@ -1024,6 +1027,7 @@ put-number buf pos v flag w defpad defw =
     let q = if v < 0 then scan-put-byte buf pos 45 else pos in
     scan-put-digits buf q (plus fill n) mag
 
+#[diverges]
 put-fill: Bytes -> I64 -> I64 -> I64 -> I64
 put-fill buf pos c n = if n <= 0 then pos else put-fill buf (scan-put-byte buf pos c) c (minus n 1)
 
@@ -1051,6 +1055,7 @@ text-fill flag w len = if flag == 45 then 0 else if w > len then minus w len els
 -- `len` bytes held big-endian in `packed`, written at `pos`; lower
 -- case letters become upper case when `upper`. Written from the last
 -- byte backward; answers `pos + len`.
+#[diverges]
 put-packed: Bytes -> I64 -> I64 -> I64 -> Bool -> I64
 put-packed buf pos packed len upper =
   if len <= 0 then pos
@@ -1128,6 +1133,7 @@ put-string buf pos src flag w mode =
   let p = put-fill buf pos 32 (text-fill flag w len) in
   copy-cased buf p src 0 len mode
 
+#[diverges]
 copy-cased: Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 copy-cased buf pos src i len mode =
   if i >= len then pos
@@ -1226,6 +1232,7 @@ parse-items items inp i b = case items of
     else Err (end-or inp i (StrtimeLiteralMismatch i))
   IConv c flag w x rest -> parse-conv c x rest inp (if flag == 95 || c == 101 then skip-space inp i else i) b
 
+#[diverges]
 skip-space: Bytes -> I64 -> I64
 skip-space inp i = if scan-is-space (scan-byte-at inp i) then skip-space inp (plus i 1) else i
 
@@ -1340,6 +1347,7 @@ key3 inp i =
 
 -- `n` bytes at `i`, lower-cased, big-endian; -1 at the end of input.
 -- `n` is at most 6, so the value is below 2^48.
+#[diverges]
 read-packed: Bytes -> I64 -> I64 -> I64 -> I64
 read-packed inp i n acc =
   if n <= 0 then acc
@@ -1426,6 +1434,7 @@ p-zone-name rest inp i b =
   else if n == 0 then Err (end-or inp i (StrtimeExpectedName i))
   else parse-items rest inp (plus i n) (set-zone-name (Some (scan-string-of-bytes (scan-slice inp i (plus i n)))) b)
 
+#[diverges]
 name-run: Bytes -> I64 -> I64 -> I64
 name-run inp i n = if is-name-byte (scan-byte-at inp (plus i n)) then name-run inp i (plus n 1) else n
 

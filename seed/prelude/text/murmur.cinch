@@ -23,6 +23,7 @@ export murmur3-u128, murmur3-u128-seeded, murmur3-u128-pair
 mm2-m: U32
 mm2-m = 0x5bd1e995
 
+#[diverges]
 murmur2-body: (lim4-n + 4 <= bytes-len buf) => (buf: Bytes) -> (lim4-n: Nat) -> (lim4: { r: I64 | r == lim4-n }) -> I64 -> U32 -> (U32, I64)
 murmur2-body buf lim4-n lim4 pos h =
   if 0 <= pos && pos <= lim4 then
@@ -81,6 +82,7 @@ murmur2-signed seed buf = wrapping-u32-to-i32 (murmur2-seeded seed buf)
 mm64a-m: U64
 mm64a-m = 0xc6a4a7935bd1e995
 
+#[diverges]
 murmur64a-body: (lim8-n + 8 <= bytes-len buf) => (buf: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> (U64, I64)
 murmur64a-body buf lim8-n lim8 pos h =
   if 0 <= pos && pos <= lim8 then
@@ -95,6 +97,7 @@ mm-u8-u64: Bytes -> I64 -> U64
 mm-u8-u64 buf pos =
   if 0 <= pos && pos < bytes-len-i64 buf then u8-to-u64 (bytes-get-u8-at buf pos) else 0
 
+#[diverges]
 murmur64a-tail: Bytes -> I64 -> I64 -> U64 -> U64
 murmur64a-tail buf pos rem h =
   if gt-i64 rem 0 then
@@ -143,6 +146,7 @@ fmix32 h0 =
   let h2 = wrapping-mul-u32 (bit-xor-u32 h1 (wrapping-shr-u32 h1 13)) 0xc2b2ae35 in
   bit-xor-u32 h2 (wrapping-shr-u32 h2 16)
 
+#[diverges]
 murmur3-u32-body: (lim4-n + 4 <= bytes-len buf) => (buf: Bytes) -> (lim4-n: Nat) -> (lim4: { r: I64 | r == lim4-n }) -> I64 -> U32 -> (U32, I64)
 murmur3-u32-body buf lim4-n lim4 pos h =
   if 0 <= pos && pos <= lim4 then
@@ -204,6 +208,7 @@ fmix64 k0 =
   let k2 = wrapping-mul-u64 (bit-xor-u64 k1 (wrapping-shr-u64 k1 33)) 0xc4ceb9fe1a85ec53 in
   bit-xor-u64 k2 (wrapping-shr-u64 k2 33)
 
+#[diverges]
 murmur3-u128-body: (lim16-n + 16 <= bytes-len buf) => (buf: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U64 -> U64 -> (U64, U64, I64)
 murmur3-u128-body buf lim16-n lim16 pos h1 h2 =
   if 0 <= pos && pos <= lim16 then

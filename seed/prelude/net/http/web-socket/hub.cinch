@@ -262,6 +262,7 @@ sub-node-addr hub sub-idx =
 -- 2. Lifecycle: Create & Destroy
 -- =========================================================================
 
+#[diverges]
 init-topics-loop: I64 -> U32 -> U32 -> [MVar] Unit
 init-topics-loop base i max-topics =
   if ge-u32 i max-topics then ()
@@ -497,6 +498,7 @@ ws-hub-unsubscribe hub sub-h =
     raw-slab-free hub.hub-subs sub-h
 
 #[no-alloc]
+#[diverges]
 detach-all-conn-subs: WsHub -> I64 -> [MVar] Unit
 detach-all-conn-subs hub c-addr =
   let head = raw-load-u32 (wrapping-add-i64 c-addr 8) in
@@ -538,6 +540,7 @@ ws-hub-topic-msg-count hub topic-id =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 fanout-list-loop: WsHub -> U32 -> U8 -> U64 -> U32 -> U64 -> U32 -> [MVar] U32
 fanout-list-loop hub idx opcode payload-addr payload-len seq acc =
   if eq-u32 idx ws-hub-none then acc
@@ -677,6 +680,7 @@ hub-mesh-try-pop hub src-peer =
         seq w0 w1 w2 w3 w4 w5
 
 #[no-alloc]
+#[diverges]
 push-peers-loop: WsHub -> U32 -> U32 -> U8 -> U64 -> U32 -> U64 -> U64 -> U64 -> U32 -> U32 -> U32 -> [MVar] WsPublishStats
 push-peers-loop hub peer topic-id opcode payload-addr payload-len epoch-token ts-ns seq local-del pushed dropped =
   if ge-u32 peer hub.hub-core-count then
@@ -711,6 +715,7 @@ ws-hub-publish hub topic-id opcode payload-addr payload-len epoch-token ts-ns =
       WsPublishStats local-del 0 0 0 seq
 
 #[no-alloc]
+#[diverges]
 drain-peer-loop: WsHub -> U32 -> U32 -> U64 -> U32 -> U32 -> U32 -> U64 -> [MVar] WsDrainStats
 drain-peer-loop hub peer budget now-ns envs delivered last-topic max-lat =
   if eq-u32 budget 0 then WsDrainStats envs delivered last-topic 0 max-lat
@@ -740,6 +745,7 @@ drain-peer-loop hub peer budget now-ns envs delivered last-topic max-lat =
         max-lat
 
 #[no-alloc]
+#[diverges]
 drain-all-peers-loop: WsHub -> U32 -> U32 -> U32 -> U64 -> U32 -> U32 -> U32 -> U64 -> [MVar] WsDrainStats
 drain-all-peers-loop hub start-peer step budget now-ns envs delivered last-topic max-lat =
   if either (ge-u32 step hub.hub-core-count) (eq-u32 budget 0) then

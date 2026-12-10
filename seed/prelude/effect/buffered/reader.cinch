@@ -248,6 +248,7 @@ buffered-read reader wanted = let available = buffered-reader-buffered reader in
       None -> if eq-u64 wanted 0 then (ReadEvent 0 (bytes-new 0) None, reader) else read-empty reader wanted
 
 -- | Fill until a peek's requested count, capacity or pending error has been reached.
+#[diverges]
 peek-fill: forall r. BufferedReader r -> U64 -> [IO r] BufferedReader r
 peek-fill reader wanted = if lt-u64 (buffered-reader-buffered reader) wanted && lt-u64 (buffered-reader-buffered reader) (buffered-reader-size reader) then
   case reader of
@@ -278,6 +279,7 @@ buffered-peek reader requested = if le-i64 0 requested then
   else (ReadEvent 0 (bytes-new 0) (Some (BufferNegativeCount requested)), reader)
 
 -- | Consume a discard request from buffered prefixes and bounded refills until progress or a failure ends it.
+#[diverges]
 discard-from: forall r. BufferedReader r -> U64 -> U64 -> [IO r] (CountEvent, BufferedReader r)
 discard-from reader remaining done = let available = buffered-reader-buffered reader in
   if eq-u64 available 0 then
@@ -308,6 +310,7 @@ buffered-discard reader requested = if le-i64 0 requested then
   else (CountEvent 0 (Some (BufferNegativeCount requested)), reader)
 
 -- | Refill an empty byte reader until a byte or terminal event becomes available.
+#[diverges]
 read-byte-from: forall r. BufferedReader r -> [IO r] (Result BufferError U8, BufferedReader r)
 read-byte-from reader = if gt-u64 (buffered-reader-buffered reader) 0 then
   case reader of
@@ -367,6 +370,7 @@ buffered-reader-rebuffer requested reader =
   else buffered-reader-sized requested (buffered-reader-as-source reader)
 
 -- | Adapt successive buffered reads into raw source events without exposing the private window.
+#[diverges]
 reader-source: forall r. BufferedReader r -> BufferSource r
 reader-source reader = buffer-source (\wanted -> case buffered-read reader wanted of
   (event, next) -> (event, reader-source next))
@@ -392,6 +396,7 @@ buffered-read-into reader output at wanted =
       else (CountEvent 0 (Some (BufferCustomError "invalid destination interval")), reader)
 
 -- | Refill until the unread prefix determines a scalar or a terminal event fixes its malformed status.
+#[diverges]
 rune-fill: forall r. BufferedReader r -> [IO r] BufferedReader r
 rune-fill reader = case reader of
   BufferedInput window source error history -> case window of
@@ -465,6 +470,7 @@ slice-result reader count status = case consume reader count of
   (event, next) -> case event of ReadEvent actual payload ignored -> (ReadEvent actual payload status, next)
 
 -- | Search only the new suffix after a refill, consuming one complete window at a capacity boundary.
+#[diverges]
 slice-from: forall r. BufferedReader r -> U8 -> U64 -> [IO r] (ReadEvent, BufferedReader r)
 slice-from reader delimiter searched = case reader of
   BufferedInput window source error history -> case window of
@@ -488,6 +494,7 @@ buffered-read-slice: forall r. BufferedReader r -> U8 -> [IO r] (ReadEvent, Buff
 buffered-read-slice reader delimiter = slice-from reader delimiter 0
 
 -- | Collect full delimiter fragments in reverse order without repeatedly copying the accumulated prefix.
+#[diverges]
 collect-bytes: forall r. BufferedReader r -> U8 -> List Bytes -> [IO r] (ReadEvent, BufferedReader r)
 collect-bytes reader delimiter pieces = case buffered-read-slice reader delimiter of
   (event, next) -> case event of
@@ -544,6 +551,7 @@ buffered-read-string reader delimiter = case buffered-read-bytes reader delimite
     ReadEvent count payload status -> (TextEvent payload (string-from-bytes payload) status, next)
 
 -- | Wrap a transfer's supplied write function as an advancing sink without introducing external cursor state.
+#[diverges]
 callback-sink: forall r. (Bytes -> [IO r] WriteEvent) -> BufferSink r
 callback-sink write = buffer-sink (\payload -> let event = write payload in (event, callback-sink write))
 
@@ -552,6 +560,7 @@ buffered-reader-as-source: forall r. BufferedReader r -> BufferSource r
 buffered-reader-as-source reader = buffer-source-with-transfer (reader-source reader) (\write -> reader-transfer reader write)
 
 -- | Forward a buffered transfer while returning its authoritative advanced reader as the next source.
+#[diverges]
 reader-transfer: forall r. BufferedReader r -> (Bytes -> [IO r] WriteEvent) -> [IO r] (TransferEvent, BufferSource r)
 reader-transfer reader write = case buffered-write-to reader (callback-sink write) of
   (event, next, sink) -> (event, buffered-reader-as-source next)
@@ -577,6 +586,7 @@ write-window reader sink = case reader of
       else (TransferEvent 0 (Some (BufferCustomError "invalid private transfer window")), reader, sink)
 
 -- | Refill and drain ordinary buffered prefixes until a transport error or end-of-input is reached.
+#[diverges]
 write-to-loop: forall r. BufferedReader r -> BufferSink r -> I64 -> [IO r] (TransferEvent, BufferedReader r, BufferSink r)
 write-to-loop reader sink total = let filled = fill reader in
   if gt-u64 (buffered-reader-buffered filled) 0 then

@@ -76,6 +76,7 @@ oauthbearer-reauth-delay-ms lifetime-ms =
 -- Server-side RFC 7628 parser
 -- ---------------------------------------------------------------------------
 
+#[diverges]
 split-soh: Bytes -> I64 -> I64 -> I64 -> List Bytes -> List Bytes
 split-soh b start i n acc =
   if ge-i64 i n then

@@ -363,6 +363,7 @@ object-eq a b =
   if object-size a /= object-size b then False
   else pairs-eq (object-to-list a) (object-to-list b)
 
+#[diverges]
 value-eq: Value -> Value -> Bool
 value-eq a b = case a of
   VNull -> case b of VNull -> True; _ -> False
@@ -431,6 +432,7 @@ null-value = VNull
 -- Lossless bridge between `Value` and legacy `Data.Json.Json`
 -- ---------------------------------------------------------------------------
 
+#[diverges]
 value-to-json: Value -> Json
 value-to-json v = case v of
   VNull -> JNull
@@ -442,6 +444,7 @@ value-to-json v = case v of
   VArray a -> array-to-jarr a
   VObject o -> obj-list-to-jobj (object-to-list o)
 
+#[diverges]
 array-to-jarr: JsonArray -> Json
 array-to-jarr a = case a of
   ArrNil -> JArrEnd
@@ -466,12 +469,14 @@ value-from-json j = case j of
   JObjEnd -> VObject ObjTip
   JObj _ _ _ -> VObject (jobj-to-object j ObjTip)
 
+#[diverges]
 jarr-to-array: Json -> JsonArray
 jarr-to-array j = case j of
   JArrEnd -> ArrNil
   JArr h t -> ArrCons (value-from-json h) (jarr-to-array t)
   other -> ArrCons (value-from-json other) ArrNil
 
+#[diverges]
 jobj-to-object: Json -> Object -> Object
 jobj-to-object j acc = case j of
   JObjEnd -> acc
@@ -540,6 +545,7 @@ push-json-string-loop raw i b =
 hex-nib: U8 -> U16
 hex-nib d = u8-to-u16 (wrapping-add-u8 d (if lt-u8 d 10 then 48 else 87))
 
+#[diverges]
 push-value: Value -> BytesBuilder %1 -> BytesBuilder
 push-value v b = case v of
   VNull -> bb-push-u32-le b 0x6c6c756e
@@ -551,6 +557,7 @@ push-value v b = case v of
   VArray a -> push-array a (bb-push-u8 b 91)
   VObject o -> push-obj-entries (object-to-list o) (bb-push-u8 b 123)
 
+#[diverges]
 push-array: JsonArray -> BytesBuilder %1 -> BytesBuilder
 push-array a b = case a of
   ArrNil -> bb-push-u8 b 93
@@ -594,6 +601,7 @@ push-pretty-array depth a b = case a of
   ArrCons h t ->
     push-pretty-array depth t (bb-push-u8 (bb-push-u8 (push-pretty-value depth h (push-indent depth b)) 44) 10)
 
+#[diverges]
 push-pretty-obj: Nat -> List (String, Value) -> BytesBuilder %1 -> BytesBuilder
 push-pretty-obj depth es b = case es of
   Nil -> b
@@ -702,6 +710,7 @@ decode-value src =
 is-json-ws: Nat -> Bool
 is-json-ws b = b == 32 || b == 9 || b == 10 || b == 13
 
+#[diverges]
 skip-ws-at: Bytes -> Nat -> Nat
 skip-ws-at src i =
   if i < bytes-len src && is-json-ws (bytes-get src i) then skip-ws-at src (i + 1)
@@ -775,6 +784,7 @@ scan-obj src i =
     else scan-obj-entries src i ObjTip
   else Err "unterminated JSON object"
 
+#[diverges]
 scan-obj-entries: Bytes -> Nat -> Object -> Result String (Value, Nat)
 scan-obj-entries src i acc =
   if i < bytes-len src && bytes-get src i == 34 then
@@ -804,6 +814,7 @@ scan-arr src i =
     else scan-arr-elems src i Nil
   else Err "unterminated JSON array"
 
+#[diverges]
 scan-arr-elems: Bytes -> Nat -> List Value -> Result String (Value, Nat)
 scan-arr-elems src i acc =
   case scan-val src i of
@@ -837,6 +848,7 @@ scan-str-plain src i =
     else scan-str-plain src (i + 1)
   else None
 
+#[diverges]
 scan-str-escaped: Bytes -> Nat -> List Char -> Result String (String, Nat)
 scan-str-escaped src i acc =
   if i < bytes-len src then
@@ -1665,7 +1677,7 @@ instance FromJSON_List a: (f: FromJSON a) => FromJSON (List a)
 parse-nonempty-list: forall a. List a -> Parser (NonEmpty a)
 parse-nonempty-list ys =
   case decide (NotNull ys) of
-    Yes _ -> parser-pure ys
+    Yes _ -> parser-pure (ys: NonEmpty a)
     No _ -> parser-fail "parsing NonEmpty failed, unexpected empty list"
 
 parse-json-non-empty: forall a. (f: FromJSON a) => Value -> Parser (NonEmpty a)

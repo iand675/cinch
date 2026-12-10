@@ -127,6 +127,7 @@ current-mode stack = case stack of
   Nil -> HtmlData
 
 -- | Walk a complete token sequence and retain the final undecided token across chunks.
+#[diverges]
 rewrite-from: List HtmlRule -> List OpenElement -> Bytes -> I64 -> U8 -> Bool -> BytesBuilder %1 -> (List OpenElement, U8, Bytes, Bytes)
 rewrite-from rules stack b at script final builder =
   let len = bytes-len-i64 b in

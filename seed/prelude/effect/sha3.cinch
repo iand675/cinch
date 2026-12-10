@@ -23,6 +23,7 @@ sha3-write state input = (bytes-len-u64 input, sha3-state-update state input)
 
 -- | Adapt a digest state to the generic byte-writer protocol.
 -- Use the explicit state or sha3-copy when the advanced digest must be inspected.
+#[diverges]
 sha3-hashing-writer: forall r. Sha3State -> ByteWriter r
 sha3-hashing-writer state = stream-writer (\input -> case sha3-write state input of
   (count, next) -> (Ok count, sha3-hashing-writer next))
@@ -35,6 +36,7 @@ sha3-copy chunk source state =
   else copy-from chunk source state 0
 
 -- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
+#[diverges]
 copy-from: forall r. U64 -> ByteReader r -> Sha3State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Sha3State))
 copy-from chunk source state count = case stream-read source chunk of
   (Err error, next) -> (Err error, (next, state))
@@ -48,6 +50,7 @@ copy-from chunk source state count = case stream-read source chunk of
 -- | Adapt a squeezing sponge to the generic reader protocol: every read returns exactly the
 -- requested number of output bytes, so the source never reaches end of input. Bound it with
 -- reader-limit when a finite stream is required.
+#[diverges]
 shake-byte-reader: forall r. ShakeReader -> ByteReader r
 shake-byte-reader reader = stream-reader (\count -> case shake-reader-read reader count of
   (out, next) -> (Ok out, shake-byte-reader next))

@@ -178,6 +178,7 @@ canonical-header-key key =
   else slice key 0 (bytes-len key)
 
 -- | Check sixteen bytes at a time with portable SIMD, then finish the scalar tail.
+#[diverges]
 all-token-at: Bytes -> I64 -> Bool
 all-token-at key i =
   let n = bytes-len-i64 key in
@@ -194,6 +195,7 @@ all-token-at key i =
   else all-token-tail key i
 
 -- | Check remaining header-name bytes one byte at a time.
+#[diverges]
 all-token-tail: Bytes -> I64 -> Bool
 all-token-tail key i =
   if 0 <= i && i < bytes-len-i64 key then
@@ -201,6 +203,7 @@ all-token-tail key i =
   else True
 
 -- | Lowercase into the output sixteen bytes at a time with SIMD, then eight bytes with SWAR, then bytewise.
+#[diverges]
 lower-into-at: Bytes -> Bytes -> I64 -> Unit
 lower-into-at out key i =
   let kn = bytes-len-i64 key in
@@ -235,6 +238,7 @@ lower-into-swar out key i =
   else lower-into-tail out key i
 
 -- | Lowercase remaining tail bytes one byte at a time.
+#[diverges]
 lower-into-tail: Bytes -> Bytes -> I64 -> Unit
 lower-into-tail out key i =
   if 0 <= i && i < bytes-len-i64 key && i < bytes-len-i64 out then
@@ -244,6 +248,7 @@ lower-into-tail out key i =
   else ()
 
 -- | Uppercase the first byte and every byte after a hyphen.
+#[diverges]
 raise-words-at: Bytes -> I64 -> Bool -> Unit
 raise-words-at out i start =
   if 0 <= i && i < bytes-len-i64 out then
@@ -259,10 +264,12 @@ trim-blanks input =
   slice input start (back-blank input (bytes-len input) start)
 
 -- | First offset that is not a space or tab.
+#[diverges]
 skip-blank: Bytes -> Nat -> Nat
 skip-blank input i = if i < bytes-len input && (bytes-get input i == 32 || bytes-get input i == 9) then skip-blank input (i + 1) else i
 
 -- | End after the last byte that is not a space or tab, not before start.
+#[diverges]
 back-blank: Bytes -> Nat -> Nat -> Nat
 back-blank input end start = if end > start && (at input (minus end 1) == 32 || at input (minus end 1) == 9) then back-blank input (minus end 1) start else end
 
@@ -277,10 +284,12 @@ trim-bytes input =
   slice input start (back-space input (bytes-len input) start)
 
 -- | First non-whitespace offset.
+#[diverges]
 skip-space: Bytes -> Nat -> Nat
 skip-space input i = if i < bytes-len input && space (bytes-get input i) then skip-space input (i + 1) else i
 
 -- | End after the last non-whitespace byte, not before start.
+#[diverges]
 back-space: Bytes -> Nat -> Nat -> Nat
 back-space input end start = if end > start && space (at input (minus end 1)) then back-space input (minus end 1) start else end
 
@@ -306,6 +315,7 @@ read-continued-line input start = case read-line input start of
   Ok (line, next) -> continue-line input (Cons (trim-blanks line) Nil) next
 
 -- | Absorb continuation lines.
+#[diverges]
 continue-line: Bytes -> List Bytes -> Nat -> Result TextProtoError (Bytes, Nat)
 continue-line input parts at-offset =
   if at-offset < bytes-len input && (at input at-offset == 32 || at input at-offset == 9) then
@@ -321,6 +331,7 @@ read-mime-header input start =
   else header-lines input start mime-header
 
 -- | Accumulate fields until a blank line.
+#[diverges]
 header-lines: Bytes -> Nat -> MimeHeader -> Result TextProtoError (MimeHeader, Nat)
 header-lines input start header = case read-continued-line input start of
   Err error -> Err error
@@ -392,6 +403,7 @@ read-response input start expected = case read-line input start of
       else finish-response code (Cons (slice line 4 (bytes-len line)) Nil) next expected
 
 -- | Continue a multi-line response until its final line.
+#[diverges]
 response-lines: Bytes -> Nat -> Nat -> List Bytes -> Nat -> Result TextProtoError (Nat, Bytes, Nat)
 response-lines input start code parts expected = case read-line input start of
   Err error -> Err error
@@ -426,6 +438,7 @@ read-dot-bytes: Bytes -> Nat -> Result TextProtoError (Bytes, Nat)
 read-dot-bytes input start = dot-read input start ReadLineStart Nil
 
 -- | Run the decoder one byte at a time; emitted bytes accumulate most recent first.
+#[diverges]
 dot-read: Bytes -> Nat -> DotReadState -> List Nat -> Result TextProtoError (Bytes, Nat)
 dot-read input i state out =
   if i >= bytes-len input then Err (UnexpectedEnd i)
@@ -472,6 +485,7 @@ dot-encode: Bytes -> Bytes
 dot-encode body = pack (dot-close (dot-write body 0 WriteBegin Nil))
 
 -- | Run the encoder one byte at a time.
+#[diverges]
 dot-write: Bytes -> Nat -> DotWriteState -> List Nat -> (DotWriteState, List Nat)
 dot-write body i state out =
   if i >= bytes-len body then (state, out)

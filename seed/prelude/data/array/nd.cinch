@@ -424,14 +424,14 @@ dim-last-dim w = case w of
   DWEmpty -> 1
   DWAxis d rest -> case rest of
     DWEmpty -> d
-    DWAxis d2 rest2 -> dim-last-dim (DWAxis d2 rest2)
+    DWAxis _ _ -> dim-last-dim rest
 
 dim-init: forall (dims: List (Nat, Type)). DimWitness dims -> DimWitness (DimInit dims)
 dim-init w = case w of
   DWEmpty -> DWEmpty
   DWAxis d rest -> case rest of
     DWEmpty -> DWEmpty
-    DWAxis d2 rest2 -> DWAxis d (dim-init (DWAxis d2 rest2))
+    DWAxis _ _ -> DWAxis d (dim-init rest)
 
 dim-transpose2: forall (dims: List (Nat, Type)). DimWitness dims -> DimWitness (DimTranspose2 dims)
 dim-transpose2 w = case w of
@@ -733,12 +733,12 @@ shape-split-suffix-hw bw full = case bw of
     SWDim dh rest1 -> case rest1 of
       SWDim dw rest2 -> (dh, dw)
   SWDim _ brest -> case full of
-    SWDim _ frest -> shape-split-suffix-hw brest frest
+    SWDim _ frest -> shape-split-suffix-hw @{ h = h, w = w } brest frest
   SWNil -> case full of
     SWDim dh rest1 -> case rest1 of
       SWDim dw rest2 -> (dh, dw)
   SWCons _ brest -> case full of
-    SWCons _ frest -> shape-split-suffix-hw brest frest
+    SWCons _ frest -> shape-split-suffix-hw @{ h = h, w = w } brest frest
 
 -- Rank-polymorphic batched 2D stencil: works for 2D single image (`batch = Z`),
 -- 3D video (`batch = Dim f Z`), 4D multi-camera video (`batch = Dim c (Dim f Z)`), etc.
@@ -746,7 +746,7 @@ nd-stencil2d-batch-u8: forall batch (h: Nat) (w: Nat). ShapeWitness batch -> NDV
 nd-stencil2d-batch-u8 bw v weights denom policy steps =
   let p = nd-pack-u8 v
   in let frames = shape-size bw
-  in let hw = shape-split-suffix-hw bw (nd-shape p)
+  in let hw = shape-split-suffix-hw @{ h = h, w = w } bw (nd-shape p)
   in case hw of
     (dh, dw) -> case array-stencil2d-u8 (nd-data p) frames dh dw weights denom (edge-policy-code policy) steps of
       None -> None

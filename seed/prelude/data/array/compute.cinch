@@ -385,6 +385,7 @@ radix-pass-u32 xs shift =
       dest-idx = radix-compute-dests keys offsets 0 n zeros1
   in array-scatter-unique-u32 zeros2 dest-idx xs
 
+#[diverges]
 radix-compute-dests: Array U32 -> Array U32 -> Nat -> Nat -> Array U32 -> Array U32
 radix-compute-dests keys offsets i n out =
   if i >= n then out

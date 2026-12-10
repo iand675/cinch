@@ -70,6 +70,7 @@ ascii-lower s =
   bytes-text out
 
 -- | Lowercase ASCII bytes into a destination buffer.
+#[diverges]
 ascii-lower-loop: Bytes -> Bytes -> Nat -> Unit
 ascii-lower-loop src dst i =
   if i >= bytes-len src || i >= bytes-len dst then ()
@@ -88,12 +89,14 @@ trim-ows s =
   bytes-text (slice-range b start end)
 
 -- | Advance past leading SP and HTAB bytes.
+#[diverges]
 skip-ows: Bytes -> Nat -> Nat
 skip-ows b i =
   if i < bytes-len b && (bytes-get b i == 32 || bytes-get b i == 9) then skip-ows b (i + 1)
   else i
 
 -- | Retreat past trailing SP and HTAB bytes not before `start`.
+#[diverges]
 back-ows: Bytes -> Nat -> Nat -> Nat
 back-ows b end start =
   if end > start && (byte-at b (sat-sub end 1) == 32 || byte-at b (sat-sub end 1) == 9) then
@@ -105,6 +108,7 @@ split-on-byte: String -> Nat -> List String
 split-on-byte s sep = split-bytes-loop (string-to-bytes s) sep 0 0 Nil
 
 -- | Tail-recursive byte splitter.
+#[diverges]
 split-bytes-loop: Bytes -> Nat -> Nat -> Nat -> List String -> List String
 split-bytes-loop b sep start i acc =
   if i >= bytes-len b then reverse (Cons (bytes-text (slice-range b start i)) acc)
@@ -140,6 +144,7 @@ starts-with-text s pre =
   bytes-len sb >= pn && eq-i64 (bytes-compare (slice-range sb 0 pn) pb) 0
 
 -- | Find the first occurrence of byte `v` at or after index `i`.
+#[diverges]
 find-byte: Bytes -> Nat -> Nat -> Option Nat
 find-byte b v i =
   if i >= bytes-len b then None
@@ -147,6 +152,7 @@ find-byte b v i =
   else find-byte b v (i + 1)
 
 -- | Find the last occurrence of byte `v` strictly before `end`.
+#[diverges]
 find-last-byte: Bytes -> Nat -> Nat -> Option Nat
 find-last-byte b v end =
   if end == 0 then None
@@ -226,6 +232,7 @@ chunked-encode: Bytes -> Nat -> Bytes
 chunked-encode payload chunk-size = http-chunk-encode payload chunk-size
 
 -- | Find the index of the next `\r\n` sequence at or after `i`.
+#[diverges]
 find-crlf: Bytes -> Nat -> Option Nat
 find-crlf b i =
   let n = bytes-len b in
@@ -240,6 +247,7 @@ parse-hex-strict b =
   else parse-hex-strict-loop b 0 0
 
 -- | Tail-recursive strict hex accumulator.
+#[diverges]
 parse-hex-strict-loop: Bytes -> Nat -> Nat -> Option Nat
 parse-hex-strict-loop b i acc =
   if i >= bytes-len b then Some acc
@@ -263,6 +271,7 @@ chunked-decode: Bytes -> Result HttpProtoError Bytes
 chunked-decode input = chunked-decode-loop input 0 Nil
 
 -- | Tail-recursive strict chunk decoder.
+#[diverges]
 chunked-decode-loop: Bytes -> Nat -> List Bytes -> Result HttpProtoError Bytes
 chunked-decode-loop input pos acc =
   let n = bytes-len input in
@@ -287,6 +296,7 @@ chunked-decode-loop input pos acc =
           else Err (HttpProtoBadChunk "missing CRLF after chunk payload")
 
 -- | Consume optional CRLF-terminated trailer lines and final empty CRLF line after the zero chunk.
+#[diverges]
 decode-trailers-strict: Bytes -> Nat -> Bytes -> Result HttpProtoError Bytes
 decode-trailers-strict input pos body =
   let n = bytes-len input in

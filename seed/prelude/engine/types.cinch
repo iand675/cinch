@@ -683,7 +683,7 @@ with-engine-ops rx-ops clk-ops rng-ops action =
   with (rx = rx-ops) in
   with (clk = clk-ops) in
   with (rng = rng-ops) in
-    action ()
+    action
 
 engine-reactor-submit: forall (r: Region). (rx: ReactorOps r) => IoSqe -> [IO r, Mut r] IoError
 engine-reactor-submit sqe = rx.reactor-submit sqe

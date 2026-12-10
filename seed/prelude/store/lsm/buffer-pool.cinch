@@ -102,6 +102,7 @@ na-or a b = if a then na-true else b
 
 -- | Byte-wise tail zero-fill helper for `zero-dma`.
 #[no-alloc]
+#[diverges]
 zero-dma-tail: I64 -> U32 -> [MVar] Unit
 zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -111,6 +112,7 @@ zero-dma-tail dst rem =
 
 -- | Zero-fill `len` raw DMA bytes starting at `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 zero-dma: I64 -> U32 -> [MVar] Unit
 zero-dma dst len =
   if ge-u32 len 8 then
@@ -120,6 +122,7 @@ zero-dma dst len =
 
 -- | Byte-wise tail copy helper for `copy-dma`.
 #[no-alloc]
+#[diverges]
 copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -130,6 +133,7 @@ copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma dst src len =
   if ge-u32 len 8 then
@@ -380,6 +384,7 @@ ht-slot-ptr base slot = wrapping-add-i64 base (wrapping-shl-i64 (u32-to-i64 slot
 
 -- | Linear-probe lookup loop over an open-addressed hash table.
 #[no-alloc]
+#[diverges]
 ht-find-loop: I64 -> U32 -> U64 -> U32 -> U32 -> [MVar] U32
 ht-find-loop base mask key slot steps =
   if gt-u32 steps mask then s3fifo-invalid-idx
@@ -399,6 +404,7 @@ ht-lookup base mask key =
 
 -- | Linear-probe insertion loop over an open-addressed hash table.
 #[no-alloc]
+#[diverges]
 ht-put-loop: I64 -> U32 -> U64 -> U32 -> U32 -> U32 -> [MVar] Bool
 ht-put-loop base mask key val slot steps =
   if gt-u32 steps mask then na-false
@@ -421,6 +427,7 @@ ht-insert base mask key val =
 
 -- | Backward-shift deletion repair closing probe-chain hole without tombstones.
 #[no-alloc]
+#[diverges]
 ht-backshift: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 ht-backshift base mask hole cur =
   let p-cur = ht-slot-ptr base cur in
@@ -444,6 +451,7 @@ ht-backshift base mask hole cur =
 
 -- | Linear-probe deletion search loop invoking `ht-backshift` on match.
 #[no-alloc]
+#[diverges]
 ht-del-loop: I64 -> U32 -> U64 -> U32 -> U32 -> [MVar] U32
 ht-del-loop base mask key slot steps =
   if gt-u32 steps mask then s3fifo-invalid-idx
@@ -596,6 +604,7 @@ ghost-take pool-meta key =
 --     (either `S` shrank below `small-cap` via promotions or all frames in `S`
 --     are pinned).
 #[no-alloc]
+#[diverges]
 evict-from-small-loop: I64 -> U32 -> U32 -> Bool -> [MVar] U32
 evict-from-small-loop pool-meta cur rem-steps force-any =
   if na-or (eq-u32 cur s3fifo-invalid-idx) (eq-u32 rem-steps 0) then s3fifo-invalid-idx
@@ -630,6 +639,7 @@ evict-from-small-loop pool-meta cur rem-steps force-any =
 --   * Evicts the first unpinned frame with `freq == 0`, removing it from the
 --     resident hash table and returning its frame index.
 #[no-alloc]
+#[diverges]
 evict-from-main-loop: I64 -> U32 -> U32 -> [MVar] U32
 evict-from-main-loop pool-meta cur rem-steps =
   if na-or (eq-u32 cur s3fifo-invalid-idx) (eq-u32 rem-steps 0) then s3fifo-invalid-idx
@@ -689,6 +699,7 @@ s3fifo-evict-victim pool-meta =
 
 -- | Round `want` up to the next power of two starting from `cur`.
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 cur want =
   if ge-u32 cur want then cur
@@ -697,6 +708,7 @@ next-pow2-u32 cur want =
 
 -- | Populate the free-frame stack and zero-initialize all frame descriptors.
 #[no-alloc]
+#[diverges]
 init-free-stack: I64 -> U32 -> U32 -> [MVar] Unit
 init-free-stack pool-meta cap i =
   if ge-u32 i cap then ()
@@ -713,6 +725,7 @@ init-free-stack pool-meta cap i =
 
 -- | Initialize all open-addressed hash table slots to `s3fifo-invalid-idx`.
 #[no-alloc]
+#[diverges]
 init-ht-slots: I64 -> U32 -> U32 -> [MVar] Unit
 init-ht-slots base cap i =
   if ge-u32 i cap then ()
@@ -1261,6 +1274,7 @@ varint-u32-size v =
 
 -- | Accumulator loop computing LEB128 byte length of a `U64`.
 #[no-alloc]
+#[diverges]
 varint-u64-size-loop: U64 -> U32 -> U32
 varint-u64-size-loop v acc =
   if lt-u64 v 128 then wrapping-add-u32 acc 1
@@ -1274,6 +1288,7 @@ varint-u64-size v = varint-u64-size-loop v 0
 
 -- | Encode a `U32` as LEB128 at `base + off`, returning the next offset.
 #[no-alloc]
+#[diverges]
 write-varint-u32: I64 -> U32 -> U32 -> [MVar] U32
 write-varint-u32 base off v =
   if lt-u32 v 128 then
@@ -1286,6 +1301,7 @@ write-varint-u32 base off v =
 
 -- | Encode a `U64` as LEB128 at `base + off`, returning the next offset.
 #[no-alloc]
+#[diverges]
 write-varint-u64: I64 -> U32 -> U64 -> [MVar] U32
 write-varint-u64 base off v =
   if lt-u64 v 128 then
@@ -1298,6 +1314,7 @@ write-varint-u64 base off v =
 
 -- | Tail-recursive LEB128 `U32` decoder loop bounded by `limit`.
 #[no-alloc]
+#[diverges]
 read-varint-u32-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] VarintU32
 read-varint-u32-loop base off limit acc shift =
   if na-or (ge-u32 off limit) (gt-u32 shift 28) then VarintU32 0 off 0 0
@@ -1317,6 +1334,7 @@ read-varint-u32 base off limit = read-varint-u32-loop base off limit 0 0
 
 -- | Tail-recursive LEB128 `U64` decoder loop bounded by `limit`.
 #[no-alloc]
+#[diverges]
 read-varint-u64-loop: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] VarintU64
 read-varint-u64-loop base off limit acc shift =
   if na-or (ge-u32 off limit) (gt-u32 shift 63) then VarintU64 0 off 0
@@ -1336,6 +1354,7 @@ read-varint-u64 base off limit = read-varint-u64-loop base off limit 0 0
 
 -- | Compute the shared prefix length between raw byte slices `a[0..a-len)` and `b[0..b-len)`.
 #[no-alloc]
+#[diverges]
 shared-prefix-loop: I64 -> I64 -> U32 -> U32 -> [MVar] U32
 shared-prefix-loop a b i limit =
   if ge-u32 i limit then i
@@ -1348,6 +1367,7 @@ shared-prefix-loop a b i limit =
 -- | Lexicographically compare raw byte slices `a[0..a-len)` and `b[0..b-len)`,
 -- returning both `(-1 | 0 | 1)` and their common prefix length (`cl-lcp`).
 #[no-alloc]
+#[diverges]
 cmp-dma-lcp-loop: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] CmpLcp
 cmp-dma-lcp-loop a a-len b b-len i min-len =
   if ge-u32 i min-len then
@@ -1640,6 +1660,7 @@ entry-to-result blk e =
 -- | Binary-search restart points in `[lo, hi]` for the largest index `r`
 -- whose restart anchor key is `<= target`.
 #[no-alloc]
+#[diverges]
 bsearch-restarts: SstBlockReader -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
 bsearch-restarts r key-addr key-len lo hi =
   if ge-u32 lo hi then lo
@@ -1659,6 +1680,7 @@ bsearch-restarts r key-addr key-len lo hi =
 -- | Linearly scan at most 16 entries in `[off .. scan-end)` using zero-scratch
 -- LCP tracking (`prev-lcp`) against `(key-addr, key-len)`.
 #[no-alloc]
+#[diverges]
 scan-restart-bucket: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] SstLookupResult
 scan-restart-bucket blk off scan-end key-addr key-len prev-lcp steps =
   if na-or (ge-u32 off scan-end) (gt-u32 steps sst-restart-interval) then

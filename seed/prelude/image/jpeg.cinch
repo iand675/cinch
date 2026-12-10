@@ -178,6 +178,7 @@ ycbcr-to-raster m =
   out
 
 -- | Convert rows from y onwards.
+#[diverges]
 ycc-rows: YcbcrImage -> Bytes -> Nat -> Unit
 ycc-rows m out y = if y >= ycbcr-height m then ()
   else
@@ -188,6 +189,7 @@ ycc-rows m out y = if y >= ycbcr-height m then ()
 
 -- | Convert one row from pixel x (luma at yo + x, this row's chroma from co, output at o + 3x): whole groups of
 -- four through the kernel, the tail pixel by pixel.
+#[diverges]
 ycc-row: YcbcrImage -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 ycc-row m out yo co o x = if x >= ycbcr-width m then ()
   else
@@ -251,6 +253,7 @@ cmyk-to-raster m =
   out
 
 -- | Convert pixels i onwards.
+#[diverges]
 cmyk-pixels-from: Bytes -> Bytes -> Nat -> Nat -> Unit
 cmyk-pixels-from src out i n = if i >= n then ()
   else
@@ -452,6 +455,7 @@ fresh u =
   Decoder None 0 False 0 huff (bytes-new 1024) st None
 
 -- | Copy the zig-zag order to offset 960 of table slots i onwards.
+#[diverges]
 copy-orders: Bytes -> Bytes -> Nat -> Unit
 copy-orders huff order i = if i >= 8 then ()
   else
@@ -549,6 +553,7 @@ nat-at ns i = case nth i ns of
 -- ---------------------------------------------------------------------
 
 -- | The marker loop: find the next marker after pos and dispatch on it.
+#[diverges]
 markers: Bytes -> Goal -> Decoder -> Nat -> Result JpegError Stop
 markers input goal d pos = case find-marker input pos of
   Err e -> Err e
@@ -568,6 +573,7 @@ find-marker: Bytes -> Nat -> Result JpegError (Nat, Nat)
 find-marker input pos = if pos + 2 > bytes-len input then Err JpegTruncated else seek-ff input (at input pos) (pos + 1)
 
 -- | Shift bytes through a two-byte window until its first byte is 0xFF; i is the window's second byte.
+#[diverges]
 seek-ff: Bytes -> Nat -> Nat -> Result JpegError (Nat, Nat)
 seek-ff input a i =
   if i >= bytes-len input then Err JpegTruncated
@@ -577,6 +583,7 @@ seek-ff input a i =
   else seek-ff input (at input i) (i + 1)
 
 -- | Skip 0xFF fill bytes before a marker code.
+#[diverges]
 skip-fill: Bytes -> Nat -> Nat -> Result JpegError (Nat, Nat)
 skip-fill input m i =
   if not (m == 255) then Ok (m, i)
@@ -661,6 +668,7 @@ sof input goal d marker pos n = case d of
             WantImage -> markers input goal next (pos + n))
 
 -- | Component specifications i onwards (done holds the earlier ones, latest first).
+#[diverges]
 components: Bytes -> Nat -> Nat -> Nat -> List Comp -> Result JpegError (List Comp)
 components input pos count i done =
   if i >= count then Ok (reverse done)
@@ -705,6 +713,7 @@ sampling-check earlier count i h v hv =
   else Ok ()
 
 -- | Quantization tables, stored in natural order as 32-bit values (table t at 256 t).
+#[diverges]
 dqt: Bytes -> Decoder -> Nat -> Nat -> Result JpegError Unit
 dqt input d pos n =
   if n == 0 then Ok ()
@@ -732,6 +741,7 @@ dqt input d pos n =
 
 -- | Store table entries zig onwards at their natural positions; table t below 4 has byte entries, t + 4 names
 -- table t with big-endian 16-bit entries.
+#[diverges]
 quant-entries: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 quant-entries input quant st pos t zig = if zig >= 64 then ()
   else
@@ -743,6 +753,7 @@ quant-entries input quant st pos t zig = if zig >= 64 then ()
 -- lookup at 0 (value * 256 + length + 1 per entry, zero for longer codes), the values at 512, the sixteen
 -- code limits at 768 (zero when a length has none), the sixteen value-index offsets at 832, the code count at
 -- 896 and a copy of the zig-zag order at 960.
+#[diverges]
 dht: Bytes -> Decoder -> Nat -> Nat -> Result JpegError Unit
 dht input d pos n =
   if n == 0 then Ok ()
@@ -771,6 +782,7 @@ is-baseline frame = case frame of
   Some f -> (case f of Frame process w h comps -> process == 0)
 
 -- | The sum of the sixteen code counts from i onwards.
+#[diverges]
 count-codes: Bytes -> Nat -> Nat -> Nat -> Nat
 count-codes input pos i total = if i >= 16 then total else count-codes input pos (i + 1) (total + at input (pos + i))
 
@@ -784,6 +796,7 @@ build-table input huff base counts vals codes =
   set32 huff (base + 896) (word codes)
 
 -- | Zero n bytes at an offset.
+#[diverges]
 zero-range: Bytes -> Nat -> Nat -> Unit
 zero-range b o n = if n == 0 then ()
   else
@@ -792,6 +805,7 @@ zero-range b o n = if n == 0 then ()
 
 -- | Lookup entries for codes of length i + 1 (i below 8) onwards, with ix = 512 i + the next value index; code is
 -- the next code before this length's doubling. Prefix bases wrap to eight bits as the table index does.
+#[diverges]
 lut-levels: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 lut-levels huff base input counts ix code =
   let i = nat-div ix 512 in
@@ -804,6 +818,7 @@ lut-levels huff base input counts ix code =
     lut-levels huff base input counts (512 * (i + 1) + x + n) (c + n)
 
 -- | The n codes of length i + 1 starting at code, with values from index x.
+#[diverges]
 lut-codes: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
 lut-codes huff base i n code x = if n == 0 then ()
   else
@@ -814,6 +829,7 @@ lut-codes huff base i n code x = if n == 0 then ()
     lut-codes huff base i (minus n 1) (code + 1) (x + 1)
 
 -- | Fill reach entries from first with a value.
+#[diverges]
 lut-span: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
 lut-span huff base first value reach k = if k >= reach then ()
   else
@@ -830,6 +846,7 @@ min-limit v = if v > 65536 then 65536 else v
 -- length and c its first code. A length's limit is one past its largest code, left-justified to sixteen bits
 -- and capped at 2^16, so a window's leading i + 1 bits are at most the largest code exactly when the window is
 -- below the limit; a length without codes has limit zero.
+#[diverges]
 code-ranges: Bytes -> Nat -> Bytes -> Nat -> Nat -> Nat -> Unit
 code-ranges huff base input counts ii c =
   let i = nat-div ii 512 in
@@ -880,6 +897,7 @@ sos input d pos n = case d of
 
 -- | Scan component selectors i onwards (np = 4 * count + process, it = 1024 i + the running total of their
 -- sampling-factor products): (component index, DC table, AC table), latest first, and the total.
+#[diverges]
 scan-selectors: Bytes -> Nat -> List Comp -> Nat -> Nat -> List (Nat, Nat, Nat) -> Result JpegError (List (Nat, Nat, Nat), Nat)
 scan-selectors input pos comps np it done =
   let ns = nat-div np 4 in
@@ -1113,6 +1131,7 @@ make-parts comps planes strides coeffs sel = case sel of
       Cons (Part k (comp-h c) (comp-v c) td (4 + ta) (comp-tq c) (buffer-at planes p) (nat-at strides p) (buffer-at coeffs k)) (make-parts comps planes strides coeffs rest))
 
 -- | MCUs from mcu onwards at bit position p, handling restart markers.
+#[diverges]
 mcus: Bytes -> Ctx -> List Part -> Seg -> Nat -> Nat -> Result JpegError Nat
 mcus input ctx parts seg mcu p =
   let total = ctx-mxx ctx * ctx-myy ctx in
@@ -1159,6 +1178,7 @@ find-rst: Bytes -> Nat -> Nat -> Result JpegError Nat
 find-rst input e expected = if e + 2 > bytes-len input then Err JpegTruncated else rst-window input (at input e) (at input (e + 1)) (e + 2) expected
 
 -- | The restart search over a two-byte window; i is the next unread byte.
+#[diverges]
 rst-window: Bytes -> Nat -> Nat -> Nat -> Nat -> Result JpegError Nat
 rst-window input t0 t1 i expected =
   if t0 == 255 && t1 == expected then Ok i
@@ -1177,6 +1197,7 @@ destuff input pos = case seg-extent input pos 0 of
 
 -- | Where the segment from i ends (the first 0xFF not followed by zero, or the input length) and how many
 -- stuffed zeros it holds; whole sixteen-byte windows without 0xFF are skipped at once.
+#[diverges]
 seg-extent: Bytes -> Nat -> Nat -> (Nat, Nat)
 seg-extent input i stuffed =
   if i >= bytes-len input then (bytes-len input, stuffed)
@@ -1191,6 +1212,7 @@ ff-at: Bytes -> Nat -> Nat -> (Nat, Nat)
 ff-at input j stuffed = if j + 1 < bytes-len input && at input (j + 1) == 0 then seg-extent input (j + 2) (stuffed + 1) else (j, stuffed)
 
 -- | Copy the segment's bytes from i (below end) to o, dropping the zero after each 0xFF.
+#[diverges]
 copy-runs: Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 copy-runs input out i end o = if i >= end then ()
   else
@@ -1203,6 +1225,7 @@ copy-runs input out i end o = if i >= end then ()
       copy-runs input out (j + 2) end (o + n + 1)
 
 -- | The first 0xFF in [i, end), or end.
+#[diverges]
 next-ff: Bytes -> Nat -> Nat -> Nat
 next-ff input i end =
   if i >= end then end
@@ -1222,6 +1245,7 @@ mcu-parts ctx parts seg mcu p = case parts of
 
 -- | Blocks j onwards of one component in an MCU. A one-component scan walks the component's blocks in raster
 -- order, skipping those wholly outside the image.
+#[diverges]
 part-blocks: Ctx -> Part -> Seg -> Nat -> Nat -> Nat -> Nat
 part-blocks ctx part seg mcu j p = case part of
   Part k h v dc ac tq plane stride coeffs ->
@@ -1387,6 +1411,7 @@ dc-step ctx part seg cb base p = case part of
 -- it places a coefficient, skips, ends the band with an end-of-band run, or finds the band finished. The control
 -- word holds the decoder fields with the segment's bit count above bit 17. Returns the bit position (with the
 -- run times 2^40 above it after an end-of-band code), -1 for short data, or -2 - p when no code matches at p.
+#[diverges]
 ac-run: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 ac-run buf huff tab-off cb base ctl p =
   let r = ac-decode huff tab-off buf p ctl in
@@ -1454,6 +1479,7 @@ refine-failure buf r slot =
 -- coefficient of plus or minus one step; correction bits for already significant coefficients are interleaved.
 -- The mode carries the band, slot, index, zero count and block offset; av is the segment's bit count. Returns
 -- the bit position (with an end-of-band run times 2^40 above it) or a failure as refine-failure reads it.
+#[diverges]
 refine-loop: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
 refine-loop buf huff cb mode av p =
   let ze = bit-and-i64 (wrapping-shr-i64 mode (word 6)) 63 in
@@ -1500,6 +1526,7 @@ refine-loop buf huff cb mode av p =
 -- | Walk coefficients from the mode's zig-zag index, reading a correction bit for each nonzero one and stopping
 -- at the zero after the mode's zero count has been passed (1000 walks to the band's end). Returns 128 * position
 -- + index, or -1 for short data.
+#[diverges]
 nonzeroes: Bytes -> Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
 nonzeroes buf huff cb mode av p =
   let zig = bit-and-i64 (wrapping-shr-i64 mode (word 16)) 127 in
@@ -1574,6 +1601,7 @@ finish d = case d of
               else Ok (JpegCmyk (cmyk-planes comps planes strides w h))
 
 -- | Reconstruct every block covering the image of components i onwards that have coefficients.
+#[diverges]
 rebuild-all: Bytes -> Frame -> Store -> Nat -> Unit
 rebuild-all quant f s i = case f of
   Frame process w h comps -> case s of
@@ -1591,6 +1619,7 @@ rebuild-all quant f s i = case f of
 
 -- | Block rows by onwards while they start inside the image (wh = 65536 width + height, steps = 256 * pixels
 -- per block across + pixels per block down).
+#[diverges]
 rebuild-rows: Bytes -> Part -> Nat -> Nat -> Nat -> Nat -> Unit
 rebuild-rows quant part mxx wh steps by =
   if by * nat-rem steps 256 >= nat-rem wh 65536 then ()
@@ -1599,6 +1628,7 @@ rebuild-rows quant part mxx wh steps by =
     rebuild-rows quant part mxx wh steps (by + 1)
 
 -- | Blocks bx onwards of one block row (ws = 256 width + pixels per block across).
+#[diverges]
 rebuild-cols: Bytes -> Part -> Nat -> Nat -> Nat -> Nat -> Unit
 rebuild-cols quant part mxx ws by bx =
   if bx * nat-rem ws 256 >= nat-div ws 256 then ()
@@ -1615,6 +1645,7 @@ gray-raster plane stride w h =
   out
 
 -- | Copy rows y onwards of width bytes between strides.
+#[diverges]
 copy-rows: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 copy-rows out plane w stride y h = if y >= h then ()
   else
@@ -1630,6 +1661,7 @@ rgb-raster m =
   out
 
 -- | Pixels i onwards of an RGB-coded image.
+#[diverges]
 rgb-pixels: YcbcrImage -> Bytes -> Nat -> Nat -> Unit
 rgb-pixels m out i n = if i >= n then ()
   else
@@ -1651,6 +1683,7 @@ ycck-image m k kstride =
   CmykImage w (ycbcr-height m) out
 
 -- | Pixels i onwards of a YCCK image.
+#[diverges]
 ycck-pixels: Bytes -> Bytes -> Nat -> Nat -> Bytes -> Nat -> Unit
 ycck-pixels rgb k kstride w out i = if 4 * i >= bytes-len out then ()
   else
@@ -1672,6 +1705,7 @@ cmyk-planes comps planes strides w h =
   CmykImage w h out
 
 -- | Channel t of pixels i onwards (ti = 4 i + t).
+#[diverges]
 cmyk-channel: List Comp -> List Bytes -> List Nat -> Nat -> Bytes -> Nat -> Unit
 cmyk-channel comps planes strides w out ti = if ti >= bytes-len out then ()
   else
@@ -1737,6 +1771,7 @@ gray-plane r =
 
 -- | Padded rows y onwards of a gray plane: each source row copied and its last pixel repeated, then the last
 -- row repeated.
+#[diverges]
 gray-rows: Raster -> Bytes -> Nat -> Nat -> Nat -> Unit
 gray-rows r plane pw ph y = if y >= ph then ()
   else
@@ -1753,6 +1788,7 @@ min-nat: Nat -> Nat -> Nat
 min-nat a b = if a <= b then a else b
 
 -- | Store a byte n times from an offset.
+#[diverges]
 repeat-byte: Bytes -> Nat -> Nat -> Nat -> Unit
 repeat-byte b o n v = if n == 0 then ()
   else
@@ -1775,6 +1811,7 @@ colour-planes r =
   Planes pw [y, cb, cr]
 
 -- | Converted rows y onwards of the source, each padded to the plane width.
+#[diverges]
 colour-rows: Raster -> Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Unit
 colour-rows r row y cb cr sy = if sy >= raster-height r then ()
   else
@@ -1808,6 +1845,7 @@ stage-row r row sy rgba =
       repeat-pixel row (3 * w) 3 4 (minus w 1)
 
 -- | Copy pixel last (of size bytes) n times from offset o.
+#[diverges]
 repeat-pixel: Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 repeat-pixel row o size n last = if n == 0 then ()
   else
@@ -1815,6 +1853,7 @@ repeat-pixel row o size n last = if n == 0 then ()
     repeat-pixel row (o + size) size (minus n 1) last
 
 -- | Premultiplied 8-bit RGB of pixels x onwards of a row (the high bytes of sixteen-bit premultiplied colour).
+#[diverges]
 premultiplied-row: Raster -> Bytes -> Nat -> Nat -> Unit
 premultiplied-row r row sy x = if x >= raster-width r then ()
   else
@@ -1839,6 +1878,7 @@ premultiply-pixel row x pixel = case pixel of
 
 -- | Convert groups of four staged pixels into the planes: ro = 2 * row offset + 1 for RGBA staging (0 for RGB),
 -- xw = 65536 x + w for the group at x (below w).
+#[diverges]
 convert-groups: Bytes -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 convert-groups row y cb cr ro xw =
   let x = nat-div xw 65536 in
@@ -1863,6 +1903,7 @@ repeat-rows: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 repeat-rows y cb cr pw h ph = if h == 0 then () else repeat-from y cb cr pw (65536 * minus h 1 + ph) h
 
 -- | Copy row src into rows i onwards below ph (sp = 65536 src + ph).
+#[diverges]
 repeat-from: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> Unit
 repeat-from y cb cr pw sp i = if i >= nat-rem sp 65536 then ()
   else
@@ -1890,6 +1931,7 @@ ycbcr-planes m =
   Planes pw [y, cb, cr]
 
 -- | Source rows sy onwards, each padded to the plane width.
+#[diverges]
 ycbcr-rows: YcbcrImage -> Bytes -> Bytes -> Bytes -> Nat -> Nat -> Unit
 ycbcr-rows m y cb cr pw sy = if sy >= ycbcr-height m then ()
   else
@@ -1908,6 +1950,7 @@ ycbcr-rows m y cb cr pw sy = if sy >= ycbcr-height m then ()
 
 -- | Chroma samples from offset co onwards, each repeated over the xd pixels it covers, from pixel x below w
 -- (wx = 8 w + xd).
+#[diverges]
 spread: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 spread plane src o co wx x =
   let w = nat-div wx 8 in
@@ -1930,6 +1973,7 @@ quant-tables quality =
   out
 
 -- | Entries i onwards: (x * scale + 50) / 100 clamped to 1..255.
+#[diverges]
 scale-quant: Bytes -> Bytes -> Nat -> Nat -> Unit
 scale-quant base out s i = if i >= 128 then ()
   else
@@ -1981,6 +2025,7 @@ code-tables specs =
   out
 
 -- | Codes of length i + 1 onwards: code is the next code and k the next value index.
+#[diverges]
 assign-codes: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 assign-codes sheet out base i code k = if i >= 16 then ()
   else
@@ -1989,6 +2034,7 @@ assign-codes sheet out base i code k = if i >= 16 then ()
     assign-codes sheet out base (i + 1) (2 * (code + n)) (k + n)
 
 -- | n consecutive codes of one length (ln = 256 length + n).
+#[diverges]
 assign-run: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 assign-run sheet out base ln code k = if nat-rem ln 256 == 0 then ()
   else
@@ -2083,6 +2129,7 @@ entropy quant codes w h gray planes =
       bytes-concat (reverse (Cons (part-of chunk 0 (state-pos last)) chunks))
 
 -- | Divisor lanes for table t = i / 64 and natural position i % 64 onwards.
+#[diverges]
 fill-divisors: Bytes -> Bytes -> Bytes -> Nat -> Unit
 fill-divisors quant order out i = if i >= 128 then ()
   else
@@ -2116,6 +2163,7 @@ emit-packed out st packed =
   drain out (wrapping-shr-i64 st (word 16)) v total
 
 -- | Write the complete bytes of v's total bits from pos, a zero after each 0xFF, keeping the rest pending.
+#[diverges]
 drain: Bytes -> I64 -> I64 -> I64 -> I64
 drain out pos v total =
   if lt-i64 total 8 then state-of pos total v
@@ -2130,6 +2178,7 @@ drain out pos v total =
     else drain out (wrapping-add-i64 pos 1) low rest
 
 -- | MCU rows my onwards: each row is written into the chunk, copied out exactly, and the bit state carried on.
+#[diverges]
 mcu-rows: Enc -> Planes -> Nat -> I64 -> List Bytes -> (I64, List Bytes)
 mcu-rows enc planes my st chunks = case enc of
   Enc divisors codes coef dc chunk shape ->
@@ -2139,6 +2188,7 @@ mcu-rows enc planes my st chunks = case enc of
       mcu-rows enc planes (my + 1) after (Cons (part-of chunk 0 (state-pos after)) chunks)
 
 -- | MCUs mx onwards of one row.
+#[diverges]
 mcu-row: Enc -> Planes -> Nat -> Nat -> I64 -> I64
 mcu-row enc planes my mx st = case enc of
   Enc divisors codes coef dc chunk shape ->
@@ -2221,6 +2271,7 @@ encode-block enc out t c st = case enc of
 -- | The remaining nonzero AC positions (a mask in zig-zag order) after position z of the scratch block:
 -- sixteen-zero codes for long runs, the run and value code of each coefficient, and an end-of-block code
 -- unless position 63 was coded.
+#[diverges]
 ac-bits: Bytes -> Bytes -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64
 ac-bits out codes tab-off coef mask z st =
   if eq-i64 mask 0 then (if lt-i64 z 63 then emit-packed out st (rle-bits codes tab-off 0 0) else st)
@@ -2232,6 +2283,7 @@ ac-bits out codes tab-off coef mask z st =
     ac-bits out codes tab-off coef (bit-and-i64 mask (wrapping-sub-i64 mask 1)) next s2
 
 -- | A sixteen-zero code for each whole sixteen in a run.
+#[diverges]
 zero-runs: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64
 zero-runs out codes tab-off run st = if lt-i64 run 16 then st else zero-runs out codes tab-off (wrapping-sub-i64 run 16) (emit-packed out st (rle-bits codes tab-off 15 0))
 

@@ -85,6 +85,7 @@ count-forward bs at byte total =
   else count-tail bs at byte total
 
 -- | Count only available scalar-fringe bytes without reading past the buffer end.
+#[diverges]
 count-tail: Bytes -> I64 -> U8 -> I64 -> I64
 count-tail bs at byte total =
   if 0 <= at && at < bytes-len-i64 bs then

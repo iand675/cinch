@@ -144,6 +144,7 @@ concat-attrs a b = case a of
   Cons x rest -> Cons x (concat-attrs rest b)
 
 -- | Emit one `SlogRecord` through `sh`, returning its result and advanced handler.
+#[diverges]
 slog-handler-handle: forall r. SlogHandler r -> SlogRecord -> [IO r] (Result StreamError Unit, SlogHandler r)
 slog-handler-handle sh rec =
   if not (slog-handler-enabled sh (slog-record-level rec)) then (Ok (), sh)
@@ -159,6 +160,7 @@ slog-handler-handle sh rec =
     MultiHandler hs -> handle-multi (handler-chain-to-list hs) rec Nil
 
 -- | Forward a record to every child handler in a `MultiHandler`, returning the first error if any.
+#[diverges]
 handle-multi: forall r. List (SlogHandler r) -> SlogRecord -> List (SlogHandler r) -> [IO r] (Result StreamError Unit, SlogHandler r)
 handle-multi hs rec acc = case hs of
   Nil -> (Ok (), MultiHandler (handler-chain-from-list (reverse acc)))

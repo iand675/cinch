@@ -49,6 +49,7 @@ fnv64a-update previous b = fnv64a-loop b 0 previous
 -- | Fold each byte in input order using 32-bit FNV-1 multiply-then-xor arithmetic.
 -- Note: Text.Fnv is in COMPILER_PRELUDE and compiled by the pinned stage0 seed,
 -- which predates the shared Wrapping* instances in Data.Machine/Data.Wide.
+#[diverges]
 fnv32-loop: Bytes -> I64 -> U32 -> U32
 fnv32-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then
@@ -57,6 +58,7 @@ fnv32-loop b i acc =
   else acc
 
 -- | Fold each byte in input order using 32-bit FNV-1a xor-then-multiply arithmetic.
+#[diverges]
 fnv32a-loop: Bytes -> I64 -> U32 -> U32
 fnv32a-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then
@@ -65,6 +67,7 @@ fnv32a-loop b i acc =
   else acc
 
 -- | Fold each byte in input order using 64-bit FNV-1 multiply-then-xor arithmetic.
+#[diverges]
 fnv64-loop: Bytes -> I64 -> U64 -> U64
 fnv64-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then
@@ -73,6 +76,7 @@ fnv64-loop b i acc =
   else acc
 
 -- | Fold each byte in input order using 64-bit FNV-1a xor-then-multiply arithmetic.
+#[diverges]
 fnv64a-loop: Bytes -> I64 -> U64 -> U64
 fnv64a-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then
@@ -111,6 +115,7 @@ fnv128a-update: (U64, U64) -> Bytes -> (U64, U64)
 fnv128a-update previous b = case previous of (high, low) -> unpack-u128 (fnv128a-loop b 0 (pack-u128 high low))
 
 -- | Fold each byte in input order using 128-bit FNV-1 multiply-then-xor arithmetic.
+#[diverges]
 fnv128-loop: Bytes -> I64 -> U128 -> U128
 fnv128-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then
@@ -120,6 +125,7 @@ fnv128-loop b i acc =
   else acc
 
 -- | Fold each byte in input order using 128-bit FNV-1a xor-then-multiply arithmetic.
+#[diverges]
 fnv128a-loop: Bytes -> I64 -> U128 -> U128
 fnv128a-loop b i acc =
   if 0 <= i && i < bytes-len-i64 b then

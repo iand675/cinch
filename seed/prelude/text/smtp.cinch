@@ -191,6 +191,7 @@ smtp-validate-line: String -> Result SmtpError Unit
 smtp-validate-line s = if has-break (string-to-bytes s) 0 then Err SmtpBadLine else Ok ()
 
 -- | Whether bytes from i hold CR or LF.
+#[diverges]
 has-break: Bytes -> Nat -> Bool
 has-break b i = if i >= bytes-len b then False else at b i == 13 || at b i == 10 || has-break b (i + 1)
 
@@ -200,6 +201,7 @@ smtp-extensions: String -> List (String, String)
 smtp-extensions message = extension-lines (drop-first (split-lines (string-to-bytes message) 0 0 Nil)) Nil
 
 -- | The lines of a message (split at newlines), in order.
+#[diverges]
 split-lines: Bytes -> Nat -> Nat -> List String -> List String
 split-lines b start i acc =
   if i >= bytes-len b then reverse (Cons (text-of (slice b start (minus i start))) acc)
@@ -227,6 +229,7 @@ cut-space line =
     None -> (line, "")
 
 -- | The first space from i.
+#[diverges]
 first-space: Bytes -> Nat -> Option Nat
 first-space b i = if i >= bytes-len b then None else if at b i == 32 then Some i else first-space b (i + 1)
 
@@ -248,6 +251,7 @@ upper s =
   text-of out
 
 -- | Upper-case bytes from i.
+#[diverges]
 upper-from: Bytes -> Bytes -> Nat -> Unit
 upper-from b out i = if i >= bytes-len b || i >= bytes-len out then ()
   else
@@ -263,6 +267,7 @@ smtp-auth-mechanisms exts = case smtp-extension-lookup exts "AUTH" of
   None -> Nil
 
 -- | Space-separated words (empty words kept), in order.
+#[diverges]
 split-spaces: Bytes -> Nat -> Nat -> List String -> List String
 split-spaces b start i acc =
   if i >= bytes-len b then reverse (Cons (text-of (slice b start (minus i start))) acc)
@@ -289,6 +294,7 @@ smtp-dot-encode body =
   slice out 0 n
 
 -- | Encode bytes from i, writing at o in a state; returns the length written.
+#[diverges]
 dot-from: Bytes -> Bytes -> Nat -> Nat -> DotState -> Nat
 dot-from body out i o state =
   if i >= bytes-len body then dot-close out o state
@@ -385,6 +391,7 @@ pad key c =
   out
 
 -- | Pad bytes from i.
+#[diverges]
 pad-from: Bytes -> Nat -> Bytes -> Nat -> Unit
 pad-from key c out i = if i >= 64 then ()
   else

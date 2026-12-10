@@ -37,6 +37,7 @@ finish-path out used dot = if used <= bytes-len out then
   url-slice marked start n else bytes-new 0
 
 -- | Resolve dot segments into a checked buffer, optionally collapsing empty components for joining.
+#[diverges]
 normalize-from: Bytes -> Nat -> Bytes -> Nat -> Bool -> Bool -> Bytes
 normalize-from input start out used first clean =
   let end = url-find-byte input start (bytes-len input) 47 in

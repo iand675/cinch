@@ -252,6 +252,7 @@ sub-raster-to-raster sr = case sr of
           None -> raster-new fmt 0 0
 
 -- | Copy each row of a sub-raster into tightly packed storage.
+#[diverges]
 copy-sub-rows: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Unit
 copy-sub-rows out src dst-stride src-stride x-byte-off y0 row h =
   if row >= h then ()
@@ -273,6 +274,7 @@ alpha8-from-raster r =
     None -> raster-new Gray8 0 0
 
 -- | Fill 8-bit alpha bytes for every pixel.
+#[diverges]
 fill-alpha8: Raster -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 fill-alpha8 r out x y w h =
   if y >= h then ()
@@ -295,6 +297,7 @@ alpha16-from-raster r =
     None -> raster-new Gray16 0 0
 
 -- | Fill big-endian 16-bit alpha bytes for every pixel.
+#[diverges]
 fill-alpha16: Raster -> Bytes -> Nat -> Nat -> Nat -> Nat -> Unit
 fill-alpha16 r out x y w h =
   if y >= h then ()

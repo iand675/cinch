@@ -155,6 +155,7 @@ write-failure: forall r. BufferedWriter r -> U64 -> BufferError -> (WriteEvent, 
 write-failure writer count failure = (WriteEvent (u64-to-i64-clamped count) (Some failure), fail-writer writer failure)
 
 -- | Process a caller span with direct large writes only for the raw-byte path.
+#[diverges]
 write-from: forall r. BufferedWriter r -> Bytes -> U64 -> U64 -> Bool -> [IO r] (WriteEvent, BufferedWriter r)
 write-from writer input at done direct = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
@@ -203,6 +204,7 @@ buffered-write-text: forall r. BufferedWriter r -> String -> [IO r] (WriteEvent,
 buffered-write-text writer input = buffered-write-text-bytes writer (string-to-bytes input)
 
 -- | Buffer one byte, flushing a full buffer first; a preceding sticky error accepts no byte.
+#[diverges]
 buffered-write-byte: forall r. BufferedWriter r -> U8 -> [IO r] (Option BufferError, BufferedWriter r)
 buffered-write-byte writer value = case writer of
   BufferedOutput capacity pieces used sink error -> case error of
@@ -271,12 +273,13 @@ buffered-write-space: forall r. BufferedWriter r -> BufferSpace -> [IO r] (Write
 buffered-write-space writer space = buffered-write writer (buffer-space-bytes space)
 
 -- | Forward a buffered writer as a raw sink with both direct-read and arbitrary-byte text-write capabilities.
+#[diverges]
 buffered-writer-as-sink: forall r. BufferedWriter r -> BufferSink r
 buffered-writer-as-sink writer = let plain = buffer-sink (\input -> case buffered-write writer input of
   (event, next) -> (event, buffered-writer-as-sink next)) in
   let transfer = buffer-sink-with-transfer plain (\read -> writer-transfer writer read) in
   let text = buffer-sink-with-text transfer (\input -> writer-text-step writer input) in
-  buffer-sink-with-flush text (\unit -> writer-flush-step writer)
+  buffer-sink-with-flush text (writer-flush-step writer)
 
 -- | Preserve fixed-buffer text semantics and both optional capabilities when an outer writer delegates a text operation.
 writer-text-step: forall r. BufferedWriter r -> Bytes -> [IO r] (WriteEvent, BufferSink r)
@@ -284,6 +287,7 @@ writer-text-step writer input = case buffered-write-text-bytes writer input of
   (event, next) -> (event, buffered-writer-as-sink next)
 
 -- | Wrap an effectful read operation supplied by a transfer without hiding its continuation cell.
+#[diverges]
 callback-source: forall r. (U64 -> [IO r] ReadEvent) -> BufferSource r
 callback-source read = buffer-source (\wanted -> let event = read wanted in (event, callback-source read))
 
@@ -329,6 +333,7 @@ read-from-step writer source total = let available = buffered-writer-available w
           None -> (TransferEvent total (Some (BufferInvalidReadCount available actual (bytes-len-u64 payload))), writer, next-source)
 
 -- | Delegate to an underlying direct-read sink only with an empty buffer; otherwise fill and flush in order.
+#[diverges]
 read-from-loop: forall r. BufferedWriter r -> BufferSource r -> I64 -> [IO r] (TransferEvent, BufferedWriter r, BufferSource r)
 read-from-loop writer source total = if eq-u64 (buffered-writer-available writer) 0 then
   case buffered-flush writer of

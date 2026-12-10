@@ -495,6 +495,7 @@ data Tail
 -- At `p`: the end of the input, or a `[`. `zone` is the zone
 -- annotation read so far and `critical` its flag; `keys` counts the
 -- `key=value` annotations read and `acc` holds them, newest first.
+#[diverges]
 st-annotations: IsoMode -> Bytes -> I64 -> Option ZoneAnnotation -> Bool -> I64 -> List Rfc9557Annotation -> Result Rfc9557Error Tail
 st-annotations mode b p zone critical keys acc =
   let c = scan-byte-at b p in
@@ -515,6 +516,7 @@ st-annotations mode b p zone critical keys acc =
   else Err (Rfc9557TrailingInput p)
 
 -- A zone annotation `[q .. e)` whose `[` is at `p`.
+#[diverges]
 st-zone: IsoMode -> Bytes -> I64 -> I64 -> I64 -> Bool -> Option ZoneAnnotation -> Bool -> I64 -> List Rfc9557Annotation -> Result Rfc9557Error Tail
 st-zone mode b p q e flagged zone critical keys acc = case zone of
   Some _ -> Err (Rfc9557DuplicateZoneAnnotation p)
@@ -575,6 +577,7 @@ reverse-onto xs acc = case xs of
   Cons x rest -> reverse-onto rest (Cons x acc)
 
 -- The first position in `[i .. limit)` holding `v`, or -1.
+#[diverges]
 find-byte: Bytes -> I64 -> I64 -> I64 -> I64
 find-byte b i v limit =
   if i >= limit then -1
@@ -606,6 +609,7 @@ zone-part-start b i e =
     else zone-part-rest b (plus i 1) e
   else False
 
+#[diverges]
 zone-part-rest: Bytes -> I64 -> I64 -> Bool
 zone-part-rest b i e =
   let c = scan-byte-at b i in
@@ -629,6 +633,7 @@ key-ok b q e =
   else if (c >= 97 && c <= 122) || c == 95 then key-rest b (plus q 1) e
   else False
 
+#[diverges]
 key-rest: Bytes -> I64 -> I64 -> Bool
 key-rest b i e =
   let c = scan-byte-at b i in
@@ -644,6 +649,7 @@ value-ok b i e =
   else if is-alpha c || is-digit c then value-rest b (plus i 1) e
   else False
 
+#[diverges]
 value-rest: Bytes -> I64 -> I64 -> Bool
 value-rest b i e =
   let c = scan-byte-at b i in
@@ -663,6 +669,7 @@ range-is-lower: Bytes -> I64 -> I64 -> Bytes -> Bool
 range-is-lower b i e w =
   if minus e i /= scan-length w then False else same-lower b i w 0 (scan-length w)
 
+#[diverges]
 same-lower: Bytes -> I64 -> Bytes -> I64 -> I64 -> Bool
 same-lower b i w k n =
   if k >= n then True

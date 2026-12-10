@@ -53,6 +53,7 @@ extra-byte: U8 -> U64
 extra-byte byte = if eq-u8 byte 38 || eq-u8 byte 39 || eq-u8 byte 34 then 4 else if eq-u8 byte 60 || eq-u8 byte 62 then 3 else 0
 
 -- | Count expansion across remaining scalar bytes after complete sixteen-byte blocks.
+#[diverges]
 count-extra-tail: Bytes -> I64 -> U64 -> U64
 count-extra-tail input i total =
   if 0 <= i && i < bytes-len-i64 input then
@@ -60,6 +61,7 @@ count-extra-tail input i total =
   else total
 
 -- | Count expansion with exact sixteen-byte SIMD loads and bounded machine counters.
+#[diverges]
 count-extra: Bytes -> I64 -> U64 -> U64
 count-extra input i total =
   let n = bytes-len-i64 input in
@@ -88,6 +90,7 @@ html-escaped-length input =
   else n + count-extra-natural input 0 0
 
 -- | Find an HTML-escaped byte in an exact scalar fringe.
+#[diverges]
 find-fringe-escape: Bytes -> I64 -> I64
 find-fringe-escape input i =
   if 0 <= i && i < bytes-len-i64 input then
@@ -97,6 +100,7 @@ find-fringe-escape input i =
   else bytes-len-i64 input
 
 -- | Skip complete ordinary spans in 16-byte SIMD and stop at the next HTML-escaped byte or end.
+#[diverges]
 find-special-escape: Bytes -> I64 -> I64
 find-special-escape input i =
   let n = bytes-len-i64 input in
@@ -113,6 +117,7 @@ find-special-escape input i =
   else find-fringe-escape input i
 
 -- | Find an ampersand in an exact scalar fringe.
+#[diverges]
 find-fringe-amp: Bytes -> I64 -> I64
 find-fringe-amp input i =
   if 0 <= i && i < bytes-len-i64 input then
@@ -121,6 +126,7 @@ find-fringe-amp input i =
   else bytes-len-i64 input
 
 -- | Skip complete non-ampersand spans in 16-byte SIMD and stop at the next ampersand or end.
+#[diverges]
 find-special-amp: Bytes -> I64 -> I64
 find-special-amp input i =
   let n = bytes-len-i64 input in
@@ -184,6 +190,7 @@ escape-span byte =
   else 0
 
 -- | Copy ordinary runs once and emit only the five exact escape spellings between them.
+#[diverges]
 escape-from: Bytes -> Nat -> Bytes -> Nat -> Bytes -> Unit
 escape-from input start out oi table =
   let stop = next-special input start 0 in
@@ -230,6 +237,7 @@ entity-byte byte =
   lt-u8 (wrapping-sub-u8 folded 97) 26 || lt-u8 (wrapping-sub-u8 byte 48) 10
 
 -- | Scan a bounded name with exact checked byte loads and machine counters, stopping at one semicolon.
+#[diverges]
 scan-name: Bytes -> I64 -> U64 -> U64 -> U64
 scan-name input i limit count =
   if eq-u64 limit 0 then count
@@ -246,6 +254,7 @@ named-end input start = if start <= bytes-len input then
   else bytes-len input
 
 -- | Pack fewer than eight checked name bytes without reading beyond the source.
+#[diverges]
 name-fringe: Bytes -> I64 -> U64 -> U64 -> U32 -> U64
 name-fringe input i n word shift =
   if ne-u64 n 0 && 0 <= i && i < bytes-len-i64 input then
@@ -442,6 +451,7 @@ html-reference-bytes word = if eq-u64 word 0 then bytes-new 0 else
   replacement
 
 -- | Decode one reference between bulk copies of ordinary source spans.
+#[diverges]
 unescape-from: Bytes -> Nat -> Bytes -> Nat -> Nat
 unescape-from input start out oi =
   let stop = next-special input start 1 in

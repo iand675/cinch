@@ -110,6 +110,7 @@ forward-tail input at end mode =
   else end
 
 -- | Seek a slash using complete sixteen-byte SIMD blocks and fixed-width counters.
+#[diverges]
 seek-forward: Bytes -> I64 -> I64 -> I64
 seek-forward input at end =
   let n = bytes-len-i64 input in
@@ -128,6 +129,7 @@ seek-forward input at end =
   else forward-tail input at limit 0
 
 -- | Skip complete sixteen-byte slash blocks before the first non-slash byte.
+#[diverges]
 skip-forward: Bytes -> I64 -> I64 -> I64
 skip-forward input at end =
   let n = bytes-len-i64 input in
@@ -146,6 +148,7 @@ skip-forward input at end =
   else forward-tail input at limit 1
 
 -- | Seek the first shell metacharacter using sixteen-byte SIMD classification.
+#[diverges]
 meta-forward: Bytes -> I64 -> I64 -> I64
 meta-forward input at end =
   let n = bytes-len-i64 input in
@@ -164,6 +167,7 @@ meta-forward input at end =
   else forward-tail input at limit 2
 
 -- | Finish a backwards matching block or short prefix without reading before its start.
+#[diverges]
 backward-tail: Bytes -> I64 -> I64 -> U8 -> I64
 backward-tail input end original mode =
   if 0 < end && end <= bytes-len-i64 input then
@@ -181,6 +185,7 @@ backward-tail input end original mode =
   else if eq-u8 mode 2 then original else 0
 
 -- | Trim complete trailing sixteen-byte slash blocks before the last non-slash byte.
+#[diverges]
 trim-backward: Bytes -> I64 -> I64
 trim-backward input end =
   let n = bytes-len-i64 input in
@@ -198,6 +203,7 @@ trim-backward input end =
   else backward-tail input limit limit 0
 
 -- | Seek the final slash using complete backwards sixteen-byte SIMD blocks.
+#[diverges]
 seek-backward: Bytes -> I64 -> I64
 seek-backward input end =
   let n = bytes-len-i64 input in
@@ -215,6 +221,7 @@ seek-backward input end =
   else backward-tail input limit limit 1
 
 -- | Seek the last component's final dot, preserving the original no-extension sentinel.
+#[diverges]
 extension-backward: Bytes -> I64 -> I64 -> I64
 extension-backward input end original =
   let n = bytes-len-i64 input in
@@ -323,6 +330,7 @@ pop-component out end barrier =
   else barrier
 
 -- | Resolve complete components while carrying the protected root or leading-parent prefix.
+#[diverges]
 clean-from: Bytes -> U64 -> Bytes -> U64 -> U64 -> Bool -> String
 clean-from input at out end barrier rooted =
   let
@@ -432,6 +440,7 @@ path-pattern: String -> Result PathPatternError PathPattern
 path-pattern pattern = parse-pattern (string-to-bytes pattern) 0 Nil
 
 -- | Build matching terms without exposing mutable pattern or lookup storage.
+#[diverges]
 parse-pattern: Bytes -> U64 -> List PathTerm -> Result PathPatternError PathPattern
 parse-pattern pattern at reversed =
   let plen = bytes-len-u64 pattern in
@@ -480,6 +489,7 @@ non-empty-ranges xs = case xs of
   Cons _ _ -> True
 
 -- | Parse a nonempty range union through its closing bracket; descending ranges remain empty ranges.
+#[diverges]
 parse-class: Bytes -> U64 -> List (U32, U32) -> Result PathPatternError (U64, List (U32, U32))
 parse-class pattern at reversed =
   let plen = bytes-len-u64 pattern in
@@ -508,6 +518,7 @@ in-ranges char ranges = case ranges of
   Cons pair rest -> case pair of (low, high) -> if le-u32 low char && le-u32 char high then True else in-ranges char rest
 
 -- | Compare exact literal intervals in complete sixteen-byte blocks before the scalar tail.
+#[diverges]
 equal-literal: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bool
 equal-literal left right li ri remaining =
   if 16 <= remaining && 0 <= li && 0 <= ri then
@@ -584,6 +595,7 @@ has-terms: List PathTerm -> Bool
 has-terms terms = case terms of Nil -> False; Cons first rest -> True
 
 -- | Search later candidates without allowing a star to consume a slash byte.
+#[diverges]
 search-chunk: List PathTerm -> List PathTerm -> Bytes -> U64 -> Bool
 search-chunk chunk rest name at =
   let nlen = bytes-len-u64 name in
@@ -594,6 +606,7 @@ search-chunk chunk rest name at =
   else False
 
 -- | Match complete compiled chunks using earliest successful star advancement.
+#[diverges]
 match-terms: List PathTerm -> Bytes -> U64 -> Bool
 match-terms terms name at = case drop-stars terms False of
   (star, remaining) ->

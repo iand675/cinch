@@ -156,6 +156,7 @@ data DmaSlice = {
 -- =========================================================================
 
 -- Fill `free-stack[i] = count - 1 - i` so successive acquires pop IDs `0, 1, ...`.
+#[diverges]
 init-free-stack: I64 -> U32 -> U32 -> [MVar] Unit
 init-free-stack hdr count i =
   if ge-u32 i count then ()
@@ -369,6 +370,7 @@ dma-slice-to-byte-span s = byte-span-make s.slice-buf-id s.slice-off s.slice-len
 --   +8  : len  :: U32  (4 bytes, buffer capacity in bytes)
 --   +12 : bid  :: U16  (2 bytes, buffer ID `0..n-1`)
 --   +14 : resv :: U16  (2 bytes, 0)
+#[diverges]
 fill-pbuf-loop: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
 fill-pbuf-loop data-base ring-addr buf-size limit i =
   if ge-u32 i limit then limit

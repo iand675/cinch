@@ -134,6 +134,7 @@ detect-content-type b =
     None -> "application/octet-stream"
 
 -- | Check whether any byte in the first 512 bytes is a non-text control byte.
+#[diverges]
 has-binary-byte: Bytes -> Nat -> Bool
 has-binary-byte b i =
   if i >= bytes-len b || i >= 512 then False
@@ -233,6 +234,7 @@ httptest-exchange-loopback host port payload = case net-connect host (nat-to-u64
       read-res
 
 -- | Read bytes from a socket until EOF, returning the concatenated buffer.
+#[diverges]
 read-all-socket: forall r. Socket -> List Bytes -> [IO r] Result HttpServerError Bytes
 read-all-socket sock acc = case net-read sock 4096 of
   Err ne -> Err (ServerNetError ne)

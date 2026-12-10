@@ -131,6 +131,7 @@ physical-slots: U64
 physical-slots = wrapping-shr-u64 (wrapping-sub-u64 (wrapping-shr-u64 (wrapping-usize-to-u64 max-bound-usize) 1) 32) 3
 
 -- | Find the greatest power of two not exceeding a positive limit without overflow.
+#[diverges]
 largest-power: U64 -> U64 -> U64
 largest-power limit current =
   if le-u64 current (wrapping-shr-u64 limit 1) then largest-power limit (wrapping-shl-u64 current 1) else current

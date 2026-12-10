@@ -264,6 +264,7 @@ slot-set buf wide idx val =
       None -> ()
 
 -- | Zero a prefix of a byte buffer up to stop, writing eight bytes per step where possible.
+#[diverges]
 zero-bytes: Bytes -> U64 -> U64 -> Unit
 zero-bytes buf i stop =
   let n = bytes-len-i64 buf in
@@ -319,6 +320,7 @@ build-sa-u32 buf n nu =
   else doubling-loop-u32 n nu n4 sa cls tmp cnt 1 classes
 
 -- | Fill sa with [n - 1, n - 2, ..., 0] in one linear pass when all bytes are equal.
+#[diverges]
 fill-reverse-u32: Bytes -> U64 -> U32 -> Unit
 fill-reverse-u32 sa byte-off rem =
   if gt-u32 rem 0 then
@@ -390,6 +392,7 @@ count-bytes-u32 buf cnt i n =
   else ()
 
 -- | Convert 32-bit bucket counts into inclusive prefix sums carrying the running sum in a register.
+#[diverges]
 prefix-sums-u32: Bytes -> U32 -> U64 -> U64 -> Unit
 prefix-sums-u32 cnt acc byte-off stop-bytes =
   if le-u64 4 stop-bytes && le-u64 byte-off (wrapping-sub-u64 stop-bytes 4) then
@@ -405,6 +408,7 @@ prefix-sums-u32 cnt acc byte-off stop-bytes =
   else ()
 
 -- | Stable backward scatter of suffix indices into sa using 32-bit byte buckets.
+#[diverges]
 scatter-bytes-u32: Bytes -> Bytes -> Bytes -> U64 -> Unit
 scatter-bytes-u32 buf cnt sa rem =
   if ge-u64 rem 1 then
@@ -429,6 +433,7 @@ scatter-bytes-u32 buf cnt sa rem =
   else ()
 
 -- | Assign 1-based U32 equivalence classes after the initial byte counting sort.
+#[diverges]
 assign-initial-classes-u32: Bytes -> Bytes -> Bytes -> U64 -> U64 -> U8 -> U32 -> U32
 assign-initial-classes-u32 buf sa cls byte-off limit-bytes prev-byte cur-cls =
   if le-u64 4 limit-bytes && le-u64 byte-off (wrapping-sub-u64 limit-bytes 4) then
@@ -447,6 +452,7 @@ assign-initial-classes-u32 buf sa cls byte-off limit-bytes prev-byte cur-cls =
   else cur-cls
 
 -- | Prefix-doubling loop in unboxed U32 arithmetic until k >= nu or classes == nu.
+#[diverges]
 doubling-loop-u32: U64 -> U32 -> U64 -> Bytes -> Bytes -> Bytes -> Bytes -> U32 -> U32 -> Bytes
 doubling-loop-u32 n nu n-bytes sa cls tmp cnt k classes =
   if lt-u32 k nu && lt-u32 classes nu then
@@ -482,6 +488,7 @@ fill-tail-u32 tmp byte-off pos nu =
   else ()
 
 -- | Append shifted suffix offsets (sa[j] - k) for all sa[j] >= k into tmp.
+#[diverges]
 fill-shifted-u32: Bytes -> Bytes -> U32 -> U64 -> U64 -> U64 -> Unit
 fill-shifted-u32 sa tmp k in-off out-off limit-bytes =
   if le-u64 4 limit-bytes && le-u64 in-off (wrapping-sub-u64 limit-bytes 4) then
@@ -499,6 +506,7 @@ fill-shifted-u32 sa tmp k in-off out-off limit-bytes =
   else ()
 
 -- | Count primary U32 classes of offsets stored in tmp into cnt.
+#[diverges]
 count-classes-u32: Bytes -> Bytes -> Bytes -> U64 -> U64 -> Unit
 count-classes-u32 tmp cls cnt byte-off limit-bytes =
   if le-u64 4 limit-bytes && le-u64 byte-off (wrapping-sub-u64 limit-bytes 4) then
@@ -522,6 +530,7 @@ count-classes-u32 tmp cls cnt byte-off limit-bytes =
   else ()
 
 -- | Stable backward scatter of tmp into sa using U32 primary class buckets.
+#[diverges]
 scatter-classes-u32: Bytes -> Bytes -> Bytes -> Bytes -> U64 -> Unit
 scatter-classes-u32 tmp cls cnt sa rem-bytes =
   if ge-u64 rem-bytes 4 then
@@ -556,6 +565,7 @@ second-class-u32 cls pos k nu =
     None -> 0
 
 -- | Recompute 1-based U32 equivalence classes for rank pairs into dst.
+#[diverges]
 assign-pair-classes-u32: Bytes -> Bytes -> Bytes -> U32 -> U32 -> U64 -> U64 -> U32 -> U32 -> U32 -> U32
 assign-pair-classes-u32 sa cls dst k nu byte-off limit-bytes prev-p prev-q cur-cls =
   if le-u64 4 limit-bytes && le-u64 byte-off (wrapping-sub-u64 limit-bytes 4) then
@@ -610,6 +620,7 @@ count-bytes buf cnt wide i n =
   else ()
 
 -- | Convert bucket counts into inclusive prefix sums over [start, stop).
+#[diverges]
 prefix-sums: Bytes -> Bool -> U64 -> U64 -> Unit
 prefix-sums cnt wide i stop =
   if lt-u64 i stop && ge-u64 i 1 then
@@ -620,6 +631,7 @@ prefix-sums cnt wide i stop =
   else ()
 
 -- | Stable backward scatter of suffix positions 0..n-1 into sa by their first byte.
+#[diverges]
 scatter-bytes: Bytes -> Bytes -> Bytes -> Bool -> U64 -> Unit
 scatter-bytes buf cnt sa wide rem =
   if ge-u64 rem 1 then
@@ -651,6 +663,7 @@ assign-initial-classes buf sa cls wide j n prev-byte cur-cls =
   else cur-cls
 
 -- | Double the sorted prefix length k until k >= n or all n suffix classes are unique.
+#[diverges]
 doubling-loop: U64 -> Bool -> U64 -> Bytes -> Bytes -> Bytes -> Bytes -> U64 -> U64 -> Bytes
 doubling-loop n wide width sa cls tmp cnt k classes =
   if lt-u64 k n && lt-u64 classes n then
@@ -699,6 +712,7 @@ count-classes tmp cls cnt wide j n =
   else ()
 
 -- | Stable backward scatter of tmp into sa using primary class buckets in cnt.
+#[diverges]
 scatter-classes: Bytes -> Bytes -> Bytes -> Bytes -> Bool -> U64 -> Unit
 scatter-classes tmp cls cnt sa wide rem =
   if ge-u64 rem 1 then
@@ -732,6 +746,7 @@ assign-pair-classes sa cls dst wide k j n prev-p prev-q cur-cls =
   else cur-cls
 
 -- | Compare suffix buf[off..] lexicographically against pattern pat.
+#[diverges]
 compare-suffix-pattern: Bytes -> U64 -> Bytes -> U64 -> Ordering
 compare-suffix-pattern buf off pat k =
   let pl = bytes-len-u64 pat in
@@ -748,6 +763,7 @@ compare-suffix-pattern buf off pat k =
   else GT
 
 -- | Return True if suffix buf[off..] begins with pattern pat.
+#[diverges]
 suffix-has-prefix: Bytes -> U64 -> Bytes -> U64 -> Bool
 suffix-has-prefix buf off pat k =
   let pl = bytes-len-u64 pat in
@@ -761,6 +777,7 @@ suffix-has-prefix buf off pat k =
   else True
 
 -- | Binary search for the first index in [lo, hi) whose suffix is lexicographically >= pat.
+#[diverges]
 lower-bound-ge: Bytes -> Bytes -> Bool -> Bytes -> U64 -> U64 -> U64
 lower-bound-ge buf table wide pat lo hi =
   if lt-u64 lo hi then
@@ -772,6 +789,7 @@ lower-bound-ge buf table wide pat lo hi =
   else lo
 
 -- | Binary search for the first index in [lo, hi) whose suffix does not start with pat.
+#[diverges]
 upper-bound-prefix: Bytes -> Bytes -> Bool -> Bytes -> U64 -> U64 -> U64
 upper-bound-prefix buf table wide pat lo hi =
   if lt-u64 lo hi then
@@ -782,6 +800,7 @@ upper-bound-prefix buf table wide pat lo hi =
   else lo
 
 -- | Collect table entries in [lo, hi) into a List U64 in ascending index order using tail recursion.
+#[diverges]
 collect-range: Bytes -> Bool -> U64 -> U64 -> List U64 -> List U64
 collect-range table wide lo hi acc =
   if lt-u64 lo hi && ge-u64 hi 1 then
@@ -800,6 +819,7 @@ wrap-runs xs acc = case xs of
   Cons x rest -> wrap-runs rest (Cons (Cons x Nil) acc)
 
 -- | Repeatedly merge adjacent sorted runs until one sorted list remains.
+#[diverges]
 merge-all: List (List U64) -> List U64
 merge-all runs = case runs of
   Nil -> Nil
@@ -846,6 +866,7 @@ decrement-rem rem = case rem of
 
 -- | Tail-recursively collect non-overlapping regular expression matches matching leftmost-first
 -- semantics while skipping zero-width matches immediately following a non-empty match.
+#[diverges]
 scan-regex-all: Regex -> String -> Bytes -> U64 -> Option U64 -> Option U64 -> List (U64, U64) -> List (U64, U64)
 scan-regex-all re text buf pos prev-end rem acc = case rem of
   Some 0 -> reverse acc
@@ -950,6 +971,7 @@ build-inverse-rank table rank n wide i =
   else True
 
 -- | Check strict lexicographic ordering of every adjacent suffix pair in O(1) per pair via rank.
+#[diverges]
 check-suffix-order: Bytes -> Bytes -> Bytes -> U64 -> Bool -> U64 -> Bool
 check-suffix-order buf table rank n wide i =
   if lt-u64 (wrapping-add-u64 i 1) n then

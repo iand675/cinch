@@ -150,6 +150,7 @@ gzip-decode: Bytes -> Result GzipError Bytes
 gzip-decode src = members src 0 Nil
 
 -- | Accumulate each member once before joining the decoded chunks.
+#[diverges]
 members: (seq: ResultSequencing GzipError) => Bytes -> Nat -> List Bytes -> Result GzipError Bytes
 members src at earlier = do
   decoded <- gzip-decode-member src at

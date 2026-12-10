@@ -131,6 +131,7 @@ raster-to-rgba8 r = case r of
     Raster Rgba8 width height (width * 4) out (bytes-new 0)
 
 -- | Convert every pixel in row-major order.
+#[diverges]
 convert-rows: Raster -> Bytes -> Nat -> Nat -> Unit
 convert-rows r out x y =
   if y >= raster-height r then ()

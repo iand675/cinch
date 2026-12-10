@@ -66,6 +66,7 @@ concat2 a b =
   out
 
 -- | Find the first `'\n'` (byte 10) at or after `i`.
+#[diverges]
 find-lf: Bytes -> Nat -> Option Nat
 find-lf b i =
   if i >= bytes-len b then None
@@ -85,6 +86,7 @@ refill-tp rdr = case rdr of
         else (Ok True, TextProtoReader next-s (concat2 tail more) 0 False)
 
 -- | Read a single `\r\n`- or `\n`-terminated line (stripping the line ending).
+#[diverges]
 tp-read-line: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 tp-read-line rdr = case rdr of
   TextProtoReader src buf pos eof ->
@@ -104,6 +106,7 @@ tp-read-line rdr = case rdr of
           (Ok _, next-r) -> tp-read-line next-r
 
 -- | Peek the next unread byte without consuming it (`None` at EOF).
+#[diverges]
 peek-byte: forall r. TextProtoReader r -> [IO r] (Result TextProtoStreamError (Option Nat), TextProtoReader r)
 peek-byte rdr = case rdr of
   TextProtoReader src buf pos eof ->
@@ -122,6 +125,7 @@ tp-read-continued-line rdr = case tp-read-line rdr of
     else read-continuations r1 (trim-bytes first)
 
 -- | Consume any subsequent lines starting with space (32) or tab (9), joining with one space.
+#[diverges]
 read-continuations: forall r. TextProtoReader r -> Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 read-continuations rdr acc = case peek-byte rdr of
   (Err e, r1) -> (Err e, r1)
@@ -141,6 +145,7 @@ tp-read-mime-header: forall r. TextProtoReader r -> [IO r] (Result TextProtoStre
 tp-read-mime-header rdr = read-header-lines rdr Nil
 
 -- | Accumulate raw header block lines until an empty line, then parse via `Text.TextProto.read-mime-header`.
+#[diverges]
 read-header-lines: forall r. TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError MimeHeader, TextProtoReader r)
 read-header-lines rdr acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
@@ -173,6 +178,7 @@ tp-read-response: forall r. TextProtoReader r -> Nat -> [IO r] (Result TextProto
 tp-read-response rdr expect-code = read-response-lines rdr expect-code Nil
 
 -- | Collect response lines until the terminating `NNN ` line, then validate with `Text.TextProto.read-response`.
+#[diverges]
 read-response-lines: forall r. TextProtoReader r -> Nat -> List Bytes -> [IO r] (Result TextProtoStreamError (Nat, Bytes), TextProtoReader r)
 read-response-lines rdr expect-code acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
@@ -197,6 +203,7 @@ tp-read-dot-bytes: forall r. TextProtoReader r -> [IO r] (Result TextProtoStream
 tp-read-dot-bytes rdr = read-dot-loop rdr Nil
 
 -- | Collect dot-encoded lines until `.` then decode with `Text.TextProto.read-dot-bytes`.
+#[diverges]
 read-dot-loop: forall r. TextProtoReader r -> List Bytes -> [IO r] (Result TextProtoStreamError Bytes, TextProtoReader r)
 read-dot-loop rdr acc = case tp-read-line rdr of
   (Err e, r1) -> (Err e, r1)
@@ -255,6 +262,7 @@ nat-to-u64-clamped n = case checked-nat-to-i64 n of
       None -> max-bound-u64
 
 -- | Wrap an `Effect.Net.Socket` as a `ByteReader r`.
+#[diverges]
 socket-byte-reader: forall r. Socket -> ByteReader r
 socket-byte-reader sock = stream-reader (\n ->
   case net-read sock n of
@@ -262,6 +270,7 @@ socket-byte-reader sock = stream-reader (\n ->
     Ok chunk -> (Ok chunk, socket-byte-reader sock))
 
 -- | Wrap an `Effect.Net.Socket` as a `ByteWriter r`.
+#[diverges]
 socket-byte-writer: forall r. Socket -> ByteWriter r
 socket-byte-writer sock = stream-writer (\chunk ->
   case net-write sock chunk of

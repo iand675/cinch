@@ -73,6 +73,7 @@ next: I64 -> I64
 next i = wrapping-add-i64 i 1
 
 -- | Skip ASCII selector whitespace.
+#[diverges]
 skip: Bytes -> I64 -> I64
 skip b i = if html-space (byte b i) then skip b (next i) else i
 
@@ -87,6 +88,7 @@ identifier: Bytes -> I64 -> Result HtmlSelectorError (String, I64)
 identifier b i = read-css-text b i i 0 Nil
 
 -- | Read an identifier or quoted string, materializing runs only at escapes.
+#[diverges]
 read-css-text: Bytes -> I64 -> I64 -> U8 -> List String -> Result HtmlSelectorError (String, I64)
 read-css-text b start i quote parts =
   let c = byte b i in
@@ -130,6 +132,7 @@ css-escape b i quote =
     Ok (html-text-span b i end, end)
 
 -- | Find the end of a scalar in the valid UTF-8 selector string.
+#[diverges]
 css-scalar-end: Bytes -> I64 -> I64
 css-scalar-end b i = if eq-u8 (bit-and-u8 (byte b i) 192) 128 then css-scalar-end b (next i) else i
 
@@ -142,6 +145,7 @@ hex-digit c =
     if ge-u8 folded 97 && le-u8 folded 102 then wrapping-sub-u8 folded 87 else 16
 
 -- | Consume at most six hexadecimal digits with CSS's scalar replacement rules.
+#[diverges]
 css-hex: Bytes -> I64 -> U8 -> Nat -> (String, I64)
 css-hex b i digits value =
   let c = byte b i in
@@ -159,6 +163,7 @@ html-parse-selector source =
   let b = string-to-bytes source in parse-groups b (skip b 0) Nil
 
 -- | Collect selector groups and require the whole input to be consumed.
+#[diverges]
 parse-groups: Bytes -> I64 -> List (List (Relation, List Test)) -> Result HtmlSelectorError HtmlSelector
 parse-groups b i groups =
   case parse-chain b i Descendant Nil of
@@ -170,6 +175,7 @@ parse-groups b i groups =
       else Err (InvalidSelector after)
 
 -- | Parse a compound and its following combinator.
+#[diverges]
 parse-chain: Bytes -> I64 -> Relation -> List (Relation, List Test) -> Result HtmlSelectorError (List (Relation, List Test), I64)
 parse-chain b i relation reversed =
   case compound b i of
@@ -210,6 +216,7 @@ namespaced-type b i =
     Ok (name, end) -> subselectors b end (Cons (TypeName (html-ascii-lower name)) Nil)
 
 -- | Parse ID, class, attribute and pseudo-class suffixes.
+#[diverges]
 subselectors: Bytes -> I64 -> List Test -> Result HtmlSelectorError (List Test, I64)
 subselectors b i tests =
   let c = byte b i in
@@ -293,6 +300,7 @@ pseudo-test b i = case identifier b i of
     else Err (InvalidSelector i)
 
 -- | Find the matching close parenthesis, honoring nested and quoted input.
+#[diverges]
 pseudo-end: Bytes -> I64 -> I64 -> U8 -> I64
 pseudo-end b i depth quote =
   if i >= bytes-len-i64 b then i else
@@ -358,6 +366,7 @@ relative-sibling selector position adjacent = case position of
     relative-siblings selector following (Cons node previous) parent adjacent
 
 -- | Skip non-element siblings when testing a relative relation.
+#[diverges]
 relative-siblings: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> Bool -> Bool
 relative-siblings selector node previous parent adjacent = case node of
   HtmlNodesEnd -> False
@@ -376,6 +385,7 @@ relative-subtree selector position = case position of
   NoPosition -> False
 
 -- | Stop the descendant walk at the first matching element.
+#[diverges]
 has-match: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> Bool
 has-match selector node previous parent = case node of
   HtmlNodesEnd -> False
@@ -448,6 +458,7 @@ path-position path = case path of
   Cons node rest -> Position node Nil HtmlNodesEnd (path-position rest)
 
 -- | Visit siblings and children in document order, preserving their context.
+#[diverges]
 scan-nodes: HtmlSelector -> HtmlNode -> List HtmlNode -> Position -> HtmlNode -> HtmlNode
 scan-nodes selector nodes preceding parent tail = case nodes of
   HtmlNodesEnd -> tail
@@ -614,6 +625,7 @@ empty-node node blank = case node of
   _ -> False
 
 -- | Walk the children without counting comments.
+#[diverges]
 empty-children: HtmlNode -> Bool -> Bool
 empty-children node blank = case node of
   HtmlNodesEnd -> True
@@ -628,6 +640,7 @@ prior-count nodes tag count = case nodes of
   Cons node rest -> prior-count rest tag (if tag == "" || node-tag node == tag then count + 1 else count)
 
 -- | Count following element siblings, optionally restricted to one type.
+#[diverges]
 later-count: HtmlNode -> String -> Nat -> Nat
 later-count node tag count = case node of
   HtmlNodesEnd -> count
@@ -676,6 +689,7 @@ parse-number value =
     Some n -> Some (if eq-u8 first 45 then 0 - n else n)
 
 -- | Accumulate decimal digits without machine-width overflow.
+#[diverges]
 number-from: Bytes -> I64 -> Int -> Option Int
 number-from b i n = if i < bytes-len-i64 b then
   let c = byte b i in

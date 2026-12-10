@@ -73,6 +73,7 @@ dma-to-string addr len =
 -- 1. Zero-Copy DMA -> `Text.Http.HttpWireRequest` Materialization
 -- =========================================================================
 
+#[diverges]
 copy-rv-headers-loop: RequestView -> I64 -> U16 -> HttpWireRequest -> [MVar] HttpWireRequest
 copy-rv-headers-loop rv rx-base idx req =
   if ge-u16 idx rv.rv-header-count then req

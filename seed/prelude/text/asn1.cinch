@@ -199,6 +199,7 @@ read-tag input start low =
     Some found -> case found of (value, next) -> if value < 31 then Err (Asn1BadContent start) else Ok (value, next)
 
 -- | A base-128 number ending at the first byte without the high bit; at most nine digits.
+#[diverges]
 base128: Bytes -> Nat -> Nat -> Nat -> Option (Nat, Nat)
 base128 input i acc count =
   if i >= bytes-len input || count > 8 then None
@@ -255,6 +256,7 @@ map-ok: (List Asn1 -> Asn1) -> Result Asn1Error (List Asn1) -> Result Asn1Error 
 map-ok make result = case result of Ok items -> Ok (make items); Err error -> Err error
 
 -- | Decode consecutive elements filling an interval.
+#[diverges]
 decode-list: Bytes -> Nat -> Nat -> List Asn1 -> Result Asn1Error (List Asn1)
 decode-list input i end acc =
   if i >= end then Ok (reverse acc)
@@ -292,6 +294,7 @@ integer-value body =
   if at body 0 >= 128 then magnitude - power256 (bytes-len body) else magnitude
 
 -- | 256^n.
+#[diverges]
 power256: Nat -> Int
 power256 n = if n == 0 then 1 else 256 * power256 (minus n 1)
 
@@ -311,10 +314,12 @@ modulo: Nat -> Nat -> Nat
 modulo value bound = if bound > 0 then nat-rem value bound else 0
 
 -- | 2^n for small n.
+#[diverges]
 power2: Nat -> Nat
 power2 n = if n == 0 then 1 else 2 * power2 (minus n 1)
 
 -- | Object identifier arcs: base-128 subidentifiers with no leading 0x80, the first splitting into two arcs.
+#[diverges]
 decode-oid: Bytes -> Nat -> List Nat -> Option (List Nat)
 decode-oid body i acc =
   if i >= bytes-len body then (if is-empty acc then None else Some (reverse acc))
@@ -329,6 +334,7 @@ first-arcs: Nat -> List Nat
 first-arcs value = if value < 40 then Cons value (Cons 0 Nil) else if value < 80 then Cons (minus value 40) (Cons 1 Nil) else Cons (minus value 80) (Cons 2 Nil)
 
 -- | Encode a value in DER.
+#[diverges]
 asn1-encode: Asn1 -> Bytes
 asn1-encode value = case value of
   Asn1Raw cls tag constructed content -> element cls tag constructed content
@@ -425,12 +431,14 @@ positive-bytes: Nat -> Bytes
 positive-bytes n = let digits = unsigned-bytes n in if at digits 0 >= 128 then bytes-concat [byte 0, digits] else digits
 
 -- | The shortest k-byte two's complement for a negative value: the smallest k with -256^k/2 <= i.
+#[diverges]
 negative-bytes: Int -> Nat -> Bytes
 negative-bytes i k =
   if i >= 0 - int-div (power256 k) 2 then unsigned-width (nat-from-int-or-zero (power256 k + i)) k
   else negative-bytes i (k + 1)
 
 -- | A number as exactly k big-endian bytes.
+#[diverges]
 unsigned-width: Nat -> Nat -> Bytes
 unsigned-width n k = if k == 0 then bytes-new 0 else bytes-concat [unsigned-width (nat-div n 256) (minus k 1), byte (nat-rem n 256)]
 
@@ -497,6 +505,7 @@ time-from text year i = case (digits text i 2, digits text (i + 2) 2, digits tex
   other -> None
 
 -- | A run of decimal digits.
+#[diverges]
 digits: Bytes -> Nat -> Nat -> Option Nat
 digits text i count = if count == 0 then Some 0 else digit-run text i count (at text i)
 
@@ -507,6 +516,7 @@ digit-run text i count b =
   else None
 
 -- | 10^n.
+#[diverges]
 power10: Nat -> Nat
 power10 n = if n == 0 then 1 else 10 * power10 (minus n 1)
 

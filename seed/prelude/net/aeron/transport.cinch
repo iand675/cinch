@@ -814,6 +814,7 @@ aeron-pub-commit pub claim =
 -- any end-of-term padding) to offer `rem-len` payload bytes starting at
 -- `cur-off` within `term-length`.
 #[no-alloc]
+#[diverges]
 offer-calc-need: U32 -> U32 -> U32 -> U32 -> U64 -> U64
 offer-calc-need cur-off term-len max-pl rem-len acc =
   let chunk = if gt-u32 rem-len max-pl then max-pl else rem-len in
@@ -831,6 +832,7 @@ offer-calc-need cur-off term-len max-pl rem-len acc =
 -- | Write one or more fragments (`BEGIN` / middle / `END`) of a message directly
 -- into the publisher's 3-partition term buffer ring.
 #[no-alloc]
+#[diverges]
 offer-write-frags: AeronPublication -> I64 -> U32 -> U32 -> U32 -> U8 -> [MVar] Unit
 offer-write-frags pub src-addr off rem-len max-pl is-first =
   let hdr = pub.pub-hdr-addr in
@@ -902,6 +904,7 @@ aeron-pub-offer pub src-addr payload-len =
 -- | Try to emit the next frame from the publisher's NAK retransmission ring,
 -- reading directly from the `active` or `dirty` term partition.
 #[no-alloc]
+#[diverges]
 pub-poll-nak-tx: AeronPublication -> I64 -> U32 -> U64 -> [MVar] AeronTxResult
 pub-poll-nak-tx pub out-buf out-cap now-ns =
   let hdr = pub.pub-hdr-addr in
@@ -955,6 +958,7 @@ pub-poll-nak-tx pub out-buf out-cap now-ns =
 -- When `out-buf != 0`, copies the wire frame into `out-buf` (up to `out-cap`);
 -- `tx-frame-addr` always points directly to the zero-copy frame in the DMA slab.
 #[no-alloc]
+#[diverges]
 aeron-pub-poll-tx: AeronPublication -> I64 -> U32 -> U64 -> [MVar] AeronTxResult
 aeron-pub-poll-tx pub out-buf out-cap now-ns =
   if na-not (aeron-pub-is-valid pub) then tx-result-empty 0 now-ns
@@ -1038,6 +1042,7 @@ aeron-pub-poll-tx pub out-buf out-cap now-ns =
 
 -- | Internal burst-coalescing loop for `aeron-pub-poll-tx-burst`.
 #[no-alloc]
+#[diverges]
 pub-burst-loop: AeronPublication -> I64 -> U32 -> U32 -> U64 -> U32 -> U32 -> U64 -> [MVar] AeronTxBurstResult
 pub-burst-loop pub out-buf out-cap max-frames now-ns count used rel-ns =
   if na-or (ge-u32 count max-frames) (ge-u32 used out-cap) then
@@ -1434,6 +1439,7 @@ aeron-sub-gaps-detected sub = if aeron-sub-is-valid sub then raw-load-u64 (wrapp
 -- | Scan contiguous received frames forward from `cur-pos` up to `hwm-pos`,
 -- advancing `rebuild-pos`.
 #[no-alloc]
+#[diverges]
 sub-advance-rebuild: AeronSubscription -> U64 -> U64 -> I32 -> [MVar] U64
 sub-advance-rebuild sub cur-pos hwm-pos init-t =
   if ge-u64 cur-pos hwm-pos then cur-pos
@@ -1450,6 +1456,7 @@ sub-advance-rebuild sub cur-pos hwm-pos init-t =
 -- | Scan forward in 32-byte steps inside `term-base` from `cur-off` up to
 -- `limit-off` to measure the exact contiguous missing gap length.
 #[no-alloc]
+#[diverges]
 sub-scan-gap-len: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 sub-scan-gap-len term-base start-off cur-off limit-off =
   if ge-u32 cur-off limit-off then wrapping-sub-u32 limit-off start-off
@@ -1669,6 +1676,7 @@ sub-advance-cons sub next-cpos old-tid init-t zero-now =
 
 -- | Internal in-order message delivery loop over `[cons-pos .. rebuild-pos)`.
 #[no-alloc]
+#[diverges]
 sub-poll-loop: AeronSubscription -> I64 -> U32 -> I32 -> [MVar] AeronPollResult
 sub-poll-loop sub out-buf out-cap init-t =
   let hdr = sub.sub-hdr-addr in

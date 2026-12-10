@@ -176,6 +176,7 @@ fresh-index chunks =
 limit-of: U64 -> U64
 limit-of mask = wrapping-mul-u64 (inc mask) 7
 
+#[diverges]
 chunks-for: U64 -> U64 -> U64
 chunks-for n chunks =
   if ge-u64 chunks 1152921504606846976 || ge-u64 (limit-of (dec chunks)) n then chunks
@@ -188,6 +189,7 @@ find-slot w pos ks key d =
   let mask = mask-of w in
   probe w pos ks key t (stride-of t) mask (bit-and-u64 d mask) 0
 
+#[diverges]
 probe: forall k. (eq: Eq k) => Array U64 -> Array U64 -> Array k -> k -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
 probe w pos ks key t stride mask g n =
   let hit = scan-key pos ks key (wrapping-shl-u64 g 3) (match-tag (ctrl-at w g) t) in
@@ -196,6 +198,7 @@ probe w pos ks key t stride mask g n =
   else if lt-u64 mask n then absent
   else probe w pos ks key t stride mask (next-chunk g stride mask) (inc n)
 
+#[diverges]
 scan-key: forall k. (eq: Eq k) => Array U64 -> Array k -> k -> U64 -> U64 -> U64
 scan-key pos ks key base m =
   if eq-u64 m 0 then absent
@@ -210,6 +213,7 @@ slot-of-entry w pos e d =
   let mask = mask-of w in
   probe-entry w pos e t (stride-of t) mask (bit-and-u64 d mask) 0
 
+#[diverges]
 probe-entry: Array U64 -> Array U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
 probe-entry w pos e t stride mask g n =
   let hit = scan-entry pos e (wrapping-shl-u64 g 3) (match-tag (ctrl-at w g) t) in
@@ -218,6 +222,7 @@ probe-entry w pos e t stride mask g n =
   else if lt-u64 mask n then absent
   else probe-entry w pos e t stride mask (next-chunk g stride mask) (inc n)
 
+#[diverges]
 scan-entry: Array U64 -> U64 -> U64 -> U64 -> U64
 scan-entry pos e base m =
   if eq-u64 m 0 then absent
@@ -232,6 +237,7 @@ place w pos e d =
   let mask = mask-of w in
   place-from w pos e t (stride-of t) mask (bit-and-u64 d mask)
 
+#[diverges]
 place-from: Array U64 -> Array U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> Unit
 place-from w pos e t stride mask g =
   let c = ctrl-at w g in
@@ -255,6 +261,7 @@ unplace w slot d =
   let mask = mask-of w in
   uncount w (stride-of t) mask (bit-and-u64 d mask) g
 
+#[diverges]
 uncount: Array U64 -> U64 -> U64 -> U64 -> U64 -> Unit
 uncount w stride mask g until =
   if eq-u64 g until then ()
@@ -270,6 +277,7 @@ rebuild hs n chunks =
   let placed = place-all fresh hs 0 n in
   fresh
 
+#[diverges]
 place-all: Index -> Array U64 -> U64 -> U64 -> Unit
 place-all ix hs e n =
   if lt-u64 e n then
@@ -525,6 +533,7 @@ shift-remove-in dn ix key d n = case dn of
 
 -- Every full index slot naming an entry past `e` now names the one
 -- before it.
+#[diverges]
 renumber: Array U64 -> Array U64 -> U64 -> U64 -> U64 -> Unit
 renumber w pos e g n =
   if lt-u64 g n then
@@ -532,6 +541,7 @@ renumber w pos e g n =
     renumber w pos e (inc g) n
   else ()
 
+#[diverges]
 renumber-chunk: Array U64 -> U64 -> U64 -> U64 -> Unit
 renumber-chunk pos e base m =
   if eq-u64 m 0 then ()
@@ -599,7 +609,8 @@ fold-dense: forall k v b. (b -> k -> v -> b) -> b -> Dense k v -> U64 -> U64 -> 
 fold-dense f z dn i n = case dn of
   Dense ks vs hs -> fold-from f z ks vs i n
 
-fold-from: forall k v b. (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> b
+#[diverges]
+fold-from: forall k v b. (Nonempty b) => (b -> k -> v -> b) -> b -> Array k -> Array v -> U64 -> U64 -> b
 fold-from f z ks vs i n =
   if lt-u64 i n then fold-from f (f z (slots-read ks i) (slots-read vs i)) ks vs (inc i) n else z
 
@@ -613,6 +624,7 @@ list-dense: forall k v. Dense k v -> U64 -> List (k, v)
 list-dense dn n = case dn of
   Dense ks vs hs -> list-down ks vs n Nil
 
+#[diverges]
 list-down: forall k v. Array k -> Array v -> U64 -> List (k, v) -> List (k, v)
 list-down ks vs i acc =
   if eq-u64 i 0 then acc

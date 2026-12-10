@@ -126,6 +126,7 @@ matches value node root = case value of
   "*" -> case xml-value-name node of Some _ -> True; None -> False
   _ -> xml-value-local node == value
 
+#[diverges]
 run-body: XmlStylesheet -> XmlValueNode -> List XmlValueNode -> Nat -> Result String (List OutputItem)
 run-body stylesheet context body fuel = flat-output (\node -> run-instruction stylesheet context node fuel) body
 

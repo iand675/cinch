@@ -49,6 +49,7 @@ clamp-u64-to-len x b =
   else bl
 
 #[no-alloc]
+#[diverges]
 ws-mask-bytes-tail1: (end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (end: Nat) -> U32 -> Unit
 ws-mask-bytes-tail1 b pos end mask =
   if 0 <= pos then
@@ -61,6 +62,7 @@ ws-mask-bytes-tail1 b pos end mask =
   else ()
 
 #[no-alloc]
+#[diverges]
 ws-mask-bytes-tail4: (lim4 + 4 <= bytes-len b, end <= bytes-len b) => (b: Bytes) -> (pos: I64) -> (lim4: Nat) -> (end: Nat) -> U32 -> Unit
 ws-mask-bytes-tail4 b pos lim4 end mask =
   if 0 <= pos then
@@ -72,6 +74,7 @@ ws-mask-bytes-tail4 b pos lim4 end mask =
   else ()
 
 #[no-alloc]
+#[diverges]
 ws-mask-bytes-loop16: (lim16 + 16 <= bytes-len b, lim4 + 4 <= bytes-len b, end <= bytes-len b)
   => (b: Bytes) -> (pos: I64) -> (lim16: Nat) -> (lim4: Nat) -> (end: Nat) -> U128 -> U32 -> Unit
 ws-mask-bytes-loop16 b pos lim16 lim4 end mask128 mask =
@@ -127,6 +130,7 @@ ws-mask-bytes-in-place-at-phase b off len mask phase =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 ws-mask-dma-tail1: I64 -> U32 -> U32 -> [MVar] Unit
 ws-mask-dma-tail1 addr rem mask =
   if eq-u32 rem 0 then ()
@@ -136,6 +140,7 @@ ws-mask-dma-tail1 addr rem mask =
     ws-mask-dma-tail1 (wrapping-add-i64 addr 1) (wrapping-sub-u32 rem 1) (rotate-right-u32 mask 8)
 
 #[no-alloc]
+#[diverges]
 ws-mask-dma-tail4: I64 -> U32 -> U32 -> [MVar] Unit
 ws-mask-dma-tail4 addr rem mask =
   if ge-u32 rem 4 then
@@ -145,6 +150,7 @@ ws-mask-dma-tail4 addr rem mask =
   else ws-mask-dma-tail1 addr rem mask
 
 #[no-alloc]
+#[diverges]
 ws-mask-dma-loop16: I64 -> U32 -> U128 -> U32 -> [MVar] Unit
 ws-mask-dma-loop16 addr rem mask128 mask =
   if ge-u32 rem 16 then
@@ -154,6 +160,7 @@ ws-mask-dma-loop16 addr rem mask128 mask =
   else ws-mask-dma-tail4 addr rem mask
 
 #[no-alloc]
+#[diverges]
 ws-mask-dma-loop128: I64 -> U32 -> U128 -> U32 -> [MVar] Unit
 ws-mask-dma-loop128 addr rem mask128 mask =
   if ge-u32 rem 128 then

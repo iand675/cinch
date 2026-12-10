@@ -156,7 +156,7 @@ expvar-string-set v next = case v of
 -- | Evaluate a dynamic metric callback to produce its current JSON representation.
 expvar-func-value: forall (r: Region). ExpvarFunc r -> [Mut r] Json
 expvar-func-value fn = case fn of
-  MkExpvarFunc f -> f ()
+  MkExpvarFunc f -> f
 
 -- ---------------------------------------------------------------------
 -- Unified metric variables and sorted mutable metric maps.
@@ -315,13 +315,14 @@ expvar-map-to-json: forall (r: Region). ExpvarMap r -> [Mut r] Json
 expvar-map-to-json m = entries-to-json (slots-read (map-cell m) 0)
 
 -- | Snapshot any metric variable as a JSON value.
+#[diverges]
 expvar-var-to-json: forall (r: Region). ExpvarVar r -> [Mut r] Json
 expvar-var-to-json v = case v of
   VarInt iv -> JNum (int-from-i64 (expvar-int-value iv))
   VarFloat fv -> JFloat (expvar-float-value fv)
   VarString sv -> JStr (expvar-string-value sv)
   VarMap mv -> expvar-map-to-json mv
-  VarFunc fn -> fn ()
+  VarFunc fn -> fn
 
 -- | Render any metric variable as a canonical JSON string.
 expvar-var-string: forall (r: Region). ExpvarVar r -> [Mut r] String

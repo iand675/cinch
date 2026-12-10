@@ -1055,6 +1055,7 @@ bubble-end sign p u = case p of
 -- tried in turn and the carry stops at the first that is not reached.
 -- Weeks are tried only when `largest` is `Week`. `unit` is the unit
 -- already settled.
+#[diverges]
 bubble: I64 -> Parts -> I128 -> DateTime -> TimeUnit -> TimeUnit -> Result SpanError Parts
 bubble sign p nudged origin largest unit =
   if unit-rank unit >= unit-rank largest then Ok p
@@ -1277,6 +1278,7 @@ span-round-relative o rel s = case resolve-round o s of
 -- Totals.
 -- -----------------------------------------------------------------
 
+#[diverges]
 gcd128: I128 -> I128 -> I128
 gcd128 a b = if eq-i128 b 0 then a else gcd128 b (r128 a b)
 

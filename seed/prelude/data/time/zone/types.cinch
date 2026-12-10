@@ -222,6 +222,7 @@ ambiguous-from-lookups offset-at next x = case DT/to-epoch-seconds-nanos-utc x o
 
 -- `t` is the current period's start (or the walk's origin when
 -- `started` is false), `o` its offset, `po` the previous period's.
+#[diverges]
 walk: (I64 -> Offset) -> (I64 -> Option I64) -> I64 -> I64 -> Offset -> Offset -> Bool -> Ambiguous
 walk offset-at next l t o po started =
   let u = wrapping-sub-i64 l (offset-to-seconds o) in

@@ -78,6 +78,7 @@ binary-read layout order source =
   read-frame layout order source frame size 0
 
 -- | Fill one private frame directly, retaining no mutable source chunk across reads.
+#[diverges]
 read-frame: forall r a. BinaryLayout a -> BinaryOrder -> ByteReader r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError a, ByteReader r)
 read-frame layout order source frame required got =
   if got >= required then case binary-decode layout order frame of
@@ -116,6 +117,7 @@ write-frame sink bytes =
 
 -- | Retry at most twice the last successful chunk size; copied retry bytes stay linear in total progress.
 -- An error reports guaranteed earlier acceptance, since callbacks cannot return simultaneous data and failure.
+#[diverges]
 write-retries: forall r. ByteWriter r -> Bytes -> Nat -> Nat -> [IO r] (Result BinaryStreamError Nat, ByteWriter r)
 write-retries sink bytes offset hint =
   if offset >= bytes-len bytes then (Ok offset, sink)
@@ -137,6 +139,7 @@ binary-read-uvarint: forall r. ByteReader r -> [IO r] (Result BinaryStreamError 
 binary-read-uvarint source = read-varint-prefix source 0 0 0
 
 -- | Carry the exact bounded varint prefix through one-byte stream requests without overreading.
+#[diverges]
 read-varint-prefix: forall r. ByteReader r -> Nat -> U32 -> U64 -> [IO r] (Result BinaryStreamError (U64, Nat), ByteReader r)
 read-varint-prefix source used shift acc =
   if used == 10 then (Err (BinaryFormatFailure (BinaryVarintOverflow 10)), source)

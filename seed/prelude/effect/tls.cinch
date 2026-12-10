@@ -115,6 +115,7 @@ write-all-socket: forall (r: Region). Socket -> Bytes -> [IO r] Result TlsIoErro
 write-all-socket sock buf = write-all-from sock buf 0
 
 -- | Tail-recursive write loop starting at byte offset `pos`.
+#[diverges]
 write-all-from: forall (r: Region). Socket -> Bytes -> U64 -> [IO r] Result TlsIoError Unit
 write-all-from sock buf pos =
   let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
@@ -128,6 +129,7 @@ write-all-from sock buf pos =
         else write-all-from sock buf (wrapping-add-u64 pos n)
 
 -- | Drive a `TlsClient` handshake to completion over `sock`.
+#[diverges]
 drive-client-handshake: forall (r: Region). Socket -> TlsClient -> Bytes -> Bool -> [IO r] Result TlsIoError (TlsConn r)
 drive-client-handshake sock cli pending eof =
   if tls-client-handshake-complete cli then
@@ -149,6 +151,7 @@ drive-client-handshake sock cli pending eof =
             Ok _ -> drive-client-handshake sock cli2 app eof2
 
 -- | Drive a `TlsServer` handshake to completion over `sock`.
+#[diverges]
 drive-server-handshake: forall (r: Region). Socket -> TlsServer -> Bytes -> Bool -> [IO r] Result TlsIoError (TlsConn r)
 drive-server-handshake sock srv pending eof =
   if tls-server-handshake-complete srv then
@@ -233,6 +236,7 @@ write-socket-until sock buf deadline honor-cancel =
   else net-write-deadline sock buf deadline
 
 -- | Retain the same absolute budget even if the TCP implementation writes short.
+#[diverges]
 write-all-socket-until: forall (r: Region). Socket -> Bytes -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result TlsIoError Unit
 write-all-socket-until sock buf pos deadline honor-cancel =
   let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
@@ -246,6 +250,7 @@ write-all-socket-until sock buf pos deadline honor-cancel =
         else write-all-socket-until sock buf (wrapping-add-u64 pos n) deadline honor-cancel
 
 -- | Feed the real client state machine, retaining one deadline for all flights.
+#[diverges]
 drive-client-handshake-until: forall (r: Region). Socket -> TlsClient -> Bytes -> Bool -> I64 -> Bool -> [IO r, Cancel r] Result TlsIoError (TlsConn r)
 drive-client-handshake-until sock cli pending eof deadline honor-cancel =
   if tls-client-handshake-complete cli then
@@ -264,6 +269,7 @@ drive-client-handshake-until sock cli pending eof deadline honor-cancel =
             Ok _ -> drive-client-handshake-until sock (tls-out-state out) app (eof || tls-out-eof out) deadline honor-cancel
 
 -- | Feed either real TLS role and bound all automatically generated replies.
+#[diverges]
 tls-read-loop-until: forall (r: Region). Socket -> TlsRole -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result TlsIoError (Bytes, TlsConn r)
 tls-read-loop-until sock role max-bytes deadline honor-cancel =
   case read-socket-until sock 16384 deadline honor-cancel of
@@ -347,6 +353,7 @@ tls-read conn max-bytes = case conn of
     else tls-read-loop sock role max-bytes
 
 -- | Tail-recursive socket read loop decrypting TLS records until application bytes or EOF arrive.
+#[diverges]
 tls-read-loop: forall (r: Region). Socket -> TlsRole -> U64 -> [IO r] Result TlsIoError (Bytes, TlsConn r)
 tls-read-loop sock role max-bytes = case net-read sock 16384 of
   Err ne -> Err (TlsIoNet ne)

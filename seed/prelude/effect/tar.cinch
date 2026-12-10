@@ -64,6 +64,7 @@ nat-to-u64-clamped n = case checked-nat-to-i64 n of
       None -> max-bound-u64
 
 -- | Discard exactly `count` bytes from `reader` in bounded chunks.
+#[diverges]
 discard-exact: forall r. ByteReader r -> Nat -> Nat -> [IO r] (Result TarStreamError Unit, ByteReader r, Nat)
 discard-exact reader offset count =
   if count == 0 then (Ok (), reader, offset)
@@ -88,6 +89,7 @@ trim-gnu-nul: Bytes -> Bytes
 trim-gnu-nul b = trim-nul-at b 0 (bytes-len b)
 
 -- | Slice bytes before the first NUL byte.
+#[diverges]
 trim-nul-at: Bytes -> Nat -> Nat -> Bytes
 trim-nul-at b i n =
   if i >= n || i >= bytes-len b then b
@@ -118,6 +120,7 @@ tar-stream-next tr = case tr of
       (Ok _, r1, off1) -> next-header-loop r1 off1 global Nil Nil Nil
 
 -- | Read 512-byte header blocks, consuming PAX (`x`/`g`) and GNU (`L`/`K`) metadata blocks until a real entry header is found.
+#[diverges]
 next-header-loop: forall r. ByteReader r -> Nat -> List (Bytes, Bytes) -> List (Bytes, Bytes) -> List Bytes -> List Bytes -> [IO r] (Result TarStreamError (Option TarHeader), TarStreamReader r)
 next-header-loop reader offset global pax-local long-names long-links =
   case stream-read-exact reader 512 of
@@ -193,6 +196,7 @@ tar-stream-read-all: forall r. TarStreamReader r -> [IO r] (Result TarStreamErro
 tar-stream-read-all tr = read-all-entry-loop tr Nil
 
 -- | Accumulate chunks of the current entry until it reaches EOF.
+#[diverges]
 read-all-entry-loop: forall r. TarStreamReader r -> List Bytes -> [IO r] (Result TarStreamError Bytes, TarStreamReader r)
 read-all-entry-loop tr acc = case tar-stream-read tr 4096 of
   (Err e, tr1) -> (Err e, tr1)

@@ -397,6 +397,7 @@ blocks-from words input offset = case words of
   Words128 h0 h1 h2 h3 -> blocks-loop input offset (bytes-len-i64 input) h0 h1 h2 h3
 
 -- | Outer multi-block compression loop holding all four chaining words unboxed in registers.
+#[diverges]
 blocks-loop: Bytes -> I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> Md5Words
 blocks-loop input offset len h0 h1 h2 h3 = with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (add = WrappingAddU32) in
   if 0 <= offset && 64 <= len && offset <= len - 64 then

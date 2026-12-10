@@ -279,6 +279,7 @@ is-empty-tree node = case node of
   other -> False
 
 -- | Report whether every byte in a buffer is ASCII template whitespace.
+#[diverges]
 all-space: Bytes -> Nat -> Bool
 all-space b i = if i >= bytes-len b then True else if is-space (at b i) then all-space b (i + 1) else False
 
@@ -381,14 +382,17 @@ trim-right: Bytes -> Nat -> Nat -> Nat
 trim-right s start end = if end > start && is-space (at s (end - 1)) then trim-right s start (end - 1) else end
 
 -- | Skip leading ASCII template whitespace.
+#[diverges]
 trim-left: Bytes -> Nat -> Nat
 trim-left s i = if i < bytes-len s && is-space (at s i) then trim-left s (i + 1) else i
 
 -- | Count LF bytes in `s[i, k)`.
+#[diverges]
 newlines: Bytes -> Nat -> Nat -> Nat -> Nat
 newlines s i k n = if i >= k then n else newlines s (i + 1) k (if at s i == 10 then n + 1 else n)
 
 -- | Scan a template comment after `/*` through `*/` and the closing delimiter.
+#[diverges]
 lex-comment: Bytes -> Bytes -> Bytes -> Nat -> Nat -> List Lexeme -> Result String (List Lexeme)
 lex-comment s left right i line acc = case find-bytes s (string-to-bytes "*/") i of
   None -> Err (string-concat (nat-to-string line) ": unclosed comment")
@@ -404,6 +408,7 @@ has-trimmed-right: Bytes -> Nat -> Bytes -> Bool
 has-trimmed-right s i right = i < bytes-len s && is-space (at s i) && at s (i + 1) == 45 && starts-with s (i + 2) right
 
 -- | Lex tokens inside an action until the closing delimiter.
+#[diverges]
 lex-action: Bytes -> Bytes -> Bytes -> Nat -> Nat -> Nat -> List Lexeme -> Result String (List Lexeme)
 lex-action s left right i line depth acc =
   if has-trimmed-right s i right then close-action s left right (trim-left s (i + 2 + bytes-len right)) line depth acc
@@ -457,6 +462,7 @@ lex-word s left right start line depth acc =
     lex-action s left right j line depth (Cons (Lexeme token line) acc)
 
 -- | Advance past ASCII alphanumeric, underscore, or non-ASCII bytes.
+#[diverges]
 alnum-run: Bytes -> Nat -> Nat
 alnum-run s i = if i < bytes-len s && (is-alpha (at s i) || is-digit (at s i)) then alnum-run s (i + 1) else i
 
@@ -477,6 +483,7 @@ lex-number s left right i line depth acc =
   else lex-action s left right j line depth (Cons (Lexeme (TokNumber (text-of (slice s i j))) line) acc)
 
 -- | Advance across numeric literal characters.
+#[diverges]
 number-run: Bytes -> Nat -> Nat
 number-run s i =
   if i >= bytes-len s then i
@@ -508,6 +515,7 @@ lex-char s left right i line depth acc = case unquote s i 39 Nil of
     else lex-action s left right next line depth (Cons (Lexeme (TokChar (rune-value value 0 n)) line) acc)
 
 -- | Decode an escaped string or character literal up to delimiter `q`.
+#[diverges]
 unquote: Bytes -> Nat -> Nat -> List Bytes -> Result String (Bytes, Nat)
 unquote s i q pieces =
   if i >= bytes-len s || at s i == 10 then Err "unterminated quoted string"
@@ -548,10 +556,12 @@ octal-escape s i q pieces =
     if value > 255 then Err "invalid syntax" else unquote s (i + 3) q (Cons (from-list [value]) pieces)
 
 -- | Report whether every byte in `s[i, j)` is a hexadecimal digit.
+#[diverges]
 all-hex: Bytes -> Nat -> Nat -> Bool
 all-hex s i j = if i >= j then True else if is-hex (at s i) then all-hex s (i + 1) j else False
 
 -- | Accumulate hexadecimal digits in `s[i, j)`.
+#[diverges]
 hex-value: Bytes -> Nat -> Nat -> Nat -> Nat
 hex-value s i j acc = if i >= j then acc else hex-value s (i + 1) j (acc * 16 + hex-digit (at s i))
 
@@ -560,10 +570,12 @@ drop-cr: Bytes -> Bytes
 drop-cr b = from-list (drop-cr-from b 0 Nil)
 
 -- | Collect non-CR bytes in order.
+#[diverges]
 drop-cr-from: Bytes -> Nat -> List Nat -> List Nat
 drop-cr-from b i acc = if i >= bytes-len b then reverse acc else drop-cr-from b (i + 1) (if at b i == 13 then acc else Cons (at b i) acc)
 
 -- | Find the next opening delimiter at or after `i`, or `bytes-len s` if none exists.
+#[diverges]
 find-delim: Bytes -> Bytes -> Nat -> Nat
 find-delim s left i =
   if bytes-len left == 0 || i + bytes-len left > bytes-len s then bytes-len s
@@ -574,6 +586,7 @@ find-delim s left i =
     else find-delim s left (k + 1)
 
 -- | Find the first occurrence of byte `b` at or after `i`, or `bytes-len s`.
+#[diverges]
 scalar-find: Bytes -> Nat -> Nat -> Nat
 scalar-find s b i = if i >= bytes-len s then bytes-len s else if at s i == b then i else scalar-find s b (i + 1)
 
@@ -693,6 +706,7 @@ fail-parse: forall a. Ps -> String -> Result String a
 fail-parse ps message = Err (string-concat-all [nat-to-string (line-at ps), ": ", message])
 
 -- | Skip whitespace tokens inside an action.
+#[diverges]
 skip-ws: Ps -> Ps
 skip-ws ps = case ps of
   Ps ts vars defs depth -> case ts of
@@ -714,6 +728,7 @@ expect-right ps context = let p = skip-ws ps in case peek-tok p of
   other -> fail-parse p (string-concat "unexpected item in " context)
 
 -- | Parse nodes until `{{end}}`, `{{else}}`, or EOF.
+#[diverges]
 parse-list: List String -> Bool -> Ps -> List Node -> Result String (Node, Ending, Ps)
 parse-list funcs top ps acc = case peek-tok ps of
   None -> Ok (node-spine acc NdEnd, EndEof, ps)
@@ -768,6 +783,7 @@ else-clause ps acc = case peek-tok ps of
   other -> fail-parse ps "unexpected item in else"
 
 -- | Parse an `if`, `range`, or `with` block with its optional `else` branch.
+#[diverges]
 control: List String -> String -> Ps -> Result String (Node, Ps)
 control funcs kind ps = case ps of
   Ps ts saved defs depth -> case pipeline funcs kind ps (kind == "range") of
@@ -854,6 +870,7 @@ pipeline funcs context ps ranging = case declarations (skip-ws ps) context rangi
   Ok (decls, assign, after) -> commands funcs context after TokRight decls assign Nil
 
 -- | Parse leading variable declarations or assignments.
+#[diverges]
 declarations: Ps -> String -> Bool -> List String -> Bool -> Result String (List String, Bool, Ps)
 declarations ps context ranging decls assign = case peek-tok ps of
   Some (TokVar v) ->
@@ -872,6 +889,7 @@ declare-var: Ps -> String -> Ps
 declare-var ps v = case ps of Ps ts vars defs depth -> Ps ts (Cons v vars) defs depth
 
 -- | Parse pipeline commands separated by `|` until `closer`.
+#[diverges]
 commands: List String -> String -> Ps -> Tok -> List String -> Bool -> List Expr -> Result String (Expr, Ps)
 commands funcs context ps closer decls assign acc =
   let p = skip-ws ps in
@@ -919,6 +937,7 @@ is-keyword: String -> Bool
 is-keyword w = w == "if" || w == "else" || w == "end" || w == "range" || w == "with" || w == "define" || w == "template" || w == "block" || w == "break" || w == "continue"
 
 -- | Parse one command's operands up to `|` or a closer.
+#[diverges]
 command: List String -> Ps -> List Expr -> Result String (Expr, Ps)
 command funcs ps acc = case operand funcs (skip-ws ps) of
   Err e -> Err e
@@ -953,6 +972,7 @@ operand funcs ps = case term funcs ps of
           other -> Ok (Some (ExChain t fields), rest)
 
 -- | Parse zero or more adjacent `.field` tokens.
+#[diverges]
 chain: Ps -> List String -> (List String, Ps)
 chain ps acc = case peek-tok ps of
   Some (TokField f) -> chain (advance-tok ps) (Cons f acc)
@@ -1015,14 +1035,17 @@ based digits base negative =
   else let n = nat-to-int (digits-in digits 0 base 0) in Some (TvInt (if negative then int-neg n else n))
 
 -- | Report whether every byte in `b` is a valid digit in `base`.
+#[diverges]
 all-digits: Bytes -> Nat -> Nat -> Bool
 all-digits b i base = if i >= bytes-len b then True else if is-hex (at b i) && hex-digit (at b i) < base then all-digits b (i + 1) base else False
 
 -- | Accumulate digits in `base`.
+#[diverges]
 digits-in: Bytes -> Nat -> Nat -> Nat -> Nat
 digits-in b i base acc = if i >= bytes-len b then acc else digits-in b (i + 1) base (acc * base + hex-digit (at b i))
 
 -- | Report whether a numeric literal contains a decimal point or exponent marker.
+#[diverges]
 has-float-mark: Bytes -> Nat -> Bool
 has-float-mark b i = if i >= bytes-len b then False else if at b i == 46 || lower (at b i) == 101 then True else has-float-mark b (i + 1)
 
@@ -1038,6 +1061,7 @@ decimal-float b =
   else False
 
 -- | Advance past ASCII decimal digits.
+#[diverges]
 digit-run: Bytes -> Nat -> Nat
 digit-run b i = if i < bytes-len b && is-digit (at b i) then digit-run b (i + 1) else i
 
@@ -1046,6 +1070,7 @@ strip-underscores: Bytes -> Bytes
 strip-underscores b = from-list (keep-not b 95 0 Nil)
 
 -- | Keep all bytes not equal to `v`.
+#[diverges]
 keep-not: Bytes -> Nat -> Nat -> List Nat -> List Nat
 keep-not b v i acc = if i >= bytes-len b then reverse acc else keep-not b v (i + 1) (if at b i == v then acc else Cons (at b i) acc)
 
@@ -1357,6 +1382,7 @@ nudge c = case c of
     other -> c
 
 -- | Join two branch contexts, producing an error context when they cannot safely merge.
+#[diverges]
 join-ctx: EscCtx -> EscCtx -> String -> EscCtx
 join-ctx a b node-name = case a of
   EscCtx sa da ua ja bra ata ela erra -> case b of
@@ -1478,6 +1504,7 @@ trim-ascii-ws b =
   slice b start end
 
 -- | Advance past leading ASCII whitespace.
+#[diverges]
 trim-ws-left: Bytes -> Nat -> Nat
 trim-ws-left b i = if i < bytes-len b && is-ascii-ws (at b i) then trim-ws-left b (i + 1) else i
 
@@ -1494,6 +1521,7 @@ is-html-ws: Nat -> Bool
 is-html-ws c = c == 32 || c == 9 || c == 10 || c == 12 || c == 13
 
 -- | Advance past HTML whitespace starting at `i`.
+#[diverges]
 eat-ws: Bytes -> Nat -> Nat
 eat-ws s i = if i < bytes-len s && is-html-ws (at s i) then eat-ws s (i + 1) else i
 
@@ -1535,6 +1563,7 @@ t-text: EscCtx -> Bytes -> (EscCtx, Nat)
 t-text c s = t-text-loop c s 0
 
 -- | Loop searching for `<` tag or comment openings in `StText`.
+#[diverges]
 t-text-loop: EscCtx -> Bytes -> Nat -> (EscCtx, Nat)
 t-text-loop c s k =
   let i = scalar-find s 60 k in
@@ -1564,6 +1593,7 @@ eat-tag-name s i =
     (j, el)
 
 -- | Scan the remainder of an HTML tag name (allowing single `-` or `:` followed by alnum).
+#[diverges]
 tag-name-end: Bytes -> Nat -> Nat
 tag-name-end s j =
   if j >= bytes-len s then j
@@ -1598,6 +1628,7 @@ t-tag c s = case c of
           (EscCtx next-state DlNone UpNone JsRegexp Nil next-attr el None, j)
 
 -- | Scan an HTML attribute name from `i`, rejecting quotes and `<`.
+#[diverges]
 eat-attr-name: Bytes -> Nat -> Result String Nat
 eat-attr-name s j =
   if j >= bytes-len s then Ok j
@@ -1659,6 +1690,7 @@ t-special-tag-end c s = case c of
         None -> (c, bytes-len s)
 
 -- | Find the first case-insensitive `</tag` followed by a valid HTML tag-end separator.
+#[diverges]
 index-tag-end: Bytes -> Bytes -> Nat -> Option Nat
 index-tag-end s tag i = case find-bytes s (string-to-bytes "</") i of
   None -> None
@@ -1784,6 +1816,7 @@ t-js-tmpl: EscCtx -> Bytes -> (EscCtx, Nat)
 t-js-tmpl c s = t-js-tmpl-loop c s 0
 
 -- | Loop scanning a JS template literal for `\`, `${`, or closing `` ` ``.
+#[diverges]
 t-js-tmpl-loop: EscCtx -> Bytes -> Nat -> (EscCtx, Nat)
 t-js-tmpl-loop c s k = case c of
   EscCtx st dl up jc br ak el err ->
@@ -1811,6 +1844,7 @@ t-js-delimited c s = case c of
     t-js-delimited-loop c s specials 0 False
 
 -- | Loop scanning a JS string or regexp literal for escapes, charsets, or closing delimiter.
+#[diverges]
 t-js-delimited-loop: EscCtx -> Bytes -> Bytes -> Nat -> Bool -> (EscCtx, Nat)
 t-js-delimited-loop c s specials k in-charset = case c of
   EscCtx st dl up jc br ak el err ->
@@ -1853,6 +1887,7 @@ t-line-cmt c s = case c of
       Some i -> (EscCtx (if is-css then StCss else StJs) dl up jc br ak el err, i)
 
 -- | Find the first line terminator byte offset (`\n`, `\r`, `\f` for CSS; `\n`, `\r`, U+2028, U+2029 for JS).
+#[diverges]
 find-line-term: Bytes -> Bool -> Nat -> Option Nat
 find-line-term s is-css i =
   if i >= bytes-len s then None
@@ -1871,6 +1906,7 @@ t-css: EscCtx -> Bytes -> (EscCtx, Nat)
 t-css c s = t-css-loop c s 0
 
 -- | Loop scanning CSS code for `url(`, comments, or string quotes.
+#[diverges]
 t-css-loop: EscCtx -> Bytes -> Nat -> (EscCtx, Nat)
 t-css-loop c s k = case c of
   EscCtx st dl up jc br ak el err ->
@@ -1949,6 +1985,7 @@ t-css-str c s = case c of
     t-css-str-loop c s end-esc 0
 
 -- | Loop scanning a CSS string or URL for backslash escapes or closing delimiter.
+#[diverges]
 t-css-str-loop: EscCtx -> Bytes -> Bytes -> Nat -> (EscCtx, Nat)
 t-css-str-loop c s end-esc k = case c of
   EscCtx st dl up jc br ak el err ->
@@ -1967,6 +2004,7 @@ decode-css s = case find-byte s 92 0 of
   Some k -> bytes-concat (reverse (decode-css-from s 0 Nil))
 
 -- | Decode CSS3 escapes from offset `i`, collecting pieces in reverse.
+#[diverges]
 decode-css-from: Bytes -> Nat -> List Bytes -> List Bytes
 decode-css-from s i acc =
   if i >= bytes-len s then acc
@@ -2033,6 +2071,7 @@ context-after-text c s = case c of
         (EscCtx StTag DlNone UpNone JsRegexp Nil AtNone el2 None, consumed)
 
 -- | Repeatedly apply state transitions across HTML-unescaped attribute value bytes.
+#[diverges]
 run-attr-transitions: EscCtx -> Bytes -> Nat -> EscCtx
 run-attr-transitions c u i =
   if i >= bytes-len u then c
@@ -2049,6 +2088,7 @@ escape-text: EscCtx -> Bytes -> (EscCtx, Bytes)
 escape-text c s = escape-text-loop c s 0 0 Nil
 
 -- | Main loop for `escape-text`, accumulating modified chunks in reverse.
+#[diverges]
 escape-text-loop: EscCtx -> Bytes -> Nat -> Nat -> List Bytes -> (EscCtx, Bytes)
 escape-text-loop c s i written acc =
   if i >= bytes-len s then
@@ -2118,6 +2158,7 @@ find-tag-open-back s start end =
   else find-tag-open-back s start (end - 1)
 
 -- | Replace stray `<` in `s[j, end)` (except `<!DOCTYPE`) with `&lt;`.
+#[diverges]
 escape-stray-lt: Bytes -> Nat -> Nat -> Nat -> List Bytes -> (Nat, List Bytes)
 escape-stray-lt s j end written acc =
   if j >= end then (written, acc)
@@ -2126,6 +2167,7 @@ escape-stray-lt s j end written acc =
   else escape-stray-lt s (j + 1) end written acc
 
 -- | Report whether `s` contains case-insensitive `<script`, `</script`, or `<!--`.
+#[diverges]
 contains-special-script-tag: Bytes -> Nat -> Bool
 contains-special-script-tag s i =
   let k = scalar-find s 60 i in
@@ -2145,6 +2187,7 @@ escape-special-script-tags: Bytes -> Bytes
 escape-special-script-tags s = bytes-concat (reverse (escape-special-script-from s 0 0 Nil))
 
 -- | Scan and replace special script tags from `i`.
+#[diverges]
 escape-special-script-from: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 escape-special-script-from s i written acc =
   let k = scalar-find s 60 i in
@@ -2441,6 +2484,7 @@ escape-node-spine env c node =
           (env2, c2, next2) -> (env2, c2, NdTemplate dname p next2)
 
 -- | Escape both branches of an `if` or `with` node and join their output contexts.
+#[diverges]
 escape-if-or-with: EscEnv -> EscCtx -> Node -> Node -> String -> (EscEnv, EscCtx, Node, Node)
 escape-if-or-with env c body alt kind =
   case escape-node-spine env c body of
@@ -2505,6 +2549,7 @@ escape-template-call env c name =
                   else (env1, err-ctx (string-concat "cannot compute output context for template " dname), dname)
 
 -- | Attempt escaping a template body under an assumed output context `assumed`.
+#[diverges]
 escape-template-body: EscEnv -> EscCtx -> EscCtx -> String -> Node -> (EscEnv, EscCtx, Bool)
 escape-template-body env start-c assumed dname body = case env of
   EscEnv raw out derived called brks conts ->
@@ -2600,6 +2645,7 @@ html-replacer s norm nospace allow-bad =
   text-of (bytes-concat (reverse (html-replace-from b 0 norm nospace allow-bad Nil)))
 
 -- | Scan UTF-8 scalars in `b` and emit HTML replacements.
+#[diverges]
 html-replace-from: Bytes -> Nat -> Bool -> Bool -> Bool -> List Bytes -> List Bytes
 html-replace-from b i norm nospace allow-bad acc =
   if i >= bytes-len b then acc
@@ -2641,6 +2687,7 @@ strip-tags html =
   strip-tags-loop html s (init-ctx ()) 0 True Nil
 
 -- | Loop for `strip-tags` driven by the HTML context transition machine.
+#[diverges]
 strip-tags-loop: String -> Bytes -> EscCtx -> Nat -> Bool -> List Bytes -> String
 strip-tags-loop orig s c i all-text acc =
   if i >= bytes-len s then
@@ -2682,6 +2729,7 @@ esc-html-name args = case stringify-args args of
       else filter-failsafe
 
 -- | Report whether every byte is ASCII `0-9` or `a-z`.
+#[diverges]
 all-lower-alnum: Bytes -> Nat -> Bool
 all-lower-alnum b i =
   if i >= bytes-len b then True
@@ -2731,6 +2779,7 @@ process-url-bytes: Bytes -> Bool -> Bytes
 process-url-bytes b norm = bytes-concat (reverse (process-url-from b 0 norm Nil))
 
 -- | Scan URL bytes from `i`, preserving unreserved (and reserved when `norm` is true) characters.
+#[diverges]
 process-url-from: Bytes -> Nat -> Bool -> List Bytes -> List Bytes
 process-url-from b i norm acc =
   if i >= bytes-len b then acc
@@ -2759,6 +2808,7 @@ esc-srcset args = case stringify-args args of
     else text-of (bytes-concat (reverse (filter-srcset-from (string-to-bytes s) 0 Nil)))
 
 -- | Split `srcset` bytes on `,` and filter each candidate entry.
+#[diverges]
 filter-srcset-from: Bytes -> Nat -> List Bytes -> List Bytes
 filter-srcset-from b left acc = case find-byte b 44 left of
   None -> Cons (filter-srcset-element b left (bytes-len b)) acc
@@ -2775,14 +2825,17 @@ filter-srcset-element b left right =
   else string-to-bytes (string-concat "#" filter-failsafe)
 
 -- | Advance past HTML whitespace within `[i, right)`.
+#[diverges]
 skip-html-ws-bounded: Bytes -> Nat -> Nat -> Nat
 skip-html-ws-bounded b i right = if i < right && is-html-ws (at b i) then skip-html-ws-bounded b (i + 1) right else i
 
 -- | Find the first HTML whitespace byte within `[i, right)`.
+#[diverges]
 find-html-ws-bounded: Bytes -> Nat -> Nat -> Nat
 find-html-ws-bounded b i right = if i < right && not (is-html-ws (at b i)) then find-html-ws-bounded b (i + 1) right else i
 
 -- | Report whether every byte in `[i, right)` is HTML whitespace or ASCII alphanumeric.
+#[diverges]
 all-html-ws-or-alnum: Bytes -> Nat -> Nat -> Bool
 all-html-ws-or-alnum b i right =
   if i >= right then True
@@ -2794,6 +2847,7 @@ replace-byte: Bytes -> Nat -> Bytes -> Bytes
 replace-byte b needle repl = bytes-concat (reverse (replace-byte-from b 0 needle repl Nil))
 
 -- | Loop replacing `needle` bytes from offset `i`.
+#[diverges]
 replace-byte-from: Bytes -> Nat -> Nat -> Bytes -> List Bytes -> List Bytes
 replace-byte-from b i needle repl acc = case find-byte b needle i of
   None -> Cons (slice b i (bytes-len b)) acc
@@ -2831,6 +2885,7 @@ replace-bytes-seq: Bytes -> Bytes -> Bytes -> Bytes
 replace-bytes-seq s needle repl = bytes-concat (reverse (replace-seq-from s 0 needle repl Nil))
 
 -- | Loop replacing `needle` from offset `i`.
+#[diverges]
 replace-seq-from: Bytes -> Nat -> Bytes -> Bytes -> List Bytes -> List Bytes
 replace-seq-from s i needle repl acc = case find-bytes s needle i of
   None -> Cons (slice s i (bytes-len s)) acc
@@ -2906,6 +2961,7 @@ json-encode-str: Bytes -> Bytes
 json-encode-str b = bytes-concat [string-to-bytes "\"", bytes-concat (reverse (json-str-from b 0 Nil)), string-to-bytes "\""]
 
 -- | Scan UTF-8 scalars for JSON string encoding.
+#[diverges]
 json-str-from: Bytes -> Nat -> List Bytes -> List Bytes
 json-str-from b i acc =
   if i >= bytes-len b then acc
@@ -2951,6 +3007,7 @@ js-replace-str: String -> Nat -> String
 js-replace-str s mode = text-of (bytes-concat (reverse (js-replace-from (string-to-bytes s) 0 mode Nil)))
 
 -- | Scan UTF-8 scalars in `b` and emit JS string/regexp escapes.
+#[diverges]
 js-replace-from: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 js-replace-from b i mode acc =
   if i >= bytes-len b then acc
@@ -2999,6 +3056,7 @@ esc-css-str args = case stringify-args args of
   (s, ct) -> text-of (bytes-concat (reverse (css-esc-from (string-to-bytes s) 0 Nil)))
 
 -- | Scan UTF-8 scalars for CSS string escaping, appending a space after hex escapes when required.
+#[diverges]
 css-esc-from: Bytes -> Nat -> List Bytes -> List Bytes
 css-esc-from b i acc =
   if i >= bytes-len b then acc
@@ -3054,6 +3112,7 @@ esc-css-value args = case stringify-args args of
           else text-of decoded
 
 -- | Validate decoded CSS value bytes and collect ASCII identifier characters for blocklist scanning.
+#[diverges]
 check-css-value: Bytes -> Nat -> List Nat -> Option (List Nat)
 check-css-value b i id-acc =
   if i >= bytes-len b then Some (reverse id-acc)
@@ -3099,6 +3158,7 @@ is-flow-next: Flow -> Bool
 is-flow-next f = case f of FlowNext -> True; other -> False
 
 -- | Execute an escaped node spine with cursor `dot`, output accumulator, and variable stack.
+#[diverges]
 exec-nodes: ExecCtx -> Node -> HtmlValue -> List Bytes -> List (String, HtmlValue) -> Result String Run
 exec-nodes ctx node dot out vars = case node of
   NdEnd -> Ok (Run out vars FlowNext)
@@ -3196,6 +3256,7 @@ tv-items v i acc = case v of
   other -> reverse acc
 
 -- | Build `(i, i)` integer pairs for `0 <= i < n`.
+#[diverges]
 counting: Int -> Int -> List (HtmlValue, HtmlValue) -> List (HtmlValue, HtmlValue)
 counting i n acc = if i >= n then reverse acc else counting (int-add i 1) n (Cons (HvTemplate (TvInt i), HvTemplate (TvInt i)) acc)
 
@@ -3275,6 +3336,7 @@ operands: Expr -> List Expr
 operands e = case e of ExArg x rest -> Cons x (operands rest); other -> Nil
 
 -- | Evaluate one pipeline command.
+#[diverges]
 eval-command: ExecCtx -> Expr -> HtmlValue -> List (String, HtmlValue) -> Option HtmlValue -> Result String HtmlValue
 eval-command ctx cmd dot vars final = case operands cmd of
   Nil -> Err "empty command"
@@ -3455,12 +3517,14 @@ append-hvals: List HtmlValue -> List HtmlValue -> List HtmlValue
 append-hvals xs ys = case xs of Nil -> ys; Cons x rest -> Cons x (append-hvals rest ys)
 
 -- | Evaluate argument operands left-to-right.
+#[diverges]
 eval-args: ExecCtx -> List Expr -> HtmlValue -> List (String, HtmlValue) -> List HtmlValue -> Result String (List HtmlValue)
 eval-args ctx args dot vars acc = case args of
   Nil -> Ok (reverse acc)
   Cons a rest -> case eval-arg ctx a dot vars of Err e -> Err e; Ok v -> eval-args ctx rest dot vars (Cons v acc)
 
 -- | Short-circuit evaluation for `and` and `or`.
+#[diverges]
 eval-lazy: ExecCtx -> Bool -> List Expr -> Option HtmlValue -> HtmlValue -> List (String, HtmlValue) -> HtmlValue -> Bool -> Result String HtmlValue
 eval-lazy ctx conj args final dot vars last seen = case args of
   Cons a rest -> (case eval-arg ctx a dot vars of
@@ -3774,10 +3838,12 @@ fill-bytes out i values = case values of
   Cons v rest -> let w = if i < bytes-len out && v < 256 then bytes-set out i v else () in fill-bytes out (i + 1) rest
 
 -- | Decode bytes to UTF-8 `String`, replacing invalid byte sequences with U+FFFD.
+#[diverges]
 text-of: Bytes -> String
 text-of b = case string-from-bytes b of Some t -> t; None -> text-of (repair-utf8 b 0 Nil)
 
 -- | Replace invalid UTF-8 sequences with U+FFFD.
+#[diverges]
 repair-utf8: Bytes -> Nat -> List Bytes -> Bytes
 repair-utf8 b i acc =
   if i >= bytes-len b then bytes-concat (reverse acc)
@@ -3824,6 +3890,7 @@ lower-bytes: Bytes -> Bytes
 lower-bytes b = from-list (lower-bytes-from b 0 Nil)
 
 -- | Lowercase bytes from offset `i`.
+#[diverges]
 lower-bytes-from: Bytes -> Nat -> List Nat -> List Nat
 lower-bytes-from b i acc = if i >= bytes-len b then reverse acc else lower-bytes-from b (i + 1) (Cons (lower (at b i)) acc)
 
@@ -3836,10 +3903,12 @@ has-prefix-bytes: Bytes -> Bytes -> Bool
 has-prefix-bytes s p = starts-with s 0 p
 
 -- | Byte-by-byte match of `needle` at `s[i..]`.
+#[diverges]
 matches-at: Bytes -> Bytes -> Nat -> Nat -> Bool
 matches-at s needle i k = if k >= bytes-len needle then True else if at s (i + k) == at needle k then matches-at s needle i (k + 1) else False
 
 -- | ASCII case-insensitive match of `needle` (lower-case) at `s[i..]`.
+#[diverges]
 equal-fold-at: Bytes -> Nat -> Bytes -> Nat -> Bool
 equal-fold-at s i needle k =
   if i + bytes-len needle > bytes-len s then False
@@ -3848,6 +3917,7 @@ equal-fold-at s i needle k =
   else False
 
 -- | Find the first occurrence of byte sequence `needle` at or after `i`.
+#[diverges]
 find-bytes: Bytes -> Bytes -> Nat -> Option Nat
 find-bytes s needle i = if i + bytes-len needle > bytes-len s then None else if matches-at s needle i 0 then Some i else find-bytes s needle (i + 1)
 
@@ -3864,6 +3934,7 @@ has-byte: Bytes -> Nat -> Nat -> Bool
 has-byte s b i = scalar-find s b i < bytes-len s
 
 -- | Find the first offset at or after `i` whose byte appears in `set`.
+#[diverges]
 find-any-byte: Bytes -> Bytes -> Nat -> Option Nat
 find-any-byte s set i =
   if i >= bytes-len s then None
@@ -3879,6 +3950,7 @@ digits-of: Nat -> Nat -> Bool -> Bytes
 digits-of n base upper = if n == 0 then string-to-bytes "0" else from-list (digit-list n base upper Nil)
 
 -- | Accumulate digits most-significant-first.
+#[diverges]
 digit-list: Nat -> Nat -> Bool -> List Nat -> List Nat
 digit-list n base upper acc =
   if n == 0 || base < 2 then acc

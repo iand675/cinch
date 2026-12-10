@@ -64,6 +64,7 @@ char-digit c =
   else 36
 
 -- | The code points of UTF-8 text, or None when it is malformed.
+#[diverges]
 code-points: Bytes -> Nat -> List Nat -> Option (List Nat)
 code-points b i acc =
   if i >= bytes-len b then Some (reverse acc)
@@ -160,6 +161,7 @@ append-one l x = reverse (Cons x (reverse l))
 
 -- | Insert the remaining code points: n is the next code point to insert, delta the running delta, h how
 -- many are handled and b how many were basic; output is reversed.
+#[diverges]
 encode-rounds: List Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> List Nat -> Result PunycodeError (List Nat)
 encode-rounds points remaining n delta bias h b out =
   if remaining == 0 then Ok out
@@ -191,6 +193,7 @@ encode-pass points n delta bias h b out remaining = case points of
       encode-pass rest n 0 (adapt delta (h + 1) (h == b)) (h + 1) b digits (minus remaining 1)
 
 -- | The variable-length digits of q (reversed onto the output).
+#[diverges]
 encode-digits: Nat -> Nat -> Nat -> List Nat -> List Nat
 encode-digits q k bias out =
   let t = threshold k bias in
@@ -214,18 +217,22 @@ punycode-decode label =
     Ok points -> Ok (utf8 points)
 
 -- | The last hyphen's index.
+#[diverges]
 last-hyphen: Bytes -> Nat -> Option Nat -> Option Nat
 last-hyphen b i found = if i >= bytes-len b then found else last-hyphen b (i + 1) (if bytes-get b i == 45 then Some i else found)
 
 -- | Whether bytes before end are ASCII.
+#[diverges]
 all-basic: Bytes -> Nat -> Nat -> Bool
 all-basic b i end = if i >= end then True else at b i < 128 && all-basic b (i + 1) end
 
 -- | The code points before end, in order.
+#[diverges]
 prefix-points: Bytes -> Nat -> Nat -> List Nat -> List Nat
 prefix-points b i end acc = if i >= end then reverse acc else prefix-points b (i + 1) end (Cons (at b i) acc)
 
 -- | Decode insertions from position pos into the code points so far.
+#[diverges]
 decode-from: Bytes -> Nat -> List Nat -> Nat -> Nat -> Nat -> Result PunycodeError (List Nat)
 decode-from b pos points n i bias =
   if pos >= bytes-len b then Ok points
@@ -241,6 +248,7 @@ decode-from b pos points n i bias =
 
 -- | One variable-length delta from pos added to i with weight w at digit position k. Returns the next position
 -- and the new i.
+#[diverges]
 decode-delta: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Result PunycodeError (Nat, Nat)
 decode-delta b pos i w k bias =
   if pos >= bytes-len b then Err PunycodeBadInput
@@ -270,6 +278,7 @@ punycode-to-ascii host =
   else labels b 0 0 ""
 
 -- | Labels from start (scanning at i), joined onto the output so far.
+#[diverges]
 labels: Bytes -> Nat -> Nat -> String -> Result PunycodeError String
 labels b start i acc =
   if i >= bytes-len b || at b i == 46 then

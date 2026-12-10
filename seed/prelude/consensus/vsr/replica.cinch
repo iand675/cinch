@@ -523,6 +523,7 @@ reset-volatile-state rep rid csize cid =
 
 -- | Clear the `slot-op` tag of every slot in a log ring (`0 .. cap - 1`).
 #[no-alloc]
+#[diverges]
 clear-log-ring-ops: I64 -> U32 -> U32 -> [MVar] Unit
 clear-log-ring-ops ring-addr i cap =
   if ge-u32 i cap then ()
@@ -826,6 +827,7 @@ enqueue-msg rep dest kind view op commit nview payload-addr payload-len aux =
 
 -- | Broadcast helper looping over peer replica IDs `0 .. csize - 1`, skipping self.
 #[no-alloc]
+#[diverges]
 broadcast-loop: VsrReplica -> U32 -> U32 -> U32 -> U8 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U64 -> [MVar] Unit
 broadcast-loop rep self-id peer csize kind view op commit nview payload-addr payload-len aux =
   if ge-u32 peer csize then ()
@@ -864,6 +866,7 @@ vsr-replica-poll-outbox rep dst dst-cap =
 -- | Find earliest `start-op` in `[min-op .. end-op]` whose packed suffix fits
 -- inside `suffix-max-bytes - 16` (`8080` bytes).
 #[no-alloc]
+#[diverges]
 find-suffix-start: I64 -> U32 -> U64 -> U64 -> U32 -> U64 -> [MVar] U64
 find-suffix-start ring-addr cap cur-op min-op used best-start =
   if lt-u64 cur-op min-op then best-start
@@ -881,6 +884,7 @@ find-suffix-start ring-addr cap cur-op min-op used best-start =
 
 -- | Pack log entries `[cur .. end-op]` into `dst` starting at `off`.
 #[no-alloc]
+#[diverges]
 pack-suffix-entries: I64 -> U32 -> U64 -> U64 -> I64 -> U32 -> U32 -> [MVar] U32
 pack-suffix-entries ring-addr cap cur end-op dst off count =
   if gt-u64 cur end-op then
@@ -939,6 +943,7 @@ encode-log-suffix ring-addr cap op-num dst =
 
 -- | Unpack `rem` packed entries from a wire suffix payload into `dst-ring`.
 #[no-alloc]
+#[diverges]
 unpack-suffix-entries: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 unpack-suffix-entries dst-ring cap payload-addr payload-len off rem ok-mask =
   if eq-u32 rem 0 then 1
@@ -960,6 +965,7 @@ unpack-suffix-entries dst-ring cap payload-addr payload-len off rem ok-mask =
 -- | Copy active log entries `cur .. end-op` between two flat log rings,
 -- assigning `new-ok-mask` to every copied slot.
 #[no-alloc]
+#[diverges]
 copy-log-range: I64 -> I64 -> U32 -> U64 -> U64 -> U32 -> [MVar] Unit
 copy-log-range dst-ring src-ring cap cur end-op new-ok-mask =
   if gt-u64 cur end-op then ()
@@ -977,6 +983,7 @@ copy-log-range dst-ring src-ring cap cur end-op new-ok-mask =
 
 -- | Clear stale uncommitted log slots in `(new-op .. old-op]`.
 #[no-alloc]
+#[diverges]
 truncate-log-above: I64 -> U32 -> U64 -> U64 -> [MVar] Unit
 truncate-log-above ring-addr cap cur old-op =
   if gt-u64 cur old-op then ()
@@ -1219,6 +1226,7 @@ handle-prepare rep mh payload-addr now-tick =
 -- | Mark `PrepareOk` from `src-bit` across `[cur .. end-op]` and return highest
 -- contiguous op reaching `quorum`.
 #[no-alloc]
+#[diverges]
 mark-prepare-ok-loop: VsrReplica -> U64 -> U64 -> U32 -> U32 -> U64 -> [MVar] U64
 mark-prepare-ok-loop rep cur end-op src-bit quorum best-commit =
   if gt-u64 cur end-op then best-commit
@@ -1481,6 +1489,7 @@ vsr-replica-on-msg rep msg-addr msg-len now-tick =
 
 -- | Retransmit up to `lim` uncommitted `Prepare` entries `(cur .. end-op]` to peers.
 #[no-alloc]
+#[diverges]
 retransmit-uncommitted: VsrReplica -> U64 -> U64 -> U32 -> [MVar] Unit
 retransmit-uncommitted rep cur end-op lim =
   if na-or (gt-u64 cur end-op) (eq-u32 lim 0) then ()

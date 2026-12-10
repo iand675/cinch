@@ -89,4 +89,4 @@ foreign import ccall "cinch.runtime.runMut" prim-run-mut: forall (r: Region) a. 
 -- result. Rank-2 quantification of `r` prevents any mutable container from
 -- escaping the scope.
 run-mut: forall a. (forall (r: Region). [Mut r] a) -> a
-run-mut body = prim-run-mut (\u -> body u)
+run-mut body = prim-run-mut body

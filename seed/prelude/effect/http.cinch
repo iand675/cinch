@@ -430,6 +430,7 @@ name-eq a b =
   else name-eq-loop a b 0 la
 
 -- | Byte-by-byte case-insensitive string equality loop.
+#[diverges]
 name-eq-loop: String -> String -> I64 -> I64 -> Bool
 name-eq-loop a b i len =
   if ge-i64 i len then True
@@ -445,6 +446,7 @@ slice-eq-ci b start end s =
   else slice-eq-ci-loop b start s 0 slen
 
 -- | Byte-by-byte case-insensitive `Bytes`-slice vs `String` equality loop.
+#[diverges]
 slice-eq-ci-loop: Bytes -> I64 -> String -> I64 -> I64 -> Bool
 slice-eq-ci-loop b start s i len =
   if ge-i64 i len then True
@@ -478,6 +480,7 @@ hex-nibble-u8 b =
 
 -- | 16-byte SIMD scan finding the first byte in `[pos, end)` that is `< 32` or `== 127`.
 -- Used to simultaneously validate field values and locate `\r` / `\n` / CTLs in one pass.
+#[diverges]
 simd-scan-lt32-or-del: Bytes -> I64 -> I64 -> I64
 simd-scan-lt32-or-del b pos end =
   let n = bytes-len b in
@@ -491,6 +494,7 @@ simd-scan-lt32-or-del b pos end =
   else scan-lt32-or-del-tail b pos end
 
 -- | Scalar tail loop for `simd-scan-lt32-or-del`.
+#[diverges]
 scan-lt32-or-del-tail: Bytes -> I64 -> I64 -> I64
 scan-lt32-or-del-tail b pos end =
   if ge-i64 pos end then end
@@ -505,6 +509,7 @@ scan-lt32-or-del-tail b pos end =
 --   `>= 0`: index of `\r` (caller verifies following `\n` or needs more);
 --   `-1`: need more bytes (reached `end` with valid bytes so far);
 --   `-2`: forbidden CTL / DEL / bare LF encountered.
+#[diverges]
 scan-field-value-to-cr: Bytes -> I64 -> I64 -> I64
 scan-field-value-to-cr b pos end =
   let idx = simd-scan-lt32-or-del b pos end in
@@ -516,6 +521,7 @@ scan-field-value-to-cr b pos end =
     else (-2)
 
 -- | Advance past leading OWS (`SP` / `HTAB`) in `[pos, end)`.
+#[diverges]
 skip-ows-fwd: Bytes -> I64 -> I64 -> I64
 skip-ows-fwd b pos end =
   if ge-i64 pos end then end
@@ -523,6 +529,7 @@ skip-ows-fwd b pos end =
   else pos
 
 -- | Trim trailing OWS (`SP` / `HTAB`) in `[start, end)`.
+#[diverges]
 trim-ows-back: Bytes -> I64 -> I64 -> I64
 trim-ows-back b start end =
   if le-i64 end start then start
@@ -535,6 +542,7 @@ trim-ows-back b start end =
 --   `>= 0`: index of `':'` (with `name-len > 0` and all `tchar` bytes);
 --   `-1`: need more bytes;
 --   `-2`: malformed header name, whitespace before colon, empty name, or bare CR/LF.
+#[diverges]
 scan-header-name: Bytes -> I64 -> I64 -> I64 -> I64
 scan-header-name b start pos end =
   if ge-i64 pos end then (-1)
@@ -554,6 +562,7 @@ parse-content-length-strict b start end =
   else parse-cl-loop b start end 0
 
 -- | Overflow-checked decimal accumulation loop for `Content-Length`.
+#[diverges]
 parse-cl-loop: Bytes -> I64 -> I64 -> U64 -> Option Nat
 parse-cl-loop b i end acc =
   if ge-i64 i end then u64-to-nat-opt acc
@@ -583,6 +592,7 @@ target-of path =
   else string-concat "/" path
 
 -- | Validate that every byte of `s` is an RFC 9110 `tchar`.
+#[diverges]
 validate-tchar-str: String -> I64 -> I64 -> Bool
 validate-tchar-str s i len =
   if ge-i64 i len then True
@@ -591,6 +601,7 @@ validate-tchar-str s i len =
   else False
 
 -- | Validate that every byte of `s` is an RFC 9112 VCHAR (`0x21..0x7E`).
+#[diverges]
 validate-target-str: String -> I64 -> I64 -> Bool
 validate-target-str s i len =
   if ge-i64 i len then True
@@ -599,6 +610,7 @@ validate-target-str s i len =
   else False
 
 -- | Validate that every byte of `s` is permitted in an HTTP `Host` authority.
+#[diverges]
 validate-host-str: String -> I64 -> I64 -> Bool
 validate-host-str s i len =
   if ge-i64 i len then True
@@ -607,6 +619,7 @@ validate-host-str s i len =
   else False
 
 -- | Validate that `s` contains no CR, LF, NUL, DEL, or other forbidden CTLs.
+#[diverges]
 validate-header-val-str: String -> I64 -> I64 -> Bool
 validate-header-val-str s i len =
   if ge-i64 i len then True
@@ -653,6 +666,7 @@ http-validate-request q = case q of
 -- -------------------------------------------------------------------
 
 -- | Check whether `host` contains a `':'` (IPv6 literal) and is not yet bracketed.
+#[diverges]
 str-has-byte: String -> I64 -> I64 -> U8 -> Bool
 str-has-byte s i len needle =
   if ge-i64 i len then False
@@ -762,6 +776,7 @@ data HeadParseResult
 
 -- | Validate partial prefix of `"HTTP/1.[01] "` byte-by-byte so malformed
 -- status lines fail immediately without waiting for more data.
+#[diverges]
 check-http-prefix: Bytes -> I64 -> I64 -> I64 -> StatusParseResult
 check-http-prefix b start end idx =
   let off = wrapping-add-i64 start idx in
@@ -875,6 +890,7 @@ record-one-header b pos colon val-start val-end is-h11 st =
 
 -- | Incrementally parse response header lines until terminating `\r\n`,
 -- enforcing RFC 9112 §6.3 anti-smuggling rules in a single SIMD-accelerated pass.
+#[diverges]
 parse-headers-inc: Bytes -> I64 -> I64 -> Bool -> Bool -> Nat -> String -> HeaderLoopState -> HeadParseResult
 parse-headers-inc b pos end is-h11 is-head status reason st =
   if ge-i64 pos end then HeadNeedMore
@@ -948,6 +964,7 @@ data ChunkLineRes
   | ChunkLineOk: Nat -> I64 -> ChunkLineRes
 
 -- | Parse hex digits of a chunk-size line, stopping at `';'`, OWS, or `'\r'`.
+#[diverges]
 parse-chunk-hex-loop: Bytes -> I64 -> I64 -> U64 -> Nat -> ChunkLineRes
 parse-chunk-hex-loop b pos end acc digits =
   if ge-i64 pos end then ChunkLineNeedMore
@@ -997,6 +1014,7 @@ data TrailerParseRes
   | TrailerOk: I64 -> TrailerParseRes
 
 -- | Parse optional chunk trailers until empty `\r\n`, enforcing strict CRLF & header syntax.
+#[diverges]
 parse-trailers-inc: Bytes -> I64 -> I64 -> Nat -> TrailerParseRes
 parse-trailers-inc b pos end count =
   if ge-i64 pos end then TrailerNeedMore
@@ -1125,6 +1143,7 @@ transport-close tr = case tr of
   TransTls c -> case tls-close c of _ -> ()
 
 -- | Write the entire request buffer over TCP, looping on short writes.
+#[diverges]
 tcp-write-all: forall r. Socket -> Bytes -> I64 -> [IO r] Result HttpError Unit
 tcp-write-all s buf pos =
   let total = bytes-len-i64 buf in
@@ -1155,6 +1174,7 @@ transport-read tr = case tr of
 -- -------------------------------------------------------------------
 
 -- | Drain as many chunked-encoding states as possible from buffered bytes in `rb`.
+#[diverges]
 drain-chunks: ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> ChunkStepRes
 drain-chunks rb st pieces decoded-len bound =
   case st of
@@ -1205,6 +1225,7 @@ drain-chunks rb st pieces decoded-len bound =
 
 -- | Read a `Transfer-Encoding: chunked` body incrementally, stopping the instant
 -- the terminating `0\r\n...\r\n` arrives.
+#[diverges]
 read-chunked-body: forall r. HttpTransport r -> ReadBuf -> ChunkDecodeState -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-chunked-body tr rb st pieces decoded-len bound =
   case drain-chunks rb st pieces decoded-len bound of
@@ -1222,6 +1243,7 @@ read-chunked-body tr rb st pieces decoded-len bound =
 
 -- | Read an exact `Content-Length` body incrementally, stopping immediately once
 -- `need` bytes have arrived (never waiting for peer EOF).
+#[diverges]
 read-fixed-body: forall r. HttpTransport r -> ReadBuf -> Nat -> List Bytes -> Nat -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-fixed-body tr rb rem pieces acc-len bound =
   let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
@@ -1252,6 +1274,7 @@ read-fixed-body tr rb rem pieces acc-len bound =
 
 -- | Read a close-delimited (no `Content-Length` / no `Transfer-Encoding`) body
 -- until peer EOF, bounded by `bound`.
+#[diverges]
 read-eof-body: forall r. HttpTransport r -> ReadBuf -> List Bytes -> Nat -> [IO r] Result (HttpError, HttpTransport r) (Bytes, HttpTransport r)
 read-eof-body tr rb pieces bound =
   let avail-i64 = wrapping-sub-i64 rb.rb-len rb.rb-pos in
@@ -1277,6 +1300,7 @@ read-eof-body tr rb pieces bound =
 
 -- | Read response head(s) (skipping up to `max-interim-responses` `1xx` interims
 -- except `101 Switching Protocols`) and then read the framed body.
+#[diverges]
 read-response-framed: forall r. HttpTransport r -> ReadBuf -> Nat -> Bool -> Nat -> [IO r] Result (HttpError, HttpTransport r) (HttpResponse, HttpTransport r)
 read-response-framed tr rb bound is-head interim-count =
   case parse-head-inc rb.rb-buf rb.rb-pos rb.rb-len is-head of
@@ -1552,6 +1576,7 @@ split-target-path-query raw =
   else (norm, "")
 
 -- | Locate first `'?'` byte in `s`, or return `len`.
+#[diverges]
 find-qmark: String -> I64 -> I64 -> I64
 find-qmark s i len =
   if ge-i64 i len then len
@@ -1576,6 +1601,7 @@ is-retryable-error e = case e of
 
 -- | Execute one hop with `RetryPolicy` enforcement (never replaying non-idempotent
 -- methods once bytes hit the wire, and honoring total deadline budget).
+#[diverges]
 send-hop-with-retry: forall r. HttpClientOptions -> Bool -> Bool -> HttpRequest -> U8 -> U64 -> U8 -> [IO r] Result HttpError HttpResponse
 send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns attempt =
   let outcome = (
@@ -1616,6 +1642,7 @@ send-hop-with-retry opts is-https force-sni req method-code total-deadline-ns at
       else Err err
 
 -- | Policy-driven redirect + SSRF + retry + decompression execution loop.
+#[diverges]
 send-policy-loop: forall r. HttpClientOptions -> ClientUrl -> Bool -> HttpRequest -> U8 -> U64 -> [IO r] Result HttpError HttpResponse
 send-policy-loop opts cur-url force-sni req hops-done total-deadline-ns =
   if not (ssrf-check-host-ip opts.opt-ssrf cur-url.cu-host) then

@@ -53,6 +53,7 @@
 --     not a resumable stream.
 
 import text/lex
+import text/lex/token (token-spelling)
 import data/bool
 import data/bytes
 import data/char
@@ -139,21 +140,10 @@ render-item it = case it of
 token-describe: Token -> String
 token-describe t = case t of
   TEOF -> "end of input"
-  TVar s -> s
-  TCon s -> s
-  TOp s -> s
-  TInt s -> s
-  TFloat s -> s
-  TStr b -> case string-from-bytes b of Some s -> s; None -> empty-string
   TChar n -> case u32-to-char n of
     None -> empty-string
     Some c -> char-string c
-  TWord s -> s
-  TPunct s -> s
-  TAttr s -> s
-  TPrimFrag s -> s
-  TTickName s -> s
-  TTickType s -> s
+  other -> token-spelling other
 
 -- | Separate rendered expectations with commas using the scanning module's join policy.
 join-items: List ErrorItem -> String
@@ -162,6 +152,7 @@ join-items xs = scan-string-join ", " (map render-item xs)
 -- The source line containing a byte offset: its start offset and
 -- its text (without the line ending). The offset is inside the
 -- source or at its end.
+#[diverges]
 line-start-at: Bytes -> U64 -> U64
 line-start-at b i =
   if eq-u64 i 0 then 0
@@ -174,6 +165,7 @@ line-start-at b i =
         else line-start-at b (wrapping-sub-u64 i 1)
       else 0
 
+#[diverges]
 line-end-at: Bytes -> U64 -> U64
 line-end-at b i =
   let len = bytes-len-i64 b in
@@ -196,6 +188,7 @@ line-text-at b i =
       None -> empty-string
   else empty-string
 
+#[diverges]
 u64-dec-len: U64 -> Nat
 u64-dec-len n = if lt-u64 n 10 then 1 else 1 + u64-dec-len (div-u64 n 10)
 
@@ -511,6 +504,7 @@ head-span s = case pstate-tokens s of
 many-p: forall a. Parser a -> Parser (List a)
 many-p p = MkParser (\s0 -> many-run p s0 Nil)
 
+#[diverges]
 many-run: forall a. Parser a -> PState -> List a -> Reply (List a)
 many-run p s0 acc = case run-parser-fn p s0 of
   RErr False e soft -> ROk False (reverse acc) s0 Nil

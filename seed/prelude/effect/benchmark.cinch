@@ -445,6 +445,7 @@ list-len-u64-loop xs acc = case xs of
 list-len-u64: forall a. List a -> U64
 list-len-u64 xs = list-len-u64-loop xs 0
 
+#[diverges]
 build-sample-tree-rec: forall a. U64 -> List a -> (SampleTree a, List a)
 build-sample-tree-rec n xs =
   if eq-u64 n 0 then (STEmpty, xs)
@@ -514,6 +515,7 @@ merge-f64 xs ys = case (xs, ys) of
     if fle-f64 x y then Cons x (merge-f64 rx ys)
     else Cons y (merge-f64 xs ry)
 
+#[diverges]
 sort-f64: List F64 -> List F64
 sort-f64 xs = case xs of
   Nil -> Nil
@@ -673,6 +675,7 @@ classify-outliers sorted-xs =
           sorted-xs 0 0 0 0 0
 
 -- Draw one bootstrap resample of size N from a SampleTree.
+#[diverges]
 draw-resample: forall a. a -> U64 -> SampleTree a -> U64 -> U64 -> List a -> (List a, U64)
 draw-resample fallback n tree remaining seed acc =
   if eq-u64 remaining 0 then (acc, seed)
@@ -683,6 +686,7 @@ draw-resample fallback n tree remaining seed acc =
         draw-resample fallback n tree (saturating-sub-u64 remaining 1) next-seed (Cons item acc)
 
 -- Collect bootstrap estimates across `iters` resamples for slope, mean, median, stddev, MAD.
+#[diverges]
 bootstrap-stats-loop: U64 -> SampleTree BenchSample -> U64 -> U64
   -> List F64 -> List F64 -> List F64 -> List F64 -> List F64
   -> (List F64, List F64, List F64, List F64, List F64)
@@ -784,6 +788,7 @@ exp-neg-small x =
   let t5 = sub-f64 t4 (div-f64 x5 (i64-to-f64 120)) in
   add-f64 t5 (div-f64 x6 (i64-to-f64 720))
 
+#[diverges]
 pow-f64-u64: F64 -> U64 -> F64 -> F64
 pow-f64-u64 base k acc =
   if eq-u64 k 0 then acc
@@ -838,6 +843,7 @@ welch-p-value base-pts cur-pts =
       else if fgt-f64 pv f64-one then f64-one
       else pv
 
+#[diverges]
 bootstrap-diff-loop: U64 -> SampleTree F64 -> U64 -> SampleTree F64 -> U64 -> U64 -> List F64 -> List F64
 bootstrap-diff-loop n1 t1 n2 t2 rem seed acc =
   if eq-u64 rem 0 then acc
@@ -924,13 +930,15 @@ group-with-config: BenchConfig -> BenchmarkGroup -> BenchmarkGroup
 group-with-config cfg g = case g of MkBenchmarkGroup nm tp _ -> MkBenchmarkGroup nm tp cfg
 
 -- Run `work` exactly `iters` times, passing each result through `black-box`.
-run-iters-io: forall r a. U64 -> ( [IO r] a) -> [IO r] Unit
+#[diverges]
+run-iters-io: forall r a. U64 -> [IO r] a %many -> [IO r] Unit
 run-iters-io n work =
   if eq-u64 n 0 then ()
   else
     let v = black-box (work) in
     case v of _ -> run-iters-io (saturating-sub-u64 n 1) work
 
+#[diverges]
 run-iters-pure: forall a. U64 -> (Unit -> a) -> Unit
 run-iters-pure n work =
   if eq-u64 n 0 then ()
@@ -939,6 +947,7 @@ run-iters-pure n work =
     case v of _ -> run-iters-pure (saturating-sub-u64 n 1) work
 
 -- Adaptive warm-up loop: doubles batch size until elapsed >= warmup-ns.
+#[diverges]
 warmup-loop: forall r. (U64 -> [IO r] U64) -> U64 -> U64 -> U64 -> U64 -> [IO r] (U64, U64)
 warmup-loop measure-batch target-ns batch total-iters total-ns =
   let elapsed = measure-batch batch in
@@ -969,11 +978,13 @@ plan-sample-iters sample-size target-ns warm-iters warm-ns =
     let k = if lt-u64 flat-k 1 then 1 else flat-k in
     replicate-u64 n k Nil
 
+#[diverges]
 replicate-u64: U64 -> U64 -> List U64 -> List U64
 replicate-u64 n val acc =
   if eq-u64 n 0 then acc
   else replicate-u64 (saturating-sub-u64 n 1) val (Cons val acc)
 
+#[diverges]
 build-linear-iters: U64 -> U64 -> U64 -> List U64 -> List U64
 build-linear-iters i n step acc =
   if gt-u64 i n then reverse acc
@@ -1001,7 +1012,7 @@ run-bencher-with b measure-batch = case b of
         MkBenchOutcome nm gp pm tp samples stats
 
 -- Time an `IO r` routine using Criterion adaptive sampling.
-bench-iter: forall r a. Bencher -> ( [IO r] a) -> [IO r] BenchOutcome
+bench-iter: forall r a. Bencher -> [IO r] a %many -> [IO r] BenchOutcome
 bench-iter b work =
   run-bencher-with b (\iters ->
     let t0 = clock-monotonic-ns in
@@ -1023,7 +1034,8 @@ bench-iter-custom: forall r. Bencher -> (U64 -> [IO r] U64) -> [IO r] BenchOutco
 bench-iter-custom b custom-fn = run-bencher-with b custom-fn
 
 -- Batched measurement helpers (setup runs OUTSIDE the timed span).
-prepare-inputs-io: forall r i. U64 -> ( [IO r] i) -> List i -> [IO r] List i
+#[diverges]
+prepare-inputs-io: forall r i. U64 -> [IO r] i %many -> List i -> [IO r] List i
 prepare-inputs-io n setup acc =
   if eq-u64 n 0 then reverse acc
   else
@@ -1037,7 +1049,8 @@ run-batch-io inputs routine = case inputs of
     let v = black-box (routine x) in
     case v of _ -> run-batch-io rest routine
 
-measure-per-iter-io: forall r i o. U64 -> ( [IO r] i) -> (i -> [IO r] o) -> U64 -> [IO r] U64
+#[diverges]
+measure-per-iter-io: forall r i o. U64 -> [IO r] i %many -> (i -> [IO r] o) -> U64 -> [IO r] U64
 measure-per-iter-io rem setup routine acc-ns =
   if eq-u64 rem 0 then acc-ns
   else
@@ -1059,7 +1072,8 @@ chunk-size-for bs iters = case bs of
       if lt-u64 sz 1 then 1 else sz
   NumIterations ni -> if lt-u64 ni 1 then 1 else ni
 
-measure-chunked-io: forall r i o. U64 -> U64 -> ( [IO r] i) -> (i -> [IO r] o) -> U64 -> [IO r] U64
+#[diverges]
+measure-chunked-io: forall r i o. U64 -> U64 -> [IO r] i %many -> (i -> [IO r] o) -> U64 -> [IO r] U64
 measure-chunked-io rem chunk-sz setup routine acc-ns =
   if eq-u64 rem 0 then acc-ns
   else
@@ -1071,7 +1085,7 @@ measure-chunked-io rem chunk-sz setup routine acc-ns =
     measure-chunked-io (saturating-sub-u64 rem take-n) chunk-sz setup routine (saturating-add-u64 acc-ns (saturating-sub-u64 t1 t0))
 
 -- Time an `IO r` routine where `setup` creates fresh input outside the timer.
-bench-iter-batched: forall r i o. Bencher -> BatchSize -> ( [IO r] i) -> (i -> [IO r] o) -> [IO r] BenchOutcome
+bench-iter-batched: forall r i o. Bencher -> BatchSize -> [IO r] i %many -> (i -> [IO r] o) -> [IO r] BenchOutcome
 bench-iter-batched b batch-size setup routine =
   run-bencher-with b (\iters ->
     case batch-size of
@@ -1081,7 +1095,7 @@ bench-iter-batched b batch-size setup routine =
 -- Pure convenience wrapper for `bench-iter-batched`.
 bench-iter-batched-pure: forall r i o. Bencher -> BatchSize -> (Unit -> i) -> (i -> o) -> [IO r] BenchOutcome
 bench-iter-batched-pure b batch-size setup routine =
-  bench-iter-batched b batch-size (\() -> setup ()) (\inp -> routine inp)
+  bench-iter-batched b batch-size (setup ()) (\inp -> routine inp)
 
 -- Criterion single-benchmark helpers.
 bench-function: forall r. Criterion -> String -> (Bencher -> [IO r] BenchOutcome) -> [IO r] BenchOutcome
@@ -1118,6 +1132,7 @@ group-bench-inputs g name inputs body = group-bench-inputs-loop g name inputs bo
 -- Part 7: Criterion-style Formatting & Rendering
 -- ==================================================================
 
+#[diverges]
 pad-zeros-left: U64 -> String -> String
 pad-zeros-left width s =
   let len = wrapping-i64-to-u64 (string-byte-length-i64 s) in
@@ -1230,6 +1245,7 @@ render-comparison-lines cmp =
   "                        change: " <> ci-str <> " (p = " <> p-str <> ")\n"
   <> "                        " <> verdict <> "\n"
 
+#[diverges]
 pad-right-spaces: U64 -> String -> String
 pad-right-spaces width s =
   let len = case checked-nat-to-i64 (string-length s) of

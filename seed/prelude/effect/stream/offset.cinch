@@ -80,6 +80,7 @@ offset-write writer bytes =
       Some next-pos -> (Ok n, offset-seek-start next next-pos)
 
 -- | Adapt an offset writer to generic streaming and full-write retry operations.
+#[diverges]
 offset-stream-writer: forall (r: Region). OffsetWriter r -> ByteWriter r
 offset-stream-writer writer = stream-writer (\bytes -> case offset-write writer bytes of
   (result, next) -> (result, offset-stream-writer next))

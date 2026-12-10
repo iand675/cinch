@@ -337,6 +337,7 @@ find-next-wake base now =
 -- 3. TimerWheel lifecycle & public operations
 -- =========================================================================
 
+#[diverges]
 init-buckets-loop: U64 -> U32 -> [MVar] Unit
 init-buckets-loop base b =
   if ge-u32 b 1024 then ()
@@ -345,6 +346,7 @@ init-buckets-loop base b =
     let _ = raw-store-u32 (bucket-tail-addr base b) nil-idx in
     init-buckets-loop base (wrapping-add-u32 b 1)
 
+#[diverges]
 init-nodes-loop: U64 -> U32 -> U32 -> [MVar] Unit
 init-nodes-loop base i cap =
   if ge-u32 i cap then ()
@@ -503,6 +505,7 @@ timer-wheel-next-deadline-ms tw =
     else Some wt.wake-ms
 
 -- Re-insert every node from a detached higher-level list at `now`.
+#[diverges]
 cascade-chain: U64 -> U64 -> U32 -> [MVar] Unit
 cascade-chain base now idx =
   if eq-u32 idx nil-idx then ()
@@ -526,6 +529,7 @@ cascade-bucket base now b =
 
 -- Pop and fire all nodes in L0 bucket `slot` one-by-one (re-entrancy safe:
 -- callbacks may cancel or schedule other timers safely).
+#[diverges]
 drain-l0-bucket: U64 -> U32 -> (IoToken -> [MVar] Unit) -> U32 -> [MVar] U32
 drain-l0-bucket base slot cb fired =
   let head = raw-load-u32 (bucket-head-addr base slot) in
@@ -543,6 +547,7 @@ drain-l0-bucket base slot cb fired =
     let _ = cb (IoToken tok-raw) in
     drain-l0-bucket base slot cb (wrapping-add-u32 fired 1)
 
+#[diverges]
 advance-loop: U64 -> U64 -> (IoToken -> [MVar] Unit) -> U32 -> [MVar] U32
 advance-loop base target-ms cb fired =
   let active = raw-load-u32 (addr-at base off-active-count) in
@@ -754,6 +759,7 @@ coarse-date-refresh cache unix-sec =
     let _ = raw-store-u64 (addr-at base ccc-off-valid) 1 in
     eq-u32 0 0
 
+#[diverges]
 copy-date-loop: CoarseClockCache -> Bytes -> I64 -> [MVar] Unit
 copy-date-loop cache dst i =
   if i >= 29 then ()

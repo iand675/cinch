@@ -77,6 +77,7 @@ mime-charset-reader-from-bytes: forall r e. Bytes -> MimeCharsetReader r e
 mime-charset-reader-from-bytes input = converted-bytes (snap-bytes input) 0
 
 -- | Advance one private byte reader while preserving original snapshots.
+#[diverges]
 converted-bytes: forall r e. Bytes -> Nat -> MimeCharsetReader r e
 converted-bytes input at = CharsetStep (\request ->
   if at < bytes-len input then
@@ -106,6 +107,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
 
 -- | Bridge ordinary streams by explicitly mapping their error vocabulary into
 -- the caller's error type. Empty positive stream reads mean EOF.
+#[diverges]
 mime-charset-reader-from-stream: forall r e. (StreamError -> e) -> ByteReader r -> MimeCharsetReader r e
 mime-charset-reader-from-stream inject source = CharsetStep (\request -> case stream-read source (nat-to-u64-clamped request) of
   (Err error, next) -> ((bytes-new 0, MimeCharsetFailure (inject error)), mime-charset-reader-from-stream inject next)
@@ -165,6 +167,7 @@ finish-pieces reversed = let pieces = reverse reversed in
 
 -- | Drain a converted reader with the conventional 32768-byte request size.
 -- Prefixes accompanying failure are consumed but no decoded output is returned on error.
+#[diverges]
 drain-converted: forall r e. MimeCharsetReader r e -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 drain-converted reader pieces = case mime-charset-reader-read reader 32768 of
   (pair, next) -> case pair of
@@ -181,7 +184,7 @@ drain-converted reader pieces = case mime-charset-reader-read reader 32768 of
 collect-converted: forall r e. MimeCharsetReader r e -> [IO r] Result (MimeDecodeFailure e) Bytes
 collect-converted reader = case mime-charset-reader-copy reader of
   None -> drain-converted reader Nil
-  Some copy -> case copy () of
+  Some copy -> case copy of
     Err error -> Err (MimeCharsetReadFailure error)
     Ok bytes -> Ok (snap-bytes bytes)
 
@@ -215,6 +218,7 @@ linear-space input at = if at < bytes-len input then
 
 -- | Decode header candidates in order. Structurally incomplete syntax stops
 -- scanning; malformed transfer bodies remain literal and reset adjacency.
+#[diverges]
 header-pieces: forall r e. MimeWordDecoder r e -> Bytes -> Nat -> Bool -> List Bytes -> [IO r] Result (MimeDecodeFailure e) Bytes
 header-pieces decoder input at between pieces = case mime-header-step input at of
   MimeHeaderEnd suffix -> Ok (finish-pieces (Cons suffix pieces))

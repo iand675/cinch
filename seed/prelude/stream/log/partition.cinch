@@ -527,6 +527,7 @@ sparse-index-maybe-append idx base-offset byte-pos segment-id =
 -- | Internal O(log N) upper-bound binary search loop finding the largest index
 -- `best` in `[lo, hi)` with `entry[best].base-offset <= target-off` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 sparse-bsearch-loop: I64 -> U64 -> U32 -> U32 -> U32 -> [MVar] U32
 sparse-bsearch-loop entries target-off lo hi best =
   if ge-u32 lo hi then best
@@ -931,6 +932,7 @@ partition-produce-stage part ts key-addr key-len val-addr val-len =
 -- | Publish all pending block-start sparse index entries after `wal-group-commit`
 -- confirms durability (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 publish-pending-index: SparseIndex -> I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] Unit
 publish-pending-index idx pend-buf i cnt base-file-off seg-id =
   if ge-u32 i cnt then ()
@@ -1050,6 +1052,7 @@ partition-group-commit-darwin part =
             pt-id-res (Ok new-lsn)
 
 -- | Direct macOS `F_NOCACHE` block-by-block consumer fetch loop (`{IO, MVar}`).
+#[diverges]
 fetch-blocks-darwin-loop: Fd -> I64 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [IO, MVar] PartitionFetchResult
 fetch-blocks-darwin-loop fd rbuf pos durable-end start-offset hwm dst-addr dst-cap dst-pos recs max-recs start-file-pos =
   let next-want = wrapping-add-u64 start-offset (u32-to-u64 recs) in
@@ -1119,6 +1122,7 @@ partition-fetch-dma-darwin part start-offset dst-addr dst-cap max-recs =
 -- stopping strictly before `hwm` (`#[no-alloc]`).
 -- Returns packed `(new-dst-pos:32 << 32) | (added-records:32)`.
 #[no-alloc]
+#[diverges]
 extract-block-records: I64 -> U32 -> U32 -> U64 -> U64 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U64
 extract-block-records rbuf blk-len off start-offset hwm dst-addr dst-cap dst-pos recs-so-far max-recs =
   if pt-or (ge-u32 off blk-len) (ge-u32 recs-so-far max-recs) then
@@ -1155,6 +1159,7 @@ extract-block-records rbuf blk-len off start-offset hwm dst-addr dst-cap dst-pos
 
 -- | Block-by-block DMA consumer fetch loop starting from the sparse-index
 -- resolved `pos` and bounded strictly by `durable-end` and `hwm`.
+#[diverges]
 fetch-blocks-loop: forall (r: Region). WalDiskOps r -> Fd -> I64 -> U64 -> U64 -> U64 -> U64 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] PartitionFetchResult
 fetch-blocks-loop ops fd rbuf pos durable-end start-offset hwm dst-addr dst-cap dst-pos recs max-recs start-file-pos =
   let next-want = wrapping-add-u64 start-offset (u32-to-u64 recs) in
@@ -1329,6 +1334,7 @@ partition-splice-sqe-pipe-to-sock plan pipe-rd-fd sock-fd tok =
 -- =========================================================================
 
 -- | Rebuild `SparseIndex` over validated durable blocks `[pos .. durable-end)`.
+#[diverges]
 rebuild-index-loop: forall (r: Region). WalDiskOps r -> Fd -> I64 -> SparseIndex -> U64 -> U64 -> U32 -> [IO, IO r, MVar, Mut r] Unit
 rebuild-index-loop ops fd rbuf idx pos durable-end seg-id =
   if ge-u64 pos durable-end then ()

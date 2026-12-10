@@ -144,6 +144,7 @@ utf16-encode-bytes order text =
   prefix out (encode-from (is-big-endian order) input 0 out 0)
 
 -- | Widen complete ASCII words, otherwise encode one validated source scalar.
+#[diverges]
 encode-from: Bool -> Bytes -> Nat -> Bytes -> Nat -> Nat
 encode-from big input i out oi =
   if i + 4 <= bytes-len input && oi + 8 <= bytes-len out then
@@ -178,6 +179,7 @@ utf16-decode-bytes order input =
   case string-from-bytes (prefix out count) of Some text -> Ok text; None -> Ok empty-string
 
 -- | Narrow complete four-unit ASCII blocks, with scalar surrogate handling elsewhere.
+#[diverges]
 decode-from: Bool -> Bytes -> Nat -> Bytes -> Nat -> Nat
 decode-from big input i out oi =
   if i + 8 <= bytes-len input && oi + 4 <= bytes-len out then

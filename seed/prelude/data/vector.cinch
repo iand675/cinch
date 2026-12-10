@@ -140,6 +140,7 @@ to-nat w = nat-from-i64 (mask-i64 (wrapping-u64-to-i64 w) 9223372036854775807)
 -- Node size & RRB size-table helpers
 -- ------------------------------------------------------------------
 
+#[diverges]
 node-size: forall a. Node a -> U64 -> U64
 node-size node shift = case node of
   Leaf _ n -> n
@@ -152,6 +153,7 @@ node-size node shift = case node of
       let last-child = slots-read children (dec count) in
       wrapping-add-u64 full (node-size last-child (wrapping-sub-u64 shift vec-bits))
 
+#[diverges]
 find-relaxed-slot: Array U64 -> U64 -> U64 -> U64 -> U64
 find-relaxed-slot sizes idx i count =
   if lt-u64 i count then
@@ -165,6 +167,7 @@ build-sizes children count shift =
   let u = fill-sizes sizes children count (wrapping-sub-u64 shift vec-bits) 0 0 in
   sizes
 
+#[diverges]
 fill-sizes: forall a. Array U64 -> Array (Node a) -> U64 -> U64 -> U64 -> U64 -> Unit
 fill-sizes sizes children count child-shift i acc =
   if lt-u64 i count then
@@ -190,6 +193,7 @@ node-children-array node = case node of
   Leaf _ _ -> slots-new 0
 
 -- Collapse single-child top branches and demote `<= 32` trees back to SmallLeaf.
+#[diverges]
 collapse-tree: forall a. U64 -> U64 -> OptBuf a -> U64 -> Node a -> OptBuf a -> U64 -> Vector a
 collapse-tree len shift head hlen root tail tlen =
   if eq-u64 len 0 then Empty
@@ -265,6 +269,7 @@ copy-node-into dst at node = case node of
   DenseBranch ch count -> copy-children-into dst at ch 0 count
   RelaxedBranch _ ch count -> copy-children-into dst at ch 0 count
 
+#[diverges]
 copy-children-into: forall a. Array a -> U64 -> Array (Node a) -> U64 -> U64 -> U64
 copy-children-into dst at ch i count =
   if lt-u64 i count then
@@ -295,6 +300,7 @@ vector-replicate count x =
   else
     push-rep-loop Empty 0 count x
 
+#[diverges]
 fill-leaf-rep: forall a. Array a -> U64 -> U64 -> a -> Unit
 fill-leaf-rep s i n x =
   if lt-u64 i n then
@@ -302,6 +308,7 @@ fill-leaf-rep s i n x =
     fill-leaf-rep s (inc i) n x
   else ()
 
+#[diverges]
 push-rep-loop: forall a. Vector a -> U64 -> U64 -> a -> Vector a
 push-rep-loop acc i n x =
   if lt-u64 i n then push-rep-loop (vector-push acc x) (inc i) n x
@@ -317,6 +324,7 @@ vector-tabulate count f =
   else
     push-tab-loop Empty 0 count f
 
+#[diverges]
 fill-leaf-tab: forall a. Array a -> U64 -> U64 -> (U64 -> a) -> Unit
 fill-leaf-tab s i n f =
   if lt-u64 i n then
@@ -324,6 +332,7 @@ fill-leaf-tab s i n f =
     fill-leaf-tab s (inc i) n f
   else ()
 
+#[diverges]
 push-tab-loop: forall a. Vector a -> U64 -> U64 -> (U64 -> a) -> Vector a
 push-tab-loop acc i n f =
   if lt-u64 i n then push-tab-loop (vector-push acc (f i)) (inc i) n f
@@ -345,6 +354,7 @@ vector-from-array a =
   let count = (case checked-nat-to-i64 (array-length a) of Some n -> wrapping-i64-to-u64 n; None -> 0) in
   push-array-loop Empty a 0 count
 
+#[diverges]
 push-array-loop: forall a. Vector a -> Array a -> U64 -> U64 -> Vector a
 push-array-loop acc a i n =
   if lt-u64 i n then
@@ -410,7 +420,8 @@ vector-get v i =
             Some (node-get root shift (vec-tree-index hlen i))
       else None
 
-node-get: forall a. Node a -> U64 -> U64 -> a
+#[diverges]
+node-get: forall a. (Nonempty a) => Node a -> U64 -> U64 -> a
 node-get node shift idx = case node of
   Leaf elems _ -> slots-read elems idx
   DenseBranch children _ ->
@@ -475,6 +486,7 @@ vector-set v i val =
             Some (Tree len shift head hlen (node-set root shift (vec-tree-index hlen i) val) tail tlen)
       else None
 
+#[diverges]
 node-set: forall a. Node a -> U64 -> U64 -> a -> Node a
 node-set node shift idx val = case node of
   Leaf elems n ->
@@ -542,6 +554,7 @@ vector-update-at v i f =
             Some (Tree len shift head hlen (node-update-at root shift (vec-tree-index hlen i) f) tail tlen)
       else None
 
+#[diverges]
 node-update-at: forall a. Node a -> U64 -> U64 -> (a -> a) -> Node a
 node-update-at node shift idx f = case node of
   Leaf elems n ->
@@ -573,6 +586,7 @@ node-update-at node shift idx f = case node of
 -- ------------------------------------------------------------------
 
 -- Append a non-empty leaf onto the right edge of `node` at `shift`.
+#[diverges]
 push-leaf-into: forall a. Node a -> U64 -> Node a -> PushLeafResult a
 push-leaf-into node shift leaf =
   if eq-u64 shift vec-bits then
@@ -661,6 +675,7 @@ flush-leaf-to-root root shift leaf = case push-leaf-into root shift leaf of
     else (make-relaxed ch 2 next-shift, next-shift)
 
 -- Prepend a non-empty leaf onto the left edge of `node` at `shift`.
+#[diverges]
 push-leaf-front-into: forall a. Node a -> U64 -> Node a -> PushLeafResult a
 push-leaf-front-into node shift leaf =
   if eq-u64 shift vec-bits then
@@ -824,6 +839,7 @@ vector-push-front: forall a. Vector a -> a -> Vector a
 vector-push-front v val = vector-prepend val v
 
 -- Pop the rightmost leaf from `node` at `shift`.
+#[diverges]
 pop-right-leaf: forall a. Node a -> U64 -> PopLeafResult a
 pop-right-leaf node shift =
   if eq-u64 shift vec-bits then
@@ -878,6 +894,7 @@ pop-right-leaf node shift =
       Leaf elems n -> PopEmpty elems n
 
 -- Pop the leftmost leaf from `node` at `shift`.
+#[diverges]
 pop-left-leaf: forall a. Node a -> U64 -> PopLeafResult a
 pop-left-leaf node shift =
   if eq-u64 shift vec-bits then
@@ -1042,6 +1059,7 @@ vector-uncons v = vector-pop-front v
 -- ------------------------------------------------------------------
 
 -- Ensure a node at `shift` is wrapped up to `goal-shift` (`goal-shift >= shift`).
+#[diverges]
 lift-node: forall a. Node a -> U64 -> U64 -> Node a
 lift-node node shift goal-shift =
   if eq-u64 shift goal-shift then node
@@ -1054,6 +1072,7 @@ lift-node node shift goal-shift =
     lift-node parent next-shift goal-shift
 
 -- Concatenate two nodes at the SAME `shift` (`shift >= 5`), returning 1 or 2 nodes.
+#[diverges]
 concat-nodes: forall a. Node a -> Node a -> U64 -> ConcatResult a
 concat-nodes left right shift =
   if eq-u64 shift vec-bits then
@@ -1156,11 +1175,13 @@ split-temp-children tmp total shift =
   let u2 = slots-move ch2 0 tmp mid rem in
   ConcatTwo (make-relaxed ch1 mid shift) (make-relaxed ch2 rem shift)
 
+#[diverges]
 push-small-leaf: forall a. Vector a -> Array a -> U64 -> U64 -> Vector a
 push-small-leaf acc elems i n =
   if lt-u64 i n then push-small-leaf (vector-push acc (slots-read elems i)) elems (inc i) n
   else acc
 
+#[diverges]
 prepend-small-leaf: forall a. Array a -> U64 -> Vector a -> Vector a
 prepend-small-leaf elems n acc =
   if eq-u64 n 0 then acc
@@ -1229,6 +1250,7 @@ concat-list-loop acc vs = case vs of
 -- ------------------------------------------------------------------
 
 -- Keep the first `n` elements (`1 <= n <= node-size node shift`) of `node`.
+#[diverges]
 node-take: forall a. Node a -> U64 -> U64 -> Node a
 node-take node shift n = case node of
   Leaf elems len ->
@@ -1262,6 +1284,7 @@ node-take node shift n = case node of
     make-relaxed ch keep-count shift
 
 -- Drop the first `n` elements (`1 <= n < node-size node shift`) of `node`.
+#[diverges]
 node-drop: forall a. Node a -> U64 -> U64 -> Node a
 node-drop node shift n = case node of
   Leaf elems len ->
@@ -1404,7 +1427,8 @@ vector-foldl f acc v = case v of
       NoBuf -> acc2
       HasBuf t -> leaf-foldl f acc2 t 0 tlen
 
-leaf-foldl: forall a b. (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
+#[diverges]
+leaf-foldl: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array a -> U64 -> U64 -> b
 leaf-foldl f acc elems i end =
   if lt-u64 i end then leaf-foldl f (f acc (slots-read elems i)) elems (inc i) end
   else acc
@@ -1415,7 +1439,8 @@ node-foldl f acc node = case node of
   DenseBranch ch count -> children-foldl f acc ch 0 count
   RelaxedBranch _ ch count -> children-foldl f acc ch 0 count
 
-children-foldl: forall a b. (b -> a -> b) -> b -> Array (Node a) -> U64 -> U64 -> b
+#[diverges]
+children-foldl: forall a b. (Nonempty b) => (b -> a -> b) -> b -> Array (Node a) -> U64 -> U64 -> b
 children-foldl f acc ch i count =
   if lt-u64 i count then children-foldl f (node-foldl f acc (slots-read ch i)) ch (inc i) count
   else acc
@@ -1433,7 +1458,8 @@ vector-foldr f acc v = case v of
       NoBuf -> acc2
       HasBuf h -> leaf-foldr f acc2 h (vec-head-first-slot hlen) vec-branch
 
-leaf-foldr: forall a b. (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
+#[diverges]
+leaf-foldr: forall a b. (Nonempty b) => (a -> b -> b) -> b -> Array a -> U64 -> U64 -> b
 leaf-foldr f acc elems lo hi =
   if le-u64 hi lo then acc
   else
@@ -1446,7 +1472,8 @@ node-foldr f acc node = case node of
   DenseBranch ch count -> children-foldr f acc ch count
   RelaxedBranch _ ch count -> children-foldr f acc ch count
 
-children-foldr: forall a b. (a -> b -> b) -> b -> Array (Node a) -> U64 -> b
+#[diverges]
+children-foldr: forall a b. (Nonempty b) => (a -> b -> b) -> b -> Array (Node a) -> U64 -> b
 children-foldr f acc ch n =
   if eq-u64 n 0 then acc
   else
@@ -1476,6 +1503,7 @@ vector-map f v = case v of
         HasBuf ot) in
     Tree len shift out-head hlen (node-map f root) out-tail tlen
 
+#[diverges]
 map-leaf: forall a b. (a -> b) -> Array a -> Array b -> U64 -> U64 -> Unit
 map-leaf f src dst i end =
   if lt-u64 i end then
@@ -1498,6 +1526,7 @@ node-map f node = case node of
     let u = map-children f ch out 0 count in
     RelaxedBranch sizes out count
 
+#[diverges]
 map-children: forall a b. (a -> b) -> Array (Node a) -> Array (Node b) -> U64 -> U64 -> Unit
 map-children f src dst i count =
   if lt-u64 i count then
@@ -1530,6 +1559,7 @@ vector-map-in-place f v = case v of
         HasBuf t2) in
     Tree len shift out-head hlen (node-map-inplace f root) out-tail tlen
 
+#[diverges]
 map-leaf-inplace: forall a. (a -> a) -> Array a -> U64 -> U64 -> Unit
 map-leaf-inplace f s i end =
   if lt-u64 i end then
@@ -1553,6 +1583,7 @@ node-map-inplace f node = case node of
     let u = map-children-inplace f c 0 count in
     RelaxedBranch sizes c count
 
+#[diverges]
 map-children-inplace: forall a. (a -> a) -> Array (Node a) -> U64 -> U64 -> Unit
 map-children-inplace f ch i count =
   if lt-u64 i count then
@@ -1577,6 +1608,7 @@ vector-reverse v = case v of
   other ->
     vector-foldr (\x acc -> vector-push acc x) Empty other
 
+#[diverges]
 rev-small-slots: forall a. Array a -> U64 -> U64 -> Unit
 rev-small-slots s lo hi =
   if lt-u64 lo hi then
@@ -1594,6 +1626,7 @@ vector-zip-with f xs ys =
   let n = if lt-u64 lx ly then lx else ly in
   zip-vec-loop f xs ys Empty 0 n
 
+#[diverges]
 zip-vec-loop: forall a b c. (a -> b -> c) -> Vector a -> Vector b -> Vector c -> U64 -> U64 -> Vector c
 zip-vec-loop f xs ys acc i n =
   if lt-u64 i n then
@@ -1606,6 +1639,7 @@ zip-vec-loop f xs ys acc i n =
 -- Standard instances
 -- ------------------------------------------------------------------
 
+#[diverges]
 vec-eq-at: forall a. (e: Eq a) => Vector a -> Vector a -> U64 -> U64 -> Bool
 vec-eq-at xs ys i n =
   if lt-u64 i n then
@@ -1614,6 +1648,7 @@ vec-eq-at xs ys i n =
       _ -> False
   else True
 
+#[diverges]
 vec-cmp-at: forall a. (o: Ord a) => Vector a -> Vector a -> U64 -> U64 -> U64 -> Ordering
 vec-cmp-at xs ys i lx ly =
   if lt-u64 i lx && lt-u64 i ly then

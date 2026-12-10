@@ -150,6 +150,7 @@ mix64 x =
   bit-xor-u64 z2 (wrapping-shr-u64 z2 31)
 
 #[no-alloc]
+#[diverges]
 copy-raw: I64 -> I64 -> U32 -> [MVar] Unit
 copy-raw dst src rem =
   if eq-u32 rem 0 then ()
@@ -1047,6 +1048,7 @@ record-sent-meta base sp pn sent-ns st-slot st-off st-len cr-off cr-len ctrl-slo
   raw-store-u64 (addr-at base c-off-meta-tail) (wrapping-add-u64 t 1)
 
 #[no-alloc]
+#[diverges]
 meta-pn-in-extra: U64 -> U64 -> I64 -> U32 -> U32 -> [MVar] Bool
 meta-pn-in-extra pn prev-lo ranges-addr cnt i =
   if ge-u32 i cnt then b-false
@@ -1142,6 +1144,7 @@ on-meta-lost base off =
   raw-store-u8 (addr-at base (wrapping-add-u64 off 48)) pkt-status-lost
 
 #[no-alloc]
+#[diverges]
 compact-meta-head: U64 -> U64 -> U64 -> [MVar] U64
 compact-meta-head base idx tail =
   if ge-u64 idx tail then idx
@@ -1151,6 +1154,7 @@ compact-meta-head base idx tail =
     else compact-meta-head base (wrapping-add-u64 idx 1) tail
 
 #[no-alloc]
+#[diverges]
 scan-meta-ack-loop: U64 -> U64 -> U64 -> U8 -> U64 -> U64 -> U32 -> U64 -> [MVar] Unit
 scan-meta-ack-loop base idx tail sp largest first-range rcnt lost-send-ns =
   if ge-u64 idx tail then ()
@@ -1172,6 +1176,7 @@ scan-meta-ack-loop base idx tail sp largest first-range rcnt lost-send-ns =
     scan-meta-ack-loop base (wrapping-add-u64 idx 1) tail sp largest first-range rcnt lost-send-ns
 
 #[no-alloc]
+#[diverges]
 scan-meta-loss-timeout-loop: U64 -> U64 -> U64 -> U64 -> [MVar] Unit
 scan-meta-loss-timeout-loop base idx tail lost-send-ns =
   if ge-u64 idx tail then ()
@@ -1195,6 +1200,7 @@ scan-meta-loss-timeout-loop base idx tail lost-send-ns =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 decode-extra-ack-ranges: I64 -> U32 -> U32 -> U64 -> I64 -> U32 -> [MVar] U32
 decode-extra-ack-ranges buf-addr pos end rem out-addr written =
   if either (eq-u64 rem 0) (ge-u32 written 16) then written
@@ -1337,6 +1343,7 @@ handle-single-frame base sp pkt-type pay-addr f src-addr now-ns =
 
 -- Decode all frames inside a decrypted packet payload. Returns `ack-eliciting` (`0` or `1`), or `255` on protocol error.
 #[no-alloc]
+#[diverges]
 process-frames-loop: U64 -> U8 -> U8 -> I64 -> U32 -> U32 -> U64 -> U64 -> U8 -> [MVar] U8
 process-frames-loop base sp pkt-type pay-addr pos pay-len src-addr now-ns ae-acc =
   if ge-u32 pos pay-len then ae-acc
@@ -1523,6 +1530,7 @@ on-single-packet base pkt-addr pkt-len src-addr now-ns =
 
 -- Uncoalescing loop for UDP datagrams containing 1 or more QUIC packets.
 #[no-alloc]
+#[diverges]
 on-datagram-loop: U64 -> I64 -> U32 -> U64 -> U64 -> U8 -> [MVar] U8
 on-datagram-loop base cur-addr rem src-addr now-ns best-res =
   if eq-u32 rem 0 then best-res
@@ -1574,6 +1582,7 @@ encode-ack-from-map base am buf-addr off cap now-ns =
   else encode-extra-ack-loop scratch 0 rcnt buf-addr (wrapping-add-u32 off w0) cap off
 
 #[no-alloc]
+#[diverges]
 encode-extra-ack-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] U32
 encode-extra-ack-loop scratch i rcnt buf-addr pos cap start-off =
   if ge-u32 i rcnt then wrapping-sub-u32 pos start-off

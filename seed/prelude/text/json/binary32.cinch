@@ -44,6 +44,7 @@ binary32-midpoint lower =
   binary-decimal (coefficient * 2 + 1) (if exponent == 0 then (0 - 150) else nat-to-int exponent - 151)
 
 -- | Find the first nonzero digit after an optional decimal sign has been removed.
+#[diverges]
 decimal-leading: Bytes -> Nat -> Nat
 decimal-leading digits at = if at < bytes-len digits && bytes-get digits at == 48 then decimal-leading digits (at + 1) else at
 
@@ -80,6 +81,7 @@ decimal-input-finish reversed scale =
   Exact (if begin <= bytes-len digits then decimal-copy digits begin (bytes-len digits - begin) else bytes-new 0) scale
 
 -- | Compare decimal coefficients after padding the shorter coefficient with implicit zeros.
+#[diverges]
 decimal-digit-compare: Bytes -> Bytes -> Nat -> I64
 decimal-digit-compare left right at = if at < bytes-len left || at < bytes-len right then
   let a = if at < bytes-len left then bytes-get left at else (48: Nat) in
@@ -124,6 +126,7 @@ binary32-exact bits =
   binary-decimal (if exponent == 0 then (fraction: Nat) else fraction + 8388608) (if exponent == 0 then (0 - 149) else nat-to-int exponent - 150)
 
 -- | Read at most nine leading decimal digits into a bounded exact coefficient.
+#[diverges]
 decimal-prefix: Bytes -> Nat -> Nat -> Nat -> Nat
 decimal-prefix digits at end value = if at < end && end <= bytes-len digits then decimal-prefix digits (at + 1) end (value * 10 + (let digit = bytes-get digits at in if digit >= 48 then digit - 48 else 0)) else value
 
@@ -167,6 +170,7 @@ decimal-render raw exponent =
       let right = case string-from-bytes (decimal-copy digits point (bytes-len digits - point)) of Some text -> text; None -> "" in string-concat-all [left, ".", right]
 
 -- | Select the shortest closest decimal inside the original binary32 rounding interval.
+#[diverges]
 binary32-shortest: U32 -> Bytes -> Int -> Nat -> Bytes
 binary32-shortest bits digits exponent count =
   let rounded = decimal-round digits count in

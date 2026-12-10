@@ -22,6 +22,7 @@ sha1-write state input = (bytes-len-u64 input, sha1-state-update state input)
 
 -- | Adapt a digest state to the generic byte-writer protocol.
 -- Use the explicit state or sha1-copy when the advanced digest must be inspected.
+#[diverges]
 sha1-hashing-writer: forall r. Sha1State -> ByteWriter r
 sha1-hashing-writer state = stream-writer (\input -> case sha1-write state input of
   (count, next) -> (Ok count, sha1-hashing-writer next))
@@ -34,6 +35,7 @@ sha1-copy chunk source state =
   else copy-from chunk source state 0
 
 -- | Carry only the opaque digest state and accepted byte count through the bounded copying loop.
+#[diverges]
 copy-from: forall r. U64 -> ByteReader r -> Sha1State -> U64 -> [IO r] (Result StreamError U64, (ByteReader r, Sha1State))
 copy-from chunk source state count = case stream-read source chunk of
   (Err error, next) -> (Err error, (next, state))

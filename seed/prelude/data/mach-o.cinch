@@ -632,6 +632,7 @@ slice-checked buf off len label =
   else Err (MachOTruncated off label)
 
 -- | Replace any non-ASCII bytes with '?' for safe decoding of non-UTF-8 strings.
+#[diverges]
 sanitize-ascii: Bytes -> Bytes -> I64 -> Unit
 sanitize-ascii src dst i =
   if 0 <= i && i < bytes-len-i64 src && i < bytes-len-i64 dst then
@@ -654,6 +655,7 @@ bytes-to-text buf = case string-from-bytes buf of
       None -> empty-string
 
 -- | Measure a NUL-terminated string starting at pos up to at most limit bytes.
+#[diverges]
 cstr-len-bounded: Bytes -> U64 -> U64 -> U64 -> U64
 cstr-len-bounded buf pos limit acc =
   if ge-u64 acc limit then acc
@@ -738,6 +740,7 @@ parse-sect64 order buf pos =
                   Ok flags -> Ok (MachOSection name seg addr sz off align reloff nreloc flags)
 
 -- | Parse n sections of size 68 (32-bit) or 80 (64-bit) tail-recursively.
+#[diverges]
 parse-sects-loop: Bool -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> List MachOSection -> Result MachOError (List MachOSection)
 parse-sects-loop is64 order buf pos idx count acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -840,6 +843,7 @@ parse-nlist is64 order symdat strtab pos cmd-idx =
                   Ok val -> Ok (MachOSymbol name typ sect desc (u32-to-u64 val))
 
 -- | Parse all symbol entries tail-recursively.
+#[diverges]
 parse-nlist-loop: Bool -> ByteOrder -> Bytes -> Bytes -> U64 -> U64 -> U64 -> U64 -> List MachOSymbol -> Result MachOError (List MachOSymbol)
 parse-nlist-loop is64 order symdat strtab pos idx count cmd-idx acc =
   if ge-u64 idx count then Ok (reverse acc)
@@ -952,6 +956,7 @@ data LoadAcc
   | LoadAcc: List MachOLoadCmd -> List MachOSegment -> List MachOSection -> Option MachOSymtab -> Option MachODysymtab -> LoadAcc
 
 -- | Parse all load commands tail-recursively.
+#[diverges]
 parse-loads-loop: Bool -> ByteOrder -> Bytes -> U64 -> U64 -> U64 -> U64 -> LoadAcc -> Result MachOError LoadAcc
 parse-loads-loop is64 order buf pos end idx count acc =
   if ge-u64 idx count then Ok acc
@@ -1227,6 +1232,7 @@ overlaps-any off sz seen = case seen of
       else overlaps-any off sz rest
 
 -- | Parse all fat architecture entries tail-recursively.
+#[diverges]
 parse-fat-arches: Bytes -> U64 -> U64 -> U64 -> U64 -> List (U64, U64) -> List MachOFatArch -> Result MachOError (List MachOFatArch)
 parse-fat-arches buf header-end pos idx count seen acc =
   let bl = bytes-len-u64 buf in

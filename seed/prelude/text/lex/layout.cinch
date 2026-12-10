@@ -262,11 +262,13 @@ pop-to-let l let-at sp =
     pop-n-frames l (wrapping-sub-u64 (frame-count (lay-stack l)) need) sp
   else l
 
+#[diverges]
 pop-n-frames: Lay -> U64 -> Span -> Lay
 pop-n-frames l n sp =
   if le-u64 (frame-count (lay-stack l)) n then l
   else pop-n-frames (push-tok (virtual-tok sp (TPunct ("}"))) (pop-frame l)) n sp
 
+#[diverges]
 close-all-implicit: Lay -> Span -> Lay
 close-all-implicit l sp = case lay-stack l of
   Cons f fs ->
@@ -275,6 +277,7 @@ close-all-implicit l sp = case lay-stack l of
     else l
   Nil -> l
 
+#[diverges]
 close-outdented: Lay -> Span -> Lay
 close-outdented l sp = case lay-stack l of
   Cons f fs ->
@@ -521,6 +524,7 @@ colon-loop toks idx depth close =
 is-effect-path-at: List LToken -> Bool
 is-effect-path-at toks = effect-path-loop toks
 
+#[diverges]
 effect-path-loop: List LToken -> Bool
 effect-path-loop toks =
   if is-var-kind (head-kind toks) && is-qual-at toks 1 then
@@ -564,6 +568,7 @@ is-inline-handle-with withs handle-col =
       else False
 
 -- Advance past the effect path's segments.
+#[diverges]
 skip-effect-path: List LToken -> List LToken
 skip-effect-path toks =
   if is-var-kind (head-kind toks) && is-qual-at toks 1 then
@@ -587,6 +592,7 @@ skip-effect-argument toks with-line = case toks of
           None -> toks)
       else toks
 
+#[diverges]
 skip-qual-segments: List LToken -> U64 -> List LToken
 skip-qual-segments toks n =
   if is-qual-at toks n && (is-var-kind (kind-at toks (wrapping-add-u64 n 1))
@@ -678,7 +684,7 @@ is-opener: Token -> Bool
 is-opener kind = is-word-sp kind "where" || is-word-sp kind "of"
 
 virtual-tok: Span -> Token -> LToken
-virtual-tok sp t = LTok sp True t
+virtual-tok sp t = mk-ltoken sp True t
 
 -- The pass entry: the stream, and a state at the root with nothing
 -- pending.

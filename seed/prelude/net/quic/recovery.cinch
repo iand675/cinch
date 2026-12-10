@@ -898,6 +898,7 @@ recovery-on-packet-sent rec pn-space pn nbytes sent-ns ack-eliciting in-flight =
 
 -- Advance `ring-head` past leading entries that are no longer in-flight.
 #[no-alloc]
+#[diverges]
 advance-ring-head: U64 -> U64 -> U64 -> U64 -> [MVar] U64
 advance-ring-head base idx tail mask =
   if ge-u64 idx tail then idx
@@ -911,6 +912,7 @@ advance-ring-head base idx tail mask =
 -- Check if packet `pn` falls within the first ACK range `[largest - first-range .. largest]`
 -- or any additional `(gap, ack-range-len)` range stored in DMA at `ranges-addr`.
 #[no-alloc]
+#[diverges]
 pn-in-extra-ranges: U64 -> U64 -> I64 -> U32 -> U32 -> [MVar] Bool
 pn-in-extra-ranges pn prev-smallest ranges-addr count i =
   if ge-u32 i count then b-false
@@ -968,6 +970,7 @@ reset-scan-scratch base =
 -- largest newly acknowledged packet + BBR delivery-rate sample.
 -- Kept to 4 register arguments (`base idx tail mask`) so `tailcc` uses zero stack args.
 #[no-alloc]
+#[diverges]
 ack-pass-loop: U64 -> U64 -> U64 -> U64 -> [MVar] Unit
 ack-pass-loop base idx tail mask =
   if ge-u64 idx tail then ()
@@ -1047,6 +1050,7 @@ ack-pass-loop base idx tail mask =
 -- time-threshold (max(9/8 * max(latest_rtt, smoothed_rtt), 1ms)) loss detection.
 -- Kept to 4 register arguments (`base idx tail mask`) so `tailcc` uses zero stack args.
 #[no-alloc]
+#[diverges]
 loss-pass-loop: U64 -> U64 -> U64 -> U64 -> [MVar] Unit
 loss-pass-loop base idx tail mask =
   if ge-u64 idx tail then ()

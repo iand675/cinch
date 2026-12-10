@@ -42,6 +42,7 @@ crc32-table poly = do
   CrcTable storage (bit-not checksum) poly
 
 -- | Populate base table 0 (entries 0..255) and compute its IEEE checkpoint fingerprint.
+#[diverges]
 fill-table: Bytes -> U32 -> Nat -> U32 -> U32
 fill-table storage poly index acc =
   let pos = index * 4 in
@@ -52,6 +53,7 @@ fill-table storage poly index acc =
   else acc
 
 -- | Populate Slice-by-8 tables 1..7 from table 0 using T[s][i] = (T[s-1][i] >> 8) ^ T[0][T[s-1][i] & 0xFF].
+#[diverges]
 fill-slices: Bytes -> Nat -> Nat -> Unit
 fill-slices storage slice index =
   if slice == 0 || slice >= 8 then ()
@@ -143,6 +145,7 @@ slice-load storage base idx4 =
   bytes-load-le32-at storage (mask-i64 (base | idx4) 8188)
 
 -- | Fold 8 bytes per iteration using Slice-by-8 and unboxed I64 offsets, then finish the <8-byte tail.
+#[diverges]
 update-slice8: (bytes-len-i64 storage == 8192, lim8-n + 8 <= bytes-len input) => (storage: Bytes) -> (input: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U32 -> U32
 update-slice8 storage input lim8-n lim8 pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos <= lim8 then
@@ -165,6 +168,7 @@ update-slice8 storage input lim8-n lim8 pos acc = with (add = WrappingAddI64) in
   else update-tail storage input pos acc
 
 -- | Fold remaining tail bytes (< 8 bytes) using table 0 and unboxed I64 indexing.
+#[diverges]
 update-tail: (bytes-len-i64 storage == 8192) => (storage: Bytes) -> (input: Bytes) -> I64 -> U32 -> U32
 update-tail storage input pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 input then
@@ -219,6 +223,7 @@ clmul-crc32 storage input acc0 k1056 k992 k544 k480 k160 k96 k64 mu p-prime =
     in clmul-loop64 storage input lim16-n lim16 64 x0 x1 x2 x3 (simd-u64x2-splat k544) (simd-u64x2-splat k480) (simd-u64x2-splat k160) (simd-u64x2-splat k96) k96 k64 mu p-prime
 
 -- | Fold 128 bytes per iteration across eight independent 128-bit lanes with hoisted I64 bounds.
+#[diverges]
 clmul-loop128: (bytes-len-i64 storage == 8192, lim16-n + 16 <= bytes-len input) => (storage: Bytes) -> (input: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U32
 clmul-loop128 storage input lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k1056-v k992-v k544 k480 k160 k96 k64 mu p-prime = with (add = WrappingAddI64) in
   let
@@ -260,6 +265,7 @@ clmul-loop128 storage input lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k1056-v k9
     in clmul-loop64 storage input lim16-n lim16 pos z0 z1 z2 z3 k544-v k480-v (simd-u64x2-splat k160) (simd-u64x2-splat k96) k96 k64 mu p-prime
 
 -- | Fold 64 bytes per iteration across four independent 128-bit lanes.
+#[diverges]
 clmul-loop64: (bytes-len-i64 storage == 8192, lim16-n + 16 <= bytes-len input) => (storage: Bytes) -> (input: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U32
 clmul-loop64 storage input lim16-n lim16 pos x0 x1 x2 x3 k544-v k480-v k160-v k96-v k96 k64 mu p-prime = with (add = WrappingAddI64) in
   let
@@ -285,6 +291,7 @@ clmul-loop64 storage input lim16-n lim16 pos x0 x1 x2 x3 k544-v k480-v k160-v k9
     in clmul-loop16 storage input lim16-n lim16 pos f3 k160-v k96-v k96 k64 mu p-prime
 
 -- | Fold remaining 16-byte chunks, then tail-call Barrett reduction + tail finish.
+#[diverges]
 clmul-loop16: (bytes-len-i64 storage == 8192, lim16-n + 16 <= bytes-len input) => (storage: Bytes) -> (input: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U32
 clmul-loop16 storage input lim16-n lim16 pos lane k160-v k96-v k96 k64 mu p-prime = with (add = WrappingAddI64) in
   if 0 <= pos && pos <= lim16 then

@@ -215,6 +215,7 @@ encode-byte mode v =
   else (if eq-u8 mode 0 then 47 else 95)
 
 -- | Tail-recursive 128-bit SIMD loop: 12 input bytes -> 16 output bytes per step.
+#[diverges]
 encode-loop12: U8 -> Bytes -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Bytes
 encode-loop12 mode inb ni ii out no oi =
   if 0 <= ii && wrapping-add-i64 ii 16 <= ni && 0 <= oi && wrapping-add-i64 oi 16 <= no then
@@ -227,6 +228,7 @@ encode-loop12 mode inb ni ii out no oi =
   else encode-tail3 mode inb ni ii out no oi
 
 -- | Tail-recursive 3-byte scalar loop + final 1- or 2-byte padded group.
+#[diverges]
 encode-tail3: U8 -> Bytes -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Bytes
 encode-tail3 mode inb ni ii out no oi =
   if 0 <= ii && wrapping-add-i64 ii 3 <= ni then
@@ -354,6 +356,7 @@ decode-strict url s =
     decode-fast16-strict url s raw blen data-end pads 0 out0 0
 
 -- | Tight 16-byte SIMD strict decode loop threading `out` linearly (`%1`).
+#[diverges]
 decode-fast16-strict: Bool -> String -> Bytes -> I64 -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> Result Base64Error Bytes
 decode-fast16-strict url s raw blen data-end pads ii out oi =
   if 0 <= ii && wrapping-add-i64 ii 16 <= data-end then
@@ -369,6 +372,7 @@ decode-fast16-strict url s raw blen data-end pads ii out oi =
   else decode-tail4-strict url s raw blen data-end pads ii out oi
 
 -- | Decode remaining full 4-byte groups and optional final padded group linearly.
+#[diverges]
 decode-tail4-strict: Bool -> String -> Bytes -> I64 -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> Result Base64Error Bytes
 decode-tail4-strict url s raw blen data-end pads ii out oi =
   if 0 <= ii && wrapping-add-i64 ii 4 <= data-end then
@@ -441,6 +445,7 @@ scalar-valid url c =
   else False
 
 -- | Tail-recursively walk 4-scalar groups to report the exact first padding or character error.
+#[diverges]
 scan-utf8-error: Bool -> Bytes -> Nat -> Result Base64Error Bytes
 scan-utf8-error url raw pos =
   if pos >= bytes-len raw then Err InvalidBase64Padding
@@ -486,6 +491,7 @@ base64-decode-lenient s =
     lenient-loop raw blen 0 0 0 out0 0
 
 -- | Lenient decode loop: 16-byte SIMD blocks when aligned and clean, scalar skip otherwise.
+#[diverges]
 lenient-loop: Bytes -> I64 -> I64 -> U32 -> I64 -> Bytes %1 -> I64 -> Bytes
 lenient-loop raw blen ii acc cnt out oi =
   if eq-i64 cnt 0 && 0 <= ii && wrapping-add-i64 ii 16 <= blen then
@@ -499,6 +505,7 @@ lenient-loop raw blen ii acc cnt out oi =
   else lenient-scalar raw blen ii acc cnt out oi
 
 -- | Scalar lenient step: skip non-alphabet bytes, emit 3 bytes per 4 valid symbols, finish tail.
+#[diverges]
 lenient-scalar: Bytes -> I64 -> I64 -> U32 -> I64 -> Bytes %1 -> I64 -> Bytes
 lenient-scalar raw blen ii acc cnt out oi =
   if 0 <= ii && lt-i64 ii blen then

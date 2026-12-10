@@ -500,6 +500,7 @@ trie-child-addr base node bit =
   wrapping-add-i64 (wrapping-add-i64 base huff-trie-off) (wrapping-shl-i64 (u32-to-i64 idx) 2)
 
 #[no-alloc]
+#[diverges]
 init-trie-empty: I64 -> U32 -> [MVar] Unit
 init-trie-empty base i =
   if ge-u32 i 512 then ()
@@ -509,6 +510,7 @@ init-trie-empty base i =
     init-trie-empty base (wrapping-add-u32 i 1)
 
 #[no-alloc]
+#[diverges]
 init-encode-table: I64 -> U32 -> [MVar] Unit
 init-encode-table base i =
   if ge-u32 i 256 then ()
@@ -523,6 +525,7 @@ init-encode-table base i =
 
 -- Insert one symbol `(sym, code, bit-idx)` into the binary trie, returning updated `node-count`.
 #[no-alloc]
+#[diverges]
 trie-insert-bits: I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 trie-insert-bits base cur node-count sym code bit-idx =
   let bit = bit-and-u32 (wrapping-shr-u32 code bit-idx) 1 in
@@ -540,6 +543,7 @@ trie-insert-bits base cur node-count sym code bit-idx =
       trie-insert-bits base existing node-count sym code (wrapping-sub-u32 bit-idx 1)
 
 #[no-alloc]
+#[diverges]
 trie-insert-all: I64 -> U32 -> U32 -> [MVar] U32
 trie-insert-all base sym node-count =
   if ge-u32 sym 256 then
@@ -554,6 +558,7 @@ trie-insert-all base sym node-count =
 
 -- Mark root (0) and the 7 all-1s EOS prefix states (depths 1..7) as accepting.
 #[no-alloc]
+#[diverges]
 mark-accept-path: I64 -> U32 -> U32 -> [MVar] Unit
 mark-accept-path base cur rem =
   let _ = raw-store-u8 (wrapping-add-i64 (wrapping-add-i64 base huff-accept-off) (u32-to-i64 cur)) 1 in
@@ -565,6 +570,7 @@ mark-accept-path base cur rem =
 
 -- Simulate one 4-bit nibble MSB-first from internal trie state `st`.
 #[no-alloc]
+#[diverges]
 build-dfa-step: I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 build-dfa-step base cur nib bit-rem emitted esym =
   let bshift = wrapping-sub-u32 bit-rem 1 in
@@ -592,6 +598,7 @@ build-dfa-step base cur nib bit-rem emitted esym =
       build-dfa-step base nxt nib bshift emitted esym
 
 #[no-alloc]
+#[diverges]
 build-dfa-nibbles: I64 -> U32 -> U32 -> [MVar] Unit
 build-dfa-nibbles base st nib =
   if ge-u32 nib 16 then ()
@@ -603,6 +610,7 @@ build-dfa-nibbles base st nib =
     build-dfa-nibbles base st (wrapping-add-u32 nib 1)
 
 #[no-alloc]
+#[diverges]
 build-dfa-states: I64 -> U32 -> [MVar] Unit
 build-dfa-states base st =
   if ge-u32 st 256 then ()
@@ -639,6 +647,7 @@ hpack-huffman-table-destroy tbl =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 encode-len-loop: I64 -> I64 -> U32 -> U32 -> U64 -> [MVar] U64
 encode-len-loop tbl-base src len i bits =
   if ge-u32 i len then bits
@@ -658,6 +667,7 @@ hpack-huffman-encode-len tbl src len =
   else 0
 
 #[no-alloc]
+#[diverges]
 encode-len-pure-loop: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 encode-len-pure-loop src len i bits =
   if ge-u32 i len then bits
@@ -714,6 +724,7 @@ unpack-hr v =
   HpackHuffmanResult (wrapping-u64-to-u32 (wrapping-shr-u64 v 32)) (wrapping-u64-to-u32 v)
 
 #[no-alloc]
+#[diverges]
 encode-raw-loop: I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U64
 encode-raw-loop tbl-base src src-len i dst dst-cap out-pos acc nbits =
   if ge-u32 i src-len then
@@ -773,6 +784,7 @@ hpack-huffman-encode-raw tbl src src-len dst dst-cap =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 decode-dfa-loop: I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U64
 decode-dfa-loop dfa-base src src-len i dst dst-cap out-pos st accept =
   if ge-u32 i src-len then

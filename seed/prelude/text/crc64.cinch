@@ -546,6 +546,7 @@ crc64-table poly =
   in CrcTable storage2 (bit-not (fingerprint storage2 0 (bit-not 0))) poly
 
 -- | Linearly write pairs of independent base entries into the owned table interval.
+#[diverges]
 fill-base: Bytes %1 -> U64 -> I64 -> U64 -> Bytes
 fill-base storage poly pos index =
   with (add64 = WrappingAddI64) in with (addu = WrappingAddU64) in
@@ -561,6 +562,7 @@ table-word: Bytes -> Nat -> U64
 table-word storage pos = if pos + 8 <= bytes-len storage then bytes-load-le64 storage pos else 0
 
 -- | Linearly derive successive byte-shift slices from the previous row and the base row.
+#[diverges]
 fill-slices: Bytes %1 -> I64 -> Bytes
 fill-slices storage pos = with (add = WrappingAddI64) in
   if pos < 16384 then
@@ -569,6 +571,7 @@ fill-slices storage pos = with (add = WrappingAddI64) in
   else storage
 
 -- | Checksum the base entries as 2048 network-order bytes using the fixed ISO polynomial.
+#[diverges]
 fingerprint: Bytes -> Nat -> U64 -> U64
 fingerprint storage pos acc =
   if pos + 8 <= 2048 && pos + 8 <= bytes-len storage then
@@ -633,6 +636,7 @@ word-from-blocks storage input pos acc =
   else acc
 
 -- | Inner slicing-by-eight loop with hoisted unboxed I64 upper bound and zero Nat boxing.
+#[diverges]
 word-from-blocks-loop: (16384 <= bytes-len storage, lim8-n + 8 <= bytes-len input) => (storage: Bytes) -> (input: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> U64
 word-from-blocks-loop storage input lim8-n lim8 pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos <= lim8 then
@@ -641,6 +645,7 @@ word-from-blocks-loop storage input lim8-n lim8 pos acc = with (add = WrappingAd
   else word-from-tail storage input pos acc
 
 -- | Finish remaining tail bytes after the final complete 8-byte block.
+#[diverges]
 word-from-tail: Bytes -> Bytes -> I64 -> U64 -> U64
 word-from-tail storage input pos acc = with (add = WrappingAddI64) in
   if 16384 <= bytes-len-i64 storage && 0 <= pos && pos < bytes-len-i64 input then
@@ -801,6 +806,7 @@ clmul-reduce128 lane k64 mu-lo poly =
   in t-hi ^ p
 
 -- | Eight-way 128-byte hardware CLMUL + EOR3 loop with unboxed U128 lanes and pure I64 hoisted bound.
+#[diverges]
 clmul-loop128: (lim16-n + 16 <= bytes-len b) => (b: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64 -> U64
 clmul-loop128 b lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k1024l-v k1024h-v k512l k512h k128l k128h mu-lo poly =
   with (add = WrappingAddI64) in
@@ -855,6 +861,7 @@ clmul-loop128-finish b lim16-n lim16 pos x0 x1 x2 x3 x4 x5 x6 x7 k512l k512h k12
   in clmul-loop64 b lim16-n lim16 pos y0 y1 y2 y3 k512l-v k512h-v (simd-u64x2-splat k128l) (simd-u64x2-splat k128h) k128h mu-lo poly
 
 -- | Four-way 64-byte hardware CLMUL + EOR3 loop with unboxed U128 lanes and pure I64 hoisted bound.
+#[diverges]
 clmul-loop64: (lim16-n + 16 <= bytes-len b) => (b: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64
 clmul-loop64 b lim16-n lim16 pos x0 x1 x2 x3 k512l-v k512h-v k128l-v k128h-v k128h mu-lo poly =
   with (add = WrappingAddI64) in
@@ -881,6 +888,7 @@ clmul-loop64 b lim16-n lim16 pos x0 x1 x2 x3 k512l-v k512h-v k128l-v k128h-v k12
     in clmul-loop16 b lim16-n lim16 pos y3 k128l-v k128h-v k128h mu-lo poly
 
 -- | Single-lane 16-byte CLMUL + EOR3 fold loop followed by Barrett reduction and byte tail.
+#[diverges]
 clmul-loop16: (lim16-n + 16 <= bytes-len b) => (b: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> U128 -> U128 -> U128 -> U64 -> U64 -> U64 -> U64
 clmul-loop16 b lim16-n lim16 pos lane k128l-v k128h-v k128h mu-lo poly =
   with (add = WrappingAddI64) in
@@ -961,6 +969,7 @@ crc64-blocks poly b pos acc =
   else crc64-tail poly b pos acc
 
 -- | Inner eight-byte shift-register loop with hoisted unboxed I64 upper bound.
+#[diverges]
 crc64-blocks-loop: (lim8-n + 8 <= bytes-len b) => U64 -> (b: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> U64
 crc64-blocks-loop poly b lim8-n lim8 pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos <= lim8 then
@@ -969,6 +978,7 @@ crc64-blocks-loop poly b lim8-n lim8 pos acc = with (add = WrappingAddI64) in
   else crc64-tail poly b pos acc
 
 -- | Consume remaining tail bytes after the final complete eight-byte block.
+#[diverges]
 crc64-tail: U64 -> Bytes -> I64 -> U64 -> U64
 crc64-tail poly b pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 b then

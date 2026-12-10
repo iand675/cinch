@@ -400,6 +400,7 @@ align-up-u64 v align =
   else bit-and-u64 (wrapping-add-u64 v mask) (bit-not-u64 mask)
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 cap want-cap =
   if ge-u32 cap want-cap then cap
@@ -408,6 +409,7 @@ next-pow2-u32 cap want-cap =
 
 -- Zero-fill `len` bytes (multiple of 8 or arbitrary) in DMA at startup.
 #[no-alloc]
+#[diverges]
 zero-dma-tail: I64 -> U64 -> [MVar] Unit
 zero-dma-tail dst rem =
   if eq-u64 rem 0 then ()
@@ -416,6 +418,7 @@ zero-dma-tail dst rem =
     zero-dma-tail (wrapping-add-i64 dst 1) (wrapping-sub-u64 rem 1)
 
 #[no-alloc]
+#[diverges]
 zero-dma: I64 -> U64 -> [MVar] Unit
 zero-dma dst rem =
   if ge-u64 rem 16 then
@@ -456,6 +459,7 @@ static-hash-long want-lo w0 w1 w-last =
 
 -- Long byte-range equality (`rem >= 16` or general tail), 16B SIMD + overlapping tail.
 #[no-alloc]
+#[diverges]
 prefix-eq-tail: I64 -> I64 -> U32 -> [MVar] Bool
 prefix-eq-tail a b rem =
   if eq-u32 rem 0 then bool-true
@@ -463,6 +467,7 @@ prefix-eq-tail a b rem =
   else prefix-eq-tail (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
 
 #[no-alloc]
+#[diverges]
 prefix-eq-swar: I64 -> I64 -> U32 -> [MVar] Bool
 prefix-eq-swar a b rem =
   if ge-u32 rem 16 then
@@ -513,6 +518,7 @@ inline-prefix-eq16 src pref plen =
 
 -- Long 16B SIMD query scanner for `path-len > 48`.
 #[no-alloc]
+#[diverges]
 find-query-loop16: I64 -> U32 -> U32 -> U128 -> [MVar] U32
 find-query-loop16 path-addr pos end q-splat =
   let rem = wrapping-sub-u32 end pos in
@@ -589,6 +595,7 @@ find-query-end path-addr path-len =
 
 -- 8-byte SWAR `'/'` scanner loop for remaining `>= 8` bytes with overlapping final word.
 #[no-alloc]
+#[diverges]
 find-slash-loop8: I64 -> U32 -> U32 -> [MVar] U32
 find-slash-loop8 path-addr cur end =
   let rem = wrapping-sub-u32 end cur in
@@ -662,6 +669,7 @@ find-next-slash path-addr pos end =
 
 -- Binary search over > 16 first-byte-sorted contiguous static children.
 #[no-alloc]
+#[diverges]
 find-child-bsearch: U64 -> U32 -> U32 -> U32 -> U8 -> [MVar] U32
 find-child-bsearch base first lo hi want =
   if ge-u32 lo hi then no-node
@@ -715,6 +723,7 @@ static-has-len base eff-len =
 -- zero pool loads, zero `.sp` join-point closures, zero stack frame loop).
 -- Returns packed `U64` (`0` = miss, else `RouteMatch` bit layout).
 #[no-alloc]
+#[diverges]
 probe-static-short-u64: U64 -> U32 -> U32 -> U8 -> U32 -> U64 -> U64 -> [MVar] U64
 probe-static-short-u64 tbl mask idx method want-lo w0 w1 =
   let slot = static-slot-addr tbl idx in
@@ -751,6 +760,7 @@ static-long-slot-eq slot slot-word pool want-lo path-addr eff-len w0 w1 wlast-lo
 
 -- Self-tail-recursive linear probe for `eff-len > 16` (single `else` arm -> zero closures).
 #[no-alloc]
+#[diverges]
 probe-static-long-u64: U64 -> U64 -> U32 -> U32 -> U8 -> U32 -> I64 -> U32 -> U64 -> U64 -> U32 -> [MVar] U64
 probe-static-long-u64 tbl pool mask idx method want-lo path-addr eff-len w0 w1 wlast-lo =
   let slot = static-slot-addr tbl idx in
@@ -858,6 +868,7 @@ match-wild-leaf-u64 base node-idx path-len pos params-out pidx =
 -- long static prefixes (> 16B), or wide static fanout (> 16 children).
 -- Returns packed `U64` (`0` = not found).
 #[no-alloc]
+#[diverges]
 match-node: U64 -> U64 -> U32 -> I64 -> U32 -> U32 -> I64 -> U8 -> [MVar] U64
 match-node base pool node-idx path-addr path-len pos params-out pidx =
   let naddr = node-addr base node-idx in
@@ -999,6 +1010,7 @@ fast-prefix-eq16 path-addr pref plen pos path-len =
 -- Probe all populated methods `cur-m /= skip-m` (static hash table + dynamic radix trie)
 -- to compute the exact `405 Method Not Allowed` `Allow` bitmask.
 #[no-alloc]
+#[diverges]
 probe-allow-mask: U64 -> U64 -> U64 -> U8 -> U8 -> I64 -> U32 -> U16 -> [MVar] U16
 probe-allow-mask base pool mmask skip-m cur-m path-addr eff-len acc =
   if ge-u8 cur-m router-max-methods then acc
@@ -1058,6 +1070,7 @@ router-match-slow-allow-u64 base method path-addr eff-len params-out-addr need-s
 -- `pidx-method`: low 4 bits = `pidx` (`0..8`), high 4 bits = `method` (`0..8`).
 #[inline(never)]
 #[no-alloc]
+#[diverges]
 match-fast-static-u64: U64 -> U32 -> I64 -> U32 -> U32 -> I64 -> U8 -> [MVar] U64
 match-fast-static-u64 base node-idx path-addr path-len pos params-out pidx-method =
   let naddr = node-addr base node-idx in
@@ -1398,6 +1411,7 @@ byte-at b pos =
   if 0 <= pos && pos < bytes-len-i64 b then bytes-get-u8-at b pos else 0
 
 -- Longest common byte prefix length of `a` and `b`.
+#[diverges]
 common-prefix-from: Bytes -> Bytes -> I64 -> I64 -> I64
 common-prefix-from a b pos limit =
   if ge-i64 pos limit then pos
@@ -1419,6 +1433,7 @@ rev-segs-acc xs acc = case xs of
   Cons h t -> rev-segs-acc t (Cons h acc)
 
 -- Scan `:param` name ending at `'/'` or end of buffer.
+#[diverges]
 scan-param-end: Bytes -> I64 -> I64 -> Result String I64
 scan-param-end b i n =
   if ge-i64 i n then Ok i
@@ -1430,6 +1445,7 @@ scan-param-end b i n =
     else scan-param-end b (wrapping-add-i64 i 1) n
 
 -- Scan `*wildcard` name to end of buffer (must be final segment).
+#[diverges]
 scan-wild-end: Bytes -> I64 -> I64 -> Result String I64
 scan-wild-end b i n =
   if ge-i64 i n then Ok i
@@ -1441,6 +1457,7 @@ scan-wild-end b i n =
     else scan-wild-end b (wrapping-add-i64 i 1) n
 
 -- Scan static run `[seg-start .. i)` until `:`, `*`, or end of buffer.
+#[diverges]
 parse-static-run: Bytes -> I64 -> I64 -> I64 -> U32 -> List RouteSeg -> Result String (List RouteSeg)
 parse-static-run b seg-start i n pcount acc =
   if ge-i64 i n then
@@ -1694,6 +1711,7 @@ collect-static-siblings m acc-pref node out = case node of
       else out) in
     collect-static-siblings m acc-pref ns out1
 
+#[diverges]
 collect-all-static: RouterBuilder -> U8 -> List StaticRoute -> List StaticRoute
 collect-all-static builder m acc =
   if ge-u8 m router-max-methods then acc
@@ -1705,6 +1723,7 @@ collect-all-static builder m acc =
 -- Prune pure-static handlers/leaves from the top static prefix tree while
 -- keeping all dynamic (`:param` / `*wildcard`) subtrees intact, and re-compress
 -- any single-child static chains created by removing static-only siblings.
+#[diverges]
 prune-static-siblings: BuildNode -> BuildNode
 prune-static-siblings sib = case sib of
   BEmpty -> BEmpty
@@ -1716,6 +1735,7 @@ prune-static-siblings sib = case sib of
       BNode k2 p2 h2 hi2 am2 fc2 _ pc2 wc2 ->
         BNode k2 p2 h2 hi2 am2 fc2 ns1 pc2 wc2
 
+#[diverges]
 prune-static-node: BuildNode -> BuildNode
 prune-static-node node = case node of
   BEmpty -> BEmpty
@@ -1809,6 +1829,7 @@ count-pool n = case n of
     let p3 = wrapping-add-u64 p2 (count-pool pc) in
     wrapping-add-u64 p3 (count-pool wc)
 
+#[diverges]
 copy-bytes-to-dma: U64 -> Bytes -> I64 -> I64 -> [MVar] Unit
 copy-bytes-to-dma dst-base src idx len =
   if ge-i64 idx len then ()
@@ -1890,6 +1911,7 @@ emit-node base pool-addr my-idx node cur = case node of
     if has-wc then emit-node base pool-addr wild-idx wc cur3 else cur3
 
 -- Emit all dynamic method trees and return `(dyn-method-mask, final-pool-cur)`.
+#[diverges]
 emit-all-dyn-methods: RouterBuilder -> U64 -> U64 -> U8 -> U64 -> U64 -> [MVar] U64
 emit-all-dyn-methods builder base pool-addr m cur mmask =
   if ge-u8 m router-max-methods then
@@ -1910,6 +1932,7 @@ emit-all-dyn-methods builder base pool-addr m cur mmask =
       emit-all-dyn-methods builder base pool-addr next-m cur1 mmask1
 
 -- Insert one static route into the open-addressed hash table at startup.
+#[diverges]
 insert-static-slot: U64 -> U32 -> U32 -> U64 -> U64 -> U64 -> U32 -> U32 -> [MVar] Unit
 insert-static-slot tbl mask idx slot-word w0 w1 poff wlast-lo =
   let slot = static-slot-addr tbl idx in
@@ -1951,11 +1974,13 @@ emit-static-routes tbl mask pool-addr pool-cur xs = case xs of
           insert-static-slot tbl mask idx slot-word w0 w1 pool-cur (wrapping-u64-to-u32 wlast)) in
       emit-static-routes tbl mask pool-addr (wrapping-add-u32 pool-cur len) rest
 
+#[diverges]
 count-all-nodes: RouterBuilder -> U8 -> U32 -> U32
 count-all-nodes builder m acc =
   if ge-u8 m router-max-methods then acc
   else count-all-nodes builder (wrapping-add-u8 m 1) (wrapping-add-u32 acc (count-nodes (builder-get-root builder m)))
 
+#[diverges]
 count-all-pool: RouterBuilder -> U8 -> U64 -> U64
 count-all-pool builder m acc =
   if ge-u8 m router-max-methods then acc

@@ -383,6 +383,7 @@ dma-copy dst src rem =
 
 -- Shift bytes left within buffer `buf`: `buf[0..rem) = buf[consumed..consumed+rem)`
 #[no-alloc]
+#[diverges]
 shift-left-bytes: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 shift-left-bytes buf i consumed rem =
   if ge-u32 i rem then ()
@@ -645,6 +646,7 @@ fail-conn base sid err =
   H3FeedResult sid err h3-feed-error 0 0 0
 
 #[no-alloc]
+#[diverges]
 find-uni-slot-loop: U64 -> U32 -> U64 -> [MVar] U32
 find-uni-slot-loop base i sid =
   if ge-u32 i h3c-max-uni then h3-slot-none
@@ -654,6 +656,7 @@ find-uni-slot-loop base i sid =
     else find-uni-slot-loop base (wrapping-add-u32 i 1) sid
 
 #[no-alloc]
+#[diverges]
 alloc-uni-slot-loop: U64 -> U32 -> U64 -> [MVar] U32
 alloc-uni-slot-loop base i sid =
   if ge-u32 i h3c-max-uni then h3-slot-none
@@ -670,6 +673,7 @@ alloc-uni-slot-loop base i sid =
     else alloc-uni-slot-loop base (wrapping-add-u32 i 1) sid
 
 #[no-alloc]
+#[diverges]
 find-req-slot-loop: U64 -> U32 -> U64 -> [MVar] U32
 find-req-slot-loop base i sid =
   if ge-u32 i h3c-max-req then h3-slot-none
@@ -679,6 +683,7 @@ find-req-slot-loop base i sid =
     else find-req-slot-loop base (wrapping-add-u32 i 1) sid
 
 #[no-alloc]
+#[diverges]
 alloc-req-slot-loop: U64 -> U32 -> U64 -> U32 -> [MVar] U32
 alloc-req-slot-loop base i sid qslot =
   if ge-u32 i h3c-max-req then h3-slot-none
@@ -788,6 +793,7 @@ h3-conn-write-initial-control-stream conn out-addr off cap =
 
 -- Process frames on the peer Control stream (`off-ctrl-rx[0..len)`).
 #[no-alloc]
+#[diverges]
 process-control-frames: H3Conn -> U64 -> U32 -> U32 -> U32 -> [MVar] H3FeedResult
 process-control-frames conn sid pos len best-status =
   let base = conn.h3c-base in
@@ -894,6 +900,7 @@ process-control-frames conn sid pos len best-status =
 
 -- Process QPACK Decoder stream instructions loop.
 #[no-alloc]
+#[diverges]
 process-qpack-dec-loop: H3Conn -> U64 -> I64 -> U32 -> U32 -> [MVar] H3FeedResult
 process-qpack-dec-loop conn sid buf pos len =
   let base = conn.h3c-base in
@@ -914,6 +921,7 @@ process-qpack-dec-loop conn sid buf pos len =
 -- stream creation, `SETTINGS`-first rule, critical-stream closure detection,
 -- forbidden HTTP/2 frame/setting rejection, GREASE skipping, `GOAWAY`, and `PRIORITY_UPDATE`.
 #[no-alloc]
+#[diverges]
 h3-conn-feed-uni: H3Conn -> U64 -> I64 -> U32 -> U8 -> [MVar] H3FeedResult
 h3-conn-feed-uni conn sid data-addr data-len is-fin =
   let base = conn.h3c-base in
@@ -1049,6 +1057,7 @@ parse-status-ascii addr len =
 
 -- Inspect decoded headers on request slot `rslot` for `Priority` (RFC 9218) and `:status`.
 #[no-alloc]
+#[diverges]
 scan-decoded-headers: H3Conn -> U32 -> U32 -> U32 -> [MVar] Unit
 scan-decoded-headers conn rslot i count =
   if ge-u32 i count then ()
@@ -1083,6 +1092,7 @@ is-ctrl-only-frame ft =
 
 -- Process buffered HTTP/3 frames on request stream `rslot`.
 #[no-alloc]
+#[diverges]
 process-req-frames: H3Conn -> U32 -> U64 -> U32 -> U32 -> U32 -> U32 -> [MVar] H3FeedResult
 process-req-frames conn rslot sid pos len best-status best-aux =
   let base = conn.h3c-base in
@@ -1547,6 +1557,7 @@ h3-conn-recv-datagram conn qconn out-addr out-cap =
 
 -- Scan QUIC stream slots `0..15` and feed any newly readable bytes / FINs into `H3Conn`.
 #[no-alloc]
+#[diverges]
 poll-quic-slots-loop: H3Conn -> QuicConn -> QuicStreamTable -> U32 -> H3FeedResult -> [MVar] H3FeedResult
 poll-quic-slots-loop conn qconn stbl slot best =
   if ge-u32 slot 16 then best
@@ -1606,6 +1617,7 @@ h3-conn-poll-quic conn qconn =
 -- 10. End-to-End Client/Server H3-over-QUIC Packet Driver (`h3-conn-drive-quic`)
 -- =========================================================================
 
+#[diverges]
 pump-quic-one-dir: QuicConn -> QuicConn -> U64 -> I64 -> U64 -> U32 -> [IO, MVar] U32
 pump-quic-one-dir src dst src-addr pkt-buf now-ns lim =
   if eq-u32 lim 0 then 0
@@ -1622,6 +1634,7 @@ pump-quic-one-dir src dst src-addr pkt-buf now-ns lim =
 -- | Drive real encrypted QUIC UDP packet exchange + HTTP/3 stream polling
 -- between client (`cli-h3`, `cli-q`) and server (`srv-h3`, `srv-q`) for up
 -- to `rounds` bidirectional flights. Returns updated monotonic timestamp `now-ns`.
+#[diverges]
 h3-conn-drive-quic: H3Conn -> QuicConn -> H3Conn -> QuicConn -> U64 -> U64 -> I64 -> U64 -> U32 -> [IO, MVar] U64
 h3-conn-drive-quic cli-h3 cli-q srv-h3 srv-q cli-addr srv-addr pkt-buf now-ns rounds =
   if eq-u32 rounds 0 then now-ns

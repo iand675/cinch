@@ -290,6 +290,7 @@ write-node node builder = case node of
   XmlValueEnd -> builder
 
 -- | Return the next byte that needs XML escaping.
+#[diverges]
 escape-stop: Bytes -> I64 -> Bool -> I64
 escape-stop value offset attr =
   let length = bytes-len value in
@@ -314,6 +315,7 @@ quote-mask bytes =
     (simd-u8x16-cmpeq bytes (simd-u8x16-splat 39))
 
 -- | Scan a short suffix without a wide load.
+#[diverges]
 escape-tail: Bytes -> I64 -> Bool -> I64
 escape-tail value offset attr =
   if 0 <= offset && offset < bytes-len-i64 value then
@@ -323,6 +325,7 @@ escape-tail value offset attr =
   else offset
 
 -- | Bulk-copy input spans between entity replacements.
+#[diverges]
 write-escaped: Bytes -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 write-escaped value offset attr builder =
   let stop = escape-stop value offset attr in

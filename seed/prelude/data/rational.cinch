@@ -88,6 +88,7 @@ int-mag x = if lt-i64 (int-cmp x 0) 0 then int-neg x else x
 gcd-int: Int -> Int -> Int
 gcd-int a b = gcd-step (int-mag a) (int-mag b)
 
+#[diverges]
 gcd-step: Int -> Int -> Int
 gcd-step a b = case decide (NonZero b) of
   No _ -> a
@@ -186,6 +187,7 @@ int-to-f64 n = case checked-int-to-i64 n of
   Some v -> i64-to-f64 v
   None -> if n < 0 then neg-f64 (nat-to-f64 (nat-from-int (0 - n))) else nat-to-f64 (nat-from-int n)
 
+#[diverges]
 nat-to-f64: Nat -> F64
 nat-to-f64 m = case checked-nat-to-i64 m of
   Some v -> i64-to-f64 v

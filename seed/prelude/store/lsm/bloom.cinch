@@ -78,6 +78,7 @@ na-or a b = if a then na-true else b
 
 -- | Byte-wise tail zero-fill helper for `zero-dma`.
 #[no-alloc]
+#[diverges]
 zero-dma-tail: I64 -> U32 -> [MVar] Unit
 zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -87,6 +88,7 @@ zero-dma-tail dst rem =
 
 -- | Zero-fill `len` raw DMA bytes starting at `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 zero-dma: I64 -> U32 -> [MVar] Unit
 zero-dma dst len =
   if ge-u32 len 8 then
@@ -96,6 +98,7 @@ zero-dma dst len =
 
 -- | Byte-wise tail copy helper for `copy-dma`.
 #[no-alloc]
+#[diverges]
 copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -106,6 +109,7 @@ copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma dst src len =
   if ge-u32 len 8 then
@@ -248,6 +252,7 @@ wyr3 p len =
 
 -- | Fold 16-byte chunks for `wyhash-raw` while `rem > 16`.
 #[no-alloc]
+#[diverges]
 wyhash-loop16: I64 -> U32 -> U64 -> [MVar] U64
 wyhash-loop16 p rem seed =
   if gt-u32 rem 16 then

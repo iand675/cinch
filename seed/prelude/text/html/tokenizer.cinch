@@ -102,6 +102,7 @@ html-text-span: Bytes -> I64 -> I64 -> String
 html-text-span source from until = valid-text (html-slice source from until)
 
 -- | Fold freshly allocated name bytes in place.
+#[diverges]
 fold-name: Bytes -> I64 -> Unit
 fold-name b i =
   if 0 <= i && i < bytes-len-i64 b then
@@ -118,10 +119,12 @@ html-ascii-lower name =
   let folded = fold-name raw 0 in valid-text raw
 
 -- | Skip whitespace, leaving the first non-space byte in the source.
+#[diverges]
 skip-space: Bytes -> I64 -> I64
 skip-space b i = if html-space (byte b i) then skip-space b (next i) else i
 
 -- | Find an ordinary text run using the Wireform four-byte SIMD filter.
+#[diverges]
 scan-data: Bytes -> I64 -> I64
 scan-data source i =
   let len = bytes-len-i64 source in
@@ -141,6 +144,7 @@ scan-data source i =
   else scan-data-tail source i
 
 -- | Classify only available scalar bytes in the final short block.
+#[diverges]
 scan-data-tail: Bytes -> I64 -> I64
 scan-data-tail source i = if i < bytes-len-i64 source then
   let b = byte source i in
@@ -148,6 +152,7 @@ scan-data-tail source i = if i < bytes-len-i64 source then
   else i
 
 -- | Check a short fixed marker against the original buffer.
+#[diverges]
 match-marker: Bytes -> I64 -> Bytes -> I64 -> Bool -> Bool
 match-marker b at marker k fold =
   if k < bytes-len-i64 marker then
@@ -161,6 +166,7 @@ matches: Bytes -> I64 -> String -> Bool -> Bool
 matches b i pattern fold = match-marker b i (string-to-bytes pattern) 0 fold
 
 -- | Consume attribute or tag names until their appropriate separator.
+#[diverges]
 name-end: Bytes -> I64 -> Bool -> I64
 name-end b i attribute =
   if i < bytes-len-i64 b then
@@ -202,6 +208,7 @@ fold-packed-name raw size =
       bit-and-u64 folded (wrapping-sub-u64 (wrapping-shl-u64 1 bits) 1)
 
 -- | Pack a short folded name directly from its checked source bytes.
+#[diverges]
 short-name: Bytes -> I64 -> I64 -> U64 -> U32 -> U64
 short-name b i end packed shift =
   if i >= end then packed
@@ -229,6 +236,7 @@ normalized b i end reference =
   else decode-value (copy-value b i special end reference (bb-with-capacity (wrapping-sub-i64 end i)))
 
 -- | Locate the next byte requiring value normalization.
+#[diverges]
 value-special: Bytes -> I64 -> I64 -> Bool -> I64
 value-special b i bound reference =
   if i < bound then let c = byte b i in
@@ -264,10 +272,12 @@ push-reference out word = case wrapping-shr-u64 word 56 of
   _ -> bb-push-bytes out (html-reference-bytes word)
 
 -- | Continue value decoding after a consumed special byte.
+#[diverges]
 copy-value-next: Bytes -> I64 -> I64 -> Bool -> BytesBuilder %1 -> BytesBuilder
 copy-value-next b i end reference builder = copy-value b i (value-special b i end reference) end reference builder
 
 -- | Find a quote, unquoted separator or logical EOF.
+#[diverges]
 attr-end: Bytes -> I64 -> U8 -> I64
 attr-end b i quote =
   if i < bytes-len-i64 b then let c = byte b i in
@@ -289,6 +299,7 @@ read-attr-value b i =
   else attr-value-from b i i 0
 
 -- | Find the value boundary and detect the first normalization byte in one scan.
+#[diverges]
 attr-value-from: Bytes -> I64 -> I64 -> U8 -> (String, I64)
 attr-value-from b start i quote =
   if 0 <= i && i < bytes-len-i64 b then
@@ -314,6 +325,7 @@ ordered-attrs reversed = case reversed of
   _ -> reversed
 
 -- | Accumulate ordered unique attributes and consume the tag close.
+#[diverges]
 read-attrs: Bytes -> I64 -> List (String, String) -> (List (String, String), Bool, I64, Bool)
 read-attrs b at reversed =
   let i = skip-space b at in
@@ -344,11 +356,13 @@ tag b start closing =
       else (if closing then HtmlEndTag name else HtmlStartTag name attrs self, after)
 
 -- | Consume until a single byte or end of input.
+#[diverges]
 seek-byte: Bytes -> I64 -> U8 -> I64
 seek-byte b i stop =
   if i < bytes-len-i64 b && ne-u8 (byte b i) stop then seek-byte b (next i) stop else i
 
 -- | Parse a regular comment including the abrupt and bang-terminated forms.
+#[diverges]
 comment: Bytes -> I64 -> I64 -> (HtmlToken, I64)
 comment b start i =
   if i >= bytes-len-i64 b then (HtmlCommentToken (normalized b start (comment-eof b start i) False), i)
@@ -377,6 +391,7 @@ bogus b start =
   (HtmlCommentToken (normalized b start stop False), if stop < bytes-len-i64 b then next stop else stop)
 
 -- | Consume CDATA up to its closing marker.
+#[diverges]
 cdata: Bytes -> I64 -> I64 -> (HtmlToken, I64)
 cdata b start i =
   if i >= bytes-len-i64 b then (HtmlCharacters (normalized b start i False), i)
@@ -384,6 +399,7 @@ cdata b start i =
   else cdata b start (next i)
 
 -- | Find the first delimiting byte in a doctype name.
+#[diverges]
 doctype-name-end: Bytes -> I64 -> I64
 doctype-name-end b i =
   if i >= bytes-len-i64 b || html-space (byte b i) || eq-u8 (byte b i) 62 then i
@@ -399,6 +415,7 @@ doctype-id b i =
   else (None, i, True)
 
 -- | A greater-than byte aborts the tokenizer's quoted doctype identifier.
+#[diverges]
 doctype-id-end: Bytes -> I64 -> U8 -> I64
 doctype-id-end b i quote =
   if i >= bytes-len-i64 b || eq-u8 (byte b i) quote || eq-u8 (byte b i) 62 then i
@@ -492,6 +509,7 @@ appropriate-end b i name =
   eq-u8 (byte b (next i)) 47 && match-marker b start marker 0 True && (html-space c || eq-u8 c 47 || eq-u8 c 62)
 
 -- | Find the next raw-text/RCDATA boundary, using the data scan for ordinary ranges.
+#[diverges]
 scan-raw: Bytes -> I64 -> Bool -> Bool -> I64
 scan-raw b i refs literal =
   let at = scan-data b i in
@@ -517,6 +535,7 @@ script-marker b at =
   (end == bytes-len-i64 b || html-space c || eq-u8 c 47 || eq-u8 c 62) && matches b at "script" True
 
 -- | Scan script data through its normal, escaped and double-escaped states.
+#[diverges]
 script-end: Bytes -> I64 -> I64 -> U8 -> (I64, U8)
 script-end b i limit state =
   if i >= limit then (i, state) else
@@ -539,6 +558,7 @@ script-token b i = case html-stream-script-token b i 0 True of
   (token, end, _) -> (token, end)
 
 -- | Leave an incomplete UTF-8 scalar or CRLF in the undecided script suffix.
+#[diverges]
 script-boundary: Bytes -> I64 -> I64 -> I64
 script-boundary b start end =
   if end <= start then start

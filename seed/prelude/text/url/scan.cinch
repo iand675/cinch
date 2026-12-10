@@ -97,6 +97,7 @@ fringe input i stop wanted mode =
   else stop
 
 -- | Skip complete sixteen-byte blocks using SIMD target-byte equality classification.
+#[diverges]
 forward-byte: Bytes -> I64 -> I64 -> U128 -> U8 -> I64
 forward-byte input i end pat wanted =
   let len = bytes-len-i64 input in
@@ -116,6 +117,7 @@ forward-byte input i end pat wanted =
   else fringe input i stop wanted 0
 
 -- | Skip complete sixteen-byte blocks using SIMD ASCII controls and DEL classification.
+#[diverges]
 forward-control: Bytes -> I64 -> I64 -> I64
 forward-control input i end =
   let len = bytes-len-i64 input in
@@ -134,6 +136,7 @@ forward-control input i end =
   else fringe input i stop 0 1
 
 -- | Skip complete sixteen-byte blocks using SIMD valid scheme-byte classification.
+#[diverges]
 forward-scheme: Bytes -> I64 -> I64 -> I64
 forward-scheme input i end =
   let len = bytes-len-i64 input in
@@ -152,6 +155,7 @@ forward-scheme input i end =
   else fringe input i stop 0 2
 
 -- | Skip raw user-information sixteen-byte blocks using a range-compressed SIMD grammar.
+#[diverges]
 forward-user: Bytes -> I64 -> I64 -> I64
 forward-user input i end =
   let len = bytes-len-i64 input in
@@ -170,6 +174,7 @@ forward-user input i end =
   else fringe input i stop 0 3
 
 -- | Search backwards through a scalar fringe inside a checked half-open interval.
+#[diverges]
 backward-fringe: Bytes -> I64 -> I64 -> U8 -> I64
 backward-fringe input start cur wanted =
   if lt-i64 start cur && cur <= bytes-len-i64 input then
@@ -181,6 +186,7 @@ backward-fringe input start cur wanted =
   else -1
 
 -- | Search backwards by complete sixteen-byte SIMD blocks, then an exact reverse fringe.
+#[diverges]
 backward-blocks: Bytes -> I64 -> I64 -> U128 -> U8 -> I64
 backward-blocks input start cur pat wanted =
   let len = bytes-len-i64 input in
@@ -211,6 +217,7 @@ count-tail input i stop wanted total =
   else total
 
 -- | Count matching bytes using sixteen-byte SIMD masks and hardware population counts.
+#[diverges]
 count-blocks: Bytes -> I64 -> I64 -> U128 -> U8 -> U64 -> U64
 count-blocks input i end pat wanted total =
   let len = bytes-len-i64 input in

@@ -107,6 +107,7 @@ snappy-max-compressed-len: Nat -> Nat
 snappy-max-compressed-len n = 32 + n + nat-div n 6
 
 -- | Read the LEB128 varint uncompressed length header of a raw Snappy block.
+#[diverges]
 read-varint-u64: Bytes -> I64 -> I64 -> U64 -> U32 -> Result SnappyError (U64, I64)
 read-varint-u64 buf pos end acc shift =
   if ge-i64 pos end then Err SnappyTruncated
@@ -128,6 +129,7 @@ snappy-uncompressed-len src =
       let vi = wrapping-u64-to-i64 v in
       if 0 <= vi then Ok (nat-from-i64 vi) else Err (SnappyCorruptInput "length overflow")
 
+#[diverges]
 write-varint-u64: Bytes -> I64 -> U64 -> I64
 write-varint-u64 out pos v =
   if lt-u64 v 128 then
@@ -160,6 +162,7 @@ ht-store ht h val =
   if 0 <= off && off <= 16380 then bytes-store-le32-at ht off (wrapping-i64-to-u32 val) else ()
 
 -- | 64-bit word match-length extension (`bit-xor-u64` + `trailing-zeros-u64 >> 3`).
+#[diverges]
 match-len-fast: (lim8-n + 8 <= bytes-len src) => (src: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> I64 -> I64
 match-len-fast src lim8-n lim8 p1 p2 end acc =
   if 0 <= p1 && p1 <= lim8 && 0 <= p2 && p2 <= lim8 && le-i64 (wrapping-add-i64 p2 8) end then
@@ -172,6 +175,7 @@ match-len-fast src lim8-n lim8 p1 p2 end acc =
   else
     match-len-tail src p1 p2 end acc
 
+#[diverges]
 match-len-tail: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 match-len-tail src p1 p2 end acc =
   if lt-i64 p2 end && eq-u8 (get-u8-safe src p1) (get-u8-safe src p2) then
@@ -228,6 +232,7 @@ emit-copy-once out op offset len =
     let _ = store-le16-safe out (wrapping-add-i64 op 1) (wrapping-i64-to-u32 offset) in
     wrapping-add-i64 op 3
 
+#[diverges]
 emit-copy: Bytes -> I64 -> I64 -> I64 -> I64
 emit-copy out op offset len =
   if ge-i64 len 68 then
@@ -239,6 +244,7 @@ emit-copy out op offset len =
   else emit-copy-once out op offset len
 
 -- | Compress one <= 64 KiB fragment `[block-start, block-end)` into `out[op..]`.
+#[diverges]
 compress-fragment-loop: (bytes-len-i64 ht == 16384, lim8-n + 8 <= bytes-len src) => (src: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> I64 -> I64 -> (ht: Bytes) -> Bytes -> I64 -> I64
 compress-fragment-loop src lim8-n lim8 block-start block-end ip-limit next-emit ip ht out op =
   if ge-i64 ip ip-limit then
@@ -267,6 +273,7 @@ compress-fragment-loop src lim8-n lim8 block-start block-end ip-limit next-emit 
       let step = wrapping-add-i64 1 (wrapping-shr-i64 (wrapping-sub-i64 ip next-emit) 5) in
       compress-fragment-loop src lim8-n lim8 block-start block-end ip-limit next-emit (wrapping-add-i64 ip step) ht out op
 
+#[diverges]
 compress-blocks: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64
 compress-blocks src pos total out op =
   if ge-i64 pos total then op
@@ -309,6 +316,7 @@ snappy-compress src =
 
 -- | Copy `len` bytes from `out[op - offset..]` to `out[op..]`, handling overlaps
 -- with 8-byte word copies (`offset >= 8`) and 8-byte RLE splats (`offset == 1`).
+#[diverges]
 copy-match-word-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> Unit
 copy-match-word-loop out lim8-n lim8 dst src rem =
   if ge-i64 rem 8 && 0 <= src && src <= lim8 && 0 <= dst && dst <= lim8 then
@@ -318,6 +326,7 @@ copy-match-word-loop out lim8-n lim8 dst src rem =
   else
     copy-match-byte-loop out dst src rem
 
+#[diverges]
 copy-match-splat-loop: (lim8-n + 8 <= bytes-len out) => (out: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> U64 -> U8 -> I64 -> Unit
 copy-match-splat-loop out lim8-n lim8 dst w8 b rem =
   if ge-i64 rem 8 && 0 <= dst && dst <= lim8 then
@@ -359,6 +368,7 @@ copy-match-fast out op offset len =
   else
     copy-match-byte-loop out op src len
 
+#[diverges]
 snappy-decode-loop: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Result SnappyError Bytes
 snappy-decode-loop src ip in-end out op out-end =
   if ge-i64 ip in-end then
@@ -540,6 +550,7 @@ push-le24 bb v =
   let b2 = bb-push-u8 b1 (wrapping-i64-to-u8 (wrapping-shr-i64 v 8)) in
   bb-push-u8 b2 (wrapping-i64-to-u8 (wrapping-shr-i64 v 16))
 
+#[diverges]
 encode-frame-chunks: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
 encode-frame-chunks bb src pos total =
   if ge-i64 pos total then bb
@@ -590,6 +601,7 @@ slice-i64 src pos len =
     let _ = copy-range-i64 b 0 src pos len in b
   else bytes-new 0
 
+#[diverges]
 decode-frame-loop: Bytes -> I64 -> I64 -> Nat -> Nat -> List Bytes -> Result SnappyError Bytes
 decode-frame-loop src pos total max-out acc-len chunks =
   if ge-i64 pos total then Ok (bytes-concat (reverse chunks))
@@ -660,6 +672,7 @@ read-be32 src pos =
       (bit-or-i64 (wrapping-shl-i64 (u8-to-i64 (get-u8-safe src (wrapping-add-i64 pos 2))) 8)
         (u8-to-i64 (get-u8-safe src (wrapping-add-i64 pos 3)))))
 
+#[diverges]
 encode-xerial-chunks: BytesBuilder %1 -> Bytes -> I64 -> I64 -> BytesBuilder
 encode-xerial-chunks bb src pos total =
   if ge-i64 pos total then bb
@@ -682,6 +695,7 @@ snappy-xerial-compress src =
   let bb4 = encode-xerial-chunks bb3 src 0 (bytes-len-i64 src) in
   bb-finish bb4
 
+#[diverges]
 decode-xerial-loop: Bytes -> I64 -> I64 -> Nat -> Nat -> List Bytes -> Result SnappyError Bytes
 decode-xerial-loop src pos total max-out acc-len chunks =
   if ge-i64 pos total then Ok (bytes-concat (reverse chunks))

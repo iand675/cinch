@@ -173,6 +173,7 @@ take-count remaining available = if remaining < available then remaining else av
 
 -- | Drain surplus, then fetch at most the physical-line capacity. Exact fills
 -- return Ready; a delayed EOF/error is surfaced only when more bytes are requested.
+#[diverges]
 read-more: forall r. QuotedPrintableReader r -> Nat -> List Bytes -> [IO r] ((Bytes, QuotedPrintableReadStatus), QuotedPrintableReader r)
 read-more reader remaining pieces =
   if remaining == 0 then ((output-pieces pieces, QuotedPrintableReady), reader)
@@ -216,6 +217,7 @@ fetch-more source codec remaining pieces =
 -- | Adapt explicit read statuses to the generic byte-reader protocol. A
 -- partial prefix is returned first; its error is retained for the next read.
 -- Neither returned chunks nor later calls can mutate codec continuation state.
+#[diverges]
 quoted-printable-reader-as-stream: forall r. QuotedPrintableReader r -> ByteReader r
 quoted-printable-reader-as-stream reader = stream-reader (\count -> case quoted-printable-read reader (u64-to-nat-exact count) of
   (pair, next) -> case pair of

@@ -263,6 +263,7 @@ ep-load-ar base =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 next-pow2: U32 -> U32 -> U32
 next-pow2 goal acc =
   if either (ge-u32 acc goal) (ge-u32 acc 65536) then acc
@@ -305,6 +306,7 @@ quic-endpoint-new core max-conns req-mtu cid-mask-key retry-secret =
       let _g = ep-store-rkey base rkey in
       QuicEndpoint base
 
+#[diverges]
 destroy-conns-loop: U64 -> U32 -> U32 -> [IO, MVar] Unit
 destroy-conns-loop base i max-conns =
   if ge-u32 i max-conns then ()
@@ -381,6 +383,7 @@ ht-store-entry base eoff cid slot =
   raw-store-u8 (addr-at base (wrapping-add-u64 eoff 36)) 1
 
 #[no-alloc]
+#[diverges]
 ht-lookup-loop: U64 -> ConnId -> U32 -> U32 -> U32 -> [MVar] U32
 ht-lookup-loop base cid idx mask probes =
   if gt-u32 probes mask then ep-slot-none
@@ -393,6 +396,7 @@ ht-lookup-loop base cid idx mask probes =
     else ht-lookup-loop base cid (bit-and-u32 (wrapping-add-u32 idx 1) mask) mask (wrapping-add-u32 probes 1)
 
 #[no-alloc]
+#[diverges]
 ht-insert-loop: U64 -> ConnId -> U32 -> U32 -> U32 -> U32 -> [MVar] Bool
 ht-insert-loop base cid slot idx mask probes =
   if gt-u32 probes mask then b-false
@@ -416,6 +420,7 @@ quic-endpoint-lookup-dcid ep cid =
     ht-lookup-loop base cid idx mask 0
 
 #[no-alloc]
+#[diverges]
 find-free-conn-slot: U64 -> U32 -> U32 -> [MVar] U32
 find-free-conn-slot base i max-c =
   if ge-u32 i max-c then ep-slot-none
@@ -667,6 +672,7 @@ data GsoPackRes = {
 -- packet 0 (which set `seg-size` and `peer-addr`). Obeys Linux `UDP_SEGMENT`:
 -- every non-final segment has exact size `seg-size`; a shorter segment terminates the burst.
 #[no-alloc]
+#[diverges]
 pack-gso-more: QuicConn -> I64 -> U32 -> U32 -> U32 -> U64 -> U64 -> U32 -> U32 -> [MVar] GsoPackRes
 pack-gso-more conn out-addr out-cap seg-size max-pkts peer-addr now-ns total-len count =
   if ge-u32 count max-pkts then GsoPackRes total-len count
@@ -682,6 +688,7 @@ pack-gso-more conn out-addr out-cap seg-size max-pkts peer-addr now-ns total-len
       else pack-gso-more conn out-addr out-cap seg-size max-pkts peer-addr now-ns nt nc
 
 #[no-alloc]
+#[diverges]
 poll-gso-rr-loop: U64 -> U32 -> U32 -> U32 -> I64 -> U32 -> U32 -> U64 -> [MVar] QuicGsoBurst
 poll-gso-rr-loop base start tried max-c out-addr out-cap max-pkts now-ns =
   if ge-u32 tried max-c then quic-gso-burst-empty ()
@@ -725,6 +732,7 @@ quic-endpoint-poll-tx ep out-addr out-cap now-ns =
   quic-endpoint-poll-gso-burst ep out-addr out-cap 1 now-ns
 
 #[no-alloc]
+#[diverges]
 timeout-conns-loop: U64 -> U32 -> U32 -> U64 -> U32 -> [MVar] U32
 timeout-conns-loop base i max-c now-ns fired =
   if ge-u32 i max-c then fired
@@ -744,6 +752,7 @@ quic-endpoint-on-timeout ep now-ns =
   if eq-u64 base 0 then 0
   else timeout-conns-loop base 0 (raw-load-u32 (addr-at base e-off-max-conns)) now-ns 0
 
+#[diverges]
 step-crypto-loop: U64 -> U32 -> U32 -> U64 -> [IO, MVar] Unit
 step-crypto-loop base i max-c now-ns =
   if ge-u32 i max-c then ()
@@ -786,6 +795,7 @@ copy-dma-to-bytes src dst i n =
     copy-dma-to-bytes src dst (i + 1) n
   else ()
 
+#[diverges]
 drain-sim-rx: forall r. SimWorld r -> Fd -> QuicEndpoint -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [IO, Mut r, MVar] U32
 drain-sim-rx w fd ep rx-buf rx-cap retry-buf retry-cap budget done =
   if ge-u32 done budget then done
@@ -815,6 +825,7 @@ drain-sim-rx w fd ep rx-buf rx-cap retry-buf retry-cap budget done =
       else ()) in
       drain-sim-rx w fd ep rx-buf rx-cap retry-buf retry-cap budget (wrapping-add-u32 done 1)
 
+#[diverges]
 drain-sim-tx: forall r. SimWorld r -> Fd -> QuicEndpoint -> I64 -> U32 -> U32 -> U32 -> [IO, Mut r, MVar] U32
 drain-sim-tx w fd ep tx-buf tx-cap budget sent =
   if ge-u32 sent budget then sent

@@ -315,9 +315,9 @@ reactor-exec-disk-sqe rx sqe =
   if not (io-error-is-ok err) then
     wrapping-neg-i32 (u8-to-i32 (io-error-to-u8 err))
   else
-    let _fl = rx.reactor-flush () in
+    let _fl = rx.reactor-flush in
     let _wt = rx.reactor-wait (time-ns-of 5000000000) in
-    let cqe = rx.reactor-pop-cqe () in
+    let cqe = rx.reactor-pop-cqe in
     cqe.cqe-res
 
 -- | Construct a `WalDiskOps` dispatching `OpWriteDirect`, `OpReadDirect`,
@@ -729,6 +729,7 @@ wal-flush-unfsynced ops eng =
 
 -- | Replay all validated records in `[0 .. valid-bytes)` of a block buffer
 -- through the caller callback `on-rec hdr payload-addr`.
+#[diverges]
 replay-validated-block: forall (r: Region). I64 -> U32 -> U32 -> (WalRecordHeader -> I64 -> [IO, IO r, MVar, Mut r] Unit) -> [IO, IO r, MVar, Mut r] Unit
 replay-validated-block block-addr off valid-bytes on-rec =
   if ge-u32 off valid-bytes then ()
@@ -741,6 +742,7 @@ replay-validated-block block-addr off valid-bytes on-rec =
     replay-validated-block block-addr (wrapping-add-u32 off total) valid-bytes on-rec
 
 -- | Block-by-block recovery loop starting at 4 KiB-aligned `pos`.
+#[diverges]
 recover-blocks-loop: forall (r: Region). WalDiskOps r -> WalEngine -> Fd -> U64 -> U64 -> U64 -> U32 -> U64 -> U64 -> (WalRecordHeader -> I64 -> [IO, IO r, MVar, Mut r] Unit) -> [IO, IO r, MVar, Mut r] WalRecoveryReport
 recover-blocks-loop ops eng fd pos seg-sz expected-lsn prev-crc rec-count valid-bytes on-rec =
   if gt-u64 (saturating-add-u64 pos wal-sector-size-u64) seg-sz then

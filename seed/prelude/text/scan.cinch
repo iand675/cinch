@@ -154,6 +154,7 @@ slice-bytes-to-string src start end =
   else empty-string
 
 -- | Fill a uniquely owned `%1` buffer with one repeated byte via 16-byte SIMD stores.
+#[diverges]
 fill-byte-vec-lin: Bytes %1 -> I64 -> I64 -> U8 -> Bytes
 fill-byte-vec-lin out i lim16 byte =
   if le-i64 i lim16 then
@@ -254,6 +255,7 @@ string-split-on sep s =
     let rev-pieces = if eq-i64 seplen 1 && 0 < bytes-len-i64 sepb then split-byte-loop sb 0 slen (bytes-get-u8-at sepb 0) Nil else split-bytes-loop sb 0 slen sepb seplen Nil in
     reverse (drop-empty-head rev-pieces)
 
+#[diverges]
 split-scalars-loop: Bytes -> I64 -> I64 -> List String -> List String
 split-scalars-loop sb i slen acc =
   if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
@@ -263,6 +265,7 @@ split-scalars-loop sb i slen acc =
     split-scalars-loop sb next slen (Cons piece acc)
   else reverse acc
 
+#[diverges]
 split-byte-loop: Bytes -> I64 -> I64 -> U8 -> List String -> List String
 split-byte-loop sb pos slen delim acc =
   let hit = bytes-find-byte-from sb pos slen delim in
@@ -272,6 +275,7 @@ split-byte-loop sb pos slen delim acc =
     let piece = slice-bytes-to-string sb pos hit in
     split-byte-loop sb (wrapping-add-i64 hit 1) slen delim (Cons piece acc)
 
+#[diverges]
 split-bytes-loop: Bytes -> I64 -> I64 -> Bytes -> I64 -> List String -> List String
 split-bytes-loop sb pos slen sepb seplen acc =
   let hit = bytes-find-substring-from sb pos sepb in
@@ -320,6 +324,7 @@ string-words s =
     let sb = string-to-bytes s in
     words-skip-ws sb 0 (bytes-len-i64 sb) Nil
 
+#[diverges]
 words-skip-ws: Bytes -> I64 -> I64 -> List String -> List String
 words-skip-ws sb i slen acc =
   if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
@@ -328,6 +333,7 @@ words-skip-ws sb i slen acc =
     else words-scan-word sb i (wrapping-add-i64 i 1) slen acc
   else reverse acc
 
+#[diverges]
 words-scan-word: Bytes -> I64 -> I64 -> I64 -> List String -> List String
 words-scan-word sb start i slen acc =
   if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
@@ -367,6 +373,7 @@ advance-scalars sb i slen rem =
     advance-scalars-loop sb lim16-n lim16 i slen rem
   else advance-scalars-one sb i slen rem
 
+#[diverges]
 advance-scalars-loop: (lim16-n + 16 <= bytes-len sb) => (sb: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U64 -> I64
 advance-scalars-loop sb lim16-n lim16 i slen rem =
   if eq-u64 rem 0 || ge-i64 i slen then i
@@ -379,6 +386,7 @@ advance-scalars-loop sb lim16-n lim16 i slen rem =
       advance-scalars-loop sb lim16-n lim16 (wrapping-add-i64 i w) slen (wrapping-sub-u64 rem 1)
   else advance-scalars-one sb i slen rem
 
+#[diverges]
 advance-scalars-one: Bytes -> I64 -> I64 -> U64 -> I64
 advance-scalars-one sb i slen rem =
   if eq-u64 rem 0 then i
@@ -463,6 +471,7 @@ decode-utf8-at sb i slen =
       else None
   else None
 
+#[diverges]
 scan-while-cut: (Char -> Bool) -> Bytes -> I64 -> I64 -> I64
 scan-while-cut p sb i slen =
   case decode-utf8-at sb i slen of
@@ -496,6 +505,7 @@ string-drop-while p s =
 -- Trimming and case (ASCII, 16-byte SIMD + `%1`-linear output).
 -- -----------------------------------------------------------------
 
+#[diverges]
 scan-ws-left: Bytes -> I64 -> I64 -> I64
 scan-ws-left sb i slen =
   if 0 <= i && i < bytes-len-i64 sb && lt-i64 i slen then
@@ -504,6 +514,7 @@ scan-ws-left sb i slen =
     else i
   else i
 
+#[diverges]
 scan-ws-right: Bytes -> I64 -> I64 -> I64
 scan-ws-right sb lo hi =
   if lt-i64 lo hi then
@@ -578,6 +589,7 @@ string-chop s =
     let cut = chop-back sb (wrapping-sub-i64 slen 1) in
     slice-bytes-to-string sb 0 cut
 
+#[diverges]
 chop-back: Bytes -> I64 -> I64
 chop-back sb pos =
   if 0 <= pos && pos < bytes-len-i64 sb then
@@ -600,6 +612,7 @@ case-convert-bytes src base =
     case-loop16-lin src lim16-n lim16 0 len base out
   else case-tail-lin src 0 len base out
 
+#[diverges]
 case-loop16-lin: (lim16-n + 16 <= bytes-len src, lim16-n + 16 <= bytes-len out) => (src: Bytes) -> (lim16-n: Nat) -> (lim16: { r: I64 | r == lim16-n }) -> I64 -> I64 -> U8 -> (out: Bytes) %1 -> Bytes
 case-loop16-lin src lim16-n lim16 i len base out =
   if 0 <= i && i <= lim16 then
@@ -612,6 +625,7 @@ case-loop16-lin src lim16-n lim16 i len base out =
   else case-tail-lin src i len base out
 
 #[inline(never)]
+#[diverges]
 case-tail-lin: Bytes -> I64 -> I64 -> U8 -> Bytes %1 -> Bytes
 case-tail-lin src i len base out =
   if 0 <= i && i < bytes-len-i64 src && lt-i64 i len then
@@ -707,6 +721,7 @@ copy-span-lin out sb dst-off src-off len =
     copy-range-lin out sb (nat-from-i64 dst-off) (nat-from-i64 src-off) (nat-from-i64 len)
   else out
 
+#[diverges]
 norm-nl-loop-lin: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> Bytes
 norm-nl-loop-lin sb pos slen cr-pos out out-len =
   let run-len = if lt-i64 pos cr-pos then wrapping-sub-i64 cr-pos pos else 0 in
@@ -752,6 +767,7 @@ fmt-push-seg tb seg-start end acc =
 fmt-u64: I64 -> U64
 fmt-u64 x = if 0 <= x then wrapping-i64-to-u64 x else 0
 
+#[diverges]
 fmt-bytes-loop: Bytes -> I64 -> I64 -> I64 -> I64 -> List String -> I64 -> List String -> Result FormatError String
 fmt-bytes-loop tb i seg-start tlen pos args used acc =
   if ge-i64 i tlen then

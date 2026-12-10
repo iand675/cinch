@@ -590,6 +590,7 @@ darwin-store-completion base-addr idx cqe =
 
 -- | Translate `n` reaped `DarwinKevent` records into 16B `Completion` records
 -- in caller's DMA buffer at `cqe-out-addr`. Zero heap allocations.
+#[diverges]
 translate-kevents: I64 -> I64 -> I32 -> I32 -> I32 -> [MVar] I32
 translate-kevents ev-base out-base i n out-i =
   if ge-i32 i n then out-i
@@ -1253,6 +1254,7 @@ ops-exec-sqe st sqe =
       deque-push-back st.ops-cqes (DarwinBoxedCqe (completion-make tok (neg-io-err-i32 IoUnsupported) 0))
 
 -- | Drain all queued SQEs and return the flushed count.
+#[diverges]
 ops-flush-loop: forall r. DarwinOpsState r -> I32 -> [IO r, Mut r] I32
 ops-flush-loop st count =
   case rx-dq-pop st.ops-sqes of
@@ -1264,6 +1266,7 @@ ops-flush-loop st count =
           ops-flush-loop st (wrapping-add-i32 count 1)
 
 -- | Retry all parked `EAGAIN` SQEs once `kevent` reports readiness.
+#[diverges]
 ops-retry-parked: forall r. DarwinOpsState r -> U64 -> [IO r, Mut r] Unit
 ops-retry-parked st remaining =
   if eq-u64 remaining 0 then ()
@@ -1293,6 +1296,7 @@ ops-pop-cqe-impl st =
 
 -- | Wait on `kqueue` until at least one parked SQE produces a completion or
 -- the monotonic deadline `deadline-ns` expires.
+#[diverges]
 ops-wait-loop: forall r. DarwinOpsState r -> U64 -> [IO r, Mut r] I32
 ops-wait-loop st deadline-ns =
   if not (deque-is-empty st.ops-cqes) then
@@ -1330,8 +1334,7 @@ darwin-reactor-ops rx =
       else
         let _ = deque-push-back st.ops-sqes (DarwinBoxedSqe sqe) in
         IoOk),
-    reactor-flush = (\_ ->
-      if var-read st.ops-closed then neg-io-err-i32 IoBadFd
+    reactor-flush = (      if var-read st.ops-closed then neg-io-err-i32 IoBadFd
       else ops-flush-loop st 0),
     reactor-wait = (\timeout-ns ->
       if var-read st.ops-closed then neg-io-err-i32 IoBadFd
@@ -1343,9 +1346,9 @@ darwin-reactor-ops rx =
           let now-u = if lt-i64 now 0 then 0 else wrapping-i64-to-u64 now in
           let deadline = saturating-add-u64 now-u (time-ns-value timeout-ns) in
           ops-wait-loop st deadline),
-    reactor-cqe-count = (\_ -> ops-u64-to-u32 (deque-length st.ops-cqes)),
-    reactor-pop-cqe = (\_ -> ops-pop-cqe-impl st),
-    reactor-close = (\_ ->
+    reactor-cqe-count = (ops-u64-to-u32 (deque-length st.ops-cqes)),
+    reactor-pop-cqe = (ops-pop-cqe-impl st),
+    reactor-close = (
       let _ = var-write st.ops-closed True in
       IoOk)
   }
@@ -1354,10 +1357,10 @@ darwin-reactor-ops rx =
 -- macOS monotonic and wall-clock timestamps.
 darwin-clock-ops: forall (r: Region). ClockOps r
 darwin-clock-ops = ClockOps {
-  clock-mono-ns = (\u ->
-    let ns = raw-mono-ns-r u in
+  clock-mono-ns = (
+    let ns = raw-mono-ns-r in
     time-ns-of (if lt-i64 ns 0 then 0 else wrapping-i64-to-u64 ns)),
-  clock-wall-ns = (\u ->
-    let ns = raw-wall-ns-r u in
+  clock-wall-ns = (
+    let ns = raw-wall-ns-r in
     time-ns-of (if lt-i64 ns 0 then 0 else wrapping-i64-to-u64 ns))
 }

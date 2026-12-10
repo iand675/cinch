@@ -26,6 +26,13 @@ export LexError, lex-error-span, lex-error-kind, lex-error-message
 export Lexed, LexedTokens, LexedFail
 export eq-token, token-kind-name, token-spelling, render-token
 
+
+-- | Clamp a `Nat` to `U64` (saturating at `max-bound-u64`).
+nat-to-u64-clamped: Nat -> U64
+nat-to-u64-clamped n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
 -- ---------------------------------------------------------------------------
 -- Spans, tokens, located tokens.
 -- ---------------------------------------------------------------------------
@@ -127,6 +134,7 @@ lt-token t = case t of
   LTok s v k -> k
 
 -- Byte equality of two buffers from byte offset `i` on.
+#[diverges]
 bytes-eq: Bytes -> Bytes -> I64 -> Bool
 bytes-eq x y i =
   let lx = bytes-len-i64 x in
@@ -279,6 +287,7 @@ render-spelling k = case k of
 render-escaped: Bytes -> U64 -> String
 render-escaped b i = string-concat-all (reverse (render-pieces b i Nil))
 
+#[diverges]
 render-pieces: Bytes -> U64 -> List String -> List String
 render-pieces b i acc =
   case checked-u64-to-i64 i of

@@ -119,6 +119,7 @@ na-or a b = if a then na-true else b
 
 -- | Zero-fill `len` bytes tail helper (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 zero-dma-tail: I64 -> U32 -> [MVar] Unit
 zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -128,6 +129,7 @@ zero-dma-tail dst rem =
 
 -- | Zero-fill `len` raw DMA bytes starting at `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 zero-dma: I64 -> U32 -> [MVar] Unit
 zero-dma dst len =
   if ge-u32 len 8 then
@@ -137,6 +139,7 @@ zero-dma dst len =
 
 -- | Byte-wise tail copy helper (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -147,6 +150,7 @@ copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma dst src len =
   if ge-u32 len 8 then
@@ -157,6 +161,7 @@ copy-dma dst src len =
 
 -- | Lexicographically compare two raw DMA byte slices (`-1`, `0`, or `1`).
 #[no-alloc]
+#[diverges]
 cmp-bytes-loop: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] I32
 cmp-bytes-loop a a-len b b-len i min-len =
   if ge-u32 i min-len then
@@ -179,6 +184,7 @@ cmp-bytes-dma a a-len b b-len =
   cmp-bytes-loop a a-len b b-len 0 min-len
 
 -- | Write `pages` contiguous 4 KiB pages from `buf` to `fd` starting at `page-no * 4096`.
+#[diverges]
 pwrite-pages: forall (r: Region). WalDiskOps r -> Fd -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Bool
 pwrite-pages ops fd buf start-page num-pages =
   if eq-u32 num-pages 0 then True
@@ -189,6 +195,7 @@ pwrite-pages ops fd buf start-page num-pages =
     else pwrite-pages ops fd (wrapping-add-i64 buf 4096) (wrapping-add-u32 start-page 1) (wrapping-sub-u32 num-pages 1)
 
 -- | Read `pages` contiguous 4 KiB pages from `fd` starting at `page-no * 4096` into `buf`.
+#[diverges]
 pread-pages: forall (r: Region). WalDiskOps r -> Fd -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Bool
 pread-pages ops fd buf start-page num-pages =
   if eq-u32 num-pages 0 then True
@@ -551,6 +558,7 @@ sst-index-validate idx-buf buf-len expect-blocks =
 -- | Binary-search the cached `"SIDX"` index buffer for the smallest block index
 -- `b` in `[lo, hi]` whose `last-key >= target`. Returns `0xFFFFFFFF` if none.
 #[no-alloc]
+#[diverges]
 index-bsearch-loop: I64 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 index-bsearch-loop idx-buf key-addr key-len lo hi ans =
   if gt-u32 lo hi then ans
@@ -758,6 +766,7 @@ data DecVar64 = {
 }
 -- | Decode a bounds-checked LEB128 `U32` from `base + off` within `limit`.
 #[no-alloc]
+#[diverges]
 dec-var32-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] DecVar32
 dec-var32-loop base off limit acc shift =
   if na-or (ge-u32 off limit) (gt-u32 shift 28) then DecVar32 0 off 0 0
@@ -771,6 +780,7 @@ dec-var32-loop base off limit acc shift =
 
 -- | Decode a bounds-checked LEB128 `U64` from `base + off` within `limit`.
 #[no-alloc]
+#[diverges]
 dec-var64-loop: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] DecVar64
 dec-var64-loop base off limit acc shift =
   if na-or (ge-u32 off limit) (gt-u32 shift 63) then DecVar64 0 off 0
@@ -1006,6 +1016,7 @@ sst-table-iter-destroy it =
     ()
 
 -- | Load data block `page-no` into `it`'s page buffer and position `SstBlockIter` on entry 0.
+#[diverges]
 table-iter-load-page: forall (r: Region). WalDiskOps r -> SstTableIter -> U32 -> [IO, IO r, MVar, Mut r] Unit
 table-iter-load-page ops it page-no =
   let slab = it.sti-slab-addr in
@@ -1037,6 +1048,7 @@ sst-table-iter-first ops it =
   else table-iter-load-page ops it 0
 
 -- | Advance `it` until `cur-key >= target-key` or exhausted.
+#[diverges]
 table-iter-skip-lt: forall (r: Region). WalDiskOps r -> SstTableIter -> I64 -> U32 -> [IO, IO r, MVar, Mut r] Unit
 table-iter-skip-lt ops it key-addr key-len =
   if not (sst-table-iter-valid it) then ()
@@ -1274,6 +1286,7 @@ sst-writer-add-raw ops fd w key-addr key-len val-addr val-len seq-no is-tomb =
 
 -- | Adjust relative entry offsets inside the assembled `"SIDX"` index buffer by `base-off`.
 #[no-alloc]
+#[diverges]
 write-index-offsets: I64 -> I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 write-index-offsets dst-offs src-offs base-off i n =
   if ge-u32 i n then ()
@@ -1370,6 +1383,7 @@ sst-writer-finish ops fd w file-id level =
 -- | Stream `LsmMemTable` iterator into `SstWriter`, deduplicating shadowed
 -- older versions of identical user keys (keeping newest `seq-no`, preserving
 -- tombstones).
+#[diverges]
 flush-mt-loop: forall (r: Region). WalDiskOps r -> Fd -> SstWriter -> LsmMemIter -> I64 -> U32 -> Bool -> [IO, IO r, MVar, Mut r] Bool
 flush-mt-loop ops fd w it prev-key-buf prev-klen has-prev =
   if not (memtable-iter-valid it) then True
@@ -1488,6 +1502,7 @@ version-manifest-new =
     VersionManifest s
 
 -- | Release all `SstFile` slabs currently tracked in `vm`, resetting count to `0`.
+#[diverges]
 destroy-manifest-tables-loop: I64 -> U32 -> U32 -> [IO, MVar] Unit
 destroy-manifest-tables-loop s i n =
   if ge-u32 i n then ()
@@ -1572,6 +1587,7 @@ vm-slot s idx = wrapping-add-i64 (wrapping-add-i64 s 64) (wrapping-mul-i64 (u32-
 
 -- | Count active SSTables at `level` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 vm-level-count-loop: I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 vm-level-count-loop s i n lvl acc =
   if ge-u32 i n then acc
@@ -1620,6 +1636,7 @@ version-manifest-add-table vm f =
 
 -- | Shift table slots left by 1 starting at `idx` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 vm-shift-left: I64 -> U32 -> U32 -> [MVar] Unit
 vm-shift-left s i last =
   if ge-u32 i last then ()
@@ -1631,6 +1648,7 @@ vm-shift-left s i last =
 
 -- | Search and remove the entry matching `target-id`, returning the removed `SstFile` (caller frees!).
 #[no-alloc]
+#[diverges]
 vm-remove-loop: I64 -> U32 -> U32 -> U32 -> [MVar] SstFile
 vm-remove-loop s i n target-id =
   if ge-u32 i n then sst-file-invalid ()
@@ -1665,6 +1683,7 @@ manifest-page-crc page =
 
 -- | Copy active table descriptors into a 4 KiB manifest superblock page.
 #[no-alloc]
+#[diverges]
 encode-manifest-entries: I64 -> I64 -> U32 -> U32 -> [MVar] Unit
 encode-manifest-entries s page i n =
   if ge-u32 i n then ()
@@ -1726,6 +1745,7 @@ manifest-page-valid page =
   else eq-u32 stored (manifest-page-crc page)
 
 -- | Open every SSTable recorded in a validated manifest page into `vm`.
+#[diverges]
 load-manifest-tables-loop: forall (r: Region). WalDiskOps r -> (U32 -> [IO, IO r, MVar, Mut r] Fd) -> VersionManifest -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Bool
 load-manifest-tables-loop ops open-sst vm page i n =
   if ge-u32 i n then True
@@ -1864,6 +1884,7 @@ compaction-runner-default _ = CompactionRunner 64 10
 
 -- | Collect all SSTables at `level` into `arr` (array of `I64` `sst-meta-addr`s).
 #[no-alloc]
+#[diverges]
 collect-level-tables: VersionManifest -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 collect-level-tables vm lvl arr max-n i total count =
   if na-or (ge-u32 i total) (ge-u32 count max-n) then count
@@ -1877,6 +1898,7 @@ collect-level-tables vm lvl arr max-n i total count =
 
 -- | Return `True` iff `cand` overlaps ANY of the first `base-count` SSTables in `arr`.
 #[no-alloc]
+#[diverges]
 overlaps-any-in-arr: SstFile -> I64 -> U32 -> U32 -> [MVar] Bool
 overlaps-any-in-arr cand arr i base-count =
   if ge-u32 i base-count then na-false
@@ -1887,6 +1909,7 @@ overlaps-any-in-arr cand arr i base-count =
 
 -- | Append all SSTables at `target-lvl` overlapping any of `arr[0..base-count)`.
 #[no-alloc]
+#[diverges]
 collect-overlapping-target: VersionManifest -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> U32 -> [MVar] U32
 collect-overlapping-target vm target-lvl arr base-count max-n i total count =
   if na-or (ge-u32 i total) (ge-u32 count max-n) then count
@@ -1928,6 +1951,7 @@ compaction-plan-pick planner vm inputs-arr force =
 
 -- | Open `SstTableIter`s for all `input-count` SSTables in `inputs-arr`,
 -- storing their `sti-slab-addr`s in `iters-arr` and returning total estimated entries.
+#[diverges]
 open-merge-iters: forall (r: Region). WalDiskOps r -> I64 -> I64 -> U32 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] U32
 open-merge-iters ops inputs-arr iters-arr i n est-acc =
   if ge-u32 i n then est-acc
@@ -1940,6 +1964,7 @@ open-merge-iters ops inputs-arr iters-arr i n est-acc =
     open-merge-iters ops inputs-arr iters-arr (wrapping-add-u32 i 1) n next-est
 
 -- | Destroy all `n` `SstTableIter`s stored in `iters-arr`.
+#[diverges]
 close-merge-iters: I64 -> U32 -> U32 -> [IO, MVar] Unit
 close-merge-iters iters-arr i n =
   if ge-u32 i n then ()
@@ -1950,6 +1975,7 @@ close-merge-iters iters-arr i n =
 
 -- | Return `True` iff any of the `n` iterators detected a CRC32C/corrupt block.
 #[no-alloc]
+#[diverges]
 any-iter-corrupt: I64 -> U32 -> U32 -> [MVar] Bool
 any-iter-corrupt iters-arr i n =
   if ge-u32 i n then na-false
@@ -1961,6 +1987,7 @@ any-iter-corrupt iters-arr i n =
 -- | Select the iterator index in `0..n-1` with the smallest `(key ASC, seq-no DESC)`
 -- (`0xFFFFFFFF` when all iterators are exhausted, `#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 pick-min-iter: I64 -> U32 -> U32 -> U32 -> [MVar] U32
 pick-min-iter iters-arr i n best =
   if ge-u32 i n then best
@@ -1992,7 +2019,8 @@ pick-min-iter iters-arr i n best =
 --   +512  : prev-key         :: [U8; 1024]
 
 -- | K-way merge loop streaming all inputs into 0 or more sorted output SSTables.
-kway-merge-loop: forall (r: Region). WalDiskOps r -> (U32 -> [IO, IO r, MVar, Mut r] Fd) -> ( [IO, IO r, MVar, Mut r] U32) -> CompactionRunner -> U32 -> Bool -> U32 -> U32 -> I64 -> I64 -> U32 -> SstWriter -> [IO, IO r, MVar, Mut r] SstWriter
+#[diverges]
+kway-merge-loop: forall (r: Region). WalDiskOps r -> (U32 -> [IO, IO r, MVar, Mut r] Fd) -> ( [IO, IO r, MVar, Mut r] U32) %many -> CompactionRunner -> U32 -> Bool -> U32 -> U32 -> I64 -> I64 -> U32 -> SstWriter -> [IO, IO r, MVar, Mut r] SstWriter
 kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out cur-w =
   let iters-arr = wrapping-add-i64 mst 64 in
   if any-iter-corrupt iters-arr 0 n-inputs then
@@ -2079,6 +2107,7 @@ kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-input
                 kway-merge-loop ops open-sst alloc-fid runner target-level is-bottommost n-inputs est-keys mst out-arr max-out w2
 
 -- | Clean up any partially written output `SstFile`s on compaction error.
+#[diverges]
 destroy-sst-array: I64 -> U32 -> U32 -> [IO, MVar] Unit
 destroy-sst-array arr i n =
   if ge-u32 i n then ()
@@ -2095,7 +2124,7 @@ destroy-sst-array arr i n =
 -- resurrect!), writing clean output SSTable(s) with fresh `BlockedBloom` +
 -- `"SIDX"` Index + CRC32C blocks + `fsync`, and populating `outputs-arr`
 -- (up to `max-outputs` `SstFile` metadata addresses).
-lsm-compact-tables: forall (r: Region). WalDiskOps r -> (U32 -> [IO, IO r, MVar, Mut r] Fd) -> ( [IO, IO r, MVar, Mut r] U32) -> CompactionRunner -> I64 -> U32 -> U32 -> Bool -> I64 -> U32 -> [IO, IO r, MVar, Mut r] CompactionResult
+lsm-compact-tables: forall (r: Region). WalDiskOps r -> (U32 -> [IO, IO r, MVar, Mut r] Fd) -> ( [IO, IO r, MVar, Mut r] U32) %many -> CompactionRunner -> I64 -> U32 -> U32 -> Bool -> I64 -> U32 -> [IO, IO r, MVar, Mut r] CompactionResult
 lsm-compact-tables ops open-sst alloc-fid runner inputs-arr n-inputs target-level is-bottommost outputs-arr max-outputs =
   if eq-u32 n-inputs 0 then CompactionResult compact-err-empty 0 0 0 0 0
   else if gt-u32 n-inputs sst-max-merge-inputs || eq-u32 max-outputs 0 then
@@ -2140,6 +2169,7 @@ lsm-compact-tables ops open-sst alloc-fid runner inputs-arr n-inputs target-leve
 
 -- | Remove compacted input SSTables from `vm` (keeping handles in `inputs-arr`
 -- so they can be closed & freed ONLY AFTER manifest `fsync` succeeds).
+#[diverges]
 remove-inputs-from-manifest: VersionManifest -> I64 -> U32 -> U32 -> [MVar] Unit
 remove-inputs-from-manifest vm inputs-arr i n =
   if ge-u32 i n then ()
@@ -2149,6 +2179,7 @@ remove-inputs-from-manifest vm inputs-arr i n =
     remove-inputs-from-manifest vm inputs-arr (wrapping-add-u32 i 1) n
 
 -- | Add newly compacted output SSTables from `outputs-arr` into `vm`.
+#[diverges]
 add-outputs-to-manifest: VersionManifest -> I64 -> U32 -> U32 -> [MVar] Bool
 add-outputs-to-manifest vm outputs-arr i n =
   if ge-u32 i n then True
@@ -2158,6 +2189,7 @@ add-outputs-to-manifest vm outputs-arr i n =
     else add-outputs-to-manifest vm outputs-arr (wrapping-add-u32 i 1) n
 
 -- | Close and destroy obsolete input SSTables after atomic manifest switch.
+#[diverges]
 retire-old-inputs: forall (r: Region). (U32 -> Fd -> [IO, IO r, MVar, Mut r] Unit) -> I64 -> U32 -> U32 -> [IO, IO r, MVar, Mut r] Unit
 retire-old-inputs close-sst inputs-arr i n =
   if ge-u32 i n then ()
@@ -2186,7 +2218,7 @@ lsm-compact-level ops manifest-fd open-sst close-sst planner runner vm force =
       CompactionResult compact-err-empty 0 0 0 0 0
     else
       let is-bot = ne-u32 plan.cp-is-bottommost 0 in
-      let res = lsm-compact-tables ops open-sst (\_ -> version-manifest-alloc-file-id vm) runner inputs-arr plan.cp-input-count plan.cp-target-level is-bot outputs-arr 32 in
+      let res = lsm-compact-tables ops open-sst (version-manifest-alloc-file-id vm) runner inputs-arr plan.cp-input-count plan.cp-target-level is-bot outputs-arr 32 in
       if ne-u32 res.cres-status compact-ok then
         let _f = engine-dma-free scratch-u64 4096 in
         res

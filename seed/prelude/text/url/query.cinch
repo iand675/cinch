@@ -234,6 +234,7 @@ parse-field input start end tree error =
         Ok value -> (put (Entry bytes (Some value) (Cons value Nil)) True tree, error)
 
 -- | Walk bounded fields while preserving all independently valid settings.
+#[diverges]
 parse-fields: Bytes -> Nat -> Tree -> Option UrlFailure -> (UrlValues, Option UrlFailure)
 parse-fields input start tree error = if start < bytes-len input then
   let end = url-find-byte input start (bytes-len input) 38 in

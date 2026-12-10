@@ -131,6 +131,7 @@ close-escape writer = case writer of
 
 -- | Scan input from start; run marks where the current unconsumed text began.
 -- Returns emitted chunks (most recent first) and the writer after the input.
+#[diverges]
 lex: TabWriter -> Bytes -> Nat -> Nat -> List Bytes -> (List Bytes, TabWriter)
 lex writer input run i out = case writer of
   Tabs config lines cells chunks width lexer ->
@@ -247,6 +248,7 @@ emit writer = case writer of
 -- | Format a run of lines given the widths of the columns to their left (innermost last in widths).
 -- final records whether no buffered line follows this run, which decides the trailing newline.
 -- Output chunks accumulate most recent first.
+#[diverges]
 format: TabConfig -> List (List Cell) -> List Nat -> Bool -> List Bytes -> List Bytes
 format config lines widths final out = case lines of
   Nil -> out

@@ -131,6 +131,7 @@ map-tail xss = case xss of
     Nil -> Nil
     Cons x xs -> Cons xs (map-tail rs)
 
+#[diverges]
 transpose-rows: forall a. List (List a) -> List (List a)
 transpose-rows xss = case xss of
   Nil -> Nil
@@ -259,9 +260,11 @@ transpose m = MkMatrix (cols m) (rows m) (transpose-rows (matrix-rows m))
 identity: Nat -> Matrix
 identity n = MkMatrix n n (identity-rows n 0)
 
+#[diverges]
 identity-rows: Nat -> Nat -> List (List F64)
 identity-rows n i = if i >= n then Nil else Cons (identity-row n i 0) (identity-rows n (i + 1))
 
+#[diverges]
 identity-row: Nat -> Nat -> Nat -> List F64
 identity-row n i j =
   if j >= n then Nil
@@ -276,6 +279,7 @@ determinant m =
   if rows m == cols m then Ok (det-rows (matrix-rows m))
   else Err (NotSquare (rows m) (cols m))
 
+#[diverges]
 det-rows: List (List F64) -> F64
 det-rows xss = case xss of
   Nil -> one-f64
@@ -368,6 +372,7 @@ column-max xs = case xs of
     let width = string-length s in
     if width > rest then width else rest
 
+#[diverges]
 column-widths: List (List String) -> List Nat
 column-widths cells = case cells of
   Nil -> Nil

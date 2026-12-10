@@ -103,6 +103,7 @@ lru-new want =
   MkLru m (hash-table-with-capacity cap) (slots-new cap) (slots-new cap) links
 
 -- Thread nodes i .. cap - 1 onto the free list in order.
+#[diverges]
 chain-free: Array U64 -> U64 -> U64 -> Unit
 chain-free links i cap =
   if lt-u64 i cap then
@@ -202,6 +203,7 @@ lru-to-list: forall r k v. LruCache r k v -> [Mut r] List (k, v)
 lru-to-list c = case c of
   MkLru m ht ks vs links -> list-back ks vs links (slots-read m 3) Nil
 
+#[diverges]
 list-back: forall k v. Array k -> Array v -> Array U64 -> U64 -> List (k, v) -> List (k, v)
 list-back ks vs links i acc =
   if eq-u64 i none then acc

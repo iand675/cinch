@@ -445,6 +445,7 @@ vsr-replica-bit rid =
 
 -- | Byte-copy tail loop for `vsr-copy-dma`.
 #[no-alloc]
+#[diverges]
 vsr-copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 vsr-copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -455,6 +456,7 @@ vsr-copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` using 8-byte + 1-byte transfers.
 #[no-alloc]
+#[diverges]
 vsr-copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 vsr-copy-dma dst src len =
   if ge-u32 len 8 then
@@ -465,6 +467,7 @@ vsr-copy-dma dst src len =
 
 -- | Byte-zero tail loop for `vsr-zero-dma`.
 #[no-alloc]
+#[diverges]
 vsr-zero-dma-tail: I64 -> U32 -> [MVar] Unit
 vsr-zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -474,6 +477,7 @@ vsr-zero-dma-tail dst rem =
 
 -- | Zero-fill `len` raw DMA bytes starting at `dst` using 8-byte + 1-byte stores.
 #[no-alloc]
+#[diverges]
 vsr-zero-dma: I64 -> U32 -> [MVar] Unit
 vsr-zero-dma dst len =
   if ge-u32 len 8 then

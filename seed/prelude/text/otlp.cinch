@@ -113,6 +113,7 @@ hex2-val b i = case hex-digit-val (bytes-get b i) of
 id-valid: (start + len <= bytes-len b) => (b: Bytes) -> (start: Nat) -> (len: Nat) -> Bool
 id-valid b start len = id-scan b start (start + len) False
 
+#[diverges]
 id-scan: (end <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (end: Nat) -> Bool -> Bool
 id-scan b i end nonzero =
   if i >= end then nonzero
@@ -161,6 +162,7 @@ scope-group group-key signal-key scope-name signals resource =
 data Signals
   | Signals: List Json -> List Json -> List Json -> Nat -> Signals
 
+#[diverges]
 collect: forall r. TraceContext r -> String -> Nat -> List Json -> Signals
 collect ctx parent next recs = case recs of
   Nil -> Signals Nil Nil Nil next
@@ -188,6 +190,7 @@ collect ctx parent next recs = case recs of
 pad16: Nat -> String
 pad16 n = pad-to 16 (nat-to-string n)
 
+#[diverges]
 pad-to: Nat -> String -> String
 pad-to width s = if string-length s >= width then s else pad-to width (string-concat "0" s)
 

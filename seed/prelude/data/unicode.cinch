@@ -63,6 +63,7 @@ unicode-category-resolve name = case unicode-category name of
   None -> case unicode-category-canonical name of None -> None; Some canonical -> unicode-category canonical
 
 -- | Collect standard case observations in source order with bounded traversal stack.
+#[diverges]
 case-ranges-from: U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
 case-ranges-from count out = if gt-u64 count 0 then
   let index = wrapping-sub-u64 count 1 in case unicode-case-range-at index of
@@ -75,6 +76,7 @@ unicode-case-ranges: Unit -> List UnicodeCaseRange
 unicode-case-ranges unit = case-ranges-from unicode-case-range-count Nil
 
 -- | Collect an immutable override set's observations in original order.
+#[diverges]
 special-ranges-from: UnicodeSpecialCase -> U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
 special-ranges-from special count out = if gt-u64 count 0 then
   let index = wrapping-sub-u64 count 1 in case unicode-special-case-range-at special index of
@@ -87,6 +89,7 @@ unicode-special-case-ranges: UnicodeSpecialCase -> List UnicodeCaseRange
 unicode-special-case-ranges special = special-ranges-from special (unicode-special-case-count special) Nil
 
 -- | Collect one table's 16-bit observations using its indexed copied view.
+#[diverges]
 small-ranges-from: UnicodeRangeTable -> U64 -> List UnicodeRange16 -> List UnicodeRange16
 small-ranges-from table count out = if gt-u64 count 0 then
   let index = wrapping-sub-u64 count 1 in case unicode-range16-at table index of
@@ -99,6 +102,7 @@ unicode-range16-ranges: UnicodeRangeTable -> List UnicodeRange16
 unicode-range16-ranges table = small-ranges-from table (unicode-range16-count table) Nil
 
 -- | Collect one table's supplementary-plane observations with bounded traversal stack.
+#[diverges]
 wide-ranges-from: UnicodeRangeTable -> U64 -> List UnicodeRange32 -> List UnicodeRange32
 wide-ranges-from table count out = if gt-u64 count 0 then
   let index = wrapping-sub-u64 count 1 in case unicode-range32-at table index of
@@ -125,6 +129,7 @@ unicode-print-ranges: List UnicodeRangeTable
 unicode-print-ranges = category-tables ["L", "M", "N", "P", "S"]
 
 -- | Collect all exact category aliases in sorted key order without a constant constructor chain.
+#[diverges]
 aliases-from: U64 -> List (String, String) -> List (String, String)
 aliases-from count out = if gt-u64 count 0 then
   let index = wrapping-sub-u64 count 1 in case unicode-category-alias-at index of

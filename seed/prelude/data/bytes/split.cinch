@@ -136,6 +136,7 @@ byte-split-producer: ByteSplitFactory -> Producer ByteSplitState ByteView
 byte-split-producer factory = Producer split-step (SplitState factory 0 0 False)
 
 -- | Collect output through an accumulator so long fragment lists never allocate on recursive unwinding.
+#[diverges]
 collect-state: ByteSplitState -> List ByteView -> List ByteView
 collect-state state reversed = case split-step state of
   Done -> reverse reversed
@@ -237,6 +238,7 @@ byte-split-cursor: ByteSplitFactory -> ByteSplitCursor
 byte-split-cursor factory = let progress = bytes-new 24 in Cursor factory progress
 
 -- | Pull the next mutable alias, returning None after exhaustion or explicit closure on every later call.
+#[diverges]
 byte-split-next: ByteSplitCursor -> Option ByteView
 byte-split-next cursor = case cursor of
   Cursor factory progress -> if 16 < bytes-len-i64 progress then

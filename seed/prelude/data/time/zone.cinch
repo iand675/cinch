@@ -239,6 +239,7 @@ instant-at ts i =
 -- How many of the `n` instants are at or before `t`: a binary
 -- search for the first instant after `t` over `[lo, hi)`. `lo + hi`
 -- is at most twice a list length, so it cannot wrap.
+#[diverges]
 count-at-or-before: Array I64 -> I64 -> I64 -> I64 -> I64
 count-at-or-before ts t lo hi =
   if ge-i64 lo hi then lo

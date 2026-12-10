@@ -29,6 +29,7 @@ crc64-write state input = (bytes-len input, crc64-state-update state input)
 
 -- | Adapt a checksum state to the generic byte-writer protocol.
 -- Use the explicit state or crc64-copy when the advanced checksum must be inspected.
+#[diverges]
 crc64-hashing-writer: forall r. Crc64State -> ByteWriter r
 crc64-hashing-writer state = stream-writer (\input -> case crc64-write state input of
   (count, next) -> (Ok (nat-to-u64-clamped count), crc64-hashing-writer next))
@@ -41,6 +42,7 @@ crc64-copy chunk source state =
   else copy-from chunk source state 0
 
 -- | Carry only the table and checksum state and accepted byte count through the bounded copying loop.
+#[diverges]
 copy-from: forall r. Nat -> ByteReader r -> Crc64State -> Nat -> [IO r] (Result StreamError Nat, (ByteReader r, Crc64State))
 copy-from chunk source state count = case stream-read source (nat-to-u64-clamped chunk) of
   (Err error, next) -> (Err error, (next, state))

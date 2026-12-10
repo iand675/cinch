@@ -81,6 +81,7 @@ align8-u32 n = bit-and-u32 (wrapping-add-u32 n 7) (bit-not-u32 7)
 
 -- | Byte-wise tail copy helper for `copy-dma`.
 #[no-alloc]
+#[diverges]
 copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -91,6 +92,7 @@ copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 copy-dma dst src len =
   if ge-u32 len 8 then
@@ -101,6 +103,7 @@ copy-dma dst src len =
 
 -- | Lexicographically compare two raw DMA byte slices (`-1`, `0`, or `1`).
 #[no-alloc]
+#[diverges]
 cmp-bytes-loop: I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> [MVar] I32
 cmp-bytes-loop a a-len b b-len i min-len =
   if ge-u32 i min-len then
@@ -386,6 +389,7 @@ memtable-is-valid mt =
 
 -- | Initialize all 12 head forward pointers to `mt-invalid-off`.
 #[no-alloc]
+#[diverges]
 init-head-links: I64 -> U32 -> [MVar] Unit
 init-head-links slab lvl =
   if ge-u32 lvl mt-max-height then ()
@@ -536,6 +540,7 @@ mt-next-rand slab =
 
 -- | Draw a geometric skiplist node height in `1 .. mt-max-height` (p = 1/4).
 #[no-alloc]
+#[diverges]
 random-height-loop: I64 -> U32 -> [MVar] U32
 random-height-loop slab h =
   if ge-u32 h mt-max-height then mt-max-height
@@ -547,6 +552,7 @@ random-height-loop slab h =
 
 -- | Walk forward along `lvl` from `cur` while `next` sorts strictly before `(key, seq)`.
 #[no-alloc]
+#[diverges]
 walk-level: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> [MVar] U32
 walk-level slab cur lvl key-addr key-len target-seq =
   let nxt = get-forward slab cur lvl in
@@ -559,6 +565,7 @@ walk-level slab cur lvl key-addr key-len target-seq =
 
 -- | Descend from level `lvl` down to `0`, recording each predecessor in `update-buf`.
 #[no-alloc]
+#[diverges]
 find-predecessors: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> [MVar] Unit
 find-predecessors slab cur lvl key-addr key-len target-seq =
   let pred = walk-level slab cur lvl key-addr key-len target-seq in
@@ -568,6 +575,7 @@ find-predecessors slab cur lvl key-addr key-len target-seq =
 
 -- | Link newly allocated `new-off` into levels `0 .. height - 1` using `update-buf`.
 #[no-alloc]
+#[diverges]
 splice-node-levels: I64 -> U32 -> U32 -> U32 -> [MVar] Unit
 splice-node-levels slab new-off lvl height =
   if ge-u32 lvl height then ()
@@ -581,6 +589,7 @@ splice-node-levels slab new-off lvl height =
 -- | Fill `update-buf[lvl .. height - 1]` with `mt-invalid-off` (sentinel head)
 -- whenever a new node grows the skiplist's `max-level`.
 #[no-alloc]
+#[diverges]
 init-new-levels: I64 -> U32 -> U32 -> [MVar] Unit
 init-new-levels slab lvl height =
   if ge-u32 lvl height then ()
@@ -656,6 +665,7 @@ memtable-delete-raw mt key-addr key-len seq-no =
 -- | Descend the skiplist without mutating `update-buf`, returning the first
 -- node offset `>= (key, target-seq)` in internal `(key ASC, seq DESC)` order.
 #[no-alloc]
+#[diverges]
 seek-ge-loop: I64 -> U32 -> U32 -> I64 -> U32 -> U64 -> [MVar] U32
 seek-ge-loop slab cur lvl key-addr key-len target-seq =
   let pred = walk-level slab cur lvl key-addr key-len target-seq in

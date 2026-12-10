@@ -141,6 +141,7 @@ instance Monoid_StringDoc: Monoid StringDoc
 
 -- Write `count` bytes from `buf` starting at `off` directly to OS `fd`,
 -- looping cleanly over short writes. Zero heap copy of the staging buffer.
+#[diverges]
 fd-write-all-span: forall (r: Region). I64 -> Bytes -> I64 -> I64 -> [IO r] Result SysError Unit
 fd-write-all-span fd buf off rem =
   if le-i64 rem 0 then Ok ()

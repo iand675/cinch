@@ -117,6 +117,7 @@ block s01 s23 counter = do
   out
 
 -- | Run remaining ChaCha8 double-rounds across four interleaved blocks and store all sixteen output vectors.
+#[diverges]
 chacha8-rounds: (bytes-len out == 256) => I64 -> (out: Bytes) -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> U128 -> Unit
 chacha8-rounds rem out s01 s23 x0 x1 x2 x3 x4 x5 x6 x7 x8 x9 x10 x11 x12 x13 x14 x15 = with (sub = WrappingSubI64) in
   if rem == 0 then do
@@ -236,6 +237,7 @@ chacha8-reseed: ChaCha8 -> Bytes -> Result ChaCha8Error ChaCha8
 chacha8-reseed state seed = chacha8-new seed
 
 -- | The next 64-bit value and the following state.
+#[diverges]
 chacha8-uint64: ChaCha8 -> (U64, ChaCha8)
 chacha8-uint64 state = case state of
   ChaCha8 buf s01 s23 i n c pending ->
@@ -269,6 +271,7 @@ chacha8-read state n = case state of
     fill out used (ChaCha8 buf s01 s23 i k c rest)
 
 -- | Fill the output from offset o.
+#[diverges]
 fill: Bytes -> U64 -> ChaCha8 -> (Bytes, ChaCha8)
 fill out o state =
   let out-len = bytes-len-u64 out in
@@ -347,6 +350,7 @@ be64: Bytes -> U64 -> U64 -> Unit
 be64 out o v = be-from out (wrapping-add-u64 o 7) v 8
 
 -- | Store the low bytes of v from position p backwards, k of them.
+#[diverges]
 be-from: Bytes -> U64 -> U64 -> U64 -> Unit
 be-from out p v k = if eq-u64 k 0 then ()
   else
@@ -362,6 +366,7 @@ read-be64: Bytes -> U64 -> U64
 read-be64 b o = read-be-from b o 8 0
 
 -- | Accumulate k big-endian bytes from o.
+#[diverges]
 read-be-from: Bytes -> U64 -> U64 -> U64 -> U64
 read-be-from b o k acc = if eq-u64 k 0 then acc
   else

@@ -173,6 +173,7 @@ insert-pairs fs entries = case entries of
     (k, v) -> insert-pairs (map-fs-insert fs k v) rest
 
 -- | Find the next slash byte at or after pos, or return len if none exists.
+#[diverges]
 find-slash: Bytes -> Nat -> Nat -> Nat
 find-slash raw pos len =
   if pos < len && pos < bytes-len raw then
@@ -211,6 +212,7 @@ bytes-has-prefix raw prefix =
   else False
 
 -- | Compare the first count bytes of two buffers for equality.
+#[diverges]
 bytes-prefix-eq: Bytes -> Bytes -> Nat -> Nat -> Bool
 bytes-prefix-eq a b i count =
   if i >= count then True
@@ -232,6 +234,7 @@ fs-valid-path name =
     else valid-path-from raw 0 len
 
 -- | Validate each slash-delimited path element starting at pos.
+#[diverges]
 valid-path-from: Bytes -> Nat -> Nat -> Bool
 valid-path-from raw pos len =
   let slash = find-slash raw pos len in
@@ -391,6 +394,7 @@ has-glob-meta pattern =
   has-meta-from raw 0 (bytes-len raw)
 
 -- | Scan bytes for *, ?, [, or \.
+#[diverges]
 has-meta-from: Bytes -> Nat -> Nat -> Bool
 has-meta-from raw i len =
   if i >= len || i >= bytes-len raw then False
@@ -412,6 +416,7 @@ split-glob-pattern pattern =
       (dir-part, file-part)
 
 -- | Find all paths in a MapFs matching a shell pattern in ascending lexical order.
+#[diverges]
 map-fs-glob: MapFs -> String -> Result MapFsError (List String)
 map-fs-glob fs pattern =
   case path-pattern pattern of
@@ -587,6 +592,7 @@ check-dir-order dir entries prev errs = case entries of
     check-dir-order dir rest (Some name) e2
 
 -- | Validate each child entry and recurse into subdirectories.
+#[diverges]
 walk-entries: MapFs -> String -> List MapDirEntry -> Map String Bool -> List String -> (Map String Bool, List String)
 walk-entries fs dir entries found errs = case entries of
   Nil -> (found, errs)

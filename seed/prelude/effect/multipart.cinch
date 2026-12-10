@@ -127,6 +127,7 @@ u64-to-nat-exact w = case checked-u64-to-i64 w of
 
 -- | Adapt an ordinary stream explicitly; positive empty success means EOF.
 -- The underlying stream retains its documented inert zero-read policy.
+#[diverges]
 multipart-source-from-stream: forall (r: Region) e. (StreamError -> e) -> ByteReader r -> MultipartSource r e
 multipart-source-from-stream mapError reader = multipart-source (\wanted -> case stream-read reader (nat-to-u64-clamped wanted) of
   (Err error, next) -> ((bytes-new 0, MultipartReadFailure (mapError error)), multipart-source-from-stream mapError next)
@@ -135,6 +136,7 @@ multipart-source-from-stream mapError reader = multipart-source (\wanted -> case
 -- | Adapt a stream sink with explicit caller interpretation of error progress.
 -- Error recovery supplies both the confirmed prefix and the original typed
 -- failure; the engine validates that prefix against its actual offered bytes.
+#[diverges]
 multipart-sink-from-stream: forall (r: Region) e. (StreamError -> (Nat, e)) -> ByteWriter r -> MultipartSink r e
 multipart-sink-from-stream recover sink = multipart-sink (\input -> case stream-write sink input of
   (Ok count, next) -> ((u64-to-nat-exact count, None), multipart-sink-from-stream recover next)
@@ -189,6 +191,7 @@ random-digit: Nat -> InRange 0 255 Nat
 random-digit value = if value < 10 then value + 48 else if value < 16 then value + 87 else 48
 
 -- | Fill lowercase entropy digits only where both source and output indices fit.
+#[diverges]
 random-fill: Bytes -> Bytes -> Nat -> Unit
 random-fill output input at = if at < bytes-len input && at * 2 + 1 < bytes-len output then
   let byte = bytes-get input at in
@@ -202,6 +205,7 @@ random-boundary: Bytes -> Bytes
 random-boundary input = let output = bytes-new (bytes-len input * 2) in let filled = random-fill output input 0 in output
 
 -- | Draw an exact entropy prefix, ignoring a terminal status only after an exact fill.
+#[diverges]
 random-read: forall (r: Region) e. MultipartSource r e -> Nat -> List Bytes -> [IO r] (Result (MultipartError e) Bytes, MultipartSource r e)
 random-read source remaining pieces =
   if remaining == 0 then (Ok (pieces-output pieces), source)
@@ -368,6 +372,7 @@ status-error status = case status of
   MultipartMore -> MultipartProtocolFailure MultipartNoProgress
 
 -- | Fill free lookahead space, detecting the bounded empty-read refusal exactly.
+#[diverges]
 fill-input: forall (r: Region) e. Var r (InputState r e) -> Nat -> [IO r, Mut r] Unit
 fill-input cell empty =
   let state = var-read cell in
@@ -388,6 +393,7 @@ fill-input cell empty =
       else ()
 
 -- | Observe buffered bytes, fetching only until the requested lookahead is available.
+#[diverges]
 peek-input: forall (r: Region) e. Var r (InputState r e) -> Nat -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 peek-input cell wanted =
   let state = var-read cell in
@@ -416,6 +422,7 @@ take-input cell count =
       else bytes-new 0
 
 -- | Read one bounded physical line, preserving a simultaneous terminal prefix.
+#[diverges]
 input-line: forall (r: Region) e. Var r (InputState r e) -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 input-line cell =
   let state = var-read cell in
@@ -467,6 +474,7 @@ header-fragment cell = case input-line cell of
     else (line, status)
 
 -- | Accumulate bounded header fragments with one final payload allocation.
+#[diverges]
 header-pieces: forall (r: Region) e. Var r (InputState r e) -> Nat -> Nat -> List Bytes -> [IO r, Mut r] Result (MultipartError e) Bytes
 header-pieces cell limit size pieces = case header-fragment cell of
   (line, status) ->
@@ -500,6 +508,7 @@ drop-header-space cell count =
       else ()
 
 -- | Consume complete horizontal whitespace runs across lookahead boundaries.
+#[diverges]
 skip-header-space: forall (r: Region) e. Var r (InputState r e) -> Bool -> [IO r, Mut r] Bool
 skip-header-space cell skipped = case peek-input cell 1 of
   (buffer, status) ->
@@ -511,6 +520,7 @@ skip-header-space cell skipped = case peek-input cell 1 of
     else skipped
 
 -- | Retain folded fragments while applying the exact shrinking continuation budget.
+#[diverges]
 unfold-pieces: forall (r: Region) e. Var r (InputState r e) -> Nat -> Nat -> List Bytes -> [IO r, Mut r] Result (MultipartError e) Bytes
 unfold-pieces cell limit size pieces =
   let continued = skip-header-space cell False in
@@ -692,6 +702,7 @@ raw-span reader cell total count terminal readError wanted =
   read-raw reader cell wanted
 
 -- | Pull raw body bytes with exact zero-read, boundary and prefix/status semantics.
+#[diverges]
 read-raw: forall (r: Region) e. Var r (ReaderState r e) -> Var r (PartState e) -> Nat -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 read-raw reader cell wanted =
   let session = var-read reader in
@@ -719,6 +730,7 @@ read-raw reader cell wanted =
 
             else (bytes-new 0, MultipartReadFailure (MultipartInvalidCount 4096 (bytes-len buffer)))
 -- | Fetch one additional lookahead byte only while no earlier terminal status exists.
+#[diverges]
 raw-lookahead: forall (r: Region) e. Var r (ReaderState r e) -> Var r (PartState e) -> Var r (InputState r e) -> Bytes -> Nat -> MultipartReadStatus (MultipartError e) -> Nat -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 raw-lookahead reader cell input buffer total readError wanted =
   if has-more readError then case peek-input input (bytes-len buffer + 1) of
@@ -774,6 +786,7 @@ pump-qp reader cell codec =
                     put-qp cell (QPState next (join output tail) terminal)
 
 -- | Drain pending decoded bytes before exposing an exact-fill delayed terminal status.
+#[diverges]
 read-qp: forall (r: Region) e. Var r (ReaderState r e) -> Var r (PartState e) -> Nat -> List Bytes -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 read-qp reader cell remaining pieces =
   if remaining == 0 then (pieces-output pieces, MultipartMore)
@@ -806,6 +819,7 @@ multipart-part-read borrowed wanted = case borrowed of
         Some decoded -> read-qp reader cell wanted Nil
 
 -- | Drain a part through its selected raw/decoded reader, ignoring the drain error.
+#[diverges]
 multipart-part-close: forall (r: Region) e. MultipartPart r e -> [IO r, Mut r] Unit
 multipart-part-close borrowed = case multipart-part-read borrowed 8192 of
   (output, status) -> if has-more status then multipart-part-close borrowed else ()
@@ -824,6 +838,7 @@ begin-part reader headers raw =
       let written = var-write reader (ReaderState boundary lf parts input (Some cell) policy) in InputPart reader cell
 
 -- | Parse framing lines after the prior body has already been drained.
+#[diverges]
 next-lines: forall (r: Region) e. Var r (ReaderState r e) -> Bool -> Option Nat -> Nat -> Bool -> [IO r, Mut r] Result (MultipartError e) (Option (MultipartPart r e))
 next-lines reader raw memory headers expect =
   let state = var-read reader in
@@ -1267,7 +1282,7 @@ multipart-cleanup-error work = case work of Cleanup error action -> error
 
 -- | Retry exactly the retained close/unlink action; failed aliases remain retryable.
 multipart-cleanup-retry: forall (r: Region) e. MultipartCleanup r e -> [IO r, Mut r] Result (MultipartError e) Unit
-multipart-cleanup-retry work = case work of Cleanup error action -> action ()
+multipart-cleanup-retry work = case work of Cleanup error action -> action
 
 -- | Close one exact backend handle for explicit cleanup or retry.
 cleanup-close: forall (r: Region) e key fileHandle state. MultipartStorage r e key fileHandle state -> fileHandle -> [IO r, Mut r] Result (MultipartError e) Unit
@@ -1287,10 +1302,10 @@ cleanup-headers headers = case headers of
       case value of
         FileHeaderState filename headers size backing -> case backing of
           MemoryBacking content -> cleanup-headers rest
-          DiskBacking storage key offset shared -> case cleanup-remove storage key () of
+          DiskBacking storage key offset shared -> case cleanup-remove storage key of
             Ok unit -> cleanup-headers rest
             Err error ->
-              let remaining = cleanup-headers rest in Cons (Cleanup error (\unit -> cleanup-remove storage key unit)) remaining
+              let remaining = cleanup-headers rest in Cons (Cleanup error (cleanup-remove storage key)) remaining
 
 -- | Concatenate cleanup action spines while retaining their exact ownership closures.
 cleanup-append: forall (r: Region) e. List (MultipartCleanup r e) -> List (MultipartCleanup r e) -> List (MultipartCleanup r e)
@@ -1365,6 +1380,7 @@ header-values-count pairs count = case pairs of
   Cons pair rest -> case pair of (key, values) -> header-values-count rest (count + list-length values)
 
 -- | Read a bounded body prefix; an exact requested count suppresses terminal status here.
+#[diverges]
 limited-body: forall (r: Region) e. MultipartPart r e -> Nat -> List Bytes -> [IO r, Mut r] (Bytes, MultipartReadStatus (MultipartError e))
 limited-body borrowed remaining pieces =
   if remaining == 0 then (pieces-output pieces, MultipartMore)
@@ -1385,6 +1401,7 @@ write-scratch storage file input = case storage-write storage file input of
       None -> if count < bytes-len input then (count, Some (MultipartShortWrite (bytes-len input) count)) else (count, None)
 
 -- | Copy remaining body bytes with one write per read and no hidden short-write retries.
+#[diverges]
 copy-scratch: forall (r: Region) e key fileHandle state. MultipartPart r e -> MultipartStorage r e key fileHandle state -> fileHandle -> I64 -> [IO r, Mut r] (I64, Option (MultipartError e))
 copy-scratch borrowed storage file total = case multipart-part-read borrowed 32768 of
   (input, status) ->
@@ -1496,6 +1513,7 @@ collect-form-part borrowed form storage work memory =
     else prepare-file borrowed form storage work name filename (memory - charge)
 
 -- | Accumulate parts with shrinking per-header budgets and exact part-count precedence.
+#[diverges]
 form-loop: forall (r: Region) e key fileHandle state. MultipartReader r e -> MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> [IO r, Mut r] Result (MultipartError e) Unit
 form-loop reader form storage work =
   let state = var-read work in
@@ -1541,9 +1559,9 @@ cleanup-active: forall (r: Region) e key fileHandle state. MultipartStorage r e 
 cleanup-active storage active = case active of
   None -> Nil
   Some pair -> case pair of
-    (key, file) -> case cleanup-remove storage key () of
+    (key, file) -> case cleanup-remove storage key of
       Ok unit -> Nil
-      Err error -> Cons (Cleanup error (\unit -> cleanup-remove storage key unit)) Nil
+      Err error -> Cons (Cleanup error (cleanup-remove storage key)) Nil
 
 -- | Retain an exact failed final-close capability without altering its primary error.
 pending-close: forall (r: Region) e key fileHandle state. MultipartStorage r e key fileHandle state -> Option (key, fileHandle) -> Result (MultipartError e) Unit -> List (MultipartCleanup r e)
@@ -1551,7 +1569,7 @@ pending-close storage active closed = case closed of
   Ok unit -> Nil
   Err error -> case active of
     None -> Nil
-    Some pair -> case pair of (key, file) -> Cons (Cleanup error (\unit -> cleanup-close storage file unit)) Nil
+    Some pair -> case pair of (key, file) -> Cons (Cleanup error (cleanup-close storage file)) Nil
 
 -- | Close the final active writer, preserve returned-form/error independence and clean failures.
 finalize-form: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> Result (MultipartError e) Unit -> [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state

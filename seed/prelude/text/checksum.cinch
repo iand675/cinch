@@ -69,6 +69,7 @@ crc32-update poly previous b =
     bit-not (crc32-blocks poly b 0 seed)
 
 -- | Consume four bytes per iteration using static IEEE slicing-by-four tables.
+#[diverges]
 crc32-ieee-blocks: Bytes -> I64 -> U32 -> U32
 crc32-ieee-blocks b pos acc =
   let n = bytes-len-i64 b in
@@ -90,6 +91,7 @@ crc32-ieee-blocks b pos acc =
   else crc32-ieee-tail b pos acc
 
 -- | Finish remaining bytes with the static IEEE CRC-32 byte table.
+#[diverges]
 crc32-ieee-tail: Bytes -> I64 -> U32 -> U32
 crc32-ieee-tail b pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 b then
@@ -98,6 +100,7 @@ crc32-ieee-tail b pos acc = with (add = WrappingAddI64) in
   else acc
 
 -- | Consume four bytes per iteration using static Castagnoli slicing-by-four tables.
+#[diverges]
 crc32-cast-blocks: Bytes -> I64 -> U32 -> U32
 crc32-cast-blocks b pos acc =
   let n = bytes-len-i64 b in
@@ -119,6 +122,7 @@ crc32-cast-blocks b pos acc =
   else crc32-cast-tail b pos acc
 
 -- | Finish remaining bytes with the static Castagnoli CRC-32C byte table.
+#[diverges]
 crc32-cast-tail: Bytes -> I64 -> U32 -> U32
 crc32-cast-tail b pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 b then
@@ -127,6 +131,7 @@ crc32-cast-tail b pos acc = with (add = WrappingAddI64) in
   else acc
 
 -- | Compute Koopman CRC-32 with a static lookup table over unboxed I64 indices.
+#[diverges]
 crc32-koop-tail: Bytes -> I64 -> U32 -> U32
 crc32-koop-tail b pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 b then
@@ -135,6 +140,7 @@ crc32-koop-tail b pos acc = with (add = WrappingAddI64) in
   else acc
 
 -- | Consume complete eight-byte shift-register blocks without per-iteration Nat boxing.
+#[diverges]
 crc32-blocks: U32 -> Bytes -> I64 -> U32 -> U32
 crc32-blocks poly b pos acc =
   let n = bytes-len-i64 b in
@@ -150,6 +156,7 @@ crc32-blocks poly b pos acc =
   else crc32-tail poly b pos acc
 
 -- | Finish remaining bytes after the final complete eight-byte shift-register block.
+#[diverges]
 crc32-tail: U32 -> Bytes -> I64 -> U32 -> U32
 crc32-tail poly b pos acc = with (add = WrappingAddI64) in
   if 0 <= pos && pos < bytes-len-i64 b then

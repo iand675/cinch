@@ -416,6 +416,7 @@ spsc-try-pop ring =
   let res = spsc-try-pop-unboxed ring in
   if pop-envelope-is-some res then Some (pop-envelope-msg res) else None
 
+#[diverges]
 copy-push-batch-loop: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] Unit
 copy-push-batch-loop base mask head src-addr i n =
   if ge-i64 i n then ()
@@ -448,6 +449,7 @@ spsc-try-push-batch ring src-addr count =
       let _p = atomic-store-release-i64 head-addr (wrapping-add-i64 head n) in
       wrapping-i64-to-u64 n
 
+#[diverges]
 copy-pop-batch-loop: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] Unit
 copy-pop-batch-loop base mask tail dst-addr i n =
   if ge-i64 i n then ()
@@ -513,6 +515,7 @@ data CoreMesh = {
   mesh-bytes: U64,
 
 }
+#[diverges]
 init-mesh-rings: I64 -> U64 -> I64 -> I64 -> I64 -> [MVar] Unit
 init-mesh-rings base cap stride i total =
   if ge-i64 i total then ()

@@ -201,6 +201,7 @@ take-until-acc sep cs acc = case cs of
   Cons c rest -> if eq-char c sep then reverse acc else take-until-acc sep rest (Cons c acc)
 
 -- The chars from the first `sep` onward (the separator included).
+#[diverges]
 drop-until: Char -> List Char -> List Char
 drop-until sep cs = case cs of
   Nil -> Nil
@@ -668,6 +669,7 @@ uri-resolve base ref = case uri-scheme ref of
 remove-dot-segments: String -> String
 remove-dot-segments s = pack (reverse (rem-dots (unpack s) Nil))
 
+#[diverges]
 rem-dots: List Char -> List Char -> List Char
 rem-dots input rout =
   if is-empty input then rout

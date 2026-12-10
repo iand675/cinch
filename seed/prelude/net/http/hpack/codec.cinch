@@ -588,6 +588,7 @@ unpack-wr v =
   HpackWriteResult (wrapping-u64-to-u32 (wrapping-shr-u64 v 32)) (wrapping-u64-to-u32 v)
 
 #[no-alloc]
+#[diverges]
 encode-varint-tail: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 encode-varint-tail dst pos cap rem =
   if ge-u32 pos cap then pack-wr hpack-err-buf-overflow pos
@@ -620,6 +621,7 @@ hpack-encode-int-raw dst pos cap prefix-bits prefix-pattern val =
   else HpackWriteResult hpack-err-invalid-prefix pos
 
 #[no-alloc]
+#[diverges]
 decode-varint-tail: I64 -> U32 -> U32 -> U64 -> U32 -> [MVar] HpackIntResult
 decode-varint-tail src pos src-len acc shift =
   if ge-u32 pos src-len then HpackIntResult hpack-err-truncated pos 0
@@ -672,6 +674,7 @@ hpack-decode-int-u32-raw src pos src-len prefix-bits =
 -- =========================================================================
 
 #[no-alloc]
+#[diverges]
 next-pow2-u32: U32 -> U32 -> U32
 next-pow2-u32 goal cur =
   if ge-u32 cur goal then cur
@@ -801,6 +804,7 @@ hpack-dyn-clear tbl =
 
 -- Evict oldest entries in O(1) per entry until `cur-size <= target-size`.
 #[no-alloc]
+#[diverges]
 dyn-evict-to: I64 -> U32 -> [MVar] Unit
 dyn-evict-to base target-size =
   let count = raw-load-u32 (wrapping-add-i64 base off-count) in
@@ -992,6 +996,7 @@ dyn-probe-exact-base base name-addr name-len val-addr val-len =
       dyn-check-bucket base hbase b1 h iseq count tail smask data-base name-addr name-len val-addr val-len
 
 #[no-alloc]
+#[diverges]
 dyn-find-loop: I64 -> I64 -> U32 -> U32 -> I64 -> U32 -> I64 -> U32 -> U32 -> U32 -> U32 -> [MVar] U64
 dyn-find-loop base data-base tail smask name-addr name-len val-addr val-len count i best-name =
   if ge-u32 i count then wrapping-shl-u64 (u32-to-u64 best-name) 1
@@ -1523,6 +1528,7 @@ decode-literal-field dec prefix-bits do-index hdr-flags in-addr in-pos in-len ou
 --   * Zero `known-header-match-dma` on dynamic indexed headers (reads cached `known`
 --     from 32B slot!) + single contiguous `dma-copy-fast` of `name + value`!
 #[no-alloc]
+#[diverges]
 decode-block-loop: I64 -> U64 -> U64 -> U64
   -> I64 -> U32 -> U32
   -> I64 -> U32 -> U32

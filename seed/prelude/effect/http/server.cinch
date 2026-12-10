@@ -216,6 +216,7 @@ http-serve-socket-with: forall r. HttpServerConfig -> Socket -> HttpHandler r ->
 http-serve-socket-with cfg sock hdl = serve-socket-loop cfg sock hdl (bytes-new 0) 0
 
 -- | Tail-recursive HTTP/1.1 connection loop reading incrementally into a pending byte buffer.
+#[diverges]
 serve-socket-loop: forall r. HttpServerConfig -> Socket -> HttpHandler r -> Bytes -> Nat -> [IO r] Result HttpServerError Nat
 serve-socket-loop cfg sock hdl pending served =
   let max-req = cfg-max-requests cfg in
@@ -246,6 +247,7 @@ serve-socket-loop cfg sock hdl pending served =
 
 -- | Incrementally read bytes from a socket until one complete HTTP/1.1 request is parsed,
 -- returning None on clean EOF between requests.
+#[diverges]
 read-next-request: forall r. HttpServerConfig -> Socket -> Bytes -> [IO r] Result HttpServerError (Option HttpWireRequest, Bytes)
 read-next-request cfg sock buf =
   if bytes-len buf > 0 then
@@ -256,6 +258,7 @@ read-next-request cfg sock buf =
   else pull-more-bytes cfg sock buf
 
 -- | Read one chunk from the socket and append to the pending request buffer.
+#[diverges]
 pull-more-bytes: forall r. HttpServerConfig -> Socket -> Bytes -> [IO r] Result HttpServerError (Option HttpWireRequest, Bytes)
 pull-more-bytes cfg sock buf = case net-read sock 4096 of
   Err ne -> Err (ServerNetError ne)
@@ -295,11 +298,12 @@ http-serve-socket-once sock hdl =
 
 -- | Repeatedly accept sockets from a listener callback until Ok None signals graceful shutdown,
 -- serving each connection with the given configuration and closing it afterwards.
-http-serve-accept: forall r. HttpServerConfig -> ( [IO r] Result NetError (Option Socket)) -> HttpHandler r -> [IO r] Result HttpServerError Nat
+http-serve-accept: forall r. HttpServerConfig -> ( [IO r] Result NetError (Option Socket)) %many -> HttpHandler r -> [IO r] Result HttpServerError Nat
 http-serve-accept cfg accept-fn hdl = accept-loop cfg accept-fn hdl 0
 
 -- | Tail-recursive accept loop counting total served requests.
-accept-loop: forall r. HttpServerConfig -> ( [IO r] Result NetError (Option Socket)) -> HttpHandler r -> Nat -> [IO r] Result HttpServerError Nat
+#[diverges]
+accept-loop: forall r. HttpServerConfig -> ( [IO r] Result NetError (Option Socket)) %many -> HttpHandler r -> Nat -> [IO r] Result HttpServerError Nat
 accept-loop cfg accept-fn hdl total = case accept-fn of
   Err ne -> Err (ServerNetError ne)
   Ok None -> Ok total
@@ -316,6 +320,7 @@ http-serve-bytes: forall r. HttpServerConfig -> Bytes -> HttpHandler r -> [IO r]
 http-serve-bytes cfg input hdl = serve-bytes-loop cfg input hdl Nil 0
 
 -- | Tail-recursive in-memory wire buffer serving loop.
+#[diverges]
 serve-bytes-loop: forall r. HttpServerConfig -> Bytes -> HttpHandler r -> List Bytes -> Nat -> [IO r] Result HttpServerError (Bytes, Nat)
 serve-bytes-loop cfg buf hdl out-acc served =
   let max-req = cfg-max-requests cfg in
@@ -352,6 +357,7 @@ http-serve-listener-n: forall r. HttpServerConfig -> Listener -> Nat -> HttpHand
 http-serve-listener-n cfg listener max-conns hdl = serve-listener-loop cfg listener max-conns hdl 0 0
 
 -- | Tail-recursive listener accept loop bounded by `max-conns` (`0` = unlimited).
+#[diverges]
 serve-listener-loop: forall r. HttpServerConfig -> Listener -> Nat -> HttpHandler r -> Nat -> Nat -> [IO r] Result HttpServerError Nat
 serve-listener-loop cfg listener max-conns hdl conns total =
   if max-conns > 0 && conns >= max-conns then Ok total
@@ -405,6 +411,7 @@ http-serve-tls-with cfg tls-cfg sock hdl = case tls-server sock tls-cfg of
       res
 
 -- | Tail-recursive HTTP/1.1 over TLS 1.3 connection loop reading decrypted bytes into a pending buffer.
+#[diverges]
 serve-tls-loop: forall r. HttpServerConfig -> TlsConn r -> HttpHandler r -> Bytes -> Nat -> [IO r] (Result HttpServerError Nat, TlsConn r)
 serve-tls-loop cfg conn hdl pending served =
   let max-req = cfg-max-requests cfg in
@@ -437,6 +444,7 @@ serve-tls-loop cfg conn hdl pending served =
 
 -- | Incrementally decrypt bytes from a TLS connection until one complete HTTP/1.1 request is parsed,
 -- returning None on clean EOF between requests.
+#[diverges]
 read-next-tls-request: forall r. HttpServerConfig -> TlsConn r -> Bytes -> [IO r] (Result HttpServerError (Option HttpWireRequest, Bytes), TlsConn r)
 read-next-tls-request cfg conn buf =
   if bytes-len buf > 0 then
@@ -447,6 +455,7 @@ read-next-tls-request cfg conn buf =
   else pull-more-tls-bytes cfg conn buf
 
 -- | Read one decrypted chunk from a TLS connection and append it to the pending request buffer.
+#[diverges]
 pull-more-tls-bytes: forall r. HttpServerConfig -> TlsConn r -> Bytes -> [IO r] (Result HttpServerError (Option HttpWireRequest, Bytes), TlsConn r)
 pull-more-tls-bytes cfg conn buf = case tls-read conn 4096 of
   Err te -> (Err (ServerTlsError te), conn)
@@ -468,6 +477,7 @@ http-serve-tls-listener-n cfg tls-cfg listener max-conns hdl =
   serve-tls-listener-loop cfg tls-cfg listener max-conns hdl 0 0
 
 -- | Tail-recursive TLS listener accept loop bounded by `max-conns` (`0` = unlimited).
+#[diverges]
 serve-tls-listener-loop: forall r. HttpServerConfig -> TlsConfig -> Listener -> Nat -> HttpHandler r -> Nat -> Nat -> [IO r] Result HttpServerError Nat
 serve-tls-listener-loop cfg tls-cfg listener max-conns hdl conns total =
   if max-conns > 0 && conns >= max-conns then Ok total
@@ -646,6 +656,7 @@ parse-port-or-default b def =
   else parse-port-loop b 0 0
 
 -- | Accumulate decimal port digits.
+#[diverges]
 parse-port-loop: Bytes -> Nat -> Nat -> Option Nat
 parse-port-loop b i acc =
   if i >= bytes-len b then Some acc
@@ -690,6 +701,7 @@ send-client-hop is-https tls-opt max-b eff-req =
   else http-request-max max-b eff-req
 
 -- | Execute one hop of a request/redirect chain.
+#[diverges]
 client-step: forall r. HttpClient -> HttpWireRequest -> Url -> Nat -> [IO r] Result HttpClientError (HttpWireResponse, HttpClient)
 client-step client req cur-url hops =
   let scheme = text-of (url-scheme cur-url) in

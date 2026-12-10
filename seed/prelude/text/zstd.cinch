@@ -196,6 +196,7 @@ fill-byte-loop dst pos rem b =
     fill-byte-word dst lim-n lim pos rem w8 b
   else fill-byte-tail dst pos rem b
 
+#[diverges]
 fill-byte-word: (lim-n + 8 <= bytes-len dst) => (dst: Bytes) -> (lim-n: Nat) -> (lim: { r: I64 | r == lim-n }) -> I64 -> I64 -> U64 -> U8 -> Unit
 fill-byte-word dst lim-n lim pos rem w8 b =
   if ge-i64 rem 8 && 0 <= pos && pos <= lim then
@@ -211,6 +212,7 @@ fill-byte-tail dst pos rem b =
   else ()
 
 -- | Fast match copy with 8-byte word copies (`offset >= 8`) & RLE splat (`offset == 1`).
+#[diverges]
 copy-match-word: (lim-n + 8 <= bytes-len out) => (out: Bytes) -> (lim-n: Nat) -> (lim: { r: I64 | r == lim-n }) -> I64 -> I64 -> I64 -> Unit
 copy-match-word out lim-n lim dst src rem =
   if ge-i64 rem 8 && 0 <= src && src <= lim && 0 <= dst && dst <= lim then
@@ -344,6 +346,7 @@ data BitWriter = {
 bw-new: Nat -> BitWriter
 bw-new cap = BitWriter { buf = bytes-new cap, byte-pos = 0, acc = 0, bit-count = 0 }
 
+#[diverges]
 bw-flush-bytes: Bytes -> I64 -> U64 -> I64 -> (I64, U64, I64)
 bw-flush-bytes buf pos acc cnt =
   if ge-i64 cnt 8 then
@@ -414,6 +417,7 @@ fse-rle-table sym =
   FseTable { accuracy-log = 0, entries = tbl }
 
 -- | Build an FSE decode table from normalized probabilities (`probs` stored as I32s).
+#[diverges]
 fse-place-neg1: Bytes -> I64 -> I64 -> Bytes -> Bytes -> I64 -> I64
 fse-place-neg1 probs sym num-syms tbl-syms sym-next high-thresh =
   if ge-i64 sym num-syms then high-thresh
@@ -427,11 +431,13 @@ fse-place-neg1 probs sym num-syms tbl-syms sym-next high-thresh =
       let _ = if gt-i64 p 0 then set-i32-tbl sym-next sym p else () in
       fse-place-neg1 probs (wrapping-add-i64 sym 1) num-syms tbl-syms sym-next high-thresh
 
+#[diverges]
 fse-advance-pos: I64 -> I64 -> I64 -> I64 -> I64
 fse-advance-pos pos step mask high-thresh =
   let p1 = bit-and-i64 (wrapping-add-i64 pos step) mask in
   if gt-i64 p1 high-thresh then fse-advance-pos p1 step mask high-thresh else p1
 
+#[diverges]
 fse-place-copies: I64 -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 fse-place-copies sym rem tbl-syms pos step mask high-thresh =
   if le-i64 rem 0 then pos
@@ -440,6 +446,7 @@ fse-place-copies sym rem tbl-syms pos step mask high-thresh =
     let next-pos = fse-advance-pos pos step mask high-thresh in
     fse-place-copies sym (wrapping-sub-i64 rem 1) tbl-syms next-pos step mask high-thresh
 
+#[diverges]
 fse-spread-pos: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64 -> Result ZstdError Unit
 fse-spread-pos probs sym num-syms tbl-syms pos step mask high-thresh =
   if ge-i64 sym num-syms then
@@ -452,6 +459,7 @@ fse-spread-pos probs sym num-syms tbl-syms pos step mask high-thresh =
     else
       fse-spread-pos probs (wrapping-add-i64 sym 1) num-syms tbl-syms pos step mask high-thresh
 
+#[diverges]
 fse-fill-transitions: I64 -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> I64 -> Unit
 fse-fill-transitions s table-size acc-log tbl-syms sym-next entries _ =
   if ge-i64 s table-size then ()
@@ -556,12 +564,14 @@ fwd-advance fb nb =
 fwd-bytes-consumed: FwdBits -> I64
 fwd-bytes-consumed fb = wrapping-shr-i64 (wrapping-add-i64 fb.bit-pos 7) 3
 
+#[diverges]
 fse-adjust-thresh: I64 -> I64 -> I64 -> (I64, I64)
 fse-adjust-thresh rem thresh bc =
   if lt-i64 rem thresh && gt-i64 bc 1 then
     fse-adjust-thresh rem (wrapping-shr-i64 thresh 1) (wrapping-sub-i64 bc 1)
   else (thresh, bc)
 
+#[diverges]
 fse-read-zeros: FwdBits -> Bytes -> I64 -> I64 -> (FwdBits, I64)
 fse-read-zeros fb probs sym max-sym =
   let rep = fwd-peek fb 2 in
@@ -570,6 +580,7 @@ fse-read-zeros fb probs sym max-sym =
   if eq-i64 rep 3 && lt-i64 sym1 max-sym then fse-read-zeros fb1 probs sym1 max-sym
   else (fb1, sym1)
 
+#[diverges]
 fse-read-probs-loop: FwdBits -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Bool -> Result ZstdError (FwdBits, I64)
 fse-read-probs-loop fb probs sym max-sym rem thresh bc prev-zero =
   if le-i64 rem 1 || gt-i64 sym max-sym then
@@ -633,6 +644,7 @@ data HuffTable = {
 
 }
 -- | Decode FSE-compressed Huffman weights using 2 interleaved FSE states.
+#[diverges]
 huff-fse-weight-loop: FseTable -> I64 -> I64 -> RevBits -> Bytes -> I64 -> Result ZstdError I64
 huff-fse-weight-loop ft st1 st2 rb weights count =
   if ge-i64 count 255 then Err (ZstdCorruptHuffman "too many Huffman weights")
@@ -677,6 +689,7 @@ read-huff-weights-fse buf start end weights =
                 (s2, rb2) ->
                   huff-fse-weight-loop ft (wrapping-u64-to-i64 s1) (wrapping-u64-to-i64 s2) rb2 weights 0
 
+#[diverges]
 read-huff-weights-direct: Bytes -> I64 -> I64 -> I64 -> Bytes -> Unit
 read-huff-weights-direct buf pos i num-weights weights =
   if ge-i64 i num-weights then ()
@@ -686,6 +699,7 @@ read-huff-weights-direct buf pos i num-weights weights =
     let _ = set-u8 weights i w in
     read-huff-weights-direct buf pos (wrapping-add-i64 i 1) num-weights weights
 
+#[diverges]
 sum-huff-weights: Bytes -> I64 -> I64 -> I64 -> I64
 sum-huff-weights weights i n acc =
   if ge-i64 i n then acc
@@ -694,6 +708,7 @@ sum-huff-weights weights i n acc =
     let add = if gt-i64 w 0 then wrapping-shl-i64 1 (wrapping-i64-to-u32 (wrapping-sub-i64 w 1)) else 0 in
     sum-huff-weights weights (wrapping-add-i64 i 1) n (wrapping-add-i64 acc add)
 
+#[diverges]
 count-weights: Bytes -> I64 -> I64 -> Bytes -> Unit
 count-weights weights i n rank-counts =
   if ge-i64 i n then ()
@@ -702,6 +717,7 @@ count-weights weights i n rank-counts =
     let _ = if gt-i64 w 0 && le-i64 w 12 then set-i32-tbl rank-counts w (wrapping-add-i64 (get-i32-tbl rank-counts w) 1) else () in
     count-weights weights (wrapping-add-i64 i 1) n rank-counts
 
+#[diverges]
 compute-rank-starts: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit
 compute-rank-starts rank-counts rank-idx w max-bits cur =
   if gt-i64 w max-bits then ()
@@ -711,6 +727,7 @@ compute-rank-starts rank-counts rank-idx w max-bits cur =
     let span = wrapping-shl-i64 1 (wrapping-i64-to-u32 (wrapping-sub-i64 w 1)) in
     compute-rank-starts rank-counts rank-idx (wrapping-add-i64 w 1) max-bits (wrapping-add-i64 cur (wrapping-mul-i64 cnt span))
 
+#[diverges]
 fill-huff-span: (bytes-len-i64 entries == 8192) => (entries: Bytes) -> I64 -> I64 -> U32 -> Unit
 fill-huff-span entries idx rem packed =
   if le-i64 rem 0 then ()
@@ -719,6 +736,7 @@ fill-huff-span entries idx rem packed =
     let _ = if 0 <= off && off <= 8188 then bytes-store-le32-at entries off packed else () in
     fill-huff-span entries (wrapping-add-i64 idx 1) (wrapping-sub-i64 rem 1) packed
 
+#[diverges]
 populate-huff-table: (bytes-len-i64 entries == 8192) => Bytes -> I64 -> I64 -> I64 -> Bytes -> (entries: Bytes) -> Unit
 populate-huff-table weights sym num-syms max-bits rank-idx entries =
   if ge-i64 sym num-syms then ()
@@ -809,6 +827,7 @@ out-store-le32-checked out op word =
     if op <= olim then bytes-store-le32-at out op word else ()
   else ()
 
+#[diverges]
 huff-decode-fast4: (bytes-len-i64 entries == 8192, slim-n + 8 <= bytes-len src) => (entries: Bytes) -> U32 -> (src: Bytes) -> (slim-n: Nat) -> (slim: { r: I64 | r == slim-n }) -> I64 -> I64 -> Bytes -> I64 -> I64 -> (I64, I64)
 huff-decode-fast4 entries shift-mb src slim-n slim start bits-left out op end-op =
   if ge-i64 bits-left 64 && le-i64 (wrapping-add-i64 op 4) end-op then
@@ -842,6 +861,7 @@ huff-decode-fast4 entries shift-mb src slim-n slim start bits-left out op end-op
   else (op, bits-left)
 
 -- | Tail Huffman decoder for final bytes (< 64 bits left or < 4 bytes left).
+#[diverges]
 huff-decode-tail: HuffTable -> Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> Result ZstdError I64
 huff-decode-tail ht src start bits-left out op end-op =
   if ge-i64 op end-op then
@@ -1148,6 +1168,7 @@ rev-read-val buf start avail nb =
         rev-extract-bits buf start lo nb
 
 -- | Zero-allocation sequence execution loop (unboxed bit cursor + unboxed output buffer + inline 64-bit loads).
+#[diverges]
 exec-sequences-fast: I64 -> I64 -> FseTable -> FseTable -> FseTable -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64 -> I64 -> Result ZstdError (OutBuf, I64, I64, I64)
 exec-sequences-fast seq-idx num-seqs ll-t of-t ml-t ll-st of-st ml-st seq-src seq-start bits-left lits lit-pos lit-len rep1 rep2 rep3 ob-buf ob-len ob-cap max-out =
   if ge-i64 seq-idx num-seqs then
@@ -1405,6 +1426,7 @@ zstd-frame-content-size src =
         None -> Ok None
         Some sz -> if 0 <= sz then Ok (Some (nat-from-i64 sz)) else Err (ZstdCorruptHeader "negative FCS")
 
+#[diverges]
 decode-blocks-loop: Bytes -> I64 -> I64 -> BlockDecodeState -> OutBuf -> I64 -> Result ZstdError (OutBuf, I64)
 decode-blocks-loop src pos total bst ob max-out =
   if gt-i64 (wrapping-add-i64 pos 3) total then Err ZstdTruncated
@@ -1507,6 +1529,7 @@ concat-chunks xs = case xs of
   Cons b Nil -> b
   _ -> bb-finish (concat-chunks-loop (bb-with-capacity 256) xs)
 
+#[diverges]
 decode-zstd-frames: Bytes -> I64 -> I64 -> I64 -> List Bytes -> Result ZstdError Bytes
 decode-zstd-frames src pos total rem-lim acc =
   if ge-i64 pos total then Ok (concat-chunks (reverse acc))
@@ -1555,6 +1578,7 @@ data FseCTable = {
 
 }
 -- | Build `FseCTable` directly from `(acc-log, probs)` (exact inverse of `build-fse-decode-table`).
+#[diverges]
 fse-ct-cumul: Bytes -> I64 -> I64 -> Bytes -> I64 -> I64
 fse-ct-cumul probs sym num-syms cumul acc =
   if ge-i64 sym num-syms then acc
@@ -1565,6 +1589,7 @@ fse-ct-cumul probs sym num-syms cumul acc =
     fse-ct-cumul probs (wrapping-add-i64 sym 1) num-syms cumul (wrapping-add-i64 acc cnt)
 
 -- | Populate `state-table` by walking the exact same spread table as the decoder.
+#[diverges]
 fse-ct-fill-states: Bytes -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> Unit
 fse-ct-fill-states tbl-syms s table-size cumul state-table first-st =
   if ge-i64 s table-size then ()
@@ -1576,6 +1601,7 @@ fse-ct-fill-states tbl-syms s table-size cumul state-table first-st =
     let _ = if eq-i64 (get-i32-tbl first-st sym) 0 then set-i32-tbl first-st sym (wrapping-add-i64 s 1) else () in
     fse-ct-fill-states tbl-syms (wrapping-add-i64 s 1) table-size cumul state-table first-st
 
+#[diverges]
 fse-ct-fill-syms: Bytes -> I64 -> I64 -> I64 -> Bytes -> Bytes -> Bytes -> I64 -> Unit
 fse-ct-fill-syms probs sym num-syms acc-log delta-nb delta-fs _ total =
   if ge-i64 sym num-syms then ()
@@ -2061,6 +2087,7 @@ count-lit-freqs lits i n freqs =
   else ()
 
 -- | Find max byte value with non-zero frequency & number of distinct symbols.
+#[diverges]
 scan-lit-freqs: Bytes -> I64 -> I64 -> I64 -> (I64, I64)
 scan-lit-freqs freqs i max-sym distinct =
   if ge-i64 i 256 then (max-sym, distinct)
@@ -2071,6 +2098,7 @@ scan-lit-freqs freqs i max-sym distinct =
 
 -- | Assign initial Shannon weights `1..11` proportional to `log2(freq)`, then
 -- greedily adjust weights so `sum(2^(w-1)) == 2^maxBits` (exact Kraft equality!).
+#[diverges]
 assign-initial-weights: Bytes -> I64 -> I64 -> I64 -> Bytes -> I64 -> I64
 assign-initial-weights freqs i max-sym total weights acc =
   if gt-i64 i max-sym then acc
@@ -2090,6 +2118,7 @@ assign-initial-weights freqs i max-sym total weights acc =
       assign-initial-weights freqs (wrapping-add-i64 i 1) max-sym total weights (wrapping-add-i64 acc contrib)
 
 -- | Pick symbol with smallest/largest frequency whose weight can be shrunk/grown.
+#[diverges]
 find-shrink-sym: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 find-shrink-sym freqs weights i max-sym best-sym best-score =
   if gt-i64 i max-sym then best-sym
@@ -2103,6 +2132,7 @@ find-shrink-sym freqs weights i max-sym best-sym best-score =
         find-shrink-sym freqs weights (wrapping-add-i64 i 1) max-sym best-sym best-score
     else find-shrink-sym freqs weights (wrapping-add-i64 i 1) max-sym best-sym best-score
 
+#[diverges]
 find-grow-sym: Bytes -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
 find-grow-sym freqs weights i max-sym deficit best-sym best-score =
   if gt-i64 i max-sym then best-sym
@@ -2119,6 +2149,7 @@ find-grow-sym freqs weights i max-sym deficit best-sym best-score =
       else find-grow-sym freqs weights (wrapping-add-i64 i 1) max-sym deficit best-sym best-score
     else find-grow-sym freqs weights (wrapping-add-i64 i 1) max-sym deficit best-sym best-score
 
+#[diverges]
 balance-huff-weights: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bool
 balance-huff-weights freqs weights max-sym wsum goal-sum =
   if eq-i64 wsum goal-sum then True
@@ -2142,6 +2173,7 @@ balance-huff-weights freqs weights max-sym wsum goal-sum =
 
 -- | Build canonical Huffman encode table `(code, nbBits)` from balanced weights
 -- matching `build-huff-table-from-weights` bit-for-bit!
+#[diverges]
 build-huff-encode-codes: Bytes -> I64 -> I64 -> I64 -> Bytes -> Bytes -> Unit
 build-huff-encode-codes weights sym num-syms max-bits rank-idx codes-tbl =
   if ge-i64 sym num-syms then ()
@@ -2161,6 +2193,7 @@ build-huff-encode-codes weights sym num-syms max-bits rank-idx codes-tbl =
     build-huff-encode-codes weights (wrapping-add-i64 sym 1) num-syms max-bits rank-idx codes-tbl
 
 -- | Unboxed zero-allocation Huffman literal bitstream encoder (flushes 4 bytes at a time via `bytes-store-le32-at`).
+#[diverges]
 huff-encode-slice-fast: (bytes-len-i64 codes-tbl == 1024, dlim-n + 4 <= bytes-len dst) => Bytes -> I64 -> I64 -> (codes-tbl: Bytes) -> (dst: Bytes) -> (dlim-n: Nat) -> (dlim: { r: I64 | r == dlim-n }) -> I64 -> U64 -> I64 -> (I64, U64, I64)
 huff-encode-slice-fast lits i start codes-tbl dst dlim-n dlim bp acc cnt =
   if lt-i64 i start then (bp, acc, cnt)
@@ -2193,6 +2226,7 @@ huff-encode-slice lits start end codes-tbl =
         bw-finish (BitWriter { buf = dst, byte-pos = bp, acc = acc, bit-count = cnt })
   else bytes-new 0
 
+#[diverges]
 pack-direct-weights: Bytes -> I64 -> Bytes -> I64 -> I64 -> Unit
 pack-direct-weights out op weights i num-w =
   if ge-i64 i num-w then ()
@@ -2277,6 +2311,7 @@ try-huff-encode-literals lits =
               Some (bb-finish bb2)
 
 -- | Encode literals section (choosing RLE, Huffman, or Raw automatically).
+#[diverges]
 is-all-same: Bytes -> I64 -> I64 -> U8 -> Bool
 is-all-same b i n first =
   if ge-i64 i n then True
@@ -2350,6 +2385,7 @@ zht-store ht h val =
   let off = bit-and-i64 (wrapping-shl-i64 h 2) 65532 in
   if 0 <= off && off <= 65532 then bytes-store-le32-at ht off (wrapping-i64-to-u32 val) else ()
 
+#[diverges]
 zstd-match-len: (lim8-n + 8 <= bytes-len src) => (src: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> I64 -> I64
 zstd-match-len src lim8-n lim8 p1 p2 end acc =
   if 0 <= p1 && p1 <= lim8 && 0 <= p2 && p2 <= lim8 && le-i64 (wrapping-add-i64 p2 8) end then
@@ -2361,6 +2397,7 @@ zstd-match-len src lim8-n lim8 p1 p2 end acc =
   else
     zstd-match-tail src p1 p2 end acc
 
+#[diverges]
 zstd-match-tail: Bytes -> I64 -> I64 -> I64 -> I64 -> I64
 zstd-match-tail src p1 p2 end acc =
   if lt-i64 p2 end && eq-u8 (get-u8 src p1) (get-u8 src p2) then
@@ -2393,6 +2430,7 @@ emit-zstd-match src lim8-n lim8 block-end ip-limit anchor ip ht r1 r2 r3 lit-bb 
       find-zstd-seqs src lim8-n lim8 block-end ip-limit next-ip next-ip ht actual-off r1 r2 lit-bb1 (Cons (EncSeq { ll = 0, of-val = wrapping-add-i64 actual-off 3, ml = mlen-c }) seqs)
 
 -- | Find sequences over `src[block-start..block-end)` referencing window `[0..block-end)` (zero alloc on miss!).
+#[diverges]
 find-zstd-seqs: (bytes-len-i64 ht == 65536, lim8-n + 8 <= bytes-len src) => (src: Bytes) -> (lim8-n: Nat) -> (lim8: { r: I64 | r == lim8-n }) -> I64 -> I64 -> I64 -> I64 -> (ht: Bytes) -> I64 -> I64 -> I64 -> BytesBuilder %1 -> List EncSeq -> (Bytes, List EncSeq, I64, I64, I64)
 find-zstd-seqs src lim8-n lim8 block-end ip-limit anchor ip ht r1 r2 r3 lit-bb seqs =
   if lt-i64 ip ip-limit && 0 <= ip && ip <= lim8 then
@@ -2534,6 +2572,7 @@ push-block-header bb is-last btype bsize =
   let b2 = bb-push-u8 b1 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 8)) in
   bb-push-u8 b2 (wrapping-u32-to-u8 (wrapping-shr-u32 hdr 16))
 
+#[diverges]
 encode-zstd-blocks: BytesBuilder %1 -> Bytes -> I64 -> I64 -> Nat -> I64 -> I64 -> I64 -> BytesBuilder
 encode-zstd-blocks bb src pos total level r1 r2 r3 =
   let rem = wrapping-sub-i64 total pos in

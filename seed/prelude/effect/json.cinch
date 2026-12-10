@@ -76,6 +76,7 @@ is-json-ws: Nat -> Bool
 is-json-ws b = b == 32 || b == 9 || b == 10 || b == 13
 
 -- | Advance past leading JSON whitespace in `buf` starting at `pos`.
+#[diverges]
 skip-ws: Bytes -> Nat -> Nat
 skip-ws buf pos =
   if pos < bytes-len buf && is-json-ws (bytes-get buf pos) then skip-ws buf (pos + 1)
@@ -108,6 +109,7 @@ sat-sub: Nat -> Nat -> Nat
 sat-sub a b = if a >= b then a - b else 0
 
 -- | Check whether another non-whitespace byte remains in the stream (top-level stream lookahead).
+#[diverges]
 json-stream-more: forall r. JsonStreamDecoder r -> [IO r] (Result JsonStreamError Bool, JsonStreamDecoder r)
 json-stream-more dec = case dec of
   JsonStreamDecoder reader buf pos off chunk eof ->
@@ -146,6 +148,7 @@ find-value-end buf start eof =
     else scan-primitive buf (start + 1) eof
 
 -- | Scan a JSON object `{...}` or array `[...]` tracking nesting depth and string escapes.
+#[diverges]
 scan-container: Bytes -> Nat -> Nat -> Bool -> Bool -> ValueBoundary
 scan-container buf i depth in-str esc =
   if i >= bytes-len buf then BoundaryNeedMore
@@ -164,6 +167,7 @@ scan-container buf i depth in-str esc =
     else scan-container buf (i + 1) depth False False
 
 -- | Scan a top-level JSON string literal.
+#[diverges]
 scan-string-val: Bytes -> Nat -> Bool -> ValueBoundary
 scan-string-val buf i esc =
   if i >= bytes-len buf then BoundaryNeedMore
@@ -175,6 +179,7 @@ scan-string-val buf i esc =
     else scan-string-val buf (i + 1) False
 
 -- | Scan a top-level JSON primitive (`true`, `false`, `null`, or number) until a delimiter or EOF.
+#[diverges]
 scan-primitive: Bytes -> Nat -> Bool -> ValueBoundary
 scan-primitive buf i eof =
   if i >= bytes-len buf then
@@ -183,6 +188,7 @@ scan-primitive buf i eof =
   else scan-primitive buf (i + 1) eof
 
 -- | Read the raw bytes of the next top-level JSON value from the stream (`None` at clean EOF).
+#[diverges]
 json-stream-next-bytes: forall r. JsonStreamDecoder r -> [IO r] (Result JsonStreamError (Option Bytes), JsonStreamDecoder r)
 json-stream-next-bytes dec = case dec of
   JsonStreamDecoder reader buf pos off chunk eof ->

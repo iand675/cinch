@@ -367,6 +367,7 @@ build-crc-table u =
   in crc-fill-slices t1 1024
 
 -- | Linearly populate slice 0 (256 base entries) of the MSB-first CRC-32 table.
+#[diverges]
 crc-fill-base: Bytes %1 -> I64 -> Bytes
 crc-fill-base tab i = with (add = WrappingAddI64) in
   if i < 256 then
@@ -377,6 +378,7 @@ crc-fill-base tab i = with (add = WrappingAddI64) in
   else tab
 
 -- | Linearly derive slices 1..7 of the MSB-first CRC-32 table.
+#[diverges]
 crc-fill-slices: Bytes %1 -> I64 -> Bytes
 crc-fill-slices tab off = with (add = WrappingAddI64) in
   if off < 8192 then
@@ -415,6 +417,7 @@ block-crc-s8 tab out start end =
   bit-not (crc-loop8 tab out start end (bit-not 0))
 
 -- | Process eight bytes per step through the Slice-by-8 table, then finish the tail.
+#[diverges]
 crc-loop8: Bytes -> Bytes -> I64 -> I64 -> U32 -> U32
 crc-loop8 tab out i end crc = with (add = WrappingAddI64) in
   if 0 <= i && i + 8 <= end then
@@ -431,6 +434,7 @@ crc-loop8 tab out i end crc = with (add = WrappingAddI64) in
   else crc-loop1 tab out i end crc
 
 -- | Process remaining 0..7 tail bytes through slice 0.
+#[diverges]
 crc-loop1: Bytes -> Bytes -> I64 -> I64 -> U32 -> U32
 crc-loop1 tab out i end crc = with (add = WrappingAddI64) in
   if 0 <= i && i < end && i < bytes-len-i64 out then
@@ -490,6 +494,7 @@ data Decoded
   | Decoded: Bytes -> Bytes -> I64 -> I64 -> I64 -> U32 -> Decoded
 
 -- | Decode blocks until the end-of-stream marker, folding each block CRC into the stream CRC.
+#[diverges]
 blocks: Bytes -> Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> U32 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error Bytes
 blocks crc-tab src total pos limit tt combined out out-cap out-len = with (add = WrappingAddI64) in
   case (take-bits src total pos 24, take-bits src total (pos + 24) 24) of
@@ -557,6 +562,7 @@ decode-block crc-tab src total pos limit tt out out-cap out-len = with (add = Wr
       Err Bzip2Truncated
 
 -- | Collect the bytes in use into the linear MTF table (16 range bits + 16 member bits each).
+#[diverges]
 symbol-map: Bytes -> I64 -> U32 -> I64 -> I64 -> Bytes %1 -> I64 -> Result Bzip2Error (Bytes, I64, I64)
 symbol-map src total ranges r pos mtf used =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -574,6 +580,7 @@ symbol-map src total ranges r pos mtf used =
     else symbol-map src total ranges (r + 1) pos mtf used
 
 -- | Append present symbols in range `r` linearly into `mtf`.
+#[diverges]
 members: U32 -> I64 -> I64 -> Bytes %1 -> I64 -> (Bytes, I64)
 members mask r b mtf used =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -651,6 +658,7 @@ tables crc-tab src total pos mtf used origin crc limit tt out out-cap out-len =
       Err Bzip2Truncated
 
 -- | Read move-to-front coded unary selectors linearly into `sels`.
+#[diverges]
 selectors: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> Bytes %1 -> I64 -> Result Bzip2Error (Bytes, I64)
 selectors src total pos groups sels sels-len order i = with (add = WrappingAddI64) in
   if i >= sels-len then do
@@ -668,6 +676,7 @@ selectors src total pos groups sels sels-len order i = with (add = WrappingAddI6
           selectors src total next groups sels1 sels-len order1 (i + 1)
 
 -- | Count consecutive 1-bits before a 0-bit up to `limit`.
+#[diverges]
 unary: Bytes -> I64 -> I64 -> I64 -> I64 -> Option (I64, I64)
 unary src total pos n limit = with (add = WrappingAddI64) in
   if n >= limit || pos >= total then None
@@ -675,6 +684,7 @@ unary src total pos n limit = with (add = WrappingAddI64) in
   else unary src total (pos + 1) (n + 1) limit
 
 -- | Read and index all Huffman code tables linearly into `tabs`.
+#[diverges]
 code-tables: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error (Bytes, I64)
 code-tables src total pos alphabet tabs g groups =
   with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
@@ -698,6 +708,7 @@ code-tables src total pos alphabet tabs g groups =
                 Err (Bzip2BadBlock (i64-to-nat pos))
 
 -- | Delta-decode one table's code lengths linearly into `lengths`.
+#[diverges]
 code-lengths: Bytes -> I64 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> Result Bzip2Error (Bytes, I64)
 code-lengths src total pos current lengths alpha i =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -733,6 +744,7 @@ build-table tabs base lengths alpha =
             (True, tabs3)
 
 -- | Count occurrences of each code length linearly.
+#[diverges]
 count-lengths: Bytes -> I64 -> Bytes %1 -> I64 -> Bytes
 count-lengths lengths alpha counts i = with (add = WrappingAddI64) in
   if i >= alpha then counts
@@ -743,6 +755,7 @@ count-lengths lengths alpha counts i = with (add = WrappingAddI64) in
     in count-lengths lengths alpha counts1 (i + 1)
 
 -- | Assign canonical first codes, exclusive limits, and permutation offsets linearly.
+#[diverges]
 assign-ranges: Bytes %1 -> I64 -> Bytes -> I64 -> U32 -> U32 -> (Bool, Bytes)
 assign-ranges tabs base counts l code offset =
   with (add64 = WrappingAddI64) in with (addu = WrappingAddU32) in
@@ -762,6 +775,7 @@ assign-ranges tabs base counts l code offset =
       in assign-ranges tabs3 base counts (l + 1) (lim << 1) (offset + n)
 
 -- | Place every symbol into the permutation table and 1024-entry direct table linearly.
+#[diverges]
 place-symbols: Bytes %1 -> I64 -> Bytes -> I64 -> Bytes %1 -> I64 -> Bytes
 place-symbols tabs base lengths alpha next s =
   with (add64 = WrappingAddI64) in with (sub64 = WrappingSubI64) in with (addu = WrappingAddU32) in with (subu = WrappingSubU32) in
@@ -792,6 +806,7 @@ place-symbols tabs base lengths alpha next s =
                 in place-symbols tabs4 base lengths alpha next1 (s + 1)
 
 -- | Fill `n` direct-table slots linearly with `v`.
+#[diverges]
 fill-fast: Bytes %1 -> I64 -> I64 -> I64 -> U32 -> Bytes
 fill-fast tabs base i n v =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -805,6 +820,7 @@ fill-fast tabs base i n v =
 -- ---------------------------------------------------------------------
 
 -- | Decode a long canonical code (11..20 bits) from a 20-bit right-aligned window.
+#[diverges]
 long-code: Bytes -> I64 -> U32 -> I64 -> U32
 long-code tabs base window l =
   with (add64 = WrappingAddI64) in with (sub64 = WrappingSubI64) in with (addu = WrappingAddU32) in with (subu = WrappingSubU32) in
@@ -857,6 +873,7 @@ fill-tt-run-lin tt start n w =
     in double-bytes-lin tt1 byte-start 4 (n << 2)
 
 -- | Linearly double a filled byte span `[i, i + done)` until `total-bytes` are filled.
+#[diverges]
 double-bytes-lin: Bytes %1 -> I64 -> I64 -> I64 -> Bytes
 double-bytes-lin b i done total-bytes =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in
@@ -872,6 +889,7 @@ double-bytes-lin b i done total-bytes =
     in double-bytes-lin b1 i (done + step) total-bytes
 
 -- | Hot symbol decoding loop: 64-bit MSB bit-buffer, unboxed zero-run accumulators, linear `mtf`/`tt`/`counts`.
+#[diverges]
 symbols: Bytes -> I64 -> Bytes -> Bytes -> I64 -> Bytes %1 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> I64 -> U64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> Result Bzip2Error (Bytes, Bytes, I64, I64)
 symbols src total tabs sels sels-len mtf tt counts eob limit pos buf nbits group left base size run-len run-weight =
   with (add = WrappingAddI64) in with (mul = WrappingMulI64) in
@@ -995,6 +1013,7 @@ finish crc-tab tt counts size origin crc next out out-cap out-len =
                 Err Bzip2ChecksumMismatch
 
 -- | Linearly convert 256 byte counts into exclusive prefix sums.
+#[diverges]
 prefix-sums: Bytes %1 -> I64 -> U32 -> Bytes
 prefix-sums counts c sum = with (add = WrappingAddI64) in
   if c >= 256 then counts
@@ -1002,6 +1021,7 @@ prefix-sums counts c sum = with (add = WrappingAddI64) in
     (next-sum, counts1) -> prefix-sums counts1 (c + 1) next-sum
 
 -- | Linearly populate merged Seward links: `tt[starts[c]++] |= (i << 8)` for `i = 0..size-1`.
+#[diverges]
 link-seward: Bytes %1 -> Bytes %1 -> I64 -> I64 -> Bytes
 link-seward tt starts size i = with (add = WrappingAddI64) in
   if i >= size then do
@@ -1030,6 +1050,7 @@ rle-fresh tt t left out cap len =
           (out1, cap1) -> rle-same tt1 after (left - 1) out1 cap1 (len + 1) b 1
 
 -- | RLE1 state: last `k` bytes (1..3) equaled `prev`; a fourth switches to `rle-count`.
+#[diverges]
 rle-same: Bytes %1 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> U8 -> I64 -> (Bytes, Bytes, I64, I64)
 rle-same tt t left out cap len prev k =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in

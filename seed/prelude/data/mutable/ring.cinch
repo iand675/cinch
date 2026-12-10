@@ -103,6 +103,7 @@ same-arena first second = case (first, second) of
     eq-i64 first-length 1 && eq-i64 second-length 1 && equal
 
 -- | Follow a one-way forwarding chain, accumulating offsets that stay below the canonical arena's used count.
+#[diverges]
 resolve: forall a. RingArena a -> U64 -> (RingArena a, U64)
 resolve arena index = case arena of
   Pool token parent metadata storage ->
@@ -137,6 +138,7 @@ install-node arena count index value =
   slots-write (storage-of arena) index (Node cell links)
 
 -- | Initialize every node with the same ordinary value owner, keeping its later value cell independent.
+#[diverges]
 fill-repeated: forall a. RingArena a -> U64 -> U64 -> a -> Unit
 fill-repeated arena count index value = if eq-u64 index count then () else
   let installed = install-node arena count index value in fill-repeated arena count (successor index) value
@@ -186,6 +188,7 @@ ring-set-value: forall r a. Ring r a -> a -> [Mut r] Unit
 ring-set-value ring value = case canonical ring of (arena, index) -> set-node-value (node-at arena index) value
 
 -- | Count exactly one cycle with machine words; each component is bounded by its retained arena.
+#[diverges]
 count-cycle: forall a. RingArena a -> U64 -> U64 -> U64 -> U64
 count-cycle arena start index count = if eq-u64 start index then count else
   count-cycle arena start (node-link (node-at arena index) 1) (successor count)
@@ -204,6 +207,7 @@ ring-retained-length: forall r a. Ring r a -> [Mut r] U64
 ring-retained-length ring = case canonical ring of (arena, index) -> used-of arena
 
 -- | Advance a bounded distance within one canonical arena.
+#[diverges]
 walk: forall a. RingArena a -> U64 -> U64 -> U64 -> U64
 walk arena index direction count = if eq-u64 count 0 then index else
   walk arena (node-link (node-at arena index) direction) direction (predecessor count)
@@ -255,6 +259,7 @@ offset-pair previous following offset =
   simd-u64x2-add (simd-u64x2-pack previous following) (simd-u64x2-splat offset)
 
 -- | Adjust both links of every transferred node to its new absolute arena offset.
+#[diverges]
 offset-links: forall a. RingArena a -> U64 -> U64 -> U64 -> Unit
 offset-links arena offset index count = if eq-u64 index count then () else
   let node = node-at arena index in
@@ -360,6 +365,7 @@ ring-from-list values = case count-values values 0 of
     let initialized = fill-values arena count 0 values in Ok (Some (Cursor arena 0))
 
 -- | Copy a bounded source cycle into independent node/value cells in a fresh arena.
+#[diverges]
 copy-nodes: forall a. RingArena a -> RingArena a -> U64 -> U64 -> U64 -> Unit
 copy-nodes destination source count source-index index = if eq-u64 index count then () else
   let node = node-at source source-index in
@@ -381,6 +387,7 @@ reverse-values: forall a. List a -> List a -> List a
 reverse-values values reversed = case values of Nil -> reversed; Cons first rest -> reverse-values rest (Cons first reversed)
 
 -- | Read exactly one canonical cycle while keeping its arena owner alive.
+#[diverges]
 collect-values: forall a. RingArena a -> U64 -> U64 -> List a -> List a
 collect-values arena index remaining reversed = if eq-u64 remaining 0 then reverse-values reversed Nil else
   let node = node-at arena index in
@@ -394,6 +401,7 @@ ring-to-list ring = case ring of
     (arena, index) -> collect-values arena index (count-cycle arena index (node-link (node-at arena index) 1) 1) Nil
 
 -- | Visit a bounded number of nodes, resolving again after callbacks can forward or split their arena.
+#[diverges]
 visit-values: forall r a. Ring r a -> U64 -> (a -> [Mut r] Unit) -> [Mut r] Unit
 visit-values cursor remaining action = if eq-u64 remaining 0 then () else
   let value = ring-value cursor in

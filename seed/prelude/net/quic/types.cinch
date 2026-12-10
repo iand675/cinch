@@ -457,6 +457,7 @@ conn-id-eq a b =
     (qt-and (eq-u64 a.cid-w1 b.cid-w1) (eq-u64 a.cid-w2 b.cid-w2))
 
 #[no-alloc]
+#[diverges]
 cid-load-word-raw: I64 -> U32 -> U32 -> U64 -> [MVar] U64
 cid-load-word-raw addr i n acc =
   if ge-u32 i n then acc
@@ -485,6 +486,7 @@ conn-id-read-raw addr len =
   ConnId w0 w1 w2 clen 0 0 0
 
 #[no-alloc]
+#[diverges]
 cid-store-word-raw: I64 -> U32 -> U32 -> U64 -> [MVar] Unit
 cid-store-word-raw addr i n w =
   if ge-u32 i n then ()
@@ -512,6 +514,7 @@ conn-id-write-raw cid addr =
   n
 
 -- | Convert a `Bytes` slice (`0..=20` bytes) to an inline `ConnId`.
+#[diverges]
 conn-id-from-bytes-loop: Bytes -> Nat -> Nat -> ConnId -> ConnId
 conn-id-from-bytes-loop src i n acc =
   if i >= n then acc
@@ -529,6 +532,7 @@ conn-id-from-bytes src =
   else conn-id-empty ()
 
 -- | Copy an inline `ConnId` into a freshly allocated `Bytes` (for setup/diagnostics).
+#[diverges]
 conn-id-to-bytes-loop: ConnId -> Bytes -> Nat -> Nat -> Unit
 conn-id-to-bytes-loop cid dst i n =
   if i >= n then ()

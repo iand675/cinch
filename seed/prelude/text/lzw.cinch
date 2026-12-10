@@ -190,6 +190,7 @@ probe-raw: Bytes -> U32 -> I64 -> (I64, I64, Bytes)
 probe-raw table key h = probe-loop table key h
 
 -- | Inner linear-probing loop over the 16384-slot U32 table (zero `nat-div`/`nat-rem`).
+#[diverges]
 probe-loop: Bytes -> U32 -> I64 -> (I64, I64, Bytes)
 probe-loop table key h =
   with (add = WrappingAddI64) in with (sub = WrappingSubU32) in
@@ -250,6 +251,7 @@ hash-key key = with (mul = WrappingMulU64) in
   wrapping-u64-to-i64 ((u32-to-u64 key * 2654435769) >> 18) & 16383
 
 -- | Linearly clear all 65536 bytes of the 16384-slot hash table with 64-byte unrolled u128 stores.
+#[diverges]
 clear-table-lin: Bytes %1 -> I64 -> Bytes
 clear-table-lin table pos = with (add = WrappingAddI64) in
   if pos < 65536 then
@@ -300,6 +302,7 @@ write-code-lin is-lsb acc bcnt out cap len code width =
     else (acc1, bcnt1, out, cap, len)
 
 -- | Drain all remaining whole and partial bytes from the 64-bit bit-writer and trim linearly.
+#[diverges]
 finish-writer-lin: Bool -> U64 -> I64 -> Bytes %1 -> I64 -> I64 -> Bytes
 finish-writer-lin is-lsb acc bcnt out cap len = with (sub = WrappingSubI64) in
   if bcnt >= 8 then
@@ -316,6 +319,7 @@ finish-writer-lin is-lsb acc bcnt out cap len = with (sub = WrappingSubI64) in
   else trim-lin out len
 
 -- | Check whether any input byte equals or exceeds `2^width` (skipped when `width == 8`).
+#[diverges]
 first-too-large: Bytes -> I64 -> I64 -> U8 -> Option Nat
 first-too-large input n i limit-u8 = with (add = WrappingAddI64) in
   if i < n then
@@ -356,6 +360,7 @@ lzw-compress order width input =
               in Ok (encode-loop is-lsb input in-len 1 first-code lit clear start-w (clear + 1) (clear << 1) acc1 bcnt1 table0 out1 cap1 len1)
 
 -- | Hot tail-recursive encoder loop with unboxed state and `%1`-linear `table` and `out`.
+#[diverges]
 encode-loop: Bool -> Bytes -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> U64 -> I64 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> Bytes
 encode-loop is-lsb input in-len i code lit clear width next-code overflow acc bcnt table out cap len =
   with (add64 = WrappingAddI64) in with (addu = WrappingAddU32) in
@@ -442,6 +447,7 @@ decode-fresh order width input has-limit limit =
     decode-loop is-lsb input in-len prefixes0 suffixes0 lengths0 lit clear (lit + 1) (clear + 2) 4096 0 0 0 out0 cap0 0 0 has-limit limit
 
 -- | Linearly initialize literal code expansion lengths to 1.
+#[diverges]
 literal-lengths-lin: Bytes %1 -> I64 -> I64 -> Bytes
 literal-lengths-lin lengths i count = with (add = WrappingAddI64) in
   if i < count then
@@ -450,6 +456,7 @@ literal-lengths-lin lengths i count = with (add = WrappingAddI64) in
   else lengths
 
 -- | Read one `width`-bit code from the unboxed 64-bit bit-reader; returns `-1` when input ends first.
+#[diverges]
 read-code: Bool -> Bytes -> I64 -> U64 -> I64 -> I64 -> I64 -> (I64, U64, I64, I64)
 read-code is-lsb input in-len acc bcnt at width =
   with (add = WrappingAddI64) in with (sub = WrappingSubI64) in with (subu = WrappingSubU64) in
@@ -485,6 +492,7 @@ read-code is-lsb input in-len acc bcnt at width =
   else (-1, acc, bcnt, at)
 
 -- | Linearly expand `code` backwards into `out[start .. end)`, returning `(first-byte, prefixes, suffixes, out)`.
+#[diverges]
 expand-back-lin: Bytes %1 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> I64 -> I64 -> (U8, Bytes, Bytes, Bytes)
 expand-back-lin prefixes suffixes out code clear start end = with (sub = WrappingSubI64) in
   if end <= start then (0, prefixes, suffixes, out)
@@ -510,6 +518,7 @@ ensure-cap-lin out cap len need =
   else grow-lin out len need
 
 -- | Hot tail-recursive decoder loop expanding every code directly into `%1`-linear `out`.
+#[diverges]
 decode-loop: Bool -> Bytes -> I64 -> Bytes %1 -> Bytes %1 -> Bytes %1 -> I64 -> I64 -> I64 -> I64 -> I64 -> U64 -> I64 -> I64 -> Bytes %1 -> I64 -> I64 -> I64 -> Bool -> I64 -> Result LzwError (Bytes, LzwEnd)
 decode-loop is-lsb input in-len prefixes suffixes lengths lit clear width hi last acc bcnt at out cap out-len index has-limit limit =
   with (add = WrappingAddI64) in

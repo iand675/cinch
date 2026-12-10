@@ -167,10 +167,12 @@ trim s =
   text (slice b start (minus end start))
 
 -- | The first non-space index from i.
+#[diverges]
 skip-space: Bytes -> Nat -> Nat
 skip-space b i = if i < bytes-len b && space (at b i) then skip-space b (i + 1) else i
 
 -- | The end after dropping trailing spaces, not before start.
+#[diverges]
 back-space: Bytes -> Nat -> Nat -> Nat
 back-space b end start = if end > start && space (at b (minus end 1)) then back-space b (minus end 1) start else end
 
@@ -179,6 +181,7 @@ split: String -> Nat -> List String
 split s sep = split-from (string-to-bytes s) sep 0 0 Nil
 
 -- | Pieces from start, scanning at i.
+#[diverges]
 split-from: Bytes -> Nat -> Nat -> Nat -> List String -> List String
 split-from b sep start i acc =
   if i >= bytes-len b then reverse (Cons (text (slice b start (minus i start))) acc)
@@ -194,6 +197,7 @@ cut-equals s =
     None -> (s, "", False)
 
 -- | The first index of a byte from i.
+#[diverges]
 find-byte: Bytes -> Nat -> Nat -> Option Nat
 find-byte b v i = if i >= bytes-len b then None else if at b i == v then Some i else find-byte b v (i + 1)
 
@@ -208,10 +212,12 @@ cookie-ascii-lower s =
     Some (text out)
 
 -- | Whether bytes from i are ASCII.
+#[diverges]
 all-ascii: Bytes -> Nat -> Bool
 all-ascii b i = if i >= bytes-len b then True else at b i < 128 && all-ascii b (i + 1)
 
 -- | Lower-case bytes from i.
+#[diverges]
 lower-from: Bytes -> Bytes -> Nat -> Unit
 lower-from b out i = if i >= bytes-len b || i >= bytes-len out then ()
   else
@@ -232,6 +238,7 @@ valid-name: String -> Bool
 valid-name s = let b = string-to-bytes s in bytes-len b > 0 && all-of b 0 0
 
 -- | Whether every byte from i satisfies a test (0 token, 1 value, 2 path).
+#[diverges]
 all-of: Bytes -> Nat -> Nat -> Bool
 all-of b kind i = if i >= bytes-len b then True else byte-ok kind (at b i) && all-of b kind (i + 1)
 
@@ -384,10 +391,12 @@ max-age-of value =
     else Some (nat-to-int n)
 
 -- | Whether bytes from i are decimal digits.
+#[diverges]
 all-digits: Bytes -> Nat -> Bool
 all-digits b i = if i >= bytes-len b then True else at b i >= 48 && at b i <= 57 && all-digits b (i + 1)
 
 -- | The decimal value of bytes from i.
+#[diverges]
 decimal: Bytes -> Nat -> Nat -> Nat
 decimal b i acc = if i >= bytes-len b then acc else decimal b (i + 1) (10 * acc + minus (at b i) 48)
 
@@ -524,6 +533,7 @@ skip-fraction: Bytes -> Nat -> Nat
 skip-fraction b i = if (at b i == 46 || at b i == 44) && digit-at b (i + 1) then skip-digits b (i + 1) else i
 
 -- | The index after digits from i.
+#[diverges]
 skip-digits: Bytes -> Nat -> Nat
 skip-digits b i = if digit-at b i then skip-digits b (i + 1) else i
 
@@ -546,6 +556,7 @@ zone-valid z =
     else False
 
 -- | The count of leading upper-case ASCII letters from i, stopping at six.
+#[diverges]
 upper-run: Bytes -> Nat -> Nat
 upper-run b i = if i >= 6 || i >= bytes-len b || at b i < 65 || at b i > 90 then i else upper-run b (i + 1)
 
@@ -573,6 +584,7 @@ domain-name b0 =
     labels b 0 46 False 0
 
 -- | Scan labels from i: last byte, whether a letter was seen, the current label length.
+#[diverges]
 labels: Bytes -> Nat -> Nat -> Bool -> Nat -> Bool
 labels b i last letter part =
   if i >= bytes-len b then not (last == 45) && part <= 63 && letter
@@ -601,6 +613,7 @@ keep-valid s kind =
   if all-of b kind 0 then s else text (bytes-concat (kept b kind 0 Nil))
 
 -- | The passing bytes from i, as one-byte buffers.
+#[diverges]
 kept: Bytes -> Nat -> Nat -> List Bytes -> List Bytes
 kept b kind i acc = if i >= bytes-len b then reverse acc else kept b kind (i + 1) (if byte-ok kind (at b i) then Cons (slice b i 1) acc else acc)
 
@@ -614,6 +627,7 @@ write-value v quoted =
   else clean
 
 -- | Whether a byte occurs from i.
+#[diverges]
 has-byte: Bytes -> Nat -> Nat -> Bool
 has-byte b v i = if i >= bytes-len b then False else at b i == v || has-byte b v (i + 1)
 
@@ -681,6 +695,7 @@ expiry-ok e = case e of
   Some t -> expires-valid t
 
 -- | The first byte from i that fails a test.
+#[diverges]
 first-bad: Bytes -> Nat -> Nat -> Option Nat
 first-bad b kind i = if i >= bytes-len b then None else if byte-ok kind (at b i) then first-bad b kind (i + 1) else Some (at b i)
 

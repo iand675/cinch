@@ -517,6 +517,7 @@ aeron-is-power-of-two-u32 n =
 
 -- | Internal recursive shift counter for `aeron-position-bits-to-shift`.
 #[no-alloc]
+#[diverges]
 pos-bits-loop: U32 -> U32 -> U32
 pos-bits-loop v acc =
   if le-u32 v 1 then acc
@@ -602,6 +603,7 @@ aeron-position-roundtrip-term-offset tid off init = by bv_decide
 
 -- | Byte-copy tail helper for `aeron-copy-dma`.
 #[no-alloc]
+#[diverges]
 aeron-copy-dma-tail: I64 -> I64 -> U32 -> [MVar] Unit
 aeron-copy-dma-tail dst src rem =
   if eq-u32 rem 0 then ()
@@ -612,6 +614,7 @@ aeron-copy-dma-tail dst src rem =
 
 -- | Copy `len` raw DMA bytes from `src` to `dst` using 8-byte + 1-byte transfers (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 aeron-copy-dma: I64 -> I64 -> U32 -> [MVar] Unit
 aeron-copy-dma dst src len =
   if ge-u32 len 8 then
@@ -622,6 +625,7 @@ aeron-copy-dma dst src len =
 
 -- | Byte-zero tail helper for `aeron-zero-dma`.
 #[no-alloc]
+#[diverges]
 aeron-zero-dma-tail: I64 -> U32 -> [MVar] Unit
 aeron-zero-dma-tail dst rem =
   if eq-u32 rem 0 then ()
@@ -631,6 +635,7 @@ aeron-zero-dma-tail dst rem =
 
 -- | Zero-fill `len` raw DMA bytes at `dst` using 8-byte + 1-byte stores (`#[no-alloc]`).
 #[no-alloc]
+#[diverges]
 aeron-zero-dma: I64 -> U32 -> [MVar] Unit
 aeron-zero-dma dst len =
   if ge-u32 len 8 then

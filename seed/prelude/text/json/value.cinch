@@ -273,6 +273,7 @@ data JsonError
   | JsonSemanticError: JsonSemanticInfo -> JsonError -> JsonError
 
 -- | Render a diagnostic using JSON and application type names.
+#[diverges]
 json-error-message: JsonError -> String
 json-error-message error = case error of
   JsonSyntacticError info cause -> json-error-message cause
@@ -553,6 +554,7 @@ number-byte-text: Bytes -> String
 number-byte-text input = case string-from-bytes input of Some text -> text; None -> number-byte-text-from input 0 Nil
 
 -- | Decode an arbitrary spelling through the shared UTF-8 classifier without interpreting JSON escapes.
+#[diverges]
 number-byte-text-from: Bytes -> Nat -> List Char -> String
 number-byte-text-from input at reversed = if at < bytes-len input then
   case raw-rune input at of
@@ -829,6 +831,7 @@ bad-mask16 chunk mode =
     simd-u8x16-movemask (bit-or-u128 lg ae)
 
 -- | Traverse complete classified sixteen-byte SIMD blocks and stop at the exact failing lane.
+#[diverges]
 skip-blocks: Bytes -> I64 -> I64 -> U32 -> I64
 skip-blocks input start at mode =
   let n = bytes-len-i64 input in
@@ -880,6 +883,7 @@ run-end input at mode =
   run-fringe input next mode 16
 
 -- | Inspect at most one candidate block or short tail before another bounded vector traversal.
+#[diverges]
 run-fringe: Bytes -> Nat -> U32 -> Nat -> Nat
 run-fringe input at mode remaining =
   if at < bytes-len input then
@@ -1039,6 +1043,7 @@ syntax-source input at base context = if at < bytes-len input then
   else JsonSyntaxError (base + at) "unexpected end of JSON input"
 
 -- | Whether bounded diagnostic text needs double-quoted escaping instead of raw backticks.
+#[diverges]
 diagnostic-needs-quote: Bytes -> Nat -> Bool
 diagnostic-needs-quote input at =
   if at < bytes-len input then
@@ -1051,6 +1056,7 @@ diagnostic-needs-quote input at =
   else False
 
 -- | Render a bounded diagnostic string from complete scalars and malformed byte escapes.
+#[diverges]
 diagnostic-string-body: Bytes -> Nat -> List String -> String
 diagnostic-string-body input at pieces =
   if at < bytes-len input then
@@ -1117,6 +1123,7 @@ json-lex-read-positioned state input at base final =
     LexUnexpected start needed matched first prefix context -> lex-unexpected input at base final start needed matched first prefix context
 
 -- | Skip ASCII whitespace and dispatch the first byte of a new token.
+#[diverges]
 lex-idle: Bytes -> Nat -> Nat -> Bool -> JsonLexStep
 lex-idle input at base final =
   if at < bytes-len input then
@@ -1170,6 +1177,7 @@ unexpected-start input at base final context = if at < bytes-len input then
   else lex-incomplete LexIdle at base final
 
 -- | Scan an unescaped string run while retaining arbitrary non-control source bytes exactly.
+#[diverges]
 lex-string: Bytes -> Nat -> Nat -> Bool -> Nat -> JsonLexStep
 lex-string input at base final start =
   if at < bytes-len input then
@@ -1269,6 +1277,7 @@ lex-word input at base final start tag matched =
   else lex-incomplete (LexWord start tag matched) at base final
 
 -- | Recognize exact number grammar, consuming digit runs with bounded SIMD scans.
+#[diverges]
 lex-number: Bytes -> Nat -> Nat -> Bool -> Nat -> Nat -> NumberStage -> JsonLexStep
 lex-number input at base final start checkpoint number-phase =
   if at >= bytes-len input then
@@ -1421,6 +1430,7 @@ parse-lex: Bool -> Bytes -> Nat -> JsonLexStep
 parse-lex retain input at = if retain then json-lex-read-positioned LexIdle input at 0 True else json-lex-read LexIdle input at 0 True
 
 -- | Share the exact grammar while deciding only whether failure retains navigation state.
+#[diverges]
 parse-loop: ParseCfg -> Nat -> List ParseFrame -> Bool -> Nat -> Nat -> List TapeEvent -> ParseResult
 parse-loop cfg at frames started depth index events = case cfg of
   ParseCfg input build retain ->
@@ -1998,6 +2008,7 @@ json-object-members value = case value of
       other -> None
 
 -- | Decode member names once per returned member, retaining each member value's document.
+#[diverges]
 object-members-from: JsonDocument -> Option JsonError -> Array Nat -> Nat -> List JsonMember -> List JsonMember
 object-members-from document refusal indexes at reversed =
   if at < array-length indexes then case array-get indexes at of
@@ -2083,6 +2094,7 @@ string-ascii-end: Bytes -> Nat -> Nat -> Nat
 string-ascii-end input at end = let next = run-end input at 3 in if at < next && next <= end then next else at
 
 -- | Compute exact decoded UTF-8 size before allocating its final output once.
+#[diverges]
 string-decoded-size: Bytes -> Nat -> Nat -> Nat -> Result JsonError Nat
 string-decoded-size input at end total =
   if at < end then
@@ -2097,6 +2109,7 @@ string-decoded-size input at end total =
   else Ok total
 
 -- | Fill one exact decoded string using complete ordinary spans and checked scalar encoding.
+#[diverges]
 string-decoded-write: Bytes -> Nat -> Nat -> Bytes -> Nat -> Result JsonError Unit
 string-decoded-write input at end out oi =
   if at < end then
@@ -2173,6 +2186,7 @@ write-unicode-escape out at scalar = if at + 6 <= bytes-len out then
   else ()
 
 -- | Count JSON string-body bytes, skipping whole ordinary spans with SIMD classifiers.
+#[diverges]
 quote-size: Bytes -> Nat -> Bool -> Nat -> Nat
 quote-size input at html total =
   if at < bytes-len input then
@@ -2182,6 +2196,7 @@ quote-size input at html total =
   else total
 
 -- | Write JSON string-body bytes with checked scalar stores and checked complete-span copies.
+#[diverges]
 quote-write: Bytes -> Nat -> Bool -> Bytes -> Nat -> Unit
 quote-write input at html out oi =
   if at < bytes-len input then
@@ -2222,6 +2237,7 @@ separator-code input at = if at + 3 <= bytes-len input then
   else None
 
 -- | Count byte-preserving HTML escapes without imposing JSON syntax or UTF-8 validity.
+#[diverges]
 html-size: Bytes -> Nat -> Nat -> Nat
 html-size input at total =
   if at < bytes-len input then
@@ -2233,6 +2249,7 @@ html-size input at total =
   else total
 
 -- | Write byte-preserving HTML escapes and copy all other bytes, including malformed UTF-8.
+#[diverges]
 html-write: Bytes -> Nat -> Bytes -> Nat -> Unit
 html-write input at out oi =
   if at < bytes-len input then
@@ -2294,6 +2311,7 @@ format-previous: JsonLexTag -> FormatPrevious
 format-previous tag = if opens-container tag then FormatOpen else case tag of JsonLexComma -> FormatComma; other -> FormatOther
 
 -- | Compute exact formatter size using preserved token spans and mathematical indentation widths.
+#[diverges]
 format-size: Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> FormatPrevious -> Nat -> Bool -> Result JsonError Nat
 format-size input at pretty prefix-size step-size depth previous total next-value =
   case json-lex-read LexIdle input at 0 True of
@@ -2340,6 +2358,7 @@ format-after-token pretty tag out at = case tag of
   other -> at
 
 -- | Write preserved token spans and indentation into the exact precomputed output interval.
+#[diverges]
 format-write: Bytes -> Nat -> Bool -> Bytes -> Bytes -> Nat -> FormatPrevious -> Bytes -> Nat -> Result JsonError Nat
 format-write input at pretty prefix step depth previous out oi =
   case json-lex-read LexIdle input at 0 True of
