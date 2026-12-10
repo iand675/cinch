@@ -66,117 +66,116 @@ fn program(body: &str) -> String {
 /// The shared preamble: the imports and the assertion helpers over the
 /// parsed value (`field` is the structural lookup in a `JObj` spine,
 /// `arr` builds a `JArr` spine from a list).
-const HEADER: &str = r#"module Main where
-  import Text.Yaml
-  import Data.Int
-  import Data.Json
-  import Data.List
-  import Data.Machine
-  import Data.Option
-  import Data.Result
-  import Data.String
+const HEADER: &str = r#"import text/yaml
+import data/int
+import data/json
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
 
-  -- The structural oracle. Local on purpose: `Text.Json` (and its
-  -- `json-eq`) is an ordinary module beside the entry, not part of the
-  -- embedded family (D309), so importing it would drag the whole P30
-  -- toolkit into every project here. The comparison is the same
-  -- constructor-by-constructor shape `Text.Json.json-eq` uses.
-  same-json :: Json -> Json -> Bool
-  same-json a b = case a of
-    JNull -> case b of
-      JNull -> True
-      _ -> False
-    JBool x -> case b of
-      JBool y -> x == y
-      _ -> False
-    JNum x -> case b of
-      JNum y -> eq-i64 (int-cmp x y) 0
-      _ -> False
-    JFloat x -> case b of
-      JFloat y -> feq-f64 x y
-      _ -> False
-    JStr x -> case b of
-      JStr y -> eq-i64 (string-compare x y) 0
-      _ -> False
-    JArr x xs -> case b of
-      JArr y ys -> if same-json x y then same-json xs ys else False
-      _ -> False
-    JObj k x xs -> case b of
-      JObj l y ys -> if eq-i64 (string-compare k l) 0 then (if same-json x y then same-json xs ys else False) else False
-      _ -> False
-    JArrEnd -> case b of
-      JArrEnd -> True
-      _ -> False
-    JObjEnd -> case b of
-      JObjEnd -> True
-      _ -> False
+-- The structural oracle. Local on purpose: `Text.Json` (and its
+-- `json-eq`) is an ordinary module beside the entry, not part of the
+-- embedded family (D309), so importing it would drag the whole P30
+-- toolkit into every project here. The comparison is the same
+-- constructor-by-constructor shape `Text.Json.json-eq` uses.
+same-json: Json -> Json -> Bool
+same-json a b = case a of
+  JNull -> case b of
+    JNull -> True
+    _ -> False
+  JBool x -> case b of
+    JBool y -> x == y
+    _ -> False
+  JNum x -> case b of
+    JNum y -> eq-i64 (int-cmp x y) 0
+    _ -> False
+  JFloat x -> case b of
+    JFloat y -> feq-f64 x y
+    _ -> False
+  JStr x -> case b of
+    JStr y -> eq-i64 (string-compare x y) 0
+    _ -> False
+  JArr x xs -> case b of
+    JArr y ys -> if same-json x y then same-json xs ys else False
+    _ -> False
+  JObj k x xs -> case b of
+    JObj l y ys -> if eq-i64 (string-compare k l) 0 then (if same-json x y then same-json xs ys else False) else False
+    _ -> False
+  JArrEnd -> case b of
+    JArrEnd -> True
+    _ -> False
+  JObjEnd -> case b of
+    JObjEnd -> True
+    _ -> False
 
-  field :: String -> Json -> Option Json
-  field k v = case v of
-    JObj k2 x rest -> if eq-i64 (string-compare k k2) 0 then Some x else field k rest
-    _ -> None
+field: String -> Json -> Option Json
+field k v = case v of
+  JObj k2 x rest -> if eq-i64 (string-compare k k2) 0 then Some x else field k rest
+  _ -> None
 
-  arr :: List Json -> Json
-  arr xs = case xs of
-    Nil -> JArrEnd
-    Cons y ys -> JArr y (arr ys)
+arr: List Json -> Json
+arr xs = case xs of
+  Nil -> JArrEnd
+  Cons y ys -> JArr y (arr ys)
 
-  has-field :: String -> Json -> Json -> Bool
-  has-field k expected v = case field k v of
-    Some got -> same-json got expected
+has-field: String -> Json -> Json -> Bool
+has-field k expected v = case field k v of
+  Some got -> same-json got expected
+  None -> False
+
+field-is: String -> Json -> Result YamlError Json -> Bool
+field-is k expected r = case r of
+  Err e -> False
+  Ok v -> has-field k expected v
+
+-- A float field, checked through the runtime's shortest round-trip
+-- decimal rendering (the bootstrap has no float literal in the surface
+-- grammar, and the rendering pins both the type and the value).
+field-float: String -> String -> Result YamlError Json -> Bool
+field-float k expected r = case r of
+  Err e -> False
+  Ok v -> case field k v of
+    Some got -> case got of
+      JFloat f -> case string-from-bytes (f64-to-decimal f) of
+        Some text -> eq-i64 (string-compare text expected) 0
+        None -> False
+      _ -> False
     None -> False
 
-  field-is :: String -> Json -> Result YamlError Json -> Bool
-  field-is k expected r = case r of
-    Err e -> False
-    Ok v -> has-field k expected v
-
-  -- A float field, checked through the runtime's shortest round-trip
-  -- decimal rendering (the bootstrap has no float literal in the surface
-  -- grammar, and the rendering pins both the type and the value).
-  field-float :: String -> String -> Result YamlError Json -> Bool
-  field-float k expected r = case r of
-    Err e -> False
-    Ok v -> case field k v of
-      Some got -> case got of
-        JFloat f -> case string-from-bytes (f64-to-decimal f) of
-          Some text -> eq-i64 (string-compare text expected) 0
-          None -> False
-        _ -> False
+fields-equal: String -> String -> Result YamlError Json -> Bool
+fields-equal k1 k2 r = case r of
+  Err e -> False
+  Ok v -> case field k1 v of
+    Some a -> case field k2 v of
+      Some b -> same-json a b
       None -> False
+    None -> False
 
-  fields-equal :: String -> String -> Result YamlError Json -> Bool
-  fields-equal k1 k2 r = case r of
+round-trips: Result YamlError Json -> Bool
+round-trips r = case r of
+  Err e -> False
+  Ok v -> case yaml-parse (yaml-print v) of
     Err e -> False
-    Ok v -> case field k1 v of
-      Some a -> case field k2 v of
-        Some b -> same-json a b
-        None -> False
-      None -> False
+    Ok v2 -> same-json v v2
 
-  round-trips :: Result YamlError Json -> Bool
-  round-trips r = case r of
+print-stable: Result YamlError Json -> Bool
+print-stable r = case r of
+  Err e -> False
+  Ok v -> case yaml-parse (yaml-print v) of
     Err e -> False
-    Ok v -> case yaml-parse (yaml-print v) of
-      Err e -> False
-      Ok v2 -> same-json v v2
+    Ok v2 -> eq-i64 (string-compare (yaml-print v2) (yaml-print v)) 0
 
-  print-stable :: Result YamlError Json -> Bool
-  print-stable r = case r of
-    Err e -> False
-    Ok v -> case yaml-parse (yaml-print v) of
-      Err e -> False
-      Ok v2 -> eq-i64 (string-compare (yaml-print v2) (yaml-print v)) 0
+refused: YamlErrorKind -> Result YamlError Json -> Bool
+refused k r = case r of
+  Ok v -> False
+  Err e -> yaml-error-kind e == k
 
-  refused :: YamlErrorKind -> Result YamlError Json -> Bool
-  refused k r = case r of
-    Ok v -> False
-    Err e -> yaml-error-kind e == k
-
-  refused-as :: YamlErrorKind -> String -> Result YamlError Json -> Bool
-  refused-as k m r = case r of
-    Ok v -> False
-    Err e -> if yaml-error-kind e == k then eq-i64 (string-compare (yaml-error-message e) m) 0 else False
+refused-as: YamlErrorKind -> String -> Result YamlError Json -> Bool
+refused-as k m r = case r of
+  Ok v -> False
+  Err e -> if yaml-error-kind e == k then eq-i64 (string-compare (yaml-error-message e) m) 0 else False
 "#;
 
 // ----------------------------------------------------------------
@@ -207,7 +206,7 @@ fn block_mapping_sequence_and_scalar_typing() {
     expect_ok(
         "block-forms",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "name: cinch\ncount: 3\nratio: 0.5\nactive: true\nnothing: null\nitems:\n  - 1\n  - two\n  - true\n" in
     let r = yaml-parse src in
@@ -227,7 +226,7 @@ fn flow_collections() {
     expect_ok(
         "flow-forms",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "{a: 1, b: [2, 3], c: {d: true}, e: [], f: {}}\n" in
     let r = yaml-parse src in
@@ -250,7 +249,7 @@ fn quoted_scalars_comments_and_document_markers() {
     expect_ok(
         "quoted-and-markers",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "---\n# a leading comment\nsingle: 'it''s here'\ndouble: \"line\\nbreak\"\nplain: hello world  # trailing comment\nempty: ''\n...\n" in
     let r = yaml-parse src in
@@ -268,7 +267,7 @@ fn block_scalars_with_chomping() {
     expect_ok(
         "block-scalars",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "literal: |\n  line one\n  line two\nfolded: >\n  fold\n  ed\nstrip: |-\n  no newline\nkeep: |+\n  kept\n\ntail: 1\n" in
     let r = yaml-parse src in
@@ -290,7 +289,7 @@ fn anchors_and_aliases_resolve_to_copies() {
     expect_ok(
         "anchors",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "base: &b\n  x: 1\n  y: 2\nfirst: *b\nsecond: *b\npair: [*b, *b]\n" in
     let r = yaml-parse src in
@@ -315,7 +314,7 @@ fn printer_round_trips_and_quotes_to_keep_types() {
     expect_ok(
         "printing",
         r#"
-  main :: Int
+  main: Int
   main =
     let src = "a: 1\nb:\n  - x\n  - y\nc:\n  d: true\n  e: null\nf: []\ng: {}\nh: 'true'\ni: \"1\"\nj: 'a: b'\nk: ' lead'\nl: \"tab\\there\"\n" in
     let r = yaml-parse src in
@@ -343,7 +342,7 @@ fn tags_and_object_tags_are_refused() {
     expect_ok(
         "tags",
         r#"
-  main :: Int
+  main: Int
   main =
     let c1 = if refused-as YamlUnsupportedTag "tag !!str" (yaml-parse "a: !!str 1\n") then 0 else 1 in
     let c2 = if refused-as YamlUnsupportedTag "tag !custom" (yaml-parse "a: !custom x\n") then 0 else 2 in
@@ -360,7 +359,7 @@ fn structural_refusals_are_named() {
     expect_ok(
         "structural-refusals",
         r#"
-  main :: Int
+  main: Int
   main =
     let c1 = if refused-as YamlMergeKey "merge key << is not implemented" (yaml-parse "<<: 1\n") then 0 else 1 in
     let c2 = if refused YamlMultiDocument (yaml-parse "a: 1\n---\nb: 2\n") then 0 else 2 in
@@ -379,7 +378,7 @@ fn scalar_and_shape_refusals_are_named() {
     expect_ok(
         "scalar-refusals",
         r#"
-  main :: Int
+  main: Int
   main =
     let c1 = if refused-as YamlUnsupportedScalar "scalar .inf" (yaml-parse "a: .inf\n") then 0 else 1 in
     let c2 = if refused YamlSyntaxError (yaml-parse "a: [1, 2\n") then 0 else 2 in

@@ -6,14 +6,14 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 
 #[test]
 fn partial_arrow_former_survives_a_checked_instance_interface() {
-    let source = r#"module ArrowMapping where
-  signature Mapper (f :: Type -> Type) where
-    map-item :: forall a b. (a -> b) -> f a -> f b
-  implicit instance MapperArrow r :: Mapper ((->) r) where
+    let source = r#"module ArrowMapping
+  signature Mapper (f: Type -> Type)
+    map-item: forall a b. (a -> b) -> f a -> f b
+  instance MapperArrow r: Mapper ((->) r)
     map-item f g x = f (g x)
-module Main where
+module main
   import ArrowMapping
-  main :: Int
+  main: Int
   main = 0
 "#;
     let dir = common::project("arrow_instance", &[("Main.cinch", source)]);
@@ -33,7 +33,7 @@ module Main where
 
 #[test]
 fn ordering_instances_publish_definition_owned_headers() {
-    let source = "module Main where\n  import Data.Ordering\n  main :: Int\n  main = 0\n";
+    let source = "import data/ordering\nmain: Int\nmain = 0\n";
     let dir = common::project("ordering_instance_headers", &[("Main.cinch", source)]);
     let interfaces = common::check_interfaces(&dir, "Main.cinch").expect("load the checked Ordering headers");
     cinch::interface::verify_chain(&interfaces).unwrap();
@@ -53,24 +53,23 @@ fn ordering_instances_publish_definition_owned_headers() {
 #[test]
 fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     let dir = common::project("interface_kinds", &[
-        ("Contract.cinch", r#"module Contract where
-  export Vec, VNil, VCons, Empty, Handle, Mapper, reveal, lift
-  data Vec (n :: Nat) a where
-    VNil :: Vec 0 a
-    VCons :: forall (k :: Nat). a -> Vec k a -> Vec (k + 1) a
-  data Empty {a :: Type} where {}
-  opaque type Handle a :: Type
-  lift :: forall (f :: Type -> Type) a. f a -> f a
-  lift x = x
-  signature Mapper (f :: Type -> Type) where
-    map-item :: forall a b. (a -> b) -> f a -> f b
-  signature Hidden a where
-    reveal :: a -> a
-    private-method :: a -> a
+        ("Contract.cinch", r#"export Vec, VNil, VCons, Empty, Handle, Mapper, reveal, lift
+data Vec (n: Nat) a
+  | VNil: Vec 0 a
+  | VCons: forall (k: Nat). a -> Vec k a -> Vec (k + 1) a
+data Empty {a: Type}
+opaque type Handle a: Type
+lift: forall (f: Type -> Type) a. f a -> f a
+lift x = x
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b
+signature Hidden a
+  reveal: a -> a
+  private-method: a -> a
 "#),
-        ("Facade.cinch", "module Facade where\n  import Contract (Vec as Sequence, VNil as EmptySeq, VCons as Push, Mapper as Transform, reveal as expose)\n  export Sequence, EmptySeq, Push, Transform, expose\n"),
-        ("Host.cinch", "module Host where\n  export Handle, read-handle\n  opaque type Handle :: Type\n  foreign import ccall \"h_read\" read-handle :: Borrowed Handle ->{Foreign Host, IO} I64\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  import Host\n  main :: Int\n  main = 0\n"),
+        ("Facade.cinch", "import Contract (Vec as Sequence, VNil as EmptySeq, VCons as Push, Mapper as Transform, reveal as expose)\nexport Sequence, EmptySeq, Push, Transform, expose\n"),
+        ("Host.cinch", "export Handle, read-handle\nopaque type Handle: Type\nforeign import ccall \"h_read\" read-handle: Borrowed Handle -> [Foreign Host, IO] I64\n"),
+        ("Main.cinch", "import Facade\nimport Host\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("check metadata fixture");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);
@@ -98,7 +97,7 @@ fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     assert_eq!(contract.exports.types.iter().find(|t| t.name == "Handle").unwrap().kind, "opaque");
     let mapper = contract.exports.signatures.iter().find(|s| s.identity == "Contract.Mapper").unwrap();
     assert_eq!(mapper.parameters[0].kind, "Type -> Type");
-    assert!(mapper.methods[0].scheme.contains("f :: Type -> Type"), "{}", mapper.methods[0].scheme);
+    assert!(mapper.methods[0].scheme.contains("f: Type -> Type"), "{}", mapper.methods[0].scheme);
     assert_eq!(mapper.methods[0].scheme, mapper.methods[0].resolved.as_ref().unwrap().scheme);
     let mut mismatched = contract.clone();
     mismatched.exports.signatures.iter_mut().find(|s| s.identity == "Contract.Mapper").unwrap()
@@ -106,7 +105,7 @@ fn interfaces_preserve_indexed_constructors_and_method_visibility() {
     let error = Iface::from_json(&mismatched.to_json()).unwrap_err();
     assert!(error.to_string().contains("class method spelling disagrees with its checked scheme"));
     let lift = contract.exports.values.iter().find(|v| v.name == "lift").unwrap();
-    assert!(lift.scheme.contains("f :: Type -> Type"));
+    assert!(lift.scheme.contains("f: Type -> Type"));
     assert_eq!(lift.scheme, lift.resolved.as_ref().unwrap().scheme);
     assert_eq!(mapper.exports, ["Mapper"]);
     assert!(mapper.methods[0].exports.is_empty(), "publishing a class does not publish its private method names");
@@ -134,20 +133,20 @@ fn interfaces_preserve_indexed_constructors_and_method_visibility() {
 
 #[test]
 fn opaque_parameter_kinds_survive_checked_interfaces_and_facades() {
-    let source = r#"module A where
+    let source = r#"module A
   export Mark, Wrap, keep-mark, keep-wrap
-  opaque type Mark (n :: Nat) :: Type
-  opaque type Wrap (f :: Type -> Type) :: Type
-  keep-mark :: forall (n :: Nat). Mark n -> Mark n
+  opaque type Mark (n: Nat): Type
+  opaque type Wrap (f: Type -> Type): Type
+  keep-mark: forall (n: Nat). Mark n -> Mark n
   keep-mark x = x
-  keep-wrap :: forall (f :: Type -> Type). Wrap f -> Wrap f
+  keep-wrap: forall (f: Type -> Type). Wrap f -> Wrap f
   keep-wrap x = x
-module Facade where
+module Facade
   import A (Mark as M, Wrap as W, keep-mark, keep-wrap)
   export M, W, keep-mark, keep-wrap
-module Main where
+module main
   import Facade
-  main :: Int
+  main: Int
   main = 0
 "#;
     let dir = common::project("opaque_kinds", &[("Main.cinch", source)]);
@@ -172,10 +171,10 @@ module Main where
     }
     common::cleanup(&dir);
     for body in [
-        "bad :: Mark Nat -> Nat\n  bad x = 0",
-        "bad :: Wrap Nat -> Nat\n  bad x = 0",
+        "bad: Mark Nat -> Nat\n  bad x = 0",
+        "bad: Wrap Nat -> Nat\n  bad x = 0",
     ] {
-        let wrong = format!("module Main where\n  opaque type Mark (n :: Nat) :: Type\n  opaque type Wrap (f :: Type -> Type) :: Type\n  {body}\n");
+        let wrong = format!("opaque type Mark (n: Nat): Type\nopaque type Wrap (f: Type -> Type): Type\n{body}\n");
         let dir = common::project("bad_opaque_kind", &[("Main.cinch", &wrong)]);
         assert!(common::check(&dir, "Main.cinch").is_err(), "opaque parameter kind was erased: {body}");
         common::cleanup(&dir);

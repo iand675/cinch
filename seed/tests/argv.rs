@@ -53,33 +53,32 @@ fn program(expected: &[&str]) -> String {
     }
     format!(
         r#"
-module Main where
-  import Data.List
-  import Data.Nat
-  import Data.Result
-  import Effect.Process
+import data/list
+import data/nat
+import data/result
+import effect/process
 
-  -- The verdict: 0 for the exact list, the 1-based position of the
-  -- first differing word, 10 when a word is missing, 11 when one is
-  -- extra.
-  verdict :: List String -> List String -> Nat -> Nat
-  verdict got want i = case got of
-    Nil -> case want of
-      Nil -> 0
-      Cons w ws -> 10
-    Cons g gs -> case want of
-      Nil -> 11
-      Cons w ws -> case g == w of
-        True -> verdict gs ws (i + 1)
-        False -> i
+-- The verdict: 0 for the exact list, the 1-based position of the
+-- first differing word, 10 when a word is missing, 11 when one is
+-- extra.
+verdict: List String -> List String -> Nat -> Nat
+verdict got want i = case got of
+  Nil -> case want of
+    Nil -> 0
+    Cons w ws -> 10
+  Cons g gs -> case want of
+    Nil -> 11
+    Cons w ws -> case g == w of
+      True -> verdict gs ws (i + 1)
+      False -> i
 
-  expected-words :: List String
-  expected-words = {literal}
+expected-words: List String
+expected-words = {literal}
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in case process-args () of
-    Err e -> 12
-    Ok got -> nat-to-int (verdict got expected-words 1)
+main: [IO r] Int
+main = case process-args () of
+  Err e -> 12
+  Ok got -> nat-to-int (verdict got expected-words 1)
 "#
     )
 }

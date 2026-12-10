@@ -23,27 +23,26 @@ fn compiled_cinch_reflects_only_actual_numeric_equations() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalSemantics.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "numeric-body-semantics").expect("compile body semantic recognizer");
-    let source = r#"module Main where
-  add :: Nat -> Nat -> Nat
-  add a b = a + b
-  multiply :: Nat -> Nat -> Nat
-  multiply a b = a * b
-  subtract :: Int -> Int -> Int
-  subtract a b = a - b
-  less :: Nat -> Nat -> Bool
-  less a b = a < b
-  swapped :: Nat -> Nat -> Bool
-  swapped a b = b < a
-  constant :: Nat -> Nat -> Bool
-  constant a b = False
-  altered :: Nat -> Nat -> Nat
-  altered a b = a + 2 * b
-  alias :: Nat -> Nat -> Nat
-  alias a b = let same = a in same + b
-  forward :: Nat -> Nat -> Nat
-  forward a b = add a b
-  main :: Int
-  main = 0
+    let source = r#"add: Nat -> Nat -> Nat
+add a b = a + b
+multiply: Nat -> Nat -> Nat
+multiply a b = a * b
+subtract: Int -> Int -> Int
+subtract a b = a - b
+less: Nat -> Nat -> Bool
+less a b = a < b
+swapped: Nat -> Nat -> Bool
+swapped a b = b < a
+constant: Nat -> Nat -> Bool
+constant a b = False
+altered: Nat -> Nat -> Nat
+altered a b = a + 2 * b
+alias: Nat -> Nat -> Nat
+alias a b = let same = a in same + b
+forward: Nat -> Nat -> Nat
+forward a b = add a b
+main: Int
+main = 0
 "#;
     let roots = ["Main.add", "Main.multiply", "Main.subtract", "Main.less", "Main.swapped", "Main.constant", "Main.altered", "Main.alias", "Main.forward"];
     for (label, method, comparison) in [
@@ -132,7 +131,7 @@ fn compiled_cinch_method_facts_require_the_actual_selected_implementation() {
     for (body, wanted) in [(method, true), ("(<) x y = False", false)] {
         let mut family = numeric_provider::family().unwrap();
         numeric_provider::replace_method(&mut family, "Data.Nat", original, method, body).unwrap();
-        let user = cinch::driver::parse_source("module Main where\n  main :: Int\n  main = 0\n", "method-provider.cinch", &family.base, &family.exported_fixities).unwrap();
+        let user = cinch::driver::parse_source("main: Int\nmain = 0\n", "method-provider.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default(); context.fixities = family.fixities; context.fixities.extend(user.fixities);
         let (program, interfaces, _) = cinch::check::check_program_multi(&family.modules, &user.modules, &std::collections::HashMap::new(), &context).unwrap();
         assert!(program.total_bodies.definitions().any(|definition| definition.identity == "Data.String.utf8-encode-width"), "the unrelated definition must actually exist before checking its exclusion from the method closure");

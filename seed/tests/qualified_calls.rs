@@ -48,24 +48,22 @@ fn run_expected(source: &str, expected_stdout: &[u8]) -> String {
 /// Saturated evidence calls avoid partial closures while genuine partial and excess applications still work.
 #[test]
 fn qualified_calls_preserve_saturation_partial_and_excess_arguments() {
-    let ir = run(r#"module Main where
-  -- | Exercise a checked capability prefix followed by ordinary numeric arguments.
-  plus :: forall r. using (io :: Io r) => Nat -> Nat ->{IO r} Nat
-  plus a b = a + b
-  -- | Keep a direct source-to-source evidence call visible in the self-built backend.
-  caller :: forall r. using (io :: Io r) => Nat -> Nat ->{IO r} Nat
-  caller a b = plus a b
-  -- | Return a function after the first effectful arrow, allowing an excess argument.
-  choose :: forall r. using (io :: Io r) => Bool ->{IO r} (Nat -> Nat)
-  choose selected = if selected then (\n -> n + 3) else (\n -> n + 4)
-  -- | Observe direct, partial and excess argument application under the same capability.
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let partial = plus 40 in
-    let one = partial 2 in
-    let two = choose True 7 in
-    let three = caller 19 23 in
-    if one == 42 && two == 10 && three == 42 then 0 else 1
+    let ir = run(r#"-- | Exercise a checked capability prefix followed by ordinary numeric arguments.
+plus: forall r. Nat -> Nat -> [IO r] Nat
+plus a b = a + b
+-- | Keep a direct source-to-source evidence call visible in the self-built backend.
+caller: forall r. Nat -> Nat -> [IO r] Nat
+caller a b = plus a b
+-- | Return a function after the first effectful arrow, allowing an excess argument.
+choose: forall r. Bool -> [IO r] (Nat -> Nat)
+choose selected = if selected then (\n -> n + 3) else (\n -> n + 4)
+-- | Observe direct, partial and excess argument application under the same capability.
+main: [IO r] Int
+main = let partial = plus 40 in
+  let one = partial 2 in
+  let two = choose True 7 in
+  let three = caller 19 23 in
+  if one == 42 && two == 10 && three == 42 then 0 else 1
 "#);
     if common::external_frontend::configured().unwrap().is_some() {
         let body = ir
@@ -89,16 +87,15 @@ fn qualified_calls_preserve_saturation_partial_and_excess_arguments() {
 /// Mutual recursion includes the evidence prefix in its shared prototype even when source arities differ.
 #[test]
 fn qualified_mutual_tail_calls_keep_constant_stack_and_heap() {
-    let ir = run(r#"module Main where
-  -- | Transfer the same checked runtime capability along with both changing values.
-  odd :: forall r. using (io :: Io r) => Nat -> Nat ->{IO r} Nat
-  odd n total = if n == 0 then total else even (n - 1) (total + 1) 0
-  -- | A different source arity needs padding after the capability prefix.
-  even :: forall r. using (io :: Io r) => Nat -> Nat -> Nat ->{IO r} Nat
-  even n total extra = if n == 0 then total + extra else odd (n - 1) (total + 1)
-  -- | Depth exceeds the small native stack while the live heap remains bounded.
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in if odd 1000001 0 == 1000001 then 0 else 1
+    let ir = run(r#"-- | Transfer the same checked runtime capability along with both changing values.
+odd: forall r. Nat -> Nat -> [IO r] Nat
+odd n total = if n == 0 then total else even (n - 1) (total + 1) 0
+-- | A different source arity needs padding after the capability prefix.
+even: forall r. Nat -> Nat -> Nat -> [IO r] Nat
+even n total extra = if n == 0 then total + extra else odd (n - 1) (total + 1)
+-- | Depth exceeds the small native stack while the live heap remains bounded.
+main: [IO r] Int
+main = if odd 1000001 0 == 1000001 then 0 else 1
 "#);
     if common::external_frontend::configured().unwrap().is_some() {
         assert!(ir.contains("musttail call i64 @\"cinch.typed.m.Main.odd#tail\""));
@@ -109,28 +106,27 @@ fn qualified_mutual_tail_calls_keep_constant_stack_and_heap() {
 /// Owned evidence survives mutual transfers, partial capture and the final boxed result without count imbalance.
 #[test]
 fn qualified_owned_evidence_is_retained_before_frame_roots_are_dropped() {
-    run(r#"module Main where
-  -- | Store a mathematical integer outside the immediate representation.
-  data Box where
-    -- | Keep the integer alive through dictionary value ownership.
-    Box :: Int -> Box
-  -- | Supply an owned value rather than a raw capability token.
-  signature Stored a where
-    -- | Observe the same dictionary-owned value at the end of recursion.
-    stored :: a
-  -- | Construct an owned dictionary containing a non-immediate payload.
-  instance Selected :: Stored Box where
-    stored = Box 340282366920938463463374607431768211456
-  -- | Pass evidence before a normal source argument.
-  left :: using (chosen :: Stored Box) => Nat -> Box
-  left n = if n == 0 then stored else right (n - 1) 0
-  -- | Use a differently sized source prototype in the same tail cycle.
-  right :: using (chosen :: Stored Box) => Nat -> Nat -> Box
-  right n extra = if n == 0 then stored else left (n - 1)
-  -- | Capture the dictionary in a real partial application before transferring it.
-  main :: Int
-  main = with (chosen = Selected) in let partially = right 100001 in
-    case partially 0 of Box result -> if result == 340282366920938463463374607431768211456 then 0 else 1
+    run(r#"-- | Store a mathematical integer outside the immediate representation.
+data Box
+  -- | Keep the integer alive through dictionary value ownership.
+  | Box: Int -> Box
+-- | Supply an owned value rather than a raw capability token.
+signature Stored a
+  -- | Observe the same dictionary-owned value at the end of recursion.
+  stored: a
+-- | Construct an owned dictionary containing a non-immediate payload.
+named instance Selected: Stored Box
+  stored = Box 340282366920938463463374607431768211456
+-- | Pass evidence before a normal source argument.
+left: (chosen: Stored Box) => Nat -> Box
+left n = if n == 0 then stored else right (n - 1) 0
+-- | Use a differently sized source prototype in the same tail cycle.
+right: (chosen: Stored Box) => Nat -> Nat -> Box
+right n extra = if n == 0 then stored else left (n - 1)
+-- | Capture the dictionary in a real partial application before transferring it.
+main: Int
+main = with (chosen = Selected) in let partially = right 100001 in
+  case partially 0 of Box result -> if result == 340282366920938463463374607431768211456 then 0 else 1
 "#);
 }
 
@@ -138,18 +134,16 @@ fn qualified_owned_evidence_is_retained_before_frame_roots_are_dropped() {
 #[test]
 fn qualified_excess_arguments_preserve_observable_effect_order() {
     run_expected(
-        r#"module Main where
-  -- | Print an argument marker and return the same value.
-  mark :: forall r. using (io :: Io r) => Nat ->{IO r} Nat
-  mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
-  -- | Perform an effect before returning one of two ordinary functions.
-  choose :: forall r. using (io :: Io r) => Nat ->{IO r} (Nat -> Nat)
-  choose n = let written = ioWrite (string-to-bytes "F") in
-    if n == 1 then (\next -> n + next) else (\next -> n + next + 1)
-  -- | The first marker precedes the function body; the excess argument follows that body.
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let result = choose (mark 1) (mark 2) in if result == 3 then 0 else 1
+        r#"-- | Print an argument marker and return the same value.
+mark: forall r. Nat -> [IO r] Nat
+mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
+-- | Perform an effect before returning one of two ordinary functions.
+choose: forall r. Nat -> [IO r] (Nat -> Nat)
+choose n = let written = ioWrite (string-to-bytes "F") in
+  if n == 1 then (\next -> n + next) else (\next -> n + next + 1)
+-- | The first marker precedes the function body; the excess argument follows that body.
+main: [IO r] Int
+main = let result = choose (mark 1) (mark 2) in if result == 3 then 0 else 1
 "#,
         b"1F2",
     );
@@ -159,20 +153,19 @@ fn qualified_excess_arguments_preserve_observable_effect_order() {
 #[test]
 fn qualified_nested_effectful_stages_keep_arguments_after_their_prefix() {
     run_expected(
-        r#"module Main where
-  -- | Print the next argument before returning its numeric payload.
-  mark :: forall r. using (io :: Io r) => Nat ->{IO r} Nat
-  mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
-  -- | Produce two successive effectful function stages before the final pure argument.
-  choose :: forall r. using (io :: Io r) => Nat ->{IO r} (Nat ->{IO r} (Nat -> Nat))
-  choose n = let first = ioWrite (string-to-bytes "F") in
-    if n == 1 then (\middle -> let second = ioWrite (string-to-bytes "G") in
-      if middle == 2 then (\last -> n + middle + last) else (\last -> 0))
-    else (\middle -> \last -> 0)
-  -- | Calling through an alias must retain the same stage order as a direct source call.
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in let selected = choose in
-    let result = selected (mark 1) (mark 2) (mark 3) in if result == 6 then 0 else 1
+        r#"-- | Print the next argument before returning its numeric payload.
+mark: forall r. Nat -> [IO r] Nat
+mark n = let written = ioWrite (string-to-bytes (nat-to-string n)) in n
+-- | Produce two successive effectful function stages before the final pure argument.
+choose: forall r. Nat -> [IO r] (Nat -> [IO r] (Nat -> Nat))
+choose n = let first = ioWrite (string-to-bytes "F") in
+  if n == 1 then (\middle -> let second = ioWrite (string-to-bytes "G") in
+    if middle == 2 then (\last -> n + middle + last) else (\last -> 0))
+  else (\middle -> \last -> 0)
+-- | Calling through an alias must retain the same stage order as a direct source call.
+main: [IO r] Int
+main = let selected = choose in
+  let result = selected (mark 1) (mark 2) (mark 3) in if result == 6 then 0 else 1
 "#,
         b"1F2G3",
     );

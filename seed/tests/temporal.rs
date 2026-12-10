@@ -84,14 +84,13 @@ fn write_project(files: &[(&str, &str)]) -> PathBuf {
 /// The mutating loop every safety and recurrence case runs over: one
 /// `refSet` step per iteration, then the recursive call.
 const LOOP: &str = r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Int -> Nat
-  countdown m n =
-    if n == 0
-    then copyOut m
-    else
-      let u = refSet m 3 in
-      countdown m (n - 1)
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n =
+  if n == 0
+  then copyOut m
+  else
+    let u = refSet m 3 in
+    countdown m (n - 1)
 "#;
 
 // -------------------------------------------------------------- safety
@@ -101,14 +100,14 @@ fn safety_invariant_holds_across_a_mutating_loop() {
     expect_checks(
         "safety-loop",
         &format!(
-            "{LOOP}
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+            "{LOOP}\n\
+         \x20 contract safety loopInv for countdown where\n\
+         \x20   always = (copyOut m < 5)\n\
+         \x20   assume = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
     );
 }
@@ -125,14 +124,14 @@ fn safety_invariant_holds_across_a_mutating_loop() {
 #[test]
 fn contract_formula_comparison_elaborates_through_a_loaded_interface() {
     let src = format!(
-        "{LOOP}
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+        "{LOOP}\n\
+         \x20 contract safety loopInv for countdown where\n\
+         \x20   always = (copyOut m < 5)\n\
+         \x20   assume = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     // The frontend the suite selected. Under a staged compiler this is the
     // self-hosted checker driven with the base interfaces manifest, which is
@@ -152,21 +151,20 @@ fn safety_violating_write_rejects_naming_the_step() {
     // The loop writes 9, which falsifies the invariant at that write: the
     // error names the step (the write's site).
     let src = r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Int -> Nat
-  countdown m n =
-    if n == 0
-    then copyOut m
-    else
-      let u = refSet m 9 in
-      countdown m (n - 1)
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n =
+  if n == 0
+  then copyOut m
+  else
+    let u = refSet m 9 in
+    countdown m (n - 1)
 
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
+contract safety loopInv for countdown where
+  always = (copyOut m < 5)
+  assume = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err(
         "safety-violated",
@@ -187,18 +185,17 @@ fn safety_undecidable_step_is_refused_never_trusted() {
     expect_err(
         "safety-undecidable",
         r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Nat -> Nat
-  countdown m x =
-    let u = refSet m x in
-    copyOut m
+countdown: forall region. Mut region Nat -> Nat -> Nat
+countdown m x =
+  let u = refSet m x in
+  copyOut m
 
-  contract safety undecidable for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
+contract safety undecidable for countdown where
+  always = (copyOut m < 5)
+  assume = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &[
             "temporal safety",
@@ -215,13 +212,13 @@ fn safety_without_establishment_is_rejected_naming_the_fix() {
     expect_err(
         "safety-unbased",
         &format!(
-            "{LOOP}
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+            "{LOOP}\n\
+         \x20 contract safety loopInv for countdown where\n\
+         \x20   always = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &[
             "temporal safety",
@@ -238,16 +235,15 @@ fn safety_formula_must_read_borrowed_state() {
     expect_err(
         "safety-stateless",
         r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Int -> Nat
-  countdown m n = copyOut m
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n = copyOut m
 
-  contract safety stateless for countdown where
-    always = (n < 5)
-    assume = (n < 5)
+contract safety stateless for countdown where
+  always = (n < 5)
+  assume = (n < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["temporal safety", "reads no borrowed state"],
     );
@@ -263,21 +259,20 @@ fn stability_facts_survive_non_touching_transitions() {
     expect_checks(
         "stability-spared",
         r#"
-module Main where
-  writer :: forall r. Mut r Nat -> Unit
-  writer b = refSet b 7
+writer: forall r. Mut r Nat -> Unit
+writer b = refSet b 7
 
-  prog :: forall r1 r2. Mut r1 Nat -> Mut r2 Nat -> Nat
-  prog a b =
-    let u = writer b in
-    let v = refSet b 9 in
-    copyOut a
+prog: forall r1 r2. Mut r1 Nat -> Mut r2 Nat -> Nat
+prog a b =
+  let u = writer b in
+  let v = refSet b 9 in
+  copyOut a
 
-  contract stability stays for prog where
-    stable = (copyOut a < 5)
+contract stability stays for prog where
+  stable = (copyOut a < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -289,17 +284,16 @@ fn stability_facts_die_on_a_touching_write() {
     expect_err(
         "stability-killed",
         r#"
-module Main where
-  prog :: forall r1 r2. Mut r1 Nat -> Mut r2 Nat -> Nat
-  prog a b =
-    let u = refSet a 9 in
-    copyOut a
+prog: forall r1 r2. Mut r1 Nat -> Mut r2 Nat -> Nat
+prog a b =
+  let u = refSet a 9 in
+  copyOut a
 
-  contract stability stays for prog where
-    stable = (copyOut a < 5)
+contract stability stays for prog where
+  stable = (copyOut a < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &[
             "temporal stability",
@@ -313,12 +307,12 @@ module Main where
 
 /// The structured spawn/join scope every liveness case runs over.
 const WORK: &str = r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError (Nat, Nat)
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Ok 20)
-    h2 <- spawn s (\() -> Ok 2)
-    joinAllOrCancel s h h2
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 20)
+  h2 <- spawn s (\() -> Ok 2)
+  joinAllOrCancel s h h2
 "#;
 
 #[test]
@@ -328,14 +322,14 @@ fn liveness_join_completes_within_the_spawn_scope() {
     expect_checks(
         "liveness-joined",
         &format!(
-            "{WORK}
-  contract liveness joinsRun for work where
-    eventually = (joined)
-    assume = \"scheduler-fair\"
-
-  main :: Int
-  main = 0
-"
+            "{WORK}\n\
+         \x20 contract liveness joinsRun for work where\n\
+         \x20   eventually = (joined)\n\
+         \x20   assume = \"scheduler-fair\"\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
     );
 }
@@ -347,14 +341,14 @@ fn liveness_cleanup_runs_within_the_spawn_scope() {
     expect_checks(
         "liveness-cleanup",
         &format!(
-            "{WORK}
-  contract liveness cleanupRuns for work where
-    eventually = (cleanup)
-    assume = \"scheduler-fair\"
-
-  main :: Int
-  main = 0
-"
+            "{WORK}\n\
+         \x20 contract liveness cleanupRuns for work where\n\
+         \x20   eventually = (cleanup)\n\
+         \x20   assume = \"scheduler-fair\"\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
     );
 }
@@ -366,14 +360,14 @@ fn liveness_unbounded_claim_is_refused_naming_the_reason() {
     expect_err(
         "liveness-unbounded",
         &format!(
-            "{LOOP}
-  contract liveness reachesZero for countdown where
-    eventually = (copyOut m < 5)
-    assume = \"scheduler-fair\"
-
-  main :: Int
-  main = 0
-"
+            "{LOOP}\n\
+         \x20 contract liveness reachesZero for countdown where\n\
+         \x20   eventually = (copyOut m < 5)\n\
+         \x20   assume = \"scheduler-fair\"\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &[
             "temporal liveness",
@@ -389,14 +383,14 @@ fn liveness_bounded_claim_needs_a_spawn_scope() {
     expect_err(
         "liveness-no-subject",
         &format!(
-            "{LOOP}
-  contract liveness joinsRun for countdown where
-    eventually = (joined)
-    assume = \"scheduler-fair\"
-
-  main :: Int
-  main = 0
-"
+            "{LOOP}\n\
+         \x20 contract liveness joinsRun for countdown where\n\
+         \x20   eventually = (joined)\n\
+         \x20   assume = \"scheduler-fair\"\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &[
             "temporal liveness",
@@ -413,13 +407,13 @@ fn liveness_must_state_its_assumptions() {
     expect_err(
         "liveness-unassumed",
         &format!(
-            "{WORK}
-  contract liveness joinsRun for work where
-    eventually = (joined)
-
-  main :: Int
-  main = 0
-"
+            "{WORK}\n\
+         \x20 contract liveness joinsRun for work where\n\
+         \x20   eventually = (joined)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &["temporal liveness", "states no assumption"],
     );
@@ -429,13 +423,12 @@ fn liveness_must_state_its_assumptions() {
 
 /// The structurally recursive loop whose state recurs every cycle.
 const WALK: &str = r#"
-module Main where
-  walk :: forall region. Mut region Nat -> List Nat -> Nat
-  walk m xs = case xs of
-    Nil -> copyOut m
-    Cons x rest ->
-      let u = refSet m 3 in
-      walk m rest
+walk: forall region. Mut region Nat -> List Nat -> Nat
+walk m xs = case xs of
+  Nil -> copyOut m
+  Cons x rest ->
+    let u = refSet m 3 in
+    walk m rest
 "#;
 
 #[test]
@@ -445,13 +438,13 @@ fn recurrence_is_bounded_over_structural_recursion() {
     expect_checks(
         "recurrence-walk",
         &format!(
-            "{WALK}
-  contract recurrence marker for walk where
-    recur = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+            "{WALK}\n\
+         \x20 contract recurrence marker for walk where\n\
+         \x20   recur = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
     );
 }
@@ -463,18 +456,17 @@ fn recurrence_without_a_structural_bound_is_refused() {
     expect_err(
         "recurrence-unbounded",
         r#"
-module Main where
-  down :: forall region. Mut region Nat -> Int -> Nat
-  down m 3 = down m 2
-  down m 2 = down m 1
-  down m 1 = copyOut m
-  down m _ = copyOut m
+down: forall region. Mut region Nat -> Int -> Nat
+down m 3 = down m 2
+down m 2 = down m 1
+down m 1 = copyOut m
+down m _ = copyOut m
 
-  contract recurrence marker for down where
-    recur = (copyOut m < 5)
+contract recurrence marker for down where
+  recur = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &[
             "temporal recurrence",
@@ -491,17 +483,16 @@ fn recurrence_without_a_witness_rejects_naming_the_call() {
     expect_err(
         "recurrence-unwitnessed",
         r#"
-module Main where
-  walk :: forall region. Mut region Nat -> List Nat -> Nat
-  walk m xs = case xs of
-    Nil -> copyOut m
-    Cons x rest -> walk m rest
+walk: forall region. Mut region Nat -> List Nat -> Nat
+walk m xs = case xs of
+  Nil -> copyOut m
+  Cons x rest -> walk m rest
 
-  contract recurrence marker for walk where
-    recur = (copyOut m < 5)
+contract recurrence marker for walk where
+  recur = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &[
             "temporal recurrence",
@@ -516,20 +507,20 @@ module Main where
 #[test]
 fn contract_facts_hash_both_ways() {
     let plain = format!(
-        "{LOOP}
-  main :: Int
-  main = 0
-"
+        "{LOOP}\n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let contracted = format!(
-        "{LOOP}
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+        "{LOOP}\n\
+         \x20 contract safety loopInv for countdown where\n\
+         \x20   always = (copyOut m < 5)\n\
+         \x20   assume = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let base = iface_of(&plain);
     let with = iface_of(&contracted);
@@ -581,32 +572,31 @@ fn manifest_records_the_temporal_contracts_with_assumptions() {
     let dir = write_project(&[(
         "Main.cinch",
         r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Int -> Nat
-  countdown m n =
-    if n == 0
-    then copyOut m
-    else
-      let u = refSet m 3 in
-      countdown m (n - 1)
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n =
+  if n == 0
+  then copyOut m
+  else
+    let u = refSet m 3 in
+    countdown m (n - 1)
 
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
-    assume = "scheduler-fair"
+contract safety loopInv for countdown where
+  always = (copyOut m < 5)
+  assume = (copyOut m < 5)
+  assume = "scheduler-fair"
 
-  walk :: forall region. Mut region Nat -> List Nat -> Nat
-  walk m xs = case xs of
-    Nil -> copyOut m
-    Cons x rest ->
-      let u = refSet m 3 in
-      walk m rest
+walk: forall region. Mut region Nat -> List Nat -> Nat
+walk m xs = case xs of
+  Nil -> copyOut m
+  Cons x rest ->
+    let u = refSet m 3 in
+    walk m rest
 
-  contract recurrence marker for walk where
-    recur = (copyOut m < 5)
+contract recurrence marker for walk where
+  recur = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     )]);
     common::drive_with_profile(
@@ -675,13 +665,12 @@ fn contract_names_no_definition() {
     expect_err(
         "contract-orphan",
         r#"
-module Main where
-  contract safety orphan for missing where
-    always = (1 < 5)
-    assume = (1 < 5)
+contract safety orphan for missing where
+  always = (1 < 5)
+  assume = (1 < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["the temporal contract `orphan` names no definition `Main.missing`"],
     );
@@ -694,16 +683,15 @@ fn contract_formula_operator_matches_the_kind() {
     expect_err(
         "contract-operator",
         r#"
-module Main where
-  countdown :: forall region. Mut region Nat -> Int -> Nat
-  countdown m n = copyOut m
+countdown: forall region. Mut region Nat -> Int -> Nat
+countdown m n = copyOut m
 
-  contract safety wrongOp for countdown where
-    eventually = (copyOut m < 5)
-    assume = (copyOut m < 5)
+contract safety wrongOp for countdown where
+  eventually = (copyOut m < 5)
+  assume = (copyOut m < 5)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &[
             "a `safety` temporal contract states `always = (P)`, not `eventually = (...)`",
@@ -758,14 +746,14 @@ fn report_rows(src: &str) -> Vec<(String, String, String, String)> {
 #[test]
 fn report_rows_name_the_verified_contracts() {
     let rows = report_rows(&format!(
-        "{LOOP}
-  contract safety loopInv for countdown where
-    always = (copyOut m < 5)
-    assume = (copyOut m < 5)
-
-  main :: Int
-  main = 0
-"
+        "{LOOP}\n\
+         \x20 contract safety loopInv for countdown where\n\
+         \x20   always = (copyOut m < 5)\n\
+         \x20   assume = (copyOut m < 5)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     ));
     assert_eq!(rows.len(), 1, "{rows:?}");
     let (def, kind, formula, result) = &rows[0];

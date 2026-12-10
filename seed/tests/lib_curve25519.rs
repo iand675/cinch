@@ -16,7 +16,7 @@ fn run(checks: &[String]) {
         ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
     common::cleanup(&dir);
@@ -66,54 +66,53 @@ fn curve25519_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Curve25519 vector consumers.
-module Main where
-  import Crypto.X25519
-  import Crypto.Ed25519
-  import Text.Hex
-  -- | Parse recorded bytes.
-  input :: String -> Bytes
-  input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
-  -- | One exchange.
-  exchange :: String -> String -> String -> Bool
-  exchange a u o = case x25519 (input a) (input u) of Ok out -> hex-encode out == o; Err e -> False
-  -- | Public key derivation through both entry points, and agreement between two keys.
-  key-case :: String -> String -> Bool
-  key-case secret public = case x25519-private-key (input secret) of
-    Err e -> False
-    Ok key -> hex-encode (x25519-public-key key) == public && hex-encode (x25519-private-bytes key) == secret
-      && (case x25519-base (input secret) of Ok out -> hex-encode out == public; Err e -> False)
-  -- | Low-order peers are rejected.
-  low-order :: String -> Bool
-  low-order point = case x25519 (input "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4") (input point) of
-    Err LowOrderPeer -> True
-    other -> False
-  -- | The RFC 7748 iteration: (k, u) becomes (X25519(k, u), k).
-  iterate :: Nat -> Bytes -> Bytes -> String
-  iterate n k u = if n == 0 then hex-encode k else case x25519 k u of
-    Ok out -> iterate (n - 1) out k
-    Err e -> ""
-  -- | Size errors and messages.
-  x25519-errors :: Unit -> Bool
-  x25519-errors unit =
-    (case x25519 (bytes-new 31) (bytes-new 32) of Err (InvalidX25519KeySize 31) -> True; other -> False)
-      && (case x25519 (bytes-new 32) (bytes-new 33) of Err (InvalidX25519PeerSize 33) -> True; other -> False)
-      && (case x25519-private-key (bytes-new 1) of Err (InvalidX25519KeySize 1) -> True; other -> False)
-      && x25519-error-message LowOrderPeer == "X25519 peer public key has low order"
-  -- | A copy with one byte incremented.
-  flip :: Bytes -> Nat -> Bytes
-  flip b i = let out = bytes-new (bytes-len b) in let c = bytes-copy-range out b 0 0 (bytes-len b) in
-    let v = if i < bytes-len out then nat-rem (bytes-get out i + 1) 256 else 0 in let w = if i < bytes-len out && v < 256 then bytes-set out i v else () in out
-  -- | Key derivation, deterministic signing, verification and rejection of tampered messages and signatures.
-  sign-case :: String -> String -> String -> String -> Bool
-  sign-case seed msg pub sig = case ed25519-private-key (input seed) of
-    Err e -> False
-    Ok key -> hex-encode (ed25519-public-key key) == pub && hex-encode (ed25519-seed key) == seed && hex-encode (ed25519-sign key (input msg)) == sig
-      && ed25519-verify (input pub) (input msg) (input sig)
-      && (bytes-len (input msg) == 0 || not (ed25519-verify (input pub) (flip (input msg) 0) (input sig)))
-      && not (ed25519-verify (input pub) (input msg) (flip (input sig) 5))
-      && not (ed25519-verify (input pub) (input msg) (flip (input sig) 40))
-      && not (ed25519-verify (flip (input pub) 3) (input msg) (input sig))
-  -- | Index of the first failing check, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import crypto/x25519
+import crypto/ed25519
+import text/hex
+-- | Parse recorded bytes.
+input: String -> Bytes
+input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
+-- | One exchange.
+exchange: String -> String -> String -> Bool
+exchange a u o = case x25519 (input a) (input u) of Ok out -> hex-encode out == o; Err e -> False
+-- | Public key derivation through both entry points, and agreement between two keys.
+key-case: String -> String -> Bool
+key-case secret public = case x25519-private-key (input secret) of
+  Err e -> False
+  Ok key -> hex-encode (x25519-public-key key) == public && hex-encode (x25519-private-bytes key) == secret
+    && (case x25519-base (input secret) of Ok out -> hex-encode out == public; Err e -> False)
+-- | Low-order peers are rejected.
+low-order: String -> Bool
+low-order point = case x25519 (input "a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4") (input point) of
+  Err LowOrderPeer -> True
+  other -> False
+-- | The RFC 7748 iteration: (k, u) becomes (X25519(k, u), k).
+iterate: Nat -> Bytes -> Bytes -> String
+iterate n k u = if n == 0 then hex-encode k else case x25519 k u of
+  Ok out -> iterate (n - 1) out k
+  Err e -> ""
+-- | Size errors and messages.
+x25519-errors: Unit -> Bool
+x25519-errors unit =
+  (case x25519 (bytes-new 31) (bytes-new 32) of Err (InvalidX25519KeySize 31) -> True; other -> False)
+    && (case x25519 (bytes-new 32) (bytes-new 33) of Err (InvalidX25519PeerSize 33) -> True; other -> False)
+    && (case x25519-private-key (bytes-new 1) of Err (InvalidX25519KeySize 1) -> True; other -> False)
+    && x25519-error-message LowOrderPeer == "X25519 peer public key has low order"
+-- | A copy with one byte incremented.
+flip: Bytes -> Nat -> Bytes
+flip b i = let out = bytes-new (bytes-len b) in let c = bytes-copy-range out b 0 0 (bytes-len b) in
+  let v = if i < bytes-len out then nat-rem (bytes-get out i + 1) 256 else 0 in let w = if i < bytes-len out && v < 256 then bytes-set out i v else () in out
+-- | Key derivation, deterministic signing, verification and rejection of tampered messages and signatures.
+sign-case: String -> String -> String -> String -> Bool
+sign-case seed msg pub sig = case ed25519-private-key (input seed) of
+  Err e -> False
+  Ok key -> hex-encode (ed25519-public-key key) == pub && hex-encode (ed25519-seed key) == seed && hex-encode (ed25519-sign key (input msg)) == sig
+    && ed25519-verify (input pub) (input msg) (input sig)
+    && (bytes-len (input msg) == 0 || not (ed25519-verify (input pub) (flip (input msg) 0) (input sig)))
+    && not (ed25519-verify (input pub) (input msg) (flip (input sig) 5))
+    && not (ed25519-verify (input pub) (input msg) (flip (input sig) 40))
+    && not (ed25519-verify (flip (input pub) 3) (input msg) (input sig))
+-- | Index of the first failing check, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

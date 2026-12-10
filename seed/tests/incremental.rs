@@ -25,126 +25,115 @@ use std::path::{Path, PathBuf};
 /// The probe project: `Base` holds a type and two functions, `Lib` calls
 /// into `Base` (and keeps one independent declaration), `Main` calls
 /// into `Lib`. Every entry source is `module Main where` (house rule).
-const BASE: &str = r#"module Base where
-  data Count where
-    Mk-Count :: Int -> Count
-  bump-count :: Count -> Count
-  bump-count c = case c of
-    Mk-Count n -> Mk-Count (n + 1)
-  count-value :: Count -> Int
-  count-value c = case c of
-    Mk-Count n -> n
+const BASE: &str = r#"data Count
+  | Mk-Count: Int -> Count
+bump-count: Count -> Count
+bump-count c = case c of
+  Mk-Count n -> Mk-Count (n + 1)
+count-value: Count -> Int
+count-value c = case c of
+  Mk-Count n -> n
 "#;
 
 /// A body-only change: `bump-count`'s equation body only (its
 /// declaration signature and contract facts hold).
-const BASE_BODY_EDIT: &str = r#"module Base where
-  data Count where
-    Mk-Count :: Int -> Count
-  bump-count :: Count -> Count
-  bump-count c = case c of
-    Mk-Count n -> Mk-Count (n + 2)
-  count-value :: Count -> Int
-  count-value c = case c of
-    Mk-Count n -> n
+const BASE_BODY_EDIT: &str = r#"data Count
+  | Mk-Count: Int -> Count
+bump-count: Count -> Count
+bump-count c = case c of
+  Mk-Count n -> Mk-Count (n + 2)
+count-value: Count -> Int
+count-value c = case c of
+  Mk-Count n -> n
 "#;
 
 /// A contract change: `count-value` gains a verified `#[no-alloc]`
 /// fact, which lands in the interface's contract projection.
-const BASE_CONTRACT_EDIT: &str = r#"module Base where
-  data Count where
-    Mk-Count :: Int -> Count
-  bump-count :: Count -> Count
-  bump-count c = case c of
-    Mk-Count n -> Mk-Count (n + 1)
-  #[no-alloc]
-  count-value :: Count -> Int
-  count-value c = case c of
-    Mk-Count n -> n
+const BASE_CONTRACT_EDIT: &str = r#"data Count
+  | Mk-Count: Int -> Count
+bump-count: Count -> Count
+bump-count c = case c of
+  Mk-Count n -> Mk-Count (n + 1)
+#[no-alloc]
+count-value: Count -> Int
+count-value c = case c of
+  Mk-Count n -> n
 "#;
 
 /// A source-position-only edit: comment and blank lines inserted above and
 /// between declarations, so every following position moves while nothing
 /// semantic does. Used to pin the rule that a position is not identity.
-const BASE_POSITION_ONLY_EDIT: &str = r#"module Base where
-  -- a comment
-  --
-  data Count where
-    Mk-Count :: Int -> Count
+const BASE_POSITION_ONLY_EDIT: &str = r#"-- a comment
+--
+data Count
+  | Mk-Count: Int -> Count
 
-  bump-count :: Count -> Count
-  bump-count c = case c of
-    Mk-Count n -> Mk-Count (n + 1)
-  count-value :: Count -> Int
-  count-value c = case c of
-    Mk-Count n -> n
+bump-count: Count -> Count
+bump-count c = case c of
+  Mk-Count n -> Mk-Count (n + 1)
+count-value: Count -> Int
+count-value c = case c of
+  Mk-Count n -> n
 "#;
 
-const LIB: &str = r#"module Lib where
-  import Base
-  total-count :: Count -> Int
-  total-count c = count-value (bump-count c)
-  standalone :: Int -> Int
-  standalone x = x + 1
+const LIB: &str = r#"import Base
+total-count: Count -> Int
+total-count c = count-value (bump-count c)
+standalone: Int -> Int
+standalone x = x + 1
 "#;
 
 /// A signature change at the one declaration nothing calls.
-const LIB_SIG_EDIT: &str = r#"module Lib where
-  import Base
-  total-count :: Count -> Int
-  total-count c = count-value (bump-count c)
-  standalone :: Nat -> Nat
-  standalone x = x
+const LIB_SIG_EDIT: &str = r#"import Base
+total-count: Count -> Int
+total-count c = count-value (bump-count c)
+standalone: Nat -> Nat
+standalone x = x
 "#;
 
-const MAIN: &str = r#"module Main where
-  import Base
-  import Lib
-  show-count :: Count -> Int
-  show-count c = total-count c
-  main :: Int
-  main = if show-count (Mk-Count 41) == 42 then 0 else 1
+const MAIN: &str = r#"import Base
+import Lib
+show-count: Count -> Int
+show-count c = total-count c
+main: Int
+main = if show-count (Mk-Count 41) == 42 then 0 else 1
 "#;
 
 /// The advisory project: a type, an instance with methods, and a main.
-const CLASSY: &str = r#"module Classy where
-  data Ticket where
-    Ticket :: Int -> Ticket
-  ticket-value :: Ticket -> Int
-  ticket-value t = case t of
-    Ticket n -> n
-  bump-ticket :: Ticket -> Ticket
-  bump-ticket t = case t of
-    Ticket n -> Ticket (n + 1)
+const CLASSY: &str = r#"data Ticket
+  | Ticket: Int -> Ticket
+ticket-value: Ticket -> Int
+ticket-value t = case t of
+  Ticket n -> n
+bump-ticket: Ticket -> Ticket
+bump-ticket t = case t of
+  Ticket n -> Ticket (n + 1)
 "#;
 
-const CLASSY_BODY_EDIT: &str = r#"module Classy where
-  data Ticket where
-    Ticket :: Int -> Ticket
-  ticket-value :: Ticket -> Int
-  ticket-value t = case t of
-    Ticket n -> n
-  bump-ticket :: Ticket -> Ticket
-  bump-ticket t = case t of
-    Ticket n -> Ticket (n + 2)
+const CLASSY_BODY_EDIT: &str = r#"data Ticket
+  | Ticket: Int -> Ticket
+ticket-value: Ticket -> Int
+ticket-value t = case t of
+  Ticket n -> n
+bump-ticket: Ticket -> Ticket
+bump-ticket t = case t of
+  Ticket n -> Ticket (n + 2)
 "#;
 
-const USE: &str = r#"module Use where
-  import Classy
-  implicit instance Eq-Ticket :: Eq Ticket where
-    (==) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a == b
-    (/=) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a /= b
+const USE: &str = r#"import Classy
+instance Eq-Ticket: Eq Ticket
+  (==) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a == b
+  (/=) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a /= b
 "#;
 
-const MAIN2: &str = r#"module Main where
-  import Classy
-  import Use
-  main :: Int
-  main = if ticket-value (bump-ticket (Ticket 41)) == 42 then 0 else 1
+const MAIN2: &str = r#"import Classy
+import Use
+main: Int
+main = if ticket-value (bump-ticket (Ticket 41)) == 42 then 0 else 1
 "#;
 
 fn write_project(files: &[(&str, &str)]) -> PathBuf {
@@ -178,14 +167,12 @@ fn open(dir: &Path) -> (Session, cinch::driver::incremental::SessionReport) {
 
 #[test]
 fn effectful_entry_can_open_and_rebuild() {
-    let source = r#"module Main where
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-write)
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    case fs-write (path-from-string "/dev/stdout") (string-to-bytes "Hello, world!\n") of
-      Ok _ -> 0
-      Err error -> 1
+    let source = r#"import data/path (path-from-string)
+import effect/fs (fs-write)
+main: [IO r] Int
+main = case fs-write (path-from-string "/dev/stdout") (string-to-bytes "Hello, world!\n") of
+    Ok _ -> 0
+    Err error -> 1
 "#;
     let dir = write_project(&[("Main.cinch", source)]);
     let (mut session, cold) = open(&dir);
@@ -313,14 +300,14 @@ fn warm_rebuild_touches_nothing_and_reports_kept() {
 fn repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds() {
     let dir = write_project(&[(
         "Main.cinch",
-        "module Main where\n  main :: Int\n  main = 0\n",
+        "main: Int\nmain = 0\n",
     )]);
     let (mut session, _) = open(&dir);
     let file = key(&dir, "Main.cinch");
-    session.set_source(&file, "module Main where\n  main :: Int\n  main = False\n");
+    session.set_source(&file, "main: Int\nmain = False\n");
     assert!(session.rebuild_edits().is_err());
     assert!(session.rebuild_edits().is_err());
-    session.set_source(&file, "module Main where\n  main :: Int\n  main = 1\n");
+    session.set_source(&file, "main: Int\nmain = 1\n");
     let rebuilt = session.rebuild_edits().expect("corrected edit");
     assert!(rebuilt.chain_ok && rebuilt.link.verified, "{rebuilt:?}");
     assert!(!rebuilt.rechecked.is_empty(), "{rebuilt:?}");
@@ -329,9 +316,9 @@ fn repeated_bad_edit_is_refused_and_a_corrected_edit_rebuilds() {
 
 #[test]
 fn adding_and_removing_an_import_refreshes_the_session_graph() {
-    let original = "module Main where\n  main :: Int\n  main = 0\n";
-    let edited = "module Main where\n  import Extra\n  main :: Int\n  main = answer\n";
-    let extra = "module Extra where\n  answer :: Int\n  answer = 7\n";
+    let original = "main: Int\nmain = 0\n";
+    let edited = "import Extra\nmain: Int\nmain = answer\n";
+    let extra = "answer: Int\nanswer = 7\n";
     let dir = write_project(&[("Main.cinch", original)]);
     let (mut session, _) = open(&dir);
     let extra_id = item_id(ItemKind::Module, "Extra", "");
@@ -818,39 +805,36 @@ fn a_single_query_is_answered_on_demand() {
     assert!(!body.is_empty(), "the body is answered");
 }
 
-const NEEDS_EQ: &str = r#"module Needs where
-  data Ticket where
-    Ticket :: Int -> Ticket
-  implicit instance Eq-Ticket :: Eq Ticket where
-    (==) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a == b
-    (/=) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a /= b
-  same :: Ticket -> Ticket -> Bool
-  same x y = x == y
+const NEEDS_EQ: &str = r#"data Ticket
+  | Ticket: Int -> Ticket
+instance Eq-Ticket: Eq Ticket
+  (==) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a == b
+  (/=) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a /= b
+same: Ticket -> Ticket -> Bool
+same x y = x == y
 "#;
 
 /// The same module with the instance's method bodies changed: the bucket
 /// answer holds (the same instance serves head `Ticket`) but the
 /// instance's contract moves, so the searcher re-runs its search.
-const NEEDS_EQ_EDITED: &str = r#"module Needs where
-  data Ticket where
-    Ticket :: Int -> Ticket
-  implicit instance Eq-Ticket :: Eq Ticket where
-    (==) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a == b
-    (/=) x y = case x of
-      Ticket a -> case y of
-        Ticket b -> a /= b
-  same :: Ticket -> Ticket -> Bool
-  same x y = y == x
+const NEEDS_EQ_EDITED: &str = r#"data Ticket
+  | Ticket: Int -> Ticket
+instance Eq-Ticket: Eq Ticket
+  (==) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a == b
+  (/=) x y = case x of
+    Ticket a -> case y of
+      Ticket b -> a /= b
+same: Ticket -> Ticket -> Bool
+same x y = y == x
 "#;
 
-const NEEDS_MAIN: &str = r#"module Main where
-  import Needs
-  main :: Int
-  main = if same (Ticket 1) (Ticket 1) then 0 else 1
+const NEEDS_MAIN: &str = r#"import Needs
+main: Int
+main = if same (Ticket 1) (Ticket 1) then 0 else 1
 "#;

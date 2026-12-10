@@ -62,8 +62,8 @@ fn attempt(directory: &Path, label: &str) -> PathBuf {
 fn producer() -> (ProjectEvidence, Vec<Iface>) {
     let public = include_str!("../prelude/effect/concurrent/mvar.cinch");
     let owner = public.replace(
-        "module Effect.Concurrent.MVar where",
-        "module MVarOwner where",
+        "",
+        "",
     );
     assert_ne!(owner, public);
     let mut declarations = Vec::new();
@@ -87,7 +87,7 @@ fn producer() -> (ProjectEvidence, Vec<Iface>) {
         }
     }
     assert_eq!(declarations.len(), 14);
-    let kernel = format!("-- | Export the genuine kernel contracts for source-absent authority checks.\nmodule KernelMVar where\n  import Data.Option\n  export {}\n{}",
+    let kernel = format!("-- | Export the genuine kernel contracts for source-absent authority checks.\n  import data/option\n  export {}\n{}",
         names.join(", "), declarations.concat());
     let source = format!(
         "{owner}\n\n{kernel}\n\n{}",
@@ -215,7 +215,7 @@ fn mvar_rows_preserve_kernel_and_public_capability_contracts() {
             assert!(
                 checked.scheme.contains("Io r")
                     && checked.scheme.contains("Cancel r")
-                    && checked.scheme.contains("r :: Region"),
+                    && checked.scheme.contains("r: Region"),
                 "{}",
                 checked.scheme
             );
@@ -276,7 +276,7 @@ fn private_usage_fields_keep_reserved_kernel_and_scalar_identity() {
         ("U128", "", "U128"),
         ("Char", "", "Char"),
     ] {
-        let source = format!("-- | A source declaration cannot acquire a compiler-owned field identity.\nmodule Main where\n  -- | This mutable payload must never be classified as a kernel cell or raw scalar.\n  data {head} {parameters} where\n    -- | Refuse the declaration before any private field proof can be exported.\n    Counterfeit :: Bytes -> {result}\n  -- | No intrinsic or task executes in a source-identity refusal.\n  main :: Int\n  main = 0\n");
+        let source = format!("-- | A source declaration cannot acquire a compiler-owned field identity.\n-- | This mutable payload must never be classified as a kernel cell or raw scalar.\ndata {head} {parameters}\n  -- | Refuse the declaration before any private field proof can be exported.\n  | Counterfeit: Bytes -> {result}\n-- | No intrinsic or task executes in a source-identity refusal.\nmain: Int\nmain = 0\n");
         let directory = ProjectEvidence(common::project(
             "usage_reserved_identity",
             &[("Main.cinch", &source)],
@@ -404,7 +404,7 @@ fn consumer(
     imports: &str,
     declaration: &str,
 ) -> (i32, String) {
-    let source = format!("-- | Consume only checked interfaces after the producer source is removed.\nmodule Main where\n  {imports}\n  -- | Exercise one exact effect, owner or capability boundary.\n  {declaration}\n  -- | Interface testing executes no synchronization operation.\n  main :: Int\n  main = 0\n");
+    let source = format!("-- | Consume only checked interfaces after the producer source is removed.\n{imports}\n-- | Exercise one exact effect, owner or capability boundary.\n{declaration}\n-- | Interface testing executes no synchronization operation.\nmain: Int\nmain = 0\n");
     let evidence = attempt(directory, "source-absent");
     std::fs::write(evidence.join("consumer.source"), &source).unwrap();
     std::fs::copy(
@@ -526,11 +526,11 @@ fn source_absent_mvar_operations_keep_complete_effects() {
         ),
     ] {
         let prefix = if name.ends_with("-or-cancel") {
-            "forall (r :: Region). using (io :: Io r) => "
+            "forall (r: Region). "
         } else {
             ""
         };
-        let declaration = format!("probe :: {prefix}{domain} ->{{{effects}}} {result}\n  probe value = Cells.{name} {application}");
+        let declaration = format!("probe: {prefix}{domain} -> [{effects}] {result}\n  probe value = Cells.{name} {application}");
         let (status, report) = consumer(
             &directory,
             &executable,
@@ -540,11 +540,11 @@ fn source_absent_mvar_operations_keep_complete_effects() {
         assert_eq!(status, 0, "{name}: {report}");
     }
     for declaration in [
-        "bad :: Cells.MVar Nat -> Nat\n  bad value = Cells.mvar-read value",
-        "bad :: forall (r :: Region) (s :: Region). using (io :: Io r) => Cells.MVar Nat ->{MVar, Cancel s, Diverge} Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "bad :: Cells.MVar Nat ->{MVar, Cancel r, Diverge} Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "bad :: forall (r :: Type). using (io :: Io r) => Cells.MVar Nat ->{MVar, Cancel r, Diverge} Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
-        "data MVar a where\n    -- | A local constructor cannot manufacture the imported nominal identity.\n    Fake :: a -> MVar a\n  -- | Same spelling is not defining-owner authority.\n  bad :: MVar Nat ->{MVar, Diverge} Nat\n  bad value = Cells.mvar-take value",
+        "bad: Cells.MVar Nat -> Nat\n  bad value = Cells.mvar-read value",
+        "#[diverges]\nbad: forall (r: Region) (s: Region). Cells.MVar Nat -> [MVar, Cancel s] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
+        "#[diverges]\nbad: Cells.MVar Nat -> [MVar, Cancel r] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
+        "#[diverges]\nbad: forall (r: Type). Cells.MVar Nat -> [MVar, Cancel r] Option Nat\n  bad value = Cells.mvar-read-or-cancel value",
+        "data MVar a\n    -- | A local constructor cannot manufacture the imported nominal identity.\n    | Fake: a -> MVar a\n  -- | Same spelling is not defining-owner authority.\n  #[diverges]\n  bad: MVar Nat -> [MVar] Nat\n  bad value = Cells.mvar-take value",
     ] {
         let (status, report) = consumer(&directory, &executable, "import MVarFacade as Cells", declaration);
         assert_eq!(status, 4, "wrong effect/role/owner/capability: {report}");
@@ -553,7 +553,7 @@ fn source_absent_mvar_operations_keep_complete_effects() {
         &directory,
         &executable,
         "import UserMVar",
-        "bad :: Unit ->{MVar} Unit\n  bad value = signal value",
+        "bad: [MVar] Unit\n  bad = signal",
     );
     assert_eq!(
         status, 4,
@@ -627,8 +627,8 @@ fn source_absent_mvar_intrinsics_reject_contradictory_authority() {
                     .find(|row| row.name == "cell-new")
                     .unwrap();
                 let checked = value.resolved.as_mut().unwrap();
-                assert!(checked.scheme.contains("a :: Type"));
-                checked.scheme = checked.scheme.replace("a :: Type", "a :: Region");
+                assert!(checked.scheme.contains("a: Type"));
+                checked.scheme = checked.scheme.replace("a: Type", "a: Region");
             }
             "missing-blocking-effect" => {
                 let value = owner
@@ -649,9 +649,9 @@ fn source_absent_mvar_intrinsics_reject_contradictory_authority() {
         rehash(&mut changed);
         manifest(&directory, &changed);
         let probe = if fault == "missing-blocking-effect" {
-            "probe :: MVarCell Nat ->{MVar, Diverge} Nat\n  probe value = cell-take value"
+            "#[diverges]\nprobe: MVarCell Nat -> [MVar] Nat\n  probe value = cell-take value"
         } else {
-            "probe :: Nat ->{MVar} MVarCell Nat\n  probe value = cell-new value"
+            "probe: Nat -> [MVar] MVarCell Nat\n  probe value = cell-new value"
         };
         let (status, report) = consumer(&directory, &executable, "import KernelMVar", probe);
         assert!(
@@ -667,15 +667,14 @@ fn source_absent_mvar_intrinsics_reject_contradictory_authority() {
 #[test]
 fn ordinary_user_mvar_effect_cannot_authorize_kernel_intrinsics() {
     let source = r#"-- | An ordinary effect cannot replace the kernel operation's actual checked row.
-module Main where
-  effect MVar where
-    -- | This signal has a declaration-owned identity.
-    signal :: Unit ->{MVar} Unit
-  -- | The runtime intrinsic requires its own kernel effect identity.
-  foreign import ccall "cinch.runtime.mvarNew" false-new :: forall a. a ->{MVar} MVarCell a
-  -- | No runtime call is executed by the refusal control.
-  main :: Int
-  main = 0
+effect MVar
+  -- | This signal has a declaration-owned identity.
+  signal: [MVar] Unit
+-- | The runtime intrinsic requires its own kernel effect identity.
+foreign import ccall "cinch.runtime.mvarNew" false-new: forall a. a -> [MVar] MVarCell a
+-- | No runtime call is executed by the refusal control.
+main: Int
+main = 0
 "#;
     let directory = ProjectEvidence(common::project(
         "mvar_owned_effect_refusal",
@@ -711,7 +710,7 @@ fn source_absent_mvar_handles_do_not_invent_payload_sharing() {
         } else {
             format!("{read} cell")
         };
-        let declaration = format!("work :: forall r. using (io :: Io r) => {carrier} {payload} ->{{Async r, Cancel r, Diverge, MVar}} Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok ({observe}))\n    second <- spawn scope (\\() -> Ok ({observe}))\n    joinAllOrCancel scope first second");
+        let declaration = format!("#[diverges]\nwork: forall r. {carrier} {payload} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok ({observe}))\n    second <- spawn scope (\\() -> Ok ({observe}))\n    joinAllOrCancel scope first second");
         let (status, report) = consumer(
             &directory,
             &executable,
@@ -740,7 +739,7 @@ fn source_absent_mvar_handles_do_not_invent_payload_sharing() {
         ),
         ("owned Bytes", "Bytes", "bytes-len cell == 0", 0),
     ] {
-        let declaration = format!("work :: forall (r :: Region). using (io :: Io r) => {domain} %1 ->{{Async r, Cancel r, Diverge, MVar}} Result LoadError Bool\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok ({observation}))\n    joinAllOrCancel scope task");
+        let declaration = format!("#[diverges]\nwork: forall (r: Region). {domain} %1 -> [Async r, Cancel r, MVar] Result LoadError Bool\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok ({observation}))\n    joinAllOrCancel scope task");
         let (status, report) = consumer(
             &directory,
             &executable,
@@ -783,7 +782,7 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
     for owner in ["MVarOwner", "MVarFacade"] {
         for (payload, required) in [("Nat", 0), ("Bytes", 4)] {
             for usage in ["->", "%1 ->"] {
-                let declarations = format!("-- | Observe a strict handle without importing any cell operation.\n  observe :: forall a. a -> Nat\n  observe value = 1\n  -- | The exact nominal header must suffice for both shared and one-shot task captures.\n  work :: forall (r :: Region). using (io :: Io r) => Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
+                let declarations = format!("-- | Observe a strict handle without importing any cell operation.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | The exact nominal header must suffice for both shared and one-shot task captures.\n  work: forall (r: Region). Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
                 let (status, report) = consumer(
                     &directory,
                     &executable,
@@ -804,7 +803,7 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
         &directory,
         &executable,
         "import MVarFacade as Cells",
-        "forge :: MVarCell Nat -> Cells.MVar Nat\n  forge cell = Cells.MkMVar cell",
+        "forge: MVarCell Nat -> Cells.MVar Nat\n  forge cell = Cells.MkMVar cell",
     );
     assert_ne!(
         status, 0,
@@ -814,13 +813,13 @@ fn source_absent_mvar_header_proofs_do_not_depend_on_method_imports() {
         assert_eq!(status, required, "header-only {label}: {report}");
     }
     let (status, report) = consumer(&directory, &executable, "import HiddenUsage (Handle)",
-        "-- | Check every private alternative, including the one not storing the apparent Nat payload.\n  observe :: forall a. a -> Nat\n  observe value = 1\n  work :: forall (r :: Region). using (io :: Io r) => Handle Nat ->{Async r, Cancel r, Diverge} Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe value))\n    joinAllOrCancel scope task");
+        "-- | Check every private alternative, including the one not storing the apparent Nat payload.\n  observe: forall a. a -> Nat\n  observe value = 1\n  #[diverges]\n  work: forall (r: Region). Handle Nat -> [Async r, Cancel r] Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe value))\n    joinAllOrCancel scope task");
     assert_eq!(
         status, 4,
         "a private Bytes alternative must participate in the complete proof: {report}"
     );
     let (status, report) = consumer(&directory, &executable, "import HiddenUsage (RegionHandle)",
-        "-- | Reconstruct exact header roles and private borrow-field scope without creating a source constructor.\n  keep :: forall (r :: Region) a. RegionHandle r a -> RegionHandle r a\n  keep value = value");
+        "-- | Reconstruct exact header roles and private borrow-field scope without creating a source constructor.\n  keep: forall (r: Region) a. RegionHandle r a -> RegionHandle r a\n  keep value = value");
     assert_eq!(
         status, 0,
         "explicit Region field proof must retain its owner and bound carrier roles: {report}"
@@ -874,7 +873,7 @@ fn source_absent_private_usage_proofs_reject_unsupported_carriers_and_results() 
     let (source, interfaces) = producer();
     let (directory, executable) = native_checker();
     std::fs::remove_file(source.join("Producer.cinch")).unwrap();
-    let declaration = "-- | The actual importer must validate the proof before any task can use it.\n  observe :: forall a. a -> Nat\n  observe value = 1\n  work :: forall (r :: Region). using (io :: Io r) => Cell Nat ->{Async r, Cancel r, Diverge} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task";
+    let declaration = "-- | The actual importer must validate the proof before any task can use it.\n  observe: forall a. a -> Nat\n  observe value = 1\n  #[diverges]\n  work: forall (r: Region). Cell Nat -> [Async r, Cancel r] Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task";
     let mut outcomes = Vec::new();
     for fault in [
         "callback",
@@ -958,7 +957,7 @@ fn source_absent_private_usage_headers_reject_contradictory_defining_authority()
         rehash(&mut changed);
         manifest(&directory, &changed);
         let (status, report) = consumer(&directory, &executable, "import MVarFacade (MVar as Cell)",
-            "-- | Header admission must fail even without executing or importing a cell operation.\n  identity :: Cell Nat -> Cell Nat\n  identity value = value");
+            "-- | Header admission must fail even without executing or importing a cell operation.\n  identity: Cell Nat -> Cell Nat\n  identity value = value");
         outcomes.push((fault, status, report));
     }
     for (fault, status, report) in outcomes {
@@ -981,7 +980,7 @@ fn source_known_mvar_sharing_uses_real_private_fields() {
         } else {
             "mvar-read cell"
         };
-        let source = format!("-- | Source-known private fields preserve the shared handle's actual payload rule.\nmodule Use where\n  import MVarOwner\n  -- | Sharing a handle always requires its stored type to be shareable.\n  work :: forall r. using (io :: Io r) => MVar {payload} ->{{Async r, Cancel r, Diverge, MVar}} Result LoadError (Nat, Nat)\n  work cell = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok ({observe}))\n    second <- spawn scope (\\() -> Ok ({observe}))\n    joinAllOrCancel scope first second\n");
+        let source = format!("-- | Source-known private fields preserve the shared handle's actual payload rule.\nimport MVarOwner\n-- | Sharing a handle always requires its stored type to be shareable.\n#[diverges]\nwork: forall r. MVar {payload} -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat)\nwork cell = withScope $ \\scope -> do\n  first <- spawn scope (\\() -> Ok ({observe}))\n  second <- spawn scope (\\() -> Ok ({observe}))\n  joinAllOrCancel scope first second\n");
         let evidence = attempt(&directory, payload);
         std::fs::write(evidence.join("Use.source"), &source).unwrap();
         std::fs::write(directory.join("Use.cinch"), source).unwrap();
@@ -1021,18 +1020,17 @@ fn ordinary_kernel_spelling_effects_keep_their_own_handlers_and_forward_headers(
     ] {
         let source = format!(
             r#"-- | Keep ordinary operation dispatch independent from a kernel label's spelling.
-module Main where
-  -- | Header reservation must select the same declaration identity before its body is collected.
-  before :: Unit ->{{{name}}} Int
-  -- | A source effect remains legal even when a kernel label has the same spelling.
-  effect {name} where
-    -- | Return one value through this declaration's handler.
-    signal :: Unit ->{{{name}}} Int
-  -- | Check the forward signature's actual operation row.
-  before unit = signal unit
-  -- | Handle the ordinary effect without granting access to any kernel operation.
-  main :: Int
-  main = handle signal () with (handler {name} where {{ return value -> value; signal _ resume k -> k 42 }})
+-- | Header reservation must select the same declaration identity before its body is collected.
+before: [{name}] Int
+-- | A source effect remains legal even when a kernel label has the same spelling.
+effect {name}
+  -- | Return one value through this declaration's handler.
+  signal: [{name}] Int
+-- | Check the forward signature's actual operation row.
+before = signal
+-- | Handle the ordinary effect without granting access to any kernel operation.
+main: Int
+main = handle signal () with (handler {name} where {{ return value -> value; signal _ resume k -> k 42 }})
 "#
         );
         let directory = ProjectEvidence(common::project(
@@ -1110,16 +1108,17 @@ module Main where
 #[test]
 fn ordinary_diverge_effect_cannot_authorize_blocking_mvar_intrinsics() {
     let source = r#"-- | Keep an ordinary termination-spelling effect distinct from actual divergence.
-module Main where
-  -- | This declaration supplies only its own operation table.
-  effect Diverge where
-    -- | Yield to a local handler without authorizing kernel blocking.
-    signal :: Unit ->{Diverge} Unit
-  -- | The real primitive needs canonical MVar and Diverge, not this declaration's row.
-  foreign import ccall "cinch.runtime.mvarRead" false-read :: forall a. MVarCell a ->{MVar, Diverge} a
-  -- | Never execute the invalid declaration.
-  main :: Int
-  main = 0
+-- | This declaration supplies only its own operation table.
+effect Diverge
+  -- | Yield to a local handler without authorizing kernel blocking.
+  #[diverges]
+  signal: Unit
+-- | The real primitive needs canonical MVar and Diverge, not this declaration's row.
+#[diverges]
+foreign import ccall "cinch.runtime.mvarRead" false-read: forall a. MVarCell a -> [MVar] a
+-- | Never execute the invalid declaration.
+main: Int
+main = 0
 "#;
     let directory = ProjectEvidence(common::project(
         "declared_diverge_intrinsic",
@@ -1139,24 +1138,24 @@ module Main where
 #[test]
 fn ordinary_mvar_handler_cannot_hide_a_real_kernel_operation() {
     let source = r#"-- | Declare the genuine primitive in a module with no ordinary MVar effect.
-module Kernel where
+module Kernel
   export make-cell
   -- | Only the canonical row authorizes this actual compiler intrinsic.
-  foreign import ccall "cinch.runtime.mvarNew" new-cell :: forall a. a ->{MVar} MVarCell a
+  foreign import ccall "cinch.runtime.mvarNew" new-cell: forall a. a -> [MVar] MVarCell a
   -- | Allocate through a checked helper rather than a local operation table.
-  make-cell :: I64 ->{MVar} MVarCell I64
+  make-cell: I64 -> [MVar] MVarCell I64
   make-cell value = new-cell value
 
 -- | An ordinary handler cannot remove a kernel effect by sharing its display name.
-module Main where
+module main
   import Kernel
   -- | Keep this legal source effect separate from the kernel effect.
-  effect MVar where
+  effect MVar
     -- | A handler can intercept this operation only.
-    signal :: Unit ->{MVar} Int
+    signal: [MVar] Int
   -- | A pure result must still refuse the unhandled kernel mutation.
-  main :: Int
-  main = handle (let cell = make-cell (0 :: I64) in 0) with (handler MVar where { return value -> value; signal _ resume k -> k 7 })
+  main: Int
+  main = handle (let cell = make-cell (0: I64) in 0) with (handler MVar where { return value -> value; signal _ resume k -> k 7 })
 "#;
     let directory = ProjectEvidence(common::project(
         "declared_mvar_handler_refusal",
@@ -1176,28 +1175,28 @@ module Main where
 #[test]
 fn qualified_ordinary_mvar_handlers_keep_their_defining_owner() {
     let source = r#"-- | Define one independently handleable ordinary operation table.
-module Left where
+module Left
   export MVar, left-signal
   -- | This label belongs to Left, not the runtime kernel.
-  effect MVar where
+  effect MVar
     -- | Return a left-owned value.
-    left-signal :: Unit ->{MVar} Int
+    left-signal: [MVar] Int
 
 -- | Define a second table with the same surface spelling.
-module Right where
+module Right
   export MVar, right-signal
   -- | This label remains distinct from Left and the kernel.
-  effect MVar where
+  effect MVar
     -- | Return a right-owned value.
-    right-signal :: Unit ->{MVar} Int
+    right-signal: [MVar] Int
 
 -- | Select an actual declaration through an ordinary qualified import.
-module Main where
+module main
   import Left (MVar as LeftMVar, left-signal)
   import Right (MVar as RightMVar, right-signal)
   -- | The matching handler can discharge only the left-owned operation.
-  main :: Int
-  main = handle Left.left-signal () with (handler Left.LeftMVar where { return value -> value; left-signal _ resume k -> k 43 })
+  main: Int
+  main = handle left/left-signal () with (handler left/LeftMVar where { return value -> value; left-signal _ resume k -> k 43 })
 "#;
     for (label, body, accepted) in [
         ("matching", source.to_string(), true),
@@ -1243,13 +1242,13 @@ fn source_absent_unresolved_mvar_rows_do_not_invent_portable_authority() {
     for (label, spelling, declaration) in [
         (
             "legacy-explicit",
-            "(Unit ->{MVar} Unit)",
-            "probe :: Unit ->{MVar} Unit\n  probe value = signal value",
+            "( [MVar] Unit)",
+            "probe: [MVar] Unit\n  probe = signal",
         ),
         (
             "latent-callback",
-            "((Unit ->{MVar} Unit) -> Unit)",
-            "probe :: (Unit ->{MVar} Unit) -> Unit\n  probe step = signal step",
+            "(( [MVar] Unit) -> Unit)",
+            "probe: ( [MVar] Unit) -> Unit\n  probe step = signal step",
         ),
     ] {
         let mut changed = interfaces.clone();
@@ -1290,7 +1289,7 @@ fn source_absent_unresolved_mvar_rows_do_not_invent_portable_authority() {
         &directory,
         &executable,
         "import MVarRows",
-        "probe :: Unit -> Unit\n  probe value = pure-unit value",
+        "probe: Unit -> Unit\n  probe value = pure-unit value",
     );
     observations.push(("legacy-pure", 0, status, report));
     for (label, expected, status, report) in observations {
@@ -1345,7 +1344,7 @@ fn source_absent_legacy_private_fields_remain_conservative() {
             for payload in ["Nat", "Bytes"] {
                 for usage in ["->", "%1 ->"] {
                     let required = if has_proof && payload == "Nat" { 0 } else { 4 };
-                    let declarations = format!("-- | Observe a strict handle without importing methods or its private constructor.\n  observe :: forall a. a -> Nat\n  observe value = 1\n  -- | A linear handle does not imply exclusive access to the cell's stored buffer.\n  work :: forall (r :: Region). using (io :: Io r) => Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
+                    let declarations = format!("-- | Observe a strict handle without importing methods or its private constructor.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | A linear handle does not imply exclusive access to the cell's stored buffer.\n  work: forall (r: Region). Cell {payload} {usage}{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work cell = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (observe cell))\n    joinAllOrCancel scope task");
                     let (status, report) = consumer(&directory, &executable,
                         &format!("import {owner} (MVar as Cell)"), &declarations);
                     outcomes.push((format!("{label}/header/{owner}/{payload}/{usage}"), required, status, report));
@@ -1355,13 +1354,13 @@ fn source_absent_legacy_private_fields_remain_conservative() {
         // A result-only nominal mention must recover abstract CoreData rather than reach the unknown-type fallback.
         for payload in ["Nat", "Bytes"] {
             let required = if has_proof && payload == "Nat" { 0 } else { 4 };
-            let declarations = format!("-- | Keep the public wrapper type out of the client's source scope.\n  observe :: forall a. a -> Nat\n  observe value = 1\n  -- | Derive the handle from a checked imported result and still enforce its actual stored payload.\n  work :: forall (r :: Region). using (io :: Io r) => {payload} %1 ->{{Async r, Cancel r, Diverge, MVar}} Result LoadError Nat\n  work input = do\n    cell <- allocate input\n    withScope $ \\scope -> do\n      task <- spawn scope (\\() -> Ok (observe cell))\n      joinAllOrCancel scope task");
+            let declarations = format!("-- | Keep the public wrapper type out of the client's source scope.\n  observe: forall a. a -> Nat\n  observe value = 1\n  -- | Derive the handle from a checked imported result and still enforce its actual stored payload.\n  #[diverges]\n  work: forall (r: Region). {payload} %1 -> [Async r, Cancel r, MVar] Result LoadError Nat\n  work input = do\n    cell <- allocate input\n    withScope $ \\scope -> do\n      task <- spawn scope (\\() -> Ok (observe cell))\n      joinAllOrCancel scope task");
             let (status, report) = consumer(&directory, &executable,
                 "import MVarFacade (mvar-new as allocate)", &declarations);
             outcomes.push((format!("{label}/result-only/{payload}"), required, status, report));
         }
         let (status, report) = consumer(&directory, &executable, "",
-            "-- | Ordinary owned Bytes transfer remains distinct from moving one alias to a shared cell.\n  work :: forall (r :: Region). using (io :: Io r) => Bytes %1 ->{Async r, Cancel r, Diverge} Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (bytes-len value))\n    joinAllOrCancel scope task");
+            "-- | Ordinary owned Bytes transfer remains distinct from moving one alias to a shared cell.\n  #[diverges]\n  work: forall (r: Region). Bytes %1 -> [Async r, Cancel r] Result LoadError Nat\n  work value = withScope $ \\scope -> do\n    task <- spawn scope (\\() -> Ok (bytes-len value))\n    joinAllOrCancel scope task");
         outcomes.push((format!("{label}/owned-Bytes"), 0, status, report));
     }
     // Preserve every independent import and verdict before asserting either availability or refusal.

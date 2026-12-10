@@ -20,40 +20,39 @@ use std::process::{Command, Output};
 /// A fresh 1000-cell list rebuilt 40 times: every round copies the whole
 /// list, so every round hands 1000 dying cells to 1000 new constructors.
 const REBUILD: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.wrappingSubI64" sub64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
 
-  build :: I64 -> List I64 -> List I64
-  build n acc = case eq64 n 0 of
-    True -> acc
-    False -> build (sub64 n 1) (Cons n acc)
+build: I64 -> List I64 -> List I64
+build n acc = case eq64 n 0 of
+  True -> acc
+  False -> build (sub64 n 1) (Cons n acc)
 
-  bump :: I64 -> I64
-  bump x = add64 x 1
+bump: I64 -> I64
+bump x = add64 x 1
 
-  step :: List I64 -> List I64
-  step xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons (bump h) (step t)
+step: List I64 -> List I64
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons (bump h) (step t)
 
-  again :: I64 -> List I64 -> List I64
-  again k xs = case eq64 k 0 of
-    True -> xs
-    False -> again (sub64 k 1) (step xs)
+again: I64 -> List I64 -> List I64
+again k xs = case eq64 k 0 of
+  True -> xs
+  False -> again (sub64 k 1) (step xs)
 
-  count :: List I64 -> I64 -> I64
-  count xs k = case xs of
-    Nil -> k
-    Cons h t -> count t (add64 k 1)
+count: List I64 -> I64 -> I64
+count xs k = case xs of
+  Nil -> k
+  Cons h t -> count t (add64 k 1)
 
-  main :: Unit -> Int
-  main u = case eq64 (count (again 40 (build 1000 Nil)) 0) 1000 of
-    True -> 0
-    False -> 1
+main: Unit -> Int
+main u = case eq64 (count (again 40 (build 1000 Nil)) 0) 1000 of
+  True -> 0
+  False -> 1
 "#;
 
 fn stats(exe: &Path) -> (u64, u64, u64) {
@@ -134,32 +133,31 @@ fn a_reuse_of_the_arms_own_binders_skips_its_stores() {
 /// A copy that keeps its head: the second field is rebuilt, the first is
 /// handed back unchanged, which is the store a self-set skips.
 const SELF_SET: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.wrappingSubI64" sub64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
 
-  build :: I64 -> List I64 -> List I64
-  build n acc = case eq64 n 0 of
-    True -> acc
-    False -> build (sub64 n 1) (Cons n acc)
+build: I64 -> List I64 -> List I64
+build n acc = case eq64 n 0 of
+  True -> acc
+  False -> build (sub64 n 1) (Cons n acc)
 
-  step :: List I64 -> List I64
-  step xs = case xs of
-    Nil -> Nil
-    Cons h t -> Cons h (step t)
+step: List I64 -> List I64
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> Cons h (step t)
 
-  count :: List I64 -> I64 -> I64
-  count xs k = case xs of
-    Nil -> k
-    Cons h t -> count t (add64 k 1)
+count: List I64 -> I64 -> I64
+count xs k = case xs of
+  Nil -> k
+  Cons h t -> count t (add64 k 1)
 
-  main :: Unit -> Int
-  main u = case eq64 (count (step (build 1000 Nil)) 0) 1000 of
-    True -> 0
-    False -> 1
+main: Unit -> Int
+main u = case eq64 (count (step (build 1000 Nil)) 0) 1000 of
+  True -> 0
+  False -> 1
 "#;
 
 /// Coalescing moves a value's dups to its first use in a run and its drops
@@ -201,28 +199,27 @@ fn coalescing_puts_a_values_counts_at_its_uses() {
 /// data type) and the relaxed pass takes it, which is Lean's
 /// `relaxedReuse` (`ResetReuse.lean`, `mayReuse`).
 const CROSS: &str = r#"
-module Main where
-  import Data.Nat
+import data/nat
 
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
 
-  -- Two one-constructor types of one payload word each, so a dying `A` can
-  -- hold the cell a fresh `B` is built in.
-  data A where
-    MkA :: I64 -> A
-  data B where
-    MkB :: I64 -> B
+-- Two one-constructor types of one payload word each, so a dying `A` can
+-- hold the cell a fresh `B` is built in.
+data A
+  | MkA: I64 -> A
+data B
+  | MkB: I64 -> B
 
-  swap :: A -> B
-  swap a = case a of
-    MkA n -> MkB (add64 n 1)
+swap: A -> B
+swap a = case a of
+  MkA n -> MkB (add64 n 1)
 
-  main :: Unit -> Int
-  main u = case swap (MkA 41) of
-    MkB n -> case eq64 n 42 of
-      True -> 0
-      False -> 1
+main: Unit -> Int
+main u = case swap (MkA 41) of
+  MkB n -> case eq64 n 42 of
+    True -> 0
+    False -> 1
 "#;
 
 /// The crossing pair is a `reuse`, the program it lands in computes the

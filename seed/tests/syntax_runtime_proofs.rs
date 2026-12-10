@@ -48,9 +48,9 @@ fn proof_lets_cannot_retarget_evidence_to_another_runtime_value() {
 #[test]
 fn erased_proof_lets_refuse_effects_even_when_the_caller_permits_them() {
     let source = surrounded("pulse 0")
-        .replace("  stage family :: Declarations", "  foreign import ccall \"cinch_proof_effect\" pulse :: I64 ->{Foreign Probe} I64\n  stage family :: Declarations")
-        .replace("Nat -> Nat -> Option Refined", "Nat -> Nat ->{Foreign Probe} Option Refined")
-        .replace("  main :: Int\n", "  main :: Unit ->{Foreign Probe} Int\n")
+        .replace("  stage family :: Declarations", "  foreign import ccall \"cinch_proof_effect\" pulse: I64 -> [Foreign Probe] I64\n  stage family: Declarations")
+        .replace("Nat -> Nat -> Option Refined", "Nat -> Nat -> [Foreign Probe] Option Refined")
+        .replace("  main: Int\n", "  main: [Foreign Probe] Int\n")
         .replace("  main =", "  main unit =");
     refuses(&source, "an erased proof let must be pure");
 }
@@ -71,11 +71,10 @@ fn erased_proof_lets_cannot_launder_a_linear_runtime_use() {
 
 #[test]
 fn proof_local_scopes_keep_termination_and_ghost_boundaries() {
-    refuses(r#"module Main where
-  proof cycle :: (value :: Nat) -> Eq value 0
-  proof cycle value = let alias = cycle value in alias
-  main :: Int
-  main = 42
+    refuses(r#"proof cycle: (value: Nat) -> Eq value 0
+cycle value = let alias = cycle value in alias
+main: Int
+main = 42
 "#, "must terminate");
     let source = captured().replace("  stage family :: Declarations", "  proof known :: Eq 3 3\n  proof known = refl\n  stage family :: Declarations")
         .replace("Some (Refined value (hide!((witness), witness)))",
@@ -93,97 +92,91 @@ fn recursive_proof_locals_keep_existing_evidence_and_reject_eager_cycles() {
 fn proposition_results_require_termination_without_a_proof_modifier() {
     // This used to check, build, and return 42: `cycle 9` was erased,
     // manufacturing a member of the false refinement Zero at runtime.
-    refuses(r#"module Main where
-  cycle :: (value :: Nat) -> Eq value 0
-  cycle value = cycle value
-  type Zero = refine (value :: Nat) with Eq value 0
-  make :: Nat -> Zero
-  make value = Zero value (cycle value)
-  main :: Int
-  main = if unrefine (make 9) == 9 then 42 else 0
+    refuses(r#"cycle: (value: Nat) -> Eq value 0
+cycle value = cycle value
+type Zero = { value: Nat | Eq value 0 }
+make: Nat -> Zero
+make value = Zero value (cycle value)
+main: Int
+main = if unrefine (make 9) == 9 then 42 else 0
 "#, "must terminate");
-    refuses(r#"module Main where
-  first :: (value :: Nat) -> Eq value 0
-  first value = second value
-  second :: (value :: Nat) -> Eq value 0
-  second value = first value
-  main :: Int
-  main = 42
+    refuses(r#"first: (value: Nat) -> Eq value 0
+first value = second value
+second: (value: Nat) -> Eq value 0
+second value = first value
+main: Int
+main = 42
 "#, "mutually recursive");
-    run(r#"module Main where
-  identity :: (value :: Nat) -> Eq value value
-  identity value = refl
-  type Same = refine (value :: Nat) with Eq value value
-  make :: Nat -> Same
-  make value = Same value (identity value)
-  main :: Int
-  main = if unrefine (make 9) == 9 then 42 else 0
+    run(r#"identity: (value: Nat) -> Eq value value
+identity value = refl
+type Same = { value: Nat | Eq value value }
+make: Nat -> Same
+make value = Same value (identity value)
+main: Int
+main = if unrefine (make 9) == 9 then 42 else 0
 "#);
 }
 
 #[test]
 fn proof_admission_rejects_computational_bottom_and_stage_only_evidence() {
-    refuses(r#"module Main where
-  stage known :: Eq 3 3
-  stage known = refl
-  type Same = refine (value :: Nat) with Eq value value
-  make :: Nat -> Same
-  make value = Same value known
-  main :: Int
-  main = 42
+    refuses(r#"stage known: Eq 3 3
+stage known = refl
+type Same = { value: Nat | Eq value value }
+make: Nat -> Same
+make value = Same value known
+main: Int
+main = 42
 "#, "compile-time definition is not runtime evidence");
-    refuses(r#"module Main where
-  bottom :: forall a. Unit -> a
-  bottom unit = bottom unit
-  type Zero = refine (value :: Nat) with Eq value 0
-  make :: Nat -> Zero
-  make value = Zero value (let forged :: Eq value 0; forged = bottom () in forged)
-  main :: Int
-  main = 42
+    refuses(r#"bottom: forall a. Unit -> a
+bottom unit = bottom unit
+type Zero = { value: Nat | Eq value 0 }
+make: Nat -> Zero
+make value = Zero value (let forged: Eq value 0; forged = bottom () in forged)
+main: Int
+main = 42
 "#, "checked, total logical fragment");
 }
 
 #[test]
 fn erased_runtime_bindings_need_checked_total_bodies_including_forward_references() {
-    let looping = surrounded("loop True").replace("  stage family :: Declarations", r#"  loop :: Bool -> Bool
+    let looping = surrounded("loop True").replace("  stage family :: Declarations", r#"  loop: Bool -> Bool
   loop flag = loop flag
-  stage family :: Declarations"#);
+  stage family: Declarations"#);
     refuses(&looping, "must terminate");
-    let total = surrounded("total True").replace("  main :: Int", r#"  total :: Bool -> Bool
+    let total = surrounded("total True").replace("  main: Int", r#"  total: Bool -> Bool
   total flag = flag
-  main :: Int"#);
+  main: Int"#);
     run(&total);
 }
 
 #[test]
 fn erased_destructuring_cannot_extract_evidence_from_a_looping_container() {
-    refuses(r#"module Main where
-  bottom :: forall a. Unit -> a
-  bottom unit = bottom unit
-  type Zero = refine (value :: Nat) with Eq value 0
-  make :: Nat -> Zero
-  make value = Zero value (let (forged, ignored) = (bottom () :: (Eq value 0, Bool)) in forged)
-  main :: Int
-  main = 42
+    refuses(r#"bottom: forall a. Unit -> a
+bottom unit = bottom unit
+type Zero = { value: Nat | Eq value 0 }
+make: Nat -> Zero
+make value = Zero value (let (forged, ignored) = (bottom (): (Eq value 0, Bool)) in forged)
+main: Int
+main = 42
 "#, "must terminate");
 }
 
 #[test]
 fn erased_bindings_check_generic_data_and_actual_callback_bodies() {
-    let data = surrounded("identity (Payload True)").replace("  main :: Int", r#"  data Payload where
-    Payload :: Bool -> Payload
-  identity :: forall a. a -> a
+    let data = surrounded("identity (Payload True)").replace("  main: Int", r#"  data Payload
+    | Payload: Bool -> Payload
+  identity: forall a. a -> a
   identity value = value
-  main :: Int"#);
+  main: Int"#);
     run(&data);
-    let callback = surrounded("apply (\\flag -> flag) True").replace("  main :: Int", r#"  apply :: (Bool -> Bool) -> Bool -> Bool
+    let callback = surrounded("apply (\\flag -> flag) True").replace("  main: Int", r#"  apply: (Bool -> Bool) -> Bool -> Bool
   apply function flag = function flag
-  main :: Int"#);
+  main: Int"#);
     run(&callback);
-    let looping = surrounded("apply (\\flag -> loop flag) True").replace("  main :: Int", r#"  apply :: (Bool -> Bool) -> Bool -> Bool
+    let looping = surrounded("apply (\\flag -> loop flag) True").replace("  main: Int", r#"  apply: (Bool -> Bool) -> Bool -> Bool
   apply function flag = function flag
-  loop :: Bool -> Bool
+  loop: Bool -> Bool
   loop flag = loop flag
-  main :: Int"#);
+  main: Int"#);
     refuses(&looping, "must terminate");
 }

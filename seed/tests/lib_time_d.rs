@@ -176,20 +176,19 @@ fn a_failed_check_is_named_by_its_bit() {
     expect_exit(
         "bit-names-the-failed-check",
         r#"
-module Main where
-  import Data.Time.Span
+import data/time/span
 
-  check-a :: Int
-  check-a = 0
+check-a: Int
+check-a = 0
 
-  check-b :: Int
-  check-b = 0
+check-b: Int
+check-b = 0
 
-  check-c :: Int
-  check-c = if span-fieldwise-eq (span-of-hours 2) (span-of-minutes 120) then 0 else 4
+check-c: Int
+check-c = if span-fieldwise-eq (span-of-hours 2) (span-of-minutes 120) then 0 else 4
 
-  main :: Int
-  main = check-a + check-b + check-c
+main: Int
+main = check-a + check-b + check-c
 "#,
         4,
     );

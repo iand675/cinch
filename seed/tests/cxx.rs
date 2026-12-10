@@ -12,31 +12,31 @@ fn source(bindings: &Bindings, body: &str) -> String {
     let (module, _) = generate(bindings).unwrap();
     // Keep one module for the source-string driver; the CLI example exercises
     // the separate-module form of exactly these declarations.
+    // The bodies are written as one module's members; top-level members sit
+    // at column 1 in the current surface.
+    let body: String = body.lines().map(|line| format!("{}\n", line.strip_prefix("  ").unwrap_or(line))).collect();
     format!(
         "{}\n{}",
-        module.replace(
-            &format!("module {} where", bindings.module),
-            "module Main where"
-        ),
+        module.replace(&format!("module {}\n", bindings.module), "module main\n"),
         body
     )
 }
 
 #[test]
 fn generated_bindings_check_and_ownership_is_enforced() {
-    let valid = source(&spec(), "  main :: Unit ->{Foreign Cxx, IO, Diverge} Int\n  main _ = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in if n == 42 then 0 else 1\n");
+    let valid = source(&spec(), "  #[diverges]\n  main: [Foreign Cxx, IO] Int\n  main = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in if n == 42 then 0 else 1\n");
     check_sources(&valid, "<cxx>").unwrap();
-    let double = source(&spec(), "  main :: Unit ->{Foreign Cxx, IO, Diverge} Unit\n  main _ = let c = newCounter 0 in let u = deleteCounter c in deleteCounter c\n");
+    let double = source(&spec(), "  #[diverges]\n  main: [Foreign Cxx, IO] Unit\n  main = let c = newCounter 0 in let u = deleteCounter c in deleteCounter c\n");
     assert!(
         check_sources(&double, "<cxx>").is_err(),
         "double destruction must fail"
     );
-    let stale = source(&spec(), "  main :: Unit ->{Foreign Cxx, IO, Diverge} I64\n  main _ = let c = newCounter 0 in let u = deleteCounter c in getCounter c\n");
+    let stale = source(&spec(), "  #[diverges]\n  main: [Foreign Cxx, IO] I64\n  main = let c = newCounter 0 in let u = deleteCounter c in getCounter c\n");
     assert!(
         check_sources(&stale, "<cxx>").is_err(),
         "use after destruction must fail"
     );
-    let leak = source(&spec(), "  main :: Unit ->{Foreign Cxx, IO, Diverge} I64\n  main _ = let c = newCounter 0 in getCounter c\n");
+    let leak = source(&spec(), "  #[diverges]\n  main: [Foreign Cxx, IO] I64\n  main = let c = newCounter 0 in getCounter c\n");
     assert!(
         check_sources(&leak, "<cxx>").is_err(),
         "an owned object must be consumed"
@@ -92,7 +92,7 @@ fn cpp_construction_methods_and_destruction_execute_natively() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let program = source(&spec(), "  main :: Unit ->{Foreign Cxx, IO, Diverge} Int\n  main _ = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in let alive = liveCount () in if n == 42 then (if alive == 0 then 0 else 2) else 1\n");
+    let program = source(&spec(), "  #[diverges]\n  main: [Foreign Cxx, IO] Int\n  main = let c = newCounter 40 in let n = addCounter c 2 in let u = deleteCounter c in let alive = liveCount () in if n == 42 then (if alive == 0 then 0 else 2) else 1\n");
     let stdlib = if cfg!(target_os = "macos") {
         "-lc++"
     } else {
@@ -161,7 +161,7 @@ fn direct_imports_call_real_cpp_symbols_without_shims() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let program = source(&bindings, "  main :: Unit ->{Foreign Cxx, IO, Diverge} Int\n  main _ = let h = openHandle () in let n = readHandle h in let r = add n 2 in let u = closeHandle h in let alive = liveCount () in if r == 42 then (if alive == 0 then 0 else 2) else 1\n");
+    let program = source(&bindings, "  #[diverges]\n  main: [Foreign Cxx, IO] Int\n  main = let h = openHandle () in let n = readHandle h in let r = add n 2 in let u = closeHandle h in let alive = liveCount () in if r == 42 then (if alive == 0 then 0 else 2) else 1\n");
     let stdlib = if cfg!(target_os = "macos") {
         "-lc++"
     } else {
@@ -176,11 +176,11 @@ fn direct_imports_call_real_cpp_symbols_without_shims() {
 #[test]
 fn direct_signatures_use_native_validation_and_reject_extra_declarations() {
     let mut s = direct_spec();
-    s.imports[4].signature = "I64 ->{Foreign Cxx, IO} Text".into();
-    let program = source(&s, "  main :: Unit -> Int\n  main _ = 0\n");
+    s.imports[4].signature = "I64 -> [Foreign Cxx, IO] Text".into();
+    let program = source(&s, "  main: Unit -> Int\n  main _ = 0\n");
     assert!(check_sources(&program, "<direct>").is_err());
     s.imports[4].signature =
-        "I64 ->{Foreign Cxx, IO} I64\n  injected :: I64\n  injected = 42".into();
+        "I64 -> [Foreign Cxx, IO] I64\n  injected: I64\n  injected = 42".into();
     assert!(generate(&s).is_err());
     s = direct_spec();
     s.imports[4].symbol.clear();

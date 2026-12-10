@@ -69,12 +69,11 @@ fn group_mark(name: &str, src: &str, member: &str) -> String {
 #[test]
 fn self_tail_recursion_runs_a_million_deep_in_constant_stack() {
     let src = r#"
-module Main where
-  sum-to :: Int -> Int -> Int
-  sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
+sum-to: Int -> Int -> Int
+sum-to acc n = if n == 0 then acc else sum-to (acc + n) (n - 1)
 
-  main :: Int
-  main = if sum-to 0 1000000 == 500000500000 then 0 else 1
+main: Int
+main = if sum-to 0 1000000 == 500000500000 then 0 else 1
 "#;
     expect_ok("self-tail-1m", src, 0);
     assert_eq!(
@@ -90,15 +89,14 @@ module Main where
 #[test]
 fn mutual_tail_recursion_runs_a_million_deep_in_constant_stack() {
     let src = r#"
-module Main where
-  ping :: Int -> Int
-  ping n = if n == 0 then 0 else pong (n - 1)
+ping: Int -> Int
+ping n = if n == 0 then 0 else pong (n - 1)
 
-  pong :: Int -> Int
-  pong n = if n == 0 then 1 else ping (n - 1)
+pong: Int -> Int
+pong n = if n == 0 then 1 else ping (n - 1)
 
-  main :: Int
-  main = if ping 1000001 == 1 then 0 else 1
+main: Int
+main = if ping 1000001 == 1 then 0 else 1
 "#;
     expect_ok("mutual-tail-1m", src, 0);
     assert_eq!(
@@ -116,15 +114,14 @@ module Main where
 #[test]
 fn mixed_arity_mutual_tail_recursion_runs_a_million_deep_in_constant_stack() {
     let src = r#"
-module Main where
-  walk :: Int -> Int -> Int
-  walk n acc = if n == 0 then acc else step (n - 1)
+walk: Int -> Int -> Int
+walk n acc = if n == 0 then acc else step (n - 1)
 
-  step :: Int -> Int
-  step n = if n == 0 then 7 else walk n 0
+step: Int -> Int
+step n = if n == 0 then 7 else walk n 0
 
-  main :: Int
-  main = if walk 1000001 5 == 7 then 0 else 1
+main: Int
+main = if walk 1000001 5 == 7 then 0 else 1
 "#;
     expect_ok("mixed-arity-tail-1m", src, 0);
     assert_eq!(
@@ -142,12 +139,11 @@ module Main where
 #[test]
 fn deep_recursion_without_a_tail_call_exhausts_the_stack() {
     let src = r#"
-module Main where
-  deep :: Int -> Int
-  deep n = if n == 0 then 0 else 1 + deep (n - 1)
+deep: Int -> Int
+deep n = if n == 0 then 0 else 1 + deep (n - 1)
 
-  main :: Int
-  main = if deep 1000000 == 1000000 then 0 else 1
+main: Int
+main = if deep 1000000 == 1000000 then 0 else 1
 "#;
     match run_on_8mib("deep-recursion-control", src) {
         Some(0) => panic!(
@@ -209,32 +205,31 @@ fn saved_partial_arguments_keep_their_original_strict_position() {
 #[test]
 fn trmc_source_build_and_map_preserve_stack_and_shared_inputs() {
     let source = r#"
-module Main where
-  data Chain where
-    End :: Chain
-    Link :: Nat -> Chain -> Chain
+data Chain
+  | End: Chain
+  | Link: Nat -> Chain -> Chain
 
-  build :: Nat -> Chain
-  build n = if n == 0 then End else Link n (build (n - 1))
+build: Nat -> Chain
+build n = if n == 0 then End else Link n (build (n - 1))
 
-  bump :: Chain -> Chain
-  bump xs = case xs of
-    End -> End
-    Link x rest -> Link (x + 1) (bump rest)
+bump: Chain -> Chain
+bump xs = case xs of
+  End -> End
+  Link x rest -> Link (x + 1) (bump rest)
 
-  total :: Chain -> Nat -> Nat
-  total xs acc = case xs of
-    End -> acc
-    Link x rest -> total rest (acc + x)
+total: Chain -> Nat -> Nat
+total xs acc = case xs of
+  End -> acc
+  Link x rest -> total rest (acc + x)
 
-  main :: Int
-  main =
-    let xs = build 500000 in
-    let ys = bump xs in
-    if total xs 0 == 125000250000
-        && total ys 0 == 125000750000
-        && total (bump (build 500000)) 0 == 125000750000
-    then 0 else 1
+main: Int
+main =
+  let xs = build 500000 in
+  let ys = bump xs in
+  if total xs 0 == 125000250000
+      && total ys 0 == 125000750000
+      && total (bump (build 500000)) 0 == 125000750000
+  then 0 else 1
 "#;
     expect_ok("trmc-source-shared-and-owned", source, 0);
 }

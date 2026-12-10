@@ -99,14 +99,13 @@ fn every_container_check_passes() {
 
 #[test]
 fn a_later_use_fixes_one_monomorphic_hash_key() {
-    let source = r#"module Main where
-  import Data.Mutable.HashTable
-  main :: Unit ->{Mut r} Int
-  main u =
-    let t = hash-table-new () in
-    let before = hash-table-member t 3 in
-    let put = hash-table-insert t (3 :: Nat) True in
-    if before then 1 else if hash-table-member t (3 :: Nat) then 0 else 2
+    let source = r#"import data/mutable/hash-table
+main: [Mut r] Int
+main =
+  let t = hash-table-new () in
+  let before = hash-table-member t 3 in
+  let put = hash-table-insert t (3: Nat) True in
+  if before then 1 else if hash-table-member t (3: Nat) then 0 else 2
 "#;
     let dir = project("mutable_inferred_hash_key", source);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);
@@ -123,34 +122,33 @@ fn a_later_use_fixes_one_monomorphic_hash_key() {
 fn the_facade_reexports_every_container() {
     // One import, `Data.Mutable`, reaches every container's vocabulary.
     let main = r#"
-module Main where
 
-  import Data.Option
-  import Data.Mutable
+import data/option
+import data/mutable
 
-  main :: Unit ->{Mut r} Int
-  main u =
-    let v = vec-from-list (Cons (3 :: Nat) (Cons 1 (Cons 2 Nil))) in
-    let s = vec-sort v in
-    let t = hash-table-new () in
-    let i = hash-table-insert t "k" (1 :: Nat) in
-    let q = deque-new () in
-    let p = deque-push-front q (5 :: Nat) in
-    let h = heap-from-list (Cons (4 :: Nat) (Cons 2 Nil)) in
-    let c = var-new (0 :: Nat) in
-    let w = var-write c 9 in
-    let a = mut-array-new 2 (7 :: Nat) in
-    let hs = hash-set-from-list (Cons (1 :: Nat) (Cons 1 Nil)) in
-    let bt = btree-from-list (Cons ((2 :: Nat), "b") (Cons (1, "a") Nil)) in
-    let im = index-map-from-list (Cons ("z", (1 :: Nat)) Nil) in
-    let lru = lru-new 4 in
-    let put = lru-put lru (1 :: Nat) (2 :: Nat) in
-    let bits = bitset-from-list (Cons 3 Nil) in
-    let uf = union-find-new 3 in
-    let bs = btree-set-from-list (Cons (5 :: Nat) Nil) in
-    if btree-size bt == 2 && index-map-size im == 1 && lru-size lru == 1 && bitset-count bits == 1
-       && union-find-set-count uf == 3 && btree-set-size bs == 1 && vec-length v == 3 && hash-table-size t == 1 && deque-length q == 1 && heap-length h == 2
-       && var-read c == 9 && mut-array-length a == 2 && hash-set-size hs == 1 then 0 else 1
+main: [Mut r] Int
+main =
+  let v = vec-from-list (Cons (3: Nat) (Cons 1 (Cons 2 Nil))) in
+  let s = vec-sort v in
+  let t = hash-table-new () in
+  let i = hash-table-insert t "k" (1: Nat) in
+  let q = deque-new () in
+  let p = deque-push-front q (5: Nat) in
+  let h = heap-from-list (Cons (4: Nat) (Cons 2 Nil)) in
+  let c = var-new (0: Nat) in
+  let w = var-write c 9 in
+  let a = mut-array-new 2 (7: Nat) in
+  let hs = hash-set-from-list (Cons (1: Nat) (Cons 1 Nil)) in
+  let bt = btree-from-list (Cons ((2: Nat), "b") (Cons (1, "a") Nil)) in
+  let im = index-map-from-list (Cons ("z", (1: Nat)) Nil) in
+  let lru = lru-new 4 in
+  let put = lru-put lru (1: Nat) (2: Nat) in
+  let bits = bitset-from-list (Cons 3 Nil) in
+  let uf = union-find-new 3 in
+  let bs = btree-set-from-list (Cons (5: Nat) Nil) in
+  if btree-size bt == 2 && index-map-size im == 1 && lru-size lru == 1 && bitset-count bits == 1
+     && union-find-set-count uf == 3 && btree-set-size bs == 1 && vec-length v == 3 && hash-table-size t == 1 && deque-length q == 1 && heap-length h == 2
+     && var-read c == 9 && mut-array-length a == 2 && hash-set-size hs == 1 then 0 else 1
 "#;
     let dir = project("mutable_facade", main);
     let code = common::run(&dir, "Main.cinch");
@@ -164,18 +162,17 @@ fn a_pure_function_cannot_touch_a_container() {
     // row cannot call a container operation, so purity is kept by the
     // checker, not by convention.
     let main = r#"
-module Main where
 
-  import Data.Mutable.Vec
+import data/mutable/vec
 
-  sneaky :: U64 -> U64
-  sneaky n =
-    let v = vec-new () in
-    let p = vec-push v n in
-    vec-length v
+sneaky: U64 -> U64
+sneaky n =
+  let v = vec-new () in
+  let p = vec-push v n in
+  vec-length v
 
-  main :: Unit ->{Mut r} Int
-  main u = if sneaky 3 == 1 then 0 else 1
+main: [Mut r] Int
+main = if sneaky 3 == 1 then 0 else 1
 "#;
     let dir = project("mutable_purity", main);
     let checked = common::check(&dir, "Main.cinch");
@@ -232,15 +229,14 @@ fn assert_mutable_exhausts_heap(tag: &str, main: &str) {
 
 #[test]
 fn oversized_mutable_capacities_exhaust_heap_cleanly() {
-    let noop = r#"module Main where
-  import Data.Mutable.Vec
-  main :: Unit ->{Mut r} Int
-  main u =
-    let v = vec-new () in
-    let r1 = vec-reserve v 0 in
-    let p = vec-push v (1 :: Int) in
-    let r2 = vec-reserve v 0 in
-    if vec-length v == 1 then 0 else 1
+    let noop = r#"import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-new () in
+  let r1 = vec-reserve v 0 in
+  let p = vec-push v (1: Int) in
+  let r2 = vec-reserve v 0 in
+  if vec-length v == 1 then 0 else 1
 "#;
     let dir = project("mut-vec-reserve-zero", noop);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);
@@ -248,72 +244,66 @@ fn oversized_mutable_capacities_exhaust_heap_cleanly() {
 
     assert_mutable_exhausts_heap(
         "mut-vec-reserve-empty-2p63",
-        r#"module Main where
-  import Data.Mutable.Vec
-  main :: Unit ->{Mut r} Int
-  main u =
-    let v = vec-new () in
-    let r = vec-reserve v 9223372036854775808 in
-    let p = vec-push v (0 :: Int) in
-    0
+        r#"import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-new () in
+  let r = vec-reserve v 9223372036854775808 in
+  let p = vec-push v (0: Int) in
+  0
 "#,
     );
 
     assert_mutable_exhausts_heap(
         "mut-vec-reserve-nonempty-overflow",
-        r#"module Main where
-  import Data.Mutable.Vec
-  main :: Unit ->{Mut r} Int
-  main u =
-    let v = vec-from-list (Cons (1 :: Int) (Cons 2 Nil)) in
-    let r = vec-reserve v 18446744073709551614 in
-    0
+        r#"import data/mutable/vec
+main: [Mut r] Int
+main =
+  let v = vec-from-list (Cons (1: Int) (Cons 2 Nil)) in
+  let r = vec-reserve v 18446744073709551614 in
+  0
 "#,
     );
 
     assert_mutable_exhausts_heap(
         "mut-deque-with-capacity-2p63",
-        r#"module Main where
-  import Data.Mutable.Deque
-  main :: Unit ->{Mut r} Int
-  main u =
-    let q = deque-with-capacity 9223372036854775808 in
-    let p = deque-push-back q (0 :: Int) in
-    0
+        r#"import data/mutable/deque
+main: [Mut r] Int
+main =
+  let q = deque-with-capacity 9223372036854775808 in
+  let p = deque-push-back q (0: Int) in
+  0
 "#,
     );
 
     assert_mutable_exhausts_heap(
         "mut-heap-with-capacity-2p63",
-        r#"module Main where
-  import Data.Mutable.Heap
-  main :: Unit ->{Mut r} Int
-  main u =
-    let h = heap-with-capacity 9223372036854775808 in
-    let p = heap-push h (0 :: Int) in
-    0
+        r#"import data/mutable/heap
+main: [Mut r] Int
+main =
+  let h = heap-with-capacity 9223372036854775808 in
+  let p = heap-push h (0: Int) in
+  0
 "#,
     );
 
     assert_mutable_exhausts_heap(
         "mut-array-new-2p63",
-        r#"module Main where
-  import Data.Mutable.Array
-  main :: Unit ->{Mut r} Int
-  main u =
-    let a = mut-array-new 9223372036854775808 (0 :: Int) in
-    0
+        r#"import data/mutable/array
+main: [Mut r] Int
+main =
+  let a = mut-array-new 9223372036854775808 (0: Int) in
+  0
 "#,
     );
 
     assert_mutable_exhausts_heap(
         "mut-union-find-new-2p63",
-        r#"module Main where
-  import Data.Mutable.UnionFind
-  main :: Unit ->{Mut r} Int
-  main u =
-    let uf = union-find-new 9223372036854775808 in
-    0
+        r#"import data/mutable/union-find
+main: [Mut r] Int
+main =
+  let uf = union-find-new 9223372036854775808 in
+  0
 "#,
     );
 }

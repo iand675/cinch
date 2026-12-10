@@ -69,7 +69,7 @@ fn codec_wit_binding_matches_the_canonical_table() {
     // The surface scheme of the raw binding.
     assert_eq!(
         b.scheme,
-        "decode :: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result DecodeError Bytes"
+        "decode: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result DecodeError Bytes"
     );
 }
 
@@ -81,11 +81,11 @@ fn boundary_error_vocabulary_has_the_documented_shape() {
     let ad = codec_adapter();
     assert_eq!(ad.boundary_error_payload, "DecodeError");
     let v = &ad.vocab;
-    assert!(v.contains("data DecodeError where"), "{v}");
+    assert!(v.contains("data DecodeError"), "{v}");
     assert!(v.contains("Malformed :: DecodeError"), "{v}");
     assert!(v.contains("TooLarge :: DecodeError"), "{v}");
     assert!(
-        v.contains("data BoundaryError where"),
+        v.contains("data BoundaryError"),
         "{v}"
     );
     assert!(v.contains("ForeignError :: DecodeError -> BoundaryError"), "{v}");
@@ -116,7 +116,7 @@ interface feeder {
     assert_eq!(feed.result.spelling(), "WasiStream U8");
     // The degraded observation type: the observation rows carry the
     // `Diverge` label and the vocabulary never names the codata `Stream`.
-    assert!(ad.vocab.contains("data WasiStream a where"), "{}", ad.vocab);
+    assert!(ad.vocab.contains("data WasiStream a"), "{}", ad.vocab);
     assert!(ad.vocab.contains("StreamFailed :: StreamError"), "{}", ad.vocab);
     assert!(!ad.vocab.contains("codata"), "{}", ad.vocab);
     assert!(feed.scheme.contains("Diverge"), "{}", feed.scheme);
@@ -128,13 +128,12 @@ interface feeder {
 #[test]
 fn usize_width_and_emission_key_on_the_target() {
     let wide = |v: &str| format!(
-        "
-module Wide where
-  wide :: Usize
-  wide = {v}
-  main :: Int
-  main = if wide == wide then 0 else 1
-"
+        "\n\
+         wide: Usize\n\
+         wide = {v}\n\
+         main: Int\n\
+         main = if wide == wide then 0 else 1\n\
+         "
     );
     assert!(
         check_sources(&wide("4294967296"), "<test>").is_ok(),
@@ -166,11 +165,10 @@ module Wide where
 #[test]
 fn eval_is_profile_gated_and_recorded_as_an_assumption() {
     let src = r#"
-module UsesEval where
-  run :: Nat
-  run = eval [| 40 + 2 |]
-  main :: Int
-  main = if run == 42 then 0 else 1
+run: Nat
+run = eval [| 40 + 2 |]
+main: Int
+main = if run == 42 then 0 else 1
 "#;
     let mut no_eval = TargetProfile::native();
     no_eval.allow_eval = false;
@@ -203,9 +201,8 @@ fn missing_required_capabilities_are_rejected_at_admission() {
     let mut needing = TargetProfile::wasm32(ArtifactProfile::CoreWasm);
     needing.required.push("wasm.simd".to_string());
     let src = r#"
-module Trivial where
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let program = cinch::driver::check_sources_profile(src, "<test>", &needing)
         .expect("checking needs no admission");
@@ -228,12 +225,11 @@ module Trivial where
 #[test]
 fn eval_of_a_typed_quote_runs_end_to_end() {
     let src = r#"
-module EvalRun where
-  run :: Nat
-  run = eval [| 40 + 2 |]
+run: Nat
+run = eval [| 40 + 2 |]
 
-  main :: Int
-  main = if run == 42 then 0 else 1
+main: Int
+main = if run == 42 then 0 else 1
 "#;
     let code = run_source(src).expect("the program compiles");
     assert_eq!(code, 0, "eval [| 40 + 2 |] evaluates to 42");
@@ -253,18 +249,20 @@ fn the_canonical_glue_emits_the_codec_marshalling() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
     let src = r#"
-module Decoder where
-  decode :: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result DecodeError Bytes
+module Decoder
+  #[diverges]
+  decode: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result DecodeError Bytes
   decode input limit = Raw.decode input limit
 
-module GlueProbe where
-  wrap :: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result BoundaryError Bytes
+module GlueProbe
+  #[diverges]
+  wrap: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result BoundaryError Bytes
   wrap input limit =
     case Raw.decode input limit of
       Err e -> Err (ForeignError e)
       Ok bytes -> Ok bytes
 
-  main :: Int
+  main: Int
   main = 0
 "#;
     let path = dir.join("client.cinch");
@@ -320,13 +318,12 @@ module GlueProbe where
 #[test]
 fn variant_packaging_selects_before_instantiation_and_round_trips() {
     let src = r#"
-module Pack where
-  step :: Nat -> Nat
-  step n = n + 1
-  twice :: Nat -> Nat
-  twice n = step (step n)
-  main :: Int
-  main = if twice 40 == 42 then 0 else 1
+step: Nat -> Nat
+step n = n + 1
+twice: Nat -> Nat
+twice n = step (step n)
+main: Int
+main = if twice 40 == 42 then 0 else 1
 "#;
     let mut specialized = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
     specialized.required.push("wasm.simd".to_string());
@@ -368,11 +365,10 @@ module Pack where
 #[test]
 fn the_packaged_variants_round_trip_through_the_variant_machinery() {
     let src = r#"
-module Pack2 where
-  step :: Nat -> Nat
-  step n = n + 1
-  main :: Int
-  main = if step 41 == 42 then 0 else 1
+step: Nat -> Nat
+step n = n + 1
+main: Int
+main = if step 41 == 42 then 0 else 1
 "#;
     let mut specialized = TargetProfile::wasm32(ArtifactProfile::WasiComponent);
     specialized.required.push("wasm.simd".to_string());
@@ -389,35 +385,34 @@ module Pack2 where
     let spec_w = hash_word(&dist.variants[0].ir_hash);
     let base_w = hash_word(&dist.variants[1].ir_hash);
     let evo = format!(
-        "
-module VariantRT where
-  foreign import ccall \"cinch_evo_module_new\" evoNew :: I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_version_new\" evoVer :: I64 -> I64 -> I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_feature_avail\" evoFeat :: I64 -> I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_install\" evoVInst :: I64 -> I64 -> I64 -> I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_check_guard\" evoVGuard :: I64 -> I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_enter\" evoVEnt :: I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_retire\" evoVRet :: I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_retired\" evoVRetd :: I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_variant_resident\" evoVRes :: I64 ->{{Global, IO}} I64
-  foreign import ccall \"cinch_evo_frame_version\" evoFVer :: I64 ->{{Global, IO}} I64
-
-  main :: Unit ->{{Global, IO}} Int
-  main u =
-    let m = evoNew 0 in
-    let vb = evoVer m {base_w} 0 in
-    let vs = evoVer m {spec_w} 0 in
-    let av = evoFeat 7 1 in
-    let v = evoVInst m vb vs 7 in
-    let g = evoVGuard v 7 in
-    let bad = evoVGuard v 8 in
-    let f = evoVEnt v in
-    let fv = evoFVer f in
-    let rr = evoVRet v in
-    let retd = evoVRetd v in
-    let res = evoVRes v in
-    if g == 0 then (if bad < 0 then (if fv == vs then (if retd == 1 then (if res == 1 then 0 else 1) else 2) else 3) else 4) else 5
-"
+        "\n\
+         foreign import ccall \"cinch_evo_module_new\" evoNew: I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_version_new\" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_feature_avail\" evoFeat: I64 -> I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_install\" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_check_guard\" evoVGuard: I64 -> I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_enter\" evoVEnt: I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_retire\" evoVRet: I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_retired\" evoVRetd: I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_variant_resident\" evoVRes: I64 -> [Global, IO] I64\n\
+         foreign import ccall \"cinch_evo_frame_version\" evoFVer: I64 -> [Global, IO] I64\n\
+         \n\
+         main: [Global, IO] Int\n\
+         main =\n\
+         \x20 let m = evoNew 0 in\n\
+         \x20 let vb = evoVer m {base_w} 0 in\n\
+         \x20 let vs = evoVer m {spec_w} 0 in\n\
+         \x20 let av = evoFeat 7 1 in\n\
+         \x20 let v = evoVInst m vb vs 7 in\n\
+         \x20 let g = evoVGuard v 7 in\n\
+         \x20 let bad = evoVGuard v 8 in\n\
+         \x20 let f = evoVEnt v in\n\
+         \x20 let fv = evoFVer f in\n\
+         \x20 let rr = evoVRet v in\n\
+         \x20 let retd = evoVRetd v in\n\
+         \x20 let res = evoVRes v in\n\
+         \x20 if g == 0 then (if bad < 0 then (if fv == vs then (if retd == 1 then (if res == 1 then 0 else 1) else 2) else 3) else 4) else 5\n\
+         "
     );
     let code = run_source(&evo)
         .expect("the variant round trip compiles and runs");
@@ -435,15 +430,15 @@ fn the_manifest_records_the_wasm_feature_profile_and_adapters() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(dir.join("codec.wit"), CODEC_WIT).expect("write codec.wit");
     let src = r#"
-module GlueProbe where
-  wrap :: forall region. Ref region Bytes -> U32 ->{Foreign Component, Diverge} Result BoundaryError Bytes
-  wrap input limit =
-    case Raw.decode input limit of
-      Err e -> Err (ForeignError e)
-      Ok bytes -> Ok bytes
+#[diverges]
+wrap: forall region. Ref region Bytes -> U32 -> [Foreign Component] Result BoundaryError Bytes
+wrap input limit =
+  case Raw.decode input limit of
+    Err e -> Err (ForeignError e)
+    Ok bytes -> Ok bytes
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let path = dir.join("client.cinch");
     std::fs::write(&path, src).expect("write client.cinch");
@@ -488,14 +483,13 @@ module GlueProbe where
 #[test]
 fn static_blocks_and_size_typed_calls_follow_the_pointer_width() {
     let src = r#"
-module Wide where
-  import Data.List
-  double :: Int -> Int
-  double x = x * 2
-  n :: Int
-  n = length (map double (replicate 2 5))
-  main :: Int
-  main = if n == 2 then 0 else 1
+import data/list
+double: Int -> Int
+double x = x * 2
+n: Int
+n = length (map double (replicate 2 5))
+main: Int
+main = if n == 2 then 0 else 1
 "#;
     let ir = common::source_frontend::emit_ir_profile(
         src,
@@ -539,16 +533,15 @@ module Wide where
 #[test]
 fn the_wasm_entry_enables_reclamation_itself() {
     let src = r#"
-module Wide where
-  import Data.List
-  add-k :: Int -> Int -> Int
-  add-k k x = x + k
-  shifted :: Int -> Int
-  shifted = add-k 3
-  n :: Int
-  n = length (map shifted (replicate 2 5))
-  main :: Int
-  main = if n == 2 then 0 else 1
+import data/list
+add-k: Int -> Int -> Int
+add-k k x = x + k
+shifted: Int -> Int
+shifted = add-k 3
+n: Int
+n = length (map shifted (replicate 2 5))
+main: Int
+main = if n == 2 then 0 else 1
 "#;
     let ir = common::source_frontend::emit_ir_profile(
         src,

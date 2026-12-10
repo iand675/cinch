@@ -40,7 +40,7 @@ fn build_compiler_sources(with_array: bool) -> Vec<(String, String)> {
 /// compiler, with `Data.Array` imported so the lowering's two conversions
 /// resolve by their bare names, as `Cinch.Infer` calls them.
 const PROBE: &str = r#"
-  probe :: List ManifestSurvey -> List ManifestSurvey
+  probe: List ManifestSurvey -> List ManifestSurvey
   probe rows = parMap (\row -> row) rows
 "#;
 

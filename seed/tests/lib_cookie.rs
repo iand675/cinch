@@ -109,7 +109,7 @@ fn cookies_and_jar_match_reference() {
         ("Text.Url.Resolve.cinch", include_str!("../prelude/text/url/resolve.cinch")),
         ("Text.Url.Scan.cinch", include_str!("../prelude/text/url/scan.cinch")),
         ("Text.Url.Userinfo.cinch", include_str!("../prelude/text/url/userinfo.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);
@@ -130,26 +130,25 @@ fn punycode_matches_reference() {
     rows.extend(f["hosts"].as_array().unwrap().iter().map(|r| format!("host {} {}", pair(r, 0), pair(r, 1))));
     assert!(rows.len() < 200);
     let main = format!(r#"-- | Reference Punycode consumers.
-module Main where
-  import Text.Punycode
-  -- | An encoding row.
-  enc :: String -> String -> Bool
-  enc s want = case punycode-encode s of Ok e -> e == want; Err e -> False
-  -- | A decoding row.
-  dec :: String -> String -> Bool
-  dec s want = case punycode-decode s of Ok d -> d == want; Err e -> False
-  -- | A refused decoding.
-  bad :: String -> Bool
-  bad s = case punycode-decode s of Ok d -> False; Err e -> not (punycode-error-message e == "")
-  -- | A host conversion row.
-  host :: String -> String -> Bool
-  host s want = case punycode-to-ascii s of Ok a -> a == want; Err e -> False
-  -- | The index of the first failing row, or 200.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
-  -- | Every row.
-  main :: Int
-  main = first [{}] 0
+import text/punycode
+-- | An encoding row.
+enc: String -> String -> Bool
+enc s want = case punycode-encode s of Ok e -> e == want; Err e -> False
+-- | A decoding row.
+dec: String -> String -> Bool
+dec s want = case punycode-decode s of Ok d -> d == want; Err e -> False
+-- | A refused decoding.
+bad: String -> Bool
+bad s = case punycode-decode s of Ok d -> False; Err e -> not (punycode-error-message e == "")
+-- | A host conversion row.
+host: String -> String -> Bool
+host s want = case punycode-to-ascii s of Ok a -> a == want; Err e -> False
+-- | The index of the first failing row, or 200.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+-- | Every row.
+main: Int
+main = first [{}] 0
 "#, rows.join(",\n    "));
     let dir = common::project("punycode", &[("Text.Punycode.cinch", include_str!("../prelude/text/punycode.cinch")), ("Main.cinch", &main)]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -166,112 +165,111 @@ fn cookie_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference cookie consumers.
-module Main where
-  import Data.CookieJar
-  import Text.Cookie
-  import Text.Show (int-to-string)
-  import Text.Url (url-parse-text)
-  -- | A flag as text.
-  flag :: Bool -> String
-  flag b = if b then "1" else "0"
-  -- | The reference's SameSite numbering.
-  same-site-number :: SameSite -> String
-  same-site-number s = case s of
-    SameSiteDefault -> "1"
-    SameSiteLax -> "2"
-    SameSiteStrict -> "3"
-    SameSiteNone -> "4"
-    SameSiteUnset -> "0"
-  -- | Every field of a parsed cookie.
-  summary :: Cookie -> String
-  summary c = string-join [cookie-name c, cookie-value c, flag (cookie-quoted c), cookie-path c, cookie-domain c,
-    (case cookie-expires c of Some t -> int-to-string t; None -> "-"), cookie-raw-expires c, int-to-string (cookie-max-age c),
-    flag (cookie-secure c), flag (cookie-http-only c), same-site-number (cookie-same-site c), flag (cookie-partitioned c),
-    string-join (cookie-unparsed c) ","] "|"
-  -- | Request cookies as a Cookie header carries them.
-  pairs :: List Cookie -> String
-  pairs cs = string-join (pair-texts cs) "; "
-  -- | Each pair's text.
-  pair-texts :: List Cookie -> List String
-  pair-texts cs = case cs of
-    Nil -> Nil
-    Cons c rest -> Cons (string-concat-all [cookie-name c, "=", (if cookie-quoted c then string-concat-all ["\"", cookie-value c, "\""] else cookie-value c)]) (pair-texts rest)
-  -- | A Set-Cookie row.
-  set-row :: String -> String -> Bool
-  set-row line want = case cookie-parse-set line of
-    Ok c -> summary c == want
-    Err e -> string-concat "error: " (cookie-error-message e) == want
-  -- | A strict Cookie row.
-  strict-row :: String -> String -> Bool
-  strict-row line want = case cookie-parse line of
-    Ok cs -> pairs cs == want
-    Err e -> string-concat "error: " (cookie-error-message e) == want
-  -- | A lenient Cookie row.
-  read-row :: String -> String -> String -> Bool
-  read-row line filter want = pairs (cookie-read line filter) == want
-  -- | A serialization and validation row.
-  string-row :: Cookie -> String -> String -> Bool
-  string-row c text valid = cookie-string c == text && (case cookie-valid c of
-    Ok u -> valid == ""
-    Err e -> cookie-error-message e == valid)
-  -- | A jar step: store Set-Cookie lines from a response, or ask what a request sends.
-  data Step where
-    -- | URL, seconds, the URL's scheme, host and path, and Set-Cookie lines.
-    Put :: String -> Int -> String -> String -> String -> List String -> Step
-    -- | URL, seconds, the URL's scheme, host and path, and the expected Cookie header.
-    Ask :: String -> Int -> String -> String -> String -> String -> Step
-  -- | The clock's zero.
-  base :: Int
-  base = 1700000000
-  -- | The lines that parse.
-  parsed :: List String -> List Cookie
-  parsed lines = case lines of
-    Nil -> Nil
-    Cons l rest -> (case cookie-parse-set l of
-      Ok c -> Cons c (parsed rest)
-      Err e -> parsed rest)
-  -- | Run steps, through parsed URLs or the reference's URL fields.
-  steps :: CookieJar -> Bool -> List Step -> Bool
-  steps jar by-url xs = case xs of
-    Nil -> True
-    Cons x rest -> (case x of
-      Put url t scheme host path lines ->
-        if by-url then (case url-parse-text url of
-          Ok u -> steps (jar-set-cookies-url jar u (parsed lines) (base + t)) by-url rest
-          Err e -> False)
-        else steps (jar-set-cookies jar scheme host path (parsed lines) (base + t)) by-url rest
-      Ask url t scheme host path want ->
-        if by-url then (case url-parse-text url of
-          Ok u -> (case jar-cookies-url jar u (base + t) of (cs, next) -> pairs cs == want && steps next by-url rest)
-          Err e -> False)
-        else (case jar-cookies jar scheme host path (base + t) of
-          (cs, next) -> pairs cs == want && steps next by-url rest))
-  -- | Whether text ends with a suffix.
-  ends :: String -> String -> Bool
-  ends s x =
-    let b = string-to-bytes s in
-    let y = string-to-bytes x in
-    bytes-len b >= bytes-len y && eq-i64 (bytes-compare (tail b (bytes-len b - bytes-len y)) y) 0
-  -- | Bytes from an offset.
-  tail :: Bytes -> Nat -> Bytes
-  tail b o = let n = (if o <= bytes-len b then bytes-len b - o else 0) in let out = bytes-new n in let c = (if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()) in out
-  -- | The text after the last dot.
-  last-label :: String -> String
-  last-label d = let b = string-to-bytes d in after-dot b (bytes-len b)
-  -- | The text after the last dot before end.
-  after-dot :: Bytes -> Nat -> String
-  after-dot b end = if end == 0 then (case string-from-bytes b of Some s -> s; None -> "") else if (if end <= bytes-len b then bytes-get b (end - 1) else 0) == 46 then (case string-from-bytes (tail b end) of Some s -> s; None -> "") else after-dot b (end - 1)
-  -- | The reference test's public suffix function.
-  test-psl :: String -> String
-  test-psl d =
-    if d == "co.uk" || ends d ".co.uk" then "co.uk"
-    else if d == "www.buggy.psl" then "xy"
-    else if d == "www2.buggy.psl" then "com"
-    else last-label d
-  -- | A jar scenario, optionally through parsed URLs.
-  scenario :: Bool -> Bool -> List Step -> Bool
-  scenario psl by-url xs = steps (cookie-jar-new (if psl then Some test-psl else None)) by-url xs
-  -- | The index of the first failing row, or 200.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import data/cookie-jar
+import text/cookie
+import text/show (int-to-string)
+import text/url (url-parse-text)
+-- | A flag as text.
+flag: Bool -> String
+flag b = if b then "1" else "0"
+-- | The reference's SameSite numbering.
+same-site-number: SameSite -> String
+same-site-number s = case s of
+  SameSiteDefault -> "1"
+  SameSiteLax -> "2"
+  SameSiteStrict -> "3"
+  SameSiteNone -> "4"
+  SameSiteUnset -> "0"
+-- | Every field of a parsed cookie.
+summary: Cookie -> String
+summary c = string-join [cookie-name c, cookie-value c, flag (cookie-quoted c), cookie-path c, cookie-domain c,
+  (case cookie-expires c of Some t -> int-to-string t; None -> "-"), cookie-raw-expires c, int-to-string (cookie-max-age c),
+  flag (cookie-secure c), flag (cookie-http-only c), same-site-number (cookie-same-site c), flag (cookie-partitioned c),
+  string-join (cookie-unparsed c) ","] "|"
+-- | Request cookies as a Cookie header carries them.
+pairs: List Cookie -> String
+pairs cs = string-join (pair-texts cs) "; "
+-- | Each pair's text.
+pair-texts: List Cookie -> List String
+pair-texts cs = case cs of
+  Nil -> Nil
+  Cons c rest -> Cons (string-concat-all [cookie-name c, "=", (if cookie-quoted c then string-concat-all ["\"", cookie-value c, "\""] else cookie-value c)]) (pair-texts rest)
+-- | A Set-Cookie row.
+set-row: String -> String -> Bool
+set-row line want = case cookie-parse-set line of
+  Ok c -> summary c == want
+  Err e -> string-concat "error: " (cookie-error-message e) == want
+-- | A strict Cookie row.
+strict-row: String -> String -> Bool
+strict-row line want = case cookie-parse line of
+  Ok cs -> pairs cs == want
+  Err e -> string-concat "error: " (cookie-error-message e) == want
+-- | A lenient Cookie row.
+read-row: String -> String -> String -> Bool
+read-row line filter want = pairs (cookie-read line filter) == want
+-- | A serialization and validation row.
+string-row: Cookie -> String -> String -> Bool
+string-row c text valid = cookie-string c == text && (case cookie-valid c of
+  Ok u -> valid == ""
+  Err e -> cookie-error-message e == valid)
+-- | A jar step: store Set-Cookie lines from a response, or ask what a request sends.
+data Step
+  -- | URL, seconds, the URL's scheme, host and path, and Set-Cookie lines.
+  | Put: String -> Int -> String -> String -> String -> List String -> Step
+  -- | URL, seconds, the URL's scheme, host and path, and the expected Cookie header.
+  | Ask: String -> Int -> String -> String -> String -> String -> Step
+-- | The clock's zero.
+base: Int
+base = 1700000000
+-- | The lines that parse.
+parsed: List String -> List Cookie
+parsed lines = case lines of
+  Nil -> Nil
+  Cons l rest -> (case cookie-parse-set l of
+    Ok c -> Cons c (parsed rest)
+    Err e -> parsed rest)
+-- | Run steps, through parsed URLs or the reference's URL fields.
+steps: CookieJar -> Bool -> List Step -> Bool
+steps jar by-url xs = case xs of
+  Nil -> True
+  Cons x rest -> (case x of
+    Put url t scheme host path lines ->
+      if by-url then (case url-parse-text url of
+        Ok u -> steps (jar-set-cookies-url jar u (parsed lines) (base + t)) by-url rest
+        Err e -> False)
+      else steps (jar-set-cookies jar scheme host path (parsed lines) (base + t)) by-url rest
+    Ask url t scheme host path want ->
+      if by-url then (case url-parse-text url of
+        Ok u -> (case jar-cookies-url jar u (base + t) of (cs, next) -> pairs cs == want && steps next by-url rest)
+        Err e -> False)
+      else (case jar-cookies jar scheme host path (base + t) of
+        (cs, next) -> pairs cs == want && steps next by-url rest))
+-- | Whether text ends with a suffix.
+ends: String -> String -> Bool
+ends s x =
+  let b = string-to-bytes s in
+  let y = string-to-bytes x in
+  bytes-len b >= bytes-len y && eq-i64 (bytes-compare (tail b (bytes-len b - bytes-len y)) y) 0
+-- | Bytes from an offset.
+tail: Bytes -> Nat -> Bytes
+tail b o = let n = (if o <= bytes-len b then bytes-len b - o else 0) in let out = bytes-new n in let c = (if o + n <= bytes-len b then bytes-copy-range out b 0 o n else ()) in out
+-- | The text after the last dot.
+last-label: String -> String
+last-label d = let b = string-to-bytes d in after-dot b (bytes-len b)
+-- | The text after the last dot before end.
+after-dot: Bytes -> Nat -> String
+after-dot b end = if end == 0 then (case string-from-bytes b of Some s -> s; None -> "") else if (if end <= bytes-len b then bytes-get b (end - 1) else 0) == 46 then (case string-from-bytes (tail b end) of Some s -> s; None -> "") else after-dot b (end - 1)
+-- | The reference test's public suffix function.
+test-psl: String -> String
+test-psl d =
+  if d == "co.uk" || ends d ".co.uk" then "co.uk"
+  else if d == "www.buggy.psl" then "xy"
+  else if d == "www2.buggy.psl" then "com"
+  else last-label d
+-- | A jar scenario, optionally through parsed URLs.
+scenario: Bool -> Bool -> List Step -> Bool
+scenario psl by-url xs = steps (cookie-jar-new (if psl then Some test-psl else None)) by-url xs
+-- | The index of the first failing row, or 200.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

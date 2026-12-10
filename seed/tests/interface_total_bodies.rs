@@ -7,19 +7,19 @@ use cinch::total::{CheckedGraph, Definition, Expr, Sort};
 
 #[test]
 fn exported_bodies_are_closed_versioned_contracts_for_the_defining_value() {
-    let source = r#"module A where
-  import Algebra.Arithmetic (InRange)
+    let source = r#"module A
+  import algebra/arithmetic (InRange)
   export width, loop
-  width :: Nat -> InRange 1 4 Nat
+  width: Nat -> InRange 1 4 Nat
   width cp = if cp < 128 then 1 else 4
-  loop :: Nat -> Nat
+  loop: Nat -> Nat
   loop cp = loop cp
-module Facade where
+module Facade
   import A (width as measure)
   export measure
-module Main where
+module main
   import Facade
-  main :: Int
+  main: Int
   main = 0
 "#;
     let interfaces = check_source_interfaces(source, "body-interfaces.cinch").unwrap();
@@ -39,7 +39,7 @@ module Main where
     let changed = check_source_interfaces(&source.replace("then 1 else 4", "then 2 else 4"), "body-interfaces.cinch").unwrap();
     let changed = changed.iter().find(|i| i.module == "A").unwrap();
     assert_ne!(a.iface_hash(), changed.iface_hash(), "actual body changes invalidate semantic consumers despite identical value schemes");
-    let native = cinch::driver::check_sources("module Main where\n  main :: Int\n  main = 0\n", "real-measure-export.cinch").unwrap();
+    let native = cinch::driver::check_sources("main: Int\nmain = 0\n", "real-measure-export.cinch").unwrap();
     assert!(native.total_bodies.get("Data.String.utf8-encode-width").is_some());
     let actual = interfaces.iter().find(|i| i.module == "Data.String").unwrap().exports.values.iter().find(|v| v.name == "utf8-encode-width").unwrap();
     assert!(actual.total_body.is_some(), "the actual remaining header's measure carries checked semantics");

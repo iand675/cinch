@@ -19,7 +19,7 @@ fn compiler_emit_mode_uses_the_typed_runtime_backend_and_preserves_refusals() {
     ]);
     let compiler = common::build(&dir, "Main.cinch", "compiler").expect("build the actual CLI compiler");
     let invoke = |args: &[&str]| Command::new(&compiler).args(args).current_dir(&dir).output().unwrap();
-    std::fs::write(dir.join("input.source"), "module Main where\n  identity :: Int -> Int\n  identity x = x\n  main :: Int\n  main = if identity 340282366920938463463374607431768211456 + 3 == 340282366920938463463374607431768211459 then 67 else 1\n").unwrap();
+    std::fs::write(dir.join("input.source"), "identity: Int -> Int\nidentity x = x\nmain: Int\nmain = if identity 340282366920938463463374607431768211456 + 3 == 340282366920938463463374607431768211459 then 67 else 1\n").unwrap();
     std::fs::write(dir.join("interfaces.json"), "{\"schema\":1,\"interfaces\":[]}").unwrap();
     for args in [
         vec!["--emit-ir", "input.source", "output.ll"],
@@ -40,7 +40,7 @@ fn compiler_emit_mode_uses_the_typed_runtime_backend_and_preserves_refusals() {
     assert!(String::from_utf8_lossy(&output.stderr).split_whitespace().any(|word| word == "leaked=0"));
     // Use the public Native apply ABI from C. This checks the real heap
     // header, prefix, partial-copy ownership and bulk overapplication.
-    std::fs::write(dir.join("input.source"), "module Main where\n  add :: Int -> Int -> Int\n  add x y = x + y\n  returning :: Int -> Int -> Int\n  returning x = \\y -> x + y\n  getPartial :: Int -> Int\n  getPartial = add 18446744073709551616\n  getOver :: Int -> Int -> Int\n  getOver = returning\n  main :: Int\n  main = if getPartial 2 > 0 && getOver 2 3 == 5 then 0 else 1\n").unwrap();
+    std::fs::write(dir.join("input.source"), "add: Int -> Int -> Int\nadd x y = x + y\nreturning: Int -> Int -> Int\nreturning x = \\y -> x + y\ngetPartial: Int -> Int\ngetPartial = add 18446744073709551616\ngetOver: Int -> Int -> Int\ngetOver = returning\nmain: Int\nmain = if getPartial 2 > 0 && getOver 2 3 == 5 then 0 else 1\n").unwrap();
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(0), "{}", common::read_output(&dir, "output.ll.diagnostics"));
     let mut ir = common::read_output(&dir, "output.ll").replace("define i32 @main(i32 %argc, ptr %argv)", "define i32 @cinch_program_main(i32 %argc, ptr %argv)");
     for (source, bridge) in [("getPartial", "cinch_abi_partial"), ("getOver", "cinch_abi_over")] {
@@ -102,7 +102,7 @@ int main(void) {
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stderr).split_whitespace().any(|word| word == "leaked=0"));
     println!("C closure ABI: kind2, exact prefix/maps, shared PAP clone and bulk overapplication; {}", String::from_utf8_lossy(&output.stderr).trim());
-    std::fs::write(dir.join("input.source"), "module Main where\n  data Box where\n    Box :: Int -> Box\n  main :: Int\n  main = case Box 340282366920938463463374607431768211456 of\n    Box n -> if n > 0 then 139 else 1\n").unwrap();
+    std::fs::write(dir.join("input.source"), "data Box\n  | Box: Int -> Box\nmain: Int\nmain = case Box 340282366920938463463374607431768211456 of\n  Box n -> if n > 0 then 139 else 1\n").unwrap();
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(0), "{}", common::read_output(&dir, "output.ll.diagnostics"));
     let output = Command::new(std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into()))
         .arg(dir.join("output.ll")).arg(&runtime).args(["-lpthread", "-ldl", "-lm", "-o"]).arg(dir.join("adt-artifact")).output().unwrap();
@@ -112,18 +112,17 @@ int main(void) {
     assert!(String::from_utf8_lossy(&output.stderr).split_whitespace().any(|word| word == "leaked=0"));
     // Literal True alone completes coverage; computed or false guards do not.
     for (guard, expected) in [("True", 0), ("False", 4), ("if True then True else True", 4)] {
-        std::fs::write(dir.join("input.source"), format!("module Main where\n  main :: Int\n  main = case 18446744073709551616 of value | ({guard}) -> 149\n")).unwrap();
+        std::fs::write(dir.join("input.source"), format!("main: Int\nmain = case 18446744073709551616 of value | ({guard}) -> 149\n")).unwrap();
         let output = invoke(&["--check", "input.source", "guard-coverage"]);
         assert_eq!(output.status.code(), Some(expected), "{guard}: {} {}", common::read_output(&dir, "guard-coverage.diagnostics"), String::from_utf8_lossy(&output.stderr));
     }
     let guarded_precondition = r#"
-module Main where
-  guarded :: using (n > 0) => (n :: Int) -> Int
-  guarded n | n > 2 = 1
-  guarded n = 2
-  main :: Int
-  main = case 18446744073709551616 of
-    value | True -> if value > 0 && guarded 3 == 1 && guarded 1 == 2 then 149 else 1
+guarded: (n > 0) => (n: Int) -> Int
+guarded n | n > 2 = 1
+guarded n = 2
+main: Int
+main = case 18446744073709551616 of
+  value | True -> if value > 0 && guarded 3 == 1 && guarded 1 == 2 then 149 else 1
 "#;
     std::fs::write(dir.join("input.source"), guarded_precondition).unwrap();
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(0), "{}", common::read_output(&dir, "output.ll.diagnostics"));
@@ -141,11 +140,11 @@ module Main where
     // Constructor field carriers are resolved by their enclosing type;
     // literals must not default before that relationship is known.
     for (carrier, literal, expected) in [("Nat", "0", 0), ("I8", "127", 0), ("Bool", "0", 4), ("I8", "128", 4)] {
-        std::fs::write(dir.join("input.source"), format!("module Main where\n  data Crate a where\n    Pack :: a -> Crate a\n  inspect :: Crate {carrier} -> Bool\n  inspect value = case value of Pack {literal} -> True; Pack n -> False\n  main :: Int\n  main = 0\n")).unwrap();
+        std::fs::write(dir.join("input.source"), format!("data Crate a\n  | Pack: a -> Crate a\ninspect: Crate {carrier} -> Bool\ninspect value = case value of Pack {literal} -> True; Pack n -> False\nmain: Int\nmain = 0\n")).unwrap();
         let output = invoke(&["--check", "input.source", "pattern-literal"]);
         assert_eq!(output.status.code(), Some(expected), "{carrier}/{literal}: {} {}", common::read_output(&dir, "pattern-literal.diagnostics"), String::from_utf8_lossy(&output.stderr));
     }
-    std::fs::write(dir.join("input.source"), "module Main where\n  identity :: forall (f :: Type -> Type) a. f a -> f a\n  identity x = x\n  data Wrap a where\n    Wrap :: a -> Wrap a\n  main :: Int\n  main = case identity (Wrap 1) of Wrap n -> n\n").unwrap();
+    std::fs::write(dir.join("input.source"), "identity: forall (f: Type -> Type) a. f a -> f a\nidentity x = x\ndata Wrap a\n  | Wrap: a -> Wrap a\nmain: Int\nmain = case identity (Wrap 1) of Wrap n -> n\n").unwrap();
     assert_eq!(invoke(&["--check", "input.source", "checked"]).status.code(), Some(0));
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(0), "{}", common::read_output(&dir, "output.ll.diagnostics"));
     let output = Command::new(std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into()))
@@ -154,13 +153,13 @@ module Main where
     let output = Command::new(dir.join("higher-kind-artifact")).env("CINCH_LEAK_CHECK", "1").env("CINCH_RC_DEBUG", "1").output().unwrap();
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(String::from_utf8_lossy(&output.stderr).split_whitespace().any(|word| word == "leaked=0"));
-    std::fs::write(dir.join("input.source"), "module Main where\n  main :: Int\n  main = case (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17) of\n    _ -> 0\n").unwrap();
+    std::fs::write(dir.join("input.source"), "main: Int\nmain = case (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17) of\n  _ -> 0\n").unwrap();
     assert_eq!(invoke(&["--check", "input.source", "checked"]).status.code(), Some(0));
     assert_eq!(invoke(&["--emit-ir", "input.source", "output.ll"]).status.code(), Some(5));
     assert!(common::read_output(&dir, "output.ll").is_empty(), "failed emission retained stale IR");
     assert!(common::read_output(&dir, "output.ll.diagnostics").contains("tuple fields need an extended or polymorphic runtime layout"));
     assert_eq!(invoke(&["--check", "--emit-ir", "input.source", "output.ll"]).status.code(), Some(1));
-    let provider = common::project("cli_object_library", &[("Library.cinch", "module Library where\n  marker :: Bool -> Bool\n  marker b = b\n")]);
+    let provider = common::project("cli_object_library", &[("Library.cinch", "marker: Bool -> Bool\nmarker b = b\n")]);
     let object = provider.join("provider.o");
     cinch::driver::driver(cinch::driver::Mode::EmitObject, &provider.join("Library.cinch"), Some(&object)).unwrap();
     let metadata = object.with_extension("cpk");
@@ -171,7 +170,7 @@ module Main where
     };
     let configuration = format!("{{\"schema\":1,\"target\":\"{}\",\"object\":\"{}\",\"metadata\":\"{}\",\"object_sha256\":\"{}\",\"metadata_sha256\":\"{}\"}}", cinch::core::TargetProfile::native().triple, object.display(), metadata.display(), digest(&object), digest(&metadata));
     std::fs::write(dir.join("objects.json"), &configuration).unwrap();
-    std::fs::write(dir.join("input.source"), "module Main where\n  import Data.Bool (not)\n  main :: Int\n  main = if not False then 237 else 1\n").unwrap();
+    std::fs::write(dir.join("input.source"), "import data/bool (not)\nmain: Int\nmain = if not False then 237 else 1\n").unwrap();
     let emitted = invoke(&["--emit-ir", "--interfaces", interfaces, "--objects", "objects.json", "input.source", "object.ll"]);
     assert_eq!(emitted.status.code(), Some(0), "{} {}", common::read_output(&dir,"object.ll.diagnostics"), String::from_utf8_lossy(&emitted.stderr));
     let linked = Command::new(std::env::var("CINCH_CLANG").unwrap_or_else(|_| "clang".into())).arg(dir.join("object.ll")).arg(&object).arg(&runtime).arg("-o").arg(dir.join("object-program")).output().unwrap();

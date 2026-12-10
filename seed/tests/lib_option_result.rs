@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 /// deliberately not shipped with their types (D119), so a test that
 /// needs one states it, and a helper keeps the comparison in the
 /// program where the exit code can see it.
-const HELPERS: &str = r#"  same-list :: forall a. using (ea :: Eq a) => List a -> List a -> Bool
+const HELPERS: &str = r#"  same-list: forall a. (ea: Eq a) => List a -> List a -> Bool
   same-list a b = case a of
     Nil -> case b of
       Nil -> True
@@ -50,7 +50,7 @@ const HELPERS: &str = r#"  same-list :: forall a. using (ea :: Eq a) => List a -
       Nil -> False
       Cons y ys -> if x == y then same-list xs ys else False
 
-  same-option :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool
+  same-option: forall a. (ea: Eq a) => Option a -> Option a -> Bool
   same-option a b = case a of
     None -> case b of
       None -> True
@@ -59,7 +59,7 @@ const HELPERS: &str = r#"  same-list :: forall a. using (ea :: Eq a) => List a -
       None -> False
       Some y -> x == y
 
-  same-result :: forall e a. using (ee :: Eq e, ea :: Eq a) => Result e a -> Result e a -> Bool
+  same-result: forall e a. (ee: Eq e, ea: Eq a) => Result e a -> Result e a -> Bool
   same-result a b = case a of
     Err p -> case b of
       Err q -> p == q
@@ -68,23 +68,23 @@ const HELPERS: &str = r#"  same-list :: forall a. using (ea :: Eq a) => List a -
       Err q -> False
       Ok y -> x == y
 
-  small-list :: List Int
+  small-list: List Int
   small-list = Cons 1 (Cons 2 Nil)
 
-  all-ok :: List (Result Int Int)
+  all-ok: List (Result Int Int)
   all-ok = Cons (Ok 1) (Cons (Ok 2) Nil)
 
-  all-err :: List (Result Int Int)
+  all-err: List (Result Int Int)
   all-err = Cons (Err 10) (Cons (Err 20) Nil)
 
-  mixed :: List (Result Int Int)
+  mixed: List (Result Int Int)
   mixed = Cons (Ok 1) (Cons (Err 10) (Cons (Ok 2) Nil))
 "#;
 
 /// One program: the module header, its imports when it needs any, the
 /// shared helpers, then the checks and `main`.
 fn program(imports: &str, body: &str) -> String {
-    format!("module Main where\n{imports}{HELPERS}\n{body}\n")
+    format!("{imports}{HELPERS}\n{body}\n")
 }
 
 fn run_main(name: &str, src: &str) -> i32 {
@@ -113,22 +113,30 @@ fn expect_ok(name: &str, body: &str) {
 fn option_folds_defaults_and_presence_tests() {
     expect_ok(
         "option-folds",
-        "  check1 :: Int\n\
-         \x20 check1 = if maybe (0 :: Int) (\\x -> x) (None :: Option Int) == 0 then 0 else 1\n\
-         \n\x20 check2 :: Int\n\
-         \x20 check2 = if maybe (0 :: Int) (\\x -> x) (Some (42 :: Int)) == 42 then 0 else 2\n\
-         \n\x20 check3 :: Int\n\
-         \x20 check3 = if maybe (7 :: Int) (\\x -> x + 1) (Some (1 :: Int)) == 2 then 0 else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = if from-option (9 :: Int) (None :: Option Int) == 9 then 0 else 8\n\
-         \n\x20 check5 :: Int\n\
-         \x20 check5 = if from-option (9 :: Int) (Some (3 :: Int)) == 3 then 0 else 16\n\
-         \n\x20 check6 :: Int\n\
-         \x20 check6 = if is-some (Some (1 :: Int)) then (if is-some (None :: Option Int) then 32 else 0) else 32\n\
-         \n\x20 check7 :: Int\n\
-         \x20 check7 = if is-none (None :: Option Int) then (if is-none (Some (1 :: Int)) then 64 else 0) else 64\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7\n",
+        "  check1: Int\n\
+         \x20 check1 = if maybe (0: Int) (\\x -> x) (None: Option Int) == 0 then 0 else 1\n\
+         \n\
+         \x20 check2: Int\n\
+         \x20 check2 = if maybe (0: Int) (\\x -> x) (Some (42: Int)) == 42 then 0 else 2\n\
+         \n\
+         \x20 check3: Int\n\
+         \x20 check3 = if maybe (7: Int) (\\x -> x + 1) (Some (1: Int)) == 2 then 0 else 4\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = if from-option (9: Int) (None: Option Int) == 9 then 0 else 8\n\
+         \n\
+         \x20 check5: Int\n\
+         \x20 check5 = if from-option (9: Int) (Some (3: Int)) == 3 then 0 else 16\n\
+         \n\
+         \x20 check6: Int\n\
+         \x20 check6 = if is-some (Some (1: Int)) then (if is-some (None: Option Int) then 32 else 0) else 32\n\
+         \n\
+         \x20 check7: Int\n\
+         \x20 check7 = if is-none (None: Option Int) then (if is-none (Some (1: Int)) then 64 else 0) else 64\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7\n\
+         ",
     );
 }
 
@@ -136,24 +144,33 @@ fn option_folds_defaults_and_presence_tests() {
 fn option_list_conversions_round_trip() {
     expect_ok(
         "option-list",
-        "  check1 :: Int\n\
-         \x20 check1 = if same-list (option-to-list (Some (5 :: Int))) (Cons 5 Nil) then 0 else 1\n\
-         \n\x20 check2 :: Int\n\
-         \x20 check2 = if same-list (option-to-list (None :: Option Int)) (Nil :: List Int) then 0 else 2\n\
-         \n\x20 check3 :: Int\n\
-         \x20 check3 = if same-option (list-to-option (Nil :: List Int)) (None :: Option Int) then 0 else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = if same-option (list-to-option (Cons (5 :: Int) Nil)) (Some 5) then 0 else 8\n\
-         \n\x20 check5 :: Int\n\
+        "  check1: Int\n\
+         \x20 check1 = if same-list (option-to-list (Some (5: Int))) (Cons 5 Nil) then 0 else 1\n\
+         \n\
+         \x20 check2: Int\n\
+         \x20 check2 = if same-list (option-to-list (None: Option Int)) (Nil: List Int) then 0 else 2\n\
+         \n\
+         \x20 check3: Int\n\
+         \x20 check3 = if same-option (list-to-option (Nil: List Int)) (None: Option Int) then 0 else 4\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = if same-option (list-to-option (Cons (5: Int) Nil)) (Some 5) then 0 else 8\n\
+         \n\
+         \x20 check5: Int\n\
          \x20 check5 = if same-option (list-to-option small-list) (Some 1) then 0 else 16\n\
-         \n\x20 check6 :: Int\n\
-         \x20 check6 = if same-option (list-to-option (option-to-list (Some (7 :: Int)))) (Some 7) then 0 else 32\n\
-         \n\x20 check7 :: Int\n\
-         \x20 check7 = if same-option (list-to-option (option-to-list (None :: Option Int))) (None :: Option Int) then 0 else 64\n\
-         \n\x20 check8 :: Int\n\
-         \x20 check8 = if same-list (cat-options (Cons (Some 1) (Cons (None :: Option Int) (Cons (Some 3) Nil)))) (Cons 1 (Cons 3 Nil)) then 0 else 128\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n",
+         \n\
+         \x20 check6: Int\n\
+         \x20 check6 = if same-option (list-to-option (option-to-list (Some (7: Int)))) (Some 7) then 0 else 32\n\
+         \n\
+         \x20 check7: Int\n\
+         \x20 check7 = if same-option (list-to-option (option-to-list (None: Option Int))) (None: Option Int) then 0 else 64\n\
+         \n\
+         \x20 check8: Int\n\
+         \x20 check8 = if same-list (cat-options (Cons (Some 1) (Cons (None: Option Int) (Cons (Some 3) Nil)))) (Cons 1 (Cons 3 Nil)) then 0 else 128\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
+         ",
     );
 }
 
@@ -161,22 +178,30 @@ fn option_list_conversions_round_trip() {
 fn cat_options_map_option_and_or_else() {
     expect_ok(
         "cat-map-alt",
-        "  check1 :: Int\n\
-         \x20 check1 = if same-list (cat-options (Cons (None :: Option Int) (Cons (None :: Option Int) Nil))) (Nil :: List Int) then 0 else 1\n\
-         \n\x20 check2 :: Int\n\
-         \x20 check2 = if same-list (cat-options (Nil :: List (Option Int))) (Nil :: List Int) then 0 else 2\n\
-         \n\x20 check3 :: Int\n\
-         \x20 check3 = if same-option (map-option (\\x -> x + 1) (Some (1 :: Int))) (Some 2) then 0 else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = if same-option (map-option (\\x -> x + 1) (None :: Option Int)) (None :: Option Int) then 0 else 8\n\
-         \n\x20 check5 :: Int\n\
-         \x20 check5 = if same-option (or-else (Some (1 :: Int)) (Some 2)) (Some 1) then 0 else 16\n\
-         \n\x20 check6 :: Int\n\
-         \x20 check6 = if same-option (or-else (None :: Option Int) (Some 2)) (Some 2) then 0 else 32\n\
-         \n\x20 check7 :: Int\n\
-         \x20 check7 = if same-option (or-else (None :: Option Int) (None :: Option Int)) (None :: Option Int) then 0 else 64\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7\n",
+        "  check1: Int\n\
+         \x20 check1 = if same-list (cat-options (Cons (None: Option Int) (Cons (None: Option Int) Nil))) (Nil: List Int) then 0 else 1\n\
+         \n\
+         \x20 check2: Int\n\
+         \x20 check2 = if same-list (cat-options (Nil: List (Option Int))) (Nil: List Int) then 0 else 2\n\
+         \n\
+         \x20 check3: Int\n\
+         \x20 check3 = if same-option (map-option (\\x -> x + 1) (Some (1: Int))) (Some 2) then 0 else 4\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = if same-option (map-option (\\x -> x + 1) (None: Option Int)) (None: Option Int) then 0 else 8\n\
+         \n\
+         \x20 check5: Int\n\
+         \x20 check5 = if same-option (or-else (Some (1: Int)) (Some 2)) (Some 1) then 0 else 16\n\
+         \n\
+         \x20 check6: Int\n\
+         \x20 check6 = if same-option (or-else (None: Option Int) (Some 2)) (Some 2) then 0 else 32\n\
+         \n\
+         \x20 check7: Int\n\
+         \x20 check7 = if same-option (or-else (None: Option Int) (None: Option Int)) (None: Option Int) then 0 else 64\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7\n\
+         ",
     );
 }
 
@@ -184,20 +209,27 @@ fn cat_options_map_option_and_or_else() {
 fn either_from_result_and_result_presence_tests() {
     expect_ok(
         "result-folds",
-        "  check1 :: Int\n\
-         \x20 check1 = if either (\\e -> e + (100 :: Int)) (\\x -> x) (Err (5 :: Int)) == 105 then 0 else 1\n\
-         \n\x20 check2 :: Int\n\
-         \x20 check2 = if either (\\e -> e + (100 :: Int)) (\\x -> x) (Ok (9 :: Int)) == 9 then 0 else 2\n\
-         \n\x20 check3 :: Int\n\
-         \x20 check3 = if from-result (7 :: Int) (Err (1 :: Int)) == 7 then 0 else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = if from-result (7 :: Int) (Ok (3 :: Int)) == 3 then 0 else 8\n\
-         \n\x20 check5 :: Int\n\
-         \x20 check5 = if is-ok ((Ok (1 :: Int)) :: Result Int Int) then (if is-ok ((Err (1 :: Int)) :: Result Int Int) then 16 else 0) else 16\n\
-         \n\x20 check6 :: Int\n\
-         \x20 check6 = if is-err ((Err (1 :: Int)) :: Result Int Int) then (if is-err ((Ok (1 :: Int)) :: Result Int Int) then 32 else 0) else 32\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6\n",
+        "  check1: Int\n\
+         \x20 check1 = if either (\\e -> e + (100: Int)) (\\x -> x) (Err (5: Int)) == 105 then 0 else 1\n\
+         \n\
+         \x20 check2: Int\n\
+         \x20 check2 = if either (\\e -> e + (100: Int)) (\\x -> x) (Ok (9: Int)) == 9 then 0 else 2\n\
+         \n\
+         \x20 check3: Int\n\
+         \x20 check3 = if from-result (7: Int) (Err (1: Int)) == 7 then 0 else 4\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = if from-result (7: Int) (Ok (3: Int)) == 3 then 0 else 8\n\
+         \n\
+         \x20 check5: Int\n\
+         \x20 check5 = if is-ok ((Ok (1: Int)): Result Int Int) then (if is-ok ((Err (1: Int)): Result Int Int) then 16 else 0) else 16\n\
+         \n\
+         \x20 check6: Int\n\
+         \x20 check6 = if is-err ((Err (1: Int)): Result Int Int) then (if is-err ((Ok (1: Int)): Result Int Int) then 32 else 0) else 32\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6\n\
+         ",
     );
 }
 
@@ -205,24 +237,33 @@ fn either_from_result_and_result_presence_tests() {
 fn result_maps_and_conversions_touch_one_side() {
     expect_ok(
         "result-maps",
-        "  check1 :: Int\n\
-         \x20 check1 = if same-result ((map-result (\\x -> x + 1) (Ok (1 :: Int))) :: Result Int Int) (Ok 2) then 0 else 1\n\
-         \n\x20 check2 :: Int\n\
-         \x20 check2 = if same-result ((map-result (\\x -> x + 1) (Err (1 :: Int))) :: Result Int Int) (Err 1) then 0 else 2\n\
-         \n\x20 check3 :: Int\n\
-         \x20 check3 = if same-result ((map-err (\\e -> e + (10 :: Int)) (Err (1 :: Int))) :: Result Int Int) (Err 11) then 0 else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = if same-result ((map-err (\\e -> e + (10 :: Int)) (Ok (3 :: Int))) :: Result Int Int) (Ok 3) then 0 else 8\n\
-         \n\x20 check5 :: Int\n\
-         \x20 check5 = if same-option (result-to-option ((Err (1 :: Int)) :: Result Int Int)) (None :: Option Int) then 0 else 16\n\
-         \n\x20 check6 :: Int\n\
-         \x20 check6 = if same-option (result-to-option ((Ok (2 :: Int)) :: Result Int Int)) (Some 2) then 0 else 32\n\
-         \n\x20 check7 :: Int\n\
-         \x20 check7 = if same-result (option-to-result (9 :: Int) (None :: Option Int)) (Err 9) then 0 else 64\n\
-         \n\x20 check8 :: Int\n\
-         \x20 check8 = if same-result (option-to-result (9 :: Int) (Some (3 :: Int))) (Ok 3) then 0 else 128\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n",
+        "  check1: Int\n\
+         \x20 check1 = if same-result ((map-result (\\x -> x + 1) (Ok (1: Int))): Result Int Int) (Ok 2) then 0 else 1\n\
+         \n\
+         \x20 check2: Int\n\
+         \x20 check2 = if same-result ((map-result (\\x -> x + 1) (Err (1: Int))): Result Int Int) (Err 1) then 0 else 2\n\
+         \n\
+         \x20 check3: Int\n\
+         \x20 check3 = if same-result ((map-err (\\e -> e + (10: Int)) (Err (1: Int))): Result Int Int) (Err 11) then 0 else 4\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = if same-result ((map-err (\\e -> e + (10: Int)) (Ok (3: Int))): Result Int Int) (Ok 3) then 0 else 8\n\
+         \n\
+         \x20 check5: Int\n\
+         \x20 check5 = if same-option (result-to-option ((Err (1: Int)): Result Int Int)) (None: Option Int) then 0 else 16\n\
+         \n\
+         \x20 check6: Int\n\
+         \x20 check6 = if same-option (result-to-option ((Ok (2: Int)): Result Int Int)) (Some 2) then 0 else 32\n\
+         \n\
+         \x20 check7: Int\n\
+         \x20 check7 = if same-result (option-to-result (9: Int) (None: Option Int)) (Err 9) then 0 else 64\n\
+         \n\
+         \x20 check8: Int\n\
+         \x20 check8 = if same-result (option-to-result (9: Int) (Some (3: Int))) (Ok 3) then 0 else 128\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
+         ",
     );
 }
 
@@ -233,28 +274,37 @@ fn partition_results_and_projections() {
     // lists has no shipped `Eq`.
     expect_ok(
         "partition",
-        "  check1 :: Int\n\
+        "  check1: Int\n\
          \x20 check1 = case partition-results all-ok of\n\
-         \x20   (es, xs) -> if same-list es (Nil :: List Int) then (if same-list xs (Cons 1 (Cons 2 Nil)) then 0 else 1) else 1\n\
-         \n\x20 check2 :: Int\n\
+         \x20   (es, xs) -> if same-list es (Nil: List Int) then (if same-list xs (Cons 1 (Cons 2 Nil)) then 0 else 1) else 1\n\
+         \n\
+         \x20 check2: Int\n\
          \x20 check2 = case partition-results all-err of\n\
-         \x20   (es, xs) -> if same-list xs (Nil :: List Int) then (if same-list es (Cons 10 (Cons 20 Nil)) then 0 else 2) else 2\n\
-         \n\x20 check3 :: Int\n\
+         \x20   (es, xs) -> if same-list xs (Nil: List Int) then (if same-list es (Cons 10 (Cons 20 Nil)) then 0 else 2) else 2\n\
+         \n\
+         \x20 check3: Int\n\
          \x20 check3 = case partition-results mixed of\n\
          \x20   (es, xs) -> if same-list es (Cons 10 Nil) then (if same-list xs (Cons 1 (Cons 2 Nil)) then 0 else 4) else 4\n\
-         \n\x20 check4 :: Int\n\
-         \x20 check4 = case partition-results (Nil :: List (Result Int Int)) of\n\
-         \x20   (es, xs) -> if same-list es (Nil :: List Int) then (if same-list xs (Nil :: List Int) then 0 else 8) else 8\n\
-         \n\x20 check5 :: Int\n\
+         \n\
+         \x20 check4: Int\n\
+         \x20 check4 = case partition-results (Nil: List (Result Int Int)) of\n\
+         \x20   (es, xs) -> if same-list es (Nil: List Int) then (if same-list xs (Nil: List Int) then 0 else 8) else 8\n\
+         \n\
+         \x20 check5: Int\n\
          \x20 check5 = if same-list (results mixed) (Cons 1 (Cons 2 Nil)) then 0 else 16\n\
-         \n\x20 check6 :: Int\n\
+         \n\
+         \x20 check6: Int\n\
          \x20 check6 = if same-list (errors mixed) (Cons 10 Nil) then 0 else 32\n\
-         \n\x20 check7 :: Int\n\
-         \x20 check7 = if same-list (results all-err) (Nil :: List Int) then 0 else 64\n\
-         \n\x20 check8 :: Int\n\
-         \x20 check8 = if same-list (errors all-ok) (Nil :: List Int) then 0 else 128\n\
-         \n\x20 main :: Int\n\
-         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n",
+         \n\
+         \x20 check7: Int\n\
+         \x20 check7 = if same-list (results all-err) (Nil: List Int) then 0 else 64\n\
+         \n\
+         \x20 check8: Int\n\
+         \x20 check8 = if same-list (errors all-ok) (Nil: List Int) then 0 else 128\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8\n\
+         ",
     );
 }
 
@@ -263,14 +313,18 @@ fn or_else_is_the_alternative_choice() {
     // `or-else` is the prelude's spelling of `Control.Applicative`'s
     // `(<|>)` for `Option`, which a caller reaches only with this
     // import; the check proves they agree on the three shapes.
-    let body = "  check1 :: Int\n\
-                \x20 check1 = if same-option (or-else (Some (1 :: Int)) (Some 2)) ((<|>) (Some (1 :: Int)) (Some 2)) then 0 else 1\n\
-                \n\x20 check2 :: Int\n\
-                \x20 check2 = if same-option (or-else (None :: Option Int) (Some 2)) ((<|>) (None :: Option Int) (Some 2)) then 0 else 2\n\
-                \n\x20 check3 :: Int\n\
-                \x20 check3 = if same-option (or-else (None :: Option Int) (None :: Option Int)) ((<|>) (None :: Option Int) (None :: Option Int)) then 0 else 4\n\
-                \n\x20 main :: Int\n\
-                \x20 main = check1 + check2 + check3\n";
+    let body = "  check1: Int\n\
+                \x20 check1 = if same-option (or-else (Some (1: Int)) (Some 2)) ((<|>) (Some (1: Int)) (Some 2)) then 0 else 1\n\
+                \n\
+                \x20 check2: Int\n\
+                \x20 check2 = if same-option (or-else (None: Option Int) (Some 2)) ((<|>) (None: Option Int) (Some 2)) then 0 else 2\n\
+                \n\
+                \x20 check3: Int\n\
+                \x20 check3 = if same-option (or-else (None: Option Int) (None: Option Int)) ((<|>) (None: Option Int) (None: Option Int)) then 0 else 4\n\
+                \n\
+                \x20 main: Int\n\
+                \x20 main = check1 + check2 + check3\n\
+                ";
     let code = run_main(
         "or-else-alt",
         &program("  import Category.Alternative\n", body),

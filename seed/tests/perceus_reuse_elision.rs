@@ -73,56 +73,55 @@ fn collect_ir_fns(ir: &str, needle: &str) -> String {
 #[test]
 fn tree_ordering_case_reuse_and_already_set_elide_allocs_and_stores() {
     let source = r#"
-module Main where
-  data Ordering where
-    OLT :: Ordering
-    OEQ :: Ordering
-    OGT :: Ordering
+data Ordering
+  | OLT: Ordering
+  | OEQ: Ordering
+  | OGT: Ordering
 
-  data Tree where
-    Tip :: Tree
-    Node :: I64 -> I64 -> Tree -> Tree -> Tree
+data Tree
+  | Tip: Tree
+  | Node: I64 -> I64 -> Tree -> Tree -> Tree
 
-  #[noinline]
-  cmp-i64 :: I64 -> I64 -> Ordering
-  cmp-i64 a b =
-    if a < b then OLT
-    else if a > b then OGT
-    else OEQ
+#[noinline]
+cmp-i64: I64 -> I64 -> Ordering
+cmp-i64 a b =
+  if a < b then OLT
+  else if a > b then OGT
+  else OEQ
 
-  #[noinline]
-  insert :: I64 -> I64 -> Tree -> Tree
-  insert k v t = case t of
-    Tip -> Node k v Tip Tip
-    Node kx vx l r -> case cmp-i64 k kx of
-      OEQ -> if vx == v then t else Node kx v l r
-      OLT -> Node kx vx (insert k v l) r
-      OGT -> Node kx vx l (insert k v r)
+#[noinline]
+insert: I64 -> I64 -> Tree -> Tree
+insert k v t = case t of
+  Tip -> Node k v Tip Tip
+  Node kx vx l r -> case cmp-i64 k kx of
+    OEQ -> if vx == v then t else Node kx v l r
+    OLT -> Node kx vx (insert k v l) r
+    OGT -> Node kx vx l (insert k v r)
 
-  build :: I64 -> I64 -> Tree -> Tree
-  build i n acc =
-    if i >= n then acc
-    else build (wrapping-add-i64 i 1) n (insert i i acc)
+build: I64 -> I64 -> Tree -> Tree
+build i n acc =
+  if i >= n then acc
+  else build (wrapping-add-i64 i 1) n (insert i i acc)
 
-  update-hits :: I64 -> I64 -> Tree -> Tree
-  update-hits i n acc =
-    if i >= n then acc
-    else
-      let v = if i < 8 then wrapping-add-i64 i 1 else i in
-      update-hits (wrapping-add-i64 i 1) n (insert i v acc)
+update-hits: I64 -> I64 -> Tree -> Tree
+update-hits i n acc =
+  if i >= n then acc
+  else
+    let v = if i < 8 then wrapping-add-i64 i 1 else i in
+    update-hits (wrapping-add-i64 i 1) n (insert i v acc)
 
-  sum-tree :: Tree -> I64
-  sum-tree t = case t of
-    Tip -> 0
-    Node k v l r -> wrapping-add-i64 (wrapping-add-i64 k v) (wrapping-add-i64 (sum-tree l) (sum-tree r))
+sum-tree: Tree -> I64
+sum-tree t = case t of
+  Tip -> 0
+  Node k v l r -> wrapping-add-i64 (wrapping-add-i64 k v) (wrapping-add-i64 (sum-tree l) (sum-tree r))
 
-  main :: Int
-  main =
-    let t0 = build 0 64 Tip in
-    let t1 = update-hits 0 64 t0 in
-    let total = sum-tree t1 in
-    -- Sum_{i=0..63} 2*i = 63*64 = 4032; keys 0..7 add +1 => 4040.
-    if total == 4040 then 42 else 1
+main: Int
+main =
+  let t0 = build 0 64 Tip in
+  let t1 = update-hits 0 64 t0 in
+  let total = sum-tree t1 in
+  -- Sum_{i=0..63} 2*i = 63*64 = 4032; keys 0..7 add +1 => 4040.
+  if total == 4040 then 42 else 1
 "#;
     let (blocks, _) = run_checked_with_stats("tree_ordering_case_reuse", source, 42);
     // 64 unique Tip -> Node allocations plus tiny OLT/OGT/OEQ or startup overhead;
@@ -144,27 +143,26 @@ module Main where
 #[test]
 fn escaped_five_field_constructor_and_same_ctor_header_elision() {
     let source = r#"
-module Main where
-  data Quint where
-    Quint :: I64 -> I64 -> I64 -> I64 -> I64 -> Quint
+data Quint
+  | Quint: I64 -> I64 -> I64 -> I64 -> I64 -> Quint
 
-  #[noinline]
-  bump-third :: Quint -> I64 -> Quint
-  bump-third q delta = case q of
-    Quint a b c d e -> Quint a b (wrapping-add-i64 c delta) d e
+#[noinline]
+bump-third: Quint -> I64 -> Quint
+bump-third q delta = case q of
+  Quint a b c d e -> Quint a b (wrapping-add-i64 c delta) d e
 
-  step :: I64 -> Quint
-  step n =
-    if n <= 0 then Quint 1 2 0 4 5
-    else bump-third (step (wrapping-sub-i64 n 1)) 3
+step: I64 -> Quint
+step n =
+  if n <= 0 then Quint 1 2 0 4 5
+  else bump-third (step (wrapping-sub-i64 n 1)) 3
 
-  main :: Int
-  main =
-    let q1 = step 500 in
-    case q1 of
-      Quint a b c d e ->
-        let ok = a == 1 && b == 2 && c == 1500 && d == 4 && e == 5 in
-        if ok then 42 else 1
+main: Int
+main =
+  let q1 = step 500 in
+  case q1 of
+    Quint a b c d e ->
+      let ok = a == 1 && b == 2 && c == 1500 && d == 4 && e == 5 in
+      if ok then 42 else 1
 "#;
     let (blocks, _) = run_checked_with_stats("escaped_five_field_reuse", source, 42);
     assert!(

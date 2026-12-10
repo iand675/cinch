@@ -133,7 +133,7 @@ fn the_ladder_compiles_the_fib_example_with_itself() {
 
     // Reuse the compiled pipeline: rebuilding the Cinch frontend for each
     // input adds substantial CPU work without testing another build path.
-    let source = "module A where\n  export answer, truth, (<+>)\n  answer :: Int\n  answer = 42\n  truth :: Bool\n  truth = True\n  infixr 6 <+>\n  (<+>) :: Int -> Int -> Int\n  (<+>) a b = a - b\nmodule Facade where\n  import A (answer, truth, (<+>) as (<*>))\n  export answer, truth, (<*>)\nmodule Main where\n  import Facade\n  main :: Int\n  main = if truth then answer + (10 <*> 3 <*> 2) - 51 else 1\n";
+    let source = "module A\n  export answer, truth, (<+>)\n  answer: Int\n  answer = 42\n  truth: Bool\n  truth = True\n  infixr 6 <+>\n  (<+>): Int -> Int -> Int\n  (<+>) a b = a - b\nmodule Facade\n  import A (answer, truth, (<+>) as (<*>))\n  export answer, truth, (<*>)\nmodule main\n  import Facade\n  main: Int\n  main = if truth then answer + (10 <*> 3 <*> 2) - 51 else 1\n";
     std::fs::write(dir.join("modules.cinch"), source).expect("write scoped module source");
     let words: Vec<String> = ["modules.cinch", "modules.ll", "modules.bin", "modules-report.txt"]
         .iter().map(|s| dir.join(s).display().to_string()).collect();
@@ -157,14 +157,14 @@ fn erased_reflexivity(dir: &Path, exe: &Path) {
     let ir = dir.join("refl.ll");
     let args = |mode: &str| vec![mode.into(), input.display().to_string(), ir.display().to_string()];
     let source = |goal: &str, body: &str| format!(
-        "module Main where\n  consume :: {goal} -> Int\n  consume evidence = 0\n  main :: Int\n  main = {body}\n"
+        "consume: {goal} -> Int\nconsume evidence = 0\nmain: Int\nmain = {body}\n"
     );
     std::fs::write(&input, source("Eq (2 + 3) 5", "consume refl")).unwrap();
     let (code, stderr) = run_built(exe, dir, &args("--emit-ir"));
     assert_eq!(code, Some(0), "{stderr}\n{}", common::read_output(dir, "refl.ll.diagnostics"));
     assert!(!std::fs::read_to_string(&ir).unwrap().is_empty());
 
-    let compare = "module Main where\n  consume :: (5 == 5) -> Int\n  consume evidence = 0\n  forward :: (5 == 5) -> Int\n  forward evidence = consume evidence\n  main :: Int\n  main = 0\n";
+    let compare = "consume: (5 == 5) -> Int\nconsume evidence = 0\nforward: (5 == 5) -> Int\nforward evidence = consume evidence\nmain: Int\nmain = 0\n";
     std::fs::write(&input, compare).unwrap();
     let (code, stderr) = run_built(exe, dir, &args("--check"));
     assert_eq!(code, Some(0), "{stderr}\n{}", common::read_output(dir, "refl.ll.diagnostics"));
@@ -180,7 +180,7 @@ fn erased_reflexivity(dir: &Path, exe: &Path) {
         assert!(diagnostic.contains(reason), "{diagnostic}");
     }
 
-    let named = "module Main where\n  proof arithmetic :: Eq (2 + 3) 5\n  proof arithmetic = (refl)\n  consume :: Eq (2 + 3) 5 -> Int\n  consume evidence = 42\n  main :: Int\n  main = if consume arithmetic == 42 then 0 else 1\n";
+    let named = "proof arithmetic: Eq (2 + 3) 5\narithmetic = (refl)\nconsume: Eq (2 + 3) 5 -> Int\nconsume evidence = 42\nmain: Int\nmain = if consume arithmetic == 42 then 0 else 1\n";
     std::fs::write(&input, named).unwrap();
     let (code, stderr) = run_built(exe, dir, &args("--emit-ir"));
     assert_eq!(code, Some(0), "{stderr}\n{}", common::read_output(dir, "refl.ll.diagnostics"));
@@ -219,7 +219,7 @@ fn staged_sources(dir: &Path, exe: &Path) {
         let diagnostic = std::fs::read_to_string(dir.join("staged.ll.diagnostics")).unwrap_or_default();
         (exit, format!("{diagnostic}{stderr}"))
     };
-    let generated = "module Main where\n  stage bump :: Nat -> Nat\n  stage bump n = n + 2\n  stage count :: Nat\n  stage count = bump 40\n  generate do\n    emit (quoteDecls where\n      result :: Nat\n      result = $(quoteNat count))\n  main :: Int\n  main = if result == 42 && result / 2 == 21 then 0 else 1\n";
+    let generated = "stage bump: Nat -> Nat\nstage bump n = n + 2\nstage count: Nat\nstage count = bump 40\ngenerate do\n  emit (quoteDecls where\n    result: Nat\n    result = $(quoteNat count))\nmain: Int\nmain = if result == 42 && result / 2 == 21 then 0 else 1\n";
     let (exit, diagnostic) = run("--check", generated);
     assert_eq!(exit, Some(0), "stage-checked generation: {diagnostic}");
     let (exit, diagnostic) = run("--emit-ir", generated);
@@ -237,7 +237,7 @@ fn staged_sources(dir: &Path, exe: &Path) {
     assert_eq!(ran.status.code(), Some(0), "execute the checked generated declaration: {report}");
     assert!(report.contains("live=0 immortal=0 leaked=0"), "{report}");
 
-    let guarded = "module Main where\n  divide :: Nat -> Nat -> Nat\n  divide value divisor = if divisor == 0 then 0 else value / divisor\n  main :: Int\n  main = 0\n";
+    let guarded = "divide: Nat -> Nat -> Nat\ndivide value divisor = if divisor == 0 then 0 else value / divisor\nmain: Int\nmain = 0\n";
     let (exit, diagnostic) = run("--check", guarded);
     assert_eq!(exit, Some(0), "nonzero divisor from the actual branch: {diagnostic}");
     let unchecked = guarded.replace("if divisor == 0 then 0 else ", "");
@@ -250,17 +250,17 @@ fn staged_sources(dir: &Path, exe: &Path) {
     assert_eq!(exit, Some(4), "a stage function returned a number in a code splice: {diagnostic}");
     assert!(diagnostic.contains("type mismatch"), "{diagnostic}");
 
-    let leaked = "module Main where\n  stage count :: Int\n  stage count = 42\n  main :: Int\n  main = count\n";
+    let leaked = "stage count: Int\nstage count = 42\nmain: Int\nmain = count\n";
     let (exit, diagnostic) = run("--check", leaked);
     assert_eq!(exit, Some(4), "stage-only binding escaped: {diagnostic}");
     assert!(diagnostic.contains("name is not in scope: count"), "{diagnostic}");
 
-    let runtime_capture = "module Main where\n  runtime-value :: Nat\n  runtime-value = 42\n  stage count :: Nat\n  stage count = runtime-value\n  main :: Int\n  main = 0\n";
+    let runtime_capture = "runtime-value: Nat\nruntime-value = 42\nstage count: Nat\nstage count = runtime-value\nmain: Int\nmain = 0\n";
     let (exit, diagnostic) = run("--check", runtime_capture);
     assert_eq!(exit, Some(4), "runtime-only binding used by stage code: {diagnostic}");
     assert!(diagnostic.contains("name is not in scope: runtime-value"), "{diagnostic}");
 
-    let unavailable = "module Main where\n  foreign import ccall \"cinch.runtime.arrayReplicate\" copies :: forall a. Nat -> a -> Array a\n  foreign import ccall \"cinch.runtime.arrayLen\" size :: forall a. Array a -> Nat\n  stage count :: Nat\n  stage count = size (copies 2 (1 :: Int))\n  generate do\n    emit (quoteDecls where\n      result :: Nat\n      result = $(quoteNat count))\n  main :: Int\n  main = 0\n";
+    let unavailable = "foreign import ccall \"cinch.runtime.arrayReplicate\" copies: forall a. Nat -> a -> Array a\nforeign import ccall \"cinch.runtime.arrayLen\" size: forall a. Array a -> Nat\nstage count: Nat\nstage count = size (copies 2 (1: Int))\ngenerate do\n  emit (quoteDecls where\n    result: Nat\n    result = $(quoteNat count))\nmain: Int\nmain = 0\n";
     let (exit, diagnostic) = run("--check", unavailable);
     assert_eq!(exit, Some(4), "compile-time array use: {diagnostic}");
     assert!(diagnostic.contains("arrayReplicate") && diagnostic.contains("not available at compile time"), "{diagnostic}");
@@ -268,7 +268,7 @@ fn staged_sources(dir: &Path, exe: &Path) {
 
 fn interface_output(dir: &Path, exe: &Path) {
     let source = dir.join("interface-source.cinch");
-    std::fs::write(&source, "module A where\n  export Token, wrap\n  data Token where\n    Hidden :: Nat -> Token\n  wrap :: Nat -> Token\n  wrap n = Hidden n\nmodule Main where\n  import A\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&source, "module A\n  export Token, wrap\n  data Token\n    | Hidden: Nat -> Token\n  wrap: Nat -> Token\n  wrap n = Hidden n\nmodule main\n  import A\n  main: Int\n  main = 0\n").unwrap();
     let prefix = dir.join("interfaces-only");
     let args = vec!["--emit-interfaces".into(), source.display().to_string(), prefix.display().to_string()];
     let (code, stderr) = run_built(exe, dir, &args);
@@ -288,7 +288,7 @@ fn interface_output(dir: &Path, exe: &Path) {
 
     // Refinement definitions are supported now: require the actual checked
     // template and private closure instead of the former blanket refusal.
-    std::fs::write(&source, "module Main where\n  export Positive, one\n  type Positive = refine (n :: Nat) with n > 0\n  one :: Positive\n  one = 1\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&source, "export Positive, one\ntype Positive = { n: Nat | n > 0 }\none: Positive\none = 1\nmain: Int\nmain = 0\n").unwrap();
     let prefix = dir.join("refinement-interface");
     let args = vec!["--emit-interfaces".into(), source.display().to_string(), prefix.display().to_string()];
     let (code, stderr) = run_built(exe, dir, &args);
@@ -307,7 +307,7 @@ fn interface_output(dir: &Path, exe: &Path) {
 
     // Unmodeled external assumptions still require an explicit refusal and
     // must never leave a checked interface behind.
-    std::fs::write(&source, "module Main where\n  foreign import ccall \"external_identity\" external-identity :: Nat -> Nat\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&source, "foreign import ccall \"external_identity\" external-identity: Nat -> Nat\nmain: Int\nmain = 0\n").unwrap();
     let args = vec!["--emit-interfaces".into(), source.display().to_string(), dir.join("unsupported-interface").display().to_string()];
     assert_eq!(run_built(exe, dir, &args).0, Some(4));
     assert!(common::read_output(dir, "unsupported-interface.diagnostics").contains("foreign import needs a function type, closed explicit rows and accounted result effects"));
@@ -315,7 +315,7 @@ fn interface_output(dir: &Path, exe: &Path) {
     // Typed FFI is supported, with explicit effects and a representable ABI.
     // The pure unaccounted declaration above must still refuse and leave no
     // interface; a valid foreign declaration must retain its actual contract.
-    std::fs::write(&source, "module Main where\n  foreign import ccall \"external_identity\" external-identity :: I64 ->{Foreign Test} I64\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&source, "foreign import ccall \"external_identity\" external-identity: I64 -> [Foreign Test] I64\nmain: Int\nmain = 0\n").unwrap();
     let checked = dir.join("checked-foreign-interface");
     let args = vec!["--emit-interfaces".into(), source.display().to_string(), checked.display().to_string()];
     let (code, stderr) = run_built(exe, dir, &args);
@@ -332,7 +332,7 @@ fn interface_output(dir: &Path, exe: &Path) {
     assert_eq!(iface.assumptions.foreign, vec!["external_identity"]);
     assert_eq!(common::read_output(dir, "checked-foreign-interface.diagnostics"), "");
     assert!(!checked.exists(), "interface-only FFI output emitted IR");
-    std::fs::write(&source, "module Main where\n  foreign import ccall \"external_identity\" external-identity :: Nat -> Nat\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&source, "foreign import ccall \"external_identity\" external-identity: Nat -> Nat\nmain: Int\nmain = 0\n").unwrap();
 
     let args = vec!["--emit-ir-with-interfaces".into(), source.display().to_string(), dir.join("missing-object").display().to_string()];
     assert_eq!(run_built(exe, dir, &args).0, Some(1), "combined IR/interface output requires the checked object configuration");
@@ -340,13 +340,13 @@ fn interface_output(dir: &Path, exe: &Path) {
 
 fn frontend_modes(dir: &Path, exe: &Path) {
     let source = dir.join("mode-source.cinch");
-    let valid = "module Main where\n  identity :: forall a. a -> a\n  identity x = x\n  main :: Int\n  main = 0\n";
+    let valid = "identity: forall a. a -> a\nidentity x = x\nmain: Int\nmain = 0\n";
     std::fs::write(&source, valid).unwrap();
     let args = vec!["--check".into(), source.display().to_string(), dir.join("checked").display().to_string()];
     assert_eq!(run_built(exe, dir, &args).0, Some(0), "check accepts typed code before lowering");
     assert_eq!(common::read_output(dir, "checked.diagnostics"), "");
     assert!(!dir.join("checked").exists(), "check emitted an IR module");
-    std::fs::write(&source, "module Main where\n  main :: Int\n  main = missing\n").unwrap();
+    std::fs::write(&source, "main: Int\nmain = missing\n").unwrap();
     assert_eq!(run_built(exe, dir, &args).0, Some(4));
     assert!(common::read_output(dir, "checked.diagnostics").contains("missing"));
     std::fs::write(&source, valid).unwrap();
@@ -358,7 +358,7 @@ fn frontend_modes(dir: &Path, exe: &Path) {
     for bad in [vec!["--check", "--compile-only", "source", "output"], vec!["--check", "source", "output", "extra"], vec!["--interfaces", "a", "--interfaces", "b", "source", "ir", "exe", "report"]] {
         assert_eq!(run_built(exe, dir, &bad.into_iter().map(String::from).collect::<Vec<_>>()).0, Some(1), "invalid mode arguments");
     }
-    std::fs::write(&source, "module Main where\n  main :: Int\n  main = 37\n").unwrap();
+    std::fs::write(&source, "main: Int\nmain = 37\n").unwrap();
     assert_eq!(run_built(exe, dir, &build_args).0, Some(0));
     assert_eq!(common::read_output(dir, "only.report"), "clang-exit: 0\n");
     assert_eq!(std::process::Command::new(dir.join("only.bin")).status().unwrap().code(), Some(37), "compile-only produced a wrong artifact");
@@ -416,9 +416,9 @@ chmod +x "$output"
 fn checked_interfaces(dir: &Path, exe: &Path) {
     use cinch::interface::Iface;
     let source = common::project("pipeline_contracts", &[
-        ("Lib.cinch", "module Lib where\n  export answer, increment, (<+>)\n  answer :: Int\n  answer = 42\n  increment :: Int -> Int\n  increment x = x + 1\n  private-value :: Int\n  private-value = 9\n  infixr 6 <+>\n  (<+>) :: Int -> Int -> Int\n  (<+>) x y = x - y\n"),
-        ("Facade.cinch", "module Facade where\n  import Lib (answer as result, increment, (<+>) as (<*>))\n  export result, increment, (<*>)\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = result\n"),
+        ("Lib.cinch", "export answer, increment, (<+>)\nanswer: Int\nanswer = 42\nincrement: Int -> Int\nincrement x = x + 1\nprivate-value: Int\nprivate-value = 9\ninfixr 6 <+>\n(<+>): Int -> Int -> Int\n(<+>) x y = x - y\n"),
+        ("Facade.cinch", "import Lib (answer as result, increment, (<+>) as (<*>))\nexport result, increment, (<*>)\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = result\n"),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("produce real checked contracts");
     let mut rows = Vec::new();
@@ -436,17 +436,17 @@ fn checked_interfaces(dir: &Path, exe: &Path) {
     let manifest = dir.join("interfaces.json");
     std::fs::write(&manifest, format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     for (name, input, expected, message) in [
-        ("unused-contracts", "module Main where\n  main :: Int\n  main = 0\n", 0, ""),
-        ("imported-value", "module Main where\n  import Facade (result)\n  main :: Int\n  main = result\n", 5, "shared uniform-word ABI"),
-        ("imported-call", "module Main where\n  import Facade (increment)\n  main :: Int\n  main = increment 1\n", 5, "shared uniform-word ABI"),
-        ("imported-type", "module Main where\n  import Facade (increment)\n  main :: Bool\n  main = increment 1\n", 4, "type mismatch"),
-        ("imported-private", "module Main where\n  import Lib (private-value)\n  main :: Int\n  main = private-value\n", 4, "private-value"),
-        ("imported-owner", "module Main where\n  import Facade\n  infixr 6 <*>\n  main :: Int\n  main = 0\n", 3, "only the module declaring operator"),
-        ("imported-operator", "module Main where\n  import Facade\n  main :: Int\n  main = 10 <*> 3 <*> 2\n", 5, "shared uniform-word ABI"),
-        ("instance-contract", "module Main where\n  import Text.Codec (JsonCodec)\n  data Wrapped where\n    Wrapped :: Json -> Wrapped\n  implicit instance JsonCodec_Wrapped :: JsonCodec Wrapped where\n    encode-json (Wrapped j) = j\n    decode-json j = Ok (Wrapped j)\n  main :: Int\n  main = 0\n", 5, "an instance declaration is not in the fragment"),
-        ("instance-dictionary-selection", "module Main where\n  import Text.Codec (JsonCodec)\n  data Wrapped where\n    Wrapped :: Json -> Wrapped\n  implicit instance JsonCodec_Wrapped :: JsonCodec Wrapped where\n    encode-json (Wrapped j) = j\n    decode-json j = Ok (Wrapped j)\n  main :: Int\n  main = with (codec = JsonCodec_Wrapped) in 0\n", 5, "an instance declaration is not in the fragment"),
-        ("instance-dictionary-not-int", "module Main where\n  import Text.Codec (JsonCodec)\n  data Wrapped where\n    Wrapped :: Json -> Wrapped\n  implicit instance JsonCodec_Wrapped :: JsonCodec Wrapped where\n    encode-json (Wrapped j) = j\n    decode-json j = Ok (Wrapped j)\n  main :: Int\n  main = JsonCodec_Wrapped\n", 4, "type mismatch: expected Int"),
-        ("instance-method-hidden", "module Main where\n  import Text.Codec (JsonCodec)\n  data Wrapped where\n    Wrapped :: Json -> Wrapped\n  implicit instance JsonCodec_Wrapped :: JsonCodec Wrapped where\n    encode-json (Wrapped j) = j\n    decode-json j = Ok (Wrapped j)\n  main :: Int\n  main = encode-json (Wrapped JNull)\n", 4, "name is not in scope: encode-json"),
+        ("unused-contracts", "main: Int\nmain = 0\n", 0, ""),
+        ("imported-value", "import Facade (result)\nmain: Int\nmain = result\n", 5, "shared uniform-word ABI"),
+        ("imported-call", "import Facade (increment)\nmain: Int\nmain = increment 1\n", 5, "shared uniform-word ABI"),
+        ("imported-type", "import Facade (increment)\nmain: Bool\nmain = increment 1\n", 4, "type mismatch"),
+        ("imported-private", "import Lib (private-value)\nmain: Int\nmain = private-value\n", 4, "private-value"),
+        ("imported-owner", "import Facade\ninfixr 6 <*>\nmain: Int\nmain = 0\n", 3, "only the module declaring operator"),
+        ("imported-operator", "import Facade\nmain: Int\nmain = 10 <*> 3 <*> 2\n", 5, "shared uniform-word ABI"),
+        ("instance-contract", "import text/codec (JsonCodec)\ndata Wrapped\n  | Wrapped: Json -> Wrapped\ninstance JsonCodec_Wrapped: JsonCodec Wrapped\n  encode-json (Wrapped j) = j\n  decode-json j = Ok (Wrapped j)\nmain: Int\nmain = 0\n", 5, "an instance declaration is not in the fragment"),
+        ("instance-dictionary-selection", "import text/codec (JsonCodec)\ndata Wrapped\n  | Wrapped: Json -> Wrapped\ninstance JsonCodec_Wrapped: JsonCodec Wrapped\n  encode-json (Wrapped j) = j\n  decode-json j = Ok (Wrapped j)\nmain: Int\nmain = with (codec = JsonCodec_Wrapped) in 0\n", 5, "an instance declaration is not in the fragment"),
+        ("instance-dictionary-not-int", "import text/codec (JsonCodec)\ndata Wrapped\n  | Wrapped: Json -> Wrapped\ninstance JsonCodec_Wrapped: JsonCodec Wrapped\n  encode-json (Wrapped j) = j\n  decode-json j = Ok (Wrapped j)\nmain: Int\nmain = JsonCodec_Wrapped\n", 4, "type mismatch: expected Int"),
+        ("instance-method-hidden", "import text/codec (JsonCodec)\ndata Wrapped\n  | Wrapped: Json -> Wrapped\ninstance JsonCodec_Wrapped: JsonCodec Wrapped\n  encode-json (Wrapped j) = j\n  decode-json j = Ok (Wrapped j)\nmain: Int\nmain = encode-json (Wrapped JNull)\n", 4, "name is not in scope: encode-json"),
     ] {
         std::fs::write(dir.join(format!("{name}.cinch")), input).unwrap();
         let mut args = vec!["--interfaces".into(), manifest.display().to_string()];
@@ -480,8 +480,8 @@ fn checked_interfaces(dir: &Path, exe: &Path) {
 fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, library: &Path) {
     use cinch::interface::Iface;
     let original = include_str!("../prelude/data/core.cinch");
-    let main = "module Main where\n  import Data.Core\n  main :: Int\n  main = case Some (42 :: Int) of Some value -> value; None -> 1\n";
-    let edited = original.replace("  data List a where", "  -- Checked from source during replacement.\n  data List a where");
+    let main = "import data/core\nmain: Int\nmain = case Some (42: Int) of Some value -> value; None -> 1\n";
+    let edited = original.replace("  data List a", "  -- Checked from source during replacement.\n  data List a");
     let invoke = |mode: &str, input: &str, name: &str| {
         let path = dir.join(format!("{name}.cinch"));
         std::fs::write(&path, input).unwrap();
@@ -512,8 +512,8 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     }
     // No retained module consumes Data.Set, so a changed public interface can
     // be emitted and compared without invalidating an unrelated consumer.
-    let implicit_core = "module Data.Set where\n  sentinel :: List Int -> Option Int\n  sentinel xs = case xs of Nil -> None; Cons x rest -> Some x\n";
-    let explicit_core = implicit_core.replace("module Data.Set where", "module Data.Set where\n  import Data.Core");
+    let implicit_core = "sentinel: List Int -> Option Int\nsentinel xs = case xs of Nil -> None; Cons x rest -> Some x\n";
+    let explicit_core = implicit_core.replace("", "import data/core");
     let (status, diagnostics) = invoke("--emit-interfaces", &explicit_core, "early-explicit-core");
     assert_eq!(status, Some(0), "{diagnostics}");
     let (status, diagnostics) = invoke("--emit-interfaces", implicit_core, "early-implicit-core");
@@ -531,9 +531,8 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("unknown type constructor or unbound type variable: Data.Core.List"), "{diagnostics}");
 
-    let copy_array = r#"module CopyExample where
-  from-shared :: forall r. Ref r (Array Int) -> Array Int
-  from-shared value = copyOut value
+    let copy_array = r#"from-shared: forall r. Ref r (Array Int) -> Array Int
+from-shared value = copyOut value
 "#;
     let (status, diagnostics) = invoke("--check", copy_array, "copy-immutable-array");
     assert_eq!(status, Some(0), "{diagnostics}");
@@ -542,7 +541,7 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("copyOut requires structural Copy evidence"), "{diagnostics}");
 
-    let class_law = "module LawExample where\n  signature Restore a where\n    restore :: a -> a\n    law identity :: (x :: a) -> Eq (restore x) x\n";
+    let class_law = "signature Restore a\n  restore: a -> a\n  law identity: (x: a) -> Eq (restore x) x\n";
     let (status, diagnostics) = invoke("--emit-interfaces", class_law, "unchecked-class-law");
     assert_eq!(status, Some(0), "{diagnostics}");
     assert!(load_packed("unchecked-class-law", "LawExample").laws.is_empty());
@@ -556,15 +555,14 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("name is not in scope: not-in-law-scope"), "{diagnostics}");
 
-    let function_former = r#"module ArrowExample where
-  signature Mapping (f :: Type -> Type) where
-    project :: forall a b. (a -> b) -> f a -> f b
-  implicit instance Mapping_Function r :: Mapping ((->) r) where
-    project f g x = f (g x)
-  direct :: ((->) Int) Int
-  direct x = x
-  use-project :: Int -> Int
-  use-project = project (\n -> n + 1) direct
+    let function_former = r#"signature Mapping (f: Type -> Type)
+  project: forall a b. (a -> b) -> f a -> f b
+instance Mapping_Function r: Mapping ((->) r)
+  project f g x = f (g x)
+direct: ((->) Int) Int
+direct x = x
+use-project: Int -> Int
+use-project = project (\n -> n + 1) direct
 "#;
     let (status, diagnostics) = invoke("--check", function_former, "structural-function-instance");
     assert_eq!(status, Some(0), "{diagnostics}");
@@ -573,7 +571,7 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("type constructor is applied to too many arguments"), "{diagnostics}");
 
-    let boolean_law = "module LawExample where\n  signature Restore a where\n    restore :: a -> a\n    law involution :: (x :: a) -> Eq (restore (restore x)) x\n  implicit instance Restore_Bool :: Restore Bool where\n    restore x = if x then False else True\n";
+    let boolean_law = "signature Restore a\n  restore: a -> a\n  law involution: (x: a) -> Eq (restore (restore x)) x\ninstance Restore_Bool: Restore Bool\n  restore x = if x then False else True\n";
     let (status, diagnostics) = invoke("--emit-interfaces", boolean_law, "sampled-boolean-law");
     assert_eq!(status, Some(0), "{diagnostics}");
     let sampled = load_packed("sampled-boolean-law", "LawExample");
@@ -585,21 +583,20 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("instance `Restore_Bool` breaks class law `LawExample.Restore.involution` on a Boolean sample"), "{diagnostics}");
     assert!(!dir.join("refused-boolean-law.cpk").exists());
-    let finite_law = r#"module EnumLaw where
-  data Comparison where
-    Less :: Comparison
-    Same :: Comparison
-    Greater :: Comparison
-  signature Combine a where
-    combine :: a -> a -> a
-    law associate :: (x :: a) -> (y :: a) -> (z :: a) -> Eq (combine (combine x y) z) (combine x (combine y z))
-  signature UnitOf a where
-    unit-of :: a
-    law left-unit :: (x :: a) -> Eq (combine unit-of x) x
-  implicit instance CombineComparison :: Combine Comparison where
-    combine x y = case x of Less -> Less; Same -> y; Greater -> Greater
-  implicit instance UnitComparison :: UnitOf Comparison where
-    unit-of = Same
+    let finite_law = r#"data Comparison
+  | Less: Comparison
+  | Same: Comparison
+  | Greater: Comparison
+signature Combine a
+  combine: a -> a -> a
+  law associate: (x: a) -> (y: a) -> (z: a) -> Eq (combine (combine x y) z) (combine x (combine y z))
+signature UnitOf a
+  unit-of: a
+  law left-unit: (x: a) -> Eq (combine unit-of x) x
+instance CombineComparison: Combine Comparison
+  combine x y = case x of Less -> Less; Same -> y; Greater -> Greater
+instance UnitComparison: UnitOf Comparison
+  unit-of = Same
 "#;
     let (status, diagnostics) = invoke("--emit-interfaces", finite_law, "sampled-finite-law");
     assert_eq!(status, Some(0), "{diagnostics}");
@@ -626,7 +623,7 @@ fn checked_source_library_replacement(dir: &Path, exe: &Path, manifest: &Path, l
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("stale interface dependency: Data.Core"), "{diagnostics}");
     assert!(!dir.join("stale-core-source.cpk").exists());
-    let (status, diagnostics) = invoke("--check", "module Lib where\n  answer :: Int\n  answer = 42\n", "ordinary-collision");
+    let (status, diagnostics) = invoke("--check", "answer: Int\nanswer = 42\n", "ordinary-collision");
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("source module conflicts with a loaded interface"), "{diagnostics}");
 }
@@ -650,7 +647,7 @@ fn refused_source(dir: &Path, exe: &Path) {
     // or the emitter must refuse it by name rather than emit nonsense.
     std::fs::write(
         dir.join("broken.cinch"),
-        "module Main where\n  main :: Int\n  main = missing-name\n",
+        "main: Int\nmain = missing-name\n",
     )
     .expect("write the refused source");
     let words: Vec<String> = [
@@ -686,30 +683,30 @@ fn refused_source(dir: &Path, exe: &Path) {
     );
 
     let cases = [
-        ("fixity-owner", "module A where\n  infixr 6 <+>\n  (<+>) :: Int -> Int -> Int\n  (<+>) a b = a - b\nmodule Main where\n  import A\n  infixr 6 <+>\n  main :: Int\n  main = 0\n", 3, "only the module declaring operator"),
-        ("function-value", "module Main where\n  identity :: Int -> Int\n  identity x = x\n  main :: Int\n  main = let f = identity in f 3\n", 5, "closure lowering"),
-        ("builtin-capability", "module Main where\n  main :: Unit ->{IO r} Int\n  main unit = with (io = Runtime.newIO ()) in let writer = ioWrite in 0\n", 5, "shared uniform-word ABI"),
-        ("capability-scope", "module Main where\n  main :: Int\n  main = with (io = io) in 0\n", 4, "name is not in scope: io"),
-        ("foreign-contract", "module Main where\n  foreign import ccall \"external_identity\" ffi-id :: Int -> Int\n  main :: Int\n  main = ffi-id 1\n", 4, "foreign import needs a function type, closed explicit rows and accounted result effects"),
-        ("intrinsic-lowering", "module Main where\n  foreign import ccall \"cinch.runtime.textSha256\" digest :: Bytes -> Bytes\n  main :: Int\n  main = 0\n", 5, "foreign import"),
-        ("intrinsic-module-alias", "module Hash where\n  export hash\n  foreign import ccall \"cinch.runtime.textSha256\" hash :: Bytes -> Bytes\nmodule Main where\n  import Hash (hash as digest)\n  probe :: Bytes -> Bytes\n  probe input = digest input\n  main :: Int\n  main = 0\n", 5, "foreign import"),
-        ("effect-declaration-lowering", "module Main where\n  effect Event where\n    poke :: Int ->{Event} Int\n  main :: Int\n  main = 0\n", 5, "is not in the fragment"),
-        ("effect-call-lowering", "module Main where\n  effect Event where\n    poke :: Int ->{Event} Int\n  invoke :: Int ->{Event} Int\n  invoke x = poke x\n  main :: Int\n  main = 0\n", 5, "is not in the fragment"),
-        ("handler-lowering", "module Main where\n  effect Event where\n    poke :: Int ->{Event} Int\n  main :: Int\n  main = handle poke 1 with (handler Event where\n    return x -> x\n    poke n resume k -> k n)\n", 5, "the emitter cannot lower this handle"),
-        ("handler-effect-erasure", "module Main where\n  effect Event where\n    poke :: Int ->{Event} Int\n  effect Other where\n    outside :: Unit ->{Other} Int\n  main :: Int\n  main = handle poke 1 with (handler Event where\n    return x -> x\n    poke n resume k -> outside ())\n", 4, "performed effects exceed the declared row"),
-        ("decision-contract", "module Main where\n  main :: Int\n  main = case decide (1 > 0) of\n    Yes evidence -> 0\n    No contrary -> 1\n", 5, "the emitter cannot lower this case"),
-        ("polymorphic-lowering", "module Main where\n  identity :: forall a. a -> a\n  identity x = x\n  main :: Int\n  main = if identity True then identity 0 else 1\n", 5, "a forall the fragment does not lower"),
-        ("polymorphic-body", "module Main where\n  wrong :: forall a. a -> a\n  wrong x = 1\n  main :: Int\n  main = 0\n", 4, "type mismatch"),
-        ("named-pi-lowering", "module Main where\n  keep :: (n :: Int) -> Int\n  keep actual = actual\n  main :: Int\n  main = keep 0\n", 5, "a type without a fragment representation"),
-        ("guarded-nat-lowering", "module Main where\n  pred :: Nat -> Nat\n  pred n = if n > 0 then n - 1 else 0\n  main :: Int\n  main = 0\n", 5, "a type without a fragment representation"),
-        ("refinement-result-lowering", "module Main where\n  one :: refined (r > 0) Nat\n  one = 1\n  main :: Int\n  main = 0\n", 5, "a refined result the fragment does not lower"),
-        ("refinement-ignored-invalid", "module Main where\n  main :: Int\n  main = let ignored = (0 :: refined (r > 0) Int) in 0\n", 4, "refinement predicate is not established"),
-        ("conditional-call-lowering", "module Main where\n  pred :: using (n > 0) => (n :: Nat) -> Nat\n  pred actual = actual - 1\n  answer :: Nat\n  answer = pred 1\n  main :: Int\n  main = 0\n", 5, "a using constraint the fragment does not lower"),
-        ("conditional-call-ignored", "module Main where\n  pred :: using (n > 0) => (n :: Nat) -> Nat\n  pred actual = actual - 1\n  main :: Int\n  main = let ignored = pred 0 in 0\n", 4, "function precondition is not established"),
-        ("indexed-pi-lowering", "module Main where\n  data At (n :: Nat) where\n    Mark :: At n\n  make :: (n :: Nat) -> At n\n  make actual = Mark\n  main :: Int\n  main = 0\n", 5, "typed constructor lowering"),
-        ("missing-record-field", "module Main where\n  record Person where\n    age :: Int\n  salary :: Person -> Int\n  salary p = p.salary\n  main :: Int\n  main = 0\n", 4, "unknown record field salary"),
-        ("fixed-index-mismatch", "module Main where\n  data At (n :: Nat) where\n    One :: At 1\n  wrong :: At 2\n  wrong = One\n  main :: Int\n  main = 0\n", 4, "type mismatch: expected 2, found 1 (index mismatch)"),
-        ("constructor-lowering", "module Main where\n  data Box a where\n    Box :: a -> Box a\n  unwrap :: forall a. Box a -> a\n  unwrap (Box x) = x\n  main :: Int\n  main = unwrap (Box 0)\n", 5, "typed constructor lowering"),
+        ("fixity-owner", "module A\n  infixr 6 <+>\n  (<+>): Int -> Int -> Int\n  (<+>) a b = a - b\nmodule main\n  import A\n  infixr 6 <+>\n  main: Int\n  main = 0\n", 3, "only the module declaring operator"),
+        ("function-value", "identity: Int -> Int\nidentity x = x\nmain: Int\nmain = let f = identity in f 3\n", 5, "closure lowering"),
+        ("builtin-capability", "main: [IO r] Int\nmain = with (io = Runtime.newIO ()) in let writer = ioWrite in 0\n", 5, "shared uniform-word ABI"),
+        ("capability-scope", "main: Int\nmain = with (io = io) in 0\n", 4, "name is not in scope: io"),
+        ("foreign-contract", "foreign import ccall \"external_identity\" ffi-id: Int -> Int\nmain: Int\nmain = ffi-id 1\n", 4, "foreign import needs a function type, closed explicit rows and accounted result effects"),
+        ("intrinsic-lowering", "foreign import ccall \"cinch.runtime.textSha256\" digest: Bytes -> Bytes\nmain: Int\nmain = 0\n", 5, "foreign import"),
+        ("intrinsic-module-alias", "module Hash\n  export hash\n  foreign import ccall \"cinch.runtime.textSha256\" hash: Bytes -> Bytes\nmodule main\n  import Hash (hash as digest)\n  probe: Bytes -> Bytes\n  probe input = digest input\n  main: Int\n  main = 0\n", 5, "foreign import"),
+        ("effect-declaration-lowering", "effect Event\n  poke: Int -> [Event] Int\nmain: Int\nmain = 0\n", 5, "is not in the fragment"),
+        ("effect-call-lowering", "effect Event\n  poke: Int -> [Event] Int\ninvoke: Int -> [Event] Int\ninvoke x = poke x\nmain: Int\nmain = 0\n", 5, "is not in the fragment"),
+        ("handler-lowering", "effect Event\n  poke: Int -> [Event] Int\nmain: Int\nmain = handle poke 1 with (handler Event\n  return x -> x\n  poke n resume k -> k n)\n", 5, "the emitter cannot lower this handle"),
+        ("handler-effect-erasure", "effect Event\n  poke: Int -> [Event] Int\neffect Other\n  outside: [Other] Int\nmain: Int\nmain = handle poke 1 with (handler Event\n  return x -> x\n  poke n resume k -> outside)\n", 4, "performed effects exceed the declared row"),
+        ("decision-contract", "main: Int\nmain = case decide (1 > 0) of\n  Yes evidence -> 0\n  No contrary -> 1\n", 5, "the emitter cannot lower this case"),
+        ("polymorphic-lowering", "identity: forall a. a -> a\nidentity x = x\nmain: Int\nmain = if identity True then identity 0 else 1\n", 5, "a forall the fragment does not lower"),
+        ("polymorphic-body", "wrong: forall a. a -> a\nwrong x = 1\nmain: Int\nmain = 0\n", 4, "type mismatch"),
+        ("named-pi-lowering", "keep: (n: Int) -> Int\nkeep actual = actual\nmain: Int\nmain = keep 0\n", 5, "a type without a fragment representation"),
+        ("guarded-nat-lowering", "pred: Nat -> Nat\npred n = if n > 0 then n - 1 else 0\nmain: Int\nmain = 0\n", 5, "a type without a fragment representation"),
+        ("refinement-result-lowering", "one: { r: Nat | r > 0 }\none = 1\nmain: Int\nmain = 0\n", 5, "a refined result the fragment does not lower"),
+        ("refinement-ignored-invalid", "main: Int\nmain = let ignored = (0: { r: Int | r > 0 }) in 0\n", 4, "refinement predicate is not established"),
+        ("conditional-call-lowering", "pred: (n > 0) => (n: Nat) -> Nat\npred actual = actual - 1\nanswer: Nat\nanswer = pred 1\nmain: Int\nmain = 0\n", 5, "a using constraint the fragment does not lower"),
+        ("conditional-call-ignored", "pred: (n > 0) => (n: Nat) -> Nat\npred actual = actual - 1\nmain: Int\nmain = let ignored = pred 0 in 0\n", 4, "function precondition is not established"),
+        ("indexed-pi-lowering", "data At (n: Nat)\n  | Mark: At n\nmake: (n: Nat) -> At n\nmake actual = Mark\nmain: Int\nmain = 0\n", 5, "typed constructor lowering"),
+        ("missing-record-field", "data Person = {\n  age: Int,\n}\nsalary: Person -> Int\nsalary p = p.salary\nmain: Int\nmain = 0\n", 4, "unknown record field salary"),
+        ("fixed-index-mismatch", "data At (n: Nat)\n  | One: At 1\nwrong: At 2\nwrong = One\nmain: Int\nmain = 0\n", 4, "type mismatch: expected 2, found 1 (index mismatch)"),
+        ("constructor-lowering", "data Box a\n  | Box: a -> Box a\nunwrap: forall a. Box a -> a\nunwrap (Box x) = x\nmain: Int\nmain = unwrap (Box 0)\n", 5, "typed constructor lowering"),
     ];
     for (name, source, expected, message) in cases {
         std::fs::write(dir.join(format!("{name}.cinch")), source).unwrap();
@@ -732,7 +729,7 @@ fn diagnostic_origins_retain_actual_bundle_labels_and_local_lines() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.DiagnosticOrigins.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "diagnostic-origins").expect("build actual Cinch diagnostic renderer");
-    let mut bundle = String::from("-- source: Earlier.cinch\nmodule Earlier where\n");
+    let mut bundle = String::from("-- source: Earlier.cinch\n");
     bundle.push_str(&format!("-- {}\n", "é".repeat(50)).repeat(20_000));
     bundle.push_str("-- source: Étape.cinch\nmodule Étape where\n  broken = x");
     std::fs::write(dir.join("large-bundle"), bundle).unwrap();

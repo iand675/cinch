@@ -55,13 +55,13 @@ fn every_ladder_module_checks_together() {
     // One entry importing every ladder module: a single run then proves they
     // type-check AND that importing them side by side resolves, which a
     // per-module check would not prove.
-    let mut entry = String::from("module Main where\n");
+    let mut entry = String::from("\n");
     for (_, _, module) in &modules {
         entry.push_str("  import ");
         entry.push_str(module);
         entry.push('\n');
     }
-    entry.push_str("\n  main :: Int\n  main = 0\n");
+    entry.push_str("\n  main: Int\n  main = 0\n");
 
     let refs: Vec<(&str, &str)> = modules
         .iter()

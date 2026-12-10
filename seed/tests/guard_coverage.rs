@@ -28,13 +28,13 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 }
 
 const SHAPE: &str = r#"
-  data Shape where
-    Circle :: Int -> Shape
-    Square :: Int -> Shape
+  data Shape
+    | Circle: Int -> Shape
+    | Square: Int -> Shape
 "#;
 
 fn program(defs: &str, main: &str) -> String {
-    format!("\nmodule Main where\n{SHAPE}\n{defs}\n  main :: Int\n  main = {main}\n")
+    format!("\n{SHAPE}\n{defs}\n  main: Int\n  main = {main}\n")
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn all_guarded_match_is_rejected() {
         "all-guarded-data",
         &program(
             r#"
-  f :: Shape -> Int
+  f: Shape -> Int
   f s = case s of
     Circle r | r > 0 -> 1
     Square w | w > 0 -> 2
@@ -56,7 +56,7 @@ fn all_guarded_match_is_rejected() {
         "all-guarded-int",
         &program(
             r#"
-  sign :: Int -> Int
+  sign: Int -> Int
   sign n = case n of
     x | x < 0 -> 1
     x | x >= 0 -> 2
@@ -69,7 +69,7 @@ fn all_guarded_match_is_rejected() {
         "all-guarded-literal",
         &program(
             r#"
-  g :: Int -> Int
+  g: Int -> Int
   g n = case n of
     0 | n == 0 -> 1
     _ | n > 5 -> 2
@@ -82,7 +82,7 @@ fn all_guarded_match_is_rejected() {
         "all-guarded-bool",
         &program(
             r#"
-  b :: Bool -> Int -> Int
+  b: Bool -> Int -> Int
   b p n = case p of
     True -> 1
     False | n > 0 -> 2
@@ -96,13 +96,13 @@ fn all_guarded_match_is_rejected() {
 #[test]
 fn unguarded_final_row_compiles_and_runs_every_row() {
     let defs = r#"
-  f :: Shape -> Int
+  f: Shape -> Int
   f s = case s of
     Circle r | r > 0 -> 1
     Square w | w > 0 -> 2
     _ -> 3
 
-  sign :: Int -> Int
+  sign: Int -> Int
   sign n = case n of
     x | x < 0 -> 1
     _ -> 2
@@ -118,7 +118,7 @@ fn unguarded_final_row_compiles_and_runs_every_row() {
 #[test]
 fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
     let defs = r#"
-  score :: Shape -> Int
+  score: Shape -> Int
   score (Circle n) | positive = points
     where
       points = n + 10
@@ -126,7 +126,7 @@ fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
   score (Circle _) = 3
   score (Square n) | True = n
 
-  bonus :: Int
+  bonus: Int
   bonus | False = 99
   bonus = 4
 "#;
@@ -138,7 +138,7 @@ fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
     expect_err(
         "uncovered-equation",
         &program(
-            "  choose :: Bool -> Int\n  choose p | p = 1\n",
+            "  choose: Bool -> Int\n  choose p | p = 1\n",
             "choose False",
         ),
         "an argument combination is not covered by an unguarded row",
@@ -148,11 +148,11 @@ fn guarded_equations_use_the_same_fallthrough_and_coverage_as_case() {
 #[test]
 fn variable_prefix_preserves_aliases_and_guard_fallthrough() {
     let defs = r#"
-  radius :: Shape -> Int
+  radius: Shape -> Int
   radius (Circle n) = n
   radius (Square n) = n
 
-  score :: Int -> Int -> Shape -> Int -> Int
+  score: Int -> Int -> Shape -> Int -> Int
   score bias _ whole@(Circle n) suffix | n > 0 && suffix > 0 = bias + radius whole + suffix
   score _ fallback (Circle _) _ = fallback
   score _ _ (Square n) suffix = n + suffix
@@ -171,7 +171,7 @@ fn mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor() {
         "mixed-missing-square",
         &program(
             r#"
-  f :: Shape -> Int
+  f: Shape -> Int
   f s = case s of
     Circle r | r > 0 -> 1
     Circle r -> 2
@@ -185,25 +185,24 @@ fn mixed_rows_are_rejected_exactly_when_unguarded_rows_miss_a_constructor() {
     expect_err(
         "mixed-nested",
         r#"
-module Main where
-  data Shape where
-    Circle :: Int -> Shape
-    Square :: Int -> Shape
+data Shape
+  | Circle: Int -> Shape
+  | Square: Int -> Shape
 
-  f :: Option Shape -> Int
-  f o = case o of
-    Some (Circle r) -> 1
-    Some (Square w) -> 2
-    None | True && False -> 3
+f: Option Shape -> Int
+f o = case o of
+  Some (Circle r) -> 1
+  Some (Square w) -> 2
+  None | True && False -> 3
 
-  main :: Int
-  main = f None
+main: Int
+main = f None
 "#,
         "constructor None is not covered by an unguarded row",
     );
     // The same guarded rows with every constructor covered unguarded.
     let defs = r#"
-  f :: Shape -> Int
+  f: Shape -> Int
   f s = case s of
     Circle r | r > 0 -> 1
     Circle r -> 2
@@ -219,13 +218,13 @@ module Main where
 #[test]
 fn true_guard_counts_as_unguarded() {
     let defs = r#"
-  f :: Shape -> Int
+  f: Shape -> Int
   f s = case s of
     Circle r | r > 0 -> 1
     Circle r | True -> 2
     Square w | True -> 3
 
-  sign :: Int -> Int
+  sign: Int -> Int
   sign n = case n of
     x | x < 0 -> 4
     x | True -> 5
@@ -241,7 +240,7 @@ fn true_guard_counts_as_unguarded() {
         "true-expression",
         &program(
             r#"
-  sign :: Int -> Int
+  sign: Int -> Int
   sign n = case n of
     x | x < 0 -> 4
     x | True || False -> 5

@@ -64,17 +64,16 @@ use cinch::driver::Mode;
 
 #[test]
 fn mathematical_law_samples_use_the_checked_numeric_representation() {
-    let bad = r#"module Main where
-  import Algebra.Semigroup
-  import Algebra.Monoid
-  data Ticket where
-    Ticket :: Nat -> Ticket
-  implicit instance Semigroup_Ticket :: Semigroup Ticket where
-    (<>) x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
-  implicit instance Monoid_Ticket :: Monoid Ticket where
-    mempty = Ticket 1
-  main :: Int
-  main = 0
+    let bad = r#"import algebra/semigroup
+import algebra/monoid
+data Ticket
+  | Ticket: Nat -> Ticket
+instance Semigroup_Ticket: Semigroup Ticket
+  (<>) x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
+instance Monoid_Ticket: Monoid Ticket
+  mempty = Ticket 1
+main: Int
+main = 0
 "#;
     expect_err("nat-law-counterexample.cinch", bad, "breaks class law `Monoid.left-unit`");
 
@@ -89,15 +88,14 @@ fn mathematical_law_samples_use_the_checked_numeric_representation() {
 
 #[test]
 fn mathematical_law_indices_promote_integer_literals() {
-    let source = r#"module Main where
-  signature Keep a where
-    keep-value :: a -> a
-    law plus-zero :: (n :: Nat) -> Eq (n + 0) n
-    law self-difference :: (n :: Int) -> Eq (n - n) 0
-  implicit instance KeepBool :: Keep Bool where
-    keep-value value = value
-  main :: Int
-  main = 0
+    let source = r#"signature Keep a
+  keep-value: a -> a
+  law plus-zero: (n: Nat) -> Eq (n + 0) n
+  law self-difference: (n: Int) -> Eq (n - n) 0
+instance KeepBool: Keep Bool
+  keep-value value = value
+main: Int
+main = 0
 "#;
     let interfaces = check_source_interfaces(source, "mathematical-law-indices.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
@@ -111,7 +109,7 @@ fn mathematical_law_indices_promote_integer_literals() {
 fn checked_class_laws_travel_with_the_defining_interfaces() {
     use cinch::interface::{verify_chain, Iface};
 
-    let source = "module Main where\n  import Data.Ordering\n  main :: Int\n  main = 0\n";
+    let source = "import data/ordering\nmain: Int\nmain = 0\n";
     let interfaces = check_source_interfaces(source, "portable-laws.cinch").unwrap();
     verify_chain(&interfaces).unwrap();
     for (module, class, names) in [
@@ -139,27 +137,26 @@ fn class_laws_state_the_equations() {
     // proves the identity law (the equations of the P25-approved law
     // layer).
     let src = r#"
-module LawCite where
-  import Algebra.Semigroup
-  import Algebra.Monoid
-  import Category.Functor
-  import Function.Combinators
+import algebra/semigroup
+import algebra/monoid
+import category/functor
+import function/combinators
 
 
-  rewrite assocRule forall (x :: U32) (y :: U32) (z :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> z)
-    replace (x <> (y <> z))
-    justify Semigroup.assoc x y z
+rewrite assocRule forall (x: U32) (y: U32) (z: U32). (sg: Semigroup U32) where
+  match ((x <> y) <> z)
+  replace (x <> (y <> z))
+  justify semigroup/assoc x y z
 
-  rewrite leftUnitRule forall (x :: U32). using (sg :: Semigroup U32, mo :: Monoid U32) where
-    match (mempty <> x)
-    replace x
-    justify Monoid.left-unit x
+rewrite leftUnitRule forall (x: U32). (sg: Semigroup U32, mo: Monoid U32) where
+  match (mempty <> x)
+  replace x
+  justify monoid/left-unit x
 
-  rewrite mapIdentityRule forall (x :: List U32). using (fu :: Functor List) where
-    match (map identity x)
-    replace x
-    justify Functor.map-identity x
+rewrite mapIdentityRule forall (x: List U32). (fu: Functor List) where
+  match (map identity x)
+  replace x
+  justify functor/map-identity x
 "#;
     check_sources(src, "cite").expect("every shipped law proves its own equation");
 
@@ -167,14 +164,13 @@ module LawCite where
     expect_err(
         "cite-fail",
         r#"
-module LawCiteBad where
-  import Algebra.Semigroup
+import algebra/semigroup
 
 
-  rewrite wrongRule forall (x :: U32) (y :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> y)
-    replace (x <> y)
-    justify Semigroup.assoc x y y
+rewrite wrongRule forall (x: U32) (y: U32). (sg: Semigroup U32) where
+  match ((x <> y) <> y)
+  replace (x <> y)
+  justify semigroup/assoc x y y
 "#,
         "justification does not prove",
     );
@@ -205,19 +201,18 @@ fn law_breaking_instance_is_rejected_naming_the_law() {
     expect_err(
         "law-break",
         r#"
-module LawBreak where
-  import Algebra.Semigroup
+import algebra/semigroup
 
-  data Box where
-    Box :: U32 -> Box
+data Box
+  | Box: U32 -> Box
 
-  implicit instance Semigroup_Box :: Semigroup Box where
-    (<>) x y = case x of
-      Box a -> case y of
-        Box b -> Box (wrapping-sub-u32 a b)
+instance Semigroup_Box: Semigroup Box
+  (<>) x y = case x of
+    Box a -> case y of
+      Box b -> Box (wrapping-sub-u32 a b)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "Semigroup.assoc",
     );
@@ -232,17 +227,16 @@ fn rewrite_citing_a_law_by_identity_records_the_assumption() {
     // recorded in the artifact manifest's declared assumptions
     // (decision D55's rule).
     let src = r#"
-module LawAssume where
-  import Algebra.Semigroup
+import algebra/semigroup
 
 
-  rewrite assocRule forall (x :: U32) (y :: U32) (z :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> z)
-    replace (x <> (y <> z))
-    justify Semigroup.assoc x y z
+rewrite assocRule forall (x: U32) (y: U32) (z: U32). (sg: Semigroup U32) where
+  match ((x <> y) <> z)
+  replace (x <> (y <> z))
+  justify semigroup/assoc x y z
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     check_sources(src, "assume").expect("the law citation justifies the rule");
     let m = manifest_of("law-assume", src);
@@ -259,29 +253,28 @@ module LawAssume where
 
 #[test]
 fn rewrite_equations_retain_generic_instantiations_and_explicit_annotations() {
-    let source = r#"module Main where
-  echo :: forall a. a -> a
-  echo value = value
-  through :: (Int -> Int) -> Int -> Int
-  through function value = function value
-  signature EchoEquations where
-    sameWord :: (x :: U32) -> Eq (echo x) (echo x)
-    sameInteger :: (x :: Int) -> Eq (echo x) (echo x)
-    sameLambda :: (x :: Int) -> Eq (through (\y -> echo y) x) (through (\y -> echo y) x)
-  rewrite wordEcho forall (x :: U32). where
-    match (echo :: U32 -> U32) (x :: U32)
-    replace echo x
-    justify EchoEquations.sameWord x
-  rewrite integerEcho forall (x :: Int). where
-    match (echo :: Int -> Int) (x :: Int)
-    replace echo x
-    justify EchoEquations.sameInteger x
-  rewrite lambdaEcho forall (x :: Int). where
-    match through (\y -> echo y) x
-    replace through (\y -> echo y) x
-    justify EchoEquations.sameLambda x
-  main :: Int
-  main = 42
+    let source = r#"echo: forall a. a -> a
+echo value = value
+through: (Int -> Int) -> Int -> Int
+through function value = function value
+signature EchoEquations
+  sameWord: (x: U32) -> Eq (echo x) (echo x)
+  sameInteger: (x: Int) -> Eq (echo x) (echo x)
+  sameLambda: (x: Int) -> Eq (through (\y -> echo y) x) (through (\y -> echo y) x)
+rewrite wordEcho forall (x: U32). where
+  match (echo: U32 -> U32) (x: U32)
+  replace echo x
+  justify EchoEquations.sameWord x
+rewrite integerEcho forall (x: Int). where
+  match (echo: Int -> Int) (x: Int)
+  replace echo x
+  justify EchoEquations.sameInteger x
+rewrite lambdaEcho forall (x: Int). where
+  match through (\y -> echo y) x
+  replace through (\y -> echo y) x
+  justify EchoEquations.sameLambda x
+main: Int
+main = 42
 "#;
     check_sources(source, "annotated-generic-rewrites.cinch")
         .expect("both instantiations preserve their checked equation and annotations");
@@ -296,27 +289,26 @@ fn rewrite_equations_retain_generic_instantiations_and_explicit_annotations() {
     }
 }
 
-const UNBOXED_FLIP: &str = r#"module Main where
-  #[repr(unboxed)]
-  data Flag where
-    Flagged :: Bool -> Flag
+const UNBOXED_FLIP: &str = r#"#[repr(unboxed)]
+data Flag
+  | Flagged: Bool -> Flag
 
-  signature Flip a where
-    flipValue :: a -> a
-    law involution :: (x :: a) -> Eq (flipValue (flipValue x)) x
+signature Flip a
+  flipValue: a -> a
+  law involution: (x: a) -> Eq (flipValue (flipValue x)) x
 
-  implicit instance FlipBool :: Flip Bool where
-    flipValue x = x
+instance FlipBool: Flip Bool
+  flipValue x = x
 
-  implicit instance FlipFlag :: Flip Flag where
-    flipValue (Flagged x) = Flagged (not x)
+instance FlipFlag: Flip Flag
+  flipValue (Flagged x) = Flagged (not x)
 
-  applyFlip :: forall a. using (d :: Flip a) => a -> a
-  applyFlip x = flipValue x
+applyFlip: forall a. (d: Flip a) => a -> a
+applyFlip x = flipValue x
 
-  main :: Int
-  main = case applyFlip (Flagged False) of
-    Flagged x -> if x && not (applyFlip False) then 0 else 1
+main: Int
+main = case applyFlip (Flagged False) of
+  Flagged x -> if x && not (applyFlip False) then 0 else 1
 "#;
 
 #[test]
@@ -340,10 +332,10 @@ fn unboxed_wrapper_requires_its_own_instance_and_proof_evidence() {
     expect_err("missing-wrapper-instance.cinch", &missing, "no instance for Flip Flag");
 
     let proofs = r#"
-  acceptFlag :: (f :: Flag) -> Eq f f -> Int
+  acceptFlag: (f: Flag) -> Eq f f -> Int
   acceptFlag _ _ = 1
 
-  forward :: (b :: Bool) -> Eq (Flagged b) (Flagged b) -> Int
+  forward: (b: Bool) -> Eq (Flagged b) (Flagged b) -> Int
   forward b h = acceptFlag (Flagged b) h
 "#;
     let good = format!("{UNBOXED_FLIP}{proofs}");
@@ -354,19 +346,19 @@ fn unboxed_wrapper_requires_its_own_instance_and_proof_evidence() {
 
 #[test]
 fn unpacked_record_laws_use_the_record_instance() {
-    let source = r#"module Main where
-  data Pair where
-    BitsOf :: Bool -> Bool -> Pair
+    let source = r#"data Pair
+  | BitsOf: Bool -> Bool -> Pair
 
-  record Switch where
-    #[unpack] bits :: Pair
+data Switch = {
+  #[unpack] bits: Pair,
 
-  signature Toggle a where
-    toggle :: a -> a
-    law involution :: (x :: a) -> Eq (toggle (toggle x)) x
+}
+signature Toggle a
+  toggle: a -> a
+  law involution: (x: a) -> Eq (toggle (toggle x)) x
 
-  implicit instance ToggleSwitch :: Toggle Switch where
-    toggle (Switch (BitsOf a b)) = Switch (BitsOf (not a) b)
+instance ToggleSwitch: Toggle Switch
+  toggle (Switch (BitsOf a b)) = Switch (BitsOf (not a) b)
 "#;
     let ifaces = check_source_interfaces(source, "unpacked-law.cinch").unwrap();
     let main = ifaces.iter().find(|i| i.module == "Main").unwrap();

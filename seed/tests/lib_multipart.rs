@@ -475,9 +475,11 @@ fn mp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
             for (index, expr) in rows.iter().enumerate() {
                 let name = corpus_runner::fixture_name(index);
                 source.push_str(&format!(
-                    "\n  -- | Check independent {family} observation {}.\n\
-                     \x20 {name} :: forall {region}. using (io :: Io r) => Unit ->{{IO r, Mut r}} Bool\n\
-                     \x20 {name} unit = {expr}\n",
+                    "\n\
+                     \x20 -- | Check independent {family} observation {}.\n\
+                     \x20 {name}: forall {region}. [IO r, Mut r] Bool\n\
+                     \x20 {name} unit = {expr}\n\
+                     ",
                     offset + index
                 ));
             }
@@ -487,9 +489,11 @@ fn mp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
                 verdict = format!("if {name} () then {verdict} else {}", index + 1);
             }
             source.push_str(&format!(
-                "\n  -- | Check the actual foreign SIMD/scalar object and all public observations.\n\
-                 \x20 main :: Unit ->{{IO r, Mut r}} Int\n\
-                 \x20 main unit = with (io = newIO ()) in if eq-i32 (raw-kernels 0) 0 then {verdict} else 250\n"
+                "\n\
+                 \x20 -- | Check the actual foreign SIMD/scalar object and all public observations.\n\
+                 \x20 main: [IO r, Mut r] Int\n\
+                 \x20 main = if eq-i32 (raw-kernels 0) 0 then {verdict} else 250\n\
+                 "
             ));
             cases.insert(key, source);
         }
@@ -511,7 +515,7 @@ fn build_mp_fixture_objects(
     }
     let mp_path = probe.join("Text.Multipart.cinch");
     let mp_src = std::fs::read_to_string(&mp_path).unwrap();
-    assert!(mp_src.contains("equal-sixteen-mask ::"));
+    assert!(mp_src.contains("equal-sixteen-mask:"));
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();
     let mp_src = export_re
         .replace(&mp_src, "${1}equal-sixteen-mask, ")
@@ -520,20 +524,19 @@ fn build_mp_fixture_objects(
     std::fs::write(
         probe.join("Main.cinch"),
         r#"-- | Root pure-Cinch Text.Multipart SIMD kernel for foreign-object oracle verification.
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  import Data.Wide
-  import Text.Multipart
-  -- | Non-inlinable wrapper around Text.Multipart.equal-sixteen-mask.
-  #[noinline]
-  probe-equal :: U128 -> U8 -> I64 -> U32
-  probe-equal v m k = if lt-i64 k 0 then probe-equal v m (wrapping-add-i64 k 1) else equal-sixteen-mask v m
-  -- | Keep pure-Cinch equal-sixteen-mask reachable in emitted LLVM IR.
-  main :: Int
-  main =
-    let b = bytes-new 16 in
-    int-from-i64 (u32-to-i64 (probe-equal (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
+import data/bytes
+import data/machine
+import data/wide
+import text/multipart
+-- | Non-inlinable wrapper around Text.Multipart.equal-sixteen-mask.
+#[noinline]
+probe-equal: U128 -> U8 -> I64 -> U32
+probe-equal v m k = if lt-i64 k 0 then probe-equal v m (wrapping-add-i64 k 1) else equal-sixteen-mask v m
+-- | Keep pure-Cinch equal-sixteen-mask reachable in emitted LLVM IR.
+main: Int
+main =
+  let b = bytes-new 16 in
+  int-from-i64 (u32-to-i64 (probe-equal (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
 "#,
     )
     .unwrap();

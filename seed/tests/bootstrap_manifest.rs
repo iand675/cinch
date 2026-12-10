@@ -54,29 +54,29 @@ const PACKAGE_FACADE_INDEX: &str = "47";
 
 /// A module with a data type, an instance and a foreign import, so the
 /// artifacts carry more than an empty export table.
-const LIB_SRC: &str = "module Lib where\n\
-  \x20 export Token, Tok, describe, peek\n\
-  \x20 data Token where\n\
-  \x20   Tok :: I64 -> Token\n\
-  \x20 describe :: Token -> I64\n\
-  \x20 describe t = case t of\n\
-  \x20   Tok n -> n\n\
-  \x20 peek :: Token -> Token\n\
-  \x20 peek t = case t of\n\
-  \x20   Tok n -> Tok n\n\
-  \x20 foreign import ccall \"cinch.prim.eqI64\" primEqI64 :: I64 -> I64 -> Bool\n\
-  \x20 implicit instance Eq_Token :: Eq Token where\n\
-  \x20   (==) a b = case a of\n\
-  \x20     Tok x -> case b of\n\
-  \x20       Tok y -> primEqI64 x y\n\
-  \x20   (/=) a b = case a of\n\
-  \x20     Tok x -> case b of\n\
-  \x20       Tok y -> not (primEqI64 x y)\n";
+const LIB_SRC: &str = "export Token, Tok, describe, peek\n\
+  data Token\n\
+  \x20 | Tok: I64 -> Token\n\
+  describe: Token -> I64\n\
+  describe t = case t of\n\
+  \x20 Tok n -> n\n\
+  peek: Token -> Token\n\
+  peek t = case t of\n\
+  \x20 Tok n -> Tok n\n\
+  foreign import ccall \"cinch.prim.eqI64\" primEqI64: I64 -> I64 -> Bool\n\
+  instance Eq_Token: Eq Token\n\
+  \x20 (==) a b = case a of\n\
+  \x20   Tok x -> case b of\n\
+  \x20     Tok y -> primEqI64 x y\n\
+  \x20 (/=) a b = case a of\n\
+  \x20   Tok x -> case b of\n\
+  \x20     Tok y -> not (primEqI64 x y)\n\
+  ";
 
-const APP_SRC: &str = "module Main where\n\
-  \x20 import Lib\n\
-  \x20 main :: Int\n\
-  \x20 main = if Lib.describe (Lib.Tok 7) == 7 then 0 else 1\n";
+const APP_SRC: &str = "import Lib\n\
+  main: Int\n\
+  main = if lib/describe (lib/Tok 7) == 7 then 0 else 1\n\
+  ";
 
 /// A whitespace-delimited field of one report line (`key=value`).
 fn field<'a>(line: &'a str, key: &str) -> Option<&'a str> {

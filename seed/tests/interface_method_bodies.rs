@@ -4,20 +4,19 @@ mod common;
 use cinch::interface::{Iface, verify_chain};
 use cinch::total::{CheckedGraph, Definition, Expr, Sort};
 
-const OWNER: &str = r#"module Owner where
-  export Probe, observe
-  signature Probe a where
-    observe :: a -> a
-    hidden :: a -> a
-    loop :: a -> a
-    generic :: forall b. b -> b
-  implicit instance AtNat :: Probe Nat where
-    observe n = private-helper n
-    hidden n = n
-    loop n = loop n
-    generic x = x
-  private-helper :: Nat -> Nat
-  private-helper n = nat-add n 1
+const OWNER: &str = r#"export Probe, observe
+signature Probe a
+  observe: a -> a
+  hidden: a -> a
+  loop: a -> a
+  generic: forall b. b -> b
+instance AtNat: Probe Nat
+  observe n = private-helper n
+  hidden n = n
+  loop n = loop n
+  generic x = x
+private-helper: Nat -> Nat
+private-helper n = nat-add n 1
 "#;
 fn interfaces(source: &str) -> Vec<Iface> { common::source_frontend::check_source_interfaces(source, "method-bodies.cinch").unwrap() }
 fn owner(interfaces: &[Iface]) -> &Iface { interfaces.iter().find(|interface| interface.module == "Owner").unwrap() }
@@ -27,7 +26,7 @@ fn reject(mut interface: Iface, change: impl FnOnce(&mut cinch::interface::Insta
 }
 #[test]
 fn standard_numeric_methods_export_their_own_exact_closed_roots() {
-    let interfaces = interfaces("module Main where\n  main :: Int\n  main = 0\n");
+    let interfaces = interfaces("main: Int\nmain = 0\n");
     for identity in ["Data.Nat.Ord_Nat.<", "Data.Nat.Ord_Nat.<=", "Data.Nat.Ord_Nat.>", "Data.Nat.Ord_Nat.>=", "Data.Nat.Add_Nat.+"] {
         let matching = interfaces.iter().flat_map(|interface| &interface.exports.instances)
             .flat_map(|instance| &instance.method_bodies).filter(|body| body.implementation == identity).collect::<Vec<_>>();
@@ -46,12 +45,11 @@ fn standard_numeric_methods_export_their_own_exact_closed_roots() {
 #[test]
 fn keyed_ordering_evidence_is_exported_from_the_actual_body() {
     let interfaces = interfaces(r#"
-module Owner where
-  import Relation.Ord (Ord)
-  import Data.Ordering (Ordering, GT)
-  export constant
-  constant :: forall a b. using (ord :: Ord b) => (a -> b) -> a -> a -> Ordering
-  constant key x y = GT
+import relation/ord (Ord)
+import data/ordering (Ordering, GT)
+export constant
+constant: forall a b. (ord: Ord b) => (a -> b) -> a -> a -> Ordering
+constant key x y = GT
 "#);
     let ordinal = interfaces.iter().find(|interface| interface.module == "Relation.Ord").unwrap();
     let helper = ordinal.exports.values.iter().find(|value| value.name == "comparing").unwrap();
@@ -70,7 +68,7 @@ module Owner where
 
 #[test]
 fn standard_monoid_default_transports_the_checked_owner_clauses() {
-    let interfaces = interfaces("module Main where\n  import Algebra.Monoid\n  main :: Int\n  main = 0\n");
+    let interfaces = interfaces("import algebra/monoid\nmain: Int\nmain = 0\n");
     let monoid = interfaces.iter().find(|interface| interface.module == "Algebra.Monoid").unwrap();
     let class = monoid.exports.signatures.iter()
         .find(|class| class.identity == "Algebra.Monoid.Monoid").unwrap();
@@ -115,7 +113,7 @@ fn private_calls_and_slots_remain_associated_without_leaking_source_names() {
     assert!(class.methods.iter().find(|method| method.name == "hidden").unwrap().exports.is_empty());
     assert!(class.methods.iter().find(|method| method.name == "observe").unwrap().exports.contains(&"observe".to_string()));
     verify_chain(&interfaces).unwrap();
-    assert!(common::source_frontend::check_sources(&format!("{OWNER}\nmodule Main where\n  import Owner\n  bad :: Nat\n  bad = Owner.private-helper 1\n  main :: Int\n  main = 0\n"), "private-method.cinch").is_err());
+    assert!(common::source_frontend::check_sources(&format!("{OWNER}\n  import Owner\n  bad: Nat\n  bad = owner/private-helper 1\n  main: Int\n  main = 0\n"), "private-method.cinch").is_err());
     let changed = self::interfaces(&OWNER.replace("nat-add n 1", "nat-add n 2"));
     assert_ne!(original.iface_hash(), owner(&changed).iface_hash());
 }
@@ -171,7 +169,7 @@ fn conflicting_method_dependencies_are_refused_even_when_each_graph_checks() {
 #[test]
 fn a_nested_module_cannot_lend_its_actual_method_to_another_dictionary() {
     let mut interfaces = interfaces(OWNER);
-    let nested = self::interfaces("module Owner.Sub where\n  marker :: Nat\n  marker = 0\n").into_iter().find(|interface| interface.module == "Owner.Sub").unwrap();
+    let nested = self::interfaces("marker: Nat\nmarker = 0\n").into_iter().find(|interface| interface.module == "Owner.Sub").unwrap();
     let nested_hash = nested.iface_hash(); interfaces.push(nested);
     let original = interfaces.iter().find(|interface| interface.module == "Owner").unwrap().clone();
     for replace_dictionary in [false, true] {

@@ -13,10 +13,10 @@ fn consumer(checks: &[String], width: usize) -> String {
     let mut source = HELPERS.to_owned();
     let mut dispatch = "False".to_owned();
     for (i, group) in checks.chunks(width).enumerate().rev() {
-        source.push_str(&format!("\n  -- | Observe independent scalar group {i}.\n  group{i} :: Unit -> Bool\n  group{i} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
+        source.push_str(&format!("\n  -- | Observe independent scalar group {i}.\n  group{i}: Unit -> Bool\n  group{i} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
         dispatch = format!("if index == \"{i}\" then group{i} () else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select one complete independent scalar group.\n  selected :: String -> Bool\n  selected index = {dispatch}\n  -- | Observe bounded scalar and ownership results.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
+    source.push_str(&format!("\n  -- | Select one complete independent scalar group.\n  selected: String -> Bool\n  selected index = {dispatch}\n  -- | Observe bounded scalar and ownership results.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
     source
 }
 

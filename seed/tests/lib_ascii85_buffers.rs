@@ -29,7 +29,7 @@ fn run_observed(body: &str, extra: &str, allocation_budget: Option<u64>) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n{extra}\n  -- | Observe the complete runtime fixture result.\n  main :: Int\n  main = if ({body}) then 0 else 1\n")).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n{extra}\n  -- | Observe the complete runtime fixture result.\n  main: Int\n  main = if ({body}) then 0 else 1\n")).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -228,147 +228,146 @@ fn ascii85_buffer_declarations_have_canonical_documentation() {
 }
 
 /// Runtime fixtures observe complete output, exact boundaries and sentinels independently of the codec.
-const HELPERS: &str = r#"module Main where
-  import Text.Ascii85
-  import Text.Hex
+const HELPERS: &str = r#"import text/ascii85
+import text/hex
 
-  -- | Decode fixture transport bytes with an independent encoding.
-  read-bytes :: String -> Bytes
-  read-bytes text = case hex-decode text of Ok out -> out; Err error -> bytes-new 0
-  -- | Compare every byte, including untouched destination sentinels.
-  same :: Bytes -> Bytes -> Bool
-  same a b = eq-i64 (bytes-compare a b) 0
-  -- | Initialize all available destination bytes to a visible sentinel.
-  fill :: Bytes -> Nat -> Unit
-  fill out i = if i < bytes-len out then let written = bytes-set out i 85 in fill out (i + 1) else ()
-  -- | Check a strict fixture batch without hiding any result.
-  all :: List Bool -> Bool
-  all values = case values of Nil -> True; Cons value rest -> value && all rest
-  -- | Match the original invalid-byte or incomplete-final-quantum position.
-  error-is :: Bytes -> Option Ascii85Error -> Nat -> Nat -> Bool
-  error-is input error kind offset = case error of
-    None -> kind == 0
-    Some (InvalidAscii85Byte at byte) -> kind == 1 && at == offset && (if offset < bytes-len input then byte == bytes-get input offset else False)
-    Some (TruncatedAscii85Quantum at) -> kind == 2 && at == offset
-  -- | Observe completed counts and every byte in the caller's reserved interval.
-  decode-case :: Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bool
-  decode-case input capacity finish written consumed kind offset expected =
-    let out = bytes-new capacity in let initialized = fill out 0 in
-    case ascii85-decode-into out 0 input finish of
-      Err error -> False
-      Ok (n, used, failure) -> n == written && used == consumed && error-is input failure kind offset && same out expected
-  -- | Join test fragments through checked bulk copying, independently of decoding.
-  join :: Bytes -> Bytes -> Bytes
-  join a b = let out = bytes-new (bytes-len a + bytes-len b) in
-    let first = bytes-copy-range out a 0 0 (bytes-len a) in
-    let last = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
-  -- | Snapshot an exact interval after checking its endpoints.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part input start end = if start <= end && end <= bytes-len input then
-    let out = bytes-new (end - start) in let copied = bytes-copy-range out input 0 start (end - start) in out
-    else bytes-new 0
-  -- | Observe both written bytes and every unwritten sentinel around an encoding interval.
-  encoding-bytes :: Bytes -> Bytes -> Nat -> Bool
-  encoding-bytes out expected i = if i < bytes-len out then
-    (if i > 0 && i <= bytes-len expected then
-      (if i - 1 < bytes-len expected then bytes-get out i == bytes-get expected (i - 1) else False)
-      else bytes-get out i == 85) && encoding-bytes out expected (i + 1)
-    else True
-  -- | Encode to fresh bytes and an interior caller interval with extra capacity.
-  encode-case :: Bytes -> Bytes -> Bool
-  encode-case input expected = let out = bytes-new (ascii85-max-encoded-length (bytes-len input) + 2) in
-    let initialized = fill out 0 in case ascii85-encode-into out 1 input of
-      Err error -> False
-      Ok n -> n == bytes-len expected && same (ascii85-encode-bytes input) expected && encoding-bytes out expected 0
-  -- | Retry the unconsumed non-final input suffix together with the next chunk.
-  splits :: Bytes -> Bytes -> Nat -> Bool
-  splits input expected i = if i <= bytes-len input then
-    let first = part input 0 i in let last = part input i (bytes-len input) in
-    (case ascii85-decode-prefix first False of
-      (a, used, None) -> used <= bytes-len first &&
-        (case ascii85-decode-prefix (join (part first used (bytes-len first)) last) True of
-          (b, consumed, None) -> consumed == bytes-len first - used + bytes-len last && same (join a b) expected
-          _ -> False)
-      _ -> False) && splits input expected (i + 1)
-    else True
-  -- | Reject insufficient encoding capacity before changing either destination byte.
-  short-encoding :: Bool
-  short-encoding = let out = bytes-from-u8s [85,85] in
-    case ascii85-encode-into out 0 (bytes-from-u8s [1]) of
-      Err (Ascii85ShortDestination required available) -> required == 5 && available == 2 && same out (bytes-from-u8s [85,85])
-      _ -> False
-  -- | Permit empty intervals at the end and reject offsets beyond it without mutation.
-  invalid-offsets :: Bool
-  invalid-offsets = let out = bytes-from-u8s [85] in
-    (case ascii85-encode-into out 1 (bytes-new 0) of Ok n -> n == 0; _ -> False) &&
-    (case ascii85-decode-into out 1 (bytes-new 0) True of Ok (n, used, None) -> n == 0 && used == 0; _ -> False) &&
-    (case ascii85-decode-into out 2 (bytes-new 0) True of Err (Ascii85InvalidDestinationOffset requested available) -> requested == 2 && available == 1; _ -> False) &&
-    ascii85-buffer-error-message (Ascii85InvalidSourceOffset 2 1) == "ASCII85 source offset 2 exceeds byte length 1" &&
-    ascii85-buffer-error-message (Ascii85InvalidDestinationOffset 2 1) == "ASCII85 destination offset 2 exceeds byte length 1" &&
-    ascii85-buffer-error-message (Ascii85ShortDestination 5 2) == "ASCII85 output requires 5 bytes; available 2" &&
-    same out (bytes-from-u8s [85])
-  -- | Overwrite encoded bytes only after snapshotting the complete original input.
-  overlap :: Bool
-  overlap = let out = bytes-from-u8s [33,33,33,33,33,33,33,33,33,33] in
-    case ascii85-decode-into out 1 out True of
-      Ok (n, used, None) -> n == 8 && used == 10 && same out (bytes-from-u8s [33,0,0,0,0,0,0,0,0,33])
-      _ -> False
-  -- | Expanding shorthand must not overwrite symbols before they are consumed from the source snapshot.
-  overlap-expansion :: Bool
-  overlap-expansion = let out = bytes-from-u8s [122,33,33,33,33,33,33,33,33] in
-    case ascii85-decode-into out 0 out True of
-      Ok (n, used, None) -> n == 8 && used == 6 && same out (bytes-from-u8s [0,0,0,0,0,0,0,0,33])
-      _ -> False
-  -- | Preserve an invalid byte even when earlier decoded output overwrites its original address.
-  overlap-error :: Bool
-  overlap-error = let out = bytes-from-u8s [122,118,33,33,33,33,33,33,33] in
-    case ascii85-decode-into out 0 out True of
-      Ok (n, used, Some (InvalidAscii85Byte at byte)) -> n == 4 && used == 1 && at == 1 && byte == 118 && same out (bytes-from-u8s [0,0,0,0,33,33,33,33,33])
-      _ -> False
-  -- | Distinguish invalid source positions from destination failures and keep absolute error offsets.
-  source-offsets :: Bool
-  source-offsets = let out = bytes-new 4 in
-    (case ascii85-decode-at out 0 (bytes-from-u8s [33]) 2 True of Err (Ascii85InvalidSourceOffset requested available) -> requested == 2 && available == 1; _ -> False) &&
-    (case ascii85-decode-at out 0 (bytes-from-u8s [118,118,33,33,33,33,33,118]) 2 True of Ok (n, used, None) -> n == 4 && used == 5; _ -> False) &&
-    (case ascii85-decode-at out 0 (bytes-from-u8s [118,118,118]) 2 True of Ok (n, used, Some (InvalidAscii85Byte at byte)) -> n == 0 && used == 0 && at == 2 && byte == 118; _ -> False)
-  -- | Check the bytes returned through one reused four-byte output buffer.
-  zero-output :: Bytes -> Nat -> Nat -> Bool
-  zero-output out written i = if i < written && i < bytes-len out then bytes-get out i == 0 && zero-output out written (i + 1) else i == written
-  -- | Advance only the source offset and retain no copied suffix between calls.
-  drain-offsets :: Bytes -> Bytes -> Nat -> Nat -> Bool
-  drain-offsets input out at total =
-    case ascii85-decode-at out 0 input at True of
-      Err error -> False
-      Ok (written, used, None) -> zero-output out written 0 &&
-        (if at + used == bytes-len input then total + written == 65536
-          else used > 0 && drain-offsets input out (at + used) (total + written))
-      _ -> False
-  -- | A compressible corpus magnifies any repeated whole-source snapshot into quadratic allocation.
-  large-offsets :: Bool
-  large-offsets = let input = ascii85-encode-bytes (bytes-new 65536) in drain-offsets input (bytes-new 4) 0 0
-  -- | Check a destination byte against an independent precomputed four-byte word table.
-  lane-bytes :: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
-  lane-bytes table out position byte i = if i < bytes-len out then
-    let valid = byte >= 33 && byte <= 117 in
-    let written = if valid then (8 :: Nat) else if byte <= 32 then 7 else if byte == 122 && position == 0 then 11 else 4 in
-    let at = position * 1024 + byte * 4 + (if i >= 4 then i - 4 else 0) in
-    (if i >= written then bytes-get out i == 85
-      else if valid && i >= 4 && at < bytes-len table then bytes-get out i == bytes-get table at
-      else bytes-get out i == 0) && lane-bytes table out position byte (i + 1)
-    else True
-  -- | Exhaust byte classification and progress at one position after a complete word.
-  values :: Bytes -> Bytes -> Nat -> Nat -> Bool
-  values table input position byte = if byte < 256 && position < 5 && position + 5 < bytes-len input then
-    let changed = bytes-set input (position + 5) byte in let out = bytes-new 12 in let initialized = fill out 0 in
-    let valid = byte <= 117 || (byte == 122 && position == 0) in
-    let written = if byte >= 33 && byte <= 117 then (8 :: Nat) else if byte <= 32 then 7 else if byte == 122 && position == 0 then 11 else 4 in
-    let passed = (case ascii85-decode-into out 0 input True of Err error -> False; Ok (n, used, failure) -> n == written && used == (if valid then 10 else 5) && error-is input failure (if valid then 0 else 1) (position + 5) && lane-bytes table out position byte 0) in
-    let restored = bytes-set input (position + 5) 33 in
-    passed && values table input position (byte + 1)
-    else True
-  -- | Move the replacement through every SIMD digit position and scalar fallback boundary.
-  positions :: Bytes -> Nat -> Bool
-  positions table position = if position < 5 then
-    values table (bytes-from-u8s [33,33,33,33,33,33,33,33,33,33]) position 0 && positions table (position + 1)
-    else True
+-- | Decode fixture transport bytes with an independent encoding.
+read-bytes: String -> Bytes
+read-bytes text = case hex-decode text of Ok out -> out; Err error -> bytes-new 0
+-- | Compare every byte, including untouched destination sentinels.
+same: Bytes -> Bytes -> Bool
+same a b = eq-i64 (bytes-compare a b) 0
+-- | Initialize all available destination bytes to a visible sentinel.
+fill: Bytes -> Nat -> Unit
+fill out i = if i < bytes-len out then let written = bytes-set out i 85 in fill out (i + 1) else ()
+-- | Check a strict fixture batch without hiding any result.
+all: List Bool -> Bool
+all values = case values of Nil -> True; Cons value rest -> value && all rest
+-- | Match the original invalid-byte or incomplete-final-quantum position.
+error-is: Bytes -> Option Ascii85Error -> Nat -> Nat -> Bool
+error-is input error kind offset = case error of
+  None -> kind == 0
+  Some (InvalidAscii85Byte at byte) -> kind == 1 && at == offset && (if offset < bytes-len input then byte == bytes-get input offset else False)
+  Some (TruncatedAscii85Quantum at) -> kind == 2 && at == offset
+-- | Observe completed counts and every byte in the caller's reserved interval.
+decode-case: Bytes -> Nat -> Bool -> Nat -> Nat -> Nat -> Nat -> Bytes -> Bool
+decode-case input capacity finish written consumed kind offset expected =
+  let out = bytes-new capacity in let initialized = fill out 0 in
+  case ascii85-decode-into out 0 input finish of
+    Err error -> False
+    Ok (n, used, failure) -> n == written && used == consumed && error-is input failure kind offset && same out expected
+-- | Join test fragments through checked bulk copying, independently of decoding.
+join: Bytes -> Bytes -> Bytes
+join a b = let out = bytes-new (bytes-len a + bytes-len b) in
+  let first = bytes-copy-range out a 0 0 (bytes-len a) in
+  let last = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
+-- | Snapshot an exact interval after checking its endpoints.
+part: Bytes -> Nat -> Nat -> Bytes
+part input start end = if start <= end && end <= bytes-len input then
+  let out = bytes-new (end - start) in let copied = bytes-copy-range out input 0 start (end - start) in out
+  else bytes-new 0
+-- | Observe both written bytes and every unwritten sentinel around an encoding interval.
+encoding-bytes: Bytes -> Bytes -> Nat -> Bool
+encoding-bytes out expected i = if i < bytes-len out then
+  (if i > 0 && i <= bytes-len expected then
+    (if i - 1 < bytes-len expected then bytes-get out i == bytes-get expected (i - 1) else False)
+    else bytes-get out i == 85) && encoding-bytes out expected (i + 1)
+  else True
+-- | Encode to fresh bytes and an interior caller interval with extra capacity.
+encode-case: Bytes -> Bytes -> Bool
+encode-case input expected = let out = bytes-new (ascii85-max-encoded-length (bytes-len input) + 2) in
+  let initialized = fill out 0 in case ascii85-encode-into out 1 input of
+    Err error -> False
+    Ok n -> n == bytes-len expected && same (ascii85-encode-bytes input) expected && encoding-bytes out expected 0
+-- | Retry the unconsumed non-final input suffix together with the next chunk.
+splits: Bytes -> Bytes -> Nat -> Bool
+splits input expected i = if i <= bytes-len input then
+  let first = part input 0 i in let last = part input i (bytes-len input) in
+  (case ascii85-decode-prefix first False of
+    (a, used, None) -> used <= bytes-len first &&
+      (case ascii85-decode-prefix (join (part first used (bytes-len first)) last) True of
+        (b, consumed, None) -> consumed == bytes-len first - used + bytes-len last && same (join a b) expected
+        _ -> False)
+    _ -> False) && splits input expected (i + 1)
+  else True
+-- | Reject insufficient encoding capacity before changing either destination byte.
+short-encoding: Bool
+short-encoding = let out = bytes-from-u8s [85,85] in
+  case ascii85-encode-into out 0 (bytes-from-u8s [1]) of
+    Err (Ascii85ShortDestination required available) -> required == 5 && available == 2 && same out (bytes-from-u8s [85,85])
+    _ -> False
+-- | Permit empty intervals at the end and reject offsets beyond it without mutation.
+invalid-offsets: Bool
+invalid-offsets = let out = bytes-from-u8s [85] in
+  (case ascii85-encode-into out 1 (bytes-new 0) of Ok n -> n == 0; _ -> False) &&
+  (case ascii85-decode-into out 1 (bytes-new 0) True of Ok (n, used, None) -> n == 0 && used == 0; _ -> False) &&
+  (case ascii85-decode-into out 2 (bytes-new 0) True of Err (Ascii85InvalidDestinationOffset requested available) -> requested == 2 && available == 1; _ -> False) &&
+  ascii85-buffer-error-message (Ascii85InvalidSourceOffset 2 1) == "ASCII85 source offset 2 exceeds byte length 1" &&
+  ascii85-buffer-error-message (Ascii85InvalidDestinationOffset 2 1) == "ASCII85 destination offset 2 exceeds byte length 1" &&
+  ascii85-buffer-error-message (Ascii85ShortDestination 5 2) == "ASCII85 output requires 5 bytes; available 2" &&
+  same out (bytes-from-u8s [85])
+-- | Overwrite encoded bytes only after snapshotting the complete original input.
+overlap: Bool
+overlap = let out = bytes-from-u8s [33,33,33,33,33,33,33,33,33,33] in
+  case ascii85-decode-into out 1 out True of
+    Ok (n, used, None) -> n == 8 && used == 10 && same out (bytes-from-u8s [33,0,0,0,0,0,0,0,0,33])
+    _ -> False
+-- | Expanding shorthand must not overwrite symbols before they are consumed from the source snapshot.
+overlap-expansion: Bool
+overlap-expansion = let out = bytes-from-u8s [122,33,33,33,33,33,33,33,33] in
+  case ascii85-decode-into out 0 out True of
+    Ok (n, used, None) -> n == 8 && used == 6 && same out (bytes-from-u8s [0,0,0,0,0,0,0,0,33])
+    _ -> False
+-- | Preserve an invalid byte even when earlier decoded output overwrites its original address.
+overlap-error: Bool
+overlap-error = let out = bytes-from-u8s [122,118,33,33,33,33,33,33,33] in
+  case ascii85-decode-into out 0 out True of
+    Ok (n, used, Some (InvalidAscii85Byte at byte)) -> n == 4 && used == 1 && at == 1 && byte == 118 && same out (bytes-from-u8s [0,0,0,0,33,33,33,33,33])
+    _ -> False
+-- | Distinguish invalid source positions from destination failures and keep absolute error offsets.
+source-offsets: Bool
+source-offsets = let out = bytes-new 4 in
+  (case ascii85-decode-at out 0 (bytes-from-u8s [33]) 2 True of Err (Ascii85InvalidSourceOffset requested available) -> requested == 2 && available == 1; _ -> False) &&
+  (case ascii85-decode-at out 0 (bytes-from-u8s [118,118,33,33,33,33,33,118]) 2 True of Ok (n, used, None) -> n == 4 && used == 5; _ -> False) &&
+  (case ascii85-decode-at out 0 (bytes-from-u8s [118,118,118]) 2 True of Ok (n, used, Some (InvalidAscii85Byte at byte)) -> n == 0 && used == 0 && at == 2 && byte == 118; _ -> False)
+-- | Check the bytes returned through one reused four-byte output buffer.
+zero-output: Bytes -> Nat -> Nat -> Bool
+zero-output out written i = if i < written && i < bytes-len out then bytes-get out i == 0 && zero-output out written (i + 1) else i == written
+-- | Advance only the source offset and retain no copied suffix between calls.
+drain-offsets: Bytes -> Bytes -> Nat -> Nat -> Bool
+drain-offsets input out at total =
+  case ascii85-decode-at out 0 input at True of
+    Err error -> False
+    Ok (written, used, None) -> zero-output out written 0 &&
+      (if at + used == bytes-len input then total + written == 65536
+        else used > 0 && drain-offsets input out (at + used) (total + written))
+    _ -> False
+-- | A compressible corpus magnifies any repeated whole-source snapshot into quadratic allocation.
+large-offsets: Bool
+large-offsets = let input = ascii85-encode-bytes (bytes-new 65536) in drain-offsets input (bytes-new 4) 0 0
+-- | Check a destination byte against an independent precomputed four-byte word table.
+lane-bytes: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+lane-bytes table out position byte i = if i < bytes-len out then
+  let valid = byte >= 33 && byte <= 117 in
+  let written = if valid then (8: Nat) else if byte <= 32 then 7 else if byte == 122 && position == 0 then 11 else 4 in
+  let at = position * 1024 + byte * 4 + (if i >= 4 then i - 4 else 0) in
+  (if i >= written then bytes-get out i == 85
+    else if valid && i >= 4 && at < bytes-len table then bytes-get out i == bytes-get table at
+    else bytes-get out i == 0) && lane-bytes table out position byte (i + 1)
+  else True
+-- | Exhaust byte classification and progress at one position after a complete word.
+values: Bytes -> Bytes -> Nat -> Nat -> Bool
+values table input position byte = if byte < 256 && position < 5 && position + 5 < bytes-len input then
+  let changed = bytes-set input (position + 5) byte in let out = bytes-new 12 in let initialized = fill out 0 in
+  let valid = byte <= 117 || (byte == 122 && position == 0) in
+  let written = if byte >= 33 && byte <= 117 then (8: Nat) else if byte <= 32 then 7 else if byte == 122 && position == 0 then 11 else 4 in
+  let passed = (case ascii85-decode-into out 0 input True of Err error -> False; Ok (n, used, failure) -> n == written && used == (if valid then 10 else 5) && error-is input failure (if valid then 0 else 1) (position + 5) && lane-bytes table out position byte 0) in
+  let restored = bytes-set input (position + 5) 33 in
+  passed && values table input position (byte + 1)
+  else True
+-- | Move the replacement through every SIMD digit position and scalar fallback boundary.
+positions: Bytes -> Nat -> Bool
+positions table position = if position < 5 then
+  values table (bytes-from-u8s [33,33,33,33,33,33,33,33,33,33]) position 0 && positions table (position + 1)
+  else True
 "#;

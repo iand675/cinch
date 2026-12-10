@@ -21,7 +21,7 @@ fn run(body: &str) {
     }
     std::fs::write(
         directory.path().join("Main.cinch"),
-        format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in if ({body}) then 0 else 1\n"),
+        format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main: [IO r] Int\n  main = if ({body}) then 0 else 1\n"),
     )
     .unwrap();
     let exe = directory.path().join("consumer");
@@ -159,7 +159,7 @@ fn sha3_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "module Main where\n  import Text.Sha3\n  -- | Reach the kernels.\n  main :: Int\n  main = if bytes-len (sha3-sum256 (bytes-new 136)) == 32 && bytes-len (shake128-sum (bytes-new 168) 64) == 64 then 0 else 1\n",
+            "import text/sha3\n-- | Reach the kernels.\nmain: Int\nmain = if bytes-len (sha3-sum256 (bytes-new 136)) == 32 && bytes-len (shake128-sum (bytes-new 168) 64) == 64 then 0 else 1\n",
         )
         .unwrap();
         let ir_path = project.join("program.ll");
@@ -191,150 +191,149 @@ fn sha3_kernels_compile_for_wasm_arm_and_big_endian_targets() {
 
 /// Checked consumers build input bytes from compact independent corpus descriptions.
 const HELPERS: &str = r#"-- | Independent SHA-3 fixture consumers.
-module Main where
-  import Text.Sha3
-  import Text.Binary
-  import Text.Hex
-  import Effect.Sha3
-  import Effect.Stream
-  -- | Build deterministic input independently of digest calculations.
-  data-bytes :: Nat -> Bytes
-  data-bytes n =
-    if n <= 65536 then
-      let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
-      let b = bytes-new size in let done = fill-bytes b 0 in b
-    else bytes-new 0
-  -- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
-  prim runtime-size :: U32 -> U32 where
-    llvm {
-      %value = or i32 %0, 0
-      ret i32 %value
-    }
-  -- | Fill a full-byte permutation with an exact bounded loop.
-  fill-bytes :: Bytes -> Nat -> Unit
-  fill-bytes b i = if i < bytes-len b then
-    let written = bytes-set b i (nat-rem (i * 37 + 11) 256) in fill-bytes b (i + 1)
-    else ()
-  -- | Parse independently recorded bytes.
-  input :: String -> Bytes
-  input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
-  -- | Compare every byte.
-  same :: Bytes -> Bytes -> Bool
-  same a b = eq-i64 (bytes-compare a b) 0
-  -- | Join two buffers in fresh storage.
-  concat :: Bytes -> Bytes -> Bytes
-  concat a b = let out = bytes-new (bytes-len a + bytes-len b) in
-    let x = bytes-copy-range out a 0 0 (bytes-len a) in let y = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
-  -- | Overwrite one byte when it exists, modelling a caller mutating a buffer it still owns.
-  poke :: Bytes -> Nat -> Nat -> Unit
-  poke b i v = if i < bytes-len b && v < 256 then bytes-set b i v else ()
-  -- | Conjoin bounded runtime fixture batches.
-  all :: List Bool -> Bool
-  all values = case values of Nil -> True; Cons first rest -> first && all rest
-  -- | Copy an exactly checked source interval for independent update calls.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part b start n = if start + n <= bytes-len b then
-    let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
-    else bytes-new 0
-  -- | Select an initial state by variant code and, for cSHAKE, its hex-encoded name and customization.
-  start :: Nat -> String -> String -> Sha3State
-  start variant name custom =
-    if variant == 1 then sha3-state224 else if variant == 2 then sha3-state256
-    else if variant == 3 then sha3-state384 else if variant == 4 then sha3-state512
-    else if variant == 5 then shake128-state else if variant == 6 then shake256-state
-    else if variant == 7 then cshake128-state (input name) (input custom) else cshake256-state (input name) (input custom)
-  -- | The matching whole-buffer convenience, where one exists.
-  sum :: Nat -> Bytes -> Bytes -> Bytes
-  sum variant raw fallback =
-    if variant == 1 then sha3-sum224 raw else if variant == 2 then sha3-sum256 raw
-    else if variant == 3 then sha3-sum384 raw else if variant == 4 then sha3-sum512 raw
-    else if variant == 5 then shake128-sum raw 32 else if variant == 6 then shake256-sum raw 64 else fallback
-  -- | Resume every requested split from an independently saved partial prefix.
-  splits :: Sha3State -> Bytes -> String -> List Nat -> Bool
-  splits initial raw expected points = case points of
-    Nil -> True
-    Cons point rest -> if point <= bytes-len raw then
-      let prefix = sha3-state-update initial (part raw 0 point) in
-      let saved = sha3-state-save prefix in
-      case sha3-state-load initial saved of
-        Err error -> False
-        Ok restored -> same (sha3-state-sum (sha3-state-update restored (part raw point (bytes-len raw - point)))) (input expected)
-          && same saved (sha3-state-save prefix) && splits initial raw expected rest
-      else False
-  -- | Compare every public digest, checkpoint, reset and append with independent bytes.
-  valid-case :: Nat -> String -> String -> Nat -> String -> String -> Nat -> String -> List Nat -> Bool
-  valid-case variant name custom n expected saved mid checkpoint points =
-    let raw = data-bytes n in let initial = start variant name custom in
-    let state = sha3-state-update initial raw in
-    let prefix = bytes-from-u8s [1, 2, 3] in
-    same (sum variant raw (input expected)) (input expected) && same (sha3-state-sum state) (input expected)
-      && same (sha3-state-sum (sha3-state-reset state)) (sha3-state-sum initial)
-      && same (sha3-state-save state) (input saved)
-      && same (sha3-state-save (sha3-state-update initial (part raw 0 mid))) (input checkpoint)
-      && same (sha3-state-append prefix state) (concat prefix (input expected))
-      && same (sha3-state-append-save prefix state) (concat prefix (input saved))
-      && splits initial raw expected points
-  -- | Read a SHAKE stream in pieces and compare the concatenation with one independent output.
-  stream-reads :: Nat -> Nat -> String -> List U64 -> Bool
-  stream-reads variant n expected reads =
-    case shake-read (sha3-state-update (start variant "" "") (data-bytes n)) 0 of
-      (empty, reader) -> bytes-len empty == 0 && same (gather reader reads (bytes-new 0)) (input expected)
-  -- | Concatenate successive reads.
-  gather :: ShakeReader -> List U64 -> Bytes -> Bytes
-  gather reader reads acc = case reads of
-    Nil -> acc
-    Cons count rest -> case shake-reader-read reader count of (out, next) -> gather next rest (concat acc out)
-  -- | Check success, identifier, size or pending-length rejection for one checkpoint input.
-  load-case :: Nat -> String -> Nat -> Bool
-  load-case variant text kind = case sha3-state-load (start variant "" "78") (input text) of
-    Ok state -> kind == 0 && same (sha3-state-save state) (input text)
-    Err InvalidSha3StateIdentifier -> kind == 1
-    Err (InvalidSha3StateSize expected actual) -> kind == 2 && expected == 573 && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
-    Err (InvalidSha3StateTail length) -> kind == 3
-  -- | Digest sizes and rates of every variant.
-  sizes :: Unit -> Bool
-  sizes unit =
-    sha3-state-size sha3-state224 == 28 && sha3-state-size sha3-state256 == 32 && sha3-state-size sha3-state384 == 48 && sha3-state-size sha3-state512 == 64
-      && sha3-state-size shake128-state == 32 && sha3-state-size shake256-state == 64
-      && sha3-state-block-size sha3-state224 == 144 && sha3-state-block-size sha3-state256 == 136 && sha3-state-block-size sha3-state384 == 104
-      && sha3-state-block-size sha3-state512 == 72 && sha3-state-block-size shake128-state == 168 && sha3-state-block-size shake256-state == 136
-      && sha3-state-block-size (cshake128-state (bytes-new 1) (bytes-new 0)) == 168
-  -- | Mutating caller buffers after updates, digests or saves never changes a retained state.
-  aliases :: Unit -> Bool
-  aliases unit =
-    let raw = data-bytes 300 in
-    let state = sha3-state-update sha3-state256 raw in
-    let before = sha3-state-sum state in
-    let branch = sha3-state-update state (bytes-from-u8s [9]) in
-    let scribble = poke raw 299 0 in
-    let digest = sha3-state-sum state in
-    let flipped = poke digest 0 7 in
-    let saved = sha3-state-save state in
-    let wipe = poke saved 300 7 in
-    same (sha3-state-sum state) before && not (same (sha3-state-sum branch) before)
-      && same (sha3-state-sum state) (sha3-sum256 (data-bytes 300))
-  -- | Explicit writes, the generic writer and bounded copies agree with the whole-buffer digest.
-  stream-case :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  stream-case unit =
-    let raw = data-bytes 1000 in
-    let explicit = case sha3-write sha3-state512 (part raw 0 400) of
-          (count, next) -> case sha3-write next (part raw 400 600) of (rest, last) -> count == 400 && rest == 600 && same (sha3-state-sum last) (sha3-sum512 raw) in
-    let generic = case stream-write-all (sha3-hashing-writer sha3-state256) raw of
-          (Ok count, writer) -> count == 1000
-          (Err error, writer) -> False in
-    let copied = case sha3-copy 7 (reader-from-bytes raw) shake256-state of
-          (Ok count, (source, state)) -> count == 1000 && same (sha3-state-sum state) (shake256-sum raw 64)
-          other -> False in
-    explicit && generic && copied
-  -- | A zero chunk size is rejected before any source read.
-  zero-copy :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  zero-copy unit = case sha3-copy 0 (reader-from-bytes (bytes-new 5)) sha3-state256 of
-    (Err StreamInvalidChunkSize, (source, state)) -> same (sha3-state-sum state) (sha3-sum256 (bytes-new 0))
-    other -> False
-  -- | A SHAKE reader adapted to the generic protocol yields the same output stream.
-  reader-case :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  reader-case unit = case shake-read (sha3-state-update shake128-state (data-bytes 10)) 0 of
-    (empty, reader) -> case stream-read-exact (shake-byte-reader reader) 400 of
-      (Ok out, next) -> same out (shake128-sum (data-bytes 10) 400)
-      (Err error, next) -> False
+import text/sha3
+import text/binary
+import text/hex
+import effect/sha3
+import effect/stream
+-- | Build deterministic input independently of digest calculations.
+data-bytes: Nat -> Bytes
+data-bytes n =
+  if n <= 65536 then
+    let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
+    let b = bytes-new size in let done = fill-bytes b 0 in b
+  else bytes-new 0
+-- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
+prim runtime-size: U32 -> U32
+  llvm {
+    %value = or i32 %0, 0
+    ret i32 %value
+  }
+-- | Fill a full-byte permutation with an exact bounded loop.
+fill-bytes: Bytes -> Nat -> Unit
+fill-bytes b i = if i < bytes-len b then
+  let written = bytes-set b i (nat-rem (i * 37 + 11) 256) in fill-bytes b (i + 1)
+  else ()
+-- | Parse independently recorded bytes.
+input: String -> Bytes
+input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
+-- | Compare every byte.
+same: Bytes -> Bytes -> Bool
+same a b = eq-i64 (bytes-compare a b) 0
+-- | Join two buffers in fresh storage.
+concat: Bytes -> Bytes -> Bytes
+concat a b = let out = bytes-new (bytes-len a + bytes-len b) in
+  let x = bytes-copy-range out a 0 0 (bytes-len a) in let y = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
+-- | Overwrite one byte when it exists, modelling a caller mutating a buffer it still owns.
+poke: Bytes -> Nat -> Nat -> Unit
+poke b i v = if i < bytes-len b && v < 256 then bytes-set b i v else ()
+-- | Conjoin bounded runtime fixture batches.
+all: List Bool -> Bool
+all values = case values of Nil -> True; Cons first rest -> first && all rest
+-- | Copy an exactly checked source interval for independent update calls.
+part: Bytes -> Nat -> Nat -> Bytes
+part b start n = if start + n <= bytes-len b then
+  let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
+  else bytes-new 0
+-- | Select an initial state by variant code and, for cSHAKE, its hex-encoded name and customization.
+start: Nat -> String -> String -> Sha3State
+start variant name custom =
+  if variant == 1 then sha3-state224 else if variant == 2 then sha3-state256
+  else if variant == 3 then sha3-state384 else if variant == 4 then sha3-state512
+  else if variant == 5 then shake128-state else if variant == 6 then shake256-state
+  else if variant == 7 then cshake128-state (input name) (input custom) else cshake256-state (input name) (input custom)
+-- | The matching whole-buffer convenience, where one exists.
+sum: Nat -> Bytes -> Bytes -> Bytes
+sum variant raw fallback =
+  if variant == 1 then sha3-sum224 raw else if variant == 2 then sha3-sum256 raw
+  else if variant == 3 then sha3-sum384 raw else if variant == 4 then sha3-sum512 raw
+  else if variant == 5 then shake128-sum raw 32 else if variant == 6 then shake256-sum raw 64 else fallback
+-- | Resume every requested split from an independently saved partial prefix.
+splits: Sha3State -> Bytes -> String -> List Nat -> Bool
+splits initial raw expected points = case points of
+  Nil -> True
+  Cons point rest -> if point <= bytes-len raw then
+    let prefix = sha3-state-update initial (part raw 0 point) in
+    let saved = sha3-state-save prefix in
+    case sha3-state-load initial saved of
+      Err error -> False
+      Ok restored -> same (sha3-state-sum (sha3-state-update restored (part raw point (bytes-len raw - point)))) (input expected)
+        && same saved (sha3-state-save prefix) && splits initial raw expected rest
+    else False
+-- | Compare every public digest, checkpoint, reset and append with independent bytes.
+valid-case: Nat -> String -> String -> Nat -> String -> String -> Nat -> String -> List Nat -> Bool
+valid-case variant name custom n expected saved mid checkpoint points =
+  let raw = data-bytes n in let initial = start variant name custom in
+  let state = sha3-state-update initial raw in
+  let prefix = bytes-from-u8s [1, 2, 3] in
+  same (sum variant raw (input expected)) (input expected) && same (sha3-state-sum state) (input expected)
+    && same (sha3-state-sum (sha3-state-reset state)) (sha3-state-sum initial)
+    && same (sha3-state-save state) (input saved)
+    && same (sha3-state-save (sha3-state-update initial (part raw 0 mid))) (input checkpoint)
+    && same (sha3-state-append prefix state) (concat prefix (input expected))
+    && same (sha3-state-append-save prefix state) (concat prefix (input saved))
+    && splits initial raw expected points
+-- | Read a SHAKE stream in pieces and compare the concatenation with one independent output.
+stream-reads: Nat -> Nat -> String -> List U64 -> Bool
+stream-reads variant n expected reads =
+  case shake-read (sha3-state-update (start variant "" "") (data-bytes n)) 0 of
+    (empty, reader) -> bytes-len empty == 0 && same (gather reader reads (bytes-new 0)) (input expected)
+-- | Concatenate successive reads.
+gather: ShakeReader -> List U64 -> Bytes -> Bytes
+gather reader reads acc = case reads of
+  Nil -> acc
+  Cons count rest -> case shake-reader-read reader count of (out, next) -> gather next rest (concat acc out)
+-- | Check success, identifier, size or pending-length rejection for one checkpoint input.
+load-case: Nat -> String -> Nat -> Bool
+load-case variant text kind = case sha3-state-load (start variant "" "78") (input text) of
+  Ok state -> kind == 0 && same (sha3-state-save state) (input text)
+  Err InvalidSha3StateIdentifier -> kind == 1
+  Err (InvalidSha3StateSize expected actual) -> kind == 2 && expected == 573 && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
+  Err (InvalidSha3StateTail length) -> kind == 3
+-- | Digest sizes and rates of every variant.
+sizes: Unit -> Bool
+sizes unit =
+  sha3-state-size sha3-state224 == 28 && sha3-state-size sha3-state256 == 32 && sha3-state-size sha3-state384 == 48 && sha3-state-size sha3-state512 == 64
+    && sha3-state-size shake128-state == 32 && sha3-state-size shake256-state == 64
+    && sha3-state-block-size sha3-state224 == 144 && sha3-state-block-size sha3-state256 == 136 && sha3-state-block-size sha3-state384 == 104
+    && sha3-state-block-size sha3-state512 == 72 && sha3-state-block-size shake128-state == 168 && sha3-state-block-size shake256-state == 136
+    && sha3-state-block-size (cshake128-state (bytes-new 1) (bytes-new 0)) == 168
+-- | Mutating caller buffers after updates, digests or saves never changes a retained state.
+aliases: Unit -> Bool
+aliases unit =
+  let raw = data-bytes 300 in
+  let state = sha3-state-update sha3-state256 raw in
+  let before = sha3-state-sum state in
+  let branch = sha3-state-update state (bytes-from-u8s [9]) in
+  let scribble = poke raw 299 0 in
+  let digest = sha3-state-sum state in
+  let flipped = poke digest 0 7 in
+  let saved = sha3-state-save state in
+  let wipe = poke saved 300 7 in
+  same (sha3-state-sum state) before && not (same (sha3-state-sum branch) before)
+    && same (sha3-state-sum state) (sha3-sum256 (data-bytes 300))
+-- | Explicit writes, the generic writer and bounded copies agree with the whole-buffer digest.
+stream-case: forall r. [IO r] Bool
+stream-case =
+  let raw = data-bytes 1000 in
+  let explicit = case sha3-write sha3-state512 (part raw 0 400) of
+        (count, next) -> case sha3-write next (part raw 400 600) of (rest, last) -> count == 400 && rest == 600 && same (sha3-state-sum last) (sha3-sum512 raw) in
+  let generic = case stream-write-all (sha3-hashing-writer sha3-state256) raw of
+        (Ok count, writer) -> count == 1000
+        (Err error, writer) -> False in
+  let copied = case sha3-copy 7 (reader-from-bytes raw) shake256-state of
+        (Ok count, (source, state)) -> count == 1000 && same (sha3-state-sum state) (shake256-sum raw 64)
+        other -> False in
+  explicit && generic && copied
+-- | A zero chunk size is rejected before any source read.
+zero-copy: forall r. [IO r] Bool
+zero-copy = case sha3-copy 0 (reader-from-bytes (bytes-new 5)) sha3-state256 of
+  (Err StreamInvalidChunkSize, (source, state)) -> same (sha3-state-sum state) (sha3-sum256 (bytes-new 0))
+  other -> False
+-- | A SHAKE reader adapted to the generic protocol yields the same output stream.
+reader-case: forall r. [IO r] Bool
+reader-case = case shake-read (sha3-state-update shake128-state (data-bytes 10)) 0 of
+  (empty, reader) -> case stream-read-exact (shake-byte-reader reader) 400 of
+    (Ok out, next) -> same out (shake128-sum (data-bytes 10) 400)
+    (Err error, next) -> False
 "#;

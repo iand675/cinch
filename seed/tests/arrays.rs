@@ -8,7 +8,7 @@ const SOURCES: &[(&str, &str)] = &[
 ];
 
 fn run(tag: &str, body: &str) {
-    let source = format!("module Main where\n  import Data.Array\n  import Data.Array.Packed\n  import Data.Tensor\n  import Data.Columnar\n  same :: forall a. using (eq :: Eq a) => Option a -> a -> Bool\n  same o expected = case o of\n    None -> False\n    Some x -> x == expected\n{body}\n");
+    let source = format!("  import data/array\n  import data/array/packed\n  import data/tensor\n  import data/columnar\n  same: forall a. (eq: Eq a) => Option a -> a -> Bool\n  same o expected = case o of\n    None -> False\n    Some x -> x == expected\n{body}\n");
     let mut sources = SOURCES.to_vec();
     sources.push(("Main.cinch", &source));
     let dir = common::project(tag, &sources);
@@ -21,9 +21,9 @@ fn run(tag: &str, body: &str) {
 #[test]
 fn normal_arrays_preserve_values_and_return_none_at_boundaries() {
     run("arrays_values", r#"
-  values :: Array Int
+  values: Array Int
   values = [10, 20, 184467440737095516160]
-  main :: Int
+  main: Int
   main = case array-set values 1 99 of
     None -> 1
     Some changed ->
@@ -41,17 +41,16 @@ fn normal_arrays_preserve_values_and_return_none_at_boundaries() {
 
 #[test]
 fn array_library_objects_stamp_matching_abi_and_owned_types() {
-    let source = r#"module Library where
-  import Data.Array
-  import Data.Tensor
-  import Data.Columnar
-  export make, peek, column
-  make :: Int -> Array Int
-  make x = array-from-list [x]
-  peek :: Tensor Int -> Array Nat -> Option Int
-  peek tensor indices = tensor-get tensor indices
-  column :: Array Int -> Columnar Int
-  column values = columnar-column values
+    let source = r#"import data/array
+import data/tensor
+import data/columnar
+export make, peek, column
+make: Int -> Array Int
+make x = array-from-list [x]
+peek: Tensor Int -> Array Nat -> Option Int
+peek tensor indices = tensor-get tensor indices
+column: Array Int -> Columnar Int
+column values = columnar-column values
 "#;
     let mut sources = SOURCES.to_vec();
     sources.push(("Library.cinch", source));
@@ -81,14 +80,14 @@ fn array_library_objects_stamp_matching_abi_and_owned_types() {
 #[test]
 fn arrays_keep_record_and_string_elements_alive() {
     run("arrays_objects", r#"
-  data Item where
-    Item :: String -> Int -> Item
-  item-value :: Item -> Int
+  data Item
+    | Item: String -> Int -> Item
+  item-value: Item -> Int
   item-value item = case item of
     Item name n -> if name == "kept alive" then n else 0
-  make :: () -> Array Item
+  make: () -> Array Item
   make unit = array-from-list [Item "kept alive" 41, Item "kept alive" 42]
-  main :: Int
+  main: Int
   main = case array-get (array-append (make ()) (make ())) 3 of
     None -> 1
     Some item -> if item-value item == 42 then 0 else 2
@@ -98,11 +97,11 @@ fn arrays_keep_record_and_string_elements_alive() {
 #[test]
 fn multidimensional_arrays_check_every_axis_and_shape_product() {
     run("arrays_shape", r#"
-  data-words :: Array Int
+  data-words: Array Int
   data-words = array-from-list [0, 1, 2, 3, 4, 5]
-  dims :: Array Nat
+  dims: Array Nat
   dims = array-from-list [2, 3]
-  main :: Int
+  main: Int
   main = case tensor-reshape dims data-words of
     None -> 1
     Some matrix ->
@@ -121,13 +120,13 @@ fn multidimensional_arrays_check_every_axis_and_shape_product() {
 #[test]
 fn columnar_composition_checks_lengths_and_preserves_nested_row_types() {
     run("arrays_columns", r#"
-  nums :: Columnar Int
+  nums: Columnar Int
   nums = columnar-column (array-from-list [7, 8])
-  names :: Columnar String
+  names: Columnar String
   names = columnar-column (array-from-list ["seven", "eight"])
-  flags :: Columnar Bool
+  flags: Columnar Bool
   flags = columnar-column (array-from-list [True, False])
-  main :: Int
+  main: Int
   main = case columnar-zip nums names of
     None -> 1
     Some pair -> case columnar-zip pair flags of
@@ -142,13 +141,13 @@ fn columnar_composition_checks_lengths_and_preserves_nested_row_types() {
 #[test]
 fn packed_scalars_roundtrip_through_generic_operations() {
     run("arrays_packed", r#"
-  small :: Array I8
+  small: Array I8
   small = array-from-i8s [-128, -1, 127]
-  bytes :: Array U8
+  bytes: Array U8
   bytes = array-from-u8s [0, 128, 255]
-  doubles :: Array F64
+  doubles: Array F64
   doubles = array-from-f64s [i64-to-f64 1, i64-to-f64 (-2)]
-  main :: Int
+  main: Int
   main = if same (array-get small 0) (-128) && same (array-get small 1) (-1)
     && same (array-get bytes 2) 255
     then case array-get doubles 1 of
@@ -168,15 +167,15 @@ fn array_intrinsic_signatures_and_primitive_kinds_cannot_be_forged() {
         "foreign import ccall \"cinch.runtime.tensorReshape\" bad :: forall a. Array Int -> Array a -> Option (Tensor a)",
         "foreign import ccall \"cinch.runtime.columnarZip\" bad :: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))",
         "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad :: List U16 -> Array U8",
-        "bad :: NDArray Int\n  bad = 0",
+        "bad: NDArray Int\n  bad = 0",
         "foreign import ccall \"cinch.runtime.ndarrayGet\" bad :: forall a. Tensor a -> Array Nat -> Option a",
-        "bad :: Array\n  bad = 0",
-        "bad :: Array 3\n  bad = 0",
-        "data Array a where\n    Forged :: a -> Array a",
+        "bad: Array\n  bad = 0",
+        "bad: Array 3\n  bad = 0",
+        "data Array a\n    | Forged: a -> Array a",
         "opaque type Tensor a :: Type",
-        "record Columnar a where\n    value :: a",
+        "data Columnar a = {\n    value: a,\n}",
     ] {
-        let source = format!("module Main where\n  {declaration}\n  main :: Int\n  main = 0\n");
+        let source = format!("{declaration}\nmain: Int\nmain = 0\n");
         let dir = common::project("arrays_reject", &[("Main.cinch", &source)]);
         let error = common::check(&dir, "Main.cinch").expect_err(declaration);
         assert!(error.contains("intrinsic") || error.contains("kind") || error.contains("applied") || error.contains("builtin") || error.contains("not a type") || error.contains("unknown type"), "{declaration}: {error}");
@@ -187,12 +186,12 @@ fn array_intrinsic_signatures_and_primitive_kinds_cannot_be_forged() {
 #[test]
 fn array_runtime_aliases_are_alpha_equivalent_and_first_class() {
     run("arrays_aliases", r#"
-  foreign import ccall "cinch.runtime.arrayReplicate" fill :: forall element. Nat -> element -> Array element
-  foreign import ccall "cinch.runtime.arrayGet" at :: forall element. Array element -> Nat -> Option element
-  use :: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a
+  foreign import ccall "cinch.runtime.arrayReplicate" fill: forall element. Nat -> element -> Array element
+  foreign import ccall "cinch.runtime.arrayGet" at: forall element. Array element -> Nat -> Option element
+  use: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a
   use reader xs i = reader xs i
-  main :: Int
-  main = if same (use at (fill 2 (42 :: Int)) 1) 42
+  main: Int
+  main = if same (use at (fill 2 (42: Int)) 1) 42
     && array-length (array-tabulate 5 (\n -> n + 1)) == 5 then 0 else 1
 "#);
 }
@@ -200,11 +199,11 @@ fn array_runtime_aliases_are_alpha_equivalent_and_first_class() {
 #[test]
 fn invalid_shapes_empty_dimensions_and_column_lengths_are_typed_failures() {
     run("arrays_failures", r#"
-  words :: Array Int
+  words: Array Int
   words = array-replicate 6 42
-  empty :: Array Int
+  empty: Array Int
   empty = array-from-list []
-  main :: Int
+  main: Int
   main = if is-none (tensor-reshape (array-from-list [2, 4]) words)
     && is-none (tensor-reshape (array-from-list [9223372036854775807, 9223372036854775807]) words)
     && is-none (array-set words 6 99)
@@ -212,7 +211,7 @@ fn invalid_shapes_empty_dimensions_and_column_lengths_are_typed_failures() {
     && is-none (columnar-zip (columnar-column words) (columnar-column empty))
     then case tensor-reshape (array-from-list [99999999999999999999999999, 0]) empty of
       None -> 1
-      Some zero -> case tensor-reshape (array-from-list []) (array-replicate 1 (7 :: Int)) of
+      Some zero -> case tensor-reshape (array-from-list []) (array-replicate 1 (7: Int)) of
         None -> 2
         Some scalar -> if same (tensor-get scalar (array-from-list [])) 7
           && is-none (tensor-get zero (array-from-list [0, 0])) then 0 else 3
@@ -222,7 +221,7 @@ fn invalid_shapes_empty_dimensions_and_column_lengths_are_typed_failures() {
 
 #[test]
 fn native_staging_refuses_arrays_by_name_until_the_evaluator_supports_them() {
-    let source = "module Main where\n  import Data.Array\n  stage size :: Nat\n  stage size = array-length (array-replicate 2 (1 :: Int))\n  generate do\n    emit (quoteDecls where\n      result :: Nat\n      result = $(quoteNat size))\n  main :: Int\n  main = if result == 2 then 0 else 1\n";
+    let source = "import data/array\nstage size: Nat\nstage size = array-length (array-replicate 2 (1: Int))\ngenerate do\n  emit (quoteDecls where\n    result: Nat\n    result = $(quoteNat size))\nmain: Int\nmain = if result == 2 then 0 else 1\n";
     let mut files = SOURCES.to_vec();
     files.push(("Main.cinch", source));
     let dir = common::project("arrays_stage_refusal", &files);
@@ -246,12 +245,11 @@ fn self_hosted_intrinsic_contracts_refuse_unimplemented_array_operations() {
         ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
         ("Cinch.Parse.cinch", include_str!("../../compiler/Cinch.Parse.cinch")),
         ("Cinch.RuntimeAbi.cinch", &abi5),
-        ("Main.cinch", r#"module Main where
-  import Cinch.Builtin
-  main :: Int
-  main = if is-none (intrinsic-contract "cinch.runtime.arrayFromList")
-    && is-none (intrinsic-contract "cinch.runtime.tensorGet")
-    && is-none (intrinsic-contract "cinch.runtime.columnarZip") then 0 else 1
+        ("Main.cinch", r#"import cinch/builtin
+main: Int
+main = if is-none (intrinsic-contract "cinch.runtime.arrayFromList")
+  && is-none (intrinsic-contract "cinch.runtime.tensorGet")
+  && is-none (intrinsic-contract "cinch.runtime.columnarZip") then 0 else 1
 "#),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);
@@ -262,11 +260,11 @@ fn self_hosted_intrinsic_contracts_refuse_unimplemented_array_operations() {
 #[test]
 fn column_projection_returns_the_original_typed_buffers() {
     run("arrays_project", r#"
-  ids :: Array Int
+  ids: Array Int
   ids = array-from-list [1, 2]
-  names :: Array String
+  names: Array String
   names = array-from-list ["one", "two"]
-  main :: Int
+  main: Int
   main = case columnar-zip (columnar-column ids) (columnar-column names) of
     None -> 1
     Some table -> case columnar-right table of
@@ -275,7 +273,7 @@ fn column_projection_returns_the_original_typed_buffers() {
         None -> 3
         Some values -> if same (array-get values 1) "two"
           && is-none (columnar-array table)
-          && is-none (columnar-left (columnar-column (array-from-list [(1 :: Int, True)]))) then 0 else 4
+          && is-none (columnar-left (columnar-column (array-from-list [(1: Int, True)]))) then 0 else 4
 "#);
 }
 
@@ -291,11 +289,10 @@ fn packed_word_storage_resolves_width_from_the_target() {
 
 #[test]
 fn array_copy_evidence_depends_on_the_element_type() {
-    let source = r#"module Main where
-  bad :: forall r. Ref r (Array (Thunk {} Int)) -> Array (Thunk {} Int)
-  bad a = copyOut a
-  main :: Int
-  main = 0
+    let source = r#"bad: forall r. Ref r (Array (Thunk {} Int)) -> Array (Thunk {} Int)
+bad a = copyOut a
+main: Int
+main = 0
 "#;
     let dir = common::project("arrays_copy", &[("Main.cinch", source)]);
     let error = common::check(&dir, "Main.cinch").expect_err("an array cannot erase affine element ownership");
@@ -323,7 +320,7 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
     let compiler = common::build(&dir, "Main.cinch", "array-emitter").expect("build actual Cinch array emitter");
     let runtime = common::host_runtime_archive();
     assert!(runtime.is_file(), "matching host runtime archive must exist");
-    let mut declarations = String::from("module Main where\n  import Data.Core\n  missing :: forall a. Option a -> Bool\n  missing option = case option of None -> True; Some _ -> False\n  int-result :: Option Int -> Int\n  int-result option = case option of None -> -1; Some n -> n\n");
+    let mut declarations = String::from("import data/core\nmissing: forall a. Option a -> Bool\nmissing option = case option of None -> True; Some _ -> False\nint-result: Option Int -> Int\nint-result option = case option of None -> -1; Some n -> n\n");
     for module in [include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), include_str!("../prelude/data/array/packed.cinch")] {
         for line in module.lines().filter(|line| line.trim_start().starts_with("foreign import ccall")) {
             // Keep the source module's independent canonical scheme, changing only its local alias.
@@ -335,24 +332,24 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
         }
     }
     let cases: Vec<(&str, &str, i32)> = vec![
-        ("from-list", "  main :: Int\n  main = case arrayget (arrayfromlist (Cons 18446744073709551616 (Cons 42 Nil))) 1 of Some x -> x; None -> 1\n", 42),
-        ("replicate-boundaries", "  main :: Int\n  main = let xs = arrayreplicate 3 (42 :: Int) in if arraylength xs == 3 && missing (arrayget xs 99999999999999999999999999) && missing (arrayget xs 3) then int-result (arrayget xs 2) else 4\n", 42),
-        ("persistent-set", "  main :: Int\n  main = let xs = arrayreplicate 2 (20 :: Int) in case arrayset xs 1 42 of None -> 1; Some changed -> case (arrayget xs 1, arrayget changed 1) of (Some old, Some new) -> if old == 20 then new else 2; _ -> 3\n", 42),
-        ("slice-empty-end", "  main :: Int\n  main = case arrayslice (arrayreplicate 2 (7 :: Int)) 2 0 of Some xs -> if arraylength xs == 0 then 42 else 1; None -> 2\n", 42),
-        ("slice-invalid", "  main :: Int\n  main = case arrayslice (arrayreplicate 2 (7 :: Int)) 1 2 of None -> 42; Some xs -> 1\n", 42),
-        ("append", "  main :: Int\n  main = case arrayget (arrayappend (arrayreplicate 2 (7 :: Int)) (arrayreplicate 1 42)) 2 of Some x -> x; None -> 1\n", 42),
-        ("array-first-class", "  apply :: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a\n  apply read xs n = read xs n\n  main :: Int\n  main = case apply arrayget (arrayreplicate 1 (42 :: Int)) 0 of Some n -> n; None -> 1\n", 42),
-        ("owned-record", "  data Box where\n    Box :: Int -> Box\n  make :: Unit -> Array Box\n  make unit = arrayfromlist (Cons (Box 18446744073709551616) (Cons (Box 42) Nil))\n  main :: Int\n  main = case arrayget (arrayappend (make ()) (make ())) 3 of Some (Box n) -> n; None -> 1\n", 42),
-        ("tensor-all-accessors", "  main :: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42 :: Int)) of None -> 1; Some t -> if arraylength (tensorshape t) == 2 && arraylength (tensordata t) == 6 then int-result (tensorget t (arrayfromlist (Cons 1 (Cons 2 Nil)))) else 3\n", 42),
-        ("tensor-persistent-set", "  main :: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 Nil)) (arrayreplicate 2 (20 :: Int)) of None -> 1; Some t -> case tensorset t (arrayfromlist (Cons 1 Nil)) 42 of None -> 2; Some u -> case (tensorget t (arrayfromlist (Cons 1 Nil)), tensorget u (arrayfromlist (Cons 1 Nil))) of (Some old, Some new) -> if old == 20 then new else 3; _ -> 4\n", 42),
-        ("tensor-axis-refusal", "  main :: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42 :: Int)) of None -> 1; Some t -> if missing (tensorget t (arrayfromlist (Cons 0 (Cons 3 Nil)))) && missing (tensorget t (arrayfromlist (Cons 1 Nil))) then 42 else 2\n", 42),
-        ("tensor-shape-failure", "  main :: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 4 Nil))) (arrayreplicate 6 (42 :: Int)) of None -> 42; Some t -> 1\n", 42),
-        ("columnar-mixed-map", "  row-result :: Option (Bool, Int) -> Int\n  row-result value = case value of None -> 3; Some (flag, n) -> if flag && n == 18446744073709551616 then 42 else 2\n  main :: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 True)) (columnarcolumn (arrayreplicate 2 (18446744073709551616 :: Int))) of None -> 1; Some t -> if columnarrows t == 2 && columnarcolumns t == 2 then row-result (columnarget t 1) else 4\n", 42),
-        ("columnar-projections", "  column-value :: Option (Columnar Int) -> Int\n  column-value col = case col of\n    None -> -1\n    Some c -> case columnararray c of\n      None -> -2\n      Some a -> int-result (arrayget a 0)\n  main :: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7 :: Int))) (columnarcolumn (arrayreplicate 2 (42 :: Int))) of\n    None -> 1\n    Some t -> if missing (columnararray t) && column-value (columnarleft t) == 7 then column-value (columnarright t) else 2\n", 42),
-        ("columnar-shape-refusal", "  main :: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7 :: Int))) (columnarcolumn (arrayreplicate 1 (42 :: Int))) of None -> 42; Some t -> 1\n", 42),
-        ("columnar-tuple-leaf", "  main :: Int\n  main = let leaf = columnarcolumn (arrayreplicate 1 (True, 42 :: Int)) in if missing (columnarleft leaf) && missing (columnarright leaf) then 42 else 2\n", 42),
-        ("generic-empty", "  main :: Int\n  main = case arrayget (arrayfromlist (Nil :: List Int)) 0 of None -> 42; Some x -> 1\n", 42),
-        ("set-invalid", "  main :: Int\n  main = case arrayset (arrayreplicate 1 (42 :: Int)) 999999999999999999999 9 of None -> 42; Some x -> 1\n", 42),
+        ("from-list", "  main: Int\n  main = case arrayget (arrayfromlist (Cons 18446744073709551616 (Cons 42 Nil))) 1 of Some x -> x; None -> 1\n", 42),
+        ("replicate-boundaries", "  main: Int\n  main = let xs = arrayreplicate 3 (42: Int) in if arraylength xs == 3 && missing (arrayget xs 99999999999999999999999999) && missing (arrayget xs 3) then int-result (arrayget xs 2) else 4\n", 42),
+        ("persistent-set", "  main: Int\n  main = let xs = arrayreplicate 2 (20: Int) in case arrayset xs 1 42 of None -> 1; Some changed -> case (arrayget xs 1, arrayget changed 1) of (Some old, Some new) -> if old == 20 then new else 2; _ -> 3\n", 42),
+        ("slice-empty-end", "  main: Int\n  main = case arrayslice (arrayreplicate 2 (7: Int)) 2 0 of Some xs -> if arraylength xs == 0 then 42 else 1; None -> 2\n", 42),
+        ("slice-invalid", "  main: Int\n  main = case arrayslice (arrayreplicate 2 (7: Int)) 1 2 of None -> 42; Some xs -> 1\n", 42),
+        ("append", "  main: Int\n  main = case arrayget (arrayappend (arrayreplicate 2 (7: Int)) (arrayreplicate 1 42)) 2 of Some x -> x; None -> 1\n", 42),
+        ("array-first-class", "  apply: forall a. (Array a -> Nat -> Option a) -> Array a -> Nat -> Option a\n  apply read xs n = read xs n\n  main: Int\n  main = case apply arrayget (arrayreplicate 1 (42: Int)) 0 of Some n -> n; None -> 1\n", 42),
+        ("owned-record", "  data Box\n    | Box: Int -> Box\n  make: Unit -> Array Box\n  make unit = arrayfromlist (Cons (Box 18446744073709551616) (Cons (Box 42) Nil))\n  main: Int\n  main = case arrayget (arrayappend (make ()) (make ())) 3 of Some (Box n) -> n; None -> 1\n", 42),
+        ("tensor-all-accessors", "  main: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42: Int)) of None -> 1; Some t -> if arraylength (tensorshape t) == 2 && arraylength (tensordata t) == 6 then int-result (tensorget t (arrayfromlist (Cons 1 (Cons 2 Nil)))) else 3\n", 42),
+        ("tensor-persistent-set", "  main: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 Nil)) (arrayreplicate 2 (20: Int)) of None -> 1; Some t -> case tensorset t (arrayfromlist (Cons 1 Nil)) 42 of None -> 2; Some u -> case (tensorget t (arrayfromlist (Cons 1 Nil)), tensorget u (arrayfromlist (Cons 1 Nil))) of (Some old, Some new) -> if old == 20 then new else 3; _ -> 4\n", 42),
+        ("tensor-axis-refusal", "  main: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 3 Nil))) (arrayreplicate 6 (42: Int)) of None -> 1; Some t -> if missing (tensorget t (arrayfromlist (Cons 0 (Cons 3 Nil)))) && missing (tensorget t (arrayfromlist (Cons 1 Nil))) then 42 else 2\n", 42),
+        ("tensor-shape-failure", "  main: Int\n  main = case tensorreshape (arrayfromlist (Cons 2 (Cons 4 Nil))) (arrayreplicate 6 (42: Int)) of None -> 42; Some t -> 1\n", 42),
+        ("columnar-mixed-map", "  row-result: Option (Bool, Int) -> Int\n  row-result value = case value of None -> 3; Some (flag, n) -> if flag && n == 18446744073709551616 then 42 else 2\n  main: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 True)) (columnarcolumn (arrayreplicate 2 (18446744073709551616: Int))) of None -> 1; Some t -> if columnarrows t == 2 && columnarcolumns t == 2 then row-result (columnarget t 1) else 4\n", 42),
+        ("columnar-projections", "  column-value: Option (Columnar Int) -> Int\n  column-value col = case col of\n    None -> -1\n    Some c -> case columnararray c of\n      None -> -2\n      Some a -> int-result (arrayget a 0)\n  main: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7: Int))) (columnarcolumn (arrayreplicate 2 (42: Int))) of\n    None -> 1\n    Some t -> if missing (columnararray t) && column-value (columnarleft t) == 7 then column-value (columnarright t) else 2\n", 42),
+        ("columnar-shape-refusal", "  main: Int\n  main = case columnarzip (columnarcolumn (arrayreplicate 2 (7: Int))) (columnarcolumn (arrayreplicate 1 (42: Int))) of None -> 42; Some t -> 1\n", 42),
+        ("columnar-tuple-leaf", "  main: Int\n  main = let leaf = columnarcolumn (arrayreplicate 1 (True, 42: Int)) in if missing (columnarleft leaf) && missing (columnarright leaf) then 42 else 2\n", 42),
+        ("generic-empty", "  main: Int\n  main = case arrayget (arrayfromlist (Nil: List Int)) 0 of None -> 42; Some x -> 1\n", 42),
+        ("set-invalid", "  main: Int\n  main = case arrayset (arrayreplicate 1 (42: Int)) 999999999999999999999 9 of None -> 42; Some x -> 1\n", 42),
     ];
     let mut sources = cases.into_iter().map(|(n, b, c)| (n.to_string(), format!("{declarations}{b}"), c)).collect::<Vec<_>>();
     for (kind, value) in [("I8", "-128"), ("I16", "-32768"), ("I32", "-2147483648"), ("I64", "-9223372036854775808"), ("Isize", "-9223372036854775808"), ("U8", "255"), ("U16", "65535"), ("U32", "4294967295"), ("U64", "18446744073709551615"), ("Usize", "18446744073709551615")] {
@@ -387,15 +384,15 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
         ("wrong-shape", "foreign import ccall \"cinch.runtime.tensorReshape\" bad :: forall a. Array Int -> Array a -> Option (Tensor a)"),
         ("reversed-row", "foreign import ccall \"cinch.runtime.columnarZip\" bad :: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))"),
         ("wrong-packed", "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad :: List U16 -> Array U8"),
-        ("unsaturated-kind", "bad :: Array\n  bad = 0"),
-        ("wrong-kind", "bad :: Array 3\n  bad = 0"),
-        ("usize-overflow", "bad :: Usize\n  bad = 18446744073709551616"),
-        ("isize-overflow", "bad :: Isize\n  bad = 9223372036854775808"),
-        ("forge-data", "data Array a where\n    Forged :: a -> Array a"),
+        ("unsaturated-kind", "bad: Array\n  bad = 0"),
+        ("wrong-kind", "bad: Array 3\n  bad = 0"),
+        ("usize-overflow", "bad: Usize\n  bad = 18446744073709551616"),
+        ("isize-overflow", "bad: Isize\n  bad = 9223372036854775808"),
+        ("forge-data", "data Array a\n    | Forged: a -> Array a"),
         ("forge-opaque", "opaque type Tensor a :: Type"),
     ] {
         std::fs::remove_file(dir.join("batch.count")).unwrap_or(());
-        std::fs::write(dir.join("input.source"), format!("module Main where\n  import Data.Core\n  {declaration}\n  main :: Int\n  main = 0\n")).unwrap();
+        std::fs::write(dir.join("input.source"), format!("import data/core\n{declaration}\nmain: Int\nmain = 0\n")).unwrap();
         let output = std::process::Command::new(&compiler).current_dir(&dir).output().unwrap();
         assert_eq!(output.status.code(), Some(4), "{name}: {}", common::read_output(&dir, "output.diagnostics"));
         assert!(common::read_output(&dir, "output.ll").is_empty(), "{name}: refused source retained an old artifact");
@@ -407,11 +404,11 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
     let original_core = include_str!("../prelude/data/core.cinch");
     for (name, core_source, body) in [
         ("changed-list-fields", original_core.replace("Cons :: a -> List a -> List a", "Cons :: List a -> a -> List a"),
-            "  main :: Int\n  main = case arrayget (arrayfromlist (Cons Nil (42 :: Int))) 0 of None -> 1; Some _ -> 42\n"),
+            "  main: Int\n  main = case arrayget (arrayfromlist (Cons Nil (42: Int))) 0 of None -> 1; Some _ -> 42\n"),
         ("changed-option-payload", original_core.replace("Some :: a -> Option a", "Some :: List a -> Option a"),
-            "  main :: Int\n  main = case arrayget (arrayreplicate 1 (42 :: Int)) 0 of None -> 1; Some _ -> 42\n"),
+            "  main: Int\n  main = case arrayget (arrayreplicate 1 (42: Int)) 0 of None -> 1; Some _ -> 42\n"),
         ("changed-option-tags", original_core.replace("None :: Option a\n    Some :: a -> Option a", "Some :: a -> Option a\n    None :: Option a"),
-            "  main :: Int\n  main = case arrayget (arrayreplicate 1 (42 :: Int)) 0 of None -> 1; Some _ -> 42\n"),
+            "  main: Int\n  main = case arrayget (arrayreplicate 1 (42: Int)) 0 of None -> 1; Some _ -> 42\n"),
     ] {
         assert_ne!(core_source, original_core, "{name}: mutation did not apply");
         let produced = array_test_interfaces(&dir, &core_source);
@@ -450,8 +447,8 @@ fn array_test_quote(value: &str) -> String {
 fn array_test_interfaces(dir: &std::path::Path, core_source: &str) -> cinch::Result<()> {
     let fixities = Default::default();
     let tables = std::collections::HashMap::new();
-    let prelude_source = "module Prelude where\n";
-    let main_source = "module Main where\n  main :: Int\n  main = 0\n";
+    let prelude_source = "\n";
+    let main_source = "main: Int\nmain = 0\n";
     let prelude = cinch::driver::parse_source(prelude_source, "Prelude.cinch", &fixities, &tables).unwrap();
     let core = cinch::driver::parse_source(core_source, "Data.Core.cinch", &fixities, &tables).unwrap();
     let entry = cinch::driver::parse_source(main_source, "Main.cinch", &fixities, &tables).unwrap();

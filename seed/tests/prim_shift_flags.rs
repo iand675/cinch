@@ -66,16 +66,15 @@ fn shift_poison_matches_wide_arithmetic_for_every_i8_pair() {
 }
 
 const ACCEPTED: &str = r#"
-module Main where
-  prim safe-shift :: U8 -> U8 where
-    llvm {
-      %x = and i8 %0, 63
-      %l = shl nuw nsw i8 %x, 1
-      %r = lshr exact i8 %l, 1
-      ret i8 %r
-    } justify verify
-  main :: Int
-  main = if safe-shift 255 == 63 then 0 else 1
+prim safe-shift: U8 -> U8
+  llvm {
+    %x = and i8 %0, 63
+    %l = shl nuw nsw i8 %x, 1
+    %r = lshr exact i8 %l, 1
+    ret i8 %r
+  } justify verify
+main: Int
+main = if safe-shift 255 == 63 then 0 else 1
 "#;
 
 #[test]
@@ -96,14 +95,13 @@ fn selected_frontend_checks_shift_flags_before_emitting_programs() {
     ] {
         let source = format!(
             r#"
-module Main where
-  prim check-shift :: U8 -> U8 where
-    llvm {{
-      %r = {op} {ty} %0, {count}
-      ret i8 %r
-    }} justify verify
-  main :: Int
-  main = 0
+prim check-shift: U8 -> U8
+  llvm {{
+    %r = {op} {ty} %0, {count}
+    ret i8 %r
+  }} justify verify
+main: Int
+main = 0
 "#
         );
         let error = source_frontend::check_sources(&source, "Main.cinch")
@@ -125,19 +123,18 @@ fn selected_frontend_keeps_shift_poison_local_to_its_vector_lane() {
         let source = |lane| {
             format!(
                 r#"
-module Main where
-  prim check-lane :: U8 -> U8 where
-    llvm {{
-      %first = insertelement <2 x i8> zeroinitializer, i8 {bad}, i32 0
-      %values = insertelement <2 x i8> %first, i8 {good}, i32 1
-      %count = insertelement <2 x i8> zeroinitializer, i8 1, i32 0
-      %counts = insertelement <2 x i8> %count, i8 1, i32 1
-      %r = {op} <2 x i8> %values, %counts
-      %selected = extractelement <2 x i8> %r, i32 {lane}
-      ret i8 %selected
-    }} justify verify
-  main :: Int
-  main = 0
+prim check-lane: U8 -> U8
+  llvm {{
+    %first = insertelement <2 x i8> zeroinitializer, i8 {bad}, i32 0
+    %values = insertelement <2 x i8> %first, i8 {good}, i32 1
+    %count = insertelement <2 x i8> zeroinitializer, i8 1, i32 0
+    %counts = insertelement <2 x i8> %count, i8 1, i32 1
+    %r = {op} <2 x i8> %values, %counts
+    %selected = extractelement <2 x i8> %r, i32 {lane}
+    ret i8 %selected
+  }} justify verify
+main: Int
+main = 0
 "#
             )
         };

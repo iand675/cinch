@@ -9,13 +9,13 @@ fn run(name: &str, checks: Vec<String>) {
     let mut source = String::from(HELPERS);
     for (index, check) in checks.iter().enumerate() {
         source.push_str(&format!(
-            "\n  step{index} :: Int\n  step{index} = if ({check}) then step{} else {}\n",
+            "\n  step{index}: Int\n  step{index} = if ({check}) then step{} else {}\n",
             index + 1,
             index + 1
         ));
     }
     source.push_str(&format!(
-        "\n  step{} :: Int\n  step{} = 0\n  main :: Int\n  main = step0\n",
+        "\n  step{}: Int\n  step{} = 0\n  main: Int\n  main = step0\n",
         checks.len(),
         checks.len()
     ));
@@ -84,91 +84,90 @@ fn execute(name: &str, source: &str) {
 }
 
 /// Runtime helpers keep split testing out of the compiler's constant-folding path.
-const HELPERS: &str = r#"module Main where
-  import Text.Ascii85
-  import Text.Hex
+const HELPERS: &str = r#"import text/ascii85
+import text/hex
 
-  -- | Compare independent byte buffers.
-  equal :: Bytes -> Bytes -> Bool
-  equal a b = eq-i64 (bytes-compare a b) 0
+-- | Compare independent byte buffers.
+equal: Bytes -> Bytes -> Bool
+equal a b = eq-i64 (bytes-compare a b) 0
 
-  -- | Snapshot a proved input interval for independently owned chunk feeds.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part b start end =
-    if start <= end && end <= bytes-len b then
-      let out = bytes-new (end - start) in
-      let copied = bytes-copy-range out b 0 start (end - start) in out
-    else bytes-new 0
+-- | Snapshot a proved input interval for independently owned chunk feeds.
+part: Bytes -> Nat -> Nat -> Bytes
+part b start end =
+  if start <= end && end <= bytes-len b then
+    let out = bytes-new (end - start) in
+    let copied = bytes-copy-range out b 0 start (end - start) in out
+  else bytes-new 0
 
-  -- | Join two complete output chunks.
-  append :: Bytes -> Bytes -> Bytes
-  append a b =
-    let n = bytes-len a in
-    let out = bytes-new (n + bytes-len b) in
-    let first = bytes-copy-range out a 0 0 n in
-    let last = bytes-copy-range out b n 0 (bytes-len b) in out
+-- | Join two complete output chunks.
+append: Bytes -> Bytes -> Bytes
+append a b =
+  let n = bytes-len a in
+  let out = bytes-new (n + bytes-len b) in
+  let first = bytes-copy-range out a 0 0 n in
+  let last = bytes-copy-range out b n 0 (bytes-len b) in out
 
-  -- | Check every encoding split, including empty feeds between live continuations.
-  encode-splits :: Bytes -> Bytes -> Nat -> Bool
-  encode-splits input expected split =
-    if split > bytes-len input then True else
-    case ascii85-encoder-feed ascii85-encoder (part input 0 split) of
-      (first, state) -> case ascii85-encoder-feed state (bytes-new 0) of
-        (empty, same) -> case ascii85-encoder-feed same (part input split (bytes-len input)) of
-          (last, final) -> bytes-len empty == 0 &&
-            equal (append first (append last (ascii85-encoder-finish final))) expected &&
-            encode-splits input expected (split + 1)
+-- | Check every encoding split, including empty feeds between live continuations.
+encode-splits: Bytes -> Bytes -> Nat -> Bool
+encode-splits input expected split =
+  if split > bytes-len input then True else
+  case ascii85-encoder-feed ascii85-encoder (part input 0 split) of
+    (first, state) -> case ascii85-encoder-feed state (bytes-new 0) of
+      (empty, same) -> case ascii85-encoder-feed same (part input split (bytes-len input)) of
+        (last, final) -> bytes-len empty == 0 &&
+          equal (append first (append last (ascii85-encoder-finish final))) expected &&
+          encode-splits input expected (split + 1)
 
-  -- | Match the absolute invalid byte or end position returned by either decoder stage.
-  error-at :: Bytes -> Nat -> Ascii85Error -> Bool
-  error-at input expected error = case error of
-    InvalidAscii85Byte offset byte ->
-      if offset < bytes-len input then offset == expected && byte == bytes-get input offset else False
-    TruncatedAscii85Quantum offset -> offset == expected && offset == bytes-len input
+-- | Match the absolute invalid byte or end position returned by either decoder stage.
+error-at: Bytes -> Nat -> Ascii85Error -> Bool
+error-at input expected error = case error of
+  InvalidAscii85Byte offset byte ->
+    if offset < bytes-len input then offset == expected && byte == bytes-get input offset else False
+  TruncatedAscii85Quantum offset -> offset == expected && offset == bytes-len input
 
-  -- | Validate one successful or failed completion against an independent fixture.
-  finish-is :: Bytes -> Bytes -> Ascii85Decoder -> Bytes -> Bool -> Nat -> Bool
-  finish-is input prefix state expected valid offset = case ascii85-decoder-finish state of
-    Err error -> not valid && error-at input offset error
-    Ok tail -> valid && equal (append prefix tail) expected
+-- | Validate one successful or failed completion against an independent fixture.
+finish-is: Bytes -> Bytes -> Ascii85Decoder -> Bytes -> Bool -> Nat -> Bool
+finish-is input prefix state expected valid offset = case ascii85-decoder-finish state of
+  Err error -> not valid && error-at input offset error
+  Ok tail -> valid && equal (append prefix tail) expected
 
-  -- | Decode at one chosen split and check a successful completion or absolute error.
-  decode-split :: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
-  decode-split input expected valid offset split = case ascii85-decoder-feed ascii85-decoder (part input 0 split) of
-    Err error -> not valid && error-at input offset error
-    Ok pair -> case pair of
-      (first, state) -> case ascii85-decoder-feed state (part input split (bytes-len input)) of
-        Err error -> not valid && error-at input offset error
-        Ok next -> case next of
-          (last, final) -> finish-is input (append first last) final expected valid offset
+-- | Decode at one chosen split and check a successful completion or absolute error.
+decode-split: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
+decode-split input expected valid offset split = case ascii85-decoder-feed ascii85-decoder (part input 0 split) of
+  Err error -> not valid && error-at input offset error
+  Ok pair -> case pair of
+    (first, state) -> case ascii85-decoder-feed state (part input split (bytes-len input)) of
+      Err error -> not valid && error-at input offset error
+      Ok next -> case next of
+        (last, final) -> finish-is input (append first last) final expected valid offset
 
-  -- | Check every decoding split and the original input's absolute error position.
-  decode-splits :: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
-  decode-splits input expected valid offset split =
-    if split > bytes-len input then True else
-    decode-split input expected valid offset split && decode-splits input expected valid offset (split + 1)
+-- | Check every decoding split and the original input's absolute error position.
+decode-splits: Bytes -> Bytes -> Bool -> Nat -> Nat -> Bool
+decode-splits input expected valid offset split =
+  if split > bytes-len input then True else
+  decode-split input expected valid offset split && decode-splits input expected valid offset (split + 1)
 
-  -- | Compare a complete decode against its expected bytes or error offset.
-  decoded-is :: Bytes -> Bytes -> Bool -> Nat -> Bool
-  decoded-is input expected valid offset = case ascii85-decode-bytes input of
-    Err error -> not valid && error-at input offset error
-    Ok actual -> valid && equal actual expected
+-- | Compare a complete decode against its expected bytes or error offset.
+decoded-is: Bytes -> Bytes -> Bool -> Nat -> Bool
+decoded-is input expected valid offset = case ascii85-decode-bytes input of
+  Err error -> not valid && error-at input offset error
+  Ok actual -> valid && equal actual expected
 
-  -- | Decode the fixture's compact hexadecimal representation.
-  vector :: String -> String -> Bool
-  vector hex encoded = case hex-decode hex of
+-- | Decode the fixture's compact hexadecimal representation.
+vector: String -> String -> Bool
+vector hex encoded = case hex-decode hex of
+  Err _ -> False
+  Ok input -> ascii85-encode input == encoded &&
+    encode-splits input (string-to-bytes encoded) 0 &&
+    decode-splits (string-to-bytes encoded) input True 0 0
+
+-- | Compare valid and malformed byte-level decoding samples with all split boundaries.
+decode-vector: String -> String -> Bool -> Nat -> Bool
+decode-vector encoded decoded valid offset = case hex-decode encoded of
+  Err _ -> False
+  Ok input -> case hex-decode decoded of
     Err _ -> False
-    Ok input -> ascii85-encode input == encoded &&
-      encode-splits input (string-to-bytes encoded) 0 &&
-      decode-splits (string-to-bytes encoded) input True 0 0
-
-  -- | Compare valid and malformed byte-level decoding samples with all split boundaries.
-  decode-vector :: String -> String -> Bool -> Nat -> Bool
-  decode-vector encoded decoded valid offset = case hex-decode encoded of
-    Err _ -> False
-    Ok input -> case hex-decode decoded of
-      Err _ -> False
-      Ok expected -> decoded-is input expected valid offset && decode-splits input expected valid offset 0
+    Ok expected -> decoded-is input expected valid offset && decode-splits input expected valid offset 0
 "#;
 
 /// Reference encodings and decoding errors also agree across every two-chunk boundary.
@@ -272,7 +271,7 @@ fn ascii85_simd_kernels_compile_for_arm_and_big_endian() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public ASCII85 encode, decode and buffer paths for foreign targets.\nmodule Main where\n  import Text.Ascii85\n  import Data.Bytes\n  import Data.Nat\n  import Data.Option\n  import Data.Result\n\n  -- | Exercise public ASCII85 encoding, 128-bit SIMD control skipping and overlap decoding across targets.\n  main :: Int\n  main =\n    let input = bytes-new 32 in\n    let encoded = ascii85-encode-bytes input in\n    let scratch = bytes-new 64 in\n    case ascii85-decode-bytes encoded of\n      Err err -> 1\n      Ok decoded -> case ascii85-decode-into scratch 0 encoded True of\n        Ok (written, used, None) -> if bytes-len decoded == 32 && written == 32 && used == bytes-len encoded then 0 else 1\n        other -> 1\n",
+            "-- | Reachable public ASCII85 encode, decode and buffer paths for foreign targets.\nimport text/ascii85\nimport data/bytes\nimport data/nat\nimport data/option\nimport data/result\n\n-- | Exercise public ASCII85 encoding, 128-bit SIMD control skipping and overlap decoding across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let encoded = ascii85-encode-bytes input in\n  let scratch = bytes-new 64 in\n  case ascii85-decode-bytes encoded of\n    Err err -> 1\n    Ok decoded -> case ascii85-decode-into scratch 0 encoded True of\n      Ok (written, used, None) -> if bytes-len decoded == 32 && written == 32 && used == bytes-len encoded then 0 else 1\n      other -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");
@@ -320,48 +319,47 @@ fn ascii85_simd_kernels_compile_for_arm_and_big_endian() {
 /// The target byte-order observation itself uses only safe vector instructions.
 #[test]
 fn native_endian_alternatives_precede_defaults_in_either_order() {
-    let source = r#"module Main where
-  import Data.Machine
-  -- | Observe the native target without touching memory.
-  prim first-byte :: U32 -> U8 where
-    llvm {
-      %bytes = bitcast i32 %0 to <4 x i8>
-      %first = extractelement <4 x i8> %bytes, i32 0
-      ret i8 %first
-    }
-  -- | Select the specific body even with a later generic fallback.
-  prim later-fallback :: U32 -> U32 where
-    llvm {
-      %out = add i32 %0, 1
-      ret i32 %out
-    } when endian little
-    llvm {
-      %out = add i32 %0, 2
-      ret i32 %out
-    } when endian big
-    llvm {
-      %out = add i32 %0, 99
-      ret i32 %out
-    }
-  -- | Select the specific body even with an earlier generic fallback.
-  prim earlier-fallback :: U32 -> U32 where
-    llvm {
-      %out = add i32 %0, 99
-      ret i32 %out
-    }
-    llvm {
-      %out = add i32 %0, 1
-      ret i32 %out
-    } when endian little
-    llvm {
-      %out = add i32 %0, 2
-      ret i32 %out
-    } when endian big
-  -- | Compare selection with the actual executable's native byte order.
-  main :: Int
-  main =
-    let expected = if eq-u8 (first-byte 1) 1 then (41 :: U32) else (42 :: U32) in
-    if eq-u32 (later-fallback 40) expected && eq-u32 (earlier-fallback 40) expected then 0 else 1
+    let source = r#"import data/machine
+-- | Observe the native target without touching memory.
+prim first-byte: U32 -> U8
+  llvm {
+    %bytes = bitcast i32 %0 to <4 x i8>
+    %first = extractelement <4 x i8> %bytes, i32 0
+    ret i8 %first
+  }
+-- | Select the specific body even with a later generic fallback.
+prim later-fallback: U32 -> U32
+  llvm {
+    %out = add i32 %0, 1
+    ret i32 %out
+  } when endian little
+  llvm {
+    %out = add i32 %0, 2
+    ret i32 %out
+  } when endian big
+  llvm {
+    %out = add i32 %0, 99
+    ret i32 %out
+  }
+-- | Select the specific body even with an earlier generic fallback.
+prim earlier-fallback: U32 -> U32
+  llvm {
+    %out = add i32 %0, 99
+    ret i32 %out
+  }
+  llvm {
+    %out = add i32 %0, 1
+    ret i32 %out
+  } when endian little
+  llvm {
+    %out = add i32 %0, 2
+    ret i32 %out
+  } when endian big
+-- | Compare selection with the actual executable's native byte order.
+main: Int
+main =
+  let expected = if eq-u8 (first-byte 1) 1 then (41: U32) else (42: U32) in
+  if eq-u32 (later-fallback 40) expected && eq-u32 (earlier-fallback 40) expected then 0 else 1
 "#;
     assert_eq!(common::source_frontend::run_source(source).unwrap(), 0);
 }
@@ -374,7 +372,7 @@ fn inline_containment_still_rejects_visible_effects_in_pure_rows() {
         "unsafe llvm {\n      %pointer = inttoptr i64 %0 to ptr\n      %word = load volatile i64, ptr %pointer, align 1\n      ret i64 %word\n    }",
         "unsafe llvm {\n      %pointer = inttoptr i64 %0 to ptr\n      store i64 0, ptr %pointer, align 1\n      ret i64 %0\n    }",
     ] {
-        let source = format!("module Main where\n  prim invalid :: I64 -> I64 where\n    {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("prim invalid: I64 -> I64\n  {body}\nmain: Int\nmain = 0\n");
         let error = common::source_frontend::check_sources(&source, "containment.cinch").unwrap_err();
         assert!(error.contains("containment"), "{error}");
     }
@@ -390,17 +388,17 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
     );
     source.push_str(r#"
   -- | Force single-byte input chunks without changing the source's zero-read contract.
-  one-at-a-time :: forall r. using (io :: Io r) => ByteReader r -> ByteReader r
+  one-at-a-time: forall r. ByteReader r -> ByteReader r
   one-at-a-time source = stream-reader (\n -> case stream-read source 1 of
     (result, next) -> (result, one-at-a-time next))
 
   -- | Accept just one output byte once, then expose the advanced normal sink.
-  short-once :: forall r. using (io :: Io r) => ByteWriter r -> ByteWriter r
+  short-once: forall r. ByteWriter r -> ByteWriter r
   short-once sink = stream-writer (\input ->
     if bytes-len input > 0 then stream-write sink (part input 0 1) else (Ok 0, sink))
 
   -- | Compare encoded output after every split of a raw input buffer.
-  writer-splits :: forall r. using (io :: Io r) => Bytes -> String -> Nat ->{IO r} Bool
+  writer-splits: forall r. Bytes -> String -> Nat -> [IO r] Bool
   writer-splits input expected split =
     if split > bytes-len input then True else
     case ascii85-write (ascii85-writer (short-once writer-buffer)) (part input 0 split) of
@@ -416,7 +414,7 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
               Some out -> if equal out (string-to-bytes expected) then writer-splits input expected (split + 1) else False
 
   -- | A failed encoding never retries its underlying sink, even if that sink can now write.
-  sticky-write :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  sticky-write: forall r. [IO r] Bool
   sticky-write unit =
     let stop = stream-writer (\input -> (Ok 0, writer-buffer)) in
     case ascii85-write (ascii85-writer stop) (string-to-bytes "abcd") of
@@ -432,7 +430,7 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
       _ -> False
 
   -- | Pending input is copied into the word state before the caller mutates its bytes.
-  pending-input-snapshot :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  pending-input-snapshot: forall r. [IO r] Bool
   pending-input-snapshot unit =
     let input = string-to-bytes "abc" in
     case ascii85-write (ascii85-writer writer-buffer) input of
@@ -446,7 +444,7 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
           _ -> False
 
   -- | A returned decoded chunk cannot mutate retained surplus, even with one-byte source reads.
-  pending-output-snapshot :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  pending-output-snapshot: forall r. [IO r] Bool
   pending-output-snapshot unit =
     let source = ascii85-reader (one-at-a-time (reader-from-string " \t z\r\nBOu!rDZ\n")) in
     case stream-read source 0 of
@@ -463,7 +461,7 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
       _ -> False
 
   -- | Errors retain original input offsets and remain sticky after zero-length requests.
-  sticky-read :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  sticky-read: forall r. [IO r] Bool
   sticky-read unit =
     let source = ascii85-reader (one-at-a-time (reader-from-string "!!!!!v")) in
     case stream-read source 4 of
@@ -480,7 +478,7 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
       _ -> False
 
   -- | Whitespace-only input ends normally; an unfinished symbol fails only at genuine EOF.
-  decoder-endings :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  decoder-endings: forall r. [IO r] Bool
   decoder-endings unit = case stream-read-all 4 (ascii85-reader (reader-from-string " \t\n\r")) of
     (Ok empty, _) -> if bytes-len empty /= 0 then False else
       case stream-read-all 4 (ascii85-reader (reader-from-string "!")) of
@@ -489,14 +487,13 @@ fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
     _ -> False
 
   -- | Exercise adapters against independent text and all continuation contracts.
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    if not (writer-splits (string-to-bytes "hello") "BOu!rDZ" 0) then 1
-    else if not (pending-input-snapshot ()) then 2
-    else if not (pending-output-snapshot ()) then 3
-    else if not (sticky-write ()) then 4
-    else if not (sticky-read ()) then 5
-    else if not (decoder-endings ()) then 6
+  main: [IO r] Int
+  main unit = if not (writer-splits (string-to-bytes "hello") "BOu!rDZ" 0) then 1
+    else if not (pending-input-snapshot) then 2
+    else if not (pending-output-snapshot) then 3
+    else if not (sticky-write) then 4
+    else if not (sticky-read) then 5
+    else if not (decoder-endings) then 6
     else 0
 "#);
     execute("ascii85-stream-contracts", &source);

@@ -61,13 +61,11 @@ fn calls_to(program: &Program, prefixes: &[&str]) -> usize {
     n
 }
 
-const MAIN: &str = "\
-module Main where
-  import Data.Bool
-  f :: Bool -> Int
-  f b = if not b then 1 else 0
-  main :: Int
-  main = f True
+const MAIN: &str = "import data/bool\n\
+f: Bool -> Int\n\
+f b = if not b then 1 else 0\n\
+main: Int\n\
+main = f True\n\
 ";
 
 fn check(src: &str) -> (Program, Vec<cinch::interface::Iface>) {
@@ -76,18 +74,17 @@ fn check(src: &str) -> (Program, Vec<cinch::interface::Iface>) {
 
 #[test]
 fn indexed_artifacts_match_single_module_output_including_nested_modules() {
-    let (program, ifaces) = check("\
-module Shelf.Slot where
-  flip-inner :: Bool -> Bool
-  flip-inner b = not b
-module Shelf where
-  flip-outer :: Bool -> Bool
-  flip-outer b = not b
-module Main where
-  import Shelf
-  import Shelf.Slot
-  main :: Int
-  main = if flip-outer (flip-inner True) then 0 else 1
+    let (program, ifaces) = check("module Shelf.Slot\n\
+\x20 flip-inner: Bool -> Bool\n\
+\x20 flip-inner b = not b\n\
+module Shelf\n\
+\x20 flip-outer: Bool -> Bool\n\
+\x20 flip-outer b = not b\n\
+module main\n\
+\x20 import Shelf\n\
+\x20 import Shelf/slot\n\
+\x20 main: Int\n\
+\x20 main = if flip-outer (flip-inner True) then 0 else 1\n\
 ");
     let class = cinch::simplify::unfoldable_names(&program);
     let index = cinch::ifaceopt::ModuleBodyIndex::new(&program, &class);

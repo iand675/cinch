@@ -96,31 +96,31 @@ fn a_transaction_reads_its_own_writes_and_commits_them() {
     expect_clean(
         "own_writes",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.List
+import effect/stm
+import data/list
 
-  step :: using (seq :: StmSequencing) => TVar Nat -> TVar (List Nat) -> STM Nat
-  step n xs = do
-    a <- tvar-read n
-    _ <- tvar-write n (a + 1)
-    b <- tvar-read n
-    _ <- tvar-write n (b + 1)
-    _ <- tvar-modify xs (\l -> Cons b l)
-    l <- tvar-read xs
-    old <- tvar-swap n 100
-    pure (old + sum-list 0 l)
+step: (seq: StmSequencing) => TVar Nat -> TVar (List Nat) -> STM Nat
+step n xs = do
+  a <- tvar-read n
+  _ <- tvar-write n (a + 1)
+  b <- tvar-read n
+  _ <- tvar-write n (b + 1)
+  _ <- tvar-modify xs (\l -> Cons b l)
+  l <- tvar-read xs
+  old <- tvar-swap n 100
+  pure (old + sum-list 0 l)
 
-  main :: Unit ->{STM, Diverge} Int
-  main u =
-    let n = tvar-new-io (40 :: Nat) in
-    let xs = tvar-new-io [1, 2, 3] in
-    let r = atomically (step n xs) in
-    if r == 89 then
-      (if tvar-read-io n == 100 then
-        (if sum-list 0 (tvar-read-io xs) == 47 then 0 else 3)
-       else 2)
-    else 1
+#[diverges]
+main: [STM] Int
+main =
+  let n = tvar-new-io (40: Nat) in
+  let xs = tvar-new-io [1, 2, 3] in
+  let r = atomically (step n xs) in
+  if r == 89 then
+    (if tvar-read-io n == 100 then
+      (if sum-list 0 (tvar-read-io xs) == 47 then 0 else 3)
+     else 2)
+  else 1
 "#,
         1,
     );
@@ -136,30 +136,30 @@ fn or_else_discards_the_branch_that_would_wait() {
     expect_clean(
         "or_else",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.Option hiding (or-else)
-  import Category.Alternative
+import effect/stm
+import data/option hiding (or-else)
+import category/alternative
 
-  spoil :: using (seq :: StmSequencing) => TVar Nat -> STM Nat
-  spoil t = do
-    _ <- tvar-write t 999
-    retry
+spoil: (seq: StmSequencing) => TVar Nat -> STM Nat
+spoil t = do
+  _ <- tvar-write t 999
+  retry
 
-  main :: Unit ->{STM, Diverge} Int
-  main u =
-    let t = tvar-new-io (7 :: Nat) in
-    let a = atomically (or-else (spoil t) (tvar-read t)) in
-    let b = atomically (or-else (tvar-read t) (spoil t)) in
-    let c = atomically (spoil t <|> empty <|> stm-map (\x -> x + 1) (tvar-read t)) in
-    let d = atomically (tvar-state t (\x -> (x * 3, x + 5))) in
-    if a == 7 then
-      (if b == 7 then
-        (if c == 8 then
-          (if d == 21 then (if tvar-read-io t == 12 then 0 else 5) else 4)
-         else 3)
-       else 2)
-    else 1
+#[diverges]
+main: [STM] Int
+main =
+  let t = tvar-new-io (7: Nat) in
+  let a = atomically (or-else (spoil t) (tvar-read t)) in
+  let b = atomically (or-else (tvar-read t) (spoil t)) in
+  let c = atomically (spoil t <|> empty <|> stm-map (\x -> x + 1) (tvar-read t)) in
+  let d = atomically (tvar-state t (\x -> (x * 3, x + 5))) in
+  if a == 7 then
+    (if b == 7 then
+      (if c == 8 then
+        (if d == 21 then (if tvar-read-io t == 12 then 0 else 5) else 4)
+       else 3)
+     else 2)
+  else 1
 "#,
         1,
     );
@@ -172,28 +172,29 @@ fn concurrent_increments_are_not_lost() {
     expect_clean(
         "increments",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.Machine
+import effect/stm
+import data/machine
 
-  bump :: TVar Nat -> I64 ->{STM, Diverge} Nat
-  bump t n = if n == 0 then 0 else case atomically (tvar-modify t (\x -> x + 1)) of
-    _ -> bump t (wrapping-sub-i64 n 1)
+#[diverges]
+bump: TVar Nat -> I64 -> [STM] Nat
+bump t n = if n == 0 then 0 else case atomically (tvar-modify t (\x -> x + 1)) of
+  _ -> bump t (wrapping-sub-i64 n 1)
 
-  work :: forall r. using (io :: Io r) => TVar Nat ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat, Nat)
-  work t = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (bump t 20000))
-    b <- spawn s (\() -> Ok (bump t 20000))
-    c <- spawn s (\() -> Ok (bump t 20000))
-    d <- spawn s (\() -> Ok (bump t 20000))
-    joinAllOrCancel s a b c d
+#[diverges]
+work: forall r. TVar Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (bump t 20000))
+  b <- spawn s (\() -> Ok (bump t 20000))
+  c <- spawn s (\() -> Ok (bump t 20000))
+  d <- spawn s (\() -> Ok (bump t 20000))
+  joinAllOrCancel s a b c d
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let t = tvar-new-io (0 :: Nat) in
-    case work t of
-      Ok _ -> if tvar-read-io t == 80000 then 0 else 1
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let t = tvar-new-io (0: Nat) in
+  case work t of
+    Ok _ -> if tvar-read-io t == 80000 then 0 else 1
+    Err _ -> 2
 "#,
         3,
     );
@@ -208,67 +209,69 @@ fn a_transaction_sees_one_snapshot_of_many_variables() {
     expect_clean(
         "snapshot",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.Machine
+import effect/stm
+import data/machine
 
-  nth-or :: List (TVar Nat) -> I64 -> TVar Nat -> TVar Nat
-  nth-or xs i d = case xs of
-    Nil -> d
-    Cons x rest -> if i == 0 then x else nth-or rest (wrapping-sub-i64 i 1) d
+nth-or: List (TVar Nat) -> I64 -> TVar Nat -> TVar Nat
+nth-or xs i d = case xs of
+  Nil -> d
+  Cons x rest -> if i == 0 then x else nth-or rest (wrapping-sub-i64 i 1) d
 
-  transfer :: using (seq :: StmSequencing) => TVar Nat -> TVar Nat -> STM Unit
-  transfer src dst = do
-    a <- tvar-read src
-    if a == 0 then pure () else do
-      _ <- tvar-write src (a - 1)
-      tvar-modify dst (\b -> b + 1)
+transfer: (seq: StmSequencing) => TVar Nat -> TVar Nat -> STM Unit
+transfer src dst = do
+  a <- tvar-read src
+  if a == 0 then pure () else do
+    _ <- tvar-write src (a - 1)
+    tvar-modify dst (\b -> b + 1)
 
-  next :: I64 -> I64
-  next s = bit-and-i64 (wrapping-add-i64 (wrapping-mul-i64 s 6364136223846793005) 1442695040888963407) 9223372036854775807
+next: I64 -> I64
+next s = bit-and-i64 (wrapping-add-i64 (wrapping-mul-i64 s 6364136223846793005) 1442695040888963407) 9223372036854775807
 
-  pick :: I64 -> I64
-  pick s = bit-and-i64 (wrapping-shr-i64 s 33) 7
+pick: I64 -> I64
+pick s = bit-and-i64 (wrapping-shr-i64 s 33) 7
 
-  mover :: List (TVar Nat) -> TVar Nat -> I64 -> I64 ->{STM, Diverge} Nat
-  mover accts d n seed = if n == 0 then 0 else
-    let s1 = next seed in
-    let s2 = next s1 in
-    case atomically (transfer (nth-or accts (pick s1) d) (nth-or accts (pick s2) d)) of
-      _ -> mover accts d (wrapping-sub-i64 n 1) s2
+#[diverges]
+mover: List (TVar Nat) -> TVar Nat -> I64 -> I64 -> [STM] Nat
+mover accts d n seed = if n == 0 then 0 else
+  let s1 = next seed in
+  let s2 = next s1 in
+  case atomically (transfer (nth-or accts (pick s1) d) (nth-or accts (pick s2) d)) of
+    _ -> mover accts d (wrapping-sub-i64 n 1) s2
 
-  total :: using (seq :: StmSequencing) => List (TVar Nat) -> STM Nat
-  total xs = case xs of
-    Nil -> pure 0
-    Cons x rest -> do
-      a <- tvar-read x
-      b <- total rest
-      pure (a + b)
+total: (seq: StmSequencing) => List (TVar Nat) -> STM Nat
+total xs = case xs of
+  Nil -> pure 0
+  Cons x rest -> do
+    a <- tvar-read x
+    b <- total rest
+    pure (a + b)
 
-  audit :: List (TVar Nat) -> I64 -> Nat ->{STM, Diverge} Nat
-  audit accts n bad = if n == 0 then bad else
-    let t = atomically (total accts) in
-    audit accts (wrapping-sub-i64 n 1) (if t == 800 then bad else bad + 1)
+#[diverges]
+audit: List (TVar Nat) -> I64 -> Nat -> [STM] Nat
+audit accts n bad = if n == 0 then bad else
+  let t = atomically (total accts) in
+  audit accts (wrapping-sub-i64 n 1) (if t == 800 then bad else bad + 1)
 
-  work :: forall r. using (io :: Io r) => List (TVar Nat) -> TVar Nat ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat, Nat)
-  work accts d = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (mover accts d 20000 1))
-    b <- spawn s (\() -> Ok (mover accts d 20000 2))
-    c <- spawn s (\() -> Ok (mover accts d 20000 3))
-    w <- spawn s (\() -> Ok (audit accts 20000 0))
-    joinAllOrCancel s a b c w
+#[diverges]
+work: forall r. List (TVar Nat) -> TVar Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work accts d = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (mover accts d 20000 1))
+  b <- spawn s (\() -> Ok (mover accts d 20000 2))
+  c <- spawn s (\() -> Ok (mover accts d 20000 3))
+  w <- spawn s (\() -> Ok (audit accts 20000 0))
+  joinAllOrCancel s a b c w
 
-  accounts :: I64 ->{STM} List (TVar Nat)
-  accounts n = if n == 0 then Nil else Cons (tvar-new-io 100) (accounts (wrapping-sub-i64 n 1))
+accounts: I64 -> [STM] List (TVar Nat)
+accounts n = if n == 0 then Nil else Cons (tvar-new-io 100) (accounts (wrapping-sub-i64 n 1))
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let accts = accounts 8 in
-    let d = tvar-new-io 0 in
-    case work accts d of
-      Ok p -> (case p of
-        (_, _, _, bad) -> if bad == 0 then (if atomically (total accts) == 800 then 0 else 3) else 1)
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let accts = accounts 8 in
+  let d = tvar-new-io 0 in
+  case work accts d of
+    Ok p -> (case p of
+      (_, _, _, bad) -> if bad == 0 then (if atomically (total accts) == 800 then 0 else 3) else 1)
+    Err _ -> 2
 "#,
         3,
     );
@@ -283,32 +286,34 @@ fn retry_waits_until_a_commit_changes_what_it_read() {
     expect_clean(
         "handoff",
         r#"
-module Main where
-  import Effect.Stm
-  import Effect.Stm.TMVar
-  import Data.Machine
+import effect/stm
+import effect/stm/tmvar
+import data/machine
 
-  produce :: TMVar Nat -> I64 -> Nat ->{STM, Diverge} Nat
-  produce slot n x = if n == 0 then 0 else case atomically (tmvar-put slot x) of
-    _ -> produce slot (wrapping-sub-i64 n 1) (x + 1)
+#[diverges]
+produce: TMVar Nat -> I64 -> Nat -> [STM] Nat
+produce slot n x = if n == 0 then 0 else case atomically (tmvar-put slot x) of
+  _ -> produce slot (wrapping-sub-i64 n 1) (x + 1)
 
-  consume :: TMVar Nat -> I64 -> Nat ->{STM, Diverge} Nat
-  consume slot n acc = if n == 0 then acc else
-    let x = atomically (tmvar-take slot) in consume slot (wrapping-sub-i64 n 1) (acc + x)
+#[diverges]
+consume: TMVar Nat -> I64 -> Nat -> [STM] Nat
+consume slot n acc = if n == 0 then acc else
+  let x = atomically (tmvar-take slot) in consume slot (wrapping-sub-i64 n 1) (acc + x)
 
-  work :: forall r. using (io :: Io r) => TMVar Nat ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat)
-  work slot = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (consume slot 5000 0))
-    b <- spawn s (\() -> Ok (produce slot 5000 1))
-    joinAllOrCancel s a b
+#[diverges]
+work: forall r. TMVar Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat)
+work slot = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (consume slot 5000 0))
+  b <- spawn s (\() -> Ok (produce slot 5000 1))
+  joinAllOrCancel s a b
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let slot = tmvar-new-empty-io () in
-    case work slot of
-      Ok p -> (case p of
-        (total, _) -> if total == 12502500 then 0 else 1)
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let slot = tmvar-new-empty-io () in
+  case work slot of
+    Ok p -> (case p of
+      (total, _) -> if total == 12502500 then 0 else 1)
+    Err _ -> 2
 "#,
         3,
     );
@@ -323,35 +328,36 @@ fn a_cancelled_task_stops_waiting_in_retry() {
     expect_clean(
         "cancel",
         r#"
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  wait-for :: using (seq :: StmSequencing) => TVar Nat -> STM Nat
-  wait-for t = do
-    n <- tvar-read t
-    if n == 0 then retry else pure n
+wait-for: (seq: StmSequencing) => TVar Nat -> STM Nat
+wait-for t = do
+  n <- tvar-read t
+  if n == 0 then retry else pure n
 
-  waiter :: forall r. using (io :: Io r) => TVar Nat -> TVar Nat ->{STM, Cancel r, Diverge} Result LoadError Nat
-  waiter t seen = case atomically-or-cancel (wait-for t) of
-    Some n -> Ok n
-    None -> case atomically (tvar-write seen 1) of
-      _ -> Ok 0
+#[diverges]
+waiter: forall r. TVar Nat -> TVar Nat -> [STM, Cancel r] Result LoadError Nat
+waiter t seen = case atomically-or-cancel (wait-for t) of
+  Some n -> Ok n
+  None -> case atomically (tvar-write seen 1) of
+    _ -> Ok 0
 
-  work :: forall r. using (io :: Io r) => TVar Nat -> TVar Nat ->{Async r, IO r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat)
-  work t seen = withScope $ \s -> do
-    a <- spawn s (\() -> waiter t seen)
-    b <- spawn s (\() -> case ioSleep 20 of
-      _ -> Err (LoadError 2))
-    joinAllOrCancel s a b
+#[diverges]
+work: forall r. TVar Nat -> TVar Nat -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat)
+work t seen = withScope $ \s -> do
+  a <- spawn s (\() -> waiter t seen)
+  b <- spawn s (\() -> case ioSleep 20 of
+    _ -> Err (LoadError 2))
+  joinAllOrCancel s a b
 
-  main :: Unit ->{Async r, IO r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let t = tvar-new-io (0 :: Nat) in
-    let seen = tvar-new-io (0 :: Nat) in
-    case work t seen of
-      Ok _ -> 1
-      Err e -> (case e of
-        LoadError c -> if c == 2 then (if tvar-read-io seen == 1 then 0 else 3) else 2)
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let t = tvar-new-io (0: Nat) in
+  let seen = tvar-new-io (0: Nat) in
+  case work t seen of
+    Ok _ -> 1
+    Err e -> (case e of
+      LoadError c -> if c == 2 then (if tvar-read-io seen == 1 then 0 else 3) else 2)
 "#,
         3,
     );
@@ -367,38 +373,40 @@ fn replaced_values_stay_alive_for_the_readers_that_hold_them() {
     expect_clean(
         "replace",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.Machine
-  import Data.List
+import effect/stm
+import data/machine
+import data/list
 
-  fresh :: I64 -> List Nat
-  fresh k = if bit-and-i64 k 1 == 0 then [10, 20, 30, 40] else [40, 30, 20, 5, 5]
+fresh: I64 -> List Nat
+fresh k = if bit-and-i64 k 1 == 0 then [10, 20, 30, 40] else [40, 30, 20, 5, 5]
 
-  writer :: TVar (List Nat) -> I64 ->{STM, Diverge} Nat
-  writer t n = if n == 0 then 0 else case atomically (tvar-write t (fresh n)) of
-    _ -> writer t (wrapping-sub-i64 n 1)
+#[diverges]
+writer: TVar (List Nat) -> I64 -> [STM] Nat
+writer t n = if n == 0 then 0 else case atomically (tvar-write t (fresh n)) of
+  _ -> writer t (wrapping-sub-i64 n 1)
 
-  reader :: TVar (List Nat) -> I64 -> Nat ->{STM, Diverge} Nat
-  reader t n bad = if n == 0 then bad else
-    let xs = atomically (tvar-read t) in
-    reader t (wrapping-sub-i64 n 1) (if sum-list 0 xs == 100 then bad else bad + 1)
+#[diverges]
+reader: TVar (List Nat) -> I64 -> Nat -> [STM] Nat
+reader t n bad = if n == 0 then bad else
+  let xs = atomically (tvar-read t) in
+  reader t (wrapping-sub-i64 n 1) (if sum-list 0 xs == 100 then bad else bad + 1)
 
-  work :: forall r. using (io :: Io r) => TVar (List Nat) ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat, Nat)
-  work t = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (writer t 20000))
-    b <- spawn s (\() -> Ok (writer t 20000))
-    c <- spawn s (\() -> Ok (reader t 20000 0))
-    d <- spawn s (\() -> Ok (reader t 20000 0))
-    joinAllOrCancel s a b c d
+#[diverges]
+work: forall r. TVar (List Nat) -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (writer t 20000))
+  b <- spawn s (\() -> Ok (writer t 20000))
+  c <- spawn s (\() -> Ok (reader t 20000 0))
+  d <- spawn s (\() -> Ok (reader t 20000 0))
+  joinAllOrCancel s a b c d
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let t = tvar-new-io (fresh 0) in
-    case work t of
-      Ok p -> (case p of
-        (_, _, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let t = tvar-new-io (fresh 0) in
+  case work t of
+    Ok p -> (case p of
+      (_, _, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
+    Err _ -> 2
 "#,
         3,
     );
@@ -414,46 +422,48 @@ fn a_variable_published_and_written_in_one_transaction_is_shared_whole() {
     expect_clean(
         "publish",
         r#"
-module Main where
-  import Effect.Stm
-  import Data.Machine
-  import Data.List
+import effect/stm
+import data/machine
+import data/list
 
-  renew :: using (seq :: StmSequencing) => TVar (TVar (List Nat)) -> I64 -> STM Unit
-  renew outer k = do
-    inner <- tvar-new [1]
-    _ <- tvar-write outer inner
-    tvar-write inner (if bit-and-i64 k 1 == 0 then [50, 50] else [25, 25, 50])
+renew: (seq: StmSequencing) => TVar (TVar (List Nat)) -> I64 -> STM Unit
+renew outer k = do
+  inner <- tvar-new [1]
+  _ <- tvar-write outer inner
+  tvar-write inner (if bit-and-i64 k 1 == 0 then [50, 50] else [25, 25, 50])
 
-  peek :: using (seq :: StmSequencing) => TVar (TVar (List Nat)) -> STM Nat
-  peek outer = do
-    inner <- tvar-read outer
-    xs <- tvar-read inner
-    pure (sum-list 0 xs)
+peek: (seq: StmSequencing) => TVar (TVar (List Nat)) -> STM Nat
+peek outer = do
+  inner <- tvar-read outer
+  xs <- tvar-read inner
+  pure (sum-list 0 xs)
 
-  writer :: TVar (TVar (List Nat)) -> I64 ->{STM, Diverge} Nat
-  writer outer n = if n == 0 then 0 else case atomically (renew outer n) of
-    _ -> writer outer (wrapping-sub-i64 n 1)
+#[diverges]
+writer: TVar (TVar (List Nat)) -> I64 -> [STM] Nat
+writer outer n = if n == 0 then 0 else case atomically (renew outer n) of
+  _ -> writer outer (wrapping-sub-i64 n 1)
 
-  reader :: TVar (TVar (List Nat)) -> I64 -> Nat ->{STM, Diverge} Nat
-  reader outer n bad = if n == 0 then bad else
-    let s = atomically (peek outer) in
-    reader outer (wrapping-sub-i64 n 1) (if s == 100 then bad else bad + 1)
+#[diverges]
+reader: TVar (TVar (List Nat)) -> I64 -> Nat -> [STM] Nat
+reader outer n bad = if n == 0 then bad else
+  let s = atomically (peek outer) in
+  reader outer (wrapping-sub-i64 n 1) (if s == 100 then bad else bad + 1)
 
-  work :: forall r. using (io :: Io r) => TVar (TVar (List Nat)) ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat)
-  work outer = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (writer outer 10000))
-    b <- spawn s (\() -> Ok (reader outer 10000 0))
-    c <- spawn s (\() -> Ok (reader outer 10000 0))
-    joinAllOrCancel s a b c
+#[diverges]
+work: forall r. TVar (TVar (List Nat)) -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work outer = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (writer outer 10000))
+  b <- spawn s (\() -> Ok (reader outer 10000 0))
+  c <- spawn s (\() -> Ok (reader outer 10000 0))
+  joinAllOrCancel s a b c
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let outer = tvar-new-io (tvar-new-io [100]) in
-    case work outer of
-      Ok p -> (case p of
-        (_, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let outer = tvar-new-io (tvar-new-io [100]) in
+  case work outer of
+    Ok p -> (case p of
+      (_, bad1, bad2) -> if bad1 + bad2 == 0 then 0 else 1)
+    Err _ -> 2
 "#,
         3,
     );
@@ -468,44 +478,46 @@ fn a_bounded_queue_delivers_each_element_once_within_its_capacity() {
     expect_clean(
         "tbqueue",
         r#"
-module Main where
-  import Effect.Stm
-  import Effect.Stm.TBQueue
-  import Data.Machine
+import effect/stm
+import effect/stm/tbqueue
+import data/machine
 
-  push :: using (seq :: StmSequencing) => TBQueue Nat -> TVar U64 -> Nat -> STM Unit
-  push q peak x = do
-    _ <- tbqueue-write q x
-    n <- tbqueue-length q
-    m <- tvar-read peak
-    if m < n then tvar-write peak n else pure ()
+push: (seq: StmSequencing) => TBQueue Nat -> TVar U64 -> Nat -> STM Unit
+push q peak x = do
+  _ <- tbqueue-write q x
+  n <- tbqueue-length q
+  m <- tvar-read peak
+  if m < n then tvar-write peak n else pure ()
 
-  produce :: TBQueue Nat -> TVar U64 -> I64 -> Nat ->{STM, Diverge} Nat
-  produce q peak n x = if n == 0 then 0 else case atomically (push q peak x) of
-    _ -> produce q peak (wrapping-sub-i64 n 1) (x + 1)
+#[diverges]
+produce: TBQueue Nat -> TVar U64 -> I64 -> Nat -> [STM] Nat
+produce q peak n x = if n == 0 then 0 else case atomically (push q peak x) of
+  _ -> produce q peak (wrapping-sub-i64 n 1) (x + 1)
 
-  consume :: TBQueue Nat -> I64 -> Nat ->{STM, Diverge} Nat
-  consume q n acc = if n == 0 then acc else
-    let x = atomically (tbqueue-read q) in consume q (wrapping-sub-i64 n 1) (acc + x)
+#[diverges]
+consume: TBQueue Nat -> I64 -> Nat -> [STM] Nat
+consume q n acc = if n == 0 then acc else
+  let x = atomically (tbqueue-read q) in consume q (wrapping-sub-i64 n 1) (acc + x)
 
-  work :: forall r. using (io :: Io r) => TBQueue Nat -> TVar U64 ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat)
-  work q peak = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (consume q 2000 0))
-    b <- spawn s (\() -> Ok (consume q 2000 0))
-    c <- spawn s (\() -> Ok (produce q peak 4000 1))
-    joinAllOrCancel s a b c
+#[diverges]
+work: forall r. TBQueue Nat -> TVar U64 -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work q peak = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (consume q 2000 0))
+  b <- spawn s (\() -> Ok (consume q 2000 0))
+  c <- spawn s (\() -> Ok (produce q peak 4000 1))
+  joinAllOrCancel s a b c
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let q = tbqueue-new-io 4 in
-    let peak = tvar-new-io (0 :: U64) in
-    case work q peak of
-      Ok p -> (case p of
-        (x, y, _) ->
-          if x + y == 8002000 then
-            (if tvar-read-io peak <= 4 then (if atomically (tbqueue-is-empty q) then 0 else 4) else 3)
-          else 1)
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let q = tbqueue-new-io 4 in
+  let peak = tvar-new-io (0: U64) in
+  case work q peak of
+    Ok p -> (case p of
+      (x, y, _) ->
+        if x + y == 8002000 then
+          (if tvar-read-io peak <= 4 then (if atomically (tbqueue-is-empty q) then 0 else 4) else 3)
+        else 1)
+    Err _ -> 2
 "#,
         3,
     );
@@ -520,37 +532,37 @@ fn a_queue_is_first_in_first_out_across_its_two_lists() {
     expect_clean(
         "tqueue",
         r#"
-module Main where
-  import Effect.Stm
-  import Effect.Stm.TQueue
-  import Data.List
+import effect/stm
+import effect/stm/tqueue
+import data/list
 
-  script :: using (seq :: StmSequencing) => TQueue Nat -> STM Nat
-  script q = do
-    _ <- tqueue-write q 1
-    _ <- tqueue-write q 2
-    _ <- tqueue-write q 3
-    a <- tqueue-read q
-    _ <- tqueue-write q 4
-    b <- tqueue-read q
-    c <- tqueue-peek q
-    _ <- tqueue-unget q 9
-    d <- tqueue-read q
-    rest <- tqueue-flush q
-    gone <- tqueue-is-empty q
-    pure (if gone then a * 10000 + b * 1000 + c * 100 + d * 10 + (if ordered rest then 2 else 0) else 0)
+script: (seq: StmSequencing) => TQueue Nat -> STM Nat
+script q = do
+  _ <- tqueue-write q 1
+  _ <- tqueue-write q 2
+  _ <- tqueue-write q 3
+  a <- tqueue-read q
+  _ <- tqueue-write q 4
+  b <- tqueue-read q
+  c <- tqueue-peek q
+  _ <- tqueue-unget q 9
+  d <- tqueue-read q
+  rest <- tqueue-flush q
+  gone <- tqueue-is-empty q
+  pure (if gone then a * 10000 + b * 1000 + c * 100 + d * 10 + (if ordered rest then 2 else 0) else 0)
 
-  ordered :: List Nat -> Bool
-  ordered xs = case xs of
-    Cons 3 (Cons 4 Nil) -> True
-    _ -> False
+ordered: List Nat -> Bool
+ordered xs = case xs of
+  Cons 3 (Cons 4 Nil) -> True
+  _ -> False
 
-  main :: Unit ->{STM, Diverge} Int
-  main u =
-    let q = tqueue-new-io () in
-    let r = atomically (script q) in
-    let again = atomically (stm-then (tqueue-write q 3) (stm-then (tqueue-write q 4) (tqueue-flush q))) in
-    if r == 12392 then (if ordered again then 0 else 2) else 1
+#[diverges]
+main: [STM] Int
+main =
+  let q = tqueue-new-io () in
+  let r = atomically (script q) in
+  let again = atomically (stm-then (tqueue-write q 3) (stm-then (tqueue-write q 4) (tqueue-flush q))) in
+  if r == 12392 then (if ordered again then 0 else 2) else 1
 "#,
         1,
     );
@@ -564,50 +576,51 @@ fn a_semaphore_admits_no_more_than_its_permits() {
     expect_clean(
         "tsem",
         r#"
-module Main where
-  import Effect.Stm
-  import Effect.Stm.TSem
-  import Data.Machine
+import effect/stm
+import effect/stm/tsem
+import data/machine
 
-  enter :: using (seq :: StmSequencing) => TSem -> TVar Nat -> TVar Nat -> STM Unit
-  enter sem inside peak = do
-    _ <- tsem-wait sem
-    n <- tvar-read inside
-    _ <- tvar-write inside (n + 1)
-    m <- tvar-read peak
-    if m < n + 1 then tvar-write peak (n + 1) else pure ()
+enter: (seq: StmSequencing) => TSem -> TVar Nat -> TVar Nat -> STM Unit
+enter sem inside peak = do
+  _ <- tsem-wait sem
+  n <- tvar-read inside
+  _ <- tvar-write inside (n + 1)
+  m <- tvar-read peak
+  if m < n + 1 then tvar-write peak (n + 1) else pure ()
 
-  leave :: using (seq :: StmSequencing) => TSem -> TVar Nat -> STM Unit
-  leave sem inside = do
-    n <- tvar-read inside
-    _ <- (if 0 < n then tvar-write inside (n - 1) else pure ())
-    tsem-signal sem
+leave: (seq: StmSequencing) => TSem -> TVar Nat -> STM Unit
+leave sem inside = do
+  n <- tvar-read inside
+  _ <- (if 0 < n then tvar-write inside (n - 1) else pure ())
+  tsem-signal sem
 
-  visit :: TSem -> TVar Nat -> TVar Nat -> I64 ->{STM, Diverge} Nat
-  visit sem inside peak n = if n == 0 then 0 else
-    case atomically (enter sem inside peak) of
-      _ -> case atomically (leave sem inside) of
-        _ -> visit sem inside peak (wrapping-sub-i64 n 1)
+#[diverges]
+visit: TSem -> TVar Nat -> TVar Nat -> I64 -> [STM] Nat
+visit sem inside peak n = if n == 0 then 0 else
+  case atomically (enter sem inside peak) of
+    _ -> case atomically (leave sem inside) of
+      _ -> visit sem inside peak (wrapping-sub-i64 n 1)
 
-  work :: forall r. using (io :: Io r) => TSem -> TVar Nat -> TVar Nat ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat, Nat, Nat)
-  work sem inside peak = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (visit sem inside peak 2000))
-    b <- spawn s (\() -> Ok (visit sem inside peak 2000))
-    c <- spawn s (\() -> Ok (visit sem inside peak 2000))
-    d <- spawn s (\() -> Ok (visit sem inside peak 2000))
-    joinAllOrCancel s a b c d
+#[diverges]
+work: forall r. TSem -> TVar Nat -> TVar Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat, Nat)
+work sem inside peak = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (visit sem inside peak 2000))
+  b <- spawn s (\() -> Ok (visit sem inside peak 2000))
+  c <- spawn s (\() -> Ok (visit sem inside peak 2000))
+  d <- spawn s (\() -> Ok (visit sem inside peak 2000))
+  joinAllOrCancel s a b c d
 
-  main :: Unit ->{Async r, Cancel r, Diverge, STM} Int
-  main u = with (io = newIO ()) in
-    let sem = tsem-new-io 2 in
-    let inside = tvar-new-io (0 :: Nat) in
-    let peak = tvar-new-io (0 :: Nat) in
-    case work sem inside peak of
-      Ok _ ->
-        if tvar-read-io peak <= 2 then
-          (if atomically (tsem-available sem) == 2 then (if tvar-read-io inside == 0 then 0 else 4) else 3)
-        else 1
-      Err _ -> 2
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let sem = tsem-new-io 2 in
+  let inside = tvar-new-io (0: Nat) in
+  let peak = tvar-new-io (0: Nat) in
+  case work sem inside peak of
+    Ok _ ->
+      if tvar-read-io peak <= 2 then
+        (if atomically (tsem-available sem) == 2 then (if tvar-read-io inside == 0 then 0 else 4) else 3)
+      else 1
+    Err _ -> 2
 "#,
         3,
     );
@@ -620,15 +633,14 @@ fn io_inside_a_transaction_is_refused() {
     expect_refused(
         "io",
         r#"
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  loud :: forall r. using (io :: Io r) => TVar Nat -> STM Nat
-  loud t = stm-bind (tvar-read t) (\n -> case ioWrite (bytes-new 1) of
-    _ -> stm-pure n)
+loud: forall r. TVar Nat -> STM Nat
+loud t = stm-bind (tvar-read t) (\n -> case ioWrite (bytes-new 1) of
+  _ -> stm-pure n)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "effect rows do not match",
     );
@@ -641,16 +653,15 @@ fn a_linear_value_cannot_cross_a_transaction_step() {
     expect_refused(
         "linear",
         r#"
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  bad :: using (seq :: StmSequencing) => TVar Nat -> Bytes %1 -> STM Nat
-  bad t b = do
-    a <- tvar-read t
-    pure (a + bytes-len b)
+bad: (seq: StmSequencing) => TVar Nat -> Bytes %1 -> STM Nat
+bad t b = do
+  a <- tvar-read t
+  pure (a + bytes-len b)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "multiplicity %1",
     );
@@ -664,20 +675,21 @@ fn a_variable_of_an_unshareable_value_cannot_cross_into_two_tasks() {
     expect_refused(
         "unshareable",
         r#"
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  size :: TVar Bytes ->{STM, Diverge} Nat
-  size t = bytes-len (atomically (tvar-read t))
+#[diverges]
+size: TVar Bytes -> [STM] Nat
+size t = bytes-len (atomically (tvar-read t))
 
-  work :: forall r. using (io :: Io r) => TVar Bytes ->{Async r, Cancel r, Diverge, STM} Result LoadError (Nat, Nat)
-  work t = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (size t))
-    b <- spawn s (\() -> Ok (size t))
-    joinAllOrCancel s a b
+#[diverges]
+work: forall r. TVar Bytes -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat)
+work t = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (size t))
+  b <- spawn s (\() -> Ok (size t))
+  joinAllOrCancel s a b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "shareable evidence",
     );

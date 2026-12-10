@@ -182,7 +182,7 @@ fn export_metadata_rejects_unsafe_or_ambiguous_shapes_before_output() {
 fn shared_build_rejects_main_and_linker_options_as_native_objects() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("Main.cinch");
-    std::fs::write(&path, "module Main where\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(&path, "main: Int\nmain = 0\n").unwrap();
     let opts = cinch::driver::DriverOptions {
         shared: true,
         ..Default::default()
@@ -386,7 +386,7 @@ fn godot_scripts_check_values_ownership_and_source_metadata_without_an_sdk() {
     )
     .unwrap();
     // Native Variant owners are linear too: copying gives a new owner; dropping is mandatory.
-    let bad = format!("{}\n  main :: Unit ->{{Foreign Cxx, IO}} I64\n  main _ = let v = gdVariantInt 42 in gdVariantAsInt v\n", api.replace("module GameApi where", "module Main where"));
+    let bad = format!("{}\n  main: [Foreign Cxx, IO] I64\n  main = let v = gdVariantInt 42 in gdVariantAsInt v\n", api.replace("", ""));
     assert!(cinch::driver::check_sources(&bad, "<godot ownership>").is_err());
     spec.godot = None;
     assert!(cxx::generate(&spec)
@@ -398,7 +398,7 @@ fn godot_scripts_check_values_ownership_and_source_metadata_without_an_sdk() {
 #[test]
 fn godot_script_paths_are_project_local_and_unique_before_output() {
     let dir = tempfile::tempdir().unwrap();
-    std::fs::write(dir.path().join("Script.cinch"), "module Logic where\n").unwrap();
+    std::fs::write(dir.path().join("Script.cinch"), "\n").unwrap();
     let original = serde_json::json!({"module":"Api", "godot":{}, "export_classes":[{"name":"Script", "cpp":"State", "base":"godot::Node", "script":"Script.cinch"}]});
     for script in [
         "../outside.cinch",

@@ -13,28 +13,27 @@ mod common;
 use std::process::{Command, Output};
 
 const SCOPED_LIST: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  foreign import ccall "cinch.runtime.arenaNew" arena-new :: I64 -> I64
-  foreign import ccall "cinch.runtime.arenaLeave" arena-leave :: I64 -> I64
+foreign import ccall "cinch.runtime.arenaNew" arena-new: I64 -> I64
+foreign import ccall "cinch.runtime.arenaLeave" arena-leave: I64 -> I64
 
-  cells :: Int -> List Int -> List Int
-  cells n acc = case n == 0 of
-    True -> acc
-    False -> cells (n - 1) (Cons n acc)
+cells: Int -> List Int -> List Int
+cells n acc = case n == 0 of
+  True -> acc
+  False -> cells (n - 1) (Cons n acc)
 
-  outcome :: Int -> Int
-  outcome total = case total == 1000 of
-    True -> 0
-    False -> 1
+outcome: Int -> Int
+outcome total = case total == 1000 of
+  True -> 0
+  False -> 1
 
-  main :: Unit -> Int
-  main u =
-    let arena = arena-new 65536 in
-    let list = cells 1000 Nil in
-    let total = length list in
-    case arena-leave arena of _ -> outcome total
+main: Unit -> Int
+main u =
+  let arena = arena-new 65536 in
+  let list = cells 1000 Nil in
+  let total = length list in
+  case arena-leave arena of _ -> outcome total
 "#;
 
 fn run_with(exe: &std::path::Path, arena: &str) -> Output {

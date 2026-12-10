@@ -20,18 +20,18 @@ fn refuses(source: &str, needle: &str) {
 }
 
 fn two_roles() -> String {
-    format!("{}{}", libraries(), r#"module Sale where
+    format!("{}{}", libraries(), r#"module Sale
   export scopeProbe
   import stage ChoreographySyntax
   generate do
     emit (ChoreographySyntax.declare!(Flow, ([(Buyer), (Shop)]), ([(Buyer, Shop, Order)]), Shop,
       ([(Approved, ([(Shop, Buyer, Receipt)])), (Declined, ([(Shop, Buyer, Reason)]))])))
-  scopeProbe :: Nat
+  scopeProbe: Nat
   scopeProbe = case MkFlowBuyerP1 42 of
     MkFlowBuyerP1 value -> value
-module Main where
+module main
   import Sale
-  main :: Int
+  main: Int
   main =
     let buyer = start-Flow-Buyer () in
     let shop = start-Flow-Shop () in
@@ -68,14 +68,14 @@ fn wrong_state_wire_branch_replay_and_private_constructor_are_refused() {
 
 #[test]
 fn four_roles_three_branches_preserve_flat_order_and_zero_local_counters() {
-    let source = format!("{}{}", libraries(), r#"module Dealer where
+    let source = format!("{}{}", libraries(), r#"module Dealer
   import stage ChoreographySyntax
   generate do
     emit (ChoreographySyntax.declare!(Four, ([(A), (B), (C), (D)]), ([(A, B, Ping)]), C,
       ([(Alpha, ([(C, D, Done)])), (Beta, ([(C, A, Back)])), (Gamma, ([(D, B, Later)]))])))
-module Main where
+module main
   import Dealer
-  main :: Int
+  main: Int
   main =
     let a = start-Four-A () in
     let b = start-Four-B () in
@@ -107,12 +107,11 @@ module Main where
 
 #[test]
 fn original_three_role_checkout_runs_both_branches_with_native_declarations() {
-    let root = r#"module Checkout where
-  import stage ChoreographySyntax
-  generate do
-    emit (ChoreographySyntax.declare!(Checkout, ([(Buyer), (Shop), (Bank)]),
-      ([(Buyer, Shop, Order), (Shop, Bank, Payment)]), Bank,
-      ([(Approved, ([(Bank, Shop, Receipt), (Shop, Buyer, Confirmation)])), (Declined, ([(Bank, Shop, Reason), (Shop, Buyer, Rejection)]))])))
+    let root = r#"import stage ChoreographySyntax
+generate do
+  emit (ChoreographySyntax.declare!(Checkout, ([(Buyer), (Shop), (Bank)]),
+    ([(Buyer, Shop, Order), (Shop, Bank, Payment)]), Bank,
+    ([(Approved, ([(Bank, Shop, Receipt), (Shop, Buyer, Confirmation)])), (Declined, ([(Bank, Shop, Reason), (Shop, Buyer, Rejection)]))])))
 "#;
     let main = include_str!("../../experiments/malleable-syntax/examples/Choreography.cinch");
     let source = format!("{}{root}\n{main}", libraries());
@@ -128,14 +127,14 @@ fn original_three_role_checkout_runs_both_branches_with_native_declarations() {
 
 #[test]
 fn definition_site_wire_helpers_survive_a_caller_alias_decoy() {
-    let source = two_roles().replace("module Sale where", r#"module DecoyWire where
-  suspend :: Bool
+    let source = two_roles().replace("", r#"module DecoyWire
+  suspend: Bool
   suspend = False
-  take :: Bool
+  take: Bool
   take = True
-module Sale where
+module Sale
   import DecoyWire as LocalWire
-  dispatch-Flow-Buyer :: Bool
+  dispatch-Flow-Buyer: Bool
   dispatch-Flow-Buyer = False"#);
     run(&source);
 }
@@ -160,29 +159,28 @@ fn tuple_constructors_first_used_during_staging_are_registered_again_for_runtime
         let names = (0..width).map(|index| format!("value{index}")).collect::<Vec<_>>();
         let fields = names.iter().map(|name| format!("Syntax.packCode (Stage.quoteInt {name})")).collect::<Vec<_>>().join(", ");
         let pattern = names.join(", ");
-        run(&format!(r#"module Main where
-  stage shape :: ({types})
-  stage shape = ({values})
-  macro output :: Code ({types})
-  macro output = case shape of
-    ({pattern}) -> Syntax.tupleCode [{fields}]
-  main :: Int
-  main = case output!() of
-    ({pattern}) -> {}
+        run(&format!(r#"stage shape: ({types})
+stage shape = ({values})
+macro output: Code ({types})
+macro output = case shape of
+  ({pattern}) -> Syntax.tupleCode [{fields}]
+main: Int
+main = case output!() of
+  ({pattern}) -> {}
 "#, names.last().unwrap()));
     }
 }
 
 #[test]
 fn self_messages_project_once_and_an_inactive_peer_keeps_zero_state() {
-    let source = format!("{}{}", libraries(), r#"module LoopProtocol where
+    let source = format!("{}{}", libraries(), r#"module LoopProtocol
   import stage ChoreographySyntax
   generate do
     emit (ChoreographySyntax.declare!(Loop, ([(A), (B)]), ([(A, A, Tick)]), A,
       ([(Looping, ([(A, A, Again)])), (Elsewhere, ([(B, A, Other)]))])))
-module Main where
+module main
   import LoopProtocol
-  main :: Int
+  main: Int
   main =
     let a = start-Loop-A () in
     let b = start-Loop-B () in

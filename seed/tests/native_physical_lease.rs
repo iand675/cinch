@@ -208,8 +208,8 @@ fn production_source(source: &str, checks: Vec<(&'static str, Expected, bool)>,
 fn actual_allocator_liveness_and_historical_scalar() {
     compiler_stack(|| {
         let source = concat!(
-            "module Main where\n  import Data.Bool\n  import Data.Machine\n  import Engine.Types\n  import Prim.Atomic\n",
-            "  roundtrip :: U8 ->{IO, MVar} U32\n  roundtrip value =\n",
+            "import data/bool\nimport data/machine\nimport engine/types\nimport prim/atomic\n",
+            "  roundtrip: U8 -> [IO, MVar] U32\n  roundtrip value =\n",
             "    let base = engine-dma-alloc 4096 4096 in\n",
             "    if eq-u64 base 0 then 1 else\n",
             "      let address = wrapping-u64-to-i64 base in\n",
@@ -217,15 +217,15 @@ fn actual_allocator_liveness_and_historical_scalar() {
             "      let saved = raw-load-u8 address in\n",
             "      let freed = engine-dma-free base 4096 in\n",
             "      if eq-u8 saved value then 1 else 0\n",
-            "  stale :: U8 ->{IO, MVar} U32\n  stale value =\n",
+            "  stale: U8 -> [IO, MVar] U32\n  stale value =\n",
             "    let base = engine-dma-alloc 4096 4096 in\n",
             "    if eq-u64 base 0 then 1 else\n",
             "      let address = wrapping-u64-to-i64 base in\n",
             "      let freed = engine-dma-free base 4096 in\n",
             "      let written = raw-store-u8 address value in\n      1\n",
-            "  forged :: I64 ->{MVar} U32\n  forged address =\n",
+            "  forged: I64 -> [MVar] U32\n  forged address =\n",
             "    let written = raw-store-u8 address 7 in\n    1\n",
-            "  pointerProbe :: Bool -> U8 ->{IO, MVar} U32\n  pointerProbe corrupt value =\n",
+            "  pointerProbe: Bool -> U8 -> [IO, MVar] U32\n  pointerProbe corrupt value =\n",
             "    let destination = engine-dma-alloc 4096 4096 in\n",
             "    if eq-u64 destination 0 then 1 else\n",
             "      let slot = engine-dma-alloc 4096 4096 in\n",
@@ -237,8 +237,8 @@ fn actual_allocator_liveness_and_historical_scalar() {
             "        let written = raw-store-u8 (wrapping-u64-to-i64 loaded) value in\n",
             "        let freed-slot = engine-dma-free slot 4096 in\n",
             "        let freed-target = engine-dma-free destination 4096 in 1\n",
-            "  pointerSafe :: U8 ->{IO, MVar} U32\n  pointerSafe value = pointerProbe False value\n",
-            "  pointerTamper :: U8 ->{IO, MVar} U32\n  pointerTamper value = pointerProbe True value\n",
+            "  pointerSafe: U8 -> [IO, MVar] U32\n  pointerSafe value = pointerProbe False value\n",
+            "  pointerTamper: U8 -> [IO, MVar] U32\n  pointerTamper value = pointerProbe True value\n",
         );
         production_source(source, vec![
             ("Main.roundtrip", Expected::Verified, false),
@@ -278,10 +278,10 @@ fn frozen_server_package() -> (tempfile::TempDir, PathBuf) {
 fn write_frozen_root(package: &Path) -> PathBuf {
     let root = package.join("NativePhysicalLease.cinch");
     let source = concat!(
-        "module NativePhysicalLease where\n  import Data.Bool\n  import Data.Machine\n  import Data.Result\n",
+        "import data/bool\nimport data/machine\nimport data/result\n",
         "  import Engine.Types\n  import Prim.Atomic\n",
         "  import Net.Http.Router\n  import Net.Http.Server\n  import Net.Http.Types\n",
-        "  retiredAlias :: Unit ->{IO, MVar} U32\n  retiredAlias _ =\n",
+        "  retiredAlias: [IO, MVar] U32\n  retiredAlias =\n",
         "    case router-freeze (router-builder-new ()) of\n",
         "      Err _ -> 1\n      Ok router ->\n",
         "        let result = (case http-server-new-embedded (http-server-config-default ()) router of\n",
@@ -294,7 +294,7 @@ fn write_frozen_root(package: &Path) -> PathBuf {
         "            let again = http-server-destroy alias in\n",
         "            if eq-u32 work 0 then if eq-u16 port 0 then 1 else 0 else 0) in\n",
         "        let released = router-destroy router in\n        result\n",
-        "  dateHeader :: Unit ->{IO, MVar} U32\n  dateHeader _ =\n",
+        "  dateHeader: [IO, MVar] U32\n  dateHeader =\n",
         "    let output = engine-dma-alloc 4096 4096 in\n",
         "    if eq-u64 output 0 then 1 else\n",
         "      case router-freeze (router-builder-new ()) of\n",
@@ -306,7 +306,7 @@ fn write_frozen_root(package: &Path) -> PathBuf {
         "              let closed = http-server-destroy owner in 1) in\n",
         "          let released = router-destroy router in\n",
         "          let freed = engine-dma-free output 4096 in result\n",
-        "  nullOutput :: Unit ->{IO, MVar} U32\n  nullOutput _ =\n",
+        "  nullOutput: [IO, MVar] U32\n  nullOutput =\n",
         "    case router-freeze (router-builder-new ()) of\n",
         "      Err _ -> 1\n      Ok router ->\n",
         "        let result = (case http-server-new-embedded (http-server-config-default ()) router of\n",
@@ -322,7 +322,7 @@ fn write_frozen_root(package: &Path) -> PathBuf {
 fn write_frozen(package: &Path, mut server: String) -> PathBuf {
     let root = write_frozen_root(package);
     server.push_str(concat!(
-        "\n  native-physical-count-claim :: U64 ->{MVar} U32\n",
+        "\n  native-physical-count-claim: U64 -> [MVar] U32\n",
         "  native-physical-count-claim before =\n",
         "    let life = atomic-u64-new before in\n",
         "    let acquired = server-lease-acquire life in\n",
@@ -390,61 +390,68 @@ fn actual_server_lifetime_source_and_release_mutant() {
 fn actual_native_task_producers_and_cleanup_acknowledgements() {
     compiler_stack(|| {
         let source = r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError U32
-  work _ = withScope $ \scope -> do
-    task <- spawn scope (\() -> Ok 7)
-    joinAllOrCancel scope task
-  concurrent :: Unit ->{Async r, Cancel r, Diverge} U32
-  concurrent _ = with (io = newIO ()) in case work () of
-    Err _ -> 0
-    Ok value -> case value of
-      7 -> 1
-      _ -> 0
-  workChoice :: forall r. using (io :: Io r) => Bool ->{Async r, Cancel r, Diverge} Result LoadError U32
-  workChoice first = withScope $ \scope -> do
-    task <- spawn scope (if first then (\() -> Ok 7) else (\() -> Ok 9))
-    joinAllOrCancel scope task
-  conditionalCallback :: Bool ->{Async r, Cancel r, Diverge} U32
-  conditionalCallback first = with (io = newIO ()) in case workChoice first of
-    Err _ -> 0
-    Ok value -> if first then (case value of
-      7 -> 1
-      _ -> 0) else (case value of
-      9 -> 1
-      _ -> 0)
-  data Envelope where
-    EmptyEnvelope :: Envelope
-    Envelope :: U32 -> Envelope -> Envelope
-  workPair :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError (Envelope, U32)
-  workPair _ = withScope $ \scope -> do
-    first <- spawn scope (\() -> Ok (Envelope 7 EmptyEnvelope))
-    second <- spawn scope (\() -> Ok (11 :: U32))
-    joinAllOrCancel scope first second
-  pairConsumer :: Unit ->{Async r, Cancel r, Diverge} U32
-  pairConsumer _ = with (io = newIO ()) in case workPair () of
-    Err _ -> 0
-    Ok pair -> case pair of
-      (envelope, number) -> case envelope of
-        EmptyEnvelope -> 0
-        Envelope value rest -> case rest of
-          Envelope _ _ -> 0
-          EmptyEnvelope -> case value of
-            7 -> case number of
-              11 -> 1
-              _ -> 0
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError U32
+work = withScope $ \scope -> do
+  task <- spawn scope (\() -> Ok 7)
+  joinAllOrCancel scope task
+#[diverges]
+concurrent: [Async r, Cancel r] U32
+concurrent = case work () of
+  Err _ -> 0
+  Ok value -> case value of
+    7 -> 1
+    _ -> 0
+#[diverges]
+workChoice: forall r. Bool -> [Async r, Cancel r] Result LoadError U32
+workChoice first = withScope $ \scope -> do
+  task <- spawn scope (if first then (\() -> Ok 7) else (\() -> Ok 9))
+  joinAllOrCancel scope task
+#[diverges]
+conditionalCallback: Bool -> [Async r, Cancel r] U32
+conditionalCallback first = case workChoice first of
+  Err _ -> 0
+  Ok value -> if first then (case value of
+    7 -> 1
+    _ -> 0) else (case value of
+    9 -> 1
+    _ -> 0)
+data Envelope
+  | EmptyEnvelope: Envelope
+  | Envelope: U32 -> Envelope -> Envelope
+#[diverges]
+workPair: forall r. [Async r, Cancel r] Result LoadError (Envelope, U32)
+workPair = withScope $ \scope -> do
+  first <- spawn scope (\() -> Ok (Envelope 7 EmptyEnvelope))
+  second <- spawn scope (\() -> Ok (11: U32))
+  joinAllOrCancel scope first second
+#[diverges]
+pairConsumer: [Async r, Cancel r] U32
+pairConsumer = case workPair () of
+  Err _ -> 0
+  Ok pair -> case pair of
+    (envelope, number) -> case envelope of
+      EmptyEnvelope -> 0
+      Envelope value rest -> case rest of
+        Envelope _ _ -> 0
+        EmptyEnvelope -> case value of
+          7 -> case number of
+            11 -> 1
             _ -> 0
-  cancelWork :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge, IO r} Result LoadError (U32, U32)
-  cancelWork _ = withScope $ \scope -> do
-    first <- spawn scope (\() -> Err (LoadError 2))
-    task <- spawn scope (\() -> case ioSleep 0 of
-      _ -> if pollCancel () then Ok (0 :: U32) else Ok (1 :: U32))
-    joinAllOrCancel scope first task
-  cancellation :: Unit ->{Async r, Cancel r, Diverge, IO r} U32
-  cancellation _ = with (io = newIO ()) in case cancelWork () of
-    Err error -> case error of
-      LoadError code -> if code == 2 then 1 else 0
-    Ok _ -> 0
+          _ -> 0
+#[diverges]
+cancelWork: forall r. [Async r, Cancel r, IO r] Result LoadError (U32, U32)
+cancelWork = withScope $ \scope -> do
+  first <- spawn scope (\() -> Err (LoadError 2))
+  task <- spawn scope (\() -> case ioSleep 0 of
+    _ -> if pollCancel () then Ok (0: U32) else Ok (1: U32))
+  joinAllOrCancel scope first task
+#[diverges]
+cancellation: [Async r, Cancel r, IO r] U32
+cancellation = case cancelWork () of
+  Err error -> case error of
+    LoadError code -> if code == 2 then 1 else 0
+  Ok _ -> 0
 "#;
         let artifact = production_source(source, vec![
             ("Main.concurrent", Expected::Verified, false),
@@ -480,11 +487,11 @@ fn actual_original_null_output_ordinary_native_counterexample() {
         let (_directory, package) = frozen_server_package();
         let root = write_frozen_root(&package);
         let mut source = std::fs::read_to_string(&root).unwrap();
-        source.push_str("\n  main :: Unit ->{IO, MVar} Int\n  main _ = if eq-u32 (nullOutput ()) 1 then 0 else 1\n");
+        source.push_str("\n  main: [IO, MVar] Int\n  main = if eq-u32 (nullOutput ()) 1 then 0 else 1\n");
         // Change only the public caller's destination: the complete original
         // package and every Server method remain byte-identical. A valid
         // destination must return normally before a null signal is evidence.
-        let caller = source.find("  nullOutput ::").unwrap();
+        let caller = source.find("  nullOutput:").unwrap();
         let mut control = source[..caller].to_owned();
         control.push_str(&source[caller..]
             .replacen("  nullOutput _ =\n", "  nullOutput _ =\n    let output = engine-dma-alloc 4096 4096 in\n", 1)
@@ -529,7 +536,7 @@ fn actual_conditional_task_capture_admission() {
                     (format!("let callback = ({choice}) in "), "callback".to_owned())
                 } else { (String::new(), format!("({choice})")) };
                 let source = format!(
-                    "module Main where\n  work :: forall r. using (io :: Io r) => Bool -> Bytes ->{{Async r, Cancel r, Diverge}} Result LoadError Nat\n  work flag bytes = {binding}withScope $ \\scope -> do\n    task <- spawn scope {callback}\n    joinAllOrCancel scope task\n");
+                    "#[diverges]\nwork: forall r. Bool -> Bytes -> [Async r, Cancel r] Result LoadError Nat\nwork flag bytes = {binding}withScope $ \\scope -> do\n  task <- spawn scope {callback}\n  joinAllOrCancel scope task\n");
                 let error = common::source_frontend::check_sources(&source, "conditional-task.cinch")
                     .expect_err("one actual callback alternative captures unshareable Bytes");
                 assert!(error.contains("without shareable evidence"), "{error}");
@@ -538,7 +545,7 @@ fn actual_conditional_task_capture_admission() {
                     .unwrap_or_else(|error| panic!("shareable callback alternatives: {error}"));
             }
         }
-        let parent_only = "module Main where\n  work :: forall r. using (io :: Io r) => Bytes ->{Async r, Cancel r, Diverge} Result LoadError Nat\n  work bytes = let callback = if bytes-len bytes == 0 then (\\() -> Ok 7) else (\\() -> Ok 9) in withScope $ \\scope -> do\n    task <- spawn scope callback\n    joinAllOrCancel scope task\n";
+        let parent_only = "#[diverges]\nwork: forall r. Bytes -> [Async r, Cancel r] Result LoadError Nat\nwork bytes = let callback = if bytes-len bytes == 0 then (\\() -> Ok 7) else (\\() -> Ok 9) in withScope $ \\scope -> do\n  task <- spawn scope callback\n  joinAllOrCancel scope task\n";
         common::source_frontend::check_sources(parent_only, "parent-discriminator.cinch")
             .expect("parent-only discriminator is not a transferred callback capture");
     });

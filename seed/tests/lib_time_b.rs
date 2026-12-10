@@ -137,20 +137,19 @@ fn a_failed_check_is_named_by_its_bit() {
     expect_exit(
         "bit-names-the-failed-check",
         r#"
-module Main where
-  import Data.Time.Date as D
+import data/time/date as D
 
-  check-a :: Int
-  check-a = 0
+check-a: Int
+check-a = 0
 
-  check-b :: Int
-  check-b = 0
+check-b: Int
+check-b = 0
 
-  check-c :: Int
-  check-c = if D.is-leap-year 1900 then 0 else 4
+check-c: Int
+check-c = if D/is-leap-year 1900 then 0 else 4
 
-  main :: Int
-  main = check-a + check-b + check-c
+main: Int
+main = check-a + check-b + check-c
 "#,
         4,
     );

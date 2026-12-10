@@ -167,7 +167,7 @@ fn facade_export_names() -> BTreeSet<String> {
 
 fn prelude_iface() -> Iface {
     let ifaces =
-        check_source_interfaces("module Main where\n  main :: Int\n  main = 0\n", "<test>")
+        check_source_interfaces("main: Int\nmain = 0\n", "<test>")
             .expect("the trivial program checks");
     ifaces
         .into_iter()
@@ -264,7 +264,7 @@ const RESTATED: &[(&str, &str, &str)] = &[
     ),
     (
         "scalar-to-simd",
-        "forall t w n region. using (dict :: SumProofs) => (vectors :: VecU32Target t w) -> (xs :: Ref region (Vec n U32)) -> Eq (scalar-sum-wrap32 xs) (simd-sum-wrap32 vectors xs)",
+        "forall t w n region. (dict: SumProofs) => (vectors: VecU32Target t w) -> (xs: Ref region (Vec n U32)) -> Eq (scalar-sum-wrap32 xs) (simd-sum-wrap32 vectors xs)",
         "scalar-to-simd",
     ),
     ("nat-sub", "Nat", "nat-sub 5 3"),
@@ -489,7 +489,7 @@ fn every_facade_surface_name_resolves_through_prelude() {
     // rather than depending on which provider the map visited first.
     let mut reversed = iface.clone();
     reversed.exports.signatures.reverse();
-    let mut defaults = String::from("module Main where\n");
+    let mut defaults = String::from("\n");
     let mut default_names = BTreeSet::new();
     for probe in probes(&reversed).into_iter().filter(|p| p.kind == "method"
         && matches!(p.name.as_str(), "pure" | "bind")) {
@@ -497,17 +497,17 @@ fn every_facade_surface_name_resolves_through_prelude() {
         defaults.push_str(&probe.body);
     }
     assert_eq!(default_names, BTreeSet::from(["pure".to_string(), "bind".to_string()]));
-    defaults.push_str("  main :: Int\n  main = 0\n");
+    defaults.push_str("  main: Int\n  main = 0\n");
     check_sources(&defaults, "<reordered-provider-contracts>")
         .expect("bare sequencing methods retain the direct provider when contracts are reordered");
 
     let mut failures: Vec<String> = Vec::new();
     for kind in ["value", "type", "ctor", "class", "method"] {
-        let mut src = String::from("module Main where\n");
+        let mut src = String::from("\n");
         for p in ps.iter().filter(|p| p.kind == kind) {
             src.push_str(&p.body);
         }
-        src.push_str("  main :: Int\n  main = 0\n");
+        src.push_str("  main: Int\n  main = 0\n");
         let batch = check_sources(&src, "<test>");
         if batch.is_ok() {
             continue;
@@ -516,9 +516,9 @@ fn every_facade_surface_name_resolves_through_prelude() {
         // first, so the report points at the whole broken set.
         let mut localized = false;
         for p in ps.iter().filter(|p| p.kind == kind) {
-            let mut one = String::from("module Main where\n");
+            let mut one = String::from("\n");
             one.push_str(&p.body);
-            one.push_str("  main :: Int\n  main = 0\n");
+            one.push_str("  main: Int\n  main = 0\n");
             if let Err(e) = check_sources(&one, "<test>") {
                 localized = true;
                 failures.push(format!("{} ({}) :: {}", p.name, p.kind, e));
@@ -545,13 +545,13 @@ fn private_ctors_are_unreachable_through_an_import() {
     // reach it in pattern or term position; the type stays fully
     // usable through its conversions (the round trips live in
     // tests/string_literals.rs).
-    let pat = "module Main where\n\
-         \x20 import Data.String\n\
-         \x20 leak :: String -> Nat\n\
-         \x20 leak s = case s of\n\
-         \x20   StrBuf b -> 1\n\
-         \x20 main :: Int\n\
-         \x20 main = 0\n";
+    let pat = "import data/string\n\
+         leak: String -> Nat\n\
+         leak s = case s of\n\
+         \x20 StrBuf b -> 1\n\
+         main: Int\n\
+         main = 0\n\
+         ";
     match check_sources(pat, "<test>") {
         Ok(_) => panic!("StrBuf pattern: expected a not-exported refusal"),
         Err(e) => {
@@ -562,12 +562,12 @@ fn private_ctors_are_unreachable_through_an_import() {
             );
         }
     }
-    let term = "module Main where\n\
-         \x20 import Data.String\n\
-         \x20 leak :: Bytes -> String\n\
-         \x20 leak b = StrBuf b\n\
-         \x20 main :: Int\n\
-         \x20 main = 0\n";
+    let term = "import data/string\n\
+         leak: Bytes -> String\n\
+         leak b = StrBuf b\n\
+         main: Int\n\
+         main = 0\n\
+         ";
     match check_sources(term, "<test>") {
         Ok(_) => panic!("StrBuf term: expected a not-exported refusal"),
         Err(e) => {
@@ -581,12 +581,12 @@ fn private_ctors_are_unreachable_through_an_import() {
     // The single-constructor type-name alias is construction too
     // (D308): `String b` must not reach the private constructor
     // through the type's exported name.
-    let alias = "module Main where\n\
-         \x20 import Data.String\n\
-         \x20 leak :: Bytes -> String\n\
-         \x20 leak b = String b\n\
-         \x20 main :: Int\n\
-         \x20 main = 0\n";
+    let alias = "import data/string\n\
+         leak: Bytes -> String\n\
+         leak b = String b\n\
+         main: Int\n\
+         main = 0\n\
+         ";
     match check_sources(alias, "<test>") {
         Ok(_) => panic!("String alias: expected a refusal"),
         Err(e) => {
@@ -607,16 +607,16 @@ fn int_to_string_renders_digits_most_significant_first() {
     // agreed while both were wrong; these are real digit strings.
     expect_exit(
         "int-digits",
-        "module Main where\n\
-         \x20 import Text.Show\n\
-         \x20 main :: Int\n\
-         \x20 main =\n\
-         \x20   if int-to-string (42 :: Int) == \"42\" then\n\
-         \x20     (if int-to-string (0 - 7) == \"-7\" then\n\
-         \x20       (if int-to-string (1000000 :: Int) == \"1000000\" then\n\
-         \x20         (if int-to-string (0 - 1000000) == \"-1000000\" then\n\
-         \x20           (if nat-to-string 42 == \"42\" then 0 else 5) else 4) else 3) else 2)\n\
-         \x20     else 1\n",
+        "import text/show\n\
+         main: Int\n\
+         main =\n\
+         \x20 if int-to-string (42: Int) == \"42\" then\n\
+         \x20   (if int-to-string (0 - 7) == \"-7\" then\n\
+         \x20     (if int-to-string (1000000: Int) == \"1000000\" then\n\
+         \x20       (if int-to-string (0 - 1000000) == \"-1000000\" then\n\
+         \x20         (if nat-to-string 42 == \"42\" then 0 else 5) else 4) else 3) else 2)\n\
+         \x20   else 1\n\
+         ",
         0,
     );
 }
@@ -627,11 +627,11 @@ fn curated_names_are_unreachable_through_prelude() {
     // `show` and `hash` belong to families the facade does not
     // re-export, so a bare use does not resolve.
     for (name, probe) in [
-        ("invert", "  probe :: Int\n  probe = invert (0 - 1)\n"),
-        ("show", "  probe :: String\n  probe = show (5 :: Nat)\n"),
-        ("hash", "  probe :: Nat\n  probe = hash (5 :: Nat)\n"),
+        ("invert", "  probe: Int\n  probe = invert (0 - 1)\n"),
+        ("show", "  probe: String\n  probe = show (5: Nat)\n"),
+        ("hash", "  probe: Nat\n  probe = hash (5: Nat)\n"),
     ] {
-        let src = format!("module Main where\n{probe}  main :: Int\n  main = 0\n");
+        let src = format!("{probe}  main: Int\n  main = 0\n");
         match check_sources(&src, "<test>") {
             Ok(_) => panic!("{name}: expected an unbound-name error through `Prelude`"),
             Err(e) => {
@@ -646,32 +646,32 @@ fn curated_names_are_unreachable_through_prelude() {
     // Each name resolves through its home, and works there.
     expect_exit(
         "invert-home",
-        "module Main where\n\
-         \x20 import Algebra.Group\n\
-         \x20 probe :: Int\n\
-         \x20 probe = invert (0 - 1)\n\
-         \x20 main :: Int\n\
-         \x20 main = if probe == 1 then 0 else 1\n",
+        "import algebra/group\n\
+         probe: Int\n\
+         probe = invert (0 - 1)\n\
+         main: Int\n\
+         main = if probe == 1 then 0 else 1\n\
+         ",
         0,
     );
     expect_exit(
         "show-home",
-        "module Main where\n\
-         \x20 import Text.Show\n\
-         \x20 probe :: String\n\
-         \x20 probe = show (5 :: Nat)\n\
-         \x20 main :: Int\n\
-         \x20 main = if probe == nat-to-string 5 then 0 else 1\n",
+        "import text/show\n\
+         probe: String\n\
+         probe = show (5: Nat)\n\
+         main: Int\n\
+         main = if probe == nat-to-string 5 then 0 else 1\n\
+         ",
         0,
     );
     expect_exit(
         "hash-home",
-        "module Main where\n\
-         \x20 import Data.Hash\n\
-         \x20 probe :: Nat\n\
-         \x20 probe = hash (5 :: Nat)\n\
-         \x20 main :: Int\n\
-         \x20 main = if probe == 5 then 0 else 1\n",
+        "import data/hash\n\
+         probe: Nat\n\
+         probe = hash (5: Nat)\n\
+         main: Int\n\
+         main = if probe == 5 then 0 else 1\n\
+         ",
         0,
     );
 }
@@ -684,80 +684,80 @@ fn home_imports_resolve_across_files() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "module Lib where\n\
-             \x20 import Data.List\n\
-             \x20 import Algebra.Group\n\
-             \x20 import Algebra.Semiring\n\
-             \x20 import Data.Set\n\
-             \x20 import Data.Hash\n\
-             \x20 import Data.HashMap\n\
-             \x20 import Text.Codec\n\
-             \x20 import Text.Show\n\
+            "import data/list\n\
+             import algebra/group\n\
+             import algebra/semiring\n\
+             import data/set\n\
+             import data/hash\n\
+             import data/hash-map\n\
+             import text/codec\n\
+             import text/show\n\
              \n\
-             \x20 lib-invert :: Int -> Int\n\
-             \x20 lib-invert x = invert x\n\
+             lib-invert: Int -> Int\n\
+             lib-invert x = invert x\n\
              \n\
-             \x20 lib-add :: Nat\n\
-             \x20 lib-add = add 2 3\n\
+             lib-add: Nat\n\
+             lib-add = add 2 3\n\
              \n\
-             \x20 lib-set-size :: U64\n\
-             \x20 lib-set-size = set-size (set-insert 1 (set-insert 1 set-empty))\n\
+             lib-set-size: U64\n\
+             lib-set-size = set-size (set-insert 1 (set-insert 1 set-empty))\n\
              \n\
-             \x20 lib-map-lookup :: Option Nat\n\
-             \x20 lib-map-lookup = hash-map-lookup 1 (hash-map-insert 1 2 hash-map-empty)\n\
+             lib-map-lookup: Option Nat\n\
+             lib-map-lookup = hash-map-lookup 1 (hash-map-insert 1 2 hash-map-empty)\n\
              \n\
-             \x20 lib-hash :: Nat\n\
-             \x20 lib-hash = hash (7 :: Nat)\n\
+             lib-hash: Nat\n\
+             lib-hash = hash (7: Nat)\n\
              \n\
-             \x20 lib-codec :: Option I64\n\
-             \x20 lib-codec = decode (encode (9 :: I64))\n\
+             lib-codec: Option I64\n\
+             lib-codec = decode (encode (9: I64))\n\
              \n\
-             \x20 lib-show :: String\n\
-             \x20 lib-show = show (5 :: Nat)\n\
+             lib-show: String\n\
+             lib-show = show (5: Nat)\n\
              \n\
-             \x20 lib-map-list :: List Nat\n\
-             \x20 lib-map-list = map (\\x -> x + 1) (Cons 1 (Cons 2 Nil))\n",
+             lib-map-list: List Nat\n\
+             lib-map-list = map (\\x -> x + 1) (Cons 1 (Cons 2 Nil))\n\
+             ",
         ),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Lib\n\
+            "import Lib\n\
              \n\
-             \x20 eq-list :: forall a. using (ea :: Eq a) => List a -> List a -> Bool\n\
-             \x20 eq-list a b = case a of\n\
-             \x20   Nil -> case b of\n\
-             \x20     Nil -> True\n\
-             \x20     Cons _ _ -> False\n\
-             \x20   Cons x xs -> case b of\n\
-             \x20     Nil -> False\n\
-             \x20     Cons y ys -> if x == y then eq-list xs ys else False\n\
+             eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
+             eq-list a b = case a of\n\
+             \x20 Nil -> case b of\n\
+             \x20   Nil -> True\n\
+             \x20   Cons _ _ -> False\n\
+             \x20 Cons x xs -> case b of\n\
+             \x20   Nil -> False\n\
+             \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
              \n\
-             \x20 eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool\n\
-             \x20 eq-opt x y = case x of\n\
-             \x20   None -> case y of\n\
-             \x20     None -> True\n\
-             \x20     Some _ -> False\n\
-             \x20   Some p -> case y of\n\
-             \x20     None -> False\n\
-             \x20     Some q -> p == q\n\
+             eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
+             eq-opt x y = case x of\n\
+             \x20 None -> case y of\n\
+             \x20   None -> True\n\
+             \x20   Some _ -> False\n\
+             \x20 Some p -> case y of\n\
+             \x20   None -> False\n\
+             \x20   Some q -> p == q\n\
              \n\
-             \x20 main :: Int\n\
-             \x20 main =\n\
-             \x20   if Lib.lib-invert (0 - 3) == 3 then\n\
-             \x20     (if Lib.lib-add == 5 then\n\
-             \x20       (if Lib.lib-set-size == 1 then\n\
-             \x20         (if eq-opt Lib.lib-map-lookup (Some 2) then\n\
-             \x20           (if Lib.lib-hash == 7 then\n\
-             \x20             (if eq-opt Lib.lib-codec (Some 9) then\n\
-             \x20               (if Lib.lib-show == nat-to-string 5 then\n\
-             \x20                 (if eq-list Lib.lib-map-list (Cons 2 (Cons 3 Nil)) then 0 else 8)\n\
-             \x20               else 7)\n\
-             \x20             else 6)\n\
-             \x20           else 5)\n\
-             \x20         else 4)\n\
-             \x20       else 3)\n\
-             \x20     else 2)\n\
-             \x20   else 1\n",
+             main: Int\n\
+             main =\n\
+             \x20 if lib/lib-invert (0 - 3) == 3 then\n\
+             \x20   (if lib/lib-add == 5 then\n\
+             \x20     (if lib/lib-set-size == 1 then\n\
+             \x20       (if eq-opt lib/lib-map-lookup (Some 2) then\n\
+             \x20         (if lib/lib-hash == 7 then\n\
+             \x20           (if eq-opt lib/lib-codec (Some 9) then\n\
+             \x20             (if lib/lib-show == nat-to-string 5 then\n\
+             \x20               (if eq-list lib/lib-map-list (Cons 2 (Cons 3 Nil)) then 0 else 8)\n\
+             \x20             else 7)\n\
+             \x20           else 6)\n\
+             \x20         else 5)\n\
+             \x20       else 4)\n\
+             \x20     else 3)\n\
+             \x20   else 2)\n\
+             \x20 else 1\n\
+             ",
         ),
     ]);
     check_entry(&dir, "Main.cinch").expect("the multi-file project checks");
@@ -777,56 +777,56 @@ fn parked_semigroup_instances_behave_identically() {
     // with their pre-split behavior.
     expect_exit(
         "parked-semigroup",
-        "module Main where\n\
-         \x20 import Algebra.Semigroup\n\
+        "import algebra/semigroup\n\
          \n\
          \n\
-         \x20 eq-list :: forall a. using (ea :: Eq a) => List a -> List a -> Bool\n\
-         \x20 eq-list a b = case a of\n\
-         \x20   Nil -> case b of\n\
-         \x20     Nil -> True\n\
-         \x20     Cons _ _ -> False\n\
-         \x20   Cons x xs -> case b of\n\
-         \x20     Nil -> False\n\
-         \x20     Cons y ys -> if x == y then eq-list xs ys else False\n\
+         eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
+         eq-list a b = case a of\n\
+         \x20 Nil -> case b of\n\
+         \x20   Nil -> True\n\
+         \x20   Cons _ _ -> False\n\
+         \x20 Cons x xs -> case b of\n\
+         \x20   Nil -> False\n\
+         \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
          \n\
-         \x20 eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool\n\
-         \x20 eq-opt x y = case x of\n\
-         \x20   None -> case y of\n\
-         \x20     None -> True\n\
-         \x20     Some _ -> False\n\
-         \x20   Some p -> case y of\n\
-         \x20     None -> False\n\
-         \x20     Some q -> p == q\n\
+         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
+         eq-opt x y = case x of\n\
+         \x20 None -> case y of\n\
+         \x20   None -> True\n\
+         \x20   Some _ -> False\n\
+         \x20 Some p -> case y of\n\
+         \x20   None -> False\n\
+         \x20   Some q -> p == q\n\
          \n\
-         \x20 ord-tag :: Ordering -> Nat\n\
-         \x20 ord-tag o = case o of\n\
-         \x20   LT -> 0\n\
-         \x20   EQ -> 1\n\
-         \x20   GT -> 2\n\
+         ord-tag: Ordering -> Nat\n\
+         ord-tag o = case o of\n\
+         \x20 LT -> 0\n\
+         \x20 EQ -> 1\n\
+         \x20 GT -> 2\n\
          \n\
-         \x20 eq-ord :: Ordering -> Ordering -> Bool\n\
-         \x20 eq-ord x y = ord-tag x == ord-tag y\n\
+         eq-ord: Ordering -> Ordering -> Bool\n\
+         eq-ord x y = ord-tag x == ord-tag y\n\
          \n\
-         \x20 str-a :: String\n\
-         \x20 str-a = case u32-to-char 97 of\n\
-         \x20   None -> empty-string\n\
-         \x20   Some c -> char-string c\n\
+         str-a: String\n\
+         str-a = case u32-to-char 97 of\n\
+         \x20 None -> empty-string\n\
+         \x20 Some c -> char-string c\n\
          \n\
-         \x20 str-b :: String\n\
-         \x20 str-b = case u32-to-char 98 of\n\
-         \x20   None -> empty-string\n\
-         \x20   Some c -> char-string c\n\
+         str-b: String\n\
+         str-b = case u32-to-char 98 of\n\
+         \x20 None -> empty-string\n\
+         \x20 Some c -> char-string c\n\
          \n\
-         \x20 main :: Int\n\
-         \x20 main =\n\
-         \x20   if eq-list (Cons (1 :: Nat) (Cons 2 Nil) <> Cons 3 Nil) (Cons 1 (Cons 2 (Cons 3 Nil))) then\n\
-         \x20     (if eq-opt (Some (1 :: Nat) <> None) (Some 1) && eq-opt (None <> Some 2) (Some 2) && eq-opt (Some 1 <> Some 2) (Some 1) then\n\
-         \x20       (if str-a <> str-b == string-concat str-a str-b then\n\
-         \x20         (if eq-ord (LT <> EQ) LT && eq-ord (EQ <> GT) GT && eq-ord (LT <> GT) LT && eq-ord (EQ <> EQ) EQ then 0 else 4)\n\
-         \x20       else 3)\n\
-         \x20     else 2)\n\
-         \x20   else 1\n",
+         main: Int\n\
+         main =\n\
+         \x20 if eq-list (Cons (1: Nat) (Cons 2 Nil) <> Cons 3 Nil) (Cons 1 (Cons 2 (Cons 3 Nil))) then\n\
+         \x20   (if eq-opt (Some (1: Nat) <> None) (Some 1) && eq-opt (None <> Some 2) (Some 2) && eq-opt (Some 1 <> Some 2) (Some 1) then\n\
+         \x20     (if str-a <> str-b == string-concat str-a str-b then\n\
+         \x20       (if eq-ord (LT <> EQ) LT && eq-ord (EQ <> GT) GT && eq-ord (LT <> GT) LT && eq-ord (EQ <> EQ) EQ then 0 else 4)\n\
+         \x20     else 3)\n\
+         \x20   else 2)\n\
+         \x20 else 1\n\
+         ",
         0,
     );
 }
@@ -839,39 +839,39 @@ fn parked_functor_instances_behave_identically() {
     // the class method over the moved instances.
     expect_exit(
         "parked-functor",
-        "module Main where\n\
-         \x20 import Category.Functor\n\
+        "import category/functor\n\
          \n\
-         \x20 eq-list :: forall a. using (ea :: Eq a) => List a -> List a -> Bool\n\
-         \x20 eq-list a b = case a of\n\
-         \x20   Nil -> case b of\n\
-         \x20     Nil -> True\n\
-         \x20     Cons _ _ -> False\n\
-         \x20   Cons x xs -> case b of\n\
-         \x20     Nil -> False\n\
-         \x20     Cons y ys -> if x == y then eq-list xs ys else False\n\
+         eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool\n\
+         eq-list a b = case a of\n\
+         \x20 Nil -> case b of\n\
+         \x20   Nil -> True\n\
+         \x20   Cons _ _ -> False\n\
+         \x20 Cons x xs -> case b of\n\
+         \x20   Nil -> False\n\
+         \x20   Cons y ys -> if x == y then eq-list xs ys else False\n\
          \n\
-         \x20 eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool\n\
-         \x20 eq-opt x y = case x of\n\
-         \x20   None -> case y of\n\
-         \x20     None -> True\n\
-         \x20     Some _ -> False\n\
-         \x20   Some p -> case y of\n\
-         \x20     None -> False\n\
-         \x20     Some q -> p == q\n\
+         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
+         eq-opt x y = case x of\n\
+         \x20 None -> case y of\n\
+         \x20   None -> True\n\
+         \x20   Some _ -> False\n\
+         \x20 Some p -> case y of\n\
+         \x20   None -> False\n\
+         \x20   Some q -> p == q\n\
          \n\
-         \x20 inc :: Nat -> Nat\n\
-         \x20 inc x = x + 1\n\
+         inc: Nat -> Nat\n\
+         inc x = x + 1\n\
          \n\
-         \x20 main :: Int\n\
-         \x20 main =\n\
-         \x20   if eq-opt (map inc (Some 1)) (Some 2) then\n\
-         \x20     (if eq-opt (map inc None) (None :: Option Nat) then\n\
-         \x20       (if eq-list (map inc (Cons 1 (Cons 2 Nil))) (Cons 2 (Cons 3 Nil)) then\n\
-         \x20         (if eq-opt ((<$>) inc (Some 3)) (Some 4) then 0 else 4)\n\
-         \x20       else 3)\n\
-         \x20     else 2)\n\
-         \x20   else 1\n",
+         main: Int\n\
+         main =\n\
+         \x20 if eq-opt (map inc (Some 1)) (Some 2) then\n\
+         \x20   (if eq-opt (map inc None) (None: Option Nat) then\n\
+         \x20     (if eq-list (map inc (Cons 1 (Cons 2 Nil))) (Cons 2 (Cons 3 Nil)) then\n\
+         \x20       (if eq-opt ((<$>) inc (Some 3)) (Some 4) then 0 else 4)\n\
+         \x20     else 3)\n\
+         \x20   else 2)\n\
+         \x20 else 1\n\
+         ",
         0,
     );
 }
@@ -884,35 +884,35 @@ fn parked_show_and_codec_instances_round_trip() {
     // exactly as documented.
     expect_exit(
         "parked-show-codec",
-        "module Main where\n\
-         \x20 import Text.Show\n\
-         \x20 import Text.Codec\n\
+        "import text/show\n\
+         import text/codec\n\
          \n\
-         \x20 eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool\n\
-         \x20 eq-opt x y = case x of\n\
-         \x20   None -> case y of\n\
-         \x20     None -> True\n\
-         \x20     Some _ -> False\n\
-         \x20   Some p -> case y of\n\
-         \x20     None -> False\n\
-         \x20     Some q -> p == q\n\
-         \n\
-         \x20 char-show :: Bool\n\
-         \x20 char-show = case u32-to-char 65 of\n\
+         eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool\n\
+         eq-opt x y = case x of\n\
+         \x20 None -> case y of\n\
          \x20   None -> True\n\
-         \x20   Some c -> show c == char-string c\n\
+         \x20   Some _ -> False\n\
+         \x20 Some p -> case y of\n\
+         \x20   None -> False\n\
+         \x20   Some q -> p == q\n\
          \n\
-         \x20 main :: Int\n\
-         \x20 main =\n\
-         \x20   if show (42 :: Nat) == nat-to-string 42 then\n\
-         \x20     (if show ((0 - 7) :: Int) == int-to-string (0 - 7) then\n\
-         \x20       (if char-show then\n\
-         \x20         (if eq-opt (decode (encode (255 :: I64))) (Some (255 :: I64)) then\n\
-         \x20           (if eq-opt (decode (encode True)) (Some True) then 0 else 5)\n\
-         \x20         else 4)\n\
-         \x20       else 3)\n\
-         \x20     else 2)\n\
-         \x20   else 1\n",
+         char-show: Bool\n\
+         char-show = case u32-to-char 65 of\n\
+         \x20 None -> True\n\
+         \x20 Some c -> show c == char-string c\n\
+         \n\
+         main: Int\n\
+         main =\n\
+         \x20 if show (42: Nat) == nat-to-string 42 then\n\
+         \x20   (if show ((0 - 7): Int) == int-to-string (0 - 7) then\n\
+         \x20     (if char-show then\n\
+         \x20       (if eq-opt (decode (encode (255: I64))) (Some (255: I64)) then\n\
+         \x20         (if eq-opt (decode (encode True)) (Some True) then 0 else 5)\n\
+         \x20       else 4)\n\
+         \x20     else 3)\n\
+         \x20   else 2)\n\
+         \x20 else 1\n\
+         ",
         0,
     );
 }
@@ -929,32 +929,31 @@ fn group_inverse_laws_hold_over_the_additive_monoid() {
     // truncates), over the sample integers below.
     expect_exit(
         "group-inverse-laws",
-        r#"module Main where
+        r#"
+import algebra/group
+import algebra/semiring
 
-  import Algebra.Group
-  import Algebra.Semiring
+inverse-laws: forall a. (ga: Group a, sa: Semiring a, ea: Eq a) => a -> Bool
+inverse-laws x = add (invert x) x == zero && add x (invert x) == zero
 
-  inverse-laws :: forall a. using (ga :: Group a, sa :: Semiring a, ea :: Eq a) => a -> Bool
-  inverse-laws x = add (invert x) x == zero && add x (invert x) == zero
+sample: Nat -> Int
+sample t =
+  if t == 0 then 0
+  else if t == 1 then 1
+  else if t == 2 then 0 - 1
+  else if t == 3 then 7
+  else if t == 4 then 0 - 7
+  else if t == 5 then 42
+  else 0 - 42
 
-  sample :: Nat -> Int
-  sample t =
-    if t == 0 then 0
-    else if t == 1 then 1
-    else if t == 2 then 0 - 1
-    else if t == 3 then 7
-    else if t == 4 then 0 - 7
-    else if t == 5 then 42
-    else 0 - 42
+run: Nat -> Bool
+run n =
+  if n == 0 then True
+  else if inverse-laws (sample (n - 1)) then run (n - 1)
+  else False
 
-  run :: Nat -> Bool
-  run n =
-    if n == 0 then True
-    else if inverse-laws (sample (n - 1)) then run (n - 1)
-    else False
-
-  main :: Int
-  main = if run 7 then 0 else 1
+main: Int
+main = if run 7 then 0 else 1
 "#,
         0,
     );
@@ -969,45 +968,44 @@ fn semiring_laws_hold_on_nat_and_int() {
     // sides, and `zero` annihilates.
     expect_exit(
         "semiring-laws",
-        r#"module Main where
+        r#"
+import algebra/semiring
 
-  import Algebra.Semiring
+laws: forall a. (sa: Semiring a, ea: Eq a) => a -> a -> a -> Bool
+laws x y z =
+  add (add x y) z == add x (add y z) &&
+  add x y == add y x &&
+  add zero x == x && add x zero == x &&
+  mul (mul x y) z == mul x (mul y z) &&
+  mul one x == x && mul x one == x &&
+  mul x (add y z) == add (mul x y) (mul x z) &&
+  mul (add y z) x == add (mul y x) (mul z x) &&
+  mul zero x == zero && mul x zero == zero
 
-  laws :: forall a. using (sa :: Semiring a, ea :: Eq a) => a -> a -> a -> Bool
-  laws x y z =
-    add (add x y) z == add x (add y z) &&
-    add x y == add y x &&
-    add zero x == x && add x zero == x &&
-    mul (mul x y) z == mul x (mul y z) &&
-    mul one x == x && mul x one == x &&
-    mul x (add y z) == add (mul x y) (mul x z) &&
-    mul (add y z) x == add (mul y x) (mul z x) &&
-    mul zero x == zero && mul x zero == zero
+nat-sample: Nat -> Nat
+nat-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 2 else 5
 
-  nat-sample :: Nat -> Nat
-  nat-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 2 else 5
+int-sample: Nat -> Int
+int-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 0 - 1 else 5
 
-  int-sample :: Nat -> Int
-  int-sample t = if t == 0 then 0 else if t == 1 then 1 else if t == 2 then 0 - 1 else 5
+run-nat: Nat -> Bool
+run-nat n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if laws (nat-sample (m / 16)) (nat-sample ((m / 4) % 4)) (nat-sample (m % 4)) then run-nat m
+    else False
 
-  run-nat :: Nat -> Bool
-  run-nat n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      if laws (nat-sample (m / 16)) (nat-sample ((m / 4) % 4)) (nat-sample (m % 4)) then run-nat m
-      else False
+run-int: Nat -> Bool
+run-int n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if laws (int-sample (m / 16)) (int-sample ((m / 4) % 4)) (int-sample (m % 4)) then run-int m
+    else False
 
-  run-int :: Nat -> Bool
-  run-int n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      if laws (int-sample (m / 16)) (int-sample ((m / 4) % 4)) (int-sample (m % 4)) then run-int m
-      else False
-
-  main :: Int
-  main = if run-nat 64 then (if run-int 64 then 0 else 2) else 1
+main: Int
+main = if run-nat 64 then (if run-int 64 then 0 else 2) else 1
 "#,
         0,
     );
@@ -1022,76 +1020,75 @@ fn set_insert_lookup_and_union_keep_one_copy() {
     // ascending listing.
     expect_exit(
         "set-behavior",
-        r#"module Main where
+        r#"
+import data/set
 
-  import Data.Set
+eq-list: forall a. (ea: Eq a) => List a -> List a -> Bool
+eq-list a b = case a of
+  Nil -> case b of
+    Nil -> True
+    Cons _ _ -> False
+  Cons x xs -> case b of
+    Nil -> False
+    Cons y ys -> if x == y then eq-list xs ys else False
 
-  eq-list :: forall a. using (ea :: Eq a) => List a -> List a -> Bool
-  eq-list a b = case a of
-    Nil -> case b of
-      Nil -> True
-      Cons _ _ -> False
-    Cons x xs -> case b of
-      Nil -> False
-      Cons y ys -> if x == y then eq-list xs ys else False
+sample-list: Nat -> List Nat
+sample-list t =
+  if t == 0 then Nil
+  else if t == 1 then Cons 3 Nil
+  else if t == 2 then Cons 1 (Cons 2 Nil)
+  else Cons 2 (Cons 3 (Cons 3 Nil))
 
-  sample-list :: Nat -> List Nat
-  sample-list t =
-    if t == 0 then Nil
-    else if t == 1 then Cons 3 Nil
-    else if t == 2 then Cons 1 (Cons 2 Nil)
-    else Cons 2 (Cons 3 (Cons 3 Nil))
+insert-all: List Nat -> Set Nat -> Set Nat
+insert-all xs s = case xs of
+  Nil -> s
+  Cons y ys -> insert-all ys (set-insert y s)
 
-  insert-all :: List Nat -> Set Nat -> Set Nat
-  insert-all xs s = case xs of
-    Nil -> s
-    Cons y ys -> insert-all ys (set-insert y s)
+set-union: Set Nat -> Set Nat -> Set Nat
+set-union a b = insert-all (set-to-list a) b
 
-  set-union :: Set Nat -> Set Nat -> Set Nat
-  set-union a b = insert-all (set-to-list a) b
+dup-law: Nat -> Bool
+dup-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let s = set-from-list (sample-list (m / 5)) in
+    let one = set-insert (m % 5) s in
+    let two = set-insert (m % 5) one in
+    if set-size two == set-size one && eq-list (set-to-list two) (set-to-list one) then dup-law m
+    else False
 
-  dup-law :: Nat -> Bool
-  dup-law n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      let s = set-from-list (sample-list (m / 5)) in
-      let one = set-insert (m % 5) s in
-      let two = set-insert (m % 5) one in
-      if set-size two == set-size one && eq-list (set-to-list two) (set-to-list one) then dup-law m
-      else False
+lookup-law: Nat -> Bool
+lookup-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let s = set-from-list (sample-list (m / 5)) in
+    if set-member (m % 5) (set-insert (m % 5) s) then lookup-law m else False
 
-  lookup-law :: Nat -> Bool
-  lookup-law n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      let s = set-from-list (sample-list (m / 5)) in
-      if set-member (m % 5) (set-insert (m % 5) s) then lookup-law m else False
+union-law: Nat -> Bool
+union-law n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let a = set-from-list (sample-list ((m / 20) % 4)) in
+    let b = set-from-list (sample-list ((m / 5) % 4)) in
+    if set-member (m % 5) (set-union a b) == (set-member (m % 5) a || set-member (m % 5) b) then union-law m
+    else False
 
-  union-law :: Nat -> Bool
-  union-law n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      let a = set-from-list (sample-list ((m / 20) % 4)) in
-      let b = set-from-list (sample-list ((m / 5) % 4)) in
-      if set-member (m % 5) (set-union a b) == (set-member (m % 5) a || set-member (m % 5) b) then union-law m
-      else False
-
-  main :: Int
-  main =
-    if dup-law 20 then
-      (if lookup-law 20 then
-        (if union-law 80 then
-          (if eq-list (set-to-list (set-union (set-from-list (Cons (1 :: Nat) (Cons 2 Nil))) (set-from-list (Cons 2 (Cons 3 Nil))))) (Cons 1 (Cons 2 (Cons 3 Nil))) then
-            (if set-size (set-from-list (Cons (2 :: Nat) (Cons 1 (Cons 2 (Cons 1 Nil))))) == 2 then
-              (if set-member (3 :: Nat) (set-insert 3 set-empty) && not (set-member (4 :: Nat) (set-insert 3 set-empty)) then 0 else 6)
-            else 5)
-          else 4)
-        else 3)
-      else 2)
-    else 1
+main: Int
+main =
+  if dup-law 20 then
+    (if lookup-law 20 then
+      (if union-law 80 then
+        (if eq-list (set-to-list (set-union (set-from-list (Cons (1: Nat) (Cons 2 Nil))) (set-from-list (Cons 2 (Cons 3 Nil))))) (Cons 1 (Cons 2 (Cons 3 Nil))) then
+          (if set-size (set-from-list (Cons (2: Nat) (Cons 1 (Cons 2 (Cons 1 Nil))))) == 2 then
+            (if set-member (3: Nat) (set-insert 3 set-empty) && not (set-member (4: Nat) (set-insert 3 set-empty)) then 0 else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1
 "#,
         0,
     );
@@ -1106,85 +1103,84 @@ fn hash_consistency_and_hashmap_round_trips() {
     // to a scan without losing either key.
     expect_exit(
         "hash-family",
-        r#"module Main where
+        r#"
+import data/hash
+import data/hash-map
 
-  import Data.Hash
-  import Data.HashMap
-
-  eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool
-  eq-opt x y = case x of
-    None -> case y of
-      None -> True
-      Some _ -> False
-    Some p -> case y of
-      None -> False
-      Some q -> p == q
-
-  hash-agrees :: forall a. using (ha :: Hash a, ea :: Eq a) => a -> a -> Bool
-  hash-agrees x y = if x == y then hash x == hash y else True
-
-  run-nat :: Nat -> Bool
-  run-nat n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      if hash-agrees (nat-mul m 3) (nat-add m (nat-add m m)) then run-nat m else False
-
-  run-int :: Nat -> Bool
-  run-int n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      let x = nat-to-int m in
-      if hash-agrees (int-add x (int-neg 7)) (int-sub x 7) then run-int m else False
-
-  bool-char-string :: Bool
-  bool-char-string =
-    hash-agrees True (prim-eq-bool True True) &&
-    char-hashes-agree &&
-    hash-agrees empty-string (string-concat empty-string empty-string)
-
-  char-hashes-agree :: Bool
-  char-hashes-agree = case u32-to-char 65 of
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
     None -> True
-    Some c -> case u32-to-char (wrapping-add-u32 33 32) of
-      None -> True
-      Some d -> hash-agrees c d
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
 
-  round-trip :: forall k v. using (hk :: Hash k, ek :: Eq k, ev :: Eq v) => k -> v -> HashMap k v -> Bool
-  round-trip k v m = eq-opt (hash-map-lookup k (hash-map-insert k v m)) (Some v)
+hash-agrees: forall a. (ha: Hash a, ea: Eq a) => a -> a -> Bool
+hash-agrees x y = if x == y then hash x == hash y else True
 
-  insert-replaces :: forall k v. using (hk :: Hash k, ek :: Eq k, ev :: Eq v) => k -> v -> v -> Bool
-  insert-replaces k v1 v2 = eq-opt (hash-map-lookup k (hash-map-insert k v2 (hash-map-insert k v1 hash-map-empty))) (Some v2)
+run-nat: Nat -> Bool
+run-nat n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if hash-agrees (nat-mul m 3) (nat-add m (nat-add m m)) then run-nat m else False
 
-  first-pair-wins :: forall k v. using (hk :: Hash k, ek :: Eq k, ev :: Eq v) => k -> v -> v -> Bool
-  first-pair-wins k v1 v2 = eq-opt (hash-map-lookup k (hash-map-from-pairs (Cons (k, v1) (Cons (k, v2) Nil)))) (Some v1)
+run-int: Nat -> Bool
+run-int n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let x = nat-to-int m in
+    if hash-agrees (int-add x (int-neg 7)) (int-sub x 7) then run-int m else False
 
-  collision-scan :: Bool
-  collision-scan =
-    let m = hash-map-insert (8 :: Nat) 80 (hash-map-insert 0 100 hash-map-empty) in
-    eq-opt (hash-map-lookup 8 m) (Some 80) && eq-opt (hash-map-lookup 0 m) (Some 100)
+bool-char-string: Bool
+bool-char-string =
+  hash-agrees True (prim-eq-bool True True) &&
+  char-hashes-agree &&
+  hash-agrees empty-string (string-concat empty-string empty-string)
 
-  absent :: Bool
-  absent = eq-opt (hash-map-lookup (9 :: Nat) (hash-map-empty :: HashMap Nat Nat)) None
+char-hashes-agree: Bool
+char-hashes-agree = case u32-to-char 65 of
+  None -> True
+  Some c -> case u32-to-char (wrapping-add-u32 33 32) of
+    None -> True
+    Some d -> hash-agrees c d
 
-  main :: Int
-  main =
-    if run-nat 16 then
-      (if run-int 16 then
-        (if bool-char-string then
-          (if round-trip (3 :: Nat) 30 hash-map-empty then
-            (if insert-replaces (3 :: Nat) 1 2 then
-              (if first-pair-wins (3 :: Nat) 1 2 then
-                (if collision-scan then
-                  (if absent then 0 else 8)
-                else 7)
-              else 6)
-            else 5)
-          else 4)
-        else 3)
-      else 2)
-    else 1
+round-trip: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> HashMap k v -> Bool
+round-trip k v m = eq-opt (hash-map-lookup k (hash-map-insert k v m)) (Some v)
+
+insert-replaces: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> v -> Bool
+insert-replaces k v1 v2 = eq-opt (hash-map-lookup k (hash-map-insert k v2 (hash-map-insert k v1 hash-map-empty))) (Some v2)
+
+first-pair-wins: forall k v. (hk: Hash k, ek: Eq k, ev: Eq v) => k -> v -> v -> Bool
+first-pair-wins k v1 v2 = eq-opt (hash-map-lookup k (hash-map-from-pairs (Cons (k, v1) (Cons (k, v2) Nil)))) (Some v1)
+
+collision-scan: Bool
+collision-scan =
+  let m = hash-map-insert (8: Nat) 80 (hash-map-insert 0 100 hash-map-empty) in
+  eq-opt (hash-map-lookup 8 m) (Some 80) && eq-opt (hash-map-lookup 0 m) (Some 100)
+
+absent: Bool
+absent = eq-opt (hash-map-lookup (9: Nat) (hash-map-empty: HashMap Nat Nat)) None
+
+main: Int
+main =
+  if run-nat 16 then
+    (if run-int 16 then
+      (if bool-char-string then
+        (if round-trip (3: Nat) 30 hash-map-empty then
+          (if insert-replaces (3: Nat) 1 2 then
+            (if first-pair-wins (3: Nat) 1 2 then
+              (if collision-scan then
+                (if absent then 0 else 8)
+              else 7)
+            else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1
 "#,
         0,
     );
@@ -1196,48 +1192,47 @@ fn show_is_the_documented_rendering() {
     // with the concrete conversions, and a `String` renders as itself.
     expect_exit(
         "show-rendering",
-        r#"module Main where
+        r#"
+import text/show
 
-  import Text.Show
+nat-agrees: Nat -> Bool
+nat-agrees n = show n == nat-to-string n
 
-  nat-agrees :: Nat -> Bool
-  nat-agrees n = show n == nat-to-string n
+int-agrees: Int -> Bool
+int-agrees x = show x == int-to-string x
 
-  int-agrees :: Int -> Bool
-  int-agrees x = show x == int-to-string x
+char-agrees: Nat -> Bool
+char-agrees t = case u32-to-char (if t == 0 then 65 else if t == 1 then 90 else 97) of
+  None -> True
+  Some c -> show c == char-string c
 
-  char-agrees :: Nat -> Bool
-  char-agrees t = case u32-to-char (if t == 0 then 65 else if t == 1 then 90 else 97) of
-    None -> True
-    Some c -> show c == char-string c
+string-is-raw: String -> Bool
+string-is-raw s = show s == s
 
-  string-is-raw :: String -> Bool
-  string-is-raw s = show s == s
+char-string-raw: Bool
+char-string-raw = case u32-to-char 65 of
+  None -> True
+  Some c -> string-is-raw (char-string c)
 
-  char-string-raw :: Bool
-  char-string-raw = case u32-to-char 65 of
-    None -> True
-    Some c -> string-is-raw (char-string c)
+nat-sample: Nat -> Nat
+nat-sample t = if t == 0 then 0 else if t == 1 then 7 else if t == 2 then 9 else if t == 3 then 10 else if t == 4 then 42 else 12345
 
-  nat-sample :: Nat -> Nat
-  nat-sample t = if t == 0 then 0 else if t == 1 then 7 else if t == 2 then 9 else if t == 3 then 10 else if t == 4 then 42 else 12345
+int-sample: Nat -> Int
+int-sample t = if t == 0 then 0 else if t == 1 then 0 - 1 else if t == 2 then 42 else 0 - 42
 
-  int-sample :: Nat -> Int
-  int-sample t = if t == 0 then 0 else if t == 1 then 0 - 1 else if t == 2 then 42 else 0 - 42
+run: Nat -> Bool
+run n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    if nat-agrees (nat-sample (m % 6)) && int-agrees (int-sample (m % 4)) && char-agrees (m % 3) then run m
+    else False
 
-  run :: Nat -> Bool
-  run n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      if nat-agrees (nat-sample (m % 6)) && int-agrees (int-sample (m % 4)) && char-agrees (m % 3) then run m
-      else False
-
-  main :: Int
-  main =
-    if run 60 then
-      (if string-is-raw empty-string && char-string-raw then 0 else 2)
-    else 1
+main: Int
+main =
+  if run 60 then
+    (if string-is-raw empty-string && char-string-raw then 0 else 2)
+  else 1
 "#,
         0,
     );
@@ -1252,81 +1247,80 @@ fn codec_round_trips_the_d65_set() {
     // malformed column.
     expect_exit(
         "codec-round-trip",
-        r#"module Main where
+        r#"
+import text/codec
 
-  import Text.Codec
+eq-opt: forall a. (ea: Eq a) => Option a -> Option a -> Bool
+eq-opt x y = case x of
+  None -> case y of
+    None -> True
+    Some _ -> False
+  Some p -> case y of
+    None -> False
+    Some q -> p == q
 
-  eq-opt :: forall a. using (ea :: Eq a) => Option a -> Option a -> Bool
-  eq-opt x y = case x of
-    None -> case y of
-      None -> True
-      Some _ -> False
-    Some p -> case y of
-      None -> False
-      Some q -> p == q
+decode-i64: Bytes -> Option I64
+decode-i64 b = decode b
 
-  decode-i64 :: Bytes -> Option I64
-  decode-i64 b = decode b
+decode-bool: Bytes -> Option Bool
+decode-bool b = decode b
 
-  decode-bool :: Bytes -> Option Bool
-  decode-bool b = decode b
+sample: Nat -> I64
+sample t =
+  if t == 0 then 0
+  else if t == 1 then 1
+  else if t == 2 then wrapping-neg-i64 1
+  else if t == 3 then wrapping-shl-i64 1 8
+  else if t == 4 then wrapping-neg-i64 (wrapping-shl-i64 1 40)
+  else wrapping-shl-i64 1 56
 
-  sample :: Nat -> I64
-  sample t =
-    if t == 0 then 0
-    else if t == 1 then 1
-    else if t == 2 then wrapping-neg-i64 1
-    else if t == 3 then wrapping-shl-i64 1 8
-    else if t == 4 then wrapping-neg-i64 (wrapping-shl-i64 1 40)
-    else wrapping-shl-i64 1 56
+run-i64: Nat -> Bool
+run-i64 n =
+  if n == 0 then True
+  else
+    let m = n - 1 in
+    let x = sample m in
+    if eq-opt (decode-i64 (encode x)) (Some x) then run-i64 m else False
 
-  run-i64 :: Nat -> Bool
-  run-i64 n =
-    if n == 0 then True
-    else
-      let m = n - 1 in
-      let x = sample m in
-      if eq-opt (decode-i64 (encode x)) (Some x) then run-i64 m else False
+bool-round-trip: Bool
+bool-round-trip =
+  eq-opt (decode-bool (encode True)) (Some True) &&
+  eq-opt (decode-bool (encode False)) (Some False)
 
-  bool-round-trip :: Bool
-  bool-round-trip =
-    eq-opt (decode-bool (encode True)) (Some True) &&
-    eq-opt (decode-bool (encode False)) (Some False)
+-- Each encoding is bound once and its length checked before it is
+-- indexed: the length is part of the format, and it proves the reads.
+format: Bool
+format =
+  let w = encode (wrapping-shl-i64 1 56) in
+  let t = encode True in
+  let f = encode False in
+  bytes-len (encode (1: I64)) == 8 &&
+  bytes-len w == 8 &&
+  bytes-get w 7 == 1 &&
+  bytes-get w 0 == 0 &&
+  bytes-len t == 1 &&
+  bytes-get t 0 == 1 &&
+  bytes-len f == 1 &&
+  bytes-get f 0 == 0
 
-  -- Each encoding is bound once and its length checked before it is
-  -- indexed: the length is part of the format, and it proves the reads.
-  format :: Bool
-  format =
-    let w = encode (wrapping-shl-i64 1 56) in
-    let t = encode True in
-    let f = encode False in
-    bytes-len (encode (1 :: I64)) == 8 &&
-    bytes-len w == 8 &&
-    bytes-get w 7 == 1 &&
-    bytes-get w 0 == 0 &&
-    bytes-len t == 1 &&
-    bytes-get t 0 == 1 &&
-    bytes-len f == 1 &&
-    bytes-get f 0 == 0
+malformed: Bool
+malformed =
+  let b = bytes-new 1 in
+  let u = bytes-set b 0 2 in
+  eq-opt (decode-i64 (bytes-new 3)) (None: Option I64) &&
+  eq-opt (decode-i64 (bytes-new 9)) (None: Option I64) &&
+  eq-opt (decode-bool (bytes-new 2)) (None: Option Bool) &&
+  eq-opt (decode-bool b) (None: Option Bool)
 
-  malformed :: Bool
-  malformed =
-    let b = bytes-new 1 in
-    let u = bytes-set b 0 2 in
-    eq-opt (decode-i64 (bytes-new 3)) (None :: Option I64) &&
-    eq-opt (decode-i64 (bytes-new 9)) (None :: Option I64) &&
-    eq-opt (decode-bool (bytes-new 2)) (None :: Option Bool) &&
-    eq-opt (decode-bool b) (None :: Option Bool)
-
-  main :: Int
-  main =
-    if run-i64 6 then
-      (if bool-round-trip then
-        (if format then
-          (if malformed then 0 else 4)
-        else 3)
-      else 2)
-    else 1
+main: Int
+main =
+  if run-i64 6 then
+    (if bool-round-trip then
+      (if format then
+        (if malformed then 0 else 4)
+      else 3)
+    else 2)
+  else 1
 "#,
         0,
     );
@@ -1339,7 +1333,7 @@ fn bare_class_laws_keep_symbolic_indices_when_the_definition_is_erased() {
     let law = probes(&prelude_iface()).into_iter()
         .find(|p| p.name == "scalar-to-simd" && p.kind == "method")
         .expect("the public SumProofs method remains in the Prelude surface");
-    let source = format!("module Main where\n{}  main :: Int\n  main = 0\n", law.body);
+    let source = format!("{}  main: Int\n  main = 0\n", law.body);
     check_sources(&source, "erased-law-index-arguments.cinch")
         .expect("a bare checked law remains valid without runtime reification of its indices");
 }

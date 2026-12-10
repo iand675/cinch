@@ -153,29 +153,28 @@ fn utf8_readonly_kernels_compile_for_foreign_targets() {
     let kernels = [
         include_str!("../prelude/data/bytes/utf8.cinch"),
         r#"-- | Root complete public UTF-8 validation, decoding, counting, encoding and repair kernels.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Utf8
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
+import data/bool
+import data/bytes
+import data/bytes/utf8
+import data/machine
+import data/nat
+import data/option
 
-  -- | Exercise SIMD ASCII scanning, 4-byte multibyte decode, rune encoding and repair.
-  main :: Int
-  main =
-    let raw = bytes-from-u8s [97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,240,159,166,128] in
-    let ok = utf8-valid raw in
-    let count = utf8-count raw in
-    let between = utf8-count-between raw 0 20 in
-    let step = utf8-decode-at raw 16 in
-    let last = utf8-last raw in
-    let full = utf8-full-rune raw in
-    let encoded = utf8-encode-rune 129408 in
-    let repaired = utf8-repair raw encoded in
-    let width-ok = utf8-step-width step == 4 && utf8-step-width last == 4 in
-    let between-ok = case between of Some n -> n == 17; None -> False in
-    if ok && count == 17 && between-ok && width-ok && full && bytes-len repaired == 20 then 0 else 1
+-- | Exercise SIMD ASCII scanning, 4-byte multibyte decode, rune encoding and repair.
+main: Int
+main =
+  let raw = bytes-from-u8s [97,98,99,100,101,102,103,104,105,106,107,108,109,110,111,112,240,159,166,128] in
+  let ok = utf8-valid raw in
+  let count = utf8-count raw in
+  let between = utf8-count-between raw 0 20 in
+  let step = utf8-decode-at raw 16 in
+  let last = utf8-last raw in
+  let full = utf8-full-rune raw in
+  let encoded = utf8-encode-rune 129408 in
+  let repaired = utf8-repair raw encoded in
+  let width-ok = utf8-step-width step == 4 && utf8-step-width last == 4 in
+  let between-ok = case between of Some n -> n == 17; None -> False in
+  if ok && count == 17 && between-ok && width-ok && full && bytes-len repaired == 20 then 0 else 1
 "#,
     ]
     .join("\n");

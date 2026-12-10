@@ -15,27 +15,27 @@ const BASE64: &str = include_str!("../prelude/text/base64.cinch");
 /// for `Ok`), and the two decode predicates. Kept top-level so a `case`
 /// never sits in a `let` binder's right-hand side.
 const HELPERS: &str = r#"
-  list-count :: forall a. List a -> Nat
+  list-count: forall a. List a -> Nat
   list-count xs = case xs of
     Nil -> 0
     Cons _ ys -> 1 + list-count ys
 
-  bytes-equal-from :: Bytes -> Bytes -> Nat -> Bool
+  bytes-equal-from: Bytes -> Bytes -> Nat -> Bool
   bytes-equal-from a b i =
     if i >= bytes-len a then i >= bytes-len b
     else if i >= bytes-len b then False
     else if bytes-get a i == bytes-get b i then bytes-equal-from a b (i + 1)
     else False
 
-  bytes-equal :: Bytes -> Bytes -> Bool
+  bytes-equal: Bytes -> Bytes -> Bool
   bytes-equal a b = bytes-equal-from a b 0
 
   -- The bytes from `i` up to 255: every value a byte can hold, so the
   -- bound is the byte range itself.
-  bytes-upward :: Nat -> List (InRange 0 255 Nat)
+  bytes-upward: Nat -> List (InRange 0 255 Nat)
   bytes-upward i = if i < 256 then Cons i (bytes-upward (i + 1)) else Nil
 
-  err-tag :: Result Base64Error Bytes -> Nat
+  err-tag: Result Base64Error Bytes -> Nat
   err-tag r = case r of
     Ok _ -> 0
     Err e -> case e of
@@ -43,26 +43,26 @@ const HELPERS: &str = r#"
       InvalidBase64Length _ -> 2
       InvalidBase64Padding -> 3
 
-  enc-is :: List (InRange 0 255 Nat) -> String -> Bool
+  enc-is: List (InRange 0 255 Nat) -> String -> Bool
   enc-is xs expected = base64-encode (bytes-from-list xs) == expected
 
-  dec-ok :: String -> List (InRange 0 255 Nat) -> Bool
+  dec-ok: String -> List (InRange 0 255 Nat) -> Bool
   dec-ok input expected = case base64-decode input of
     Err _ -> False
     Ok bs -> bytes-equal bs (bytes-from-list expected)
 
-  url-dec-ok :: String -> List (InRange 0 255 Nat) -> Bool
+  url-dec-ok: String -> List (InRange 0 255 Nat) -> Bool
   url-dec-ok input expected = case base64-url-decode input of
     Err _ -> False
     Ok bs -> bytes-equal bs (bytes-from-list expected)
 
-  lenient-is :: String -> List (InRange 0 255 Nat) -> Bool
+  lenient-is: String -> List (InRange 0 255 Nat) -> Bool
   lenient-is input expected = bytes-equal (base64-decode-lenient input) (bytes-from-list expected)
 
-  foobar :: List (InRange 0 255 Nat)
+  foobar: List (InRange 0 255 Nat)
   foobar = Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil)))))
 
-  all-bytes :: Bytes
+  all-bytes: Bytes
   all-bytes = bytes-from-list (bytes-upward 0)
 "#;
 
@@ -70,7 +70,7 @@ const HELPERS: &str = r#"
 /// the test body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "module Main where\n\n  import Text.Base64\n  import Data.Bool\n  import Data.Bytes\n  import Data.List\n  import Data.Nat\n  import Data.Result\n",
+        "\nimport text/base64\nimport data/bool\nimport data/bytes\nimport data/list\nimport data/nat\nimport data/result\n",
     );
     src.push_str(HELPERS);
     src.push('\n');
@@ -112,7 +112,7 @@ fn expect_ok(name: &str, body: &str) {
 fn rfc4648_vectors_both_directions() {
     expect_ok(
         "rfc-vectors",
-        "  encode-ok :: Bool\n\
+        "  encode-ok: Bool\n\
          \x20 encode-ok =\n\
          \x20   enc-is Nil \"\"\n\
          \x20   && enc-is (Cons 102 Nil) \"Zg==\"\n\
@@ -121,7 +121,7 @@ fn rfc4648_vectors_both_directions() {
          \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil)))) \"Zm9vYg==\"\n\
          \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil))))) \"Zm9vYmE=\"\n\
          \x20   && enc-is (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil)))))) \"Zm9vYmFy\"\n\
-         \x20 decode-ok :: Bool\n\
+         \x20 decode-ok: Bool\n\
          \x20 decode-ok =\n\
          \x20   dec-ok \"\" Nil\n\
          \x20   && dec-ok \"Zg==\" (Cons 102 Nil)\n\
@@ -130,11 +130,12 @@ fn rfc4648_vectors_both_directions() {
          \x20   && dec-ok \"Zm9vYg==\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 Nil))))\n\
          \x20   && dec-ok \"Zm9vYmE=\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 Nil)))))\n\
          \x20   && dec-ok \"Zm9vYmFy\" (Cons 102 (Cons 111 (Cons 111 (Cons 98 (Cons 97 (Cons 114 Nil))))))\n\
-         \x20 main :: Int\n\
+         \x20 main: Int\n\
          \x20 main =\n\
          \x20   let c1 = if encode-ok then 0 else 1 in\n\
          \x20   let c2 = if decode-ok then 0 else 2 in\n\
-         \x20   c1 + c2\n",
+         \x20   c1 + c2\n\
+         ",
     );
 }
 
@@ -147,7 +148,7 @@ fn rfc4648_vectors_both_directions() {
 fn urlsafe_alphabet() {
     expect_ok(
         "urlsafe",
-        "  urlsafe-ok :: Bool\n\
+        "  urlsafe-ok: Bool\n\
          \x20 urlsafe-ok =\n\
          \x20   base64-encode (bytes-from-list (Cons 251 (Cons 240 Nil))) == \"+/A=\"\n\
          \x20   && base64-encode (bytes-from-list (Cons 255 (Cons 255 (Cons 255 Nil)))) == \"////\"\n\
@@ -157,8 +158,9 @@ fn urlsafe_alphabet() {
          \x20   && url-dec-ok \"____\" (Cons 255 (Cons 255 (Cons 255 Nil)))\n\
          \x20   && url-dec-ok \"+/A=\" (Cons 251 (Cons 240 Nil))\n\
          \x20   && err-tag (base64-url-decode \"Zm9v\") == 0\n\
-         \x20 main :: Int\n\
-         \x20 main = if urlsafe-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if urlsafe-ok then 0 else 1\n\
+         ",
     );
 }
 
@@ -168,12 +170,13 @@ fn urlsafe_alphabet() {
 fn round_trip_all_byte_values() {
     expect_ok(
         "round-trip",
-        "  round-trip-ok :: Bool\n\
+        "  round-trip-ok: Bool\n\
          \x20 round-trip-ok = case base64-decode (base64-encode all-bytes) of\n\
          \x20   Err _ -> False\n\
          \x20   Ok bs -> bytes-equal bs all-bytes\n\
-         \x20 main :: Int\n\
-         \x20 main = if round-trip-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if round-trip-ok then 0 else 1\n\
+         ",
     );
 }
 
@@ -184,7 +187,7 @@ fn round_trip_all_byte_values() {
 fn invalid_character_is_refused() {
     expect_ok(
         "invalid-character",
-        "  bad-char-ok :: Bool\n\
+        "  bad-char-ok: Bool\n\
          \x20 bad-char-ok =\n\
          \x20   err-tag (base64-decode \"A!BC\") == 1\n\
          \x20   && err-tag (base64-decode \"AB!D\") == 1\n\
@@ -193,8 +196,9 @@ fn invalid_character_is_refused() {
          \x20   && err-tag (base64-decode \"A_BC\") == 1\n\
          \x20   && err-tag (base64-decode \"AA\\nD\") == 1\n\
          \x20   && err-tag (base64-decode \"Zm9v\") == 0\n\
-         \x20 main :: Int\n\
-         \x20 main = if bad-char-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if bad-char-ok then 0 else 1\n\
+         ",
     );
 }
 
@@ -205,7 +209,7 @@ fn invalid_character_is_refused() {
 fn invalid_length_is_refused() {
     expect_ok(
         "invalid-length",
-        "  bad-len-ok :: Bool\n\
+        "  bad-len-ok: Bool\n\
          \x20 bad-len-ok =\n\
          \x20   err-tag (base64-decode \"A\") == 2\n\
          \x20   && err-tag (base64-decode \"AA\") == 2\n\
@@ -214,8 +218,9 @@ fn invalid_length_is_refused() {
          \x20   && err-tag (base64-decode \"AAAAAAA\") == 2\n\
          \x20   && err-tag (base64-decode \"Zg===\") == 2\n\
          \x20   && err-tag (base64-decode \"Zm9v\") == 0\n\
-         \x20 main :: Int\n\
-         \x20 main = if bad-len-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if bad-len-ok then 0 else 1\n\
+         ",
     );
 }
 
@@ -226,7 +231,7 @@ fn invalid_length_is_refused() {
 fn invalid_padding_is_refused() {
     expect_ok(
         "invalid-padding",
-        "  bad-pad-ok :: Bool\n\
+        "  bad-pad-ok: Bool\n\
          \x20 bad-pad-ok =\n\
          \x20   err-tag (base64-decode \"=AAA\") == 3\n\
          \x20   && err-tag (base64-decode \"AA=A\") == 3\n\
@@ -236,8 +241,9 @@ fn invalid_padding_is_refused() {
          \x20   && err-tag (base64-decode \"AA==AA==\") == 3\n\
          \x20   && err-tag (base64-decode \"AAB=\") == 0\n\
          \x20   && err-tag (base64-decode \"AB==\") == 0\n\
-         \x20 main :: Int\n\
-         \x20 main = if bad-pad-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if bad-pad-ok then 0 else 1\n\
+         ",
     );
 }
 
@@ -248,7 +254,7 @@ fn invalid_padding_is_refused() {
 fn lenient_decode_ignores_whitespace_and_junk() {
     expect_ok(
         "lenient",
-        "  lenient-ok :: Bool\n\
+        "  lenient-ok: Bool\n\
          \x20 lenient-ok =\n\
          \x20   lenient-is \"Zm9vYmFy\" foobar\n\
          \x20   && lenient-is \"Zm9v\\nYmFy\\n\" foobar\n\
@@ -256,7 +262,8 @@ fn lenient_decode_ignores_whitespace_and_junk() {
          \x20   && lenient-is \"!!Zm9vYmFy??\" foobar\n\
          \x20   && lenient-is \"Zm8=\\n\" (Cons 102 (Cons 111 Nil))\n\
          \x20   && bytes-equal (base64-decode-lenient \"\") (bytes-new 0)\n\
-         \x20 main :: Int\n\
-         \x20 main = if lenient-ok then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if lenient-ok then 0 else 1\n\
+         ",
     );
 }

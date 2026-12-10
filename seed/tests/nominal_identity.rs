@@ -21,20 +21,20 @@ fn checked_quotation_cannot_change_its_nominal_owner() {
 #[test]
 fn ordinary_functions_cannot_unify_same_spelled_types_from_different_modules() {
     refuses(
-        r#"module A where
-  data Token where
-    AToken :: Token
-  keep :: Token -> Token
+        r#"module A
+  data Token
+    | AToken: Token
+  keep: Token -> Token
   keep x = x
-module B where
-  data Token where
-    BToken :: Token
-module Main where
+module B
+  data Token
+    | BToken: Token
+module main
   import A (keep)
   import B
-  wrong :: B.Token
+  wrong: b/Token
   wrong = keep BToken
-  main :: Int
+  main: Int
   main = 0
 "#,
     );
@@ -42,17 +42,17 @@ module Main where
 
 #[test]
 fn a_macro_private_type_keeps_its_identity_when_the_caller_declares_the_same_name() {
-    let source = r#"module A where
+    let source = r#"module A
   export value
-  data Token where
-    AToken :: Int -> Token
-  macro value :: Syntax -> Code Int
-  macro value ignored = [| let x :: Token; x = AToken 42 in case x of { AToken n -> n } |]
-module Main where
+  data Token
+    | AToken: Int -> Token
+  macro value: Syntax -> Code Int
+  macro value ignored = [| let x: Token; x = AToken 42 in case x of { AToken n -> n } |]
+module main
   import stage A
-  data Token where
-    CallerToken :: Bool -> Token
-  main :: Int
+  data Token
+    | CallerToken: Bool -> Token
+  main: Int
   main = value!(())
 "#;
     assert_eq!(
@@ -63,18 +63,18 @@ module Main where
 
 #[test]
 fn type_aliases_and_reexports_preserve_the_defining_nominal_owner() {
-    let source = r#"module A where
-  data Token where
-    AToken :: Int -> Token
-module Facade where
+    let source = r#"module A
+  data Token
+    | AToken: Int -> Token
+module Facade
   import A (Token as Public, AToken as Make)
   export Public, Make
-module Main where
+module main
   import Facade as F
-  read :: F.Public -> Int
-  read (F.Make n) = n
-  main :: Int
-  main = read (F.Make 42)
+  read: F/Public -> Int
+  read (F/Make n) = n
+  main: Int
+  main = read (F/Make 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -84,24 +84,26 @@ module Main where
 
 #[test]
 fn same_named_records_keep_their_field_types_and_representations() {
-    let source = r#"module A where
-  record Token where
-    n :: Int
-  make :: Int -> Token
+    let source = r#"module A
+  data Token = {
+    n: Int,
+  }
+  make: Int -> Token
   make n = Token { n = n }
-  read :: Token -> Int
+  read: Token -> Int
   read token = token.n
-module B where
-  record Token where
-    n :: Bool
-  make :: Bool -> Token
+module B
+  data Token = {
+    n: Bool,
+  }
+  make: Bool -> Token
   make n = Token { n = n }
-  read :: Token -> Bool
+  read: Token -> Bool
   read token = token.n
-module Main where
+module main
   import A (make as makeA, read as readA)
   import B (make as makeB, read as readB)
-  main :: Int
+  main: Int
   main = if readA (makeA 42) == 42 && readB (makeB True) then 0 else 1
 "#;
     assert_eq!(
@@ -113,9 +115,9 @@ module Main where
 #[test]
 fn imported_interfaces_record_the_actual_type_owner() {
     let dir = common::project("nominal_owner", &[
-        ("A.cinch", "module A where\n  data Token where\n    AToken :: Token\n  make :: Token\n  make = AToken\n"),
-        ("B.cinch", "module B where\n  data Token where\n    BToken :: Token\n"),
-        ("Main.cinch", "module Main where\n  import A (make)\n  import B\n  main :: Int\n  main = 0\n"),
+        ("A.cinch", "data Token\n  | AToken: Token\nmake: Token\nmake = AToken\n"),
+        ("B.cinch", "data Token\n  | BToken: Token\n"),
+        ("Main.cinch", "import A (make)\nimport B\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").unwrap();
     let iface = common::project_interface(&dir, "Main.cinch", "A");
@@ -126,7 +128,7 @@ fn imported_interfaces_record_the_actual_type_owner() {
         .find(|v| v.name == "make")
         .unwrap();
     assert!(make.scheme.contains("A.Token"), "{}", make.scheme);
-    std::fs::write(dir.join("Main.cinch"), "module Main where\n  import A (make)\n  import B\n  wrong :: B.Token\n  wrong = make\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), "import A (make)\nimport B\nwrong: b/Token\nwrong = make\nmain: Int\nmain = 0\n").unwrap();
     let error = common::check(&dir, "Main.cinch").unwrap_err();
     assert!(
         error.contains("A.Token") && error.contains("B.Token"),
@@ -140,9 +142,9 @@ fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
     let functor = format!(
         r#"{}
   export Functor, map, (<$>), Functor_Function, keepToken
-  data Token where
-    LToken :: Token
-  keepToken :: Token -> Int
+  data Token
+    | LToken: Token
+  keepToken: Token -> Int
   keepToken LToken = 42
 "#,
         include_str!("../prelude/category/functor.cinch")
@@ -150,16 +152,16 @@ fn familiar_module_names_cannot_grant_new_types_intrinsic_identity() {
     let applicative = format!(
         r#"{}
   export Applicative, pure, (<*>), lift-a2, Applicative_Function, void, when, unless, ap, replicate-m, makeToken
-  data Token where
-    OToken :: Token
-  makeToken :: Token
+  data Token
+    | OToken: Token
+  makeToken: Token
   makeToken = OToken
 "#,
         include_str!("../prelude/category/applicative.cinch")
     );
     let dir = common::project("base_module_nominals", &[
         ("Functor.cinch", &functor), ("Applicative.cinch", &applicative),
-        ("Main.cinch", "module Main where\n  import Category.Functor (keepToken)\n  import Category.Applicative (makeToken)\n  main :: Int\n  main = keepToken makeToken\n"),
+        ("Main.cinch", "import category/functor (keepToken)\nimport category/applicative (makeToken)\nmain: Int\nmain = keepToken makeToken\n"),
     ]);
     let error = common::check(&dir, "Main.cinch").unwrap_err();
     assert!(

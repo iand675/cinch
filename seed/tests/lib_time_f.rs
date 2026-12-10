@@ -201,31 +201,30 @@ fn a_failed_check_is_named_by_its_bit() {
     expect_exit(
         "bit-names-the-failed-check",
         r#"
-module Main where
-  import Data.Option
-  import Data.Result
-  import Relation.Eq
-  import Data.Time.Timestamp
-  import Data.Time.Zone
-  import Data.Time.Zoned
-  import Data.Time.Span
-  import Data.Time.Zoned.Arithmetic
+import data/option
+import data/result
+import relation/eq
+import data/time/timestamp
+import data/time/zone
+import data/time/zoned
+import data/time/span
+import data/time/zoned/arithmetic
 
-  check-a :: Int
-  check-a = 0
+check-a: Int
+check-a = 0
 
-  check-b :: Int
-  check-b = 0
+check-b: Int
+check-b = 0
 
-  check-c :: Int
-  check-c =
-    let x = zoned-from-timestamp zone-utc timestamp-epoch in
-    case zoned-add-span (span-of-hours 1) x of
-      Err _ -> 0
-      Ok y -> if zoned-timestamp y == timestamp-epoch then 0 else 4
+check-c: Int
+check-c =
+  let x = zoned-from-timestamp zone-utc timestamp-epoch in
+  case zoned-add-span (span-of-hours 1) x of
+    Err _ -> 0
+    Ok y -> if zoned-timestamp y == timestamp-epoch then 0 else 4
 
-  main :: Int
-  main = check-a + check-b + check-c
+main: Int
+main = check-a + check-b + check-c
 "#,
         4,
     );

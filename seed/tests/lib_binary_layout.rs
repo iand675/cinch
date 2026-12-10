@@ -71,7 +71,7 @@ fn run(checks: Vec<String>, contracts: bool, optimized: bool) {
     }
     let mut names = Vec::new();
     for (index, batch) in checks.chunks(96).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent runtime fixture batch {index}.\n  checks{index} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Bool\n  checks{index} unit = all [\n"));
+        source.push_str(&format!("\n  -- | Observe independent runtime fixture batch {index}.\n  checks{index}: forall r. [IO r] Bool\n  checks{index} unit = all [\n"));
         source.push_str(
             &batch
                 .iter()
@@ -82,7 +82,7 @@ fn run(checks: Vec<String>, contracts: bool, optimized: bool) {
         source.push_str("\n    ]\n");
         names.push(format!("checks{index} ()"));
     }
-    source.push_str(&format!("\n  -- | Observe the complete public fixture result.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in if {} then 0 else 1\n", names.join(" && ")));
+    source.push_str(&format!("\n  -- | Observe the complete public fixture result.\n  main: [IO r] Int\n  main = if {} then 0 else 1\n", names.join(" && ")));
     let input = directory.path().join("Main.cinch");
     std::fs::write(&input, source).unwrap();
     let exe = directory.path().join("consumer");
@@ -318,35 +318,34 @@ fn binary_layout_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         include_str!("../prelude/data/complex.cinch"),
         include_str!("../prelude/text/binary/layout.cinch"),
         r#"-- | Root complete packed integer-array, scalar, endian and float binary layouts in portable objects.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Result
-  import Text.Binary.Layout
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/result
+import text/binary/layout
 
-  -- | Exercise scalar reads/writes, float bitcasts, native endianness and 4-lane SIMD arrays.
-  main :: Int
-  main =
-    let buf = bytes-new 16 in
-    let w32 = binary-put-u32 BinaryNativeEndian buf 0 0x12345678 in
-    let r16 = binary-read-u16 BinaryBigEndian buf 0 in
-    let r64 = binary-read-u64 BinaryLittleEndian buf 0 in
-    let f64-val = binary-f64-from-bits 0x3FF0000000000000 in
-    let f32-val = binary-f32-from-bits 0x3F800000 in
-    let enc-f64 = binary-encode binary-f64 BinaryBigEndian f64-val in
-    let enc-arr32 = binary-encode (binary-array 4 binary-u32) BinaryBigEndian [1, 2, 3, 4] in
-    let dec-arr32 = binary-decode (binary-array 4 binary-u32) BinaryNativeEndian buf in
-    let ok-w = case w32 of { Ok _ -> True; Err _ -> False } in
-    let ok16 = case r16 of { Ok v -> ne-u16 v 0; Err _ -> False } in
-    let ok64 = case r64 of { Ok v -> ne-u64 v 0; Err _ -> False } in
-    let ok-f = eq-u64 (binary-f64-bits f64-val) 0x3FF0000000000000 && eq-u32 (binary-f32-bits f32-val) 0x3F800000 in
-    let ok-enc = case enc-f64 of { Ok b -> bytes-len b == 8; Err _ -> False } in
-    let ok-arr = case enc-arr32 of { Ok b -> bytes-len b == 16; Err _ -> False } in
-    let ok-dec = case dec-arr32 of { Ok pair -> (case pair of { (xs, n) -> n == 16 }); Err _ -> False } in
-    if ok-w && ok16 && ok64 && ok-f && ok-enc && ok-arr && ok-dec then 0 else 1
+-- | Exercise scalar reads/writes, float bitcasts, native endianness and 4-lane SIMD arrays.
+main: Int
+main =
+  let buf = bytes-new 16 in
+  let w32 = binary-put-u32 BinaryNativeEndian buf 0 0x12345678 in
+  let r16 = binary-read-u16 BinaryBigEndian buf 0 in
+  let r64 = binary-read-u64 BinaryLittleEndian buf 0 in
+  let f64-val = binary-f64-from-bits 0x3FF0000000000000 in
+  let f32-val = binary-f32-from-bits 0x3F800000 in
+  let enc-f64 = binary-encode binary-f64 BinaryBigEndian f64-val in
+  let enc-arr32 = binary-encode (binary-array 4 binary-u32) BinaryBigEndian [1, 2, 3, 4] in
+  let dec-arr32 = binary-decode (binary-array 4 binary-u32) BinaryNativeEndian buf in
+  let ok-w = case w32 of { Ok _ -> True; Err _ -> False } in
+  let ok16 = case r16 of { Ok v -> ne-u16 v 0; Err _ -> False } in
+  let ok64 = case r64 of { Ok v -> ne-u64 v 0; Err _ -> False } in
+  let ok-f = eq-u64 (binary-f64-bits f64-val) 0x3FF0000000000000 && eq-u32 (binary-f32-bits f32-val) 0x3F800000 in
+  let ok-enc = case enc-f64 of { Ok b -> bytes-len b == 8; Err _ -> False } in
+  let ok-arr = case enc-arr32 of { Ok b -> bytes-len b == 16; Err _ -> False } in
+  let ok-dec = case dec-arr32 of { Ok pair -> (case pair of { (xs, n) -> n == 16 }); Err _ -> False } in
+  if ok-w && ok16 && ok64 && ok-f && ok-enc && ok-arr && ok-dec then 0 else 1
 "#,
     ]
     .join("\n");

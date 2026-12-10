@@ -131,13 +131,13 @@ fn the_family_still_checks_with_the_manifest_order() {
     // facade re-exports no class home, and an imported name is not
     // re-exported by the importing module, so `<>` needs
     // Algebra.Semigroup and `mempty` needs Algebra.Monoid.
-    let src = "module Main where\n\
-               \x20 import Algebra.Semigroup\n\
-               \x20 import Algebra.Monoid\n\
+    let src = "import algebra/semigroup\n\
+               import algebra/monoid\n\
                \n\
-               \x20 main :: Int\n\
-               \x20 main = case mempty <> (mempty :: Sum) of\n\
-               \x20   Sum n -> nat-to-int n\n";
+               main: Int\n\
+               main = case mempty <> (mempty: Sum) of\n\
+               \x20 Sum n -> nat-to-int n\n\
+               ";
     match check_sources(src, "<manifest-order>") {
         Ok(_) => {}
         Err(e) => panic!("the manifest-ordered family must still check: {e}"),
@@ -429,18 +429,16 @@ fn stdlib_modules_import_directly_without_copying_source_files() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
     let entry = dir.join("Main.cinch");
-    let src = "\
-module Main where
-  import Data.Rational (Rational, from-int, numerator)
-  import Text.Json (parse-json)
-
-  sample :: Rational
-  sample = from-int 42
-
-  main :: Int
-  main =
-    let parsed = parse-json \"<test>\" (string-to-bytes \"1\")
-    in numerator sample - 42
+    let src = "import data/rational (Rational, from-int, numerator)\n\
+import text/json (parse-json)\n\
+\n\
+sample: Rational\n\
+sample = from-int 42\n\
+\n\
+main: Int\n\
+main =\n\
+\x20 let parsed = parse-json \"<test>\" (string-to-bytes \"1\")\n\
+\x20 in numerator sample - 42\n\
 ";
     std::fs::write(&entry, src).expect("write Main.cinch");
     let result = cinch::driver::driver_opts(
@@ -469,13 +467,13 @@ fn emit_ir_per_module_emits_and_assembles_separate_module_objects() {
     std::fs::create_dir_all(&dir).expect("create temp dir");
     std::fs::write(
         dir.join("Helper.cinch"),
-        "module Helper where\n  export sum-to\n  sum-to :: Int -> Int\n  sum-to n = if n <= 0 then 0 else n + sum-to (n - 1)\n",
+        "export sum-to\nsum-to: Int -> Int\nsum-to n = if n <= 0 then 0 else n + sum-to (n - 1)\n",
     )
     .expect("write Helper.cinch");
     let entry = dir.join("Main.cinch");
     std::fs::write(
         &entry,
-        "module Main where\n  import Helper\n  main :: Int\n  main = sum-to 9\n",
+        "import Helper\nmain: Int\nmain = sum-to 9\n",
     )
     .expect("write Main.cinch");
     let ir_dir = dir.join("ir-modules");

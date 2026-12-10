@@ -174,7 +174,7 @@ fn rust_json_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public JSON value scanning and float conversion paths for foreign targets.\nmodule Main where\n  import Text.Json.Value\n  import Data.Bytes\n  import Data.Machine\n  import Data.Nat\n  import Data.Result\n\n  -- | Exercise public 16-byte SIMD classification and hex-float rounding paths across targets.\n  main :: Int\n  main =\n    let input = bytes-new 32 in\n    let quoted = json-quote-bytes input True in\n    let parsed = json-number-float64-result (json-number-from-bytes input) in\n    case json-compact quoted of\n      Ok out -> if bytes-len out > 0 && is-finite-f64 (json-numeric-value parsed) then 0 else 1\n      Err err -> 1\n",
+            "-- | Reachable public JSON value scanning and float conversion paths for foreign targets.\nimport text/json/value\nimport data/bytes\nimport data/machine\nimport data/nat\nimport data/result\n\n-- | Exercise public 16-byte SIMD classification and hex-float rounding paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let quoted = json-quote-bytes input True in\n  let parsed = json-number-float64-result (json-number-from-bytes input) in\n  case json-compact quoted of\n    Ok out -> if bytes-len out > 0 && is-finite-f64 (json-numeric-value parsed) then 0 else 1\n    Err err -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");

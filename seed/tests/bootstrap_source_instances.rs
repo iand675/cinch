@@ -32,22 +32,21 @@ fn quote(value: &str) -> String {
 fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() {
     use cinch::interface::Iface;
     let producer = common::project("source_instance_classes", &[
-        ("A.cinch", r#"module A where
-  export Echo, echo, PairOps, z-first, a-last, Mapper, make-one, Tick, tick, Value, value
-  signature Echo a where
-    echo :: a -> a
-  signature PairOps a where
-    z-first :: a -> a
-    a-last :: forall b. using (extra :: Echo b) => b -> a -> a
-  signature Mapper (f :: Type -> Type) where
-    make-one :: forall a. a -> f a
-  signature Tick a where
-    tick :: (n :: Nat) -> a -> a
-  signature Value a where
-    value :: a
+        ("A.cinch", r#"export Echo, echo, PairOps, z-first, a-last, Mapper, make-one, Tick, tick, Value, value
+signature Echo a
+  echo: a -> a
+signature PairOps a
+  z-first: a -> a
+  a-last: forall b. (extra: Echo b) => b -> a -> a
+signature Mapper (f: Type -> Type)
+  make-one: forall a. a -> f a
+signature Tick a
+  tick: (n: Nat) -> a -> a
+signature Value a
+  value: a
 "#),
-        ("Facade.cinch", "module Facade where\n  import A (Echo, echo, PairOps as Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value)\n  export Echo, echo, Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = 0\n"),
+        ("Facade.cinch", "import A (Echo, echo, PairOps as Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value)\nexport Echo, echo, Pair, z-first, a-last, Mapper, make-one, Tick, tick, Value, value\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
     ]);
     common::check_library_fixture_native(&producer, "Main.cinch").expect("produce actual defining class contracts");
     let dir = common::project("source_instance_consumer", &[
@@ -72,40 +71,40 @@ fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() 
     rows.sort(); std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     let exe = common::build(&dir, "Main.cinch", "source-instances").expect("build actual Cinch source dictionary elaborator");
     for (name, body, wanted) in [
-        ("imported class without source instance", "probe :: using (given :: Echo Int) => Int -> Int\n  probe x = echo x", 0),
-        ("renamed imported class with method context", "probe :: using (pair :: Pair Int, extra :: Echo Bool) => Bool -> Int -> Int\n  probe b x = a-last b (z-first x)", 0),
-        ("inferred higher kind imported class", "probe :: forall f. using (given :: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
-        ("inferred constructor only from dictionary", "probe :: forall f. using (given :: Mapper f) => Int -> Int\n  probe x = x", 0),
-        ("inferred binary constructor", "signature PairCtor (f :: Type -> Type -> Type) where\n    pair :: forall a b. a -> b -> f a b\n  probe :: forall f. using (given :: PairCtor f) => Int -> Bool -> f Int Bool\n  probe x y = pair x y", 0),
-        ("explicit proper kind is authoritative", "probe :: forall (f :: Type). using (given :: Mapper f) => Int -> f Int\n  probe x = make-one x", 4),
-        ("inconsistent inferred constructor arity", "probe :: forall f. f Int -> f Int Bool -> f Int\n  probe x y = x", 4),
-        ("dictionary kind contradicts application", "probe :: forall f. using (given :: Mapper f) => f Int Bool -> f Int Bool\n  probe x = x", 4),
-        ("higher kind imported class without instance", "probe :: forall (f :: Type -> Type). using (given :: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
-        ("monomorphic dictionary and method call", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n  answer :: Int\n  answer = echo 1", 0),
-        ("nested preconditions retain an instance", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n  keep :: using (True) => Int -> Int\n  keep n = n\n  answer :: Int\n  answer = keep (keep (echo (keep (keep 42))))", 0),
-        ("nested preconditions reject a missing instance", "keep :: using (True) => Int -> Int\n  keep n = n\n  answer :: Int\n  answer = keep (keep (echo (keep (keep 42))))", 4),
-        ("machine carrier specialization", "implicit instance EchoI64 :: Echo I64 where\n    echo x = x\n  answer :: I64\n  answer = echo (-1 :: I64)", 0),
-        ("plain instance explicit value", "instance Explicit :: Echo Int where\n    echo x = x\n  answer :: Int\n  answer = with (chosen = Explicit) in echo 1", 0),
-        ("ordinary value cannot supply a dictionary", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n  answer :: Int\n  answer = with (chosen = 1) in echo 1", 4),
-        ("plain instance excluded from search", "instance Explicit :: Echo Int where\n    echo x = x\n  answer :: Int\n  answer = echo 1", 4),
+        ("imported class without source instance", "probe: (given: Echo Int) => Int -> Int\n  probe x = echo x", 0),
+        ("renamed imported class with method context", "probe: (pair: Pair Int, extra: Echo Bool) => Bool -> Int -> Int\n  probe b x = a-last b (z-first x)", 0),
+        ("inferred higher kind imported class", "probe: forall f. (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
+        ("inferred constructor only from dictionary", "probe: forall f. (given: Mapper f) => Int -> Int\n  probe x = x", 0),
+        ("inferred binary constructor", "signature PairCtor (f: Type -> Type -> Type)\n    pair: forall a b. a -> b -> f a b\n  probe: forall f. (given: PairCtor f) => Int -> Bool -> f Int Bool\n  probe x y = pair x y", 0),
+        ("explicit proper kind is authoritative", "probe: forall (f: Type). (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 4),
+        ("inconsistent inferred constructor arity", "probe: forall f. f Int -> f Int Bool -> f Int\n  probe x y = x", 4),
+        ("dictionary kind contradicts application", "probe: forall f. (given: Mapper f) => f Int Bool -> f Int Bool\n  probe x = x", 4),
+        ("higher kind imported class without instance", "probe: forall (f: Type -> Type). (given: Mapper f) => Int -> f Int\n  probe x = make-one x", 0),
+        ("monomorphic dictionary and method call", "instance EchoInt: Echo Int\n    echo x = x\n  answer: Int\n  answer = echo 1", 0),
+        ("nested preconditions retain an instance", "instance EchoInt: Echo Int\n    echo x = x\n  keep: (True) => Int -> Int\n  keep n = n\n  answer: Int\n  answer = keep (keep (echo (keep (keep 42))))", 0),
+        ("nested preconditions reject a missing instance", "keep: (True) => Int -> Int\n  keep n = n\n  answer: Int\n  answer = keep (keep (echo (keep (keep 42))))", 4),
+        ("machine carrier specialization", "instance EchoI64: Echo I64\n    echo x = x\n  answer: I64\n  answer = echo (-1: I64)", 0),
+        ("plain instance explicit value", "named instance Explicit: Echo Int\n    echo x = x\n  answer: Int\n  answer = with (chosen = Explicit) in echo 1", 0),
+        ("ordinary value cannot supply a dictionary", "instance EchoInt: Echo Int\n    echo x = x\n  answer: Int\n  answer = with (chosen = 1) in echo 1", 4),
+        ("plain instance excluded from search", "named instance Explicit: Echo Int\n    echo x = x\n  answer: Int\n  answer = echo 1", 4),
         ("slots follow declaration order", "implicit instance PairInt :: Pair Int where\n    a-last ignored x = x\n    z-first x = x", 0),
-        ("method local quantifier and context", "implicit instance PairInt :: Pair Int where\n    z-first x = x\n    a-last ignored x = x\n  use :: using (given :: Echo Bool) => Bool -> Int\n  use b = a-last b 1", 0),
-        ("method annotation alpha rename", "implicit instance PairInt :: Pair Int where\n    z-first x = x\n    a-last :: forall t. using (extra :: Echo t) => t -> Int -> Int\n    a-last ignored x = x", 0),
-        ("higher kind class parameter", "implicit instance ListMaker :: Mapper List where\n    make-one x = Cons x Nil\n  answer :: List Int\n  answer = make-one 1", 0),
-        ("factory context captured by field", "implicit instance EchoList a :: using (element :: Echo a) => Echo (List a) where\n    echo xs = case xs of\n      Nil -> Nil\n      Cons x rest -> Cons (echo x) rest", 0),
-        ("generic factory selected with context", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n  implicit instance EchoList a :: using (element :: Echo a) => Echo (List a) where\n    echo xs = xs\n  answer :: List Int\n  answer = echo (Cons 1 Nil)", 0),
-        ("dependent method argument", "implicit instance TickInt :: Tick Int where\n    tick n x = x\n  answer :: Int\n  answer = tick 1 7", 0),
-        ("value method", "implicit instance ValueInt :: Value Int where\n    value = 7\n  answer :: Int\n  answer = value", 0),
+        ("method local quantifier and context", "instance PairInt: Pair Int\n    z-first x = x\n    a-last ignored x = x\n  use: (given: Echo Bool) => Bool -> Int\n  use b = a-last b 1", 0),
+        ("method annotation alpha rename", "instance PairInt: Pair Int\n    z-first x = x\n    a-last: forall t. (extra: Echo t) => t -> Int -> Int\n    a-last ignored x = x", 0),
+        ("higher kind class parameter", "instance ListMaker: Mapper List\n    make-one x = Cons x Nil\n  answer: List Int\n  answer = make-one 1", 0),
+        ("factory context captured by field", "instance EchoList a: (element: Echo a) => Echo (List a)\n    echo xs = case xs of\n      Nil -> Nil\n      Cons x rest -> Cons (echo x) rest", 0),
+        ("generic factory selected with context", "instance EchoInt: Echo Int\n    echo x = x\n  instance EchoList a: (element: Echo a) => Echo (List a)\n    echo xs = xs\n  answer: List Int\n  answer = echo (Cons 1 Nil)", 0),
+        ("dependent method argument", "instance TickInt: Tick Int\n    tick n x = x\n  answer: Int\n  answer = tick 1 7", 0),
+        ("value method", "instance ValueInt: Value Int\n    value = 7\n  answer: Int\n  answer = value", 0),
         ("missing method", "implicit instance PairInt :: Pair Int where\n    z-first x = x", 4),
         ("extra method", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n    extra x = x", 4),
         ("wrong method body", "implicit instance EchoInt :: Echo Int where\n    echo x = True", 4),
         ("wrong generic method body", "implicit instance EchoList a :: Echo (List a) where\n    echo xs = Cons True Nil", 4),
-        ("wrong annotation", "implicit instance EchoInt :: Echo Int where\n    echo :: Bool -> Bool\n    echo x = x", 4),
+        ("wrong annotation", "instance EchoInt: Echo Int\n    echo: Bool -> Bool\n    echo x = x", 4),
         ("overlapping implicit instances", "implicit instance First :: Echo Int where\n    echo x = x\n  implicit instance Second :: Echo Int where\n    echo x = x", 4),
         ("nonclass target", "implicit instance Bad :: Int where\n    echo x = x", 4),
         ("dictionary cannot also be defined", "implicit instance EchoInt :: Echo Int where\n    echo x = x\n  EchoInt = 0", 4),
     ] {
-        let source = format!("module Main where\n  import Facade\n  import Data.Core (List, Cons, Nil)\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("import Facade\nimport data/core (List, Cons, Nil)\n{body}\nmain: Int\nmain = 0\n");
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "source-instance-report.txt");
@@ -115,7 +114,7 @@ fn source_instances_build_checked_dictionaries_from_defining_class_interfaces() 
         }
         println!("source dictionary case passed: {name}");
     }
-    let actual_json = "module Text.Json where\n  import Text.Codec (JsonCodec)\n  import Data.Json (Json)\n  import Data.Result (Ok)\n  implicit instance JsonCodec_Json :: JsonCodec Json where\n    encode-json j = j\n    decode-json j = Ok j\nmodule Main where\n  main :: Int\n  main = 0\n";
+    let actual_json = "module text/json\n  import text/codec (JsonCodec)\n  import data/json (Json)\n  import data/result (Ok)\n  instance JsonCodec_Json: JsonCodec Json\n    encode-json j = j\n    decode-json j = Ok j\nmodule main\n  main: Int\n  main = 0\n";
     std::fs::write(dir.join("source.cinch"), actual_json).unwrap();
     let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
     assert_eq!(result.status.code(), Some(0), "actual Text.Json source instance; project {}\n{}\n{}", dir.display(), common::read_output(&dir, "source-instance-report.txt"), String::from_utf8_lossy(&result.stderr));
@@ -136,16 +135,16 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     ]);
     std::fs::write(dir.join("interfaces.json"), "{\"schema\":1,\"interfaces\":[]}").unwrap();
     let exe = common::build(&dir, "Main.cinch", "class-default-checker").expect("build actual Cinch class-default checker/writer");
-    let owner = "module Defaults where\n  export Describe, size, twice\n  helper :: Int -> Int\n  helper n = n + n\n  signature Describe a where\n    size :: a -> Int\n    twice :: a -> Int\n    twice x = helper (size x)\n";
-    let inherited = "module Main where\n  import Defaults\n  implicit instance DescribeInt :: Describe Int where\n    size x = x\n  answer :: Int\n  answer = twice 21\n  main :: Int\n  main = 0\n";
+    let owner = "export Describe, size, twice\nhelper: Int -> Int\nhelper n = n + n\nsignature Describe a\n  size: a -> Int\n  twice: a -> Int\n  twice x = helper (size x)\n";
+    let inherited = "import defaults\ninstance DescribeInt: Describe Int\n  size x = x\nanswer: Int\nanswer = twice 21\nmain: Int\nmain = 0\n";
     let overridden = inherited.replace("    size x = x\n", "    size x = x\n    twice x = 7\n");
-    let unused = "module Main where\n  import Defaults\n  main :: Int\n  main = 0\n";
+    let unused = "import defaults\nmain: Int\nmain = 0\n";
     let mut default_id = None;
     for (name, source, wanted) in [
         ("inherited default", format!("{owner}{inherited}"), 0),
         ("explicit override", format!("{owner}{overridden}"), 0),
         ("unused valid default", format!("{owner}{unused}"), 0),
-        ("owner private helper wins over caller helper", format!("{owner}{}", inherited.replace("  answer ::", "  helper :: Bool -> Bool\n  helper x = x\n  answer ::")), 0),
+        ("owner private helper wins over caller helper", format!("{owner}{}", inherited.replace("  answer:", "  helper: Bool -> Bool\n  helper x = x\n  answer:")), 0),
         ("changed default", format!("{}{inherited}", owner.replace("helper (size x)", "helper (size x) + 0")), 0),
         ("comment and span changes preserve default", format!("\n-- shifted source\n{}{inherited}", owner.replace("    twice x =", "    -- default implementation\n    twice x =")), 0),
         ("unused bad default", format!("{}{unused}", owner.replace("helper (size x)", "helper x")), 4),
@@ -154,10 +153,10 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
         ("missing nondefault method", format!("{owner}{}", inherited.replace("    size x = x\n", "    twice x = 7\n")), 4),
         ("bad override", format!("{owner}{}", overridden.replace("    twice x = 7", "    twice x = True")), 4),
         ("default helper stays private", format!("{owner}{}", inherited.replace("  answer = twice 21", "  answer = helper 21")), 4),
-        ("class parameter annotation in inherited default", "module Defaults where\n  signature Identity a where\n    seed :: a -> a\n    identity :: a -> a\n    identity x = (x :: a)\nmodule Main where\n  import Defaults\n  implicit instance IdentityInt :: Identity Int where\n    seed x = x\n  main :: Int\n  main = identity 42\n".into(), 0),
-        ("method local parameter annotation in inherited default", "module Defaults where\n  signature Pick a where\n    seed :: a -> a\n    pick :: forall b. b -> a -> b\n    pick x ignored = (x :: b)\nmodule Main where\n  import Defaults\n  implicit instance PickInt :: Pick Int where\n    seed x = x\n  main :: Int\n  main = pick 42 0\n".into(), 0),
-        ("term and type names stay separate in inherited annotations", "module Defaults where\n  signature Identity a where\n    seed :: a -> a\n    identity :: a -> a\n    identity a = (a :: a)\nmodule Main where\n  import Defaults\n  implicit instance IdentityInt :: Identity Int where\n    seed x = x\n  main :: Int\n  main = identity 42\n".into(), 0),
-        ("nullary default field", "module Defaults where\n  signature Value a where\n    value :: a\n    duplicate :: a\n    duplicate = value\nmodule Main where\n  import Defaults\n  implicit instance ValueInt :: Value Int where\n    value = 7\n  main :: Int\n  main = duplicate\n".into(), 0),
+        ("class parameter annotation in inherited default", "module defaults\n  signature Identity a\n    seed: a -> a\n    identity: a -> a\n    identity x = (x: a)\nmodule main\n  import defaults\n  instance IdentityInt: Identity Int\n    seed x = x\n  main: Int\n  main = identity 42\n".into(), 0),
+        ("method local parameter annotation in inherited default", "module defaults\n  signature Pick a\n    seed: a -> a\n    pick: forall b. b -> a -> b\n    pick x ignored = (x: b)\nmodule main\n  import defaults\n  instance PickInt: Pick Int\n    seed x = x\n  main: Int\n  main = pick 42 0\n".into(), 0),
+        ("term and type names stay separate in inherited annotations", "module defaults\n  signature Identity a\n    seed: a -> a\n    identity: a -> a\n    identity a = (a: a)\nmodule main\n  import defaults\n  instance IdentityInt: Identity Int\n    seed x = x\n  main: Int\n  main = identity 42\n".into(), 0),
+        ("nullary default field", "module defaults\n  signature Value a\n    value: a\n    duplicate: a\n    duplicate = value\nmodule main\n  import defaults\n  instance ValueInt: Value Int\n    value = 7\n  main: Int\n  main = duplicate\n".into(), 0),
     ] {
         let native = cinch::driver::check_sources_ifaces(&source, "class-default-oracle.cinch");
         assert_eq!(native.is_ok(), wanted == 0, "Native oracle {name}: {native:?}\n{source}");
@@ -193,8 +192,8 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
         println!("source class default case passed: {name}");
     }
 
-    let producer = "module Restore where\n  export Restore, seed, restored\n  signature Restore a where\n    seed :: a -> a\n    restored :: a -> a\n    restored x = seed x\n";
-    let consumer = "module Main where\n  import Restore (Restore, restored)\n  implicit instance RestoreInt :: Restore Int where\n    seed x = x\n  main :: Int\n  main = restored 42\n";
+    let producer = "export Restore, seed, restored\nsignature Restore a\n  seed: a -> a\n  restored: a -> a\n  restored x = seed x\n";
+    let consumer = "import Restore (Restore, restored)\ninstance RestoreInt: Restore Int\n  seed x = x\nmain: Int\nmain = restored 42\n";
     let run = |source: &str| {
         std::fs::write(dir.join("source.cinch"), source).unwrap();
         std::process::Command::new(&exe).current_dir(&dir).output().unwrap()
@@ -221,7 +220,7 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     write_manifest(&[&restore]);
     assert_eq!(run(consumer).status.code(), Some(0), "inherit from the interface alone: {}", common::read_output(&dir, "class-default-report.txt"));
 
-    let native_source = format!("{producer}\nmodule Main where\n  import Restore\n  main :: Int\n  main = 0\n");
+    let native_source = format!("{producer}\n  import Restore\n  main: Int\n  main = 0\n");
     let native = cinch::driver::check_sources_ifaces(&native_source, "native-default-owner.cinch").unwrap().1;
     cinch::interface::verify_chain(&native).expect("Native owner and prelude dependency chain");
     let native_restore = native.iter().find(|iface| iface.module == "Restore").unwrap();
@@ -252,14 +251,14 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     std::fs::write(&interface, fingerprint_only).unwrap();
     assert_eq!(run(consumer).status.code(), Some(90), "the Cinch loader must reject the same malformed contract");
 
-    let packet_owner = "module Packets where\n  data Packet a where\n    Wrap :: a -> Packet a\nmodule PacketOps where\n  import Packets\n  signature Collect a where\n    collect :: a -> a\n    unpacked :: Packet a -> a\n    unpacked (Wrap x) = collect x\n";
+    let packet_owner = "module Packets\n  data Packet a\n    | Wrap: a -> Packet a\nmodule PacketOps\n  import Packets\n  signature Collect a\n    collect: a -> a\n    unpacked: Packet a -> a\n    unpacked (Wrap x) = collect x\n";
     write_manifest(&[]);
     assert_eq!(run(packet_owner).status.code(), Some(0), "produce the default and nominal contracts: {}", common::read_output(&dir, "class-default-report.txt"));
     let dependencies: Vec<_> = common::read_output(&dir, "class-default-interfaces.jsonl")
         .lines().map(|line| Iface::from_json(line).unwrap()).collect();
     cinch::interface::verify_chain(&dependencies).expect("checked owner and nominal dependency");
     write_manifest(&dependencies.iter().collect::<Vec<_>>());
-    let packet_consumer = "module Main where\n  import PacketOps (Collect)\n  implicit instance CollectInt :: Collect Int where\n    collect x = x\n  main :: Int\n  main = 0\n";
+    let packet_consumer = "import PacketOps (Collect)\ninstance CollectInt: Collect Int\n  collect x = x\nmain: Int\nmain = 0\n";
     assert_eq!(run(packet_consumer).status.code(), Some(0), "retain the inherited nominal contract: {}", common::read_output(&dir, "class-default-report.txt"));
     let generated = common::read_output(&dir, "class-default-interfaces.jsonl");
     let main = generated.lines().map(|line| Iface::from_json(line).unwrap())
@@ -271,27 +270,25 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     chain.push(main);
     cinch::interface::verify_chain(&chain).expect("direct checked dependency identities");
 
-    let law_owner = r#"module LawOwner where
-  export Reverse, reverse-value
-  signature Reverse a where
-    reverse-value :: a -> a
-    private-reverse :: a -> a
-    law involution :: (x :: a) -> Eq (reverse-value (reverse-value x)) x
-    law private-involution :: (x :: a) -> Eq (private-reverse (private-reverse x)) x
+    let law_owner = r#"export Reverse, reverse-value
+signature Reverse a
+  reverse-value: a -> a
+  private-reverse: a -> a
+  law involution: (x: a) -> Eq (reverse-value (reverse-value x)) x
+  law private-involution: (x: a) -> Eq (private-reverse (private-reverse x)) x
 "#;
-    let law_client = r#"module Main where
-  import LawOwner (Reverse, reverse-value)
-  implicit instance ReverseBool :: Reverse Bool where
-    reverse-value x = if x then False else True
-    private-reverse x = if x then False else True
-  main :: Int
-  main = 0
+    let law_client = r#"import LawOwner (Reverse, reverse-value)
+instance ReverseBool: Reverse Bool
+  reverse-value x = if x then False else True
+  private-reverse x = if x then False else True
+main: Int
+main = 0
 "#;
     write_manifest(&[]);
     assert_eq!(run(law_owner).status.code(), Some(0), "{}", common::read_output(&dir, "class-default-report.txt"));
     let cinch_owner = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
         .map(|line| Iface::from_json(line).unwrap()).find(|iface| iface.module == "LawOwner").unwrap();
-    let law_source = format!("{law_owner}\nmodule Main where\n  import LawOwner\n  main :: Int\n  main = 0\n");
+    let law_source = format!("{law_owner}\n  import LawOwner\n  main: Int\n  main = 0\n");
     let rust_interfaces = cinch::driver::check_sources_ifaces(&law_source, "law-owner.cinch").unwrap().1;
     cinch::interface::verify_chain(&rust_interfaces).unwrap();
     let rust_owner = rust_interfaces.iter().find(|iface| iface.module == "LawOwner").unwrap();
@@ -321,26 +318,25 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     }
 
     write_manifest(&[]);
-    let finite_fields = r#"module FiniteFields where
-  data Ticket where
-    Ticket :: Nat -> Ticket
-  signature Join a where
-    join :: a -> a -> a
-    law assoc :: (x :: a) -> (y :: a) -> (z :: a) -> Eq (join (join x y) z) (join x (join y z))
-  signature Empty a where
-    empty-value :: a
-    law left-unit :: (x :: a) -> Eq (join empty-value x) x
-  implicit instance JoinTicket :: Join Ticket where
-    join x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
-  implicit instance EmptyTicket :: Empty Ticket where
-    empty-value = Ticket 0
-  data Box a where
-    Box :: a -> Box a
-  signature Prefer a where
-    prefer :: a -> a -> a
-    law left-choice :: (x :: a) -> (y :: a) -> Eq (prefer x y) x
-  implicit instance PreferBox a :: Prefer (Box a) where
-    prefer x y = x
+    let finite_fields = r#"data Ticket
+  | Ticket: Nat -> Ticket
+signature Join a
+  join: a -> a -> a
+  law assoc: (x: a) -> (y: a) -> (z: a) -> Eq (join (join x y) z) (join x (join y z))
+signature Empty a
+  empty-value: a
+  law left-unit: (x: a) -> Eq (join empty-value x) x
+instance JoinTicket: Join Ticket
+  join x y = case x of Ticket a -> case y of Ticket b -> Ticket (a + b)
+instance EmptyTicket: Empty Ticket
+  empty-value = Ticket 0
+data Box a
+  | Box: a -> Box a
+signature Prefer a
+  prefer: a -> a -> a
+  law left-choice: (x: a) -> (y: a) -> Eq (prefer x y) x
+instance PreferBox a: Prefer (Box a)
+  prefer x y = x
 "#;
     let report = || common::read_output(&dir, "class-default-report.txt");
     assert_eq!(run(finite_fields).status.code(), Some(0), "{}", report());
@@ -359,24 +355,23 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
         assert!(common::read_output(&dir, "class-default-interfaces.jsonl").is_empty());
     }
 
-    let unsampled = r#"module Unsampled where
-  signature Need a where
-    support :: a -> a
-  signature Keep a where
-    keep-value :: a -> a
-    law identity :: (x :: a) -> Eq (keep-value x) x
-  data Endo a where
-    Endo :: (a -> a) -> Endo a
-  implicit instance KeepEndo a :: Keep (Endo a) where
-    keep-value x = x
-  implicit instance KeepPair a b :: Keep (a, b) where
-    keep-value x = x
-  data Holder a where
-    Holder :: a -> Holder a
-  implicit instance KeepHolder a :: using (needed :: Need a) => Keep (Holder a) where
-    keep-value x = x
-  main :: Int
-  main = 0
+    let unsampled = r#"signature Need a
+  support: a -> a
+signature Keep a
+  keep-value: a -> a
+  law identity: (x: a) -> Eq (keep-value x) x
+data Endo a
+  | Endo: (a -> a) -> Endo a
+instance KeepEndo a: Keep (Endo a)
+  keep-value x = x
+instance KeepPair a b: Keep (a, b)
+  keep-value x = x
+data Holder a
+  | Holder: a -> Holder a
+instance KeepHolder a: (needed: Need a) => Keep (Holder a)
+  keep-value x = x
+main: Int
+main = 0
 "#;
     assert_eq!(run(unsampled).status.code(), Some(0), "{}", report());
     let checked = common::read_output(&dir, "class-default-interfaces.jsonl").lines()
@@ -390,12 +385,11 @@ fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_cont
     assert!(checked.laws.iter().any(|row| row.status == "not checked (the instance's dictionaries do not resolve)"));
     assert!(checked.laws.iter().any(|row| row.status == "not checked (no samples for the law binder `x :: Unsampled.Endo a`)"));
 
-    let recursive_law = r#"module RecursiveLaw where
-  signature Repeat a where
-    repeat-value :: a -> a
-    law identity :: (x :: a) -> Eq (repeat-value x) x
-  implicit instance RepeatBool :: Repeat Bool where
-    repeat-value x = repeat-value (repeat-value x)
+    let recursive_law = r#"signature Repeat a
+  repeat-value: a -> a
+  law identity: (x: a) -> Eq (repeat-value x) x
+instance RepeatBool: Repeat Bool
+  repeat-value x = repeat-value (repeat-value x)
 "#;
     assert_eq!(run(recursive_law).status.code(), Some(0), "{}", report());
     let checked = common::read_output(&dir, "class-default-interfaces.jsonl").lines()

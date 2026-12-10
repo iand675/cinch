@@ -20,29 +20,27 @@ use std::time::{Duration, Instant};
 const EXIT_EXHAUSTED: i32 = 73;
 
 const LIST_1000: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  build :: Int -> List Int -> List Int
-  build n acc = case n == 0 of
-    True -> acc
-    False -> build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = case n == 0 of
+  True -> acc
+  False -> build (n - 1) (Cons n acc)
 
-  main :: Unit -> Int
-  main u = case length (build 1000 Nil) == 1000 of
-    True -> 0
-    False -> 1
+main: Unit -> Int
+main u = case length (build 1000 Nil) == 1000 of
+  True -> 0
+  False -> 1
 "#;
 
 const UNBOUNDED: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  grow :: Int -> List Int -> Int
-  grow n acc = grow (n + 1) (Cons n acc)
+grow: Int -> List Int -> Int
+grow n acc = grow (n + 1) (Cons n acc)
 
-  main :: Unit -> Int
-  main u = grow 0 Nil
+main: Unit -> Int
+main u = grow 0 Nil
 "#;
 
 fn built(tag: &str, src: &str) -> (std::path::PathBuf, std::path::PathBuf) {
@@ -113,27 +111,26 @@ fn stats_line_counts_list_cells_only_when_asked() {
 fn cons_program(n: usize) -> String {
     format!(
         r#"
-module Main where
-  import Data.List
+import data/list
 
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.wrappingSubI64" sub64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
 
-  build :: I64 -> List I64 -> List I64
-  build n acc = case eq64 n 0 of
-    True -> acc
-    False -> build (sub64 n 1) (Cons n acc)
+build: I64 -> List I64 -> List I64
+build n acc = case eq64 n 0 of
+  True -> acc
+  False -> build (sub64 n 1) (Cons n acc)
 
-  count :: List I64 -> I64 -> I64
-  count xs k = case xs of
-    Nil -> k
-    Cons h t -> count t (add64 k 1)
+count: List I64 -> I64 -> I64
+count xs k = case xs of
+  Nil -> k
+  Cons h t -> count t (add64 k 1)
 
-  main :: Unit -> Int
-  main u = case eq64 (count (build {n} Nil) 0) {n} of
-    True -> 0
-    False -> 1
+main: Unit -> Int
+main u = case eq64 (count (build {n} Nil) 0) {n} of
+  True -> 0
+  False -> 1
 "#
     )
 }
@@ -185,25 +182,24 @@ fn escaped_program(n: usize) -> String {
     ctors.push_str("    C299 :: Big -> Big\n");
     format!(
         r#"
-module Main where
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
-  foreign import ccall "cinch.prim.wrappingSubI64" sub64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
+  foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
+  foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+  foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
 
-  data Big where
+  data Big
 {ctors}
-  build :: I64 -> Big -> Big
+  build: I64 -> Big -> Big
   build n acc = case eq64 n 0 of
     True -> acc
     False -> build (sub64 n 1) (C299 acc)
 
-  count :: Big -> I64 -> I64
+  count: Big -> I64 -> I64
   count b k = case b of
     C299 t -> count t (add64 k 1)
     C0 -> k
     _ -> sub64 0 1
 
-  rank :: Big -> I64
+  rank: Big -> I64
   rank b = case b of
     C0 -> 0
     C254 -> 254
@@ -211,7 +207,7 @@ module Main where
     C298 -> 298
     _ -> 99
 
-  main :: Unit -> Int
+  main: Unit -> Int
   main u = case eq64 (count (build {n} C0) 0) {n} of
     True -> case eq64 (add64 (add64 (rank C254) (rank C255)) (add64 (rank C298) (rank (C299 C1)))) 906 of
       True -> 0
@@ -242,17 +238,16 @@ fn escaped_constructors_match_and_carry_one_descriptor_word() {
 #[test]
 fn interned_symbols_are_counted_immortal_once_per_name() {
     const SYMS: &str = r#"
-module Main where
-  import Data.Sym
+import data/sym
 
-  main :: Unit -> Int
-  main u = case intern "alpha" == intern "alpha" of
-    True -> case intern "beta" == intern "alpha" of
-      True -> 2
-      False -> case intern "beta" == intern "beta" of
-        True -> 0
-        False -> 3
-    False -> 1
+main: Unit -> Int
+main u = case intern "alpha" == intern "alpha" of
+  True -> case intern "beta" == intern "alpha" of
+    True -> 2
+    False -> case intern "beta" == intern "beta" of
+      True -> 0
+      False -> 3
+  False -> 1
 "#;
     let (dir, exe) = built("hdr_syms", SYMS);
     let line = stats_of(&exe);
@@ -284,23 +279,22 @@ fn unbounded_allocation_hits_the_named_cap() {
 /// Builds and drops a 1000-cell list 4000 times: about 32 KiB live at a
 /// time, over 100 MiB allocated over the run.
 const CHURN: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  build :: Int -> List Int -> List Int
-  build n acc = case n == 0 of
-    True -> acc
-    False -> build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = case n == 0 of
+  True -> acc
+  False -> build (n - 1) (Cons n acc)
 
-  churn :: Int -> Int
-  churn k = case k == 0 of
-    True -> 0
-    False -> case length (build 1000 Nil) == 1000 of
-      True -> churn (k - 1)
-      False -> 1
+churn: Int -> Int
+churn k = case k == 0 of
+  True -> 0
+  False -> case length (build 1000 Nil) == 1000 of
+    True -> churn (k - 1)
+    False -> 1
 
-  main :: Unit -> Int
-  main u = churn 4000
+main: Unit -> Int
+main u = churn 4000
 "#;
 
 /// The cap bounds the live heap, not the lifetime total: a program that
@@ -337,36 +331,34 @@ fn normal_program_is_quiet_under_the_guarded_cap() {
 /// control to the C probe, which calls `build` through its symbol and,
 /// as `RC_PROBE` says, keeps the result, drops it once, or drops it twice.
 const DROP_LIBRARY: &str = r#"
-module AllocationFixture where
-  import Data.List
-  export build
+import data/list
+export build
 
-  data Shape where
-    Leaf :: Shape
-    Node :: Shape -> U8 -> Nat -> Bytes -> Shape -> Shape
+data Shape
+  | Leaf: Shape
+  | Node: Shape -> U8 -> Nat -> Bytes -> Shape -> Shape
 
-  foreign import ccall "cinch.runtime.bytesNew" bytesNew :: Nat -> Bytes
-  foreign import ccall "cinch.runtime.natAdd" natAdd :: Nat -> Nat -> Nat
-  foreign import ccall "cinch.runtime.natMul" natMul :: Nat -> Nat -> Nat
+foreign import ccall "cinch.runtime.bytesNew" bytesNew: Nat -> Bytes
+foreign import ccall "cinch.runtime.natAdd" natAdd: Nat -> Nat -> Nat
+foreign import ccall "cinch.runtime.natMul" natMul: Nat -> Nat -> Nat
 
-  shapes :: Unit -> List Shape
-  shapes u =
-    Cons (Node Leaf 7 18446744073709551616 (bytesNew 16) (Node Leaf 9 3 (bytesNew 4) Leaf)) (Cons Leaf Nil)
+shapes: Unit -> List Shape
+shapes u =
+  Cons (Node Leaf 7 18446744073709551616 (bytesNew 16) (Node Leaf 9 3 (bytesNew 4) Leaf)) (Cons Leaf Nil)
 
-  adders :: Unit -> List (Nat -> Nat)
-  adders u =
-    let b = natMul 4294967296 8589934592 in
-    Cons (natAdd 36893488147419103232) (Cons (\x -> natAdd x b) Nil)
+adders: Unit -> List (Nat -> Nat)
+adders u =
+  let b = natMul 4294967296 8589934592 in
+  Cons (natAdd 36893488147419103232) (Cons (\x -> natAdd x b) Nil)
 
-  build :: Unit -> (List Shape, List (Nat -> Nat))
-  build u = (shapes u, adders u)
+build: Unit -> (List Shape, List (Nat -> Nat))
+build u = (shapes u, adders u)
 "#;
 
 const DROP_ENTRY: &str = r#"
-module Main where
-  foreign import ccall "rc_probe" rcProbe :: I64 ->{Foreign Probe, IO} I64
-  main :: Unit ->{Foreign Probe, IO} Int
-  main u = if rcProbe 0 == 0 then 0 else 1
+foreign import ccall "rc_probe" rcProbe: I64 -> [Foreign Probe, IO] I64
+main: [Foreign Probe, IO] Int
+main = if rcProbe 0 == 0 then 0 else 1
 "#;
 
 const DROP_PROBE: &str = r#"

@@ -104,14 +104,13 @@ fn prim_atomic_mem_contract_audit_and_tcb_allowlist_pass() {
     std::fs::write(
         tmp.join("Main.cinch"),
         r#"
-module Main where
-  import Prim.Atomic
+import prim/atomic
 
-  main :: Unit ->{MVar} Int
-  main _ =
-    let _ = atomic-fence-seqcst () in
-    let _ = cpu-pause () in
-    0
+main: [MVar] Int
+main =
+  let _ = atomic-fence-seqcst () in
+  let _ = cpu-pause () in
+  0
 "#,
     )
     .expect("write Main.cinch");
@@ -185,127 +184,126 @@ module Main where
 #[test]
 fn prim_atomic_dma_scalar_ops_fences_raw_access_and_u64_wrappers() {
     let src = r#"
-module Main where
-  import Prim.Atomic
-  import Data.Wide
+import prim/atomic
+import data/wide
 
-  foreign import ccall "cinch_engine_dma_alloc" dmaAlloc :: I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_dma_free" dmaFree :: I64 -> I64 ->{IO} I64
+foreign import ccall "cinch_engine_dma_alloc" dmaAlloc: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_dma_free" dmaFree: I64 -> I64 -> [IO] I64
 
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let page = dmaAlloc 4096 4096 in
-    if page == 0 then 1
+main: [IO, MVar] Int
+main =
+  let page = dmaAlloc 4096 4096 in
+  if page == 0 then 1
+  else
+    -- Prefetch and pause hints on live DMA page
+    let _ = prefetch-write page in
+    let _ = prefetch-read page in
+    let _ = cpu-pause () in
+
+    -- 1. Relaxed / acquire-release / seq_cst I64 store & load
+    let _ = atomic-store-relaxed-i64 page 17 in
+    let v1 = atomic-load-relaxed-i64 page in
+    if v1 /= 17 then 2
     else
-      -- Prefetch and pause hints on live DMA page
-      let _ = prefetch-write page in
-      let _ = prefetch-read page in
-      let _ = cpu-pause () in
-
-      -- 1. Relaxed / acquire-release / seq_cst I64 store & load
-      let _ = atomic-store-relaxed-i64 page 17 in
-      let v1 = atomic-load-relaxed-i64 page in
-      if v1 /= 17 then 2
+      let _ = atomic-store-release-i64 page 42 in
+      let v2 = atomic-load-acquire-i64 page in
+      if v2 /= 42 then 3
       else
-        let _ = atomic-store-release-i64 page 42 in
-        let v2 = atomic-load-acquire-i64 page in
-        if v2 /= 42 then 3
+        let _ = atomic-store-seqcst-i64 page -99 in
+        let v3 = atomic-load-seqcst-i64 page in
+        if v3 /= -99 then 4
         else
-          let _ = atomic-store-seqcst-i64 page -99 in
-          let v3 = atomic-load-seqcst-i64 page in
-          if v3 /= -99 then 4
+          -- 2. CAS acq_rel and seq_cst (failure and success)
+          let casFail1 = atomic-cas-acqrel-i64 page 0 123 in
+          if casFail1 then 5
+          else if atomic-load-acquire-i64 page /= -99 then 6
           else
-            -- 2. CAS acq_rel and seq_cst (failure and success)
-            let casFail1 = atomic-cas-acqrel-i64 page 0 123 in
-            if casFail1 then 5
-            else if atomic-load-acquire-i64 page /= -99 then 6
+            let casOk1 = atomic-cas-acqrel-i64 page -99 1000 in
+            if not casOk1 then 7
+            else if atomic-load-acquire-i64 page /= 1000 then 8
             else
-              let casOk1 = atomic-cas-acqrel-i64 page -99 1000 in
-              if not casOk1 then 7
-              else if atomic-load-acquire-i64 page /= 1000 then 8
+              let casFail2 = atomic-cas-seqcst-i64 page 999 2000 in
+              if casFail2 then 9
               else
-                let casFail2 = atomic-cas-seqcst-i64 page 999 2000 in
-                if casFail2 then 9
+                let casOk2 = atomic-cas-seqcst-i64 page 1000 2000 in
+                if not casOk2 then 10
+                else if atomic-load-seqcst-i64 page /= 2000 then 11
                 else
-                  let casOk2 = atomic-cas-seqcst-i64 page 1000 2000 in
-                  if not casOk2 then 10
-                  else if atomic-load-seqcst-i64 page /= 2000 then 11
+                  -- 3. Fetch-add (acq_rel & relaxed) and swap (acq_rel)
+                  let old1 = atomic-fetch-add-acqrel-i64 page 345 in
+                  if old1 /= 2000 then 12
+                  else if atomic-load-acquire-i64 page /= 2345 then 13
                   else
-                    -- 3. Fetch-add (acq_rel & relaxed) and swap (acq_rel)
-                    let old1 = atomic-fetch-add-acqrel-i64 page 345 in
-                    if old1 /= 2000 then 12
-                    else if atomic-load-acquire-i64 page /= 2345 then 13
+                    let old2 = atomic-fetch-add-relaxed-i64 page -45 in
+                    if old2 /= 2345 then 14
+                    else if atomic-load-relaxed-i64 page /= 2300 then 15
                     else
-                      let old2 = atomic-fetch-add-relaxed-i64 page -45 in
-                      if old2 /= 2345 then 14
-                      else if atomic-load-relaxed-i64 page /= 2300 then 15
+                      let old3 = atomic-swap-acqrel-i64 page 7777 in
+                      if old3 /= 2300 then 16
+                      else if atomic-load-acquire-i64 page /= 7777 then 17
                       else
-                        let old3 = atomic-swap-acqrel-i64 page 7777 in
-                        if old3 /= 2300 then 16
-                        else if atomic-load-acquire-i64 page /= 7777 then 17
-                        else
-                          -- 4. Memory fences
-                          let _ = atomic-fence-release () in
-                          let _ = atomic-fence-acquire () in
-                          let _ = atomic-fence-seqcst () in
+                        -- 4. Memory fences
+                        let _ = atomic-fence-release () in
+                        let _ = atomic-fence-acquire () in
+                        let _ = atomic-fence-seqcst () in
 
-                          -- 5. Raw non-atomic loads/stores (i64, u8, u32, u64, u128)
-                          let offI64 = wrapping-add-i64 page 128 in
-                          let _ = raw-store-i64 offI64 -1234567890123 in
-                          if raw-load-i64 offI64 /= -1234567890123 then 18
+                        -- 5. Raw non-atomic loads/stores (i64, u8, u32, u64, u128)
+                        let offI64 = wrapping-add-i64 page 128 in
+                        let _ = raw-store-i64 offI64 -1234567890123 in
+                        if raw-load-i64 offI64 /= -1234567890123 then 18
+                        else
+                          let offU8 = wrapping-add-i64 page 144 in
+                          let _ = raw-store-u8 offU8 0xA5 in
+                          let _ = raw-store-u8 (wrapping-add-i64 offU8 1) 0x5A in
+                          if ne-u8 (raw-load-u8 offU8) 0xA5 then 19
+                          else if ne-u8 (raw-load-u8 (wrapping-add-i64 offU8 1)) 0x5A then 20
                           else
-                            let offU8 = wrapping-add-i64 page 144 in
-                            let _ = raw-store-u8 offU8 0xA5 in
-                            let _ = raw-store-u8 (wrapping-add-i64 offU8 1) 0x5A in
-                            if ne-u8 (raw-load-u8 offU8) 0xA5 then 19
-                            else if ne-u8 (raw-load-u8 (wrapping-add-i64 offU8 1)) 0x5A then 20
+                            let offU32 = wrapping-add-i64 page 160 in
+                            let _ = raw-store-u32 offU32 0xDEADBEEF in
+                            if ne-u32 (raw-load-u32 offU32) 0xDEADBEEF then 21
                             else
-                              let offU32 = wrapping-add-i64 page 160 in
-                              let _ = raw-store-u32 offU32 0xDEADBEEF in
-                              if ne-u32 (raw-load-u32 offU32) 0xDEADBEEF then 21
+                              let offU64 = wrapping-add-i64 page 176 in
+                              let hiU64 = 18446744073709551600 in
+                              let _ = raw-store-u64 offU64 hiU64 in
+                              if ne-u64 (raw-load-u64 offU64) hiU64 then 22
                               else
-                                let offU64 = wrapping-add-i64 page 176 in
-                                let hiU64 = 18446744073709551600 in
-                                let _ = raw-store-u64 offU64 hiU64 in
-                                if ne-u64 (raw-load-u64 offU64) hiU64 then 22
+                                let offU128 = wrapping-add-i64 page 192 in
+                                let wideVal = simd-u64x2-pack 0x0123456789ABCDEF 0xFEDCBA9876543210 in
+                                let _ = raw-store-u128 offU128 wideVal in
+                                let wideGot = raw-load-u128 offU128 in
+                                if ne-u128 wideGot wideVal then 23
                                 else
-                                  let offU128 = wrapping-add-i64 page 192 in
-                                  let wideVal = simd-u64x2-pack 0x0123456789ABCDEF 0xFEDCBA9876543210 in
-                                  let _ = raw-store-u128 offU128 wideVal in
-                                  let wideGot = raw-load-u128 offU128 in
-                                  if ne-u128 wideGot wideVal then 23
+                                  -- 6. U64 atomic wrappers (including values with bit 63 set)
+                                  let offAtomU64 = wrapping-add-i64 page 256 in
+                                  let baseU64 = 10000000000000000000 in
+                                  let _ = atomic-store-relaxed-u64 offAtomU64 baseU64 in
+                                  if ne-u64 (atomic-load-relaxed-u64 offAtomU64) baseU64 then 24
                                   else
-                                    -- 6. U64 atomic wrappers (including values with bit 63 set)
-                                    let offAtomU64 = wrapping-add-i64 page 256 in
-                                    let baseU64 = 10000000000000000000 in
-                                    let _ = atomic-store-relaxed-u64 offAtomU64 baseU64 in
-                                    if ne-u64 (atomic-load-relaxed-u64 offAtomU64) baseU64 then 24
+                                    let _ = atomic-store-release-u64 offAtomU64 (wrapping-add-u64 baseU64 1) in
+                                    if ne-u64 (atomic-load-acquire-u64 offAtomU64) (wrapping-add-u64 baseU64 1) then 25
                                     else
-                                      let _ = atomic-store-release-u64 offAtomU64 (wrapping-add-u64 baseU64 1) in
-                                      if ne-u64 (atomic-load-acquire-u64 offAtomU64) (wrapping-add-u64 baseU64 1) then 25
+                                      let _ = atomic-store-seqcst-u64 offAtomU64 (wrapping-add-u64 baseU64 2) in
+                                      if ne-u64 (atomic-load-seqcst-u64 offAtomU64) (wrapping-add-u64 baseU64 2) then 26
                                       else
-                                        let _ = atomic-store-seqcst-u64 offAtomU64 (wrapping-add-u64 baseU64 2) in
-                                        if ne-u64 (atomic-load-seqcst-u64 offAtomU64) (wrapping-add-u64 baseU64 2) then 26
+                                        let uCasOk = atomic-cas-acqrel-u64 offAtomU64 (wrapping-add-u64 baseU64 2) (wrapping-add-u64 baseU64 10) in
+                                        if not uCasOk then 27
                                         else
-                                          let uCasOk = atomic-cas-acqrel-u64 offAtomU64 (wrapping-add-u64 baseU64 2) (wrapping-add-u64 baseU64 10) in
-                                          if not uCasOk then 27
+                                          let uCasOk2 = atomic-cas-seqcst-u64 offAtomU64 (wrapping-add-u64 baseU64 10) (wrapping-add-u64 baseU64 20) in
+                                          if not uCasOk2 then 28
                                           else
-                                            let uCasOk2 = atomic-cas-seqcst-u64 offAtomU64 (wrapping-add-u64 baseU64 10) (wrapping-add-u64 baseU64 20) in
-                                            if not uCasOk2 then 28
+                                            let uOld1 = atomic-fetch-add-acqrel-u64 offAtomU64 5 in
+                                            if ne-u64 uOld1 (wrapping-add-u64 baseU64 20) then 29
                                             else
-                                              let uOld1 = atomic-fetch-add-acqrel-u64 offAtomU64 5 in
-                                              if ne-u64 uOld1 (wrapping-add-u64 baseU64 20) then 29
+                                              let uOld2 = atomic-fetch-add-relaxed-u64 offAtomU64 7 in
+                                              if ne-u64 uOld2 (wrapping-add-u64 baseU64 25) then 30
                                               else
-                                                let uOld2 = atomic-fetch-add-relaxed-u64 offAtomU64 7 in
-                                                if ne-u64 uOld2 (wrapping-add-u64 baseU64 25) then 30
+                                                let uOld3 = atomic-swap-acqrel-u64 offAtomU64 999 in
+                                                if ne-u64 uOld3 (wrapping-add-u64 baseU64 32) then 31
+                                                else if ne-u64 (atomic-load-acquire-u64 offAtomU64) 999 then 32
                                                 else
-                                                  let uOld3 = atomic-swap-acqrel-u64 offAtomU64 999 in
-                                                  if ne-u64 uOld3 (wrapping-add-u64 baseU64 32) then 31
-                                                  else if ne-u64 (atomic-load-acquire-u64 offAtomU64) 999 then 32
-                                                  else
-                                                    let rc = dmaFree page 4096 in
-                                                    if rc /= 0 then 33
-                                                    else 0
+                                                  let rc = dmaFree page 4096 in
+                                                  if rc /= 0 then 33
+                                                  else 0
 "#;
     run_project("dma-scalar-and-raw", src, &[], 0);
 }
@@ -382,118 +380,122 @@ int64_t atomic_get_cons_closure(void) {
     );
 
     let src = r#"
-module Main where
-  import Prim.Atomic
+import prim/atomic
 
-  foreign import ccall "cinch_engine_dma_alloc" dmaAlloc :: I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_dma_free" dmaFree :: I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_spawn_pinned" spawnPinned :: I64 -> I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_join" joinPinned :: I64 ->{IO} I64
-  foreign import ccall "atomic_get_inc_closure" getIncClosure :: Unit ->{IO} I64
-  foreign import ccall "atomic_get_prod_closure" getProdClosure :: Unit ->{IO} I64
-  foreign import ccall "atomic_get_cons_closure" getConsClosure :: Unit ->{IO} I64
+foreign import ccall "cinch_engine_dma_alloc" dmaAlloc: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_dma_free" dmaFree: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_spawn_pinned" spawnPinned: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_join" joinPinned: I64 -> [IO] I64
+foreign import ccall "atomic_get_inc_closure" getIncClosure: [IO] I64
+foreign import ccall "atomic_get_prod_closure" getProdClosure: [IO] I64
+foreign import ccall "atomic_get_cons_closure" getConsClosure: [IO] I64
 
-  -- 100k atomic fetch-add loop on shared DMA address
-  incLoop :: I64 -> I64 ->{MVar} I64
-  incLoop addr rem =
-    if rem <= 0 then 1
+-- 100k atomic fetch-add loop on shared DMA address
+incLoop: I64 -> I64 -> [MVar] I64
+incLoop addr rem =
+  if rem <= 0 then 1
+  else
+    let _ = atomic-fetch-add-acqrel-i64 addr 1 in
+    incLoop addr (wrapping-sub-i64 rem 1)
+
+workerIncCounter: I64 -> [IO, MVar] I64
+workerIncCounter page = incLoop page 100000
+
+foreign export ccall "worker_inc_counter" workerIncCounter: I64 -> [IO, MVar] I64
+
+-- Acquire/release SPSC ping-pong across 128-byte-isolated cache lines:
+--   page + 128: head (producer release -> consumer acquire)
+--   page + 256: tail (consumer release -> producer acquire)
+--   page + 384: payload slot (plain raw-store-i64 / raw-load-i64)
+#[diverges]
+waitEqual: I64 -> I64 -> [MVar] Unit
+waitEqual addr want =
+  if atomic-load-acquire-i64 addr == want then ()
+  else
+    let _ = cpu-pause () in
+    waitEqual addr want
+
+#[diverges]
+produceRounds: I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] I64
+produceRounds headAddr tailAddr slotAddr seq limit =
+  if seq > limit then seq
+  else
+    let _ = waitEqual tailAddr (wrapping-sub-i64 seq 1) in
+    let _ = raw-store-i64 slotAddr seq in
+    let _ = atomic-store-release-i64 headAddr seq in
+    produceRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit
+
+#[diverges]
+consumeRounds: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> [MVar] I64
+consumeRounds headAddr tailAddr slotAddr seq limit acc =
+  if seq > limit then acc
+  else
+    let _ = waitEqual headAddr seq in
+    let v = raw-load-i64 slotAddr in
+    let _ = atomic-store-release-i64 tailAddr seq in
+    consumeRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit (wrapping-add-i64 acc v)
+
+#[diverges]
+workerSpscProducer: I64 -> [IO, MVar] I64
+workerSpscProducer page =
+  produceRounds
+    (wrapping-add-i64 page 128)
+    (wrapping-add-i64 page 256)
+    (wrapping-add-i64 page 384)
+    1
+    10000
+
+#[diverges]
+workerSpscConsumer: I64 -> [IO, MVar] I64
+workerSpscConsumer page =
+  consumeRounds
+    (wrapping-add-i64 page 128)
+    (wrapping-add-i64 page 256)
+    (wrapping-add-i64 page 384)
+    1
+    10000
+    0
+
+foreign export ccall "worker_spsc_producer" workerSpscProducer: I64 -> [IO, MVar, Diverge] I64
+foreign export ccall "worker_spsc_consumer" workerSpscConsumer: I64 -> [IO, MVar, Diverge] I64
+
+main: [IO, MVar] Int
+main =
+  let page = dmaAlloc 4096 4096 in
+  if page == 0 then 1
+  else
+    -- Part A: 2 pinned OS workers x 100,000 atomic-fetch-add-acqrel-i64 == 200,000
+    let _ = atomic-store-release-i64 page 0 in
+    let incClo = getIncClosure () in
+    let w0 = spawnPinned 0 incClo page in
+    let w1 = spawnPinned 1 incClo page in
+    if w0 <= 0 || w1 <= 0 then 2
     else
-      let _ = atomic-fetch-add-acqrel-i64 addr 1 in
-      incLoop addr (wrapping-sub-i64 rem 1)
-
-  workerIncCounter :: I64 ->{IO, MVar} I64
-  workerIncCounter page = incLoop page 100000
-
-  foreign export ccall "worker_inc_counter" workerIncCounter :: I64 ->{IO, MVar} I64
-
-  -- Acquire/release SPSC ping-pong across 128-byte-isolated cache lines:
-  --   page + 128: head (producer release -> consumer acquire)
-  --   page + 256: tail (consumer release -> producer acquire)
-  --   page + 384: payload slot (plain raw-store-i64 / raw-load-i64)
-  waitEqual :: I64 -> I64 ->{MVar, Diverge} Unit
-  waitEqual addr want =
-    if atomic-load-acquire-i64 addr == want then ()
-    else
-      let _ = cpu-pause () in
-      waitEqual addr want
-
-  produceRounds :: I64 -> I64 -> I64 -> I64 -> I64 ->{MVar, Diverge} I64
-  produceRounds headAddr tailAddr slotAddr seq limit =
-    if seq > limit then seq
-    else
-      let _ = waitEqual tailAddr (wrapping-sub-i64 seq 1) in
-      let _ = raw-store-i64 slotAddr seq in
-      let _ = atomic-store-release-i64 headAddr seq in
-      produceRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit
-
-  consumeRounds :: I64 -> I64 -> I64 -> I64 -> I64 -> I64 ->{MVar, Diverge} I64
-  consumeRounds headAddr tailAddr slotAddr seq limit acc =
-    if seq > limit then acc
-    else
-      let _ = waitEqual headAddr seq in
-      let v = raw-load-i64 slotAddr in
-      let _ = atomic-store-release-i64 tailAddr seq in
-      consumeRounds headAddr tailAddr slotAddr (wrapping-add-i64 seq 1) limit (wrapping-add-i64 acc v)
-
-  workerSpscProducer :: I64 ->{IO, MVar, Diverge} I64
-  workerSpscProducer page =
-    produceRounds
-      (wrapping-add-i64 page 128)
-      (wrapping-add-i64 page 256)
-      (wrapping-add-i64 page 384)
-      1
-      10000
-
-  workerSpscConsumer :: I64 ->{IO, MVar, Diverge} I64
-  workerSpscConsumer page =
-    consumeRounds
-      (wrapping-add-i64 page 128)
-      (wrapping-add-i64 page 256)
-      (wrapping-add-i64 page 384)
-      1
-      10000
-      0
-
-  foreign export ccall "worker_spsc_producer" workerSpscProducer :: I64 ->{IO, MVar, Diverge} I64
-  foreign export ccall "worker_spsc_consumer" workerSpscConsumer :: I64 ->{IO, MVar, Diverge} I64
-
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let page = dmaAlloc 4096 4096 in
-    if page == 0 then 1
-    else
-      -- Part A: 2 pinned OS workers x 100,000 atomic-fetch-add-acqrel-i64 == 200,000
-      let _ = atomic-store-release-i64 page 0 in
-      let incClo = getIncClosure () in
-      let w0 = spawnPinned 0 incClo page in
-      let w1 = spawnPinned 1 incClo page in
-      if w0 <= 0 || w1 <= 0 then 2
+      let r0 = joinPinned w0 in
+      let r1 = joinPinned w1 in
+      if r0 /= 1 || r1 /= 1 then 3
       else
-        let r0 = joinPinned w0 in
-        let r1 = joinPinned w1 in
-        if r0 /= 1 || r1 /= 1 then 3
+        let total = atomic-load-acquire-i64 page in
+        if total /= 200000 then 4
         else
-          let total = atomic-load-acquire-i64 page in
-          if total /= 200000 then 4
+          -- Part B: 2 pinned OS workers acquire/release ping-pong for 10,000 rounds
+          let _ = atomic-store-release-i64 (wrapping-add-i64 page 128) 0 in
+          let _ = atomic-store-release-i64 (wrapping-add-i64 page 256) 0 in
+          let _ = raw-store-i64 (wrapping-add-i64 page 384) 0 in
+          let prodClo = getProdClosure () in
+          let consClo = getConsClosure () in
+          let wp = spawnPinned 0 prodClo page in
+          let wc = spawnPinned 1 consClo page in
+          if wp <= 0 || wc <= 0 then 5
           else
-            -- Part B: 2 pinned OS workers acquire/release ping-pong for 10,000 rounds
-            let _ = atomic-store-release-i64 (wrapping-add-i64 page 128) 0 in
-            let _ = atomic-store-release-i64 (wrapping-add-i64 page 256) 0 in
-            let _ = raw-store-i64 (wrapping-add-i64 page 384) 0 in
-            let prodClo = getProdClosure () in
-            let consClo = getConsClosure () in
-            let wp = spawnPinned 0 prodClo page in
-            let wc = spawnPinned 1 consClo page in
-            if wp <= 0 || wc <= 0 then 5
+            let rp = joinPinned wp in
+            let rc = joinPinned wc in
+            if rp /= 10001 then 6
+            else if rc /= 50005000 then 7
             else
-              let rp = joinPinned wp in
-              let rc = joinPinned wc in
-              if rp /= 10001 then 6
-              else if rc /= 50005000 then 7
-              else
-                let freed = dmaFree page 4096 in
-                if freed /= 0 then 8
-                else 0
+              let freed = dmaFree page 4096 in
+              if freed /= 0 then 8
+              else 0
 "#;
     run_project("pinned-workers", src, &[bridge], 0);
 }

@@ -8,14 +8,14 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     if let Err(e) = check_sources(&src, "<grind-omega-test>") {
         panic!("expected acceptance: {e}");
     }
 }
 
 fn refuses_any(body: &str, needles: &[&str]) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     let err = match check_sources(&src, "<grind-omega-test>") {
         Ok(_) => panic!("expected rejection containing one of {needles:?}"),
         Err(e) => e.to_string(),
@@ -29,22 +29,22 @@ fn refuses_any(body: &str, needles: &[&str]) {
 /// Recursive total helpers so symbolic calls `f x`, `g x`, `h x`, `fi x` stay
 /// opaque during normalization and genuinely exercise congruence closure.
 const HELPERS: &str = r#"
-  f :: Nat -> Nat
+  f: Nat -> Nat
   f x = case x of
     0 -> 1
     n -> f (n - 1) + 2
 
-  g :: Nat -> Nat
+  g: Nat -> Nat
   g x = case x of
     0 -> 3
     n -> g (n - 1) + 1
 
-  h :: Nat -> Nat
+  h: Nat -> Nat
   h x = case x of
     0 -> 5
     n -> h (n - 1) + 3
 
-  fi :: Int -> Int
+  fi: Int -> Int
   fi x = if x <= 0 then 1 else fi (x - 1) + 2
 "#;
 
@@ -268,12 +268,12 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     // 3. Wrapping machine integers (U64) MUST stay opaque (never linearized).
     refuses_any(
         r#"
-  import Data.Machine
+  import data/machine
 
-  need-u64-gt :: (x :: U64) -> (y :: U64) -> (h :: y > x) -> Int
+  need-u64-gt: (x: U64) -> (y: U64) -> (h: y > x) -> Int
   need-u64-gt x y h = 0
 
-  bad-u64-wrap-grind :: (x :: U64) -> Int
+  bad-u64-wrap-grind: (x: U64) -> Int
   bad-u64-wrap-grind x = let y = wrapping-add-u64 x 1 in need-u64-gt x y (by grind)
 "#,
         &["could not prove"],
@@ -283,7 +283,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     //    even when `grind` discharges the goal via Presburger GCD cuts + CC!
     refuses_any(
         r#"
-  unsafe-grind-gcd :: forall region. Mut region Nat -> Option (Fin 3)
+  unsafe-grind-gcd: forall region. Mut region Nat -> Option (Fin 3)
   unsafe-grind-gcd m = case decide (2 * copyOut m <= 5) of
     Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
     No _ -> None
@@ -293,7 +293,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
 
     refuses_any(
         r#"
-  unsafe-grind-cc-gcd :: forall region. Mut region Nat -> (a :: Nat) -> Option (Fin 3)
+  unsafe-grind-cc-gcd: forall region. Mut region Nat -> (a: Nat) -> Option (Fin 3)
   unsafe-grind-cc-gcd m a = case decide (copyOut m == a) of
     Yes eq -> case decide (2 * a <= 5) of
       Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by grind))
@@ -306,10 +306,10 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses_any(
         &format!(
             r#"{HELPERS}
-  need-eq :: (x :: Nat) -> (y :: Nat) -> (h :: f x == f y) -> Int
+  need-eq: (x: Nat) -> (y: Nat) -> (h: f x == f y) -> Int
   need-eq x y h = 0
 
-  unsafe-grind-gcd-to-cc :: forall region. Mut region Nat -> Int
+  unsafe-grind-gcd-to-cc: forall region. Mut region Nat -> Int
   unsafe-grind-gcd-to-cc m = case decide (2 * copyOut m <= 3) of
     Yes hi -> case decide (2 * copyOut m >= 2) of
       Yes lo -> let u = refSet m 9 in need-eq (copyOut m) 1 (by grind)

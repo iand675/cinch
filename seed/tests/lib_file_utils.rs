@@ -39,45 +39,44 @@ const FILE_UTILS: &str = include_str!("../prelude/effect/file-utils.cinch");
 /// embedded the test exercises the real one. The surface used is
 /// `random-hex :: using (io :: Io r) => Nat ->{IO r} String`.
 const RANDOM_STANDIN: &str = r#"
-module Effect.Random where
 
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.String
+import data/bytes
+import data/list
+import data/nat
+import data/string
 
-  export random-bytes, hex-of-bytes, random-hex
+export random-bytes, hex-of-bytes, random-hex
 
-  foreign import ccall "cinch.runtime.randomBytes" random-bytes :: Nat -> Bytes
+foreign import ccall "cinch.runtime.randomBytes" random-bytes: Nat -> Bytes
 
-  hex-chars :: List Char
-  hex-chars = Cons '0' (Cons '1' (Cons '2' (Cons '3' (Cons '4' (Cons '5' (Cons '6' (Cons '7' (Cons '8' (Cons '9' (Cons 'a' (Cons 'b' (Cons 'c' (Cons 'd' (Cons 'e' (Cons 'f' Nil)))))))))))))))
+hex-chars: List Char
+hex-chars = Cons '0' (Cons '1' (Cons '2' (Cons '3' (Cons '4' (Cons '5' (Cons '6' (Cons '7' (Cons '8' (Cons '9' (Cons 'a' (Cons 'b' (Cons 'c' (Cons 'd' (Cons 'e' (Cons 'f' Nil)))))))))))))))
 
-  nth :: Nat -> List Char -> Char
-  nth k xs = case xs of
-    Nil -> '0'
-    Cons c rest -> case k == 0 of
-      True -> c
-      False -> nth (k - 1) rest
+nth: Nat -> List Char -> Char
+nth k xs = case xs of
+  Nil -> '0'
+  Cons c rest -> case k == 0 of
+    True -> c
+    False -> nth (k - 1) rest
 
-  byte-hex :: Nat -> List Char
-  byte-hex b = Cons (nth (nat-div b 16) hex-chars) (Cons (nth (nat-rem b 16) hex-chars) Nil)
+byte-hex: Nat -> List Char
+byte-hex b = Cons (nth (nat-div b 16) hex-chars) (Cons (nth (nat-rem b 16) hex-chars) Nil)
 
-  append-chars :: List Char -> List Char -> List Char
-  append-chars a b = case a of
-    Nil -> b
-    Cons c rest -> Cons c (append-chars rest b)
+append-chars: List Char -> List Char -> List Char
+append-chars a b = case a of
+  Nil -> b
+  Cons c rest -> Cons c (append-chars rest b)
 
-  hex-list :: Bytes -> Nat -> Nat -> List Char
-  hex-list b i n = case i >= n of
-    True -> Nil
-    False -> append-chars (byte-hex (bytes-get b i)) (hex-list b (i + 1) n)
+hex-list: Bytes -> Nat -> Nat -> List Char
+hex-list b i n = case i >= n of
+  True -> Nil
+  False -> append-chars (byte-hex (bytes-get b i)) (hex-list b (i + 1) n)
 
-  hex-of-bytes :: Bytes -> String
-  hex-of-bytes b = pack (hex-list b 0 (bytes-len b))
+hex-of-bytes: Bytes -> String
+hex-of-bytes b = pack (hex-list b 0 (bytes-len b))
 
-  random-hex :: forall r. using (io :: Io r) => Nat ->{IO r} String
-  random-hex n = hex-of-bytes (random-bytes n)
+random-hex: forall r. Nat -> [IO r] String
+random-hex n = hex-of-bytes (random-bytes n)
 "#;
 
 /// The prelude `Effect.Random` source when it is present, else the
@@ -137,126 +136,124 @@ fn lit(p: &Path) -> String {
 }
 
 const TREE_MAIN: &str = r#"
-module Main where
 
-  import Data.Bytes
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.FileUtils
+import data/bytes
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
 
-  root :: Path
-  root = path-from-string __DIR__
+root: Path
+root = path-from-string __DIR__
 
-  under :: Path -> String -> Path
-  under p n = path-join p (path-from-string n)
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
 
-  same-bytes :: Bytes -> String -> Bool
-  same-bytes b s = case string-from-bytes b of
-    Some t -> t == s
-    None -> False
+same-bytes: Bytes -> String -> Bool
+same-bytes b s = case string-from-bytes b of
+  Some t -> t == s
+  None -> False
 
-  -- mkdir-p creates the whole missing chain and is idempotent on the
-  -- existing directory.
-  check-mkdir-p :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-mkdir-p u = case mkdir-p (under root "chain/a/b") of
-    Err e -> False
-    Ok _ -> case mkdir-p (under root "chain/a/b") of
-      Err e2 -> False
-      Ok _ -> case fs-metadata (under root "chain/a/b") of
-        Err e3 -> False
-        Ok m -> case file-meta-kind m of
-          FileIsDirectory -> True
-          _ -> False
+-- mkdir-p creates the whole missing chain and is idempotent on the
+-- existing directory.
+check-mkdir-p: forall r. [IO r] Bool
+check-mkdir-p = case mkdir-p (under root "chain/a/b") of
+  Err e -> False
+  Ok _ -> case mkdir-p (under root "chain/a/b") of
+    Err e2 -> False
+    Ok _ -> case fs-metadata (under root "chain/a/b") of
+      Err e3 -> False
+      Ok m -> case file-meta-kind m of
+        FileIsDirectory -> True
+        _ -> False
 
-  -- cp copies the source file's contents to the destination.
-  check-cp :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-cp u = case fs-write (under root "src.txt") (string-to-bytes "hello") of
-    Err e -> False
-    Ok _ -> case cp (under root "src.txt") (under root "copy.txt") of
-      Err e2 -> False
-      Ok _ -> case fs-read (under root "copy.txt") of
-        Err e3 -> False
-        Ok b -> same-bytes b "hello"
+-- cp copies the source file's contents to the destination.
+check-cp: forall r. [IO r] Bool
+check-cp = case fs-write (under root "src.txt") (string-to-bytes "hello") of
+  Err e -> False
+  Ok _ -> case cp (under root "src.txt") (under root "copy.txt") of
+    Err e2 -> False
+    Ok _ -> case fs-read (under root "copy.txt") of
+      Err e3 -> False
+      Ok b -> same-bytes b "hello"
 
-  -- mv moves the file (the source is gone, the destination holds its
-  -- contents).
-  check-mv :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-mv u = case fs-write (under root "msrc.txt") (string-to-bytes "move") of
-    Err e -> False
-    Ok _ -> case mv (under root "msrc.txt") (under root "mdst.txt") of
-      Err e2 -> False
-      Ok _ -> case fs-read (under root "mdst.txt") of
-        Err e3 -> False
-        Ok b -> case same-bytes b "move" of
-          False -> False
-          True -> case fs-metadata (under root "msrc.txt") of
-            Err e4 -> case e4 of
-              NotFound -> True
-              _ -> False
-            Ok m -> False
-
-  -- rm-r removes a whole subtree (directories and the file inside).
-  check-rm-r :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-rm-r u = case mkdir-p (under root "tree/x/y") of
-    Err e -> False
-    Ok _ -> case fs-write (under root "tree/x/y/f.txt") (string-to-bytes "deep") of
-      Err e2 -> False
-      Ok _ -> case rm-r (under root "tree") of
-        Err e3 -> False
-        Ok _ -> case fs-metadata (under root "tree") of
+-- mv moves the file (the source is gone, the destination holds its
+-- contents).
+check-mv: forall r. [IO r] Bool
+check-mv = case fs-write (under root "msrc.txt") (string-to-bytes "move") of
+  Err e -> False
+  Ok _ -> case mv (under root "msrc.txt") (under root "mdst.txt") of
+    Err e2 -> False
+    Ok _ -> case fs-read (under root "mdst.txt") of
+      Err e3 -> False
+      Ok b -> case same-bytes b "move" of
+        False -> False
+        True -> case fs-metadata (under root "msrc.txt") of
           Err e4 -> case e4 of
             NotFound -> True
             _ -> False
           Ok m -> False
 
-  -- rm-r on the symlink (constructed from the RUST side) removes the
-  -- link itself, never the target directory it points at.
-  check-symlink :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-symlink u = case rm-r (under root "link") of
-    Err e -> False
-    Ok _ -> case fs-metadata (under root "link") of
-      Err e2 -> case e2 of
-        NotFound -> True
-        _ -> False
-      Ok m -> False
+-- rm-r removes a whole subtree (directories and the file inside).
+check-rm-r: forall r. [IO r] Bool
+check-rm-r = case mkdir-p (under root "tree/x/y") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "tree/x/y/f.txt") (string-to-bytes "deep") of
+    Err e2 -> False
+    Ok _ -> case rm-r (under root "tree") of
+      Err e3 -> False
+      Ok _ -> case fs-metadata (under root "tree") of
+        Err e4 -> case e4 of
+          NotFound -> True
+          _ -> False
+        Ok m -> False
 
-  -- temp-file creates two distinct empty regular files under the
-  -- platform temp directory; their texts are recorded for Rust to
-  -- inspect.
-  check-temp :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-temp u = case temp-file () of
-    Err e -> False
-    Ok p1 -> case temp-file () of
-      Err e2 -> False
-      Ok p2 -> case path-to-string p1 == path-to-string p2 of
-        True -> False
-        False -> case fs-metadata p1 of
-          Err e3 -> False
-          Ok m1 -> case file-meta-kind m1 of
-            FileIsFile -> case fs-metadata p2 of
-              Err e4 -> False
-              Ok m2 -> case file-meta-kind m2 of
-                FileIsFile -> case fs-write (under root "temp-paths.txt") (string-to-bytes (string-concat (path-to-string p1) (string-concat "\n" (path-to-string p2)))) of
-                  Err e5 -> False
-                  Ok _ -> True
-                _ -> False
-            _ -> False
+-- rm-r on the symlink (constructed from the RUST side) removes the
+-- link itself, never the target directory it points at.
+check-symlink: forall r. [IO r] Bool
+check-symlink = case rm-r (under root "link") of
+  Err e -> False
+  Ok _ -> case fs-metadata (under root "link") of
+    Err e2 -> case e2 of
+      NotFound -> True
+      _ -> False
+    Ok m -> False
 
-  checks :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  checks u =
-    let c1 = if check-mkdir-p () then 0 else 1 in
-    let c2 = if check-cp () then 0 else 2 in
-    let c3 = if check-mv () then 0 else 4 in
-    let c4 = if check-rm-r () then 0 else 8 in
-    let c5 = if check-symlink () then 0 else 16 in
-    let c6 = if check-temp () then 0 else 32 in
-    c1 + c2 + c3 + c4 + c5 + c6
+-- temp-file creates two distinct empty regular files under the
+-- platform temp directory; their texts are recorded for Rust to
+-- inspect.
+check-temp: forall r. [IO r] Bool
+check-temp = case temp-file () of
+  Err e -> False
+  Ok p1 -> case temp-file () of
+    Err e2 -> False
+    Ok p2 -> case path-to-string p1 == path-to-string p2 of
+      True -> False
+      False -> case fs-metadata p1 of
+        Err e3 -> False
+        Ok m1 -> case file-meta-kind m1 of
+          FileIsFile -> case fs-metadata p2 of
+            Err e4 -> False
+            Ok m2 -> case file-meta-kind m2 of
+              FileIsFile -> case fs-write (under root "temp-paths.txt") (string-to-bytes (string-concat (path-to-string p1) (string-concat "\n" (path-to-string p2)))) of
+                Err e5 -> False
+                Ok _ -> True
+              _ -> False
+          _ -> False
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    checks ()
+checks: forall r. [IO r] Int
+checks =
+  let c1 = if check-mkdir-p () then 0 else 1 in
+  let c2 = if check-cp () then 0 else 2 in
+  let c3 = if check-mv () then 0 else 4 in
+  let c4 = if check-rm-r () then 0 else 8 in
+  let c5 = if check-symlink () then 0 else 16 in
+  let c6 = if check-temp () then 0 else 32 in
+  c1 + c2 + c3 + c4 + c5 + c6
+
+main: [IO r] Int
+main = checks
 "#;
 
 #[test]
@@ -310,79 +307,77 @@ fn file_utils_builds_a_tree_and_removes_a_subtree() {
 }
 
 const ERRORS_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.FileUtils
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
 
-  root :: Path
-  root = path-from-string __DIR__
+root: Path
+root = path-from-string __DIR__
 
-  under :: Path -> String -> Path
-  under p n = path-join p (path-from-string n)
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
 
-  check-not-found :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-not-found u = case rm (under root "no-such") of
+check-not-found: forall r. [IO r] Bool
+check-not-found = case rm (under root "no-such") of
+  Ok _ -> False
+  Err e -> case e of
+    FileUtilsNotFound -> True
+    _ -> False
+
+check-already-exists: forall r. [IO r] Bool
+check-already-exists = case fs-write (under root "blocked") (string-to-bytes "x") of
+  Err e -> False
+  Ok _ -> case mkdir-p (under root "blocked") of
     Ok _ -> False
-    Err e -> case e of
-      FileUtilsNotFound -> True
+    Err e2 -> case e2 of
+      FileUtilsAlreadyExists -> True
       _ -> False
 
-  check-already-exists :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-already-exists u = case fs-write (under root "blocked") (string-to-bytes "x") of
-    Err e -> False
-    Ok _ -> case mkdir-p (under root "blocked") of
+check-is-a-directory: forall r. [IO r] Bool
+check-is-a-directory = case mkdir-p (under root "adir") of
+  Err e -> False
+  Ok _ -> case cp (under root "adir") (under root "out.txt") of
+    Ok _ -> False
+    Err e2 -> case e2 of
+      FileUtilsIsADirectory -> True
+      _ -> False
+
+check-not-a-directory: forall r. [IO r] Bool
+check-not-a-directory = case fs-write (under root "afile") (string-to-bytes "x") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "srcerr.txt") (string-to-bytes "y") of
+    Err e2 -> False
+    Ok _ -> case cp (under root "srcerr.txt") (under root "afile/child") of
       Ok _ -> False
-      Err e2 -> case e2 of
-        FileUtilsAlreadyExists -> True
+      Err e3 -> case e3 of
+        FileUtilsNotADirectory -> True
         _ -> False
 
-  check-is-a-directory :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-is-a-directory u = case mkdir-p (under root "adir") of
-    Err e -> False
-    Ok _ -> case cp (under root "adir") (under root "out.txt") of
+check-io-error: forall r. [IO r] Bool
+check-io-error = case mkdir-p (under root "nonempty") of
+  Err e -> False
+  Ok _ -> case fs-write (under root "nonempty/inner.txt") (string-to-bytes "z") of
+    Err e2 -> False
+    Ok _ -> case rm (under root "nonempty") of
       Ok _ -> False
-      Err e2 -> case e2 of
-        FileUtilsIsADirectory -> True
+      Err e3 -> case e3 of
+        FileUtilsIoError -> True
         _ -> False
 
-  check-not-a-directory :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-not-a-directory u = case fs-write (under root "afile") (string-to-bytes "x") of
-    Err e -> False
-    Ok _ -> case fs-write (under root "srcerr.txt") (string-to-bytes "y") of
-      Err e2 -> False
-      Ok _ -> case cp (under root "srcerr.txt") (under root "afile/child") of
-        Ok _ -> False
-        Err e3 -> case e3 of
-          FileUtilsNotADirectory -> True
-          _ -> False
+checks: forall r. [IO r] Int
+checks =
+  let c1 = if check-not-found () then 0 else 1 in
+  let c2 = if check-already-exists () then 0 else 2 in
+  let c3 = if check-is-a-directory () then 0 else 4 in
+  let c4 = if check-not-a-directory () then 0 else 8 in
+  let c5 = if check-io-error () then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5
 
-  check-io-error :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-io-error u = case mkdir-p (under root "nonempty") of
-    Err e -> False
-    Ok _ -> case fs-write (under root "nonempty/inner.txt") (string-to-bytes "z") of
-      Err e2 -> False
-      Ok _ -> case rm (under root "nonempty") of
-        Ok _ -> False
-        Err e3 -> case e3 of
-          FileUtilsIoError -> True
-          _ -> False
-
-  checks :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  checks u =
-    let c1 = if check-not-found () then 0 else 1 in
-    let c2 = if check-already-exists () then 0 else 2 in
-    let c3 = if check-is-a-directory () then 0 else 4 in
-    let c4 = if check-not-a-directory () then 0 else 8 in
-    let c5 = if check-io-error () then 0 else 16 in
-    c1 + c2 + c3 + c4 + c5
-
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    checks ()
+main: [IO r] Int
+main = checks
 "#;
 
 #[test]
@@ -399,27 +394,25 @@ fn file_utils_reports_the_named_errors() {
 }
 
 const PERM_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.FileUtils
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/file-utils
 
-  root :: Path
-  root = path-from-string __DIR__
+root: Path
+root = path-from-string __DIR__
 
-  under :: Path -> String -> Path
-  under p n = path-join p (path-from-string n)
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case cp (under root "psrc.txt") (under root "ro/out.txt") of
-      Ok _ -> 2
-      Err e -> case e of
-        FileUtilsPermissionDenied -> 0
-        _ -> 1
+main: [IO r] Int
+main = case cp (under root "psrc.txt") (under root "ro/out.txt") of
+    Ok _ -> 2
+    Err e -> case e of
+      FileUtilsPermissionDenied -> 0
+      _ -> 1
 "#;
 
 /// Set a directory mode (the permission probe).
@@ -453,108 +446,104 @@ fn cp_into_an_unwritable_directory_is_permission_denied() {
 }
 
 const PATH_BASENAME_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
+import data/path
 
-  b :: String -> String
-  b s = path-basename (path-from-string s)
+b: String -> String
+b s = path-basename (path-from-string s)
 
-  d :: String -> String
-  d s = path-dirname (path-from-string s)
+d: String -> String
+d s = path-dirname (path-from-string s)
 
-  main :: Int
-  main =
-    let c1 = if b "a/b" == "b" then 0 else 1 in
-    let c2 = if b "/a/b/" == "b" then 0 else 2 in
-    let c3 = if b "/" == "/" then 0 else 4 in
-    let c4 = if d "a/b" == "a" then 0 else 8 in
-    let c5 = if d "/a" == "/" then 0 else 16 in
-    let c6 = if d "a" == "." then 0 else 32 in
-    let c7 = if d "/a/b/" == "/a" then 0 else 64 in
-    let c8 = if b "a/b/c" == "c" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+main: Int
+main =
+  let c1 = if b "a/b" == "b" then 0 else 1 in
+  let c2 = if b "/a/b/" == "b" then 0 else 2 in
+  let c3 = if b "/" == "/" then 0 else 4 in
+  let c4 = if d "a/b" == "a" then 0 else 8 in
+  let c5 = if d "/a" == "/" then 0 else 16 in
+  let c6 = if d "a" == "." then 0 else 32 in
+  let c7 = if d "/a/b/" == "/a" then 0 else 64 in
+  let c8 = if b "a/b/c" == "c" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#;
 
 const PATH_EXT_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
+import data/path
 
-  e :: String -> String
-  e s = path-extname (path-from-string s)
+e: String -> String
+e s = path-extname (path-from-string s)
 
-  st :: String -> String
-  st s = path-stem (path-from-string s)
+st: String -> String
+st s = path-stem (path-from-string s)
 
-  abs :: String -> Bool
-  abs s = path-is-absolute (path-from-string s)
+abs: String -> Bool
+abs s = path-is-absolute (path-from-string s)
 
-  main :: Int
-  main =
-    let c1 = if e "a/b.txt" == ".txt" then 0 else 1 in
-    let c2 = if e "a/.bashrc" == "" then 0 else 2 in
-    let c3 = if e "a/b.tar.gz" == ".gz" then 0 else 4 in
-    let c4 = if e "a/b" == "" then 0 else 8 in
-    let c5 = if st "a/b.tar.gz" == "b.tar" then 0 else 16 in
-    let c6 = if abs "/a" == True then 0 else 32 in
-    let c7 = if abs "a" == False then 0 else 64 in
-    let c8 = if abs "/" == True then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+main: Int
+main =
+  let c1 = if e "a/b.txt" == ".txt" then 0 else 1 in
+  let c2 = if e "a/.bashrc" == "" then 0 else 2 in
+  let c3 = if e "a/b.tar.gz" == ".gz" then 0 else 4 in
+  let c4 = if e "a/b" == "" then 0 else 8 in
+  let c5 = if st "a/b.tar.gz" == "b.tar" then 0 else 16 in
+  let c6 = if abs "/a" == True then 0 else 32 in
+  let c7 = if abs "a" == False then 0 else 64 in
+  let c8 = if abs "/" == True then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#;
 
 const PATH_NORM_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
+import data/path
 
-  n :: String -> String
-  n s = path-to-string (path-normalize (path-from-string s))
+n: String -> String
+n s = path-to-string (path-normalize (path-from-string s))
 
-  main :: Int
-  main =
-    let c1 = if n "/a/b/../c" == "/a/c" then 0 else 1 in
-    let c2 = if n "a/b/../../c" == "c" then 0 else 2 in
-    let c3 = if n "../a" == "../a" then 0 else 4 in
-    let c4 = if n "/../a" == "/a" then 0 else 8 in
-    let c5 = if n "a/./b" == "a/b" then 0 else 16 in
-    let c6 = if n "/a/b/" == "/a/b" then 0 else 32 in
-    let c7 = if n "." == "." then 0 else 64 in
-    let c8 = if n "/" == "/" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+main: Int
+main =
+  let c1 = if n "/a/b/../c" == "/a/c" then 0 else 1 in
+  let c2 = if n "a/b/../../c" == "c" then 0 else 2 in
+  let c3 = if n "../a" == "../a" then 0 else 4 in
+  let c4 = if n "/../a" == "/a" then 0 else 8 in
+  let c5 = if n "a/./b" == "a/b" then 0 else 16 in
+  let c6 = if n "/a/b/" == "/a/b" then 0 else 32 in
+  let c7 = if n "." == "." then 0 else 64 in
+  let c8 = if n "/" == "/" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#;
 
 const PATH_REL_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
+import data/path
 
-  r :: String -> String -> String
-  r t bs = path-to-string (path-relative-to (path-from-string t) (path-from-string bs))
+r: String -> String -> String
+r t bs = path-to-string (path-relative-to (path-from-string t) (path-from-string bs))
 
-  n :: String -> String
-  n s = path-to-string (path-normalize (path-from-string s))
+n: String -> String
+n s = path-to-string (path-normalize (path-from-string s))
 
-  b :: String -> String
-  b s = path-basename (path-from-string s)
+b: String -> String
+b s = path-basename (path-from-string s)
 
-  d :: String -> String
-  d s = path-dirname (path-from-string s)
+d: String -> String
+d s = path-dirname (path-from-string s)
 
-  e :: String -> String
-  e s = path-extname (path-from-string s)
+e: String -> String
+e s = path-extname (path-from-string s)
 
-  main :: Int
-  main =
-    let c1 = if r "/a/b/c" "/a/b" == "c" then 0 else 1 in
-    let c2 = if r "/a/b" "/a/b/c" == ".." then 0 else 2 in
-    let c3 = if r "/a/c" "/a/b" == "../c" then 0 else 4 in
-    let c4 = if n "a/.." == "." then 0 else 8 in
-    let c5 = if n "" == "." then 0 else 16 in
-    let c6 = if e "b." == "." then 0 else 32 in
-    let c7 = if d "/" == "/" then 0 else 64 in
-    let c8 = if b "" == "" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+main: Int
+main =
+  let c1 = if r "/a/b/c" "/a/b" == "c" then 0 else 1 in
+  let c2 = if r "/a/b" "/a/b/c" == ".." then 0 else 2 in
+  let c3 = if r "/a/c" "/a/b" == "../c" then 0 else 4 in
+  let c4 = if n "a/.." == "." then 0 else 8 in
+  let c5 = if n "" == "." then 0 else 16 in
+  let c6 = if e "b." == "." then 0 else 32 in
+  let c7 = if d "/" == "/" then 0 else 64 in
+  let c8 = if b "" == "" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#;
 
 #[test]

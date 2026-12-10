@@ -273,58 +273,56 @@ fn effect_http_injection_and_anti_smuggling() {
     );
 
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http
+import data/bool
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http
 
-  expect-invalid :: forall r. using (io :: Io r) => HttpRequest ->{IO r} Int
-  expect-invalid q = case http-request q of
-    Err HttpInvalidRequest -> 0
-    _ -> 1
+expect-invalid: forall r. HttpRequest -> [IO r] Int
+expect-invalid q = case http-request q of
+  Err HttpInvalidRequest -> 0
+  _ -> 1
 
-  expect-bad-hdr :: forall r. using (io :: Io r) => Nat ->{IO r} Int
-  expect-bad-hdr port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
-    Err HttpBadHeaderLine -> 0
-    _ -> 1
+expect-bad-hdr: forall r. Nat -> [IO r] Int
+expect-bad-hdr port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpBadHeaderLine -> 0
+  _ -> 1
 
-  expect-bad-status :: forall r. using (io :: Io r) => Nat ->{IO r} Int
-  expect-bad-status port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
-    Err HttpBadStatusLine -> 0
-    _ -> 1
+expect-bad-status: forall r. Nat -> [IO r] Int
+expect-bad-status port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpBadStatusLine -> 0
+  _ -> 1
 
-  expect-trunc :: forall r. using (io :: Io r) => Nat ->{IO r} Int
-  expect-trunc port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
-    Err HttpTruncatedBody -> 0
-    _ -> 1
+expect-trunc: forall r. Nat -> [IO r] Int
+expect-trunc port = case http-request (MkHttpRequest "GET" "127.0.0.1" port "/" Nil None) of
+  Err HttpTruncatedBody -> 0
+  _ -> 1
 
-  main :: Unit ->{IO r} Int
-  main _ = with (io = newIO ()) in
-    -- 1. Injection defenses (method, target, host, header name, header value)
-    let i1 = expect-invalid (MkHttpRequest "GET\r\nX: 1" "127.0.0.1" __PINJ__ "/" Nil None) in
-    let i2 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/a HTTP/1.1\r\nEvil: 1" Nil None) in
-    let i3 = expect-invalid (MkHttpRequest "GET" "127.0.0.1\r\nX: 1" __PINJ__ "/" Nil None) in
-    let i4 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("Bad Name", "v")] None) in
-    let i5 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Test", "ok\r\nInjected: yes")] None) in
-    let nul-val = case string-from-bytes (bytes-from-u8s [97, 0, 98]) of Some s -> s; None -> "" in
-    let i6 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Nul", nul-val)] None) in
-    let i7 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/has space" Nil None) in
-    -- 2. Anti-smuggling response rejections
-    let s1 = expect-bad-hdr __PTECL__ in
-    let s2 = expect-bad-hdr __PDUPCL__ in
-    let s3 = expect-bad-hdr __PDUPCL2__ in
-    let s4 = expect-bad-hdr __POBS__ in
-    let s5 = expect-bad-hdr __PSPC__ in
-    let s6 = expect-bad-status __PBLF__ in
-    let s7 = expect-bad-status __PBADCODE__ in
-    let s8 = expect-bad-hdr __PCHUNKCRLF__ in
-    let s9 = expect-trunc __PTRUNC__ in
-    i1 + i2 + i3 + i4 + i5 + i6 + i7 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9
+main: [IO r] Int
+main = -- 1. Injection defenses (method, target, host, header name, header value)
+  let i1 = expect-invalid (MkHttpRequest "GET\r\nX: 1" "127.0.0.1" __PINJ__ "/" Nil None) in
+  let i2 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/a HTTP/1.1\r\nEvil: 1" Nil None) in
+  let i3 = expect-invalid (MkHttpRequest "GET" "127.0.0.1\r\nX: 1" __PINJ__ "/" Nil None) in
+  let i4 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("Bad Name", "v")] None) in
+  let i5 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Test", "ok\r\nInjected: yes")] None) in
+  let nul-val = case string-from-bytes (bytes-from-u8s [97, 0, 98]) of Some s -> s; None -> "" in
+  let i6 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/" [("X-Nul", nul-val)] None) in
+  let i7 = expect-invalid (MkHttpRequest "GET" "127.0.0.1" __PINJ__ "/has space" Nil None) in
+  -- 2. Anti-smuggling response rejections
+  let s1 = expect-bad-hdr __PTECL__ in
+  let s2 = expect-bad-hdr __PDUPCL__ in
+  let s3 = expect-bad-hdr __PDUPCL2__ in
+  let s4 = expect-bad-hdr __POBS__ in
+  let s5 = expect-bad-hdr __PSPC__ in
+  let s6 = expect-bad-status __PBLF__ in
+  let s7 = expect-bad-status __PBADCODE__ in
+  let s8 = expect-bad-hdr __PCHUNKCRLF__ in
+  let s9 = expect-trunc __PTRUNC__ in
+  i1 + i2 + i3 + i4 + i5 + i6 + i7 + s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9
 "#
     .replace("__PINJ__", &p_inj.to_string())
     .replace("__PTECL__", &p_te_cl.to_string())
@@ -377,42 +375,40 @@ fn effect_http_bodyless_interim_and_keepalive() {
     );
 
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http
+import data/bool
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http
 
-  body-eq :: HttpResponse -> String -> Bool
-  body-eq r want = case string-from-bytes (http-body r) of
-    Some s -> s == want
-    None -> False
+body-eq: HttpResponse -> String -> Bool
+body-eq r want = case string-from-bytes (http-body r) of
+  Some s -> s == want
+  None -> False
 
-  main :: Unit ->{IO r} Int
-  main _ = with (io = newIO ()) in
-    let c1 = case http-request (MkHttpRequest "HEAD" "127.0.0.1" __PHEAD__ "/big" Nil None) of
-          Ok r -> if http-status r == 200 && bytes-len (http-body r) == 0 then 0 else 1
-          Err _ -> 1 in
-    let c2 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P204__ "/empty" Nil None) of
-          Ok r -> if http-status r == 204 && bytes-len (http-body r) == 0 then 0 else 2
-          Err _ -> 2 in
-    let c3 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P304__ "/cached" Nil None) of
-          Ok r -> if http-status r == 304 && bytes-len (http-body r) == 0 then 0 else 4
-          Err _ -> 4 in
-    let c4 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P1XX__ "/hints" Nil None) of
-          Ok r -> if http-status r == 200 && body-eq r "finally" then 0 else 8
-          Err _ -> 8 in
-    let c5 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACL__ "/ka" Nil None) of
-          Ok r -> if http-status r == 200 && body-eq r "fast" then 0 else 16
-          Err _ -> 16 in
-    let c6 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACHK__ "/kachk" Nil None) of
-          Ok r -> if http-status r == 200 && body-eq r "zerostall" then 0 else 32
-          Err _ -> 32 in
-    c1 + c2 + c3 + c4 + c5 + c6
+main: [IO r] Int
+main = let c1 = case http-request (MkHttpRequest "HEAD" "127.0.0.1" __PHEAD__ "/big" Nil None) of
+        Ok r -> if http-status r == 200 && bytes-len (http-body r) == 0 then 0 else 1
+        Err _ -> 1 in
+  let c2 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P204__ "/empty" Nil None) of
+        Ok r -> if http-status r == 204 && bytes-len (http-body r) == 0 then 0 else 2
+        Err _ -> 2 in
+  let c3 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P304__ "/cached" Nil None) of
+        Ok r -> if http-status r == 304 && bytes-len (http-body r) == 0 then 0 else 4
+        Err _ -> 4 in
+  let c4 = case http-request (MkHttpRequest "GET" "127.0.0.1" __P1XX__ "/hints" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "finally" then 0 else 8
+        Err _ -> 8 in
+  let c5 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACL__ "/ka" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "fast" then 0 else 16
+        Err _ -> 16 in
+  let c6 = case http-request (MkHttpRequest "GET" "127.0.0.1" __PKACHK__ "/kachk" Nil None) of
+        Ok r -> if http-status r == 200 && body-eq r "zerostall" then 0 else 32
+        Err _ -> 32 in
+  c1 + c2 + c3 + c4 + c5 + c6
 "#
     .replace("__PHEAD__", &p_head.to_string())
     .replace("__P204__", &p_204.to_string())
@@ -580,177 +576,174 @@ fn effect_http_redirects_ssrf_retry_and_gzip() {
     };
 
     let src = r#"
-module Main where
-  import Crypto.Tls
-  import Crypto.X509
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Concurrent
-  import Effect.Http
-  import Effect.Http.Server
-  import Effect.Net
-  import Net.Http.Client.Policy
-  import Text.Http
-  import Text.Show (nat-to-string)
+import crypto/tls
+import crypto/x509
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/concurrent
+import effect/http
+import effect/http/server
+import effect/net
+import net/http/client/policy
+import text/http
+import text/show (nat-to-string)
 
-  body-eq :: HttpResponse -> String -> Bool
-  body-eq r want = case string-from-bytes (http-body r) of
-    Some s -> s == want
-    None -> False
+body-eq: HttpResponse -> String -> Bool
+body-eq r want = case string-from-bytes (http-body r) of
+  Some s -> s == want
+  None -> False
 
-  parse-addr-port :: String -> Nat
-  parse-addr-port s =
-    let b = string-to-bytes s in
-    parse-port-after-colon b (bytes-len b) 0
+parse-addr-port: String -> Nat
+parse-addr-port s =
+  let b = string-to-bytes s in
+  parse-port-after-colon b (bytes-len b) 0
 
-  parse-port-after-colon :: Bytes -> Nat -> Nat -> Nat
-  parse-port-after-colon b n i =
-    if i >= n || i >= bytes-len b then 0
-    else if bytes-get b i == 58 then parse-dec-from b (i + 1) n 0
-    else parse-port-after-colon b n (i + 1)
+parse-port-after-colon: Bytes -> Nat -> Nat -> Nat
+parse-port-after-colon b n i =
+  if i >= n || i >= bytes-len b then 0
+  else if bytes-get b i == 58 then parse-dec-from b (i + 1) n 0
+  else parse-port-after-colon b n (i + 1)
 
-  parse-dec-from :: Bytes -> Nat -> Nat -> Nat -> Nat
-  parse-dec-from b i n acc =
-    if i >= n || i >= bytes-len b then acc
-    else
-      let c = bytes-get b i in
-      if c >= 48 && c <= 57 then parse-dec-from b (i + 1) n (acc * 10 + (if 48 <= c then c - 48 else 0))
-      else acc
+parse-dec-from: Bytes -> Nat -> Nat -> Nat -> Nat
+parse-dec-from b i n acc =
+  if i >= n || i >= bytes-len b then acc
+  else
+    let c = bytes-get b i in
+    if c >= 48 && c <= 57 then parse-dec-from b (i + 1) n (acc * 10 + (if 48 <= c then c - 48 else 0))
+    else acc
 
-  server-tls-cfg :: Unit -> Option TlsConfig
-  server-tls-cfg _ = case tls-load-x509-key-pair (string-to-bytes __CHAIN_PEM__) (string-to-bytes __KEY_PEM__) of
-    Err _ -> None
-    Ok cert -> Some (tls-config-with-certificate cert tls-config-default)
+server-tls-cfg: Unit -> Option TlsConfig
+server-tls-cfg _ = case tls-load-x509-key-pair (string-to-bytes __CHAIN_PEM__) (string-to-bytes __KEY_PEM__) of
+  Err _ -> None
+  Ok cert -> Some (tls-config-with-certificate cert tls-config-default)
 
-  client-tls-cfg :: Unit -> TlsConfig
-  client-tls-cfg _ =
-    let pool = case cert-pool-append-pem cert-pool-new (string-to-bytes __ROOT_PEM__) of (p, _) -> p in
-    tls-config-with-now 1700003600
-      (tls-config-with-roots pool
-        (tls-config-with-server-name "ecdsa.test" tls-config-default))
+client-tls-cfg: Unit -> TlsConfig
+client-tls-cfg _ =
+  let pool = case cert-pool-append-pem cert-pool-new (string-to-bytes __ROOT_PEM__) of (p, _) -> p in
+  tls-config-with-now 1700003600
+    (tls-config-with-roots pool
+      (tls-config-with-server-name "ecdsa.test" tls-config-default))
 
-  run-tls-downgrade-check
-    :: forall r. using (io :: Io r)
-    => Listener -> Nat
-    ->{Async r, IO r, Cancel r, Diverge} Result Int (Int, Int)
-  run-tls-downgrade-check listener port = withScope (\sc -> do
-    t-srv <- spawn sc (\() -> case server-tls-cfg () of
-      None -> case net-listener-close listener of _ -> Err 1
-      Some srv-tls ->
-        let h = http-handler-pure (\_ -> http-response-redirect status-found "http://127.0.0.1:8080/plain") in
-        let sres = http-serve-tls-listener-n http-server-config-default srv-tls listener 1 h in
-        case net-listener-close listener of
-          _ -> case sres of
-            Ok 1 -> Ok 1
-            _ -> Err 1)
-    t-cli <- spawn sc (\() ->
-      let cli-base = http-options-with-ssrf (ssrf-policy-allow-loopback ())
-            (http-options-with-retry (retry-policy-none ()) http-options-default) in
-      let tls-opts = http-options-with-tls (client-tls-cfg ()) cli-base in
-      let url = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/secure"] in
-      case http-get-with tls-opts url of
-        Err HttpRedirectDowngrade -> Ok 1
-        _ -> Err 2)
-    joinAllOrCancel sc t-srv t-cli)
+run-tls-downgrade-check: forall r. Listener -> Nat
+  -> [Async r, IO r, Cancel r, Diverge] Result Int (Int, Int)
+run-tls-downgrade-check listener port = withScope (\sc -> do
+  t-srv <- spawn sc (\() -> case server-tls-cfg () of
+    None -> case net-listener-close listener of _ -> Err 1
+    Some srv-tls ->
+      let h = http-handler-pure (\_ -> http-response-redirect status-found "http://127.0.0.1:8080/plain") in
+      let sres = http-serve-tls-listener-n http-server-config-default srv-tls listener 1 h in
+      case net-listener-close listener of
+        _ -> case sres of
+          Ok 1 -> Ok 1
+          _ -> Err 1)
+  t-cli <- spawn sc (\() ->
+    let cli-base = http-options-with-ssrf (ssrf-policy-allow-loopback ())
+          (http-options-with-retry (retry-policy-none ()) http-options-default) in
+    let tls-opts = http-options-with-tls (client-tls-cfg ()) cli-base in
+    let url = string-concat-all ["https://127.0.0.1:", nat-to-string port, "/secure"] in
+    case http-get-with tls-opts url of
+      Err HttpRedirectDowngrade -> Ok 1
+      _ -> Err 2)
+  joinAllOrCancel sc t-srv t-cli)
 
-  main :: Unit ->{Async r, IO r, Cancel r, Diverge} Int
-  main _ = with (io = newIO ()) in
-    let base-opts = (
-      http-options-with-ssrf (ssrf-policy-allow-loopback ())
-        (http-options-with-retry (retry-policy-none ()) http-options-default)) in
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = let base-opts = (
+    http-options-with-ssrf (ssrf-policy-allow-loopback ())
+      (http-options-with-retry (retry-policy-none ()) http-options-default)) in
 
-    -- 1. 301 POST -> GET, body dropped, cross-origin Authorization/Cookie/Proxy-Authorization stripped, X-Keep kept
-    let c1 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r301"
-          [("Authorization", "Bearer secret"), ("Cookie", "sid=xyz"), ("Proxy-Authorization", "Basic abc"), ("X-Keep", "yes")]
-          (Some (string-to-bytes "secret-body")) of
-        Ok r ->
-          if http-status r == 200
-            && body-eq r "line=GET /from301 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
-          then 0 else 1
-        Err _ -> 1) in
+  -- 1. 301 POST -> GET, body dropped, cross-origin Authorization/Cookie/Proxy-Authorization stripped, X-Keep kept
+  let c1 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r301"
+        [("Authorization", "Bearer secret"), ("Cookie", "sid=xyz"), ("Proxy-Authorization", "Basic abc"), ("X-Keep", "yes")]
+        (Some (string-to-bytes "secret-body")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=GET /from301 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
+        then 0 else 1
+      Err _ -> 1) in
 
-    -- 2. 303 PUT -> GET, body dropped
-    let c2 = (case http-send-url base-opts "PUT" "http://127.0.0.1:__PREDIR__/r303"
-          [("X-Keep", "yes")] (Some (string-to-bytes "put-data")) of
-        Ok r ->
-          if http-status r == 200
-            && body-eq r "line=GET /from303 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
-          then 0 else 2
-        Err _ -> 2) in
+  -- 2. 303 PUT -> GET, body dropped
+  let c2 = (case http-send-url base-opts "PUT" "http://127.0.0.1:__PREDIR__/r303"
+        [("X-Keep", "yes")] (Some (string-to-bytes "put-data")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=GET /from303 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body="
+        then 0 else 2
+      Err _ -> 2) in
 
-    -- 3. 307 POST preserves method and body (still strips cross-origin Authorization)
-    let c3 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r307"
-          [("Authorization", "Bearer tok"), ("X-Keep", "yes")] (Some (string-to-bytes "keep-me")) of
-        Ok r ->
-          if http-status r == 200
-            && body-eq r "line=POST /from307 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-me"
-          then 0 else 4
-        Err _ -> 4) in
+  -- 3. 307 POST preserves method and body (still strips cross-origin Authorization)
+  let c3 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r307"
+        [("Authorization", "Bearer tok"), ("X-Keep", "yes")] (Some (string-to-bytes "keep-me")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=POST /from307 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-me"
+        then 0 else 4
+      Err _ -> 4) in
 
-    -- 4. 308 POST preserves method and body
-    let c4 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r308"
-          [("X-Keep", "yes")] (Some (string-to-bytes "keep-308")) of
-        Ok r ->
-          if http-status r == 200
-            && body-eq r "line=POST /from308 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-308"
-          then 0 else 8
-        Err _ -> 8) in
+  -- 4. 308 POST preserves method and body
+  let c4 = (case http-send-url base-opts "POST" "http://127.0.0.1:__PREDIR__/r308"
+        [("X-Keep", "yes")] (Some (string-to-bytes "keep-308")) of
+      Ok r ->
+        if http-status r == 200
+          && body-eq r "line=POST /from308 HTTP/1.1|auth=false|cookie=false|pauth=false|keep=true|body=keep-308"
+        then 0 else 8
+      Err _ -> 8) in
 
-    -- 5. SSRF blocked on redirect to cloud metadata 169.254.169.254
-    let c5 = (case http-get-with base-opts "http://127.0.0.1:__PREDIR__/rssrf" of
-        Err HttpSsrfBlocked -> 0
-        _ -> 16) in
+  -- 5. SSRF blocked on redirect to cloud metadata 169.254.169.254
+  let c5 = (case http-get-with base-opts "http://127.0.0.1:__PREDIR__/rssrf" of
+      Err HttpSsrfBlocked -> 0
+      _ -> 16) in
 
-    -- 6. Max redirect hops enforced (limit = 2)
-    let hop-opts = http-options-with-redirect (redirect-policy-with-max-hops (redirect-policy-default ()) 2) base-opts in
-    let c6 = (case http-get-with hop-opts "http://127.0.0.1:__PREDIR__/loop" of
-        Err HttpTooManyRedirects -> 0
-        _ -> 32) in
+  -- 6. Max redirect hops enforced (limit = 2)
+  let hop-opts = http-options-with-redirect (redirect-policy-with-max-hops (redirect-policy-default ()) 2) base-opts in
+  let c6 = (case http-get-with hop-opts "http://127.0.0.1:__PREDIR__/loop" of
+      Err HttpTooManyRedirects -> 0
+      _ -> 32) in
 
-    -- 7. Direct SSRF blocked under default SsrfPolicy (loopback + metadata)
-    let c7 = (case http-get-with http-options-default "http://169.254.169.254/latest/meta-data/" of
-        Err HttpSsrfBlocked -> 0
-        _ -> 64) in
+  -- 7. Direct SSRF blocked under default SsrfPolicy (loopback + metadata)
+  let c7 = (case http-get-with http-options-default "http://169.254.169.254/latest/meta-data/" of
+      Err HttpSsrfBlocked -> 0
+      _ -> 64) in
 
-    -- 8. Retry safety: GET retries 503 and recovers; POST does NOT retry 503!
-    let retry-opts = (
-      http-options-with-retry
-        (retry-policy-with-backoff (retry-policy-with-max-retries (retry-policy-default ()) 3) 0 0)
-        base-opts) in
-    let c8 = (case http-get-with retry-opts "http://127.0.0.1:__PRGET__/flaky" of
-        Ok r -> if http-status r == 200 && body-eq r "recovered" then 0 else 128
-        Err _ -> 128) in
-    let c9 = (case http-post retry-opts "http://127.0.0.1:__PRPOST__/submit" "text/plain" (string-to-bytes "once") of
-        Ok r -> if http-status r == 503 then 0 else 1
-        Err _ -> 1) in
+  -- 8. Retry safety: GET retries 503 and recovers; POST does NOT retry 503!
+  let retry-opts = (
+    http-options-with-retry
+      (retry-policy-with-backoff (retry-policy-with-max-retries (retry-policy-default ()) 3) 0 0)
+      base-opts) in
+  let c8 = (case http-get-with retry-opts "http://127.0.0.1:__PRGET__/flaky" of
+      Ok r -> if http-status r == 200 && body-eq r "recovered" then 0 else 128
+      Err _ -> 128) in
+  let c9 = (case http-post retry-opts "http://127.0.0.1:__PRPOST__/submit" "text/plain" (string-to-bytes "once") of
+      Ok r -> if http-status r == 503 then 0 else 1
+      Err _ -> 1) in
 
-    -- 9. Bounded gzip auto-decompression (succeeds within policy, rejects over policy cap)
-    let c10 = (case http-get-with base-opts "http://127.0.0.1:__PGZOK__/gz" of
-        Ok r -> if http-status r == 200 && body-eq r "hello gzip world" then 0 else 2
-        Err _ -> 2) in
-    let tight-gz-opts = http-options-with-decompress (DecompressPolicy 8 100 0) base-opts in
-    let c11 = (case http-get-with tight-gz-opts "http://127.0.0.1:__PGZCAP__/gz" of
-        Err HttpBodyTooLarge -> 0
-        _ -> 4) in
+  -- 9. Bounded gzip auto-decompression (succeeds within policy, rejects over policy cap)
+  let c10 = (case http-get-with base-opts "http://127.0.0.1:__PGZOK__/gz" of
+      Ok r -> if http-status r == 200 && body-eq r "hello gzip world" then 0 else 2
+      Err _ -> 2) in
+  let tight-gz-opts = http-options-with-decompress (DecompressPolicy 8 100 0) base-opts in
+  let c11 = (case http-get-with tight-gz-opts "http://127.0.0.1:__PGZCAP__/gz" of
+      Err HttpBodyTooLarge -> 0
+      _ -> 4) in
 
-    -- 10. Live TLS 1.3 HTTPS -> HTTP redirect downgrade blocked!
-    let c12 = (case net-listen "127.0.0.1" 0 of
-        Err _ -> 8
-        Ok listener -> case net-listener-addr listener of
-          Err _ -> case net-listener-close listener of _ -> 8
-          Ok addr ->
-            let port = parse-addr-port addr in
-            case run-tls-downgrade-check listener port of
-              Ok _ -> 0
-              Err _ -> 8) in
+  -- 10. Live TLS 1.3 HTTPS -> HTTP redirect downgrade blocked!
+  let c12 = (case net-listen "127.0.0.1" 0 of
+      Err _ -> 8
+      Ok listener -> case net-listener-addr listener of
+        Err _ -> case net-listener-close listener of _ -> 8
+        Ok addr ->
+          let port = parse-addr-port addr in
+          case run-tls-downgrade-check listener port of
+            Ok _ -> 0
+            Err _ -> 8) in
 
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10 + c11 + c12
 "#
     .replace("__PREDIR__", &p_redir.to_string())
     .replace("__PRGET__", &p_retry_get.to_string())
@@ -781,92 +774,91 @@ module Main where
 #[test]
 fn net_http_client_compat_dma_roundtrip() {
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.String
-  import Effect.Http
-  import Engine.Timer (coarse-clock-new, coarse-date-refresh, coarse-clock-destroy)
-  import Net.Http.Client.Compat
-  import Net.Http.Types (status-of, hdr-content-type, hdr-host)
-  import Net.Http.V1.Conn (h1-serialize-response-dma)
-  import Net.Http.V1.Parser (
-    h1-ok, h1-max-headers, h1-header-pair-stride,
-    h1-parse-request-dma, h1-parse-response-dma,
-    request-view-has-header)
-  import Text.Http (resp-status, resp-reason, resp-header, resp-body)
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+import effect/http
+import engine/timer (coarse-clock-new, coarse-date-refresh, coarse-clock-destroy)
+import net/http/client/compat
+import net/http/types (status-of, hdr-content-type, hdr-host)
+import net/http/v1/conn (h1-serialize-response-dma)
+import net/http/v1/parser (
+  h1-ok, h1-max-headers, h1-header-pair-stride,
+  h1-parse-request-dma, h1-parse-response-dma,
+  request-view-has-header)
+import text/http (resp-status, resp-reason, resp-header, resp-body)
 
-  run-compat-checks :: Unit ->{IO, MVar} Int
-  run-compat-checks _ =
-    -- 1. compat-client-serialize-request-dma -> h1-parse-request-dma roundtrip
-    let tx = bytes-new 4096 in
-    let req-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
-    let req = MkHttpRequest "POST" "api.example.com" 8080 "/v1/items?limit=10"
-          [("X-Trace", "abc123"), ("Accept", "application/json")]
-          (Some (string-to-bytes "{\"ok\":true}")) in
-    let written = compat-client-serialize-request-dma req True (bytes-data tx) 0 4096 in
-    let c1 = (
-      if gt-u32 written 4096 || eq-u32 written 0 then 1
-      else
-        let rv = h1-parse-request-dma (bytes-data tx) 0 written 1 (bytes-data req-hdrs) in
-        let body-len = u32-to-nat (wrapping-sub-u32 written rv.rv-consumed) in
-        if eq-u8 rv.rv-status h1-ok
-          && request-view-has-header rv hdr-host
-          && eq-u64 rv.rv-body-len 11
-          && body-len == 11
-          && ge-u16 rv.rv-header-count 5
-        then 0 else 1) in
+run-compat-checks: [IO, MVar] Int
+run-compat-checks =
+  -- 1. compat-client-serialize-request-dma -> h1-parse-request-dma roundtrip
+  let tx = bytes-new 4096 in
+  let req-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
+  let req = MkHttpRequest "POST" "api.example.com" 8080 "/v1/items?limit=10"
+        [("X-Trace", "abc123"), ("Accept", "application/json")]
+        (Some (string-to-bytes "{\"ok\":true}")) in
+  let written = compat-client-serialize-request-dma req True (bytes-data tx) 0 4096 in
+  let c1 = (
+    if gt-u32 written 4096 || eq-u32 written 0 then 1
+    else
+      let rv = h1-parse-request-dma (bytes-data tx) 0 written 1 (bytes-data req-hdrs) in
+      let body-len = u32-to-nat (wrapping-sub-u32 written rv.rv-consumed) in
+      if eq-u8 rv.rv-status h1-ok
+        && request-view-has-header rv hdr-host
+        && eq-u64 rv.rv-body-len 11
+        && body-len == 11
+        && ge-u16 rv.rv-header-count 5
+      then 0 else 1) in
 
-    -- 2. Injection rejection in compat-client-serialize-request-dma (returns cap + 1)
-    let bad-req1 = MkHttpRequest "GET" "example.com" 80 "/ok" [("X-Bad", "a\r\nEvil: 1")] None in
-    let bad-req2 = MkHttpRequest "GET" "example.com" 80 "/ok" [("Host", "evil.com\r\nX: 1")] None in
-    let rbad1 = compat-client-serialize-request-dma bad-req1 True (bytes-data tx) 0 4096 in
-    let rbad2 = compat-client-serialize-request-dma bad-req2 True (bytes-data tx) 0 4096 in
-    let c2 = if eq-u32 rbad1 4097 && eq-u32 rbad2 4097 then 0 else 2 in
+  -- 2. Injection rejection in compat-client-serialize-request-dma (returns cap + 1)
+  let bad-req1 = MkHttpRequest "GET" "example.com" 80 "/ok" [("X-Bad", "a\r\nEvil: 1")] None in
+  let bad-req2 = MkHttpRequest "GET" "example.com" 80 "/ok" [("Host", "evil.com\r\nX: 1")] None in
+  let rbad1 = compat-client-serialize-request-dma bad-req1 True (bytes-data tx) 0 4096 in
+  let rbad2 = compat-client-serialize-request-dma bad-req2 True (bytes-data tx) 0 4096 in
+  let c2 = if eq-u32 rbad1 4097 && eq-u32 rbad2 4097 then 0 else 2 in
 
-    -- 3. h1-serialize-response-dma -> h1-parse-response-dma -> compat-client-response-from-dma & wire-response
-    let rx = bytes-new 4096 in
-    let resp-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
-    let body-b = string-to-bytes "compat-payload" in
-    let ct-b = string-to-bytes "application/json" in
-    let c3 = (case coarse-clock-new () of
-      None -> 4
-      Some clk ->
-        let _ref = coarse-date-refresh clk 1700000000 in
-        let resp-len = (h1-serialize-response-dma
-              (bytes-data rx) 0 4096
-              (status-of 201) clk
-              True
-              (bytes-data ct-b) (wrapping-i64-to-u32 (bytes-len-i64 ct-b))
-              (bytes-data body-b) (wrapping-i64-to-u32 (bytes-len-i64 body-b))) in
-        let _free-clk = coarse-clock-destroy clk in
-        let rv2 = h1-parse-response-dma (bytes-data rx) resp-len (bytes-data resp-hdrs) 64 False in
-        let body-addr = wrapping-add-i64 (bytes-data rx) (u32-to-i64 rv2.respv-consumed) in
-        let body-sz = wrapping-sub-u32 resp-len rv2.respv-consumed in
-        let eff-resp = compat-client-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
-        let wire-resp = compat-client-wire-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
-        let eff-ok = (
-          http-status eff-resp == 201
-          && http-reason eff-resp == "Created"
-          && (case http-header eff-resp "content-type" of Some v -> v == "application/json"; None -> False)
-          && (case string-from-bytes (http-body eff-resp) of Some s -> s == "compat-payload"; None -> False)) in
-        let wire-ok = (
-          resp-status wire-resp == 201
-          && resp-reason wire-resp == "Created"
-          && (case resp-header wire-resp "Content-Type" of Some v -> v == "application/json"; None -> False)
-          && (case string-from-bytes (resp-body wire-resp) of Some s -> s == "compat-payload"; None -> False)) in
-        if eq-u8 rv2.respv-status h1-ok && eff-ok && wire-ok then 0 else 4) in
+  -- 3. h1-serialize-response-dma -> h1-parse-response-dma -> compat-client-response-from-dma & wire-response
+  let rx = bytes-new 4096 in
+  let resp-hdrs = bytes-new (u32-to-nat (wrapping-mul-u32 h1-max-headers h1-header-pair-stride)) in
+  let body-b = string-to-bytes "compat-payload" in
+  let ct-b = string-to-bytes "application/json" in
+  let c3 = (case coarse-clock-new () of
+    None -> 4
+    Some clk ->
+      let _ref = coarse-date-refresh clk 1700000000 in
+      let resp-len = (h1-serialize-response-dma
+            (bytes-data rx) 0 4096
+            (status-of 201) clk
+            True
+            (bytes-data ct-b) (wrapping-i64-to-u32 (bytes-len-i64 ct-b))
+            (bytes-data body-b) (wrapping-i64-to-u32 (bytes-len-i64 body-b))) in
+      let _free-clk = coarse-clock-destroy clk in
+      let rv2 = h1-parse-response-dma (bytes-data rx) resp-len (bytes-data resp-hdrs) 64 False in
+      let body-addr = wrapping-add-i64 (bytes-data rx) (u32-to-i64 rv2.respv-consumed) in
+      let body-sz = wrapping-sub-u32 resp-len rv2.respv-consumed in
+      let eff-resp = compat-client-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
+      let wire-resp = compat-client-wire-response-from-dma rv2 (bytes-data rx) body-addr body-sz in
+      let eff-ok = (
+        http-status eff-resp == 201
+        && http-reason eff-resp == "Created"
+        && (case http-header eff-resp "content-type" of Some v -> v == "application/json"; None -> False)
+        && (case string-from-bytes (http-body eff-resp) of Some s -> s == "compat-payload"; None -> False)) in
+      let wire-ok = (
+        resp-status wire-resp == 201
+        && resp-reason wire-resp == "Created"
+        && (case resp-header wire-resp "Content-Type" of Some v -> v == "application/json"; None -> False)
+        && (case string-from-bytes (resp-body wire-resp) of Some s -> s == "compat-payload"; None -> False)) in
+      if eq-u8 rv2.respv-status h1-ok && eff-ok && wire-ok then 0 else 4) in
 
-    -- Keep backing Bytes live
-    let _keep = bytes-len tx + bytes-len req-hdrs + bytes-len rx + bytes-len resp-hdrs + bytes-len body-b + bytes-len ct-b in
-    c1 + c2 + c3
+  -- Keep backing Bytes live
+  let _keep = bytes-len tx + bytes-len req-hdrs + bytes-len rx + bytes-len resp-hdrs + bytes-len body-b + bytes-len ct-b in
+  c1 + c2 + c3
 
-  main :: Unit ->{IO, MVar} Int
-  main _ = run-compat-checks ()
+main: [IO, MVar] Int
+main = run-compat-checks
 "#;
 
     build_and_run_leak_checked("client-compat-dma", src, 0);

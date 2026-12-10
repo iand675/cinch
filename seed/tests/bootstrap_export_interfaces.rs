@@ -17,10 +17,10 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-interfaces").expect("compile actual Cinch interface writer");
     let core_source = include_str!("../prelude/data/core.cinch");
-    let shadow_source = "module Shadow where\n  data List a where\n    Wrap :: a -> List a\n";
+    let shadow_source = "data List a\n  | Wrap: a -> List a\n";
     // Exercise Ordering's data declaration in isolation. Its source instances
     // require the Algebra module closure, covered by the replacement suite.
-    let ordering_source = "module Data.Ordering where\n  data Ordering where\n    LT :: Ordering\n    EQ :: Ordering\n    GT :: Ordering\n";
+    let ordering_source = "data Ordering\n  | LT: Ordering\n  | EQ: Ordering\n  | GT: Ordering\n";
     std::fs::write(dir.join("base-export-fixture"), format!("{core_source}\n{ordering_source}\n{shadow_source}")).unwrap();
     let run = std::process::Command::new(exe).current_dir(&dir).output().unwrap();
     let error = std::fs::read_to_string(dir.join("export-error.txt")).unwrap_or_default();
@@ -75,9 +75,9 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     let (_, native_interfaces) = cinch::driver::check_sources_ifaces(&source, "cinch-interface-producer-source.cinch")
         .expect("independent Native acceptance of the complete actual producer fixture");
     for (index, interface) in interfaces.iter().enumerate() {
-        let begin = source.find(&format!("module {} where", interface.module)).unwrap();
+        let begin = source.find(&format!("module {}\n", interface.module)).unwrap();
         let end = interfaces.get(index + 1)
-            .map(|next| source.find(&format!("module {} where", next.module)).unwrap())
+            .map(|next| source.find(&format!("module {}\n", next.module)).unwrap())
             .unwrap_or(source.len());
         assert_eq!(interface.source_hash, cinch::interface::content_hash(&source[begin..end]), "complete source identity for {}", interface.module);
     }
@@ -116,11 +116,11 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
         assert_eq!(open.arity, 1);
         assert!(open.scheme.contains('|'), "the checked open-row display scheme must survive");
         let open_resolved = open.resolved.as_ref().expect("a row-polymorphic function retains its quantified row contract");
-        assert!(open_resolved.scheme.contains("e :: Row") && open_resolved.scheme.contains("{|e}"), "{}", open_resolved.scheme);
+        assert!(open_resolved.scheme.contains("e: Row") && open_resolved.scheme.contains("{|e}"), "{}", open_resolved.scheme);
         assert!(open.total_body.is_none(), "a row-polymorphic function cannot authorize an executable total proof body");
         let closed = interface.exports.values.iter().find(|v| v.name == "closed-callback").unwrap();
         let closed = closed.resolved.as_ref().expect("a closed kernel row retains its region and dictionary contract");
-        assert!(closed.scheme.contains("r :: Region") && closed.scheme.contains("io :: Io r") && closed.scheme.contains("->{IO r}"), "{}", closed.scheme);
+        assert!(closed.scheme.contains("r: Region") && closed.scheme.contains("io: Io r") && closed.scheme.contains("-> [IO r] "), "{}", closed.scheme);
         for (name, identity) in [("inspect-scope", "A.inspect-scope"), ("task-source", "A.task-source")] {
             let value = interface.exports.values.iter().find(|v| v.name == name).unwrap();
             assert_eq!(value.symbol, identity);
@@ -146,7 +146,7 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     }
     let give = a.exports.signatures.iter().find(|s| s.identity == "A.Give").unwrap();
     let method = give.methods.iter().find(|m| m.name == "give").unwrap().resolved.as_ref().unwrap();
-    assert!(method.scheme.contains("dict :: A.Give a"), "{}", method.scheme);
+    assert!(method.scheme.contains("dict: A.Give a"), "{}", method.scheme);
     let factory = a.exports.instances.iter().find(|i| i.id == "A.ContextOnly_Values").unwrap();
     assert!(factory.implicit);
     assert_eq!(factory.ctx.len(), 1);
@@ -154,8 +154,8 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     assert_ne!(dictionary, "eq", "dictionary name captured the quantified type parameter");
     assert_eq!(requirement, "A.Evidence eq");
     let resolved = factory.resolved.as_ref().unwrap();
-    assert!(resolved.scheme.contains("eq :: Type"), "{}", resolved.scheme);
-    assert!(resolved.scheme.contains(&format!("using ({dictionary} :: {requirement})")), "{}", resolved.scheme);
+    assert!(resolved.scheme.contains("eq: Type"), "{}", resolved.scheme);
+    assert!(resolved.scheme.contains(&format!("({dictionary}: {requirement})")), "{}", resolved.scheme);
     assert_eq!(factory.target, "A.ContextOnly (A.Values eq)");
     assert!(factory.method_bodies.is_empty(), "a contextual factory cannot grant closed executable method authority");
     assert_eq!(factory.methods, ["A.ContextOnly_Values.context-only"]);
@@ -170,7 +170,7 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     assert!(!a.exports.types.iter().any(|t| t.name == "Values"), "factory context exposed its private data carrier");
     let exists = a.exports.types.iter().find(|t| t.name == "Exists").unwrap();
     let pack = exists.ctors.iter().find(|c| c.name == "PackAny").unwrap();
-    assert!(pack.scheme.contains("t :: Type"), "{}", pack.scheme);
+    assert!(pack.scheme.contains("t: Type"), "{}", pack.scheme);
     assert!(pack.resolved.is_none(), "hidden constructor parameters cannot authorize ordinary universal pattern instantiation");
     assert_eq!(pack.fields.len(), 1);
     assert_eq!(pack.fields, ["t"], "hidden field keeps its own binder name");
@@ -179,7 +179,7 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     let nil = vector.ctors.iter().find(|c| c.name == "VNil").unwrap();
     // Compare the independently parsed application tree; grouping is
     // canonical interface syntax, not a flat pretty-print contract.
-    let input = format!("module MetadataProbe where\n  item :: {}\n", nil.scheme);
+    let input = format!("item: {}\n", nil.scheme);
     let tokens = cinch::layout::layout(cinch::lexer::lex(&input).unwrap()).unwrap();
     let mut parsed = cinch::parser::parse_module(&tokens, &cinch::parser::FixityTable::new()).unwrap();
     let cinch::ast::Decl::ValueSig { ty, .. } = parsed.module.decls.pop().unwrap() else { panic!("missing constructor scheme"); };
@@ -190,10 +190,10 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     assert!(matches!(*family, cinch::ast::Type::Con(ref path, _) if path.parts() == ["A", "Vec"]));
     assert!(matches!(*index, cinch::ast::Type::Num(ref n, _) if n == "0"));
     assert!(matches!(*element, cinch::ast::Type::Var(ref name, _) if name.text == "a"));
-    assert!(!nil.scheme.contains("n :: Nat"), "unused family index was quantified: {}", nil.scheme);
+    assert!(!nil.scheme.contains("n: Nat"), "unused family index was quantified: {}", nil.scheme);
     let cons = vector.ctors.iter().find(|c| c.name == "VCons").unwrap();
-    assert!(cons.scheme.contains("k :: Nat") && cons.scheme.contains("k + 1"), "{}", cons.scheme);
-    assert!(!cons.scheme.contains("n :: Nat"), "unused family index was quantified: {}", cons.scheme);
+    assert!(cons.scheme.contains("k: Nat") && cons.scheme.contains("k + 1"), "{}", cons.scheme);
+    assert!(!cons.scheme.contains("n: Nat"), "unused family index was quantified: {}", cons.scheme);
     let public = a.exports.types.iter().find(|t| t.name == "PublicPositive").expect("public defining refinement");
     let parcel = a.exports.types.iter().find(|t| t.name == "Parcel").unwrap();
     let native_parcel = native_a.exports.types.iter().find(|t| t.name == "Parcel").unwrap();
@@ -372,33 +372,32 @@ fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
 /// test compared the two producers across families.
 #[test]
 fn every_interface_family_agrees_with_the_seed_for_a_cross_module_use() {
-    let dep = r#"module Dep where
-  export Box, Wrapped, Pos, Handle, Mapper
-  data Box a where
-    Box :: a -> Box a
-  record Wrapped where
-    n :: Nat
-    b :: Box Nat
-  type Pos = refine (n :: Nat) with n > 0
-  opaque type Handle :: Type
-  signature Mapper (f :: Type -> Type) where
-    map-item :: forall a b. (a -> b) -> f a -> f b
+    let dep = r#"export Box, Wrapped, Pos, Handle, Mapper
+data Box a
+  | Box: a -> Box a
+data Wrapped = {
+  n: Nat,
+  b: Box Nat,
+}
+type Pos = { n: Nat | n > 0 }
+opaque type Handle: Type
+signature Mapper (f: Type -> Type)
+  map-item: forall a b. (a -> b) -> f a -> f b
 "#;
-    let use_site = r#"module Use where
-  import Dep
-  export take-box, wrap-one, unbox, one, use-handle, poke
-  effect Notice where
-    poke :: Nat ->{Notice} Nat
-  take-box :: Box Nat -> Nat
-  take-box b = case b of Box n -> n
-  wrap-one :: Wrapped
-  wrap-one = Wrapped { n = 1, b = Box 2 }
-  unbox :: Wrapped -> Nat
-  unbox w = case w of Wrapped { n = n, b = b } -> n
-  one :: Pos
-  one = 1
-  use-handle :: Handle -> Handle
-  use-handle h = h
+    let use_site = r#"import Dep
+export take-box, wrap-one, unbox, one, use-handle, poke
+effect Notice
+  poke: Nat -> [Notice] Nat
+take-box: Box Nat -> Nat
+take-box b = case b of Box n -> n
+wrap-one: Wrapped
+wrap-one = Wrapped { n = 1, b = Box 2 }
+unbox: Wrapped -> Nat
+unbox w = case w of Wrapped { n = n, b = b } -> n
+one: Pos
+one = 1
+use-handle: Handle -> Handle
+use-handle h = h
 "#;
     // The seed's contracts for the same two sources.
     let seed_dir = common::project("family_oracle_seed", &[
@@ -504,8 +503,8 @@ fn every_interface_family_agrees_with_the_seed_for_a_cross_module_use() {
 /// that patch does not reach.
 #[test]
 fn named_refinement_display_still_diverges_between_the_producers() {
-    let dep = "module Dep where\n  export Pos\n  type Pos = refine (n :: Nat) with n > 0\n";
-    let use_site = "module Use where\n  import Dep\n  export one\n  one :: Pos\n  one = 1\n";
+    let dep = "export Pos\ntype Pos = { n: Nat | n > 0 }\n";
+    let use_site = "import Dep\nexport one\none: Pos\none = 1\n";
     let seed_dir = common::project("refinement_divergence_seed", &[
         ("Dep.cinch", dep),
         ("Use.cinch", use_site),

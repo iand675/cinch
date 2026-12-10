@@ -38,29 +38,29 @@ fn source_machine_literals_and_refinements_keep_range_and_carrier() {
         ("U64", "0", "18446744073709551615", "-1", "18446744073709551616"),
     ] {
         for (literal, status) in [(low, 0), (high, 0), (below, 4), (above, 4)] {
-            let source = format!("module Main where\n  value :: {carrier}\n  value = {literal}\n  main :: Int\n  main = 0\n");
+            let source = format!("value: {carrier}\nvalue = {literal}\nmain: Int\nmain = 0\n");
             std::fs::write(dir.join("source.cinch"), &source).unwrap();
             let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
             assert_eq!(result.status.code(), Some(status), "{carrier} literal {literal}; project {}\n{}", dir.display(), common::read_output(&dir, "refinement-report.txt"));
         }
     }
     for (name, body, status) in [
-        ("machine literal refinement", "value :: refined (out >= 0) I64\n  value = 0", 0),
-        ("machine negative literal refinement", "value :: refined (out < 0) I8\n  value = -128", 0),
-        ("false literal refinement", "value :: refined (out > 0) I64\n  value = 0", 4),
-        ("project machine refinement", "keep :: refined (n >= 0) I64 -> I64\n  keep n = n", 0),
-        ("weaken machine refinement", "keep :: refined (n >= 1) I64 -> refined (out >= 0) I64\n  keep n = n", 0),
-        ("machine value needs refinement evidence", "bad :: I64 -> refined (out > 0) I64\n  bad n = n", 4),
-        ("unsigned carrier supplies nonnegative bound", "keep :: U8 -> refined (out >= 0) U8\n  keep n = n", 0),
-        ("signed carrier supplies upper bound", "keep :: I8 -> refined (out <= 127) I8\n  keep n = n", 0),
-        ("carrier bound cannot strengthen", "bad :: I8 -> refined (out > -128) I8\n  bad n = n", 4),
-        ("case keeps expected machine carrier", "choose :: Bool -> I64\n  choose b = case b of\n    True -> -1\n    False -> 1", 0),
-        ("case checks machine literal range", "bad :: Bool -> I8\n  bad b = case b of\n    True -> 128\n    False -> 0", 4),
-        ("bounded literal pattern", "choose :: I8 -> Nat\n  choose 127 = 1\n  choose _ = 0", 0),
-        ("out of range literal pattern", "bad :: I8 -> Nat\n  bad 128 = 1\n  bad _ = 0", 4),
-        ("machine arithmetic stays opaque", "bad :: (n :: I64) -> refined (out > n + 1) I64\n  bad n = n", 4),
+        ("machine literal refinement", "value: { out: I64 | out >= 0 }\n  value = 0", 0),
+        ("machine negative literal refinement", "value: { out: I8 | out < 0 }\n  value = -128", 0),
+        ("false literal refinement", "value: { out: I64 | out > 0 }\n  value = 0", 4),
+        ("project machine refinement", "keep: { n: I64 | n >= 0 } -> I64\n  keep n = n", 0),
+        ("weaken machine refinement", "keep: { n: I64 | n >= 1 } -> { out: I64 | out >= 0 }\n  keep n = n", 0),
+        ("machine value needs refinement evidence", "bad: I64 -> { out: I64 | out > 0 }\n  bad n = n", 4),
+        ("unsigned carrier supplies nonnegative bound", "keep: U8 -> { out: U8 | out >= 0 }\n  keep n = n", 0),
+        ("signed carrier supplies upper bound", "keep: I8 -> { out: I8 | out <= 127 }\n  keep n = n", 0),
+        ("carrier bound cannot strengthen", "bad: I8 -> { out: I8 | out > -128 }\n  bad n = n", 4),
+        ("case keeps expected machine carrier", "choose: Bool -> I64\n  choose b = case b of\n    True -> -1\n    False -> 1", 0),
+        ("case checks machine literal range", "bad: Bool -> I8\n  bad b = case b of\n    True -> 128\n    False -> 0", 4),
+        ("bounded literal pattern", "choose: I8 -> Nat\n  choose 127 = 1\n  choose _ = 0", 0),
+        ("out of range literal pattern", "bad: I8 -> Nat\n  bad 128 = 1\n  bad _ = 0", 4),
+        ("machine arithmetic stays opaque", "bad: (n: I64) -> { out: I64 | out > n + 1 }\n  bad n = n", 4),
     ] {
-        let source = format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("{body}\nmain: Int\nmain = 0\n");
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let result = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         assert_eq!(result.status.code(), Some(status), "{name}; project {}\n{source}\n{}", dir.display(), common::read_output(&dir, "refinement-report.txt"));

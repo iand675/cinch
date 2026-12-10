@@ -47,20 +47,21 @@ fn upgrade_with_a_checked_migration_migrates_old_state() {
     expect_ok(
         "migrate-observable",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    base :: Nat
-    delta :: Nat
-  migrate :: StateV1 %1 -> StateV2
-  migrate s = StateV2 { base = s.value, delta = 0 }
-  upgrade StateV1 to StateV2 where
-    migrate = migrate
-  viewV2 :: StateV2 -> Nat
-  viewV2 s = s.base + s.delta
-  main :: Int
-  main = if viewV2 (migrate (StateV1 { value = 5 })) == 5 then 0 else 1
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+migrate: StateV1 %1 -> StateV2
+migrate s = StateV2 { base = s.value, delta = 0 }
+upgrade StateV1 to StateV2 where
+  migrate = migrate
+viewV2: StateV2 -> Nat
+viewV2 s = s.base + s.delta
+main: Int
+main = if viewV2 (migrate (StateV1 { value = 5 })) == 5 then 0 else 1
 "#,
         0,
     );
@@ -72,18 +73,19 @@ fn migration_type_mismatch_is_rejected() {
     expect_err(
         "migrate-wrong-type",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    base :: Nat
-    delta :: Nat
-  bad :: StateV1 %1 -> StateV1
-  bad s = s
-  upgrade StateV1 to StateV2 where
-    migrate = bad
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+bad: StateV1 %1 -> StateV1
+bad s = s
+upgrade StateV1 to StateV2 where
+  migrate = bad
+main: Int
+main = 0
 "#,
         "the migration must have type",
     );
@@ -97,15 +99,16 @@ fn incompatible_change_without_migration_is_rejected() {
     expect_err(
         "retype-no-migration",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    value :: Int
-  upgrade StateV1 to StateV2 where
-    related = StateV1
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  value: Int,
+}
+upgrade StateV1 to StateV2 where
+  related = StateV1
+main: Int
+main = 0
 "#,
         "incompatible field change `value`",
     );
@@ -121,18 +124,19 @@ fn record_view_admits_compatible_additive_evolution() {
     expect_ok(
         "view-additive",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    value :: Nat
-    extra :: Option Nat
-  upgrade StateV1 to StateV2 where
-    related = StateV1
-  viewV1 :: StateV1 -> Nat
-  viewV1 s = s.value
-  main :: Int
-  main = if viewV1 (StateV1 { value = 3 }) == 3 then 0 else 1
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  value: Nat,
+  extra: Option Nat,
+}
+upgrade StateV1 to StateV2 where
+  related = StateV1
+viewV1: StateV1 -> Nat
+viewV1 s = s.value
+main: Int
+main = if viewV1 (StateV1 { value = 3 }) == 3 then 0 else 1
 "#,
         0,
     );
@@ -147,16 +151,17 @@ fn record_view_preserves_missing_vs_none() {
     // distinct rather than collapsing it onto `None`.
     let iface = iface_of(
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    value :: Nat
-    extra :: Option Nat
-  upgrade StateV1 to StateV2 where
-    related = StateV1
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  value: Nat,
+  extra: Option Nat,
+}
+upgrade StateV1 to StateV2 where
+  related = StateV1
+main: Int
+main = 0
 "#,
     );
     let upgrades = iface.upgrade_evidences();
@@ -178,18 +183,19 @@ fn upgrade_evidence_records_the_migration_field_mapping() {
     // fields and the incompatible fields the migration covers.
     let iface = iface_of(
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    base :: Nat
-    delta :: Nat
-  migrate :: StateV1 %1 -> StateV2
-  migrate s = StateV2 { base = s.value, delta = 0 }
-  upgrade StateV1 to StateV2 where
-    migrate = migrate
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+migrate: StateV1 %1 -> StateV2
+migrate s = StateV2 { base = s.value, delta = 0 }
+upgrade StateV1 to StateV2 where
+  migrate = migrate
+main: Int
+main = 0
 "#,
     );
     let upgrades = iface.upgrade_evidences();
@@ -210,26 +216,27 @@ fn upgrade_with_rollback_and_strategy_records_full_evidence() {
     let iface = iface_of(
         r#"
 #[hotpatch(strategy = "drain", version = 2)]
-module Main where
   #[hotpatch(state = 1)]
-  record StateV1 where
-    value :: Nat
+  data StateV1 = {
+    value: Nat,
+  }
   #[hotpatch(state = 2)]
-  record StateV2 where
-    base :: Nat
-    delta :: Nat
-  migrate :: StateV1 %1 -> StateV2
+  data StateV2 = {
+    base: Nat,
+    delta: Nat,
+  }
+  migrate: StateV1 %1 -> StateV2
   migrate s = StateV2 { base = s.value, delta = 0 }
-  rollback-v2 :: StateV2 %1 -> StateV1
+  rollback-v2: StateV2 %1 -> StateV1
   rollback-v2 s = StateV1 { value = s.base + s.delta }
   upgrade StateV1 to StateV2 where
     migrate = migrate
     rollback = rollback-v2
     strategy = "drain"
   #[hotpatch(slot = "step_v2")]
-  step :: StateV2 -> Nat
+  step: StateV2 -> Nat
   step s = s.base + s.delta
-  main :: Int
+  main: Int
   main = 0
 "#,
     );
@@ -271,16 +278,17 @@ fn incompatible_field_removal_without_migration_is_rejected() {
     expect_err(
         "remove-no-migration",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-    legacy :: Nat
-  record StateV2 where
-    value :: Nat
-  upgrade StateV1 to StateV2 where
-    related = StateV1
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+  legacy: Nat,
+}
+data StateV2 = {
+  value: Nat,
+}
+upgrade StateV1 to StateV2 where
+  related = StateV1
+main: Int
+main = 0
 "#,
         "incompatible field removal `legacy`",
     );
@@ -291,20 +299,21 @@ fn rollback_type_mismatch_is_rejected() {
     expect_err(
         "rollback-wrong-type",
         r#"
-module Main where
-  record StateV1 where
-    value :: Nat
-  record StateV2 where
-    base :: Nat
-  mig :: StateV1 %1 -> StateV2
-  mig s = StateV2 { base = s.value }
-  bad-rb :: StateV2 %1 -> StateV2
-  bad-rb s = s
-  upgrade StateV1 to StateV2 where
-    migrate = mig
-    rollback = bad-rb
-  main :: Int
-  main = 0
+data StateV1 = {
+  value: Nat,
+}
+data StateV2 = {
+  base: Nat,
+}
+mig: StateV1 %1 -> StateV2
+mig s = StateV2 { base = s.value }
+bad-rb: StateV2 %1 -> StateV2
+bad-rb s = s
+upgrade StateV1 to StateV2 where
+  migrate = mig
+  rollback = bad-rb
+main: Int
+main = 0
 "#,
         "the rollback must have type",
     );
@@ -316,8 +325,7 @@ fn invalid_hotpatch_strategy_is_rejected() {
         "bad-hotpatch-strategy",
         r#"
 #[hotpatch(strategy = "teleport")]
-module Main where
-  main :: Int
+  main: Int
   main = 0
 "#,
         "unknown hotpatch strategy",
@@ -336,24 +344,24 @@ fn repr_change_forces_dependent_replacement() {
     // versioned identities).
     let a = iface_of(
         r#"
-module Main where
-  #[repr(C)]
-  record R where
-    a :: U8
-    b :: U32
-  main :: Int
-  main = 0
+#[repr(C)]
+data R = {
+  a: U8,
+  b: U32,
+}
+main: Int
+main = 0
 "#,
     );
     let b = iface_of(
         r#"
-module Main where
-  #[repr(packed)]
-  record R where
-    a :: U8
-    b :: U32
-  main :: Int
-  main = 0
+#[repr(packed)]
+data R = {
+  a: U8,
+  b: U32,
+}
+main: Int
+main = 0
 "#,
     );
     assert_ne!(
@@ -372,35 +380,35 @@ module Main where
 /// The `cinch_evo_*` binding contracts a runtime test program uses. Each
 /// takes and returns `I64` words over the runtime's `Global` state.
 const EVO_DECLS: &str = r#"
-  foreign import ccall "cinch_evo_module_new" evoNew :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_version_new" evoVer :: I64 -> I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_current_version" evoCur :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_update_begin" evoBeg :: I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_add_replacement" evoAdd :: I64 -> I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_mark_complete" evoCmp :: I64 -> I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_set_migration" evoMig :: I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_activate" evoAct :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_feature_avail" evoFeat :: I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_frame_enter" evoEnt :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_frame_exit" evoExt :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_frame_version" evoFVer :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_frame_resume" evoFRes :: I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_version_live" evoLive :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_version_retired" evoRetd :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_version_resident" evoRes :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_version_try_drop" evoDrop :: I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_variant_install" evoVInst :: I64 -> I64 -> I64 -> I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_variant_enter" evoVEnt :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_variant_retire" evoVRet :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_variant_retired" evoVRetd :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_variant_resident" evoVRes :: I64 ->{Global, IO} I64
-  foreign import ccall "cinch_evo_deopt" evoDeopt :: I64 -> I64 ->{Global, IO} I64
+  foreign import ccall "cinch_evo_module_new" evoNew: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_new" evoVer: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_current_version" evoCur: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_update_begin" evoBeg: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_add_replacement" evoAdd: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_mark_complete" evoCmp: I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_set_migration" evoMig: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_activate" evoAct: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_feature_avail" evoFeat: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_enter" evoEnt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_exit" evoExt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_version" evoFVer: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_frame_resume" evoFRes: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_live" evoLive: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_retired" evoRetd: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_resident" evoRes: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_version_try_drop" evoDrop: I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_install" evoVInst: I64 -> I64 -> I64 -> I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_enter" evoVEnt: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_retire" evoVRet: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_retired" evoVRetd: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_variant_resident" evoVRes: I64 -> [Global, IO] I64
+  foreign import ccall "cinch_evo_deopt" evoDeopt: I64 -> I64 -> [Global, IO] I64
 "#;
 
 /// Run one runtime test body: a `main` whose result is its exit code.
 fn run_evo(name: &str, body: &str, expected: i32) {
     let src = format!(
-        "module Main where\n{EVO_DECLS}\n  main :: Unit ->{{Global, IO}} Int\n  main u =\n{body}\n"
+        "{EVO_DECLS}\n  main: [Global, IO] Int\n  main =\n{body}\n"
     );
     expect_ok(name, &src, expected);
 }

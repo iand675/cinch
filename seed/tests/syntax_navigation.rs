@@ -11,13 +11,12 @@ fn position(source: &str, needle: &str) -> (u32, u32) {
 
 #[test]
 fn captured_global_navigation_survives_a_generated_same_spelled_binder() {
-    let source = r#"module Main where
-  greeting :: Int
-  greeting = 42
-  macro shadow :: Syntax -> Name -> Code Int
-  macro shadow source name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture source)
-  main :: Int
-  main = shadow!(greeting, greeting)
+    let source = r#"greeting: Int
+greeting = 42
+macro shadow: Syntax -> Name -> Code Int
+macro shadow source name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture source)
+main: Int
+main = shadow!(greeting, greeting)
 "#;
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Main.cinch", source);
@@ -36,21 +35,19 @@ fn captured_global_navigation_survives_a_generated_same_spelled_binder() {
 
 #[test]
 fn definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere() {
-    let library = r#"module Library where
-  export outer
-  hidden :: Int
-  hidden = 42
-  macro capture :: forall a. Syntax -> Code a
-  macro capture source = Syntax.capture source
-  macro outer :: Syntax -> Code Int
-  macro outer source = capture!(hidden)
+    let library = r#"export outer
+hidden: Int
+hidden = 42
+macro capture: forall a. Syntax -> Code a
+macro capture source = Syntax.capture source
+macro outer: Syntax -> Code Int
+macro outer source = capture!(hidden)
 "#;
-    let main = r#"module Main where
-  import stage Library
-  hidden :: Bool
-  hidden = False
-  main :: Int
-  main = outer!(0)
+    let main = r#"import stage Library
+hidden: Bool
+hidden = False
+main: Int
+main = outer!(0)
 "#;
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Library.cinch", library);
@@ -70,14 +67,13 @@ fn definition_site_capture_navigates_to_its_owner_after_insertion_elsewhere() {
 
 #[test]
 fn generated_api_uses_checked_types_and_navigates_to_its_emission_site() {
-    let library = r#"module Library where
-  export answer
-  macro declare :: Unit -> Declarations
-  macro declare unit = quoteDecls where { answer :: Int; answer = 42 }
-  generate do
-    emit (declare!(()))
+    let library = r#"export answer
+macro declare: Unit -> Declarations
+macro declare unit = quoteDecls where { answer: Int; answer = 42 }
+generate do
+  emit (declare!(()))
 "#;
-    let main = "module Main where\n  import Library\n  main :: Int\n  main = answer\n";
+    let main = "import Library\nmain: Int\nmain = answer\n";
     let mut analysis = Analysis::new(std::env::temp_dir());
     analysis.set_document("Library.cinch", library);
     analysis.set_document("Main.cinch", main);

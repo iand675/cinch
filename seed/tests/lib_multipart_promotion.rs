@@ -156,7 +156,7 @@ fn promo_build_fixture_objects(
     let mp_path = probe.join("Text.Multipart.cinch");
     let mp_src = std::fs::read_to_string(&mp_path).unwrap();
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();
-    let uses_wide = mp_src.contains("equal-sixteen-mask ::");
+    let uses_wide = mp_src.contains("equal-sixteen-mask:");
     if uses_wide {
         let mp_src = export_re
             .replace(&mp_src, "${1}equal-sixteen-mask, ")
@@ -165,20 +165,19 @@ fn promo_build_fixture_objects(
         std::fs::write(
             probe.join("Main.cinch"),
             r#"-- | Root pure-Cinch Text.Multipart SIMD kernel for foreign-object oracle verification.
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  import Data.Wide
-  import Text.Multipart
-  -- | Non-inlinable wrapper around Text.Multipart.equal-sixteen-mask.
-  #[noinline]
-  probe-equal :: U128 -> U8 -> I64 -> U32
-  probe-equal v m k = if lt-i64 k 0 then probe-equal v m (wrapping-add-i64 k 1) else equal-sixteen-mask v m
-  -- | Keep pure-Cinch equal-sixteen-mask reachable in emitted LLVM IR.
-  main :: Int
-  main =
-    let b = bytes-new 16 in
-    int-from-i64 (u32-to-i64 (probe-equal (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
+import data/bytes
+import data/machine
+import data/wide
+import text/multipart
+-- | Non-inlinable wrapper around Text.Multipart.equal-sixteen-mask.
+#[noinline]
+probe-equal: U128 -> U8 -> I64 -> U32
+probe-equal v m k = if lt-i64 k 0 then probe-equal v m (wrapping-add-i64 k 1) else equal-sixteen-mask v m
+-- | Keep pure-Cinch equal-sixteen-mask reachable in emitted LLVM IR.
+main: Int
+main =
+  let b = bytes-new 16 in
+  int-from-i64 (u32-to-i64 (probe-equal (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
 "#,
         )
         .unwrap();
@@ -191,20 +190,19 @@ module Main where
         std::fs::write(
             probe.join("Main.cinch"),
             r#"-- | Root Text.Multipart equal-sixteen kernel for foreign-object oracle verification.
-module Main where
-  import Data.Bytes
-  import Data.Bytes.Word
-  import Data.Machine
-  import Text.Multipart
-  -- | Non-inlinable wrapper around Text.Multipart.equal-sixteen.
-  #[noinline]
-  probe-equal :: U64 -> U64 -> U8 -> I64 -> U32
-  probe-equal lo hi m k = if lt-i64 k 0 then probe-equal lo hi m (wrapping-add-i64 k 1) else equal-sixteen lo hi m
-  -- | Keep equal-sixteen reachable in emitted LLVM IR.
-  main :: Int
-  main =
-    let b = bytes-new 16 in
-    int-from-i64 (u32-to-i64 (probe-equal (bytes-read-le64 b 0) (bytes-read-le64 b 8) (bytes-get-u8-at b 0) 0))
+import data/bytes
+import data/bytes/word
+import data/machine
+import text/multipart
+-- | Non-inlinable wrapper around Text.Multipart.equal-sixteen.
+#[noinline]
+probe-equal: U64 -> U64 -> U8 -> I64 -> U32
+probe-equal lo hi m k = if lt-i64 k 0 then probe-equal lo hi m (wrapping-add-i64 k 1) else equal-sixteen lo hi m
+-- | Keep equal-sixteen reachable in emitted LLVM IR.
+main: Int
+main =
+  let b = bytes-new 16 in
+  int-from-i64 (u32-to-i64 (probe-equal (bytes-read-le64 b 0) (bytes-read-le64 b 8) (bytes-get-u8-at b 0) 0))
 "#,
         )
         .unwrap();
@@ -401,14 +399,15 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
     }
     let (trace, output_hash, size) = promo_expected_sink();
     consumer.push_str(&format!(
-        "\n  -- | Execute all three live factories and real independent kernel/resource observations.\n\
-         \x20 main :: Unit ->{{IO r, Mut r}} Int\n\
-         \x20 main unit = with (io = newIO ()) in\n\
-         \x20   let kernels = raw-kernels 0 in\n\
+        "\n\
+         \x20 -- | Execute all three live factories and real independent kernel/resource observations.\n\
+         \x20 main: [IO r, Mut r] Int\n\
+         \x20 main = let kernels = raw-kernels 0 in\n\
          \x20   let part = live-part-control () in\n\
          \x20   let sink = live-sink-control {trace} {output_hash} {size} in\n\
          \x20   let file = live-file-control () in\n\
-         \x20   if eq-i32 kernels 0 then (if part then (if sink then (if file then 0 else 3) else 2) else 1) else 250\n"
+         \x20   if eq-i32 kernels 0 then (if part then (if sink then (if file then 0 else 3) else 2) else 1) else 250\n\
+         "
     ));
 
     let mut overrides = BTreeMap::new();
@@ -477,7 +476,10 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
             std::fs::write(
                 observation.join("Main.cinch"),
                 "-- | Inspect a source-checked carrier observation copy without execution.\n\
-                 module Main where\n  import Effect.Multipart\n  main :: Int\n  main = 0\n",
+                 import effect/multipart\n\
+                 main: Int\n\
+                 main = 0\n\
+                 ",
             )
             .unwrap();
             corpus_runner::run_cmd(
@@ -534,7 +536,7 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
             std::fs::write(
                 &check_path,
                 format!(
-                    "{}\nmodule Main where\n  import Effect.Multipart\n  main :: Int\n  main = 0\n",
+                    "{}\n  import effect/multipart\n  main: Int\n  main = 0\n",
                     obs_modules.join("\n")
                 ),
             )

@@ -289,111 +289,110 @@ fn gob_decodes_all_go_reference_vectors() {
     let checks: Vec<String> = vectors.iter().map(vector_check_expr).collect();
     let main = format!(
         r#"-- | Verify all Go encoding/gob reference vectors and re-encode roundtrips.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Float (f64-bits, f64-from-bits)
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Text.Gob
-  import Text.Hex
+import data/bool
+import data/bytes
+import data/float (f64-bits, f64-from-bits)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/gob
+import text/hex
 
-  -- | Decode hex literal for test inputs.
-  must-hex :: String -> Bytes
-  must-hex s = case hex-decode s of
-    Ok bs -> bs
-    Err _ -> bytes-new 0
+-- | Decode hex literal for test inputs.
+must-hex: String -> Bytes
+must-hex s = case hex-decode s of
+  Ok bs -> bs
+  Err _ -> bytes-new 0
 
-  -- | Check whether a (key, value) pair is present in a map entries list.
-  map-has :: (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
-  map-has item entries = case entries of
-    Nil -> False
-    Cons e rest -> case item of
-      (k1, v1) -> case e of
-        (k2, v2) -> if gob-value-eq k1 k2 && gob-value-eq v1 v2 then True else map-has item rest
+-- | Check whether a (key, value) pair is present in a map entries list.
+map-has: (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-has item entries = case entries of
+  Nil -> False
+  Cons e rest -> case item of
+    (k1, v1) -> case e of
+      (k2, v2) -> if gob-value-eq k1 k2 && gob-value-eq v1 v2 then True else map-has item rest
 
-  -- | Check whether every pair in xs appears in ys.
-  map-subset :: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
-  map-subset xs ys = case xs of
-    Nil -> True
-    Cons x rest -> map-has x ys && map-subset rest ys
+-- | Check whether every pair in xs appears in ys.
+map-subset: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-subset xs ys = case xs of
+  Nil -> True
+  Cons x rest -> map-has x ys && map-subset rest ys
 
-  -- | Count list items.
-  len-of :: forall a. List a -> Nat -> Nat
-  len-of xs n = case xs of Nil -> n; Cons _ r -> len-of r (n + 1)
+-- | Count list items.
+len-of: forall a. List a -> Nat -> Nat
+len-of xs n = case xs of Nil -> n; Cons _ r -> len-of r (n + 1)
 
-  -- | Order-independent equality for GobMap values.
-  map-eq-unordered :: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
-  map-eq-unordered a b = len-of a 0 == len-of b 0 && map-subset a b && map-subset b a
+-- | Order-independent equality for GobMap values.
+map-eq-unordered: List (GobValue, GobValue) -> List (GobValue, GobValue) -> Bool
+map-eq-unordered a b = len-of a 0 == len-of b 0 && map-subset a b && map-subset b a
 
-  -- | Decode one Go wire vector, check value equality, re-encode, and verify roundtrip.
-  check-one :: String -> GobValue -> Bool
-  check-one hex-wire expected =
-    let wire = must-hex hex-wire in
-    case gob-decode wire of
-      Err _ -> False
-      Ok pair -> case pair of
-        (ty, val) ->
-          if not (gob-value-eq val expected) then False
-          else case gob-encode ty val of
-            Err _ -> False
-            Ok rewired -> case gob-decode-as ty rewired of
-              Err _ -> False
-              Ok val2 -> gob-value-eq val2 expected
-
-  -- | Decode one Go map wire vector (unordered entries) and verify roundtrip.
-  check-map :: String -> List (GobValue, GobValue) -> Bool
-  check-map hex-wire expected =
-    let wire = must-hex hex-wire in
-    case gob-decode wire of
-      Err _ -> False
-      Ok pair -> case pair of
-        (ty, val) ->
-          let entries = gob-map-entries val in
-          if not (map-eq-unordered entries expected) then False
-          else case gob-encode ty val of
-            Err _ -> False
-            Ok rewired -> case gob-decode-as ty rewired of
-              Err _ -> False
-              Ok val2 -> map-eq-unordered (gob-map-entries val2) expected
-
-  -- | Compare decoded stream values with expected values in order.
-  stream-vals-eq :: List (GobType, GobValue) -> List GobValue -> Bool
-  stream-vals-eq got want = case got of
-    Nil -> case want of Nil -> True; Cons _ _ -> False
-    Cons g gr -> case want of
-      Nil -> False
-      Cons w wr -> case g of (_, gv) -> gob-value-eq gv w && stream-vals-eq gr wr
-
-  -- | Decode a multi-message Go stream, verify every item, re-encode stream, and re-decode.
-  check-stream :: String -> List GobValue -> Bool
-  check-stream hex-wire expected =
-    let wire = must-hex hex-wire in
-    case gob-decode-stream wire of
-      Err _ -> False
-      Ok items ->
-        if not (stream-vals-eq items expected) then False
-        else case gob-encode-stream items of
+-- | Decode one Go wire vector, check value equality, re-encode, and verify roundtrip.
+check-one: String -> GobValue -> Bool
+check-one hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode wire of
+    Err _ -> False
+    Ok pair -> case pair of
+      (ty, val) ->
+        if not (gob-value-eq val expected) then False
+        else case gob-encode ty val of
           Err _ -> False
-          Ok rewired -> case gob-decode-stream rewired of
+          Ok rewired -> case gob-decode-as ty rewired of
             Err _ -> False
-            Ok items2 -> stream-vals-eq items2 expected
+            Ok val2 -> gob-value-eq val2 expected
 
-  -- | Return 200 if all checks pass, or 1-based index of the first failing vector.
-  run-checks :: List Bool -> Int -> Int
-  run-checks xs idx = case xs of
-    Nil -> 200
-    Cons ok rest -> if ok then run-checks rest (idx + 1) else idx
+-- | Decode one Go map wire vector (unordered entries) and verify roundtrip.
+check-map: String -> List (GobValue, GobValue) -> Bool
+check-map hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode wire of
+    Err _ -> False
+    Ok pair -> case pair of
+      (ty, val) ->
+        let entries = gob-map-entries val in
+        if not (map-eq-unordered entries expected) then False
+        else case gob-encode ty val of
+          Err _ -> False
+          Ok rewired -> case gob-decode-as ty rewired of
+            Err _ -> False
+            Ok val2 -> map-eq-unordered (gob-map-entries val2) expected
 
-  -- | Run all 76 Go reference vector checks.
-  main :: Int
-  main = run-checks [
-    {}
-  ] 1
+-- | Compare decoded stream values with expected values in order.
+stream-vals-eq: List (GobType, GobValue) -> List GobValue -> Bool
+stream-vals-eq got want = case got of
+  Nil -> case want of Nil -> True; Cons _ _ -> False
+  Cons g gr -> case want of
+    Nil -> False
+    Cons w wr -> case g of (_, gv) -> gob-value-eq gv w && stream-vals-eq gr wr
+
+-- | Decode a multi-message Go stream, verify every item, re-encode stream, and re-decode.
+check-stream: String -> List GobValue -> Bool
+check-stream hex-wire expected =
+  let wire = must-hex hex-wire in
+  case gob-decode-stream wire of
+    Err _ -> False
+    Ok items ->
+      if not (stream-vals-eq items expected) then False
+      else case gob-encode-stream items of
+        Err _ -> False
+        Ok rewired -> case gob-decode-stream rewired of
+          Err _ -> False
+          Ok items2 -> stream-vals-eq items2 expected
+
+-- | Return 200 if all checks pass, or 1-based index of the first failing vector.
+run-checks: List Bool -> Int -> Int
+run-checks xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then run-checks rest (idx + 1) else idx
+
+-- | Run all 76 Go reference vector checks.
+main: Int
+main = run-checks [
+  {}
+] 1
 "#,
         checks.join(",\n    ")
     );
@@ -408,144 +407,142 @@ module Main where
 #[test]
 fn gob_cinch_encoded_streams_decode_in_go() {
     let main = r#"-- | Encode gob payloads using Text.Gob and Effect.Gob and write hex lines for Go verification.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Float (f64-from-bits)
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.Gob
-  import Effect.Stream
-  import Text.Gob
-  import Text.Hex
+import data/bool
+import data/bytes
+import data/float (f64-from-bits)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/gob
+import effect/stream
+import text/gob
+import text/hex
 
-  -- | Point struct descriptor matching Go Point{X, Y int64}.
-  point-type :: GobType
-  point-type = gob-type-struct "Point" [("X", GobTInt), ("Y", GobTInt)]
+-- | Point struct descriptor matching Go Point{X, Y int64}.
+point-type: GobType
+point-type = gob-type-struct "Point" [("X", GobTInt), ("Y", GobTInt)]
 
-  -- | Inner struct descriptor matching Go Inner{Code int64, Label string}.
-  inner-type :: GobType
-  inner-type = gob-type-struct "Inner" [("Code", GobTInt), ("Label", GobTString)]
+-- | Inner struct descriptor matching Go Inner{Code int64, Label string}.
+inner-type: GobType
+inner-type = gob-type-struct "Inner" [("Code", GobTInt), ("Label", GobTString)]
 
-  -- | Outer struct descriptor matching Go Outer{Title string, Inner Inner, Count int64, Extra Inner}.
-  outer-type :: GobType
-  outer-type = gob-type-struct "Outer" [
-    ("Title", GobTString),
-    ("Inner", inner-type),
-    ("Count", GobTInt),
-    ("Extra", inner-type)
-  ]
+-- | Outer struct descriptor matching Go Outer{Title string, Inner Inner, Count int64, Extra Inner}.
+outer-type: GobType
+outer-type = gob-type-struct "Outer" [
+  ("Title", GobTString),
+  ("Inner", inner-type),
+  ("Count", GobTInt),
+  ("Extra", inner-type)
+]
 
-  -- | Person struct descriptor matching Go Person.
-  person-type :: GobType
-  person-type = gob-type-struct "Person" [
-    ("Name", GobTString),
-    ("Age", GobTInt),
-    ("Active", GobTBool),
-    ("Score", GobTFloat),
-    ("Tag", GobTBytes),
-    ("Scores", GobTSlice GobTInt),
-    ("Meta", GobTMap GobTString GobTString)
-  ]
+-- | Person struct descriptor matching Go Person.
+person-type: GobType
+person-type = gob-type-struct "Person" [
+  ("Name", GobTString),
+  ("Age", GobTInt),
+  ("Active", GobTBool),
+  ("Score", GobTFloat),
+  ("Tag", GobTBytes),
+  ("Scores", GobTSlice GobTInt),
+  ("Meta", GobTMap GobTString GobTString)
+]
 
-  -- | WithArray struct descriptor matching Go WithArray{Id int64, Fixed [3]int64, Note string}.
-  with-array-type :: GobType
-  with-array-type = gob-type-struct "WithArray" [
-    ("Id", GobTInt),
-    ("Fixed", GobTArray GobTInt 3),
-    ("Note", GobTString)
-  ]
+-- | WithArray struct descriptor matching Go WithArray{Id int64, Fixed [3]int64, Note string}.
+with-array-type: GobType
+with-array-type = gob-type-struct "WithArray" [
+  ("Id", GobTInt),
+  ("Fixed", GobTArray GobTInt 3),
+  ("Note", GobTString)
+]
 
-  -- | Encode one named test case as "name=hex\n".
-  line-of :: String -> Result GobError Bytes -> String
-  line-of name res = case res of
-    Ok bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
-    Err e -> string-concat name (string-concat "=ERR:" (string-concat (gob-error-message e) "\n"))
+-- | Encode one named test case as "name=hex\n".
+line-of: String -> Result GobError Bytes -> String
+line-of name res = case res of
+  Ok bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
+  Err e -> string-concat name (string-concat "=ERR:" (string-concat (gob-error-message e) "\n"))
 
-  -- | Encode a multi-message stream via Effect.Gob and return hex line.
-  stream-line :: forall r. using (io :: Io r) => String -> List (GobType, GobValue) ->{IO r} String
-  stream-line name items =
-    let enc0 = gob-stream-encoder writer-buffer in
-    case gob-stream-encode-all enc0 items of
-      (Err e, _) -> string-concat name (string-concat "=ERR:" (string-concat (gob-stream-error-message e) "\n"))
-      (Ok _, enc1) -> case writer-bytes (gob-stream-encoder-sink enc1) of
-        None -> string-concat name "=ERR:no-bytes\n"
-        Some bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
+-- | Encode a multi-message stream via Effect.Gob and return hex line.
+stream-line: forall r. String -> List (GobType, GobValue) -> [IO r] String
+stream-line name items =
+  let enc0 = gob-stream-encoder writer-buffer in
+  case gob-stream-encode-all enc0 items of
+    (Err e, _) -> string-concat name (string-concat "=ERR:" (string-concat (gob-stream-error-message e) "\n"))
+    (Ok _, enc1) -> case writer-bytes (gob-stream-encoder-sink enc1) of
+      None -> string-concat name "=ERR:no-bytes\n"
+      Some bs -> string-concat name (string-concat "=" (string-concat (hex-encode bs) "\n"))
 
-  -- | Concatenate all output lines.
-  join-lines :: List String -> String
-  join-lines xs = case xs of
-    Nil -> ""
-    Cons x r -> string-concat x (join-lines r)
+-- | Concatenate all output lines.
+join-lines: List String -> String
+join-lines xs = case xs of
+  Nil -> ""
+  Cons x r -> string-concat x (join-lines r)
 
-  -- | Encode all interop cases and write them to cinch_gob_out.txt.
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let raw-tag = case hex-decode "deadbeef" of Ok b -> b; Err _ -> bytes-new 0 in
-    let p1 = gob-struct "Point" [("X", GobInt 11), ("Y", GobInt (wrapping-neg-i64 22))] in
-    let p2 = gob-struct "Point" [("Y", GobInt 99)] in
-    let p3 = gob-struct "Point" [] in
-    let outer-val = gob-struct "Outer" [
-      ("Title", GobString "from-cinch"),
-      ("Inner", gob-struct "Inner" []),
-      ("Count", GobInt 7),
-      ("Extra", gob-struct "Inner" [("Code", GobInt (wrapping-neg-i64 3)), ("Label", GobString "nested")])
-    ] in
-    let person-val = gob-struct "Person" [
-      ("Name", GobString "Grace"),
-      ("Age", GobInt 85),
-      ("Active", GobBool True),
-      ("Score", GobFloat (f64-from-bits 0x4058A00000000000)),
-      ("Tag", GobBytes raw-tag),
-      ("Scores", gob-slice [GobInt 0, GobInt 100, GobInt (wrapping-neg-i64 5)]),
-      ("Meta", gob-map [(GobString "lang", GobString "cinch"), (GobString "fmt", GobString "gob")])
-    ] in
-    let arr-struct = gob-struct "WithArray" [
-      ("Id", GobInt 42),
-      ("Fixed", gob-array [GobInt 0, GobInt 0, GobInt 0]),
-      ("Note", GobString "zero-array")
-    ] in
-    let s-points = stream-line "effect_stream_points" [
-      (point-type, p1),
-      (point-type, p2),
-      (point-type, p3)
-    ] in
-    let s-mixed = stream-line "effect_stream_mixed" [
-      (GobTInt, GobInt min-bound-i64),
-      (GobTString, GobString "hello-go"),
-      (outer-type, outer-val),
-      (point-type, p1),
-      (point-type, p2)
-    ] in
-    let body = join-lines [
-      line-of "bool_true" (gob-encode GobTBool (GobBool True)),
-      line-of "int_min64" (gob-encode GobTInt (GobInt min-bound-i64)),
-      line-of "int_neg129" (gob-encode GobTInt (GobInt (wrapping-neg-i64 129))),
-      line-of "uint_max64" (gob-encode GobTUint (GobUint 18446744073709551615)),
-      line-of "float_17" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x4031000000000000))),
-      line-of "float_neg0" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x8000000000000000))),
-      line-of "float_nan" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x7FF8000000000001))),
-      line-of "string_utf8" (gob-encode GobTString (GobString "Cinch→Go🚀")),
-      line-of "bytes_raw" (gob-encode GobTBytes (GobBytes raw-tag)),
-      line-of "complex_val" (gob-encode GobTComplex (GobComplex (f64-from-bits 0xBFF8000000000000) (f64-from-bits 0x4012000000000000))),
-      line-of "slice_int" (gob-encode (GobTSlice GobTInt) (gob-slice [GobInt 0, GobInt 1, GobInt (wrapping-neg-i64 1), GobInt 1024])),
-      line-of "array_int4" (gob-encode (GobTArray GobTInt 4) (gob-array [GobInt 5, GobInt 0, GobInt (wrapping-neg-i64 7), GobInt 9])),
-      line-of "map_str_int" (gob-encode (GobTMap GobTString GobTInt) (gob-map [(GobString "k1", GobInt 1), (GobString "k2", GobInt 0), (GobString "k3", GobInt (wrapping-neg-i64 3))])),
-      line-of "struct_outer" (gob-encode outer-type outer-val),
-      line-of "struct_person" (gob-encode person-type person-val),
-      line-of "struct_with_array" (gob-encode with-array-type arr-struct),
-      s-points,
-      s-mixed
-    ] in
-    case fs-write (path-from-string "cinch_gob_out.txt") (string-to-bytes body) of
-      Ok _ -> 200
-      Err _ -> 1
+-- | Encode all interop cases and write them to cinch_gob_out.txt.
+main: [IO r] Int
+main = let raw-tag = case hex-decode "deadbeef" of Ok b -> b; Err _ -> bytes-new 0 in
+  let p1 = gob-struct "Point" [("X", GobInt 11), ("Y", GobInt (wrapping-neg-i64 22))] in
+  let p2 = gob-struct "Point" [("Y", GobInt 99)] in
+  let p3 = gob-struct "Point" [] in
+  let outer-val = gob-struct "Outer" [
+    ("Title", GobString "from-cinch"),
+    ("Inner", gob-struct "Inner" []),
+    ("Count", GobInt 7),
+    ("Extra", gob-struct "Inner" [("Code", GobInt (wrapping-neg-i64 3)), ("Label", GobString "nested")])
+  ] in
+  let person-val = gob-struct "Person" [
+    ("Name", GobString "Grace"),
+    ("Age", GobInt 85),
+    ("Active", GobBool True),
+    ("Score", GobFloat (f64-from-bits 0x4058A00000000000)),
+    ("Tag", GobBytes raw-tag),
+    ("Scores", gob-slice [GobInt 0, GobInt 100, GobInt (wrapping-neg-i64 5)]),
+    ("Meta", gob-map [(GobString "lang", GobString "cinch"), (GobString "fmt", GobString "gob")])
+  ] in
+  let arr-struct = gob-struct "WithArray" [
+    ("Id", GobInt 42),
+    ("Fixed", gob-array [GobInt 0, GobInt 0, GobInt 0]),
+    ("Note", GobString "zero-array")
+  ] in
+  let s-points = stream-line "effect_stream_points" [
+    (point-type, p1),
+    (point-type, p2),
+    (point-type, p3)
+  ] in
+  let s-mixed = stream-line "effect_stream_mixed" [
+    (GobTInt, GobInt min-bound-i64),
+    (GobTString, GobString "hello-go"),
+    (outer-type, outer-val),
+    (point-type, p1),
+    (point-type, p2)
+  ] in
+  let body = join-lines [
+    line-of "bool_true" (gob-encode GobTBool (GobBool True)),
+    line-of "int_min64" (gob-encode GobTInt (GobInt min-bound-i64)),
+    line-of "int_neg129" (gob-encode GobTInt (GobInt (wrapping-neg-i64 129))),
+    line-of "uint_max64" (gob-encode GobTUint (GobUint 18446744073709551615)),
+    line-of "float_17" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x4031000000000000))),
+    line-of "float_neg0" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x8000000000000000))),
+    line-of "float_nan" (gob-encode GobTFloat (GobFloat (f64-from-bits 0x7FF8000000000001))),
+    line-of "string_utf8" (gob-encode GobTString (GobString "Cinch→Go🚀")),
+    line-of "bytes_raw" (gob-encode GobTBytes (GobBytes raw-tag)),
+    line-of "complex_val" (gob-encode GobTComplex (GobComplex (f64-from-bits 0xBFF8000000000000) (f64-from-bits 0x4012000000000000))),
+    line-of "slice_int" (gob-encode (GobTSlice GobTInt) (gob-slice [GobInt 0, GobInt 1, GobInt (wrapping-neg-i64 1), GobInt 1024])),
+    line-of "array_int4" (gob-encode (GobTArray GobTInt 4) (gob-array [GobInt 5, GobInt 0, GobInt (wrapping-neg-i64 7), GobInt 9])),
+    line-of "map_str_int" (gob-encode (GobTMap GobTString GobTInt) (gob-map [(GobString "k1", GobInt 1), (GobString "k2", GobInt 0), (GobString "k3", GobInt (wrapping-neg-i64 3))])),
+    line-of "struct_outer" (gob-encode outer-type outer-val),
+    line-of "struct_person" (gob-encode person-type person-val),
+    line-of "struct_with_array" (gob-encode with-array-type arr-struct),
+    s-points,
+    s-mixed
+  ] in
+  case fs-write (path-from-string "cinch_gob_out.txt") (string-to-bytes body) of
+    Ok _ -> 200
+    Err _ -> 1
 "#;
 
     let dir = gob_project("gob_interop", main);
@@ -772,131 +769,129 @@ func main() {
 #[test]
 fn gob_effect_stream_multi_message_roundtrip() {
     let main = r#"-- | Test Effect.Gob streaming encoder and decoder behavior.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Float (f64-from-bits)
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Gob
-  import Effect.Stream
-  import Text.Gob
+import data/bool
+import data/bytes
+import data/float (f64-from-bits)
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/gob
+import effect/stream
+import text/gob
 
-  -- | Point struct type.
-  point-type :: GobType
-  point-type = gob-type-struct "Point" [("X", GobTInt), ("Y", GobTInt)]
+-- | Point struct type.
+point-type: GobType
+point-type = gob-type-struct "Point" [("X", GobTInt), ("Y", GobTInt)]
 
-  -- | Build a ByteReader that delivers at most 1 byte per stream-read call.
-  one-byte-reader :: forall r. using (io :: Io r) => Bytes -> Nat -> ByteReader r
-  one-byte-reader buf pos = stream-reader (\n ->
-    if pos >= bytes-len buf then (Ok (bytes-new 0), one-byte-reader buf pos)
-    else
-      let out = bytes-new 1 in
-      let copied = bytes-copy-range out buf 0 pos 1 in
-      (Ok out, one-byte-reader buf (pos + 1)))
+-- | Build a ByteReader that delivers at most 1 byte per stream-read call.
+one-byte-reader: forall r. Bytes -> Nat -> ByteReader r
+one-byte-reader buf pos = stream-reader (\n ->
+  if pos >= bytes-len buf then (Ok (bytes-new 0), one-byte-reader buf pos)
+  else
+    let out = bytes-new 1 in
+    let copied = bytes-copy-range out buf 0 pos 1 in
+    (Ok out, one-byte-reader buf (pos + 1)))
 
-  -- | Build a ByteWriter that accepts at most 2 bytes per stream-write call, delegating to an inner sink.
-  two-byte-writer :: forall r. using (io :: Io r) => ByteWriter r -> ByteWriter r
-  two-byte-writer inner = stream-writer (\chunk ->
-    let take = if bytes-len chunk <= 2 then bytes-len chunk else 2 in
-    if take <= bytes-len chunk then
-      let prefix = bytes-new take in
-      let copied = bytes-copy-range prefix chunk 0 0 take in
-      case stream-write inner prefix of
-        (Err e, next-inner) -> (Err e, two-byte-writer next-inner)
-        (Ok k, next-inner) -> (Ok k, two-byte-writer next-inner)
-    else (Ok 0, two-byte-writer inner))
+-- | Build a ByteWriter that accepts at most 2 bytes per stream-write call, delegating to an inner sink.
+two-byte-writer: forall r. ByteWriter r -> ByteWriter r
+two-byte-writer inner = stream-writer (\chunk ->
+  let take = if bytes-len chunk <= 2 then bytes-len chunk else 2 in
+  if take <= bytes-len chunk then
+    let prefix = bytes-new take in
+    let copied = bytes-copy-range prefix chunk 0 0 take in
+    case stream-write inner prefix of
+      (Err e, next-inner) -> (Err e, two-byte-writer next-inner)
+      (Ok k, next-inner) -> (Ok k, two-byte-writer next-inner)
+  else (Ok 0, two-byte-writer inner))
 
-  -- | Check streaming encode/decode with type-ID reuse, chunking, short writes, and helpers.
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let enc0 = gob-stream-encoder (two-byte-writer writer-buffer) in
-    let p1 = gob-struct "Point" [("X", GobInt 10), ("Y", GobInt 20)] in
-    let p2 = gob-struct "Point" [("X", GobInt 0), ("Y", GobInt (wrapping-neg-i64 5))] in
-    let p3 = gob-struct "Point" [("X", GobInt 99), ("Y", GobInt 0)] in
-    -- First Point transmits type descriptor + value
-    case gob-stream-encode enc0 point-type p1 of
-      (Err _, _) -> 1
-      (Ok n1, enc1) ->
-        -- Verify type ID 65 was assigned and recorded
-        let tid-ok = case gob-encoder-type-id (gob-stream-encoder-state enc1) point-type of
-              Some tid -> eq-i64 tid 65
-              None -> False in
-        if not tid-ok then 2
-        else
-          -- Second Point reuses type ID 65 -> strictly fewer bytes than first!
-          case gob-stream-encode enc1 point-type p2 of
-            (Err _, _) -> 3
-            (Ok n2, enc2) ->
-              if not (n2 < n1) then 4
-              else
-                -- Type mismatch must fail cleanly without corrupting stream
-                case gob-stream-encode enc2 point-type (GobInt 7) of
-                  (Ok _, _) -> 5
-                  (Err err-mm, enc2b) ->
-                    let mm-ok = case err-mm of
-                          GobStreamFormatFailure (GobTypeMismatch _) -> True
-                          _ -> False in
-                    if not mm-ok then 6
-                    else
-                      -- Encode third Point via regular buffered writer to test gob-stream-encode-all too
-                      let enc-b0 = gob-stream-encoder writer-buffer in
-                      case gob-stream-encode-all enc-b0 [(point-type, p1), (point-type, p2), (point-type, p3)] of
-                        (Err _, _) -> 7
-                        (Ok _, enc-b1) -> case writer-bytes (gob-stream-encoder-sink enc-b1) of
-                          None -> 8
-                          Some wire ->
-                            -- Decode via 1-byte-at-a-time chunked ByteReader!
-                            let dec0 = gob-stream-decoder (one-byte-reader wire 0) in
-                            case gob-stream-decode dec0 of
-                              (Err _, _) -> 9
-                              (Ok r1, dec1) -> case r1 of
-                                (t1, v1) ->
-                                  if not (gob-type-eq t1 point-type && gob-value-eq v1 p1) then 10
+-- | Check streaming encode/decode with type-ID reuse, chunking, short writes, and helpers.
+main: [IO r] Int
+main = let enc0 = gob-stream-encoder (two-byte-writer writer-buffer) in
+  let p1 = gob-struct "Point" [("X", GobInt 10), ("Y", GobInt 20)] in
+  let p2 = gob-struct "Point" [("X", GobInt 0), ("Y", GobInt (wrapping-neg-i64 5))] in
+  let p3 = gob-struct "Point" [("X", GobInt 99), ("Y", GobInt 0)] in
+  -- First Point transmits type descriptor + value
+  case gob-stream-encode enc0 point-type p1 of
+    (Err _, _) -> 1
+    (Ok n1, enc1) ->
+      -- Verify type ID 65 was assigned and recorded
+      let tid-ok = case gob-encoder-type-id (gob-stream-encoder-state enc1) point-type of
+            Some tid -> eq-i64 tid 65
+            None -> False in
+      if not tid-ok then 2
+      else
+        -- Second Point reuses type ID 65 -> strictly fewer bytes than first!
+        case gob-stream-encode enc1 point-type p2 of
+          (Err _, _) -> 3
+          (Ok n2, enc2) ->
+            if not (n2 < n1) then 4
+            else
+              -- Type mismatch must fail cleanly without corrupting stream
+              case gob-stream-encode enc2 point-type (GobInt 7) of
+                (Ok _, _) -> 5
+                (Err err-mm, enc2b) ->
+                  let mm-ok = case err-mm of
+                        GobStreamFormatFailure (GobTypeMismatch _) -> True
+                        _ -> False in
+                  if not mm-ok then 6
+                  else
+                    -- Encode third Point via regular buffered writer to test gob-stream-encode-all too
+                    let enc-b0 = gob-stream-encoder writer-buffer in
+                    case gob-stream-encode-all enc-b0 [(point-type, p1), (point-type, p2), (point-type, p3)] of
+                      (Err _, _) -> 7
+                      (Ok _, enc-b1) -> case writer-bytes (gob-stream-encoder-sink enc-b1) of
+                        None -> 8
+                        Some wire ->
+                          -- Decode via 1-byte-at-a-time chunked ByteReader!
+                          let dec0 = gob-stream-decoder (one-byte-reader wire 0) in
+                          case gob-stream-decode dec0 of
+                            (Err _, _) -> 9
+                            (Ok r1, dec1) -> case r1 of
+                              (t1, v1) ->
+                                if not (gob-type-eq t1 point-type && gob-value-eq v1 p1) then 10
+                                else
+                                  -- Inspect registered decoder type 65
+                                  let dec-ty-ok = case gob-decoder-type (gob-stream-decoder-state dec1) 65 of
+                                        Ok dt -> gob-type-eq dt point-type
+                                        Err _ -> False in
+                                  if not dec-ty-ok then 11
                                   else
-                                    -- Inspect registered decoder type 65
-                                    let dec-ty-ok = case gob-decoder-type (gob-stream-decoder-state dec1) 65 of
-                                          Ok dt -> gob-type-eq dt point-type
+                                    -- Check typed struct field accessors on decoded v1
+                                    let fields-ok = case gob-field-int "X" v1 of
+                                          Ok x -> (case gob-field-int "Y" v1 of
+                                            Ok y -> eq-i64 x 10 && eq-i64 y 20
+                                            Err _ -> False)
                                           Err _ -> False in
-                                    if not dec-ty-ok then 11
+                                    if not fields-ok then 12
                                     else
-                                      -- Check typed struct field accessors on decoded v1
-                                      let fields-ok = case gob-field-int "X" v1 of
-                                            Ok x -> (case gob-field-int "Y" v1 of
-                                              Ok y -> eq-i64 x 10 && eq-i64 y 20
-                                              Err _ -> False)
-                                            Err _ -> False in
-                                      if not fields-ok then 12
-                                      else
-                                        -- Decode remaining two values via gob-stream-decode-all
-                                        case gob-stream-decode-all dec1 of
-                                          (Err _, _) -> 13
-                                          (Ok rest, dec2) ->
-                                            let rest-ok = case rest of
-                                                  Cons (_, v2) (Cons (_, v3) Nil) ->
-                                                    gob-value-eq v2 p2 && gob-value-eq v3 p3
-                                                  _ -> False in
-                                            if not rest-ok then 14
-                                            else
-                                              -- Next decode must return GobStreamEndOfInput
-                                              case gob-stream-decode dec2 of
-                                                (Err GobStreamEndOfInput, _) ->
-                                                  -- Also verify gob-decode-as rejects mismatched type
-                                                  case gob-encode GobTInt (GobInt 5) of
-                                                    Err _ -> 15
-                                                    Ok ib -> case gob-decode-as GobTString ib of
-                                                      Err (GobTypeMismatch _) ->
-                                                        -- Verify error message helpers return non-empty text
-                                                        if string-byte-length (gob-stream-error-message GobStreamEndOfInput) > 0
-                                                          && string-byte-length (gob-error-message (GobUnknownTypeId 99)) > 0
-                                                        then 200
-                                                        else 17
-                                                      _ -> 16
-                                                _ -> 18
+                                      -- Decode remaining two values via gob-stream-decode-all
+                                      case gob-stream-decode-all dec1 of
+                                        (Err _, _) -> 13
+                                        (Ok rest, dec2) ->
+                                          let rest-ok = case rest of
+                                                Cons (_, v2) (Cons (_, v3) Nil) ->
+                                                  gob-value-eq v2 p2 && gob-value-eq v3 p3
+                                                _ -> False in
+                                          if not rest-ok then 14
+                                          else
+                                            -- Next decode must return GobStreamEndOfInput
+                                            case gob-stream-decode dec2 of
+                                              (Err GobStreamEndOfInput, _) ->
+                                                -- Also verify gob-decode-as rejects mismatched type
+                                                case gob-encode GobTInt (GobInt 5) of
+                                                  Err _ -> 15
+                                                  Ok ib -> case gob-decode-as GobTString ib of
+                                                    Err (GobTypeMismatch _) ->
+                                                      -- Verify error message helpers return non-empty text
+                                                      if string-byte-length (gob-stream-error-message GobStreamEndOfInput) > 0
+                                                        && string-byte-length (gob-error-message (GobUnknownTypeId 99)) > 0
+                                                      then 200
+                                                      else 17
+                                                    _ -> 16
+                                              _ -> 18
 "#;
 
     let dir = gob_project("gob_effect", main);
@@ -922,61 +917,60 @@ fn gob_rejects_malformed_and_corrupt_streams() {
 
     let main = format!(
         r#"-- | Verify all 18 invalid gob wire streams are rejected by Text.Gob and Effect.Gob.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Result
-  import Data.String
-  import Effect.Gob
-  import Effect.Stream
-  import Text.Gob
-  import Text.Hex
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/result
+import data/string
+import effect/gob
+import effect/stream
+import text/gob
+import text/hex
 
-  -- | Decode hex literal.
-  must-hex :: String -> Bytes
-  must-hex s = case hex-decode s of
-    Ok bs -> bs
-    Err _ -> bytes-new 0
+-- | Decode hex literal.
+must-hex: String -> Bytes
+must-hex s = case hex-decode s of
+  Ok bs -> bs
+  Err _ -> bytes-new 0
 
-  -- | Match GobError constructor against expected reason tag.
-  matches-reason :: GobError -> String -> Bool
-  matches-reason err reason = case err of
-    GobTruncated -> eq-i64 (string-compare reason "truncated") 0
-    GobOverflow -> eq-i64 (string-compare reason "overflow") 0
-    GobUnknownTypeId _ -> eq-i64 (string-compare reason "unknown_type") 0
-    GobMalformedWire _ -> eq-i64 (string-compare reason "malformed") 0
-    GobDepthLimit -> eq-i64 (string-compare reason "depth_limit") 0
-    GobTypeMismatch _ -> eq-i64 (string-compare reason "type_mismatch") 0
+-- | Match GobError constructor against expected reason tag.
+matches-reason: GobError -> String -> Bool
+matches-reason err reason = case err of
+  GobTruncated -> eq-i64 (string-compare reason "truncated") 0
+  GobOverflow -> eq-i64 (string-compare reason "overflow") 0
+  GobUnknownTypeId _ -> eq-i64 (string-compare reason "unknown_type") 0
+  GobMalformedWire _ -> eq-i64 (string-compare reason "malformed") 0
+  GobDepthLimit -> eq-i64 (string-compare reason "depth_limit") 0
+  GobTypeMismatch _ -> eq-i64 (string-compare reason "type_mismatch") 0
 
-  -- | Verify both pure Text.Gob and streaming Effect.Gob reject the invalid wire bytes.
-  check-invalid :: forall r. using (io :: Io r) => String -> String ->{{IO r}} Bool
-  check-invalid hex-wire reason =
-    let wire = must-hex hex-wire in
-    let pure-ok = case gob-decode wire of
-          Ok _ -> False
-          Err e -> matches-reason e reason in
-    let dec = gob-stream-decoder (reader-from-bytes wire) in
-    let stream-ok = case gob-stream-decode dec of
-          (Ok _, _) -> False
-          (Err se, _) -> case se of
-            GobStreamEndOfInput -> bytes-len wire == 0 && eq-i64 (string-compare reason "truncated") 0
-            GobStreamFormatFailure ge -> matches-reason ge reason
-            _ -> False in
-    pure-ok && stream-ok
+-- | Verify both pure Text.Gob and streaming Effect.Gob reject the invalid wire bytes.
+check-invalid: forall r. String -> String -> [IO r] Bool
+check-invalid hex-wire reason =
+  let wire = must-hex hex-wire in
+  let pure-ok = case gob-decode wire of
+        Ok _ -> False
+        Err e -> matches-reason e reason in
+  let dec = gob-stream-decoder (reader-from-bytes wire) in
+  let stream-ok = case gob-stream-decode dec of
+        (Ok _, _) -> False
+        (Err se, _) -> case se of
+          GobStreamEndOfInput -> bytes-len wire == 0 && eq-i64 (string-compare reason "truncated") 0
+          GobStreamFormatFailure ge -> matches-reason ge reason
+          _ -> False in
+  pure-ok && stream-ok
 
-  -- | Evaluate checks in order, returning 200 on full pass or 1-based failing index.
-  run-all :: List Bool -> Int -> Int
-  run-all xs idx = case xs of
-    Nil -> 200
-    Cons ok rest -> if ok then run-all rest (idx + 1) else idx
+-- | Evaluate checks in order, returning 200 on full pass or 1-based failing index.
+run-all: List Bool -> Int -> Int
+run-all xs idx = case xs of
+  Nil -> 200
+  Cons ok rest -> if ok then run-all rest (idx + 1) else idx
 
-  -- | Run all 18 invalid wire rejection tests.
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in run-all [
-    {}
-  ] 1
+-- | Run all 18 invalid wire rejection tests.
+main: [IO r] Int
+main = run-all [
+  {}
+] 1
 "#,
         checks.join(",\n    ")
     );

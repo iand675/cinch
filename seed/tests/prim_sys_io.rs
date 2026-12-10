@@ -195,7 +195,7 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
     let mut files = PRIM_SYS_IO_FILES.to_vec();
     files.push((
         "Main.cinch",
-        "module Main where\n  import Prim.Sys.Io.Darwin\n  main :: Int\n  main = 0\n",
+        "import prim/sys/io/darwin\nmain: Int\nmain = 0\n",
     ));
     let dir = common::project("prim-sys-io-darwin-abi", &files);
     let ifaces = common::check_interfaces_profile(&dir, "Main.cinch", &darwin_profile)
@@ -281,7 +281,7 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
         let mut lfiles = PRIM_SYS_IO_FILES.to_vec();
         lfiles.push((
             "Main.cinch",
-            "module Main where\n  import Prim.Sys.Io.Linux\n  main :: Int\n  main = 0\n",
+            "import prim/sys/io/linux\nmain: Int\nmain = 0\n",
         ));
         let ldir = common::project(&format!("prim-sys-io-linux-abi-{triple}"), &lfiles);
         let lifaces = common::check_interfaces_profile(&ldir, "Main.cinch", &lp)
@@ -347,44 +347,42 @@ fn verify_kernel_abi_structs_against_real_headers_and_linux_layouts() {
 #[test]
 fn cross_target_linux_and_portable_emit_ir_and_assemble() {
     let linux_main = r#"
-module Main where
-  import Prim.Sys.Io
+import prim/sys/io
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let _a = sys-io-uring-setup 32 0 in
-    let _b = sys-io-uring-enter 3 1 1 ioring-enter-getevents 0 0 in
-    let _c = sys-io-uring-register 3 ioring-register-buffers 0 0 in
-    let _d = sys-socket af-inet (bit-or-i64 sock-stream sock-nonblock) 0 in
-    let _e = sys-bind 3 0 16 in
-    let _f = sys-listen 3 128 in
-    let _g = sys-accept4 3 0 0 sock-nonblock in
-    let _h = sys-setsockopt 3 sol-socket so-reuseport 0 4 in
-    let _i = sys-getsockopt 3 sol-socket so-reuseport 0 0 in
-    let _j = sys-fcntl 3 f-getfl 0 in
-    let _k = sys-sendto 3 0 0 0 0 0 in
-    let _l = sys-recvfrom 3 0 0 0 0 0 in
-    let _m = sys-sendmsg 3 0 0 in
-    let _n = sys-recvmsg 3 0 0 in
-    let _o = sys-read 3 0 0 in
-    let _p = sys-write 3 0 0 in
-    let _q = sys-pread 3 0 0 0 in
-    let _r = sys-pwrite 3 0 0 0 in
-    let _s = sys-mmap 0 4096 (bit-or-i64 prot-read prot-write) (bit-or-i64 map-private map-anon) -1 0 in
-    let _t = sys-munmap 0 4096 in
-    let _u = sys-madvise 0 4096 madv-willneed in
-    let _v = sys-openat at-fdcwd 0 (bit-or-i64 o-rdwr o-direct) 420 in
-    let _w = sys-fallocate 3 0 0 4096 in
-    let _x = sys-fdatasync 3 in
-    let _y = sys-splice 3 0 4 0 4096 0 in
-    let _z = sys-sendfile 4 3 0 4096 in
-    let _e1 = sys-eventfd2 0 efd-nonblock in
-    let _e2 = sys-clock-gettime clock-monotonic 0 in
-    let _e3 = sys-epoll-create1 epoll-cloexec in
-    let _e4 = sys-epoll-ctl 3 epoll-ctl-add 4 0 in
-    let _e5 = sys-epoll-pwait 3 0 16 0 0 0 in
-    let _e6 = sys-close 3 in
-    0
+main: [IO r] Int
+main = let _a = sys-io-uring-setup 32 0 in
+  let _b = sys-io-uring-enter 3 1 1 ioring-enter-getevents 0 0 in
+  let _c = sys-io-uring-register 3 ioring-register-buffers 0 0 in
+  let _d = sys-socket af-inet (bit-or-i64 sock-stream sock-nonblock) 0 in
+  let _e = sys-bind 3 0 16 in
+  let _f = sys-listen 3 128 in
+  let _g = sys-accept4 3 0 0 sock-nonblock in
+  let _h = sys-setsockopt 3 sol-socket so-reuseport 0 4 in
+  let _i = sys-getsockopt 3 sol-socket so-reuseport 0 0 in
+  let _j = sys-fcntl 3 f-getfl 0 in
+  let _k = sys-sendto 3 0 0 0 0 0 in
+  let _l = sys-recvfrom 3 0 0 0 0 0 in
+  let _m = sys-sendmsg 3 0 0 in
+  let _n = sys-recvmsg 3 0 0 in
+  let _o = sys-read 3 0 0 in
+  let _p = sys-write 3 0 0 in
+  let _q = sys-pread 3 0 0 0 in
+  let _r = sys-pwrite 3 0 0 0 in
+  let _s = sys-mmap 0 4096 (bit-or-i64 prot-read prot-write) (bit-or-i64 map-private map-anon) -1 0 in
+  let _t = sys-munmap 0 4096 in
+  let _u = sys-madvise 0 4096 madv-willneed in
+  let _v = sys-openat at-fdcwd 0 (bit-or-i64 o-rdwr o-direct) 420 in
+  let _w = sys-fallocate 3 0 0 4096 in
+  let _x = sys-fdatasync 3 in
+  let _y = sys-splice 3 0 4 0 4096 0 in
+  let _z = sys-sendfile 4 3 0 4096 in
+  let _e1 = sys-eventfd2 0 efd-nonblock in
+  let _e2 = sys-clock-gettime clock-monotonic 0 in
+  let _e3 = sys-epoll-create1 epoll-cloexec in
+  let _e4 = sys-epoll-ctl 3 epoll-ctl-add 4 0 in
+  let _e5 = sys-epoll-pwait 3 0 16 0 0 0 in
+  let _e6 = sys-close 3 in
+  0
 "#;
 
     for (triple, expected_asm, expected_nr) in [
@@ -422,12 +420,10 @@ module Main where
 
     // Verify wasm32 selects Prim.Sys.Io.Portable cleanly.
     let wasm_main = r#"
-module Main where
-  import Prim.Sys.Io
+import prim/sys/io
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    if sys-socket af-inet sock-stream 0 == -38 then 0 else 1
+main: [IO r] Int
+main = if sys-socket af-inet sock-stream 0 == -38 then 0 else 1
 "#;
     let wp = profile_for("wasm32-unknown-unknown");
     let mut wfiles = PRIM_SYS_IO_FILES.to_vec();
@@ -442,241 +438,239 @@ module Main where
 #[test]
 fn native_darwin_kqueue_tcp_reuseport_writev_udp_mmap_and_clock() {
     let main_src = r#"
-module Main where
-  import Algebra.Arithmetic
-  import Data.Bytes
-  import Data.Machine
-  import Data.Nat
-  import Prim.Sys.Io
+import algebra/arithmetic
+import data/bytes
+import data/machine
+import data/nat
+import prim/sys/io
 
-  -- Write a 32-bit little-endian I32 value into a fresh 4-byte buffer.
-  i32-buf :: U32 -> Bytes
-  i32-buf v =
-    let b = bytes-new 4 in
-    let _ = bytes-store-le32 b 0 v in
-    b
+-- Write a 32-bit little-endian I32 value into a fresh 4-byte buffer.
+i32-buf: U32 -> Bytes
+i32-buf v =
+  let b = bytes-new 4 in
+  let _ = bytes-store-le32 b 0 v in
+  b
 
-  -- Build one 32-byte Darwin `struct kevent` buffer:
-  --   ident(0..8), filter(8..10), flags(10..12), fflags(12..16), data(16..24), udata(24..32)
-  make-kevent-buf :: U64 -> I64 -> I64 -> Bytes
-  make-kevent-buf ident-v filter-v flags-v =
-    let b = bytes-new 32 in
-    let _0 = bytes-store-le64 b 0 ident-v in
-    let f16 = wrapping-i64-to-u16 filter-v in
-    let fl16 = wrapping-i64-to-u16 flags-v in
-    let _1 = bytes-set-u8 b 8 (wrapping-u16-to-u8 f16) in
-    let _2 = bytes-set-u8 b 9 (wrapping-u16-to-u8 (wrapping-shr-u16 f16 8)) in
-    let _3 = bytes-set-u8 b 10 (wrapping-u16-to-u8 fl16) in
-    let _4 = bytes-set-u8 b 11 (wrapping-u16-to-u8 (wrapping-shr-u16 fl16 8)) in
-    b
+-- Build one 32-byte Darwin `struct kevent` buffer:
+--   ident(0..8), filter(8..10), flags(10..12), fflags(12..16), data(16..24), udata(24..32)
+make-kevent-buf: U64 -> I64 -> I64 -> Bytes
+make-kevent-buf ident-v filter-v flags-v =
+  let b = bytes-new 32 in
+  let _0 = bytes-store-le64 b 0 ident-v in
+  let f16 = wrapping-i64-to-u16 filter-v in
+  let fl16 = wrapping-i64-to-u16 flags-v in
+  let _1 = bytes-set-u8 b 8 (wrapping-u16-to-u8 f16) in
+  let _2 = bytes-set-u8 b 9 (wrapping-u16-to-u8 (wrapping-shr-u16 f16 8)) in
+  let _3 = bytes-set-u8 b 10 (wrapping-u16-to-u8 fl16) in
+  let _4 = bytes-set-u8 b 11 (wrapping-u16-to-u8 (wrapping-shr-u16 fl16 8)) in
+  b
 
-  -- Build a 16-byte `struct timespec` buffer (`tv_sec`, `tv_nsec`).
-  make-timespec :: U64 -> U64 -> Bytes
-  make-timespec sec nsec =
-    let b = bytes-new 16 in
-    let _0 = bytes-store-le64 b 0 sec in
-    let _1 = bytes-store-le64 b 8 nsec in
-    b
+-- Build a 16-byte `struct timespec` buffer (`tv_sec`, `tv_nsec`).
+make-timespec: U64 -> U64 -> Bytes
+make-timespec sec nsec =
+  let b = bytes-new 16 in
+  let _0 = bytes-store-le64 b 0 sec in
+  let _1 = bytes-store-le64 b 8 nsec in
+  b
 
-  -- Build a 2-entry (32-byte) `struct iovec` array pointing to `a` and `b`.
-  make-iovec2 :: Bytes -> Bytes -> Bytes
-  make-iovec2 a b =
-    let iov = bytes-new 32 in
-    let _0 = bytes-store-le64 iov 0 (wrapping-i64-to-u64 (bytes-data a)) in
-    let _1 = bytes-store-le64 iov 8 (wrapping-i64-to-u64 (bytes-len-i64 a)) in
-    let _2 = bytes-store-le64 iov 16 (wrapping-i64-to-u64 (bytes-data b)) in
-    let _3 = bytes-store-le64 iov 24 (wrapping-i64-to-u64 (bytes-len-i64 b)) in
-    iov
+-- Build a 2-entry (32-byte) `struct iovec` array pointing to `a` and `b`.
+make-iovec2: Bytes -> Bytes -> Bytes
+make-iovec2 a b =
+  let iov = bytes-new 32 in
+  let _0 = bytes-store-le64 iov 0 (wrapping-i64-to-u64 (bytes-data a)) in
+  let _1 = bytes-store-le64 iov 8 (wrapping-i64-to-u64 (bytes-len-i64 a)) in
+  let _2 = bytes-store-le64 iov 16 (wrapping-i64-to-u64 (bytes-data b)) in
+  let _3 = bytes-store-le64 iov 24 (wrapping-i64-to-u64 (bytes-len-i64 b)) in
+  iov
 
-  -- Compare first `n` bytes of `got` with `expected`.
-  bytes-prefix-eq :: Bytes -> Bytes -> Nat -> Bool
-  bytes-prefix-eq got expected n =
-    let slice = bytes-new n in
-    if n <= bytes-len got then
-      if n <= bytes-len expected then
-        let _ = bytes-copy-range slice got 0 0 n in
-        slice == expected
-      else False
+-- Compare first `n` bytes of `got` with `expected`.
+bytes-prefix-eq: Bytes -> Bytes -> Nat -> Bool
+bytes-prefix-eq got expected n =
+  let slice = bytes-new n in
+  if n <= bytes-len got then
+    if n <= bytes-len expected then
+      let _ = bytes-copy-range slice got 0 0 n in
+      slice == expected
     else False
+  else False
 
-  -- Busy-burn a tiny loop so monotonic clock advances measurably.
-  burn :: I64 -> I64 -> I64
-  burn n acc =
-    if le-i64 n 0 then acc
-    else burn (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n)
+-- Busy-burn a tiny loop so monotonic clock advances measurably.
+burn: I64 -> I64 -> I64
+burn n acc =
+  if le-i64 n 0 then acc
+  else burn (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n)
 
-  read-timespec-ns :: Bytes -> U64
-  read-timespec-ns ts =
-    if 16 <= bytes-len ts then
-      let sec = bytes-load-le64 ts 0 in
-      let nsec = bytes-load-le64 ts 8 in
-      wrapping-add-u64 (wrapping-mul-u64 sec 1000000000) nsec
-    else 0
+read-timespec-ns: Bytes -> U64
+read-timespec-ns ts =
+  if 16 <= bytes-len ts then
+    let sec = bytes-load-le64 ts 0 in
+    let nsec = bytes-load-le64 ts 8 in
+    wrapping-add-u64 (wrapping-mul-u64 sec 1000000000) nsec
+  else 0
 
-  test-clock :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  test-clock u =
-    let ts1 = bytes-new 16 in
-    let r1 = sys-held ts1 (sys-clock-gettime clock-monotonic (bytes-data ts1)) in
-    if io-is-err r1 then 10
+test-clock: forall r. [IO r] I64
+test-clock =
+  let ts1 = bytes-new 16 in
+  let r1 = sys-held ts1 (sys-clock-gettime clock-monotonic (bytes-data ts1)) in
+  if io-is-err r1 then 10
+  else
+    let t1 = read-timespec-ns ts1 in
+    let _spin = burn 2000 0 in
+    let ts2 = bytes-new 16 in
+    let r2 = sys-held ts2 (sys-clock-gettime clock-monotonic (bytes-data ts2)) in
+    if io-is-err r2 then 11
     else
-      let t1 = read-timespec-ns ts1 in
-      let _spin = burn 2000 0 in
-      let ts2 = bytes-new 16 in
-      let r2 = sys-held ts2 (sys-clock-gettime clock-monotonic (bytes-data ts2)) in
-      if io-is-err r2 then 11
+      let t2 = read-timespec-ns ts2 in
+      if lt-u64 0 t1 && le-u64 t1 t2 then 0 else 12
+
+test-mmap: forall r. [IO r] I64
+test-mmap =
+  let addr = sys-mmap 0 4096 (bit-or-i64 prot-read prot-write) (bit-or-i64 map-private map-anon) -1 0 in
+  if io-is-err addr then 20
+  else if eq-i64 addr 0 then 21
+  else
+    let rc = sys-munmap addr 4096 in
+    if eq-i64 rc 0 then 0 else 22
+
+test-kqueue-tcp: forall r. [IO r] I64
+test-kqueue-tcp =
+  let kq = sys-kqueue () in
+  if io-is-err kq then 30
+  else
+    let listener = sys-socket af-inet sock-stream 0 in
+    if io-is-err listener then
+      let _ = sys-close kq in 31
+    else
+      let one = i32-buf 1 in
+      let r-ra = sys-held one (sys-setsockopt listener sol-socket so-reuseaddr (bytes-data one) 4) in
+      let r-rp = sys-held one (sys-setsockopt listener sol-socket so-reuseport (bytes-data one) 4) in
+      let r-nb = sys-set-nonblocking listener in
+      if io-is-err r-ra || io-is-err r-rp || io-is-err r-nb then
+        let _ = sys-close listener in
+        let _ = sys-close kq in 32
       else
-        let t2 = read-timespec-ns ts2 in
-        if lt-u64 0 t1 && le-u64 t1 t2 then 0 else 12
-
-  test-mmap :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  test-mmap u =
-    let addr = sys-mmap 0 4096 (bit-or-i64 prot-read prot-write) (bit-or-i64 map-private map-anon) -1 0 in
-    if io-is-err addr then 20
-    else if eq-i64 addr 0 then 21
-    else
-      let rc = sys-munmap addr 4096 in
-      if eq-i64 rc 0 then 0 else 22
-
-  test-kqueue-tcp :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  test-kqueue-tcp u =
-    let kq = sys-kqueue () in
-    if io-is-err kq then 30
-    else
-      let listener = sys-socket af-inet sock-stream 0 in
-      if io-is-err listener then
-        let _ = sys-close kq in 31
-      else
-        let one = i32-buf 1 in
-        let r-ra = sys-held one (sys-setsockopt listener sol-socket so-reuseaddr (bytes-data one) 4) in
-        let r-rp = sys-held one (sys-setsockopt listener sol-socket so-reuseport (bytes-data one) 4) in
-        let r-nb = sys-set-nonblocking listener in
-        if io-is-err r-ra || io-is-err r-rp || io-is-err r-nb then
+        let bind-addr = sys-sockaddr-in-loopback 0 in
+        let r-bind = sys-held bind-addr (sys-bind listener (bytes-data bind-addr) 16) in
+        if io-is-err r-bind then
           let _ = sys-close listener in
-          let _ = sys-close kq in 32
+          let _ = sys-close kq in 33
         else
-          let bind-addr = sys-sockaddr-in-loopback 0 in
-          let r-bind = sys-held bind-addr (sys-bind listener (bytes-data bind-addr) 16) in
-          if io-is-err r-bind then
+          let bound-addr = bytes-new 16 in
+          let addr-len = i32-buf 16 in
+          let r-gsn = sys-held bound-addr (sys-held addr-len (sys-getsockname listener (bytes-data bound-addr) (bytes-data addr-len))) in
+          let port = sys-sockaddr-in-port bound-addr in
+          let r-lis = sys-listen listener 16 in
+          if io-is-err r-gsn || io-is-err r-lis || eq-u16 port 0 then
             let _ = sys-close listener in
-            let _ = sys-close kq in 33
+            let _ = sys-close kq in 34
           else
-            let bound-addr = bytes-new 16 in
-            let addr-len = i32-buf 16 in
-            let r-gsn = sys-held bound-addr (sys-held addr-len (sys-getsockname listener (bytes-data bound-addr) (bytes-data addr-len))) in
-            let port = sys-sockaddr-in-port bound-addr in
-            let r-lis = sys-listen listener 16 in
-            if io-is-err r-gsn || io-is-err r-lis || eq-u16 port 0 then
+            -- Register listener for EVFILT_READ in kqueue
+            let chg = make-kevent-buf (wrapping-i64-to-u64 listener) evfilt-read (bit-or-i64 ev-add ev-enable) in
+            let r-reg = sys-held chg (sys-kevent kq (bytes-data chg) 1 0 0 0) in
+            if io-is-err r-reg then
               let _ = sys-close listener in
-              let _ = sys-close kq in 34
+              let _ = sys-close kq in 35
             else
-              -- Register listener for EVFILT_READ in kqueue
-              let chg = make-kevent-buf (wrapping-i64-to-u64 listener) evfilt-read (bit-or-i64 ev-add ev-enable) in
-              let r-reg = sys-held chg (sys-kevent kq (bytes-data chg) 1 0 0 0) in
-              if io-is-err r-reg then
+              -- Connect non-blocking client to 127.0.0.1:<port>
+              let client = sys-socket af-inet sock-stream 0 in
+              let r-cnb = sys-set-nonblocking client in
+              let r-nd = sys-held one (sys-setsockopt client ipproto-tcp tcp-nodelay (bytes-data one) 4) in
+              let dst = sys-sockaddr-in-loopback port in
+              let r-conn = sys-held dst (sys-connect client (bytes-data dst) 16) in
+              let conn-ok = eq-i64 r-conn 0 || io-is-in-progress r-conn in
+              if io-is-err client || io-is-err r-cnb || io-is-err r-nd || not conn-ok then
+                let _ = sys-close client in
                 let _ = sys-close listener in
-                let _ = sys-close kq in 35
+                let _ = sys-close kq in 36
               else
-                -- Connect non-blocking client to 127.0.0.1:<port>
-                let client = sys-socket af-inet sock-stream 0 in
-                let r-cnb = sys-set-nonblocking client in
-                let r-nd = sys-held one (sys-setsockopt client ipproto-tcp tcp-nodelay (bytes-data one) 4) in
-                let dst = sys-sockaddr-in-loopback port in
-                let r-conn = sys-held dst (sys-connect client (bytes-data dst) 16) in
-                let conn-ok = eq-i64 r-conn 0 || io-is-in-progress r-conn in
-                if io-is-err client || io-is-err r-cnb || io-is-err r-nd || not conn-ok then
+                -- Wait for listener readiness via kevent
+                let ev-out = bytes-new 32 in
+                let timeout = make-timespec 1 0 in
+                let nev = sys-held ev-out (sys-held timeout (sys-kevent kq 0 0 (bytes-data ev-out) 1 (bytes-data timeout))) in
+                let ready-ident = bytes-load-le64 ev-out 0 in
+                if lt-i64 nev 1 || ne-u64 ready-ident (wrapping-i64-to-u64 listener) then
                   let _ = sys-close client in
                   let _ = sys-close listener in
-                  let _ = sys-close kq in 36
+                  let _ = sys-close kq in 37
                 else
-                  -- Wait for listener readiness via kevent
-                  let ev-out = bytes-new 32 in
-                  let timeout = make-timespec 1 0 in
-                  let nev = sys-held ev-out (sys-held timeout (sys-kevent kq 0 0 (bytes-data ev-out) 1 (bytes-data timeout))) in
-                  let ready-ident = bytes-load-le64 ev-out 0 in
-                  if lt-i64 nev 1 || ne-u64 ready-ident (wrapping-i64-to-u64 listener) then
+                  let peer-addr = bytes-new 16 in
+                  let peer-len = i32-buf 16 in
+                  let srv = sys-held peer-addr (sys-held peer-len (sys-accept listener (bytes-data peer-addr) (bytes-data peer-len))) in
+                  if io-is-err srv then
                     let _ = sys-close client in
                     let _ = sys-close listener in
-                    let _ = sys-close kq in 37
+                    let _ = sys-close kq in 38
                   else
-                    let peer-addr = bytes-new 16 in
-                    let peer-len = i32-buf 16 in
-                    let srv = sys-held peer-addr (sys-held peer-len (sys-accept listener (bytes-data peer-addr) (bytes-data peer-len))) in
-                    if io-is-err srv then
+                    let _ = sys-set-nonblocking srv in
+                    -- Register accepted server fd for EVFILT_READ
+                    let srv-chg = make-kevent-buf (wrapping-i64-to-u64 srv) evfilt-read (bit-or-i64 ev-add ev-enable) in
+                    let r-sreg = sys-held srv-chg (sys-kevent kq (bytes-data srv-chg) 1 0 0 0) in
+                    -- Gather-write two buffers with writev
+                    let p1 = string-to-bytes "hello " in
+                    let p2 = string-to-bytes "cinch-io!" in
+                    let iov = make-iovec2 p1 p2 in
+                    let nw = sys-held p1 (sys-held p2 (sys-held iov (sys-writev client (bytes-data iov) 2))) in
+                    if io-is-err r-sreg || ne-i64 nw 15 then
+                      let _ = sys-close srv in
                       let _ = sys-close client in
                       let _ = sys-close listener in
-                      let _ = sys-close kq in 38
+                      let _ = sys-close kq in 39
                     else
-                      let _ = sys-set-nonblocking srv in
-                      -- Register accepted server fd for EVFILT_READ
-                      let srv-chg = make-kevent-buf (wrapping-i64-to-u64 srv) evfilt-read (bit-or-i64 ev-add ev-enable) in
-                      let r-sreg = sys-held srv-chg (sys-kevent kq (bytes-data srv-chg) 1 0 0 0) in
-                      -- Gather-write two buffers with writev
-                      let p1 = string-to-bytes "hello " in
-                      let p2 = string-to-bytes "cinch-io!" in
-                      let iov = make-iovec2 p1 p2 in
-                      let nw = sys-held p1 (sys-held p2 (sys-held iov (sys-writev client (bytes-data iov) 2))) in
-                      if io-is-err r-sreg || ne-i64 nw 15 then
-                        let _ = sys-close srv in
-                        let _ = sys-close client in
-                        let _ = sys-close listener in
-                        let _ = sys-close kq in 39
-                      else
-                        -- Wait for readability on srv via kevent, then read
-                        let ev2 = bytes-new 32 in
-                        let nev2 = sys-held ev2 (sys-held timeout (sys-kevent kq 0 0 (bytes-data ev2) 1 (bytes-data timeout))) in
-                        let rbuf = bytes-new 32 in
-                        let nr = sys-held rbuf (sys-read srv (bytes-data rbuf) 32) in
-                        let want = string-to-bytes "hello cinch-io!" in
-                        let ok = le-i64 1 nev2 && eq-i64 nr 15 && bytes-prefix-eq rbuf want 15 in
-                        let _ = sys-close srv in
-                        let _ = sys-close client in
-                        let _ = sys-close listener in
-                        let _ = sys-close kq in
-                        if ok then 0 else 40
+                      -- Wait for readability on srv via kevent, then read
+                      let ev2 = bytes-new 32 in
+                      let nev2 = sys-held ev2 (sys-held timeout (sys-kevent kq 0 0 (bytes-data ev2) 1 (bytes-data timeout))) in
+                      let rbuf = bytes-new 32 in
+                      let nr = sys-held rbuf (sys-read srv (bytes-data rbuf) 32) in
+                      let want = string-to-bytes "hello cinch-io!" in
+                      let ok = le-i64 1 nev2 && eq-i64 nr 15 && bytes-prefix-eq rbuf want 15 in
+                      let _ = sys-close srv in
+                      let _ = sys-close client in
+                      let _ = sys-close listener in
+                      let _ = sys-close kq in
+                      if ok then 0 else 40
 
-  test-udp :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  test-udp u =
-    let rx = sys-socket af-inet sock-dgram 0 in
-    let tx = sys-socket af-inet sock-dgram 0 in
-    if io-is-err rx || io-is-err tx then
+test-udp: forall r. [IO r] I64
+test-udp =
+  let rx = sys-socket af-inet sock-dgram 0 in
+  let tx = sys-socket af-inet sock-dgram 0 in
+  if io-is-err rx || io-is-err tx then
+    let _ = sys-close rx in
+    let _ = sys-close tx in 50
+  else
+    let bind-addr = sys-sockaddr-in-loopback 0 in
+    let r-bind = sys-held bind-addr (sys-bind rx (bytes-data bind-addr) 16) in
+    let bound-addr = bytes-new 16 in
+    let addr-len = i32-buf 16 in
+    let r-gsn = sys-held bound-addr (sys-held addr-len (sys-getsockname rx (bytes-data bound-addr) (bytes-data addr-len))) in
+    let port = sys-sockaddr-in-port bound-addr in
+    if io-is-err r-bind || io-is-err r-gsn || eq-u16 port 0 then
       let _ = sys-close rx in
-      let _ = sys-close tx in 50
+      let _ = sys-close tx in 51
     else
-      let bind-addr = sys-sockaddr-in-loopback 0 in
-      let r-bind = sys-held bind-addr (sys-bind rx (bytes-data bind-addr) 16) in
-      let bound-addr = bytes-new 16 in
-      let addr-len = i32-buf 16 in
-      let r-gsn = sys-held bound-addr (sys-held addr-len (sys-getsockname rx (bytes-data bound-addr) (bytes-data addr-len))) in
-      let port = sys-sockaddr-in-port bound-addr in
-      if io-is-err r-bind || io-is-err r-gsn || eq-u16 port 0 then
-        let _ = sys-close rx in
-        let _ = sys-close tx in 51
-      else
-        let dst = sys-sockaddr-in-loopback port in
-        let msg = string-to-bytes "udp-ping" in
-        let ns = sys-held msg (sys-held dst (sys-sendto tx (bytes-data msg) 8 0 (bytes-data dst) 16)) in
-        let rbuf = bytes-new 32 in
-        let src = bytes-new 16 in
-        let slen = i32-buf 16 in
-        let nr = sys-held rbuf (sys-held src (sys-held slen (sys-recvfrom rx (bytes-data rbuf) 32 0 (bytes-data src) (bytes-data slen)))) in
-        let ok = eq-i64 ns 8 && eq-i64 nr 8 && bytes-prefix-eq rbuf msg 8 in
-        let _ = sys-close rx in
-        let _ = sys-close tx in
-        if ok then 0 else 52
+      let dst = sys-sockaddr-in-loopback port in
+      let msg = string-to-bytes "udp-ping" in
+      let ns = sys-held msg (sys-held dst (sys-sendto tx (bytes-data msg) 8 0 (bytes-data dst) 16)) in
+      let rbuf = bytes-new 32 in
+      let src = bytes-new 16 in
+      let slen = i32-buf 16 in
+      let nr = sys-held rbuf (sys-held src (sys-held slen (sys-recvfrom rx (bytes-data rbuf) 32 0 (bytes-data src) (bytes-data slen)))) in
+      let ok = eq-i64 ns 8 && eq-i64 nr 8 && bytes-prefix-eq rbuf msg 8 in
+      let _ = sys-close rx in
+      let _ = sys-close tx in
+      if ok then 0 else 52
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = test-clock () in
-    if ne-i64 c1 0 then int-from-i64 c1
+main: [IO r] Int
+main = let c1 = test-clock in
+  if ne-i64 c1 0 then int-from-i64 c1
+  else
+    let c2 = test-mmap in
+    if ne-i64 c2 0 then int-from-i64 c2
     else
-      let c2 = test-mmap () in
-      if ne-i64 c2 0 then int-from-i64 c2
+      let c3 = test-kqueue-tcp in
+      if ne-i64 c3 0 then int-from-i64 c3
       else
-        let c3 = test-kqueue-tcp () in
-        if ne-i64 c3 0 then int-from-i64 c3
-        else
-          let c4 = test-udp () in
-          int-from-i64 c4
+        let c4 = test-udp in
+        int-from-i64 c4
 "#;
 
     let mut files = PRIM_SYS_IO_FILES.to_vec();

@@ -32,7 +32,7 @@ fn run(checks: Vec<String>) {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
     let mut source = HELPERS.to_string();
-    source.push_str("\n  -- | Evaluate independent runtime fixtures and identify the first failure.\n  checks :: List Bool\n  checks = [\n");
+    source.push_str("\n  -- | Evaluate independent runtime fixtures and identify the first failure.\n  checks: List Bool\n  checks = [\n");
     source.push_str(
         &checks
             .iter()
@@ -40,7 +40,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  -- | Exit successfully only when every consumer check agrees.\n  main :: Int\n  main = inspect checks 0\n");
+    source.push_str("\n    ]\n  -- | Exit successfully only when every consumer check agrees.\n  main: Int\n  main = inspect checks 0\n");
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -229,7 +229,7 @@ fn hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public hexadecimal encode, decode and dump paths for foreign targets.\nmodule Main where\n  import Text.Hex\n  import Data.Bytes\n  import Data.Machine\n  import Data.Nat\n  import Data.Option\n\n  -- | Exercise public 128-bit SIMD encoding, decoding and dumping paths across targets.\n  main :: Int\n  main =\n    let input = bytes-new 32 in\n    let encoded = hex-encode-bytes input in\n    let dumped = hex-dump-bytes 0 input in\n    case hex-decode-prefix encoded of\n      (decoded, None) -> if bytes-len decoded == 32 && bytes-len dumped > 0 then 0 else 1\n      (decoded, Some err) -> 1\n",
+            "-- | Reachable public hexadecimal encode, decode and dump paths for foreign targets.\nimport text/hex\nimport data/bytes\nimport data/machine\nimport data/nat\nimport data/option\n\n-- | Exercise public 128-bit SIMD encoding, decoding and dumping paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let encoded = hex-encode-bytes input in\n  let dumped = hex-dump-bytes 0 input in\n  case hex-decode-prefix encoded of\n    (decoded, None) -> if bytes-len decoded == 32 && bytes-len dumped > 0 then 0 else 1\n    (decoded, Some err) -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");
@@ -295,109 +295,108 @@ fn hexadecimal_declarations_have_canonical_documentation() {
 }
 
 /// Runtime helper consumers observe both completed bytes and errors, including bytes outside UTF-8.
-const HELPERS: &str = r#"module Main where
-  import Text.Hex
+const HELPERS: &str = r#"import text/hex
 
-  -- | Compare byte contents without converting arbitrary bytes into text.
-  bytes-equal :: Bytes -> Bytes -> Bool
-  bytes-equal a b = eq-i64 (bytes-compare a b) 0
+-- | Compare byte contents without converting arbitrary bytes into text.
+bytes-equal: Bytes -> Bytes -> Bool
+bytes-equal a b = eq-i64 (bytes-compare a b) 0
 
-  -- | Match a fixture's independent error category, original offset and invalid byte.
-  error-is :: Option HexError -> Nat -> Nat -> Nat -> Bool
-  error-is error kind offset invalid = case error of
-    None -> kind == 0
-    Some OddHexLength -> kind == 1
-    Some (InvalidHexByte position byte) -> kind == 2 && position == offset && byte == invalid
-    Some (HexShortDestination required available) -> False
+-- | Match a fixture's independent error category, original offset and invalid byte.
+error-is: Option HexError -> Nat -> Nat -> Nat -> Bool
+error-is error kind offset invalid = case error of
+  None -> kind == 0
+  Some OddHexLength -> kind == 1
+  Some (InvalidHexByte position byte) -> kind == 2 && position == offset && byte == invalid
+  Some (HexShortDestination required available) -> False
 
-  -- | Exercise prefix and append APIs against the same independent expected output.
-  prefix-is :: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
-  prefix-is input expected kind offset invalid = case hex-decode-prefix input of
-    (out, error) -> bytes-equal out expected && error-is error kind offset invalid &&
-      (case hex-decode-append (bytes-from-u8s [17,34,51]) input of
-        (appended, failure) -> bytes-equal appended (join (bytes-from-u8s [17,34,51]) expected) && error-is failure kind offset invalid)
+-- | Exercise prefix and append APIs against the same independent expected output.
+prefix-is: Bytes -> Bytes -> Nat -> Nat -> Nat -> Bool
+prefix-is input expected kind offset invalid = case hex-decode-prefix input of
+  (out, error) -> bytes-equal out expected && error-is error kind offset invalid &&
+    (case hex-decode-append (bytes-from-u8s [17,34,51]) input of
+      (appended, failure) -> bytes-equal appended (join (bytes-from-u8s [17,34,51]) expected) && error-is failure kind offset invalid)
 
-  -- | Join expected bytes independently through the bulk range-copy primitive.
-  join :: Bytes -> Bytes -> Bytes
-  join a b = let out = bytes-new (bytes-len a + bytes-len b) in
-    let first = bytes-copy-range out a 0 0 (bytes-len a) in
-    let last = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
+-- | Join expected bytes independently through the bulk range-copy primitive.
+join: Bytes -> Bytes -> Bytes
+join a b = let out = bytes-new (bytes-len a + bytes-len b) in
+  let first = bytes-copy-range out a 0 0 (bytes-len a) in
+  let last = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
 
-  -- | Encode into an interior interval and preserve its sentinels and source.
-  put-encode :: Bool
-  put-encode = let out = bytes-from-u8s [85,85,85,85,85,85] in
-    let input = bytes-from-u8s [171,205] in
-    case hex-encode-into out 1 input of
-      Ok count -> count == 4 && bytes-equal out (bytes-from-u8s [85,97,98,99,100,85]) && bytes-equal input (bytes-from-u8s [171,205])
-      Err error -> False
+-- | Encode into an interior interval and preserve its sentinels and source.
+put-encode: Bool
+put-encode = let out = bytes-from-u8s [85,85,85,85,85,85] in
+  let input = bytes-from-u8s [171,205] in
+  case hex-encode-into out 1 input of
+    Ok count -> count == 4 && bytes-equal out (bytes-from-u8s [85,97,98,99,100,85]) && bytes-equal input (bytes-from-u8s [171,205])
+    Err error -> False
 
-  -- | Reject a short destination before changing its first byte.
-  put-encode-short :: Bool
-  put-encode-short = let out = bytes-from-u8s [85,85,85] in
-    case hex-encode-into out 1 (bytes-from-u8s [171,205]) of
-      Err (HexShortDestination required available) -> required == 4 && available == 2 && bytes-equal out (bytes-from-u8s [85,85,85])
-      _ -> False
+-- | Reject a short destination before changing its first byte.
+put-encode-short: Bool
+put-encode-short = let out = bytes-from-u8s [85,85,85] in
+  case hex-encode-into out 1 (bytes-from-u8s [171,205]) of
+    Err (HexShortDestination required available) -> required == 4 && available == 2 && bytes-equal out (bytes-from-u8s [85,85,85])
+    _ -> False
 
-  -- | Preserve only the completed decoded pairs when a later byte is invalid.
-  put-decode :: Bool
-  put-decode = let out = bytes-from-u8s [85,85,85,85,85,85] in
-    case hex-decode-into out 2 (bytes-from-u8s [48,48,49,49,103,103]) of
-      (count, Some (InvalidHexByte offset byte)) -> count == 2 && offset == 4 && byte == 103 && bytes-equal out (bytes-from-u8s [85,85,0,17,85,85])
-      _ -> False
+-- | Preserve only the completed decoded pairs when a later byte is invalid.
+put-decode: Bool
+put-decode = let out = bytes-from-u8s [85,85,85,85,85,85] in
+  case hex-decode-into out 2 (bytes-from-u8s [48,48,49,49,103,103]) of
+    (count, Some (InvalidHexByte offset byte)) -> count == 2 && offset == 4 && byte == 103 && bytes-equal out (bytes-from-u8s [85,85,0,17,85,85])
+    _ -> False
 
-  -- | Capacity validation precedes decoding and does not partially overwrite the destination.
-  put-decode-short :: Bool
-  put-decode-short = let out = bytes-from-u8s [85,85,85] in
-    case hex-decode-into out 0 (bytes-from-u8s [48,48,48,49,48,50,48,51]) of
-      (count, Some (HexShortDestination required available)) -> count == 0 && required == 4 && available == 3 && bytes-equal out (bytes-from-u8s [85,85,85])
-      _ -> False
+-- | Capacity validation precedes decoding and does not partially overwrite the destination.
+put-decode-short: Bool
+put-decode-short = let out = bytes-from-u8s [85,85,85] in
+  case hex-decode-into out 0 (bytes-from-u8s [48,48,48,49,48,50,48,51]) of
+    (count, Some (HexShortDestination required available)) -> count == 0 && required == 4 && available == 3 && bytes-equal out (bytes-from-u8s [85,85,85])
+    _ -> False
 
-  -- | Decode over later encoded input without reading bytes already overwritten by output.
-  put-decode-overlap :: Bool
-  put-decode-overlap = let out = bytes-from-u8s [51,48,51,49,51,50,51,51,51,52,51,53,51,54,51,55] in
-    case hex-decode-into out 4 out of
-      (count, None) -> count == 8 && bytes-equal out (bytes-from-u8s [51,48,51,49,48,49,50,51,52,53,54,55,51,54,51,55])
-      _ -> False
+-- | Decode over later encoded input without reading bytes already overwritten by output.
+put-decode-overlap: Bool
+put-decode-overlap = let out = bytes-from-u8s [51,48,51,49,51,50,51,51,51,52,51,53,51,54,51,55] in
+  case hex-decode-into out 4 out of
+    (count, None) -> count == 8 && bytes-equal out (bytes-from-u8s [51,48,51,49,48,49,50,51,52,53,54,55,51,54,51,55])
+    _ -> False
 
-  -- | Empty operations at the end are valid; an offset beyond the end is rejected even for empty input.
-  empty-and-invalid-offsets :: Bool
-  empty-and-invalid-offsets = let out = bytes-from-u8s [85] in
-    (case hex-encode-into out 1 (bytes-new 0) of Ok count -> count == 0; _ -> False) &&
-    (case hex-decode-into out 1 (bytes-new 0) of (count, None) -> count == 0; _ -> False) &&
-    (case hex-decode-into out 2 (bytes-new 0) of (count, Some (HexShortDestination required available)) -> count == 0 && required == 0 && available == 0; _ -> False) &&
-    bytes-equal out (bytes-from-u8s [85])
+-- | Empty operations at the end are valid; an offset beyond the end is rejected even for empty input.
+empty-and-invalid-offsets: Bool
+empty-and-invalid-offsets = let out = bytes-from-u8s [85] in
+  (case hex-encode-into out 1 (bytes-new 0) of Ok count -> count == 0; _ -> False) &&
+  (case hex-decode-into out 1 (bytes-new 0) of (count, None) -> count == 0; _ -> False) &&
+  (case hex-decode-into out 2 (bytes-new 0) of (count, Some (HexShortDestination required available)) -> count == 0 && required == 0 && available == 0; _ -> False) &&
+  bytes-equal out (bytes-from-u8s [85])
 
-  -- | Fill an independently allocated ASCII-zero corpus for lane-position tests.
-  zero-digits :: Bytes -> Nat -> Unit
-  zero-digits input i = if i < bytes-len input then
-    let stored = bytes-set input i 48 in zero-digits input (i + 1)
-    else ()
+-- | Fill an independently allocated ASCII-zero corpus for lane-position tests.
+zero-digits: Bytes -> Nat -> Unit
+zero-digits input i = if i < bytes-len input then
+  let stored = bytes-set input i 48 in zero-digits input (i + 1)
+  else ()
 
-  -- | Check all input bytes at one position against an independent 256-byte nibble table.
-  all-values :: Bytes -> Bytes -> Nat -> Nat -> Bool
-  all-values digits input position byte = if byte < 256 && position < bytes-len input then
-    let changed = bytes-set input position byte in
-    let expected = if byte < bytes-len digits then bytes-get digits byte else 255 in
-    let valid = (case hex-decode-prefix input of (out, error) -> if expected == 255 then bytes-len out == nat-div position 2 && error-is error 2 position byte else bytes-len out == 9 && error-is error 0 0 0 && values-is out 0 (nat-div position 2) (if nat-rem position 2 == 0 then expected * 16 else expected)) in
-    let restored = bytes-set input position 48 in
-    valid && all-values digits input position (byte + 1)
-    else True
+-- | Check all input bytes at one position against an independent 256-byte nibble table.
+all-values: Bytes -> Bytes -> Nat -> Nat -> Bool
+all-values digits input position byte = if byte < 256 && position < bytes-len input then
+  let changed = bytes-set input position byte in
+  let expected = if byte < bytes-len digits then bytes-get digits byte else 255 in
+  let valid = (case hex-decode-prefix input of (out, error) -> if expected == 255 then bytes-len out == nat-div position 2 && error-is error 2 position byte else bytes-len out == 9 && error-is error 0 0 0 && values-is out 0 (nat-div position 2) (if nat-rem position 2 == 0 then expected * 16 else expected)) in
+  let restored = bytes-set input position 48 in
+  valid && all-values digits input position (byte + 1)
+  else True
 
-  -- | Observe every decoded byte after a valid replacement, not merely the output length.
-  values-is :: Bytes -> Nat -> Nat -> Nat -> Bool
-  values-is out i changed expected = if i < bytes-len out then
-    bytes-get out i == (if i == changed then expected else 0) && values-is out (i + 1) changed expected
-    else True
+-- | Observe every decoded byte after a valid replacement, not merely the output length.
+values-is: Bytes -> Nat -> Nat -> Nat -> Bool
+values-is out i changed expected = if i < bytes-len out then
+  bytes-get out i == (if i == changed then expected else 0) && values-is out (i + 1) changed expected
+  else True
 
-  -- | Move the replaced byte across two SIMD blocks and their scalar boundary.
-  all-positions :: Bytes -> Nat -> Bool
-  all-positions digits position = if position < 18 then
-    let input = bytes-new 18 in
-    let filled = zero-digits input 0 in
-    all-values digits input position 0 && all-positions digits (position + 1)
-    else True
+-- | Move the replaced byte across two SIMD blocks and their scalar boundary.
+all-positions: Bytes -> Nat -> Bool
+all-positions digits position = if position < 18 then
+  let input = bytes-new 18 in
+  let filled = zero-digits input 0 in
+  all-values digits input position 0 && all-positions digits (position + 1)
+  else True
 
-  -- | Return the position of the first failed runtime assertion.
-  inspect :: List Bool -> Int -> Int
-  inspect checks n = case checks of Nil -> 0; Cons valid rest -> if valid then inspect rest (n + 1) else n + 1
+-- | Return the position of the first failed runtime assertion.
+inspect: List Bool -> Int -> Int
+inspect checks n = case checks of Nil -> 0; Cons valid rest -> if valid then inspect rest (n + 1) else n + 1
 "#;

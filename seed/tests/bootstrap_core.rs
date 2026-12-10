@@ -18,32 +18,32 @@ fn typed_terms_retain_instantiation_patterns_and_polymorphic_scope() {
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "core").expect("build Cinch typed-core reader");
     let mut cases = vec![
-        ("evidence", "module Main where\n  main :: Int\n  main = 0\n", None),
-        ("data", "module Main where\n  export Empty, Box, Wrap, main\n  data Empty a where {}\n  data Box a where\n    Hide :: a -> Box a\n    Keep :: Box a\n  data Wrap (f :: Type -> Type) a where\n    Wrap :: f a -> Wrap f a\n  main :: Int\n  main = 0\n", None),
-        ("shadow", "module Main where\n  main :: Int\n  main = let x = 1 in (\\x -> x) x\n", None),
-        ("as", "module Main where\n  keep :: (Int, Bool) -> (Int, Bool)\n  keep whole@(x, flag) = whole\n  main :: Int\n  main = 0\n", None),
-        ("rejected", "module Main where\n  bad :: (Int, Bool) -> (Int, Bool)\n  bad whole@(whole, flag) = whole\n  main :: Int\n  main = 0\n", Some("duplicate pattern binder")),
-        ("rejected", "module Main where\n  bad :: (Int, Bool) -> (Int, Bool)\n  bad (x, flag) as whole = whole\n  main :: Int\n  main = 0\n", Some("declaration needs")),
-        ("scope", "module Main where\n  main :: Int\n  main = 0\n", None),
-        ("polymorphic", "module Main where\n  identity :: forall a. a -> a\n  identity x = x\n  main :: Int\n  main = if identity True then identity 0 else 1\n", None),
-        ("constructor", "module Main where\n  data Box a where\n    Box :: a -> Box a\n  unbox :: forall a. Box a -> a\n  unbox (Box x) = x\n  main :: Int\n  main = unbox (Box 0)\n", None),
-        ("nested", "module Main where\n  main :: Int\n  main = let outer = \\x -> let local = \\y -> (x, y) in local in case outer 7 True of (n, flag) -> if flag then n else 0\n", None),
-        ("private", "module Main where\n  ignore :: forall a. a -> Int\n  ignore x = 0\n  main :: Int\n  main = ignore (\\z -> z)\n", None),
-        ("guard", "module Main where\n  choose :: Int -> Int\n  choose x | x > 0 = x\n  choose _ = 0\n  main :: Int\n  main = choose 2\n", None),
-        ("rejected", "module Main where\n  main :: Int\n  main = 0\n  bad :: forall a. a -> a\n  bad x = 1\n", Some("type mismatch")),
-        ("rejected", "module Main where\n  data Choice where\n    First :: Int -> Choice\n    Second :: Choice\n  get :: Choice -> Int\n  get = \\(First x) -> x\n  main :: Int\n  main = 0\n", Some("non-exhaustive")),
-        ("rejected", "module Main where\n  main :: Int\n  main = (\\x x -> x) 1 2\n", Some("duplicate pattern binder")),
-        ("and", "module Main where\n  identity :: forall a. a -> a\n  identity x = x\n  main :: Int\n  main = if False && identity True then 0 else 1\n", None),
-        ("or", "module Main where\n  identity :: forall a. a -> a\n  identity x = x\n  main :: Int\n  main = if True || identity False then 0 else 1\n", None),
-        ("rejected", "module Main where\n  main :: Int\n  main = if 1 && True then 0 else 1\n", Some("type mismatch")),
-        ("bodies", "module Main where\n  duplicate :: forall a. using (copier :: Copy a) => a -> (a, a)\n  duplicate x = (x, x)\n  cloneInt :: Int -> (Int, Int)\n  cloneInt x = duplicate x\n  main :: Int\n  main = 0\n", None),
-        ("bodies", "module Main where\n  data Box a where\n    Box :: a -> Box a\n  unbox :: forall a. Box a -> a\n  unbox (Box x) = x\n  main :: Int\n  main = let b = Box 1 in case unbox b of n -> if n > 0 then n else 0\n", None),
+        ("evidence", "main: Int\nmain = 0\n", None),
+        ("data", "export Empty, Box, Wrap, main\ndata Empty a\ndata Box a\n  | Hide: a -> Box a\n  | Keep: Box a\ndata Wrap (f: Type -> Type) a\n  | Wrap: f a -> Wrap f a\nmain: Int\nmain = 0\n", None),
+        ("shadow", "main: Int\nmain = let x = 1 in (\\x -> x) x\n", None),
+        ("as", "keep: (Int, Bool) -> (Int, Bool)\nkeep whole@(x, flag) = whole\nmain: Int\nmain = 0\n", None),
+        ("rejected", "bad: (Int, Bool) -> (Int, Bool)\nbad whole@(whole, flag) = whole\nmain: Int\nmain = 0\n", Some("duplicate pattern binder")),
+        ("rejected", "bad: (Int, Bool) -> (Int, Bool)\nbad (x, flag) as whole = whole\nmain: Int\nmain = 0\n", Some("declaration needs")),
+        ("scope", "main: Int\nmain = 0\n", None),
+        ("polymorphic", "identity: forall a. a -> a\nidentity x = x\nmain: Int\nmain = if identity True then identity 0 else 1\n", None),
+        ("constructor", "data Box a\n  | Box: a -> Box a\nunbox: forall a. Box a -> a\nunbox (Box x) = x\nmain: Int\nmain = unbox (Box 0)\n", None),
+        ("nested", "main: Int\nmain = let outer = \\x -> let local = \\y -> (x, y) in local in case outer 7 True of (n, flag) -> if flag then n else 0\n", None),
+        ("private", "ignore: forall a. a -> Int\nignore x = 0\nmain: Int\nmain = ignore (\\z -> z)\n", None),
+        ("guard", "choose: Int -> Int\nchoose x | x > 0 = x\nchoose _ = 0\nmain: Int\nmain = choose 2\n", None),
+        ("rejected", "main: Int\nmain = 0\nbad: forall a. a -> a\nbad x = 1\n", Some("type mismatch")),
+        ("rejected", "data Choice\n  | First: Int -> Choice\n  | Second: Choice\nget: Choice -> Int\nget = \\(First x) -> x\nmain: Int\nmain = 0\n", Some("non-exhaustive")),
+        ("rejected", "main: Int\nmain = (\\x x -> x) 1 2\n", Some("duplicate pattern binder")),
+        ("and", "identity: forall a. a -> a\nidentity x = x\nmain: Int\nmain = if False && identity True then 0 else 1\n", None),
+        ("or", "identity: forall a. a -> a\nidentity x = x\nmain: Int\nmain = if True || identity False then 0 else 1\n", None),
+        ("rejected", "main: Int\nmain = if 1 && True then 0 else 1\n", Some("type mismatch")),
+        ("bodies", "duplicate: forall a. (copier: Copy a) => a -> (a, a)\nduplicate x = (x, x)\ncloneInt: Int -> (Int, Int)\ncloneInt x = duplicate x\nmain: Int\nmain = 0\n", None),
+        ("bodies", "data Box a\n  | Box: a -> Box a\nunbox: forall a. Box a -> a\nunbox (Box x) = x\nmain: Int\nmain = let b = Box 1 in case unbox b of n -> if n > 0 then n else 0\n", None),
     ];
     // Bigger than an individual compiler module, with fresh inference cells
     // in every body. The source is still supplied only after compilation.
-    let mut many = String::from("module Main where\n  main :: Int\n  main = 0\n");
+    let mut many = String::from("main: Int\nmain = 0\n");
     for index in 0..1500 {
-        many.push_str(&format!("  f{index} :: Int -> Int\n  f{index} x = x + 0\n"));
+        many.push_str(&format!("  f{index}: Int -> Int\n  f{index} x = x + 0\n"));
     }
     cases.push(("many", many.as_str(), None));
     cases.push(("bodies", many.as_str(), None));

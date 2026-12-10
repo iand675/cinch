@@ -76,11 +76,10 @@ fn native_64() -> bool {
 /// an unknown closure. Six words is more than either target passes in
 /// registers to the apply twin, so the last ones travel in the
 /// thread-local buffer; `-O0` keeps no sibling-call rescue.
-const WIDE_K: &str = r#"module Main where
-  step :: I64 -> (I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64) -> I64
-  step n k = if n == 0 then k 1 2 3 4 5 6 else step (wrapping-sub-i64 n 1) (\a b c d e f -> k (wrapping-add-i64 a 1) b c d e (wrapping-add-i64 f 1))
-  main :: Int
-  main = int-from-i64 (wrapping-sub-i64 (step 1000000 (\a b c d e f -> wrapping-add-i64 a f)) 1999965)
+const WIDE_K: &str = r#"step: I64 -> (I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64) -> I64
+step n k = if n == 0 then k 1 2 3 4 5 6 else step (wrapping-sub-i64 n 1) (\a b c d e f -> k (wrapping-add-i64 a 1) b c d e (wrapping-add-i64 f 1))
+main: Int
+main = int-from-i64 (wrapping-sub-i64 (step 1000000 (\a b c d e f -> wrapping-add-i64 a f)) 1999965)
 "#;
 
 #[test]
@@ -99,21 +98,20 @@ fn an_unknown_tail_call_wider_than_the_registers_is_guaranteed() {
 /// Every return path of `split` builds a pair, so its body returns the
 /// pair's two words, and the recursive call and `main` take it apart
 /// without a block.
-const SPLIT: &str = r#"module Main where
-  split :: List I64 -> (List I64, List I64)
-  split xs = case xs of
-    Nil -> (Nil, Nil)
-    Cons x rest -> case split rest of
-      (a, b) -> (Cons x b, a)
-  len :: List I64 -> I64 -> I64
-  len xs acc = case xs of
-    Nil -> acc
-    Cons _ r -> len r (wrapping-add-i64 acc 1)
-  build :: I64 -> List I64 -> List I64
-  build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
-  main :: Int
-  main = case split (build 1000 Nil) of
-    (a, b) -> if wrapping-add-i64 (len a 0) (len b 0) == 1000 then 42 else 1
+const SPLIT: &str = r#"split: List I64 -> (List I64, List I64)
+split xs = case xs of
+  Nil -> (Nil, Nil)
+  Cons x rest -> case split rest of
+    (a, b) -> (Cons x b, a)
+len: List I64 -> I64 -> I64
+len xs acc = case xs of
+  Nil -> acc
+  Cons _ r -> len r (wrapping-add-i64 acc 1)
+build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
+main: Int
+main = case split (build 1000 Nil) of
+  (a, b) -> if wrapping-add-i64 (len a 0) (len b 0) == 1000 then 42 else 1
 "#;
 
 #[test]
@@ -141,34 +139,33 @@ fn a_product_result_taken_apart_allocates_no_block() {
 /// stub), one built by reusing its argument's cell, and a product result
 /// tail-calling another. Each field is counted, so a lost or doubled
 /// count shows up in the leak check.
-const ESCAPES: &str = r#"module Main where
-  build :: I64 -> List I64 -> List I64
-  build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
-  len :: List I64 -> I64 -> I64
-  len xs acc = case xs of
-    Nil -> acc
-    Cons _ r -> len r (wrapping-add-i64 acc 1)
-  spread :: I64 -> (List I64, I64, List I64)
-  spread n = (build n Nil, n, build (wrapping-add-i64 n 1) Nil)
-  swap :: (List I64, I64, List I64) -> (List I64, I64, List I64)
-  swap t = case t of
-    (a, n, b) -> (b, n, a)
-  twice :: I64 -> (List I64, I64, List I64)
-  twice n = swap (spread n)
-  firsts :: List I64 -> List (List I64, I64, List I64)
-  firsts xs = case xs of
-    Nil -> Nil
-    Cons x r -> Cons (twice x) (firsts r)
-  total :: List (List I64, I64, List I64) -> I64 -> I64
-  total ps acc = case ps of
-    Nil -> acc
-    Cons p r -> case p of
-      (a, n, b) -> total r (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (wrapping-add-i64 n (len b 0))))
-  apply-all :: (I64 -> (List I64, I64, List I64)) -> I64 -> I64 -> I64
-  apply-all f i acc = if i == 0 then acc else case f i of
-    (a, n, b) -> apply-all f (wrapping-sub-i64 i 1) (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (len b 0)))
-  main :: Int
-  main = if wrapping-add-i64 (total (firsts (build 10 Nil)) 0) (apply-all spread 10 0) == 295 then 42 else 1
+const ESCAPES: &str = r#"build: I64 -> List I64 -> List I64
+build n acc = if n == 0 then acc else build (wrapping-sub-i64 n 1) (Cons n acc)
+len: List I64 -> I64 -> I64
+len xs acc = case xs of
+  Nil -> acc
+  Cons _ r -> len r (wrapping-add-i64 acc 1)
+spread: I64 -> (List I64, I64, List I64)
+spread n = (build n Nil, n, build (wrapping-add-i64 n 1) Nil)
+swap: (List I64, I64, List I64) -> (List I64, I64, List I64)
+swap t = case t of
+  (a, n, b) -> (b, n, a)
+twice: I64 -> (List I64, I64, List I64)
+twice n = swap (spread n)
+firsts: List I64 -> List (List I64, I64, List I64)
+firsts xs = case xs of
+  Nil -> Nil
+  Cons x r -> Cons (twice x) (firsts r)
+total: List (List I64, I64, List I64) -> I64 -> I64
+total ps acc = case ps of
+  Nil -> acc
+  Cons p r -> case p of
+    (a, n, b) -> total r (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (wrapping-add-i64 n (len b 0))))
+apply-all: (I64 -> (List I64, I64, List I64)) -> I64 -> I64 -> I64
+apply-all f i acc = if i == 0 then acc else case f i of
+  (a, n, b) -> apply-all f (wrapping-sub-i64 i 1) (wrapping-add-i64 acc (wrapping-add-i64 (len a 0) (len b 0)))
+main: Int
+main = if wrapping-add-i64 (total (firsts (build 10 Nil)) 0) (apply-all spread 10 0) == 295 then 42 else 1
 "#;
 
 #[test]
@@ -194,19 +191,18 @@ fn an_escaping_product_result_is_boxed_and_counted_once() {
 /// group runs as one loop), and `start`, a product result whose one leaf
 /// tail-calls another. No pair is built until `main` takes the last one
 /// apart.
-const PRODUCT_TAILS: &str = r#"module Main where
-  ping :: I64 -> I64 -> (I64, I64)
-  ping n acc = if n == 0 then (acc, n) else pong (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 1)
-  pong :: I64 -> I64 -> (I64, I64)
-  pong n acc = if n == 0 then (acc, 0) else ping (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 2)
-  count-down :: I64 -> I64 -> (I64, I64)
-  count-down n acc = if n == 0 then (acc, n) else count-down (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 3)
-  start :: I64 -> (I64, I64)
-  start n = count-down n 0
-  main :: Int
-  main = case ping 1000000 0 of
-    (acc, _) -> case start 1000 of
-      (c, _) -> if wrapping-add-i64 acc c == 1503000 then 42 else 1
+const PRODUCT_TAILS: &str = r#"ping: I64 -> I64 -> (I64, I64)
+ping n acc = if n == 0 then (acc, n) else pong (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 1)
+pong: I64 -> I64 -> (I64, I64)
+pong n acc = if n == 0 then (acc, 0) else ping (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 2)
+count-down: I64 -> I64 -> (I64, I64)
+count-down n acc = if n == 0 then (acc, n) else count-down (wrapping-sub-i64 n 1) (wrapping-add-i64 acc 3)
+start: I64 -> (I64, I64)
+start n = count-down n 0
+main: Int
+main = case ping 1000000 0 of
+  (acc, _) -> case start 1000 of
+    (c, _) -> if wrapping-add-i64 acc c == 1503000 then 42 else 1
 "#;
 
 #[test]

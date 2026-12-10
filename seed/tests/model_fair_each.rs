@@ -58,37 +58,37 @@ fn expect_err(tag: &str, src: &str, needles: &[&str]) {
 #[test]
 fn two_actor_starvation_fails_under_fair_and_passes_under_fair_each() {
     let base = r#"
-module Main where
-  data Actor where
-    A :: Actor
-    B :: Actor
+data Actor
+  | A: Actor
+  | B: Actor
 
-  record S where
-    aTick :: Bool
-    bDone :: Bool
+data S = {
+  aTick: Bool,
+  bDone: Bool,
 
-  step :: Actor -> S -> Option S
-  step actor s = case actor of
-    A -> Some (S { aTick = not s.aTick, bDone = s.bDone })
-    B -> if not s.bDone then Some (S { aTick = s.aTick, bDone = True }) else None
+}
+step: Actor -> S -> Option S
+step actor s = case actor of
+  A -> Some (S { aTick = not s.aTick, bDone = s.bDone })
+  B -> if not s.bDone then Some (S { aTick = s.aTick, bDone = True }) else None
 "#;
 
     // 1. Action-level `fair = [step]` FAILS: actor A runs `step(A)` forever,
     // satisfying WF(step) while starving actor B (`step(B)`) forever.
     let fair_only = format!(
-        "{base}
-  machine TwoActors where
-    state = S
-    init = S {{ aTick = False, bDone = False }}
-    actions = [step]
-    fair = [step]
-
-  contract liveness bEventuallyRuns for TwoActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine TwoActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ aTick = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \x20   fair = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     expect_err(
         "fair-allows-actor-b-starvation",
@@ -99,19 +99,19 @@ module Main where
     // 2. Machine-level `fair_each = [step]` PASSES: WF(step(B)) rejects any
     // cycle where `step(B)` is continuously enabled without firing.
     let fair_each_machine = format!(
-        "{base}
-  machine TwoActors where
-    state = S
-    init = S {{ aTick = False, bDone = False }}
-    actions = [step]
-    fair_each = [step]
-
-  contract liveness bEventuallyRuns for TwoActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine TwoActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ aTick = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \x20   fair_each = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let manifest = expect_ok_manifest("fair-each-machine-discharges", &fair_each_machine);
     assert!(
@@ -122,19 +122,19 @@ module Main where
     // 3. Per-contract `fair_each = [step]` override PASSES even when the machine
     // itself declares no fairness.
     let fair_each_contract = format!(
-        "{base}
-  machine TwoActors where
-    state = S
-    init = S {{ aTick = False, bDone = False }}
-    actions = [step]
-
-  contract liveness bEventuallyRuns for TwoActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-    fair_each = [step]
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine TwoActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ aTick = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for TwoActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \x20   fair_each = [step]\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let manifest_c = expect_ok_manifest("fair-each-contract-override", &fair_each_contract);
     assert!(
@@ -157,37 +157,37 @@ module Main where
 #[test]
 fn strong_fair_each_discharges_intermittent_per_actor_liveness_where_fair_each_fails() {
     let base = r#"
-module Main where
-  data Actor where
-    A :: Actor
-    B :: Actor
+data Actor
+  | A: Actor
+  | B: Actor
 
-  record S where
-    gate :: Bool
-    bDone :: Bool
+data S = {
+  gate: Bool,
+  bDone: Bool,
 
-  step :: Actor -> S -> Option S
-  step actor s = case actor of
-    A -> Some (S { gate = not s.gate, bDone = s.bDone })
-    B -> if s.gate && not s.bDone then Some (S { gate = False, bDone = True }) else None
+}
+step: Actor -> S -> Option S
+step actor s = case actor of
+  A -> Some (S { gate = not s.gate, bDone = s.bDone })
+  B -> if s.gate && not s.bDone then Some (S { gate = False, bDone = True }) else None
 "#;
 
     // 1. Weak per-actor fairness (`fair_each = [step]`) FAILS: `step(B)` is disabled
     // whenever `gate == False`, so toggling `gate` via `step(A)` is a WF(step(B))-fair lasso!
     let weak_each = format!(
-        "{base}
-  machine GatedActors where
-    state = S
-    init = S {{ gate = False, bDone = False }}
-    actions = [step]
-    fair_each = [step]
-
-  contract liveness bEventuallyRuns for GatedActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine GatedActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ gate = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \x20   fair_each = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     expect_err(
         "weak-fair-each-fails-intermittent-actor",
@@ -198,19 +198,19 @@ module Main where
     // 2. Action-level `strong_fair = [step]` ALSO FAILS: `step(A)` fires in the cycle,
     // satisfying SF(step) while starving `step(B)`!
     let strong_action_only = format!(
-        "{base}
-  machine GatedActors where
-    state = S
-    init = S {{ gate = False, bDone = False }}
-    actions = [step]
-    strong_fair = [step]
-
-  contract liveness bEventuallyRuns for GatedActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine GatedActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ gate = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \x20   strong_fair = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     expect_err(
         "strong-fair-action-still-starves-actor-b",
@@ -221,19 +221,19 @@ module Main where
     // 3. Machine-level `strong_fair_each = [step]` PASSES: SF(step(B)) prunes all
     // `gate == True` states where `step(B)` is enabled, eliminating every violating cycle!
     let strong_each_machine = format!(
-        "{base}
-  machine GatedActors where
-    state = S
-    init = S {{ gate = False, bDone = False }}
-    actions = [step]
-    strong_fair_each = [step]
-
-  contract liveness bEventuallyRuns for GatedActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine GatedActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ gate = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \x20   strong_fair_each = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let manifest = expect_ok_manifest("strong-fair-each-machine", &strong_each_machine);
     assert!(
@@ -243,19 +243,19 @@ module Main where
 
     // 4. Per-contract `strong_fair_each = [step]` override PASSES as well.
     let strong_each_contract = format!(
-        "{base}
-  machine GatedActors where
-    state = S
-    init = S {{ gate = False, bDone = False }}
-    actions = [step]
-
-  contract liveness bEventuallyRuns for GatedActors where
-    leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)
-    strong_fair_each = [step]
-
-  main :: Int
-  main = 0
-"
+        "{base}\n\
+         \x20 machine GatedActors\n\
+         \x20   state = S\n\
+         \x20   init = S {{ gate = False, bDone = False }}\n\
+         \x20   actions = [step]\n\
+         \n\
+         \x20 contract liveness bEventuallyRuns for GatedActors where\n\
+         \x20   leads_to = (\\s -> not s.bDone) ~> (\\s -> s.bDone)\n\
+         \x20   strong_fair_each = [step]\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
     );
     let manifest_c = expect_ok_manifest("strong-fair-each-contract", &strong_each_contract);
     assert!(
@@ -267,24 +267,24 @@ module Main where
 #[test]
 fn model_fail_on_capped_gate_rejects_capped_and_accepts_uncapped() {
     let capped_src = r#"
-module Main where
-  record Counter where
-    n :: Nat
+data Counter = {
+  n: Nat,
 
-  inc :: Counter -> Option Counter
-  inc s = if s.n < 7 then Some (Counter { n = s.n + 1 }) else None
+}
+inc: Counter -> Option Counter
+inc s = if s.n < 7 then Some (Counter { n = s.n + 1 }) else None
 
-  machine SmallCap where
-    state = Counter
-    init = Counter { n = 0 }
-    actions = [inc]
-    max_states = 4
+machine SmallCap
+  state = Counter
+  init = Counter { n = 0 }
+  actions = [inc]
+  max_states = 4
 
-  contract safety withinBound for SmallCap where
-    always = (\s -> s.n <= 7)
+contract safety withinBound for SmallCap where
+  always = (\s -> s.n <= 7)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
     let uncapped_src = capped_src.replace("max_states = 4", "max_states = 16");
@@ -384,31 +384,31 @@ fn large_max_states_budget_and_deep_chain_avoid_stack_overflow() {
     // Deep linear chain of 2000 states with `max_states = 262144`:
     // exercises high `max_states` cap, O(N) diameter calculation, and iterative Tarjan SCC.
     let src = r#"
-module Main where
-  record Step where
-    k :: Nat
+data Step = {
+  k: Nat,
 
-  advance :: Step -> Option Step
-  advance s = if s.k < 2000 then Some (Step { k = s.k + 1 }) else None
+}
+advance: Step -> Option Step
+advance s = if s.k < 2000 then Some (Step { k = s.k + 1 }) else None
 
-  stay :: Step -> Option Step
-  stay s = if s.k == 2000 then Some s else None
+stay: Step -> Option Step
+stay s = if s.k == 2000 then Some s else None
 
-  machine DeepChain where
-    state = Step
-    init = Step { k = 0 }
-    actions = [advance, stay]
-    fair = [advance]
-    max_states = 262144
+machine DeepChain
+  state = Step
+  init = Step { k = 0 }
+  actions = [advance, stay]
+  fair = [advance]
+  max_states = 262144
 
-  contract safety inRange for DeepChain where
-    always = (\s -> s.k <= 2000)
+contract safety inRange for DeepChain where
+  always = (\s -> s.k <= 2000)
 
-  contract liveness reachesEnd for DeepChain where
-    eventually = (\s -> s.k == 2000)
+contract liveness reachesEnd for DeepChain where
+  eventually = (\s -> s.k == 2000)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let dir = write_temp_project("deep-chain-262144", src);
     let entry = dir.join("Main.cinch");

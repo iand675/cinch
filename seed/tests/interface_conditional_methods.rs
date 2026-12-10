@@ -5,7 +5,7 @@ use cinch::interface::Iface;
 
 #[test]
 fn checked_conditional_declarations_follow_actual_dictionary_slots() {
-    let interfaces = check_source_interfaces("module Main where\n  main :: Int\n  main = 0\n", "conditional-declarations.cinch").unwrap();
+    let interfaces = check_source_interfaces("main: Int\nmain = 0\n", "conditional-declarations.cinch").unwrap();
     let nat = interfaces.iter().find(|iface| iface.module == "Data.Nat").unwrap();
     let sub = nat.exports.instances.iter().find(|instance| instance.id == "Data.Nat.Sub_Nat").unwrap();
     assert!(sub.resolved.is_none(), "a conditional implementation must not become an unrestricted dictionary factory");
@@ -15,7 +15,7 @@ fn checked_conditional_declarations_follow_actual_dictionary_slots() {
     assert_eq!(sub.methods[method.slot as usize], checked.implementation);
     assert!(checked.head.scheme.contains("Algebra.Arithmetic.Sub Nat"), "{}", checked.head.scheme);
     assert!(checked.resolved.scheme.contains("y <= x"), "{}", checked.resolved.scheme);
-    assert!(checked.resolved.scheme.contains("x :: Nat") && checked.resolved.scheme.contains("y :: Nat"), "{}", checked.resolved.scheme);
+    assert!(checked.resolved.scheme.contains("x: Nat") && checked.resolved.scheme.contains("y: Nat"), "{}", checked.resolved.scheme);
     assert_eq!(Iface::from_json(&nat.to_json()).unwrap().to_json(), nat.to_json());
     let mut changed = nat.clone();
     let contract = changed.exports.instances.iter_mut().find(|instance| instance.id == sub.id).unwrap();
@@ -26,10 +26,10 @@ fn checked_conditional_declarations_follow_actual_dictionary_slots() {
     contract.method_contracts[0].checked.implementation = "Data.Nat.Add_Nat.+".into();
     assert!(Iface::from_json(&forged.to_json()).is_err(), "actual slot association cannot be replaced by a same-carrier method");
     for (body, accepted) in [
-        ("previous :: Nat -> Nat\n  previous n = if n == 0 then 0 else n - 1", true),
-        ("bad :: Nat -> Nat\n  bad n = n - 1", false),
+        ("previous: Nat -> Nat\n  previous n = if n == 0 then 0 else n - 1", true),
+        ("bad: Nat -> Nat\n  bad n = n - 1", false),
     ] {
-        let source = format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("{body}\nmain: Int\nmain = 0\n");
         assert_eq!(check_sources(&source, "conditional-precondition.cinch").is_ok(), accepted);
     }
 }

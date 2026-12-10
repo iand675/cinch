@@ -111,36 +111,35 @@ fn literal_has_string_type_and_round_trips() {
     expect_ok(
         "round-trip",
         r#"
-module Main where
-  greeting :: String
-  greeting = "hello"
+greeting: String
+greeting = "hello"
 
-  cat :: String
-  cat = string-concat greeting " world"
+cat: String
+cat = string-concat greeting " world"
 
-  bytes-probe :: Int
-  bytes-probe =
-    let b = string-to-bytes cat in
-    if bytes-len b == 11 then
-      if bytes-get b 0 == 104 then
-        if bytes-get b 10 == 100 then 0 else 3
-      else 2
-    else 1
+bytes-probe: Int
+bytes-probe =
+  let b = string-to-bytes cat in
+  if bytes-len b == 11 then
+    if bytes-get b 0 == 104 then
+      if bytes-get b 10 == 100 then 0 else 3
+    else 2
+  else 1
 
-  lengths-probe :: Int
-  lengths-probe =
-    if string-byte-length cat == 11 then
-      if string-length cat == 11 then 0 else 5
-    else 4
+lengths-probe: Int
+lengths-probe =
+  if string-byte-length cat == 11 then
+    if string-length cat == 11 then 0 else 5
+  else 4
 
-  main :: Int
-  main = bytes-probe + lengths-probe
+main: Int
+main = bytes-probe + lengths-probe
 "#,
         0,
     );
     expect_err(
         "literal-is-not-bytes",
-        "module Main where\n  b :: Bytes\n  b = \"hello\"\n  main :: Int\n  main = 0\n",
+        "b: Bytes\nb = \"hello\"\nmain: Int\nmain = 0\n",
         &["type mismatch", "String", "Bytes"],
     );
 }
@@ -156,77 +155,76 @@ fn escapes_match_the_lexer() {
     expect_ok(
         "escapes",
         r#"
-module Main where
-  probe-slash :: Int
-  probe-slash =
-    let b = string-to-bytes "a\\b" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 92 then 0 else 2
-    else 1
+probe-slash: Int
+probe-slash =
+  let b = string-to-bytes "a\\b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 92 then 0 else 2
+  else 1
 
-  probe-quote :: Int
-  probe-quote =
-    let b = string-to-bytes "a\"b" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 34 then 0 else 2
-    else 1
+probe-quote: Int
+probe-quote =
+  let b = string-to-bytes "a\"b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 34 then 0 else 2
+  else 1
 
-  probe-tick :: Int
-  probe-tick =
-    let b = string-to-bytes "a\'b" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 39 then 0 else 2
-    else 1
+probe-tick: Int
+probe-tick =
+  let b = string-to-bytes "a\'b" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 39 then 0 else 2
+  else 1
 
-  probe-newline :: Int
-  probe-newline =
-    let b = string-to-bytes "a\nb" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 10 then 0 else 2
-    else 1
+probe-newline: Int
+probe-newline =
+  let b = string-to-bytes "a\nb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 10 then 0 else 2
+  else 1
 
-  probe-return :: Int
-  probe-return =
-    let b = string-to-bytes "a\rb" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 13 then 0 else 2
-    else 1
+probe-return: Int
+probe-return =
+  let b = string-to-bytes "a\rb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 13 then 0 else 2
+  else 1
 
-  probe-tab :: Int
-  probe-tab =
-    let b = string-to-bytes "a\tb" in
-    if bytes-len b == 3 then
-      if bytes-get b 1 == 9 then 0 else 2
-    else 1
+probe-tab: Int
+probe-tab =
+  let b = string-to-bytes "a\tb" in
+  if bytes-len b == 3 then
+    if bytes-get b 1 == 9 then 0 else 2
+  else 1
 
-  probe-unicode :: Int
-  probe-unicode =
-    let b = string-to-bytes "\u{1F600}" in
-    if bytes-len b == 4 then
-      if bytes-get b 0 == 240 then
-        if bytes-get b 1 == 159 then
-          if bytes-get b 2 == 152 then
-            if bytes-get b 3 == 128 then 0 else 4
-          else 4
+probe-unicode: Int
+probe-unicode =
+  let b = string-to-bytes "\u{1F600}" in
+  if bytes-len b == 4 then
+    if bytes-get b 0 == 240 then
+      if bytes-get b 1 == 159 then
+        if bytes-get b 2 == 152 then
+          if bytes-get b 3 == 128 then 0 else 4
         else 4
       else 4
     else 4
+  else 4
 
-  probe-raw-utf8 :: Int
-  probe-raw-utf8 =
-    let b = string-to-bytes "\u{E9}é" in
-    if bytes-len b == 4 then
-      if bytes-get b 0 == 195 then
-        if bytes-get b 1 == 169 then
-          if bytes-get b 2 == 195 then
-            if bytes-get b 3 == 169 then 0 else 4
-          else 4
+probe-raw-utf8: Int
+probe-raw-utf8 =
+  let b = string-to-bytes "\u{E9}é" in
+  if bytes-len b == 4 then
+    if bytes-get b 0 == 195 then
+      if bytes-get b 1 == 169 then
+        if bytes-get b 2 == 195 then
+          if bytes-get b 3 == 169 then 0 else 4
         else 4
       else 4
     else 4
+  else 4
 
-  main :: Int
-  main = probe-slash + probe-quote + probe-tick + probe-newline + probe-return + probe-tab + probe-unicode + probe-raw-utf8
+main: Int
+main = probe-slash + probe-quote + probe-tick + probe-newline + probe-return + probe-tab + probe-unicode + probe-raw-utf8
 "#,
         0,
     );
@@ -239,17 +237,17 @@ module Main where
 fn lexer_rejections_match_the_lexer() {
     expect_err(
         "raw-newline",
-        "module Main where\n  s :: String\n  s = \"a\nb\"\n  main :: Int\n  main = 0\n",
+        "  s: String\n  s = \"a\nb\"\n  main: Int\n  main = 0\n",
         &["unterminated string literal"],
     );
     expect_err(
         "unknown-escape",
-        "module Main where\n  s :: String\n  s = \"a\\qb\"\n  main :: Int\n  main = 0\n",
+        "s: String\ns = \"a\\qb\"\nmain: Int\nmain = 0\n",
         &["unknown escape sequence"],
     );
     expect_err(
         "non-scalar-escape",
-        "module Main where\n  s :: String\n  s = \"\\u{110000}\"\n  main :: Int\n  main = 0\n",
+        "s: String\ns = \"\\u{110000}\"\nmain: Int\nmain = 0\n",
         &["is not a Unicode scalar value"],
     );
 }
@@ -265,31 +263,29 @@ fn literal_equality_stays_byte_semantics() {
     expect_ok(
         "equality",
         r#"
-module Main where
-  eq-probe :: Int
-  eq-probe =
-    if "abc" == "abc" then
-      if "abc" == "abd" then 2
-      else if "a" < "b" then
-        if "b" > "a" then
-          if string-compare "a" "a" == 0 then 0 else 5
-        else 4
-      else 3
-    else 1
+eq-probe: Int
+eq-probe =
+  if "abc" == "abc" then
+    if "abc" == "abd" then 2
+    else if "a" < "b" then
+      if "b" > "a" then
+        if string-compare "a" "a" == 0 then 0 else 5
+      else 4
+    else 3
+  else 1
 
-  main :: Int
-  main = eq-probe
+main: Int
+main = eq-probe
 "#,
         0,
     );
     let pattern_source = r#"
-module Main where
-  f :: String -> Int
-  f s = case s of
-    "ab" -> 7
-    _ -> 2
-  main :: Int
-  main = f (string-concat "a" "b") + f "a"
+f: String -> Int
+f s = case s of
+  "ab" -> 7
+  _ -> 2
+main: Int
+main = f (string-concat "a" "b") + f "a"
 "#;
     if common::external_frontend::configured().unwrap().is_some() {
         expect_ok("matching-and-nonmatching-string-patterns", pattern_source, 9);
@@ -299,7 +295,7 @@ module Main where
     }
     expect_err(
         "the-representation-constructor-is-private",
-        "module Main where\n  f :: String -> Int\n  f s = case s of\n    String b -> 1\n  main :: Int\n  main = 0\n",
+        "f: String -> Int\nf s = case s of\n  String b -> 1\nmain: Int\nmain = 0\n",
         &["String"],
     );
 }
@@ -314,26 +310,25 @@ module Main where
 #[test]
 fn constants_fold_at_the_litfold_boundary() {
     let src = r#"
-module Main where
-  names :: List String
-  names = ["a", "b"]
+names: List String
+names = ["a", "b"]
 
-  pick :: String -> List String
-  pick s = [s]
+pick: String -> List String
+pick s = [s]
 
-  probe-fresh :: Int
-  probe-fresh = case names of
-    Cons x rest ->
-      if string-byte-length x == 1 then
-        if length rest == 1 then 0 else 2
-      else 1
-    Nil -> 3
+probe-fresh: Int
+probe-fresh = case names of
+  Cons x rest ->
+    if string-byte-length x == 1 then
+      if length rest == 1 then 0 else 2
+    else 1
+  Nil -> 3
 
-  probe-runtime :: Int
-  probe-runtime = if length (pick "c") == 1 then 0 else 4
+probe-runtime: Int
+probe-runtime = if length (pick "c") == 1 then 0 else 4
 
-  main :: Int
-  main = probe-fresh + probe-runtime
+main: Int
+main = probe-fresh + probe-runtime
 "#;
     expect_ok("folded-list-runs", src, 0);
     let report = check_report_profile(src, &TargetProfile::native()).expect("checks");
@@ -357,17 +352,16 @@ module Main where
 #[test]
 fn staging_strings_are_unchanged() {
     let source = r#"
-module Main where
-  stage greet :: Nat -> Nat
-  stage greet n = strNat " 42 "
+stage greet: Nat -> Nat
+stage greet n = strNat " 42 "
 
-  generate do
-    emit (quoteDecls where
-      answer :: Nat
-      answer = $(quoteNat (greet 1)))
+generate do
+  emit (quoteDecls where
+    answer: Nat
+    answer = $(quoteNat (greet 1)))
 
-  main :: Int
-  main = nat-to-int answer
+main: Int
+main = nat-to-int answer
 "#;
     expect_ok("staging-strNat", source, 42);
     for (text, diagnostic) in [("4x", "needs decimal digits"), ("-42", "rejects a negative")] {
@@ -387,17 +381,16 @@ module Main where
 fn jpl_no_allocation_treatment_pinned() {
     let report = check_report_profile(
         r#"
-module Main where
-  #[no-alloc]
-  greet :: String
-  greet = "hello"
+#[no-alloc]
+greet: String
+greet = "hello"
 
-  #[no-alloc]
-  shout :: String -> String
-  shout s = string-concat s "!"
+#[no-alloc]
+shout: String -> String
+shout s = string-concat s "!"
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &TargetProfile::native(),
     )
@@ -417,13 +410,12 @@ module Main where
     }
     let jpl = check_report_profile(
         r#"
-module Main where
-  pick :: Int -> String -> String
-  pick x s = case decide (x < 5) of
-    Yes _ -> case decide (x < 3) of
-      Yes _ -> "hello"
-      No _ -> s
+pick: Int -> String -> String
+pick x s = case decide (x < 5) of
+  Yes _ -> case decide (x < 3) of
+    Yes _ -> "hello"
     No _ -> s
+  No _ -> s
 "#,
         &TargetProfile::jpl(),
     )
@@ -453,36 +445,35 @@ fn string_backing_is_never_mutable_through_the_api() {
     expect_ok(
         "copy-discipline",
         r#"
-module Main where
-  copy-out :: Int
-  copy-out =
-    let s = "ab" in
-    let b = string-to-bytes s in
-    -- "ab" is two bytes; the length checks prove the write and the read
-    -- (a wrong length is its own failure code, never skipped silently).
-    if bytes-len b == 2 then
-      let u = bytes-set b 0 120 in
-      if string-compare s "ab" == 0 then
-        let c = string-to-bytes s in
-        if bytes-len c == 2 then
-          if bytes-get c 0 == 97 then 0 else 2
-        else 4
-      else 1
-    else 4
+copy-out: Int
+copy-out =
+  let s = "ab" in
+  let b = string-to-bytes s in
+  -- "ab" is two bytes; the length checks prove the write and the read
+  -- (a wrong length is its own failure code, never skipped silently).
+  if bytes-len b == 2 then
+    let u = bytes-set b 0 120 in
+    if string-compare s "ab" == 0 then
+      let c = string-to-bytes s in
+      if bytes-len c == 2 then
+        if bytes-get c 0 == 97 then 0 else 2
+      else 4
+    else 1
+  else 4
 
-  copy-in :: Int
-  copy-in =
-    let b = bytes-new 2 in
-    let u1 = bytes-set b 0 97 in
-    let u2 = bytes-set b 1 98 in
-    case string-from-bytes b of
-      None -> 5
-      Some s ->
-        let u3 = bytes-set b 0 120 in
-        if string-compare s "ab" == 0 then 0 else 3
+copy-in: Int
+copy-in =
+  let b = bytes-new 2 in
+  let u1 = bytes-set b 0 97 in
+  let u2 = bytes-set b 1 98 in
+  case string-from-bytes b of
+    None -> 5
+    Some s ->
+      let u3 = bytes-set b 0 120 in
+      if string-compare s "ab" == 0 then 0 else 3
 
-  main :: Int
-  main = copy-out + copy-in
+main: Int
+main = copy-out + copy-in
 "#,
         0,
     );
@@ -498,35 +489,34 @@ fn pack_unpack_round_trip() {
     expect_ok(
         "pack-unpack",
         r#"
-module Main where
-  pack-probe :: Int
-  pack-probe =
-    if string-compare (pack (Cons 'h' (Cons '\u{A1}' Nil))) "h\u{A1}" == 0 then
-      if string-byte-length (pack (Cons '\u{1F600}' Nil)) == 4 then
-        if string-byte-length (pack Nil) == 0 then 0 else 3
-      else 2
-    else 1
+pack-probe: Int
+pack-probe =
+  if string-compare (pack (Cons 'h' (Cons '\u{A1}' Nil))) "h\u{A1}" == 0 then
+    if string-byte-length (pack (Cons '\u{1F600}' Nil)) == 4 then
+      if string-byte-length (pack Nil) == 0 then 0 else 3
+    else 2
+  else 1
 
-  unpack-probe :: Int
-  unpack-probe = case unpack "h\u{A1}" of
-    Cons a rest -> case rest of
-      Cons b rest2 -> case rest2 of
-        Nil ->
-          if eq-u32 (char-to-u32 a) 104 then
-            if eq-u32 (char-to-u32 b) 161 then 0 else 3
-          else 2
-        Cons _ _ -> 4
-      Nil -> 5
-    Nil -> 1
+unpack-probe: Int
+unpack-probe = case unpack "h\u{A1}" of
+  Cons a rest -> case rest of
+    Cons b rest2 -> case rest2 of
+      Nil ->
+        if eq-u32 (char-to-u32 a) 104 then
+          if eq-u32 (char-to-u32 b) 161 then 0 else 3
+        else 2
+      Cons _ _ -> 4
+    Nil -> 5
+  Nil -> 1
 
-  round-trip :: Int
-  round-trip =
-    if string-compare (pack (unpack "h\u{A1}\u{1F600}")) "h\u{A1}\u{1F600}" == 0 then
-      if string-length (pack (unpack "h\u{A1}\u{1F600}")) == 3 then 0 else 2
-    else 1
+round-trip: Int
+round-trip =
+  if string-compare (pack (unpack "h\u{A1}\u{1F600}")) "h\u{A1}\u{1F600}" == 0 then
+    if string-length (pack (unpack "h\u{A1}\u{1F600}")) == 3 then 0 else 2
+  else 1
 
-  main :: Int
-  main = pack-probe + unpack-probe + round-trip
+main: Int
+main = pack-probe + unpack-probe + round-trip
 "#,
         0,
     );
@@ -536,20 +526,19 @@ module Main where
 fn unpack_preserves_long_mixed_width_input() {
     let text = "a¢€😀".repeat(4096);
     let source = format!(r#"
-module Main where
-  matches :: List Char -> Nat -> Bool
-  matches chars remaining = case chars of
-    Nil -> remaining == 0
-    Cons a (Cons b (Cons c (Cons d rest))) ->
-      if remaining == 0 then False
-      else if eq-u32 (char-to-u32 a) 97 && eq-u32 (char-to-u32 b) 162
-        && eq-u32 (char-to-u32 c) 8364 && eq-u32 (char-to-u32 d) 128512 then
-        matches rest (remaining - 1)
-      else False
-    _ -> False
+matches: List Char -> Nat -> Bool
+matches chars remaining = case chars of
+  Nil -> remaining == 0
+  Cons a (Cons b (Cons c (Cons d rest))) ->
+    if remaining == 0 then False
+    else if eq-u32 (char-to-u32 a) 97 && eq-u32 (char-to-u32 b) 162
+      && eq-u32 (char-to-u32 c) 8364 && eq-u32 (char-to-u32 d) 128512 then
+      matches rest (remaining - 1)
+    else False
+  _ -> False
 
-  main :: Int
-  main = if matches (unpack "{text}") 4096 then 0 else 1
+main: Int
+main = if matches (unpack "{text}") 4096 then 0 else 1
 "#);
     expect_ok("unpack long UTF-8", &source, 0);
 }
@@ -563,20 +552,19 @@ fn show_renders_bool_and_ordering() {
     expect_ok(
         "show-bool-ordering",
         r#"
-module Main where
-  import Text.Show
+import text/show
 
-  main :: Int
-  main =
-    if show True == "True" then
-      if show False == "False" then
-        if show LT == "LT" then
-          if show EQ == "EQ" then
-            if show GT == "GT" then 0 else 5
-          else 4
-        else 3
-      else 2
-    else 1
+main: Int
+main =
+  if show True == "True" then
+    if show False == "False" then
+      if show LT == "LT" then
+        if show EQ == "EQ" then
+          if show GT == "GT" then 0 else 5
+        else 4
+      else 3
+    else 2
+  else 1
 "#,
         0,
     );
@@ -596,17 +584,17 @@ module Main where
 fn emit_ir_references_the_constant_directly() {
     let dir = write_project(&[(
         "Main.cinch",
-        "module Main where\n\
-         \x20 #[noinline]\n\
-         \x20 greet :: Nat -> String\n\
-         \x20 greet n = \"hello\"\n\
-         \x20 main :: Int\n\
-         \x20 main =\n\
-         \x20   let a = string-to-bytes (greet 0) in\n\
-         \x20   let b = string-to-bytes (greet 1) in\n\
-         \x20   if bytes-len a == 5 && bytes-len b == 5 then\n\
-         \x20     if bytes-get b 4 == 111 then 0 else 2\n\
-         \x20   else 1\n",
+        "#[noinline]\n\
+         greet: Nat -> String\n\
+         greet n = \"hello\"\n\
+         main: Int\n\
+         main =\n\
+         \x20 let a = string-to-bytes (greet 0) in\n\
+         \x20 let b = string-to-bytes (greet 1) in\n\
+         \x20 if bytes-len a == 5 && bytes-len b == 5 then\n\
+         \x20   if bytes-get b 4 == 111 then 0 else 2\n\
+         \x20 else 1\n\
+         ",
     )]);
     let ir_path = dir.join("out.ll");
     drive_with(

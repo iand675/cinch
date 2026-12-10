@@ -49,11 +49,11 @@ fn library(dir: &Path) {
         ),
         (
             "vendor/acme/lib/0.1.0/Api.cinch",
-            "module Api where\n  export greeting\n\n  greeting :: Int\n  greeting = 7\n",
+            "export greeting\n\ngreeting: Int\ngreeting = 7\n",
         ),
         (
             "vendor/acme/lib/0.1.0/Internal.cinch",
-            "module Internal where\n  secret :: Int\n  secret = 8\n",
+            "secret: Int\nsecret = 8\n",
         ),
     ]);
 }
@@ -66,7 +66,7 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
         &dir,
         &[(
             "Main.cinch",
-            "module Main where\n  import Api\n\n  main :: Int\n  main = greeting - 7\n",
+            "import Api\n\nmain: Int\nmain = greeting - 7\n",
         )],
     );
     check(&dir, "Main.cinch").expect("an exposed module imports");
@@ -75,7 +75,7 @@ fn an_exposed_module_is_importable_and_an_internal_one_is_not() {
         &dir,
         &[(
             "Main2.cinch",
-            "module Main2 where\n  import Internal\n\n  main :: Int\n  main = secret - 8\n",
+            "import Internal\n\nmain: Int\nmain = secret - 8\n",
         )],
     );
     let err = check(&dir, "Main2.cinch").expect_err("an internal module is refused");
@@ -107,11 +107,11 @@ fn a_packages_prelude_is_an_implicit_import() {
             (".cinchpkg", PRELUDE_MANIFEST),
             (
                 "Acme.Prelude.cinch",
-                "module Acme.Prelude where\n  import Prelude\n  export module Prelude\n\n  export helper\n\n  helper :: Int -> Int\n  helper n = n + 1\n",
+                "import prelude\nexport module prelude\n\nexport helper\n\nhelper: Int -> Int\nhelper n = n + 1\n",
             ),
             (
                 "Main.cinch",
-                "module Main where\n\n  main :: Int\n  main = helper 41 - 42\n",
+                "\nmain: Int\nmain = helper 41 - 42\n",
             ),
         ],
     );
@@ -131,11 +131,11 @@ fn an_undeclared_prelude_is_refused_at_load() {
             (".cinchpkg", manifest.as_str()),
             (
                 "Acme.Prelude.cinch",
-                "module Acme.Prelude where\n  import Prelude\n  export module Prelude\n",
+                "import prelude\nexport module prelude\n",
             ),
             (
                 "Main.cinch",
-                "module Main where\n\n  main :: Int\n  main = 0\n",
+                "\nmain: Int\nmain = 0\n",
             ),
         ],
     );
@@ -149,14 +149,14 @@ fn two_paths_to_one_declaration_are_one_name() {
     write(
         &dir,
         &[
-            ("A.cinch", "module A where\n  x :: Int\n  x = 5\n"),
+            ("A.cinch", "x: Int\nx = 5\n"),
             (
                 "B.cinch",
-                "module B where\n  import A\n  export module A\n",
+                "import A\nexport module a\n",
             ),
             (
                 "Main.cinch",
-                "module Main where\n  import A\n  import B\n\n  main :: Int\n  main = x - 5\n",
+                "import A\nimport B\n\nmain: Int\nmain = x - 5\n",
             ),
         ],
     );
@@ -164,13 +164,13 @@ fn two_paths_to_one_declaration_are_one_name() {
 
     write(
         &dir,
-        &[("C.cinch", "module C where\n  x :: Int\n  x = 9\n")],
+        &[("C.cinch", "x: Int\nx = 9\n")],
     );
     write(
         &dir,
         &[(
             "Main2.cinch",
-            "module Main2 where\n  import A\n  import C\n\n  main :: Int\n  main = x\n",
+            "import A\nimport C\n\nmain: Int\nmain = x\n",
         )],
     );
     let err = check(&dir, "Main2.cinch").expect_err("two declarations under one name collide");
@@ -202,7 +202,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
             (".cinchpkg", none_manifest("Bare", "Bare.cinch").as_str()),
             (
                 "Bare.cinch",
-                "module Bare where\n\n  answer :: Int\n  answer = 42\n",
+                "\nanswer: Int\nanswer = 42\n",
             ),
         ],
     );
@@ -215,7 +215,7 @@ fn prelude_none_leaves_the_preregistered_types_and_nothing_else() {
             (".cinchpkg", none_manifest("Math", "Math.cinch").as_str()),
             (
                 "Math.cinch",
-                "module Math where\n\n  total :: Int\n  total = 1 + 2\n",
+                "\ntotal: Int\ntotal = 1 + 2\n",
             ),
         ],
     );

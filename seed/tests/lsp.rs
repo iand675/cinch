@@ -267,11 +267,11 @@ fn published_diagnostics(msg: &Json) -> &[Json] {
         .unwrap_or(&[])
 }
 
-const A_SRC: &str = "\nmodule A where\n  double :: Int -> Int\n  double n = n + n\n";
+const A_SRC: &str = "\ndouble: Int -> Int\ndouble n = n + n\n";
 const B_SRC: &str =
-    "\nmodule B where\n  import A\n  f :: Int -> Int\n  f x = double x\n  g :: Int\n  g = double 21\n";
+    "\nimport A\nf: Int -> Int\nf x = double x\ng: Int\ng = double 21\n";
 const B_BAD: &str =
-    "\nmodule B where\n  import A\n  f :: Int -> Int\n  f x = True\n  g :: Int\n  g = double 21\n";
+    "\nimport A\nf: Int -> Int\nf x = True\ng: Int\ng = double 21\n";
 
 #[test]
 fn open_and_change_produce_diagnostics_with_correct_spans() {
@@ -457,7 +457,7 @@ fn semantic_tokens_are_delta_encoded() {
 fn comments_are_reported_as_semantic_tokens() {
     let (mut client, handle) = start("file:///project");
     // One line comment and a block comment that spans two lines.
-    let src = "\nmodule C where\n  -- a note\n  {- block\n     second -}\n  c :: Int\n  c = 1\n";
+    let src = "\n-- a note\n{- block\n   second -}\nc: Int\nc = 1\n";
     did_open(&mut client, "file:///project/C.cinch", src);
     let resp = client.request(
         "textDocument/semanticTokens/full",
@@ -498,22 +498,22 @@ fn a_change_rechecks_the_file_and_its_dependents_only() {
     did_open(
         &mut client,
         "file:///project/B.cinch",
-        "\nmodule B where\n  import A\n  f :: Int -> Int\n  f x = double x\n",
+        "\nimport A\nf: Int -> Int\nf x = double x\n",
     );
     did_open(
         &mut client,
         "file:///project/C.cinch",
-        "\nmodule C where\n  import B\n  h :: Int -> Int\n  h x = f x\n",
+        "\nimport B\nh: Int -> Int\nh x = f x\n",
     );
     did_open(
         &mut client,
         "file:///project/D.cinch",
-        "\nmodule D where\n  k :: Int\n  k = 1\n",
+        "\nk: Int\nk = 1\n",
     );
     did_change(
         &mut client,
         "file:///project/A.cinch",
-        "\nmodule A where\n  double :: Int -> Int\n  double n = n + n + 0\n",
+        "\ndouble: Int -> Int\ndouble n = n + n + 0\n",
     );
     // Drain the publishes, then read the recheck report off the server.
     let note = client.wait_note(|m| published_uri(m).ends_with("D.cinch"));
@@ -997,7 +997,7 @@ fn core_hover_shows_a_unit_a_reference_and_a_local() {
         line,
         col + 8,
     ));
-    assert!(value.contains("v0 :: Int @owned"), "{value}");
+    assert!(value.contains("v0: Int @owned"), "{value}");
 }
 
 #[test]

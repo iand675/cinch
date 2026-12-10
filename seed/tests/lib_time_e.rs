@@ -181,26 +181,25 @@ fn a_failed_check_is_named_by_its_bit() {
     expect_exit(
         "bit-names-the-failed-check",
         r#"
-module Main where
-  import Data.Result
-  import Text.Time.Iso
+import data/result
+import text/time/iso
 
-  parses :: String -> Bool
-  parses s = case date-from-string s of
-    Err _ -> False
-    Ok _ -> True
+parses: String -> Bool
+parses s = case date-from-string s of
+  Err _ -> False
+  Ok _ -> True
 
-  check-leap-day :: Int
-  check-leap-day = if parses "2024-02-29" then 0 else 1
+check-leap-day: Int
+check-leap-day = if parses "2024-02-29" then 0 else 1
 
-  check-year-end :: Int
-  check-year-end = if parses "2024-12-31" then 0 else 2
+check-year-end: Int
+check-year-end = if parses "2024-12-31" then 0 else 2
 
-  check-deliberately-wrong :: Int
-  check-deliberately-wrong = if parses "2024-02-30" then 0 else 4
+check-deliberately-wrong: Int
+check-deliberately-wrong = if parses "2024-02-30" then 0 else 4
 
-  main :: Int
-  main = check-leap-day + check-year-end + check-deliberately-wrong
+main: Int
+main = check-leap-day + check-year-end + check-deliberately-wrong
 "#,
         4,
     );

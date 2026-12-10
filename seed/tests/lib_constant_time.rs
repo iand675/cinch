@@ -81,7 +81,7 @@ fn constant_time_ordering_rejects_out_of_domain_inputs() {
     for invalid in ["(-1)", "2147483648"] {
         let directory = tempfile::tempdir().unwrap();
         prepare(directory.path(), &format!(
-            "-- | Reject a value outside the validated comparison domain.\nmodule Main where\n  import Crypto.ConstantTime\n  -- | An invalid input cannot inhabit this public operation's domain.\n  main :: Unit -> Bool\n  main unit = constant-less-or-equal {invalid} 0\n"
+            "-- | Reject a value outside the validated comparison domain.\nimport crypto/constant-time\n-- | An invalid input cannot inhabit this public operation's domain.\nmain: Unit -> Bool\nmain unit = constant-less-or-equal {invalid} 0\n"
         ));
         assert!(
             common::drive_with_profile(

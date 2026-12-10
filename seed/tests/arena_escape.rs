@@ -39,56 +39,55 @@ fn refused_any(tag: &str, source: &str, needles: &[&str]) {
 fn arena_normal_and_deep_recursive_abort_are_leak_free() {
     run_leak_checked(
         "arena-deep-abort",
-        r#"module Main where
-  import Algebra.Semigroup
-  import Data.Result
-  import Data.String (String, string-length)
-  import Data.Nat (nat-to-int)
-  import Effect.Arena
+        r#"import algebra/semigroup
+import data/result
+import data/string (String, string-length)
+import data/nat (nat-to-int)
+import effect/arena
 
-  data Tree where
-    Leaf :: Int -> Tree
-    Node :: Tree -> Tree -> Tree
+data Tree
+  | Leaf: Int -> Tree
+  | Node: Tree -> Tree -> Tree
 
-  build-tree :: Int -> Tree
-  build-tree n =
-    if n <= 0 then Leaf 1
-    else Node (build-tree (n - 1)) (Leaf n)
+build-tree: Int -> Tree
+build-tree n =
+  if n <= 0 then Leaf 1
+  else Node (build-tree (n - 1)) (Leaf n)
 
-  tree-sum :: Tree -> Int
-  tree-sum t = case t of
-    Leaf v -> v
-    Node l r -> tree-sum l + tree-sum r
+tree-sum: Tree -> Int
+tree-sum t = case t of
+  Leaf v -> v
+  Node l r -> tree-sum l + tree-sum r
 
-  deep-search :: forall (r :: Region). ArenaToken r Int -> Int -> String -> Int
-  deep-search tok depth label =
-    let s = label <> "-step" in
-    let t = build-tree 4 in
-    if depth <= 0 then arena-abort tok (tree-sum t + nat-to-int (string-length s))
-    else
-      let sub = deep-search tok (depth - 1) s in
-      sub + tree-sum t
+deep-search: forall (r: Region). ArenaToken r Int -> Int -> String -> Int
+deep-search tok depth label =
+  let s = label <> "-step" in
+  let t = build-tree 4 in
+  if depth <= 0 then arena-abort tok (tree-sum t + nat-to-int (string-length s))
+  else
+    let sub = deep-search tok (depth - 1) s in
+    sub + tree-sum t
 
-  unpack-ok :: Result Int Int -> Int
-  unpack-ok res = case res of
-    Ok v -> v
-    Err _ -> 0
+unpack-ok: Result Int Int -> Int
+unpack-ok res = case res of
+  Ok v -> v
+  Err _ -> 0
 
-  unpack-err :: Result Int Int -> Int
-  unpack-err res = case res of
-    Ok _ -> 0
-    Err code -> code
+unpack-err: Result Int Int -> Int
+unpack-err res = case res of
+  Ok _ -> 0
+  Err code -> code
 
-  main :: Int
-  main =
-    let normal = with-arena (\tok ->
-      let t = build-tree 5 in
-      tree-sum t) in
-    let aborted = with-arena (\tok ->
-      deep-search tok 60 "go") in
-    let a = unpack-ok normal in
-    let b = unpack-err aborted in
-    if a > 0 && b > 0 then 42 else 1
+main: Int
+main =
+  let normal = with-arena (\tok ->
+    let t = build-tree 5 in
+    tree-sum t) in
+  let aborted = with-arena (\tok ->
+    deep-search tok 60 "go") in
+  let a = unpack-ok normal in
+  let b = unpack-err aborted in
+  if a > 0 && b > 0 then 42 else 1
 "#,
     );
 }
@@ -97,37 +96,36 @@ fn arena_normal_and_deep_recursive_abort_are_leak_free() {
 fn arena_budget_catches_heap_exhaustion_with_zero_leaks() {
     run_leak_checked(
         "arena-budget-exhausted",
-        r#"module Main where
-  import Data.Result
-  import Effect.Arena
+        r#"import data/result
+import effect/arena
 
-  data Chain where
-    End :: Chain
-    Link :: Int -> Chain -> Chain
+data Chain
+  | End: Chain
+  | Link: Int -> Chain -> Chain
 
-  alloc-many :: Int -> Chain -> Int
-  alloc-many n acc =
-    if n <= 0 then
-      case acc of
-        End -> 0
-        Link h _ -> h
-    else alloc-many (n - 1) (Link n acc)
+alloc-many: Int -> Chain -> Int
+alloc-many n acc =
+  if n <= 0 then
+    case acc of
+      End -> 0
+      Link h _ -> h
+  else alloc-many (n - 1) (Link n acc)
 
-  is-one :: Result BudgetError Int -> Bool
-  is-one res = case res of
-    Ok v -> v == 1
-    Err Exhausted -> False
+is-one: Result BudgetError Int -> Bool
+is-one res = case res of
+  Ok v -> v == 1
+  Err Exhausted -> False
 
-  is-exhausted :: Result BudgetError Int -> Bool
-  is-exhausted res = case res of
-    Ok _ -> False
-    Err Exhausted -> True
+is-exhausted: Result BudgetError Int -> Bool
+is-exhausted res = case res of
+  Ok _ -> False
+  Err Exhausted -> True
 
-  main :: Int
-  main =
-    let small = with-arena-budget 65536 (\tok -> alloc-many 20 End) in
-    let blown = with-arena-budget 4096 (\tok -> alloc-many 50000 End) in
-    if is-one small && is-exhausted blown then 42 else 1
+main: Int
+main =
+  let small = with-arena-budget 65536 (\tok -> alloc-many 20 End) in
+  let blown = with-arena-budget 4096 (\tok -> alloc-many 50000 End) in
+  if is-one small && is-exhausted blown then 42 else 1
 "#,
     );
 }
@@ -137,16 +135,15 @@ fn arena_refuses_unsafe_escapes_linear_captures_and_effects() {
     // 1. Non-scalar/Copy return type (List / heap ADT) cannot escape arena.
     refused_any(
         "arena-refuse-list-escape",
-        r#"module Main where
-  import Data.List (List, Nil, Cons)
-  import Data.Result
-  import Effect.Arena
+        r#"import data/list (List, Nil, Cons)
+import data/result
+import effect/arena
 
-  bad :: Result Int (List Int)
-  bad = with-arena (\tok -> Cons 1 Nil)
+bad: Result Int (List Int)
+bad = with-arena (\tok -> Cons 1 Nil)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["scalar/Copy", "cannot escape"],
     );
@@ -154,16 +151,15 @@ fn arena_refuses_unsafe_escapes_linear_captures_and_effects() {
     // 2. String return type (heap constructor wrapper) cannot escape arena.
     refused_any(
         "arena-refuse-string-escape",
-        r#"module Main where
-  import Data.Result
-  import Data.String (String)
-  import Effect.Arena
+        r#"import data/result
+import data/string (String)
+import effect/arena
 
-  bad :: Result Int String
-  bad = with-arena (\tok -> "nope")
+bad: Result Int String
+bad = with-arena (\tok -> "nope")
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["scalar/Copy", "cannot escape"],
     );
@@ -171,14 +167,13 @@ fn arena_refuses_unsafe_escapes_linear_captures_and_effects() {
     // 3. ArenaToken r e cannot escape region r.
     refused_any(
         "arena-refuse-token-escape",
-        r#"module Main where
-  import Data.Result
-  import Effect.Arena
+        r#"import data/result
+import effect/arena
 
-  bad = with-arena (\tok -> tok)
+bad = with-arena (\tok -> tok)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["region", "escape", "scalar/Copy", "cannot"],
     );
@@ -186,24 +181,23 @@ fn arena_refuses_unsafe_escapes_linear_captures_and_effects() {
     // 4. Linear (%1) binder cannot be captured across an O(1) arena escape jump.
     refused_any(
         "arena-refuse-linear-capture",
-        r#"module Main where
-  import Data.Result
-  import Effect.Arena
+        r#"import data/result
+import effect/arena
 
-  data Handle where
-    Handle :: Int -> Handle
+data Handle
+  | Handle: Int -> Handle
 
-  consume :: (%1 h :: Handle) -> Int
-  consume h = case h of
-    Handle n -> n
+consume: (%1 h: Handle) -> Int
+consume h = case h of
+  Handle n -> n
 
-  bad :: (%1 h :: Handle) -> Int
-  bad h = case with-arena (\tok -> consume h) of
-    Ok v -> v
-    Err _ -> 0
+bad: (%1 h: Handle) -> Int
+bad h = case with-arena (\tok -> consume h) of
+  Ok v -> v
+  Err _ -> 0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["%1", "linear", "capture", "multiplicity", "once"],
     );
@@ -211,20 +205,19 @@ fn arena_refuses_unsafe_escapes_linear_captures_and_effects() {
     // 5. Effectful / Async / IO operations are forbidden inside the pure arena jump extent.
     refused_any(
         "arena-refuse-effect-in-arena",
-        r#"module Main where
-  import Data.Result
-  import Effect.Arena
+        r#"import data/result
+import effect/arena
 
-  effect Ping where
-    ping :: Unit ->{Ping} Int
+effect Ping
+  ping: [Ping] Int
 
-  bad :: Unit ->{Ping} Int
-  bad u = case with-arena (\tok -> ping ()) of
-    Ok v -> v
-    Err _ -> 0
+bad: [Ping] Int
+bad = case with-arena (\tok -> ping) of
+  Ok v -> v
+  Err _ -> 0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["effect", "Ping", "pure", "row"],
     );

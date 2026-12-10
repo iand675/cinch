@@ -77,14 +77,14 @@ fn run(checks: &[String], optimization: u8, override_source: bool, repetitions: 
     );
     let mut names = Vec::new();
     for (i, batch) in checks.chunks(8).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent immutable join batch {i}.\n  checks{i} :: Unit -> Bool\n  checks{i} unit = all [\n{}\n    ]\n", batch.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
+        source.push_str(&format!("\n  -- | Observe independent immutable join batch {i}.\n  checks{i}: Unit -> Bool\n  checks{i} unit = all [\n{}\n    ]\n", batch.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
         names.push(format!("checks{i} ()"));
     }
     let mut dispatch = "False".to_owned();
     for (i, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{i}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select one bounded poison-quarantine batch.\n  selected :: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe one complete public construction batch.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
+    source.push_str(&format!("\n  -- | Select one bounded poison-quarantine batch.\n  selected: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe one complete public construction batch.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
     let selected = if override_source {
         format!("-- Explicit String join/clone source-override receipt v1.\n{STRING}")
     } else {

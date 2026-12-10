@@ -11,37 +11,37 @@ const DIGEST: &str = include_str!("../prelude/text/digest.cinch");
 
 /// The shared helpers every `Main` uses: structural byte equality (there is no `Eq Bytes`), the lower-case hex predicate over the rendered text, and the scalar-code reader for it. Kept top-level so a `case` never sits in a `let` binder's right-hand side.
 const HELPERS: &str = r#"
-  bytes-equal-from :: Bytes -> Bytes -> Nat -> Bool
+  bytes-equal-from: Bytes -> Bytes -> Nat -> Bool
   bytes-equal-from a b i =
     if i >= bytes-len a then i >= bytes-len b
     else if i >= bytes-len b then False
     else if bytes-get a i == bytes-get b i then bytes-equal-from a b (i + 1)
     else False
 
-  bytes-equal :: Bytes -> Bytes -> Bool
+  bytes-equal: Bytes -> Bytes -> Bool
   bytes-equal a b = bytes-equal-from a b 0
 
-  char-nat :: Char -> Nat
+  char-nat: Char -> Nat
   char-nat c = nat-from-i64 (u32-to-i64 (char-to-u32 c))
 
-  hex-digit :: Char -> Bool
+  hex-digit: Char -> Bool
   hex-digit c =
     let n = char-nat c in
     (n >= 48 && n <= 57) || (n >= 97 && n <= 102)
 
-  all-hex :: List Char -> Bool
+  all-hex: List Char -> Bool
   all-hex cs = case cs of
     Nil -> True
     Cons c rest -> if hex-digit c then all-hex rest else False
 
-  hex-ok :: String -> Bool
+  hex-ok: String -> Bool
   hex-ok s = all-hex (unpack s)
 "#;
 
 /// The `Main` module: the standard imports around the shared helpers and the test body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        "module Main where\n\n  import Text.Digest\n  import Data.Bool\n  import Data.Bytes\n  import Data.Char\n  import Data.List\n  import Data.Machine\n  import Data.Nat\n  import Data.String\n",
+        "\nimport text/digest\nimport data/bool\nimport data/bytes\nimport data/char\nimport data/list\nimport data/machine\nimport data/nat\nimport data/string\n",
     );
     src.push_str(HELPERS);
     src.push('\n');
@@ -80,7 +80,7 @@ fn expect_ok(name: &str, body: &str) {
 fn digest_vectors_shapes_and_hmac() {
     expect_ok(
         "vectors",
-        "  main :: Int\n\
+        "  main: Int\n\
          \x20 main =\n\
          \x20   let abc = string-to-bytes \"abc\" in\n\
          \x20   let empty = string-to-bytes \"\" in\n\
@@ -93,6 +93,7 @@ fn digest_vectors_shapes_and_hmac() {
          \x20   let c6 = if (wrapping-i64-to-u64 (string-byte-length-i64 h) == wrapping-mul-u64 2 (digest-length DigestSha512)) && hex-ok h && (digest-name DigestSha512 == \"sha512\") then 0 else 32 in\n\
          \x20   let c7 = if (not (bytes-equal (digest-bytes DigestSha256 abc) (digest-bytes DigestSha1 abc))) && bytes-equal (digest-string DigestMd5 \"abc\") (digest-bytes DigestMd5 abc) then 0 else 64 in\n\
          \x20   let c8 = if hmac-sha256-hex (string-to-bytes \"Jefe\") (string-to-bytes \"what do ya want for nothing?\") == \"5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843\" then 0 else 128 in\n\
-         \x20   c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8\n",
+         \x20   c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8\n\
+         ",
     );
 }

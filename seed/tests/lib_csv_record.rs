@@ -160,7 +160,7 @@ fn rust_csv_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public CSV reading and rendering paths for foreign targets.\nmodule Main where\n  import Text.Csv.Record\n  import Data.Bytes\n  import Data.List\n  import Data.Nat\n  import Data.Result\n\n  -- | Exercise public 16-byte SIMD field scanning and quoting paths across targets.\n  main :: Int\n  main =\n    let field = bytes-new 32 in\n    let rendered = csv-render-byte-record csv-default-options False [field, field] in\n    case csv-byte-reader-read-all (csv-byte-reader csv-default-options rendered) of\n      Ok rows -> if list-length rows == 1 then 0 else 1\n      Err err -> 1\n",
+            "-- | Reachable public CSV reading and rendering paths for foreign targets.\nimport text/csv/record\nimport data/bytes\nimport data/list\nimport data/nat\nimport data/result\n\n-- | Exercise public 16-byte SIMD field scanning and quoting paths across targets.\nmain: Int\nmain =\n  let field = bytes-new 32 in\n  let rendered = csv-render-byte-record csv-default-options False [field, field] in\n  case csv-byte-reader-read-all (csv-byte-reader csv-default-options rendered) of\n    Ok rows -> if list-length rows == 1 then 0 else 1\n    Err err -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");

@@ -21,7 +21,7 @@ fn run(name: &str, body: &str) {
         include_str!("../prelude/effect/stream/offset.cinch"),
     )
     .unwrap();
-    let source = format!("module Main where\n  import Data.Machine\n  import Data.Nat\n  import Data.Option\n  import Effect.Stream\n  import Prim.Sys\n{body}\n");
+    let source = format!("  import data/machine\n  import data/nat\n  import data/option\n  import effect/stream\n  import prim/sys\n{body}\n");
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let executable = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -63,12 +63,11 @@ fn memory_readers_preserve_snapshot_cursor_and_eof_contracts() {
     run(
         "memory",
         r#"
-  equals :: Bytes -> String -> Bool
+  equals: Bytes -> String -> Bool
   equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let input = string-to-bytes "abc" in
+  main: [IO r] Int
+  main = let input = string-to-bytes "abc" in
     let reader = reader-from-bytes input in
     let changed = if 0 < bytes-len input then bytes-set input 0 88 else () in
     case stream-read reader 0 of
@@ -95,12 +94,11 @@ fn composed_readers_and_bounded_copy_keep_the_remaining_input() {
     run(
         "composition",
         r#"
-  equals :: Bytes -> String -> Bool
+  equals: Bytes -> String -> Bool
   equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let joined = reader-concat (Cons (reader-from-string "") (Cons (reader-from-string "ab") (Cons (reader-from-string "cdef") Nil))) in
+  main: [IO r] Int
+  main = let joined = reader-concat (Cons (reader-from-string "") (Cons (reader-from-string "ab") (Cons (reader-from-string "cdef") Nil))) in
     case stream-copy-n 2 3 joined writer-buffer of
       (Ok count, (after, sink)) ->
         if count /= 3 then 1 else
@@ -127,15 +125,14 @@ fn writers_are_persistent_and_short_writes_advance_the_suffix() {
     run(
         "writers",
         r#"
-  equals :: Bytes -> String -> Bool
+  equals: Bytes -> String -> Bool
   equals b text = eq-i64 (bytes-compare b (string-to-bytes text)) 0
 
-  take-two :: forall r. using (io :: Io r) => Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
+  take-two: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
   take-two b = (Ok 2, writer-buffer)
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let input = string-to-bytes "abc" in
+  main: [IO r] Int
+  main unit = let input = string-to-bytes "abc" in
     let original = writer-buffer in
     case stream-write original input of
       (Ok n, advanced) ->
@@ -168,18 +165,17 @@ fn invalid_callback_protocols_are_rejected_without_infinite_retries() {
     run(
         "protocol-errors",
         r#"
-  bad-read :: forall r. using (io :: Io r) => U64 ->{IO r} (Result StreamError Bytes, ByteReader r)
+  bad-read: forall r. U64 -> [IO r] (Result StreamError Bytes, ByteReader r)
   bad-read count = case checked-u64-to-i64 count of
     Some c -> if 0 <= c then (Ok (bytes-new (nat-from-i64 c + 1)), reader-from-string "") else (Ok (bytes-new 1), reader-from-string "")
     None -> (Ok (bytes-new 1), reader-from-string "")
-  bad-write :: forall r. Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
+  bad-write: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
   bad-write b = (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 b)) 1), writer-discard)
-  stopped :: forall r. Bytes ->{IO r} (Result StreamError U64, ByteWriter r)
+  stopped: forall r. Bytes -> [IO r] (Result StreamError U64, ByteWriter r)
   stopped b = (Ok 0, writer-discard)
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    case stream-read (stream-reader bad-read) 2 of
+  main: [IO r] Int
+  main unit = case stream-read (stream-reader bad-read) 2 of
       (Err (StreamInvalidCount wanted actual), _) ->
         if wanted /= 2 || actual /= 3 then 1 else
         case stream-write (stream-writer bad-write) (string-to-bytes "abc") of
@@ -206,14 +202,13 @@ fn tee_and_broadcast_return_observable_updated_children() {
     run(
         "tee-broadcast",
         r#"
-  saved-is :: forall r. ByteWriter r -> String -> Bool
+  saved-is: forall r. ByteWriter r -> String -> Bool
   saved-is sink expected = case writer-bytes sink of
     None -> False
     Some b -> eq-i64 (bytes-compare b (string-to-bytes expected)) 0
 
-  main :: Unit ->{IO r} Int
-  main unit = with (io = newIO ()) in
-    let mirrors = writer-concat (Cons writer-buffer (Cons writer-buffer Nil)) in
+  main: [IO r] Int
+  main = let mirrors = writer-concat (Cons writer-buffer (Cons writer-buffer Nil)) in
     let tee = reader-tee (reader-from-string "abcdef") mirrors in
     case stream-copy 2 tee writer-discard of
       (Ok count, (after, _)) ->
@@ -239,9 +234,8 @@ fn descriptor_adapters_transfer_real_files_and_preserve_ownership() {
         "descriptors",
         &format!(
             r#"
-  main :: Unit ->{{IO r}} Int
-  main unit = with (io = newIO ()) in
-    case sys-create {path} of
+  main: [IO r] Int
+  main = case sys-create {path} of
       Err _ -> 1
       Ok fd -> case stream-write-string (writer-from-fd fd) "streamed bytes" of
         (Err _, _) -> 2

@@ -91,60 +91,60 @@ fn query_db_red_green_early_cutoff_durability_cycle_and_cancel() {
     let out = build_and_run(
         "red_green",
         r#"
-module Main where
-  import Cinch.LoweringScope
-  import Cinch.Query.Types
-  import Cinch.Query.Db
-  import Data.Option
+import cinch/lowering-scope
+import cinch/query/types
+import cinch/query/db
+import data/option
 
-  main :: Unit ->{MVar, Diverge} Int
-  main u =
-    -- 1. LoweringScope predicates
-    let scope-ok = not (lowering-scope-allows-cross-def LoweringLocal) && not (lowering-scope-allows-cross-module LoweringLocal) && lowering-scope-allows-cross-def LoweringModule && not (lowering-scope-allows-cross-module LoweringModule) && lowering-scope-allows-cross-def LoweringWhole && lowering-scope-allows-cross-module LoweringWhole in
-    if not scope-ok then 1
+#[diverges]
+main: [MVar] Int
+main =
+  -- 1. LoweringScope predicates
+  let scope-ok = not (lowering-scope-allows-cross-def LoweringLocal) && not (lowering-scope-allows-cross-module LoweringLocal) && lowering-scope-allows-cross-def LoweringModule && not (lowering-scope-allows-cross-module LoweringModule) && lowering-scope-allows-cross-def LoweringWhole && lowering-scope-allows-cross-module LoweringWhole in
+  if not scope-ok then 1
+  else
+    -- 2. QueryDb setup with bounded LRU capacity 4
+    let db = query-db-new 4 in
+    let k-src = QSourceFile "A.cinch" in
+    let k-std = QSourceFile "Prelude.cinch" in
+    let k-sig = QItemSignature "A" "foo" in
+    let k-use = QItemBodyCore "B" "caller" in
+    let k-std-sig = QItemSignature "Prelude" "id" in
+
+    let changed1 = query-db-set-input db k-src DurLow "h-src-1" "fn foo = 1" in
+    let changed2 = query-db-set-input db k-std DurHigh "h-std-1" "id x = x" in
+    -- No-op save with identical hash must NOT bump revision
+    let rev-before = query-db-revision db in
+    let noop = query-db-set-input db k-src DurLow "h-src-1" "fn foo = 1" in
+    let rev-after = query-db-revision db in
+    if not changed1 || not changed2 || noop || rev-before /= rev-after then 2
     else
-      -- 2. QueryDb setup with bounded LRU capacity 4
-      let db = query-db-new 4 in
-      let k-src = QSourceFile "A.cinch" in
-      let k-std = QSourceFile "Prelude.cinch" in
-      let k-sig = QItemSignature "A" "foo" in
-      let k-use = QItemBodyCore "B" "caller" in
-      let k-std-sig = QItemSignature "Prelude" "id" in
-
-      let changed1 = query-db-set-input db k-src DurLow "h-src-1" "fn foo = 1" in
-      let changed2 = query-db-set-input db k-std DurHigh "h-std-1" "id x = x" in
-      -- No-op save with identical hash must NOT bump revision
-      let rev-before = query-db-revision db in
-      let noop = query-db-set-input db k-src DurLow "h-src-1" "fn foo = 1" in
-      let rev-after = query-db-revision db in
-      if not changed1 || not changed2 || noop || rev-before /= rev-after then 2
-      else
-        -- 3. Initial cold evaluations
-        let r-std = query-db-eval db [] k-std-sig (\() -> ("sig-id", "h-sig-id", [query-key-id k-std], DurHigh)) in
-        let r-sig = query-db-eval db [] k-sig (\() -> ("sig-foo", "h-sig-foo", [query-key-id k-src], DurLow)) in
-        let r-use = query-db-eval db [] k-use (\() -> ("core-caller", "h-core-caller", [query-key-id k-sig], DurLow)) in
-        case (r-std, r-sig, r-use) of
-          (QueryRecomputed "sig-id", QueryRecomputed "sig-foo", QueryRecomputed "core-caller") ->
-            -- 4. Body-only edit to A.cinch (DurLow):
-            --    * k-std-sig (DurHigh) must hit O(1) QueryHitFast!
-            --    * k-sig recomputes with SAME hash "h-sig-foo" -> QueryBackdated!
-            --    * k-use sees k-sig.changed_at <= k-use.verified_at -> QueryHitGreen (never re-runs)!
-            let edited = query-db-set-input db k-src DurLow "h-src-2" "fn foo = 2" in
-            let r-std2 = query-db-eval db [] k-std-sig (\() -> ("BAD", "BAD", [], DurHigh)) in
-            let r-sig2 = query-db-eval db [] k-sig (\() -> ("sig-foo", "h-sig-foo", [query-key-id k-src], DurLow)) in
-            let r-use2 = query-db-eval db [] k-use (\() -> ("BAD", "BAD", [], DurLow)) in
-            case (edited, r-std2, r-sig2, r-use2) of
-              (True, QueryHitFast "sig-id", QueryBackdated "sig-foo", QueryHitGreen "core-caller") ->
-                -- 5. Cycle detection & cooperative cancellation
-                let cyc = query-db-eval db [query-key-id k-sig] k-sig (\() -> ("BAD", "BAD", [], DurLow)) in
-                let _ = query-db-cancel db in
-                let can = query-db-eval db [] k-use (\() -> ("BAD", "BAD", [], DurLow)) in
-                let _ = query-db-clear-cancel db in
-                case (cyc, can) of
-                  (QueryCycle _, QueryCanceled) -> 0
-                  _ -> 5
-              _ -> 4
-          _ -> 3
+      -- 3. Initial cold evaluations
+      let r-std = query-db-eval db [] k-std-sig (\() -> ("sig-id", "h-sig-id", [query-key-id k-std], DurHigh)) in
+      let r-sig = query-db-eval db [] k-sig (\() -> ("sig-foo", "h-sig-foo", [query-key-id k-src], DurLow)) in
+      let r-use = query-db-eval db [] k-use (\() -> ("core-caller", "h-core-caller", [query-key-id k-sig], DurLow)) in
+      case (r-std, r-sig, r-use) of
+        (QueryRecomputed "sig-id", QueryRecomputed "sig-foo", QueryRecomputed "core-caller") ->
+          -- 4. Body-only edit to A.cinch (DurLow):
+          --    * k-std-sig (DurHigh) must hit O(1) QueryHitFast!
+          --    * k-sig recomputes with SAME hash "h-sig-foo" -> QueryBackdated!
+          --    * k-use sees k-sig.changed_at <= k-use.verified_at -> QueryHitGreen (never re-runs)!
+          let edited = query-db-set-input db k-src DurLow "h-src-2" "fn foo = 2" in
+          let r-std2 = query-db-eval db [] k-std-sig (\() -> ("BAD", "BAD", [], DurHigh)) in
+          let r-sig2 = query-db-eval db [] k-sig (\() -> ("sig-foo", "h-sig-foo", [query-key-id k-src], DurLow)) in
+          let r-use2 = query-db-eval db [] k-use (\() -> ("BAD", "BAD", [], DurLow)) in
+          case (edited, r-std2, r-sig2, r-use2) of
+            (True, QueryHitFast "sig-id", QueryBackdated "sig-foo", QueryHitGreen "core-caller") ->
+              -- 5. Cycle detection & cooperative cancellation
+              let cyc = query-db-eval db [query-key-id k-sig] k-sig (\() -> ("BAD", "BAD", [], DurLow)) in
+              let _ = query-db-cancel db in
+              let can = query-db-eval db [] k-use (\() -> ("BAD", "BAD", [], DurLow)) in
+              let _ = query-db-clear-cancel db in
+              case (cyc, can) of
+                (QueryCycle _, QueryCanceled) -> 0
+                _ -> 5
+            _ -> 4
+        _ -> 3
 "#,
         4,
     );

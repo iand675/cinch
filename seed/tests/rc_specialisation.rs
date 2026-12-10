@@ -11,39 +11,38 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  signature Size a where
-    size :: a -> Int
+signature Size a
+  size: a -> Int
 
-  implicit instance SizeInt :: Size Int where
-    size x = 1
+instance SizeInt: Size Int
+  size x = 1
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  count :: List Int -> Int
-  count xs = case xs of
-    Nil -> 0
-    Cons h t -> size h + count t
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons h t -> size h + count t
 
-  lastOr :: Int -> List Int -> Int
-  lastOr d xs = case xs of
-    Nil -> d
-    Cons h t -> lastOr h t
+lastOr: Int -> List Int -> Int
+lastOr d xs = case xs of
+  Nil -> d
+  Cons h t -> lastOr h t
 
-  bump :: List Int -> List Int
-  bump xs = case xs of
-    Nil -> xs
-    Cons h t -> Cons (h + 1) (bump t)
+bump: List Int -> List Int
+bump xs = case xs of
+  Nil -> xs
+  Cons h t -> Cons (h + 1) (bump t)
 
-  main :: Int
-  main =
-    let xs = build 200 Nil in
-    let ys = bump xs in
-    let zs = bump (build 50 Nil) in
-    if count xs == 200 then (if count ys == 200 then (if count zs == 50 then (if lastOr 0 ys == 201 then 0 else 4) else 3) else 2) else 1
+main: Int
+main =
+  let xs = build 200 Nil in
+  let ys = bump xs in
+  let zs = bump (build 50 Nil) in
+  if count xs == 200 then (if count ys == 200 then (if count zs == 50 then (if lastOr 0 ys == 201 then 0 else 4) else 3) else 2) else 1
 "#;
 
 fn project(tag: &str) -> PathBuf {
@@ -165,17 +164,16 @@ fn borrowed_parameters_release_and_static_dictionaries_free_everything() {
 #[test]
 fn accumulator_rebuild_reuses_the_cell_in_a_call_argument() {
     const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  main :: Int
-  main =
-    let xs = build 1000 Nil in
-    let ys = reverse xs in
-    if length ys == 1000 then 0 else 1
+main: Int
+main =
+  let xs = build 1000 Nil in
+  let ys = reverse xs in
+  if length ys == 1000 then 0 else 1
 "#;
     let dir = std::env::temp_dir().join(format!("cinch_reuse_arg_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -221,23 +219,22 @@ module Main where
 #[test]
 fn accumulator_rebuild_copies_a_shared_tail() {
     const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  pair :: Int -> (Int, Int)
-  pair n =
-    let xs = build n Nil in
-    let ys = Cons 0 xs in
-    let rs = reverse xs in
-    (length rs, length ys)
+pair: Int -> (Int, Int)
+pair n =
+  let xs = build n Nil in
+  let ys = Cons 0 xs in
+  let rs = reverse xs in
+  (length rs, length ys)
 
-  main :: Int
-  main =
-    let (a, b) = pair 1000 in
-    if a == 1000 then (if b == 1001 then 0 else 2) else 1
+main: Int
+main =
+  let (a, b) = pair 1000 in
+  if a == 1000 then (if b == 1001 then 0 else 2) else 1
 "#;
     let dir = std::env::temp_dir().join(format!("cinch_reuse_shared_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -276,23 +273,22 @@ module Main where
 #[test]
 fn a_branch_keeps_its_release_at_the_head_and_reuses_in_the_arms() {
     const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  len :: List Int -> Int
-  len xs = case xs of
-    Nil -> 0
-    Cons h t -> 1 + len t
+len: List Int -> Int
+len xs = case xs of
+  Nil -> 0
+  Cons h t -> 1 + len t
 
-  step :: Option (List Int) -> Option (List Int)
-  step w = case w of
-    None -> None
-    Some x -> if len x == 1 then Some (Cons 9 x) else Some (Cons 8 x)
+step: Option (List Int) -> Option (List Int)
+step w = case w of
+  None -> None
+  Some x -> if len x == 1 then Some (Cons 9 x) else Some (Cons 8 x)
 
-  main :: Int
-  main = case step (Some (Cons 1 Nil)) of
-    Some v -> if len v == 2 then 0 else 1
-    None -> 2
+main: Int
+main = case step (Some (Cons 1 Nil)) of
+  Some v -> if len v == 2 then 0 else 1
+  None -> 2
 "#;
     let dir = std::env::temp_dir().join(format!("cinch_reuse_branch_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -344,23 +340,22 @@ module Main where
 #[test]
 fn a_branch_whose_head_consumes_a_field_drops_it_once() {
     const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  len :: List Int -> Int
-  len xs = case xs of
-    Nil -> 0
-    Cons h t -> 1 + len t
+len: List Int -> Int
+len xs = case xs of
+  Nil -> 0
+  Cons h t -> 1 + len t
 
-  pick :: Option (List Int) -> Bool -> Option (List Int)
-  pick w flag = case w of
-    None -> None
-    Some x -> if flag && len x == 1 then Some (Cons 7 x) else Some (Cons 8 x)
+pick: Option (List Int) -> Bool -> Option (List Int)
+pick w flag = case w of
+  None -> None
+  Some x -> if flag && len x == 1 then Some (Cons 7 x) else Some (Cons 8 x)
 
-  main :: Int
-  main = case pick (Some (Cons 1 Nil)) True of
-    Some v -> if len v == 2 then 0 else 1
-    None -> 2
+main: Int
+main = case pick (Some (Cons 1 Nil)) True of
+  Some v -> if len v == 2 then 0 else 1
+  None -> 2
 "#;
     let dir = std::env::temp_dir().join(format!("cinch_reuse_head_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -485,19 +480,18 @@ fn core_unit<'a>(text: &'a str, name: &str) -> &'a str {
 #[test]
 fn a_branch_with_one_reusing_arm_frees_the_cell_on_the_other() {
     const PROGRAM: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  step :: List Int -> List Int
-  step xs = case xs of
-    Nil -> Nil
-    Cons h t -> if h > 0 then Cons h t else Nil
+step: List Int -> List Int
+step xs = case xs of
+  Nil -> Nil
+  Cons h t -> if h > 0 then Cons h t else Nil
 
-  spin :: Int -> Int -> Int
-  spin n k = if n == 0 then 0 else spin (n - 1) (length (step (Cons k Nil)))
+spin: Int -> Int -> Int
+spin n k = if n == 0 then 0 else spin (n - 1) (length (step (Cons k Nil)))
 
-  main :: Int
-  main = if spin 3 0 == 0 then 0 else 1
+main: Int
+main = if spin 3 0 == 0 then 0 else 1
 "#;
     let dir = std::env::temp_dir().join(format!("cinch_reuse_onesided_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
@@ -591,71 +585,68 @@ fn reusing_arms(dir: &Path, name: &str) -> usize {
 }
 
 const IF_SHAPED: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  rebuild :: List Int -> List Int
-  rebuild xs = case xs of
-    Nil -> Nil
-    Cons y ys -> if y == 0 then Cons 1 (rebuild ys) else Cons y (rebuild ys)
+rebuild: List Int -> List Int
+rebuild xs = case xs of
+  Nil -> Nil
+  Cons y ys -> if y == 0 then Cons 1 (rebuild ys) else Cons y (rebuild ys)
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  count :: List Int -> Int
-  count xs = case xs of
-    Nil -> 0
-    Cons _ t -> 1 + count t
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons _ t -> 1 + count t
 
-  main :: Int
-  main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
+main: Int
+main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
 "#;
 
 const CASE_SHAPED: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  rebuild :: List Int -> List Int
-  rebuild xs = case xs of
-    Nil -> Nil
-    Cons y ys -> case y == 0 of
-      True -> Cons 1 (rebuild ys)
-      False -> Cons y (rebuild ys)
+rebuild: List Int -> List Int
+rebuild xs = case xs of
+  Nil -> Nil
+  Cons y ys -> case y == 0 of
+    True -> Cons 1 (rebuild ys)
+    False -> Cons y (rebuild ys)
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  count :: List Int -> Int
-  count xs = case xs of
-    Nil -> 0
-    Cons _ t -> 1 + count t
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons _ t -> 1 + count t
 
-  main :: Int
-  main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
+main: Int
+main = if count (rebuild (build 1000 Nil)) == 1000 then 0 else 1
 "#;
 
 /// One arm reuses the cell. The arm returning the tail must free the unused cell.
 const MIXED_ARMS: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  mixed :: List Int -> List Int
-  mixed xs = case xs of
-    Nil -> Nil
-    Cons y ys -> case y == 0 of
-      True -> Cons 1 (mixed ys)
-      False -> ys
+mixed: List Int -> List Int
+mixed xs = case xs of
+  Nil -> Nil
+  Cons y ys -> case y == 0 of
+    True -> Cons 1 (mixed ys)
+    False -> ys
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  count :: List Int -> Int
-  count xs = case xs of
-    Nil -> 0
-    Cons _ t -> 1 + count t
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons _ t -> 1 + count t
 
-  main :: Int
-  main = if count (mixed (build 1000 Nil)) >= 0 then 0 else 1
+main: Int
+main = if count (mixed (build 1000 Nil)) >= 0 then 0 else 1
 "#;
 
 /// A self-recursive rebuild whose allocation is inside a branch on every
@@ -663,24 +654,23 @@ module Main where
 /// fixed point is for (a recursive callee's own modes are derived with its
 /// recursive call in view).
 const RECURSIVE_BRANCHED: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  rebuild :: List Int -> List Int
-  rebuild xs = case xs of
-    Nil -> Nil
-    Cons y ys -> if y == 0 then Cons (count (rebuild ys)) Nil else Cons y (rebuild ys)
+rebuild: List Int -> List Int
+rebuild xs = case xs of
+  Nil -> Nil
+  Cons y ys -> if y == 0 then Cons (count (rebuild ys)) Nil else Cons y (rebuild ys)
 
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  count :: List Int -> Int
-  count xs = case xs of
-    Nil -> 0
-    Cons _ t -> 1 + count t
+count: List Int -> Int
+count xs = case xs of
+  Nil -> 0
+  Cons _ t -> 1 + count t
 
-  main :: Int
-  main = if count (rebuild (build 1000 Nil)) >= 0 then 0 else 1
+main: Int
+main = if count (rebuild (build 1000 Nil)) >= 0 then 0 else 1
 "#;
 
 #[test]

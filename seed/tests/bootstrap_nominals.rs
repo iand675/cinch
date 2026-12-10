@@ -12,10 +12,10 @@ fn quote(text: &str) -> String {
 #[test]
 fn imported_nominals_are_checked_with_defining_identities_in_cinch() {
     let source = common::project("nominal_source", &[
-        ("A.cinch", "module A where\n  export Token, Mk, keep, secret-api, Box, Boxed, Partial, Open, Witness, OtherWitness, witnessed, context-api\n  data Token where\n    Mk :: Token\n  data HiddenToken where\n    Hide :: Int -> HiddenToken\n  data Box a where\n    Boxed :: a -> Box a\n  data Partial where\n    Open :: Partial\n    Closed :: Partial\n  signature Witness a where\n    first-method :: a -> a\n    witnessed :: a -> Bool\n  signature OtherWitness a where\n    other-witnessed :: a -> Bool\n  context-api :: forall a. using (witness :: Witness a) => a -> a\n  context-api x = x\n  keep :: Token -> Token\n  keep x = x\n  secret-api :: HiddenToken -> HiddenToken\n  secret-api x = x\n"),
-        ("B.cinch", "module B where\n  data Token where\n    Mk :: Token\n  data String where\n    UserText :: String\n  keep-text :: String -> String\n  keep-text x = x\n"),
-        ("Facade.cinch", "module Facade where\n  import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack, Partial as Visible, Open)\n  export Label, Make, use, opaque-use, Container, Pack, Visible, Open\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  import B as Other\n  main :: Int\n  main = 0\n"),
+        ("A.cinch", "export Token, Mk, keep, secret-api, Box, Boxed, Partial, Open, Witness, OtherWitness, witnessed, context-api\ndata Token\n  | Mk: Token\ndata HiddenToken\n  | Hide: Int -> HiddenToken\ndata Box a\n  | Boxed: a -> Box a\ndata Partial\n  | Open: Partial\n  | Closed: Partial\nsignature Witness a\n  first-method: a -> a\n  witnessed: a -> Bool\nsignature OtherWitness a\n  other-witnessed: a -> Bool\ncontext-api: forall a. (witness: Witness a) => a -> a\ncontext-api x = x\nkeep: Token -> Token\nkeep x = x\nsecret-api: HiddenToken -> HiddenToken\nsecret-api x = x\n"),
+        ("B.cinch", "data Token\n  | Mk: Token\ndata String\n  | UserText: String\nkeep-text: String -> String\nkeep-text x = x\n"),
+        ("Facade.cinch", "import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack, Partial as Visible, Open)\nexport Label, Make, use, opaque-use, Container, Pack, Visible, Open\n"),
+        ("Main.cinch", "import Facade\nimport B as Other\nmain: Int\nmain = 0\n"),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("emit nominal contracts");
     let dir = common::project("nominal_consumer", &[

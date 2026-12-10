@@ -129,50 +129,48 @@ fn expect_err(name: &str, main: &str, needle: &str) {
 /// not count (the prefix law) and must not report.
 #[test]
 fn suite_reports_counts_and_names_the_first_failure() {
-    let main = r#"module Main where
-  import Effect.Test
-  import Data.Bool
-  import Data.List
-  import Data.Machine
-  import Data.Option
-  import Data.String
+    let main = r#"import effect/test
+import data/bool
+import data/list
+import data/machine
+import data/option
+import data/string
 
-  adds :: TestCase
-  adds = TestCase "arithmetic.adds" (\u -> [assert-eq "add" (2 :: Int) 2, assert "positive" (2 + 2 == 4)])
+adds: TestCase
+adds = TestCase "arithmetic.adds" (\u -> [assert-eq "add" (2: Int) 2, assert "positive" (2 + 2 == 4)])
 
-  negates :: TestCase
-  negates = TestCase "arithmetic.negates" (\u -> [refute "one-is-not-two" (1 == 2)])
+negates: TestCase
+negates = TestCase "arithmetic.negates" (\u -> [refute "one-is-not-two" (1 == 2)])
 
-  borrows :: TestCase
-  borrows = TestCase "arithmetic.borrows" (\u -> [assert "sanity" True, assert-eq "borrow" (3 :: Int) 4, assert "never-counted" True])
+borrows: TestCase
+borrows = TestCase "arithmetic.borrows" (\u -> [assert "sanity" True, assert-eq "borrow" (3: Int) 4, assert "never-counted" True])
 
-  suite :: List TestCase
-  suite = [adds, negates, borrows]
+suite: List TestCase
+suite = [adds, negates, borrows]
 
-  first-failure :: Report -> Option CaseFailure
-  first-failure report = case report-failures report of
-    Nil -> None
-    Cons f rest -> Some f
+first-failure: Report -> Option CaseFailure
+first-failure report = case report-failures report of
+  Nil -> None
+  Cons f rest -> Some f
 
-  names-right :: Report -> Bool
-  names-right report = case first-failure report of
-    None -> False
-    Some f -> failure-case f == "arithmetic.borrows" && failure-assertion f == "borrow" && failure-message f == "expected 3, got 4"
+names-right: Report -> Bool
+names-right report = case first-failure report of
+  None -> False
+  Some f -> failure-case f == "arithmetic.borrows" && failure-assertion f == "borrow" && failure-message f == "expected 3, got 4"
 
-  checks :: Report -> Int
-  checks report =
-    let c1 = if report-runs report == 3 then 0 else 1 in
-    let c2 = if report-assertions report == 5 then 0 else 2 in
-    let c3 = if length (report-failures report) == 1 then 0 else 4 in
-    let c4 = if report-ok report == False then 0 else 8 in
-    let c5 = if names-right report then 0 else 16 in
-    c1 + c2 + c3 + c4 + c5
+checks: Report -> Int
+checks report =
+  let c1 = if report-runs report == 3 then 0 else 1 in
+  let c2 = if report-assertions report == 5 then 0 else 2 in
+  let c3 = if length (report-failures report) == 1 then 0 else 4 in
+  let c4 = if report-ok report == False then 0 else 8 in
+  let c5 = if names-right report then 0 else 16 in
+  c1 + c2 + c3 + c4 + c5
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case run-suite suite of
-      report -> case ioWrite (string-to-bytes (render-report report)) of
-        w -> checks report
+main: [IO r] Int
+main = case run-suite suite of
+    report -> case ioWrite (string-to-bytes (render-report report)) of
+      w -> checks report
 "#;
     let (code, out) = build_and_run("suite-report", main);
     assert_eq!(code, 0, "suite-report: check bitmask {code}");
@@ -202,56 +200,55 @@ fn suite_reports_counts_and_names_the_first_failure() {
 /// completion instead of faulting.
 #[test]
 fn assertion_vocabulary_reports_instead_of_faulting() {
-    let main = r#"module Main where
-  import Effect.Test
-  import Data.Bool
+    let main = r#"import effect/test
+import data/bool
 
-  is-ok :: Check -> Bool
-  is-ok c = case c of
-    Pass l -> True
-    Fail l m -> False
+is-ok: Check -> Bool
+is-ok c = case c of
+  Pass l -> True
+  Fail l m -> False
 
-  is-fail :: Check -> Bool
-  is-fail c = case c of
-    Pass l -> False
-    Fail l m -> True
+is-fail: Check -> Bool
+is-fail c = case c of
+  Pass l -> False
+  Fail l m -> True
 
-  label-of :: Check -> String
-  label-of c = case c of
-    Pass l -> l
-    Fail l m -> l
+label-of: Check -> String
+label-of c = case c of
+  Pass l -> l
+  Fail l m -> l
 
-  message-of :: Check -> String
-  message-of c = case c of
-    Pass l -> ""
-    Fail l m -> m
+message-of: Check -> String
+message-of c = case c of
+  Pass l -> ""
+  Fail l m -> m
 
-  c1 :: Int
-  c1 = if is-ok (assert "holds" True) && is-fail (assert "fails" False) && message-of (assert "fails" False) == "expected true, got false" then 0 else 1
+c1: Int
+c1 = if is-ok (assert "holds" True) && is-fail (assert "fails" False) && message-of (assert "fails" False) == "expected true, got false" then 0 else 1
 
-  c2 :: Int
-  c2 = if is-ok (refute "stays-false" False) && is-fail (refute "is-true" True) && message-of (refute "is-true" True) == "expected false, got true" then 0 else 2
+c2: Int
+c2 = if is-ok (refute "stays-false" False) && is-fail (refute "is-true" True) && message-of (refute "is-true" True) == "expected false, got true" then 0 else 2
 
-  c3 :: Int
-  c3 = if is-ok (assert-eq "equal" (3 :: Int) 3) && is-fail (assert-eq "unequal" (3 :: Int) 4) && message-of (assert-eq "unequal" (3 :: Int) 4) == "expected 3, got 4" then 0 else 4
+c3: Int
+c3 = if is-ok (assert-eq "equal" (3: Int) 3) && is-fail (assert-eq "unequal" (3: Int) 4) && message-of (assert-eq "unequal" (3: Int) 4) == "expected 3, got 4" then 0 else 4
 
-  c4 :: Int
-  c4 = if is-ok (refute-eq "differ" (3 :: Int) 4) && is-fail (refute-eq "same" (3 :: Int) 3) && message-of (refute-eq "same" (3 :: Int) 3) == "expected different values, got 3 and 3" then 0 else 8
+c4: Int
+c4 = if is-ok (refute-eq "differ" (3: Int) 4) && is-fail (refute-eq "same" (3: Int) 3) && message-of (refute-eq "same" (3: Int) 3) == "expected different values, got 3 and 3" then 0 else 8
 
-  c5 :: Int
-  c5 = if message-of (assert-eq "strings" "a" "b") == "expected a, got b" then 0 else 16
+c5: Int
+c5 = if message-of (assert-eq "strings" "a" "b") == "expected a, got b" then 0 else 16
 
-  c6 :: Int
-  c6 = if label-of (assert-eq "borrow" (3 :: Int) 4) == "borrow" && label-of (assert "held" True) == "held" then 0 else 32
+c6: Int
+c6 = if label-of (assert-eq "borrow" (3: Int) 4) == "borrow" && label-of (assert "held" True) == "held" then 0 else 32
 
-  c7 :: Int
-  c7 = if is-fail (assert-eq "utf8" "naïve" "naive") && message-of (assert-eq "utf8" "naïve" "naive") == "expected naïve, got naive" then 0 else 64
+c7: Int
+c7 = if is-fail (assert-eq "utf8" "naïve" "naive") && message-of (assert-eq "utf8" "naïve" "naive") == "expected naïve, got naive" then 0 else 64
 
-  c8 :: Int
-  c8 = if is-ok (assert-eq "utf8-equal" "é" "é") then 0 else 128
+c8: Int
+c8 = if is-ok (assert-eq "utf8-equal" "é" "é") then 0 else 128
 
-  main :: Int
-  main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+main: Int
+main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#;
     expect_exit("assertion-vocabulary", main, 0);
 }
@@ -267,76 +264,74 @@ fn assertion_vocabulary_reports_instead_of_faulting() {
 /// run.
 #[test]
 fn assertion_count_is_the_prefix_through_the_first_failure() {
-    let main = r#"module Main where
-  import Effect.Test
-  import Data.Bool
-  import Data.List
-  import Data.Machine
-  import Data.Option
+    let main = r#"import effect/test
+import data/bool
+import data/list
+import data/machine
+import data/option
 
-  early :: TestCase
-  early = TestCase "early" (\u -> [assert "first" True, assert "second" True, assert-eq "third" (1 :: Int) 2, assert "fourth" True])
+early: TestCase
+early = TestCase "early" (\u -> [assert "first" True, assert "second" True, assert-eq "third" (1: Int) 2, assert "fourth" True])
 
-  empty :: TestCase
-  empty = TestCase "empty" (\u -> Nil)
+empty: TestCase
+empty = TestCase "empty" (\u -> Nil)
 
-  all-pass :: TestCase
-  all-pass = TestCase "all-pass" (\u -> [assert "p1" True, assert "p2" True, assert "p3" True, assert "p4" True, assert "p5" True])
+all-pass: TestCase
+all-pass = TestCase "all-pass" (\u -> [assert "p1" True, assert "p2" True, assert "p3" True, assert "p4" True, assert "p5" True])
 
-  suite :: List TestCase
-  suite = [early, empty, all-pass]
+suite: List TestCase
+suite = [early, empty, all-pass]
 
-  outcome-at :: List CaseOutcome -> Int -> Option CaseOutcome
-  outcome-at os i = case os of
-    Nil -> None
-    Cons o rest -> if i == 0 then Some o else outcome-at rest (i - 1)
+outcome-at: List CaseOutcome -> Int -> Option CaseOutcome
+outcome-at os i = case os of
+  Nil -> None
+  Cons o rest -> if i == 0 then Some o else outcome-at rest (i - 1)
 
-  at :: Report -> Int -> Option CaseOutcome
-  at report i = outcome-at (report-outcomes report) i
+at: Report -> Int -> Option CaseOutcome
+at report i = outcome-at (report-outcomes report) i
 
-  name-at :: Report -> Int -> String
-  name-at report i = case at report i of
-    None -> ""
-    Some o -> outcome-name o
+name-at: Report -> Int -> String
+name-at report i = case at report i of
+  None -> ""
+  Some o -> outcome-name o
 
-  ok-at :: Report -> Int -> Bool
-  ok-at report i = case at report i of
-    None -> False
-    Some o -> outcome-ok o
+ok-at: Report -> Int -> Bool
+ok-at report i = case at report i of
+  None -> False
+  Some o -> outcome-ok o
 
-  assertions-at :: Report -> Int -> I64
-  assertions-at report i = case at report i of
+assertions-at: Report -> Int -> I64
+assertions-at report i = case at report i of
+  None -> -1
+  Some o -> case checked-u64-to-i64 (outcome-assertions o) of
+    Some n -> n
     None -> -1
-    Some o -> case checked-u64-to-i64 (outcome-assertions o) of
-      Some n -> n
-      None -> -1
 
-  first-failure :: Report -> Option CaseFailure
-  first-failure report = case report-failures report of
-    Nil -> None
-    Cons f rest -> Some f
+first-failure: Report -> Option CaseFailure
+first-failure report = case report-failures report of
+  Nil -> None
+  Cons f rest -> Some f
 
-  first-right :: Report -> Bool
-  first-right report = case first-failure report of
-    None -> False
-    Some f -> failure-case f == "early" && failure-assertion f == "third" && failure-message f == "expected 1, got 2"
+first-right: Report -> Bool
+first-right report = case first-failure report of
+  None -> False
+  Some f -> failure-case f == "early" && failure-assertion f == "third" && failure-message f == "expected 1, got 2"
 
-  checks :: Report -> Int
-  checks report =
-    let c1 = if report-runs report == 3 then 0 else 1 in
-    let c2 = if report-assertions report == 8 then 0 else 2 in
-    let c3 = if length (report-failures report) == 1 then 0 else 4 in
-    let c4 = if first-right report then 0 else 8 in
-    let c5 = if assertions-at report 0 == 3 then 0 else 16 in
-    let c6 = if ok-at report 1 && assertions-at report 1 == 0 then 0 else 32 in
-    let c7 = if ok-at report 2 && assertions-at report 2 == 5 then 0 else 64 in
-    let c8 = if name-at report 0 == "early" && name-at report 1 == "empty" && name-at report 2 == "all-pass" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+checks: Report -> Int
+checks report =
+  let c1 = if report-runs report == 3 then 0 else 1 in
+  let c2 = if report-assertions report == 8 then 0 else 2 in
+  let c3 = if length (report-failures report) == 1 then 0 else 4 in
+  let c4 = if first-right report then 0 else 8 in
+  let c5 = if assertions-at report 0 == 3 then 0 else 16 in
+  let c6 = if ok-at report 1 && assertions-at report 1 == 0 then 0 else 32 in
+  let c7 = if ok-at report 2 && assertions-at report 2 == 5 then 0 else 64 in
+  let c8 = if name-at report 0 == "early" && name-at report 1 == "empty" && name-at report 2 == "all-pass" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case run-suite suite of
-      report -> checks report
+main: [IO r] Int
+main = case run-suite suite of
+    report -> checks report
 "#;
     expect_exit("observation-law", main, 0);
 }
@@ -351,68 +346,66 @@ fn assertion_count_is_the_prefix_through_the_first_failure() {
 /// reports.
 #[test]
 fn suite_appends_counts_and_failures_in_run_order() {
-    let main = r#"module Main where
-  import Effect.Test
-  import Algebra.Semigroup
-  import Data.Bool
-  import Data.List
-  import Data.Machine
+    let main = r#"import effect/test
+import algebra/semigroup
+import data/bool
+import data/list
+import data/machine
 
-  pass :: String -> TestCase
-  pass name = TestCase name (\u -> [assert "a" True, assert "b" True])
+pass: String -> TestCase
+pass name = TestCase name (\u -> [assert "a" True, assert "b" True])
 
-  fail-once :: String -> String -> String -> TestCase
-  fail-once name label msg = TestCase name (\u -> [assert "before" True, Fail label msg])
+fail-once: String -> String -> String -> TestCase
+fail-once name label msg = TestCase name (\u -> [assert "before" True, Fail label msg])
 
-  xs :: List TestCase
-  xs = [pass "xs-pass", fail-once "xs-fail" "bx" "bx-msg"]
+xs: List TestCase
+xs = [pass "xs-pass", fail-once "xs-fail" "bx" "bx-msg"]
 
-  ys :: List TestCase
-  ys = [pass "ys-pass", fail-once "ys-fail" "by" "by-msg"]
+ys: List TestCase
+ys = [pass "ys-pass", fail-once "ys-fail" "by" "by-msg"]
 
-  whole :: List TestCase
-  whole = xs <> ys
+whole: List TestCase
+whole = xs <> ys
 
-  failure-pairs :: List CaseFailure -> List (String, String)
-  failure-pairs fs = case fs of
-    Nil -> Nil
-    Cons f rest -> Cons (failure-case f, failure-message f) (failure-pairs rest)
+failure-pairs: List CaseFailure -> List (String, String)
+failure-pairs fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (failure-case f, failure-message f) (failure-pairs rest)
 
-  failures-of :: Report -> List (String, String)
-  failures-of report = failure-pairs (report-failures report)
+failures-of: Report -> List (String, String)
+failures-of report = failure-pairs (report-failures report)
 
-  order-right :: List (String, String) -> Bool
-  order-right fs = case fs of
+order-right: List (String, String) -> Bool
+order-right fs = case fs of
+  Nil -> False
+  Cons f rest -> case rest of
     Nil -> False
-    Cons f rest -> case rest of
-      Nil -> False
-      Cons g tail -> case f of
-        (name1, msg1) -> case g of
-          (name2, msg2) -> name1 == "xs-fail" && msg1 == "bx-msg" && name2 == "ys-fail" && msg2 == "by-msg" && length tail == 0
+    Cons g tail -> case f of
+      (name1, msg1) -> case g of
+        (name2, msg2) -> name1 == "xs-fail" && msg1 == "bx-msg" && name2 == "ys-fail" && msg2 == "by-msg" && length tail == 0
 
-  expected-render :: String
-  expected-render = "1) xs-fail: bx\n  bx-msg\n2) ys-fail: by\n  by-msg\n\n4 cases, 8 assertions, 2 failures\n"
+expected-render: String
+expected-render = "1) xs-fail: bx\n  bx-msg\n2) ys-fail: by\n  by-msg\n\n4 cases, 8 assertions, 2 failures\n"
 
-  checks :: Report -> Report -> Report -> Report -> Report -> Int
-  checks whole-r xs-r ys-r empty-r ok-r =
-    let c1 = if report-runs whole-r == wrapping-add-u64 (report-runs xs-r) (report-runs ys-r) then 0 else 1 in
-    let c2 = if report-assertions whole-r == wrapping-add-u64 (report-assertions xs-r) (report-assertions ys-r) then 0 else 2 in
-    let c3 = if report-runs whole-r == 4 && report-assertions whole-r == 8 then 0 else 4 in
-    let c4 = if order-right (failures-of whole-r) then 0 else 8 in
-    let c5 = if report-runs empty-r == 0 && report-assertions empty-r == 0 && length (report-failures empty-r) == 0 && report-ok empty-r then 0 else 16 in
-    let c6 = if render-report empty-r == "0 cases, 0 assertions, 0 failures\n" then 0 else 32 in
-    let c7 = if render-report whole-r == expected-render then 0 else 64 in
-    let c8 = if render-report ok-r == "1 cases, 2 assertions, 0 failures\n" then 0 else 128 in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
+checks: Report -> Report -> Report -> Report -> Report -> Int
+checks whole-r xs-r ys-r empty-r ok-r =
+  let c1 = if report-runs whole-r == wrapping-add-u64 (report-runs xs-r) (report-runs ys-r) then 0 else 1 in
+  let c2 = if report-assertions whole-r == wrapping-add-u64 (report-assertions xs-r) (report-assertions ys-r) then 0 else 2 in
+  let c3 = if report-runs whole-r == 4 && report-assertions whole-r == 8 then 0 else 4 in
+  let c4 = if order-right (failures-of whole-r) then 0 else 8 in
+  let c5 = if report-runs empty-r == 0 && report-assertions empty-r == 0 && length (report-failures empty-r) == 0 && report-ok empty-r then 0 else 16 in
+  let c6 = if render-report empty-r == "0 cases, 0 assertions, 0 failures\n" then 0 else 32 in
+  let c7 = if render-report whole-r == expected-render then 0 else 64 in
+  let c8 = if render-report ok-r == "1 cases, 2 assertions, 0 failures\n" then 0 else 128 in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case run-suite whole of
-      whole-r -> case run-suite xs of
-        xs-r -> case run-suite ys of
-          ys-r -> case run-suite Nil of
-            empty-r -> case run-suite [pass "solo"] of
-              ok-r -> checks whole-r xs-r ys-r empty-r ok-r
+main: [IO r] Int
+main = case run-suite whole of
+    whole-r -> case run-suite xs of
+      xs-r -> case run-suite ys of
+        ys-r -> case run-suite Nil of
+          empty-r -> case run-suite [pass "solo"] of
+            ok-r -> checks whole-r xs-r ys-r empty-r ok-r
 "#;
     expect_exit("aggregation-law", main, 0);
 }
@@ -427,13 +420,12 @@ fn suite_appends_counts_and_failures_in_run_order() {
 fn running_a_suite_without_the_capability_is_refused() {
     expect_err(
         "no-capability",
-        r#"module Main where
-  import Effect.Test
-  import Data.List
+        r#"import effect/test
+import data/list
 
-  main :: Unit ->{IO r} Int
-  main u = case run-suite Nil of
-    report -> 0
+main: [IO r] Int
+main = case run-suite Nil of
+  report -> 0
 "#,
         "capability in scope",
     );
@@ -448,14 +440,13 @@ fn running_a_suite_without_the_capability_is_refused() {
 fn assert_eq_without_eq_evidence_is_refused() {
     expect_err(
         "no-eq",
-        r#"module Main where
-  import Effect.Test
+        r#"import effect/test
 
-  identity-check :: Check
-  identity-check = assert-eq "identity" (\n -> n) (\n -> n)
+identity-check: Check
+identity-check = assert-eq "identity" (\n -> n) (\n -> n)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "no instance for Eq (",
     );
@@ -467,19 +458,17 @@ fn assert_eq_without_eq_evidence_is_refused() {
 fn an_effectful_case_body_is_refused() {
     expect_err(
         "effectful-body",
-        r#"module Main where
-  import Effect.Test
-  import Data.List
-  import Data.String
+        r#"import effect/test
+import data/list
+import data/string
 
-  noisy :: TestCase
-  noisy = TestCase "noisy" (\u -> case ioWrite (string-to-bytes "x\n") of
-    w -> Nil)
+noisy: TestCase
+noisy = TestCase "noisy" (\u -> case ioWrite (string-to-bytes "x\n") of
+  w -> Nil)
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case run-suite [noisy] of
-      report -> 0
+main: [IO r] Int
+main = case run-suite [noisy] of
+    report -> 0
 "#,
         "effect rows do not match",
     );

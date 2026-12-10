@@ -187,41 +187,40 @@ fn checked_structural_products_replay_and_refuse_forged_graphs() {
 fn checked_source_tuple_join_preserves_unbounded_reassembly() {
     use common::source_frontend::check_sources;
 
-    let source = r#"module Main where
-  append :: (xs :: List Bytes) -> (ys :: List Bytes) -> List Bytes
-  append xs ys = case xs of
-    Nil -> ys
-    Cons x rest -> Cons x (append rest ys)
+    let source = r#"append: (xs: List Bytes) -> (ys: List Bytes) -> List Bytes
+append xs ys = case xs of
+  Nil -> ys
+  Cons x rest -> Cons x (append rest ys)
 
-  pair :: (xs :: List Bytes) -> (ys :: List Bytes) -> (List Bytes, List Bytes)
-  pair xs ys = (xs, ys)
-  tuple-left :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
-  tuple-left chunks = case chunks of (xs, ys) -> xs
-  tuple-right :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
-  tuple-right chunks = case chunks of (xs, ys) -> ys
-  join :: (chunks :: (List Bytes, List Bytes)) -> List Bytes
-  join chunks = case chunks of (xs, ys) -> append xs ys
+pair: (xs: List Bytes) -> (ys: List Bytes) -> (List Bytes, List Bytes)
+pair xs ys = (xs, ys)
+tuple-left: (chunks: (List Bytes, List Bytes)) -> List Bytes
+tuple-left chunks = case chunks of (xs, ys) -> xs
+tuple-right: (chunks: (List Bytes, List Bytes)) -> List Bytes
+tuple-right chunks = case chunks of (xs, ys) -> ys
+join: (chunks: (List Bytes, List Bytes)) -> List Bytes
+join chunks = case chunks of (xs, ys) -> append xs ys
 
-  proof pair-left :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (tuple-left (pair xs ys)) xs
-  proof pair-left xs ys = refl
-  proof pair-right :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (tuple-right (pair xs ys)) ys
-  proof pair-right xs ys = refl
-  proof join-pair :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (join (pair xs ys)) (append xs ys)
-  proof join-pair xs ys = refl
-  proof pair-constructor :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq (pair xs ys) (xs, ys)
-  proof pair-constructor xs ys = refl
+proof pair-left: (xs: List Bytes) -> (ys: List Bytes) -> Eq (tuple-left (pair xs ys)) xs
+pair-left xs ys = refl
+proof pair-right: (xs: List Bytes) -> (ys: List Bytes) -> Eq (tuple-right (pair xs ys)) ys
+pair-right xs ys = refl
+proof join-pair: (xs: List Bytes) -> (ys: List Bytes) -> Eq (join (pair xs ys)) (append xs ys)
+join-pair xs ys = refl
+proof pair-constructor: (xs: List Bytes) -> (ys: List Bytes) -> Eq (pair xs ys) (xs, ys)
+pair-constructor xs ys = refl
 
-  proof append-assoc :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
-    Eq (append (append xs ys) zs) (append xs (append ys zs))
-  proof append-assoc xs ys zs = case xs of
-    Nil -> refl
-    Cons x rest -> by rewrite [append-assoc rest ys zs]
+proof append-assoc: (xs: List Bytes) -> (ys: List Bytes) -> (zs: List Bytes) ->
+  Eq (append (append xs ys) zs) (append xs (append ys zs))
+append-assoc xs ys zs = case xs of
+  Nil -> refl
+  Cons x rest -> by rewrite [append-assoc rest ys zs]
 
-  proof reassemble :: (xs :: List Bytes) -> (ys :: List Bytes) -> (zs :: List Bytes) ->
-    Eq (join (pair (join (pair xs ys)) zs)) (join (pair xs (join (pair ys zs))))
-  proof reassemble xs ys zs = append-assoc xs ys zs
-  main :: Int
-  main = 0
+proof reassemble: (xs: List Bytes) -> (ys: List Bytes) -> (zs: List Bytes) ->
+  Eq (join (pair (join (pair xs ys)) zs)) (join (pair xs (join (pair ys zs))))
+reassemble xs ys zs = append-assoc xs ys zs
+main: Int
+main = 0
 "#;
     if let Err(error) = check_sources(source, "<tuple-reassembly>") {
         panic!("actual unbounded tuple reassembly must check: {error}");

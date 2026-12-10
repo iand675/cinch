@@ -61,57 +61,55 @@ fn random_bytes_have_the_requested_length_and_two_draws_differ() {
     expect_ok(
         "lengths",
         r#"
-module Main where
 
-  import Data.Bytes
-  import Data.Nat
-  import Effect.Random
-  import Relation.Eq
-  import Relation.Ord
+import data/bytes
+import data/nat
+import effect/random
+import relation/eq
+import relation/ord
 
-  -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: Nat -> Int -> Int
-  weight r w = case r == 0 of
-    True -> 0
-    False -> w
+-- The weight of one check: 0 when it passed, `w` when it failed.
+weight: Nat -> Int -> Int
+weight r w = case r == 0 of
+  True -> 0
+  False -> w
 
-  -- 0 when `b` has exactly `n` bytes.
-  len-is :: Bytes -> Nat -> Nat
-  len-is b n = case bytes-len b of
-    k -> if k == n then 0 else 1
+-- 0 when `b` has exactly `n` bytes.
+len-is: Bytes -> Nat -> Nat
+len-is b n = case bytes-len b of
+  k -> if k == n then 0 else 1
 
-  -- 0 when the two buffers differ somewhere (the first difference is
-  -- enough, and a length mismatch is one); 1 when every byte agrees. A
-  -- collision of two independent 32-byte OS draws has probability
-  -- 2^-256, so pinning the inequality as an expectation is safe: it is
-  -- not a plausible event in the life of the universe, and a failure
-  -- would mean the entropy source is not entropy.
-  differ :: Bytes -> Bytes -> Nat -> Nat
-  differ a b i =
-    if i >= bytes-len a then (if i >= bytes-len b then 1 else 0)
-    else if i >= bytes-len b then 0
-    else case bytes-get a i == bytes-get b i of
-      True -> differ a b (i + 1)
-      False -> 0
+-- 0 when the two buffers differ somewhere (the first difference is
+-- enough, and a length mismatch is one); 1 when every byte agrees. A
+-- collision of two independent 32-byte OS draws has probability
+-- 2^-256, so pinning the inequality as an expectation is safe: it is
+-- not a plausible event in the life of the universe, and a failure
+-- would mean the entropy source is not entropy.
+differ: Bytes -> Bytes -> Nat -> Nat
+differ a b i =
+  if i >= bytes-len a then (if i >= bytes-len b then 1 else 0)
+  else if i >= bytes-len b then 0
+  else case bytes-get a i == bytes-get b i of
+    True -> differ a b (i + 1)
+    False -> 0
 
-  -- Two draws of the same length, compared byte for byte. (A name here
-  -- may not carry a digit straight after a hyphen: `fresh-32` lexes as
-  -- `fresh` applied to the literal `-32`, so the declarations below
-  -- spell counts out in words.)
-  two-draws-differ :: forall r. using (io :: Io r) => Unit ->{IO r} Nat
-  two-draws-differ u =
-    let a = random-bytes 32 in
-    let b = random-bytes 32 in
-    differ a b 0
+-- Two draws of the same length, compared byte for byte. (A name here
+-- may not carry a digit straight after a hyphen: `fresh-32` lexes as
+-- `fresh` applied to the literal `-32`, so the declarations below
+-- spell counts out in words.)
+two-draws-differ: forall r. [IO r] Nat
+two-draws-differ =
+  let a = random-bytes 32 in
+  let b = random-bytes 32 in
+  differ a b 0
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    -- 0 is the PINNED legal empty request: the runtime boxes an empty
-    -- buffer and the zero-byte read succeeds, so it is a length like any
-    -- other and not an error.
-    let c1 = weight (len-is (random-bytes 0) 0 + len-is (random-bytes 1) 1 + len-is (random-bytes 16) 16 + len-is (random-bytes 65) 65) 1 in
-    let c2 = weight (two-draws-differ ()) 2 in
-    c1 + c2
+main: [IO r] Int
+main = -- 0 is the PINNED legal empty request: the runtime boxes an empty
+  -- buffer and the zero-byte read succeeds, so it is a length like any
+  -- other and not an error.
+  let c1 = weight (len-is (random-bytes 0) 0 + len-is (random-bytes 1) 1 + len-is (random-bytes 16) 16 + len-is (random-bytes 65) 65) 1 in
+  let c2 = weight (two-draws-differ) 2 in
+  c1 + c2
 "#,
     );
 }
@@ -121,73 +119,71 @@ fn bounded_draws_stay_in_range_and_reach_distinct_values() {
     expect_ok(
         "bounds",
         r#"
-module Main where
 
-  import Data.Bytes
-  import Data.Machine
-  import Data.Result
-  import Effect.Random
+import data/bytes
+import data/machine
+import data/result
+import effect/random
 
-  -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: U64 -> Int -> Int
-  weight r w = if eq-u64 r 0 then 0 else w
+-- The weight of one check: 0 when it passed, `w` when it failed.
+weight: U64 -> Int -> Int
+weight r w = if eq-u64 r 0 then 0 else w
 
-  -- `random-u64-below 1`: bound one has a zero-byte draw and the
-  -- acceptance region `1`, so every draw must be 0 and no entropy is
-  -- consumed (the error arm is a failure signal: bound one is legal).
-  below-one :: forall r. using (io :: Io r) => U64 ->{IO r} U64
-  below-one n = if eq-u64 n 0 then 0
-    else case random-u64-below 1 of
-      Err e -> 1
-      Ok v -> if eq-u64 v 0 then below-one (wrapping-sub-u64 n 1) else 1
-
-  -- `random-u64-below 4` over 64 draws: every draw in `0 .. 3`, and at
-  -- least two distinct values. 64 draws of a uniform 4-value draw all
-  -- equalling the first has probability 4^-63 (about 2^-126), so the
-  -- distinctness expectation is safe.
-  below-four :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  below-four u = case random-u64-below 4 of
+-- `random-u64-below 1`: bound one has a zero-byte draw and the
+-- acceptance region `1`, so every draw must be 0 and no entropy is
+-- consumed (the error arm is a failure signal: bound one is legal).
+below-one: forall r. U64 -> [IO r] U64
+below-one n = if eq-u64 n 0 then 0
+  else case random-u64-below 1 of
     Err e -> 1
-    Ok first -> four-rest 63 first False
+    Ok v -> if eq-u64 v 0 then below-one (wrapping-sub-u64 n 1) else 1
 
-  four-rest :: forall r. using (io :: Io r) => U64 -> U64 -> Bool ->{IO r} U64
-  four-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
-    else case random-u64-below 4 of
-      Err e -> 1
-      Ok v -> if lt-u64 v 4 then four-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
-        else 1
+-- `random-u64-below 4` over 64 draws: every draw in `0 .. 3`, and at
+-- least two distinct values. 64 draws of a uniform 4-value draw all
+-- equalling the first has probability 4^-63 (about 2^-126), so the
+-- distinctness expectation is safe.
+below-four: forall r. [IO r] U64
+below-four = case random-u64-below 4 of
+  Err e -> 1
+  Ok first -> four-rest 63 first False
 
-  -- `random-u64-in-range 5 10` over 64 draws: the upper bound is
-  -- EXCLUSIVE, so every draw is in `5 .. 9`, and at least two distinct
-  -- values appear (the same 4^-63 argument over the five-value range).
-  in-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  in-range u = case random-u64-in-range 5 10 of
+four-rest: forall r. U64 -> U64 -> Bool -> [IO r] U64
+four-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
+  else case random-u64-below 4 of
     Err e -> 1
-    Ok first -> range-rest 63 first False
+    Ok v -> if lt-u64 v 4 then four-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
+      else 1
 
-  range-rest :: forall r. using (io :: Io r) => U64 -> U64 -> Bool ->{IO r} U64
-  range-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
-    else case random-u64-in-range 5 10 of
-      Err e -> 1
-      Ok v -> if ge-u64 v 5 && lt-u64 v 10 then range-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
-        else 1
+-- `random-u64-in-range 5 10` over 64 draws: the upper bound is
+-- EXCLUSIVE, so every draw is in `5 .. 9`, and at least two distinct
+-- values appear (the same 4^-63 argument over the five-value range).
+in-range: forall r. [IO r] U64
+in-range = case random-u64-in-range 5 10 of
+  Err e -> 1
+  Ok first -> range-rest 63 first False
 
-  -- Two full-word draws: equal ones have probability 2^-64, so pinning
-  -- the inequality is safe and it observes that `random-u64` is a real
-  -- 64-bit draw rather than a narrow one.
-  full-word :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  full-word u =
-    let a = random-u64 () in
-    let b = random-u64 () in
-    if eq-u64 a b then 1 else 0
+range-rest: forall r. U64 -> U64 -> Bool -> [IO r] U64
+range-rest n first differs = if eq-u64 n 0 then (if differs then 0 else 1)
+  else case random-u64-in-range 5 10 of
+    Err e -> 1
+    Ok v -> if ge-u64 v 5 && lt-u64 v 10 then range-rest (wrapping-sub-u64 n 1) first (if eq-u64 v first then differs else True)
+      else 1
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = weight (below-one 8) 1 in
-    let c2 = weight (below-four ()) 2 in
-    let c3 = weight (in-range ()) 4 in
-    let c4 = weight (full-word ()) 8 in
-    c1 + c2 + c3 + c4
+-- Two full-word draws: equal ones have probability 2^-64, so pinning
+-- the inequality is safe and it observes that `random-u64` is a real
+-- 64-bit draw rather than a narrow one.
+full-word: forall r. [IO r] U64
+full-word =
+  let a = random-u64 () in
+  let b = random-u64 () in
+  if eq-u64 a b then 1 else 0
+
+main: [IO r] Int
+main = let c1 = weight (below-one 8) 1 in
+  let c2 = weight (below-four) 2 in
+  let c3 = weight (in-range) 4 in
+  let c4 = weight (full-word) 8 in
+  c1 + c2 + c3 + c4
 "#,
     );
 }
@@ -197,46 +193,44 @@ fn bound_and_range_errors_are_named_constructors() {
     expect_ok(
         "errors",
         r#"
-module Main where
 
-  import Data.Machine
-  import Data.Result
-  import Effect.Random
+import data/machine
+import data/result
+import effect/random
 
-  -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: U64 -> Int -> Int
-  weight r w = if eq-u64 r 0 then 0 else w
+-- The weight of one check: 0 when it passed, `w` when it failed.
+weight: U64 -> Int -> Int
+weight r w = if eq-u64 r 0 then 0 else w
 
-  -- A zero bound is the named `EmptyBound` (never a fault: the process
-  -- reaching the sum at all is part of the evidence here).
-  zero-bound :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  zero-bound u = case random-u64-below 0 of
-    Err EmptyBound -> 0
-    Err EmptyRange -> 1
-    Ok v -> 1
+-- A zero bound is the named `EmptyBound` (never a fault: the process
+-- reaching the sum at all is part of the evidence here).
+zero-bound: forall r. [IO r] U64
+zero-bound = case random-u64-below 0 of
+  Err EmptyBound -> 0
+  Err EmptyRange -> 1
+  Ok v -> 1
 
-  -- An empty range is the named `EmptyRange`.
-  empty-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  empty-range u = case random-u64-in-range 3 3 of
-    Err EmptyRange -> 0
-    Err EmptyBound -> 1
-    Ok v -> 1
+-- An empty range is the named `EmptyRange`.
+empty-range: forall r. [IO r] U64
+empty-range = case random-u64-in-range 3 3 of
+  Err EmptyRange -> 0
+  Err EmptyBound -> 1
+  Ok v -> 1
 
-  -- An inverted range is the same named `EmptyRange` (there is one empty
-  -- range, however it was spelled, and `hi - lo` is never formed below
-  -- the guard).
-  inverted-range :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  inverted-range u = case random-u64-in-range 9 2 of
-    Err EmptyRange -> 0
-    Err EmptyBound -> 1
-    Ok v -> 1
+-- An inverted range is the same named `EmptyRange` (there is one empty
+-- range, however it was spelled, and `hi - lo` is never formed below
+-- the guard).
+inverted-range: forall r. [IO r] U64
+inverted-range = case random-u64-in-range 9 2 of
+  Err EmptyRange -> 0
+  Err EmptyBound -> 1
+  Ok v -> 1
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = weight (zero-bound ()) 1 in
-    let c2 = weight (empty-range ()) 2 in
-    let c3 = weight (inverted-range ()) 4 in
-    c1 + c2 + c3
+main: [IO r] Int
+main = let c1 = weight (zero-bound) 1 in
+  let c2 = weight (empty-range) 2 in
+  let c3 = weight (inverted-range) 4 in
+  c1 + c2 + c3
 "#,
     );
 }
@@ -246,56 +240,54 @@ fn hex_renderers_are_lower_case_with_two_characters_per_byte() {
     expect_ok(
         "hex",
         r#"
-module Main where
 
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.String
-  import Effect.Random
-  import Relation.Eq
+import data/bytes
+import data/list
+import data/machine
+import data/string
+import effect/random
+import relation/eq
 
-  -- The weight of one check: 0 when it passed, `w` when it failed.
-  weight :: U64 -> Int -> Int
-  weight r w = if eq-u64 r 0 then 0 else w
+-- The weight of one check: 0 when it passed, `w` when it failed.
+weight: U64 -> Int -> Int
+weight r w = if eq-u64 r 0 then 0 else w
 
-  -- The rendering of a known buffer: 0xAB 0xCD 0xEF 0x01 is
-  -- "abcdef01", which pins the two-characters-per-byte length and the
-  -- lower-case alphabet (the `a`..`f` half, where upper case would show)
-  -- at once.
-  known-bytes :: Bytes
-  known-bytes = bytes-from-list (Cons 171 (Cons 205 (Cons 239 (Cons 1 Nil))))
+-- The rendering of a known buffer: 0xAB 0xCD 0xEF 0x01 is
+-- "abcdef01", which pins the two-characters-per-byte length and the
+-- lower-case alphabet (the `a`..`f` half, where upper case would show)
+-- at once.
+known-bytes: Bytes
+known-bytes = bytes-from-list (Cons 171 (Cons 205 (Cons 239 (Cons 1 Nil))))
 
-  hex-known :: U64
-  hex-known = case hex-of-bytes known-bytes of
-    s -> if s == "abcdef01" then 0 else 1
+hex-known: U64
+hex-known = case hex-of-bytes known-bytes of
+  s -> if s == "abcdef01" then 0 else 1
 
-  -- `random-hex 8` is 16 characters, every one a lower-case hex digit
-  -- (and ASCII, so the character count equals the byte count).
-  hex-drawn :: forall r. using (io :: Io r) => Unit ->{IO r} U64
-  hex-drawn u = case random-hex 8 of
-    s -> all-hex (string-to-bytes s) 0 16
+-- `random-hex 8` is 16 characters, every one a lower-case hex digit
+-- (and ASCII, so the character count equals the byte count).
+hex-drawn: forall r. [IO r] U64
+hex-drawn = case random-hex 8 of
+  s -> all-hex (string-to-bytes s) 0 16
 
-  -- 0 when `b` is exactly `n` bytes, every one a lower-case hex digit.
-  all-hex :: Bytes -> I64 -> I64 -> U64
-  all-hex b i n =
-    if 0 <= i && i < bytes-len-i64 b then
-      case hex-byte (bytes-get-u8-at b i) of
-        True -> all-hex b (wrapping-add-i64 i 1) n
-        False -> 1
-    else if eq-i64 (bytes-len-i64 b) n then 0 else 1
+-- 0 when `b` is exactly `n` bytes, every one a lower-case hex digit.
+all-hex: Bytes -> I64 -> I64 -> U64
+all-hex b i n =
+  if 0 <= i && i < bytes-len-i64 b then
+    case hex-byte (bytes-get-u8-at b i) of
+      True -> all-hex b (wrapping-add-i64 i 1) n
+      False -> 1
+  else if eq-i64 (bytes-len-i64 b) n then 0 else 1
 
-  hex-byte :: U8 -> Bool
-  hex-byte c =
-    if ge-u8 c 48 && le-u8 c 57 then True
-    else if ge-u8 c 97 && le-u8 c 102 then True
-    else False
+hex-byte: U8 -> Bool
+hex-byte c =
+  if ge-u8 c 48 && le-u8 c 57 then True
+  else if ge-u8 c 97 && le-u8 c 102 then True
+  else False
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = weight hex-known 1 in
-    let c2 = weight (hex-drawn ()) 2 in
-    c1 + c2
+main: [IO r] Int
+main = let c1 = weight hex-known 1 in
+  let c2 = weight (hex-drawn) 2 in
+  c1 + c2
 "#,
     );
 }

@@ -200,7 +200,7 @@ fn html_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public HTML escaping and unescaping paths for foreign targets.\nmodule Main where\n  import Text.Html\n  import Data.Bytes\n  import Data.Nat\n\n  -- | Exercise public 16-byte SIMD escaping and unescaping paths across targets.\n  main :: Int\n  main =\n    let input = bytes-new 32 in\n    let escaped = html-escape-bytes input in\n    let unescaped = html-unescape-bytes escaped in\n    if bytes-len unescaped == bytes-len input && html-escaped-length input >= bytes-len input then 0 else 1\n",
+            "-- | Reachable public HTML escaping and unescaping paths for foreign targets.\nimport text/html\nimport data/bytes\nimport data/nat\n\n-- | Exercise public 16-byte SIMD escaping and unescaping paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let escaped = html-escape-bytes input in\n  let unescaped = html-unescape-bytes escaped in\n  if bytes-len unescaped == bytes-len input && html-escaped-length input >= bytes-len input then 0 else 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");

@@ -35,51 +35,50 @@ fn with_peer(
 #[test]
 fn typed_until_round_trip_stalled_read_and_named_refusals() {
     let source = r#"
-module Main where
-  import Data.Bytes
-  import Data.Nat
-  import Data.Result
-  import Data.String
-  import Effect.Clock
-  import Effect.Net
+import data/bytes
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/net
 
-  deadline :: forall r. using (io :: Io r) => U64 ->{IO r} I64
-  deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+deadline: forall r. U64 -> [IO r] I64
+deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
     None -> 9223372036854775807
-    Some total -> case checked-u64-to-i64 total of
-      None -> 9223372036854775807
-      Some n -> n
+    Some n -> n
 
-  exercise :: forall r. using (io :: Io r) => Socket -> I64 ->{IO r, Cancel r} Int
-  exercise s limit = case net-write-until s (string-to-bytes "ping") limit of
-    Err e -> 1
-    Ok 4 -> case net-read-until s 1 limit of
-      Err e -> 2
-      Ok b -> case string-from-bytes b of
-        Some "R" -> case net-read-until s 1 (deadline 50000000) of
-          Err NetTimedOut -> 0
-          _ -> 3
-        _ -> 4
-    _ -> 5
+exercise: forall r. Socket -> I64 -> [IO r, Cancel r] Int
+exercise s limit = case net-write-until s (string-to-bytes "ping") limit of
+  Err e -> 1
+  Ok 4 -> case net-read-until s 1 limit of
+    Err e -> 2
+    Ok b -> case string-from-bytes b of
+      Some "R" -> case net-read-until s 1 (deadline 50000000) of
+        Err NetTimedOut -> 0
+        _ -> 3
+      _ -> 4
+  _ -> 5
 
-  refusals :: forall r. using (io :: Io r) => Unit ->{IO r, Cancel r} Int
-  refusals u = case net-connect-until "localhost" 80 9223372036854775807 of
-    Err NetInvalidArgument -> case net-connect-until "127.0.0.1" 80 0 of
-      Err NetTimedOut -> case net-connect-until "127.0.0.1" 80 (-1) of
-        Err NetInvalidArgument -> 0
-        _ -> 6
-      _ -> 7
-    _ -> 8
+refusals: forall r. [IO r, Cancel r] Int
+refusals = case net-connect-until "localhost" 80 9223372036854775807 of
+  Err NetInvalidArgument -> case net-connect-until "127.0.0.1" 80 0 of
+    Err NetTimedOut -> case net-connect-until "127.0.0.1" 80 (-1) of
+      Err NetInvalidArgument -> 0
+      _ -> 6
+    _ -> 7
+  _ -> 8
 
-  main :: Unit ->{IO r, Cancel r} Int
-  main u = with (io = newIO ()) in case refusals () of
-    0 -> let limit = deadline 5000000000 in
-      case net-connect-until "127.0.0.1" __PORT__ limit of
-        Err e -> 9
-        Ok s -> let result = exercise s limit in case net-close s of
-          Ok _ -> result
-          Err e -> 10
-    n -> n
+main: [IO r, Cancel r] Int
+main = case refusals () of
+  0 -> let limit = deadline 5000000000 in
+    case net-connect-until "127.0.0.1" __PORT__ limit of
+      Err e -> 9
+      Ok s -> let result = exercise s limit in case net-close s of
+        Ok _ -> result
+        Err e -> 10
+  n -> n
 "#;
     let (code, output) = with_peer(source, |mut stream, released| {
         let mut request = [0; 4];
@@ -97,38 +96,37 @@ module Main where
 #[test]
 fn typed_deadline_cleanup_is_io_only_and_still_times_out() {
     let source = r#"
-module Main where
-  import Data.Nat
-  import Data.Result
-  import Data.String
-  import Effect.Clock
-  import Effect.Net
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/net
 
-  deadline :: forall r. using (io :: Io r) => U64 ->{IO r} I64
-  deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+deadline: forall r. U64 -> [IO r] I64
+deadline duration = case checked-add-u64 (clock-monotonic-ns ()) duration of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
     None -> 9223372036854775807
-    Some total -> case checked-u64-to-i64 total of
-      None -> 9223372036854775807
-      Some n -> n
+    Some n -> n
 
-  exercise :: forall r. using (io :: Io r) => Socket -> I64 ->{IO r} Int
-  exercise s limit = case net-write-deadline s (string-to-bytes "ping") limit of
-    Ok 4 -> case net-read-deadline s 1 limit of
-      Ok b -> case string-from-bytes b of
-        Some "R" -> case net-read-deadline s 1 (deadline 50000000) of
-          Err NetTimedOut -> 0
-          _ -> 1
-        _ -> 2
-      Err e -> 3
-    _ -> 4
+exercise: forall r. Socket -> I64 -> [IO r] Int
+exercise s limit = case net-write-deadline s (string-to-bytes "ping") limit of
+  Ok 4 -> case net-read-deadline s 1 limit of
+    Ok b -> case string-from-bytes b of
+      Some "R" -> case net-read-deadline s 1 (deadline 50000000) of
+        Err NetTimedOut -> 0
+        _ -> 1
+      _ -> 2
+    Err e -> 3
+  _ -> 4
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in let limit = deadline 5000000000 in
-    case net-connect-deadline "127.0.0.1" __PORT__ limit of
-      Err e -> 5
-      Ok s -> let result = exercise s limit in case net-close s of
-        Ok _ -> result
-        Err e -> 6
+main: [IO r] Int
+main = let limit = deadline 5000000000 in
+  case net-connect-deadline "127.0.0.1" __PORT__ limit of
+    Err e -> 5
+    Ok s -> let result = exercise s limit in case net-close s of
+      Ok _ -> result
+      Err e -> 6
 "#;
     let (code, output) = with_peer(source, |mut stream, released| {
         let mut request = [0; 4];
@@ -145,59 +143,61 @@ module Main where
 #[test]
 fn structured_cancel_returns_named_error_then_allows_bounded_cleanup() {
     let source = r#"
-module Main where
-  import Data.Nat
-  import Data.Result
-  import Data.String
-  import Effect.Clock
-  import Effect.Concurrent.MVar
-  import Effect.Net
+import data/nat
+import data/result
+import data/string
+import effect/clock
+import effect/concurrent/mvar
+import effect/net
 
-  deadline :: forall r. using (io :: Io r) => Unit ->{IO r} I64
-  deadline u = case checked-add-u64 (clock-monotonic-ns ()) 5000000000 of
+deadline: forall r. [IO r] I64
+deadline = case checked-add-u64 (clock-monotonic-ns ()) 5000000000 of
+  None -> 9223372036854775807
+  Some total -> case checked-u64-to-i64 total of
     None -> 9223372036854775807
-    Some total -> case checked-u64-to-i64 total of
-      None -> 9223372036854775807
-      Some n -> n
+    Some n -> n
 
-  worker :: forall r. using (io :: Io r) => Socket -> MVar Unit ->{IO r, MVar, Cancel r, Diverge} Result LoadError Nat
-  worker s ready = case mvar-put ready () of
-    _ -> case net-read-until s 1 9223372036854775807 of
-      Err NetCancelled -> case net-write-deadline s (string-to-bytes "C") (deadline ()) of
-        Ok 1 -> case net-close s of
-          _ -> case ioWrite (string-to-bytes "C") of
-            _ -> Ok 0
-        _ -> case net-close s of
-          _ -> Err (LoadError 2)
+#[diverges]
+worker: forall r. Socket -> MVar Unit -> [IO r, MVar, Cancel r] Result LoadError Nat
+worker s ready = case mvar-put ready () of
+  _ -> case net-read-until s 1 9223372036854775807 of
+    Err NetCancelled -> case net-write-deadline s (string-to-bytes "C") (deadline) of
+      Ok 1 -> case net-close s of
+        _ -> case ioWrite (string-to-bytes "C") of
+          _ -> Ok 0
       _ -> case net-close s of
-        _ -> Err (LoadError 3)
+        _ -> Err (LoadError 2)
+    _ -> case net-close s of
+      _ -> Err (LoadError 3)
 
-  work :: forall r. using (io :: Io r) => Socket ->{Async r, IO r, MVar, Cancel r, Diverge} Result LoadError (Nat, Nat)
-  work s = let ready = mvar-new-empty () in withScope $ \scope -> do
-    failure <- spawn scope (\() -> case mvar-take ready of
-      _ -> Err (LoadError 7))
-    reader <- spawn scope (\() -> worker s ready)
-    joinAllOrCancel scope failure reader
+#[diverges]
+work: forall r. Socket -> [Async r, IO r, MVar, Cancel r] Result LoadError (Nat, Nat)
+work s = let ready = mvar-new-empty () in withScope $ \scope -> do
+  failure <- spawn scope (\() -> case mvar-take ready of
+    _ -> Err (LoadError 7))
+  reader <- spawn scope (\() -> worker s ready)
+  joinAllOrCancel scope failure reader
 
-  handshake :: forall r. using (io :: Io r) => Socket -> I64 ->{IO r, Cancel r} Int
-  handshake s limit = case net-write-until s (string-to-bytes "S") limit of
-    Ok 1 -> case net-read-until s 1 limit of
-      Ok b -> case string-from-bytes b of
-        Some "R" -> 0
-        _ -> 1
-      _ -> 2
-    _ -> 3
+handshake: forall r. Socket -> I64 -> [IO r, Cancel r] Int
+handshake s limit = case net-write-until s (string-to-bytes "S") limit of
+  Ok 1 -> case net-read-until s 1 limit of
+    Ok b -> case string-from-bytes b of
+      Some "R" -> 0
+      _ -> 1
+    _ -> 2
+  _ -> 3
 
-  main :: Unit ->{Async r, IO r, MVar, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in let limit = deadline () in
-    case net-connect-until "127.0.0.1" __PORT__ limit of
-      Err e -> 4
-      Ok s -> case handshake s limit of
-        0 -> case work s of
-          Err (LoadError 7) -> 0
-          _ -> 5
-        _ -> case net-close s of
-          _ -> 6
+#[diverges]
+main: [Async r, IO r, MVar, Cancel r] Int
+main = let limit = deadline in
+  case net-connect-until "127.0.0.1" __PORT__ limit of
+    Err e -> 4
+    Ok s -> case handshake s limit of
+      0 -> case work s of
+        Err (LoadError 7) -> 0
+        _ -> 5
+      _ -> case net-close s of
+        _ -> 6
 "#;
     let (code, output) = with_peer(source, |mut stream, _| {
         let mut byte = [0];
@@ -223,7 +223,7 @@ fn cancellable_network_calls_require_the_cancel_effect() {
         "net-write-until (Socket 0) (string-to-bytes \"x\") 0",
     ] {
         let source = format!(
-            "module Main where\n  import Data.String\n  import Effect.Net\n  main :: Unit ->{{IO r}} Int\n  main u = with (io = newIO ()) in case {call} of\n    _ -> 0\n"
+            "import data/string\nimport effect/net\nmain: [IO r] Int\nmain = case {call} of\n  _ -> 0\n"
         );
         let error = common::source_frontend::check_project_source(&source)
             .expect_err("cancellable network call must not typecheck as IO-only");
@@ -243,7 +243,7 @@ fn bounded_network_calls_refuse_freestanding_wasm() {
         "net-write-deadline (Socket 0) (string-to-bytes \"x\") 0",
     ] {
         let source = format!(
-            "module Main where\n  import Data.String\n  import Effect.Net\n  main :: Unit ->{{IO r, Cancel r}} Int\n  main u = with (io = newIO ()) in case {call} of\n    Ok _ -> 1\n    Err _ -> 0\n"
+            "import data/string\nimport effect/net\nmain: [IO r, Cancel r] Int\nmain = case {call} of\n  Ok _ -> 1\n  Err _ -> 0\n"
         );
         let error = common::source_frontend::emit_project_source_ir_profile(&source, &profile)
             .expect_err("bounded TCP must not link absent freestanding runtime symbols");
@@ -263,7 +263,7 @@ fn raw_network_intrinsics_cannot_run_during_staging() {
         ("netWriteUntil", "I64 -> Bytes -> I64 -> I64 -> Result I64 Nat", "raw 0 (bytes-new 0) 0 1"),
     ] {
         let source = format!(
-            "module Main where\n  import Data.Bytes\n  foreign import ccall \"cinch.runtime.{symbol}\" raw :: {signature}\n  stage result :: Int\n  stage result = case {call} of\n    _ -> 0\n  generate do\n    emit (quoteDecls where {{ answer :: Int; answer = $(quoteInt result) }})\n"
+            "import data/bytes\nforeign import ccall \"cinch.runtime.{symbol}\" raw: {signature}\nstage result: Int\nstage result = case {call} of\n  _ -> 0\ngenerate do\n  emit (quoteDecls where {{ answer: Int; answer = $(quoteInt result) }})\n"
         );
         let error = common::source_frontend::check_project_source(&source)
             .expect_err("raw network operation must never execute during staging");

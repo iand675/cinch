@@ -31,7 +31,7 @@ fn growth_checks(bits: u32, suffix: &str) -> String {
 fn growth_source() -> String {
     let module = include_str!("../prelude/data/mutable/linked-list.cinch");
     let max_sig = module
-        .find("  maximum-slots :: U64")
+        .find("  maximum-slots: U64")
         .expect("maximum-slots signature");
     let maximum_start = module[..max_sig].rfind("  -- |").expect("maximum-slots doc");
     let maximum_end = maximum_start
@@ -70,9 +70,12 @@ fn growth_source() -> String {
                   \x20   llvm {\n      ret i64 %0\n    }\n\n";
     format!(
         "-- | Check actual private capacity arithmetic without allocating its synthetic boundary sizes.\n\
-         module Main where\n  import Data.Machine\n\n{opaque}{actual}{modeled}\
-         \x20 -- | Check both modeled target inputs and the actual native target against independent constants.\n\
-         \x20 main :: Int\n  main = if {} then (if {} then (if eq-u64 (wrapping-usize-to-u64 max-bound-usize) 4294967295 then (if {} then 0 else 3) else (if {} then 0 else 4)) else 2) else 1\n",
+         \x20 import data/machine\n\
+         \n\
+         {opaque}{actual}{modeled}  -- | Check both modeled target inputs and the actual native target against independent constants.\n\
+         \x20 main: Int\n\
+         \x20 main = if {} then (if {} then (if eq-u64 (wrapping-usize-to-u64 max-bound-usize) 4294967295 then (if {} then 0 else 3) else (if {} then 0 else 4)) else 2) else 1\n\
+         ",
         growth_checks(32, "-model32"),
         growth_checks(64, "-model64"),
         growth_checks(32, ""),
@@ -103,9 +106,11 @@ fn source(index: usize, mode: &str) -> String {
         steps = format!("(Cons (Step {}) {steps})", values.join(" "));
     }
     format!(
-        "{}\n  -- | Verify one complete independently recorded mutation trace.\n\
-         \x20 main :: Unit ->{{Mut r}} Int\n\
-         \x20 main unit = if trace-case {} {steps} then 0 else 1\n",
+        "{}\n\
+         \x20 -- | Verify one complete independently recorded mutation trace.\n\
+         \x20 main: [Mut r] Int\n\
+         \x20 main = if trace-case {} {steps} then 0 else 1\n\
+         ",
         include_str!("fixtures/linked-list-consumer.cinch"),
         row["initial"]
     )

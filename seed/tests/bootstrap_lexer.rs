@@ -47,26 +47,25 @@ const RUN: &str = include_str!("../../compiler/programs/Run.Lex.cinch");
 
 /// A synthetic source exercising every attribute form whose raw inner
 /// text the compiler's own `Attr` token reconstructs exactly.
-const ATTRS: &str = "module M where\n  #[inline]\n  f :: Nat -> Nat\n  #[weight(3)]\n  g :: Nat -> Nat\n  #[repr(C)]\n  h :: Nat -> Nat\n  #[flag=true]\n  i :: Nat -> Nat\n  #[trim=on ]\n  j :: Nat -> Nat\n  f = 1\n  g = 2\n  h = 3\n  i = 4\n  j = 5\n";
+const ATTRS: &str = "#[inline]\nf: Nat -> Nat\n#[weight(3)]\ng: Nat -> Nat\n#[repr(C)]\nh: Nat -> Nat\n#[flag=true]\ni: Nat -> Nat\n#[trim=on ]\nj: Nat -> Nat\nf = 1\ng = 2\nh = 3\ni = 4\nj = 5\n";
 
 /// Quoted delimiters cannot terminate the outer attribute or swallow the declaration.
-const QUOTED_ATTRS: &str = r#"module M where
-  #[tag="déjà ] vu"]
-  #[ignore="quote: \" then ] and slash: \\" ]
-  #[test(tag="still inside ) ]")]
-  sample :: Unit -> Int
-  sample _ = 0
+const QUOTED_ATTRS: &str = r#"#[tag="déjà ] vu"]
+#[ignore="quote: \" then ] and slash: \\" ]
+#[test(tag="still inside ) ]")]
+sample: Unit -> Int
+sample _ = 0
 "#;
 
 /// A synthetic source exercising the tick lexeme's name forms beside the
 /// `Char` literal form.
-const TICKS: &str = "module M where\n  f :: Nat -> Nat\n  f n = n\n  'a'\n  'name\n  ''Nat\n  'b\n  g :: Nat -> Nat\n  g n = n\n";
+const TICKS: &str = "f: Nat -> Nat\nf n = n\n'a'\n'name\n''Nat\n'b\ng: Nat -> Nat\ng n = n\n";
 
 /// A synthetic source exercising the sigil identifier rule (amendment
 /// section 8): `!` and `?` continue a name in any position and in any run,
 /// never start one, end the minus context like a letter, and a `!` tight
 /// before a token tree stays the macro invocation's bang.
-const SIGILS: &str = "module M where\n  print! :: Int -> Int\n  print! x = x\n  empty? :: List Int -> Bool\n  empty? xs = case xs of Nil -> True; Cons _ _ -> False\n  read!? :: Int -> Int\n  read!? x = x\n  if? :: Int -> Bool\n  if? n = n == 0\n  bang :: Int\n  bang = x!\n  probe! :: Int\n  probe!=3\n  spaced :: Bool\n  spaced = 1 != 2\n  macro-call :: Int\n  macro-call = id!(1)\n  named-bang :: Int\n  named-bang = id! 2 + (!)\n  sigil-dash :: Int\n  sigil-dash = x!-y\n";
+const SIGILS: &str = "print!: Int -> Int\nprint! x = x\nempty?: List Int -> Bool\nempty? xs = case xs of Nil -> True; Cons _ _ -> False\nread!?: Int -> Int\nread!? x = x\nif?: Int -> Bool\nif? n = n == 0\nbang: Int\nbang = x!\nprobe!: Int\nprobe!=3\nspaced: Bool\nspaced = 1 != 2\nmacro-call: Int\nmacro-call = id!(1)\nnamed-bang: Int\nnamed-bang = id! 2 + (!)\nsigil-dash: Int\nsigil-dash = x!-y\n";
 
 /// Escape a spelling's `\` and newline characters as `\\` and `\n`,
 /// matching `Text.Lex.render-token` (one token per rendered line).

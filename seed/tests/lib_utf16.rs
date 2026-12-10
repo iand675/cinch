@@ -205,7 +205,7 @@ fn utf16_swar_kernels_compile_for_arm_and_big_endian() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public UTF-16 encode and decode paths for foreign targets.\nmodule Main where\n  import Text.Utf16\n  import Text.Binary\n  import Data.Bytes\n  import Data.Nat\n  import Data.Result\n\n  -- | Exercise public SWAR widening, narrowing and byte-order swap paths across targets.\n  main :: Int\n  main =\n    let raw = bytes-new 16 in\n    case utf16-decode-bytes BigEndian raw of\n      Err err -> 1\n      Ok text ->\n        let le = utf16-encode-bytes LittleEndian text in\n        let be = utf16-encode-bytes BigEndian text in\n        if bytes-len le == 16 && bytes-len be == 16 then 0 else 1\n",
+            "-- | Reachable public UTF-16 encode and decode paths for foreign targets.\nimport text/utf16\nimport text/binary\nimport data/bytes\nimport data/nat\nimport data/result\n\n-- | Exercise public SWAR widening, narrowing and byte-order swap paths across targets.\nmain: Int\nmain =\n  let raw = bytes-new 16 in\n  case utf16-decode-bytes BigEndian raw of\n    Err err -> 1\n    Ok text ->\n      let le = utf16-encode-bytes LittleEndian text in\n      let be = utf16-encode-bytes BigEndian text in\n      if bytes-len le == 16 && bytes-len be == 16 then 0 else 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");
@@ -256,13 +256,13 @@ fn run_checks(checks: Vec<String>) -> String {
     let mut source = HELPERS.to_string();
     for (index, check) in checks.iter().enumerate() {
         source.push_str(&format!(
-            "\n  step{index} :: Int\n  step{index} = if ({check}) then step{} else {}\n",
+            "\n  step{index}: Int\n  step{index} = if ({check}) then step{} else {}\n",
             index + 1,
             index % 250 + 1
         ));
     }
     source.push_str(&format!(
-        "\n  step{} :: Int\n  step{} = 0\n  main :: Int\n  main = step0\n",
+        "\n  step{}: Int\n  step{} = 0\n  main: Int\n  main = step0\n",
         checks.len(),
         checks.len()
     ));
@@ -270,55 +270,54 @@ fn run_checks(checks: Vec<String>) -> String {
 }
 
 /// Shared test consumers exercise explicit words, independent wire assembly and runtime boundaries.
-const HELPERS: &str = r#"module Main where
-  import Text.Utf16
-  import Text.Binary
-  import Text.Hex
-  import Data.Machine
+const HELPERS: &str = r#"import text/utf16
+import text/binary
+import text/hex
+import data/machine
 
-  -- | Compare lists without relying on a machine-word Eq dictionary.
-  equal :: List U16 -> List U16 -> Bool
-  equal a b = case (a,b) of
-    (Nil,Nil) -> True
-    (Cons x xs, Cons y ys) -> eq-u16 x y && equal xs ys
+-- | Compare lists without relying on a machine-word Eq dictionary.
+equal: List U16 -> List U16 -> Bool
+equal a b = case (a,b) of
+  (Nil,Nil) -> True
+  (Cons x xs, Cons y ys) -> eq-u16 x y && equal xs ys
+  other -> False
+-- | Join two independent byte buffers.
+join: Bytes -> Bytes -> Bytes
+join a b = let n = bytes-len a in let out = bytes-new (n + bytes-len b) in
+  let first = bytes-copy-range out a 0 0 n in
+  let second = bytes-copy-range out b n 0 (bytes-len b) in out
+-- | Assemble the reference units using the separately tested integer wire codec.
+wire: ByteOrder -> List U16 -> Bytes
+wire order values = case values of
+  Nil -> bytes-new 0
+  Cons value rest -> join (binary-u16 order value) (wire order rest)
+-- | Observe decoded output as hex, reserving a sentinel for unexpected failures.
+decode-hex: ByteOrder -> Bytes -> String
+decode-hex order input = case utf16-decode-bytes order input of
+  Err error -> "failure"
+  Ok text -> hex-encode (string-to-bytes text)
+-- | Round-trip valid text through the explicit-order byte codec.
+roundtrip: ByteOrder -> String -> Bool
+roundtrip order text = case utf16-decode-bytes order (utf16-encode-bytes order text) of
+  Err error -> False
+  Ok decoded -> decoded == text
+-- | Cover both sides of four-byte/eight-byte SWAR boundaries and embedded NUL.
+ascii-lengths: Nat -> Bool
+ascii-lengths n = if n > 33 then True else
+  let text = string-concat (string-repeat n "a") "\u{0}z" in
+  roundtrip LittleEndian text && roundtrip BigEndian text &&
+  bytes-len (utf16-encode-bytes LittleEndian text) == (n + 2) * 2 && ascii-lengths (n + 1)
+-- | Exhaust every single code unit, including every unpaired surrogate.
+all-units: Nat -> Bool
+all-units n = if n > 65535 then True else
+  let unit = wrapping-i64-to-u16 (nat-to-i64 n) in
+  case utf16-decode [unit] of
+    Cons c Nil -> char-code c == (if 55296 <= n && n < 57344 then 65533 else n) && all-units (n + 1)
     other -> False
-  -- | Join two independent byte buffers.
-  join :: Bytes -> Bytes -> Bytes
-  join a b = let n = bytes-len a in let out = bytes-new (n + bytes-len b) in
-    let first = bytes-copy-range out a 0 0 n in
-    let second = bytes-copy-range out b n 0 (bytes-len b) in out
-  -- | Assemble the reference units using the separately tested integer wire codec.
-  wire :: ByteOrder -> List U16 -> Bytes
-  wire order values = case values of
-    Nil -> bytes-new 0
-    Cons value rest -> join (binary-u16 order value) (wire order rest)
-  -- | Observe decoded output as hex, reserving a sentinel for unexpected failures.
-  decode-hex :: ByteOrder -> Bytes -> String
-  decode-hex order input = case utf16-decode-bytes order input of
-    Err error -> "failure"
-    Ok text -> hex-encode (string-to-bytes text)
-  -- | Round-trip valid text through the explicit-order byte codec.
-  roundtrip :: ByteOrder -> String -> Bool
-  roundtrip order text = case utf16-decode-bytes order (utf16-encode-bytes order text) of
-    Err error -> False
-    Ok decoded -> decoded == text
-  -- | Cover both sides of four-byte/eight-byte SWAR boundaries and embedded NUL.
-  ascii-lengths :: Nat -> Bool
-  ascii-lengths n = if n > 33 then True else
-    let text = string-concat (string-repeat n "a") "\u{0}z" in
-    roundtrip LittleEndian text && roundtrip BigEndian text &&
-    bytes-len (utf16-encode-bytes LittleEndian text) == (n + 2) * 2 && ascii-lengths (n + 1)
-  -- | Exhaust every single code unit, including every unpaired surrogate.
-  all-units :: Nat -> Bool
-  all-units n = if n > 65535 then True else
-    let unit = wrapping-i64-to-u16 (nat-to-i64 n) in
-    case utf16-decode [unit] of
-      Cons c Nil -> char-code c == (if 55296 <= n && n < 57344 then 65533 else n) && all-units (n + 1)
-      other -> False
-  -- | Odd inputs fail before decoding, with the exact final-byte offset.
-  odd-lengths :: Nat -> Bool
-  odd-lengths n = if n > 35 then True else
-    case utf16-decode-bytes LittleEndian (bytes-new n) of
-      Err (OddUtf16ByteCount offset) -> offset + 1 == n && odd-lengths (n + 2)
-      other -> False
+-- | Odd inputs fail before decoding, with the exact final-byte offset.
+odd-lengths: Nat -> Bool
+odd-lengths n = if n > 35 then True else
+  case utf16-decode-bytes LittleEndian (bytes-new n) of
+    Err (OddUtf16ByteCount offset) -> offset + 1 == n && odd-lengths (n + 2)
+    other -> False
 "#;

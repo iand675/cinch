@@ -12,7 +12,7 @@ fn run(checks: &[String]) {
         ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
     common::cleanup(&dir);
@@ -38,25 +38,24 @@ fn asn1_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference DER vector consumers.
-module Main where
-  import Text.Asn1
-  import Text.Hex
-  -- | Parse recorded bytes.
-  input :: String -> Bytes
-  input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
-  -- | The value encodes to the reference bytes, and the reference bytes decode to a value with the same encoding.
-  valid-case :: String -> Asn1 -> Bool
-  valid-case der value =
-    hex-encode (asn1-encode value) == der && (case asn1-decode (input der) of Ok back -> hex-encode (asn1-encode back) == der; Err e -> False)
-  -- | A DER violation is rejected.
-  invalid-case :: String -> Bool
-  invalid-case der = case asn1-decode (input der) of Ok v -> False; Err e -> True
-  -- | A decoded time converts to the expected Unix seconds.
-  time-case :: String -> Int -> Bool
-  time-case der seconds = case asn1-decode (input der) of
-    Ok v -> (case asn1-time-seconds v of Some s -> s == seconds; None -> False)
-    Err e -> False
-  -- | Index of the first failing check, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import text/asn1
+import text/hex
+-- | Parse recorded bytes.
+input: String -> Bytes
+input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
+-- | The value encodes to the reference bytes, and the reference bytes decode to a value with the same encoding.
+valid-case: String -> Asn1 -> Bool
+valid-case der value =
+  hex-encode (asn1-encode value) == der && (case asn1-decode (input der) of Ok back -> hex-encode (asn1-encode back) == der; Err e -> False)
+-- | A DER violation is rejected.
+invalid-case: String -> Bool
+invalid-case der = case asn1-decode (input der) of Ok v -> False; Err e -> True
+-- | A decoded time converts to the expected Unix seconds.
+time-case: String -> Int -> Bool
+time-case der seconds = case asn1-decode (input der) of
+  Ok v -> (case asn1-time-seconds v of Some s -> s == seconds; None -> False)
+  Err e -> False
+-- | Index of the first failing check, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

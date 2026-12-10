@@ -210,35 +210,34 @@ fn run_project(name: &str, dir: &Path, main_src: &str) -> i32 {
 }
 
 /// The shared Cinch preamble: reading a fixture, comparing buffers.
-const PREAMBLE: &str = r#"module Main where
+const PREAMBLE: &str = r#"
+import data/bytes
+import data/nat
+import data/option
+import data/result
+import data/path
+import data/string
+import data/machine
+import effect/fs
+import text/zlib
 
-  import Data.Bytes
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.Path
-  import Data.String
-  import Data.Machine
-  import Effect.Fs
-  import Text.Zlib
+read-bytes: forall r. String -> [IO r] Option Bytes
+read-bytes p = case fs-read (path-from-string p) of
+  Err e -> None
+  Ok b -> Some b
 
-  read-bytes :: forall r. using (io :: Io r) => String ->{IO r} Option Bytes
-  read-bytes p = case fs-read (path-from-string p) of
-    Err e -> None
-    Ok b -> Some b
+bytes-same: Bytes -> Bytes -> Bool
+bytes-same a b = case bytes-len a == bytes-len b of
+  False -> False
+  True -> bytes-same-at a b 0
 
-  bytes-same :: Bytes -> Bytes -> Bool
-  bytes-same a b = case bytes-len a == bytes-len b of
+-- Called only once the lengths agree, so `b`'s reads share `a`'s bound.
+bytes-same-at: (bytes-len a == bytes-len b) => (a: Bytes) -> (b: Bytes) -> Nat -> Bool
+bytes-same-at a b i = case i >= bytes-len a of
+  True -> True
+  False -> case bytes-get a i == bytes-get b i of
+    True -> bytes-same-at a b (i + 1)
     False -> False
-    True -> bytes-same-at a b 0
-
-  -- Called only once the lengths agree, so `b`'s reads share `a`'s bound.
-  bytes-same-at :: using (bytes-len a == bytes-len b) => (a :: Bytes) -> (b :: Bytes) -> Nat -> Bool
-  bytes-same-at a b i = case i >= bytes-len a of
-    True -> True
-    False -> case bytes-get a i == bytes-get b i of
-      True -> bytes-same-at a b (i + 1)
-      False -> False
 "#;
 
 /// The `main` declaration that sums the checks (one bit per check, so a
@@ -253,7 +252,7 @@ fn main_body(checks: &[String]) -> String {
         }
         sum.push_str(&format!("c{i}"));
     }
-    format!("  main :: Unit ->{{IO r}} Int\n  main u = with (io = newIO ()) in\n{body}    {sum}\n")
+    format!("  main: [IO r] Int\n  main = {body}    {sum}\n")
 }
 
 // ---------------------------------------------------------------- inflate
@@ -295,9 +294,10 @@ fn failed_labels(code: i32, cases: &[Case]) -> Vec<String> {
 fn inflate_program(checks: &[(u32, String, String)]) -> String {
     let mut src = String::from(PREAMBLE);
     src.push_str(
-        "\n  -- `bit` when inflating the stream in `bin` does not yield exactly the\n\
+        "\n\
+         \x20 -- `bit` when inflating the stream in `bin` does not yield exactly the\n\
          \x20 -- bytes of `want`, 0 when it does (the bit names the failed fixture).\n\
-         \x20 check-file :: forall r. using (io :: Io r) => Int -> String -> String ->{IO r} Int\n\
+         \x20 check-file: forall r. Int -> String -> String -> [IO r] Int\n\
          \x20 check-file bit bin want = case read-bytes bin of\n\
          \x20   None -> bit\n\
          \x20   Some c -> case read-bytes want of\n\
@@ -306,7 +306,8 @@ fn inflate_program(checks: &[(u32, String, String)]) -> String {
          \x20       Err e -> bit\n\
          \x20       Ok got -> case bytes-same got w of\n\
          \x20         True -> 0\n\
-         \x20         False -> bit\n",
+         \x20         False -> bit\n\
+         ",
     );
     let body: Vec<String> = checks
         .iter()
@@ -413,7 +414,7 @@ fn inflate_decodes_real_encoder_streams() {
 const DEFLATE_CHECK: &str = r#"
   -- `bit` when `deflate`'s stream for `plain` cannot be written to `out`
   -- or does not inflate back to `plain`, 0 when both hold.
-  check-round :: forall r. using (io :: Io r) => Int -> String -> String ->{IO r} Int
+  check-round: forall r. Int -> String -> String -> [IO r] Int
   check-round bit plain out = case read-bytes plain of
     None -> bit
     Some b ->
@@ -499,7 +500,7 @@ fn deflate_streams_are_legal_and_decode_under_a_real_decoder() {
 const ERROR_CHECKS: &str = r#"
   -- `bit` when `inflate` does not refuse the stream in `p` with
   -- `BadHeader`, 0 when it does.
-  check-bad-header :: forall r. using (io :: Io r) => Int -> String ->{IO r} Int
+  check-bad-header: forall r. Int -> String -> [IO r] Int
   check-bad-header bit p = case read-bytes p of
     None -> bit
     Some b -> case inflate b of
@@ -510,7 +511,7 @@ const ERROR_CHECKS: &str = r#"
 
   -- `bit` when `inflate` does not refuse the stream in `p` with
   -- `BadChecksum`, 0 when it does.
-  check-bad-checksum :: forall r. using (io :: Io r) => Int -> String ->{IO r} Int
+  check-bad-checksum: forall r. Int -> String -> [IO r] Int
   check-bad-checksum bit p = case read-bytes p of
     None -> bit
     Some b -> case inflate b of
@@ -521,7 +522,7 @@ const ERROR_CHECKS: &str = r#"
 
   -- `bit` when `inflate` does not refuse the stream in `p` with
   -- `TruncatedStream`, 0 when it does.
-  check-truncated :: forall r. using (io :: Io r) => Int -> String ->{IO r} Int
+  check-truncated: forall r. Int -> String -> [IO r] Int
   check-truncated bit p = case read-bytes p of
     None -> bit
     Some b -> case inflate b of
@@ -532,7 +533,7 @@ const ERROR_CHECKS: &str = r#"
 
   -- `bit` when `inflate` does not refuse the stream in `p` with
   -- `InvalidCode`, 0 when it does.
-  check-invalid :: forall r. using (io :: Io r) => Int -> String ->{IO r} Int
+  check-invalid: forall r. Int -> String -> [IO r] Int
   check-invalid bit p = case read-bytes p of
     None -> bit
     Some b -> case inflate b of
@@ -620,7 +621,7 @@ fn inflate_names_every_error_path() {
 
 const CHECKSUM_CHECKS: &str = r#"
   -- `bit` when Adler-32 of the file in `p` is not `want`, 0 when it is.
-  check-adler-file :: forall r. using (io :: Io r) => Int -> String -> U32 ->{IO r} Int
+  check-adler-file: forall r. Int -> String -> U32 -> [IO r] Int
   check-adler-file bit p want = case read-bytes p of
     None -> bit
     Some b -> case adler32 b == want of
@@ -628,7 +629,7 @@ const CHECKSUM_CHECKS: &str = r#"
       False -> bit
 
   -- `bit` when CRC-32 of the file in `p` is not `want`, 0 when it is.
-  check-crc-file :: forall r. using (io :: Io r) => Int -> String -> U32 ->{IO r} Int
+  check-crc-file: forall r. Int -> String -> U32 -> [IO r] Int
   check-crc-file bit p want = case read-bytes p of
     None -> bit
     Some b -> case crc32 b == want of
@@ -636,13 +637,13 @@ const CHECKSUM_CHECKS: &str = r#"
       False -> bit
 
   -- `bit` when Adler-32 of the literal text is not `want`, 0 when it is.
-  check-adler-text :: Int -> String -> U32 -> Int
+  check-adler-text: Int -> String -> U32 -> Int
   check-adler-text bit s want = case adler32 (string-to-bytes s) == want of
     True -> 0
     False -> bit
 
   -- `bit` when CRC-32 of the literal text is not `want`, 0 when it is.
-  check-crc-text :: Int -> String -> U32 -> Int
+  check-crc-text: Int -> String -> U32 -> Int
   check-crc-text bit s want = case crc32 (string-to-bytes s) == want of
     True -> 0
     False -> bit
@@ -814,8 +815,8 @@ fn gzip_interoperates_with_oracle_in_both_directions() {
 
     let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Zlib\n  import Text.Gzip");
     let source = format!(r#"{preamble}
-  main :: Unit ->{{IO r}} Int
-  main unit = with (io = newIO ()) in case read-bytes {plain_path} of
+  main: [IO r] Int
+  main = case read-bytes {plain_path} of
     Some plain -> case read-bytes {compressed_path} of
       Some member -> case gzip-decode member of
         Ok decoded -> if not (bytes-same decoded plain) then 2
@@ -841,7 +842,7 @@ fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
     let varied = boundary_bytes();
     let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Zlib\n  import Text.Gzip");
     let helper = r#"
-  encode-file :: forall r. using (io :: Io r) => String -> String ->{IO r} Int
+  encode-file: forall r. String -> String -> [IO r] Int
   encode-file from dest = case read-bytes from of
     None -> 1
     Some bytes -> case fs-write (path-from-string dest) (gzip-encode-rle bytes) of
@@ -881,24 +882,23 @@ fn deflate_compresses_and_supports_levels_and_stored() {
     let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Flate\n  import Text.Zlib");
     let body = format!(
         r#"{preamble}
-  write-ok :: forall r. using (io :: Io r) => String -> Bytes ->{{IO r}} Bool
+  write-ok: forall r. String -> Bytes -> [IO r] Bool
   write-ok p b = case fs-write (path-from-string p) b of
     Ok _ -> True
     Err _ -> False
 
-  round-zlib :: Bytes -> Bytes -> Bool
+  round-zlib: Bytes -> Bytes -> Bool
   round-zlib plain stream = case inflate stream of
     Ok got -> bytes-same got plain
     Err _ -> False
 
-  round-raw :: Bytes -> Bytes -> Bool
+  round-raw: Bytes -> Bytes -> Bool
   round-raw plain stream = case inflate-raw-at stream 0 of
     Ok (got, used) -> bytes-same got plain && used == bytes-len stream
     Err _ -> False
 
-  main :: Unit ->{{IO r}} Int
-  main unit = with (io = newIO ()) in
-    case read-bytes {words_p} of
+  main: [IO r] Int
+  main unit = case read-bytes {words_p} of
       None -> 1
       Some words -> case read-bytes {rep_p} of
         None -> 2
@@ -1009,19 +1009,18 @@ fn gzip_compresses_and_supports_levels_and_stored() {
     let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Flate\n  import Text.Zlib\n  import Text.Gzip");
     let body = format!(
         r#"{preamble}
-  write-ok :: forall r. using (io :: Io r) => String -> Bytes ->{{IO r}} Bool
+  write-ok: forall r. String -> Bytes -> [IO r] Bool
   write-ok p b = case fs-write (path-from-string p) b of
     Ok _ -> True
     Err _ -> False
 
-  round-gz :: Bytes -> Bytes -> Bool
+  round-gz: Bytes -> Bytes -> Bool
   round-gz plain gz = case gzip-decode gz of
     Ok got -> bytes-same got plain
     Err _ -> False
 
-  main :: Unit ->{{IO r}} Int
-  main unit = with (io = newIO ()) in
-    case read-bytes {words_p} of
+  main: [IO r] Int
+  main unit = case read-bytes {words_p} of
       None -> 1
       Some words ->
         let g-def = gzip-encode words in

@@ -29,11 +29,10 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 
 #[test]
 fn symbolic_effect_labels_check_their_region_without_declaring_operations() {
-    let source = r#"module Main where
-  invoke :: forall r. (Unit ->{Observe r, Audit} Int) ->{Observe r, Audit} Int
-  invoke action = action ()
-  main :: Int
-  main = 0
+    let source = r#"invoke: forall r. ( [Observe r, Audit] Int) -> [Observe r, Audit] Int
+invoke action = action ()
+main: Int
+main = 0
 "#;
     check_sources(source, "symbolic-region.cinch").unwrap();
     for (label, source) in [
@@ -54,14 +53,13 @@ fn handled_operation_returns_through_its_clause() {
     expect_ok(
         "handle-resume",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = handle poke () + 10 with (handler Poke where
-    return x -> x * 2
-    poke u resume k -> k 5)
+main: Int
+main = handle poke () + 10 with (handler Poke
+  return x -> x * 2
+  poke u resume k -> k 5)
 "#,
         30,
     );
@@ -70,14 +68,13 @@ module Main where
     expect_ok(
         "handle-drop",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = handle poke () + 10 with (handler Poke where
-    return x -> x * 2
-    poke u resume k -> 7)
+main: Int
+main = handle poke () + 10 with (handler Poke
+  return x -> x * 2
+  poke u resume k -> 7)
 "#,
         7,
     );
@@ -85,17 +82,16 @@ module Main where
     expect_ok(
         "handle-return-only",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  twice :: Int -> Int
-  twice n = handle poke () * n with (handler Poke where
-    return x -> x
-    poke _ resume k -> k 3)
+twice: Int -> Int
+twice n = handle poke () * n with (handler Poke
+  return x -> x
+  poke _ resume k -> k 3)
 
-  main :: Int
-  main = twice 5
+main: Int
+main = twice 5
 "#,
         15,
     );
@@ -110,27 +106,25 @@ fn unhandled_operation_is_rejected_at_check_time() {
     expect_err(
         "unhandled-main",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = poke ()
+main: Int
+main = poke
 "#,
         "must be pure",
     );
     expect_err(
         "unhidden-effect",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  f :: Int -> Int
-  f x = poke ()
+f: Int -> Int
+f x = poke
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "effect rows do not match",
     );
@@ -138,17 +132,16 @@ module Main where
     expect_ok(
         "handled-through-call-tail",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  fired :: Unit ->{Poke} Int
-  fired u = poke ()
+fired: [Poke] Int
+fired = poke
 
-  main :: Int
-  main = handle fired () with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1)
+main: Int
+main = handle fired () with (handler Poke
+  return x -> x
+  poke u resume k -> k 1)
 "#,
         1,
     );
@@ -157,17 +150,16 @@ module Main where
     expect_ok(
         "handled-through-call-nontail",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  fired :: Unit ->{Poke} Int
-  fired u = poke ()
+fired: [Poke] Int
+fired = poke
 
-  main :: Int
-  main = handle fired () with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1 + 1)
+main: Int
+main = handle fired () with (handler Poke
+  return x -> x
+  poke u resume k -> k 1 + 1)
 "#,
         2,
     );
@@ -181,20 +173,20 @@ fn handler_effect_typing_shows_introduced_effects() {
     expect_err(
         "diverging-clause",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  loop :: forall a b. a ->{Diverge} b
-  loop x = loop x
+#[diverges]
+loop: forall a b. a -> b
+loop x = loop x
 
-  f :: Int -> Int
-  f n = handle poke () with (handler Poke where
-    return x -> x
-    poke u resume k -> loop u)
+f: Int -> Int
+f n = handle poke () with (handler Poke
+  return x -> x
+  poke u resume k -> loop u)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "effect rows do not match",
     );
@@ -202,17 +194,17 @@ module Main where
     expect_err(
         "diverging-clause-at-main",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  loop :: forall a b. a ->{Diverge} b
-  loop x = loop x
+#[diverges]
+loop: forall a b. a -> b
+loop x = loop x
 
-  main :: Int
-  main = handle poke () with (handler Poke where
-    return x -> x
-    poke u resume k -> loop u)
+main: Int
+main = handle poke () with (handler Poke
+  return x -> x
+  poke u resume k -> loop u)
 "#,
         "must be pure",
     );
@@ -225,14 +217,13 @@ fn one_shot_resumption_rejects_a_second_resume() {
     expect_err(
         "two-resumes",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = handle poke () with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1 + k 2)
+main: Int
+main = handle poke () with (handler Poke
+  return x -> x
+  poke u resume k -> k 1 + k 2)
 "#,
         "must be used at most once",
     );
@@ -246,20 +237,19 @@ fn resumption_not_duplicating_a_linear_capture_is_rejected() {
     expect_err(
         "resume-duplicates-linear",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  run :: Int %1 -> Int
-  run lin = handle poke () + consume lin with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1 + k 2)
+run: Int %1 -> Int
+run lin = handle poke () + consume lin with (handler Poke
+  return x -> x
+  poke u resume k -> k 1 + k 2)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "must be used exactly once",
     );
@@ -268,20 +258,19 @@ module Main where
     expect_err(
         "resume-drops-linear",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  run :: Int %1 -> Int
-  run lin = handle poke () + consume lin with (handler Poke where
-    return x -> x
-    poke u resume k -> 99)
+run: Int %1 -> Int
+run lin = handle poke () + consume lin with (handler Poke
+  return x -> x
+  poke u resume k -> 99)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "must be used exactly once",
     );
@@ -290,20 +279,19 @@ module Main where
     expect_ok(
         "resume-once-linear",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  run :: Int %1 -> Int
-  run lin = handle poke () + consume lin with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1)
+run: Int %1 -> Int
+run lin = handle poke () + consume lin with (handler Poke
+  return x -> x
+  poke u resume k -> k 1)
 
-  main :: Int
-  main = run 5
+main: Int
+main = run 5
 "#,
         6,
     );
@@ -314,20 +302,19 @@ fn a_case_resumes_exactly_once_on_every_returning_branch() {
     let alternatives = (0..32).map(|i| format!("{i} -> k {i}")).collect::<Vec<_>>().join("; ");
     let source = format!(
         r#"
-module Main where
-  effect Pick where
-    pick :: Int ->{{Pick}} Int
+effect Pick
+  pick: Int -> [Pick] Int
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  run :: Int %1 -> Int
-  run lin = handle pick 99 + consume lin with (handler Pick where
-    return x -> x
-    pick u resume k -> case u of {{ {alternatives}; _ -> k 1 }})
+run: Int %1 -> Int
+run lin = handle pick 99 + consume lin with (handler Pick
+  return x -> x
+  pick u resume k -> case u of {{ {alternatives}; _ -> k 1 }})
 
-  main :: Int
-  main = run 5
+main: Int
+main = run 5
 "#
     );
     expect_ok("resume-case", &source, 6);
@@ -341,12 +328,11 @@ fn with_supplies_a_capability() {
     expect_ok(
         "with-supply",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = with (io = newIO ()) in act ()
+main: Int
+main = act ()
 "#,
         7,
     );
@@ -354,15 +340,14 @@ module Main where
     expect_ok(
         "with-supply-forward",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  forward :: forall r. using (io :: Io r) => Unit -> Int
-  forward u = with (io = io) in act ()
+forward: forall r. Unit -> Int
+forward u = with (io = io) in act ()
 
-  main :: Int
-  main = with (io = newIO ()) in forward ()
+main: Int
+main = forward ()
 "#,
         7,
     );
@@ -373,12 +358,11 @@ fn with_rejects_a_wrong_type_supply() {
     expect_err(
         "with-int-supply",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = with (io = 3) in act ()
+main: Int
+main = with (io = 3) in act ()
 "#,
         "must have type `Io r`",
     );
@@ -389,36 +373,33 @@ fn explicit_capability_supplies_apply_at_the_call() {
     expect_ok(
         "explicit-supply",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = act @{io = newIO ()} ()
+main: Int
+main = act @{io = newIO ()} ()
 "#,
         7,
     );
     expect_err(
         "explicit-supply-unknown-name",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = act @{cap = newIO ()} ()
+main: Int
+main = act @{cap = newIO ()} ()
 "#,
         "has no capability parameter",
     );
     expect_err(
         "explicit-supply-wrong-type",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = act @{io = True} ()
+main: Int
+main = act @{io = True} ()
 "#,
         "got Io",
     );
@@ -430,12 +411,11 @@ fn capability_scoping_is_lexical() {
     expect_ok(
         "with-shadows",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = with (io = newIO ()) in with (io = newIO ()) in act ()
+main: Int
+main = act ()
 "#,
         7,
     );
@@ -443,12 +423,11 @@ module Main where
     expect_err(
         "no-capability",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  main :: Int
-  main = act ()
+main: Int
+main = act ()
 "#,
         "capability in scope",
     );
@@ -456,15 +435,14 @@ module Main where
     expect_err(
         "capability-out-of-scope",
         r#"
-module Main where
-  act :: forall r. using (io :: Io r) => Unit -> Int
-  act u = 7
+act: forall r. Unit -> Int
+act u = 7
 
-  plus :: Int -> Int -> Int
-  plus x y = x + y
+plus: Int -> Int -> Int
+plus x y = x + y
 
-  main :: Int
-  main = plus (with (io = newIO ()) in act ()) (act @{io = io} ())
+main: Int
+main = plus (act ()) (act @{io = io} ())
 "#,
         "unknown name io",
     );
@@ -477,12 +455,11 @@ fn do_blocks_sequence_through_the_direct_provider() {
     expect_ok(
         "do-direct",
         r#"
-module Main where
-  main :: Int
-  main = do
-    x <- 3
-    y <- 4
-    pure (x + y)
+main: Int
+main = do
+  x <- 3
+  y <- 4
+  pure (x + y)
 "#,
         7,
     );
@@ -491,26 +468,24 @@ module Main where
     expect_ok(
         "do-let",
         r#"
-module Main where
-  main :: Int
-  main = do
-    let x = 3
-    y <- pure x
-    pure y
+main: Int
+main = do
+  let x = 3
+  y <- pure x
+  pure y
 "#,
         3,
     );
     expect_err(
         "do-let-impure",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = do
-    let x = poke ()
-    pure x
+main: Int
+main = do
+  let x = poke
+  pure x
 "#,
         "must be pure",
     );
@@ -519,11 +494,10 @@ module Main where
     expect_err(
         "do-refutable",
         r#"
-module Main where
-  main :: Int
-  main = do
-    Some x <- pure 3
-    pure x
+main: Int
+main = do
+  Some x <- pure 3
+  pure x
 "#,
         "failure operation",
     );
@@ -538,13 +512,12 @@ fn do_let_binds_a_whole_local_block_group() {
     expect_ok(
         "do-let-group",
         r#"
-module Main where
-  main :: Int
-  main = do
-    let x = 3
-        y = x + 4
-    z <- pure y
-    pure z
+main: Int
+main = do
+  let x = 3
+      y = x + 4
+  z <- pure y
+  pure z
 "#,
         7,
     );
@@ -553,11 +526,10 @@ module Main where
     expect_ok(
         "do-let-group-grammar",
         r#"
-module Main where
-  main :: Int
-  main = do
-    let { inc :: Int -> Int; inc n = n + 1; v = inc 40 }
-    pure v
+main: Int
+main = do
+  let { inc: Int -> Int; inc n = n + 1; v = inc 40 }
+  pure v
 "#,
         41,
     );
@@ -566,12 +538,11 @@ module Main where
     expect_ok(
         "do-let-group-memo",
         r#"
-module Main where
-  main :: Int
-  main = do
-    let ~ y = 40
-    z <- pure (copyOut (demand y) + 1)
-    pure z
+main: Int
+main = do
+  let ~ y = 40
+  z <- pure (copyOut (demand y) + 1)
+  pure z
 "#,
         41,
     );
@@ -580,12 +551,11 @@ module Main where
     expect_err(
         "do-let-group-duplicate",
         r#"
-module Main where
-  main :: Int
-  main = do
-    let x = 1
-        x = 2
-    pure x
+main: Int
+main = do
+  let x = 1
+      x = 2
+  pure x
 "#,
         "duplicate binding `x` in the `let` group",
     );
@@ -594,15 +564,14 @@ module Main where
     expect_err(
         "do-let-group-impure",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = do
-    let a = 1
-        b = poke ()
-    pure b
+main: Int
+main = do
+  let a = 1
+      b = poke
+  pure b
 "#,
         "must be pure",
     );
@@ -612,40 +581,38 @@ module Main where
     expect_ok(
         "do-let-group-handled-tail",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  handled :: Int -> Int
-  handled n = handle (do
-      let f x = x + 1
-      y <- poke ()
-      pure (f (n + y))) with (handler Poke where
-    return x -> x
-    poke u resume k -> k 4)
+handled: Int -> Int
+handled n = handle (do
+    let f x = x + 1
+    y <- poke
+    pure (f (n + y))) with (handler Poke
+  return x -> x
+  poke u resume k -> k 4)
 
-  main :: Int
-  main = handled 1
+main: Int
+main = handled 1
 "#,
         6,
     );
     expect_ok(
         "do-let-group-handled",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  handled :: Int -> Int
-  handled n = handle (do
-      let f x = x + 1
-      y <- poke ()
-      pure (f (n + y))) with (handler Poke where
-    return x -> x
-    poke u resume k -> k 4 + 1)
+handled: Int -> Int
+handled n = handle (do
+    let f x = x + 1
+    y <- poke
+    pure (f (n + y))) with (handler Poke
+  return x -> x
+  poke u resume k -> k 4 + 1)
 
-  main :: Int
-  main = handled 1
+main: Int
+main = handled 1
 "#,
         7,
     );
@@ -656,17 +623,16 @@ fn do_blocks_short_circuit_through_the_result_provider() {
     expect_ok(
         "do-result",
         r#"
-module Main where
-  step :: forall e. using (seq :: ResultSequencing e) => Result e Int -> Result e Int
-  step r = do
-    x <- r
-    pure (x + 1)
+step: forall e. (seq: ResultSequencing e) => Result e Int -> Result e Int
+step r = do
+  x <- r
+  pure (x + 1)
 
-  main :: Int
-  main = case (step (Ok 41), step (Err 3)) of
-    (Ok n, Err m) -> n + m
-    (Ok n, Ok m) -> n + m
-    _ -> 0
+main: Int
+main = case (step (Ok 41), step (Err 3)) of
+  (Ok n, Err m) -> n + m
+  (Ok n, Ok m) -> n + m
+  _ -> 0
 "#,
         45,
     );
@@ -675,14 +641,13 @@ module Main where
     expect_err(
         "do-two-providers",
         r#"
-module Main where
-  step :: forall e. using (seq :: ResultSequencing e, other :: OptionSequencing) => Result e Int -> Result e Int
-  step r = do
-    x <- r
-    pure x
+step: forall e. (seq: ResultSequencing e, other: OptionSequencing) => Result e Int -> Result e Int
+step r = do
+  x <- r
+  pure x
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "two active sequencing providers",
     );
@@ -693,17 +658,16 @@ fn do_blocks_short_circuit_through_the_option_provider() {
     expect_ok(
         "do-option",
         r#"
-module Main where
-  step :: using (seq :: OptionSequencing) => Option Int -> Option Int
-  step o = do
-    x <- o
-    pure (x + 1)
+step: (seq: OptionSequencing) => Option Int -> Option Int
+step o = do
+  x <- o
+  pure (x + 1)
 
-  main :: Int
-  main = case (step (Some 4), step None) of
-    (Some n, None) -> n
-    (Some n, Some m) -> n + m
-    _ -> 0
+main: Int
+main = case (step (Some 4), step None) of
+  (Some n, None) -> n
+  (Some n, Some m) -> n + m
+  _ -> 0
 "#,
         5,
     );
@@ -716,14 +680,13 @@ fn do_keeps_effect_honesty() {
     expect_err(
         "do-hides-nothing",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = do
-    x <- poke ()
-    pure x
+main: Int
+main = do
+  x <- poke
+  pure x
 "#,
         "must be pure",
     );
@@ -731,17 +694,16 @@ module Main where
     expect_err(
         "do-effect-row",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  f :: Int -> Int
-  f n = do
-    x <- poke ()
-    pure x
+f: Int -> Int
+f n = do
+  x <- poke
+  pure x
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "effect rows do not match",
     );
@@ -750,19 +712,18 @@ module Main where
     expect_ok(
         "do-effect-row-ok",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  handled :: Int -> Int
-  handled n = handle (do
-      x <- poke ()
-      pure (x + n)) with (handler Poke where
-    return x -> x
-    poke u resume k -> k 4)
+handled: Int -> Int
+handled n = handle (do
+    x <- poke
+    pure (x + n)) with (handler Poke
+  return x -> x
+  poke u resume k -> k 4)
 
-  main :: Int
-  main = handled 1
+main: Int
+main = handled 1
 "#,
         5,
     );
@@ -770,17 +731,16 @@ module Main where
     expect_ok(
         "do-effect-row-declared",
         r#"
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  run :: Int ->{Poke} Int
-  run n = do
-    x <- poke ()
-    pure (x + n)
+run: Int -> [Poke] Int
+run n = do
+  x <- poke
+  pure (x + n)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         0,
     );
@@ -795,7 +755,7 @@ fn duplicate_handler_operation_clauses_are_rejected() {
         "handle poke () with (handler Poke where\n    return x -> x\n    poke u resume k -> k 1\n    poke u resume k -> ())",
         "let h = (handler Poke where\n    return x -> x\n    poke u resume k -> k 1\n    poke u resume k -> ()) in handle poke () with h",
     ] {
-        let source = format!("module Main where\n  effect Poke where\n    poke :: Unit ->{{Poke}} Int\n  main :: Int\n  main = {handled}\n");
+        let source = format!("effect Poke\n  poke: [Poke] Int\nmain: Int\nmain = {handled}\n");
         expect_err("duplicate operation clause", &source, "duplicate handler clause for operation poke");
     }
 }
@@ -805,39 +765,36 @@ fn handler_operation_type_parameters_are_universal_and_scoped() {
     expect_err(
         "handler cannot specialize polymorphic result",
         r#"
-module Main where
-  effect Magic where
-    magic :: forall a. Unit ->{Magic} a
-  main :: Int
-  main = handle (if magic () then 1 else 2) with (handler Magic where
-    return x -> x
-    magic ignored resume k -> k (123 :: Int))
+effect Magic
+  magic: forall a. [Magic] a
+main: Int
+main = handle (if magic () then 1 else 2) with (handler Magic
+  return x -> x
+  magic ignored resume k -> k (123: Int))
 "#,
         "type mismatch",
     );
     expect_err(
         "handler-local type cannot escape through the answer",
         r#"
-module Main where
-  effect Echo where
-    echo :: forall a. a ->{Echo} a
-  main :: Int
-  main = handle echo () with (handler Echo where
-    return x -> x
-    echo value resume k -> value)
+effect Echo
+  echo: forall a. a -> [Echo] a
+main: Int
+main = handle echo () with (handler Echo
+  return x -> x
+  echo value resume k -> value)
 "#,
         "operation-local type parameter escapes",
     );
     expect_ok(
         "polymorphic failure may abort at either result type",
         r#"
-module Main where
-  effect Fail where
-    fail :: forall a. Unit ->{Fail} a
-  main :: Int
-  main = handle (if fail () then 1 else 2) with (handler Fail where
-    return x -> x
-    fail ignored resume k -> 7)
+effect Fail
+  fail: forall a. [Fail] a
+main: Int
+main = handle (if fail () then 1 else 2) with (handler Fail
+  return x -> x
+  fail ignored resume k -> 7)
 "#,
         7,
     );
@@ -851,7 +808,7 @@ fn row_parameter_annotations_and_names_preserve_their_kind() {
         "forall (e :: Row). (Unit ->{|e} Unit) ->{|e} Unit",
         "forall (unused :: Row). Unit -> Unit",
     ] {
-        let source = format!("module Main where\n  callback :: {scheme}\n  callback f = {}\n  main :: Int\n  main = 0\n", if scheme.contains("unused") { "f" } else { "f ()" });
+        let source = format!("callback: {scheme}\ncallback f = {}\nmain: Int\nmain = 0\n", if scheme.contains("unused") { "f" } else { "f ()" });
         check_sources(&source, "row-kind.cinch").unwrap_or_else(|e| panic!("{scheme}: {e}"));
     }
     for scheme in [
@@ -862,7 +819,7 @@ fn row_parameter_annotations_and_names_preserve_their_kind() {
         "forall (e :: Row). e -> e",
         "forall e. Io e -> (Unit ->{|e} Unit) ->{|e} Unit",
     ] {
-        let source = format!("module Main where\n  callback :: {scheme}\n  callback = callback\n  main :: Int\n  main = 0\n");
+        let source = format!("callback: {scheme}\ncallback = callback\nmain: Int\nmain = 0\n");
         let error=check_sources(&source,"row-kind.cinch").expect_err(scheme).to_string();
         let expected = "incompatible kind or non-row use";
         assert!(error.contains(expected), "{scheme}: {error}");
@@ -871,58 +828,52 @@ fn row_parameter_annotations_and_names_preserve_their_kind() {
 
 #[test]
 fn operation_values_are_pure_and_preserve_handler_boundaries() {
-    expect_ok("operation value passed without performing its effect", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  ignore :: forall e. (Unit ->{|e} Int) -> Int
-  ignore f = 43
-  main :: Int
-  main = ignore poke
+    expect_ok("operation value passed without performing its effect", r#"effect Poke
+  poke: [Poke] Int
+ignore: forall e. ( [..e] Int) -> Int
+ignore f = 43
+main: Int
+main = ignore poke
 "#, 43);
-    expect_ok("operation alias construction before a handler stays pure", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  main :: Int
-  main = let operation = poke in handle poke () with (handler Poke where
-    return x -> x
-    poke unit resume k -> k 44)
+    expect_ok("operation alias construction before a handler stays pure", r#"effect Poke
+  poke: [Poke] Int
+main: Int
+main = let operation = poke in handle poke () with (handler Poke
+  return x -> x
+  poke unit resume k -> k 44)
 "#, 44);
     // Tail-resumptive handlers dispatch operation values across calls via
     // evidence passing; non-tail handlers still enforce the local boundary.
-    expect_ok("first class call dispatches under tail-resumptive evidence handler", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  apply :: forall e. (Unit ->{|e} Int) ->{|e} Int
-  apply f = f ()
-  main :: Int
-  main = handle apply poke with (handler Poke where
-    return x -> x
-    poke unit resume k -> k 43)
+    expect_ok("first class call dispatches under tail-resumptive evidence handler", r#"effect Poke
+  poke: [Poke] Int
+apply: forall e. ( [..e] Int) -> [..e] Int
+apply f = f ()
+main: Int
+main = handle apply poke with (handler Poke
+  return x -> x
+  poke unit resume k -> k 43)
 "#, 43);
-    expect_ok("operation alias call dispatches under tail-resumptive evidence handler", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  main :: Int
-  main = let operation = poke in handle operation () with (handler Poke where
-    return x -> x
-    poke unit resume k -> k 44)
+    expect_ok("operation alias call dispatches under tail-resumptive evidence handler", r#"effect Poke
+  poke: [Poke] Int
+main: Int
+main = let operation = poke in handle operation () with (handler Poke
+  return x -> x
+  poke unit resume k -> k 44)
 "#, 44);
-    expect_ok("first class call under non-tail handler dispatches via evidence passing", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  apply :: forall e. (Unit ->{|e} Int) ->{|e} Int
-  apply f = f ()
-  main :: Int
-  main = handle apply poke with (handler Poke where
-    return x -> x
-    poke unit resume k -> k 43 + 1)
+    expect_ok("first class call under non-tail handler dispatches via evidence passing", r#"effect Poke
+  poke: [Poke] Int
+apply: forall e. ( [..e] Int) -> [..e] Int
+apply f = f ()
+main: Int
+main = handle apply poke with (handler Poke
+  return x -> x
+  poke unit resume k -> k 43 + 1)
 "#, 44);
-    expect_err("operation value cannot erase effect", r#"module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
-  apply :: (Unit -> Int) -> Int
-  apply f = f ()
-  main :: Int
-  main = apply poke
+    expect_err("operation value cannot erase effect", r#"effect Poke
+  poke: [Poke] Int
+apply: (Unit -> Int) -> Int
+apply f = f ()
+main: Int
+main = apply poke
 "#, "effect");
 }

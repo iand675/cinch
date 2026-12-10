@@ -8,74 +8,73 @@ mod common;
 const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
 const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
 
-const MAIN: &str = r#"module Main where
-  import Cinch.Ast
-  import Cinch.Report
-  import Text.Lex (Span, span-start, span-end, span-line, span-col)
+const MAIN: &str = r#"import cinch/ast
+import cinch/report
+import text/lex (Span, span-start, span-end, span-line, span-col)
 
-  sp :: Span
-  sp = Span 0 4 1 1
+sp: Span
+sp = Span 0 4 1 1
 
-  wide :: Span
-  wide = span-join sp (Span 9 10 3 4)
+wide: Span
+wide = span-join sp (Span 9 10 3 4)
 
-  report-text :: String
-  report-text = render-diagnostic (Diagnostic "bootstrap.contract" (span-here sp) "example")
+report-text: String
+report-text = render-diagnostic (Diagnostic "bootstrap.contract" (span-here sp) "example")
 
-  -- if 1 == 2 then 0 else 1, as a clause whose body is an if.
-  clause :: (List Pat, Expr)
-  clause = (Nil, EIf sp (EBin sp "==" (ELitInt sp "1") (ELitInt sp "2")) (ELitInt sp "0") (ELitInt sp "1"))
+-- if 1 == 2 then 0 else 1, as a clause whose body is an if.
+clause: (List Pat, Expr)
+clause = (Nil, EIf sp (EBin sp "==" (ELitInt sp "1") (ELitInt sp "2")) (ELitInt sp "0") (ELitInt sp "1"))
 
-  -- one module, one function declaration.
-  decls :: Decl
-  decls = decl-spine sp (Cons (DFun sp "main" (Cons clause Nil)) Nil)
+-- one module, one function declaration.
+decls: Decl
+decls = decl-spine sp (Cons (DFun sp "main" (Cons clause Nil)) Nil)
 
-  ast :: Program
-  ast = Program sp (Cons (Module sp "Main" decls) Nil)
+ast: Program
+ast = Program sp (Cons (Module sp "Main" decls) Nil)
 
-  -- a constructor application whose argument spine holds two literals.
-  ctor-args :: Expr
-  ctor-args = ECon sp "Wrap" (expr-spine sp (Cons (ELitInt sp "7") (Cons (ELitInt sp "8") Nil)))
+-- a constructor application whose argument spine holds two literals.
+ctor-args: Expr
+ctor-args = ECon sp "Wrap" (expr-spine sp (Cons (ELitInt sp "7") (Cons (ELitInt sp "8") Nil)))
 
-  -- How a consumer reaches a spine: match the constructor, then walk its
-  -- spine field (an `exprs-of` on the constructor itself is not a spine and
-  -- yields the empty list, which is the documented malformed-spine answer).
-  ctor-arg-exprs :: Expr -> List Expr
-  ctor-arg-exprs e = case e of
-    ECon s n args -> exprs-of args
-    other -> Nil
+-- How a consumer reaches a spine: match the constructor, then walk its
+-- spine field (an `exprs-of` on the constructor itself is not a spine and
+-- yields the empty list, which is the documented malformed-spine answer).
+ctor-arg-exprs: Expr -> List Expr
+ctor-arg-exprs e = case e of
+  ECon s n args -> exprs-of args
+  other -> Nil
 
-  program-name :: Program -> String
-  program-name p = modules-name p.modules
+program-name: Program -> String
+program-name p = modules-name p.modules
 
-  modules-name :: List Module -> String
-  modules-name ms = case ms of
-    Nil -> "none"
-    Cons m rest -> m.name
+modules-name: List Module -> String
+modules-name ms = case ms of
+  Nil -> "none"
+  Cons m rest -> m.name
 
-  main :: Int
-  main = if program-unmodeled-count ast == 0 then step1 else 1
+main: Int
+main = if program-unmodeled-count ast == 0 then step1 else 1
 
-  step1 :: Int
-  step1 = if string-compare (program-name ast) "Main" == 0 then step2 else 2
+step1: Int
+step1 = if string-compare (program-name ast) "Main" == 0 then step2 else 2
 
-  step2 :: Int
-  step2 = if list-length (module-decls (case ast.modules of Cons m rest -> m; Nil -> Module sp "x" (DDeclsEnd sp))) == 1 then step3 else 3
+step2: Int
+step2 = if list-length (module-decls (case ast.modules of Cons m rest -> m; Nil -> Module sp "x" (DDeclsEnd sp))) == 1 then step3 else 3
 
-  step3 :: Int
-  step3 = if list-length (ctor-arg-exprs ctor-args) == 2 then step4 else 4
+step3: Int
+step3 = if list-length (ctor-arg-exprs ctor-args) == 2 then step4 else 4
 
-  step4 :: Int
-  step4 = if span-start wide == 0 then step5 else 5
+step4: Int
+step4 = if span-start wide == 0 then step5 else 5
 
-  step5 :: Int
-  step5 = if span-end wide == 10 then step6 else 6
+step5: Int
+step5 = if span-end wide == 10 then step6 else 6
 
-  step6 :: Int
-  step6 = if span-line wide == 1 then step7 else 7
+step6: Int
+step6 = if span-line wide == 1 then step7 else 7
 
-  step7 :: Int
-  step7 = if string-compare report-text "bootstrap.contract:1:1: example" == 0 then 0 else 8
+step7: Int
+step7 = if string-compare report-text "bootstrap.contract:1:1: example" == 0 then 0 else 8
 "#;
 
 #[test]

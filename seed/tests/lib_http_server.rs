@@ -349,7 +349,7 @@ fn http_server_matches_go_reference_vectors() {
     assert!(rows.len() < 200, "exit code names failing row; got {}", rows.len());
 
     let main = format!(
-        "{VECTOR_HELPERS}\n  -- | Run all reference vector checks.\n  main :: Unit ->{{IO r}} Int\n  main u = with (io = newIO ()) in first-fail [{}] 0\n",
+        "{VECTOR_HELPERS}\n  -- | Run all reference vector checks.\n  main: [IO r] Int\n  main = first-fail [{}] 0\n",
         rows.join(",\n    ")
     );
 
@@ -438,59 +438,57 @@ fn http_server_live_loopback_tcp_roundtrip() {
 
     let main = format!(
         r#"-- | Live loopback HTTP/1.1 server tests over Effect.Net.
-module Main where
-  import Data.Bytes
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http.Server
-  import Effect.HttpTest
-  import Text.Http
+import data/bytes
+import data/option
+import data/result
+import data/string
+import effect/http/server
+import effect/http-test
+import text/http
 
-  -- | Build the test ServeMux handler.
-  build-handler :: forall r. using (io :: Io r) => Unit -> HttpHandler r
-  build-handler u =
-    let m0 = mux-empty in
-    let h-get-item = http-handler-pure (\req ->
-      let id = case req-path-value req "id" of Some v -> v; None -> "" in
-      let lang = case req-query-param req "lang" of Some v -> v; None -> "" in
-      http-response-text status-ok (string-concat-all ["item=", id, "&lang=", lang])) in
-    let h-del-item = http-handler-pure (\req -> http-response-text status-no-content "") in
-    let h-echo = http-handler-pure (\req ->
-      let body-txt = case string-from-bytes (req-body req) of Some s -> s; None -> "" in
-      http-response-text status-ok (string-concat "echo:" body-txt)) in
-    let h-docs = http-handler-pure (\req -> http-response-text status-ok "docs-root") in
-    case mux-handle "GET /items/{{id}}" h-get-item m0 of
+-- | Build the test ServeMux handler.
+build-handler: forall r. Unit -> HttpHandler r
+build-handler u =
+  let m0 = mux-empty in
+  let h-get-item = http-handler-pure (\req ->
+    let id = case req-path-value req "id" of Some v -> v; None -> "" in
+    let lang = case req-query-param req "lang" of Some v -> v; None -> "" in
+    http-response-text status-ok (string-concat-all ["item=", id, "&lang=", lang])) in
+  let h-del-item = http-handler-pure (\req -> http-response-text status-no-content "") in
+  let h-echo = http-handler-pure (\req ->
+    let body-txt = case string-from-bytes (req-body req) of Some s -> s; None -> "" in
+    http-response-text status-ok (string-concat "echo:" body-txt)) in
+  let h-docs = http-handler-pure (\req -> http-response-text status-ok "docs-root") in
+  case mux-handle "GET /items/{{id}}" h-get-item m0 of
+    Err _ -> http-not-found-handler
+    Ok m1 -> case mux-handle "DELETE /items/{{id}}" h-del-item m1 of
       Err _ -> http-not-found-handler
-      Ok m1 -> case mux-handle "DELETE /items/{{id}}" h-del-item m1 of
+      Ok m2 -> case mux-handle "POST /echo" h-echo m2 of
         Err _ -> http-not-found-handler
-        Ok m2 -> case mux-handle "POST /echo" h-echo m2 of
+        Ok m3 -> case mux-handle "GET /docs/" h-docs m3 of
           Err _ -> http-not-found-handler
-          Ok m3 -> case mux-handle "GET /docs/" h-docs m3 of
-            Err _ -> http-not-found-handler
-            Ok m4 -> http-mux-handler m4
+          Ok m4 -> http-mux-handler m4
 
-  -- | Run all three loopback server sessions.
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-    let h = build-handler () in
-    let c1 = (case httptest-serve-loopback "127.0.0.1" {port1} h of
-      Ok n -> if n == 5 then 0 else 10
-      Err _ -> 11) in
-    let small-cfg = http-server-config-with-limits 4096 16 http-server-config-default in
-    let c2 = (case httptest-serve-loopback-with small-cfg "127.0.0.1" {port2} h of
-      Err (ServerProtoError (HttpProtoTooLarge _)) -> 0
-      _ -> 20) in
-    let c3 = (case httptest-serve-loopback "127.0.0.1" {port3} h of
-      Err (ServerProtoError (HttpProtoBadRequestLine _)) -> 0
-      _ -> 30) in
-    let r-wire = httptest-serve-wire h (httptest-new-request "GET" "/items/7?lang=ok" (bytes-new 0)) in
-    let c4 = (case r-wire of
-      Ok resp ->
-        let txt = case string-from-bytes (resp-body resp) of Some s -> s; None -> "" in
-        if resp-status resp == 200 && txt == "item=7&lang=ok" then 0 else 40
-      Err _ -> 41) in
-    if c1 + c2 + c3 + c4 == 0 then 200 else c1 + c2 + c3 + c4
+-- | Run all three loopback server sessions.
+main: [IO r] Int
+main = let h = build-handler () in
+  let c1 = (case httptest-serve-loopback "127.0.0.1" {port1} h of
+    Ok n -> if n == 5 then 0 else 10
+    Err _ -> 11) in
+  let small-cfg = http-server-config-with-limits 4096 16 http-server-config-default in
+  let c2 = (case httptest-serve-loopback-with small-cfg "127.0.0.1" {port2} h of
+    Err (ServerProtoError (HttpProtoTooLarge _)) -> 0
+    _ -> 20) in
+  let c3 = (case httptest-serve-loopback "127.0.0.1" {port3} h of
+    Err (ServerProtoError (HttpProtoBadRequestLine _)) -> 0
+    _ -> 30) in
+  let r-wire = httptest-serve-wire h (httptest-new-request "GET" "/items/7?lang=ok" (bytes-new 0)) in
+  let c4 = (case r-wire of
+    Ok resp ->
+      let txt = case string-from-bytes (resp-body resp) of Some s -> s; None -> "" in
+      if resp-status resp == 200 && txt == "item=7&lang=ok" then 0 else 40
+    Err _ -> 41) in
+  if c1 + c2 + c3 + c4 == 0 then 200 else c1 + c2 + c3 + c4
 "#
     );
 
@@ -669,71 +667,71 @@ fn http_client_cookie_jar_and_redirects_loopback() {
 
     let main = format!(
         r#"-- | CookieJar + Redirect client test and live Cinch-to-Cinch loopback roundtrip.
-module Main where
-  import Data.Bytes
-  import Data.CookieJar
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Concurrent
-  import Effect.Http.Server
-  import Effect.HttpTest
-  import Text.Http
+import data/bytes
+import data/cookie-jar
+import data/option
+import data/result
+import data/string
+import effect/concurrent
+import effect/http/server
+import effect/http-test
+import text/http
 
-  -- | Decode bytes to UTF-8 text.
-  text :: Bytes -> String
-  text b = case string-from-bytes b of Some s -> s; None -> ""
+-- | Decode bytes to UTF-8 text.
+text: Bytes -> String
+text b = case string-from-bytes b of Some s -> s; None -> ""
 
-  -- | Verify CookieJar persistence across redirects and subsequent requests, plus redirect limit.
-  check-cookie-client :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int
-  check-cookie-client u =
-    let jar0 = cookie-jar-new None in
-    let c0 = http-client-with-time 1700000000 (http-client-with-jar jar0 http-client-default) in
-    case http-client-get c0 "http://127.0.0.1:{port}/login" of
-      Err _ -> 1
-      Ok (r1, c1) ->
-        if not (resp-status r1 == 200 && text (resp-body r1) == "me:sid=abc789") then 2
-        else case http-client-post c1 "http://127.0.0.1:{port}/update" "text/plain" (string-to-bytes "payload") of
-          Err _ -> 3
-          Ok (r2, c2) ->
-            if not (resp-status r2 == 200 && text (resp-body r2) == "done:sid=abc789; updated=yes") then 4
+-- | Verify CookieJar persistence across redirects and subsequent requests, plus redirect limit.
+check-cookie-client: forall r. [IO r] Int
+check-cookie-client =
+  let jar0 = cookie-jar-new None in
+  let c0 = http-client-with-time 1700000000 (http-client-with-jar jar0 http-client-default) in
+  case http-client-get c0 "http://127.0.0.1:{port}/login" of
+    Err _ -> 1
+    Ok (r1, c1) ->
+      if not (resp-status r1 == 200 && text (resp-body r1) == "me:sid=abc789") then 2
+      else case http-client-post c1 "http://127.0.0.1:{port}/update" "text/plain" (string-to-bytes "payload") of
+        Err _ -> 3
+        Ok (r2, c2) ->
+          if not (resp-status r2 == 200 && text (resp-body r2) == "done:sid=abc789; updated=yes") then 4
+          else
+            let jar-ok = (case http-client-jar c2 of
+              Some j -> jar-size j == 2
+              None -> False) in
+            if not jar-ok then 5
             else
-              let jar-ok = (case http-client-jar c2 of
-                Some j -> jar-size j == 2
-                None -> False) in
-              if not jar-ok then 5
-              else
-                let c3 = http-client-with-max-redirects 2 c2 in
-                case http-client-get c3 "http://127.0.0.1:{port}/loop" of
-                  Err (ClientTooManyRedirects 2) -> 0
-                  _ -> 6
+              let c3 = http-client-with-max-redirects 2 c2 in
+              case http-client-get c3 "http://127.0.0.1:{port}/loop" of
+                Err (ClientTooManyRedirects 2) -> 0
+                _ -> 6
 
-  -- | Live Cinch server and Cinch client talking over OS loopback TCP sockets concurrently.
-  check-cinch-to-cinch :: forall r. using (io :: Io r) => Unit ->{{Async r, IO r, Cancel r, Diverge}} Int
-  check-cinch-to-cinch u =
-    let res = withScope (\sc -> do
-      s-task <- spawn sc (\() ->
-        let h = http-handler-pure (\req ->
-          let q = case req-query-param req "who" of Some v -> v; None -> "" in
-          http-response-text status-ok (string-concat "hello-loopback:" q)) in
-        case httptest-serve-loopback "127.0.0.1" {srv_port} h of
-          Ok 1 -> Ok 1
-          _ -> Err 10)
-      c-task <- spawn sc (\() -> case http-client-get http-client-default "http://127.0.0.1:{cli_port}/hi?who=cinch" of
-        Ok (resp, _) -> if resp-status resp == 200 && text (resp-body resp) == "hello-loopback:cinch" then Ok 1 else Err 11
-        Err _ -> Err 12)
-      joinAllOrCancel sc s-task c-task) in
-    case res of
-      Ok (1, 1) -> 0
-      Err code -> code
-      _ -> 13
+-- | Live Cinch server and Cinch client talking over OS loopback TCP sockets concurrently.
+#[diverges]
+check-cinch-to-cinch: forall r. [Async r, IO r, Cancel r] Int
+check-cinch-to-cinch =
+  let res = withScope (\sc -> do
+    s-task <- spawn sc (\() ->
+      let h = http-handler-pure (\req ->
+        let q = case req-query-param req "who" of Some v -> v; None -> "" in
+        http-response-text status-ok (string-concat "hello-loopback:" q)) in
+      case httptest-serve-loopback "127.0.0.1" {srv_port} h of
+        Ok 1 -> Ok 1
+        _ -> Err 10)
+    c-task <- spawn sc (\() -> case http-client-get http-client-default "http://127.0.0.1:{cli_port}/hi?who=cinch" of
+      Ok (resp, _) -> if resp-status resp == 200 && text (resp-body resp) == "hello-loopback:cinch" then Ok 1 else Err 11
+      Err _ -> Err 12)
+    joinAllOrCancel sc s-task c-task) in
+  case res of
+    Ok (1, 1) -> 0
+    Err code -> code
+    _ -> 13
 
-  -- | Run both integration checks.
-  main :: Unit ->{{Async r, IO r, Cancel r, Diverge}} Int
-  main u = with (io = newIO ()) in
-    let a = check-cookie-client () in
-    let b = check-cinch-to-cinch () in
-    if a + b == 0 then 200 else a + b
+-- | Run both integration checks.
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = let a = check-cookie-client in
+  let b = check-cinch-to-cinch in
+  if a + b == 0 then 200 else a + b
 "#
     );
 
@@ -748,87 +746,85 @@ module Main where
 #[test]
 fn http_test_recorders_cookies_and_pipelining() {
     let main = r#"-- | In-memory Effect.HttpTest helpers, pipelining, and HTTP cookie helpers.
-module Main where
-  import Data.Bytes
-  import Data.List
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http.Server
-  import Effect.HttpTest
-  import Text.Cookie
-  import Text.Http
+import data/bytes
+import data/list
+import data/option
+import data/result
+import data/string
+import effect/http/server
+import effect/http-test
+import text/cookie
+import text/http
 
-  -- | Decode bytes to UTF-8 text.
-  text :: Bytes -> String
-  text b = case string-from-bytes b of Some s -> s; None -> ""
+-- | Decode bytes to UTF-8 text.
+text: Bytes -> String
+text b = case string-from-bytes b of Some s -> s; None -> ""
 
-  -- | Test httptest-record-mux with path values, 405, and Set-Cookie/Cookie helpers.
-  check-record-mux :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-record-mux u =
-    let h = http-handler-pure (\req ->
-      let id = case req-path-value req "id" of Some v -> v; None -> "" in
-      let sid = case req-cookie req "sid" of Some c -> cookie-value c; None -> "" in
-      let out-cookie = cookie-new "seen" (string-concat-all [id, ":", sid]) in
-      resp-add-cookie (http-response-text status-ok (string-concat-all [id, "|", sid])) out-cookie) in
-    case mux-handle "GET /users/{id}" h mux-empty of
-      Err _ -> 1
-      Ok mux ->
-        let req0 = httptest-new-request "GET" "/users/alice" (bytes-new 0) in
-        let req1 = req-add-cookie req0 (cookie-new "sid" "tok42") in
-        let rec = httptest-record-mux mux req1 in
-        let res = recorder-result rec in
-        let ok1 = resp-status res == 200 && recorder-body-string rec == "alice|tok42" in
-        let ok2 = (case resp-cookies res of
-          Cons c Nil -> cookie-name c == "seen" && cookie-value c == "alice:tok42"
-          _ -> False) in
-        let rec405 = httptest-record-mux mux (httptest-new-request "DELETE" "/users/alice" (bytes-new 0)) in
-        let res405 = recorder-result rec405 in
-        let ok3 = resp-status res405 == 405 && (case resp-header res405 "Allow" of Some v -> v == "GET, HEAD"; None -> False) in
-        if ok1 && ok2 && ok3 then 0 else 2
+-- | Test httptest-record-mux with path values, 405, and Set-Cookie/Cookie helpers.
+check-record-mux: forall r. [IO r] Int
+check-record-mux =
+  let h = http-handler-pure (\req ->
+    let id = case req-path-value req "id" of Some v -> v; None -> "" in
+    let sid = case req-cookie req "sid" of Some c -> cookie-value c; None -> "" in
+    let out-cookie = cookie-new "seen" (string-concat-all [id, ":", sid]) in
+    resp-add-cookie (http-response-text status-ok (string-concat-all [id, "|", sid])) out-cookie) in
+  case mux-handle "GET /users/{id}" h mux-empty of
+    Err _ -> 1
+    Ok mux ->
+      let req0 = httptest-new-request "GET" "/users/alice" (bytes-new 0) in
+      let req1 = req-add-cookie req0 (cookie-new "sid" "tok42") in
+      let rec = httptest-record-mux mux req1 in
+      let res = recorder-result rec in
+      let ok1 = resp-status res == 200 && recorder-body-string rec == "alice|tok42" in
+      let ok2 = (case resp-cookies res of
+        Cons c Nil -> cookie-name c == "seen" && cookie-value c == "alice:tok42"
+        _ -> False) in
+      let rec405 = httptest-record-mux mux (httptest-new-request "DELETE" "/users/alice" (bytes-new 0)) in
+      let res405 = recorder-result rec405 in
+      let ok3 = resp-status res405 == 405 && (case resp-header res405 "Allow" of Some v -> v == "GET, HEAD"; None -> False) in
+      if ok1 && ok2 && ok3 then 0 else 2
 
-  -- | Test pure httptest-record-writer (no IO effects).
-  check-record-writer :: Int
-  check-record-writer =
-    let req = httptest-new-request "POST" "/note" (string-to-bytes "hello") in
-    let rec = httptest-record-writer (\q w ->
-      let w1 = recorder-set-header w "X-Mode" "pure" in
-      let w2 = recorder-write-header w1 status-accepted in
-      let w3 = recorder-write w2 (req-body q) in
-      recorder-flush w3) req in
-    let res = recorder-result rec in
-    let ok = (resp-status res == 202
-      && recorder-body-string rec == "hello"
-      && recorder-flushed rec
-      && (case resp-header res "X-Mode" of Some v -> v == "pure"; None -> False)) in
-    if ok then 0 else 3
+-- | Test pure httptest-record-writer (no IO effects).
+check-record-writer: Int
+check-record-writer =
+  let req = httptest-new-request "POST" "/note" (string-to-bytes "hello") in
+  let rec = httptest-record-writer (\q w ->
+    let w1 = recorder-set-header w "X-Mode" "pure" in
+    let w2 = recorder-write-header w1 status-accepted in
+    let w3 = recorder-write w2 (req-body q) in
+    recorder-flush w3) req in
+  let res = recorder-result rec in
+  let ok = (resp-status res == 202
+    && recorder-body-string rec == "hello"
+    && recorder-flushed rec
+    && (case resp-header res "X-Mode" of Some v -> v == "pure"; None -> False)) in
+  if ok then 0 else 3
 
-  -- | Test pipelined multi-request http-serve-bytes with keep-alive and Connection: close.
-  check-pipelined-bytes :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-pipelined-bytes u =
-    let h = http-handler-pure (\req -> http-response-text status-ok (req-path req)) in
-    let wire = string-to-bytes "GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" in
-    case http-serve-bytes http-server-config-default wire h of
-      Err _ -> 4
-      Ok (out, count) ->
-        if not (count == 2) then 5
-        else case http-parse-response out of
-          Err _ -> 6
-          Ok (r1, used1) ->
-            let rem = bytes-new (if used1 <= bytes-len out then bytes-len out - used1 else 0) in
-            let cp = if used1 + bytes-len rem <= bytes-len out then bytes-copy-range rem out 0 used1 (bytes-len rem) else () in
-            case http-parse-response rem of
-              Err _ -> 7
-              Ok (r2, _) ->
-                if text (resp-body r1) == "/one" && text (resp-body r2) == "/two" then 0 else 8
+-- | Test pipelined multi-request http-serve-bytes with keep-alive and Connection: close.
+check-pipelined-bytes: forall r. [IO r] Int
+check-pipelined-bytes =
+  let h = http-handler-pure (\req -> http-response-text status-ok (req-path req)) in
+  let wire = string-to-bytes "GET /one HTTP/1.1\r\nHost: x\r\n\r\nGET /two HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n" in
+  case http-serve-bytes http-server-config-default wire h of
+    Err _ -> 4
+    Ok (out, count) ->
+      if not (count == 2) then 5
+      else case http-parse-response out of
+        Err _ -> 6
+        Ok (r1, used1) ->
+          let rem = bytes-new (if used1 <= bytes-len out then bytes-len out - used1 else 0) in
+          let cp = if used1 + bytes-len rem <= bytes-len out then bytes-copy-range rem out 0 used1 (bytes-len rem) else () in
+          case http-parse-response rem of
+            Err _ -> 7
+            Ok (r2, _) ->
+              if text (resp-body r1) == "/one" && text (resp-body r2) == "/two" then 0 else 8
 
-  -- | Run all in-memory checks.
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let a = check-record-mux () in
-    let b = check-record-writer in
-    let c = check-pipelined-bytes () in
-    if a + b + c == 0 then 200 else a + b + c
+-- | Run all in-memory checks.
+main: [IO r] Int
+main = let a = check-record-mux in
+  let b = check-record-writer in
+  let c = check-pipelined-bytes in
+  if a + b + c == 0 then 200 else a + b + c
 "#;
 
     let dir = common::project("http_recorders", &http_modules(main));
@@ -839,265 +835,264 @@ module Main where
 
 /// Cinch helpers compiled into Main for Go reference vector verification.
 const VECTOR_HELPERS: &str = r#"-- | Reference vector consumer for Text.Http, Effect.Http.Server, and Effect.HttpTest.
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http.Server
-  import Effect.HttpTest
-  import Text.Http
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http/server
+import effect/http-test
+import text/http
 
-  -- | Convert bytes to lowercase hex string.
-  to-hex :: Bytes -> String
-  to-hex b = to-hex-loop b 0 Nil
+-- | Convert bytes to lowercase hex string.
+to-hex: Bytes -> String
+to-hex b = to-hex-loop b 0 Nil
 
-  -- | Accumulate two hex chars per byte.
-  to-hex-loop :: Bytes -> Nat -> List String -> String
-  to-hex-loop b i acc =
-    if i >= bytes-len b then string-concat-all (reverse acc)
-    else
-      let v = bytes-get b i in
-      let hi = hex-nib (nat-div v 16) in
-      let lo = hex-nib (nat-rem v 16) in
-      to-hex-loop b (i + 1) (Cons lo (Cons hi acc))
+-- | Accumulate two hex chars per byte.
+to-hex-loop: Bytes -> Nat -> List String -> String
+to-hex-loop b i acc =
+  if i >= bytes-len b then string-concat-all (reverse acc)
+  else
+    let v = bytes-get b i in
+    let hi = hex-nib (nat-div v 16) in
+    let lo = hex-nib (nat-rem v 16) in
+    to-hex-loop b (i + 1) (Cons lo (Cons hi acc))
 
-  -- | Single lowercase hex nibble.
-  hex-nib :: Nat -> String
-  hex-nib d =
-    let c = if d < 10 then 48 + d else 87 + d in
-    let out = bytes-new 1 in
-    let w = if c < 256 then bytes-set out 0 c else () in
-    case string-from-bytes out of Some s -> s; None -> ""
+-- | Single lowercase hex nibble.
+hex-nib: Nat -> String
+hex-nib d =
+  let c = if d < 10 then 48 + d else 87 + d in
+  let out = bytes-new 1 in
+  let w = if c < 256 then bytes-set out 0 c else () in
+  case string-from-bytes out of Some s -> s; None -> ""
 
-  -- | Check one status-text row.
-  check-status :: Nat -> String -> Bool
-  check-status code want = http-status-text code == want
+-- | Check one status-text row.
+check-status: Nat -> String -> Bool
+check-status code want = http-status-text code == want
 
-  -- | Check one canonical-header-key row.
-  check-canon :: String -> String -> Bool
-  check-canon inp want = http-canonical-header-key inp == want
+-- | Check one canonical-header-key row.
+check-canon: String -> String -> Bool
+check-canon inp want = http-canonical-header-key inp == want
 
-  -- | Register a list of patterns in sequence into a ServeMux.
-  register-all :: List String -> ServeMux String -> Result HttpProtoError (ServeMux String)
-  register-all pats mux = case pats of
-    Nil -> Ok mux
-    Cons p rest -> case mux-handle p p mux of
-      Err e -> Err e
-      Ok next -> register-all rest next
+-- | Register a list of patterns in sequence into a ServeMux.
+register-all: List String -> ServeMux String -> Result HttpProtoError (ServeMux String)
+register-all pats mux = case pats of
+  Nil -> Ok mux
+  Cons p rest -> case mux-handle p p mux of
+    Err e -> Err e
+    Ok next -> register-all rest next
 
-  -- | Check one pattern registration/conflict row.
-  check-reg :: List String -> Bool -> Bool
-  check-reg pats want-ok = case register-all pats mux-empty of
-    Ok _ -> want-ok
-    Err _ -> not want-ok
+-- | Check one pattern registration/conflict row.
+check-reg: List String -> Bool -> Bool
+check-reg pats want-ok = case register-all pats mux-empty of
+  Ok _ -> want-ok
+  Err _ -> not want-ok
 
-  -- | Sort (String, String) pairs by key, preserving value order for equal keys.
-  sort-pairs :: List (String, String) -> List (String, String)
-  sort-pairs xs = sort-pairs-acc xs Nil
+-- | Sort (String, String) pairs by key, preserving value order for equal keys.
+sort-pairs: List (String, String) -> List (String, String)
+sort-pairs xs = sort-pairs-acc xs Nil
 
-  -- | Insertion sort for string pairs.
-  sort-pairs-acc :: List (String, String) -> List (String, String) -> List (String, String)
-  sort-pairs-acc xs acc = case xs of
-    Nil -> acc
-    Cons p rest -> sort-pairs-acc rest (insert-pair p acc)
+-- | Insertion sort for string pairs.
+sort-pairs-acc: List (String, String) -> List (String, String) -> List (String, String)
+sort-pairs-acc xs acc = case xs of
+  Nil -> acc
+  Cons p rest -> sort-pairs-acc rest (insert-pair p acc)
 
-  -- | Insert one pair in lexicographical key order (stable for equal keys).
-  insert-pair :: (String, String) -> List (String, String) -> List (String, String)
-  insert-pair p ys = case ys of
-    Nil -> Cons p Nil
-    Cons q rest -> case (p, q) of
-      ((pk, pv), (qk, qv)) ->
-        let cmp = bytes-compare (string-to-bytes pk) (string-to-bytes qk) in
-        if lt-i64 cmp 0 then Cons p ys
-        else Cons q (insert-pair p rest)
+-- | Insert one pair in lexicographical key order (stable for equal keys).
+insert-pair: (String, String) -> List (String, String) -> List (String, String)
+insert-pair p ys = case ys of
+  Nil -> Cons p Nil
+  Cons q rest -> case (p, q) of
+    ((pk, pv), (qk, qv)) ->
+      let cmp = bytes-compare (string-to-bytes pk) (string-to-bytes qk) in
+      if lt-i64 cmp 0 then Cons p ys
+      else Cons q (insert-pair p rest)
 
-  -- | Structural equality for lists of (String, String) pairs.
-  pairs-eq :: List (String, String) -> List (String, String) -> Bool
-  pairs-eq a b = case a of
-    Nil -> case b of Nil -> True; Cons _ _ -> False
-    Cons pa ra -> case b of
-      Nil -> False
-      Cons pb rb -> case (pa, pb) of
-        ((ak, av), (bk, bv)) -> ak == bk && av == bv && pairs-eq ra rb
+-- | Structural equality for lists of (String, String) pairs.
+pairs-eq: List (String, String) -> List (String, String) -> Bool
+pairs-eq a b = case a of
+  Nil -> case b of Nil -> True; Cons _ _ -> False
+  Cons pa ra -> case b of
+    Nil -> False
+    Cons pb rb -> case (pa, pb) of
+      ((ak, av), (bk, bv)) -> ak == bk && av == bv && pairs-eq ra rb
 
-  -- | Drop pairs with empty values (matching Go r.PathValue(name) != "" vector projection).
-  nonempty-pairs :: List (String, String) -> List (String, String)
-  nonempty-pairs ps = case ps of
-    Nil -> Nil
-    Cons p rest -> case p of
-      (_, v) -> if v == "" then nonempty-pairs rest else Cons p (nonempty-pairs rest)
+-- | Drop pairs with empty values (matching Go r.PathValue(name) != "" vector projection).
+nonempty-pairs: List (String, String) -> List (String, String)
+nonempty-pairs ps = case ps of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (_, v) -> if v == "" then nonempty-pairs rest else Cons p (nonempty-pairs rest)
 
-  -- | Check one ServeMux routing query row.
-  check-mux :: List String -> String -> String -> String -> Nat -> String -> String -> String -> List (String, String) -> Bool
-  check-mux routes method host raw-uri want-status want-handler want-loc want-allow want-pvs =
-    case register-all routes mux-empty of
-      Err _ -> False
-      Ok mux -> case mux-match mux method host raw-uri of
-        MuxMatched h pat params ->
-          want-status == 200 && h == want-handler && pat == want-handler && want-loc == "" && want-allow == "" && pairs-eq (sort-pairs (nonempty-pairs params)) want-pvs
-        MuxRedirect loc code ->
-          want-status == code && want-handler == "" && loc == want-loc && want-allow == ""
-        MuxMethodNotAllowed methods ->
-          want-status == 405 && want-handler == "" && want-loc == "" && mux-allow-header methods == want-allow
-        MuxNotFound ->
-          want-status == 404 && want-handler == "" && want-loc == "" && want-allow == ""
+-- | Check one ServeMux routing query row.
+check-mux: List String -> String -> String -> String -> Nat -> String -> String -> String -> List (String, String) -> Bool
+check-mux routes method host raw-uri want-status want-handler want-loc want-allow want-pvs =
+  case register-all routes mux-empty of
+    Err _ -> False
+    Ok mux -> case mux-match mux method host raw-uri of
+      MuxMatched h pat params ->
+        want-status == 200 && h == want-handler && pat == want-handler && want-loc == "" && want-allow == "" && pairs-eq (sort-pairs (nonempty-pairs params)) want-pvs
+      MuxRedirect loc code ->
+        want-status == code && want-handler == "" && loc == want-loc && want-allow == ""
+      MuxMethodNotAllowed methods ->
+        want-status == 405 && want-handler == "" && want-loc == "" && mux-allow-header methods == want-allow
+      MuxNotFound ->
+        want-status == 404 && want-handler == "" && want-loc == "" && want-allow == ""
 
-  -- | Check every expected key/value exists in a lookup function.
-  check-all-params :: (String -> Option String) -> List (String, String) -> Bool
-  check-all-params lookup expected = case expected of
-    Nil -> True
-    Cons pair rest -> case pair of
-      (k, v) -> case lookup k of
-        Some got -> got == v && check-all-params lookup rest
-        None -> False
+-- | Check every expected key/value exists in a lookup function.
+check-all-params: (String -> Option String) -> List (String, String) -> Bool
+check-all-params lookup expected = case expected of
+  Nil -> True
+  Cons pair rest -> case pair of
+    (k, v) -> case lookup k of
+      Some got -> got == v && check-all-params lookup rest
+      None -> False
 
-  -- | Check a valid wire HTTP/1.1 request vector.
-  check-wire-req :: String -> String -> String -> String -> String -> String -> Nat -> Nat -> List (String, String) -> String -> Bool -> Int -> List (String, String) -> List (String, String) -> Bool
-  check-wire-req raw m uri path rq host maj min hdrs body-hex clz cl qp fp =
-    case http-parse-request (string-to-bytes raw) of
-      Err _ -> False
-      Ok (req, used) ->
-        used == bytes-len (string-to-bytes raw)
-        && req-method req == m
-        && req-request-uri req == uri
-        && req-path req == path
-        && req-raw-query req == rq
-        && req-host req == host
-        && req-proto-major req == maj
-        && req-proto-minor req == min
-        && pairs-eq (sort-pairs (http-header-to-pairs (req-headers req))) hdrs
-        && to-hex (req-body req) == body-hex
-        && req-close req == clz
-        && req-content-length req == cl
-        && check-all-params (\k -> req-query-param req k) qp
-        && check-all-params (\k -> req-form-value req k) fp
+-- | Check a valid wire HTTP/1.1 request vector.
+check-wire-req: String -> String -> String -> String -> String -> String -> Nat -> Nat -> List (String, String) -> String -> Bool -> Int -> List (String, String) -> List (String, String) -> Bool
+check-wire-req raw m uri path rq host maj min hdrs body-hex clz cl qp fp =
+  case http-parse-request (string-to-bytes raw) of
+    Err _ -> False
+    Ok (req, used) ->
+      used == bytes-len (string-to-bytes raw)
+      && req-method req == m
+      && req-request-uri req == uri
+      && req-path req == path
+      && req-raw-query req == rq
+      && req-host req == host
+      && req-proto-major req == maj
+      && req-proto-minor req == min
+      && pairs-eq (sort-pairs (http-header-to-pairs (req-headers req))) hdrs
+      && to-hex (req-body req) == body-hex
+      && req-close req == clz
+      && req-content-length req == cl
+      && check-all-params (\k -> req-query-param req k) qp
+      && check-all-params (\k -> req-form-value req k) fp
 
-  -- | Check an invalid wire HTTP/1.1 request vector.
-  check-wire-req-bad :: String -> Bool
-  check-wire-req-bad raw = case http-parse-request (string-to-bytes raw) of
-    Ok _ -> False
-    Err e -> not (http-proto-error-message e == "")
+-- | Check an invalid wire HTTP/1.1 request vector.
+check-wire-req-bad: String -> Bool
+check-wire-req-bad raw = case http-parse-request (string-to-bytes raw) of
+  Ok _ -> False
+  Err e -> not (http-proto-error-message e == "")
 
-  -- | Check a valid wire HTTP/1.1 response vector.
-  check-wire-resp :: String -> String -> Nat -> Nat -> Nat -> List (String, String) -> String -> Bool
-  check-wire-resp req-m raw status maj min hdrs body-hex =
-    case http-parse-response-for req-m (string-to-bytes raw) of
-      Err _ -> False
-      Ok (resp, used) ->
-        used == bytes-len (string-to-bytes raw)
-        && resp-status resp == status
-        && resp-proto-major resp == maj
-        && resp-proto-minor resp == min
-        && pairs-eq (sort-pairs (http-header-to-pairs (resp-headers resp))) hdrs
-        && to-hex (resp-body resp) == body-hex
+-- | Check a valid wire HTTP/1.1 response vector.
+check-wire-resp: String -> String -> Nat -> Nat -> Nat -> List (String, String) -> String -> Bool
+check-wire-resp req-m raw status maj min hdrs body-hex =
+  case http-parse-response-for req-m (string-to-bytes raw) of
+    Err _ -> False
+    Ok (resp, used) ->
+      used == bytes-len (string-to-bytes raw)
+      && resp-status resp == status
+      && resp-proto-major resp == maj
+      && resp-proto-minor resp == min
+      && pairs-eq (sort-pairs (http-header-to-pairs (resp-headers resp))) hdrs
+      && to-hex (resp-body resp) == body-hex
 
-  -- | Check an invalid wire HTTP/1.1 response vector.
-  check-wire-resp-bad :: String -> String -> Bool
-  check-wire-resp-bad req-m raw = case http-parse-response-for req-m (string-to-bytes raw) of
-    Ok _ -> False
-    Err e -> not (http-proto-error-message e == "")
+-- | Check an invalid wire HTTP/1.1 response vector.
+check-wire-resp-bad: String -> String -> Bool
+check-wire-resp-bad req-m raw = case http-parse-response-for req-m (string-to-bytes raw) of
+  Ok _ -> False
+  Err e -> not (http-proto-error-message e == "")
 
-  -- | Run the named ResponseRecorder scenario matching Go httptest.
-  run-recorder-scenario :: String -> ResponseRecorder
-  run-recorder-scenario name =
-    if name == "empty-default" then
-      httptest-new-recorder
-    else if name == "implicit-200-and-snapshot" then
-      let r0 = recorder-set-header httptest-new-recorder "X-Before" "1" in
-      let r1 = recorder-write-string r0 "hello world" in
-      let r2 = recorder-set-header r1 "X-After" "2" in
-      recorder-write-header r2 status-not-found
-    else if name == "created-json-flushed" then
-      let r0 = recorder-set-header httptest-new-recorder "Content-Type" "application/json" in
-      let r1 = recorder-write-header r0 status-created in
-      let r2 = recorder-write-string r1 "{\"ok\":true}" in
-      recorder-flush r2
-    else
-      let r0 = recorder-add-header httptest-new-recorder "X-Multi" "a" in
-      let r1 = recorder-add-header r0 "X-Multi" "b" in
-      recorder-flush r1
+-- | Run the named ResponseRecorder scenario matching Go httptest.
+run-recorder-scenario: String -> ResponseRecorder
+run-recorder-scenario name =
+  if name == "empty-default" then
+    httptest-new-recorder
+  else if name == "implicit-200-and-snapshot" then
+    let r0 = recorder-set-header httptest-new-recorder "X-Before" "1" in
+    let r1 = recorder-write-string r0 "hello world" in
+    let r2 = recorder-set-header r1 "X-After" "2" in
+    recorder-write-header r2 status-not-found
+  else if name == "created-json-flushed" then
+    let r0 = recorder-set-header httptest-new-recorder "Content-Type" "application/json" in
+    let r1 = recorder-write-header r0 status-created in
+    let r2 = recorder-write-string r1 "{\"ok\":true}" in
+    recorder-flush r2
+  else
+    let r0 = recorder-add-header httptest-new-recorder "X-Multi" "a" in
+    let r1 = recorder-add-header r0 "X-Multi" "b" in
+    recorder-flush r1
 
-  -- | Check one ResponseRecorder reference row.
-  check-recorder :: String -> Nat -> String -> String -> List (String, String) -> Bool -> Bool
-  check-recorder name want-status want-body want-ct want-hdrs want-flushed =
-    let rec = run-recorder-scenario name in
-    let res = recorder-result rec in
-    let got-ct = case resp-header res "Content-Type" of Some v -> v; None -> "" in
-    resp-status res == want-status
-    && recorder-body-string rec == want-body
-    && got-ct == want-ct
-    && pairs-eq (sort-pairs (http-header-to-pairs (resp-headers res))) want-hdrs
-    && recorder-flushed rec == want-flushed
+-- | Check one ResponseRecorder reference row.
+check-recorder: String -> Nat -> String -> String -> List (String, String) -> Bool -> Bool
+check-recorder name want-status want-body want-ct want-hdrs want-flushed =
+  let rec = run-recorder-scenario name in
+  let res = recorder-result rec in
+  let got-ct = case resp-header res "Content-Type" of Some v -> v; None -> "" in
+  resp-status res == want-status
+  && recorder-body-string rec == want-body
+  && got-ct == want-ct
+  && pairs-eq (sort-pairs (http-header-to-pairs (resp-headers res))) want-hdrs
+  && recorder-flushed rec == want-flushed
 
-  -- | Check one httptest-new-request reference row.
-  check-new-req :: String -> String -> String -> String -> String -> String -> String -> String -> Nat -> Nat -> String -> Bool
-  check-new-req m raw-uri body want-m want-host want-path want-q want-uri want-maj want-min want-ra =
-    let req = httptest-new-request m raw-uri (string-to-bytes body) in
-    req-method req == want-m
-    && req-host req == want-host
-    && req-path req == want-path
-    && req-raw-query req == want-q
-    && req-request-uri req == want-uri
-    && req-proto-major req == want-maj
-    && req-proto-minor req == want-min
-    && req-remote-addr req == want-ra
+-- | Check one httptest-new-request reference row.
+check-new-req: String -> String -> String -> String -> String -> String -> String -> String -> Nat -> Nat -> String -> Bool
+check-new-req m raw-uri body want-m want-host want-path want-q want-uri want-maj want-min want-ra =
+  let req = httptest-new-request m raw-uri (string-to-bytes body) in
+  req-method req == want-m
+  && req-host req == want-host
+  && req-path req == want-path
+  && req-raw-query req == want-q
+  && req-request-uri req == want-uri
+  && req-proto-major req == want-maj
+  && req-proto-minor req == want-min
+  && req-remote-addr req == want-ra
 
-  -- | Check chunked encode/decode roundtrip including trailer parsing.
-  check-chunk-roundtrip :: Bool
-  check-chunk-roundtrip =
-    let payload = string-to-bytes "The quick brown fox jumps over the lazy dog!" in
-    let encoded = http-chunk-encode payload 7 in
-    let ok1 = (case http-chunk-decode encoded 0 of
-      Ok (decoded, _, end-pos) -> end-pos == bytes-len encoded && eq-i64 (bytes-compare decoded payload) 0
-      Err _ -> False) in
-    let with-trailer = string-to-bytes "4\r\nData\r\n0\r\nX-Checksum: abcd\r\n\r\n" in
-    let ok2 = (case http-chunk-decode with-trailer 0 of
-      Ok (decoded, tr, end-pos) ->
-        end-pos == bytes-len with-trailer
-        && (case string-from-bytes decoded of Some s -> s == "Data"; None -> False)
-        && (case http-header-get tr "x-checksum" of Some v -> v == "abcd"; None -> False)
-      Err _ -> False) in
-    ok1 && ok2
+-- | Check chunked encode/decode roundtrip including trailer parsing.
+check-chunk-roundtrip: Bool
+check-chunk-roundtrip =
+  let payload = string-to-bytes "The quick brown fox jumps over the lazy dog!" in
+  let encoded = http-chunk-encode payload 7 in
+  let ok1 = (case http-chunk-decode encoded 0 of
+    Ok (decoded, _, end-pos) -> end-pos == bytes-len encoded && eq-i64 (bytes-compare decoded payload) 0
+    Err _ -> False) in
+  let with-trailer = string-to-bytes "4\r\nData\r\n0\r\nX-Checksum: abcd\r\n\r\n" in
+  let ok2 = (case http-chunk-decode with-trailer 0 of
+    Ok (decoded, tr, end-pos) ->
+      end-pos == bytes-len with-trailer
+      && (case string-from-bytes decoded of Some s -> s == "Data"; None -> False)
+      && (case http-header-get tr "x-checksum" of Some v -> v == "abcd"; None -> False)
+    Err _ -> False) in
+  ok1 && ok2
 
-  -- | Check HTTP/1.1 request and response render + parse roundtrips (Content-Length & chunked).
-  check-wire-roundtrip :: Bool
-  check-wire-roundtrip =
-    let req0 = req-with-header (req-with-host (http-new-request "POST" "/api/v1?a=1" (string-to-bytes "body-data")) "api.test") "X-Test" "yes" in
-    let r1 = http-render-request req0 in
-    let ok-req = (case http-parse-request r1 of
-      Ok (p, _) -> req-method p == "POST" && req-host p == "api.test" && req-path p == "/api/v1" && eq-i64 (bytes-compare (req-body p) (string-to-bytes "body-data")) 0
-      Err _ -> False) in
-    let r2 = http-render-request-chunked req0 4 in
-    let ok-req-chunk = (case http-parse-request r2 of
-      Ok (p, _) -> req-content-length p == (0 - 1) && eq-i64 (bytes-compare (req-body p) (string-to-bytes "body-data")) 0
-      Err _ -> False) in
-    let resp0 = resp-with-header (http-response-text status-created "created-ok") "X-Id" "99" in
-    let w1 = http-render-response resp0 in
-    let ok-resp = (case http-parse-response w1 of
-      Ok (p, _) -> resp-status p == 201 && eq-i64 (bytes-compare (resp-body p) (string-to-bytes "created-ok")) 0
-      Err _ -> False) in
-    let w2 = http-render-response-chunked resp0 3 in
-    let ok-resp-chunk = (case http-parse-response w2 of
-      Ok (p, _) -> resp-status p == 201 && eq-i64 (bytes-compare (resp-body p) (string-to-bytes "created-ok")) 0
-      Err _ -> False) in
-    ok-req && ok-req-chunk && ok-resp && ok-resp-chunk
+-- | Check HTTP/1.1 request and response render + parse roundtrips (Content-Length & chunked).
+check-wire-roundtrip: Bool
+check-wire-roundtrip =
+  let req0 = req-with-header (req-with-host (http-new-request "POST" "/api/v1?a=1" (string-to-bytes "body-data")) "api.test") "X-Test" "yes" in
+  let r1 = http-render-request req0 in
+  let ok-req = (case http-parse-request r1 of
+    Ok (p, _) -> req-method p == "POST" && req-host p == "api.test" && req-path p == "/api/v1" && eq-i64 (bytes-compare (req-body p) (string-to-bytes "body-data")) 0
+    Err _ -> False) in
+  let r2 = http-render-request-chunked req0 4 in
+  let ok-req-chunk = (case http-parse-request r2 of
+    Ok (p, _) -> req-content-length p == (0 - 1) && eq-i64 (bytes-compare (req-body p) (string-to-bytes "body-data")) 0
+    Err _ -> False) in
+  let resp0 = resp-with-header (http-response-text status-created "created-ok") "X-Id" "99" in
+  let w1 = http-render-response resp0 in
+  let ok-resp = (case http-parse-response w1 of
+    Ok (p, _) -> resp-status p == 201 && eq-i64 (bytes-compare (resp-body p) (string-to-bytes "created-ok")) 0
+    Err _ -> False) in
+  let w2 = http-render-response-chunked resp0 3 in
+  let ok-resp-chunk = (case http-parse-response w2 of
+    Ok (p, _) -> resp-status p == 201 && eq-i64 (bytes-compare (resp-body p) (string-to-bytes "created-ok")) 0
+    Err _ -> False) in
+  ok-req && ok-req-chunk && ok-resp && ok-resp-chunk
 
-  -- | Check conflicting Content-Length headers are rejected cleanly.
-  check-conflicting-cl :: Bool
-  check-conflicting-cl =
-    let raw = string-to-bytes "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\n12345" in
-    case http-parse-request raw of
-      Err HttpProtoConflictingContentLength -> True
-      _ -> False
+-- | Check conflicting Content-Length headers are rejected cleanly.
+check-conflicting-cl: Bool
+check-conflicting-cl =
+  let raw = string-to-bytes "POST /x HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nContent-Length: 5\r\n\r\n12345" in
+  case http-parse-request raw of
+    Err HttpProtoConflictingContentLength -> True
+    _ -> False
 
-  -- | Return the index of the first failing row, or 200 when all pass.
-  first-fail :: List Bool -> Int -> Int
-  first-fail xs i = case xs of
-    Nil -> 200
-    Cons b rest -> if b then first-fail rest (i + 1) else i
+-- | Return the index of the first failing row, or 200 when all pass.
+first-fail: List Bool -> Int -> Int
+first-fail xs i = case xs of
+  Nil -> 200
+  Cons b rest -> if b then first-fail rest (i + 1) else i
 "#;

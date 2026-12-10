@@ -75,38 +75,37 @@ impl Drop for Fixture {
 
 fn sample_source(implementation: &str) -> String {
     format!(r#"
-module NativeDictionarySample where
-  import Data.Bool
-  import Data.String
-  import Data.Int
-  import Data.Nat
-  import Data.Option
-  import Effect.Test.Property
+import data/bool
+import data/string
+import data/int
+import data/nat
+import data/option
+import effect/test/property
 
-  data Tick where
-    Tick :: String -> Int -> Tick
+data Tick
+  | Tick: String -> Int -> Tick
 
-  signature Stable a where
-    stable :: a -> a
-    law stable-id :: (x :: a) -> Eq (stable x) x
+signature Stable a
+  stable: a -> a
+  law stable-id: (x: a) -> Eq (stable x) x
 
-  implicit instance Sample_Tick :: Sample Tick where
-    sample =
-      let suffix = pack ['!'] in
-      gen-map (\draw ->
-        Tick (string-concat (pack ['o', 'k']) suffix) (nat-to-int draw)) (gen-nat 3)
+instance Sample_Tick: Sample Tick
+  sample =
+    let suffix = pack ['!'] in
+    gen-map (\draw ->
+      Tick (string-concat (pack ['o', 'k']) suffix) (nat-to-int draw)) (gen-nat 3)
 
-  implicit instance Stable_Tick :: Stable Tick where
-    {implementation}
+instance Stable_Tick: Stable Tick
+  {implementation}
 
-  main :: Unit -> Int
-  main _ =
-    let generator = (sample :: Gen Tick) in
-    case gen-run-replay [0] generator of
-      Some (Tick first-label first, _) -> case gen-run-replay [1] generator of
-        Some (Tick second-label second, _) -> if first-label == "ok!" && second-label == "ok!" && first == 0 && second == 1 then 0 else 91
-        None -> 92
-      None -> 93
+main: Unit -> Int
+main _ =
+  let generator = (sample: Gen Tick) in
+  case gen-run-replay [0] generator of
+    Some (Tick first-label first, _) -> case gen-run-replay [1] generator of
+      Some (Tick second-label second, _) -> if first-label == "ok!" && second-label == "ok!" && first == 0 && second == 1 then 0 else 91
+      None -> 92
+    None -> 93
 "#)
 }
 
@@ -130,16 +129,16 @@ fn strict_sample_field_retains_allocated_string_across_actual_generator_callback
 }
 
 const BYTE_ORDER_PLUGIN: &str = r#"
-module NativeByteOrder where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Effect.Test.Mutate
+module NativeByteOrder
+  import data/bool
+  import data/bytes
+  import data/list
+  import data/machine
+  import data/nat
+  import effect/test/mutate
   export observed-order, ordered-drop
 
-  observed-order :: Unit -> Nat
+  observed-order: Unit -> Nat
   observed-order _ =
     let buffer = bytes-new 1 in
     if 0 < bytes-len buffer then
@@ -148,7 +147,7 @@ module NativeByteOrder where
     else 99
 
   #[mutator]
-  ordered-drop :: MutateCtx -> CoreExpr -> List Mutant
+  ordered-drop: MutateCtx -> CoreExpr -> List Mutant
   ordered-drop _ expression = case (expression, core-value wrapping-add-u8) of
     (CCall _ (CGlobal _ actual) [left, _], CGlobal _ expected) ->
       if symbol-equal actual expected && observed-order () == 1 then
@@ -156,20 +155,20 @@ module NativeByteOrder where
       else []
     _ -> []
 
-module NativeByteOrderConsumer where
-  import Data.Bool
-  import Data.Machine
+module NativeByteOrderConsumer
+  import data/bool
+  import data/machine
   import NativeByteOrder as Native
 
-  #[check_mutations(mutators = [Native.ordered-drop])]
-  subject :: U8 -> U8
+  #[check_mutations(mutators = [Native/ordered-drop])]
+  subject: U8 -> U8
   subject value = wrapping-add-u8 value 1
 
-  proof subject-changes :: (value :: U8) -> Eq (ne-u8 (subject value) value) True
-  proof subject-changes value = by bv_decide
+  proof subject-changes: (value: U8) -> Eq (ne-u8 (subject value) value) True
+  subject-changes value = by bv_decide
 
-  main :: Unit -> Int
-  main _ = if Native.observed-order () == 1 then 0 else 94
+  main: Unit -> Int
+  main _ = if Native/observed-order () == 1 then 0 else 94
 "#;
 
 #[test]

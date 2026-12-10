@@ -102,63 +102,62 @@ fn build_and_run_leak_checked(tag: &str, src: &str, expected_code: i32) {
 #[test]
 fn native_sizeof_alignof_offsetof_verified_and_tamper_sensitive() {
     let good = r#"
-module Main where
-  import Engine.Ring.Spsc
-  import Net.Tls.Ktls
-  import Net.Tls.Fast
-  import Net.Aeron.Protocol
-  import Net.Quic.Varint
-  import Net.Http.V2.Frame
-  import Net.Http.WebSocket.Frame
+import engine/ring/spsc
+import net/tls/ktls
+import net/tls/fast
+import net/aeron/protocol
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
 
-  #[repr(C)]
-  record LocalWireHeader where
-    magic :: U16
-    flags :: U8
-    len :: U32
-    seq :: U64
+#[repr(C)]
+data LocalWireHeader = {
+  magic: U16,
+  flags: U8,
+  len: U32,
+  seq: U64,
 
-  proof real-abi-layouts ::
-    SizeOf U8 == 1
-    && SizeOf U32 == 4
-    && SizeOf U64 == 8
-    && SizeOf (FixedArray 16 U8) == 16
-    && SizeOf LocalWireHeader == 16
-    && AlignOf LocalWireHeader == 8
-    && OffsetOf LocalWireHeader magic == 0
-    && OffsetOf LocalWireHeader flags == 2
-    && OffsetOf LocalWireHeader len == 4
-    && OffsetOf LocalWireHeader seq == 8
-    && SizeOf Tls12CryptoInfoAesGcm128 == 40
-    && AlignOf Tls12CryptoInfoAesGcm128 == 4
-    && OffsetOf Tls12CryptoInfoAesGcm128 tls128-iv-w0 == 4
-    && OffsetOf Tls12CryptoInfoAesGcm128 tls128-key-w0 == 12
-    && SizeOf SpscRingHeader == 384
-    && AlignOf SpscRingHeader == 128
-    && OffsetOf SpscRingHeader head + 128 <= OffsetOf SpscRingHeader tail
-    && OffsetOf SpscRingHeader tail + 128 <= OffsetOf SpscRingHeader ring-mask
-    && SizeOf AeronDataHeader == 32
-    && OffsetOf AeronDataHeader data-stream-id == 16
-    && SizeOf VarintDecoded == 16
-    && SizeOf H2FrameHeader == 12
-    && SizeOf TlsFastRecord == 16
-  real-abi-layouts = by decide
+}
+proof real-abi-layouts:
+  SizeOf U8 == 1
+  && SizeOf U32 == 4
+  && SizeOf U64 == 8
+  && SizeOf (FixedArray 16 U8) == 16
+  && SizeOf LocalWireHeader == 16
+  && AlignOf LocalWireHeader == 8
+  && OffsetOf LocalWireHeader magic == 0
+  && OffsetOf LocalWireHeader flags == 2
+  && OffsetOf LocalWireHeader len == 4
+  && OffsetOf LocalWireHeader seq == 8
+  && SizeOf Tls12CryptoInfoAesGcm128 == 40
+  && AlignOf Tls12CryptoInfoAesGcm128 == 4
+  && OffsetOf Tls12CryptoInfoAesGcm128 tls128-iv-w0 == 4
+  && OffsetOf Tls12CryptoInfoAesGcm128 tls128-key-w0 == 12
+  && SizeOf SpscRingHeader == 384
+  && AlignOf SpscRingHeader == 128
+  && OffsetOf SpscRingHeader head + 128 <= OffsetOf SpscRingHeader tail
+  && OffsetOf SpscRingHeader tail + 128 <= OffsetOf SpscRingHeader ring-mask
+  && SizeOf AeronDataHeader == 32
+  && OffsetOf AeronDataHeader data-stream-id == 16
+  && SizeOf VarintDecoded == 16
+  && SizeOf H2FrameHeader == 12
+  && SizeOf TlsFastRecord == 16
+real-abi-layouts = by decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     build_and_run_leak_checked("native-abi-layouts", good, 0);
 
     // Negative 1: wrong SizeOf must be statically rejected.
     let bad_size = r#"
-module Main where
-  import Net.Tls.Ktls
+import net/tls/ktls
 
-  proof wrong-ktls-size :: SizeOf Tls12CryptoInfoAesGcm128 == 32
-  wrong-ktls-size = by decide
+proof wrong-ktls-size: SizeOf Tls12CryptoInfoAesGcm128 == 32
+wrong-ktls-size = by decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-sizeof", bad_size)
         .expect_err("wrong SizeOf must be statically rejected");
@@ -169,14 +168,13 @@ module Main where
 
     // Negative 2: wrong OffsetOf must be statically rejected.
     let bad_offset = r#"
-module Main where
-  import Net.Aeron.Protocol
+import net/aeron/protocol
 
-  proof wrong-aeron-offset :: OffsetOf AeronDataHeader data-stream-id == 12
-  wrong-aeron-offset = by decide
+proof wrong-aeron-offset: OffsetOf AeronDataHeader data-stream-id == 12
+wrong-aeron-offset = by decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-offsetof", bad_offset)
         .expect_err("wrong OffsetOf must be statically rejected");
@@ -187,14 +185,13 @@ module Main where
 
     // Negative 3: nonexistent field in OffsetOf must be statically rejected.
     let bad_field = r#"
-module Main where
-  import Net.Aeron.Protocol
+import net/aeron/protocol
 
-  proof unknown-aeron-field :: OffsetOf AeronDataHeader nonexistent-field == 0
-  unknown-aeron-field = by decide
+proof unknown-aeron-field: OffsetOf AeronDataHeader nonexistent-field == 0
+unknown-aeron-field = by decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     check_project("bad-offsetof-field", bad_field)
         .expect_err("OffsetOf on nonexistent field must be statically rejected");
@@ -205,53 +202,51 @@ fn function_unfolding_lrat_rewrites_prove_and_refute_implementations() {
     // Positive: importing all 5 real LRAT-verified networking modules + proving a local
     // function-unfolding rewrite directly against the real function body.
     let good = r#"
-module Main where
-  import Data.Machine
-  import Net.Aeron.Protocol
-  import Net.Quic.Varint
-  import Net.Http.V2.Frame
-  import Net.Http.WebSocket.Frame
-  import Net.Tls.Fast
+import data/machine
+import net/aeron/protocol
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
+import net/tls/fast
 
-  my-align32 :: U32 -> U32
-  my-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
+my-align32: U32 -> U32
+my-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967264
 
-  rewrite my-align32-idempotent forall (x :: U32). where
-    match my-align32 (my-align32 x)
-    replace my-align32 x
-    justify verify
+rewrite my-align32-idempotent forall (x: U32). where
+  match my-align32 (my-align32 x)
+  replace my-align32 x
+  justify verify
 
-  rewrite my-align32-low-bits-zero forall (x :: U32). where
-    match bit-and-u32 (my-align32 x) 31
-    replace 0
-    justify verify
+rewrite my-align32-low-bits-zero forall (x: U32). where
+  match bit-and-u32 (my-align32 x) 31
+  replace 0
+  justify verify
 
-  main :: Int
-  main =
-    if eq-u32 (my-align32 33) 64 && eq-u32 (aeron-align32 33) 64
-       && eq-u32 (quic-varint-len 64) 2
-       && eq-u32 (bit-and-u32 2147483651 h2-stream-id-mask) 3
-    then 0
-    else 1
+main: Int
+main =
+  if eq-u32 (my-align32 33) 64 && eq-u32 (aeron-align32 33) 64
+     && eq-u32 (quic-varint-len 64) 2
+     && eq-u32 (bit-and-u32 2147483651 h2-stream-id-mask) 3
+  then 0
+  else 1
 "#;
     build_and_run_leak_checked("lrat-fn-unfolding", good, 0);
 
     // Negative: mutate the implementation (+30 instead of +31, or mask 4294967265) so the
     // low 5 bits are NOT always zero — the LRAT SAT solver MUST disprove it and refuse compilation!
     let broken_impl = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  broken-align32 :: U32 -> U32
-  broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
+broken-align32: U32 -> U32
+broken-align32 n = bit-and-u32 (wrapping-add-u32 n 31) 4294967265
 
-  rewrite broken-align32-low-bits-zero forall (x :: U32). where
-    match bit-and-u32 (broken-align32 x) 31
-    replace 0
-    justify verify
+rewrite broken-align32-low-bits-zero forall (x: U32). where
+  match bit-and-u32 (broken-align32 x) 31
+  replace 0
+  justify verify
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("broken-lrat-impl", broken_impl)
         .expect_err("mutated implementation violating LRAT rewrite law must be disproved and rejected");
@@ -264,29 +259,27 @@ module Main where
 #[test]
 fn phase_indexed_tls_channel_and_typed_socket_refute_wrong_phase() {
     let good = r#"
-module Main where
-  import Net.Tls.Fast
-  import Effect.Net
+import net/tls/fast
+import effect/net
 
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let tls-ch = TlsChanClosed in
-    let p1 = tls-typed-phase tls-ch in
-    let p2 = tls-typed-phase (tls-typed-close tls-ch) in
-    let sock-cl = TypedSocketClosed in
-    let sp = net-typed-phase sock-cl in
-    if p1 == 2 && p2 == 2 && sp == 0 then 0 else 1
+main: [IO, MVar] Int
+main =
+  let tls-ch = TlsChanClosed in
+  let p1 = tls-typed-phase tls-ch in
+  let p2 = tls-typed-phase (tls-typed-close tls-ch) in
+  let sock-cl = TypedSocketClosed in
+  let sp = net-typed-phase sock-cl in
+  if p1 == 2 && p2 == 2 && sp == 0 then 0 else 1
 "#;
     build_and_run_leak_checked("phase-indexed-handles", good, 0);
 
     // Negative 1: passing TlsChanClosed (phase 2) to tls-typed-conn (requires phase 1)
     let bad_tls_conn = r#"
-module Main where
-  import Net.Tls.Fast
+import net/tls/fast
 
-  bad = tls-typed-conn TlsChanClosed
-  main :: Int
-  main = 0
+bad = tls-typed-conn TlsChanClosed
+main: Int
+main = 0
 "#;
     let err = check_project("bad-tls-conn", bad_tls_conn)
         .expect_err("passing TlsChanClosed (phase 2) to tls-typed-conn (phase 1) must be statically rejected");
@@ -297,16 +290,15 @@ module Main where
 
     // Negative 2: passing TlsChanClosed (phase 2) to tls-typed-seal-in-place (requires phase 1)
     let bad_tls_seal = r#"
-module Main where
-  import Net.Tls.Fast
+import net/tls/fast
 
-  bad :: TlsTypedChannel 2 -> Int
-  bad ch =
-    let _ = tls-typed-seal-in-place ch 0 0 0 0 23 in
-    0
+bad: TlsTypedChannel 2 -> Int
+bad ch =
+  let _ = tls-typed-seal-in-place ch 0 0 0 0 23 in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-tls-seal", bad_tls_seal)
         .expect_err("passing TlsTypedChannel 2 to tls-typed-seal-in-place (phase 1) must be statically rejected");
@@ -317,16 +309,15 @@ module Main where
 
     // Negative 3: passing TypedSocketClosed (phase 0) to net-typed-read (requires phase 2)
     let bad_sock_read = r#"
-module Main where
-  import Effect.Net
+import effect/net
 
-  bad :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  bad _ =
-    let _ = net-typed-read TypedSocketClosed 64 in
-    0
+bad: forall r. [IO r] Int
+bad =
+  let _ = net-typed-read TypedSocketClosed 64 in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-sock-read", bad_sock_read)
         .expect_err("passing TypedSocketClosed (phase 0) to net-typed-read (phase 2) must be statically rejected");
@@ -337,16 +328,15 @@ module Main where
 
     // Negative 4: passing TypedSocketClosed (phase 0) to net-typed-accept (requires phase 1)
     let bad_sock_accept = r#"
-module Main where
-  import Effect.Net
+import effect/net
 
-  bad :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  bad _ =
-    let _ = net-typed-accept TypedSocketClosed in
-    0
+bad: forall r. [IO r] Int
+bad =
+  let _ = net-typed-accept TypedSocketClosed in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-sock-accept", bad_sock_accept)
         .expect_err("passing TypedSocketClosed (phase 0) to net-typed-accept (phase 1) must be statically rejected");
@@ -415,69 +405,70 @@ fn verify_codegen_catches_pod_and_dma_llvm_tampering() {
     use cinch::prim_verify::translate_val::validate_program_codegen_for_word_bits;
 
     let src = r#"
-module Main where
-  import Data.Machine
-  import Prim.Atomic
+import data/machine
+import prim/atomic
 
-  #[repr(C, value)]
-  record Pair12 where
-    first :: U32
-    tag :: U8
-    pad0 :: U8
-    pad1 :: U16
-    second :: U32
+#[repr(C, value)]
+data Pair12 = {
+  first: U32,
+  tag: U8,
+  pad0: U8,
+  pad1: U16,
+  second: U32,
 
-  #[repr(C, value)]
-  record Big32 where
-    w0 :: U64
-    w1 :: U64
-    w2 :: U64
-    w3 :: U64
+}
+#[repr(C, value)]
+data Big32 = {
+  w0: U64,
+  w1: U64,
+  w2: U64,
+  w3: U64,
 
-  #[inline(never)]
-  get-second :: Pair12 -> U32
-  get-second p = p.second
+}
+#[inline(never)]
+get-second: Pair12 -> U32
+get-second p = p.second
 
-  #[inline(never)]
-  make-big :: U64 -> U64 -> U64 -> U64 -> Big32
-  make-big a b c d = Big32 a b c d
+#[inline(never)]
+make-big: U64 -> U64 -> U64 -> U64 -> Big32
+make-big a b c d = Big32 a b c d
 
-  #[inline(never)]
-  write-two :: I64 -> U32 -> U32 ->{MVar} Unit
-  write-two base a b =
-    let _ = raw-store-u32 base a in
-    raw-store-u32 (wrapping-add-i64 base 4) b
+#[inline(never)]
+write-two: I64 -> U32 -> U32 -> [MVar] Unit
+write-two base a b =
+  let _ = raw-store-u32 base a in
+  raw-store-u32 (wrapping-add-i64 base 4) b
 
-  #[inline(never)]
-  read-after-write :: I64 -> U32 ->{MVar} U8
-  read-after-write base value =
-    let _ = raw-store-u32 base value in
-    raw-load-u8 (wrapping-add-i64 base 1)
+#[inline(never)]
+read-after-write: I64 -> U32 -> [MVar] U8
+read-after-write base value =
+  let _ = raw-store-u32 base value in
+  raw-load-u8 (wrapping-add-i64 base 1)
 
-  #[inline(never)]
-  alias-roundtrip :: I64 -> I64 -> U8 -> U8 ->{MVar} U8
-  alias-roundtrip p q a b =
-    let _ = raw-store-u8 p a in
-    let _ = raw-store-u8 q b in
-    raw-load-u8 p
+#[inline(never)]
+alias-roundtrip: I64 -> I64 -> U8 -> U8 -> [MVar] U8
+alias-roundtrip p q a b =
+  let _ = raw-store-u8 p a in
+  let _ = raw-store-u8 q b in
+  raw-load-u8 p
 
-  #[inline(never)]
-  branch-store :: Bool -> I64 -> U32 -> U32 ->{MVar} Unit
-  branch-store choose base a b =
-    if choose then raw-store-u32 base a else raw-store-u32 base b
+#[inline(never)]
+branch-store: Bool -> I64 -> U32 -> U32 -> [MVar] Unit
+branch-store choose base a b =
+  if choose then raw-store-u32 base a else raw-store-u32 base b
 
-  #[inline(never)]
-  pod-snapshot :: Big32 -> I64 -> U64 ->{MVar} U64
-  pod-snapshot p base value =
-    let saved = p.w0 in
-    let _ = raw-store-u64 base value in
-    saved
+#[inline(never)]
+pod-snapshot: Big32 -> I64 -> U64 -> [MVar] U64
+pod-snapshot p base value =
+  let saved = p.w0 in
+  let _ = raw-store-u64 base value in
+  saved
 
-  main :: Int
-  main =
-    let p = Pair12 10 1 0 0 42 in
-    let b = make-big 1 2 3 4 in
-    if eq-u32 (get-second p) 42 && eq-u64 b.w3 4 then 0 else 1
+main: Int
+main =
+  let p = Pair12 10 1 0 0 42 in
+  let b = make-big 1 2 3 4 in
+  if eq-u32 (get-second p) 42 && eq-u64 b.w3 4 then 0 else 1
 "#;
     let dir = fresh_dir("tv-tamper");
     let entry = dir.join("Main.cinch");
@@ -487,7 +478,7 @@ module Main where
     if selected.is_some() {
         // Object emission roots every concrete fixture definition, including the
         // effectful DMA kernels; it must not include a process entry.
-        let (library, _) = src.split_once("  main :: Int").expect("fixture process entry");
+        let (library, _) = src.split_once("  main: Int").expect("fixture process entry");
         std::fs::write(&entry, library).expect("write selected library fixture");
     }
     let program = selected.is_none().then(|| {
@@ -671,62 +662,60 @@ fn tls_kernel_and_crypto_bv_decide_proofs_are_mutation_sensitive() {
     // Positive: import all verified modules (which executes every `by bv_decide` proof and
     // TLA+ model check on the shared `Crypto.Tls.Kernel`) and run leak-checked execution.
     let good = r#"
-module Main where
-  import Crypto.Tls.Kernel
-  import Crypto.Tls
-  import Crypto.ChaCha20Poly1305
-  import Net.Tls.Fast
-  import Net.Tls.Fast.Spec
-  import Net.Quic.Varint
-  import Net.Http.V2.Frame
-  import Net.Http.WebSocket.Frame
-  import Net.Aeron.Protocol
-  import Data.Machine
+import crypto/tls/kernel
+import crypto/tls
+import crypto/chacha20-poly1305
+import net/tls/fast
+import net/tls/fast/spec
+import net/quic/varint
+import net/http/v2/frame
+import net/http/web-socket/frame
+import net/aeron/protocol
+import data/machine
 
-  main :: Int
-  main =
-    let st0 = tls-record-state-established 0 0 in
-    let st1 = tls-kernel-step-record st0 tls-evt-seal in
-    let st2 = tls-kernel-step-record st1 tls-evt-tx-key-update in
-    let st3 = tls-kernel-step-record st2 tls-evt-close in
-    let st4 = tls-kernel-step-record st3 tls-evt-seal in
-    let hdr = h2-frame-header-make 1234 1 5 42 in
-    let hdr2 = h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 hdr) in
-    let sm = aeron-sm-header-make 1 2 3 64 4096 9876543210 in
-    if eq-u8 (tls-rs-last-ok st1) 1
-       && eq-u64 (tls-rs-tx-seq st1) 1
-       && eq-u32 (tls-rs-tx-epoch st2) 1
-       && eq-u64 (tls-rs-tx-seq st2) 0
-       && eq-u8 (tls-rs-phase st3) tls-rec-phase-closed
-       && eq-u8 (tls-rs-last-ok st4) 0
-       && h2-frame-header-eq hdr hdr2
-       && eq-i64 (aeron-sm-receiver-id sm) 9876543210
-    then 0
-    else 1
+main: Int
+main =
+  let st0 = tls-record-state-established 0 0 in
+  let st1 = tls-kernel-step-record st0 tls-evt-seal in
+  let st2 = tls-kernel-step-record st1 tls-evt-tx-key-update in
+  let st3 = tls-kernel-step-record st2 tls-evt-close in
+  let st4 = tls-kernel-step-record st3 tls-evt-seal in
+  let hdr = h2-frame-header-make 1234 1 5 42 in
+  let hdr2 = h2-frame-header-unpack-u128 (h2-frame-header-pack-u128 hdr) in
+  let sm = aeron-sm-header-make 1 2 3 64 4096 9876543210 in
+  if eq-u8 (tls-rs-last-ok st1) 1
+     && eq-u64 (tls-rs-tx-seq st1) 1
+     && eq-u32 (tls-rs-tx-epoch st2) 1
+     && eq-u64 (tls-rs-tx-seq st2) 0
+     && eq-u8 (tls-rs-phase st3) tls-rec-phase-closed
+     && eq-u8 (tls-rs-last-ok st4) 0
+     && h2-frame-header-eq hdr hdr2
+     && eq-i64 (aeron-sm-receiver-id sm) 9876543210
+  then 0
+  else 1
 "#;
     build_and_run_leak_checked("tls-kernel-and-codecs", good, 0);
 
     // Negative 1: mutating the TLS record kernel to allow tx-seq wrap at 2^64-1 MUST fail `by bv_decide`.
     let bad_seq_wrap = r#"
-module Main where
-  import Crypto.Tls.Kernel
-  import Data.Machine
+import crypto/tls/kernel
+import data/machine
 
-  mutated-step :: TlsRecordState -> TlsRecordState
-  mutated-step st =
-    if eq-u8 st.rs-phase tls-rec-phase-established then
-      TlsRecordState tls-rec-phase-established 1 0 st.rs-tx-epoch st.rs-rx-epoch 0 (wrapping-add-u64 st.rs-tx-seq 1) st.rs-rx-seq
-    else
-      TlsRecordState st.rs-phase 0 0 st.rs-tx-epoch st.rs-rx-epoch 0 st.rs-tx-seq st.rs-rx-seq
+mutated-step: TlsRecordState -> TlsRecordState
+mutated-step st =
+  if eq-u8 st.rs-phase tls-rec-phase-established then
+    TlsRecordState tls-rec-phase-established 1 0 st.rs-tx-epoch st.rs-rx-epoch 0 (wrapping-add-u64 st.rs-tx-seq 1) st.rs-rx-seq
+  else
+    TlsRecordState st.rs-phase 0 0 st.rs-tx-epoch st.rs-rx-epoch 0 st.rs-tx-seq st.rs-rx-seq
 
-  proof mutated-never-wraps ::
-    (st :: TlsRecordState) ->
-    (h :: Eq (tls-rs-tx-seq st) tls-kernel-max-seq) ->
-    Eq (tls-rs-last-ok (mutated-step st)) 0
-  proof mutated-never-wraps st h = by bv_decide
+proof mutated-never-wraps:
+  (st: TlsRecordState) ->
+  (h: Eq (tls-rs-tx-seq st) tls-kernel-max-seq) ->
+  Eq (tls-rs-last-ok (mutated-step st)) 0
+mutated-never-wraps st h = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-tls-seq-wrap", bad_seq_wrap)
         .expect_err("mutating TLS seq-wrap guard must be disproved by bv_decide");
@@ -737,25 +726,24 @@ module Main where
 
     // Negative 2: mutating the TLS handshake kernel to allow auth bypass (SH -> Established) MUST fail `by bv_decide`.
     let bad_auth_bypass = r#"
-module Main where
-  import Crypto.Tls.Kernel
-  import Data.Machine
+import crypto/tls/kernel
+import data/machine
 
-  mutated-client-hs :: U8 -> U8 -> U8
-  mutated-client-hs phase mtype =
-    if eq-u8 phase tls-cli-wait-sh then
-      if eq-u8 mtype 2 then tls-cli-established else tls-cli-alert
-    else tls-kernel-step-client-hs phase mtype
+mutated-client-hs: U8 -> U8 -> U8
+mutated-client-hs phase mtype =
+  if eq-u8 phase tls-cli-wait-sh then
+    if eq-u8 mtype 2 then tls-cli-established else tls-cli-alert
+  else tls-kernel-step-client-hs phase mtype
 
-  proof mutated-requires-finished ::
-    (phase :: U8) -> (mtype :: U8) ->
-    (h1 :: Eq (ne-u8 phase tls-cli-established) True) ->
-    (h2 :: Eq (mutated-client-hs phase mtype) tls-cli-established) ->
-    Eq phase tls-cli-wait-fin && Eq mtype 20
-  proof mutated-requires-finished phase mtype h1 h2 = by bv_decide
+proof mutated-requires-finished:
+  (phase: U8) -> (mtype: U8) ->
+  (h1: Eq (ne-u8 phase tls-cli-established) True) ->
+  (h2: Eq (mutated-client-hs phase mtype) tls-cli-established) ->
+  Eq phase tls-cli-wait-fin && Eq mtype 20
+mutated-requires-finished phase mtype h1 h2 = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-tls-auth-bypass", bad_auth_bypass)
         .expect_err("mutating TLS handshake to bypass Finished must be disproved by bv_decide");
@@ -766,35 +754,34 @@ module Main where
 
     // Negative 3: mutating AES MixColumns column rotation (`rotr 24` -> `rotr 16`) MUST break M^2 = P.
     let bad_aes_mix = r#"
-module Main where
-  import Data.Machine
-  import Data.Wide
+import data/machine
+import data/wide
 
-  good-xtime :: U128 -> U128
-  good-xtime v =
-    let doubled = simd-u8x16-add v v in
-    let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
-    bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
+good-xtime: U128 -> U128
+good-xtime v =
+  let doubled = simd-u8x16-add v v in
+  let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
+  bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
 
-  good-prep :: U128 -> U128
-  good-prep v =
-    let r2 = simd-u32x4-rotr v 16 in
-    bit-xor-u128 v (good-xtime (good-xtime (bit-xor-u128 v r2)))
+good-prep: U128 -> U128
+good-prep v =
+  let r2 = simd-u32x4-rotr v 16 in
+  bit-xor-u128 v (good-xtime (good-xtime (bit-xor-u128 v r2)))
 
-  bad-mix-columns :: U128 -> U128
-  bad-mix-columns v =
-    let r1 = simd-u32x4-rotr v 8 in
-    let r2 = simd-u32x4-rotr v 16 in
-    let r3 = simd-u32x4-rotr v 16 in
-    bit-xor-u128 (bit-xor-u128 (good-xtime (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
+bad-mix-columns: U128 -> U128
+bad-mix-columns v =
+  let r1 = simd-u32x4-rotr v 8 in
+  let r2 = simd-u32x4-rotr v 16 in
+  let r3 = simd-u32x4-rotr v 16 in
+  bit-xor-u128 (bit-xor-u128 (good-xtime (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
 
-  proof bad-mix-square ::
-    (v :: U128) ->
-    Eq (bad-mix-columns (bad-mix-columns v)) (good-prep v)
-  proof bad-mix-square v = by bv_decide
+proof bad-mix-square:
+  (v: U128) ->
+  Eq (bad-mix-columns (bad-mix-columns v)) (good-prep v)
+bad-mix-square v = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-aes-mix", bad_aes_mix)
         .expect_err("mutating AES MixColumns rotation must break M^2 = P under bv_decide");
@@ -805,26 +792,25 @@ module Main where
 
     // Negative 4: mutating HTTP/2 frame header bit shift MUST break the wire roundtrip under bv_decide.
     let bad_h2_codec = r#"
-module Main where
-  import Net.Http.V2.Frame
-  import Data.Machine
-  import Data.Wide
+import net/http/v2/frame
+import data/machine
+import data/wide
 
-  bad-pack :: H2FrameHeader -> U128
-  bad-pack hdr =
-    bit-xor-u128 (h2-frame-header-pack-u128 hdr) 1
+bad-pack: H2FrameHeader -> U128
+bad-pack hdr =
+  bit-xor-u128 (h2-frame-header-pack-u128 hdr) 1
 
-  proof bad-h2-roundtrip ::
-    (len :: U32) -> (ftype :: U8) -> (flags :: U8) -> (sid :: U32) ->
-    Eq
-      (h2-frame-header-eq
-        (h2-frame-header-unpack-u128 (bad-pack (h2-frame-header-make len ftype flags sid)))
-        (h2-frame-header-make len ftype flags sid))
-      True
-  proof bad-h2-roundtrip len ftype flags sid = by bv_decide
+proof bad-h2-roundtrip:
+  (len: U32) -> (ftype: U8) -> (flags: U8) -> (sid: U32) ->
+  Eq
+    (h2-frame-header-eq
+      (h2-frame-header-unpack-u128 (bad-pack (h2-frame-header-make len ftype flags sid)))
+      (h2-frame-header-make len ftype flags sid))
+    True
+bad-h2-roundtrip len ftype flags sid = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-h2-codec", bad_h2_codec)
         .expect_err("mutating HTTP/2 wire header encoder must be disproved by bv_decide");
@@ -835,18 +821,17 @@ module Main where
 
     // Negative 5: mutating Poly1305 clamp mask (missing top-bit clear) MUST fail bv_decide.
     let bad_poly_clamp = r#"
-module Main where
-  import Data.Machine
-  import Data.Wide
+import data/machine
+import data/wide
 
-  bad-clamp-r0 :: U128 -> U64
-  bad-clamp-r0 rk = bit-and-u64 (wrapping-u128-to-u64 rk) 0x1ffffffc0fffffff
+bad-clamp-r0: U128 -> U64
+bad-clamp-r0 rk = bit-and-u64 (wrapping-u128-to-u64 rk) 0x1ffffffc0fffffff
 
-  proof bad-poly-top :: (rk :: U128) -> Eq (bit-and-u64 (bad-clamp-r0 rk) 0xf0000000f0000000) 0
-  proof bad-poly-top rk = by bv_decide
+proof bad-poly-top: (rk: U128) -> Eq (bit-and-u64 (bad-clamp-r0 rk) 0xf0000000f0000000) 0
+bad-poly-top rk = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-poly-clamp", bad_poly_clamp)
         .expect_err("mutating Poly1305 clamp mask must be disproved by bv_decide");
@@ -857,25 +842,24 @@ module Main where
 
     // Negative 6: mutating QUIC varint 4B prefix tag (`0x40000000` instead of `0x80000000`) MUST fail bv_decide.
     let bad_quic_varint = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  bad-pack4b :: U64 -> U32
-  bad-pack4b v = swap-bytes-u32 (bit-or-u32 1073741824 (wrapping-u64-to-u32 v))
+bad-pack4b: U64 -> U32
+bad-pack4b v = swap-bytes-u32 (bit-or-u32 1073741824 (wrapping-u64-to-u32 v))
 
-  prefix-width :: U8 -> U32
-  prefix-width first =
-    let prefix = wrapping-shr-u8 first 6 in
-    if eq-u8 prefix 0 then 1
-    else if eq-u8 prefix 1 then 2
-    else if eq-u8 prefix 2 then 4
-    else 8
+prefix-width: U8 -> U32
+prefix-width first =
+  let prefix = wrapping-shr-u8 first 6 in
+  if eq-u8 prefix 0 then 1
+  else if eq-u8 prefix 1 then 2
+  else if eq-u8 prefix 2 then 4
+  else 8
 
-  proof bad-quic-tag :: (v :: U64) -> (h :: Eq (lt-u64 v 1073741824) True) -> Eq (prefix-width (wrapping-u32-to-u8 (bad-pack4b v))) 4
-  proof bad-quic-tag v h = by bv_decide
+proof bad-quic-tag: (v: U64) -> (h: Eq (lt-u64 v 1073741824) True) -> Eq (prefix-width (wrapping-u32-to-u8 (bad-pack4b v))) 4
+bad-quic-tag v h = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-quic-varint", bad_quic_varint)
         .expect_err("mutating QUIC varint 4B tag must be disproved by bv_decide");
@@ -886,18 +870,17 @@ module Main where
 
     // Negative 7: mutating WebSocket header pack shift (6 instead of 7) MUST fail bv_decide.
     let bad_ws_hdr = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  bad-ws-pack-b0 :: U8 -> U8 -> U8
-  bad-ws-pack-b0 fin opcode =
-    bit-or-u8 (wrapping-shl-u8 (bit-and-u8 fin 1) 6) (bit-and-u8 opcode 15)
+bad-ws-pack-b0: U8 -> U8 -> U8
+bad-ws-pack-b0 fin opcode =
+  bit-or-u8 (wrapping-shl-u8 (bit-and-u8 fin 1) 6) (bit-and-u8 opcode 15)
 
-  proof bad-ws-fin :: (fin :: U8) -> (op :: U8) -> (h1 :: Eq (le-u8 fin 1) True) -> (h2 :: Eq (lt-u8 op 16) True) -> Eq (wrapping-shr-u8 (bad-ws-pack-b0 fin op) 7) fin
-  proof bad-ws-fin fin op h1 h2 = by bv_decide
+proof bad-ws-fin: (fin: U8) -> (op: U8) -> (h1: Eq (le-u8 fin 1) True) -> (h2: Eq (lt-u8 op 16) True) -> Eq (wrapping-shr-u8 (bad-ws-pack-b0 fin op) 7) fin
+bad-ws-fin fin op h1 h2 = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-ws-hdr", bad_ws_hdr)
         .expect_err("mutating WebSocket header FIN shift must be disproved by bv_decide");
@@ -908,24 +891,23 @@ module Main where
 
     // Negative 8: mutating HKDF label framing shift (4 instead of 8, overlapping fields) MUST break injectivity.
     let bad_hkdf_hdr = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  bad-hkdf-header :: U16 -> U8 -> U8 -> U32
-  bad-hkdf-header out-len label-len ctx-len =
-    bit-or-u32
-      (wrapping-shl-u32 (u16-to-u32 out-len) 16)
-      (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 label-len) 4) (u8-to-u32 ctx-len))
+bad-hkdf-header: U16 -> U8 -> U8 -> U32
+bad-hkdf-header out-len label-len ctx-len =
+  bit-or-u32
+    (wrapping-shl-u32 (u16-to-u32 out-len) 16)
+    (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 label-len) 4) (u8-to-u32 ctx-len))
 
-  proof bad-hkdf-inj ::
-    (l1 :: U16) -> (n1 :: U8) -> (c1 :: U8) ->
-    (l2 :: U16) -> (n2 :: U8) -> (c2 :: U8) ->
-    (h :: Eq (bad-hkdf-header l1 n1 c1) (bad-hkdf-header l2 n2 c2)) ->
-    Eq l1 l2 && Eq n1 n2 && Eq c1 c2
-  proof bad-hkdf-inj l1 n1 c1 l2 n2 c2 h = by bv_decide
+proof bad-hkdf-inj:
+  (l1: U16) -> (n1: U8) -> (c1: U8) ->
+  (l2: U16) -> (n2: U8) -> (c2: U8) ->
+  (h: Eq (bad-hkdf-header l1 n1 c1) (bad-hkdf-header l2 n2 c2)) ->
+  Eq l1 l2 && Eq n1 n2 && Eq c1 c2
+bad-hkdf-inj l1 n1 c1 l2 n2 c2 h = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("bad-hkdf-hdr", bad_hkdf_hdr)
         .expect_err("mutating HKDF label framing shift must break injectivity under bv_decide");
@@ -941,7 +923,7 @@ fn implementation_declaration(source: &str, name: &str) -> String {
     let lines: Vec<_> = source.lines().collect();
     let signature = format!("  {name} ::");
     let proof = format!("  proof {name} ::");
-    let record = format!("  record {name} where");
+    let record = format!("  data {name} = {{\n  }}");
     let declaration = lines.iter().position(|line| {
         line.starts_with(&signature) || line.starts_with(&proof) || *line == record
     }).unwrap_or_else(|| panic!("missing live declaration {name}"));
@@ -985,11 +967,11 @@ fn live_crypto_and_wire_proof_declarations_reject_implementation_mutations() {
             "(u8-to-u32 label-len) 8", "(u8-to-u32 label-len) 4"),
     ];
     for &(tag, source, names, from, to) in cases {
-        let mut fixture = String::from("module Main where\n  import Data.Machine\n  import Data.Wide\n");
+        let mut fixture = String::from("import data/machine\nimport data/wide\n");
         for name in names {
             fixture.push_str(&implementation_declaration(source, name));
         }
-        fixture.push_str("  main :: Int\n  main = 0\n");
+        fixture.push_str("  main: Int\n  main = 0\n");
         check_project(&format!("live-{tag}"), &fixture)
             .unwrap_or_else(|error| panic!("live {tag} proof must pass before mutation:\n{error}"));
         assert_eq!(fixture.matches(from).count(), 1, "{tag}: exact mutation site");

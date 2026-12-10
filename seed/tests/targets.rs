@@ -28,7 +28,7 @@ const AARCH64_DARWIN_LAYOUT: &str =
     "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128";
 
 /// A two-line module: enough for `check`, `emit-ir`, and `build`.
-const TRIVIAL: &str = "module Main where\n  main :: Int\n  main = 0\n";
+const TRIVIAL: &str = "main: Int\nmain = 0\n";
 
 /// A module that reaches the Linux syscall layer, so the emitted IR carries
 /// the `asm` bodies the target selects. `sys-o-rdonly` names the module
@@ -38,28 +38,24 @@ const TRIVIAL: &str = "module Main where\n  main :: Int\n  main = 0\n";
 /// never run: the body is what this asserts on. It goes through
 /// `sys-open-read`, because a whole-program build emits only the units an
 /// entry point reaches and the constant `sys-o-rdonly` alone folds away.
-const SYS: &str = "\
-module Main where
-  import Prim.Sys.Linux
-
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case sys-open-read \"\" of
-      _ -> 0
+const SYS: &str = "import prim/sys/linux\n\
+\n\
+main: [IO r] Int\n\
+main = case sys-open-read \"\" of\n\
+\x20   _ -> 0\n\
 ";
 
 /// A module that runs a transaction, so the emitted IR carries the atomic
 /// operations and the two architecture-gated bodies of `Effect.Stm` (the
 /// spin hint and the cycle counter).
-const STM: &str = "\
-module Main where
-  import Effect.Stm
-
-  main :: Unit ->{STM, Diverge} Int
-  main u =
-    let t = tvar-new-io (41 :: Nat) in
-    case atomically (tvar-modify t (\\x -> x + 1)) of
-      _ -> if tvar-read-io t == 42 then 0 else 1
+const STM: &str = "import effect/stm\n\
+\n\
+#[diverges]\n\
+main: [STM] Int\n\
+main =\n\
+\x20 let t = tvar-new-io (41: Nat) in\n\
+\x20 case atomically (tvar-modify t (\\x -> x + 1)) of\n\
+\x20   _ -> if tvar-read-io t == 42 then 0 else 1\n\
 ";
 
 /// An AArch64 target distinct from the host, for cross-link and execution refusals.
@@ -435,14 +431,11 @@ fn assemble_llc(name: &str, ir: &str, triple: &str) {
 
 /// A program that exercises the target-selected `Prim.Sys` facade across every
 /// OS and architecture in the matrix.
-const SYS_FACADE: &str = "\
-module Main where
-  import Prim.Sys
-
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case sys-open-read \"/dev/null\" of
-      _ -> 0
+const SYS_FACADE: &str = "import prim/sys\n\
+\n\
+main: [IO r] Int\n\
+main = case sys-open-read \"/dev/null\" of\n\
+\x20   _ -> 0\n\
 ";
 
 #[test]
@@ -534,13 +527,11 @@ fn every_supported_triple_emits_prim_sys_ir_and_assembles_to_object() {
 /// `+tail-call`, no host argv).
 #[test]
 fn wasm64_uses_64bit_usize_and_freestanding_entry() {
-    let src = "\
-module Main where
-  big :: Usize
-  big = 4294967296
-
-  main :: Int
-  main = if big > 0 then 0 else 1
+    let src = "big: Usize\n\
+big = 4294967296\n\
+\n\
+main: Int\n\
+main = if big > 0 then 0 else 1\n\
 ";
     let ir = if std::env::var_os("CINCH_TEST_RUNTIME_ARCHIVE").is_some() {
         // Under Stage 3 with a pre-matrix pinned `library-provider`, cross base-library

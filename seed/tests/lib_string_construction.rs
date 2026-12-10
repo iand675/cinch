@@ -77,8 +77,8 @@ fn run(checks: &[String], opt_level: u8, override_source: bool) {
         std::fs::write(directory.path().join(format!("{name}.cinch")), module).unwrap();
     }
     let mut source = HELPERS.replace(
-        "module Main where",
-        "module Main where\n  import Effect.Process",
+        "",
+        "import effect/process",
     );
     let mut names = Vec::new();
     // Poison quarantine retains freed allocations until process exit. Keep
@@ -87,7 +87,7 @@ fn run(checks: &[String], opt_level: u8, override_source: bool) {
     // together under the smaller live-heap limit.
     let batch_width = 1;
     for (index, batch) in checks.chunks(batch_width).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent construction fixture batch {index}.\n  checks{index} :: Unit -> Bool\n  checks{index} unit = all [\n"));
+        source.push_str(&format!("\n  -- | Observe independent construction fixture batch {index}.\n  checks{index}: Unit -> Bool\n  checks{index} unit = all [\n"));
         source.push_str(
             &batch
                 .iter()
@@ -102,7 +102,7 @@ fn run(checks: &[String], opt_level: u8, override_source: bool) {
     for (index, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{index}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select all ordinary observations or one bounded poisoned batch.\n  selected :: String -> Bool\n  selected batch = if batch == \"all\" then {} else {dispatch}\n  -- | Observe every construction with separate live-space and quarantine bounds.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n",names.join(" && ")));
+    source.push_str(&format!("\n  -- | Select all ordinary observations or one bounded poisoned batch.\n  selected: String -> Bool\n  selected batch = if batch == \"all\" then {} else {dispatch}\n  -- | Observe every construction with separate live-space and quarantine bounds.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n",names.join(" && ")));
     let selected_source = if override_source {
         // A comment discriminator prevents an identical fresh embedded copy from satisfying the override receipt accidentally.
         let selected = format!("-- Explicit constructor source-override receipt v1.\n{STRING}");

@@ -19,7 +19,7 @@ fn out(r: ReplOutcome) -> String {
 fn definition_and_expression_evaluation_persist_across_inputs() {
     let mut repl = Repl::with_root(std::env::temp_dir());
     // A signature waits for its defining equation.
-    let noted = out(repl.eval("x :: Int"));
+    let noted = out(repl.eval("x: Int"));
     assert!(noted.contains("noted x"), "{noted}");
     let defined = out(repl.eval("x = 5"));
     assert!(defined.contains("defined x"), "{defined}");
@@ -34,7 +34,7 @@ fn definition_and_expression_evaluation_persist_across_inputs() {
     let both = out(repl.eval("y + x"));
     assert!(both.contains("15"), "{both}");
     // Definitions can also state their type in one block.
-    let one = out(repl.eval("z :: Int\nz = 3"));
+    let one = out(repl.eval("z: Int\nz = 3"));
     assert!(one.contains("defined z"), "{one}");
     assert!(out(repl.eval("z * y")).contains("30"));
 }
@@ -42,7 +42,7 @@ fn definition_and_expression_evaluation_persist_across_inputs() {
 #[test]
 fn type_kind_and_browse_outputs() {
     let mut repl = Repl::with_root(std::env::temp_dir());
-    repl.eval("x :: Int");
+    repl.eval("x: Int");
     repl.eval("x = 7");
     // `:type` reports the inferred scheme of an expression.
     let t = out(repl.eval(":type x"));
@@ -55,7 +55,7 @@ fn type_kind_and_browse_outputs() {
     assert!(k.contains("Type -> Type"), "{k}");
     // `:browse` lists the session's names with their schemes.
     let b = out(repl.eval(":browse"));
-    assert!(b.contains("x :: Int"), "{b}");
+    assert!(b.contains("x: Int"), "{b}");
 }
 
 #[test]
@@ -64,12 +64,12 @@ fn load_and_reload_a_multi_file_project() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Util.cinch"),
-        "\nmodule Util where\n  double :: Int -> Int\n  double n = n + n\n",
+        "\ndouble: Int -> Int\ndouble n = n + n\n",
     )
     .expect("Util.cinch");
     std::fs::write(
         dir.join("Main.cinch"),
-        "\nmodule Main where\n  import Util\n  quad :: Int -> Int\n  quad n = double (double n)\n",
+        "\nimport Util\nquad: Int -> Int\nquad n = double (double n)\n",
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_root(std::env::temp_dir());
@@ -94,7 +94,7 @@ fn load_and_reload_a_multi_file_project() {
     // A broken revision keeps the previous checked session.
     std::fs::write(
         dir.join("Util.cinch"),
-        "module Util where\n  double :: Int -> Int\n  double n = \"broken\"\n",
+        "double: Int -> Int\ndouble n = \"broken\"\n",
     )
     .expect("broken Util.cinch");
     let failed = out(repl.eval(":reload"));
@@ -111,7 +111,7 @@ fn load_and_reload_a_multi_file_project() {
     // Repair the source and reload it normally.
     std::fs::write(
         dir.join("Util.cinch"),
-        "\nmodule Util where\n  double :: Int -> Int\n  double n = n + n\n",
+        "\ndouble: Int -> Int\ndouble n = n + n\n",
     )
     .expect("restored Util.cinch");
     let repaired = out(repl.eval(":reload"));
@@ -134,7 +134,7 @@ fn multi_line_input_continues_until_the_block_closes() {
     assert!(d.contains("defined w"), "{d}");
     assert!(out(repl.eval("w")).contains("9"));
     // A `where` block continues until the layout closes.
-    assert_eq!(repl.eval("data Color where"), ReplOutcome::Incomplete);
+    assert_eq!(repl.eval("data Color"), ReplOutcome::Incomplete);
     let d = out(repl.eval("  Red :: Color"));
     assert!(d.contains("defined Red"), "{d}");
 }
@@ -149,7 +149,7 @@ fn an_error_shows_its_source_span() {
     assert!(e.contains("at 1:1"), "{e}");
     assert!(e.contains("zzz"), "{e}");
     // A type error in a definition maps back to the failing input.
-    repl.eval("x :: Int");
+    repl.eval("x: Int");
     let t = out(repl.eval("x = True"));
     assert!(t.contains("error"), "{t}");
     assert!(t.contains("at 1:"), "{t}");
@@ -160,9 +160,9 @@ fn an_error_shows_its_source_span() {
 #[test]
 fn completion_covers_session_and_prelude_names() {
     let mut repl = Repl::with_root(std::env::temp_dir());
-    repl.eval("x :: Int");
+    repl.eval("x: Int");
     repl.eval("x = 5");
-    repl.eval("xyzzy :: Int");
+    repl.eval("xyzzy: Int");
     repl.eval("xyzzy = 1");
     let c = repl.complete("x");
     assert!(c.contains(&"x".to_string()), "{c:?}");
@@ -179,7 +179,7 @@ fn completion_covers_session_and_prelude_names() {
 
 #[test]
 fn plain_loop_handles_a_pipe() {
-    let mut input = Cursor::new("x :: Int\nx = 5\nx\n:type x\n:quit\n");
+    let mut input = Cursor::new("x: Int\nx = 5\nx\n:type x\n:quit\n");
     let mut output = Vec::new();
     run_with_root(std::env::temp_dir(), &mut input, &mut output, false).unwrap();
     let text = String::from_utf8(output).unwrap();
@@ -192,10 +192,10 @@ fn plain_loop_handles_a_pipe() {
 #[test]
 fn history_records_the_accepted_inputs() {
     let mut repl = Repl::with_root(std::env::temp_dir());
-    repl.eval("x :: Int");
+    repl.eval("x: Int");
     repl.eval("x = 5");
     repl.eval(":type x");
-    assert_eq!(repl.history(), &["x :: Int".to_string(), "x = 5".to_string(), ":type x".to_string()]);
+    assert_eq!(repl.history(), &["x: Int".to_string(), "x = 5".to_string(), ":type x".to_string()]);
 }
 
 #[test]
@@ -204,7 +204,7 @@ fn runtime_backed_io_uses_the_native_compiler() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
     let output = out(repl.eval(
-        "with (io = newIO ()) in let written = ioWrite (string-to-bytes \"runtime\\n\") in 42",
+        "let written = ioWrite (string-to-bytes \"runtime\\n\") in 42",
     ));
     assert!(output.contains("runtime"), "{output}");
     assert!(output.contains("42 :: Int"), "{output}");
@@ -235,12 +235,12 @@ fn loaded_project_expressions_reuse_the_checked_closure() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Util.cinch"),
-        "module Util where\n  double :: Int -> Int\n  double n = n + n\n",
+        "double: Int -> Int\ndouble n = n + n\n",
     )
     .expect("Util.cinch");
     std::fs::write(
         dir.join("Main.cinch"),
-        "module Main where\n  import Util\n  quad :: Int -> Int\n  quad n = double (double n)\n",
+        "import Util\nquad: Int -> Int\nquad n = double (double n)\n",
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_root(&dir);
@@ -264,7 +264,7 @@ fn a_failed_load_keeps_the_previous_session() {
     std::fs::create_dir_all(&project).expect("project dir");
     std::fs::write(
         project.join("Main.cinch"),
-        "module Main where\n  import Missing\n  value :: Int\n  value = 1\n",
+        "import Missing\nvalue: Int\nvalue = 1\n",
     )
     .expect("Main.cinch");
     let mut repl = Repl::with_compiler(&base, env!("CARGO_BIN_EXE_cinch"));
@@ -279,9 +279,9 @@ fn runtime_backed_probe_sees_a_session_definition() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-session-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
-    repl.eval("shout :: forall r. using (io :: Io r) => String ->{IO r} Unit");
+    repl.eval("shout: forall r. String -> [IO r] Unit");
     repl.eval("shout s = ioWrite (string-to-bytes s)");
-    let output = out(repl.eval("with (io = newIO ()) in shout \"session runtime\\n\""));
+    let output = out(repl.eval("shout \"session runtime\\n\""));
     assert!(output.contains("session runtime"), "{output}");
     assert!(output.contains("() :: Unit"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
@@ -293,12 +293,12 @@ fn runtime_backed_probe_sees_a_loaded_module() {
     std::fs::create_dir_all(&dir).expect("temp dir");
     std::fs::write(
         dir.join("Echo.cinch"),
-        "module Echo where\n  shout :: forall r. using (io :: Io r) => String ->{IO r} Unit\n  shout s = ioWrite (string-to-bytes s)\n",
+        "shout: forall r. String -> [IO r] Unit\nshout s = ioWrite (string-to-bytes s)\n",
     )
     .expect("Echo.cinch");
     let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
     assert!(out(repl.eval(":load Echo.cinch")).contains("loaded"));
-    let output = out(repl.eval("with (io = newIO ()) in shout \"loaded runtime\\n\""));
+    let output = out(repl.eval("shout \"loaded runtime\\n\""));
     assert!(output.contains("loaded runtime"), "{output}");
     assert!(output.contains("() :: Unit"), "{output}");
     std::fs::remove_dir_all(&dir).ok();
@@ -312,7 +312,7 @@ fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
     out(repl.eval("import Effect.Fs"));
     out(repl.eval("import Data.Path"));
     let output = out(repl.eval(
-        "with (io = newIO ()) in fs-write (path-from-string \"probe-out.txt\") (string-to-bytes \"ok\")",
+        "fs-write (path-from-string \"probe-out.txt\") (string-to-bytes \"ok\")",
     ));
     assert_eq!(output.trim(), "<value> :: Data.Core.Result Effect.Fs.FsError Unit");
     assert_eq!(

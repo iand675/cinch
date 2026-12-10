@@ -13,25 +13,24 @@ fn checked(source: &str) -> CheckedSourceProgram {
         &HashMap::new(), &cinch::check::StagingCx::default(), &[], &TargetProfile::native())
         .unwrap().0
 }
-const SOURCE: &str = "module Main where
-  pair :: forall a b. a -> b -> (a, b)
-  pair left right = (left, right)
-  project :: forall a b. (a, b) -> a
-  project parts = case parts of (left, right) -> left
-  join :: forall a. List a -> List a -> List a
-  join left right = case left of [] -> right; first : rest -> first : join rest right
-  reassemble :: forall a. (List a, List a) -> List a
-  reassemble parts = case parts of (left, right) -> join left right
-  rebuild :: forall a. (List a, List a) -> (List a, List a)
-  rebuild parts = case parts of
-    (left, right) -> case left of
-      [] -> ([], right)
-      first : rest -> let stepped = rebuild (rest, right) in case stepped of (done, other) -> (first : done, other)
-  triple :: Nat -> Int -> Bytes -> (Nat, Int, Bytes)
-  triple first second third = (first, second, third)
-  bytes-reassembly :: (List Bytes, List Bytes) -> List Bytes
-  bytes-reassembly parts = reassemble parts
-";
+const SOURCE: &str = "pair: forall a b. a -> b -> (a, b)\n\
+         pair left right = (left, right)\n\
+         project: forall a b. (a, b) -> a\n\
+         project parts = case parts of (left, right) -> left\n\
+         join: forall a. List a -> List a -> List a\n\
+         join left right = case left of [] -> right; first : rest -> first : join rest right\n\
+         reassemble: forall a. (List a, List a) -> List a\n\
+         reassemble parts = case parts of (left, right) -> join left right\n\
+         rebuild: forall a. (List a, List a) -> (List a, List a)\n\
+         rebuild parts = case parts of\n\
+         \x20 (left, right) -> case left of\n\
+         \x20   [] -> ([], right)\n\
+         \x20   first : rest -> let stepped = rebuild (rest, right) in case stepped of (done, other) -> (first : done, other)\n\
+         triple: Nat -> Int -> Bytes -> (Nat, Int, Bytes)\n\
+         triple first second third = (first, second, third)\n\
+         bytes-reassembly: (List Bytes, List Bytes) -> List Bytes\n\
+         bytes-reassembly parts = reassemble parts\n\
+         ";
 fn has_tag(document: &Value, tag: &str) -> bool {
     match document {
         Value::Array(values) => values.first().and_then(Value::as_str) == Some(tag)
@@ -131,7 +130,7 @@ fn changed_actual_body_dependency_carrier_and_tuple_arity_cannot_reuse_a_certifi
 #[test]
 fn actual_non_descending_and_cross_component_recursive_calls_are_rejected() {
     for body in ["loop parts", "loop (right, rest)"] {
-        let source = format!("module Main where\n  loop :: forall a. (List a, List a) -> (List a, List a)\n  loop parts = case parts of (left, right) -> case left of [] -> ([], right); first : rest -> {body}\n");
+        let source = format!("loop: forall a. (List a, List a) -> (List a, List a)\nloop parts = case parts of (left, right) -> case left of [] -> ([], right); first : rest -> {body}\n");
         let program = checked(&source);
         assert!(derive_checked_structural(&program.context(), &GlobalId("Main.loop".into())).is_err());
     }
@@ -140,7 +139,7 @@ fn actual_non_descending_and_cross_component_recursive_calls_are_rejected() {
 #[test]
 fn mathematical_numbers_in_actual_tuple_bodies_keep_all_digits() {
     let digits = "12345678901234567890123456789012345678901234567890";
-    let source = format!("module Main where\n  huge :: Nat -> (Nat, Nat)\n  huge input = ({digits}, input)\n");
+    let source = format!("huge: Nat -> (Nat, Nat)\nhuge input = ({digits}, input)\n");
     let program = checked(&source);
     let context = program.context();
     let identity = GlobalId("Main.huge".into());

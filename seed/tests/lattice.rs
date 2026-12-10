@@ -96,16 +96,15 @@ fn manifest_of(name: &str, src: &str) -> String {
 /// The `SizedAscii` program of the design conversation: a compound
 /// predicate with measure atoms over a list of chars.
 const SIZED_ASCII_PRELUDE: &str = r#"
-module Main where
-  type SizedAscii = refine (xs :: List Char) with length xs > 100 && length xs <= 200 && Ascii xs
+type SizedAscii = { xs: List Char | length xs > 100 && length xs <= 200 && Ascii xs }
 
-  chars :: Int -> List Char
-  chars k = if k <= 0 then Nil else Cons 'a' (chars (k - 1))
+chars: Int -> List Char
+chars k = if k <= 0 then Nil else Cons 'a' (chars (k - 1))
 
-  to-sized-ascii :: List Char -> Option SizedAscii
-  to-sized-ascii xs = case decide (length xs > 100 && length xs <= 200 && Ascii xs) of
-    Yes w -> Some (SizedAscii xs w)
-    No _ -> None
+to-sized-ascii: List Char -> Option SizedAscii
+to-sized-ascii xs = case decide (length xs > 100 && length xs <= 200 && Ascii xs) of
+  Yes w -> Some (SizedAscii xs w)
+  No _ -> None
 "#;
 
 // ---------------------------------------------------- compound predicates
@@ -120,24 +119,24 @@ fn compound_predicate_declares_the_lattice_point() {
         "sized-ascii",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  check1 :: Int
+  check1: Int
   check1 = case to-sized-ascii (chars 150) of
     None -> 1
     Some s -> case decide (length (unrefine s) == 150) of
       Yes _ -> 0
       No _ -> 2
 
-  check2 :: Int
+  check2: Int
   check2 = case to-sized-ascii (chars 50) of
     None -> 0
     Some _ -> 4
 
-  check3 :: Int
+  check3: Int
   check3 = case to-sized-ascii (chars 250) of
     None -> 0
     Some _ -> 8
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3
 "#
         ),
@@ -152,31 +151,30 @@ fn disjunction_predicates_decide_too() {
     expect_run(
         "disj",
         r#"
-module Main where
-  type Smallish = refine (n :: Nat) with n < 5 || n > 100
+type Smallish = { n: Nat | n < 5 || n > 100 }
 
-  check1 :: Int
-  check1 = case decide (3 < 5 || 3 > 100) of
-    Yes _ -> 0
-    No _ -> 1
+check1: Int
+check1 = case decide (3 < 5 || 3 > 100) of
+  Yes _ -> 0
+  No _ -> 1
 
-  check2 :: Int
-  check2 = case decide (50 < 5 || 50 > 100) of
-    Yes _ -> 2
-    No _ -> 0
+check2: Int
+check2 = case decide (50 < 5 || 50 > 100) of
+  Yes _ -> 2
+  No _ -> 0
 
-  build :: Nat -> Option Smallish
-  build n = case decide (n < 5 || n > 100) of
-    Yes w -> Some (Smallish n w)
-    No _ -> None
+build: Nat -> Option Smallish
+build n = case decide (n < 5 || n > 100) of
+  Yes w -> Some (Smallish n w)
+  No _ -> None
 
-  check3 :: Int
-  check3 = case build 3 of
-    None -> 4
-    Some s -> if unrefine s == 3 then 0 else 8
+check3: Int
+check3 = case build 3 of
+  None -> 4
+  Some s -> if unrefine s == 3 then 0 else 8
 
-  main :: Int
-  main = check1 + check2 + check3
+main: Int
+main = check1 + check2 + check3
 "#,
         0,
     );
@@ -190,16 +188,15 @@ fn measure_atoms_decide_statically_where_the_spine_folds() {
     expect_run(
         "static-measure",
         r#"
-module Main where
-  type SizedAscii = refine (xs :: List Char) with length xs > 1 && length xs <= 200 && Ascii xs
+type SizedAscii = { xs: List Char | length xs > 1 && length xs <= 200 && Ascii xs }
 
-  small :: SizedAscii
-  small = SizedAscii (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) > 1 && length (Cons 'a' (Cons 'b' Nil)) <= 200 && Ascii (Cons 'a' (Cons 'b' Nil))))
+small: SizedAscii
+small = SizedAscii (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) > 1 && length (Cons 'a' (Cons 'b' Nil)) <= 200 && Ascii (Cons 'a' (Cons 'b' Nil))))
 
-  main :: Int
-  main = case decide (length (unrefine small) == 2) of
-    Yes _ -> 0
-    No _ -> 1
+main: Int
+main = case decide (length (unrefine small) == 2) of
+  Yes _ -> 0
+  No _ -> 1
 "#,
         0,
     );
@@ -208,14 +205,13 @@ module Main where
     expect_err(
         "static-measure-disproved",
         r#"
-module Main where
-  type SizedAscii = refine (xs :: List Char) with length xs > 100 && Ascii xs
+type SizedAscii = { xs: List Char | length xs > 100 && Ascii xs }
 
-  bad :: SizedAscii
-  bad = SizedAscii (Cons 'a' Nil) (decide (length (Cons 'a' Nil) > 100 && Ascii (Cons 'a' Nil)))
+bad: SizedAscii
+bad = SizedAscii (Cons 'a' Nil) (decide (length (Cons 'a' Nil) > 100 && Ascii (Cons 'a' Nil)))
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["the discharge"],
     );
@@ -232,12 +228,12 @@ fn ascription_weakens_implicitly_at_zero_cost() {
         "ascription",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  down :: SizedAscii -> Int
+  down: SizedAscii -> Int
   down s =
-    let a = s :: refined (Ascii) (List Char) in
+    let a = s: refined (Ascii) (List Char) in
     0
 
-  main :: Int
+  main: Int
   main = case to-sized-ascii (chars 150) of
     None -> 1
     Some s -> down s
@@ -251,12 +247,12 @@ fn ascription_weakens_implicitly_at_zero_cost() {
         "no-silent-strengthening",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  up :: refined (Ascii) (List Char) -> Int
+  up: refined (Ascii) (List Char) -> Int
   up a =
-    let s = a :: SizedAscii in
+    let s = a: SizedAscii in
     0
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -274,13 +270,13 @@ fn forget_drops_named_conjuncts_and_names_absent_ones() {
         "forget",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  down :: SizedAscii -> Int
+  down: SizedAscii -> Int
   down s =
     let b = forget [length xs > 100, length xs <= 200] from s in
-    let a = b :: refined (Ascii) (List Char) in
+    let a = b: refined (Ascii) (List Char) in
     0
 
-  main :: Int
+  main: Int
   main = case to-sized-ascii (chars 150) of
     None -> 1
     Some s -> down s
@@ -293,12 +289,12 @@ fn forget_drops_named_conjuncts_and_names_absent_ones() {
         "forget-single",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  down :: SizedAscii -> Int
+  down: SizedAscii -> Int
   down s =
     let b = forget (length xs <= 200) from s in
     0
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -308,12 +304,12 @@ fn forget_drops_named_conjuncts_and_names_absent_ones() {
         "forget-absent",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  down :: SizedAscii -> Int
+  down: SizedAscii -> Int
   down s =
     let b = forget [NotNull xs] from s in
     0
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -332,13 +328,13 @@ fn narrow_back_up_is_refused_without_a_dec() {
         "narrow-no-dec",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  up :: SizedAscii -> Int
+  up: SizedAscii -> Int
   up s =
     let b = forget [length xs > 100, length xs <= 200] from s in
     let s2 = narrow b to SizedAscii in
     0
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -354,7 +350,7 @@ fn narrow_back_up_is_accepted_with_a_dec() {
         "narrow-with-dec",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  up :: SizedAscii -> Int
+  up: SizedAscii -> Int
   up s =
     let b = forget [length xs > 100, length xs <= 200] from s in
     case decide (length b > 100 && length b <= 200 && Ascii b) of
@@ -363,7 +359,7 @@ fn narrow_back_up_is_accepted_with_a_dec() {
         0
       No _ -> 2
 
-  main :: Int
+  main: Int
   main = case to-sized-ascii (chars 150) of
     None -> 1
     Some s -> up s
@@ -382,13 +378,13 @@ fn narrow_rejects_forged_dec_evidence() {
         "narrow-forged-dec",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  up :: SizedAscii -> Int
+  up: SizedAscii -> Int
   up s =
     let b = forget [length xs > 100, length xs <= 200] from s in
     let s2 = narrow b to SizedAscii with (decide (3 < 9)) in
     0
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -398,7 +394,7 @@ fn narrow_rejects_forged_dec_evidence() {
         "narrow-wrong-witness",
         &format!(
             r#"{SIZED_ASCII_PRELUDE}
-  up :: SizedAscii -> Int
+  up: SizedAscii -> Int
   up s =
     let b = forget [length xs > 100, length xs <= 200] from s in
     case decide (3 < 9) of
@@ -407,7 +403,7 @@ fn narrow_rejects_forged_dec_evidence() {
         0
       No _ -> 2
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -423,17 +419,16 @@ fn the_implication_table_drives_the_flow() {
     expect_checks(
         "intervals",
         r#"
-module Main where
-  type Inner = refine (n :: Nat) with n > 1 && n < 9
-  type Outer = refine (n :: Nat) with n > 0 && n < 10
+type Inner = { n: Nat | n > 1 && n < 9 }
+type Outer = { n: Nat | n > 0 && n < 10 }
 
-  down :: Inner -> Int
-  down v =
-    let w = v :: Outer in
-    0
+down: Inner -> Int
+down v =
+  let w = v: Outer in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // `> 1` alone does not reach `> 5` (the interval is not
@@ -442,17 +437,16 @@ module Main where
     expect_err(
         "unknown-not-implied",
         r#"
-module Main where
-  type A = refine (n :: Nat) with n > 1
-  type B = refine (n :: Nat) with n > 5
+type A = { n: Nat | n > 1 }
+type B = { n: Nat | n > 5 }
 
-  down :: A -> Int
-  down v =
-    let w = v :: B in
-    0
+down: A -> Int
+down v =
+  let w = v: B in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["the obligation `v > 5`"],
     );
@@ -461,18 +455,17 @@ module Main where
     expect_checks(
         "vocab-row",
         r#"
-module Main where
-  import Data.NonEmpty
+import data/non-empty
 
-  type NonNullish = refine (xs :: List Int) with length xs > 0
+type NonNullish = { xs: List Int | length xs > 0 }
 
-  down :: NonNullish -> Int
-  down v =
-    let w = v :: NonEmpty Int in
-    0
+down: NonNullish -> Int
+down v =
+  let w = v: NonEmpty Int in
+  0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -489,7 +482,7 @@ module Main where
 /// The generic transfer instance of the design's shape: the container's
 /// `<>` at any point whose predicate it preserves (`Preserves (<>) p`).
 const GENERIC_TRANSFER: &str = r#"
-  implicit instance Semigroup_Refined p a :: using (sb :: Semigroup (List a), Preserves (<>) p) => Semigroup (refined p (List a)) where
+  instance Semigroup_Refined p a: (sb: Semigroup (List a), Preserves (<>) p) => Semigroup (refined p (List a))
     (<>) x y = (<>) x y
 "#;
 
@@ -502,17 +495,16 @@ fn transfer_rejects_sized_ascii_naming_the_conjunct() {
     expect_err(
         "transfer-sized-ascii",
         r#"
-module Main where
-  import Algebra.Semigroup
+import algebra/semigroup
 
 
-  type SizedAscii = refine (xs :: List Char) with length xs > 100 && length xs <= 200 && Ascii xs
+type SizedAscii = { xs: List Char | length xs > 100 && length xs <= 200 && Ascii xs }
 
-  combine :: SizedAscii -> SizedAscii -> SizedAscii
-  combine a b = a <> b
+combine: SizedAscii -> SizedAscii -> SizedAscii
+combine a b = a <> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["SizedAscii.preserve-<>", "length xs <= 200"],
     );
@@ -526,16 +518,15 @@ fn transfer_accepts_non_empty_with_preservation_evidence() {
     let m = manifest_of(
         "transfer-nonempty",
         r#"
-module Main where
-  import Algebra.Semigroup
-  import Data.NonEmpty
+import algebra/semigroup
+import data/non-empty
 
 
-  combine :: NonEmpty Char -> NonEmpty Char -> NonEmpty Char
-  combine a b = a <> b
+combine: NonEmpty Char -> NonEmpty Char -> NonEmpty Char
+combine a b = a <> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     let pres = m
@@ -558,15 +549,14 @@ fn generic_preserves_transfer_works_where_the_method_preserves() {
         "generic-ascii",
         &format!(
             r#"
-module Main where
-  import Algebra.Semigroup
+  import algebra/semigroup
 
 {GENERIC_TRANSFER}
 
-  combine :: refined (Ascii) (List Char) -> refined (Ascii) (List Char) -> refined (Ascii) (List Char)
+  combine: refined (Ascii) (List Char) -> refined (Ascii) (List Char) -> refined (Ascii) (List Char)
   combine a b = a <> b
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -583,13 +573,12 @@ fn specialized_sorted_merge_wins_by_most_specific_resolution() {
         "sorted-merge-wins",
         &format!(
             r#"
-module Main where
-  import Algebra.Semigroup
-  import Data.Sorted
+  import algebra/semigroup
+  import data/sorted
 
 {GENERIC_TRANSFER}
 
-  main :: Int
+  main: Int
   main = case to-sorted (Cons 1 (Cons 2 Nil)) of
     None -> 1
     Some a -> case to-sorted (Cons 0 (Cons 3 Nil)) of
@@ -620,16 +609,15 @@ module Main where
                 "Main.cinch",
                 &format!(
                     r#"
-module Main where
-  import Algebra.Semigroup
-  import Data.Sorted
+  import algebra/semigroup
+  import data/sorted
 
 {GENERIC_TRANSFER}
 
-  combine :: Sorted -> Sorted -> Sorted
+  combine: Sorted -> Sorted -> Sorted
   combine a b = a <> b
 
-  main :: Int
+  main: Int
   main = 0
 "#
                 ),
@@ -658,21 +646,20 @@ fn incomparable_heads_at_a_common_refinement_are_a_coherence_error() {
     expect_err(
         "coherence-two-heads",
         r#"
-module Main where
-  signature Combiner a where
-    combine :: a -> a -> a
+signature Combiner a
+  combine: a -> a -> a
 
-  implicit instance Combiner_Long :: Combiner (refined (length xs > 1) (List Char)) where
-    combine a b = a
+instance Combiner_Long: Combiner ({ xs: (List Char) | length xs > 1 })
+  combine a b = a
 
-  implicit instance Combiner_Ascii :: Combiner (refined (Ascii xs) (List Char)) where
-    combine a b = b
+instance Combiner_Ascii: Combiner ({ xs: (List Char) | Ascii xs })
+  combine a b = b
 
-  use-it :: refined (length xs > 1 && Ascii xs) (List Char) -> refined (length xs > 1 && Ascii xs) (List Char)
-  use-it v = combine v v
+use-it: { xs: (List Char) | length xs > 1 && Ascii xs } -> { xs: (List Char) | length xs > 1 && Ascii xs }
+use-it v = combine v v
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["Combiner_Long", "Combiner_Ascii", "incomparable"],
     );
@@ -685,31 +672,30 @@ fn using_obligations_discharge_through_the_dec_evidence_path() {
     expect_checks(
         "oblig-with-evidence",
         r#"
-module Main where
-  import Data.Sorted
+import data/sorted
 
-  signature Combiner a where
-    combine :: a -> a -> a
+signature Combiner a
+  combine: a -> a -> a
 
-  merge :: List Nat -> List Nat -> List Nat
-  merge a b = case a of
-    Nil -> b
-    Cons x xs -> case b of
-      Nil -> a
-      Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-  implicit instance Combiner_Merge :: using (Sorted xs) => Combiner (List Nat) where
-    combine a b = merge a b
+instance Combiner_Merge: (Sorted xs) => Combiner (List Nat)
+  combine a b = merge a b
 
-  use-it :: List Nat -> List Nat -> List Nat
-  use-it a b = case decide (Ordered a) of
-    Yes wa -> case decide (Ordered b) of
-      Yes wb -> combine a b
-      No _ -> a
-    No _ -> b
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = case decide (Ordered a) of
+  Yes wa -> case decide (Ordered b) of
+    Yes wb -> combine a b
+    No _ -> a
+  No _ -> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // A caller without the evidence gets the refusal naming the
@@ -717,27 +703,26 @@ module Main where
     expect_err(
         "oblig-without-evidence",
         r#"
-module Main where
-  import Data.Sorted
+import data/sorted
 
-  signature Combiner a where
-    combine :: a -> a -> a
+signature Combiner a
+  combine: a -> a -> a
 
-  merge :: List Nat -> List Nat -> List Nat
-  merge a b = case a of
-    Nil -> b
-    Cons x xs -> case b of
-      Nil -> a
-      Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-  implicit instance Combiner_Merge :: using (Sorted xs) => Combiner (List Nat) where
-    combine a b = merge a b
+instance Combiner_Merge: (Sorted xs) => Combiner (List Nat)
+  combine a b = merge a b
 
-  use-it :: List Nat -> List Nat -> List Nat
-  use-it a b = combine a b
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = combine a b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["needs `Dec` evidence", "Ordered a"],
     );
@@ -746,31 +731,30 @@ module Main where
     expect_err(
         "oblig-forged-evidence",
         r#"
-module Main where
-  import Data.Sorted
+import data/sorted
 
-  signature Combiner a where
-    combine :: a -> a -> a
+signature Combiner a
+  combine: a -> a -> a
 
-  merge :: List Nat -> List Nat -> List Nat
-  merge a b = case a of
-    Nil -> b
-    Cons x xs -> case b of
-      Nil -> a
-      Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-  implicit instance Combiner_Merge :: using (Sorted xs) => Combiner (List Nat) where
-    combine a b = merge a b
+instance Combiner_Merge: (Sorted xs) => Combiner (List Nat)
+  combine a b = merge a b
 
-  use-it :: List Nat -> List Nat -> List Nat
-  use-it a b = case decide (NotNull a) of
-    Yes w -> case decide (Ordered b) of
-      Yes wb -> combine a b
-      No _ -> a
-    No _ -> b
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = case decide (NotNull a) of
+  Yes w -> case decide (Ordered b) of
+    Yes wb -> combine a b
+    No _ -> a
+  No _ -> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["is evidence of", "NotNull a", "Ordered a"],
     );
@@ -780,20 +764,19 @@ module Main where
 fn a_long_collection_fills_dictionary_holes_on_the_cli_stack() {
     let elements = vec!["combine a b"; 256].join(", ");
     let src = format!(
-        r#"module Main where
-  import Data.Sorted
-  signature Combiner a where
-    combine :: a -> a -> a
-  implicit instance CombinerList :: using (Sorted xs) => Combiner (List Nat) where
-    combine a b = a
-  collect :: List Nat -> List Nat -> List (List Nat)
-  collect a b = case decide (Ordered a) of
-    Yes wa -> case decide (Ordered b) of
-      Yes wb -> [{elements}]
-      No _ -> []
+        r#"import data/sorted
+signature Combiner a
+  combine: a -> a -> a
+instance CombinerList: (Sorted xs) => Combiner (List Nat)
+  combine a b = a
+collect: List Nat -> List Nat -> List (List Nat)
+collect a b = case decide (Ordered a) of
+  Yes wa -> case decide (Ordered b) of
+    Yes wb -> [{elements}]
     No _ -> []
-  main :: Int
-  main = 0
+  No _ -> []
+main: Int
+main = 0
 "#
     );
     let project = tempfile::tempdir().expect("temporary project");
@@ -820,51 +803,49 @@ fn signature_obligations_constrain_callers_identically() {
     expect_checks(
         "sig-oblig-with-evidence",
         r#"
-module Main where
-  import Data.Sorted
+import data/sorted
 
-  merge :: List Nat -> List Nat -> List Nat
-  merge a b = case a of
-    Nil -> b
-    Cons x xs -> case b of
-      Nil -> a
-      Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-  merge2 :: using (Sorted xs, Sorted ys) => (xs :: List Nat) -> (ys :: List Nat) -> List Nat
-  merge2 xs ys = merge xs ys
+merge2: (Sorted xs, Sorted ys) => (xs: List Nat) -> (ys: List Nat) -> List Nat
+merge2 xs ys = merge xs ys
 
-  use-it :: List Nat -> List Nat -> List Nat
-  use-it a b = case decide (Ordered a) of
-    Yes wa -> case decide (Ordered b) of
-      Yes wb -> merge2 a b
-      No _ -> a
-    No _ -> b
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = case decide (Ordered a) of
+  Yes wa -> case decide (Ordered b) of
+    Yes wb -> merge2 a b
+    No _ -> a
+  No _ -> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     expect_err(
         "sig-oblig-without-evidence",
         r#"
-module Main where
-  import Data.Sorted
+import data/sorted
 
-  merge :: List Nat -> List Nat -> List Nat
-  merge a b = case a of
-    Nil -> b
-    Cons x xs -> case b of
-      Nil -> a
-      Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
+merge: List Nat -> List Nat -> List Nat
+merge a b = case a of
+  Nil -> b
+  Cons x xs -> case b of
+    Nil -> a
+    Cons y ys -> if x <= y then Cons x (merge xs b) else Cons y (merge a ys)
 
-  merge2 :: using (Sorted xs, Sorted ys) => (xs :: List Nat) -> (ys :: List Nat) -> List Nat
-  merge2 xs ys = merge xs ys
+merge2: (Sorted xs, Sorted ys) => (xs: List Nat) -> (ys: List Nat) -> List Nat
+merge2 xs ys = merge xs ys
 
-  use-it :: List Nat -> List Nat -> List Nat
-  use-it a b = merge2 a b
+use-it: List Nat -> List Nat -> List Nat
+use-it a b = merge2 a b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["needs `Dec` evidence", "Ordered a"],
     );
@@ -878,16 +859,15 @@ fn postcondition_rows_round_trip_through_the_interface() {
     let dir = write_project(
         "post-rows",
         r#"
-module Main where
-  import Algebra.Semigroup
-  import Data.NonEmpty
+import algebra/semigroup
+import data/non-empty
 
 
-  combine :: NonEmpty Char -> NonEmpty Char -> NonEmpty Char
-  combine a b = a <> b
+combine: NonEmpty Char -> NonEmpty Char -> NonEmpty Char
+combine a b = a <> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     common::drive_with_profile(
@@ -926,103 +906,97 @@ module Main where
 #[test]
 fn baked_length_keeps_list_and_byte_buffer_carriers_distinct() {
     expect_run("two-length-carriers", r#"
-module Main where
-  type TwoChars = refine (xs :: List Char) with length xs == 2
-  type TwoBytes = refine (bs :: Bytes) with length bs == 2
-  chars :: List Char -> Option TwoChars
-  chars xs = case decide (length xs == 2) of
-    Yes w -> Some (TwoChars xs w)
-    No _ -> None
-  bytes :: Bytes -> Option TwoBytes
-  bytes bs = case decide (length bs == 2) of
-    Yes w -> Some (TwoBytes bs w)
-    No _ -> None
-  main :: Int
-  main = case chars (Cons 'a' (Cons 'b' Nil)) of
-    None -> 1
-    Some xs -> case bytes (bytes-new 2) of
-      None -> 2
-      Some bs -> case decide (length (unrefine xs) == length (unrefine bs)) of
-        Yes _ -> 0
-        No _ -> 3
+type TwoChars = { xs: List Char | length xs == 2 }
+type TwoBytes = { bs: Bytes | length bs == 2 }
+chars: List Char -> Option TwoChars
+chars xs = case decide (length xs == 2) of
+  Yes w -> Some (TwoChars xs w)
+  No _ -> None
+bytes: Bytes -> Option TwoBytes
+bytes bs = case decide (length bs == 2) of
+  Yes w -> Some (TwoBytes bs w)
+  No _ -> None
+main: Int
+main = case chars (Cons 'a' (Cons 'b' Nil)) of
+  None -> 1
+  Some xs -> case bytes (bytes-new 2) of
+    None -> 2
+    Some bs -> case decide (length (unrefine xs) == length (unrefine bs)) of
+      Yes _ -> 0
+      No _ -> 3
 "#, 0);
 }
 
 #[test]
 fn baked_length_checks_polymorphic_list_operands_without_losing_the_carrier() {
     expect_run("polymorphic-baked-length", r#"
-module Main where
-  empty :: forall a. List a -> Bool
-  empty xs = case decide (length xs == 0) of
-    Yes _ -> True
-    No _ -> False
-  main :: Int
-  main = if empty (Nil :: List Int) && not (empty (Cons True Nil)) then 0 else 1
+empty: forall a. List a -> Bool
+empty xs = case decide (length xs == 0) of
+  Yes _ -> True
+  No _ -> False
+main: Int
+main = if empty (Nil: List Int) && not (empty (Cons True Nil)) then 0 else 1
 "#, 0);
 }
 
 #[test]
 fn an_ordinary_source_length_cannot_replace_the_baked_measure() {
     expect_run("baked-length-authority", r#"
-module Main where
-  length :: List Char -> Nat
-  length xs = 200
-  type Two = refine (xs :: List Char) with length xs == 2
-  two :: Two
-  two = Two (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) == 2))
-  main :: Int
-  main = if length (unrefine two) == 200 then
-    case decide (length (unrefine two) == 2) of
-      Yes _ -> 0
-      No _ -> 1
-    else 2
+length: List Char -> Nat
+length xs = 200
+type Two = { xs: List Char | length xs == 2 }
+two: Two
+two = Two (Cons 'a' (Cons 'b' Nil)) (decide (length (Cons 'a' (Cons 'b' Nil)) == 2))
+main: Int
+main = if length (unrefine two) == 200 then
+  case decide (length (unrefine two) == 2) of
+    Yes _ -> 0
+    No _ -> 1
+  else 2
 "#, 0);
 }
 
 #[test]
 fn baked_length_rejects_a_non_container_index_operand() {
     expect_err("boolean-length", r#"
-module Main where
-  type Bad = refine (b :: Bool) with length b > 0
-  bad :: Bad
-  bad = Bad True (decide (length True > 0))
-  main :: Int
-  main = 0
+type Bad = { b: Bool | length b > 0 }
+bad: Bad
+bad = Bad True (decide (length True > 0))
+main: Int
+main = 0
 "#, &["length index operand needs Bytes or a list-shaped carrier"]);
 }
 
 #[test]
 fn baked_length_rejects_a_two_field_constructor_with_a_non_list_tail() {
     expect_err("wrong-list-tail", r#"
-module Main where
-  data Wrong a where
-    Empty :: Wrong a
-    Node :: a -> Bool -> Wrong a
-  type Sized = refine (xs :: Wrong Char) with length xs > 0
-  wrap :: Wrong Char -> Option Sized
-  wrap xs = case decide (length xs > 0) of
-    Yes w -> Some (Sized xs w)
-    No _ -> None
-  main :: Int
-  main = 0
+data Wrong a
+  | Empty: Wrong a
+  | Node: a -> Bool -> Wrong a
+type Sized = { xs: Wrong Char | length xs > 0 }
+wrap: Wrong Char -> Option Sized
+wrap xs = case decide (length xs > 0) of
+  Yes w -> Some (Sized xs w)
+  No _ -> None
+main: Int
+main = 0
 "#, &["length index operand needs Bytes or a list-shaped carrier"]);
 }
 
 #[test]
 fn baked_length_rejects_an_extra_constructor_outside_the_measured_spine() {
     expect_err("extra-list-constructor", r#"
-module Main where
-  data Wrong a where
-    Empty :: Wrong a
-    Node :: a -> Wrong a -> Wrong a
-    Other :: Wrong a
-  type Sized = refine (xs :: Wrong Char) with length xs > 0
-  wrap :: Wrong Char -> Option Sized
-  wrap xs = case decide (length xs > 0) of
-    Yes w -> Some (Sized xs w)
-    No _ -> None
-  main :: Int
-  main = 0
+data Wrong a
+  | Empty: Wrong a
+  | Node: a -> Wrong a -> Wrong a
+  | Other: Wrong a
+type Sized = { xs: Wrong Char | length xs > 0 }
+wrap: Wrong Char -> Option Sized
+wrap xs = case decide (length xs > 0) of
+  Yes w -> Some (Sized xs w)
+  No _ -> None
+main: Int
+main = 0
 "#, &["length index operand needs Bytes or a list-shaped carrier"]);
 }
 
@@ -1030,14 +1004,13 @@ module Main where
 fn a_length_witness_keeps_its_operands_and_relation() {
     for predicate in ["length xs == 3", "3 == 3", "length xs >= 2"] {
         let source = format!(r#"
-module Main where
-  type Two = refine (xs :: List Char) with length xs == 2
-  wrap :: List Char -> Option Two
-  wrap xs = case decide ({predicate}) of
-    Yes witness -> Some (Two xs witness)
-    No _ -> None
-  main :: Int
-  main = 0
+type Two = {{ xs: List Char | length xs == 2 }}
+wrap: List Char -> Option Two
+wrap xs = case decide ({predicate}) of
+  Yes witness -> Some (Two xs witness)
+  No _ -> None
+main: Int
+main = 0
 "#);
         assert!(
             common::source_frontend::check_sources(&source, "different-length-proposition").is_err(),
@@ -1051,21 +1024,20 @@ fn ascii_decisions_inspect_the_character_and_text_payloads() {
     expect_run(
         "ascii-payloads",
         r#"
-module Main where
-  chars :: List Char -> Bool
-  chars xs = case decide (Ascii xs) of
-    Yes _ -> True
-    No _ -> False
+chars: List Char -> Bool
+chars xs = case decide (Ascii xs) of
+  Yes _ -> True
+  No _ -> False
 
-  text :: String -> Bool
-  text xs = case decide (Ascii xs) of
-    Yes _ -> True
-    No _ -> False
+text: String -> Bool
+text xs = case decide (Ascii xs) of
+  Yes _ -> True
+  No _ -> False
 
-  main :: Int
-  main =
-    if chars Nil && chars (Cons 'A' Nil) && not (chars (Cons 'a' (Cons 'Ā' Nil)))
-       && text "" && text "hello" && not (text "aé") then 0 else 1
+main: Int
+main =
+  if chars Nil && chars (Cons 'A' Nil) && not (chars (Cons 'a' (Cons 'Ā' Nil)))
+     && text "" && text "hello" && not (text "aé") then 0 else 1
 "#,
         0,
     );
@@ -1076,18 +1048,17 @@ fn ordered_compares_adjacent_arbitrary_precision_naturals() {
     expect_run(
         "ordered-bignats",
         r#"
-module Main where
-  ordered :: List Nat -> Bool
-  ordered xs = case decide (Ordered xs) of
-    Yes _ -> True
-    No _ -> False
+ordered: List Nat -> Bool
+ordered xs = case decide (Ordered xs) of
+  Yes _ -> True
+  No _ -> False
 
-  main :: Int
-  main =
-    let lo = 18446744073709551619 :: Nat in
-    let hi = 18446744073709551620 :: Nat in
-    if ordered Nil && ordered (Cons hi Nil) && ordered (Cons lo (Cons lo (Cons hi Nil)))
-      && not (ordered (Cons lo (Cons hi (Cons lo Nil)))) then 42 else 1
+main: Int
+main =
+  let lo = 18446744073709551619: Nat in
+  let hi = 18446744073709551620: Nat in
+  if ordered Nil && ordered (Cons hi Nil) && ordered (Cons lo (Cons lo (Cons hi Nil)))
+    && not (ordered (Cons lo (Cons hi (Cons lo Nil)))) then 42 else 1
 "#,
         42,
     );

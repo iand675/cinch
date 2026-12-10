@@ -4,21 +4,20 @@ mod common;
 
 #[test]
 fn package_io_reports_missing_and_empty_files_and_keeps_mapped_bytes_alive() {
-    let source = r#"module Main where
-  import Cinch.Package (read-package-source)
-  import Data.Bytes (bytes-len)
+    let source = r#"import cinch/package (read-package-source)
+import data/bytes (bytes-len)
 
-  main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in
-    case read-package-source "missing.cpk" of
-      Ok bytes -> 1
-      Err message -> if string-compare message "cannot open interface package missing.cpk: SysNotFound" /= 0 then 2
-        else case read-package-source "empty.cpk" of
-          Ok bytes -> 3
-          Err message -> if string-compare message "interface package empty.cpk: invalid interface package length: 0" /= 0 then 4
-            else case read-package-source "payload.cpk" of
-              Err message -> 5
-              Ok bytes -> if bytes-len bytes == 3 then 0 else 6
+#[diverges]
+main: [IO r] Int
+main = case read-package-source "missing.cpk" of
+    Ok bytes -> 1
+    Err message -> if string-compare message "cannot open interface package missing.cpk: SysNotFound" /= 0 then 2
+      else case read-package-source "empty.cpk" of
+        Ok bytes -> 3
+        Err message -> if string-compare message "interface package empty.cpk: invalid interface package length: 0" /= 0 then 4
+          else case read-package-source "payload.cpk" of
+            Err message -> 5
+            Ok bytes -> if bytes-len bytes == 3 then 0 else 6
 "#;
     let dir = common::project("package_io_diagnostics", &[
         ("Cinch.Package.cinch", include_str!("../../compiler/Cinch.Package.cinch")),

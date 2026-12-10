@@ -476,7 +476,7 @@ fn record_syntax_keeps_labels_order_patterns_and_nested_values() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.RecordSyntax.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "record-syntax").expect("build record parser");
-    let source = "module Records where\n  record Box a where\n    zed :: Int\n    value :: a\n    name :: String\n  make = Box { value = 42, name = \"kept\", zed = 7 }\n  nested = use (Box { value = Other.Pair { second = 2, first = 1 }, zed = 0, name = \"nested\" })\n  read (Box { value = x, zed = n }) = x\n  project box = (box).value\n  direct box = box.value\n  qualified = Module.value.field\n  applied = (make 42).value\n  empty = Box {}\n  duplicates = Box { value = 1, value = 2 }\n";
+    let source = "data Box a = {\n  zed: Int,\n  value: a,\n  name: String,\n}\nmake = Box { value = 42, name = \"kept\", zed = 7 }\nnested = use (Box { value = Other.Pair { second = 2, first = 1 }, zed = 0, name = \"nested\" })\nread (Box { value = x, zed = n }) = x\nproject box = (box).value\ndirect box = box.value\nqualified = Module.value.field\napplied = (make 42).value\nempty = Box {}\nduplicates = Box { value = 1, value = 2 }\n";
     let prelude = cinch::driver::parse_prelude(&[]).unwrap();
     let native = cinch::driver::parse_source(source, "records", &prelude.base, &prelude.exported_fixities)
         .expect("the Native parser accepts these record forms");
@@ -542,13 +542,13 @@ fn record_syntax_keeps_labels_order_patterns_and_nested_values() {
     // A malformed field must remain a parser failure or an explicit
     // unmodeled node; it must not become an empty/shortened record.
     for body in ["Box { value = 42", "Box { value 42 }", "Box { value = }", "Box { value = 42 name = 7 }", "Box { _ = 42 }", "Box { value = 42, }", "Box { value = 42; name = 7 }", "(Box {}). _"] {
-        let malformed = format!("module Records where\n  make = {body}\n");
+        let malformed = format!("make = {body}\n");
         assert!(cinch::driver::parse_source(&malformed, "malformed-record", &prelude.base, &prelude.exported_fixities).is_err(), "Native accepts negative parser control: {body}");
         std::fs::write(dir.join("source.cinch"), malformed).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         assert_eq!(output.status.code(), Some(4), "malformed record accepted: {body}\n{}", String::from_utf8_lossy(&output.stderr));
     }
-    std::fs::write(dir.join("source.cinch"), "module Records where\n  read (Box {}) = 0\n").unwrap();
+    std::fs::write(dir.join("source.cinch"), "read (Box {}) = 0\n").unwrap();
     let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
     assert_eq!(output.status.code(), Some(4), "empty record pattern silently accepted");
     common::cleanup(&dir);

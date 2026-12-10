@@ -35,73 +35,71 @@ fn outcome(mode: Mode, dir: &Path) -> Result<i32, String> {
 
 /// The class module. `double-of` is private: a default may use it, an
 /// instance in another module cannot name it.
-const SHAPES: &str = "module Shapes where
-  import Data.Nat
-  import Algebra.Semigroup
+const SHAPES: &str = "import data/nat\n\
+         import algebra/semigroup\n\
+         \n\
+         export Describe, size, twice, Combine, unit, combine-all\n\
+         \n\
+         double-of: Nat -> Nat\n\
+         double-of n = n + n\n\
+         \n\
+         signature Describe a\n\
+         \x20 size: a -> Nat\n\
+         \x20 twice: a -> Nat\n\
+         \x20 twice x = double-of (size x)\n\
+         \n\
+         signature Combine a\n\
+         \x20 unit: a\n\
+         \x20 combine-all: (s: Semigroup a) => List a -> a\n\
+         \x20 combine-all xs = case xs of\n\
+         \x20   Nil -> unit\n\
+         \x20   Cons y ys -> y <> combine-all ys\n\
+         ";
 
-  export Describe, size, twice, Combine, unit, combine-all
-
-  double-of :: Nat -> Nat
-  double-of n = n + n
-
-  signature Describe a where
-    size :: a -> Nat
-    twice :: a -> Nat
-    twice x = double-of (size x)
-
-  signature Combine a where
-    unit :: a
-    combine-all :: using (s :: Semigroup a) => List a -> a
-    combine-all xs = case xs of
-      Nil -> unit
-      Cons y ys -> y <> combine-all ys
-";
-
-const MAIN: &str = "module Main where
-  import Shapes
-  import Algebra.Semigroup
-  import Data.Int
-  import Data.Nat
-  import Data.Machine
-
-  data Box where
-    Box :: Nat -> Box
-
-  data Pair where
-    Pair :: Nat -> Nat -> Pair
-
-  implicit instance Describe_Box :: Describe Box where
-    size b = case b of
-      Box n -> n
-
-  implicit instance Describe_Pair :: Describe Pair where
-    size p = case p of
-      Pair a b -> a + b
-    twice p = 7
-
-  implicit instance Semigroup_Box :: Semigroup Box where
-    (<>) x y = case x of
-      Box a -> case y of
-        Box b -> Box (a + b)
-
-  implicit instance Combine_Box :: Combine Box where
-    unit = Box 0
-
-  unbox :: Box -> Nat
-  unbox b = case b of
-    Box n -> n
-
-  check :: Bool -> Nat -> Nat
-  check ok bit = if ok then 0 else bit
-
-  main :: Int
-  main =
-    let a = check (twice (Box 5) == 10) 1 in
-    let b = check (twice (Pair 2 3) == 7) 2 in
-    let c = check (unbox (combine-all (Cons (Box 1) (Cons (Box 2) (Cons (Box 3) Nil)))) == 6) 4 in
-    let d = check (unbox (combine-all (Nil :: List Box)) == 0) 8 in
-    nat-to-int (a + b + c + d)
-";
+const MAIN: &str = "import Shapes\n\
+         import algebra/semigroup\n\
+         import data/int\n\
+         import data/nat\n\
+         import data/machine\n\
+         \n\
+         data Box\n\
+         \x20 | Box: Nat -> Box\n\
+         \n\
+         data Pair\n\
+         \x20 | Pair: Nat -> Nat -> Pair\n\
+         \n\
+         instance Describe_Box: Describe Box\n\
+         \x20 size b = case b of\n\
+         \x20   Box n -> n\n\
+         \n\
+         instance Describe_Pair: Describe Pair\n\
+         \x20 size p = case p of\n\
+         \x20   Pair a b -> a + b\n\
+         \x20 twice p = 7\n\
+         \n\
+         instance Semigroup_Box: Semigroup Box\n\
+         \x20 (<>) x y = case x of\n\
+         \x20   Box a -> case y of\n\
+         \x20     Box b -> Box (a + b)\n\
+         \n\
+         instance Combine_Box: Combine Box\n\
+         \x20 unit = Box 0\n\
+         \n\
+         unbox: Box -> Nat\n\
+         unbox b = case b of\n\
+         \x20 Box n -> n\n\
+         \n\
+         check: Bool -> Nat -> Nat\n\
+         check ok bit = if ok then 0 else bit\n\
+         \n\
+         main: Int\n\
+         main =\n\
+         \x20 let a = check (twice (Box 5) == 10) 1 in\n\
+         \x20 let b = check (twice (Pair 2 3) == 7) 2 in\n\
+         \x20 let c = check (unbox (combine-all (Cons (Box 1) (Cons (Box 2) (Cons (Box 3) Nil)))) == 6) 4 in\n\
+         \x20 let d = check (unbox (combine-all (Nil: List Box)) == 0) 8 in\n\
+         \x20 nat-to-int (a + b + c + d)\n\
+         ";
 
 #[test]
 fn an_omitted_method_takes_its_default_and_a_definition_overrides_it() {
@@ -114,9 +112,9 @@ fn an_omitted_method_takes_its_default_and_a_definition_overrides_it() {
 
 #[test]
 fn a_wide_instance_keeps_equation_order_and_can_take_a_default() {
-    let mut source = String::from("module Main where\n  signature Wide a where\n");
+    let mut source = String::from("signature Wide a\n");
     for index in 0..10 {
-        source.push_str(&format!("    method{index} :: a -> Nat\n"));
+        source.push_str(&format!("    method{index}: a -> Nat\n"));
     }
     source.push_str(
         "    method9 value = method0 value\n  implicit instance WideBool :: Wide Bool where\n",
@@ -126,7 +124,7 @@ fn a_wide_instance_keeps_equation_order_and_can_take_a_default() {
         source.push_str(&format!("    method{index} _ = {index}\n"));
     }
     source.push_str(
-        "  main :: Int\n  main = if method9 True == 1 && method9 False == 2 && method8 True == 8 then 0 else 9\n",
+        "  main: Int\n  main = if method9 True == 1 && method9 False == 2 && method8 True == 8 then 0 else 9\n",
     );
     let dir = project(&[("Main.cinch", &source)]);
     assert_eq!(outcome(Mode::Run, &dir), Ok(0));
@@ -160,7 +158,7 @@ fn an_ill_typed_default_is_reported_at_its_class_with_no_instance() {
     // No instance anywhere takes the broken default: the class's own check
     // must still find it.
     let shapes = SHAPES.replace("twice x = double-of (size x)", "twice x = double-of x");
-    let main = "module Main where\n  import Shapes\n  main :: Int\n  main = 0\n";
+    let main = "import Shapes\nmain: Int\nmain = 0\n";
     let dir = project(&[("Shapes.cinch", &shapes), ("Main.cinch", main)]);
     let err = outcome(Mode::Check, &dir).expect_err("the default is ill-typed");
     assert!(err.contains("type mismatch"), "{err}");
@@ -208,36 +206,35 @@ fn a_changed_default_changes_the_class_contract_and_only_that_method() {
 /// the default binds, so the taken copy is eta-expanded) and at a
 /// refinement instance (checked at `NonZero`, whose methods the default
 /// composes, rather than at the container `Int`, which has no `Monoid`).
-const CARRIERS: &str = r#"module Main where
-  import Algebra.Semigroup
-  import Algebra.Monoid
-  import Data.NonZero
-  import Data.String
-  import Data.Option
+const CARRIERS: &str = r#"import algebra/semigroup
+import algebra/monoid
+import data/non-zero
+import data/string
+import data/option
 
-  greet :: String -> String
-  greet s = string-concat "hi " s
+greet: String -> String
+greet s = string-concat "hi " s
 
-  bang :: String -> String
-  bang s = string-concat s "!"
+bang: String -> String
+bang s = string-concat s "!"
 
-  nzs :: List Int -> List (NonZero Int)
-  nzs xs = case xs of
-    Nil -> Nil
-    Cons y ys -> case non-zero y of
-      None -> nzs ys
-      Some v -> Cons v (nzs ys)
+nzs: List Int -> List (NonZero Int)
+nzs xs = case xs of
+  Nil -> Nil
+  Cons y ys -> case non-zero y of
+    None -> nzs ys
+    Some v -> Cons v (nzs ys)
 
-  value :: NonZero Int -> Int
-  value v = unrefine v
+value: NonZero Int -> Int
+value v = unrefine v
 
-  main :: Int
-  main =
-    let f = mconcat (Cons greet (Cons bang (Cons greet Nil))) in
-    let a = if f "x" == "hi xx!hi x" then 0 else 1 in
-    let b = if value (mconcat (nzs (Cons 2 (Cons 3 (Cons 7 Nil))))) == 42 then 0 else 2 in
-    let c = if value (mconcat (Nil :: List (NonZero Int))) == 1 then 0 else 4 in
-    a + b + c
+main: Int
+main =
+  let f = mconcat (Cons greet (Cons bang (Cons greet Nil))) in
+  let a = if f "x" == "hi xx!hi x" then 0 else 1 in
+  let b = if value (mconcat (nzs (Cons 2 (Cons 3 (Cons 7 Nil))))) == 42 then 0 else 2 in
+  let c = if value (mconcat (Nil: List (NonZero Int))) == 1 then 0 else 4 in
+  a + b + c
 "#;
 
 #[test]
@@ -249,25 +246,25 @@ fn the_mconcat_default_works_at_a_function_carrier_and_a_refinement() {
 
 #[test]
 fn annotations_keep_definition_and_default_parameter_identities() {
-    let class = "module Defaults where\n  signature Identity a where\n    seed :: a -> a\n    identity :: a -> a\n    identity x = (x :: a)\n";
-    let instance = "module Main where\n  import Defaults\n  implicit instance IdentityInt :: Identity Int where\n    seed x = x\n  main :: Int\n  main = identity 42\n";
+    let class = "signature Identity a\n  seed: a -> a\n  identity: a -> a\n  identity x = (x: a)\n";
+    let instance = "import defaults\ninstance IdentityInt: Identity Int\n  seed x = x\nmain: Int\nmain = identity 42\n";
     for (name, source, accepted) in [
         ("class parameter in inherited default", format!("{class}{instance}"), true),
         ("term and type names remain separate", format!("{}{instance}", class.replace("identity x = (x :: a)", "identity a = (a :: a)")), true),
-        ("unused default still checks abstract carrier", format!("{}module Main where\n  import Defaults\n  main :: Int\n  main = 0\n", class.replace("identity x = (x :: a)", "identity x = (x :: Int)")), false),
+        ("unused default still checks abstract carrier", format!("{}module Main where\n  import defaults\n  main: Int\n  main = 0\n", class.replace("identity x = (x :: a)", "identity x = (x :: Int)")), false),
         ("override cannot hide invalid generic default", format!("{}{}", class.replace("identity x = (x :: a)", "identity x = (True :: a)"), instance.replace("    seed x = x\n", "    seed x = x\n    identity x = x\n")), false),
-        ("method parameter in inherited default", "module Defaults where\n  signature Pick a where\n    seed :: a -> a\n    pick :: forall b. b -> a -> b\n    pick x ignored = (x :: b)\nmodule Main where\n  import Defaults\n  implicit instance PickInt :: Pick Int where\n    seed x = x\n  main :: Int\n  main = pick 42 0\n".into(), true),
-        ("generic body annotation", "module Main where\n  identity :: forall a. a -> a\n  identity x = (x :: a)\n  main :: Int\n  main = identity 42\n".into(), true),
-        ("different rigid parameters do not unify", "module Main where\n  bad :: forall a b. a -> b -> a\n  bad x ignored = (x :: b)\n  main :: Int\n  main = 0\n".into(), false),
-        ("unknown type is not inferred", "module Main where\n  bad :: forall a. a -> a\n  bad x = (x :: unknown)\n  main :: Int\n  main = 0\n".into(), false),
-        ("type scope ends at its definition", "module Main where\n  identity :: forall a. a -> a\n  identity x = (x :: a)\n  bad :: Int -> Int\n  bad x = (x :: a)\n  main :: Int\n  main = 0\n".into(), false),
-        ("nested forall shadows the outer binder", "module Main where\n  identity :: forall a. a -> a\n  identity x = let inner = ((\\value -> (value :: a)) :: forall a. a -> a) in inner x\n  main :: Int\n  main = identity 42\n".into(), true),
-        ("unused class parameter cannot be concretized", "module Main where\n  signature Bad a where\n    bad :: a -> a\n    bad x = (1 :: a)\n  main :: Int\n  main = 0\n".into(), false),
+        ("method parameter in inherited default", "module defaults\n  signature Pick a\n    seed: a -> a\n    pick: forall b. b -> a -> b\n    pick x ignored = (x: b)\nmodule main\n  import defaults\n  instance PickInt: Pick Int\n    seed x = x\n  main: Int\n  main = pick 42 0\n".into(), true),
+        ("generic body annotation", "identity: forall a. a -> a\nidentity x = (x: a)\nmain: Int\nmain = identity 42\n".into(), true),
+        ("different rigid parameters do not unify", "bad: forall a b. a -> b -> a\nbad x ignored = (x: b)\nmain: Int\nmain = 0\n".into(), false),
+        ("unknown type is not inferred", "bad: forall a. a -> a\nbad x = (x: unknown)\nmain: Int\nmain = 0\n".into(), false),
+        ("type scope ends at its definition", "identity: forall a. a -> a\nidentity x = (x: a)\nbad: Int -> Int\nbad x = (x: a)\nmain: Int\nmain = 0\n".into(), false),
+        ("nested forall shadows the outer binder", "identity: forall a. a -> a\nidentity x = let inner = ((\\value -> (value: a)): forall a. a -> a) in inner x\nmain: Int\nmain = identity 42\n".into(), true),
+        ("unused class parameter cannot be concretized", "signature Bad a\n  bad: a -> a\n  bad x = (1: a)\nmain: Int\nmain = 0\n".into(), false),
     ] {
         let result = common::source_frontend::check_sources(&source, "default-annotation-scope.cinch");
         assert_eq!(result.is_ok(), accepted, "{name}: {result:?}\n{source}");
     }
-    let dir = project(&[("Defaults.cinch", class), ("Main.cinch", &instance[instance.find("module Main where").unwrap()..])]);
+    let dir = project(&[("Defaults.cinch", class), ("Main.cinch", &instance[instance.find("").unwrap()..])]);
     assert_eq!(outcome(Mode::Run, &dir), Ok(42), "the inherited annotated default must execute");
     std::fs::remove_dir_all(dir).unwrap();
 }

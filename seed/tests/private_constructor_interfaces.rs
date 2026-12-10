@@ -6,35 +6,34 @@ mod common;
 
 use std::process::Command;
 
-const OPAQUE_MOD: &str = r#"module OpaqueMod where
-  import Data.Bytes
-  export Vault, Mixed, PublicCtor, NonShare, make-vault, read-vault, make-non-share
+const OPAQUE_MOD: &str = r#"import data/bytes
+export Vault, Mixed, PublicCtor, NonShare, make-vault, read-vault, make-non-share
 
-  data Leaf where
-    MkLeaf :: Int -> Leaf
+data Leaf
+  | MkLeaf: Int -> Leaf
 
-  data Branch where
-    MkBranch :: Leaf -> Branch
+data Branch
+  | MkBranch: Leaf -> Branch
 
-  data Vault where
-    MkVault :: Int -> Branch -> Vault
+data Vault
+  | MkVault: Int -> Branch -> Vault
 
-  data Mixed where
-    PublicCtor :: Int -> Mixed
-    SecretCtor :: Int -> Mixed
+data Mixed
+  | PublicCtor: Int -> Mixed
+  | SecretCtor: Int -> Mixed
 
-  data NonShare where
-    MkNonShare :: Bytes -> NonShare
+data NonShare
+  | MkNonShare: Bytes -> NonShare
 
-  make-vault :: Int -> Vault
-  make-vault n = MkVault n (MkBranch (MkLeaf n))
+make-vault: Int -> Vault
+make-vault n = MkVault n (MkBranch (MkLeaf n))
 
-  read-vault :: Vault -> Int
-  read-vault v = case v of
-    MkVault a (MkBranch (MkLeaf b)) -> a + b
+read-vault: Vault -> Int
+read-vault v = case v of
+  MkVault a (MkBranch (MkLeaf b)) -> a + b
 
-  make-non-share :: Unit -> NonShare
-  make-non-share _ = MkNonShare (bytes-new 0)
+make-non-share: Unit -> NonShare
+make-non-share _ = MkNonShare (bytes-new 0)
 "#;
 
 #[test]
@@ -117,30 +116,27 @@ fn private_constructors_emitted_in_interface_and_hidden_from_surface() {
     for (tag, main_src) in [
         (
             "call_private_ctor",
-            r#"module Main where
-  import OpaqueMod
-  main :: Int
-  main = read-vault (MkVault 1 (MkBranch (MkLeaf 1)))
+            r#"import OpaqueMod
+main: Int
+main = read-vault (MkVault 1 (MkBranch (MkLeaf 1)))
 "#,
         ),
         (
             "pattern_private_ctor",
-            r#"module Main where
-  import OpaqueMod
-  inspect :: Mixed -> Int
-  inspect m = case m of
-    PublicCtor n -> n
-    SecretCtor n -> n
-  main :: Int
-  main = inspect (PublicCtor 1)
+            r#"import OpaqueMod
+inspect: Mixed -> Int
+inspect m = case m of
+  PublicCtor n -> n
+  SecretCtor n -> n
+main: Int
+main = inspect (PublicCtor 1)
 "#,
         ),
         (
             "explicit_import_private_ctor",
-            r#"module Main where
-  import OpaqueMod (Vault, MkVault)
-  main :: Int
-  main = 0
+            r#"import OpaqueMod (Vault, MkVault)
+main: Int
+main = 0
 "#,
         ),
     ] {
@@ -161,21 +157,20 @@ fn private_constructors_emitted_in_interface_and_hidden_from_surface() {
 fn private_constructor_and_nested_helpers_drive_structural_share() {
     // Positive case: Vault has a private constructor referencing nested unexported
     // helpers (Branch -> Leaf -> Int), so the compiler proves `Share Vault` for `parMap`.
-    let pos_main = r#"module Main where
-  import Data.Array
-  import Data.List
-  import OpaqueMod
+    let pos_main = r#"import data/array
+import data/list
+import OpaqueMod
 
-  sum-ints :: List Int -> Int
-  sum-ints xs = case xs of
-    [] -> 0
-    x : rest -> x + sum-ints rest
+sum-ints: List Int -> Int
+sum-ints xs = case xs of
+  [] -> 0
+  x : rest -> x + sum-ints rest
 
-  main :: Unit -> Int
-  main _ =
-    let vs = [make-vault 3, make-vault 7, make-vault 11] in
-    let totals = parMap read-vault vs in
-    if sum-ints totals == 42 then 0 else 1
+main: Unit -> Int
+main _ =
+  let vs = [make-vault 3, make-vault 7, make-vault 11] in
+  let totals = parMap read-vault vs in
+  if sum-ints totals == 42 then 0 else 1
 "#;
     let pos_dir = common::project(
         "private_ctor_share_ok",
@@ -200,19 +195,18 @@ fn private_constructor_and_nested_helpers_drive_structural_share() {
 
     // Negative case: NonShare hides a Bytes field inside its private constructor,
     // so `parMap` must reject passing `NonShare` across threads.
-    let neg_main = r#"module Main where
-  import Data.Array
-  import Data.List
-  import OpaqueMod
+    let neg_main = r#"import data/array
+import data/list
+import OpaqueMod
 
-  touch :: NonShare -> Int
-  touch _ = 1
+touch: NonShare -> Int
+touch _ = 1
 
-  main :: Unit -> Int
-  main _ =
-    let xs = [make-non-share ()] in
-    let _ = parMap touch xs in
-    0
+main: Unit -> Int
+main _ =
+  let xs = [make-non-share ()] in
+  let _ = parMap touch xs in
+  0
 "#;
     let neg_dir = common::project(
         "private_ctor_nonshare_err",

@@ -10,17 +10,16 @@ fn source(constraint: &str, captured: bool) -> String {
         body.into()
     };
     format!(
-        r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  measure :: forall a. using ({constraint}) => a -> Nat
-  measure value = let unit = ignore value in 40
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = Syntax.capture arg
-  use :: (payload :: Int) -> Tagged (measure payload) -> Int
-  use payload tag = {body}
-  main :: Int
-  main = use 7 (Tag 42)
+        r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. ({constraint}) => a -> Nat
+measure value = let unit = ignore value in 40
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (payload: Int) -> Tagged (measure payload) -> Int
+use payload tag = {body}
+main: Int
+main = use 7 (Tag 42)
 "#
     )
 }
@@ -29,7 +28,7 @@ fn source(constraint: &str, captured: bool) -> String {
 fn captured_index_applications_accept_available_dictionary_evidence() {
     for captured in [false, true] {
         assert_eq!(
-            run_source(&source("eq :: Eq a", captured)).unwrap(),
+            run_source(&source("eq: Eq a", captured)).unwrap(),
             42
         );
     }
@@ -38,9 +37,9 @@ fn captured_index_applications_accept_available_dictionary_evidence() {
 #[test]
 fn captured_index_applications_use_an_explicit_lexical_dictionary() {
     for captured in [false, true] {
-        let program = source("eq :: Eq a", captured).replace(
-            "use :: (payload :: Int)",
-            "use :: using (eq :: Eq Int) => (payload :: Int)",
+        let program = source("eq: Eq a", captured).replace(
+            "use: (payload: Int)",
+            "use: (eq: Eq Int) => (payload: Int)",
         );
         assert_eq!(run_source(&program).unwrap(), 42);
     }
@@ -49,10 +48,10 @@ fn captured_index_applications_use_an_explicit_lexical_dictionary() {
 #[test]
 fn index_applications_require_their_dictionary_even_outside_macros() {
     for captured in [false, true] {
-        let program = source("eq :: Eq a", captured)
+        let program = source("eq: Eq a", captured)
             .replace(
                 "  data Tagged",
-                "  data Token where\n    Token :: Int -> Token\n  data Tagged",
+                "  data Token\n    | Token: Int -> Token\n  data Tagged",
             )
             .replace("(payload :: Int)", "(payload :: Token)")
             .replace("main = use 7", "main = use (Token 7)");
@@ -113,23 +112,22 @@ fn captured_index_applications_retain_the_selected_lexical_dictionary() {
 }
 
 fn lexical_dictionary_source() -> &'static str {
-    r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  signature IndexedMeasure a where
-    readMeasure :: a -> Nat
-  instance Forty :: IndexedMeasure Int where
-    readMeasure value = 40
-  instance FortyOne :: IndexedMeasure Int where
-    readMeasure value = 41
-  measure :: using (measureDict :: IndexedMeasure Int) => Int -> Nat
-  measure value = readMeasure value
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = Syntax.capture arg
-  use :: using (measureDict :: IndexedMeasure Int) => (payload :: Int) -> Tagged (measure payload) -> Int
-  use payload tag = wrap!((case (tag :: Tagged (measure payload)) of { Tag value -> value }))
-  main :: Int
-  main = with (measureDict = Forty) in use 7 (Tag 42)
+    r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature IndexedMeasure a
+  readMeasure: a -> Nat
+named instance Forty: IndexedMeasure Int
+  readMeasure value = 40
+named instance FortyOne: IndexedMeasure Int
+  readMeasure value = 41
+measure: (measureDict: IndexedMeasure Int) => Int -> Nat
+measure value = readMeasure value
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (measureDict: IndexedMeasure Int) => (payload: Int) -> Tagged (measure payload) -> Int
+use payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+main: Int
+main = with (measureDict = Forty) in use 7 (Tag 42)
 "#
 }
 
@@ -145,11 +143,11 @@ fn captured_index_keeps_its_source_provider_under_a_generated_provider() {
 #[test]
 fn copied_generic_functions_retain_their_inner_dictionary_scope() {
     let source = lexical_dictionary_source().replace(
-        "  main :: Int\n  main = with (measureDict = Forty) in use 7 (Tag 42)",
-        r#"  probe :: using (measureDict :: IndexedMeasure Int) => Int
-  probe = if readMeasure 7 == (40 :: Nat) then 42 else 0
-  main :: Int
-  main = let generic item = with (measureDict = Forty) in (item, use 7 (Tag probe)) in case generic True of { (_, left) -> case generic (0 :: U32) of { (_, right) -> left + right } }"#,
+        "  main: Int\n  main = with (measureDict = Forty) in use 7 (Tag 42)",
+        r#"  probe: (measureDict: IndexedMeasure Int) => Int
+  probe = if readMeasure 7 == (40: Nat) then 42 else 0
+  main: Int
+  main = let generic item = with (measureDict = Forty) in (item, use 7 (Tag probe)) in case generic True of { (_, left) -> case generic (0: U32) of { (_, right) -> left + right } }"#,
     );
     assert_eq!(run_source(&source).unwrap(), 84);
 }
@@ -157,8 +155,8 @@ fn copied_generic_functions_retain_their_inner_dictionary_scope() {
 #[test]
 fn declaration_evidence_can_select_a_later_user_instance() {
     let program = lexical_dictionary_source()
-        .replace("  instance Forty :: IndexedMeasure Int where\n    readMeasure value = 40\n", "")
-        .replace("use :: using (measureDict :: IndexedMeasure Int) =>", "use ::")
+        .replace("  named instance Forty: IndexedMeasure Int\n    readMeasure value = 40\n", "")
+        .replace("use: (measureDict: IndexedMeasure Int) =>", "use:")
         .replace("main = with (measureDict = Forty) in", "main =");
     let program = format!("{program}\n  implicit instance Forty :: IndexedMeasure Int where\n    readMeasure value = 40\n");
     assert_eq!(run_source(&program).unwrap(), 42);
@@ -167,7 +165,7 @@ fn declaration_evidence_can_select_a_later_user_instance() {
 #[test]
 fn declaration_evidence_does_not_discard_proof_obligations() {
     for captured in [false, true] {
-        let error = check_sources(&source("eq :: Eq a, 0 == 1", captured), "false-later-evidence.cinch")
+        let error = check_sources(&source("eq: Eq a, 0 == 1", captured), "false-later-evidence.cinch")
             .err().expect("the strict declaration pass must check the false obligation").to_string();
         assert!(error.contains("0") && error.contains("1"), "{error}");
     }
@@ -175,24 +173,23 @@ fn declaration_evidence_does_not_discard_proof_obligations() {
 
 #[test]
 fn declaration_evidence_selects_the_later_refinement_specific_instance() {
-    let program = r#"module Main where
-  type Small = refine (n :: Nat) with n < 10
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  signature Count a where
-    readCount :: a -> Nat
-  measure :: forall a. using (count :: Count a) => a -> Nat
-  measure value = readCount value
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = Syntax.capture arg
-  use :: (payload :: Small) -> Tagged (measure payload) -> Int
-  use payload tag = wrap!((case (tag :: Tagged (measure payload)) of { Tag value -> value }))
-  main :: Int
-  main = case decide ((7 :: Nat) < 10) of { Yes witness -> let small = Small 7 witness in if readCount small == (41 :: Nat) then use small (Tag 42) else 0; No _ -> 0 }
-  implicit instance Base :: Count Nat where
-    readCount value = 40
-  implicit instance Specific :: Count Small where
-    readCount value = 41
+    let program = r#"type Small = { n: Nat | n < 10 }
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature Count a
+  readCount: a -> Nat
+measure: forall a. (count: Count a) => a -> Nat
+measure value = readCount value
+macro wrap: Syntax -> Code Int
+macro wrap arg = Syntax.capture arg
+use: (payload: Small) -> Tagged (measure payload) -> Int
+use payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+main: Int
+main = case decide ((7: Nat) < 10) of { Yes witness -> let small = Small 7 witness in if readCount small == (41: Nat) then use small (Tag 42) else 0; No _ -> 0 }
+instance Base: Count Nat
+  readCount value = 40
+instance Specific: Count Small
+  readCount value = 41
 "#;
     // Numeric comparison refinements are carrier facts, so unconstrained
     // generic calls use Nat's instance. Semantic points retain their own.
@@ -205,19 +202,18 @@ fn declaration_evidence_selects_the_later_refinement_specific_instance() {
 
 #[test]
 fn declaration_evidence_is_shared_consistently_across_dependent_headers() {
-    let program = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  measure :: forall a. using (eq :: Eq a) => a -> Nat
-  measure value = let unit = ignore value in 40
-  makeTag :: (payload :: Int) -> Tagged (measure payload)
-  makeTag payload = Tag 42
-  readTag :: (payload :: Int) -> Tagged (measure payload) -> Nat
-  readTag payload tag = let unit = ignore tag in 0
-  use :: (payload :: Int) -> Tagged (readTag payload (makeTag payload)) -> Int
-  use payload tag = case (tag :: Tagged (readTag payload (makeTag payload))) of { Tag value -> value }
-  main :: Int
-  main = use 7 (Tag 42)
+    let program = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. (eq: Eq a) => a -> Nat
+measure value = let unit = ignore value in 40
+makeTag: (payload: Int) -> Tagged (measure payload)
+makeTag payload = Tag 42
+readTag: (payload: Int) -> Tagged (measure payload) -> Nat
+readTag payload tag = let unit = ignore tag in 0
+use: (payload: Int) -> Tagged (readTag payload (makeTag payload)) -> Int
+use payload tag = case (tag: Tagged (readTag payload (makeTag payload))) of { Tag value -> value }
+main: Int
+main = use 7 (Tag 42)
 "#;
     assert_eq!(run_source(program).unwrap(), 42);
 }
@@ -225,33 +221,32 @@ fn declaration_evidence_is_shared_consistently_across_dependent_headers() {
 #[test]
 fn declaration_evidence_cannot_turn_recursive_instances_into_proofs() {
     for captured in [false, true] {
-        let program = source("requires :: Recursive a", captured).replace(
+        let program = source("requires: Recursive a", captured).replace(
             "  data Tagged",
-            "  signature Recursive a where\n    readRecursive :: a -> Nat\n  implicit instance Loop a :: using (again :: Recursive a) => Recursive a where\n    readRecursive value = let unit = ignore value in 40\n  data Tagged",
+            "  signature Recursive a\n    readRecursive: a -> Nat\n  instance Loop a: (again: Recursive a) => Recursive a\n    readRecursive value = let unit = ignore value in 40\n  data Tagged",
         );
         let error = check_sources(&program, "recursive-declaration-evidence.cinch")
             .err().expect("recursive instance requirements must not become provisional evidence").to_string();
         assert!(error.contains("recursive instance") || error.contains("dictionary resolution too deep"), "{error}");
-        let nonrecursive = program.replace("using (again :: Recursive a) => ", "");
+        let nonrecursive = program.replace("(again: Recursive a) => ", "");
         assert_eq!(run_source(&nonrecursive).unwrap(), 42);
     }
 }
 
 #[test]
 fn declaration_evidence_can_determine_a_type_from_multiple_constraints() {
-    let program = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  signature OnlyInt a where
-    witness :: ()
-  makeIndex :: forall a. using (eq :: Eq a, specific :: OnlyInt a) => Nat
-  makeIndex = 40
-  use :: Tagged makeIndex -> Int
-  use tag = case (tag :: Tagged makeIndex) of { Tag value -> value }
-  main :: Int
-  main = use (Tag 42)
-  implicit instance One :: OnlyInt Int where
-    witness = ()
+    let program = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+signature OnlyInt a
+  witness: ()
+makeIndex: forall a. (eq: Eq a, specific: OnlyInt a) => Nat
+makeIndex = 40
+use: Tagged makeIndex -> Int
+use tag = case (tag: Tagged makeIndex) of { Tag value -> value }
+main: Int
+main = use (Tag 42)
+instance One: OnlyInt Int
+  witness = ()
 "#;
     assert_eq!(run_source(program).unwrap(), 42);
     let missing = program.replace("  implicit instance One :: OnlyInt Int where\n    witness = ()\n", "");

@@ -39,7 +39,7 @@ fn run_batch(rows: &[String]) {
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -148,7 +148,7 @@ fn xml_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Text.Xml\n  -- | Reach the kernels.\n  main :: Int\n  main = case xml-tokens (xml-escape-text (bytes-new 20)) of\n    Ok ts -> 0\n    Err e -> 1\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import text/xml\n-- | Reach the kernels.\nmain: Int\nmain = case xml-tokens (xml-escape-text (bytes-new 20)) of\n  Ok ts -> 0\n  Err e -> 1\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()
@@ -184,100 +184,99 @@ fn xml_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference XML vector consumers.
-module Main where
-  import Text.Xml
-  import Text.Hex
-  import Data.Bytes.Build
-  -- | A token description: kind, namespace, local name, attributes, data and target.
-  data Tk where
-    -- | Fields in the order listed above.
-    Tk :: String -> String -> String -> List (String, String, String) -> Bytes -> String -> Tk
-  -- | Bytes from hex.
-  b :: String -> Bytes
-  b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
-  -- | A string from hex.
-  t :: String -> String
-  t text = case string-from-bytes (b text) of Some s -> s; None -> "invalid"
-  -- | The token a description names.
-  make :: Tk -> XmlToken
-  make d = case d of
-    Tk kind space local attrs data-bytes goal ->
-      if kind == "start" then XmlStartElement (xml-name space local) (map make-attr attrs)
-      else if kind == "end" then XmlEndElement (xml-name space local)
-      else if kind == "chardata" then XmlCharData data-bytes
-      else if kind == "comment" then XmlComment data-bytes
-      else if kind == "procinst" then XmlProcInst goal data-bytes
-      else XmlDirective data-bytes
-  -- | An attribute from a description.
-  make-attr :: (String, String, String) -> XmlAttr
-  make-attr a = case a of (space, local, value) -> xml-attr (xml-name space local) value
-  -- | Names agree.
-  same-name :: XmlName -> XmlName -> Bool
-  same-name x y = xml-name-space x == xml-name-space y && xml-name-local x == xml-name-local y
-  -- | Attribute lists agree.
-  same-attrs :: List XmlAttr -> List XmlAttr -> Bool
-  same-attrs x y = case x of
-    Nil -> (case y of Nil -> True; Cons a rest -> False)
-    Cons a more -> case y of Nil -> False; Cons c rest -> same-name (xml-attr-name a) (xml-attr-name c) && xml-attr-value a == xml-attr-value c && same-attrs more rest
-  -- | Tokens agree.
-  same :: XmlToken -> XmlToken -> Bool
-  same x y = case x of
-    XmlStartElement n a -> (case y of XmlStartElement m c -> same-name n m && same-attrs a c; other -> False)
-    XmlEndElement n -> (case y of XmlEndElement m -> same-name n m; other -> False)
-    XmlCharData p -> (case y of XmlCharData q -> hex-encode p == hex-encode q; other -> False)
-    XmlComment p -> (case y of XmlComment q -> hex-encode p == hex-encode q; other -> False)
-    XmlProcInst g p -> (case y of XmlProcInst h q -> g == h && hex-encode p == hex-encode q; other -> False)
-    XmlDirective p -> (case y of XmlDirective q -> hex-encode p == hex-encode q; other -> False)
-  -- | Step a decoder through the expected tokens, then expect the end or the error.
-  steps :: Bool -> XmlDecoder -> List Tk -> String -> Bool
-  steps raw d want error = case (if raw then xml-next-raw d else xml-next d) of
-    Err e -> is-nil want && matches-error e error
-    Ok step -> case step of
-      None -> is-nil want && error == ""
-      Some (got, next) -> case want of
-        Nil -> False
-        Cons w rest -> same got (make w) && steps raw next rest error
-  -- | Whether no tokens remain expected.
-  is-nil :: List Tk -> Bool
-  is-nil xs = case xs of Nil -> True; Cons x rest -> False
-  -- | An error equals the reference message (encoding refusals by kind).
-  matches-error :: XmlError -> String -> Bool
-  matches-error e expected = case e of
-    XmlUnsupportedEncoding name -> string-byte-length expected > 13 && not (expected == xml-error-message e)
-    other -> xml-error-message e == expected
-  -- | A decoding row.
-  dec :: Bool -> Bytes -> List Tk -> String -> Bool
-  dec raw input want error = steps raw (xml-decoder input) want error
-  -- | An encoding row.
-  enc :: List Tk -> String -> String -> Bytes -> String -> Bool
-  enc tokens prefix indent output error =
-    let e = if prefix == "" && indent == "" then xml-encoder else xml-encoder-indent prefix indent in
-    case xml-encode e (map make tokens) of
-      Ok out -> error == "" && hex-encode out == hex-encode output
-      Err err -> xml-error-message err == error
-  -- | An escaping row.
-  esc :: Bytes -> Bytes -> Bool
-  esc input output = hex-encode (xml-escape-attribute input) == hex-encode output
-  -- | Trees: build, query and render a document.
-  trees :: Unit -> Bool
-  trees unit = case xml-document (string-to-bytes "<?xml version=\"1.0\"?><lib xmlns:x=\"urn:x\"><book id=\"1\" x:k=\"v\">One <i>two</i></book><!--c--><book id=\"2\"/></lib>") of
-    Err e -> False
-    Ok top -> case xml-nodes top of
-      Cons decl rest -> (case rest of
-        Cons root more ->
-          let books = xml-child-elements root "book" in
-          list-length books == 2
-            && (case books of Cons first others -> is-text (xml-attribute first "id") "1" && is-none (xml-attribute first "k") && hex-encode (xml-text first) == hex-encode (string-to-bytes "One two"); Nil -> False)
-            && (case xml-render xml-encoder top of Ok out -> hex-encode out == hex-encode (string-to-bytes "<?xml version=\"1.0\"?><lib xmlns:_xmlns=\"xmlns\" _xmlns:x=\"urn:x\"><book id=\"1\" xmlns:_=\"urn:x\" _:k=\"v\">One <i>two</i></book><!--c--><book id=\"2\"></book></lib>"); Err e -> False)
-        Nil -> False)
+import text/xml
+import text/hex
+import data/bytes/build
+-- | A token description: kind, namespace, local name, attributes, data and target.
+data Tk
+  -- | Fields in the order listed above.
+  | Tk: String -> String -> String -> List (String, String, String) -> Bytes -> String -> Tk
+-- | Bytes from hex.
+b: String -> Bytes
+b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
+-- | A string from hex.
+t: String -> String
+t text = case string-from-bytes (b text) of Some s -> s; None -> "invalid"
+-- | The token a description names.
+make: Tk -> XmlToken
+make d = case d of
+  Tk kind space local attrs data-bytes goal ->
+    if kind == "start" then XmlStartElement (xml-name space local) (map make-attr attrs)
+    else if kind == "end" then XmlEndElement (xml-name space local)
+    else if kind == "chardata" then XmlCharData data-bytes
+    else if kind == "comment" then XmlComment data-bytes
+    else if kind == "procinst" then XmlProcInst goal data-bytes
+    else XmlDirective data-bytes
+-- | An attribute from a description.
+make-attr: (String, String, String) -> XmlAttr
+make-attr a = case a of (space, local, value) -> xml-attr (xml-name space local) value
+-- | Names agree.
+same-name: XmlName -> XmlName -> Bool
+same-name x y = xml-name-space x == xml-name-space y && xml-name-local x == xml-name-local y
+-- | Attribute lists agree.
+same-attrs: List XmlAttr -> List XmlAttr -> Bool
+same-attrs x y = case x of
+  Nil -> (case y of Nil -> True; Cons a rest -> False)
+  Cons a more -> case y of Nil -> False; Cons c rest -> same-name (xml-attr-name a) (xml-attr-name c) && xml-attr-value a == xml-attr-value c && same-attrs more rest
+-- | Tokens agree.
+same: XmlToken -> XmlToken -> Bool
+same x y = case x of
+  XmlStartElement n a -> (case y of XmlStartElement m c -> same-name n m && same-attrs a c; other -> False)
+  XmlEndElement n -> (case y of XmlEndElement m -> same-name n m; other -> False)
+  XmlCharData p -> (case y of XmlCharData q -> hex-encode p == hex-encode q; other -> False)
+  XmlComment p -> (case y of XmlComment q -> hex-encode p == hex-encode q; other -> False)
+  XmlProcInst g p -> (case y of XmlProcInst h q -> g == h && hex-encode p == hex-encode q; other -> False)
+  XmlDirective p -> (case y of XmlDirective q -> hex-encode p == hex-encode q; other -> False)
+-- | Step a decoder through the expected tokens, then expect the end or the error.
+steps: Bool -> XmlDecoder -> List Tk -> String -> Bool
+steps raw d want error = case (if raw then xml-next-raw d else xml-next d) of
+  Err e -> is-nil want && matches-error e error
+  Ok step -> case step of
+    None -> is-nil want && error == ""
+    Some (got, next) -> case want of
       Nil -> False
-  -- | Whether an option holds the given text.
-  is-text :: Option String -> String -> Bool
-  is-text o want = case o of Some v -> v == want; None -> False
-  -- | Whether an option is empty.
-  is-none :: Option String -> Bool
-  is-none o = case o of Some v -> False; None -> True
-  -- | Index of the first failing row, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+      Cons w rest -> same got (make w) && steps raw next rest error
+-- | Whether no tokens remain expected.
+is-nil: List Tk -> Bool
+is-nil xs = case xs of Nil -> True; Cons x rest -> False
+-- | An error equals the reference message (encoding refusals by kind).
+matches-error: XmlError -> String -> Bool
+matches-error e expected = case e of
+  XmlUnsupportedEncoding name -> string-byte-length expected > 13 && not (expected == xml-error-message e)
+  other -> xml-error-message e == expected
+-- | A decoding row.
+dec: Bool -> Bytes -> List Tk -> String -> Bool
+dec raw input want error = steps raw (xml-decoder input) want error
+-- | An encoding row.
+enc: List Tk -> String -> String -> Bytes -> String -> Bool
+enc tokens prefix indent output error =
+  let e = if prefix == "" && indent == "" then xml-encoder else xml-encoder-indent prefix indent in
+  case xml-encode e (map make tokens) of
+    Ok out -> error == "" && hex-encode out == hex-encode output
+    Err err -> xml-error-message err == error
+-- | An escaping row.
+esc: Bytes -> Bytes -> Bool
+esc input output = hex-encode (xml-escape-attribute input) == hex-encode output
+-- | Trees: build, query and render a document.
+trees: Unit -> Bool
+trees unit = case xml-document (string-to-bytes "<?xml version=\"1.0\"?><lib xmlns:x=\"urn:x\"><book id=\"1\" x:k=\"v\">One <i>two</i></book><!--c--><book id=\"2\"/></lib>") of
+  Err e -> False
+  Ok top -> case xml-nodes top of
+    Cons decl rest -> (case rest of
+      Cons root more ->
+        let books = xml-child-elements root "book" in
+        list-length books == 2
+          && (case books of Cons first others -> is-text (xml-attribute first "id") "1" && is-none (xml-attribute first "k") && hex-encode (xml-text first) == hex-encode (string-to-bytes "One two"); Nil -> False)
+          && (case xml-render xml-encoder top of Ok out -> hex-encode out == hex-encode (string-to-bytes "<?xml version=\"1.0\"?><lib xmlns:_xmlns=\"xmlns\" _xmlns:x=\"urn:x\"><book id=\"1\" xmlns:_=\"urn:x\" _:k=\"v\">One <i>two</i></book><!--c--><book id=\"2\"></book></lib>"); Err e -> False)
+      Nil -> False)
+    Nil -> False
+-- | Whether an option holds the given text.
+is-text: Option String -> String -> Bool
+is-text o want = case o of Some v -> v == want; None -> False
+-- | Whether an option is empty.
+is-none: Option String -> Bool
+is-none o = case o of Some v -> False; None -> True
+-- | Index of the first failing row, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

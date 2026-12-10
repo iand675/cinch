@@ -36,17 +36,18 @@ fn expect_check_err(name: &str, src: &str, needle: &str) {
 }
 
 const STREAM_PRELUDE: &str = r#"
-  codata Stream (a :: Type) where
-    head :: a
-    tail :: Later (Stream a)
+  codata Stream (a: Type) = {
+    head: a,
+    tail: Later (Stream a),
 
-  corec from :: Nat -> Stream Nat
+  }
+  corec from: Nat -> Stream Nat
   corec from n = Stream { head = n, tail = delay (\() -> from (n + 1)) }
 
-  corec repeat :: forall a. a -> Stream a
+  corec repeat: forall a. a -> Stream a
   corec repeat x = Stream { head = x, tail = delay (\() -> repeat x) }
 
-  corec map :: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map: forall a b. (a -> b) -> Stream a -> Stream b
   corec map f xs = Stream { head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }
 "#;
 
@@ -60,22 +61,21 @@ fn bisim_equivalence_combinators_check() {
         "bisim-combinators",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof self-bisim :: forall a. (xs :: Stream a) -> Bisim xs xs
-  proof self-bisim xs = bisim-refl
+  proof self-bisim: forall a. (xs: Stream a) -> Bisim xs xs
+  self-bisim xs = bisim-refl
 
-  proof flip-bisim :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Bisim ys xs
-  proof flip-bisim xs ys h = bisim-sym h
+  proof flip-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim ys xs
+  flip-bisim xs ys h = bisim-sym h
 
-  proof chain-bisim :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> (zs :: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
-  proof chain-bisim xs ys zs h1 h2 = bisim-trans h1 h2
+  proof chain-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> (zs: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
+  chain-bisim xs ys zs h1 h2 = bisim-trans h1 h2
 
-  proof lift-eq :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Eq xs ys -> Bisim xs ys
-  proof lift-eq xs ys h = eq-to-bisim h
+  proof lift-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Eq xs ys -> Bisim xs ys
+  lift-eq xs ys h = eq-to-bisim h
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -88,22 +88,21 @@ fn corec_proof_map_id_and_map_comp() {
         "map-id-and-comp",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof map-id :: forall a. (xs :: Stream a) -> Bisim (map (\x -> x) xs) xs
+  corec proof map-id: forall a. (xs: Stream a) -> Bisim (map (\x -> x) xs) xs
   corec proof map-id xs = Bisim {{
     head = refl,
     tail = delay (\() -> map-id (force xs.tail))
   }}
 
-  corec proof map-comp :: forall a b c. (f :: b -> c) -> (g :: a -> b) -> (xs :: Stream a) -> Bisim (map f (map g xs)) (map (\x -> f (g x)) xs)
+  corec proof map-comp: forall a b c. (f: b -> c) -> (g: a -> b) -> (xs: Stream a) -> Bisim (map f (map g xs)) (map (\x -> f (g x)) xs)
   corec proof map-comp f g xs = Bisim {{
     head = refl,
     tail = delay (\() -> map-comp f g (force xs.tail))
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -116,16 +115,15 @@ fn corec_proof_shift_from_arithmetic() {
         "shift-from",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof shift-from :: (n :: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
+  corec proof shift-from: (n: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
   corec proof shift-from n = Bisim {{
     head = refl,
     tail = delay (\() -> shift-from (n + 1))
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -138,10 +136,9 @@ fn corec_proof_multi_step_unrolled_repeat() {
         "repeat-vs-repeat2",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec repeat2 :: forall a. a -> Stream a
+  corec repeat2: forall a. a -> Stream a
   corec repeat2 x = Stream {{
     head = x,
     tail = delay (\() -> Stream {{
@@ -150,7 +147,7 @@ module Main where
     }})
   }}
 
-  corec proof repeat-eq-repeat2 :: forall a. (x :: a) -> Bisim (repeat x) (repeat2 x)
+  corec proof repeat-eq-repeat2: forall a. (x: a) -> Bisim (repeat x) (repeat2 x)
   corec proof repeat-eq-repeat2 x = Bisim {{
     head = refl,
     tail = delay (\() -> Bisim {{
@@ -159,7 +156,7 @@ module Main where
     }})
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -172,34 +169,33 @@ fn corec_proof_mutual_alternating_streams() {
         "mutual-corec-proof",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec alt-a :: Nat -> Nat -> Stream Nat
+  corec alt-a: Nat -> Nat -> Stream Nat
   corec alt-a x y = Stream {{ head = x, tail = delay (\() -> alt-b x y) }}
 
-  corec alt-b :: Nat -> Nat -> Stream Nat
+  corec alt-b: Nat -> Nat -> Stream Nat
   corec alt-b x y = Stream {{ head = y, tail = delay (\() -> alt-a x y) }}
 
-  corec pair-alt :: Nat -> Nat -> Stream Nat
+  corec pair-alt: Nat -> Nat -> Stream Nat
   corec pair-alt x y = Stream {{
     head = x,
     tail = delay (\() -> Stream {{ head = y, tail = delay (\() -> pair-alt x y) }})
   }}
 
-  corec proof alt-a-eq :: (x :: Nat) -> (y :: Nat) -> Bisim (alt-a x y) (pair-alt x y)
+  corec proof alt-a-eq: (x: Nat) -> (y: Nat) -> Bisim (alt-a x y) (pair-alt x y)
   corec proof alt-a-eq x y = Bisim {{
     head = refl,
     tail = delay (\() -> alt-b-eq x y)
   }}
 
-  corec proof alt-b-eq :: (x :: Nat) -> (y :: Nat) -> Bisim (alt-b x y) (force (pair-alt x y).tail)
+  corec proof alt-b-eq: (x: Nat) -> (y: Nat) -> Bisim (alt-b x y) (force (pair-alt x y).tail)
   corec proof alt-b-eq x y = Bisim {{
     head = refl,
     tail = delay (\() -> alt-a-eq x y)
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -212,37 +208,36 @@ fn bisim_elimination_and_congruence_proofs() {
         "bisim-elim-and-congr",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof head-eq :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Eq xs.head ys.head
-  proof head-eq xs ys h = h.head
+  proof head-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq xs.head ys.head
+  head-eq xs ys h = h.head
 
-  proof tail-bisim :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Bisim (force xs.tail) (force ys.tail)
-  proof tail-bisim xs ys h = force h.tail
+  proof tail-bisim: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim (force xs.tail) (force ys.tail)
+  tail-bisim xs ys h = force h.tail
 
-  proof second-eq :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Eq (force xs.tail).head (force ys.tail).head
-  proof second-eq xs ys h = (force h.tail).head
+  proof second-eq: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq (force xs.tail).head (force ys.tail).head
+  second-eq xs ys h = (force h.tail).head
 
-  corec proof manual-sym :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Bisim ys xs
+  corec proof manual-sym: forall a. (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim ys xs
   corec proof manual-sym xs ys h = Bisim {{
     head = sym h.head,
     tail = delay (\() -> manual-sym (force xs.tail) (force ys.tail) (force h.tail))
   }}
 
-  corec proof manual-trans :: forall a. (xs :: Stream a) -> (ys :: Stream a) -> (zs :: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
+  corec proof manual-trans: forall a. (xs: Stream a) -> (ys: Stream a) -> (zs: Stream a) -> Bisim xs ys -> Bisim ys zs -> Bisim xs zs
   corec proof manual-trans xs ys zs h1 h2 = Bisim {{
     head = trans h1.head h2.head,
     tail = delay (\() -> manual-trans (force xs.tail) (force ys.tail) (force zs.tail) (force h1.tail) (force h2.tail))
   }}
 
-  corec proof map-congr :: forall a b. (f :: a -> b) -> (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Bisim (map f xs) (map f ys)
+  corec proof map-congr: forall a b. (f: a -> b) -> (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Bisim (map f xs) (map f ys)
   corec proof map-congr f xs ys h = Bisim {{
     head = subst h.head refl,
     tail = delay (\() -> map-congr f (force xs.tail) (force ys.tail) (force h.tail))
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -255,23 +250,22 @@ fn bisim_implies_finite_prefix_nth_equality() {
         "bisim-nth-prefix",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  data Count where
-    Z :: Count
-    S :: Count -> Count
+  data Count
+    | Z: Count
+    | S: Count -> Count
 
-  nth :: forall a. Count -> Stream a -> a
+  nth: forall a. Count -> Stream a -> a
   nth Z xs = xs.head
   nth (S k) xs = nth k (force xs.tail)
 
-  proof bisim-nth :: forall a. (k :: Count) -> (xs :: Stream a) -> (ys :: Stream a) -> Bisim xs ys -> Eq (nth k xs) (nth k ys)
-  proof bisim-nth k xs ys h = case k of
+  proof bisim-nth: forall a. (k: Count) -> (xs: Stream a) -> (ys: Stream a) -> Bisim xs ys -> Eq (nth k xs) (nth k ys)
+  bisim-nth k xs ys h = case k of
     Z -> h.head
     S k2 -> bisim-nth k2 (force xs.tail) (force ys.tail) (force h.tail)
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -284,22 +278,21 @@ fn bisim_up_to_equivalence_in_guarded_tail() {
         "bisim-up-to-equiv",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof map-id-sym :: forall a. (xs :: Stream a) -> Bisim xs (map (\x -> x) xs)
+  corec proof map-id-sym: forall a. (xs: Stream a) -> Bisim xs (map (\x -> x) xs)
   corec proof map-id-sym xs = Bisim {{
     head = refl,
     tail = delay (\() -> bisim-sym (bisim-sym (map-id-sym (force xs.tail))))
   }}
 
-  corec proof map-id-trans :: forall a. (xs :: Stream a) -> Bisim (map (\x -> x) xs) xs
+  corec proof map-id-trans: forall a. (xs: Stream a) -> Bisim (map (\x -> x) xs) xs
   corec proof map-id-trans xs = Bisim {{
     head = refl,
     tail = delay (\() -> bisim-trans (map-id-trans (force xs.tail)) bisim-refl)
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -311,54 +304,55 @@ fn general_codata_cotree_and_moore_machine() {
     expect_check_ok(
         "general-codata",
         r#"
-module Main where
-  codata CoTree (a :: Type) where
-    label :: a
-    left :: Later (CoTree a)
-    right :: Later (CoTree a)
+codata CoTree (a: Type) = {
+  label: a,
+  left: Later (CoTree a),
+  right: Later (CoTree a),
 
-  corec const-tree :: forall a. a -> CoTree a
-  corec const-tree x = CoTree {
-    label = x,
-    left = delay (\() -> const-tree x),
-    right = delay (\() -> const-tree x)
-  }
+}
+corec const-tree: forall a. a -> CoTree a
+corec const-tree x = CoTree {
+  label = x,
+  left = delay (\() -> const-tree x),
+  right = delay (\() -> const-tree x)
+}
 
-  corec map-tree :: forall a b. (a -> b) -> CoTree a -> CoTree b
-  corec map-tree f t = CoTree {
-    label = f t.label,
-    left = delay (\() -> map-tree f (force t.left)),
-    right = delay (\() -> map-tree f (force t.right))
-  }
+corec map-tree: forall a b. (a -> b) -> CoTree a -> CoTree b
+corec map-tree f t = CoTree {
+  label = f t.label,
+  left = delay (\() -> map-tree f (force t.left)),
+  right = delay (\() -> map-tree f (force t.right))
+}
 
-  corec proof map-tree-id :: forall a. (t :: CoTree a) -> Bisim (map-tree (\x -> x) t) t
-  corec proof map-tree-id t = Bisim {
-    label = refl,
-    left = delay (\() -> map-tree-id (force t.left)),
-    right = delay (\() -> map-tree-id (force t.right))
-  }
+corec proof map-tree-id: forall a. (t: CoTree a) -> Bisim (map-tree (\x -> x) t) t
+corec proof map-tree-id t = Bisim {
+  label = refl,
+  left = delay (\() -> map-tree-id (force t.left)),
+  right = delay (\() -> map-tree-id (force t.right))
+}
 
-  codata Moore (i :: Type) (o :: Type) where
-    out :: o
-    step :: i -> Later (Moore i o)
+codata Moore (i: Type) (o: Type) = {
+  out: o,
+  step: i -> Later (Moore i o),
 
-  corec map-moore :: forall i a b. (a -> b) -> Moore i a -> Moore i b
-  corec map-moore f m = Moore {
-    out = f m.out,
-    step = \x -> delay (\() -> map-moore f (force (m.step x)))
-  }
+}
+corec map-moore: forall i a b. (a -> b) -> Moore i a -> Moore i b
+corec map-moore f m = Moore {
+  out = f m.out,
+  step = \x -> delay (\() -> map-moore f (force (m.step x)))
+}
 
-  corec proof map-moore-id :: forall i a. (m :: Moore i a) -> Bisim (map-moore (\y -> y) m) m
-  corec proof map-moore-id m = Bisim {
-    out = refl,
-    step = \x -> delay (\() -> map-moore-id (force (m.step x)))
-  }
+corec proof map-moore-id: forall i a. (m: Moore i a) -> Bisim (map-moore (\y -> y) m) m
+corec proof map-moore-id m = Bisim {
+  out = refl,
+  step = \x -> delay (\() -> map-moore-id (force (m.step x)))
+}
 
-  proof moore-step-bisim :: forall i a. (m1 :: Moore i a) -> (m2 :: Moore i a) -> (x :: i) -> Bisim m1 m2 -> Bisim (force (m1.step x)) (force (m2.step x))
-  proof moore-step-bisim m1 m2 x h = force (h.step x)
+proof moore-step-bisim: forall i a. (m1: Moore i a) -> (m2: Moore i a) -> (x: i) -> Bisim m1 m2 -> Bisim (force (m1.step x)) (force (m2.step x))
+moore-step-bisim m1 m2 x h = force (h.step x)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -369,19 +363,18 @@ fn bisim_evidence_is_erased_at_runtime() {
         "bisim-erased-runtime",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof shift-from :: (n :: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
+  corec proof shift-from: (n: Nat) -> Bisim (map (\x -> x + 1) (from n)) (from (n + 1))
   corec proof shift-from n = Bisim {{
     head = refl,
     tail = delay (\() -> shift-from (n + 1))
   }}
 
-  use-verified :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys -> Nat
+  use-verified: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys -> Nat
   use-verified xs ys _ = xs.head + ys.head
 
-  main :: Int
+  main: Int
   main =
     let r = use-verified (map (\x -> x + 1) (from 4)) (from 5) (shift-from 4) in
     if r == 10 then 0 else 1
@@ -401,13 +394,12 @@ fn reject_unguarded_self_loop_corec_proof() {
         "unguarded-self-loop",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof bogus :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys
+  corec proof bogus: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys
   corec proof bogus xs ys = bogus xs ys
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -421,16 +413,15 @@ fn reject_recursive_call_in_head_observation() {
         "recursive-call-in-head",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof bogus :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys
+  corec proof bogus: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys
   corec proof bogus xs ys = Bisim {{
     head = (bogus xs ys).head,
     tail = delay (\() -> bogus (force xs.tail) (force ys.tail))
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -446,22 +437,21 @@ fn reject_guard_consuming_eliminator_trap() {
         "guard-consuming-elim",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec alt01 :: Stream Nat
+  corec alt01: Stream Nat
   corec alt01 = Stream {{ head = 0, tail = delay (\() -> Stream {{ head = 1, tail = delay (\() -> alt01) }}) }}
 
-  corec alt02 :: Stream Nat
+  corec alt02: Stream Nat
   corec alt02 = Stream {{ head = 0, tail = delay (\() -> Stream {{ head = 2, tail = delay (\() -> alt02) }}) }}
 
-  corec proof bogus :: Bisim alt01 alt02
+  corec proof bogus: Bisim alt01 alt02
   corec proof bogus = Bisim {{
     head = refl,
     tail = delay (\() -> force bogus.tail)
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -475,19 +465,18 @@ fn reject_recursive_call_passed_to_user_helper() {
         "recursive-call-under-helper",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof id-bisim :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys -> Bisim xs ys
-  proof id-bisim xs ys h = h
+  proof id-bisim: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys -> Bisim xs ys
+  id-bisim xs ys h = h
 
-  corec proof bogus :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys
+  corec proof bogus: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys
   corec proof bogus xs ys = Bisim {{
     head = refl,
     tail = delay (\() -> id-bisim (force xs.tail) (force ys.tail) (bogus (force xs.tail) (force ys.tail)))
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -501,16 +490,15 @@ fn reject_missing_delay_on_later_observation() {
         "missing-delay",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof bogus :: (xs :: Stream Nat) -> Bisim xs xs
+  corec proof bogus: (xs: Stream Nat) -> Bisim xs xs
   corec proof bogus xs = Bisim {{
     head = refl,
     tail = bogus (force xs.tail)
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -524,16 +512,15 @@ fn reject_disproved_head_observation() {
         "disproved-head",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof bogus :: Bisim (from 0) (from 1)
+  corec proof bogus: Bisim (from 0) (from 1)
   corec proof bogus = Bisim {{
     head = refl,
     tail = delay (\() -> bogus)
   }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -547,13 +534,12 @@ fn reject_refl_for_bisim_and_bisim_for_eq() {
         "refl-at-bisim",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof bad-refl :: (xs :: Stream Nat) -> Bisim xs xs
-  proof bad-refl xs = refl
+  proof bad-refl: (xs: Stream Nat) -> Bisim xs xs
+  bad-refl xs = refl
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -564,13 +550,12 @@ module Main where
         "bisim-as-eq",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof bad-coerce :: (xs :: Stream Nat) -> (ys :: Stream Nat) -> Bisim xs ys -> Eq xs ys
-  proof bad-coerce xs ys h = h
+  proof bad-coerce: (xs: Stream Nat) -> (ys: Stream Nat) -> Bisim xs ys -> Eq xs ys
+  bad-coerce xs ys h = h
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -583,12 +568,11 @@ fn reject_bisim_on_non_codata_carrier() {
     expect_check_err(
         "bisim-non-codata",
         r#"
-module Main where
-  proof bad :: Bisim 1 1
-  proof bad = bisim-refl
+proof bad: Bisim 1 1
+bad = bisim-refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "codata",
     );
@@ -599,12 +583,11 @@ fn reject_corec_proof_concluding_with_eq() {
     expect_check_err(
         "corec-proof-eq",
         r#"
-module Main where
-  corec proof bad :: (x :: Nat) -> Eq x x
-  corec proof bad x = refl
+corec proof bad: (x: Nat) -> Eq x x
+corec proof bad x = refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "Bisim",
     );
@@ -616,19 +599,18 @@ fn reject_mixed_corec_proof_and_inductive_proof_cycle() {
         "mixed-cycle",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  corec proof a :: (xs :: Stream Nat) -> Bisim xs xs
+  corec proof a: (xs: Stream Nat) -> Bisim xs xs
   corec proof a xs = Bisim {{
     head = refl,
     tail = delay (\() -> b (force xs.tail))
   }}
 
-  proof b :: (xs :: Stream Nat) -> Bisim xs xs
-  proof b xs = a xs
+  proof b: (xs: Stream Nat) -> Bisim xs xs
+  b xs = a xs
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -641,19 +623,19 @@ fn reject_thunk_tail_as_coinductive_guard() {
     expect_check_err(
         "thunk-tail-not-guarded",
         r#"
-module Main where
-  codata PStream (a :: Type) where
-    phead :: a
-    ptail :: Thunk {Diverge} (PStream a)
+codata PStream (a: Type) = {
+  phead: a,
+  ptail: Thunk {Diverge} (PStream a),
 
-  corec proof bad :: (xs :: PStream Nat) -> Bisim xs xs
-  corec proof bad xs = Bisim {
-    phead = refl,
-    ptail = delay (\() -> bad (force xs.ptail))
-  }
+}
+corec proof bad: (xs: PStream Nat) -> Bisim xs xs
+corec proof bad xs = Bisim {
+  phead = refl,
+  ptail = delay (\() -> bad (force xs.ptail))
+}
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "",
     );
@@ -665,13 +647,12 @@ fn reject_missing_observation_in_bisim_intro() {
         "missing-obs",
         &format!(
             r#"
-module Main where
 {STREAM_PRELUDE}
 
-  proof bad :: (xs :: Stream Nat) -> Bisim xs xs
-  proof bad xs = Bisim {{ head = refl }}
+  proof bad: (xs: Stream Nat) -> Bisim xs xs
+  bad xs = Bisim {{ head = refl }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),

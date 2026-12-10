@@ -179,16 +179,14 @@ fn collecting_handler_nests_span_scopes_by_lexical_scope() {
     // `http.request` but outside `db.query`, and the pre-span log
     // stays at the top level. Fields ride every record.
     let main = format!(
-        r#"module Main where
-  import Effect.Log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
-  import Effect.Trace (span, end-span, end-marker, span-scope)
-  import Text.Json (canonical-json)
-  import Data.Json
-  import Data.String
+        r#"  import effect/log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope)
+  import text/json (canonical-json)
+  import data/json
+  import data/string
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-{COLLECTORS}
+  main: [IO r] Int
+  main = {COLLECTORS}
     case handle
         (handle
           (do
@@ -231,16 +229,14 @@ fn scope_brackets_close_sibling_scopes() {
     // `request.b` runs to the tail (no close needed). `db` nests in
     // `request.b` and closes before `b.end`.
     let main = format!(
-        r#"module Main where
-  import Effect.Log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
-  import Effect.Trace (span, end-span, end-marker, span-scope)
-  import Text.Json (canonical-json)
-  import Data.Json
-  import Data.String
+        r#"  import effect/log (log, metric, info, counter, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope)
+  import text/json (canonical-json)
+  import data/json
+  import data/string
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-{COLLECTORS}
+  main: [IO r] Int
+  main = {COLLECTORS}
     case handle
         (handle
           (do
@@ -293,19 +289,17 @@ fn otlp_json_envelope_exports_logs_metrics_and_spans() {
     // envelope is canonical-printable and round trips through the
     // `Text.Json` parser (the in-program check, exit 5 on drift).
     let main = format!(
-        r#"module Main where
-  import Effect.Log (log, metric, info, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
-  import Effect.Trace (span, end-span, end-marker, span-scope, TraceContext)
-  import Text.Json (canonical-json, parse-json)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
-  import Text.Otlp (parse-traceparent, otlp-export)
-  import Data.Json
-  import Data.Option
-  import Data.String
+        r#"  import effect/log (log, metric, info, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope, TraceContext)
+  import text/json (canonical-json, parse-json)
+  import text/parse (ParseOutcome, Parsed, Failed)
+  import text/otlp (parse-traceparent, otlp-export)
+  import data/json
+  import data/option
+  import data/string
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-    case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
+  main: [IO r] Int
+  main = case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
       None -> 1
       Some ctx ->
 {COLLECTORS}
@@ -368,50 +362,49 @@ fn otlp_json_envelope_exports_logs_metrics_and_spans() {
 // 3. W3C traceparent: parse/format round trip and the header grammar
 // ----------------------------------------------------------------
 
-const W3C_MAIN: &str = r#"module Main where
-  import Effect.Trace (TraceContext)
-  import Text.Otlp (parse-traceparent, format-traceparent)
-  import Data.Option
-  import Data.String
+const W3C_MAIN: &str = r#"import effect/trace (TraceContext)
+import text/otlp (parse-traceparent, format-traceparent)
+import data/option
+import data/string
 
-  -- Parse and format round trip exactly: the header is canonical
-  -- lowercase, so `format-traceparent (parse-traceparent h)` is `h`.
-  round-trips :: String -> Bool
-  round-trips h = case parse-traceparent h of
+-- Parse and format round trip exactly: the header is canonical
+-- lowercase, so `format-traceparent (parse-traceparent h)` is `h`.
+round-trips: String -> Bool
+round-trips h = case parse-traceparent h of
+  None -> False
+  Some c -> string-compare (format-traceparent c) h == 0
+
+refuses: String -> Bool
+refuses h = case parse-traceparent h of
+  None -> True
+  Some _ -> False
+
+-- A later version is parsed through its first 55 characters and
+-- normalized; parsing the formatted header is stable.
+future-stable: String -> String -> Bool
+future-stable h norm = case parse-traceparent h of
+  None -> False
+  Some c -> case parse-traceparent (format-traceparent c) of
     None -> False
-    Some c -> string-compare (format-traceparent c) h == 0
+    Some c2 -> string-compare (format-traceparent c2) norm == 0
 
-  refuses :: String -> Bool
-  refuses h = case parse-traceparent h of
-    None -> True
-    Some _ -> False
-
-  -- A later version is parsed through its first 55 characters and
-  -- normalized; parsing the formatted header is stable.
-  future-stable :: String -> String -> Bool
-  future-stable h norm = case parse-traceparent h of
-    None -> False
-    Some c -> case parse-traceparent (format-traceparent c) of
-      None -> False
-      Some c2 -> string-compare (format-traceparent c2) norm == 0
-
-  main :: Int
-  main =
-    if not (round-trips "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 1
-    else if not (round-trips "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00") then 2
-    else if not (round-trips "00-11111111111111111111111111111111-2222222222222222-ff") then 3
-    else if not (refuses "00-4BF92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 4
-    else if not (refuses "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 5
-    else if not (refuses "00-00000000000000000000000000000000-00f067aa0ba902b7-01") then 6
-    else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01") then 7
-    else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7") then 8
-    else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-00") then 9
-    else if not (refuses "00+4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 10
-    else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0g") then 11
-    else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b701") then 12
-    else if future-stable "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-ignored"
-      "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" then 0
-    else 13
+main: Int
+main =
+  if not (round-trips "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 1
+  else if not (round-trips "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-00") then 2
+  else if not (round-trips "00-11111111111111111111111111111111-2222222222222222-ff") then 3
+  else if not (refuses "00-4BF92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 4
+  else if not (refuses "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 5
+  else if not (refuses "00-00000000000000000000000000000000-00f067aa0ba902b7-01") then 6
+  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01") then 7
+  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7") then 8
+  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-00") then 9
+  else if not (refuses "00+4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01") then 10
+  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-0g") then 11
+  else if not (refuses "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b701") then 12
+  else if future-stable "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-ignored"
+    "01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" then 0
+  else 13
 "#;
 
 #[test]
@@ -437,20 +430,18 @@ fn trace_context_propagates_across_run_boundaries_in_one_trace() {
     // envelope shows the parsed trace id on every signal and both root
     // spans parented at the parsed span id.
     let main = format!(
-        r#"module Main where
-  import Effect.Log (log, info, no-fields, fields, num, str, arr, log-record, metric-record)
-  import Effect.Trace (span, end-span, end-marker, span-scope, TraceContext)
-  import Text.Json (canonical-json)
-  import Text.Otlp (parse-traceparent, otlp-export)
-  import Algebra.Semigroup
-  import Data.Json
-  import Data.Option
-  import Data.String
+        r#"  import effect/log (log, info, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope, TraceContext)
+  import text/json (canonical-json)
+  import text/otlp (parse-traceparent, otlp-export)
+  import algebra/semigroup
+  import data/json
+  import data/option
+  import data/string
 
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-    case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
+  main: [IO r] Int
+  main = case parse-traceparent "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01" of
       None -> 1
       Some ctx ->
 {COLLECTORS}
@@ -476,7 +467,7 @@ fn trace_context_propagates_across_run_boundaries_in_one_trace() {
 
   -- The trace context travels with the runtime identity: `ctx` is
   -- indexed by the same `r` as the emitting `Io r` capability.
-  emit :: forall r. using (io :: Io r) => TraceContext r -> List Json -> List Json ->{{IO r}} Int
+  emit: forall r. TraceContext r -> List Json -> List Json -> [IO r] Int
   emit ctx up down =
     let env = otlp-export ctx (fields [("service.name", str "checkout")]) (up <> down) in
     case ioWrite (string-to-bytes (string-concat (canonical-json env) "\n")) of
@@ -517,16 +508,14 @@ fn dx_program_reads_naturally_with_levels_and_fields() {
     // the whole program; the collecting handlers above it are one-line
     // clauses over the record builders.
     let main = format!(
-        r#"module Main where
-  import Effect.Log (log, metric, info, debug, warn, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
-  import Effect.Trace (span, end-span, end-marker, span-scope)
-  import Text.Json (canonical-json)
-  import Data.Json
-  import Data.String
+        r#"  import effect/log (log, metric, info, debug, warn, counter, gauge, histogram, no-fields, fields, num, str, arr, log-record, metric-record)
+  import effect/trace (span, end-span, end-marker, span-scope)
+  import text/json (canonical-json)
+  import data/json
+  import data/string
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in
-{COLLECTORS}
+  main: [IO r] Int
+  main = {COLLECTORS}
     case handle
         (handle
           (do
@@ -578,40 +567,37 @@ fn unhandled_operations_are_refused_at_the_boundary() {
     // does not match.
     expect_err(
         "unhandled-main",
-        r#"module Main where
-  import Effect.Log (log, info, no-fields)
-  import Data.Json
+        r#"import effect/log (log, info, no-fields)
+import data/json
 
-  main :: Int
-  main = case log info "x" no-fields of
-    u -> 0
+main: Int
+main = case log info "x" no-fields of
+  u -> 0
 "#,
         "must be pure",
     );
     expect_err(
         "unhidden-effect",
-        r#"module Main where
-  import Effect.Trace (span)
-  import Data.Json (Json, JObjEnd)
+        r#"import effect/trace (span)
+import data/json (Json, JObjEnd)
 
-  poke :: Unit -> Unit
-  poke u = case span "x" JObjEnd of
-    w -> ()
+poke: Unit -> Unit
+poke u = case span "x" JObjEnd of
+  w -> ()
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "effect rows do not match",
     );
     expect_err(
         "unhandled-at-entry",
-        r#"module Main where
-  import Effect.Log (metric, counter, no-fields)
-  import Data.Json
+        r#"import effect/log (metric, counter, no-fields)
+import data/json
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in case metric counter "x" 1 no-fields of
-    w -> 0
+main: [IO r] Int
+main = case metric counter "x" 1 no-fields of
+  w -> 0
 "#,
         "effect rows do not match",
     );

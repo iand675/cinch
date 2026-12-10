@@ -32,52 +32,51 @@ fn run_leak_checked(tag: &str, source: &str) -> String {
 fn result_chains_with_counted_payloads_and_wildcards_are_leak_free() {
     run_leak_checked(
         "csr-result-chain",
-        r#"module Main where
-  import Algebra.Semigroup
-  import Data.String (String, string-length)
-  import Data.Nat (nat-to-int)
+        r#"import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
 
-  step-int :: Int -> Result String Int
-  step-int n =
-    if n == 0 then Err ("zero" <> "!")
-    else if n < 0 then Err ("neg" <> "!")
-    else Ok (n + 1)
+step-int: Int -> Result String Int
+step-int n =
+  if n == 0 then Err ("zero" <> "!")
+  else if n < 0 then Err ("neg" <> "!")
+  else Ok (n + 1)
 
-  pipeline :: Int -> Result String Int
-  pipeline x = case step-int x of
+pipeline: Int -> Result String Int
+pipeline x = case step-int x of
+  Err e -> Err e
+  Ok a -> case step-int a of
     Err e -> Err e
-    Ok a -> case step-int a of
-      Err e -> Err e
-      Ok b -> step-int b
+    Ok b -> step-int b
 
-  ignore-err :: Int -> Int
-  ignore-err x = case pipeline x of
-    Ok v -> v
-    _ -> 100
+ignore-err: Int -> Int
+ignore-err x = case pipeline x of
+  Ok v -> v
+  _ -> 100
 
-  err-len :: Int -> Int
-  err-len x = case pipeline x of
-    Err msg -> nat-to-int (string-length msg)
-    _ -> 0
+err-len: Int -> Int
+err-len x = case pipeline x of
+  Err msg -> nat-to-int (string-length msg)
+  _ -> 0
 
-  loop :: Int -> Int -> Int
-  loop n acc =
-    if n == 0 then acc
-    else
-      let v = ignore-err (n - 2) in
-      let e = err-len (n - 2) in
-      loop (n - 1) (acc + v + e)
+loop: Int -> Int -> Int
+loop n acc =
+  if n == 0 then acc
+  else
+    let v = ignore-err (n - 2) in
+    let e = err-len (n - 2) in
+    loop (n - 1) (acc + v + e)
 
-  unwrap-ok :: Int -> Int
-  unwrap-ok x = case pipeline x of
-    Ok v -> v
-    Err e -> 0
+unwrap-ok: Int -> Int
+unwrap-ok x = case pipeline x of
+  Ok v -> v
+  Err e -> 0
 
-  main :: Int
-  main =
-    let total = loop 500 0 in
-    let ok-val = unwrap-ok 39 in
-    if total > 0 && ok-val == 42 then 42 else 1
+main: Int
+main =
+  let total = loop 500 0 in
+  let ok-val = unwrap-ok 39 in
+  if total > 0 && ok-val == 42 then 42 else 1
 "#,
     );
 }
@@ -86,53 +85,52 @@ fn result_chains_with_counted_payloads_and_wildcards_are_leak_free() {
 fn option_recursive_and_loop_paths_are_unboxed_and_leak_free() {
     run_leak_checked(
         "csr-option-loop",
-        r#"module Main where
-  import Algebra.Semigroup
-  import Data.String (String, string-length)
-  import Data.Nat (nat-to-int)
+        r#"import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
 
-  find-pos :: Int -> Option Int
-  find-pos n =
-    if n <= 0 then None
-    else if n == 7 then Some 42
-    else find-pos (n - 1)
+find-pos: Int -> Option Int
+find-pos n =
+  if n <= 0 then None
+  else if n == 7 then Some 42
+  else find-pos (n - 1)
 
-  maybe-tag :: Int -> Option String
-  maybe-tag n =
-    if n == 0 then None
-    else Some ("tag:" <> "ok")
+maybe-tag: Int -> Option String
+maybe-tag n =
+  if n == 0 then None
+  else Some ("tag:" <> "ok")
 
-  get-pos :: Int -> Int
-  get-pos n = case find-pos n of
-    None -> 0
-    Some v -> v
+get-pos: Int -> Int
+get-pos n = case find-pos n of
+  None -> 0
+  Some v -> v
 
-  tag-len :: Int -> Int
-  tag-len n = case maybe-tag n of
-    None -> 0
-    Some s -> nat-to-int (string-length s)
+tag-len: Int -> Int
+tag-len n = case maybe-tag n of
+  None -> 0
+  Some s -> nat-to-int (string-length s)
 
-  tag-flag :: Int -> Int
-  tag-flag n = case maybe-tag n of
-    None -> 1
-    _ -> 2
+tag-flag: Int -> Int
+tag-flag n = case maybe-tag n of
+  None -> 1
+  _ -> 2
 
-  sum-opts :: Int -> Int -> Int
-  sum-opts n acc =
-    if n == 0 then acc
-    else
-      let a = get-pos 10 in
-      let b = tag-len (n - 1) in
-      let c = tag-flag n in
-      sum-opts (n - 1) (acc + a + b + c)
+sum-opts: Int -> Int -> Int
+sum-opts n acc =
+  if n == 0 then acc
+  else
+    let a = get-pos 10 in
+    let b = tag-len (n - 1) in
+    let c = tag-flag n in
+    sum-opts (n - 1) (acc + a + b + c)
 
-  main :: Int
-  main =
-    let r = sum-opts 1000 0 in
-    let missed = case find-pos 3 of
-          None -> 42
-          Some x -> x in
-    if r > 0 && missed == 42 then 42 else 1
+main: Int
+main =
+  let r = sum-opts 1000 0 in
+  let missed = case find-pos 3 of
+        None -> 42
+        Some x -> x in
+  if r > 0 && missed == 42 then 42 else 1
 "#,
     );
 }
@@ -141,43 +139,42 @@ fn option_recursive_and_loop_paths_are_unboxed_and_leak_free() {
 fn user_two_variant_sum_works_unboxed_and_boxed() {
     run_leak_checked(
         "csr-user-sum",
-        r#"module Main where
-  import Algebra.Semigroup
-  import Data.String (String, string-length)
-  import Data.Nat (nat-to-int)
+        r#"import algebra/semigroup
+import data/string (String, string-length)
+import data/nat (nat-to-int)
 
-  data Outcome where
-    Fail :: String -> Outcome
-    Done :: Int -> Outcome
+data Outcome
+  | Fail: String -> Outcome
+  | Done: Int -> Outcome
 
-  classify :: Int -> Outcome
-  classify n =
-    if n < 0 then Fail ("bad" <> "-input")
-    else Done (n * 2)
+classify: Int -> Outcome
+classify n =
+  if n < 0 then Fail ("bad" <> "-input")
+  else Done (n * 2)
 
-  -- Direct case-scrutinized path (unboxed CSR)
-  eval-direct :: Int -> Int
-  eval-direct n = case classify n of
-    Fail s -> nat-to-int (string-length s)
-    Done v -> v
+-- Direct case-scrutinized path (unboxed CSR)
+eval-direct: Int -> Int
+eval-direct n = case classify n of
+  Fail s -> nat-to-int (string-length s)
+  Done v -> v
 
-  -- Escaping / higher-order path (boxed via C wrapper)
-  apply-outcome :: (Int -> Outcome) -> Int -> Outcome
-  apply-outcome f x = f x
+-- Escaping / higher-order path (boxed via C wrapper)
+apply-outcome: (Int -> Outcome) -> Int -> Outcome
+apply-outcome f x = f x
 
-  unwrap-outcome :: Outcome -> Int
-  unwrap-outcome o = case o of
-    Fail s -> nat-to-int (string-length s)
-    Done v -> v
+unwrap-outcome: Outcome -> Int
+unwrap-outcome o = case o of
+  Fail s -> nat-to-int (string-length s)
+  Done v -> v
 
-  main :: Int
-  main =
-    let a = eval-direct 15 in
-    let b = eval-direct (0 - 1) in
-    let c = unwrap-outcome (apply-outcome classify 3) in
-    let d = unwrap-outcome (apply-outcome classify (0 - 2)) in
-    -- a=30, b=9, c=6, d=9 -> 30 + 9 + 6 - 9 + 6 = 42
-    if a == 30 && b == 9 && c == 6 && d == 9 then 42 else 1
+main: Int
+main =
+  let a = eval-direct 15 in
+  let b = eval-direct (0 - 1) in
+  let c = unwrap-outcome (apply-outcome classify 3) in
+  let d = unwrap-outcome (apply-outcome classify (0 - 2)) in
+  -- a=30, b=9, c=6, d=9 -> 30 + 9 + 6 - 9 + 6 = 42
+  if a == 30 && b == 9 && c == 6 && d == 9 then 42 else 1
 "#,
     );
 }
@@ -188,31 +185,30 @@ fn csr_emits_register_pair_ir_for_option_and_result() {
         "csr-ir-check",
         &[(
             "Main.cinch",
-            r#"module Main where
-  find-even :: Int -> Option Int
-  find-even n =
-    if n <= 0 then None
-    else if n == 40 then Some n
-    else find-even (n - 1)
+            r#"find-even: Int -> Option Int
+find-even n =
+  if n <= 0 then None
+  else if n == 40 then Some n
+  else find-even (n - 1)
 
-  check-rec :: Int -> Result Int Int
-  check-rec n =
-    if n < 0 then Err (0 - n)
-    else if n == 2 then Ok 2
-    else check-rec (n - 1)
+check-rec: Int -> Result Int Int
+check-rec n =
+  if n < 0 then Err (0 - n)
+  else if n == 2 then Ok 2
+  else check-rec (n - 1)
 
-  use-div :: Int -> Int
-  use-div a = case find-even a of
-    None -> 0
-    Some v -> v
+use-div: Int -> Int
+use-div a = case find-even a of
+  None -> 0
+  Some v -> v
 
-  use-res :: Int -> Int
-  use-res n = case check-rec n of
-    Err e -> e
-    Ok v -> v
+use-res: Int -> Int
+use-res n = case check-rec n of
+  Err e -> e
+  Ok v -> v
 
-  main :: Int
-  main = use-div 45 + use-res 5
+main: Int
+main = use-div 45 + use-res 5
 "#,
         )],
     );

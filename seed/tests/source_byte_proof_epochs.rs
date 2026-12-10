@@ -6,31 +6,30 @@ mod numeric_provider;
 use common::source_frontend::check_sources;
 
 const DECLARATIONS: &str = r#"
-module Main where
-  import Data.Bytes
-  import Data.Machine
+import data/bytes
+import data/machine
 
-  data ByteClaim where
-    ByteClaim :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+data ByteClaim
+  | ByteClaim: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
 
-  data ScalarClaim where
-    ScalarClaim :: (saved :: I64) -> Eq saved 0 -> ScalarClaim
+data ScalarClaim
+  | ScalarClaim: (saved: I64) -> Eq saved 0 -> ScalarClaim
 
-  data IdentityClaim where
-    IdentityClaim :: (left :: Bytes) -> (right :: Bytes) -> Eq left right -> IdentityClaim
+data IdentityClaim
+  | IdentityClaim: (left: Bytes) -> (right: Bytes) -> Eq left right -> IdentityClaim
 
-  proof relay :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Eq (bytes-compare left right) 0
-  proof relay left right h = h
+proof relay: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> Eq (bytes-compare left right) 0
+relay left right h = h
 
-  write-first :: Bytes -> Unit
-  write-first buffer =
-    if 0 < bytes-len buffer then bytes-set-u8 buffer 0 7 else ()
+write-first: Bytes -> Unit
+write-first buffer =
+  if 0 < bytes-len buffer then bytes-set-u8 buffer 0 7 else ()
 
-  keep-claim :: (Unit -> ByteClaim) -> (Unit -> ByteClaim)
-  keep-claim callback = callback
+keep-claim: (Unit -> ByteClaim) -> (Unit -> ByteClaim)
+keep-claim callback = callback
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 fn source(body: &str) -> String {
@@ -47,11 +46,10 @@ fn on_compiler_stack(run: impl FnOnce() + Send + 'static) {
 fn check_forward_native_component(source: &str, name: &str) -> Result<(), String> {
     let check = || -> cinch::Result<()> {
         let family = numeric_provider::family()?;
-        let source = source.replacen("module Main where", r#"module Main where
-  foreign import ccall "cinch.runtime.bytesLen" bytes-len :: Bytes -> Nat
-  foreign import ccall "cinch.runtime.bytesNew" bytes-new :: (n :: Nat) -> refined (bytes-len out == n) Bytes
-  foreign import ccall "cinch.runtime.bytesGet" bytes-get :: Bytes -> Nat -> Nat
-  foreign import ccall "cinch.runtime.bytesSet" bytes-set :: Bytes -> Nat -> Nat -> Unit
+        let source = source.replacen("", r#"foreign import ccall "cinch.runtime.bytesLen" bytes-len: Bytes -> Nat
+foreign import ccall "cinch.runtime.bytesNew" bytes-new: (n: Nat) -> { out: Bytes | bytes-len out == n }
+foreign import ccall "cinch.runtime.bytesGet" bytes-get: Bytes -> Nat -> Nat
+foreign import ccall "cinch.runtime.bytesSet" bytes-set: Bytes -> Nat -> Nat -> Unit
 "#, 1);
         let user = cinch::driver::parse_source(&source, name, &family.base, &family.exported_fixities)?;
         let mut context = cinch::driver::StagingCx::default();
@@ -68,40 +66,40 @@ fn check_forward_native_component(source: &str, name: &str) -> Result<(), String
 fn actual_unchanged_observers_and_historical_scalars_remain_valid() {
     on_compiler_stack(|| {
         let program = source(r#"
-  unchanged :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  unchanged: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
   unchanged left right h =
     let readAgain = bytes-compare left right in
     ByteClaim left right (by simp [h])
 
-  freshCaptured :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  freshCaptured: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
   freshCaptured left right h =
     let later = \unit -> ByteClaim left right (by simp [h]) in
     later ()
 
-  historicalCaptured :: (saved :: I64) -> Eq saved 0 -> Bytes -> ScalarClaim
+  historicalCaptured: (saved: I64) -> Eq saved 0 -> Bytes -> ScalarClaim
   historicalCaptured saved h buffer =
     let later = \unit -> ScalarClaim saved (by simp [h]) in
     let written = write-first buffer in
     later ()
 
-  finishPrefix :: forall r. Unit ->{IO r} Int
-  finishPrefix unit = 0
+  finishPrefix: forall r. [IO r] Int
+  finishPrefix = 0
 
-  proofPrefix :: forall r. (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Unit ->{IO r} (Unit ->{IO r} Int)
-  proofPrefix left right h unit =
+  proofPrefix: forall r. (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> [IO r] ( [IO r] Int)
+  proofPrefix left right h =
     let claim = ByteClaim left right (by simp [h]) in
     finishPrefix
 
-  knownPrefix :: forall r. (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> Unit ->{IO r} Int
-  knownPrefix left right h unit = proofPrefix left right h unit (write-first left)
+  knownPrefix: forall r. (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> [IO r] Int
+  knownPrefix left right h = proofPrefix left right h (write-first left)
 
-  beforeWrite :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> I64
+  beforeWrite: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> I64
   beforeWrite left right h =
     let claim = ByteClaim left right (by simp [h]) in
     let written = write-first left in
     0
 
-  savedScalar :: Bytes -> Bytes -> Option ScalarClaim
+  savedScalar: Bytes -> Bytes -> Option ScalarClaim
   savedScalar left right =
     let saved = bytes-compare left right in
     case decide (saved == 0) of
@@ -111,19 +109,19 @@ fn actual_unchanged_observers_and_historical_scalars_remain_valid() {
         Some (ScalarClaim saved (by simp [h]))
       No _ -> None
 
-  identity :: (left :: Bytes) -> (right :: Bytes) -> Eq left right -> IdentityClaim
+  identity: (left: Bytes) -> (right: Bytes) -> Eq left right -> IdentityClaim
   identity left right h =
     let written = write-first left in
     IdentityClaim left right (by simp [h])
 
-  freshObservation :: Bytes -> Bytes -> Option ByteClaim
+  freshObservation: Bytes -> Bytes -> Option ByteClaim
   freshObservation left right =
     let written = write-first left in
     case decide (bytes-compare left right == 0) of
       Yes h -> Some (ByteClaim left right (by simp [h]))
       No _ -> None
 
-  freshDelayed :: Bytes -> Bytes -> Option ByteClaim
+  freshDelayed: Bytes -> Bytes -> Option ByteClaim
   freshDelayed left right =
     let later = \unit ->
           case decide (bytes-compare left right == 0) of
@@ -141,7 +139,7 @@ fn actual_unchanged_observers_and_historical_scalars_remain_valid() {
 #[test]
 fn actual_source_proofs_cannot_cross_byte_write_epochs() {
     on_compiler_stack(|| {
-        let signature = "  stale :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim\n";
+        let signature = "  stale: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim\n";
         let cases = [
             ("mutation", "  stale left right h =\n    let written = write-first left in\n    ByteClaim left right (by simp [h])\n"),
             ("possible-alias", "  stale left right h =\n    let alias = right in\n    let written = write-first alias in\n    ByteClaim left right (by simp [h])\n"),
@@ -163,7 +161,7 @@ fn actual_source_proofs_cannot_cross_byte_write_epochs() {
             assert!(error.contains("stale evidence"), "{name}: wrong rejection: {error}");
         }
         let unknown = source(r#"
-  staleUnknown :: (unknown :: Bytes -> Unit) -> (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  staleUnknown: (unknown: Bytes -> Unit) -> (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
   staleUnknown unknown left right h =
     let called = unknown left in
     ByteClaim left right (by simp [h])
@@ -177,7 +175,7 @@ fn actual_source_proofs_cannot_cross_byte_write_epochs() {
 fn actual_checked_branch_observation_is_not_a_postwrite_axiom() {
     on_compiler_stack(|| {
         let program = source(r#"
-  staleBranch :: Bytes -> Bytes -> Option ByteClaim
+  staleBranch: Bytes -> Bytes -> Option ByteClaim
   staleBranch left right = case decide (bytes-compare left right == 0) of
     Yes h ->
       let written = write-first left in
@@ -193,15 +191,15 @@ fn actual_checked_branch_observation_is_not_a_postwrite_axiom() {
 fn actual_source_copy_proof_seals_and_body_mutation_is_rejected() {
     on_compiler_stack(|| {
         let body = r#"
-  freshCopy :: Bytes -> Bytes
+  freshCopy: Bytes -> Bytes
   freshCopy input =
     let size = bytes-len input in
     let out = bytes-new size in
     let copied = bytes-copy-range out input 0 0 size in
     out
 
-  proof copyContents :: (input :: Bytes) -> Eq (bytes-compare (freshCopy input) input) 0
-  proof copyContents input = by simp
+  proof copyContents: (input: Bytes) -> Eq (bytes-compare (freshCopy input) input) 0
+  copyContents input = by simp
 "#;
         check_sources(&source(body), "Main.cinch")
             .unwrap_or_else(|error| panic!("actual source copy proof must seal: {error}"));
@@ -218,15 +216,15 @@ fn actual_source_copy_proof_seals_and_body_mutation_is_rejected() {
 fn erased_source_proof_cannot_write_an_existing_runtime_buffer() {
     on_compiler_stack(|| {
         let program = source(r#"
-  overwriteRead :: Bytes -> U8
+  overwriteRead: Bytes -> U8
   overwriteRead input =
     if bytes-len input > 0 then
       let written = bytes-set-u8 input 0 7 in
       bytes-get-u8 input 0
     else 7
 
-  proof phantomWrite :: (input :: Bytes) -> Eq (overwriteRead input) 7
-  proof phantomWrite input = by simp
+  proof phantomWrite: (input: Bytes) -> Eq (overwriteRead input) 7
+  phantomWrite input = by simp
 "#);
         let error = check_sources(&program, "Main.cinch")
             .expect_err("erased writes to preexisting buffers cannot prove current runtime observations");
@@ -239,7 +237,7 @@ fn erased_source_proof_cannot_write_an_existing_runtime_buffer() {
 fn source_refined_content_return_keeps_its_capture_epoch() {
     on_compiler_stack(|| {
         let program = source(r#"
-  staleRefinement :: (reference :: Bytes) -> (value :: refined (bytes-compare out reference == 0) Bytes) -> refined (bytes-compare out reference == 0) Bytes
+  staleRefinement: (reference: Bytes) -> (value: { out: Bytes | bytes-compare out reference == 0 }) -> { out: Bytes | bytes-compare out reference == 0 }
   staleRefinement reference value =
     let alias = unrefine value in
     let written = write-first alias in
@@ -266,30 +264,29 @@ fn recursive_source_proof_is_not_its_own_pending_axiom() {
 fn forward_scalar_footprint_cases(check: fn(&str, &str) -> Result<(), String>) {
     on_compiler_stack(move || {
         let declarations = r#"
-module Main where
-  zLater :: Nat -> InRange 1 4 Nat
-  aCaller :: Nat -> Nat
-  aCaller saved =
-    let bytes = bytes-new 1 in
-    if bytes-len bytes == zLater saved then
-      let written = bytes-set bytes 0 7 in
-      sink bytes saved
-    else 0
+zLater: Nat -> InRange 1 4 Nat
+aCaller: Nat -> Nat
+aCaller saved =
+  let bytes = bytes-new 1 in
+  if bytes-len bytes == zLater saved then
+    let written = bytes-set bytes 0 7 in
+    sink bytes saved
+  else 0
 
-  sink :: using (bytes-len bytes == zLater saved) => (bytes :: Bytes) -> (saved :: Nat) -> Nat
-  sink bytes saved = saved
+sink: (bytes-len bytes == zLater saved) => (bytes: Bytes) -> (saved: Nat) -> Nat
+sink bytes saved = saved
 
-  zLater saved = BODY
+zLater saved = BODY
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
         check(&declarations.replace("BODY", "if saved < 128 then 1 else 2"), "Main.cinch")
             .unwrap_or_else(|error| panic!("actual forward scalar body must discharge its footprint debt: {error}"));
         check(&declarations.replace("BODY", "if saved < 128 then 1 else zLater saved"), "Main.cinch")
             .unwrap_or_else(|error| panic!("an independently closed scalar SCC must discharge its footprint debt: {error}"));
-        let transitive = declarations.replace("BODY", "other saved").replace("  main :: Int",
-            "  other :: Nat -> InRange 1 4 Nat\n  other saved = let bytes = bytes-new 1 in if bytes-get bytes 0 == 0 then 1 else 2\n\n  main :: Int");
+        let transitive = declarations.replace("BODY", "other saved").replace("  main: Int",
+            "  other: Nat -> InRange 1 4 Nat\n  other saved = let bytes = bytes-new 1 in if bytes-get bytes 0 == 0 then 1 else 2\n\n  main: Int");
         let error = check(&transitive, "Main.cinch").expect_err("every actual transitive callee must close");
         assert!(error.contains("deferred byte footprint") && error.contains("did not discharge"),
             "transitive observer: {error}");
@@ -312,33 +309,30 @@ module Main where
 fn forward_scalar_forgery_cases(check: fn(&str, &str) -> Result<(), String>) {
     on_compiler_stack(move || {
         let missing = r#"
-module Main where
-  missing :: Nat -> Nat
-  proof claimed :: (n :: Nat) -> Eq (missing n) n
-  claimed n = by simp
-  main :: Int
-  main = 0
+missing: Nat -> Nat
+proof claimed: (n: Nat) -> Eq (missing n) n
+claimed n = by simp
+main: Int
+main = 0
 "#;
         check(missing, "Main.cinch").expect_err("a missing body is not footprint evidence");
         let circular = r#"
-module Main where
-  later :: Nat -> Nat
-  proof circular :: (n :: Nat) -> Eq (later n) n
-  circular n = by simp [circular n]
-  later n = let bytes = bytes-new 1 in bytes-get bytes 0
-  main :: Int
-  main = 0
+later: Nat -> Nat
+proof circular: (n: Nat) -> Eq (later n) n
+circular n = by simp [circular n]
+later n = let bytes = bytes-new 1 in bytes-get bytes 0
+main: Int
+main = 0
 "#;
         check(circular, "Main.cinch")
             .expect_err("a cyclic provisional lemma cannot erase its producer's byte reads");
         let raw = r#"
-module Main where
-  raw :: RawPtr Nat -> Nat
-  raw address = copyOut address
-  proof rawClaim :: (address :: RawPtr Nat) -> Eq (raw address) 0
-  rawClaim address = by simp
-  main :: Int
-  main = 0
+raw: RawPtr Nat -> Nat
+raw address = copyOut address
+proof rawClaim: (address: RawPtr Nat) -> Eq (raw address) 0
+rawClaim address = by simp
+main: Int
+main = 0
 "#;
         let error = check(raw, "Main.cinch")
             .expect_err("a pure scalar signature cannot authorize a raw-memory observer");
@@ -371,13 +365,13 @@ fn ordinary_native_forward_scalar_forgery_component() {
 fn strict_erased_proof_rhs_cannot_commit_a_runtime_buffer_write() {
     on_compiler_stack(|| {
         let program = source(r#"
-  strictGhostRhs :: using (bytes-len input > 0) => (input :: Bytes) -> U8
+  strictGhostRhs: (bytes-len input > 0) => (input: Bytes) -> U8
   strictGhostRhs input =
-    let protected :: Eq (bytes-get-u8 input 0) 7
+    let protected: Eq (bytes-get-u8 input 0) 7
         protected = let written = bytes-set-u8 input 0 7 in by simp
     in bytes-get-u8 input 0
 
-  proof strictGhostRhsResult :: using (bytes-len input > 0) => (input :: Bytes) -> Eq (strictGhostRhs input) 7
+  proof strictGhostRhsResult: (bytes-len input > 0) => (input: Bytes) -> Eq (strictGhostRhs input) 7
   strictGhostRhsResult input = by simp
 "#);
         let error = check_sources(&program, "Main.cinch")
@@ -427,14 +421,14 @@ fn generated_pattern_join_reaches_the_actual_proof_checkpoint() {
     }
     on_compiler_stack(|| {
         let program = source(r#"
-  joinedCopy :: Bytes -> Bytes
+  joinedCopy: Bytes -> Bytes
   joinedCopy input =
     let size = bytes-len input in
     let output = bytes-new size in
     let copied = bytes-copy-range output input 0 0 size in
     output
 
-  proof joinedCopyContents :: Bool -> (input :: Bytes) -> Eq (bytes-compare (joinedCopy input) input) 0
+  proof joinedCopyContents: Bool -> (input: Bytes) -> Eq (bytes-compare (joinedCopy input) input) 0
   joinedCopyContents flag input | flag = by simp
   joinedCopyContents _ input = by simp
 "#);
@@ -451,7 +445,7 @@ fn generated_pattern_join_reaches_the_actual_proof_checkpoint() {
             "an actual generated Join target must contain the retained source checkpoint");
 
         let stale = source(r#"
-  staleJoined :: Bool -> (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
+  staleJoined: Bool -> (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0 -> ByteClaim
   staleJoined flag left right h | flag = ByteClaim left right (by simp [h])
   staleJoined _ left right h =
     let written = bytes-set-u8 left 0 7 in
@@ -466,32 +460,32 @@ fn generated_pattern_join_reaches_the_actual_proof_checkpoint() {
 }
 
 const HKDF_SOURCE_PROOFS: &str = r#"
-  proof tls-hkdf-label-out-from-encoded ::
-    using (bytes-len label1 <= 255, bytes-len context1 <= 255,
+  proof tls-hkdf-label-out-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
            bytes-len label2 <= 255, bytes-len context2 <= 255) =>
-    (out1 :: U16) -> (label1 :: Bytes) -> (context1 :: Bytes) ->
-    (out2 :: U16) -> (label2 :: Bytes) -> (context2 :: Bytes) ->
-    (h :: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
                            (tls-hkdf-label-encode out2 label2 context2)) 0) ->
     Eq out1 out2
   tls-hkdf-label-out-from-encoded out1 label1 context1 out2 label2 context2 h = by simp
 
-  proof tls-hkdf-label-content-from-encoded ::
-    using (bytes-len label1 <= 255, bytes-len context1 <= 255,
+  proof tls-hkdf-label-content-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
            bytes-len label2 <= 255, bytes-len context2 <= 255) =>
-    (out1 :: U16) -> (label1 :: Bytes) -> (context1 :: Bytes) ->
-    (out2 :: U16) -> (label2 :: Bytes) -> (context2 :: Bytes) ->
-    (h :: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
                            (tls-hkdf-label-encode out2 label2 context2)) 0) ->
     Eq (bytes-compare label1 label2) 0
   tls-hkdf-label-content-from-encoded out1 label1 context1 out2 label2 context2 h = by simp
 
-  proof tls-hkdf-label-context-from-encoded ::
-    using (bytes-len label1 <= 255, bytes-len context1 <= 255,
+  proof tls-hkdf-label-context-from-encoded:
+    (bytes-len label1 <= 255, bytes-len context1 <= 255,
            bytes-len label2 <= 255, bytes-len context2 <= 255) =>
-    (out1 :: U16) -> (label1 :: Bytes) -> (context1 :: Bytes) ->
-    (out2 :: U16) -> (label2 :: Bytes) -> (context2 :: Bytes) ->
-    (h :: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
+    (out1: U16) -> (label1: Bytes) -> (context1: Bytes) ->
+    (out2: U16) -> (label2: Bytes) -> (context2: Bytes) ->
+    (h: Eq (bytes-compare (tls-hkdf-label-encode out1 label1 context1)
                            (tls-hkdf-label-encode out2 label2 context2)) 0) ->
     Eq (bytes-compare context1 context2) 0
   tls-hkdf-label-context-from-encoded out1 label1 context1 out2 label2 context2 h = by simp

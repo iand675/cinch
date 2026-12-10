@@ -24,12 +24,12 @@ fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
         // These are the seed's actual runtime symbols, not source aliases.
         let cinch::core::PrimOp::Text(op) = cinch::core::PrimOp::from_symbol(symbol).unwrap() else { panic!("not a text intrinsic") };
         let external = op.extern_name();
-        cases.push((symbol.to_owned(), external.to_owned(), format!("foreign import ccall \"{symbol}\" native :: {scheme}\n  probe :: {scheme}\n  {body}"), None));
+        cases.push((symbol.to_owned(), external.to_owned(), format!("foreign import ccall \"{symbol}\" native: {scheme}\n  probe: {scheme}\n  {body}"), None));
     }
     for identity in ["cinch.runtime.natAdd", "cinch.runtime.natMul"] {
         let cinch::core::PrimOp::Nat(op) = cinch::core::PrimOp::from_symbol(identity).unwrap() else { panic!("not a Nat intrinsic") };
         let scheme = "Nat -> Nat -> Nat";
-        cases.push((identity.into(), op.extern_name().into(), format!("foreign import ccall \"{identity}\" native :: {scheme}\n  probe :: {scheme}\n  probe = native"), None));
+        cases.push((identity.into(), op.extern_name().into(), format!("foreign import ccall \"{identity}\" native: {scheme}\n  probe: {scheme}\n  probe = native"), None));
     }
     let symbol = "cinch.runtime.textSha256";
     for (identity, scheme) in [
@@ -38,7 +38,7 @@ fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
         ("cinch.prim.wrappingSubI64", "I64 -> I64 -> I64"),
     ] {
         assert_eq!(cinch::core::PrimOp::from_symbol(identity).unwrap().symbol(), identity);
-        cases.push((identity.into(), identity.into(), format!("foreign import ccall \"{identity}\" native :: {scheme}\n  probe :: {scheme}\n  probe = native"), None));
+        cases.push((identity.into(), identity.into(), format!("foreign import ccall \"{identity}\" native: {scheme}\n  probe: {scheme}\n  probe = native"), None));
     }
     for (name, identity, scheme, message) in [
         ("machine wrong carrier", "cinch.prim.eqI64", "Int -> Int -> Bool", "type mismatch"),
@@ -51,13 +51,13 @@ fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
         cases.push((identity.into(), identity.into(), format!("foreign import ccall \"{identity}\" native :: {scheme}"), Some((name, message))));
     }
     for (name, source, message) in [
-        ("first class", "foreign import ccall \"cinch.runtime.textSha256\" native :: Bytes -> Bytes\n  probe :: Bytes -> Bytes\n  probe = native", None),
-        ("named domain", "foreign import ccall \"cinch.runtime.textSha256\" native :: (input :: Bytes) -> Bytes\n  probe :: Bytes -> Bytes\n  probe input = native input", None),
+        ("first class", "foreign import ccall \"cinch.runtime.textSha256\" native: Bytes -> Bytes\n  probe: Bytes -> Bytes\n  probe = native", None),
+        ("named domain", "foreign import ccall \"cinch.runtime.textSha256\" native: (input: Bytes) -> Bytes\n  probe: Bytes -> Bytes\n  probe input = native input", None),
         ("wrong input", "foreign import ccall \"cinch.runtime.textSha256\" native :: Int -> Bytes", Some("type mismatch")),
         ("wrong output", "foreign import ccall \"cinch.runtime.textF64FromDecimal\" native :: Bytes -> Bytes", Some("type mismatch")),
         ("wrong arity", "foreign import ccall \"cinch.runtime.textHmacSha256\" native :: Bytes -> Bytes", Some("type mismatch")),
         ("polymorphic", "foreign import ccall \"cinch.runtime.textSha256\" native :: forall a. a -> a", Some("cannot be polymorphic")),
-        ("wrong effects", "foreign import ccall \"cinch.runtime.textSha256\" native :: forall r. Bytes ->{IO r} Bytes", Some("cannot be polymorphic")),
+        ("wrong effects", "foreign import ccall \"cinch.runtime.textSha256\" native: forall r. Bytes -> [IO r] Bytes", Some("cannot be polymorphic")),
         ("unknown intrinsic", "foreign import ccall \"cinch.runtime.textImaginary\" native :: Bytes -> Bytes", Some("is not a cinch intrinsic")),
         ("unknown C symbol", "foreign import ccall \"untrusted_hash\" native :: Bytes -> Bytes", Some("accounted result effects")),
         ("wrong ABI", "foreign import component \"cinch.runtime.textSha256\" native :: Bytes -> Bytes", Some("requires foreign import ccall")),
@@ -68,7 +68,7 @@ fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
         cases.push((symbol.into(), "cinch_text_sha256".into(), source.into(), message.map(|m| (name, m))));
     }
     for (identity, external, body, refusal) in cases {
-        let source = format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("{body}\nmain: Int\nmain = 0\n");
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         std::fs::write(dir.join("identity.txt"), &identity).unwrap();
         std::fs::write(dir.join("external.txt"), &external).unwrap();

@@ -15,7 +15,7 @@ fn run_batch(rows: &[String]) {
         ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -66,7 +66,7 @@ fn des_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Crypto.Des\n  -- | Reach the kernels.\n  main :: Int\n  main = case des-cipher (bytes-new 8) of\n    Ok c -> (case des-encrypt-block c (bytes-new 8) of Ok b -> 0; Err e -> 1)\n    Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import crypto/des\n-- | Reach the kernels.\nmain: Int\nmain = case des-cipher (bytes-new 8) of\n  Ok c -> (case des-encrypt-block c (bytes-new 8) of Ok b -> 0; Err e -> 1)\n  Err e -> 2\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()
@@ -99,58 +99,57 @@ fn des_rc4_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference cipher vector consumers.
-module Main where
-  import Crypto.Des
-  import Crypto.Rc4
-  import Text.Hex
-  import Data.Bytes.Build
-  -- | Bytes from hex.
-  b :: String -> Bytes
-  b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
-  -- | The cipher for a key length.
-  keyed :: Bytes -> Result DesError DesCipher
-  keyed key = if bytes-len key == 8 then des-cipher key else triple-des-cipher key
-  -- | A result equals the expected hex.
-  is :: Result DesError Bytes -> String -> Bool
-  is r want = case r of Ok v -> hex-encode v == want; Err e -> False
-  -- | One DES row, both directions.
-  des :: String -> String -> String -> String -> String -> Bool
-  des mode key iv plain cipher = case keyed (b key) of
-    Err e -> False
-    Ok c ->
-      if mode == "ecb" then is (des-encrypt-ecb c (b plain)) cipher && is (des-decrypt-ecb c (b cipher)) plain
-        && (if bytes-len (b plain) == 8 then is (des-encrypt-block c (b plain)) cipher && is (des-decrypt-block c (b cipher)) plain else True)
-      else if mode == "cbc" then is (des-cbc-encrypt c (b iv) (b plain)) cipher && is (des-cbc-decrypt c (b iv) (b cipher)) plain
-      else is (des-ctr-xor c (b iv) (b plain)) cipher && is (des-ctr-xor c (b iv) (b cipher)) plain
-  -- | Misuse is rejected by name.
-  errors :: Unit -> Bool
-  errors unit =
-    (case des-cipher (bytes-new 7) of Err (DesInvalidKeySize 7) -> True; other -> False)
-      && (case triple-des-cipher (bytes-new 16) of Err (DesInvalidKeySize 16) -> True; other -> False)
-      && (case des-cipher (bytes-new 8) of
-        Err e -> False
-        Ok c -> (case des-encrypt-ecb c (bytes-new 9) of Err (DesInvalidInputSize 9) -> True; other -> False)
-          && (case des-cbc-encrypt c (bytes-new 4) (bytes-new 8) of Err (DesInvalidIvSize 4) -> True; other -> False)
-          && (case des-encrypt-block c (bytes-new 16) of Err (DesInvalidInputSize 16) -> True; other -> False))
-      && (case rc4-new (bytes-new 0) of Err (Rc4InvalidKeySize 0) -> True; other -> False)
-      && (case rc4-new (bytes-new 257) of Err (Rc4InvalidKeySize 257) -> True; other -> False)
-      && des-error-message (DesInvalidKeySize 7) == "des: invalid key size 7"
-      && rc4-error-message (Rc4InvalidKeySize 0) == "rc4: invalid key size 0"
-  -- | The first n bytes.
-  prefix :: Bytes -> Nat -> Bytes
-  prefix v n = let out = bytes-new n in if n <= bytes-len v then let c = bytes-copy-range out v 0 0 n in out else out
-  -- | The bytes from n on.
-  suffix :: Bytes -> Nat -> Bytes
-  suffix v n = if n <= bytes-len v then (let out = bytes-new (bytes-len v - n) in let c = bytes-copy-range out v 0 n (bytes-len v - n) in out) else bytes-new 0
-  -- | One RC4 row: two calls give the reference keystream, and the first stream replays it.
-  rc4 :: String -> String -> String -> Nat -> Bool
-  rc4 key plain cipher split = case rc4-new (b key) of
-    Err e -> False
-    Ok s0 -> case rc4-xor s0 (prefix (b plain) split) of
-      (s1, a) -> case rc4-xor s1 (suffix (b plain) split) of
-        (s2, z) -> hex-encode (bytes-concat [a, z]) == cipher
-          && (case rc4-xor s0 (b plain) of (s3, again) -> hex-encode again == cipher)
-  -- | Index of the first failing row, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import crypto/des
+import crypto/rc4
+import text/hex
+import data/bytes/build
+-- | Bytes from hex.
+b: String -> Bytes
+b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
+-- | The cipher for a key length.
+keyed: Bytes -> Result DesError DesCipher
+keyed key = if bytes-len key == 8 then des-cipher key else triple-des-cipher key
+-- | A result equals the expected hex.
+is: Result DesError Bytes -> String -> Bool
+is r want = case r of Ok v -> hex-encode v == want; Err e -> False
+-- | One DES row, both directions.
+des: String -> String -> String -> String -> String -> Bool
+des mode key iv plain cipher = case keyed (b key) of
+  Err e -> False
+  Ok c ->
+    if mode == "ecb" then is (des-encrypt-ecb c (b plain)) cipher && is (des-decrypt-ecb c (b cipher)) plain
+      && (if bytes-len (b plain) == 8 then is (des-encrypt-block c (b plain)) cipher && is (des-decrypt-block c (b cipher)) plain else True)
+    else if mode == "cbc" then is (des-cbc-encrypt c (b iv) (b plain)) cipher && is (des-cbc-decrypt c (b iv) (b cipher)) plain
+    else is (des-ctr-xor c (b iv) (b plain)) cipher && is (des-ctr-xor c (b iv) (b cipher)) plain
+-- | Misuse is rejected by name.
+errors: Unit -> Bool
+errors unit =
+  (case des-cipher (bytes-new 7) of Err (DesInvalidKeySize 7) -> True; other -> False)
+    && (case triple-des-cipher (bytes-new 16) of Err (DesInvalidKeySize 16) -> True; other -> False)
+    && (case des-cipher (bytes-new 8) of
+      Err e -> False
+      Ok c -> (case des-encrypt-ecb c (bytes-new 9) of Err (DesInvalidInputSize 9) -> True; other -> False)
+        && (case des-cbc-encrypt c (bytes-new 4) (bytes-new 8) of Err (DesInvalidIvSize 4) -> True; other -> False)
+        && (case des-encrypt-block c (bytes-new 16) of Err (DesInvalidInputSize 16) -> True; other -> False))
+    && (case rc4-new (bytes-new 0) of Err (Rc4InvalidKeySize 0) -> True; other -> False)
+    && (case rc4-new (bytes-new 257) of Err (Rc4InvalidKeySize 257) -> True; other -> False)
+    && des-error-message (DesInvalidKeySize 7) == "des: invalid key size 7"
+    && rc4-error-message (Rc4InvalidKeySize 0) == "rc4: invalid key size 0"
+-- | The first n bytes.
+prefix: Bytes -> Nat -> Bytes
+prefix v n = let out = bytes-new n in if n <= bytes-len v then let c = bytes-copy-range out v 0 0 n in out else out
+-- | The bytes from n on.
+suffix: Bytes -> Nat -> Bytes
+suffix v n = if n <= bytes-len v then (let out = bytes-new (bytes-len v - n) in let c = bytes-copy-range out v 0 n (bytes-len v - n) in out) else bytes-new 0
+-- | One RC4 row: two calls give the reference keystream, and the first stream replays it.
+rc4: String -> String -> String -> Nat -> Bool
+rc4 key plain cipher split = case rc4-new (b key) of
+  Err e -> False
+  Ok s0 -> case rc4-xor s0 (prefix (b plain) split) of
+    (s1, a) -> case rc4-xor s1 (suffix (b plain) split) of
+      (s2, z) -> hex-encode (bytes-concat [a, z]) == cipher
+        && (case rc4-xor s0 (b plain) of (s3, again) -> hex-encode again == cipher)
+-- | Index of the first failing row, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

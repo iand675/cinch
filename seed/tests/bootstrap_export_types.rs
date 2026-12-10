@@ -66,10 +66,10 @@ fn checked_schemes_have_portable_definition_owned_syntax() {
             // than interpreting that internal spelling as a source kind.
             let (_, interfaces) = cinch::driver::check_sources_ifaces(
                 match name {
-                    "region" => "module Main where\n  probe :: forall {q0}. using (d0 :: Io q0) => Unit ->{IO q0} Int\n  probe u = 0\n  main :: Int\n  main = 0\n",
-                    "proof-effects" => "module Main where\n  probe :: forall {q0}. using (d0 :: Io q0) => False ->{IO q0} Int\n  probe h = 0\n  main :: Int\n  main = 0\n",
-                    "scope" => "module Main where\n  probe :: forall {q0} {q1}. Scope q0 q1 -> Scope q0 q1\n  probe x = x\n  main :: Int\n  main = 0\n",
-                    "task" => "module Main where\n  probe :: forall {q0} q1 q2. Unit -> Task q0 q1 q2\n  probe u = probe u\n  main :: Int\n  main = 0\n",
+                    "region" => "probe: forall {q0}. (d0: Io q0) => [IO q0] Int\nprobe = 0\nmain: Int\nmain = 0\n",
+                    "proof-effects" => "probe: forall {q0}. (d0: Io q0) => False -> [IO q0] Int\nprobe h = 0\nmain: Int\nmain = 0\n",
+                    "scope" => "probe: forall {q0} {q1}. Scope q0 q1 -> Scope q0 q1\nprobe x = x\nmain: Int\nmain = 0\n",
+                    "task" => "probe: forall {q0} q1 q2. Unit -> Task q0 q1 q2\nprobe u = probe u\nmain: Int\nmain = 0\n",
                     _ => unreachable!(),
                 },
                 "native-region-interface-oracle.cinch",
@@ -81,7 +81,7 @@ fn checked_schemes_have_portable_definition_owned_syntax() {
             assert_eq!(compact(scheme), compact(&reference.scheme), "region interface contract");
             continue;
         }
-        let source = format!("module A where\n  data Token where\n    Token :: Token\n  data Vec (n :: Nat) a where\n    VNil :: Vec 0 a\n  data Wrap a where\n    Wrapped :: a -> Wrap a\nmodule Main where\n  import A\n  import Data.Core\n  probe :: {scheme}\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("module A\n  data Token\n    | Token: Token\n  data Vec (n: Nat) a\n    | VNil: Vec 0 a\n  data Wrap a\n    | Wrapped: a -> Wrap a\nmodule main\n  import A\n  import data/core\n  probe: {scheme}\n  {body}\n  main: Int\n  main = 0\n");
         let checked = cinch::driver::check_sources(&source, "cinch-exported-type.cinch");
         assert!(checked.is_ok(), "Native readback {name}: {scheme}\n{checked:?}\nProject: {}", dir.display());
     }

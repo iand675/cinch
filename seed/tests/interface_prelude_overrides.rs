@@ -10,14 +10,14 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             &[("Data.Core.cinch", include_str!("../prelude/data/core.cinch"))],
             "Data.Core",
             "Data.Nat",
-            "module Main where\n  import Data.Core\n  main :: Int\n  main = case Some (42 :: Int) of Some value -> value; None -> 1\n",
+            "import data/core\nmain: Int\nmain = case Some (42: Int) of Some value -> value; None -> 1\n",
         ),
         (
             "ordering",
             &[("Data.Ordering.cinch", include_str!("../prelude/data/ordering.cinch"))],
             "Data.Ordering",
             "Relation.Ord",
-            "module Main where\n  import Data.Ordering\n  main :: Int\n  main = case LT of LT -> 42; _ -> 1\n",
+            "import data/ordering\nmain: Int\nmain = case LT of LT -> 42; _ -> 1\n",
         ),
         (
             "category",
@@ -27,7 +27,7 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             ],
             "Category.Applicative",
             "Category.Traversable",
-            "module Main where\n  import Category.Functor\n  import Category.Applicative\n  main :: Int\n  main = 0\n",
+            "import category/functor\nimport category/applicative\nmain: Int\nmain = 0\n",
         ),
         (
             "algebra",
@@ -37,7 +37,7 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
             ],
             "Algebra.Monoid",
             "Category.Foldable",
-            "module Main where\n  import Algebra.Semigroup\n  import Algebra.Monoid\n  main :: Int\n  main = 0\n",
+            "import algebra/semigroup\nimport algebra/monoid\nmain: Int\nmain = 0\n",
         ),
     ];
     for &(tag, sources, provider, consumer, main) in cases {

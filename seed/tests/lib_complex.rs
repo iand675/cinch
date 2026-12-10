@@ -57,27 +57,26 @@ fn expect_ok(name: &str, main_src: &str) {
 /// closeness for reals and for complex numbers) then the program body.
 fn main_module(body: &str) -> String {
     let mut src = String::from(
-        r#"module Main where
+        r#"
+import data/complex
 
-  import Data.Complex
+tol: F64
+tol = f64-from-decimal (string-to-bytes "1e-9")
 
-  tol :: F64
-  tol = f64-from-decimal (string-to-bytes "1e-9")
+quarter-pi: F64
+quarter-pi = f64-from-decimal (string-to-bytes "0.7853981633974483")
 
-  quarter-pi :: F64
-  quarter-pi = f64-from-decimal (string-to-bytes "0.7853981633974483")
+half-pi: F64
+half-pi = f64-from-decimal (string-to-bytes "1.5707963267948966")
 
-  half-pi :: F64
-  half-pi = f64-from-decimal (string-to-bytes "1.5707963267948966")
+pi-const: F64
+pi-const = f64-from-decimal (string-to-bytes "3.141592653589793")
 
-  pi-const :: F64
-  pi-const = f64-from-decimal (string-to-bytes "3.141592653589793")
+close: F64 -> F64 -> Bool
+close a b = flt-f64 (abs-f64 (sub-f64 a b)) tol
 
-  close :: F64 -> F64 -> Bool
-  close a b = flt-f64 (abs-f64 (sub-f64 a b)) tol
-
-  close-c :: Complex -> Complex -> Bool
-  close-c x y = close (real-part x) (real-part y) && close (imag-part x) (imag-part y)
+close-c: Complex -> Complex -> Bool
+close-c x y = close (real-part x) (real-part y) && close (imag-part x) (imag-part y)
 
 "#,
     );
@@ -92,7 +91,7 @@ fn complex_field_identities_and_boundaries() {
     expect_ok(
         "complex",
         &main_module(
-            r#"  main :: Int
+            r#"  main: Int
   main =
     let x = complex 1 2 in
     let y = complex 3 4 in

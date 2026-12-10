@@ -135,7 +135,7 @@ fn choose_shape(source: &str) -> Shape {
 fn boolean_matrix(arity: usize) -> String {
     let names: Vec<_> = (0..arity).map(|i| format!("x{i}")).collect();
     let mut source = format!(
-        "module Main where\n  choose :: {}Int\n  choose gate {} = case ({}) of\n",
+        "choose: {}Int\nchoose gate {} = case ({}) of\n",
         "Bool -> ".repeat(arity + 1), names.join(" "), names.join(", "),
     );
     for row in 0..arity {
@@ -143,7 +143,7 @@ fn boolean_matrix(arity: usize) -> String {
             .map(|column| if column == row { "True" } else { "_" }).collect();
         source.push_str(&format!("    ({}) | gate -> {row}\n", patterns.join(", ")));
     }
-    source.push_str(&format!("    _ -> {arity}\n  main :: Int\n  main = 0\n"));
+    source.push_str(&format!("    _ -> {arity}\n  main: Int\n  main = 0\n"));
     source
 }
 
@@ -173,21 +173,20 @@ fn every_guarded_row_result_occurs_once_in_linear_scoped_core() {
 
 fn owned_capture_program() -> String {
     let mut source = String::from(r#"
-module Main where
-  import Data.String
-  choose :: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String
-  choose payload ga gb gc a b c = case (a, b, c) of
-    (True, _, _) | ga -> string-concat payload ":0"
-    (_, True, _) | gb -> string-concat payload ":1"
-    (_, _, True) | gc -> string-concat payload ":2"
-    _ -> string-concat payload ":3"
-  agrees :: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
-  agrees payload ga gb gc a b c =
-    let expected = if a && ga then string-concat payload ":0" else if b && gb then string-concat payload ":1" else if c && gc then string-concat payload ":2" else string-concat payload ":3" in
-    choose payload ga gb gc a b c == expected
-  check-flags :: Bool -> Bool -> Bool -> Bool
-  check-flags a b c =
-    let payload = string-concat "owned" "-capture" in
+import data/string
+choose: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String
+choose payload ga gb gc a b c = case (a, b, c) of
+  (True, _, _) | ga -> string-concat payload ":0"
+  (_, True, _) | gb -> string-concat payload ":1"
+  (_, _, True) | gc -> string-concat payload ":2"
+  _ -> string-concat payload ":3"
+agrees: String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool
+agrees payload ga gb gc a b c =
+  let expected = if a && ga then string-concat payload ":0" else if b && gb then string-concat payload ":1" else if c && gc then string-concat payload ":2" else string-concat payload ":3" in
+  choose payload ga gb gc a b c == expected
+check-flags: Bool -> Bool -> Bool -> Bool
+check-flags a b c =
+  let payload = string-concat "owned" "-capture" in
 "#);
     let triples: Vec<_> = (0..8).map(|bits| {
         (0..3).map(|bit| if bits & (1 << bit) != 0 { "True" } else { "False" })
@@ -196,7 +195,7 @@ module Main where
     source.push_str("    ");
     source.push_str(&triples.iter().map(|gates| format!("agrees payload {gates} a b c"))
         .collect::<Vec<_>>().join(" && "));
-    source.push_str("\n  main :: Int\n  main = if ");
+    source.push_str("\n  main: Int\n  main = if ");
     source.push_str(&triples.iter().map(|flags| format!("check-flags {flags}"))
         .collect::<Vec<_>>().join(" && "));
     source.push_str(" then 0 else 1\n");
@@ -213,17 +212,16 @@ fn shared_fallback_preserves_all_guard_and_column_truth_combinations_with_owned_
 #[test]
 fn numeric_guard_refutation_remains_available_to_later_fallback() {
     let source = r#"
-module Main where
-  small :: using (x < 5) => (x :: Nat) -> Nat
-  small x = x
-  choose :: Bool -> Bool -> Bool -> Nat -> Nat
-  choose gate a b x = case (a, b) of
-    (True, _) | gate -> 10
-    (_, True) | gate -> 11
-    _ | x >= 5 -> 12
-    _ -> small x
-  main :: Int
-  main = if choose False True True 3 == 3 && choose False True False 7 == 12 && choose False False True 4 == 4 && choose False False False 8 == 12 && choose True True True 9 == 10 && choose True False True 9 == 11 && choose True False False 2 == 2 then 0 else 1
+small: (x < 5) => (x: Nat) -> Nat
+small x = x
+choose: Bool -> Bool -> Bool -> Nat -> Nat
+choose gate a b x = case (a, b) of
+  (True, _) | gate -> 10
+  (_, True) | gate -> 11
+  _ | x >= 5 -> 12
+  _ -> small x
+main: Int
+main = if choose False True True 3 == 3 && choose False True False 7 == 12 && choose False False True 4 == 4 && choose False False False 8 == 12 && choose True True True 9 == 10 && choose True False True 9 == 11 && choose True False False 2 == 2 then 0 else 1
 "#;
     // Evidence-bearing guards may conservatively retain the old path. This
     // tests their consumer, not whether an ineligible path acquired a join.
@@ -233,13 +231,12 @@ module Main where
 #[test]
 fn shared_suffix_cannot_export_an_earlier_rows_pattern_alias() {
     let source = r#"
-module Main where
-  choose :: Bool -> Bool -> Bool -> Bool -> Int
-  choose gate a b c = case (a, b, c) of
-    (True, rowOnlyPatternAlias, _) | gate -> if rowOnlyPatternAlias then 0 else 1
-    (_, True, _) | gate -> 2
-    (_, _, True) -> if rowOnlyPatternAlias then 3 else 4
-    _ -> 5
+choose: Bool -> Bool -> Bool -> Bool -> Int
+choose gate a b c = case (a, b, c) of
+  (True, rowOnlyPatternAlias, _) | gate -> if rowOnlyPatternAlias then 0 else 1
+  (_, True, _) | gate -> 2
+  (_, _, True) -> if rowOnlyPatternAlias then 3 else 4
+  _ -> 5
 "#;
     let error = check_sources(source, "<shared-fallback-alias>")
         .expect_err("a shared later suffix has no earlier row's alias in scope");
@@ -250,24 +247,22 @@ module Main where
 #[test]
 fn shared_suffix_does_not_launder_linear_capture_use_counts() {
     let valid = r#"
-module Main where
-  choose :: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
-  choose gate a b c value = case (a, b, c) of
-    (True, _, _) | gate -> value
-    (_, True, _) | gate -> value
-    (_, _, True) -> value
-    _ -> value
+choose: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
+choose gate a b c value = case (a, b, c) of
+  (True, _, _) | gate -> value
+  (_, True, _) | gate -> value
+  (_, _, True) -> value
+  _ -> value
 "#;
     check_sources(valid, "<shared-fallback-linear>")
         .expect("exclusive incoming edges may each transfer the owned value once");
     let invalid = r#"
-module Main where
-  choose :: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
-  choose gate a b c value = case (a, b, c) of
-    (True, _, _) | gate -> value
-    (_, True, _) | gate -> value
-    (_, _, True) -> value + value
-    _ -> value
+choose: Bool -> Bool -> Bool -> Bool -> Nat %1 -> Nat
+choose gate a b c value = case (a, b, c) of
+  (True, _, _) | gate -> value
+  (_, True, _) | gate -> value
+  (_, _, True) -> value + value
+  _ -> value
 "#;
     let error = check_sources(invalid, "<shared-fallback-linear-duplicate>")
         .expect_err("the shared suffix still consumes its captured linear value twice");
@@ -278,37 +273,35 @@ module Main where
 #[test]
 fn effectful_suffix_preserves_old_scrutinee_but_invalidates_mutable_evidence() {
     let snapshot = r#"
-module Main where
-  write-false :: forall r. Mut r Nat -> Bool
-  write-false cell = let written = refSet cell 9 in False
-  choose :: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Int
-  choose cell gate a b c = case (a, b, c, copyOut cell) of
-    (True, _, _, _) | gate -> 0
-    (_, True, _, _) | gate -> 1
-    (_, _, True, _) | write-false cell -> 2
-    (_, _, _, 0) -> 3
-    _ -> 4
-  exercise :: forall r. Mut r Nat -> Int
-  exercise cell = let result = choose cell False True True True in if result == 3 && copyOut cell == 9 then 0 else 1
-  main :: Int
-  main = exercise (mutBorrow 0)
+write-false: forall r. Mut r Nat -> Bool
+write-false cell = let written = refSet cell 9 in False
+choose: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Int
+choose cell gate a b c = case (a, b, c, copyOut cell) of
+  (True, _, _, _) | gate -> 0
+  (_, True, _, _) | gate -> 1
+  (_, _, True, _) | write-false cell -> 2
+  (_, _, _, 0) -> 3
+  _ -> 4
+exercise: forall r. Mut r Nat -> Int
+exercise cell = let result = choose cell False True True True in if result == 3 && copyOut cell == 9 then 0 else 1
+main: Int
+main = exercise (mutBorrow 0)
 "#;
     assert_eq!(run_source(snapshot).expect("the shared suffix matches the strict pre-guard snapshot"), 0);
     let stale = r#"
-module Main where
-  small :: using (x < 5) => (x :: Nat) -> Nat
-  small x = x
-  write-false :: forall r. Mut r Nat -> Bool
-  write-false cell = let written = refSet cell 9 in False
-  choose :: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Nat
-  choose cell gate a b c =
-    if copyOut cell < 5 then
-      (case (a, b, c) of
-        (True, _, _) | gate -> 0
-        (_, True, _) | gate -> 1
-        (_, _, True) | write-false cell -> 2
-        _ -> small (copyOut cell))
-    else 0
+small: (x < 5) => (x: Nat) -> Nat
+small x = x
+write-false: forall r. Mut r Nat -> Bool
+write-false cell = let written = refSet cell 9 in False
+choose: forall r. Mut r Nat -> Bool -> Bool -> Bool -> Bool -> Nat
+choose cell gate a b c =
+  if copyOut cell < 5 then
+    (case (a, b, c) of
+      (True, _, _) | gate -> 0
+      (_, True, _) | gate -> 1
+      (_, _, True) | write-false cell -> 2
+      _ -> small (copyOut cell))
+  else 0
 "#;
     let error = check_sources(stale, "<shared-fallback-stale>")
         .expect_err("sharing cannot resurrect evidence invalidated by a guard write");
@@ -318,7 +311,7 @@ module Main where
 
 #[test]
 fn suffix_column_elimination_still_rejects_duplicate_source_binders() {
-    let source = "module Main where\n  choose :: Bool -> Bool -> Bool -> Int\n  choose gate a b = case (a, b) of\n    (True, _) | gate -> 1\n    (alias, alias) -> 2\n";
+    let source = "choose: Bool -> Bool -> Bool -> Int\nchoose gate a b = case (a, b) of\n  (True, _) | gate -> 1\n  (alias, alias) -> 2\n";
     let error = check_sources(source, "<shared-suffix-duplicate-binder>")
         .expect_err("factoring the first column must not hide a duplicate binder");
     assert!(error.contains("alias") && error.contains("bound twice"), "{error}");
@@ -328,7 +321,7 @@ fn constructor_pair_matrix(constructors: usize) -> String {
     let variants: Vec<_> = (0..constructors)
         .map(|index| format!("    Variant{index} :: Bool -> Bool -> Shape")).collect();
     let mut source = format!(
-        "module Main where\n  data Shape where\n{}\n  choose :: Shape -> Shape -> Int\n  choose left right = case (left, right) of\n",
+        "  data Shape\n{}\n  choose: Shape -> Shape -> Int\n  choose left right = case (left, right) of\n",
         variants.join("\n"),
     );
     for row in 0..constructors {
@@ -341,7 +334,7 @@ fn constructor_pair_matrix(constructors: usize) -> String {
             if left == right { left } else { constructors },
         ))
     }).collect();
-    source.push_str(&format!("  main :: Int\n  main = if {} then 0 else 1\n", checks.join(" && ")));
+    source.push_str(&format!("  main: Int\n  main = if {} then 0 else 1\n", checks.join(" && ")));
     source
 }
 
@@ -361,7 +354,7 @@ fn unguarded_constructor_pairs_share_the_real_irrefutable_suffix() {
 
 #[test]
 fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
-    let source = "module Main where\n  choose :: Bool -> Bool -> Int\n  choose left right = case (left, right) of\n    (True, _) -> 0\n    (_, UnknownMatrixConstructor) -> 1\n    _ -> 2\n";
+    let source = "choose: Bool -> Bool -> Int\nchoose left right = case (left, right) of\n  (True, _) -> 0\n  (_, UnknownMatrixConstructor) -> 1\n  _ -> 2\n";
     let error = check_sources(source, "<unguarded-suffix-pattern-validation>")
         .expect_err("sharing a suffix must preserve actual constructor validation");
     assert!(error.contains("UnknownMatrixConstructor"), "{error}");
@@ -370,16 +363,15 @@ fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
 #[test]
 fn actual_package_body_scope_keeps_owned_fallback_captures_alive() {
     let source = format!("{}\n{}", include_str!("../../compiler/Cinch.BodyScope.cinch"), r#"
-module Main where
-  import Cinch.BodyScope (body-scope-from-list, body-slot)
-  main :: Int
-  main =
-    let first = string-concat "first" "-owned" in
-    let scope = body-scope-from-list [first, "second", "third", "fourth"] in
-    case (body-slot 0 scope, body-slot 1 scope, body-slot 2 scope, body-slot 3 scope, body-slot 4 scope) of
-      (Some a, Some b, Some c, Some d, None) ->
-        if a == first && b == "second" && c == "third" && d == "fourth" then 0 else 1
-      other -> 2
+import cinch/body-scope (body-scope-from-list, body-slot)
+main: Int
+main =
+  let first = string-concat "first" "-owned" in
+  let scope = body-scope-from-list [first, "second", "third", "fourth"] in
+  case (body-slot 0 scope, body-slot 1 scope, body-slot 2 scope, body-slot 3 scope, body-slot 4 scope) of
+    (Some a, Some b, Some c, Some d, None) ->
+      if a == first && b == "second" && c == "third" && d == "fourth" then 0 else 1
+    other -> 2
 "#);
     assert_eq!(run_source(&source).expect("actual package lexical scope reader with owned captures"), 0);
 }

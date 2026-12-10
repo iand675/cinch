@@ -95,7 +95,7 @@ fn iface_values(iface: &Iface) -> BTreeSet<String> {
 /// the import holds.
 fn probe(import: &str, use_body: &str) -> String {
     format!(
-        "module Main where\n\n  {import}\n\n  probe :: forall r. using (io :: Io r) => String ->{{IO r}} Result SysError I64\n  probe path = {use_body}\n\n  main :: Unit ->{{IO r}} Int\n  main u = 0\n"
+        "\n{import}\n\nprobe: forall r. String -> [IO r] Result SysError I64\nprobe path = {use_body}\n\nmain: [IO r] Int\nmain = 0\n"
     )
 }
 
@@ -103,7 +103,7 @@ fn probe(import: &str, use_body: &str) -> String {
 /// the probe's first failure is the use of the entry point itself.
 fn bare_probe(import: &str, use_body: &str) -> String {
     format!(
-        "module Main where\n\n  {import}\n\n  probe :: forall r. using (io :: Io r) => String ->{{IO r}} I64\n  probe path = {use_body}\n\n  main :: Unit ->{{IO r}} Int\n  main u = 0\n"
+        "\n{import}\n\nprobe: forall r. String -> [IO r] I64\nprobe path = {use_body}\n\nmain: [IO r] Int\nmain = 0\n"
     )
 }
 
@@ -172,7 +172,7 @@ fn a_false_conditional_import_is_not_a_module_dependency() {
     // The module is not loaded for this target at all, so even a program
     // that only names it conditionally checks while the file it would
     // have needed is absent: the driver never asks for it.
-    let src = "module Main where\n\n  import Data.List when os linux\n\n  main :: Unit ->{IO r} Int\n  main u = 0\n";
+    let src = "\nimport data/list\n\nmain: [IO r] Int\nmain = 0\n";
     check_at("unselected import", src, DARWIN).expect("a false import is not a dependency");
 }
 
@@ -183,16 +183,15 @@ fn a_false_conditional_import_is_not_a_module_dependency() {
 #[test]
 fn a_false_conditional_declaration_is_absent_from_the_interface() {
     let src = r#"
-module Main where
 
-  when os linux platform-word :: I64
-  when os linux platform-word = 1
+when os linux platform-word: I64
+when os linux platform-word = 1
 
-  when os darwin darwin-word :: I64
-  when os darwin darwin-word = 2
+when os darwin darwin-word: I64
+when os darwin darwin-word = 2
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
@@ -225,16 +224,15 @@ fn a_false_conditional_declaration_is_absent_from_code_generation() {
     // A false declaration is not a name at all, so a use of it does not
     // resolve: the body never reaches code generation.
     let src = r#"
-module Main where
 
-  when os linux platform-word :: I64
-  when os linux platform-word = 1
+when os linux platform-word: I64
+when os linux platform-word = 1
 
-  probe :: Unit -> I64
-  probe u = platform-word
+probe: Unit -> I64
+probe u = platform-word
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     expect_err("absent declaration", src, DARWIN, &["platform-word"]);
     check_at("present declaration", src, LINUX).expect("the Linux view defines it");
@@ -243,18 +241,17 @@ module Main where
 #[test]
 fn two_definitions_with_disjoint_conditions_select_one() {
     let src = r#"
-module Main where
 
-  when os darwin word :: I64
-  when os darwin word = 1
+when os darwin word: I64
+when os darwin word = 1
 
-  when os linux word :: I64
-  when os linux word = 2
+when os linux word: I64
+when os linux word = 2
 
-  export word
+export word
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
@@ -273,16 +270,15 @@ fn two_definitions_whose_conditions_overlap_are_refused() {
     // would have two definitions of `word`. The error names both
     // conditions and the atom they share.
     let src = r#"
-module Main where
 
-  when os darwin word :: I64
-  when os darwin word = 1
+when os darwin word: I64
+when os darwin word = 1
 
-  when os darwin when arch aarch64 word :: I64
-  when os darwin when arch aarch64 word = 2
+when os darwin when arch aarch64 word: I64
+when os darwin when arch aarch64 word = 2
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     expect_err(
         "overlapping conditions",
@@ -303,15 +299,14 @@ fn a_multi_clause_definition_is_one_definition() {
     // definition: comparing clause against clause refused every ordinary
     // multi-clause function, which is the regression this pins.
     let src = r#"
-module Main where
 
-  word :: Bool -> I64
-  word True = 1
-  word False = 2
-  word flag = 3
+word: Bool -> I64
+word True = 1
+word False = 2
+word flag = 3
 
-  main :: Unit ->{IO r} Int
-  main u = if eq-i64 (word False) 2 then 0 else 1
+main: [IO r] Int
+main = if eq-i64 (word False) 2 then 0 else 1
 "#;
     check_at("multi-clause definition", src, DARWIN).expect("the clauses are one definition");
 }
@@ -321,16 +316,15 @@ fn a_conditional_definition_may_not_overlap_a_plain_one() {
     // The plain definition holds on every target, so no profile leaves
     // room for the conditional one.
     let src = r#"
-module Main where
 
-  word :: I64
-  word = 1
+word: I64
+word = 1
 
-  when os darwin word :: I64
-  when os darwin word = 2
+when os darwin word: I64
+when os darwin word = 2
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     expect_err(
         "plain against conditional",
@@ -347,13 +341,12 @@ module Main where
 #[test]
 fn the_interface_records_only_the_selected_import() {
     let src = r#"
-module Main where
 
-  import Prim.Sys.Darwin when os darwin
-  import Prim.Sys.Linux when os linux
+import prim/sys/darwin
+import prim/sys/linux
 
-  main :: Unit ->{IO r} Int
-  main u = 0
+main: [IO r] Int
+main = 0
 "#;
     let ifaces = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
@@ -386,7 +379,7 @@ module Main where
 
 #[test]
 fn the_facade_surface_is_the_selected_backends_surface() {
-    let src = "module Main where\n\n  main :: Unit ->{IO r} Int\n  main u = 0\n";
+    let src = "\nmain: [IO r] Int\nmain = 0\n";
     let darwin = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
     let linux = check_source_interfaces_profile(src, "<test>", &profile(LINUX))
@@ -423,7 +416,7 @@ fn a_target_with_neither_backend_reaches_the_portable_floor() {
     // A Windows profile has no syscall backend, so the facade selects the
     // portable module: the same names, every entry point answering the
     // named error, and no dependency on Darwin or Linux.
-    let src = "module Main where\n\n  main :: Unit ->{IO r} Int\n  main u = 0\n";
+    let src = "\nmain: [IO r] Int\nmain = 0\n";
     // A profile, not a `--target` triple: Windows is not one of the four
     // cross targets, and the facade's floor is a profile question.
     let mut windows = cinch::core::TargetProfile::native();
@@ -457,7 +450,7 @@ fn a_target_with_neither_backend_reaches_the_portable_floor() {
 
 #[test]
 fn the_facade_interface_names_one_backend() {
-    let src = "module Main where\n\n  main :: Unit ->{IO r} Int\n  main u = 0\n";
+    let src = "\nmain: [IO r] Int\nmain = 0\n";
     let darwin = check_source_interfaces_profile(src, "<test>", &profile(DARWIN))
         .expect("the darwin view checks");
     let imports = iface_imports(iface_of(&darwin, "Prim.Sys"));
@@ -487,7 +480,7 @@ fn the_facade_interface_names_one_backend() {
 fn the_filesystem_home_reaches_the_platform_layer_through_the_facade() {
     // `Effect.Fs` imports `Prim.Sys` and nothing platform specific: its
     // interface names the facade, and the facade names one backend.
-    let src = "module Main where\n\n  main :: Unit ->{IO r} Int\n  main u = 0\n";
+    let src = "\nmain: [IO r] Int\nmain = 0\n";
     for triple in [DARWIN, LINUX] {
         let ifaces = check_source_interfaces_profile(src, "<test>", &profile(triple))
             .unwrap_or_else(|e| panic!("the {triple} view checks: {e}"));
@@ -613,7 +606,7 @@ fn host_gated_project(tag: &str, main: &str) -> std::path::PathBuf {
             (".cinchpkg", manifest.as_str()),
             (
                 "host/Host.cinch",
-                "module Host.Only where\n  export host-flavour\n\n  host-flavour :: Int\n  host-flavour = 3\n",
+                "export host-flavour\n\nhost-flavour: Int\nhost-flavour = 3\n",
             ),
             ("Main.cinch", main),
         ],
@@ -627,7 +620,7 @@ fn compile_time_code_that_reaches_a_host_only_module_is_refused_naming_both_prof
     // refusal has to name both profiles and both contexts, because the
     // fix differs (move the code out of the build-time path, or widen the
     // package's conditions).
-    let main = "module Main where\n  import Host.Only\n\n  stage flavour :: Int\n  stage flavour = host-flavour\n\n  main :: Int\n  main = 0\n";
+    let main = "import host/only\n\nstage flavour: Int\nstage flavour = host-flavour\n\nmain: Int\nmain = 0\n";
     let dir = host_gated_project("compile-time", main);
     let triple = other_os_triple();
     let err = check_project(&dir, "Main.cinch", Some(&triple))
@@ -660,7 +653,7 @@ fn emitted_code_that_reaches_a_host_only_module_is_refused_as_unavailable_for_th
     // The same import from ordinary code is the target's question only:
     // no stage, so the refusal states that the module is unavailable for
     // the target and names the condition that would select it.
-    let main = "module Main where\n  import Host.Only\n\n  main :: Int\n  main = host-flavour\n";
+    let main = "import host/only\n\nmain: Int\nmain = host-flavour\n";
     let dir = host_gated_project("emitted", main);
     let triple = other_os_triple();
     let err = check_project(&dir, "Main.cinch", Some(&triple))
@@ -685,7 +678,7 @@ fn emitted_code_that_reaches_a_host_only_module_is_refused_as_unavailable_for_th
 fn the_same_staged_source_builds_for_the_hosts_own_target() {
     // Nothing about the split changes the host-equals-target path: the
     // module resolves for both profiles, so the same source checks.
-    let main = "module Main where\n  import Host.Only\n\n  stage flavour :: Int\n  stage flavour = host-flavour\n\n  main :: Int\n  main = 0\n";
+    let main = "import host/only\n\nstage flavour: Int\nstage flavour = host-flavour\n\nmain: Int\nmain = 0\n";
     let dir = host_gated_project("native", main);
     let host_triple = host().triple;
     check_project(&dir, "Main.cinch", Some(&host_triple))
@@ -726,14 +719,14 @@ fn compile_time_code_that_reaches_a_target_only_module_names_the_host_context() 
   ]
 }}"#
     );
-    let main = "module Main where\n  import Target.Only\n\n  stage flavour :: Int\n  stage flavour = target-flavour\n\n  main :: Int\n  main = 0\n";
+    let main = "import target/only\n\nstage flavour: Int\nstage flavour = target-flavour\n\nmain: Int\nmain = 0\n";
     let dir = project(
         "target-only",
         &[
             (".cinchpkg", manifest.as_str()),
             (
                 "platform/Target.cinch",
-                "module Target.Only where\n  export target-flavour\n\n  target-flavour :: Int\n  target-flavour = 4\n",
+                "export target-flavour\n\ntarget-flavour: Int\ntarget-flavour = 4\n",
             ),
             ("Main.cinch", main),
         ],
@@ -778,7 +771,7 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
 }}"#
     );
     let main = format!(
-        "module Main where\n  import Frame.Host when os {os}\n  import Frame.Cross when os {other}\n\n  when os {os} main :: Int\n  when os {os} main = frame-name\n\n  when os {other} main :: Int\n  when os {other} main = frame-name\n"
+        "import frame/host\nimport frame/cross\n\nwhen os {os} main: Int\nwhen os {os} main = frame-name\n\nwhen os {other} main: Int\nwhen os {other} main = frame-name\n"
     );
     let dir = project(
         "split",
@@ -786,11 +779,11 @@ fn one_build_selects_different_modules_for_the_host_and_the_target() {
             (".cinchpkg", manifest.as_str()),
             (
                 "host/Frame.cinch",
-                "module Frame.Host where\n  export frame-name\n\n  frame-name :: Int\n  frame-name = 1\n",
+                "export frame-name\n\nframe-name: Int\nframe-name = 1\n",
             ),
             (
                 "cross/Frame.cinch",
-                "module Frame.Cross where\n  export frame-name\n\n  frame-name :: Int\n  frame-name = 2\n",
+                "export frame-name\n\nframe-name: Int\nframe-name = 2\n",
             ),
             ("Main.cinch", main.as_str()),
         ],

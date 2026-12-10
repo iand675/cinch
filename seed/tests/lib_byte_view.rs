@@ -62,7 +62,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     }
     let mut names = Vec::new();
     for (i, batch) in checks.chunks(width).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent byte-view fixture group {i}.\n  checks{i} :: Unit -> Bool\n  checks{i} unit = all [\n{}\n    ]\n",
+        source.push_str(&format!("\n  -- | Observe independent byte-view fixture group {i}.\n  checks{i}: Unit -> Bool\n  checks{i} unit = all [\n{}\n    ]\n",
             batch.iter().map(|check| format!("    ({check})")).collect::<Vec<_>>().join(",\n")));
         names.push(format!("checks{i} ()"));
     }
@@ -70,7 +70,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     for (i, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{i}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select a bounded independent ownership group.\n  selected :: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe complete public byte queries.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
+    source.push_str(&format!("\n  -- | Select a bounded independent ownership group.\n  selected: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe complete public byte queries.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
     source
 }
 
@@ -234,38 +234,37 @@ fn byte_view_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         include_str!("../prelude/data/bytes/utf8.cinch"),
         VIEW,
         r#"-- | Root complete public byte-view search, count, equality and comparison kernels in portable objects.
-module Main where
-  import Data.Bytes
-  import Data.Bytes.View
-  import Data.Bool
-  import Data.Machine
-  import Data.Option
+import data/bytes
+import data/bytes/view
+import data/bool
+import data/machine
+import data/option
 
-  -- | Observe an optional relative byte offset.
-  is-at :: Option U64 -> U64 -> Bool
-  is-at found expected = case found of
-    None -> False
-    Some at -> eq-u64 at expected
+-- | Observe an optional relative byte offset.
+is-at: Option U64 -> U64 -> Bool
+is-at found expected = case found of
+  None -> False
+  Some at -> eq-u64 at expected
 
-  -- | Exercise SIMD forward/backward search, endpoint filtering, count, equality and comparison.
-  main :: Int
-  main =
-    let raw = bytes-from-u8s [97,97,97,97,97,97,97,97,97,98,97,97,97,97,97,97,97,0,1] in
-    let needle = bytes-from-u8s [97,98] in
-    let single = bytes-from-u8s [98] in
-    let view = bytes-view raw in
-    let pat = bytes-compile-pattern needle in
-    let one = bytes-compile-pattern single in
-    let first = byte-view-index-pattern view pat in
-    let last = byte-view-last-index-pattern view pat in
-    let last-one = byte-view-last-index-pattern view one in
-    let count = byte-view-count-pattern view pat in
-    let count-one = byte-view-count-pattern view one in
-    let found-byte = byte-view-index-byte view 98 in
-    let same = byte-view-equal view view in
-    let cmp = byte-view-compare view (bytes-view needle) in
-    if is-at first 8 && is-at last 8 && is-at last-one 9 && eq-u64 count 1 && eq-u64 count-one 1
-      && is-at found-byte 9 && same && eq-i64 cmp (-1) then 0 else 1
+-- | Exercise SIMD forward/backward search, endpoint filtering, count, equality and comparison.
+main: Int
+main =
+  let raw = bytes-from-u8s [97,97,97,97,97,97,97,97,97,98,97,97,97,97,97,97,97,0,1] in
+  let needle = bytes-from-u8s [97,98] in
+  let single = bytes-from-u8s [98] in
+  let view = bytes-view raw in
+  let pat = bytes-compile-pattern needle in
+  let one = bytes-compile-pattern single in
+  let first = byte-view-index-pattern view pat in
+  let last = byte-view-last-index-pattern view pat in
+  let last-one = byte-view-last-index-pattern view one in
+  let count = byte-view-count-pattern view pat in
+  let count-one = byte-view-count-pattern view one in
+  let found-byte = byte-view-index-byte view 98 in
+  let same = byte-view-equal view view in
+  let cmp = byte-view-compare view (bytes-view needle) in
+  if is-at first 8 && is-at last 8 && is-at last-one 9 && eq-u64 count 1 && eq-u64 count-one 1
+    && is-at found-byte 9 && same && eq-i64 cmp (-1) then 0 else 1
 "#,
     ]
     .join("\n");

@@ -210,12 +210,11 @@ fn pure_definitions_carry_memory_none_and_speculatable() {
     let ir = ir_of(
         "pure-attrs",
         r#"
-module Main where
-  pick :: Bool -> U8 -> U8 -> U8
-  pick b x y = if b then x else y
+pick: Bool -> U8 -> U8 -> U8
+pick b x y = if b then x else y
 
-  main :: Int
-  main = if pick True 1 2 == 1 then 0 else 1
+main: Int
+main = if pick True 1 2 == 1 then 0 else 1
 "#,
     );
     let attrs = attrs_of(&ir, "Main.pick");
@@ -230,13 +229,12 @@ fn io_definitions_carry_no_purity_claims() {
     let ir = ir_of(
         "io-attrs",
         r#"
-module Main where
-  ioAct :: forall r. using (io :: Io r) => Nat ->{IO r} Unit
-  ioAct n = ioWrite (bytes-new 1)
+ioAct: forall r. Nat -> [IO r] Unit
+ioAct n = ioWrite (bytes-new 1)
 
-  main :: Unit ->{IO r} Int
-  main _ = with (io = newIO ()) in case ioAct 1 of
-    _ -> 0
+main: [IO r] Int
+main = case ioAct 1 of
+  _ -> 0
 "#,
     );
     let attrs = attrs_of(&ir, "Main.ioAct");
@@ -255,20 +253,19 @@ fn no_alloc_and_totality_rows_restate_as_nofree_and_willreturn() {
     let ir = ir_of(
         "row-attrs",
         r#"
-module Main where
-  #[no-alloc]
-  twice :: U8 -> U8
-  twice x = wrapping-mul-u8 x x
+#[no-alloc]
+twice: U8 -> U8
+twice x = wrapping-mul-u8 x x
 
-  #[recursion("none")]
-  stepper :: U8 -> U8
-  stepper x = wrapping-add-u8 x 1
+#[recursion("none")]
+stepper: U8 -> U8
+stepper x = wrapping-add-u8 x 1
 
-  plain :: U8 -> U8
-  plain x = wrapping-add-u8 x 1
+plain: U8 -> U8
+plain x = wrapping-add-u8 x 1
 
-  main :: Int
-  main = if twice 3 == 9 then if stepper 2 == 3 then 0 else 1 else 2
+main: Int
+main = if twice 3 == 9 then if stepper 2 == 3 then 0 else 1 else 2
 "#,
     );
     // `nofree` restates P20's `#[no-alloc]` row (never guessed).
@@ -299,12 +296,13 @@ fn nocapture_marks_only_non_escaping_borrows() {
     let ir = ir_of(
         "captures",
         r#"
-module Main where
-  foreign import ccall "fix_borrow" borrowPtr :: Borrowed (RawPtr U8) ->{Foreign Fix, Diverge} Unit
-  foreign import ccall "fix_take" takePtr :: RawPtr U8 ->{Foreign Fix, Diverge} Unit
+#[diverges]
+foreign import ccall "fix_borrow" borrowPtr: Borrowed (RawPtr U8) -> [Foreign Fix] Unit
+#[diverges]
+foreign import ccall "fix_take" takePtr: RawPtr U8 -> [Foreign Fix] Unit
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // Spelled `nocapture`, which every supported LLVM reads and 21 onwards
@@ -332,18 +330,17 @@ fn range_facts_state_bounded_returns_and_calls() {
     let ir = ir_of(
         "range-returns",
         r#"
-module Main where
-  idU8 :: U8 -> U8
-  idU8 x = x
+idU8: U8 -> U8
+idU8 x = x
 
-  idBool :: Bool -> Bool
-  idBool x = x
+idBool: Bool -> Bool
+idBool x = x
 
-  idInt :: Int -> Int
-  idInt x = x
+idInt: Int -> Int
+idInt x = x
 
-  main :: Int
-  main = if idU8 3 == 3 then if idBool True then if idInt 5 == 5 then 0 else 1 else 3 else 2
+main: Int
+main = if idU8 3 == 3 then if idBool True then if idInt 5 == 5 then 0 else 1 else 3 else 2
 "#,
     );
     // A word-typed bounded result states its range; the unbounded one
@@ -409,30 +406,32 @@ fn typed_loads_state_only_statable_ranges() {
     let ir = ir_of(
         "range-loads",
         r#"
-module Main where
-  #[repr(C)]
-  record Ch where
-    c :: Char
+#[repr(C)]
+data Ch = {
+  c: Char,
 
-  #[repr(C)]
-  record Fl where
-    b :: Bool
+}
+#[repr(C)]
+data Fl = {
+  b: Bool,
 
-  #[repr(C)]
-  record Wd where
-    x :: U32
+}
+#[repr(C)]
+data Wd = {
+  x: U32,
 
-  getC :: Ch -> Char
-  getC r = r.c
+}
+getC: Ch -> Char
+getC r = r.c
 
-  getB :: Fl -> Bool
-  getB r = r.b
+getB: Fl -> Bool
+getB r = r.b
 
-  getX :: Wd -> U32
-  getX r = r.x
+getX: Wd -> U32
+getX r = r.x
 
-  main :: Int
-  main = if getX (Wd { x = 7 }) == 7 then 0 else 1
+main: Int
+main = if getX (Wd { x = 7 }) == 7 then 0 else 1
 "#,
     );
     // `Char`'s literal range is narrower than the load's width.
@@ -462,25 +461,26 @@ fn borrow_field_loads_state_their_pointee_alignment() {
     let ir = ir_of(
         "align-loads",
         r#"
-module Main where
-  #[repr(C)]
-  record Bp where
-    p :: Borrowed (RawPtr U32)
+#[repr(C)]
+data Bp = {
+  p: Borrowed (RawPtr U32),
 
-  #[repr(C)]
-  record Rp where
-    p :: RawPtr U8
+}
+#[repr(C)]
+data Rp = {
+  p: RawPtr U8,
 
-  getBp :: Bp -> Unit
-  getBp r = case r.p of
-    _ -> ()
+}
+getBp: Bp -> Unit
+getBp r = case r.p of
+  _ -> ()
 
-  getRp :: Rp -> Unit
-  getRp r = case r.p of
-    _ -> ()
+getRp: Rp -> Unit
+getRp r = case r.p of
+  _ -> ()
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // A borrow asserts its pointee's alignment (`!align` on the load);
@@ -505,20 +505,19 @@ fn checked_params_restate_as_assumes() {
     let ir = ir_of(
         "assume",
         r#"
-module Main where
-  #[checked-params]
-  validated :: U8 -> U8
-  validated x = case x of
-    0 -> 1
-    _ -> x
+#[checked-params]
+validated: U8 -> U8
+validated x = case x of
+  0 -> 1
+  _ -> x
 
-  unchecked :: U8 -> U8
-  unchecked x = case x of
-    0 -> 1
-    _ -> x
+unchecked: U8 -> U8
+unchecked x = case x of
+  0 -> 1
+  _ -> x
 
-  main :: Int
-  main = if validated 3 == 3 then 0 else 1
+main: Int
+main = if validated 3 == 3 then 0 else 1
 "#,
     );
     let checked = body_of(&ir, "Main.validated");
@@ -537,20 +536,22 @@ fn boundary_facts_restate_as_assume_bundles() {
     let ir = ir_of(
         "boundary-assumes",
         r#"
-module Main where
-  #[repr(C)]
-  record Big where
-    a :: I64
-    b :: I64
-    c :: I64
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
 
-  #[byval]
-  foreign import ccall "sum_big" sumBig :: Big ->{Foreign Fix, Diverge} I64
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_big" sumBig: Big -> [Foreign Fix] I64
 
-  foreign import ccall "fix_take" takePtr :: RawPtr U8 ->{Foreign Fix, Diverge} Unit
+#[diverges]
+foreign import ccall "fix_take" takePtr: RawPtr U8 -> [Foreign Fix] Unit
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // The recorded layout of a boundary buffer restates as its
@@ -578,24 +579,25 @@ fn untrusted_boundary_reads_freeze() {
     let ir = ir_of(
         "freeze",
         r#"
-module Main where
-  #[repr(C)]
-  record Pp where
-    p :: RawPtr U8
+#[repr(C)]
+data Pp = {
+  p: RawPtr U8,
 
-  foreign import ccall "fix_null" nullPtr :: () ->{Foreign Fix, Diverge} RawPtr U8
+}
+#[diverges]
+foreign import ccall "fix_null" nullPtr: () -> [Foreign Fix] RawPtr U8
 
-  takePp :: Pp -> I64
-  takePp r = case r.p of
-    _ -> 1
+takePp: Pp -> I64
+takePp r = case r.p of
+  _ -> 1
 
-  foreign export ccall "fix_take_pp" takePp :: Pp -> I64
+foreign export ccall "fix_take_pp" takePp: Pp -> I64
 
-  idU8 :: U8 -> U8
-  idU8 x = x
+idU8: U8 -> U8
+idU8 x = x
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // A foreign result read back at the boundary freezes.
@@ -629,11 +631,11 @@ fn fault_paths_are_noreturn_and_leave_their_successor_dead() {
     let ir = ir_of(
         "faults",
         r#"
-module Main where
-  foreign import ccall "fix_take" takePtr :: RawPtr U8 ->{Foreign Fix, Diverge} Unit
+#[diverges]
+foreign import ccall "fix_take" takePtr: RawPtr U8 -> [Foreign Fix] Unit
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     assert!(
@@ -673,21 +675,24 @@ module Main where
 #[test]
 fn byval_and_sret_spell_the_aggregate_boundary() {
     let src = r#"
-module Main where
-  #[repr(C)]
-  record Big where
-    a :: I64
-    b :: I64
-    c :: I64
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
 
-  #[byval]
-  foreign import ccall "sum_big" sumBig :: Big ->{Foreign Fix, Diverge} I64
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_big" sumBig: Big -> [Foreign Fix] I64
 
-  #[sret]
-  foreign import ccall "mk_big" mkBig :: I64 ->{Foreign Fix, Diverge} Big
+#[sret]
+#[diverges]
+foreign import ccall "mk_big" mkBig: I64 -> [Foreign Fix] Big
 
-  main :: Unit ->{Foreign Fix, Diverge} Int
-  main _ = if sumBig (mkBig 5) == 18 then 0 else 1
+#[diverges]
+main: [Foreign Fix] Int
+main = if sumBig (mkBig 5) == 18 then 0 else 1
 "#;
     // A 24-byte struct is past every register rule. System V passes it
     // as a stack copy (`byval`, with its layout); AAPCS64 passes a
@@ -718,17 +723,18 @@ module Main where
     let plain = ir_of(
         "byval-default",
         r#"
-module Main where
-  #[repr(C)]
-  record Big where
-    a :: I64
-    b :: I64
-    c :: I64
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
 
-  foreign import ccall "fix_read_big" readBig :: Big ->{Foreign Fix, Diverge} I64
+}
+#[diverges]
+foreign import ccall "fix_read_big" readBig: Big -> [Foreign Fix] I64
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     let read = declare_of(&plain, "fix_read_big");
@@ -768,35 +774,39 @@ struct Big mk_big(long a) { struct Big p; p.a = a; p.b = a + 1; p.c = a + 2; ret
     assert!(status.success(), "clang failed to compile the C fixture");
 
     let src = r#"
-module Main where
-  #[repr(C)]
-  record Big where
-    a :: I64
-    b :: I64
-    c :: I64
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
 
-  #[byval]
-  foreign import ccall "sum_big" sumBig :: Big ->{Foreign Fix, Diverge} I64
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_big" sumBig: Big -> [Foreign Fix] I64
 
-  #[byval]
-  foreign import ccall "clobber_big" clobberBig :: Big ->{Foreign Fix, Diverge} I64
+#[byval]
+#[diverges]
+foreign import ccall "clobber_big" clobberBig: Big -> [Foreign Fix] I64
 
-  #[sret]
-  foreign import ccall "mk_big" mkBig :: I64 ->{Foreign Fix, Diverge} Big
+#[sret]
+#[diverges]
+foreign import ccall "mk_big" mkBig: I64 -> [Foreign Fix] Big
 
-  getA :: Big -> I64
-  getA r = r.a
+getA: Big -> I64
+getA r = r.a
 
-  main :: Unit ->{Foreign Fix, Diverge} Int
-  main _ =
-    let m = mkBig 5 in
-    if getA m == 5 then
-      (if sumBig m == 18 then
-        (if clobberBig m == 112 then
-          (if getA m == 5 then 0 else 4)
-        else 3)
-      else 2)
-    else 1
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  let m = mkBig 5 in
+  if getA m == 5 then
+    (if sumBig m == 18 then
+      (if clobberBig m == 112 then
+        (if getA m == 5 then 0 else 4)
+      else 3)
+    else 2)
+  else 1
 "#;
     // The round trip: the `sret` result-out buffer boxes correctly
     // (`getA m == 5`), the by-value parameter crosses to the C copy
@@ -863,75 +873,89 @@ long long call_back(long a) {
     assert!(status.success(), "clang failed to compile the C fixture");
 
     let src = r#"
-module Main where
-  #[repr(C)]
-  record Pair where
-    a :: I64
-    b :: I64
+#[repr(C)]
+data Pair = {
+  a: I64,
+  b: I64,
 
-  #[repr(C)]
-  record Mix where
-    x :: F64
-    n :: I64
+}
+#[repr(C)]
+data Mix = {
+  x: F64,
+  n: I64,
 
-  #[repr(C)]
-  record F3 where
-    a :: F32
-    b :: F32
-    c :: F32
+}
+#[repr(C)]
+data F3 = {
+  a: F32,
+  b: F32,
+  c: F32,
 
-  #[repr(C)]
-  record D3 where
-    a :: F64
-    b :: F64
-    c :: F64
+}
+#[repr(C)]
+data D3 = {
+  a: F64,
+  b: F64,
+  c: F64,
 
-  #[sret]
-  foreign import ccall "mk_pair" mkPair :: I64 ->{Foreign Fix, Diverge} Pair
-  #[byval]
-  foreign import ccall "sum_pair" sumPair :: Pair ->{Foreign Fix, Diverge} I64
-  #[sret]
-  foreign import ccall "mk_mix" mkMix :: I64 ->{Foreign Fix, Diverge} Mix
-  #[byval]
-  foreign import ccall "read_mix" readMix :: Mix ->{Foreign Fix, Diverge} I64
-  #[sret]
-  foreign import ccall "mk_f3" mkF3 :: I64 ->{Foreign Fix, Diverge} F3
-  #[byval]
-  foreign import ccall "read_f3" readF3 :: F3 ->{Foreign Fix, Diverge} I64
-  #[sret]
-  foreign import ccall "mk_d3" mkD3 :: I64 ->{Foreign Fix, Diverge} D3
-  #[byval]
-  foreign import ccall "read_d3" readD3 :: D3 ->{Foreign Fix, Diverge} I64
-  #[byval]
-  foreign import ccall "late_pair" latePair :: I64 -> I64 -> I64 -> I64 -> I64 -> Pair -> I64 ->{Foreign Fix, Diverge} I64
-  foreign import ccall "call_back" callBack :: I64 ->{Foreign Fix, Diverge} I64
+}
+#[sret]
+#[diverges]
+foreign import ccall "mk_pair" mkPair: I64 -> [Foreign Fix] Pair
+#[byval]
+#[diverges]
+foreign import ccall "sum_pair" sumPair: Pair -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_mix" mkMix: I64 -> [Foreign Fix] Mix
+#[byval]
+#[diverges]
+foreign import ccall "read_mix" readMix: Mix -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_f3" mkF3: I64 -> [Foreign Fix] F3
+#[byval]
+#[diverges]
+foreign import ccall "read_f3" readF3: F3 -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_d3" mkD3: I64 -> [Foreign Fix] D3
+#[byval]
+#[diverges]
+foreign import ccall "read_d3" readD3: D3 -> [Foreign Fix] I64
+#[byval]
+#[diverges]
+foreign import ccall "late_pair" latePair: I64 -> I64 -> I64 -> I64 -> I64 -> Pair -> I64 -> [Foreign Fix] I64
+#[diverges]
+foreign import ccall "call_back" callBack: I64 -> [Foreign Fix] I64
 
-  cinchSumPair :: Pair -> I64
-  cinchSumPair p = wrapping-add-i64 p.a p.b
+cinchSumPair: Pair -> I64
+cinchSumPair p = wrapping-add-i64 p.a p.b
 
-  #[byval]
-  foreign export ccall "cinch_sum_pair" cinchSumPair :: Pair -> I64
+#[byval]
+foreign export ccall "cinch_sum_pair" cinchSumPair: Pair -> I64
 
-  cinchSwap :: Pair -> Pair
-  cinchSwap p = Pair { a = p.b, b = p.a }
+cinchSwap: Pair -> Pair
+cinchSwap p = Pair { a = p.b, b = p.a }
 
-  #[byval]
-  #[sret]
-  foreign export ccall "cinch_swap" cinchSwap :: Pair -> Pair
+#[byval]
+#[sret]
+foreign export ccall "cinch_swap" cinchSwap: Pair -> Pair
 
-  main :: Unit ->{Foreign Fix, Diverge} Int
-  main _ =
-    if sumPair (mkPair 5) == 11 then
-      (if readMix (mkMix 3) == 73 then
-        (if readF3 (mkF3 1) == 15 then
-          (if readD3 (mkD3 1) == 15 then
-            (if latePair 1 2 3 4 5 (mkPair 7) 9 == 98715 then
-              (if callBack 3 == 963 then 0 else 6)
-            else 5)
-          else 4)
-        else 3)
-      else 2)
-    else 1
+#[diverges]
+main: [Foreign Fix] Int
+main =
+  if sumPair (mkPair 5) == 11 then
+    (if readMix (mkMix 3) == 73 then
+      (if readF3 (mkF3 1) == 15 then
+        (if readD3 (mkD3 1) == 15 then
+          (if latePair 1 2 3 4 5 (mkPair 7) 9 == 98715 then
+            (if callBack 3 == 963 then 0 else 6)
+          else 5)
+        else 4)
+      else 3)
+    else 2)
+  else 1
 "#;
     // The expected values: 5+6; (3.5*2)*10+3; (1+1.25+1.5)*4 twice;
     // 15 + 7*100 + 8*1000 + 9*10000; (3+6)*100 + 6*10 + 3.
@@ -948,39 +972,48 @@ fn small_aggregates_spell_each_conventions_registers() {
     // spelling is a function of the convention, and both are checked on
     // any host.
     let src = r#"
-module Main where
-  #[repr(C)]
-  record Pair where
-    a :: I64
-    b :: I64
+#[repr(C)]
+data Pair = {
+  a: I64,
+  b: I64,
 
-  #[repr(C)]
-  record F3 where
-    a :: F32
-    b :: F32
-    c :: F32
+}
+#[repr(C)]
+data F3 = {
+  a: F32,
+  b: F32,
+  c: F32,
 
-  #[repr(C)]
-  record D3 where
-    a :: F64
-    b :: F64
-    c :: F64
+}
+#[repr(C)]
+data D3 = {
+  a: F64,
+  b: F64,
+  c: F64,
 
-  #[byval]
-  foreign import ccall "sum_pair" sumPair :: Pair ->{Foreign Fix, Diverge} I64
-  #[sret]
-  foreign import ccall "mk_pair" mkPair :: I64 ->{Foreign Fix, Diverge} Pair
-  #[byval]
-  foreign import ccall "read_f3" readF3 :: F3 ->{Foreign Fix, Diverge} I64
-  #[byval]
-  foreign import ccall "read_d3" readD3 :: D3 ->{Foreign Fix, Diverge} I64
-  #[sret]
-  foreign import ccall "mk_d3" mkD3 :: I64 ->{Foreign Fix, Diverge} D3
-  #[sret]
-  foreign import ccall "mk_f3" mkF3 :: I64 ->{Foreign Fix, Diverge} F3
+}
+#[byval]
+#[diverges]
+foreign import ccall "sum_pair" sumPair: Pair -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_pair" mkPair: I64 -> [Foreign Fix] Pair
+#[byval]
+#[diverges]
+foreign import ccall "read_f3" readF3: F3 -> [Foreign Fix] I64
+#[byval]
+#[diverges]
+foreign import ccall "read_d3" readD3: D3 -> [Foreign Fix] I64
+#[sret]
+#[diverges]
+foreign import ccall "mk_d3" mkD3: I64 -> [Foreign Fix] D3
+#[sret]
+#[diverges]
+foreign import ccall "mk_f3" mkF3: I64 -> [Foreign Fix] F3
 
-  main :: Unit ->{Foreign Fix, Diverge} Int
-  main _ = if sumPair (mkPair 1) == readF3 (mkF3 1) then 0 else if readD3 (mkD3 1) == 0 then 1 else 2
+#[diverges]
+main: [Foreign Fix] Int
+main = if sumPair (mkPair 1) == readF3 (mkF3 1) then 0 else if readD3 (mkD3 1) == 0 then 1 else 2
 "#;
     let sysv = ir_for("small-sysv", src, "x86_64", "unknown", "linux");
     let expect = |ir: &str, symbol: &str, spelled: &str| {
@@ -1007,53 +1040,51 @@ fn byval_and_sret_are_claimed_only_at_aggregate_boundaries() {
     expect_err(
         "byval-without-aggregate",
         r#"
-module Main where
-  #[byval]
-  foreign import ccall "fix_neg" neg :: CInt ->{Foreign Fix, Fail} CInt
+#[byval]
+foreign import ccall "fix_neg" neg: CInt -> [Foreign Fix, Fail] CInt
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "this binding marshals no aggregate parameter",
     );
     expect_err(
         "sret-without-aggregate",
         r#"
-module Main where
-  #[sret]
-  foreign import ccall "fix_neg" neg :: CInt ->{Foreign Fix, Fail} CInt
+#[sret]
+foreign import ccall "fix_neg" neg: CInt -> [Foreign Fix, Fail] CInt
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "this binding's result is not an aggregate",
     );
     expect_err(
         "aggregate-result-without-sret",
         r#"
-module Main where
-  #[repr(C)]
-  record Big where
-    a :: I64
-    b :: I64
-    c :: I64
+#[repr(C)]
+data Big = {
+  a: I64,
+  b: I64,
+  c: I64,
 
-  foreign import ccall "mk_big" mkBig :: I64 ->{Foreign Fix, Diverge} Big
+}
+#[diverges]
+foreign import ccall "mk_big" mkBig: I64 -> [Foreign Fix] Big
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "or spell the by-value crossing `#[sret]`",
     );
     expect_err(
         "byval-on-an-intrinsic",
         r#"
-module Main where
-  #[byval]
-  foreign import ccall "cinch.prim.eqU8" eqU8 :: U8 -> U8 -> Bool
+#[byval]
+foreign import ccall "cinch.prim.eqU8" eqU8: U8 -> U8 -> Bool
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "a compiler intrinsic marshals no aggregate",
     );
@@ -1071,28 +1102,27 @@ fn norecurse_is_absent_from_units_that_reach_themselves() {
     let ir = ir_of(
         "norecurse-recursive",
         r#"
-module Main where
-  data List3 a where
-    Nil3 :: List3 a
-    Cons3 :: a -> List3 a -> List3 a
+data List3 a
+  | Nil3: List3 a
+  | Cons3: a -> List3 a -> List3 a
 
-  len3 :: forall a. List3 a -> Nat
-  len3 xs = case xs of
-    Nil3 -> 0
-    Cons3 _ rest -> 1 + len3 rest
+len3: forall a. List3 a -> Nat
+len3 xs = case xs of
+  Nil3 -> 0
+  Cons3 _ rest -> 1 + len3 rest
 
-  ping :: List3 Nat -> Nat
-  ping xs = case xs of
-    Nil3 -> 0
-    Cons3 _ rest -> pong rest
+ping: List3 Nat -> Nat
+ping xs = case xs of
+  Nil3 -> 0
+  Cons3 _ rest -> pong rest
 
-  pong :: List3 Nat -> Nat
-  pong xs = case xs of
-    Nil3 -> 1
-    Cons3 _ rest -> ping rest
+pong: List3 Nat -> Nat
+pong xs = case xs of
+  Nil3 -> 1
+  Cons3 _ rest -> ping rest
 
-  main :: Int
-  main = if len3 (Cons3 (1 :: Nat) Nil3) == 1 then 0 else 1
+main: Int
+main = if len3 (Cons3 (1: Nat) Nil3) == 1 then 0 else 1
 "#,
     );
     // Every emitted unit that calls itself, directly or through a partner,
@@ -1125,13 +1155,12 @@ fn norecurse_is_claimed_on_a_non_recursive_unit() {
     let ir = ir_of(
         "norecurse-plain",
         r#"
-module Main where
-  #[inline(never)]
-  plain :: U8 -> U8
-  plain x = x
+#[inline(never)]
+plain: U8 -> U8
+plain x = x
 
-  main :: Int
-  main = if plain 7 == 7 then 0 else 1
+main: Int
+main = if plain 7 == 7 then 0 else 1
 "#,
     );
     let attrs = attrs_of(&ir, "Main.plain");
@@ -1151,17 +1180,18 @@ fn a_body_with_no_returning_path_claims_noreturn() {
     let ir = ir_of(
         "noreturn",
         r#"
-module Main where
-  spin :: forall a b. a ->{Diverge} b
-  spin x = spin x
+#[diverges]
+spin: forall a b. a -> b
+spin x = spin x
 
-  die :: I64 ->{Diverge} I64
-  die n = spin n
+#[diverges]
+die: I64 -> I64
+die n = spin n
 
-  foreign export ccall "fix_die" die :: I64 ->{Diverge} I64
+foreign export ccall "fix_die" die: I64 -> [Diverge] I64
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
     // `emit` keeps every unit and does not specialize, so the unit keeps
@@ -1189,12 +1219,11 @@ fn a_returning_unit_never_claims_noreturn() {
     let ir = ir_of(
         "noreturn-sound",
         r#"
-module Main where
-  pick :: Bool -> U8 -> U8 -> U8
-  pick b x y = if b then x else y
+pick: Bool -> U8 -> U8 -> U8
+pick b x y = if b then x else y
 
-  main :: Int
-  main = if pick True 1 2 == 1 then 0 else 1
+main: Int
+main = if pick True 1 2 == 1 then 0 else 1
 "#,
     );
     let attrs = attrs_of(&ir, "Main.pick");
@@ -1220,24 +1249,25 @@ fn returning_multi_arm_switch_and_partial_noreturn_never_claim_noreturn() {
     let ir = ir_of(
         "noreturn-switch-and-partial",
         r#"
-module Main where
-  data Chain where
-    End :: Chain
-    Link :: Int -> Chain -> Chain
+data Chain
+  | End: Chain
+  | Link: Int -> Chain -> Chain
 
-  count :: Chain -> Int -> Int
-  count xs acc = case xs of
-    End -> acc
-    Link _ rest -> count rest (acc + 1)
+count: Chain -> Int -> Int
+count xs acc = case xs of
+  End -> acc
+  Link _ rest -> count rest (acc + 1)
 
-  spin :: forall a b. a ->{Diverge} b
-  spin x = spin x
+#[diverges]
+spin: forall a b. a -> b
+spin x = spin x
 
-  maybeDie :: Bool -> I64 ->{Diverge} I64
-  maybeDie die x = if die then spin x else x
+#[diverges]
+maybeDie: Bool -> I64 -> I64
+maybeDie die x = if die then spin x else x
 
-  main :: Int
-  main = count (Link 1 End) 0
+main: Int
+main = count (Link 1 End) 0
 "#,
     );
     let count_attrs = attrs_of(&ir, "Main.count");
@@ -1267,10 +1297,9 @@ module Main where
 #[test]
 fn foreign_scalar_declarations_preserve_the_c_abi_parameter_types() {
     let ir = ir_of("foreign-scalars", r#"
-module Main where
-  foreign import ccall "native_mix" mix :: I64 -> F64 ->{Foreign Native, IO} I64
-  main :: Unit ->{Foreign Native, IO} Int
-  main _ = 0
+foreign import ccall "native_mix" mix: I64 -> F64 -> [Foreign Native, IO] I64
+main: [Foreign Native, IO] Int
+main = 0
 "#);
     let declaration = declare_of(&ir, "native_mix");
     assert!(declaration.contains("(i64 noundef, double noundef)"), "{declaration}");

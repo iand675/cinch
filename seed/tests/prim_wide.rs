@@ -16,7 +16,7 @@ fn run_rust(body: &str) {
 /// Select the requested frontend explicitly; an error never changes the compiler being tested.
 fn run_with(body: &str, rust_only: bool) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("Main.cinch"), format!("{PRIMITIVES}\n  -- | Observe all bits of the computed wide result.\n  main :: Int\n  main = if ({body}) then 0 else 1\n")).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), format!("{PRIMITIVES}\n  -- | Observe all bits of the computed wide result.\n  main: Int\n  main = if ({body}) then 0 else 1\n")).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -131,17 +131,16 @@ fn wide_inline_primitives_keep_memory_effect_containment() {
     std::fs::write(
         directory.path().join("Main.cinch"),
         r#"-- | A rejected pure primitive with a visible memory write.
-module Main where
-  -- | Deliberately invalid: an unsafe pointer does not authorize an undeclared store.
-  prim invalid :: I64 -> U128 where
-    unsafe llvm {
-      %pointer = inttoptr i64 %0 to ptr
-      store i128 0, ptr %pointer, align 1
-      ret i128 0
-    }
-  -- | Checking must reject the unused primitive before any execution.
-  main :: Int
-  main = 0
+-- | Deliberately invalid: an unsafe pointer does not authorize an undeclared store.
+prim invalid: I64 -> U128
+  unsafe llvm {
+    %pointer = inttoptr i64 %0 to ptr
+    store i128 0, ptr %pointer, align 1
+    ret i128 0
+  }
+-- | Checking must reject the unused primitive before any execution.
+main: Int
+main = 0
 "#,
     )
     .unwrap();
@@ -155,8 +154,8 @@ module Main where
 fn wide_inline_primitives_publish_wide_object_positions() {
     let directory = tempfile::tempdir().unwrap();
     let source = PRIMITIVES.replacen(
-        "module Main where",
-        "module Packed where\n  export pack, high, mixed, amend",
+        "",
+        "export pack, high, mixed, amend",
         1,
     );
     std::fs::write(directory.path().join("Packed.cinch"), source).unwrap();
@@ -218,7 +217,7 @@ fn wide_inline_primitives_compile_on_wasm_arm_and_big_endian_targets() {
             profile.endian = endian.into();
             profile
         });
-        let source = format!("{PRIMITIVES}\n  -- | Keep wide parameter and result units reachable in the target object.\n  main :: Int\n  main = if eq-u64 (low (pack 0xFEDCBA9876543210 0x89ABCDEF01234567)) 0x89ABCDEF01234567 then 0 else 1\n");
+        let source = format!("{PRIMITIVES}\n  -- | Keep wide parameter and result units reachable in the target object.\n  main: Int\n  main = if eq-u64 (low (pack 0xFEDCBA9876543210 0x89ABCDEF01234567)) 0x89ABCDEF01234567 then 0 else 1\n");
         let program = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
@@ -251,83 +250,82 @@ fn wide_inline_primitives_compile_on_wasm_arm_and_big_endian_targets() {
 
 /// Runtime helpers cover both wide signednesses and a word-uniform indirect call boundary.
 const PRIMITIVES: &str = r#"-- | Wide scalar inline-LLVM ABI consumers.
-module Main where
-  import Data.Machine
-  import Data.Wide
-  -- | Pack a high and low machine word into one unsigned wide result.
-  prim pack :: U64 -> U64 -> U128 where
-    llvm {
-      %high = zext i64 %0 to i128
-      %low = zext i64 %1 to i128
-      %upper = shl i128 %high, 64
-      %result = or i128 %upper, %low
-      ret i128 %result
-    }
-  -- | Observe the complete upper word of a wide argument.
-  prim high :: U128 -> U64 where
-    llvm {
-      %shifted = lshr i128 %0, 64
-      %result = trunc i128 %shifted to i64
-      ret i64 %result
-    }
-  -- | Observe the complete lower word of a wide argument.
-  prim low :: U128 -> U64 where
-    llvm {
-      %result = trunc i128 %0 to i64
-      ret i64 %result
-    }
-  -- | Combine two wide arguments without changing their representation.
-  prim wide-xor :: U128 -> U128 -> U128 where
-    llvm {
-      %result = xor i128 %0, %1
-      ret i128 %result
-    }
-  -- | Construct an IEEE payload without relying on a floating-literal syntax.
-  prim float-bits :: U64 -> F64 where
-    llvm {
-      %result = bitcast i64 %0 to double
-      ret double %result
-    }
-  -- | Apply narrow signedness and floating payload bits to a signed wide value.
-  prim mixed :: U8 -> I128 -> I8 -> F64 -> I128 where
-    llvm {
-      %unsigned = zext i8 %0 to i128
-      %signed = sext i8 %2 to i128
-      %bits = bitcast double %3 to i64
-      %top = lshr i64 %bits, 62
-      %floating = zext i64 %top to i128
-      %a = add i128 %1, %unsigned
-      %b = add i128 %a, %signed
-      %result = add i128 %b, %floating
-      ret i128 %result
-    }
-  -- | Preserve sign bits in the upper half of a signed wide argument.
-  prim signed-high :: I128 -> I64 where
-    llvm {
-      %shifted = ashr i128 %0, 64
-      %result = trunc i128 %shifted to i64
-      ret i64 %result
-    }
-  -- | Observe the low bits of a signed wide argument as an unsigned machine word.
-  prim signed-low :: I128 -> U64 where
-    llvm {
-      %result = trunc i128 %0 to i64
-      ret i64 %result
-    }
-  -- | Change only the selected low byte while retaining the captured wide state.
-  prim amend :: U128 -> U8 -> U128 where
-    llvm {
-      %byte = zext i8 %1 to i128
-      %result = xor i128 %0, %byte
-      ret i128 %result
-    }
-  -- | Return a partial application whose captured argument outlives this function.
-  make :: U128 -> (U8 -> U128)
-  make value = amend value
-  -- | Invoke a callback across a boxed closure frame rather than a known direct call.
-  invoke :: (U8 -> U128) -> U8 -> U128
-  invoke callback byte = callback byte
-  -- | Consume an even number of full-width xor steps in constant stack space.
-  loop :: U128 -> Nat -> U128
-  loop value count = if count == 0 then value else loop (wide-xor value 0xFEDCBA987654321089ABCDEF01234567) (count - 1)
+import data/machine
+import data/wide
+-- | Pack a high and low machine word into one unsigned wide result.
+prim pack: U64 -> U64 -> U128
+  llvm {
+    %high = zext i64 %0 to i128
+    %low = zext i64 %1 to i128
+    %upper = shl i128 %high, 64
+    %result = or i128 %upper, %low
+    ret i128 %result
+  }
+-- | Observe the complete upper word of a wide argument.
+prim high: U128 -> U64
+  llvm {
+    %shifted = lshr i128 %0, 64
+    %result = trunc i128 %shifted to i64
+    ret i64 %result
+  }
+-- | Observe the complete lower word of a wide argument.
+prim low: U128 -> U64
+  llvm {
+    %result = trunc i128 %0 to i64
+    ret i64 %result
+  }
+-- | Combine two wide arguments without changing their representation.
+prim wide-xor: U128 -> U128 -> U128
+  llvm {
+    %result = xor i128 %0, %1
+    ret i128 %result
+  }
+-- | Construct an IEEE payload without relying on a floating-literal syntax.
+prim float-bits: U64 -> F64
+  llvm {
+    %result = bitcast i64 %0 to double
+    ret double %result
+  }
+-- | Apply narrow signedness and floating payload bits to a signed wide value.
+prim mixed: U8 -> I128 -> I8 -> F64 -> I128
+  llvm {
+    %unsigned = zext i8 %0 to i128
+    %signed = sext i8 %2 to i128
+    %bits = bitcast double %3 to i64
+    %top = lshr i64 %bits, 62
+    %floating = zext i64 %top to i128
+    %a = add i128 %1, %unsigned
+    %b = add i128 %a, %signed
+    %result = add i128 %b, %floating
+    ret i128 %result
+  }
+-- | Preserve sign bits in the upper half of a signed wide argument.
+prim signed-high: I128 -> I64
+  llvm {
+    %shifted = ashr i128 %0, 64
+    %result = trunc i128 %shifted to i64
+    ret i64 %result
+  }
+-- | Observe the low bits of a signed wide argument as an unsigned machine word.
+prim signed-low: I128 -> U64
+  llvm {
+    %result = trunc i128 %0 to i64
+    ret i64 %result
+  }
+-- | Change only the selected low byte while retaining the captured wide state.
+prim amend: U128 -> U8 -> U128
+  llvm {
+    %byte = zext i8 %1 to i128
+    %result = xor i128 %0, %byte
+    ret i128 %result
+  }
+-- | Return a partial application whose captured argument outlives this function.
+make: U128 -> (U8 -> U128)
+make value = amend value
+-- | Invoke a callback across a boxed closure frame rather than a known direct call.
+invoke: (U8 -> U128) -> U8 -> U128
+invoke callback byte = callback byte
+-- | Consume an even number of full-width xor steps in constant stack space.
+loop: U128 -> Nat -> U128
+loop value count = if count == 0 then value else loop (wide-xor value 0xFEDCBA987654321089ABCDEF01234567) (count - 1)
 "#;

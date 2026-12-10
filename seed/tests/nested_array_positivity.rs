@@ -215,7 +215,7 @@ fn positivity_diagnostic_points_to_the_constructor_field_type() {
         ("BadNested :: Int -> Array (Tree -> Unit) -> Tree", "Array", 2),
     ] {
         let source = format!(
-            "module Main where\n  data Tree where\n    Tip :: Tree\n    {constructor}\n  main :: Int\n  main = 0\n"
+            "data Tree\n  | Tip: Tree\n  {constructor}\nmain: Int\nmain = 0\n"
         );
         let name = constructor.split_once(" :: ").unwrap().0;
         // A parenthesized type can start at its opening parenthesis or at

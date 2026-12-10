@@ -77,432 +77,425 @@ fn expect_ok(tag: &str, main_src: &str) {
 /// The table of 16 keys sharing short prefixes, the proven digest
 /// collision, the in-place replacement, absence and delete, all over
 /// byte keys.
-const BYTES_KEYS: &str = r#"module Main where
+const BYTES_KEYS: &str = r#"
+import data/hash
+import data/hash-map
+import data/bytes
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.Bytes
+hlookup-is: Bytes -> Nat -> HashMap Bytes Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  hlookup-is :: Bytes -> Nat -> HashMap Bytes Nat -> Bool
-  hlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
+hlookup-absent: Bytes -> HashMap Bytes Nat -> Bool
+hlookup-absent k m = case hash-map-lookup k m of
+  None -> True
+  Some _ -> False
 
-  hlookup-absent :: Bytes -> HashMap Bytes Nat -> Bool
-  hlookup-absent k m = case hash-map-lookup k m of
-    None -> True
-    Some _ -> False
+-- The key's middle byte is the index's residue (the index stays below
+-- 256 here, so it is the index itself).
+key-a: Nat -> Bytes
+key-a i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 1 Nil)))
 
-  -- The key's middle byte is the index's residue (the index stays below
-  -- 256 here, so it is the index itself).
-  key-a :: Nat -> Bytes
-  key-a i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 1 Nil)))
+key-b: Nat -> Bytes
+key-b i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 2 Nil)))
 
-  key-b :: Nat -> Bytes
-  key-b i = bytes-from-list (Cons 7 (Cons (nat-rem i 256) (Cons 2 Nil)))
+-- Two byte slices that share one digest, through a key type declared
+-- here: its carrier is a `Bytes`, its `Eq` is byte equality and its
+-- `Hash` is the constant 0. The shipped byte digest is FNV-1a over the
+-- bytes, a 64-bit fold with no pair a program can make collide, so the
+-- collision fixture comes from this type; the property under test is
+-- the bucket scan, not the digest's internals.
+data Coll
+  | MkColl: Bytes -> Coll
 
-  -- Two byte slices that share one digest, through a key type declared
-  -- here: its carrier is a `Bytes`, its `Eq` is byte equality and its
-  -- `Hash` is the constant 0. The shipped byte digest is FNV-1a over the
-  -- bytes, a 64-bit fold with no pair a program can make collide, so the
-  -- collision fixture comes from this type; the property under test is
-  -- the bucket scan, not the digest's internals.
-  data Coll where
-    MkColl :: Bytes -> Coll
+coll-bytes: Coll -> Bytes
+coll-bytes c = case c of
+  MkColl b -> b
 
-  coll-bytes :: Coll -> Bytes
-  coll-bytes c = case c of
-    MkColl b -> b
+instance Eq-Coll: Eq Coll
+  (==) x y = coll-bytes x == coll-bytes y
+  (/=) x y = coll-bytes x /= coll-bytes y
 
-  implicit instance Eq-Coll :: Eq Coll where
-    (==) x y = coll-bytes x == coll-bytes y
-    (/=) x y = coll-bytes x /= coll-bytes y
+instance Hash-Coll: Hash Coll
+  hash c = 0
 
-  implicit instance Hash-Coll :: Hash Coll where
-    hash c = 0
+coll-a: Coll
+coll-a = MkColl (bytes-from-list (Cons 0 (Cons 31 Nil)))
 
-  coll-a :: Coll
-  coll-a = MkColl (bytes-from-list (Cons 0 (Cons 31 Nil)))
+coll-b: Coll
+coll-b = MkColl (bytes-from-list (Cons 1 (Cons 0 Nil)))
 
-  coll-b :: Coll
-  coll-b = MkColl (bytes-from-list (Cons 1 (Cons 0 Nil)))
+add-pair: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
+add-pair i m = hash-map-insert (key-b i) (100 + i) (hash-map-insert (key-a i) i m)
 
-  add-pair :: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
-  add-pair i m = hash-map-insert (key-b i) (100 + i) (hash-map-insert (key-a i) i m)
+build: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
+build n m = if n == 0 then m else build (n - 1) (add-pair (n - 1) m)
 
-  build :: Nat -> HashMap Bytes Nat -> HashMap Bytes Nat
-  build n m = if n == 0 then m else build (n - 1) (add-pair (n - 1) m)
+table: HashMap Bytes Nat
+table = build 8 hash-map-empty
 
-  table :: HashMap Bytes Nat
-  table = build 8 hash-map-empty
+lookups-ok: Nat -> Nat -> HashMap Bytes Nat -> Bool
+lookups-ok i n m =
+  if i >= n then True
+  else if hlookup-is (key-a i) i m && hlookup-is (key-b i) (100 + i) m then lookups-ok (i + 1) n m
+  else False
 
-  lookups-ok :: Nat -> Nat -> HashMap Bytes Nat -> Bool
-  lookups-ok i n m =
-    if i >= n then True
-    else if hlookup-is (key-a i) i m && hlookup-is (key-b i) (100 + i) m then lookups-ok (i + 1) n m
-    else False
+member-nat: Nat -> List Nat -> Bool
+member-nat x xs = case xs of
+  Nil -> False
+  Cons y ys -> if x == y then True else member-nat x ys
 
-  member-nat :: Nat -> List Nat -> Bool
-  member-nat x xs = case xs of
-    Nil -> False
-    Cons y ys -> if x == y then True else member-nat x ys
+digests-distinct: List Nat -> Bool
+digests-distinct xs = case xs of
+  Nil -> True
+  Cons x rest -> if member-nat x rest then False else digests-distinct rest
 
-  digests-distinct :: List Nat -> Bool
-  digests-distinct xs = case xs of
-    Nil -> True
-    Cons x rest -> if member-nat x rest then False else digests-distinct rest
+digests-from: Nat -> Nat -> List Nat
+digests-from i n =
+  if i >= n then Nil
+  else Cons (hash (key-a i)) (Cons (hash (key-b i)) (digests-from (i + 1) n))
 
-  digests-from :: Nat -> Nat -> List Nat
-  digests-from i n =
-    if i >= n then Nil
-    else Cons (hash (key-a i)) (Cons (hash (key-b i)) (digests-from (i + 1) n))
+overwritten: HashMap Bytes Nat
+overwritten = hash-map-insert (key-a 2) 222 table
 
-  overwritten :: HashMap Bytes Nat
-  overwritten = hash-map-insert (key-a 2) 222 table
+coll-table: HashMap Coll Nat
+coll-table = hash-map-insert coll-b 200 (hash-map-insert coll-a 100 hash-map-empty)
 
-  coll-table :: HashMap Coll Nat
-  coll-table = hash-map-insert coll-b 200 (hash-map-insert coll-a 100 hash-map-empty)
+chlookup-is: Coll -> Nat -> HashMap Coll Nat -> Bool
+chlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  chlookup-is :: Coll -> Nat -> HashMap Coll Nat -> Bool
-  chlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
+chlookup-absent: Coll -> HashMap Coll Nat -> Bool
+chlookup-absent k m = case hash-map-lookup k m of
+  None -> True
+  Some _ -> False
 
-  chlookup-absent :: Coll -> HashMap Coll Nat -> Bool
-  chlookup-absent k m = case hash-map-lookup k m of
-    None -> True
-    Some _ -> False
+check1: Int
+check1 = if hash coll-a == hash coll-b then 0 else 1
 
-  check1 :: Int
-  check1 = if hash coll-a == hash coll-b then 0 else 1
+check2: Int
+check2 = if hash-map-size table == 16 then 0 else 2
 
-  check2 :: Int
-  check2 = if hash-map-size table == 16 then 0 else 2
+check3: Int
+check3 = if lookups-ok 0 8 table then 0 else 4
 
-  check3 :: Int
-  check3 = if lookups-ok 0 8 table then 0 else 4
+check4: Int
+check4 = if hash (key-a 5) /= hash (key-b 5) && hlookup-is (key-a 5) 5 table && hlookup-is (key-b 5) 105 table then 0 else 8
 
-  check4 :: Int
-  check4 = if hash (key-a 5) /= hash (key-b 5) && hlookup-is (key-a 5) 5 table && hlookup-is (key-b 5) 105 table then 0 else 8
+check5: Int
+check5 = if digests-distinct (digests-from 0 8) then 0 else 16
 
-  check5 :: Int
-  check5 = if digests-distinct (digests-from 0 8) then 0 else 16
+check6: Int
+check6 = if hlookup-is (key-a 2) 222 overwritten && hash-map-size overwritten == 16 && hlookup-is (key-a 2) 2 table then 0 else 32
 
-  check6 :: Int
-  check6 = if hlookup-is (key-a 2) 222 overwritten && hash-map-size overwritten == 16 && hlookup-is (key-a 2) 2 table then 0 else 32
+check7: Int
+check7 = if hlookup-absent (key-a 99) table && hlookup-absent (bytes-from-list (Cons 42 Nil)) table && hlookup-absent (bytes-new 0) table then 0 else 64
 
-  check7 :: Int
-  check7 = if hlookup-absent (key-a 99) table && hlookup-absent (bytes-from-list (Cons 42 Nil)) table && hlookup-absent (bytes-new 0) table then 0 else 64
+check8: Int
+check8 = if chlookup-is coll-a 100 coll-table && chlookup-is coll-b 200 coll-table && hash-map-size coll-table == 2 && chlookup-absent coll-a (hash-map-delete coll-a coll-table) && chlookup-is coll-b 200 (hash-map-delete coll-a coll-table) then 0 else 128
 
-  check8 :: Int
-  check8 = if chlookup-is coll-a 100 coll-table && chlookup-is coll-b 200 coll-table && hash-map-size coll-table == 2 && chlookup-absent coll-a (hash-map-delete coll-a coll-table) && chlookup-is coll-b 200 (hash-map-delete coll-a coll-table) then 0 else 128
-
-  main :: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
 "#;
 
 /// The same story over string keys: a 16-name table (with a three-way
 /// shared prefix), the digest collision built through
 /// `string-from-bytes`, absence, replacement, delete, and agreement with
 /// the digest of the name's own UTF-8 bytes.
-const STRING_KEYS: &str = r#"module Main where
+const STRING_KEYS: &str = r#"
+import data/hash
+import data/hash-map
+import data/bytes
+import data/string
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.Bytes
-  import Data.String
+names: List (String, Nat)
+names = Cons ("alpha", 0) (Cons ("beta", 1) (Cons ("gamma", 2) (Cons ("delta", 3) (Cons ("epsilon", 4) (Cons ("zeta", 5) (Cons ("eta", 6) (Cons ("theta", 7) (Cons ("iota", 8) (Cons ("kappa", 9) (Cons ("lambda", 10) (Cons ("lambda1", 11) (Cons ("lambda2", 12) (Cons ("mu", 13) (Cons ("nu", 14) (Cons ("xi", 15) Nil)))))))))))))))
 
-  names :: List (String, Nat)
-  names = Cons ("alpha", 0) (Cons ("beta", 1) (Cons ("gamma", 2) (Cons ("delta", 3) (Cons ("epsilon", 4) (Cons ("zeta", 5) (Cons ("eta", 6) (Cons ("theta", 7) (Cons ("iota", 8) (Cons ("kappa", 9) (Cons ("lambda", 10) (Cons ("lambda1", 11) (Cons ("lambda2", 12) (Cons ("mu", 13) (Cons ("nu", 14) (Cons ("xi", 15) Nil)))))))))))))))
+name-table: HashMap String Nat
+name-table = hash-map-from-pairs names
 
-  name-table :: HashMap String Nat
-  name-table = hash-map-from-pairs names
+hlookup-is: String -> Nat -> HashMap String Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  hlookup-is :: String -> Nat -> HashMap String Nat -> Bool
-  hlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
+hlookup-absent: String -> HashMap String Nat -> Bool
+hlookup-absent k m = case hash-map-lookup k m of
+  None -> True
+  Some _ -> False
 
-  hlookup-absent :: String -> HashMap String Nat -> Bool
-  hlookup-absent k m = case hash-map-lookup k m of
-    None -> True
-    Some _ -> False
+all-present: List (String, Nat) -> HashMap String Nat -> Bool
+all-present ps m = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (k, v) -> if hlookup-is k v m then all-present rest m else False
 
-  all-present :: List (String, Nat) -> HashMap String Nat -> Bool
-  all-present ps m = case ps of
-    Nil -> True
-    Cons p rest -> case p of
-      (k, v) -> if hlookup-is k v m then all-present rest m else False
+byte-agreement: List (String, Nat) -> Bool
+byte-agreement ps = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (k, _) -> if hash k == hash (string-to-bytes k) then byte-agreement rest else False
 
-  byte-agreement :: List (String, Nat) -> Bool
-  byte-agreement ps = case ps of
-    Nil -> True
-    Cons p rest -> case p of
-      (k, _) -> if hash k == hash (string-to-bytes k) then byte-agreement rest else False
+str-of: List (InRange 0 255 Nat) -> String
+str-of xs = case string-from-bytes (bytes-from-list xs) of
+  Some s -> s
+  None -> empty-string
 
-  str-of :: List (InRange 0 255 Nat) -> String
-  str-of xs = case string-from-bytes (bytes-from-list xs) of
-    Some s -> s
-    None -> empty-string
+-- Two distinct names that share one digest, through a key type declared
+-- here with a constant `Hash` (the shipped string digest is FNV-1a over
+-- the UTF-8 bytes, whose 64-bit fold has no pair a program can make
+-- collide). The property under test is the bucket scan: `Eq` separates
+-- the two keys, never the digest.
+data SColl
+  | MkSColl: String -> SColl
 
-  -- Two distinct names that share one digest, through a key type declared
-  -- here with a constant `Hash` (the shipped string digest is FNV-1a over
-  -- the UTF-8 bytes, whose 64-bit fold has no pair a program can make
-  -- collide). The property under test is the bucket scan: `Eq` separates
-  -- the two keys, never the digest.
-  data SColl where
-    MkSColl :: String -> SColl
+scoll-name: SColl -> String
+scoll-name c = case c of
+  MkSColl t -> t
 
-  scoll-name :: SColl -> String
-  scoll-name c = case c of
-    MkSColl t -> t
+instance Eq-SColl: Eq SColl
+  (==) x y = string-compare (scoll-name x) (scoll-name y) == 0
+  (/=) x y = ne-i64 (string-compare (scoll-name x) (scoll-name y)) 0
 
-  implicit instance Eq-SColl :: Eq SColl where
-    (==) x y = string-compare (scoll-name x) (scoll-name y) == 0
-    (/=) x y = ne-i64 (string-compare (scoll-name x) (scoll-name y)) 0
+instance Hash-SColl: Hash SColl
+  hash c = 0
 
-  implicit instance Hash-SColl :: Hash SColl where
-    hash c = 0
+coll-a: SColl
+coll-a = MkSColl (str-of (Cons 0 (Cons 31 Nil)))
 
-  coll-a :: SColl
-  coll-a = MkSColl (str-of (Cons 0 (Cons 31 Nil)))
+coll-b: SColl
+coll-b = MkSColl (str-of (Cons 1 (Cons 0 Nil)))
 
-  coll-b :: SColl
-  coll-b = MkSColl (str-of (Cons 1 (Cons 0 Nil)))
+coll-table: HashMap SColl Nat
+coll-table = hash-map-insert coll-b 200 (hash-map-insert coll-a 100 hash-map-empty)
 
-  coll-table :: HashMap SColl Nat
-  coll-table = hash-map-insert coll-b 200 (hash-map-insert coll-a 100 hash-map-empty)
+chlookup-is: SColl -> Nat -> HashMap SColl Nat -> Bool
+chlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  chlookup-is :: SColl -> Nat -> HashMap SColl Nat -> Bool
-  chlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
+overwritten: HashMap String Nat
+overwritten = hash-map-insert "alpha" 99 name-table
 
-  overwritten :: HashMap String Nat
-  overwritten = hash-map-insert "alpha" 99 name-table
+pruned: HashMap String Nat
+pruned = hash-map-delete "gamma" name-table
 
-  pruned :: HashMap String Nat
-  pruned = hash-map-delete "gamma" name-table
+check1: Int
+check1 = if hash-map-size name-table == 16 then 0 else 1
 
-  check1 :: Int
-  check1 = if hash-map-size name-table == 16 then 0 else 1
+check2: Int
+check2 = if all-present names name-table then 0 else 2
 
-  check2 :: Int
-  check2 = if all-present names name-table then 0 else 2
+check3: Int
+check3 = if hash "lambda" /= hash "lambda1" && hash "lambda1" /= hash "lambda2" && hash "lambda" /= hash "lambda2" then 0 else 4
 
-  check3 :: Int
-  check3 = if hash "lambda" /= hash "lambda1" && hash "lambda1" /= hash "lambda2" && hash "lambda" /= hash "lambda2" then 0 else 4
+check4: Int
+check4 = if hlookup-absent "omega" name-table && hlookup-absent "lambda3" name-table && hlookup-absent "" name-table then 0 else 8
 
-  check4 :: Int
-  check4 = if hlookup-absent "omega" name-table && hlookup-absent "lambda3" name-table && hlookup-absent "" name-table then 0 else 8
+check5: Int
+check5 = if hlookup-is "alpha" 99 overwritten && hash-map-size overwritten == 16 && hlookup-is "alpha" 0 name-table then 0 else 16
 
-  check5 :: Int
-  check5 = if hlookup-is "alpha" 99 overwritten && hash-map-size overwritten == 16 && hlookup-is "alpha" 0 name-table then 0 else 16
+check6: Int
+check6 = if byte-agreement names then 0 else 32
 
-  check6 :: Int
-  check6 = if byte-agreement names then 0 else 32
+check7: Int
+check7 = if hash coll-a == hash coll-b && coll-a /= coll-b && chlookup-is coll-a 100 coll-table && chlookup-is coll-b 200 coll-table && hash-map-size coll-table == 2 then 0 else 64
 
-  check7 :: Int
-  check7 = if hash coll-a == hash coll-b && coll-a /= coll-b && chlookup-is coll-a 100 coll-table && chlookup-is coll-b 200 coll-table && hash-map-size coll-table == 2 then 0 else 64
+check8: Int
+check8 = if hlookup-absent "gamma" pruned && hash-map-size pruned == 15 && hlookup-is "mu" 13 pruned then 0 else 128
 
-  check8 :: Int
-  check8 = if hlookup-absent "gamma" pruned && hash-map-size pruned == 15 && hlookup-is "mu" 13 pruned then 0 else 128
-
-  main :: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
 "#;
 
 /// The `Hash` law over pairs the test supplies: one generic function
 /// over a list of pairs, applied to `String`, `Bytes` and `Sym` pairs
 /// whose two sides are equal by construction but built differently.
-const LAW_PAIRS: &str = r#"module Main where
+const LAW_PAIRS: &str = r#"
+import data/hash
+import data/bytes
+import data/string
+import data/sym
 
-  import Data.Hash
-  import Data.Bytes
-  import Data.String
-  import Data.Sym
+law-pairs: forall a. (ha: Hash a, ea: Eq a) => List (a, a) -> Bool
+law-pairs ps = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (x, y) -> if x == y then hash x == hash y && law-pairs rest else False
 
-  law-pairs :: forall a. using (ha :: Hash a, ea :: Eq a) => List (a, a) -> Bool
-  law-pairs ps = case ps of
-    Nil -> True
-    Cons p rest -> case p of
-      (x, y) -> if x == y then hash x == hash y && law-pairs rest else False
+string-pairs: List (String, String)
+string-pairs = Cons ("alpha", string-concat "al" "pha") (Cons ("table", string-concat "tabl" "e") (Cons ("", string-concat "" empty-string) Nil))
 
-  string-pairs :: List (String, String)
-  string-pairs = Cons ("alpha", string-concat "al" "pha") (Cons ("table", string-concat "tabl" "e") (Cons ("", string-concat "" empty-string) Nil))
+bytes-built: Bytes
+bytes-built = let b = bytes-new 1 in let u = bytes-set b 0 3 in b
 
-  bytes-built :: Bytes
-  bytes-built = let b = bytes-new 1 in let u = bytes-set b 0 3 in b
+bytes-pairs: List (Bytes, Bytes)
+bytes-pairs = Cons (bytes-new 0, bytes-from-list Nil) (Cons (bytes-from-list (Cons 3 Nil), bytes-built) Nil)
 
-  bytes-pairs :: List (Bytes, Bytes)
-  bytes-pairs = Cons (bytes-new 0, bytes-from-list Nil) (Cons (bytes-from-list (Cons 3 Nil), bytes-built) Nil)
+sym-pairs: List (Sym, Sym)
+sym-pairs = Cons (intern "alpha", intern "alpha") (Cons (intern (sym-name (intern "beta")), intern "beta") Nil)
 
-  sym-pairs :: List (Sym, Sym)
-  sym-pairs = Cons (intern "alpha", intern "alpha") (Cons (intern (sym-name (intern "beta")), intern "beta") Nil)
-
-  main :: Int
-  main =
-    if law-pairs string-pairs then
-      (if law-pairs bytes-pairs then
-        (if law-pairs sym-pairs then 0 else 4)
-      else 2)
-    else 1
+main: Int
+main =
+  if law-pairs string-pairs then
+    (if law-pairs bytes-pairs then
+      (if law-pairs sym-pairs then 0 else 4)
+    else 2)
+  else 1
 "#;
 
 /// The symbol table a compiler builds: a name-to-index map from one list,
 /// queried for present and absent names, with the byte-keyed table
 /// answering identically and an overwrite visible through the key.
-const NAME_INDEX: &str = r#"module Main where
+const NAME_INDEX: &str = r#"
+import data/hash
+import data/hash-map
+import data/bytes
+import data/string
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.Bytes
-  import Data.String
+names: List (String, Nat)
+names = Cons ("alpha", 0) (Cons ("beta", 1) (Cons ("gamma", 2) (Cons ("delta", 3) (Cons ("epsilon", 4) (Cons ("zeta", 5) (Cons ("eta", 6) (Cons ("theta", 7) (Cons ("iota", 8) (Cons ("kappa", 9) (Cons ("lambda", 10) (Cons ("mu", 11) Nil)))))))))))
 
-  names :: List (String, Nat)
-  names = Cons ("alpha", 0) (Cons ("beta", 1) (Cons ("gamma", 2) (Cons ("delta", 3) (Cons ("epsilon", 4) (Cons ("zeta", 5) (Cons ("eta", 6) (Cons ("theta", 7) (Cons ("iota", 8) (Cons ("kappa", 9) (Cons ("lambda", 10) (Cons ("mu", 11) Nil)))))))))))
+index-table: HashMap String Nat
+index-table = hash-map-from-pairs names
 
-  index-table :: HashMap String Nat
-  index-table = hash-map-from-pairs names
+to-bytes-pairs: List (String, Nat) -> List (Bytes, Nat)
+to-bytes-pairs ps = case ps of
+  Nil -> Nil
+  Cons p rest -> case p of
+    (k, v) -> Cons (string-to-bytes k, v) (to-bytes-pairs rest)
 
-  to-bytes-pairs :: List (String, Nat) -> List (Bytes, Nat)
-  to-bytes-pairs ps = case ps of
-    Nil -> Nil
-    Cons p rest -> case p of
-      (k, v) -> Cons (string-to-bytes k, v) (to-bytes-pairs rest)
+bytes-table: HashMap Bytes Nat
+bytes-table = hash-map-from-pairs (to-bytes-pairs names)
 
-  bytes-table :: HashMap Bytes Nat
-  bytes-table = hash-map-from-pairs (to-bytes-pairs names)
+find-name: String -> HashMap String Nat -> Int
+find-name n m = case hash-map-lookup n m of
+  None -> 0 - 1
+  Some i -> nat-to-int i
 
-  find-name :: String -> HashMap String Nat -> Int
-  find-name n m = case hash-map-lookup n m of
-    None -> 0 - 1
-    Some i -> nat-to-int i
+find-bytes: Bytes -> HashMap Bytes Nat -> Int
+find-bytes n m = case hash-map-lookup n m of
+  None -> 0 - 1
+  Some i -> nat-to-int i
 
-  find-bytes :: Bytes -> HashMap Bytes Nat -> Int
-  find-bytes n m = case hash-map-lookup n m of
-    None -> 0 - 1
-    Some i -> nat-to-int i
+agree: List (String, Nat) -> Bool
+agree ps = case ps of
+  Nil -> True
+  Cons p rest -> case p of
+    (k, _) -> if find-name k index-table == find-bytes (string-to-bytes k) bytes-table then agree rest else False
 
-  agree :: List (String, Nat) -> Bool
-  agree ps = case ps of
-    Nil -> True
-    Cons p rest -> case p of
-      (k, _) -> if find-name k index-table == find-bytes (string-to-bytes k) bytes-table then agree rest else False
+promoted: HashMap String Nat
+promoted = hash-map-insert "mu" 99 index-table
 
-  promoted :: HashMap String Nat
-  promoted = hash-map-insert "mu" 99 index-table
+promoted-b: HashMap Bytes Nat
+promoted-b = hash-map-insert (string-to-bytes "mu") 99 bytes-table
 
-  promoted-b :: HashMap Bytes Nat
-  promoted-b = hash-map-insert (string-to-bytes "mu") 99 bytes-table
+check1: Int
+check1 = if find-name "alpha" index-table == 0 && find-name "lambda" index-table == 10 && find-name "mu" index-table == 11 then 0 else 1
 
-  check1 :: Int
-  check1 = if find-name "alpha" index-table == 0 && find-name "lambda" index-table == 10 && find-name "mu" index-table == 11 then 0 else 1
+check2: Int
+check2 = if find-name "omega" index-table == 0 - 1 && find-name "lambda1" index-table == 0 - 1 && find-name "" index-table == 0 - 1 then 0 else 2
 
-  check2 :: Int
-  check2 = if find-name "omega" index-table == 0 - 1 && find-name "lambda1" index-table == 0 - 1 && find-name "" index-table == 0 - 1 then 0 else 2
+check3: Int
+check3 = if find-bytes (string-to-bytes "zeta") bytes-table == 5 && find-bytes (string-to-bytes "alpha") bytes-table == 0 then 0 else 4
 
-  check3 :: Int
-  check3 = if find-bytes (string-to-bytes "zeta") bytes-table == 5 && find-bytes (string-to-bytes "alpha") bytes-table == 0 then 0 else 4
+check4: Int
+check4 = if find-bytes (string-to-bytes "omega") bytes-table == 0 - 1 && find-bytes (string-to-bytes "") bytes-table == 0 - 1 then 0 else 8
 
-  check4 :: Int
-  check4 = if find-bytes (string-to-bytes "omega") bytes-table == 0 - 1 && find-bytes (string-to-bytes "") bytes-table == 0 - 1 then 0 else 8
+check5: Int
+check5 = if agree names then 0 else 16
 
-  check5 :: Int
-  check5 = if agree names then 0 else 16
+check6: Int
+check6 = if hash-map-size index-table == 12 && hash-map-size bytes-table == 12 then 0 else 32
 
-  check6 :: Int
-  check6 = if hash-map-size index-table == 12 && hash-map-size bytes-table == 12 then 0 else 32
+check7: Int
+check7 = if find-name "mu" promoted == 99 && hash-map-size promoted == 12 && find-name "mu" index-table == 11 then 0 else 64
 
-  check7 :: Int
-  check7 = if find-name "mu" promoted == 99 && hash-map-size promoted == 12 && find-name "mu" index-table == 11 then 0 else 64
+check8: Int
+check8 = if find-bytes (string-to-bytes "mu") promoted-b == 99 && find-bytes (string-to-bytes "omega") promoted-b == 0 - 1 && hash-map-size promoted-b == 12 then 0 else 128
 
-  check8 :: Int
-  check8 = if find-bytes (string-to-bytes "mu") promoted-b == 99 && find-bytes (string-to-bytes "omega") promoted-b == 0 - 1 && hash-map-size promoted-b == 12 then 0 else 128
-
-  main :: Int
-  main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
+main: Int
+main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
 "#;
 
 /// Bytes keys with only the key type's home imported beside the class
 /// and map homes: no other carrier's home is in the list.
-const REACH_BYTES: &str = r#"module Main where
+const REACH_BYTES: &str = r#"
+import data/hash
+import data/hash-map
+import data/bytes
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.Bytes
+key: Bytes
+key = bytes-from-list (Cons 4 (Cons 2 Nil))
 
-  key :: Bytes
-  key = bytes-from-list (Cons 4 (Cons 2 Nil))
+table: HashMap Bytes Nat
+table = hash-map-insert key 7 hash-map-empty
 
-  table :: HashMap Bytes Nat
-  table = hash-map-insert key 7 hash-map-empty
+hlookup-is: Bytes -> Nat -> HashMap Bytes Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  hlookup-is :: Bytes -> Nat -> HashMap Bytes Nat -> Bool
-  hlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
-
-  main :: Int
-  main =
-    if hlookup-is key 7 table then
-      (if hash-map-size table == 1 then 0 else 2)
-    else 1
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash-map-size table == 1 then 0 else 2)
+  else 1
 "#;
 
 /// String keys with only the string home imported beside the class and
 /// map homes; the second check pins that the string digest is the byte
 /// digest of the same text, so the instances agree by construction.
-const REACH_STRING: &str = r#"module Main where
+const REACH_STRING: &str = r#"
+import data/hash
+import data/hash-map
+import data/string
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.String
+key: String
+key = "alpha"
 
-  key :: String
-  key = "alpha"
+table: HashMap String Nat
+table = hash-map-insert key 7 hash-map-empty
 
-  table :: HashMap String Nat
-  table = hash-map-insert key 7 hash-map-empty
+hlookup-is: String -> Nat -> HashMap String Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  hlookup-is :: String -> Nat -> HashMap String Nat -> Bool
-  hlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
-
-  main :: Int
-  main =
-    if hlookup-is key 7 table then
-      (if hash key == hash (string-to-bytes key) then 0 else 2)
-    else 1
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash key == hash (string-to-bytes key) then 0 else 2)
+  else 1
 "#;
 
 /// Sym keys with only the interned-symbol home imported beside the class
 /// and map homes; `Sym` is not a builtin type name, so this program never
 /// names `String` (the `intern` argument is a literal, which needs no
 /// import).
-const REACH_SYM: &str = r#"module Main where
+const REACH_SYM: &str = r#"
+import data/hash
+import data/hash-map
+import data/sym
 
-  import Data.Hash
-  import Data.HashMap
-  import Data.Sym
+key: Sym
+key = intern "alpha"
 
-  key :: Sym
-  key = intern "alpha"
+table: HashMap Sym Nat
+table = hash-map-insert key 7 hash-map-empty
 
-  table :: HashMap Sym Nat
-  table = hash-map-insert key 7 hash-map-empty
+hlookup-is: Sym -> Nat -> HashMap Sym Nat -> Bool
+hlookup-is k v m = case hash-map-lookup k m of
+  None -> False
+  Some w -> w == v
 
-  hlookup-is :: Sym -> Nat -> HashMap Sym Nat -> Bool
-  hlookup-is k v m = case hash-map-lookup k m of
-    None -> False
-    Some w -> w == v
-
-  main :: Int
-  main =
-    if hlookup-is key 7 table then
-      (if hash key == hash (intern "alpha") then 0 else 2)
-    else 1
+main: Int
+main =
+  if hlookup-is key 7 table then
+    (if hash key == hash (intern "alpha") then 0 else 2)
+  else 1
 "#;
 
 #[test]

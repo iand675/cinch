@@ -12,7 +12,7 @@ fn instance_factories_preserve_scope_coherence_and_actual_method_semantics() {
     // Supply actual checked method implementations. A string naming an
     // unregistered dictionary cannot itself justify a numeric equation.
     let family = cinch::driver::parse_prelude(&[]).unwrap();
-    let provider = cinch::driver::parse_source("module ProofProvider where\n  export nat-greater, machine-greater, nat-addition\n  nat-greater :: Nat -> Nat -> Bool\n  nat-greater a b = a > b\n  machine-greater :: I64 -> I64 -> Bool\n  machine-greater a b = a > b\n  nat-addition :: Nat -> Nat -> Nat\n  nat-addition a b = a + b\n", "proof-provider.cinch", &family.base, &family.exported_fixities).unwrap();
+    let provider = cinch::driver::parse_source("export nat-greater, machine-greater, nat-addition\nnat-greater: Nat -> Nat -> Bool\nnat-greater a b = a > b\nmachine-greater: I64 -> I64 -> Bool\nmachine-greater a b = a > b\nnat-addition: Nat -> Nat -> Nat\nnat-addition a b = a + b\n", "proof-provider.cinch", &family.base, &family.exported_fixities).unwrap();
     let mut context = cinch::driver::StagingCx::default(); context.fixities = family.fixities; context.fixities.extend(provider.fixities);
     let (_, interfaces, _) = cinch::check::check_program_multi(&family.modules, &provider.modules, &std::collections::HashMap::new(), &context).unwrap();
     let rows = interfaces.iter().map(|interface| {

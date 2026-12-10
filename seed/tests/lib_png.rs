@@ -19,7 +19,7 @@ fn run(checks: &[String]) {
         ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main :: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");
     common::cleanup(&dir);
@@ -54,41 +54,40 @@ fn png_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | PNG vector consumers.
-module Main where
-  import Image.Png
-  import Image.Raster
-  import Text.Hex
-  -- | Parse recorded bytes.
-  input :: String -> Bytes
-  input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
-  -- | The fixture's format code.
-  code :: PixelFormat -> Nat
-  code f = case f of
-    Gray8 -> 0
-    Gray16 -> 1
-    GrayAlpha8 -> 2
-    GrayAlpha16 -> 3
-    Rgb8 -> 4
-    Rgb16 -> 5
-    Rgba8 -> 6
-    Rgba16 -> 7
-    Indexed -> 8
-  -- | Decoding yields the expected raster, and encoding it decodes back to the same pixels and palette.
-  png-case :: String -> Nat -> Nat -> Nat -> String -> String -> Bool
-  png-case png format width height pixels palette = case png-decode (input png) of
-    Err e -> False
-    Ok r -> code (raster-format r) == format && raster-width r == width && raster-height r == height
-      && (case png-config (input png) of Ok (w, h, f) -> w == width && h == height && code f == format; Err e -> False)
-      && hex-encode (raster-pixels r) == pixels && hex-encode (raster-palette r) == palette
-      && (case png-decode (png-encode r) of
-        Ok back -> code (raster-format back) == format && hex-encode (raster-pixels back) == pixels && hex-encode (raster-palette back) == palette
-        Err e -> False)
-  -- | A malformed file fails.
-  rejected :: String -> Bool
-  rejected png = case png-decode (input png) of Ok r -> False; Err e -> True
-  -- | Index of the first failing check, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import image/png
+import image/raster
+import text/hex
+-- | Parse recorded bytes.
+input: String -> Bytes
+input t = case hex-decode t of Ok b -> b; Err e -> bytes-new 0
+-- | The fixture's format code.
+code: PixelFormat -> Nat
+code f = case f of
+  Gray8 -> 0
+  Gray16 -> 1
+  GrayAlpha8 -> 2
+  GrayAlpha16 -> 3
+  Rgb8 -> 4
+  Rgb16 -> 5
+  Rgba8 -> 6
+  Rgba16 -> 7
+  Indexed -> 8
+-- | Decoding yields the expected raster, and encoding it decodes back to the same pixels and palette.
+png-case: String -> Nat -> Nat -> Nat -> String -> String -> Bool
+png-case png format width height pixels palette = case png-decode (input png) of
+  Err e -> False
+  Ok r -> code (raster-format r) == format && raster-width r == width && raster-height r == height
+    && (case png-config (input png) of Ok (w, h, f) -> w == width && h == height && code f == format; Err e -> False)
+    && hex-encode (raster-pixels r) == pixels && hex-encode (raster-palette r) == palette
+    && (case png-decode (png-encode r) of
+      Ok back -> code (raster-format back) == format && hex-encode (raster-pixels back) == pixels && hex-encode (raster-palette back) == palette
+      Err e -> False)
+-- | A malformed file fails.
+rejected: String -> Bool
+rejected png = case png-decode (input png) of Ok r -> False; Err e -> True
+-- | Index of the first failing check, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;
 
 /// The SIMD unfiltering kernels (including the big-endian Sub bodies) compile for AArch64,
@@ -125,7 +124,7 @@ fn png_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Image.Png\n  import Image.Raster\n  -- | Reach the kernels.\n  main :: Int\n  main = case png-decode (png-encode (raster-new Rgb8 9 3)) of\n    Ok r -> if raster-width r == 9 then 0 else 1\n    Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import image/png\nimport image/raster\n-- | Reach the kernels.\nmain: Int\nmain = case png-decode (png-encode (raster-new Rgb8 9 3)) of\n  Ok r -> if raster-width r == 9 then 0 else 1\n  Err e -> 2\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()

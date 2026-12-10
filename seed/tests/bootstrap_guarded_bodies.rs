@@ -11,7 +11,7 @@ fn guarded_nat_bodies_need_actual_preconditions_and_formal_scope() {
         ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedBodies.cinch")),
     ]);
-    let (_, interfaces) = cinch::driver::check_sources_ifaces("module Main where\n  main :: Int\n  main = 0\n", "guarded-kernel-base.cinch").unwrap();
+    let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-kernel-base.cinch").unwrap();
     let nat = interfaces.iter().find(|iface| iface.module == "Data.Nat").unwrap();
     std::fs::write(dir.join("interface.json"), nat.to_json()).unwrap();
     let exe = common::build(&dir, "Main.cinch", "guarded-bodies").expect("compile independent guarded-body admission");

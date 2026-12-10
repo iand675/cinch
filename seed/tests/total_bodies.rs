@@ -36,7 +36,7 @@ fn body_graph_rechecks_scope_sorts_calls_and_total_dependencies() {
 
 #[test]
 fn native_width_has_actual_closed_method_and_primitive_bodies() {
-    let source = "module Main where\n  width :: Nat -> Nat\n  width cp = if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4\n  forward :: Nat -> Nat\n  forward value = width value\n  size :: Bytes -> Nat\n  size bytes = bytes-len bytes\n  main :: Int\n  main = 0\n";
+    let source = "width: Nat -> Nat\nwidth cp = if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4\nforward: Nat -> Nat\nforward value = width value\nsize: Bytes -> Nat\nsize bytes = bytes-len bytes\nmain: Int\nmain = 0\n";
     let program = cinch::driver::check_sources(source, "total-bodies.cinch").expect("check ordinary source bodies");
     let graph = &program.total_bodies;
     let width = graph.get("Main.width").unwrap_or_else(|| panic!("missing width; extracted {:?}", graph.definitions().map(|d| d.identity.as_str()).collect::<Vec<_>>()));
@@ -66,19 +66,20 @@ fn native_width_has_actual_closed_method_and_primitive_bodies() {
 
 #[test]
 fn byte_contents_unknown_foreign_functions_and_recursion_are_not_stable_bodies() {
-    let source = r#"module Main where
-  import Data.Bytes (bytes-get, bytes-len)
-  foreign import ccall "external_identity" external :: I64 ->{Diverge} I64
-  unknown :: I64 ->{Diverge} I64
-  unknown value = external value
-  loop :: Int -> Int
-  loop value = loop value
-  read-content :: using (bytes-len bytes > 0) => (bytes :: Bytes) -> Nat
-  read-content bytes = bytes-get bytes 0
-  small :: U8
-  small = 7
-  main :: Int
-  main = 0
+    let source = r#"import data/bytes (bytes-get, bytes-len)
+#[diverges]
+foreign import ccall "external_identity" external: I64 -> I64
+#[diverges]
+unknown: I64 -> I64
+unknown value = external value
+loop: Int -> Int
+loop value = loop value
+read-content: (bytes-len bytes > 0) => (bytes: Bytes) -> Nat
+read-content bytes = bytes-get bytes 0
+small: U8
+small = 7
+main: Int
+main = 0
 "#;
     let program = cinch::driver::check_sources(source, "total-refusals.cinch").expect("check bodies that may not become stable observations");
     for name in ["Main.unknown", "Main.loop", "Main.read-content", "Main.small"] {
@@ -97,13 +98,12 @@ fn closed_selected_ordering_retains_its_actual_body_and_unknown_providers_stay_o
     let check_method = |body: &str| {
         let mut family = numeric_provider::family().unwrap();
         numeric_provider::replace_method(&mut family, "Data.Nat", original, method, body).unwrap();
-        let user = cinch::driver::parse_source(r#"module Main where
-  selected :: Nat -> Nat
-  selected n = if n < 128 then 1 else 2
-  unknown :: using (order :: Ord Nat) => Nat -> Nat
-  unknown n = if n < 128 then 1 else 2
-  main :: Int
-  main = 0
+        let user = cinch::driver::parse_source(r#"selected: Nat -> Nat
+selected n = if n < 128 then 1 else 2
+unknown: (order: Ord Nat) => Nat -> Nat
+unknown n = if n < 128 then 1 else 2
+main: Int
+main = 0
 "#, "total-selected.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default();
         context.fixities = family.fixities;
@@ -144,7 +144,7 @@ fn changed_ordering_cannot_reuse_the_embedded_string_proofs() {
             *family.modules.iter_mut().find(|module| module.name.text == "Data.Bytes").unwrap() =
                 parsed.modules.into_iter().next().unwrap();
         }
-        let user = cinch::driver::parse_source("module Main where\n  main :: Int\n  main = 0\n", "changed-standard-ordering.cinch", &family.base, &family.exported_fixities).unwrap();
+        let user = cinch::driver::parse_source("main: Int\nmain = 0\n", "changed-standard-ordering.cinch", &family.base, &family.exported_fixities).unwrap();
         let mut context = cinch::driver::StagingCx::default();
         context.fixities = family.fixities;
         context.fixities.extend(user.fixities);
@@ -185,9 +185,9 @@ fn total_artifact_round_trip_rejects_unrecognized_semantics() {
 fn a_caller_retypes_changed_body_contracts_and_loses_cyclic_authority() {
     let dir = std::env::temp_dir().join(format!("cinch_total_incremental_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let a = "module A where\n  width :: Nat -> Nat\n  width n = 1\n";
+    let a = "width: Nat -> Nat\nwidth n = 1\n";
     std::fs::write(dir.join("A.cinch"), a).unwrap();
-    std::fs::write(dir.join("Main.cinch"), "module Main where\n  import A\n  forward :: Nat -> Nat\n  forward n = width n\n  main :: Int\n  main = 0\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), "import A\nforward: Nat -> Nat\nforward n = width n\nmain: Int\nmain = 0\n").unwrap();
     let (mut session, _) = cinch::driver::incremental::Session::open(&dir.join("Main.cinch")).unwrap();
     let before = session.total_bodies().unwrap().content("Main.forward").expect("cold caller body");
     let stable = session.rebuild().unwrap();

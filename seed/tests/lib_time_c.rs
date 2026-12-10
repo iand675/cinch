@@ -185,23 +185,22 @@ fn a_failed_check_is_named_by_its_bit() {
     expect_exit(
         "bit-names-the-failed-check",
         r#"
-module Main where
-  import Data.Result
-  import Data.Time.Zone.Posix
+import data/result
+import data/time/zone/posix
 
-  check-a :: Int
-  check-a = 0
+check-a: Int
+check-a = 0
 
-  check-b :: Int
-  check-b = 0
+check-b: Int
+check-b = 0
 
-  check-c :: Int
-  check-c = case parse-posix-tz "EST5EDT" of
-    Ok _ -> 0
-    Err _ -> 4
+check-c: Int
+check-c = case parse-posix-tz "EST5EDT" of
+  Ok _ -> 0
+  Err _ -> 4
 
-  main :: Int
-  main = check-a + check-b + check-c
+main: Int
+main = check-a + check-b + check-c
 "#,
         4,
     );

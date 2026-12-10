@@ -142,16 +142,16 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
         println!("foreign client {name}: {}", String::from_utf8_lossy(&ran.stderr).trim());
     };
     for (name, declarations, body) in [
-        ("scalar", "  foreign import ccall \"ffi_i64\" probe :: I64 ->{Foreign Test} I64\n", "if eq (probe 40) 42 then 0 else 1"),
-        ("alias", "  foreign import ccall \"ffi_i64\" a :: I64 ->{Foreign Test} I64\n  foreign import ccall \"ffi_i64\" b :: I64 ->{Foreign Test} I64\n", "if eq (a 40) (b 40) then 0 else 1"),
-        ("double", "  foreign import ccall \"ffi_f64\" probe :: F64 ->{Foreign Test} I64\n  foreign import ccall \"ffi_make_f64\" make :: Unit ->{Foreign Test} F64\n", "if eq (probe (make ())) 42 then 0 else 1"),
-        ("float", "  foreign import ccall \"ffi_f32\" probe :: F32 ->{Foreign Test} I64\n  foreign import ccall \"ffi_make_f32\" make :: Unit ->{Foreign Test} F32\n", "if eq (probe (make ())) 42 then 0 else 1"),
-        ("strict-unit", "  foreign import ccall \"ffi_increment\" tick :: Unit ->{Foreign Test} Unit\n  foreign import ccall \"ffi_take\" take :: Unit -> I64 ->{Foreign Test} I64\n", "if eq (take (tick ()) 42) 42 then 0 else 1"),
-        ("pointer", "  opaque type Handle :: Type\n  foreign import ccall \"ffi_open\" open :: Unit ->{Foreign Test} Borrowed Handle\n  foreign import ccall \"h_read\" read :: Borrowed Handle ->{Foreign Test} I64\n", "if eq (read (open ())) 42 then 0 else 1"),
-        ("pointer-branch", "  opaque type Handle :: Type\n  foreign import ccall \"ffi_open\" open :: Unit ->{Foreign Test} Borrowed Handle\n  foreign import ccall \"h_read\" read :: Borrowed Handle ->{Foreign Test} I64\n  pick :: Bool ->{Foreign Test} Borrowed Handle\n  pick flag = if flag then open () else open ()\n", "if eq (read (pick True)) 42 then 0 else 1"),
-        ("nullable", "  opaque type Handle :: Type\n  foreign import ccall \"ffi_null\" nothing :: Unit ->{Foreign Test} MaybeNull Handle\n", "let p = nothing () in 0"),
+        ("scalar", "  foreign import ccall \"ffi_i64\" probe: I64 -> [Foreign Test] I64\n", "if eq (probe 40) 42 then 0 else 1"),
+        ("alias", "  foreign import ccall \"ffi_i64\" a: I64 -> [Foreign Test] I64\n  foreign import ccall \"ffi_i64\" b: I64 -> [Foreign Test] I64\n", "if eq (a 40) (b 40) then 0 else 1"),
+        ("double", "  foreign import ccall \"ffi_f64\" probe: F64 -> [Foreign Test] I64\n  foreign import ccall \"ffi_make_f64\" make: [Foreign Test] F64\n", "if eq (probe (make ())) 42 then 0 else 1"),
+        ("float", "  foreign import ccall \"ffi_f32\" probe: F32 -> [Foreign Test] I64\n  foreign import ccall \"ffi_make_f32\" make: [Foreign Test] F32\n", "if eq (probe (make ())) 42 then 0 else 1"),
+        ("strict-unit", "  foreign import ccall \"ffi_increment\" tick: [Foreign Test] Unit\n  foreign import ccall \"ffi_take\" take: Unit -> I64 -> [Foreign Test] I64\n", "if eq (take (tick ()) 42) 42 then 0 else 1"),
+        ("pointer", "  opaque type Handle: Type\n  foreign import ccall \"ffi_open\" open: [Foreign Test] Borrowed Handle\n  foreign import ccall \"h_read\" read: Borrowed Handle -> [Foreign Test] I64\n", "if eq (read (open ())) 42 then 0 else 1"),
+        ("pointer-branch", "  opaque type Handle: Type\n  foreign import ccall \"ffi_open\" open: [Foreign Test] Borrowed Handle\n  foreign import ccall \"h_read\" read: Borrowed Handle -> [Foreign Test] I64\n  pick: Bool -> [Foreign Test] Borrowed Handle\n  pick flag = if flag then open () else open ()\n", "if eq (read (pick True)) 42 then 0 else 1"),
+        ("nullable", "  opaque type Handle: Type\n  foreign import ccall \"ffi_null\" nothing: [Foreign Test] MaybeNull Handle\n", "let p = nothing () in 0"),
     ] {
-        let source = format!("module Main where\n{eq}{declarations}  main :: Unit ->{{Foreign Test}} Int\n  main unit = {body}\n");
+        let source = format!("{eq}{declarations}  main: [Foreign Test] Int\n  main unit = {body}\n");
         check_and_run(name, &source, manifest);
     }
     for (name, ty, value) in [
@@ -161,14 +161,14 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
     ] {
         // Direct literals independently test argument extension; a C
         // return can already carry extended bits and mask caller errors.
-        let declarations = format!("  foreign import ccall \"ffi_{name}\" probe :: {ty} ->{{Foreign Test}} I64\n  foreign import ccall \"make_{name}\" make :: Unit ->{{Foreign Test}} {ty}\n");
-        let source = format!("module Main where\n{eq}{declarations}  main :: Unit ->{{Foreign Test}} Int\n  main unit = if eq (probe {value}) 42 then (if eq (probe (make ())) 42 then 0 else 2) else 1\n");
+        let declarations = format!("  foreign import ccall \"ffi_{name}\" probe: {ty} -> [Foreign Test] I64\n  foreign import ccall \"make_{name}\" make: [Foreign Test] {ty}\n");
+        let source = format!("{eq}{declarations}  main: [Foreign Test] Int\n  main unit = if eq (probe {value}) 42 then (if eq (probe (make ())) 42 then 0 else 2) else 1\n");
         check_and_run(name, &source, manifest);
     }
 
     let host_dir = root.join("host"); std::fs::create_dir(&host_dir).unwrap();
     let host = host_dir.join("Host.cinch"); let prefix = host_dir.join("host");
-    let source = "module Host where\n  export Handle, open, read-handle, probe\n  opaque type Handle :: Type\n  foreign import ccall \"ffi_open\" open :: Unit ->{Foreign Host, IO} Borrowed Handle\n  foreign import ccall \"h_read\" read-handle :: Borrowed Handle ->{Foreign Host, IO} I64\n  foreign import ccall \"ffi_i64\" probe :: I64 ->{Foreign Host, IO} I64\n";
+    let source = "export Handle, open, read-handle, probe\nopaque type Handle: Type\nforeign import ccall \"ffi_open\" open: [Foreign Host, IO] Borrowed Handle\nforeign import ccall \"h_read\" read-handle: Borrowed Handle -> [Foreign Host, IO] I64\nforeign import ccall \"ffi_i64\" probe: I64 -> [Foreign Host, IO] I64\n";
     std::fs::write(&host, source).unwrap();
     assert!(run(compiler, &[&host, &prefix], "--emit-interfaces", manifest, objects).status.success(), "{}", std::fs::read_to_string(prefix.with_extension("diagnostics")).unwrap_or_default());
     let document = common::interface_package_contract(&prefix.with_extension("cpk"), "Host");
@@ -187,19 +187,19 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
     std::fs::write(&iface_path, document).unwrap();
     let host_manifest = root.join("host.interfaces.json");
     interfaces(&host_manifest, &[&provider.join("build"), &host_dir]);
-    let direct = format!("module Main where\n  import Host\n{eq}  main :: Unit ->{{Foreign Boundary, IO}} Int\n  main unit = if eq (read-handle (open ())) 42 then 0 else 1\n");
+    let direct = format!("  import Host\n{eq}  main: [Foreign Boundary, IO] Int\n  main unit = if eq (read-handle (open ())) 42 then 0 else 1\n");
     check_and_run("interface-consumer", &direct, &host_manifest);
     let facade_dir = root.join("facade"); std::fs::create_dir(&facade_dir).unwrap();
     let facade = facade_dir.join("Facade.cinch");
-    std::fs::write(&facade, "module Facade where\n  import Host (Handle as H, open as acquire, read-handle as inspect)\n  export H, acquire, inspect\n").unwrap();
+    std::fs::write(&facade, "import Host (Handle as H, open as acquire, read-handle as inspect)\nexport H, acquire, inspect\n").unwrap();
     assert!(run(compiler, &[&facade, &facade_dir.join("facade")], "--emit-interfaces", &host_manifest, objects).status.success());
     let document = common::interface_package_contract(&facade_dir.join("facade.cpk"), "Facade");
     std::fs::write(facade_dir.join("Facade.cinchif"), document).unwrap();
     let facade_manifest = root.join("facade.interfaces.json");
     interfaces(&facade_manifest, &[&provider.join("build"), &host_dir, &facade_dir]);
-    let facade_client = format!("module Main where\n  import Facade\n{eq}  main :: Unit ->{{Foreign Boundary, IO}} Int\n  main unit = if eq (inspect (acquire ())) 42 then 0 else 1\n");
+    let facade_client = format!("  import Facade\n{eq}  main: [Foreign Boundary, IO] Int\n  main unit = if eq (inspect (acquire ())) 42 then 0 else 1\n");
     check_and_run("facade-consumer", &facade_client, &facade_manifest);
-    let proof_client = format!("module Main where\n  import Host\n{eq}  main :: Unit ->{{Foreign Boundary, IO}} Int\n  main unit = if eq (probe 40) 42 then 0 else 1\n");
+    let proof_client = format!("  import Host\n{eq}  main: [Foreign Boundary, IO] Int\n  main unit = if eq (probe 40) 42 then 0 else 1\n");
     check_and_run("imported-scalar", &proof_client, &host_manifest);
     // Admitting a C-only interface must not relax the hash of a module
     // whose implementation actually comes from the provider object.
@@ -281,11 +281,11 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
     std::fs::write(&iface_path, actual.to_json()).unwrap();
     for body in [
         "foreign import ccall \"ffi_i64\" probe :: I64 -> I64",
-        "foreign import ccall \"ffi_i64\" probe :: Int ->{Foreign Test} Int",
-        "foreign import ccall \"ffi_i64\" probe :: (I64 -> I64) ->{Foreign Test} I64",
+        "foreign import ccall \"ffi_i64\" probe: Int -> [Foreign Test] Int",
+        "foreign import ccall \"ffi_i64\" probe: (I64 -> I64) -> [Foreign Test] I64",
     ] {
         let input = root.join("refuse.cinch"); let output = root.join("refuse");
-        std::fs::write(&input, format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n")).unwrap();
+        std::fs::write(&input, format!("{body}\nmain: Int\nmain = 0\n")).unwrap();
         assert_eq!(run(compiler, &[&input, &output], "--check", manifest, objects).status.code(), Some(4));
         assert!(!std::fs::read(output.with_extension("diagnostics")).unwrap().is_empty());
     }
@@ -293,15 +293,14 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
 fn resolved_application_contracts(compiler: &Path, dir: &Path, manifest: &Path, objects: &Path) {
     let root = dir.join("resolved-application-contracts");
     std::fs::create_dir(&root).unwrap();
-    let source = r#"module ContractShapes where
-  data Pair a b where
-    Pair :: a -> b -> Pair a b
-  identity :: forall a b. Pair a b -> Pair a b
-  identity value = value
-  inspect :: forall r s. Scope r s -> Int
-  inspect token = 7
-  pending :: forall s e a. Unit -> Task s e a
-  pending unit = pending unit
+    let source = r#"data Pair a b
+  | Pair: a -> b -> Pair a b
+identity: forall a b. Pair a b -> Pair a b
+identity value = value
+inspect: forall r s. Scope r s -> Int
+inspect token = 7
+pending: forall s e a. Unit -> Task s e a
+pending unit = pending unit
 "#;
     let (_, native) = cinch::driver::check_sources_ifaces(source, "native-application-contracts.cinch").unwrap();
     let expected = native.iter().find(|iface| iface.module == "ContractShapes").unwrap();
@@ -325,7 +324,7 @@ fn resolved_application_contracts(compiler: &Path, dir: &Path, manifest: &Path, 
 fn cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume() {
     // Native supplies library dependencies only. The source library below
     // is parsed, checked and emitted exclusively by the actual Cinch CLI.
-    let provider = common::project("object_cli_provider", &[("Provider.cinch", "module Provider where\n  marker :: Unit -> Unit\n  marker unit = unit\n")]);
+    let provider = common::project("object_cli_provider", &[("Provider.cinch", "marker: Unit -> Unit\nmarker unit = unit\n")]);
     let object = provider.join("provider.o");
     std::thread::Builder::new().stack_size(64 * 1024 * 1024).spawn({
         let input = provider.join("Provider.cinch"); let object = object.clone();
@@ -377,39 +376,39 @@ fn cinch_cli_emits_a_closed_object_that_another_cinch_invocation_can_consume() {
     common::editable_object_fixture(&object, &provider.join("build"));
     let objects = dir.join("provider.objects.json"); configuration(&objects, &object, &manifest);
     let library = dir.join("library.source");
-    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), r#"module Library where
-  import Data.Array
-  import Data.Tensor
-  import Data.Columnar
+    let source = format!("{}\n{}\n{}\n{}", include_str!("../prelude/data/array.cinch"), include_str!("../prelude/data/tensor.cinch"), include_str!("../prelude/data/columnar.cinch"), r#"module Library
+  import data/array
+  import data/tensor
+  import data/columnar
   export make, peek, column, Box, wrap, unwrap, discard-word, mixed, successor
-  prim successor :: U32 -> U32 where
+  prim successor: U32 -> U32
     llvm {
       %next = add i32 %0, 1
       ret i32 %next
     }
-  make :: Int -> Array Int
+  make: Int -> Array Int
   make x = array-from-list [x]
-  peek :: Tensor Int -> Array Nat -> Option Int
+  peek: Tensor Int -> Array Nat -> Option Int
   peek tensor indices = tensor-get tensor indices
-  column :: Array Int -> Columnar Int
+  column: Array Int -> Columnar Int
   column values = columnar-column values
-  data Box where
-    Box :: Int -> Box
-  wrap :: Int -> Box
+  data Box
+    | Box: Int -> Box
+  wrap: Int -> Box
   wrap n = Box n
-  unwrap :: Box -> Int
+  unwrap: Box -> Int
   unwrap value = case value of Box n -> n
-  discard-word :: I64 %0 -> Int
+  discard-word: I64 %0 -> Int
   discard-word _ = 7
-  mixed :: Int -> I64 %0 -> Int -> Int
+  mixed: Int -> I64 %0 -> Int -> Int
   mixed first _ last = first + last
-  hidden :: Int -> Int
+  hidden: Int -> Int
   hidden n = n
-module GuardedNumbers where
-  signature Choose a where
-    choose :: a -> a -> a
-  implicit instance ChooseNat :: Choose Nat where
-    choose :: using (y <= x) => (x :: Nat) -> (y :: Nat) -> Nat
+module GuardedNumbers
+  signature Choose a
+    choose: a -> a -> a
+  instance ChooseNat: Choose Nat
+    choose: (y <= x) => (x: Nat) -> (y: Nat) -> Nat
     choose x y = x
 "#);
     std::fs::write(&library, &source).unwrap();
@@ -457,14 +456,13 @@ module GuardedNumbers where
     let final_manifest = abi.clone();
     let final_objects = dir.join("client.objects.json"); configuration(&final_objects, &out, &abi);
     let client = dir.join("client.source"); let client_ir = dir.join("client.ll");
-    std::fs::write(&client, r#"module Main where
-  import Library
-  import GuardedNumbers
-  import Data.Array
-  main :: Int
-  main =
-    let erased-ok = discard-word (429865131 :: I64) == 7 && mixed 20 (829054163 :: I64) 22 == 42 in
-    if erased-ok && choose (5 :: Nat) 2 == 5 && array-length (make 42) == 1 && unwrap (wrap 184467440737095516160) == 184467440737095516160 then 0 else 1
+    std::fs::write(&client, r#"import Library
+import GuardedNumbers
+import data/array
+main: Int
+main =
+  let erased-ok = discard-word (429865131: I64) == 7 && mixed 20 (829054163: I64) 22 == 42 in
+  if erased-ok && choose (5: Nat) 2 == 5 && array-length (make 42) == 1 && unwrap (wrap 184467440737095516160) == 184467440737095516160 then 0 else 1
 "#).unwrap();
     let result = run(&compiler, &[&client, &client_ir], "--emit-ir", &final_manifest, &final_objects);
     assert!(result.status.success(), "{}", common::read_output(&dir, "client.ll.diagnostics"));
@@ -509,16 +507,16 @@ module GuardedNumbers where
     let rejected = run(&compiler, &[&client, &client_ir], "--emit-ir", &final_manifest, &duplicate_objects);
     assert_eq!(rejected.status.code(), Some(7));
     assert!(common::read_output(&dir, "client.ll.diagnostics").contains("invalid or duplicate runtime object unit"));
-    std::fs::write(&client, "module Main where\n  import Library (hidden)\n  main :: Int\n  main = hidden 0\n").unwrap();
+    std::fs::write(&client, "import Library (hidden)\nmain: Int\nmain = hidden 0\n").unwrap();
     assert_eq!(run(&compiler, &[&client, &client_ir], "--emit-ir", &final_manifest, &final_objects).status.code(), Some(4));
     assert!(std::fs::read_to_string(&client_ir).unwrap().is_empty());
-    std::fs::write(&client, "module Library where\n  hidden :: Int -> Int\n  hidden n = n\n").unwrap();
+    std::fs::write(&client, "hidden: Int -> Int\nhidden n = n\n").unwrap();
     std::fs::write(&client_ir, "stale IR").unwrap();
     assert_eq!(run(&compiler, &[&client, &client_ir], "--emit-ir", &final_manifest, &final_objects).status.code(), Some(4));
     assert!(common::read_output(&dir, "client.ll.diagnostics").contains("module Library is already supplied by the library object"));
     assert!(std::fs::read(&client_ir).unwrap().is_empty());
     // A failed rebuild invalidates its previously good manifest.
-    std::fs::write(&library, "module Library where\n  broken = (\n").unwrap();
+    std::fs::write(&library, "broken = (\n").unwrap();
     assert!(!run(&compiler, &[&library, &ir, &out, &abi], "--emit-object", &manifest, &objects).status.success());
     assert!(std::fs::read(&abi).unwrap().is_empty());
     resolved_application_contracts(&compiler, &dir, &manifest, &objects);

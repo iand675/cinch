@@ -296,15 +296,14 @@ fn baseline_aarch64_find_alias_regression_and_real_vector_isa_objects() {
     }
 }
 
-const EMISSION_CONSUMER: &str = r#"module Main where
-  import Prim.Wide
-  import Prim.Machine
-  #[multiversion]
-  #[no-alloc]
-  exercise :: I64 -> U64 -> U32 ->{MVar} U64
-  exercise p n k = let _ = wide-xor-mask-dma p n k in n
-  main :: Unit ->{MVar} Int
-  main _ = let r = exercise 0 0 0 in if eq-u64 r 0 then 0 else 1
+const EMISSION_CONSUMER: &str = r#"import prim/wide
+import prim/machine
+#[multiversion]
+#[no-alloc]
+exercise: I64 -> U64 -> U32 -> [MVar] U64
+exercise p n k = let _ = wide-xor-mask-dma p n k in n
+main: [MVar] Int
+main = let r = exercise 0 0 0 in if eq-u64 r 0 then 0 else 1
 "#;
 fn selected_emit(source: &str, profile: &TargetProfile) -> String {
     let directory = tempfile::tempdir().unwrap();
@@ -417,7 +416,7 @@ fn actual_mvar_native_kernel_zero_boundaries_unaligned_canary_involution_and_ret
         let next = 0x12ab_34cdu32.rotate_right((phase.wrapping_add(length) & 3) * 8);
         calls = format!("if one-case p {length} {phase} {next} then ({calls}) else False");
     }
-    source.push_str(&format!("\n  run :: forall r. using (io :: Io r) => Unit ->{{IO r, IO, MVar}} Int\n  run _ =\n    let allocation = test-dma-alloc 4096 4096 in\n    let p = wrapping-u64-to-i64 allocation in\n    let ok = {calls} in\n    let _ = test-dma-free allocation 4096 in\n    if ok then 0 else 1\n  main :: Unit ->{{IO r, IO, MVar}} Int\n  main _ = with (io = newIO ()) in run ()\n"));
+    source.push_str(&format!("\n  run: forall r. [IO r, IO, MVar] Int\n  run =\n    let allocation = test-dma-alloc 4096 4096 in\n    let p = wrapping-u64-to-i64 allocation in\n    let ok = {calls} in\n    let _ = test-dma-free allocation 4096 in\n    if ok then 0 else 1\n  main: [IO r, IO, MVar] Int\n  main _ = run\n"));
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let executable = directory.path().join("native-mask");
@@ -432,49 +431,48 @@ fn actual_mvar_native_kernel_zero_boundaries_unaligned_canary_involution_and_ret
     }
 }
 
-const NATIVE_CONSUMER: &str = r#"module Main where
-  import Prim.Wide
-  import Prim.Machine
-  import Engine.Simd.Mask
-  foreign import ccall "cinch_engine_dma_alloc" test-dma-alloc :: U64 -> U64 ->{IO} U64
-  foreign import ccall "cinch_engine_dma_free" test-dma-free :: U64 -> U64 ->{IO} Unit
-  prim read-byte :: I64 ->{MVar} U8 where
-    unsafe llvm {
-      %pointer = inttoptr i64 %0 to ptr
-      %value = load i8, ptr %pointer, align 1
-      ret i8 %value
-    }
-  prim write-byte :: I64 -> U8 ->{MVar} Unit where
-    unsafe llvm {
-      %pointer = inttoptr i64 %0 to ptr
-      store i8 %1, ptr %pointer, align 1
-      ret void
-    }
-  original :: U64 -> U8
-  original i = wrapping-u64-to-u8 (wrapping-add-u64 (wrapping-mul-u64 i 13) 7)
-  fill :: I64 -> U64 ->{MVar} Unit
-  fill p i =
-    if ge-u64 i 1024 then ()
-    else let _ = write-byte (wrapping-add-i64 p (wrapping-u64-to-i64 i)) (original i) in fill p (wrapping-add-u64 i 1)
-  check :: I64 -> U64 -> U64 -> U32 -> U32 ->{MVar} Bool
-  check p i len phase masked =
-    if ge-u64 i 1024 then True
-    else
-      let old = original i in
-      let shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase (wrapping-u64-to-u32 (wrapping-sub-u64 i 5))) 3) 3 in
-      let mask = wrapping-u32-to-u8 (wrapping-shr-u32 0x12AB34CD shift) in
-      let expected = if eq-u32 masked 0 then old else if lt-u64 i 5 then old else if ge-u64 i (wrapping-add-u64 len 5) then old else bit-xor-u8 old mask in
-      let actual = read-byte (wrapping-add-i64 p (wrapping-u64-to-i64 i)) in
-      if eq-u8 actual expected then check p (wrapping-add-u64 i 1) len phase masked else False
-  one-case :: I64 -> U32 -> U32 -> U32 ->{MVar} Bool
-  one-case p len phase expected-phase =
-    let _ = fill p 0 in
-    let buffer = wrapping-add-i64 p 5 in
-    let first = ws-mask-dma-in-place-at-phase buffer len 0x12AB34CD phase in
-    let first-ok = check p 0 (u32-to-u64 len) phase 1 in
-    let second = ws-mask-dma-in-place-at-phase buffer len 0x12AB34CD phase in
-    let restored = check p 0 (u32-to-u64 len) phase 0 in
-    if first-ok then if restored then if eq-u32 first expected-phase then eq-u32 second expected-phase else False else False else False
+const NATIVE_CONSUMER: &str = r#"import prim/wide
+import prim/machine
+import engine/simd/mask
+foreign import ccall "cinch_engine_dma_alloc" test-dma-alloc: U64 -> U64 -> [IO] U64
+foreign import ccall "cinch_engine_dma_free" test-dma-free: U64 -> U64 -> [IO] Unit
+prim read-byte: I64 -> [MVar] U8
+  unsafe llvm {
+    %pointer = inttoptr i64 %0 to ptr
+    %value = load i8, ptr %pointer, align 1
+    ret i8 %value
+  }
+prim write-byte: I64 -> U8 -> [MVar] Unit
+  unsafe llvm {
+    %pointer = inttoptr i64 %0 to ptr
+    store i8 %1, ptr %pointer, align 1
+    ret void
+  }
+original: U64 -> U8
+original i = wrapping-u64-to-u8 (wrapping-add-u64 (wrapping-mul-u64 i 13) 7)
+fill: I64 -> U64 -> [MVar] Unit
+fill p i =
+  if ge-u64 i 1024 then ()
+  else let _ = write-byte (wrapping-add-i64 p (wrapping-u64-to-i64 i)) (original i) in fill p (wrapping-add-u64 i 1)
+check: I64 -> U64 -> U64 -> U32 -> U32 -> [MVar] Bool
+check p i len phase masked =
+  if ge-u64 i 1024 then True
+  else
+    let old = original i in
+    let shift = wrapping-shl-u32 (bit-and-u32 (wrapping-add-u32 phase (wrapping-u64-to-u32 (wrapping-sub-u64 i 5))) 3) 3 in
+    let mask = wrapping-u32-to-u8 (wrapping-shr-u32 0x12AB34CD shift) in
+    let expected = if eq-u32 masked 0 then old else if lt-u64 i 5 then old else if ge-u64 i (wrapping-add-u64 len 5) then old else bit-xor-u8 old mask in
+    let actual = read-byte (wrapping-add-i64 p (wrapping-u64-to-i64 i)) in
+    if eq-u8 actual expected then check p (wrapping-add-u64 i 1) len phase masked else False
+one-case: I64 -> U32 -> U32 -> U32 -> [MVar] Bool
+one-case p len phase expected-phase =
+  let _ = fill p 0 in
+  let buffer = wrapping-add-i64 p 5 in
+  let first = ws-mask-dma-in-place-at-phase buffer len 0x12AB34CD phase in
+  let first-ok = check p 0 (u32-to-u64 len) phase 1 in
+  let second = ws-mask-dma-in-place-at-phase buffer len 0x12AB34CD phase in
+  let restored = check p 0 (u32-to-u64 len) phase 0 in
+  if first-ok then if restored then if eq-u32 first expected-phase then eq-u32 second expected-phase else False else False else False
 "#;
 
 #[test]
@@ -499,7 +497,7 @@ fn ordinary_unsafe_cycles_and_wrong_actual_abi_still_fail_even_with_verification
             ("wide-xor-mask-dma-hw", "I64", "generic cycles remain forbidden"),
             ("wrong-typed-spin", "U64", "actual checked primitive ABI"),
         ] {
-            let source = format!("module Main where\n  prim {name} :: {first_type} -> U64 -> U32 ->{{MVar}} U64 where\n    unsafe llvm {{\n      br label %spin\n    spin:\n      br label %spin\n    }}\n  main :: Int\n  main = 0\n");
+            let source = format!("prim {name}: {first_type} -> U64 -> U32 -> [MVar] U64\n  unsafe llvm {{\n    br label %spin\n  spin:\n    br label %spin\n  }}\nmain: Int\nmain = 0\n");
             let error = cinch::driver::check_sources_profile(&source, "uncertified-cycle.cinch", &profile)
                 .expect_err("neither unsafe, a kernel spelling nor verification-off authorizes a cycle");
             let message = error.to_string();

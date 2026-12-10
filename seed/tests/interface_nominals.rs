@@ -6,22 +6,23 @@ use cinch::interface::{Iface, ResolvedScheme};
 #[test]
 fn resolved_record_contracts_keep_defining_fields_and_erasure() {
     let dir = common::project("record_nominals", &[("Records.cinch", r#"
-module Records where
-  export Packet, keep, secret-api
+export Packet, keep, secret-api
 
-  record Packet where
-    count :: Nat
-    erased witness :: count == count
-    marker :: Int
+data Packet = {
+  count: Nat,
+  erased witness: count == count,
+  marker: Int,
 
-  record Secret where
-    payload :: Int
+}
+data Secret = {
+  payload: Int,
 
-  keep :: Packet -> Packet
-  keep x = x
+}
+keep: Packet -> Packet
+keep x = x
 
-  secret-api :: Secret -> Secret
-  secret-api x = x
+secret-api: Secret -> Secret
+secret-api x = x
 "#)]);
     common::check(&dir, "Records.cinch").expect("check record fixture");
     let interface = common::project_interface(&dir, "Records.cinch", "Records");
@@ -33,7 +34,7 @@ module Records where
     assert_eq!(ctor.symbol, "Records.Packet");
     assert_eq!(ctor.erased, [false, true, false]);
     let resolved_ctor = ctor.resolved.as_ref().expect("checked record constructor");
-    assert!(resolved_ctor.scheme.contains("count :: Nat"), "{}", resolved_ctor.scheme);
+    assert!(resolved_ctor.scheme.contains("count: Nat"), "{}", resolved_ctor.scheme);
     assert!(resolved_ctor.scheme.contains("count == count"), "{}", resolved_ctor.scheme);
     assert_eq!(resolved_ctor.nominals[0].identity, "Records.Packet");
     for (name, owner) in [("keep", "Records.Packet"), ("secret-api", "Records.Secret")] {
@@ -51,10 +52,10 @@ module Records where
 #[test]
 fn resolved_schemes_preserve_definition_sites_and_private_contracts() {
     let dir = common::project("interface_nominals", &[
-        ("A.cinch", "module A where\n  export Token, Mk, keep, secret-api, Box, Boxed\n  data Token where\n    Mk :: Token\n  data HiddenToken where\n    Hide :: Int -> HiddenToken\n  data Box a where\n    Boxed :: a -> Box a\n  keep :: Token -> Token\n  keep x = x\n  secret-api :: HiddenToken -> HiddenToken\n  secret-api x = x\n"),
-        ("B.cinch", "module B where\n  data Token where\n    Mk :: Token\n"),
-        ("Facade.cinch", "module Facade where\n  import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack)\n  export Label, Make, use, opaque-use, Container, Pack\n"),
-        ("Main.cinch", "module Main where\n  import A\n  import B as Other\n  import Facade (use as call)\n  pair :: A.Token -> Other.Token -> (A.Token, Other.Token)\n  pair x y = (x, y)\n  main :: Int\n  main = 0\n"),
+        ("A.cinch", "export Token, Mk, keep, secret-api, Box, Boxed\ndata Token\n  | Mk: Token\ndata HiddenToken\n  | Hide: Int -> HiddenToken\ndata Box a\n  | Boxed: a -> Box a\nkeep: Token -> Token\nkeep x = x\nsecret-api: HiddenToken -> HiddenToken\nsecret-api x = x\n"),
+        ("B.cinch", "data Token\n  | Mk: Token\n"),
+        ("Facade.cinch", "import A (Token as Label, Mk as Make, keep as use, secret-api as opaque-use, Box as Container, Boxed as Pack)\nexport Label, Make, use, opaque-use, Container, Pack\n"),
+        ("Main.cinch", "import A\nimport B as Other\nimport Facade (use as call)\npair: a/Token -> Other/Token -> (a/Token, Other/Token)\npair x y = (x, y)\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("check nominal fixture");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);

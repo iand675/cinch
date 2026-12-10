@@ -25,7 +25,7 @@ fn manifest(source: &std::path::Path, target: &std::path::Path) {
 #[test]
 fn real_div_and_rem_contracts_keep_abstract_carriers_until_specialization() {
     let producer = common::project("abstract_nonzero_producer", &[
-        ("Main.cinch", "module Main where\n  import Algebra.Arithmetic\n  import Data.Nat\n  main :: Int\n  main = 0\n"),
+        ("Main.cinch", "import algebra/arithmetic\nimport data/nat\nmain: Int\nmain = 0\n"),
     ]);
     common::check_library_fixture_native(&producer, "Main.cinch").expect("produce actual generic arithmetic contracts");
     let arithmetic = Iface::from_json(&std::fs::read_to_string(producer.join("build/Algebra.Arithmetic.cinchif")).unwrap()).unwrap();
@@ -47,25 +47,25 @@ fn real_div_and_rem_contracts_keep_abstract_carriers_until_specialization() {
     let exe = common::build_executable(&dir, "Main.cinch", "abstract-nonzero").expect("compile actual Cinch method consumer");
     manifest(&producer, &dir);
     for (name, body, status, diagnostic) in [
-        ("generic refined identity", "keep :: forall a. NonZero a -> NonZero a\n  keep d = d", 0, ""),
-        ("generic Div given", "forward :: forall a. using (dict :: Div a) => a -> NonZero a -> a\n  forward n d = n / d", 0, ""),
-        ("generic Rem given", "forward :: forall a. using (dict :: Rem a) => a -> NonZero a -> a\n  forward n d = n % d", 0, ""),
-        ("expected generic result checks first literal", "keep :: forall a. a -> a\n  keep x = x\n  probe :: Nat\n  probe = keep 7", 0, ""),
-        ("expected generic curried result", "first :: forall a. a -> a -> a\n  first x y = x\n  probe :: Nat\n  probe = first 7 3", 0, ""),
-        ("expected higher order result", "apply :: forall a. (a -> a) -> a -> a\n  apply f x = f x\n  keep :: forall a. a -> a\n  keep x = x\n  probe :: Nat\n  probe = apply keep 7", 0, ""),
-        ("explicit Int argument cannot become Nat", "bad :: Nat\n  bad = 7 / (3 :: Int)", 4, "mismatch"),
-        ("expected result retains effects", "keep :: Nat ->{Diverge} Nat\n  keep x = x\n  use :: Unit ->{Diverge} Nat\n  use unit = keep 7", 0, ""),
-        ("expected result cannot erase effects", "keep :: Nat ->{Diverge} Nat\n  keep x = x\n  bad :: Nat\n  bad = keep 7", 4, "effect"),
-        ("Nat Div specialization", "probe :: Nat\n  probe = 7 / 3", 0, ""),
-        ("Nat Rem specialization", "probe :: Nat\n  probe = 7 % 3", 0, ""),
-        ("Nat Div rejects zero", "bad :: Nat\n  bad = 7 / 0", 4, "refinement predicate is not established"),
-        ("Nat Rem rejects zero", "bad :: Nat\n  bad = 7 % 0", 4, "refinement predicate is not established"),
-        ("abstract carrier grants no Nat facts", "bad :: forall a. NonZero a -> refined (r > 0) Nat\n  bad d = 0", 4, "refinement predicate is not established"),
-        ("abstract carrier identities stay distinct", "bad :: forall a b. NonZero a -> NonZero b\n  bad d = d", 4, "mismatch"),
-        ("float carrier accepted", "ok :: NonZero F64 -> Nat\n  ok d = 0", 0, ""),
-        ("Bool carrier remains refused", "bad :: NonZero Bool -> Nat\n  bad d = 0", 4, "`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `Bool`"),
+        ("generic refined identity", "keep: forall a. NonZero a -> NonZero a\n  keep d = d", 0, ""),
+        ("generic Div given", "forward: forall a. (dict: Div a) => a -> NonZero a -> a\n  forward n d = n / d", 0, ""),
+        ("generic Rem given", "forward: forall a. (dict: Rem a) => a -> NonZero a -> a\n  forward n d = n % d", 0, ""),
+        ("expected generic result checks first literal", "keep: forall a. a -> a\n  keep x = x\n  probe: Nat\n  probe = keep 7", 0, ""),
+        ("expected generic curried result", "first: forall a. a -> a -> a\n  first x y = x\n  probe: Nat\n  probe = first 7 3", 0, ""),
+        ("expected higher order result", "apply: forall a. (a -> a) -> a -> a\n  apply f x = f x\n  keep: forall a. a -> a\n  keep x = x\n  probe: Nat\n  probe = apply keep 7", 0, ""),
+        ("explicit Int argument cannot become Nat", "bad: Nat\n  bad = 7 / (3: Int)", 4, "mismatch"),
+        ("expected result retains effects", "#[diverges]\nkeep: Nat -> Nat\n  keep x = x\n  #[diverges]\n  use: Nat\n  use unit = keep 7", 0, ""),
+        ("expected result cannot erase effects", "#[diverges]\nkeep: Nat -> Nat\n  keep x = x\n  bad: Nat\n  bad = keep 7", 4, "effect"),
+        ("Nat Div specialization", "probe: Nat\n  probe = 7 / 3", 0, ""),
+        ("Nat Rem specialization", "probe: Nat\n  probe = 7 % 3", 0, ""),
+        ("Nat Div rejects zero", "bad: Nat\n  bad = 7 / 0", 4, "refinement predicate is not established"),
+        ("Nat Rem rejects zero", "bad: Nat\n  bad = 7 % 0", 4, "refinement predicate is not established"),
+        ("abstract carrier grants no Nat facts", "bad: forall a. NonZero a -> { r: Nat | r > 0 }\n  bad d = 0", 4, "refinement predicate is not established"),
+        ("abstract carrier identities stay distinct", "bad: forall a b. NonZero a -> NonZero b\n  bad d = d", 4, "mismatch"),
+        ("float carrier accepted", "ok: NonZero F64 -> Nat\n  ok d = 0", 0, ""),
+        ("Bool carrier remains refused", "bad: NonZero Bool -> Nat\n  bad d = 0", 4, "`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `Bool`"),
     ] {
-        std::fs::write(dir.join("source.cinch"), format!("module Main where\n  import Algebra.Arithmetic (NonZero, Div, Rem, (/), (%))\n  import Data.Nat (nat-rem)\n  {body}\n  main :: Int\n  main = 0\n")).unwrap();
+        std::fs::write(dir.join("source.cinch"), format!("import algebra/arithmetic (NonZero, Div, Rem, (/), (%))\nimport data/nat (nat-rem)\n{body}\nmain: Int\nmain = 0\n")).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "refinement-report.txt");
         assert_eq!(output.status.code(), Some(status), "{name}: {report}\n{}", String::from_utf8_lossy(&output.stderr));

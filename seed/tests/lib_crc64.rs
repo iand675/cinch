@@ -32,7 +32,7 @@ fn run_with_optimization(body: &str, optimized_rust: bool) {
     ] {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
-    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in if ({body}) then 0 else 1\n")).unwrap();
+    std::fs::write(directory.path().join("Main.cinch"), format!("{HELPERS}\n  -- | Observe the complete runtime fixture result.\n  main: [IO r] Int\n  main = if ({body}) then 0 else 1\n")).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
         reclaim: true,
@@ -287,159 +287,158 @@ fn crc64_declarations_have_canonical_documentation() {
 
 /// Checked consumers build input bytes from compact independent corpus descriptions.
 const HELPERS: &str = r#"-- | Independent CRC-64 checkpoint and stream fixture consumers.
-module Main where
-  import Text.Crc64
-  import Text.Binary
-  import Text.Hex
-  import Effect.Crc64
-  import Effect.Stream
-  -- | Build deterministic input independently of checksum calculations.
-  data-bytes :: Nat -> Bool -> Bytes
-  data-bytes n fill =
-    if n <= 65536 then
-      let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
-      let b = bytes-new size in let done = fill-bytes b fill 0 in b
-    else bytes-new 0
-  -- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
-  -- Fixture lengths fit U32; the LLVM identity preserves their exact runtime values.
-  prim runtime-size :: U32 -> U32 where
-    llvm {
-      %value = or i32 %0, 0
-      ret i32 %value
-    }
-  -- | Fill either all-ones bytes or a full-byte permutation with an exact bounded loop.
-  fill-bytes :: Bytes -> Bool -> Nat -> Unit
-  fill-bytes b fill i = if i < bytes-len b then
-    let written = bytes-set b i (if fill then 255 else nat-rem (i * 37 + 11) 256) in fill-bytes b fill (i + 1)
-    else ()
-  -- | Parse independently recorded network-order bytes.
-  input :: String -> Bytes
-  input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
-  -- | Compare every byte, including the full scalar state payload.
-  same :: Bytes -> Bytes -> Bool
-  same a b = eq-i64 (bytes-compare a b) 0
-  -- | Conjoin bounded runtime fixture batches.
-  all :: List Bool -> Bool
-  all values = case values of Nil -> True; Cons first rest -> first && all rest
-  -- | Copy an exactly checked source interval for independent update calls.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part b start n = if start + n <= bytes-len b then
-    let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
-    else bytes-new 0
-  -- | Start stream fixtures with the reflected ECMA polynomial and zero checksum.
-  initial :: Crc64State
-  initial = crc64-state (crc64-table crc64-ecma)
-  -- | Rebuild both ephemeral owners on every optimized call and release them before the next iteration.
-  lifetime :: Nat -> U64 -> Bool
-  lifetime count expected = if count == 0 then True else
-    eq-u64 (crc64-table-sum (crc64-table crc64-ecma) (data-bytes 65536 False)) expected && lifetime (count - 1) expected
-  -- | Compare complete base-table views while observing every optional indexed entry.
-  table-words :: Crc64Table -> Nat -> List U64 -> List U64 -> Bool
-  table-words table index expected actual = case expected of
-    Nil -> case actual of Nil -> index == 256; other -> False
-    Cons word rest -> case actual of
-      Nil -> False
-      Cons observed tail -> eq-u64 word observed && (case crc64-table-entry table index of
-        Some indexed -> eq-u64 word indexed && table-words table (index + 1) rest tail
-        None -> False)
-  -- | Check every table entry and fingerprint, plus indices too large for a machine word.
-  table-case :: U64 -> List U64 -> String -> Bool
-  table-case poly expected saved = let table = crc64-table poly in
-    table-words table 0 expected (crc64-table-entries table)
-      && same (crc64-state-save (crc64-state table)) (input saved)
-      && (case crc64-table-entry table 256 of None -> True; other -> False)
-      && (case crc64-table-entry table 1267650600228229401496703205376 of None -> True; other -> False)
-      && (case crc64-state-load (crc64-table poly) (input saved) of Ok state -> eq-u64 (crc64-state-word state) 0; Err error -> False)
-  -- | Resume every requested split and preserve the retained prefix state and immutable table.
-  splits :: Crc64Table -> Bytes -> U64 -> List Nat -> Bool
-  splits table raw expected points = case points of
-    Nil -> True
-    Cons point rest -> if point <= bytes-len raw then
-      let prefix = crc64-state-update (crc64-state table) (part raw 0 point) in
-      let saved = crc64-state-save prefix in
-      case crc64-state-load table saved of
-        Err error -> False
-        Ok restored -> eq-u64 (crc64-state-word (crc64-state-update restored (part raw point (bytes-len raw - point)))) expected
-          && same saved (crc64-state-save prefix) && splits table raw expected rest
-      else False
-  -- | Compare prepared and polynomial checksums, digest bytes, checkpoint bytes and all requested splits.
-  valid-case :: U64 -> Crc64Table -> Nat -> Bool -> U64 -> String -> String -> Nat -> String -> String -> String -> List Nat -> Bool
-  valid-case poly table n fill expected digest saved mid checkpoint appended appended-save points =
-    let raw = data-bytes n fill in let start = crc64-state table in let state = crc64-state-update start raw in
-    eq-u64 (crc64-sum poly raw) expected && eq-u64 (crc64-table-sum table raw) expected
-      && eq-u64 (crc64-state-word state) expected && crc64-size == 8
-      && crc64-state-size state == 8 && crc64-state-block-size state == 1
-      && eq-u64 (crc64-state-word (crc64-state-reset state)) 0
-      && same (crc64-state-sum state) (input digest) && same (crc64-state-save state) (input saved)
-      && same (crc64-state-save (crc64-state-update start (part raw 0 mid))) (input checkpoint)
-      && same (crc64-state-append (input "aabbcc") state) (input appended)
-      && same (crc64-state-append-save (input "aabbcc") state) (input appended-save)
-      && splits table raw expected points
-  -- | Restore arbitrary accepted checksum bits and compare both update paths on full-byte input.
-  arbitrary-case :: U64 -> Crc64Table -> Nat -> U64 -> String -> U64 -> Bool
-  arbitrary-case poly table n seed saved expected = let raw = data-bytes n False in
-    eq-u64 (crc64-update poly seed raw) expected && eq-u64 (crc64-table-update table seed raw) expected
-      && (case crc64-state-load table (input saved) of
-        Err error -> False
-        Ok state -> eq-u64 (crc64-state-word (crc64-state-update state raw)) expected)
-  -- | Compare checkpoint classification and the complete expected/actual error payloads.
-  load-case :: Crc64Table -> String -> Nat -> Bool
-  load-case table text kind = let b = input text in case crc64-state-load table b of
-    Ok state -> kind == 0 && same (crc64-state-save state) b
-    Err InvalidCrc64StateIdentifier -> kind == 1
-    Err (InvalidCrc64StateSize expected actual) -> kind == 2 && expected == 20 && actual == bytes-len b
-    Err (Crc64StateTableMismatch expected actual) -> kind == 3 && ne-u64 expected actual
-      && (case binary-read-u64 BigEndian b 4 of Ok word -> eq-u64 word actual; Err error -> False)
-      && (case binary-read-u64 BigEndian (crc64-state-save (crc64-state table)) 4 of Ok word -> eq-u64 word expected; Err error -> False)
-  -- | Mutations of borrowed inputs, returned digests and checkpoint bytes cannot change retained states.
-  aliases :: Bool
-  aliases = let table = crc64-table crc64-ecma in let start = crc64-state table in
-    let raw = string-to-bytes "hello" in let state = crc64-state-update start raw in
-    let first = crc64-state-update state (string-to-bytes "a") in
-    let last = crc64-state-update state (string-to-bytes "b") in
-    let saved = crc64-state-save state in let observed = crc64-state-sum state in
-    let prefix = input "aabbcc" in let appended = crc64-state-append prefix state in
-    let changed-prefix = if 0 < bytes-len prefix then bytes-set prefix 0 0 else () in
-    let changed-input = if 0 < bytes-len raw then bytes-set raw 0 0 else () in
-    let changed-sum = if 0 < bytes-len observed then bytes-set observed 0 0 else () in
+import text/crc64
+import text/binary
+import text/hex
+import effect/crc64
+import effect/stream
+-- | Build deterministic input independently of checksum calculations.
+data-bytes: Nat -> Bool -> Bytes
+data-bytes n fill =
+  if n <= 65536 then
+    let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
+    let b = bytes-new size in let done = fill-bytes b fill 0 in b
+  else bytes-new 0
+-- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
+-- Fixture lengths fit U32; the LLVM identity preserves their exact runtime values.
+prim runtime-size: U32 -> U32
+  llvm {
+    %value = or i32 %0, 0
+    ret i32 %value
+  }
+-- | Fill either all-ones bytes or a full-byte permutation with an exact bounded loop.
+fill-bytes: Bytes -> Bool -> Nat -> Unit
+fill-bytes b fill i = if i < bytes-len b then
+  let written = bytes-set b i (if fill then 255 else nat-rem (i * 37 + 11) 256) in fill-bytes b fill (i + 1)
+  else ()
+-- | Parse independently recorded network-order bytes.
+input: String -> Bytes
+input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
+-- | Compare every byte, including the full scalar state payload.
+same: Bytes -> Bytes -> Bool
+same a b = eq-i64 (bytes-compare a b) 0
+-- | Conjoin bounded runtime fixture batches.
+all: List Bool -> Bool
+all values = case values of Nil -> True; Cons first rest -> first && all rest
+-- | Copy an exactly checked source interval for independent update calls.
+part: Bytes -> Nat -> Nat -> Bytes
+part b start n = if start + n <= bytes-len b then
+  let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
+  else bytes-new 0
+-- | Start stream fixtures with the reflected ECMA polynomial and zero checksum.
+initial: Crc64State
+initial = crc64-state (crc64-table crc64-ecma)
+-- | Rebuild both ephemeral owners on every optimized call and release them before the next iteration.
+lifetime: Nat -> U64 -> Bool
+lifetime count expected = if count == 0 then True else
+  eq-u64 (crc64-table-sum (crc64-table crc64-ecma) (data-bytes 65536 False)) expected && lifetime (count - 1) expected
+-- | Compare complete base-table views while observing every optional indexed entry.
+table-words: Crc64Table -> Nat -> List U64 -> List U64 -> Bool
+table-words table index expected actual = case expected of
+  Nil -> case actual of Nil -> index == 256; other -> False
+  Cons word rest -> case actual of
+    Nil -> False
+    Cons observed tail -> eq-u64 word observed && (case crc64-table-entry table index of
+      Some indexed -> eq-u64 word indexed && table-words table (index + 1) rest tail
+      None -> False)
+-- | Check every table entry and fingerprint, plus indices too large for a machine word.
+table-case: U64 -> List U64 -> String -> Bool
+table-case poly expected saved = let table = crc64-table poly in
+  table-words table 0 expected (crc64-table-entries table)
+    && same (crc64-state-save (crc64-state table)) (input saved)
+    && (case crc64-table-entry table 256 of None -> True; other -> False)
+    && (case crc64-table-entry table 1267650600228229401496703205376 of None -> True; other -> False)
+    && (case crc64-state-load (crc64-table poly) (input saved) of Ok state -> eq-u64 (crc64-state-word state) 0; Err error -> False)
+-- | Resume every requested split and preserve the retained prefix state and immutable table.
+splits: Crc64Table -> Bytes -> U64 -> List Nat -> Bool
+splits table raw expected points = case points of
+  Nil -> True
+  Cons point rest -> if point <= bytes-len raw then
+    let prefix = crc64-state-update (crc64-state table) (part raw 0 point) in
+    let saved = crc64-state-save prefix in
     case crc64-state-load table saved of
       Err error -> False
-      Ok loaded -> let changed-save = if 12 < bytes-len saved then bytes-set saved 12 0 else () in
-        eq-u64 (crc64-state-word loaded) (crc64-state-word state)
-          && eq-u64 (crc64-state-word state) (crc64-table-sum (crc64-table crc64-ecma) (string-to-bytes "hello"))
-          && eq-u64 (crc64-state-word first) (crc64-table-sum table (string-to-bytes "helloa"))
-          && eq-u64 (crc64-state-word last) (crc64-table-sum table (string-to-bytes "hellob"))
-          && same appended (crc64-state-append (input "aabbcc") state)
-          && eq-u64 (crc64-state-word start) 0
-          && eq-u64 (crc64-state-word (crc64-state-update (crc64-state-reset state) (string-to-bytes "hello"))) (crc64-state-word state)
-  -- | Explicit writes and generic writer adaptation preserve complete counts and earlier states.
-  stream-cases :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  stream-cases unit = let start = initial in case crc64-write start (string-to-bytes "hello") of
-    (n, next) -> n == 5 && eq-u64 (crc64-state-word next) (crc64-sum crc64-ecma (string-to-bytes "hello"))
-      && eq-u64 (crc64-state-word start) 0
-      && (case stream-copy 3 (reader-from-string "abcdefg") (crc64-hashing-writer next) of (Ok count, (source, sink)) -> count == 7; other -> False)
-      && (case crc64-copy 3 (reader-from-string "abcdefg") start of (Ok count, (source, state)) -> count == 7 && eq-u64 (crc64-state-word state) (crc64-sum crc64-ecma (string-to-bytes "abcdefg")); other -> False)
-      && (case crc64-copy 3 (reader-from-string "") next of (Ok count, (source, state)) -> count == 0 && eq-u64 (crc64-state-word state) (crc64-state-word next); other -> False)
-  -- | Emit one successful prefix and an error carrying an independently readable source continuation.
-  failing :: forall r. using (io :: Io r) => ByteReader r
-  failing = stream-reader (\n -> (Ok (string-to-bytes "ab"), stream-reader (\m -> (Err (StreamShortWrite 7 3), reader-from-string "z"))))
-  -- | Failed copying retains the checksum of earlier successful bytes and the source returned with the error.
-  failed-copy :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  failed-copy unit = case crc64-copy 2 failing initial of
-    (Err (StreamShortWrite required accepted), (source, state)) -> required == 7 && accepted == 3 && eq-u64 (crc64-state-word state) (crc64-sum crc64-ecma (string-to-bytes "ab"))
-      && (case stream-read source 1 of (Ok b, next) -> same b (string-to-bytes "z"); other -> False)
+      Ok restored -> eq-u64 (crc64-state-word (crc64-state-update restored (part raw point (bytes-len raw - point)))) expected
+        && same saved (crc64-state-save prefix) && splits table raw expected rest
+    else False
+-- | Compare prepared and polynomial checksums, digest bytes, checkpoint bytes and all requested splits.
+valid-case: U64 -> Crc64Table -> Nat -> Bool -> U64 -> String -> String -> Nat -> String -> String -> String -> List Nat -> Bool
+valid-case poly table n fill expected digest saved mid checkpoint appended appended-save points =
+  let raw = data-bytes n fill in let start = crc64-state table in let state = crc64-state-update start raw in
+  eq-u64 (crc64-sum poly raw) expected && eq-u64 (crc64-table-sum table raw) expected
+    && eq-u64 (crc64-state-word state) expected && crc64-size == 8
+    && crc64-state-size state == 8 && crc64-state-block-size state == 1
+    && eq-u64 (crc64-state-word (crc64-state-reset state)) 0
+    && same (crc64-state-sum state) (input digest) && same (crc64-state-save state) (input saved)
+    && same (crc64-state-save (crc64-state-update start (part raw 0 mid))) (input checkpoint)
+    && same (crc64-state-append (input "aabbcc") state) (input appended)
+    && same (crc64-state-append-save (input "aabbcc") state) (input appended-save)
+    && splits table raw expected points
+-- | Restore arbitrary accepted checksum bits and compare both update paths on full-byte input.
+arbitrary-case: U64 -> Crc64Table -> Nat -> U64 -> String -> U64 -> Bool
+arbitrary-case poly table n seed saved expected = let raw = data-bytes n False in
+  eq-u64 (crc64-update poly seed raw) expected && eq-u64 (crc64-table-update table seed raw) expected
+    && (case crc64-state-load table (input saved) of
+      Err error -> False
+      Ok state -> eq-u64 (crc64-state-word (crc64-state-update state raw)) expected)
+-- | Compare checkpoint classification and the complete expected/actual error payloads.
+load-case: Crc64Table -> String -> Nat -> Bool
+load-case table text kind = let b = input text in case crc64-state-load table b of
+  Ok state -> kind == 0 && same (crc64-state-save state) b
+  Err InvalidCrc64StateIdentifier -> kind == 1
+  Err (InvalidCrc64StateSize expected actual) -> kind == 2 && expected == 20 && actual == bytes-len b
+  Err (Crc64StateTableMismatch expected actual) -> kind == 3 && ne-u64 expected actual
+    && (case binary-read-u64 BigEndian b 4 of Ok word -> eq-u64 word actual; Err error -> False)
+    && (case binary-read-u64 BigEndian (crc64-state-save (crc64-state table)) 4 of Ok word -> eq-u64 word expected; Err error -> False)
+-- | Mutations of borrowed inputs, returned digests and checkpoint bytes cannot change retained states.
+aliases: Bool
+aliases = let table = crc64-table crc64-ecma in let start = crc64-state table in
+  let raw = string-to-bytes "hello" in let state = crc64-state-update start raw in
+  let first = crc64-state-update state (string-to-bytes "a") in
+  let last = crc64-state-update state (string-to-bytes "b") in
+  let saved = crc64-state-save state in let observed = crc64-state-sum state in
+  let prefix = input "aabbcc" in let appended = crc64-state-append prefix state in
+  let changed-prefix = if 0 < bytes-len prefix then bytes-set prefix 0 0 else () in
+  let changed-input = if 0 < bytes-len raw then bytes-set raw 0 0 else () in
+  let changed-sum = if 0 < bytes-len observed then bytes-set observed 0 0 else () in
+  case crc64-state-load table saved of
+    Err error -> False
+    Ok loaded -> let changed-save = if 12 < bytes-len saved then bytes-set saved 12 0 else () in
+      eq-u64 (crc64-state-word loaded) (crc64-state-word state)
+        && eq-u64 (crc64-state-word state) (crc64-table-sum (crc64-table crc64-ecma) (string-to-bytes "hello"))
+        && eq-u64 (crc64-state-word first) (crc64-table-sum table (string-to-bytes "helloa"))
+        && eq-u64 (crc64-state-word last) (crc64-table-sum table (string-to-bytes "hellob"))
+        && same appended (crc64-state-append (input "aabbcc") state)
+        && eq-u64 (crc64-state-word start) 0
+        && eq-u64 (crc64-state-word (crc64-state-update (crc64-state-reset state) (string-to-bytes "hello"))) (crc64-state-word state)
+-- | Explicit writes and generic writer adaptation preserve complete counts and earlier states.
+stream-cases: forall r. [IO r] Bool
+stream-cases = let start = initial in case crc64-write start (string-to-bytes "hello") of
+  (n, next) -> n == 5 && eq-u64 (crc64-state-word next) (crc64-sum crc64-ecma (string-to-bytes "hello"))
+    && eq-u64 (crc64-state-word start) 0
+    && (case stream-copy 3 (reader-from-string "abcdefg") (crc64-hashing-writer next) of (Ok count, (source, sink)) -> count == 7; other -> False)
+    && (case crc64-copy 3 (reader-from-string "abcdefg") start of (Ok count, (source, state)) -> count == 7 && eq-u64 (crc64-state-word state) (crc64-sum crc64-ecma (string-to-bytes "abcdefg")); other -> False)
+    && (case crc64-copy 3 (reader-from-string "") next of (Ok count, (source, state)) -> count == 0 && eq-u64 (crc64-state-word state) (crc64-state-word next); other -> False)
+-- | Emit one successful prefix and an error carrying an independently readable source continuation.
+failing: forall r. ByteReader r
+failing = stream-reader (\n -> (Ok (string-to-bytes "ab"), stream-reader (\m -> (Err (StreamShortWrite 7 3), reader-from-string "z"))))
+-- | Failed copying retains the checksum of earlier successful bytes and the source returned with the error.
+failed-copy: forall r. [IO r] Bool
+failed-copy = case crc64-copy 2 failing initial of
+  (Err (StreamShortWrite required accepted), (source, state)) -> required == 7 && accepted == 3 && eq-u64 (crc64-state-word state) (crc64-sum crc64-ecma (string-to-bytes "ab"))
+    && (case stream-read source 1 of (Ok b, next) -> same b (string-to-bytes "z"); other -> False)
+  other -> False
+-- | Invalid source counts never enter the checksum; their advanced source remains observable.
+invalid-copy: forall r. [IO r] Bool
+invalid-copy = let source = stream-reader (\n -> (Ok (string-to-bytes "bad"), reader-from-string "x")) in
+  case crc64-copy 1 source initial of
+    (Err (StreamInvalidCount requested actual), (next, state)) -> requested == 1 && actual == 3 && eq-u64 (crc64-state-word state) 0
+      && (case stream-read next 1 of (Ok b, after) -> same b (string-to-bytes "x"); other -> False)
     other -> False
-  -- | Invalid source counts never enter the checksum; their advanced source remains observable.
-  invalid-copy :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  invalid-copy unit = let source = stream-reader (\n -> (Ok (string-to-bytes "bad"), reader-from-string "x")) in
-    case crc64-copy 1 source initial of
-      (Err (StreamInvalidCount requested actual), (next, state)) -> requested == 1 && actual == 3 && eq-u64 (crc64-state-word state) 0
-        && (case stream-read next 1 of (Ok b, after) -> same b (string-to-bytes "x"); other -> False)
-      other -> False
-  -- | A zero chunk rejects before consuming input and preserves the supplied checksum state.
-  zero-copy :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  zero-copy unit = case crc64-copy 0 (reader-from-string "a") initial of
-    (Err StreamInvalidChunkSize, (source, state)) -> eq-u64 (crc64-state-word state) 0
-      && (case stream-read source 1 of (Ok b, next) -> same b (string-to-bytes "a"); other -> False)
-    other -> False
+-- | A zero chunk rejects before consuming input and preserves the supplied checksum state.
+zero-copy: forall r. [IO r] Bool
+zero-copy = case crc64-copy 0 (reader-from-string "a") initial of
+  (Err StreamInvalidChunkSize, (source, state)) -> eq-u64 (crc64-state-word state) 0
+    && (case stream-read source 1 of (Ok b, next) -> same b (string-to-bytes "a"); other -> False)
+  other -> False
 "#;

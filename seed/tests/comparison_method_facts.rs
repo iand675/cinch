@@ -41,7 +41,7 @@ fn check_with_family(mut family: cinch::driver::PreludeSources, module: &str, or
 
 const NAT: &str = include_str!("../prelude/data/nat.cinch");
 const LESS: &str = "(<) x y = lt-i64 (nat-cmp x y) 0";
-const NAT_CLIENT: &str = "module Main where\n  keep :: (n :: Nat) -> refined (out == n) Nat\n  keep n = if n < 0 then 0 else n\n  main :: Int\n  main = if unrefine (keep 4) == 4 then 0 else 42\n";
+const NAT_CLIENT: &str = "keep: (n: Nat) -> { out: Nat | out == n }\nkeep n = if n < 0 then 0 else n\nmain: Int\nmain = if unrefine (keep 4) == 4 then 0 else 42\n";
 
 fn reject(result: cinch::Result<Program>) {
     let error = result.expect_err("an arbitrary method must not fabricate a numeric branch fact").to_string();
@@ -69,7 +69,7 @@ fn changing_the_selected_nat_order_cannot_prove_a_false_result() {
 fn int_equality_requires_its_selected_body_too() {
     let original = include_str!("../prelude/data/int.cinch");
     let equality = "(==) x y = eq-i64 (int-cmp x y) 0";
-    let source = "module Main where\n  keep :: (n :: Int) -> refined (out == n) Int\n  keep n = if n == 0 then 0 else n\n  main :: Int\n  main = 0\n";
+    let source = "keep: (n: Int) -> { out: Int | out == n }\nkeep n = if n == 0 then 0 else n\nmain: Int\nmain = 0\n";
     check_with_method("Data.Int", original, equality, equality, source).unwrap();
     reject(check_with_method("Data.Int", original, equality, "(==) x y = True", source));
 }
@@ -78,7 +78,7 @@ fn int_equality_requires_its_selected_body_too() {
 fn machine_comparisons_retain_their_exact_carrier() {
     let original = include_str!("../prelude/data/machine.cinch");
     let less = "(<) x y = lt-u8 x y";
-    let source = "module Main where\n  keep :: (n :: U8) -> refined (out == n) U8\n  keep n = if n < 0 then 0 else n\n  main :: Int\n  main = 0\n";
+    let source = "keep: (n: U8) -> { out: U8 | out == n }\nkeep n = if n < 0 then 0 else n\nmain: Int\nmain = 0\n";
     check_with_method("Data.Machine", original, less, less, source).unwrap();
     reject(check_with_method("Data.Machine", original, less, "(<) x y = True", source));
 }
@@ -89,7 +89,7 @@ fn checked_aliases_lets_and_operand_orientation_preserve_real_semantics() {
         "(<) x y = let c = nat-cmp x y in lt-i64 c 0",
         "(<) x y = gt-i64 0 (nat-cmp x y)",
         "(<) x y = not (ge-i64 (nat-cmp x y) 0)",
-        "(<) x y = helper x y\n\n  helper :: Nat -> Nat -> Bool\n  helper a b = let c = nat-cmp a b in lt-i64 c 0",
+        "(<) x y = helper x y\n\n  helper: Nat -> Nat -> Bool\n  helper a b = let c = nat-cmp a b in lt-i64 c 0",
     ] {
         check_with_method("Data.Nat", NAT, LESS, body, NAT_CLIENT).unwrap_or_else(|e| panic!("{body}: {e}"));
     }
@@ -98,18 +98,18 @@ fn checked_aliases_lets_and_operand_orientation_preserve_real_semantics() {
 
 #[test]
 fn a_lexical_numeric_dictionary_is_not_an_arithmetic_axiom() {
-    let source = NAT_CLIENT.replace("keep ::", "keep :: using (order :: Ord Nat) =>");
+    let source = NAT_CLIENT.replace("keep:", "keep: (order: Ord Nat) =>");
     reject(check_with_method("Data.Nat", NAT, LESS, LESS, &source));
 }
 
 #[test]
 fn a_recursive_comparison_cannot_manufacture_a_fact() {
-    reject(check_with_method("Data.Nat", NAT, LESS, "(<) x y = helper x y\n\n  helper :: Nat -> Nat -> Bool\n  helper a b = helper a b", NAT_CLIENT));
+    reject(check_with_method("Data.Nat", NAT, LESS, "(<) x y = helper x y\n\n  helper: Nat -> Nat -> Bool\n  helper a b = helper a b", NAT_CLIENT));
 }
 
 #[test]
 fn ordinary_lexical_dispatch_requires_no_numeric_certificate() {
-    let source = "module Main where\n  plain :: using (order :: Ord Nat) => Nat -> Bool\n  plain n = if n < 0 then True else False\n  main :: Int\n  main = if plain 4 then 42 else 0\n";
+    let source = "plain: (order: Ord Nat) => Nat -> Bool\nplain n = if n < 0 then True else False\nmain: Int\nmain = if plain 4 then 42 else 0\n";
     assert_eq!(run(check_with_method("Data.Nat", NAT, LESS, LESS, source).unwrap()), 0);
 }
 
@@ -117,7 +117,7 @@ fn ordinary_lexical_dispatch_requires_no_numeric_certificate() {
 fn an_arbitrary_selected_method_can_still_drive_an_ordinary_runtime_branch() {
     let original = include_str!("../prelude/data/char.cinch");
     let less = "(<) x y = lt-char x y";
-    let source = "module Main where\n  main :: Int\n  main = if 'x' < 'a' then 0 else 42\n";
+    let source = "main: Int\nmain = if 'x' < 'a' then 0 else 42\n";
     assert_eq!(run(check_with_method("Data.Char", original, less, less, source).unwrap()), 42);
     assert_eq!(run(check_with_method("Data.Char", original, less, "(<) x y = True", source).unwrap()), 0);
 }
@@ -129,7 +129,7 @@ fn a_cited_forward_comparison_is_verified_after_its_body_arrives() {
     // A different actual later comparison must not retain the earlier
     // proposed equality equation, even if later ordinary branches typecheck.
     let equality = "(==) x y = eq-i64 (nat-cmp x y) 0";
-    let result = check_with_method("Data.Nat", NAT, equality, "(==) x y = ge-i64 (nat-cmp x y) 0", "module Main where\n  main :: Int\n  main = 0\n");
+    let result = check_with_method("Data.Nat", NAT, equality, "(==) x y = ge-i64 (nat-cmp x y) 0", "main: Int\nmain = 0\n");
     let error = result.expect_err("a forward declaration cannot be a final numeric axiom").to_string();
     assert!(error.contains("actual selected implementation") && error.contains("Data.Nat.Eq_Nat"), "{error}");
 }
@@ -139,7 +139,7 @@ const ALTERED_ADD: &str = "(+) x y = if lt-i64 (nat-cmp x 100) 0 then nat-add x 
 
 #[test]
 fn runtime_arithmetic_operands_require_the_actual_selected_equation() {
-    let source = "module Main where\n  keep :: (n :: Nat) -> refined (out == n) Nat\n  keep n = if n + 1 == n then 0 else n\n  main :: Int\n  main = if unrefine (keep 100) == 100 then 0 else 42\n";
+    let source = "keep: (n: Nat) -> { out: Nat | out == n }\nkeep n = if n + 1 == n then 0 else n\nmain: Int\nmain = if unrefine (keep 100) == 100 then 0 else 42\n";
     assert_eq!(run(check_isolated("Data.Nat", NAT, ADD, ADD, source).unwrap()), 0);
     reject(check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, source));
 }
@@ -147,7 +147,7 @@ fn runtime_arithmetic_operands_require_the_actual_selected_equation() {
 #[test]
 fn annotated_and_nested_runtime_arithmetic_keep_selected_method_authority() {
     for expression in ["((n + 1) :: Nat)", "(n + 1) + 0", "n + (0 + 1)"] {
-        let source = format!("module Main where\n  keep :: (n :: Nat) -> refined (out == n) Nat\n  keep n = if {expression} == n then 0 else n\n  main :: Int\n  main = 0\n");
+        let source = format!("keep: (n: Nat) -> {{ out: Nat | out == n }}\nkeep n = if {expression} == n then 0 else n\nmain: Int\nmain = 0\n");
         check_isolated("Data.Nat", NAT, ADD, ADD, &source).unwrap();
         reject(check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, &source));
     }
@@ -155,7 +155,7 @@ fn annotated_and_nested_runtime_arithmetic_keep_selected_method_authority() {
 
 #[test]
 fn dependent_runtime_arguments_do_not_inherit_mathematical_operator_spelling() {
-    let source = "module Main where\n  data At (n :: Nat) where\n    At :: At n\n  take :: (n :: Nat) -> At n -> Nat\n  take n _ = n\n  main :: Int\n  main = if take (100 + 1) (At :: At 101) == 101 then 0 else 42\n";
+    let source = "data At (n: Nat)\n  | At: At n\ntake: (n: Nat) -> At n -> Nat\ntake n _ = n\nmain: Int\nmain = if take (100 + 1) (At: At 101) == 101 then 0 else 42\n";
     assert_eq!(run(check_isolated("Data.Nat", NAT, ADD, ADD, source).unwrap()), 0);
     let error = check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, source).expect_err("a dependent argument needs the actual runtime value").to_string();
     assert!(error.contains("dependent") || error.contains("index"), "{error}");
@@ -163,26 +163,26 @@ fn dependent_runtime_arguments_do_not_inherit_mathematical_operator_spelling() {
 
 #[test]
 fn arbitrary_runtime_addition_still_runs_when_no_mathematical_fact_is_claimed() {
-    let source = "module Main where\n  main :: Int\n  main = if (100 :: Nat) + 1 == 100 then 0 else 42\n";
+    let source = "main: Int\nmain = if (100: Nat) + 1 == 100 then 0 else 42\n";
     assert_eq!(run(check_isolated("Data.Nat", NAT, ADD, ADD, source).unwrap()), 42);
     assert_eq!(run(check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, source).unwrap()), 0);
 }
 
 #[test]
 fn lexical_arithmetic_dictionaries_cannot_supply_numeric_equations() {
-    let source = "module Main where\n  keep :: using (addition :: Add Nat) => (n :: Nat) -> refined (out == n) Nat\n  keep n = if n + 1 == n then 0 else n\n  main :: Int\n  main = 0\n";
+    let source = "keep: (addition: Add Nat) => (n: Nat) -> { out: Nat | out == n }\nkeep n = if n + 1 == n then 0 else n\nmain: Int\nmain = 0\n";
     reject(check_isolated("Data.Nat", NAT, ADD, ADD, source));
 }
 
 #[test]
 fn mathematical_type_operators_keep_their_independent_meaning() {
-    let source = "module Main where\n  data At (n :: Nat) where\n    At :: At n\n  same :: At (100 + 1) -> At 101\n  same x = x\n  main :: Int\n  main = case same At of\n    At -> 0\n";
+    let source = "data At (n: Nat)\n  | At: At n\nsame: At (100 + 1) -> At 101\nsame x = x\nmain: Int\nmain = case same At of\n  At -> 0\n";
     assert_eq!(run(check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, source).unwrap()), 0);
 }
 
 #[test]
 fn named_helpers_do_not_unfold_runtime_operators_as_mathematical_axioms() {
-    let source = "module Main where\n  bump :: Nat -> Nat\n  bump n = n + 1\n  proof equation :: Eq (bump 100) 101\n  proof equation = refl\n  main :: Int\n  main = 0\n";
+    let source = "bump: Nat -> Nat\nbump n = n + 1\nproof equation: Eq (bump 100) 101\nequation = refl\nmain: Int\nmain = 0\n";
     check_isolated("Data.Nat", NAT, ADD, ADD, source).unwrap();
     let error = check_isolated("Data.Nat", NAT, ADD, ALTERED_ADD, source).expect_err("an altered runtime helper must not prove its old mathematical equation").to_string();
     assert!(error.contains("index mismatch") && error.contains("refl"), "{error}");
@@ -193,7 +193,7 @@ fn contextual_integer_literals_retain_the_actual_runtime_carrier() {
     let original = include_str!("../prelude/data/int.cinch");
     let addition = "(+) x y = int-add x y";
     let changed = "(+) x y = if lt-i64 (int-cmp x 100) 0 then int-add x y else x";
-    let source = "module Main where\n  keep :: (n :: Int) -> refined (out == n) Int\n  keep n = if 100 + 1 == n then 101 else n\n  main :: Int\n  main = if unrefine (keep 100) == 100 then 0 else 42\n";
+    let source = "keep: (n: Int) -> { out: Int | out == n }\nkeep n = if 100 + 1 == n then 101 else n\nmain: Int\nmain = if unrefine (keep 100) == 100 then 0 else 42\n";
     assert_eq!(run(check_isolated("Data.Int", original, addition, addition, source).unwrap()), 0);
     reject(check_isolated("Data.Int", original, addition, changed, source));
 }

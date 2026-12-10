@@ -14,14 +14,14 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     if let Err(e) = check_sources(&src, "<proof-lean-verus-test>") {
         panic!("expected acceptance:\n{e}");
     }
 }
 
 fn refuses(body: &str, needle: &str) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     let err = match check_sources(&src, "<proof-lean-verus-test>") {
         Ok(_) => panic!("expected rejection containing {needle:?}"),
         Err(e) => e.to_string(),
@@ -93,54 +93,54 @@ fn ring_positivity_nlinarith_and_norm_num() {
 fn open_props_quantifiers_implication_iff_and_tactics() {
     checks(r#"
   -- User-defined `prop` predicates in pure ASCII.
-  prop IsEven (n :: Nat) = exists (k :: Nat). n == 2 * k
-  prop Dvd (a :: Nat) (b :: Nat) = exists (k :: Nat). b == a * k
+  prop IsEven (n: Nat) = exists (k: Nat). n == 2 * k
+  prop Dvd (a: Nat) (b: Nat) = exists (k: Nat). b == a * k
 
   -- `intro`, `unfold`, `use`, `ring`: 6 is even.
-  proof six-even :: IsEven 6
-  proof six-even = by { unfold IsEven; use 3; norm_num }
+  proof six-even: IsEven 6
+  six-even = by { unfold IsEven; use 3; norm_num }
 
   -- If `n` is even, `n + 2` is even!
-  proof even-add-two :: (n :: Nat) -> IsEven n ==> IsEven (n + 2)
-  proof even-add-two n = by { intro h; unfold IsEven; cases h; use (k + 1); omega }
+  proof even-add-two: (n: Nat) -> IsEven n ==> IsEven (n + 2)
+  even-add-two n = by { intro h; unfold IsEven; cases h; use (k + 1); omega }
 
   -- Transitivity of implication via `intros`, `apply`, `exact`.
-  proof imp-chain :: (x :: Nat) -> (x > 5 ==> x > 3) && (x > 3 ==> x > 0) ==> (x > 5 ==> x > 0)
-  proof imp-chain x = by { intros; omega }
+  proof imp-chain: (x: Nat) -> (x > 5 ==> x > 3) && (x > 3 ==> x > 0) ==> (x > 5 ==> x > 0)
+  imp-chain x = by { intros; omega }
 
   -- `Iff` (`<->`) via `constructor`, `intro`, `omega`.
-  proof iff-shift :: (a :: Int) -> (b :: Int) -> (a + 1 <= b + 1) <-> (a <= b)
-  proof iff-shift a b = by { constructor; intro; omega; intro; omega }
+  proof iff-shift: (a: Int) -> (b: Int) -> (a + 1 <= b + 1) <-> (a <= b)
+  iff-shift a b = by { constructor; intro; omega; intro; omega }
 
   -- Dependent universal proof and nested `forall` with `intro`.
-  proof forall-sq-top :: (x :: Int) -> x * x >= 0
-  proof forall-sq-top x = by positivity
+  proof forall-sq-top: (x: Int) -> x * x >= 0
+  forall-sq-top x = by positivity
 
-  proof forall-sq-nested :: (1 == 1) ==> forall (x :: Int). x * x >= 0
-  proof forall-sq-nested = by { intro h; intro x; positivity }
+  proof forall-sq-nested: (1 == 1) ==> forall (x: Int). x * x >= 0
+  forall-sq-nested = by { intro h; intro x; positivity }
 
   -- `left` and `right` for disjunctions.
-  proof or-intro-l :: (n :: Nat) -> (n == n) || (n + 1 == 0)
-  proof or-intro-l n = by { left; refl }
+  proof or-intro-l: (n: Nat) -> (n == n) || (n + 1 == 0)
+  or-intro-l n = by { left; refl }
 
-  proof or-intro-r :: (n :: Nat) -> (1 == 2) || (n <= n + 1)
-  proof or-intro-r n = by { right; omega }
+  proof or-intro-r: (n: Nat) -> (1 == 2) || (n <= n + 1)
+  or-intro-r n = by { right; omega }
 
   -- `cases` on disjunction + `omega`.
-  proof or-elim :: (x :: Int) -> (h :: (x == 2) || (x == 5)) -> x >= 2
-  proof or-elim x h = by { cases h; omega; omega }
+  proof or-elim: (x: Int) -> (h: (x == 2) || (x == 5)) -> x >= 2
+  or-elim x h = by { cases h; omega; omega }
 
   -- `by_contra` + `contradiction`.
-  proof contra-test :: (x :: Nat) -> (h1 :: x < 3) -> (h2 :: x >= 3) -> x == 99
-  proof contra-test x h1 h2 = by contradiction
+  proof contra-test: (x: Nat) -> (h1: x < 3) -> (h2: x >= 3) -> x == 99
+  contra-test x h1 h2 = by contradiction
 
   -- Inductive `Prop` family (`data ... :: Prop`).
-  data EvenInd (n :: Nat) :: Prop where
-    EvenZ :: EvenInd 0
-    EvenS :: (k :: Nat) -> EvenInd k -> EvenInd (k + 2)
+  data EvenInd (n: Nat): Prop
+    | EvenZ: EvenInd 0
+    | EvenS: (k: Nat) -> EvenInd k -> EvenInd (k + 2)
 
-  proof four-even-ind :: EvenInd 4
-  proof four-even-ind = EvenS 2 (EvenS 0 EvenZ)
+  proof four-even-ind: EvenInd 4
+  four-even-ind = EvenS 2 (EvenS 0 EvenZ)
 "#);
 
     // Negative: `use (-1)` for `exists (k :: Nat)` must be rejected!
@@ -157,27 +157,27 @@ fn open_props_quantifiers_implication_iff_and_tactics() {
 fn calc_blocks_assert_by_and_have_by() {
     checks(r#"
   -- Structured `calc` block proving AM-GM in 2 readable steps!
-  proof am-gm-calc :: (a :: Int) -> (b :: Int) -> 2 * a * b <= a * a + b * b
-  proof am-gm-calc a b = calc {
+  proof am-gm-calc: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-calc a b = calc {
     2 * a * b <= 2 * a * b + (a - b) * (a - b) by positivity;
     _         == a * a + b * b                 by ring
   }
 
   -- `calc` chain over inequalities and equalities.
-  proof chain-calc :: (x :: Nat) -> (y :: Nat) -> (h :: x <= y) -> x + 1 <= y + 3
-  proof chain-calc x y h = calc {
+  proof chain-calc: (x: Nat) -> (y: Nat) -> (h: x <= y) -> x + 1 <= y + 3
+  chain-calc x y h = calc {
     x + 1 <= y + 1 by omega;
     _     <= y + 3 by omega
   }
 
   -- Lean-style `have` local lemma inside a proof.
-  proof use-have :: (x :: Int) -> (y :: Int) -> (h :: x <= y) -> 2 * x + 1 <= 2 * y + 2
-  proof use-have x y h =
-    have step1 :: 2 * x <= 2 * y by omega;
+  proof use-have: (x: Int) -> (y: Int) -> (h: x <= y) -> 2 * x + 1 <= 2 * y + 2
+  use-have x y h =
+    have step1: 2 * x <= 2 * y by omega;
     by omega
 
   -- Verus-style inline erased `assert ... by ...;` inside executable code!
-  safe-bump :: (n :: Nat) -> (i :: Nat) -> (h :: i + 2 <= n) -> Fin n
+  safe-bump: (n: Nat) -> (i: Nat) -> (h: i + 2 <= n) -> Fin n
   safe-bump n i h =
     assert i + 1 < n by omega;
     Fin (i + 1) (by assumption)
@@ -198,7 +198,7 @@ fn calc_blocks_assert_by_and_have_by() {
     // Negative: a false `assert ... by` in executable code must be rejected!
     refuses(
         r#"
-  bad-assert :: Nat -> Nat
+  bad-assert: Nat -> Nat
   bad-assert n =
     assert n > 10 by omega;
     n
@@ -353,30 +353,30 @@ fn stdlib_and_crypto_verified_laws() {
     // newly exported stdlib proofs and `saturating-sub` return refinement.
     if common::external_frontend::configured().ok().flatten().is_none() {
         checks(r#"
-  import Data.Bool
-  import Data.Option
-  import Data.Result
-  import Data.Nat
-  import Data.Int
-  import Data.List
+  import data/bool
+  import data/option
+  import data/result
+  import data/nat
+  import data/int
+  import data/list
 
-  proof use-bool-laws :: (b :: Bool) -> not (not b) == b
-  proof use-bool-laws b = not-not b
+  proof use-bool-laws: (b: Bool) -> not (not b) == b
+  use-bool-laws b = not-not b
 
-  proof use-option-laws :: (x :: Int) -> from-option 0 (Some x) == x
-  proof use-option-laws x = from-option-some 0 x
+  proof use-option-laws: (x: Int) -> from-option 0 (Some x) == x
+  use-option-laws x = from-option-some 0 x
 
-  proof use-result-laws :: (x :: Int) -> from-result x (Err 1) == x
-  proof use-result-laws x = from-result-err x 1
+  proof use-result-laws: (x: Int) -> from-result x (Err 1) == x
+  use-result-laws x = from-result-err x 1
 
-  bounded-decrement :: (a :: Nat) -> (b :: Nat) -> refined (r <= a) Nat
+  bounded-decrement: (a: Nat) -> (b: Nat) -> { r: Nat | r <= a }
   bounded-decrement a b = saturating-sub-bounded a b
 
-  proof use-int-laws :: (x :: Int) -> 0 <= x^2
-  proof use-int-laws x = int-square-nonneg x
+  proof use-int-laws: (x: Int) -> 0 <= x^2
+  use-int-laws x = int-square-nonneg x
 
-  proof use-list-laws :: (xs :: List Int) -> append-list xs Nil == xs
-  proof use-list-laws xs = append-list-right-identity xs
+  proof use-list-laws: (xs: List Int) -> append-list xs Nil == xs
+  use-list-laws xs = append-list-right-identity xs
 "#);
     }
 
@@ -387,7 +387,7 @@ fn stdlib_and_crypto_verified_laws() {
         .join("prelude/crypto/constant-time.cinch");
     let ct_src = std::fs::read_to_string(&ct_path)
         .expect("read Crypto/ConstantTime.cinch")
-        .replacen("module Crypto.ConstantTime where", "module Crypto.ConstantTimeCheck where", 1);
+        .replacen("", "", 1);
     if let Err(e) = check_sources(&ct_src, "seed/prelude/crypto/constant-time.cinch") {
         panic!("Crypto.ConstantTime failed verification:\n{e}");
     }
@@ -395,14 +395,14 @@ fn stdlib_and_crypto_verified_laws() {
     // Negative mutation test: breaking the constant-time bitmask inversion guard
     // (`right & mask` instead of `right & bit-not mask`) MUST fail `by bv_decide`.
     refuses(r#"
-  import Algebra.Bits
-  import Data.Machine
+  import algebra/bits
+  import data/machine
 
-  broken-select :: U64 -> U64 -> U64 -> U64
+  broken-select: U64 -> U64 -> U64 -> U64
   broken-select mask l r = bit-or-u64 (bit-and-u64 l mask) (bit-and-u64 r mask)
 
-  proof broken-select-zero :: (l :: U64) -> (r :: U64) -> broken-select 0 l r == r
-  proof broken-select-zero l r = by bv_decide
+  proof broken-select-zero: (l: U64) -> (r: U64) -> broken-select 0 l r == r
+  broken-select-zero l r = by bv_decide
 "#, "");
 }
 
@@ -411,15 +411,15 @@ fn carrying_proofs_through_mutations() {
     // 1. Direct post-write equality, read-modify-write, disjoint region framing,
     //    erased `Prop` invariant in a `record`, and linear typestate.
     checks(r#"
-  data Fin (n :: Nat) where
-    Fin :: (i :: Nat) -> (i < n) -> Fin n
+  data Fin (n: Nat)
+    | Fin: (i: Nat) -> (i < n) -> Fin n
 
-  set-and-prove :: forall r. (m :: Mut r Nat) -> Fin 10
+  set-and-prove: forall r. (m: Mut r Nat) -> Fin 10
   set-and-prove m =
     let u = refSet m 3
     in Fin (copyOut m) (by omega)
 
-  inc-bounded :: forall r. (m :: Mut r Nat) -> Option (Fin 10)
+  inc-bounded: forall r. (m: Mut r Nat) -> Option (Fin 10)
   inc-bounded m =
     let old = copyOut m
     in if old < 9 then
@@ -427,29 +427,29 @@ fn carrying_proofs_through_mutations() {
       in Some (Fin (copyOut m) (by omega))
     else None
 
-  disjoint-frame :: forall r1 r2. (m1 :: Mut r1 Nat) -> (m2 :: Mut r2 Nat) -> Option (Fin 5)
+  disjoint-frame: forall r1 r2. (m1: Mut r1 Nat) -> (m2: Mut r2 Nat) -> Option (Fin 5)
   disjoint-frame m1 m2 =
     if copyOut m1 < 5 then
       let u = refSet m2 99
       in Some (Fin (copyOut m1) (by omega))
     else None
 
-  data BoundedSpan where
-    MkSpan :: (start :: Nat) -> (end :: Nat) -> (start <= end) -> BoundedSpan
+  data BoundedSpan
+    | MkSpan: (start: Nat) -> (end: Nat) -> (start <= end) -> BoundedSpan
 
-  mk-span :: (a :: Nat) -> (b :: Nat) -> (a <= b) -> BoundedSpan
+  mk-span: (a: Nat) -> (b: Nat) -> (a <= b) -> BoundedSpan
   mk-span a b p = MkSpan a b p
 
-  data TxOpen where
-    TxOpen :: TxOpen
+  data TxOpen
+    | TxOpen: TxOpen
 
-  data TxCommitted where
-    TxCommitted :: TxCommitted
+  data TxCommitted
+    | TxCommitted: TxCommitted
 
-  data Tx s where
-    MkTx :: Nat -> Tx s
+  data Tx s
+    | MkTx: Nat -> Tx s
 
-  commit-tx :: Tx TxOpen %1-> Tx TxCommitted
+  commit-tx: Tx TxOpen %1-> Tx TxCommitted
   commit-tx tx = case tx of
     MkTx id -> MkTx id
 "#);
@@ -457,10 +457,10 @@ fn carrying_proofs_through_mutations() {
     // 2. Negative soundness test: a second write to the same region invalidates
     //    the first write's post-condition (`copyOut m == 3` is overwritten by `99`).
     refuses(r#"
-  data Fin (n :: Nat) where
-    Fin :: (i :: Nat) -> (i < n) -> Fin n
+  data Fin (n: Nat)
+    | Fin: (i: Nat) -> (i < n) -> Fin n
 
-  stale-after-second-write :: forall r. (m :: Mut r Nat) -> Fin 10
+  stale-after-second-write: forall r. (m: Mut r Nat) -> Fin 10
   stale-after-second-write m =
     let u1 = refSet m 3
     in let u2 = refSet m 99
@@ -470,10 +470,10 @@ fn carrying_proofs_through_mutations() {
     // 3. Negative soundness test: self-referential `refSet m (copyOut m + 1)`
     //    must NEVER derive `copyOut m == copyOut m + 1` (which would prove anything).
     refuses(r#"
-  data Fin (n :: Nat) where
-    Fin :: (i :: Nat) -> (i < n) -> Fin n
+  data Fin (n: Nat)
+    | Fin: (i: Nat) -> (i < n) -> Fin n
 
-  no-self-contradiction :: forall r. (m :: Mut r Nat) -> Fin 0
+  no-self-contradiction: forall r. (m: Mut r Nat) -> Fin 0
   no-self-contradiction m =
     let u = refSet m (copyOut m + 1)
     in Fin 0 (by omega)
@@ -522,22 +522,22 @@ fn auto_simp_in_refinements_and_memoization() {
     // `#[simp]` lemma propagates automatically into normal refinement discharge,
     // and repeated identical tactic obligations hit the per-definition memo cache.
     checks(r#"
-  f :: Nat -> Nat
+  f: Nat -> Nat
   f n = n + 1
 
   #[simp]
-  proof f-pos :: (n :: Nat) -> f n > 0
-  proof f-pos n = by omega
+  proof f-pos: (n: Nat) -> f n > 0
+  f-pos n = by omega
 
-  type PosNat = refine (x :: Nat) with x > 0
+  type PosNat = { x: Nat | x > 0 }
 
-  call-f-refined :: (n :: Nat) -> PosNat
+  call-f-refined: (n: Nat) -> PosNat
   call-f-refined n = f n
 
-  proof repeated-memo :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
-  proof repeated-memo a b =
-    have h1 :: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
-    have h2 :: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
+  proof repeated-memo: (a: Int) -> (b: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
+  repeated-memo a b =
+    have h1: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
+    have h2: (a + b) * (a + b) == a * a + 2 * a * b + b * b by ring
     by assumption
 "#);
 }
@@ -545,142 +545,142 @@ fn auto_simp_in_refinements_and_memoization() {
 #[test]
 fn simplify_alias_and_comprehensive_rules() {
     checks(r#"
-  g :: Nat -> Nat
+  g: Nat -> Nat
   g n = n + 2
 
   -- Plain-English `#[simplify]` attribute + `by simplify` tactic.
   #[simplify]
-  proof g-pos :: (n :: Nat) -> g n > 0
-  proof g-pos n = by simplify
+  proof g-pos: (n: Nat) -> g n > 0
+  g-pos n = by simplify
 
-  type PosNat = refine (x :: Nat) with x > 0
+  type PosNat = { x: Nat | x > 0 }
 
-  call-g :: (n :: Nat) -> PosNat
+  call-g: (n: Nat) -> PosNat
   call-g n = g n
 
   -- Built-in Nat / non-negativity / positivity rules in `by simplify`:
-  proof nat-zero-le-simp :: (n :: Nat) -> 0 <= n
-  proof nat-zero-le-simp n = by simplify
+  proof nat-zero-le-simp: (n: Nat) -> 0 <= n
+  nat-zero-le-simp n = by simplify
 
-  proof nat-not-lt-zero-simp :: (n :: Nat) -> Not (n < 0)
-  proof nat-not-lt-zero-simp n = by simplify
+  proof nat-not-lt-zero-simp: (n: Nat) -> Not (n < 0)
+  nat-not-lt-zero-simp n = by simplify
 
-  proof nat-succ-pos-simp :: (n :: Nat) -> 0 < n + 1
-  proof nat-succ-pos-simp n = by simplify
+  proof nat-succ-pos-simp: (n: Nat) -> 0 < n + 1
+  nat-succ-pos-simp n = by simplify
 
-  proof nat-succ-ne-zero-simp :: (n :: Nat) -> n + 1 /= 0
-  proof nat-succ-ne-zero-simp n = by simplify
+  proof nat-succ-ne-zero-simp: (n: Nat) -> n + 1 /= 0
+  nat-succ-ne-zero-simp n = by simplify
 
-  proof sq-nonneg-simp :: (x :: Int) -> 0 <= x * x
-  proof sq-nonneg-simp x = by simplify
+  proof sq-nonneg-simp: (x: Int) -> 0 <= x * x
+  sq-nonneg-simp x = by simplify
 
   -- Propositional absorption & unit resolution in `by simplify`:
-  proof prop-absorption :: (a :: Int) -> (b :: Int) -> (a == 0) -> ((a == 0) && ((a == 0) || (b == 1)))
-  proof prop-absorption a b h = by simplify
+  proof prop-absorption: (a: Int) -> (b: Int) -> (a == 0) -> ((a == 0) && ((a == 0) || (b == 1)))
+  prop-absorption a b h = by simplify
 
-  proof prop-unit-res :: (a :: Int) -> (b :: Int) -> (a == 0) -> (Not (a == 0) || (b == 1)) -> (b == 1)
-  proof prop-unit-res a b h1 h2 = by simplify
+  proof prop-unit-res: (a: Int) -> (b: Int) -> (a == 0) -> (Not (a == 0) || (b == 1)) -> (b == 1)
+  prop-unit-res a b h1 h2 = by simplify
 
   -- Bracketed `by simplify [lem]`:
-  proof g-eq :: (n :: Nat) -> g n == n + 2
-  proof g-eq n = by omega
+  proof g-eq: (n: Nat) -> g n == n + 2
+  g-eq n = by omega
 
-  proof g-pos-explicit :: (n :: Nat) -> g n + 1 == n + 3
-  proof g-pos-explicit n = by simplify [g-eq]
+  proof g-pos-explicit: (n: Nat) -> g n + 1 == n + 3
+  g-pos-explicit n = by simplify [g-eq]
 "#);
 }
 
 #[test]
 fn state_of_the_art_simplify() {
     checks(r#"
-  clamp-pos :: Int -> Int
+  clamp-pos: Int -> Int
   clamp-pos x = if x > 0 then x else 0
 
-  axiom ax-clamp-pos :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+  axiom ax-clamp-pos: (x: Int) -> (x > 0) -> clamp-pos x == x
 
   -- 1. Conditional #[simplify] lemma discharged via `omega` AND recursive `simplify`.
   #[simplify]
-  proof clamp-pos-gt-zero :: (x :: Int) -> (x > 0) -> clamp-pos x == x
-  proof clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> clamp-pos x == x
+  clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
 
   -- Discharged via `omega` side-condition solver (y > 10 && x == y |- x > 0):
-  proof use-cond-omega :: (x :: Int) -> (y :: Int) -> (y > 10) -> (x == y) -> clamp-pos x + 1 == y + 1
-  proof use-cond-omega x y hy heq = by simplify
+  proof use-cond-omega: (x: Int) -> (y: Int) -> (y > 10) -> (x == y) -> clamp-pos x + 1 == y + 1
+  use-cond-omega x y hy heq = by simplify
 
   -- Discharged via recursive `simplify` on Nat positivity (n + 1 > 0):
-  pos-id :: Nat -> Nat
+  pos-id: Nat -> Nat
   pos-id n = if n > 0 then n else 0
 
-  axiom ax-pos-id :: (n :: Nat) -> (n > 0) -> pos-id n == n
+  axiom ax-pos-id: (n: Nat) -> (n > 0) -> pos-id n == n
 
   #[simplify]
-  proof pos-id-gt-zero :: (n :: Nat) -> (n > 0) -> pos-id n == n
-  proof pos-id-gt-zero n h = by simplify [ax-pos-id]
+  proof pos-id-gt-zero: (n: Nat) -> (n > 0) -> pos-id n == n
+  pos-id-gt-zero n h = by simplify [ax-pos-id]
 
-  proof use-cond-nat :: (n :: Nat) -> pos-id (n + 1) == n + 1
-  proof use-cond-nat n = by simplify
+  proof use-cond-nat: (n: Nat) -> pos-id (n + 1) == n + 1
+  use-cond-nat n = by simplify
 
   -- 2. Contextual subterm simplification inside `==>`, `&&`, and `||`:
-  proof ctx-implies :: (x :: Int) -> (x == 5) ==> (x + 1 == 6)
-  proof ctx-implies x = by simplify
+  proof ctx-implies: (x: Int) -> (x == 5) ==> (x + 1 == 6)
+  ctx-implies x = by simplify
 
-  proof ctx-implies-cond :: (x :: Int) -> (x > 3) ==> (clamp-pos x == x)
-  proof ctx-implies-cond x = by simplify
+  proof ctx-implies-cond: (x: Int) -> (x > 3) ==> (clamp-pos x == x)
+  ctx-implies-cond x = by simplify
 
-  proof ctx-or :: (x :: Int) -> (x /= 0) || (x + 1 == 1)
-  proof ctx-or x = by simplify
+  proof ctx-or: (x: Int) -> (x /= 0) || (x + 1 == 1)
+  ctx-or x = by simplify
 
   -- 3. `by simplify only [...]` uses ONLY the listed lemmas (no ambient #[simplify] DB):
-  h :: Nat -> Nat
+  h: Nat -> Nat
   h n = n + 3
 
-  proof h-spec :: (n :: Nat) -> h n == n + 3
-  proof h-spec n = by omega
+  proof h-spec: (n: Nat) -> h n == n + 3
+  h-spec n = by omega
 
-  proof use-only :: (n :: Nat) -> h n + 1 == n + 4
-  proof use-only n = by simplify only [h-spec]
+  proof use-only: (n: Nat) -> h n + 1 == n + 4
+  use-only n = by simplify only [h-spec]
 
   -- 4. `by simplify all` / `by simp_all` / `by simplify at *` / `by simplify at h`:
-  proof use-simp-all :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
-  proof use-simp-all x y h1 h2 = by simplify all
+  proof use-simp-all: (x: Int) -> (y: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  use-simp-all x y h1 h2 = by simplify all
 
-  proof use-simp-all-alias :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
-  proof use-simp-all-alias x y h1 h2 = by simp_all
+  proof use-simp-all-alias: (x: Int) -> (y: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  use-simp-all-alias x y h1 h2 = by simp_all
 
-  proof use-simp-at-star :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
-  proof use-simp-at-star x y h1 h2 = by simplify at *
+  proof use-simp-at-star: (x: Int) -> (y: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  use-simp-at-star x y h1 h2 = by simplify at *
 
-  proof use-simp-at-hyp :: (x :: Int) -> (y :: Int) -> (x == 2) -> (y == x + 3) -> y == 5
-  proof use-simp-at-hyp x y h1 h2 = by simplify at h2
+  proof use-simp-at-hyp: (x: Int) -> (y: Int) -> (x == 2) -> (y == x + 3) -> y == 5
+  use-simp-at-hyp x y h1 h2 = by simplify at h2
 "#);
 
     // Negative soundness test 1: conditional #[simplify] lemma MUST NOT fire when precondition is unprovable.
     refuses(r#"
-  clamp-pos :: Int -> Int
+  clamp-pos: Int -> Int
   clamp-pos x = if x > 0 then x else 0
 
-  axiom ax-clamp-pos :: (x :: Int) -> (x > 0) -> clamp-pos x == x
+  axiom ax-clamp-pos: (x: Int) -> (x > 0) -> clamp-pos x == x
 
   #[simplify]
-  proof clamp-pos-gt-zero :: (x :: Int) -> (x > 0) -> clamp-pos x == x
-  proof clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
+  proof clamp-pos-gt-zero: (x: Int) -> (x > 0) -> clamp-pos x == x
+  clamp-pos-gt-zero x h = by simplify [ax-clamp-pos]
 
-  proof bad-cond :: (x :: Int) -> clamp-pos x == x
-  proof bad-cond x = by simplify
+  proof bad-cond: (x: Int) -> clamp-pos x == x
+  bad-cond x = by simplify
 "#, "could not");
 
     // Negative soundness test 2: `by simplify only []` MUST NOT use ambient #[simplify] lemmas.
     refuses(r#"
-  opaque-inc :: Int -> Int
+  opaque-inc: Int -> Int
   opaque-inc x = if x > 0 then x + 1 else 0
 
-  axiom ax-opaque-inc :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
+  axiom ax-opaque-inc: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
 
   #[simplify]
-  proof opaque-inc-pos :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
-  proof opaque-inc-pos x h = by simplify [ax-opaque-inc]
+  proof opaque-inc-pos: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+  opaque-inc-pos x h = by simplify [ax-opaque-inc]
 
-  proof bad-only-empty :: (x :: Int) -> (x > 0) -> opaque-inc x == x + 1
-  proof bad-only-empty x h = by simplify only []
+  proof bad-only-empty: (x: Int) -> (x > 0) -> opaque-inc x == x + 1
+  bad-only-empty x h = by simplify only []
 "#, "could not");
 }

@@ -34,9 +34,10 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 }
 
 const STREAM: &str = r#"
-  codata Stream (a :: Type) where
-    head :: a
-    tail :: Later (Stream a)
+  codata Stream (a: Type) = {
+    head: a,
+    tail: Later (Stream a),
+  }
 "#;
 
 #[test]
@@ -45,15 +46,14 @@ fn corec_stream_observes_head_and_tail() {
         "stream-observe",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec from :: Nat -> Stream Nat
+  corec from: Nat -> Stream Nat
   corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
 
-  corec map :: forall a b. (a -> b) -> Stream a -> Stream b
+  corec map: forall a b. (a -> b) -> Stream a -> Stream b
   corec map f xs = Stream {{ head = f xs.head, tail = delay (\() -> map f (force xs.tail)) }}
 
-  main :: Int
+  main: Int
   main =
     let s = map (\x -> x * 10) (from 1) in
     if s.head == 10 then
@@ -72,15 +72,14 @@ fn guarded_delay_and_force_accepted() {
     expect_ok(
         "guarded-later",
         r#"
-module Main where
-  later :: Int -> Later Int
-  later n = delay (\() -> n)
+later: Int -> Later Int
+later n = delay (\() -> n)
 
-  run :: Later Int -> Int
-  run t = force t
+run: Later Int -> Int
+run t = force t
 
-  main :: Int
-  main = if run (later 5) == 5 then 0 else 1
+main: Int
+main = if run (later 5) == 5 then 0 else 1
 "#,
         0,
     );
@@ -94,12 +93,11 @@ fn unproductive_corec_is_rejected_naming_the_call() {
         "corec-loop",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec loop :: Stream Int
+  corec loop: Stream Int
   corec loop = loop
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -111,12 +109,11 @@ module Main where
         "corec-unguarded-head",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec bad :: Int -> Stream Int
+  corec bad: Int -> Stream Int
   corec bad n = Stream {{ head = bad n, tail = delay (\() -> bad (n + 1)) }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -126,12 +123,11 @@ module Main where
         "corec-unguarded-body",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec worse :: Int -> Stream Int
+  corec worse: Int -> Stream Int
   corec worse n = worse (n + 1)
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -143,16 +139,15 @@ module Main where
 fn corec_mutual_group_requires_a_guard_on_each_recursive_call() {
     let source = format!(
         r#"
-module Main where
 {STREAM}
-  corec first :: Nat -> Stream Nat
+  corec first: Nat -> Stream Nat
   corec first n = Stream {{ head = n, tail = delay (\() -> second (n + 1)) }}
-  corec second :: Nat -> Stream Nat
+  corec second: Nat -> Stream Nat
   corec second n = Stream {{ head = n, tail = delay (\() -> third (n + 1)) }}
-  corec third :: Nat -> Stream Nat
+  corec third: Nat -> Stream Nat
   corec third n = Stream {{ head = n, tail = delay (\() -> first (n + 1)) }}
 
-  main :: Int
+  main: Int
   main = 0
 "#
     );
@@ -173,15 +168,14 @@ fn corec_needs_an_observation_layer_per_step() {
         "corec-no-construction",
         &format!(
             r#"
-module Main where
 {STREAM}
-  mk :: Int -> Stream Int
+  mk: Int -> Stream Int
   mk n = Stream {{ head = n, tail = delay (\() -> mk n) }}
 
-  corec build :: Int -> Stream Int
+  corec build: Int -> Stream Int
   corec build n = mk n
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -195,15 +189,14 @@ fn later_is_not_interchangeable_with_thunk() {
     expect_err(
         "thunk-where-later",
         r#"
-module Main where
-  run :: Later Int -> Int
-  run t = force t
+run: Later Int -> Int
+run t = force t
 
-  leak :: forall e. Thunk {e} Int -> Int
-  leak t = run t
+leak: forall e. Thunk {e} Int -> Int
+leak t = run t
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "Later and Thunk are distinct",
     );
@@ -211,15 +204,14 @@ module Main where
     expect_err(
         "later-where-thunk",
         r#"
-module Main where
-  run :: forall e. Thunk {e} Int ->{e} Int
-  run t = force t
+run: forall e. Thunk {e} Int -> [..e] Int
+run t = force t
 
-  leak :: Later Int -> Int
-  leak t = run t
+leak: Later Int -> Int
+leak t = run t
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "Later and Thunk are distinct",
     );
@@ -228,12 +220,11 @@ module Main where
     expect_err(
         "later-with-effect-row",
         r#"
-module Main where
-  f :: Later {IO} Int -> Int
-  f t = force t
+f: Later {IO} Int -> Int
+f t = force t
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "Later must be applied to exactly one type",
     );
@@ -246,12 +237,11 @@ fn later_must_not_be_an_unrestricted_thunk() {
     expect_err(
         "later-many",
         r#"
-module Main where
-  f :: Later Int %many -> Int
-  f t = force t
+f: Later Int %many -> Int
+f t = force t
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "unrestricted-thunk",
     );
@@ -259,12 +249,11 @@ module Main where
     expect_err(
         "later-force-twice",
         r#"
-module Main where
-  dup :: Later Int -> Int
-  dup t = force t + force t
+dup: Later Int -> Int
+dup t = force t + force t
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "at most once",
     );
@@ -272,24 +261,25 @@ module Main where
     expect_err(
         "later-delay-not-pure",
         r#"
-module Main where
-  loop :: forall a b. a ->{Diverge} b
-  loop x = loop x
+#[diverges]
+loop: forall a b. a -> b
+loop x = loop x
 
-  f :: Int -> Later Int
-  f n = delay (\() -> loop n)
+f: Int -> Later Int
+f n = delay (\() -> loop n)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "a `delay` building a `Later` must be pure",
     );
 }
 
 const PSTREAM: &str = r#"
-  codata PStream (a :: Type) where
-    head :: a
-    tail :: Thunk {Diverge} (PStream a)
+  codata PStream (a: Type) = {
+    head: a,
+    tail: Thunk {Diverge} (PStream a),
+  }
 "#;
 
 #[test]
@@ -300,14 +290,13 @@ fn unrestricted_filter_loses_productivity() {
         "filter-corec",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec filter :: (Int -> Bool) -> Stream Int -> Stream Int
+  corec filter: (Int -> Bool) -> Stream Int -> Stream Int
   corec filter p xs = if p xs.head
     then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
     else filter p (force xs.tail)
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -319,14 +308,13 @@ module Main where
         "filter-pure-type",
         &format!(
             r#"
-module Main where
 {STREAM}
-  filter :: (Int -> Bool) -> Stream Int -> Stream Int
+  filter: (Int -> Bool) -> Stream Int -> Stream Int
   filter p xs = if p xs.head
     then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
     else filter p (force xs.tail)
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -338,14 +326,14 @@ module Main where
         "filter-into-later",
         &format!(
             r#"
-module Main where
 {STREAM}
-  filter :: (Int -> Bool) -> Stream Int ->{{Diverge}} Stream Int
+  #[diverges]
+  filter: (Int -> Bool) -> Stream Int -> Stream Int
   filter p xs = if p xs.head
     then Stream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
     else filter p (force xs.tail)
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -357,18 +345,18 @@ module Main where
     let filter_src = |main: &str| {
         format!(
             r#"
-module Main where
 {STREAM}
 {PSTREAM}
-  corec from :: Int -> Stream Int
+  corec from: Int -> Stream Int
   corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
 
-  filter :: (Int -> Bool) -> Stream Int ->{{Diverge}} PStream Int
+  #[diverges]
+  filter: (Int -> Bool) -> Stream Int -> PStream Int
   filter p xs = if p xs.head
     then PStream {{ head = xs.head, tail = delay (\() -> filter p (force xs.tail)) }}
     else filter p (force xs.tail)
 
-  main :: Int
+  main: Int
   main = {main}
 "#
         )
@@ -392,15 +380,15 @@ fn codata_keeps_thunk_and_memo_discipline() {
     expect_err(
         "one-shot-thunk-in-observation",
         r#"
-module Main where
-  codata Box where
-    unbox :: Int
+codata Box = {
+  unbox: Int,
 
-  leak :: Thunk {} Int %1 -> Box
-  leak t = Box { unbox = force t }
+}
+leak: Thunk {} Int %1 -> Box
+leak t = Box { unbox = force t }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "unboundedly",
     );
@@ -411,16 +399,15 @@ module Main where
         "memo-of-stream",
         &format!(
             r#"
-module Main where
 {STREAM}
-  corec from :: Int -> Stream Int
+  corec from: Int -> Stream Int
   corec from n = Stream {{ head = n, tail = delay (\() -> from (n + 1)) }}
 
-  memoHead :: Int -> Int
+  memoHead: Int -> Int
   memoHead n = s.head
     where ~s = from n
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -434,13 +421,12 @@ fn codata_is_observed_not_destructured() {
         "codata-pattern",
         &format!(
             r#"
-module Main where
 {STREAM}
-  peek :: Stream Int -> Int
+  peek: Stream Int -> Int
   peek s = case s of
     Stream {{ head = h }} -> h
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -450,12 +436,11 @@ module Main where
         "codata-constructor-value",
         &format!(
             r#"
-module Main where
 {STREAM}
-  bad :: Int -> Stream Int
+  bad: Int -> Stream Int
   bad n = Stream n (delay (\() -> bad n))
 
-  main :: Int
+  main: Int
   main = 0
 "#
         ),

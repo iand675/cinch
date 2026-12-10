@@ -22,7 +22,7 @@ fn compiled_cinch_retains_only_valid_one_way_boolean_facts() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedCalls.cinch")),
     ]);
 
-    let (_, interfaces) = cinch::driver::check_sources_ifaces("module Main where\n  main :: Int\n  main = 0\n", "guarded-call-base.cinch").unwrap();
+    let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-call-base.cinch").unwrap();
     let mut rows = Vec::new();
     let folder = dir.join("interfaces"); std::fs::create_dir_all(&folder).unwrap();
     for iface in interfaces.iter().filter(|i| i.module != "Main") {
@@ -33,12 +33,12 @@ fn compiled_cinch_retains_only_valid_one_way_boolean_facts() {
     rows.sort();
     std::fs::write(dir.join("interfaces.json"), format!("{{\"schema\":1,\"interfaces\":[{}]}}", rows.join(","))).unwrap();
     let mut cases = vec![
-        ("guarded JSON slot conversion", "import Data.Nat\n  probe :: Nat -> Int -> Option Nat\n  probe count slot = if slot >= 0 && nat-from-int slot < count then Some (nat-from-int slot) else None", true),
-        ("true conjunction keeps left guard", "import Data.Nat\n  probe :: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot >= 0 && test slot then nat-from-int slot else 0", true),
-        ("false disjunction keeps negative left guard", "import Data.Nat\n  probe :: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot < 0 || test slot then 0 else nat-from-int slot", true),
-        ("false conjunction cannot negate left guard", "import Data.Nat\n  probe :: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot < 0 && test slot then 0 else nat-from-int slot", false),
-        ("true disjunction cannot assert left guard", "import Data.Nat\n  probe :: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot >= 0 || test slot then nat-from-int slot else 0", false),
-        ("nested conjunction keeps outer guard", "import Data.Nat\n  probe :: (Int -> Bool) -> (Int -> Bool) -> Int -> Nat\n  probe first second slot = if slot >= 0 && first slot && second slot then nat-from-int slot else 0", true),
+        ("guarded JSON slot conversion", "import data/nat\n  probe: Nat -> Int -> Option Nat\n  probe count slot = if slot >= 0 && nat-from-int slot < count then Some (nat-from-int slot) else None", true),
+        ("true conjunction keeps left guard", "import data/nat\n  probe: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot >= 0 && test slot then nat-from-int slot else 0", true),
+        ("false disjunction keeps negative left guard", "import data/nat\n  probe: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot < 0 || test slot then 0 else nat-from-int slot", true),
+        ("false conjunction cannot negate left guard", "import data/nat\n  probe: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot < 0 && test slot then 0 else nat-from-int slot", false),
+        ("true disjunction cannot assert left guard", "import data/nat\n  probe: (Int -> Bool) -> Int -> Nat\n  probe test slot = if slot >= 0 || test slot then nat-from-int slot else 0", false),
+        ("nested conjunction keeps outer guard", "import data/nat\n  probe: (Int -> Bool) -> (Int -> Bool) -> Int -> Nat\n  probe first second slot = if slot >= 0 && first slot && second slot then nat-from-int slot else 0", true),
     ].into_iter().map(|(name, body, accepted)| (name, body.to_string(), accepted)).collect::<Vec<_>>();
     for (name, expression, accepted) in [
         ("case false comparison keeps nonzero", "case d == 0 of\n    True -> 0\n    False -> keep d d", true),
@@ -57,11 +57,11 @@ fn compiled_cinch_retains_only_valid_one_way_boolean_facts() {
         ("case successive literals keep ordered refutations", "case d of\n    0 -> 0\n    1 -> keep d d\n    _ -> keep d d", true),
         ("case facts do not escape to another local", "case d of\n    0 -> 0\n    _ -> let other = (0 :: I64) in keep other other", false),
     ] {
-        cases.push((name, format!("type NZ = refine (n :: I64) with NonZero n\n  keep :: I64 -> NZ -> I64\n  keep n d = n\n  probe :: Bool -> I64 -> I64\n  probe guard d = {expression}"), accepted));
+        cases.push((name, format!("type NZ = {{ n: I64 | NonZero n }}\n  keep: I64 -> NZ -> I64\n  keep n d = n\n  probe: Bool -> I64 -> I64\n  probe guard d = {expression}"), accepted));
     }
     let mut requests = Vec::new();
     for (name, body, accepted) in cases {
-        let source = format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("{body}\nmain: Int\nmain = 0\n");
         let actual = cinch::driver::check_sources(&source, "native-boolean-branch-oracle.cinch");
         assert_eq!(actual.is_ok(), accepted, "Native reference {name}: {actual:?}");
         requests.push(format!("{{\"name\":{},\"source\":{},\"element\":\"\",\"wanted\":{}}}", quote(name), quote(&source), if accepted { 0 } else { 4 }));

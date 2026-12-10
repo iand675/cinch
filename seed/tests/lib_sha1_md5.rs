@@ -38,20 +38,22 @@ const MD5: Algorithm = Algorithm {
 fn run(algorithm: &Algorithm, body: &str) {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
-        (format!("Text.{}", algorithm.module), algorithm.text),
-        (format!("Effect.{}", algorithm.module), algorithm.effect),
-        ("Text.Binary".into(), include_str!("../prelude/text/binary.cinch")),
-        ("Text.Hex".into(), include_str!("../prelude/text/hex.cinch")),
-        ("Effect.Stream".into(), include_str!("../prelude/effect/stream.cinch")),
-        ("Data.Bytes.Word".into(), include_str!("../prelude/data/bytes/word.cinch")),
+        (format!("text/{}", algorithm.stem), algorithm.text),
+        (format!("effect/{}", algorithm.stem), algorithm.effect),
+        ("text/binary".into(), include_str!("../prelude/text/binary.cinch")),
+        ("text/hex".into(), include_str!("../prelude/text/hex.cinch")),
+        ("effect/stream".into(), include_str!("../prelude/effect/stream.cinch")),
+        ("data/bytes/word".into(), include_str!("../prelude/data/bytes/word.cinch")),
     ] {
-        std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
+        let path = directory.path().join(format!("{name}.cinch"));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, source).unwrap();
     }
     let helpers = HELPERS.replace("ALG", algorithm.stem).replace("MODULE", algorithm.module)
         .replace("DIGEST_SIZE", &algorithm.size.to_string()).replace("CHECKPOINT_SIZE", &algorithm.checkpoint.to_string());
     std::fs::write(
         directory.path().join("Main.cinch"),
-        format!("{helpers}\n  -- | Observe the complete runtime fixture result.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in if ({body}) then 0 else 1\n"),
+        format!("{helpers}\n-- | Observe the complete runtime fixture result.\nmain: [IO r] Int\nmain = if ({body}) then 0 else 1\n"),
     )
     .unwrap();
     let exe = directory.path().join("consumer");
@@ -154,16 +156,18 @@ fn sha1_and_md5_kernels_compile_for_wasm_arm_and_big_endian_targets() {
             let project = directory.path().join(format!("{}-{arch}", algorithm.stem));
             std::fs::create_dir_all(&project).unwrap();
             for (name, text) in [
-                (format!("Text.{}", algorithm.module), algorithm.text),
-                ("Text.Binary".into(), include_str!("../prelude/text/binary.cinch")),
+                (format!("text/{}", algorithm.stem), algorithm.text),
+                ("text/binary".into(), include_str!("../prelude/text/binary.cinch")),
             ] {
-                std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
+                let path = project.join(format!("{name}.cinch"));
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
             }
             std::fs::write(
                 project.join("Main.cinch"),
                 format!(
-                    "module Main where\n  import Text.{}\n  -- | Reach the kernels.\n  main :: Int\n  main = if bytes-len ({}-sum (bytes-new 64)) == {} then 0 else 1\n",
-                    algorithm.module, algorithm.stem, algorithm.size,
+                    "import text/{}\n-- | Reach the kernels.\nmain: Int\nmain = if bytes-len ({}-sum (bytes-new 64)) == {} then 0 else 1\n",
+                    algorithm.stem, algorithm.stem, algorithm.size,
                 ),
             )
             .unwrap();
@@ -210,113 +214,112 @@ fn sha1_and_md5_declarations_have_canonical_documentation() {
 
 /// Checked consumers; ALG, MODULE and the sizes are substituted per algorithm.
 const HELPERS: &str = r#"-- | Independent digest checkpoint and stream fixture consumers.
-module Main where
-  import Text.MODULE
-  import Text.Binary
-  import Text.Hex
-  import Effect.MODULE
-  import Effect.Stream
-  -- | Build deterministic input independently of digest calculations.
-  data-bytes :: Nat -> Bool -> Bytes
-  data-bytes n fill =
-    if n <= 65536 then
-      let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
-      let b = bytes-new size in let done = fill-bytes b fill 0 in b
-    else bytes-new 0
-  -- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
-  prim runtime-size :: U32 -> U32 where
-    llvm {
-      %value = or i32 %0, 0
-      ret i32 %value
-    }
-  -- | Fill either all-ones bytes or a full-byte permutation with an exact bounded loop.
-  fill-bytes :: Bytes -> Bool -> Nat -> Unit
-  fill-bytes b fill i = if i < bytes-len b then
-    let written = bytes-set b i (if fill then 255 else nat-rem (i * 37 + 11) 256) in fill-bytes b fill (i + 1)
-    else ()
-  -- | Parse independently recorded bytes.
-  input :: String -> Bytes
-  input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
-  -- | Compare every byte.
-  same :: Bytes -> Bytes -> Bool
-  same a b = eq-i64 (bytes-compare a b) 0
-  -- | Join two buffers in fresh storage.
-  concat :: Bytes -> Bytes -> Bytes
-  concat a b = let out = bytes-new (bytes-len a + bytes-len b) in
-    let x = bytes-copy-range out a 0 0 (bytes-len a) in let y = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
-  -- | Overwrite one byte when it exists, modelling a caller mutating a buffer it still owns.
-  poke :: Bytes -> Nat -> Nat -> Unit
-  poke b i v = if i < bytes-len b && v < 256 then bytes-set b i v else ()
-  -- | Conjoin bounded runtime fixture batches.
-  all :: List Bool -> Bool
-  all values = case values of Nil -> True; Cons first rest -> first && all rest
-  -- | Copy an exactly checked source interval for independent update calls.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part b start n = if start + n <= bytes-len b then
-    let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
-    else bytes-new 0
-  -- | Resume every requested split from an independently saved partial prefix.
-  splits :: Bytes -> String -> List Nat -> Bool
-  splits raw expected points = case points of
-    Nil -> True
-    Cons point rest -> if point <= bytes-len raw then
-      let prefix = ALG-state-update ALG-state (part raw 0 point) in
-      let saved = ALG-state-save prefix in
-      case ALG-state-load saved of
-        Err error -> False
-        Ok restored -> same (ALG-state-sum (ALG-state-update restored (part raw point (bytes-len raw - point)))) (input expected)
-          && same saved (ALG-state-save prefix) && splits raw expected rest
-      else False
-  -- | Compare each public digest, checkpoint and prefix append with independent complete bytes.
-  valid-case :: Nat -> Bool -> String -> String -> Nat -> String -> List Nat -> Bool
-  valid-case n fill expected saved mid checkpoint points =
-    let raw = data-bytes n fill in let state = ALG-state-update ALG-state raw in
-    let prefix = bytes-from-u8s [1, 2, 3] in
-    same (ALG-sum raw) (input expected) && same (ALG-state-sum state) (input expected)
-      && ALG-size == DIGEST_SIZE && ALG-state-size state == DIGEST_SIZE && ALG-block-size == 64 && ALG-state-block-size state == 64
-      && same (ALG-state-sum (ALG-state-reset state)) (ALG-sum (bytes-new 0))
-      && same (ALG-state-save state) (input saved)
-      && same (ALG-state-save (ALG-state-update ALG-state (part raw 0 mid))) (input checkpoint)
-      && same (ALG-state-append prefix state) (concat prefix (input expected))
-      && same (ALG-state-append-save prefix state) (concat prefix (input saved))
-      && splits raw expected points
-  -- | Check success, identifier rejection or size rejection for one checkpoint input.
-  load-case :: String -> Nat -> Bool
-  load-case text kind = case ALG-state-load (input text) of
-    Ok state -> kind == 0 && same (ALG-state-save state) (input text)
-    Err error -> case error of
-      InvalidMODULEStateIdentifier -> kind == 1
-      InvalidMODULEStateSize expected actual -> kind == 2 && expected == CHECKPOINT_SIZE && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
-  -- | Mutating caller buffers after updates, digests or saves never changes a retained state.
-  aliases :: Unit -> Bool
-  aliases unit =
-    let raw = data-bytes 300 False in
-    let state = ALG-state-update ALG-state raw in
-    let before = ALG-state-sum state in
-    let branch = ALG-state-update state (bytes-from-u8s [9]) in
-    let scribble = poke raw 299 0 in
-    let digest = ALG-state-sum state in
-    let flipped = poke digest 0 7 in
-    let saved = ALG-state-save state in
-    let wipe = poke saved 30 7 in
-    same (ALG-state-sum state) before && not (same (ALG-state-sum branch) before)
-      && same (ALG-state-sum state) (ALG-sum (data-bytes 300 False))
-  -- | Explicit writes, the generic writer and bounded copies agree with the whole-buffer digest.
-  stream-case :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  stream-case unit =
-    let raw = data-bytes 1000 False in
-    let explicit = case ALG-write ALG-state (part raw 0 400) of
-          (count, next) -> case ALG-write next (part raw 400 600) of (rest, last) -> count == 400 && rest == 600 && same (ALG-state-sum last) (ALG-sum raw) in
-    let generic = case stream-write-all (ALG-hashing-writer ALG-state) raw of
-          (Ok count, writer) -> count == 1000
-          (Err error, writer) -> False in
-    let copied = case ALG-copy 7 (reader-from-bytes raw) ALG-state of
-          (Ok count, (source, state)) -> count == 1000 && same (ALG-state-sum state) (ALG-sum raw)
-          other -> False in
-    explicit && generic && copied
-  -- | A zero chunk size is rejected before any source read.
-  zero-copy :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  zero-copy unit = case ALG-copy 0 (reader-from-bytes (bytes-new 5)) ALG-state of
-    (Err StreamInvalidChunkSize, (source, state)) -> same (ALG-state-sum state) (ALG-sum (bytes-new 0))
-    other -> False
+import text/ALG
+import text/binary
+import text/hex
+import effect/ALG
+import effect/stream
+-- | Build deterministic input independently of digest calculations.
+data-bytes: Nat -> Bool -> Bytes
+data-bytes n fill =
+  if n <= 65536 then
+    let size = u32-to-nat (runtime-size (wrapping-i64-to-u32 (nat-to-i64 n))) in
+    let b = bytes-new size in let done = fill-bytes b fill 0 in b
+  else bytes-new 0
+-- | Keep constant corpus setup in the executable instead of the checker's byte-buffer evaluator.
+prim runtime-size: U32 -> U32
+  llvm {
+    %value = or i32 %0, 0
+    ret i32 %value
+  }
+-- | Fill either all-ones bytes or a full-byte permutation with an exact bounded loop.
+fill-bytes: Bytes -> Bool -> Nat -> Unit
+fill-bytes b fill i = if i < bytes-len b then
+  let written = bytes-set b i (if fill then 255 else nat-rem (i * 37 + 11) 256) in fill-bytes b fill (i + 1)
+  else ()
+-- | Parse independently recorded bytes.
+input: String -> Bytes
+input text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
+-- | Compare every byte.
+same: Bytes -> Bytes -> Bool
+same a b = eq-i64 (bytes-compare a b) 0
+-- | Join two buffers in fresh storage.
+concat: Bytes -> Bytes -> Bytes
+concat a b = let out = bytes-new (bytes-len a + bytes-len b) in
+  let x = bytes-copy-range out a 0 0 (bytes-len a) in let y = bytes-copy-range out b (bytes-len a) 0 (bytes-len b) in out
+-- | Overwrite one byte when it exists, modelling a caller mutating a buffer it still owns.
+poke: Bytes -> Nat -> Nat -> Unit
+poke b i v = if i < bytes-len b && v < 256 then bytes-set b i v else ()
+-- | Conjoin bounded runtime fixture batches.
+all: List Bool -> Bool
+all values = case values of Nil -> True; Cons first rest -> first && all rest
+-- | Copy an exactly checked source interval for independent update calls.
+part: Bytes -> Nat -> Nat -> Bytes
+part b start n = if start + n <= bytes-len b then
+  let out = bytes-new n in let copied = bytes-copy-range out b 0 start n in out
+  else bytes-new 0
+-- | Resume every requested split from an independently saved partial prefix.
+splits: Bytes -> String -> List Nat -> Bool
+splits raw expected points = case points of
+  Nil -> True
+  Cons point rest -> if point <= bytes-len raw then
+    let prefix = ALG-state-update ALG-state (part raw 0 point) in
+    let saved = ALG-state-save prefix in
+    case ALG-state-load saved of
+      Err error -> False
+      Ok restored -> same (ALG-state-sum (ALG-state-update restored (part raw point (bytes-len raw - point)))) (input expected)
+        && same saved (ALG-state-save prefix) && splits raw expected rest
+    else False
+-- | Compare each public digest, checkpoint and prefix append with independent complete bytes.
+valid-case: Nat -> Bool -> String -> String -> Nat -> String -> List Nat -> Bool
+valid-case n fill expected saved mid checkpoint points =
+  let raw = data-bytes n fill in let state = ALG-state-update ALG-state raw in
+  let prefix = bytes-from-u8s [1, 2, 3] in
+  same (ALG-sum raw) (input expected) && same (ALG-state-sum state) (input expected)
+    && ALG-size == DIGEST_SIZE && ALG-state-size state == DIGEST_SIZE && ALG-block-size == 64 && ALG-state-block-size state == 64
+    && same (ALG-state-sum (ALG-state-reset state)) (ALG-sum (bytes-new 0))
+    && same (ALG-state-save state) (input saved)
+    && same (ALG-state-save (ALG-state-update ALG-state (part raw 0 mid))) (input checkpoint)
+    && same (ALG-state-append prefix state) (concat prefix (input expected))
+    && same (ALG-state-append-save prefix state) (concat prefix (input saved))
+    && splits raw expected points
+-- | Check success, identifier rejection or size rejection for one checkpoint input.
+load-case: String -> Nat -> Bool
+load-case text kind = case ALG-state-load (input text) of
+  Ok state -> kind == 0 && same (ALG-state-save state) (input text)
+  Err error -> case error of
+    InvalidMODULEStateIdentifier -> kind == 1
+    InvalidMODULEStateSize expected actual -> kind == 2 && expected == CHECKPOINT_SIZE && actual == wrapping-i64-to-u64 (bytes-len-i64 (input text))
+-- | Mutating caller buffers after updates, digests or saves never changes a retained state.
+aliases: Unit -> Bool
+aliases unit =
+  let raw = data-bytes 300 False in
+  let state = ALG-state-update ALG-state raw in
+  let before = ALG-state-sum state in
+  let branch = ALG-state-update state (bytes-from-u8s [9]) in
+  let scribble = poke raw 299 0 in
+  let digest = ALG-state-sum state in
+  let flipped = poke digest 0 7 in
+  let saved = ALG-state-save state in
+  let wipe = poke saved 30 7 in
+  same (ALG-state-sum state) before && not (same (ALG-state-sum branch) before)
+    && same (ALG-state-sum state) (ALG-sum (data-bytes 300 False))
+-- | Explicit writes, the generic writer and bounded copies agree with the whole-buffer digest.
+stream-case: forall r. [IO r] Bool
+stream-case =
+  let raw = data-bytes 1000 False in
+  let explicit = case ALG-write ALG-state (part raw 0 400) of
+        (count, next) -> case ALG-write next (part raw 400 600) of (rest, last) -> count == 400 && rest == 600 && same (ALG-state-sum last) (ALG-sum raw) in
+  let generic = case stream-write-all (ALG-hashing-writer ALG-state) raw of
+        (Ok count, writer) -> count == 1000
+        (Err error, writer) -> False in
+  let copied = case ALG-copy 7 (reader-from-bytes raw) ALG-state of
+        (Ok count, (source, state)) -> count == 1000 && same (ALG-state-sum state) (ALG-sum raw)
+        other -> False in
+  explicit && generic && copied
+-- | A zero chunk size is rejected before any source read.
+zero-copy: forall r. [IO r] Bool
+zero-copy = case ALG-copy 0 (reader-from-bytes (bytes-new 5)) ALG-state of
+  (Err StreamInvalidChunkSize, (source, state)) -> same (ALG-state-sum state) (ALG-sum (bytes-new 0))
+  other -> False
 "#;

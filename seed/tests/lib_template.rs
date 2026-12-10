@@ -28,7 +28,7 @@ fn run_batch(rows: &[String]) {
         ("Text.Template.cinch", include_str!("../prelude/text/template.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -88,7 +88,7 @@ fn template_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Text.Template\n  -- | Reach the kernels.\n  main :: Int\n  main = case template-parse (template-new \"t\") \"a long run of text before the action {{html .}}\" of\n    Ok t -> (case template-execute t (TvString \"<b>\") of Ok out -> 0; Err e -> 1)\n    Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import text/template\n-- | Reach the kernels.\nmain: Int\nmain = case template-parse (template-new \"t\") \"a long run of text before the action {{html .}}\" of\n  Ok t -> (case template-execute t (TvString \"<b>\") of Ok out -> 0; Err e -> 1)\n  Err e -> 2\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()
@@ -124,59 +124,58 @@ fn template_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference template consumers.
-module Main where
-  import Text.Template
-  import Text.Hex
-  import Text.Json
-  import Text.Parse (Parsed, Failed)
-  import Data.Json
-  import Data.Bytes.Build
-  -- | A string from hex.
-  t :: String -> String
-  t text = case hex-decode text of Ok b -> (case string-from-bytes b of Some s -> s; None -> "invalid"); Err e -> "invalid"
-  -- | Data from JSON text.
-  json-data :: String -> TemplateValue
-  json-data text = case parse-json "data" (string-to-bytes text) of Parsed v errors -> template-from-json v; Failed e -> TvNil
-  -- | ASCII upper case.
-  upper :: List TemplateValue -> Result String TemplateValue
-  upper args = case args of Cons x rest -> (case x of TvString s -> Ok (TvString (upper-ascii s)); other -> Err "upper wants a string"); Nil -> Err "upper wants one argument"
-  -- | Upper-case ASCII letters.
-  upper-ascii :: String -> String
-  upper-ascii s = case string-from-bytes (raise-bytes (string-to-bytes s) 0) of Some r -> r; None -> s
-  -- | Upper-case bytes in place in a copy.
-  raise-bytes :: Bytes -> Nat -> Bytes
-  raise-bytes b i = if i >= bytes-len b then b else let c = bytes-get b i in let w = (if c >= 97 && c <= 122 then bytes-set b i (c - 32) else ()) in raise-bytes b (i + 1)
-  -- | Integer sum of two arguments.
-  add :: List TemplateValue -> Result String TemplateValue
-  add args = case args of Cons x rest -> (case rest of Cons y more -> (case (x, y) of (TvInt a, TvInt b) -> Ok (TvInt (a + b)); other -> Err "add wants integers"); Nil -> Err "add wants two"); Nil -> Err "add wants two"
-  -- | The set every case starts from.
-  base :: String -> String -> String -> Template
-  base left right mode =
-    let funcs = template-funcs (template-new "t") [("upper", TemplateFunction upper), ("add", TemplateFunction add)] in
-    let delimited = if left == "" then funcs else template-delims funcs left right in
-    template-missing-key delimited (if mode == "error" then MissingKeyError else if mode == "zero" then MissingKeyZero else MissingKeyDefault)
-  -- | One case: the output, or the stage that fails.
-  case-row :: String -> String -> String -> String -> String -> String -> String -> Bool
-  case-row text data-text left right mode output error = case template-parse (base left right mode) text of
-    Err e -> error == "parse"
-    Ok tpl -> case template-execute tpl (json-data data-text) of
-      Err e -> error == "exec"
-      Ok out -> error == "" && (case string-from-bytes out of Some s -> s == output; None -> False)
-  -- | Named execution, definitions across parses, and helpers.
-  sets :: Unit -> Bool
-  sets unit = case template-parse (template-new "page") "{{define \"row\"}}<{{.}}>{{end}}{{range .}}{{template \"row\" .}}{{end}}" of
+import text/template
+import text/hex
+import text/json
+import text/parse (Parsed, Failed)
+import data/json
+import data/bytes/build
+-- | A string from hex.
+t: String -> String
+t text = case hex-decode text of Ok b -> (case string-from-bytes b of Some s -> s; None -> "invalid"); Err e -> "invalid"
+-- | Data from JSON text.
+json-data: String -> TemplateValue
+json-data text = case parse-json "data" (string-to-bytes text) of Parsed v errors -> template-from-json v; Failed e -> TvNil
+-- | ASCII upper case.
+upper: List TemplateValue -> Result String TemplateValue
+upper args = case args of Cons x rest -> (case x of TvString s -> Ok (TvString (upper-ascii s)); other -> Err "upper wants a string"); Nil -> Err "upper wants one argument"
+-- | Upper-case ASCII letters.
+upper-ascii: String -> String
+upper-ascii s = case string-from-bytes (raise-bytes (string-to-bytes s) 0) of Some r -> r; None -> s
+-- | Upper-case bytes in place in a copy.
+raise-bytes: Bytes -> Nat -> Bytes
+raise-bytes b i = if i >= bytes-len b then b else let c = bytes-get b i in let w = (if c >= 97 && c <= 122 then bytes-set b i (c - 32) else ()) in raise-bytes b (i + 1)
+-- | Integer sum of two arguments.
+add: List TemplateValue -> Result String TemplateValue
+add args = case args of Cons x rest -> (case rest of Cons y more -> (case (x, y) of (TvInt a, TvInt b) -> Ok (TvInt (a + b)); other -> Err "add wants integers"); Nil -> Err "add wants two"); Nil -> Err "add wants two"
+-- | The set every case starts from.
+base: String -> String -> String -> Template
+base left right mode =
+  let funcs = template-funcs (template-new "t") [("upper", TemplateFunction upper), ("add", TemplateFunction add)] in
+  let delimited = if left == "" then funcs else template-delims funcs left right in
+  template-missing-key delimited (if mode == "error" then MissingKeyError else if mode == "zero" then MissingKeyZero else MissingKeyDefault)
+-- | One case: the output, or the stage that fails.
+case-row: String -> String -> String -> String -> String -> String -> String -> Bool
+case-row text data-text left right mode output error = case template-parse (base left right mode) text of
+  Err e -> error == "parse"
+  Ok tpl -> case template-execute tpl (json-data data-text) of
+    Err e -> error == "exec"
+    Ok out -> error == "" && (case string-from-bytes out of Some s -> s == output; None -> False)
+-- | Named execution, definitions across parses, and helpers.
+sets: Unit -> Bool
+sets unit = case template-parse (template-new "page") "{{define \"row\"}}<{{.}}>{{end}}{{range .}}{{template \"row\" .}}{{end}}" of
+  Err e -> False
+  Ok page -> case template-parse page "{{define \"row\"}}[{{.}}]{{end}}" of
     Err e -> False
-    Ok page -> case template-parse page "{{define \"row\"}}[{{.}}]{{end}}" of
-      Err e -> False
-      Ok again ->
-        (case template-execute again (template-list [TvInt 1, TvInt 2]) of Ok out -> out == string-to-bytes "[1][2]"; Err e -> False)
-          && (case template-execute-named again "row" (TvString "x") of Ok out -> out == string-to-bytes "[x]"; Err e -> False)
-          && (case template-execute-named again "nope" TvNil of Err (TemplateExecError m) -> True; other -> False)
-          && list-length (template-names again) == 2
-          && template-sprintf "%08.3f|%x|%U|%c" [TvFloat (f64-from-decimal (string-to-bytes "-3.14159")), TvString "hi", TvInt 128512, TvInt 9731] == bytes-concat [string-to-bytes "-003.142|6869|U+1F600|", bytes-from-u8s [226, 152, 131]]
-          && template-html-escape (string-to-bytes "a<b>&\"'") == string-to-bytes "a&lt;b&gt;&amp;&#34;&#39;"
-          && template-is-true (template-map [("a", TvNil)]) && not (template-is-true TvListEnd)
-  -- | Index of the first failing row, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+    Ok again ->
+      (case template-execute again (template-list [TvInt 1, TvInt 2]) of Ok out -> out == string-to-bytes "[1][2]"; Err e -> False)
+        && (case template-execute-named again "row" (TvString "x") of Ok out -> out == string-to-bytes "[x]"; Err e -> False)
+        && (case template-execute-named again "nope" TvNil of Err (TemplateExecError m) -> True; other -> False)
+        && list-length (template-names again) == 2
+        && template-sprintf "%08.3f|%x|%U|%c" [TvFloat (f64-from-decimal (string-to-bytes "-3.14159")), TvString "hi", TvInt 128512, TvInt 9731] == bytes-concat [string-to-bytes "-003.142|6869|U+1F600|", bytes-from-u8s [226, 152, 131]]
+        && template-html-escape (string-to-bytes "a<b>&\"'") == string-to-bytes "a&lt;b&gt;&amp;&#34;&#39;"
+        && template-is-true (template-map [("a", TvNil)]) && not (template-is-true TvListEnd)
+-- | Index of the first failing row, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

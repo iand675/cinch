@@ -3,15 +3,14 @@ mod common;
 
 #[test]
 fn checked_intrinsic_exports_are_object_roots_with_exact_word_classes() {
-    let dir = common::project("intrinsic_object_roots", &[("Library.cinch", r#"module Library where
-  export compare, negate, successor
-  prim successor :: U32 -> U32 where
-    llvm {
-      %next = add i32 %0, 1
-      ret i32 %next
-    }
-  foreign import ccall "cinch.runtime.bytesCompare" compare :: Bytes -> Bytes -> I64
-  foreign import ccall "cinch.runtime.intNeg" negate :: Int -> Int
+    let dir = common::project("intrinsic_object_roots", &[("Library.cinch", r#"export compare, negate, successor
+prim successor: U32 -> U32
+  llvm {
+    %next = add i32 %0, 1
+    ret i32 %next
+  }
+foreign import ccall "cinch.runtime.bytesCompare" compare: Bytes -> Bytes -> I64
+foreign import ccall "cinch.runtime.intNeg" negate: Int -> Int
 "#)]);
     let object = dir.join("library.o");
     let roots = cinch::specialize::parse_object_roots(r#"{"schema":1,"units":[{"symbol":"Library.compare","classes":""},{"symbol":"Library.negate","classes":""},{"symbol":"Library.successor","classes":""}]}"#).unwrap();
@@ -35,10 +34,9 @@ fn explicit_unit_roots_select_only_the_requested_polymorphic_variant() {
     use cinch::repr::Class;
     use cinch::specialize::ObjectRoot;
 
-    let dir = common::project("specialized_object_roots", &[("Library.cinch", r#"module Library where
-  export identity
-  identity :: forall a. a -> a
-  identity x = x
+    let dir = common::project("specialized_object_roots", &[("Library.cinch", r#"export identity
+identity: forall a. a -> a
+identity x = x
 "#)]);
     let object = dir.join("library.o");
     let emit = |symbol: &str, classes: Vec<Class>| {

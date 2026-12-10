@@ -46,7 +46,7 @@ fn run(checks: Vec<String>) {
     let mut source = HELPERS.to_string();
     // One runtime list avoids a quadratic collection of top-level test bindings
     // in the self-built frontend, while keeping every fixture operation live.
-    source.push_str("\n  checks :: List Bool\n  checks = [\n");
+    source.push_str("\n  checks: List Bool\n  checks = [\n");
     source.push_str(
         &checks
             .iter()
@@ -54,7 +54,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  main :: Int\n  main = inspect checks 0\n");
+    source.push_str("\n    ]\n  main: Int\n  main = inspect checks 0\n");
     std::fs::write(dir.path().join("Main.cinch"), source).unwrap();
     let exe = dir.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -285,7 +285,7 @@ fn word_operation_declarations_have_canonical_documentation() {
 /// The private checked wrapper rejects a zero divisor before its trusted LLVM fragment is reachable.
 #[test]
 fn word_private_division_wrapper_requires_nonzero_evidence() {
-    let source=format!("{}\n  export checked-zero\n  checked-zero :: U64\n  checked-zero = quotient64 0 0 0\n\nmodule Main where\n  import Data.Word\n  main :: Int\n  main = if eq-u64 checked-zero 0 then 0 else 1\n",include_str!("../prelude/data/word.cinch"));
+    let source=format!("{}\n  export checked-zero\n  checked-zero: U64\n  checked-zero = quotient64 0 0 0\n\n  import data/word\n  main: Int\n  main = if eq-u64 checked-zero 0 then 0 else 1\n",include_str!("../prelude/data/word.cinch"));
     let result = std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
         .spawn(move || common::source_frontend::check_sources(&source, "zero-word-divisor.cinch"))
@@ -334,7 +334,7 @@ fn word_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
         assert_eq!(profile.arch, arch);
         assert_eq!(profile.endian, endian);
         assert_eq!(profile.word_size, width);
-        let source=format!("{}\nmodule Main where\n  import Data.Word\n  main :: Int\n  main = if eq-u32 word-bits {width} then (case add-carry-usize {maximum} 1 False of (value,carry) -> if eq-usize value 0 && carry then 0 else 2) else 3\n",include_str!("../prelude/data/word.cinch"));
+        let source=format!("{}\n  import data/word\n  main: Int\n  main = if eq-u32 word-bits {width} then (case add-carry-usize {maximum} 1 False of (value,carry) -> if eq-usize value 0 && carry then 0 else 2) else 3\n",include_str!("../prelude/data/word.cinch"));
         let ir = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || common::source_frontend::emit_ir_profile(&source, &profile))
@@ -362,100 +362,99 @@ fn word_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
 }
 
 /// Runtime fixture readers keep the observed arithmetic independent of constant folding.
-const HELPERS: &str = r#"module Main where
-  import Data.Word
-  import Data.Bytes.Word
-  import Data.Machine
-  import Text.Hex
+const HELPERS: &str = r#"import data/word
+import data/bytes/word
+import data/machine
+import text/hex
 
-  -- | Decode independent fixture bytes, reserving empty input for an invalid fixture.
-  read-bytes :: String -> Bytes
-  read-bytes text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
-  -- | Read an exact little-endian operand from a fresh fixture buffer.
-  read64 :: String -> U64
-  read64 text = let b = read-bytes text in
-    if 8 <= bytes-len b then bytes-read-le64 b 0 else 0
-  -- | Report the first unsuccessful runtime check with a bounded process exit code.
-  inspect :: List Bool -> Nat -> Int
-  inspect checks i = case checks of
-    Nil -> 0
-    Cons passed rest -> if passed then inspect rest (i + 1) else nat-to-int (1 + nat-rem i 250)
-  -- | Exhaust all eight-bit inputs against an independent reversal table at runtime.
-  reverse-all :: Bytes -> Nat -> Bool
-  reverse-all table i = if i >= 256 then True else
-    if i < bytes-len table then
-      eq-u8 (reverse-bits-u8 (wrapping-i64-to-u8 (nat-to-i64 i))) (wrapping-i64-to-u8 (nat-to-i64 (bytes-get table i))) && reverse-all table (i + 1)
-    else False
+-- | Decode independent fixture bytes, reserving empty input for an invalid fixture.
+read-bytes: String -> Bytes
+read-bytes text = case hex-decode text of Ok b -> b; Err error -> bytes-new 0
+-- | Read an exact little-endian operand from a fresh fixture buffer.
+read64: String -> U64
+read64 text = let b = read-bytes text in
+  if 8 <= bytes-len b then bytes-read-le64 b 0 else 0
+-- | Report the first unsuccessful runtime check with a bounded process exit code.
+inspect: List Bool -> Nat -> Int
+inspect checks i = case checks of
+  Nil -> 0
+  Cons passed rest -> if passed then inspect rest (i + 1) else nat-to-int (1 + nat-rem i 250)
+-- | Exhaust all eight-bit inputs against an independent reversal table at runtime.
+reverse-all: Bytes -> Nat -> Bool
+reverse-all table i = if i >= 256 then True else
+  if i < bytes-len table then
+    eq-u8 (reverse-bits-u8 (wrapping-i64-to-u8 (nat-to-i64 i))) (wrapping-i64-to-u8 (nat-to-i64 (bytes-get table i))) && reverse-all table (i + 1)
+  else False
 
-  -- | Observe all four ordered proof decisions for U8 runtime operands.
-  order-u8 :: U8 -> U8 -> Nat
-  order-u8 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for U8 runtime operands.
+order-u8: U8 -> U8 -> Nat
+order-u8 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for U16 runtime operands.
-  order-u16 :: U16 -> U16 -> Nat
-  order-u16 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for U16 runtime operands.
+order-u16: U16 -> U16 -> Nat
+order-u16 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for U32 runtime operands.
-  order-u32 :: U32 -> U32 -> Nat
-  order-u32 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for U32 runtime operands.
+order-u32: U32 -> U32 -> Nat
+order-u32 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for U64 runtime operands.
-  order-u64 :: U64 -> U64 -> Nat
-  order-u64 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for U64 runtime operands.
+order-u64: U64 -> U64 -> Nat
+order-u64 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for I8 runtime operands.
-  order-i8 :: I8 -> I8 -> Nat
-  order-i8 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for I8 runtime operands.
+order-i8: I8 -> I8 -> Nat
+order-i8 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for I16 runtime operands.
-  order-i16 :: I16 -> I16 -> Nat
-  order-i16 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for I16 runtime operands.
+order-i16: I16 -> I16 -> Nat
+order-i16 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for I32 runtime operands.
-  order-i32 :: I32 -> I32 -> Nat
-  order-i32 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for I32 runtime operands.
+order-i32: I32 -> I32 -> Nat
+order-i32 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 
-  -- | Observe all four ordered proof decisions for I64 runtime operands.
-  order-i64 :: I64 -> I64 -> Nat
-  order-i64 a b =
-    let less = case decide (a < b) of Yes witness -> True; No witness -> False in
-    let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
-    let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
-    let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
-    (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
+-- | Observe all four ordered proof decisions for I64 runtime operands.
+order-i64: I64 -> I64 -> Nat
+order-i64 a b =
+  let less = case decide (a < b) of Yes witness -> True; No witness -> False in
+  let less-equal = case decide (a <= b) of Yes witness -> True; No witness -> False in
+  let greater = case decide (a > b) of Yes witness -> True; No witness -> False in
+  let greater-equal = case decide (a >= b) of Yes witness -> True; No witness -> False in
+  (if less then 1 else 0) + (if less-equal then 2 else 0) + (if greater then 4 else 0) + (if greater-equal then 8 else 0)
 "#;

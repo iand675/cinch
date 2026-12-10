@@ -234,195 +234,194 @@ spilling_x86:
 
     let cinch_src = format!(
         r#"
-module Main where
 
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.Test
-  import Engine.Audit
-  import Relation.Eq
-  import Text.Show
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/test
+import engine/audit
+import relation/eq
+import text/show
 
-  find-fn :: List BinaryFnAudit -> String -> Option BinaryFnAudit
-  find-fn fns sym = case fns of
-    Nil -> None
-    Cons f rest ->
-      if bin-fn-symbol f == sym then Some f
-      else find-fn rest sym
+find-fn: List BinaryFnAudit -> String -> Option BinaryFnAudit
+find-fn fns sym = case fns of
+  Nil -> None
+  Cons f rest ->
+    if bin-fn-symbol f == sym then Some f
+    else find-fn rest sym
 
-  is-macho-arm64 :: BinaryAuditReport -> Bool
-  is-macho-arm64 rep =
-    let f-ok = (case bin-report-format rep of
-      FormatMachO -> True
-      FormatElf -> False) in
-    let a-ok = (case bin-report-arch rep of
-      ArchArm64 -> True
-      _ -> False) in
-    f-ok && a-ok
+is-macho-arm64: BinaryAuditReport -> Bool
+is-macho-arm64 rep =
+  let f-ok = (case bin-report-format rep of
+    FormatMachO -> True
+    FormatElf -> False) in
+  let a-ok = (case bin-report-arch rep of
+    ArchArm64 -> True
+    _ -> False) in
+  f-ok && a-ok
 
-  is-elf-x8664 :: BinaryAuditReport -> Bool
-  is-elf-x8664 rep =
-    let f-ok = (case bin-report-format rep of
-      FormatElf -> True
-      FormatMachO -> False) in
-    let a-ok = (case bin-report-arch rep of
-      ArchX8664 -> True
-      _ -> False) in
-    f-ok && a-ok
+is-elf-x8664: BinaryAuditReport -> Bool
+is-elf-x8664 rep =
+  let f-ok = (case bin-report-format rep of
+    FormatElf -> True
+    FormatMachO -> False) in
+  let a-ok = (case bin-report-arch rep of
+    ArchX8664 -> True
+    _ -> False) in
+  f-ok && a-ok
 
-  -- Minimal synthetic LLVM IR with all 4 HW primitives + 1 hot module
-  hw-ir-prelude :: String
-  hw-ir-prelude = string-concat-all (
-    Cons "define i32 @\"Prim.SimdExt.hw-crc32c-u64.llvm\"(i32 %a, i64 %b) {{\n  %r = call i32 asm \"crc32cx $0, $1, $2\", \"=r,r,r\"(i32 %a, i64 %b)\n  ret i32 %r\n}}\n" (
-    Cons "define i128 @\"Prim.SimdExt.simd-u8x16-shuffle.llvm\"(i128 %a, i128 %b) {{\n  %r = call i128 asm \"tbl $0.16b, {{$1.16b}}, $2.16b\", \"=w,w,w\"(i128 %a, i128 %b)\n  ret i128 %r\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-1.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <16 x i8>\n  ret i128 %x\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-2.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <4 x i32>\n  ret i128 %x\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-3.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <2 x i64>\n  ret i128 %x\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-4.llvm\"(i128 %x) {{\n  %v = shufflevector <16 x i8> zeroinitializer, <16 x i8> zeroinitializer, <16 x i32> zeroinitializer\n  ret i128 %x\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-5.llvm\"(i128 %x) {{\n  %r = xor i128 %x, %x\n  ret i128 %r\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.simd-6.llvm\"(i128 %x) {{\n  %r = or i128 %x, %x\n  ret i128 %r\n}}\n" (
-    Cons "define i128 @\"Prim.Wide.aes-enc-round.llvm\"(i128 %s, i128 %k) {{\n  %v = bitcast i128 %s to <16 x i8>\n  %a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %v, <16 x i8> zeroinitializer)\n  %m = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %a)\n  %r = bitcast <16 x i8> %m to i128\n  ret i128 %r\n}}\n" Nil)))))))))
+-- Minimal synthetic LLVM IR with all 4 HW primitives + 1 hot module
+hw-ir-prelude: String
+hw-ir-prelude = string-concat-all (
+  Cons "define i32 @\"Prim.SimdExt.hw-crc32c-u64.llvm\"(i32 %a, i64 %b) {{\n  %r = call i32 asm \"crc32cx $0, $1, $2\", \"=r,r,r\"(i32 %a, i64 %b)\n  ret i32 %r\n}}\n" (
+  Cons "define i128 @\"Prim.SimdExt.simd-u8x16-shuffle.llvm\"(i128 %a, i128 %b) {{\n  %r = call i128 asm \"tbl $0.16b, {{$1.16b}}, $2.16b\", \"=w,w,w\"(i128 %a, i128 %b)\n  ret i128 %r\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-1.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <16 x i8>\n  ret i128 %x\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-2.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <4 x i32>\n  ret i128 %x\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-3.llvm\"(i128 %x) {{\n  %v = bitcast i128 %x to <2 x i64>\n  ret i128 %x\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-4.llvm\"(i128 %x) {{\n  %v = shufflevector <16 x i8> zeroinitializer, <16 x i8> zeroinitializer, <16 x i32> zeroinitializer\n  ret i128 %x\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-5.llvm\"(i128 %x) {{\n  %r = xor i128 %x, %x\n  ret i128 %r\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.simd-6.llvm\"(i128 %x) {{\n  %r = or i128 %x, %x\n  ret i128 %r\n}}\n" (
+  Cons "define i128 @\"Prim.Wide.aes-enc-round.llvm\"(i128 %s, i128 %k) {{\n  %v = bitcast i128 %s to <16 x i8>\n  %a = call <16 x i8> @llvm.aarch64.crypto.aese(<16 x i8> %v, <16 x i8> zeroinitializer)\n  %m = call <16 x i8> @llvm.aarch64.crypto.aesmc(<16 x i8> %a)\n  %r = bitcast <16 x i8> %m to i128\n  ret i128 %r\n}}\n" Nil)))))))))
 
-  synthetic-targets :: List IrAuditTarget
-  synthetic-targets =
-    Cons (IrAuditTarget "TestMod" "primary" ["hot-loop"] True True) Nil
+synthetic-targets: List IrAuditTarget
+synthetic-targets =
+  Cons (IrAuditTarget "TestMod" "primary" ["hot-loop"] True True) Nil
 
-  test-arm64-macho-decoder :: Bytes -> List Check
-  test-arm64-macho-decoder arm-bytes =
-    let budgets = (
-      Cons (BinarySpillBudget "" "clean_leaf_arm64" 0 0 0 True)
-      (Cons (BinarySpillBudget "" "spilling_arm64" 4 2 1 True) Nil)) in
-    case audit-native-binary arm-bytes budgets of
-      Err e -> Cons (Fail "arm64 Mach-O parse" (binary-audit-error-message e)) Nil
-      Ok rep ->
-        let base-checks = (
-          Cons (assert "arm64 format+arch auto-detected" (is-macho-arm64 rep))
-          (Cons (assert "arm64 matching budgets pass" (bin-report-passed rep))
-          (Cons (assert "arm64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
-        let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64" of
-          None -> Cons (Fail "clean_leaf_arm64 found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "clean_leaf_arm64 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
-            (Cons (assert "clean_leaf_arm64 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
-            (Cons (assert "clean_leaf_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert "clean_leaf_arm64 bl calls == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
-        let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64" of
-          None -> Cons (Fail "spilling_arm64 found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "spilling_arm64 vec spills == 4" (eq-u64 (spill-vec-ops st) 4))
-            (Cons (assert "spilling_arm64 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
-            (Cons (assert "spilling_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert "spilling_arm64 bl calls == 1" (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
-        -- Negative test 1: zero-vec-spill budget on spilling_arm64 MUST FAIL
-        let neg-vec = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "" "spilling_arm64" 0 10 10 True) Nil) of
-          Err e -> Cons (Fail "arm64 neg-vec parse" (binary-audit-error-message e)) Nil
-          Ok r2 -> Cons (refute "arm64 spilling_arm64 fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
-        -- Negative test 2: .shared cold-path stub MUST FAIL when forbid-shared == True
-        let neg-shared = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "MyMod" "hot-fn" 0 0 0 True) Nil) of
-          Err e -> Cons (Fail "arm64 neg-shared parse" (binary-audit-error-message e)) Nil
-          Ok r3 ->
-            Cons (refute "arm64 MyMod.hot-fn.shared0 fails forbid-shared=True" (bin-report-passed r3))
-            (Cons (assert "arm64 matched .shared stub" (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
-        -- Negative test 3: missing budget symbol MUST FAIL
-        let neg-missing = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "NoSuch" "fn" 0 0 0 True) Nil) of
-          Err e -> Cons (Fail "arm64 neg-missing parse" (binary-audit-error-message e)) Nil
-          Ok r4 -> Cons (refute "arm64 missing symbol fails audit" (bin-report-passed r4)) Nil) in
-        concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks neg-vec (concat-checks neg-shared neg-missing))))
+test-arm64-macho-decoder: Bytes -> List Check
+test-arm64-macho-decoder arm-bytes =
+  let budgets = (
+    Cons (BinarySpillBudget "" "clean_leaf_arm64" 0 0 0 True)
+    (Cons (BinarySpillBudget "" "spilling_arm64" 4 2 1 True) Nil)) in
+  case audit-native-binary arm-bytes budgets of
+    Err e -> Cons (Fail "arm64 Mach-O parse" (binary-audit-error-message e)) Nil
+    Ok rep ->
+      let base-checks = (
+        Cons (assert "arm64 format+arch auto-detected" (is-macho-arm64 rep))
+        (Cons (assert "arm64 matching budgets pass" (bin-report-passed rep))
+        (Cons (assert "arm64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
+      let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64" of
+        None -> Cons (Fail "clean_leaf_arm64 found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "clean_leaf_arm64 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
+          (Cons (assert "clean_leaf_arm64 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
+          (Cons (assert "clean_leaf_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert "clean_leaf_arm64 bl calls == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
+      let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64" of
+        None -> Cons (Fail "spilling_arm64 found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "spilling_arm64 vec spills == 4" (eq-u64 (spill-vec-ops st) 4))
+          (Cons (assert "spilling_arm64 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
+          (Cons (assert "spilling_arm64 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert "spilling_arm64 bl calls == 1" (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
+      -- Negative test 1: zero-vec-spill budget on spilling_arm64 MUST FAIL
+      let neg-vec = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "" "spilling_arm64" 0 10 10 True) Nil) of
+        Err e -> Cons (Fail "arm64 neg-vec parse" (binary-audit-error-message e)) Nil
+        Ok r2 -> Cons (refute "arm64 spilling_arm64 fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
+      -- Negative test 2: .shared cold-path stub MUST FAIL when forbid-shared == True
+      let neg-shared = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "MyMod" "hot-fn" 0 0 0 True) Nil) of
+        Err e -> Cons (Fail "arm64 neg-shared parse" (binary-audit-error-message e)) Nil
+        Ok r3 ->
+          Cons (refute "arm64 MyMod.hot-fn.shared0 fails forbid-shared=True" (bin-report-passed r3))
+          (Cons (assert "arm64 matched .shared stub" (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
+      -- Negative test 3: missing budget symbol MUST FAIL
+      let neg-missing = (case audit-native-binary arm-bytes (Cons (BinarySpillBudget "NoSuch" "fn" 0 0 0 True) Nil) of
+        Err e -> Cons (Fail "arm64 neg-missing parse" (binary-audit-error-message e)) Nil
+        Ok r4 -> Cons (refute "arm64 missing symbol fails audit" (bin-report-passed r4)) Nil) in
+      concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks neg-vec (concat-checks neg-shared neg-missing))))
 
-  test-x8664-elf-decoder :: Bytes -> List Check
-  test-x8664-elf-decoder x86-bytes =
-    let budgets = (
-      Cons (BinarySpillBudget "" "clean_leaf_x86" 0 0 0 True)
-      (Cons (BinarySpillBudget "" "spilling_x86" 3 2 1 True) Nil)) in
-    case audit-native-binary x86-bytes budgets of
-      Err e -> Cons (Fail "x86_64 ELF parse" (binary-audit-error-message e)) Nil
-      Ok rep ->
-        let base-checks = (
-          Cons (assert "x86_64 format+arch auto-detected" (is-elf-x8664 rep))
-          (Cons (assert "x86_64 matching budgets pass" (bin-report-passed rep))
-          (Cons (assert "x86_64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
-        let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_x86" of
-          None -> Cons (Fail "clean_leaf_x86 found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "clean_leaf_x86 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
-            (Cons (assert "clean_leaf_x86 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
-            (Cons (assert "clean_leaf_x86 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert "clean_leaf_x86 call count == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
-        let spill-checks = (case find-fn (bin-report-fns rep) "spilling_x86" of
-          None -> Cons (Fail "spilling_x86 found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "spilling_x86 vec spills == 3 (SSE+AVX+AVX512)" (eq-u64 (spill-vec-ops st) 3))
-            (Cons (assert "spilling_x86 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
-            (Cons (assert "spilling_x86 call count == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
-        let neg-vec = (case audit-native-binary x86-bytes (Cons (BinarySpillBudget "" "spilling_x86" 0 10 10 True) Nil) of
-          Err e -> Cons (Fail "x86_64 neg-vec parse" (binary-audit-error-message e)) Nil
-          Ok r2 -> Cons (refute "x86_64 spilling_x86 fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
-        concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks neg-vec))
+test-x8664-elf-decoder: Bytes -> List Check
+test-x8664-elf-decoder x86-bytes =
+  let budgets = (
+    Cons (BinarySpillBudget "" "clean_leaf_x86" 0 0 0 True)
+    (Cons (BinarySpillBudget "" "spilling_x86" 3 2 1 True) Nil)) in
+  case audit-native-binary x86-bytes budgets of
+    Err e -> Cons (Fail "x86_64 ELF parse" (binary-audit-error-message e)) Nil
+    Ok rep ->
+      let base-checks = (
+        Cons (assert "x86_64 format+arch auto-detected" (is-elf-x8664 rep))
+        (Cons (assert "x86_64 matching budgets pass" (bin-report-passed rep))
+        (Cons (assert "x86_64 audited fn count" (eq-u64 (bin-report-audited-fns rep) 2)) Nil))) in
+      let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_x86" of
+        None -> Cons (Fail "clean_leaf_x86 found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "clean_leaf_x86 vec spills == 0" (eq-u64 (spill-vec-ops st) 0))
+          (Cons (assert "clean_leaf_x86 gp spills == 0" (eq-u64 (spill-gp-ops st) 0))
+          (Cons (assert "clean_leaf_x86 frame ops == 2" (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert "clean_leaf_x86 call count == 0" (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
+      let spill-checks = (case find-fn (bin-report-fns rep) "spilling_x86" of
+        None -> Cons (Fail "spilling_x86 found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "spilling_x86 vec spills == 3 (SSE+AVX+AVX512)" (eq-u64 (spill-vec-ops st) 3))
+          (Cons (assert "spilling_x86 gp spills == 2" (eq-u64 (spill-gp-ops st) 2))
+          (Cons (assert "spilling_x86 call count == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
+      let neg-vec = (case audit-native-binary x86-bytes (Cons (BinarySpillBudget "" "spilling_x86" 0 10 10 True) Nil) of
+        Err e -> Cons (Fail "x86_64 neg-vec parse" (binary-audit-error-message e)) Nil
+        Ok r2 -> Cons (refute "x86_64 spilling_x86 fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
+      concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks neg-vec))
 
-  test-llvm-ir-positive-and-negative :: Unit -> List Check
-  test-llvm-ir-positive-and-negative _ =
-    let clean-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %y = add i64 %x, 1\n  ret i64 %y\n}}\n") in
-    let r-clean = audit-llvm-ir (string-to-bytes clean-ir) synthetic-targets in
-    let alloc-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %p = call ptr @cinch_alloc(i64 32)\n  ret i64 %x\n}}\n") in
-    let r-alloc = audit-llvm-ir (string-to-bytes alloc-ir) synthetic-targets in
-    let atomic-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = atomicrmw add ptr null, i64 1 monotonic\n  ret i64 %x\n}}\n") in
-    let r-atomic = audit-llvm-ir (string-to-bytes atomic-ir) synthetic-targets in
-    let apply-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = call i64 @cinch_apply(i64 %x)\n  ret i64 %r\n}}\n") in
-    let r-apply = audit-llvm-ir (string-to-bytes apply-ir) synthetic-targets in
-    let sh-def-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop.shared0\"(i64 %x) {{\n  ret i64 %x\n}}\n") in
-    let r-sh-def = audit-llvm-ir (string-to-bytes sh-def-ir) synthetic-targets in
-    let sh-call-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = call i64 @\"TestMod.hot-loop.shared0\"(i64 %x)\n  ret i64 %r\n}}\n") in
-    let r-sh-call = audit-llvm-ir (string-to-bytes sh-call-ir) synthetic-targets in
-    Cons (assert "clean IR passes" (ir-report-passed r-clean))
-    (Cons (assert "clean IR detects crypto HW" (ir-hw-crypto-active (ir-report-hw-checks r-clean)))
-    (Cons (refute "cinch_alloc in hot-loop fails IR audit" (ir-report-passed r-alloc))
-    (Cons (assert "cinch_alloc count == 1" (eq-u64 (ir-report-allocs r-alloc) 1))
-    (Cons (refute "atomicrmw in hot-loop fails IR audit" (ir-report-passed r-atomic))
-    (Cons (assert "atomic_rc count == 1" (eq-u64 (ir-report-atomic-rc r-atomic) 1))
-    (Cons (refute "cinch_apply in hot-loop fails IR audit" (ir-report-passed r-apply))
-    (Cons (assert "applies count == 1" (eq-u64 (ir-report-applies r-apply) 1))
-    (Cons (refute ".shared0 def fails IR audit" (ir-report-passed r-sh-def))
-    (Cons (assert "shared_defs == 1" (eq-u64 (ir-report-shared-defs r-sh-def) 1))
-    (Cons (refute ".shared0 call fails IR audit" (ir-report-passed r-sh-call))
-    (Cons (assert "shared_calls == 1" (eq-u64 (ir-report-shared-calls r-sh-call) 1)) Nil)))))))))))
+test-llvm-ir-positive-and-negative: Unit -> List Check
+test-llvm-ir-positive-and-negative _ =
+  let clean-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %y = add i64 %x, 1\n  ret i64 %y\n}}\n") in
+  let r-clean = audit-llvm-ir (string-to-bytes clean-ir) synthetic-targets in
+  let alloc-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %p = call ptr @cinch_alloc(i64 32)\n  ret i64 %x\n}}\n") in
+  let r-alloc = audit-llvm-ir (string-to-bytes alloc-ir) synthetic-targets in
+  let atomic-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = atomicrmw add ptr null, i64 1 monotonic\n  ret i64 %x\n}}\n") in
+  let r-atomic = audit-llvm-ir (string-to-bytes atomic-ir) synthetic-targets in
+  let apply-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = call i64 @cinch_apply(i64 %x)\n  ret i64 %r\n}}\n") in
+  let r-apply = audit-llvm-ir (string-to-bytes apply-ir) synthetic-targets in
+  let sh-def-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop.shared0\"(i64 %x) {{\n  ret i64 %x\n}}\n") in
+  let r-sh-def = audit-llvm-ir (string-to-bytes sh-def-ir) synthetic-targets in
+  let sh-call-ir = (string-concat hw-ir-prelude "define i64 @\"TestMod.hot-loop\"(i64 %x) {{\n  %r = call i64 @\"TestMod.hot-loop.shared0\"(i64 %x)\n  ret i64 %r\n}}\n") in
+  let r-sh-call = audit-llvm-ir (string-to-bytes sh-call-ir) synthetic-targets in
+  Cons (assert "clean IR passes" (ir-report-passed r-clean))
+  (Cons (assert "clean IR detects crypto HW" (ir-hw-crypto-active (ir-report-hw-checks r-clean)))
+  (Cons (refute "cinch_alloc in hot-loop fails IR audit" (ir-report-passed r-alloc))
+  (Cons (assert "cinch_alloc count == 1" (eq-u64 (ir-report-allocs r-alloc) 1))
+  (Cons (refute "atomicrmw in hot-loop fails IR audit" (ir-report-passed r-atomic))
+  (Cons (assert "atomic_rc count == 1" (eq-u64 (ir-report-atomic-rc r-atomic) 1))
+  (Cons (refute "cinch_apply in hot-loop fails IR audit" (ir-report-passed r-apply))
+  (Cons (assert "applies count == 1" (eq-u64 (ir-report-applies r-apply) 1))
+  (Cons (refute ".shared0 def fails IR audit" (ir-report-passed r-sh-def))
+  (Cons (assert "shared_defs == 1" (eq-u64 (ir-report-shared-defs r-sh-def) 1))
+  (Cons (refute ".shared0 call fails IR audit" (ir-report-passed r-sh-call))
+  (Cons (assert "shared_calls == 1" (eq-u64 (ir-report-shared-calls r-sh-call) 1)) Nil)))))))))))
 
-  concat-checks :: List Check -> List Check -> List Check
-  concat-checks xs ys = concat-rev (reverse xs) ys
+concat-checks: List Check -> List Check -> List Check
+concat-checks xs ys = concat-rev (reverse xs) ys
 
-  concat-rev :: List Check -> List Check -> List Check
-  concat-rev rev-xs ys = case rev-xs of
-    Nil -> ys
-    Cons x rest -> concat-rev rest (Cons x ys)
+concat-rev: List Check -> List Check -> List Check
+concat-rev rev-xs ys = case rev-xs of
+  Nil -> ys
+  Cons x rest -> concat-rev rest (Cons x ys)
 
-  run-all :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int
-  run-all _ =
-    case fs-read (path-from-string "{arm_path}") of
-      Err _ -> 10
-      Ok arm-bytes -> case fs-read (path-from-string "{x86_path}") of
-        Err _ -> 11
-        Ok x86-bytes ->
-          let suite = (
-            Cons (TestCase "arm64-macho-decoder-and-negatives" (\_ -> test-arm64-macho-decoder arm-bytes))
-            (Cons (TestCase "x86_64-elf-decoder-and-negatives" (\_ -> test-x8664-elf-decoder x86-bytes))
-            (Cons (TestCase "llvm-ir-positive-and-negatives" test-llvm-ir-positive-and-negative) Nil))) in
-          let rep = run-suite suite in
-          let _ = ioWrite (string-to-bytes (render-report rep)) in
-          if report-ok rep then 0 else 1
+run-all: forall r. [IO r] Int
+run-all =
+  case fs-read (path-from-string "{arm_path}") of
+    Err _ -> 10
+    Ok arm-bytes -> case fs-read (path-from-string "{x86_path}") of
+      Err _ -> 11
+      Ok x86-bytes ->
+        let suite = (
+          Cons (TestCase "arm64-macho-decoder-and-negatives" (\_ -> test-arm64-macho-decoder arm-bytes))
+          (Cons (TestCase "x86_64-elf-decoder-and-negatives" (\_ -> test-x8664-elf-decoder x86-bytes))
+          (Cons (TestCase "llvm-ir-positive-and-negatives" test-llvm-ir-positive-and-negative) Nil))) in
+        let rep = run-suite suite in
+        let _ = ioWrite (string-to-bytes (render-report rep)) in
+        if report-ok rep then 0 else 1
 
-  main :: Unit ->{{IO r}} Int
-  main _ = with (io = newIO ()) in run-all ()
+main: [IO r] Int
+main = run-all
 "#
     );
 
@@ -487,62 +486,61 @@ fn engine_hot_loop_llvm_ir_and_native_binary_audit() {
     // 3. Run pure-Cinch Effect.Test suite auditing BOTH the emitted .ll and -O3 binary
     let auditor_src = format!(
         r#"
-module Main where
 
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.Test
-  import Engine.Audit
-  import Relation.Eq
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/test
+import engine/audit
+import relation/eq
 
-  audit-native-for-host :: Bytes -> Result BinaryAuditError BinaryAuditReport
-  audit-native-for-host bin-bytes =
-    case audit-native-binary bin-bytes (engine-default-spill-budgets-for ArchX8664) of
-      Err e -> Err e
-      Ok probe ->
-        let budgets = engine-default-spill-budgets-for (bin-report-arch probe) in
-        audit-native-binary bin-bytes budgets
+audit-native-for-host: Bytes -> Result BinaryAuditError BinaryAuditReport
+audit-native-for-host bin-bytes =
+  case audit-native-binary bin-bytes (engine-default-spill-budgets-for ArchX8664) of
+    Err e -> Err e
+    Ok probe ->
+      let budgets = engine-default-spill-budgets-for (bin-report-arch probe) in
+      audit-native-binary bin-bytes budgets
 
-  run-all :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int
-  run-all _ =
-    case fs-read (path-from-string "{ll_path}") of
-      Err _ -> 20
-      Ok ir-bytes -> case fs-read (path-from-string "{exe_path}") of
-        Err _ -> 21
-        Ok bin-bytes ->
-          let ir-rep = audit-llvm-ir-default ir-bytes in
-          let _ = ioWrite (string-to-bytes (render-ir-audit-report ir-rep)) in
-          case audit-native-for-host bin-bytes of
-            Err e ->
-              let _ = ioWrite (string-to-bytes (string-concat "binary audit error: " (string-concat (binary-audit-error-message e) "\n"))) in
-              22
-            Ok bin-rep ->
-              let _ = ioWrite (string-to-bytes (render-binary-audit-report bin-rep)) in
-              let suite = (
-                Cons (TestCase "engine-llvm-ir-hot-loop-and-cold-path-audit" (\_ ->
-                  Cons (assert "audited >= 16 modules" (ge-u64 (ir-report-audited-modules ir-rep) 16))
-                  (Cons (assert "audited >= 150 hot IR fns" (ge-u64 (ir-report-audited-hot-fns ir-rep) 150))
-                  (Cons (assert "total allocs == 0" (eq-u64 (ir-report-allocs ir-rep) 0))
-                  (Cons (assert "total atomic_rc == 0" (eq-u64 (ir-report-atomic-rc ir-rep) 0))
-                  (Cons (assert "total applies == 0" (eq-u64 (ir-report-applies ir-rep) 0))
-                  (Cons (assert "total .shared defs in hot targets == 0" (eq-u64 (ir-report-shared-defs ir-rep) 0))
-                  (Cons (assert "total .shared calls in hot targets == 0" (eq-u64 (ir-report-shared-calls ir-rep) 0))
-                    (ir-report-to-checks ir-rep)))))))))
-                (Cons (TestCase "engine-native-binary-zero-vector-spill-audit" (\_ ->
-                  Cons (assert "total vector spills == 0" (eq-u64 (bin-report-total-vec-spills bin-rep) 0))
-                    (binary-report-to-checks bin-rep))) Nil)) in
-              let test-rep = run-suite suite in
-              let _ = ioWrite (string-to-bytes (render-report test-rep)) in
-              if report-ok test-rep then 0 else 1
+run-all: forall r. [IO r] Int
+run-all =
+  case fs-read (path-from-string "{ll_path}") of
+    Err _ -> 20
+    Ok ir-bytes -> case fs-read (path-from-string "{exe_path}") of
+      Err _ -> 21
+      Ok bin-bytes ->
+        let ir-rep = audit-llvm-ir-default ir-bytes in
+        let _ = ioWrite (string-to-bytes (render-ir-audit-report ir-rep)) in
+        case audit-native-for-host bin-bytes of
+          Err e ->
+            let _ = ioWrite (string-to-bytes (string-concat "binary audit error: " (string-concat (binary-audit-error-message e) "\n"))) in
+            22
+          Ok bin-rep ->
+            let _ = ioWrite (string-to-bytes (render-binary-audit-report bin-rep)) in
+            let suite = (
+              Cons (TestCase "engine-llvm-ir-hot-loop-and-cold-path-audit" (\_ ->
+                Cons (assert "audited >= 16 modules" (ge-u64 (ir-report-audited-modules ir-rep) 16))
+                (Cons (assert "audited >= 150 hot IR fns" (ge-u64 (ir-report-audited-hot-fns ir-rep) 150))
+                (Cons (assert "total allocs == 0" (eq-u64 (ir-report-allocs ir-rep) 0))
+                (Cons (assert "total atomic_rc == 0" (eq-u64 (ir-report-atomic-rc ir-rep) 0))
+                (Cons (assert "total applies == 0" (eq-u64 (ir-report-applies ir-rep) 0))
+                (Cons (assert "total .shared defs in hot targets == 0" (eq-u64 (ir-report-shared-defs ir-rep) 0))
+                (Cons (assert "total .shared calls in hot targets == 0" (eq-u64 (ir-report-shared-calls ir-rep) 0))
+                  (ir-report-to-checks ir-rep)))))))))
+              (Cons (TestCase "engine-native-binary-zero-vector-spill-audit" (\_ ->
+                Cons (assert "total vector spills == 0" (eq-u64 (bin-report-total-vec-spills bin-rep) 0))
+                  (binary-report-to-checks bin-rep))) Nil)) in
+            let test-rep = run-suite suite in
+            let _ = ioWrite (string-to-bytes (render-report test-rep)) in
+            if report-ok test-rep then 0 else 1
 
-  main :: Unit ->{{IO r}} Int
-  main _ = with (io = newIO ()) in run-all ()
+main: [IO r] Int
+main = run-all
 "#
     );
 
@@ -817,189 +815,188 @@ fn_b:
 
     let auditor_src = format!(
         r#"
-module Main where
 
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.Test
-  import Engine.Audit
-  import Relation.Eq
-  import Text.Show
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/test
+import engine/audit
+import relation/eq
+import text/show
 
-  find-fn :: List BinaryFnAudit -> String -> Option BinaryFnAudit
-  find-fn fns sym = case fns of
-    Nil -> None
-    Cons f rest ->
-      if bin-fn-symbol f == sym then Some f
-      else find-fn rest sym
+find-fn: List BinaryFnAudit -> String -> Option BinaryFnAudit
+find-fn fns sym = case fns of
+  Nil -> None
+  Cons f rest ->
+    if bin-fn-symbol f == sym then Some f
+    else find-fn rest sym
 
-  count-shared :: List BinaryFnAudit -> U64 -> U64
-  count-shared fns acc = case fns of
-    Nil -> acc
-    Cons f rest ->
-      count-shared rest (if bin-fn-is-shared f then wrapping-add-u64 acc 1 else acc)
+count-shared: List BinaryFnAudit -> U64 -> U64
+count-shared fns acc = case fns of
+  Nil -> acc
+  Cons f rest ->
+    count-shared rest (if bin-fn-is-shared f then wrapping-add-u64 acc 1 else acc)
 
-  is-elf-arm64 :: BinaryAuditReport -> Bool
-  is-elf-arm64 rep =
-    let f-ok = (case bin-report-format rep of
-      FormatElf -> True
-      FormatMachO -> False) in
-    let a-ok = (case bin-report-arch rep of
-      ArchArm64 -> True
-      _ -> False) in
-    f-ok && a-ok
+is-elf-arm64: BinaryAuditReport -> Bool
+is-elf-arm64 rep =
+  let f-ok = (case bin-report-format rep of
+    FormatElf -> True
+    FormatMachO -> False) in
+  let a-ok = (case bin-report-arch rep of
+    ArchArm64 -> True
+    _ -> False) in
+  f-ok && a-ok
 
-  concat-checks :: List Check -> List Check -> List Check
-  concat-checks xs ys = concat-rev (reverse xs) ys
+concat-checks: List Check -> List Check -> List Check
+concat-checks xs ys = concat-rev (reverse xs) ys
 
-  concat-rev :: List Check -> List Check -> List Check
-  concat-rev rev-xs ys = case rev-xs of
-    Nil -> ys
-    Cons x rest -> concat-rev rest (Cons x ys)
+concat-rev: List Check -> List Check -> List Check
+concat-rev rev-xs ys = case rev-xs of
+  Nil -> ys
+  Cons x rest -> concat-rev rest (Cons x ys)
 
-  check-fixture-image :: String -> Bytes -> List Check
-  check-fixture-image tag bytes =
-    let budgets = (
-      Cons (BinarySpillBudget "" "clean_leaf_arm64_elf" 0 0 0 True)
-      (Cons (BinarySpillBudget "" "spilling_arm64_elf" 4 2 1 True)
-      (Cons (BinarySpillBudget "" "unsized_arm64_elf" 1 0 0 True) Nil))) in
-    case audit-native-binary bytes budgets of
-      Err e -> Cons (Fail (string-concat tag " parse") (binary-audit-error-message e)) Nil
-      Ok rep ->
-        let base-checks = (
-          Cons (assert (string-concat tag " FormatElf+ArchArm64 auto-detected") (is-elf-arm64 rep))
-          (Cons (assert (string-concat tag " matching budgets pass") (bin-report-passed rep))
-          (Cons (assert (string-concat tag " total text symbols == 4 ($x/$d/.L* filtered)") (eq-u64 (bin-report-total-symbols rep) 4))
-          (Cons (assert (string-concat tag " audited fn count == 3") (eq-u64 (bin-report-audited-fns rep) 3)) Nil)))) in
-        let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64_elf" of
-          None -> Cons (Fail (string-concat tag " clean_leaf_arm64_elf found") "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert (string-concat tag " clean vec == 0") (eq-u64 (spill-vec-ops st) 0))
-            (Cons (assert (string-concat tag " clean gp == 0") (eq-u64 (spill-gp-ops st) 0))
-            (Cons (assert (string-concat tag " clean fp == 2") (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert (string-concat tag " clean bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
-        let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64_elf" of
-          None -> Cons (Fail (string-concat tag " spilling_arm64_elf found") "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert (string-concat tag " spill vec == 4") (eq-u64 (spill-vec-ops st) 4))
-            (Cons (assert (string-concat tag " spill gp == 2") (eq-u64 (spill-gp-ops st) 2))
-            (Cons (assert (string-concat tag " spill fp == 2") (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert (string-concat tag " spill bl == 1") (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
-        let unsized-checks = (case find-fn (bin-report-fns rep) "unsized_arm64_elf" of
-          None -> Cons (Fail (string-concat tag " unsized_arm64_elf found") "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert (string-concat tag " unsized vec == 1 (not truncated at .Lmid)") (eq-u64 (spill-vec-ops st) 1))
-            (Cons (assert (string-concat tag " unsized gp == 0") (eq-u64 (spill-gp-ops st) 0))
-            (Cons (assert (string-concat tag " unsized fp == 2") (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert (string-concat tag " unsized bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
-        let neg-vec = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "spilling_arm64_elf" 0 10 10 True) Nil) of
-          Err e -> Cons (Fail (string-concat tag " neg-vec parse") (binary-audit-error-message e)) Nil
-          Ok r2 -> Cons (refute (string-concat tag " spilling_arm64_elf fails max-vec=0") (bin-report-passed r2)) Nil) in
-        let neg-shared = (case audit-native-binary bytes (Cons (BinarySpillBudget "MyMod" "hot-fn" 0 0 0 True) Nil) of
-          Err e -> Cons (Fail (string-concat tag " neg-shared parse") (binary-audit-error-message e)) Nil
-          Ok r3 ->
-            Cons (refute (string-concat tag " .shared stub fails forbid-shared=True") (bin-report-passed r3))
-            (Cons (assert (string-concat tag " matched .shared stub == 1") (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
-        concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks unsized-checks (concat-checks neg-vec neg-shared))))
+check-fixture-image: String -> Bytes -> List Check
+check-fixture-image tag bytes =
+  let budgets = (
+    Cons (BinarySpillBudget "" "clean_leaf_arm64_elf" 0 0 0 True)
+    (Cons (BinarySpillBudget "" "spilling_arm64_elf" 4 2 1 True)
+    (Cons (BinarySpillBudget "" "unsized_arm64_elf" 1 0 0 True) Nil))) in
+  case audit-native-binary bytes budgets of
+    Err e -> Cons (Fail (string-concat tag " parse") (binary-audit-error-message e)) Nil
+    Ok rep ->
+      let base-checks = (
+        Cons (assert (string-concat tag " FormatElf+ArchArm64 auto-detected") (is-elf-arm64 rep))
+        (Cons (assert (string-concat tag " matching budgets pass") (bin-report-passed rep))
+        (Cons (assert (string-concat tag " total text symbols == 4 ($x/$d/.L* filtered)") (eq-u64 (bin-report-total-symbols rep) 4))
+        (Cons (assert (string-concat tag " audited fn count == 3") (eq-u64 (bin-report-audited-fns rep) 3)) Nil)))) in
+      let clean-checks = (case find-fn (bin-report-fns rep) "clean_leaf_arm64_elf" of
+        None -> Cons (Fail (string-concat tag " clean_leaf_arm64_elf found") "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert (string-concat tag " clean vec == 0") (eq-u64 (spill-vec-ops st) 0))
+          (Cons (assert (string-concat tag " clean gp == 0") (eq-u64 (spill-gp-ops st) 0))
+          (Cons (assert (string-concat tag " clean fp == 2") (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert (string-concat tag " clean bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
+      let spill-checks = (case find-fn (bin-report-fns rep) "spilling_arm64_elf" of
+        None -> Cons (Fail (string-concat tag " spilling_arm64_elf found") "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert (string-concat tag " spill vec == 4") (eq-u64 (spill-vec-ops st) 4))
+          (Cons (assert (string-concat tag " spill gp == 2") (eq-u64 (spill-gp-ops st) 2))
+          (Cons (assert (string-concat tag " spill fp == 2") (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert (string-concat tag " spill bl == 1") (eq-u64 (spill-bl-calls st) 1)) Nil)))) in
+      let unsized-checks = (case find-fn (bin-report-fns rep) "unsized_arm64_elf" of
+        None -> Cons (Fail (string-concat tag " unsized_arm64_elf found") "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert (string-concat tag " unsized vec == 1 (not truncated at .Lmid)") (eq-u64 (spill-vec-ops st) 1))
+          (Cons (assert (string-concat tag " unsized gp == 0") (eq-u64 (spill-gp-ops st) 0))
+          (Cons (assert (string-concat tag " unsized fp == 2") (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert (string-concat tag " unsized bl == 0") (eq-u64 (spill-bl-calls st) 0)) Nil)))) in
+      let neg-vec = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "spilling_arm64_elf" 0 10 10 True) Nil) of
+        Err e -> Cons (Fail (string-concat tag " neg-vec parse") (binary-audit-error-message e)) Nil
+        Ok r2 -> Cons (refute (string-concat tag " spilling_arm64_elf fails max-vec=0") (bin-report-passed r2)) Nil) in
+      let neg-shared = (case audit-native-binary bytes (Cons (BinarySpillBudget "MyMod" "hot-fn" 0 0 0 True) Nil) of
+        Err e -> Cons (Fail (string-concat tag " neg-shared parse") (binary-audit-error-message e)) Nil
+        Ok r3 ->
+          Cons (refute (string-concat tag " .shared stub fails forbid-shared=True") (bin-report-passed r3))
+          (Cons (assert (string-concat tag " matched .shared stub == 1") (eq-u64 (bin-report-audited-fns r3) 1)) Nil)) in
+      concat-checks base-checks (concat-checks clean-checks (concat-checks spill-checks (concat-checks unsized-checks (concat-checks neg-vec neg-shared))))
 
-  check-fn-sections :: Bytes -> List Check
-  check-fn-sections bytes =
-    let budgets = (
-      Cons (BinarySpillBudget "" "fn_a" 0 0 0 True)
-      (Cons (BinarySpillBudget "" "fn_b" 1 0 1 True) Nil)) in
-    case audit-native-binary bytes budgets of
-      Err e -> Cons (Fail "fn-sections parse" (binary-audit-error-message e)) Nil
-      Ok rep ->
-        let base-checks = (
-          Cons (assert "fn-sections FormatElf+ArchArm64" (is-elf-arm64 rep))
-          (Cons (assert "fn-sections matching budgets pass" (bin-report-passed rep))
-          (Cons (assert "fn-sections total symbols == 2 ($x filtered)" (eq-u64 (bin-report-total-symbols rep) 2))
-          (Cons (assert "fn-sections audited fns == 2" (eq-u64 (bin-report-audited-fns rep) 2)) Nil)))) in
-        let fn-a-checks = (case find-fn (bin-report-fns rep) "fn_a" of
-          None -> Cons (Fail "fn_a found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "fn_a vec == 0" (eq-u64 (spill-vec-ops st) 0))
-            (Cons (assert "fn_a fp == 2" (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert "fn_a bl == 0" (eq-u64 (spill-bl-calls st) 0)) Nil))) in
-        let fn-b-checks = (case find-fn (bin-report-fns rep) "fn_b" of
-          None -> Cons (Fail "fn_b found" "missing") Nil
-          Some f ->
-            let st = bin-fn-stats f in
-            Cons (assert "fn_b vec == 1" (eq-u64 (spill-vec-ops st) 1))
-            (Cons (assert "fn_b fp == 2" (eq-u64 (spill-frame-ops st) 2))
-            (Cons (assert "fn_b bl == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
-        let neg-b = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "fn_b" 0 10 10 True) Nil) of
-          Err e -> Cons (Fail "fn-sections neg-b parse" (binary-audit-error-message e)) Nil
-          Ok r2 -> Cons (refute "fn_b fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
-        concat-checks base-checks (concat-checks fn-a-checks (concat-checks fn-b-checks neg-b))
+check-fn-sections: Bytes -> List Check
+check-fn-sections bytes =
+  let budgets = (
+    Cons (BinarySpillBudget "" "fn_a" 0 0 0 True)
+    (Cons (BinarySpillBudget "" "fn_b" 1 0 1 True) Nil)) in
+  case audit-native-binary bytes budgets of
+    Err e -> Cons (Fail "fn-sections parse" (binary-audit-error-message e)) Nil
+    Ok rep ->
+      let base-checks = (
+        Cons (assert "fn-sections FormatElf+ArchArm64" (is-elf-arm64 rep))
+        (Cons (assert "fn-sections matching budgets pass" (bin-report-passed rep))
+        (Cons (assert "fn-sections total symbols == 2 ($x filtered)" (eq-u64 (bin-report-total-symbols rep) 2))
+        (Cons (assert "fn-sections audited fns == 2" (eq-u64 (bin-report-audited-fns rep) 2)) Nil)))) in
+      let fn-a-checks = (case find-fn (bin-report-fns rep) "fn_a" of
+        None -> Cons (Fail "fn_a found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "fn_a vec == 0" (eq-u64 (spill-vec-ops st) 0))
+          (Cons (assert "fn_a fp == 2" (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert "fn_a bl == 0" (eq-u64 (spill-bl-calls st) 0)) Nil))) in
+      let fn-b-checks = (case find-fn (bin-report-fns rep) "fn_b" of
+        None -> Cons (Fail "fn_b found" "missing") Nil
+        Some f ->
+          let st = bin-fn-stats f in
+          Cons (assert "fn_b vec == 1" (eq-u64 (spill-vec-ops st) 1))
+          (Cons (assert "fn_b fp == 2" (eq-u64 (spill-frame-ops st) 2))
+          (Cons (assert "fn_b bl == 1" (eq-u64 (spill-bl-calls st) 1)) Nil))) in
+      let neg-b = (case audit-native-binary bytes (Cons (BinarySpillBudget "" "fn_b" 0 10 10 True) Nil) of
+        Err e -> Cons (Fail "fn-sections neg-b parse" (binary-audit-error-message e)) Nil
+        Ok r2 -> Cons (refute "fn_b fails max-vec=0 budget" (bin-report-passed r2)) Nil) in
+      concat-checks base-checks (concat-checks fn-a-checks (concat-checks fn-b-checks neg-b))
 
-  check-microbench-elf :: String -> Bytes -> Result BinaryAuditError (BinaryAuditReport, List Check)
-  check-microbench-elf tag bytes =
-    case audit-native-binary bytes (engine-default-spill-budgets-for ArchArm64) of
-      Err e -> Err e
-      Ok rep ->
-        let shared-cnt = count-shared (bin-report-fns rep) 0 in
-        let checks = (
-          Cons (assert (string-concat tag " FormatElf+ArchArm64") (is-elf-arm64 rep))
-          (Cons (assert (string-concat tag " audited >= 9 engine fns") (ge-u64 (bin-report-audited-fns rep) 9))
-          (Cons (assert (string-concat tag " total vector spills == 0") (eq-u64 (bin-report-total-vec-spills rep) 0))
-          (Cons (assert (string-concat tag " total .shared stubs == 0") (eq-u64 shared-cnt 0))
-            (binary-report-to-checks rep))))) in
-        Ok (rep, checks)
+check-microbench-elf: String -> Bytes -> Result BinaryAuditError (BinaryAuditReport, List Check)
+check-microbench-elf tag bytes =
+  case audit-native-binary bytes (engine-default-spill-budgets-for ArchArm64) of
+    Err e -> Err e
+    Ok rep ->
+      let shared-cnt = count-shared (bin-report-fns rep) 0 in
+      let checks = (
+        Cons (assert (string-concat tag " FormatElf+ArchArm64") (is-elf-arm64 rep))
+        (Cons (assert (string-concat tag " audited >= 9 engine fns") (ge-u64 (bin-report-audited-fns rep) 9))
+        (Cons (assert (string-concat tag " total vector spills == 0") (eq-u64 (bin-report-total-vec-spills rep) 0))
+        (Cons (assert (string-concat tag " total .shared stubs == 0") (eq-u64 shared-cnt 0))
+          (binary-report-to-checks rep))))) in
+      Ok (rep, checks)
 
-  run-all :: forall r. using (io :: Io r) => Unit ->{{IO r}} Int
-  run-all _ =
-    case fs-read (path-from-string "{rel_path}") of
-      Err _ -> 30
-      Ok rel-bytes -> case fs-read (path-from-string "{exec_path}") of
-        Err _ -> 31
-        Ok exec-bytes -> case fs-read (path-from-string "{dyn_path}") of
-          Err _ -> 32
-          Ok dyn-bytes -> case fs-read (path-from-string "{fnsec_path}") of
-            Err _ -> 33
-            Ok fnsec-bytes -> case fs-read (path-from-string "{mb_o_path}") of
-              Err _ -> 34
-              Ok mb-bytes -> case fs-read (path-from-string "{mb_fnsec_path}") of
-                Err _ -> 35
-                Ok mb-fnsec-bytes -> case check-microbench-elf "microbench-elf" mb-bytes of
-                  Err e ->
-                    let _ = ioWrite (string-to-bytes (string-concat "microbench-elf error: " (string-concat (binary-audit-error-message e) "\n"))) in
-                    36
-                  Ok mb-pair -> case mb-pair of
-                    (mb-rep, mb-checks) ->
-                      let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 microbench.o ===\n" (render-binary-audit-report mb-rep))) in
-                      case check-microbench-elf "microbench-fnsec" mb-fnsec-bytes of
-                        Err e ->
-                          let _ = ioWrite (string-to-bytes (string-concat "microbench-fnsec error: " (string-concat (binary-audit-error-message e) "\n"))) in
-                          37
-                        Ok fn-pair -> case fn-pair of
-                          (fn-rep, fn-checks) ->
-                            let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 -ffunction-sections microbench.o ===\n" (render-binary-audit-report fn-rep))) in
-                            let suite = (
-                              Cons (TestCase "arm64-linux-elf64-rel" (\_ -> check-fixture-image "ET_REL" rel-bytes))
-                              (Cons (TestCase "arm64-linux-elf64-exec" (\_ -> check-fixture-image "ET_EXEC" exec-bytes))
-                              (Cons (TestCase "arm64-linux-elf64-dyn" (\_ -> check-fixture-image "ET_DYN" dyn-bytes))
-                              (Cons (TestCase "arm64-linux-elf64-function-sections" (\_ -> check-fn-sections fnsec-bytes))
-                              (Cons (TestCase "arm64-linux-elf64-microbench-o3" (\_ -> mb-checks))
-                              (Cons (TestCase "arm64-linux-elf64-microbench-o3-fnsec" (\_ -> fn-checks)) Nil)))))) in
-                            let test-rep = run-suite suite in
-                            let _ = ioWrite (string-to-bytes (render-report test-rep)) in
-                            if report-ok test-rep then 0 else 1
+run-all: forall r. [IO r] Int
+run-all =
+  case fs-read (path-from-string "{rel_path}") of
+    Err _ -> 30
+    Ok rel-bytes -> case fs-read (path-from-string "{exec_path}") of
+      Err _ -> 31
+      Ok exec-bytes -> case fs-read (path-from-string "{dyn_path}") of
+        Err _ -> 32
+        Ok dyn-bytes -> case fs-read (path-from-string "{fnsec_path}") of
+          Err _ -> 33
+          Ok fnsec-bytes -> case fs-read (path-from-string "{mb_o_path}") of
+            Err _ -> 34
+            Ok mb-bytes -> case fs-read (path-from-string "{mb_fnsec_path}") of
+              Err _ -> 35
+              Ok mb-fnsec-bytes -> case check-microbench-elf "microbench-elf" mb-bytes of
+                Err e ->
+                  let _ = ioWrite (string-to-bytes (string-concat "microbench-elf error: " (string-concat (binary-audit-error-message e) "\n"))) in
+                  36
+                Ok mb-pair -> case mb-pair of
+                  (mb-rep, mb-checks) ->
+                    let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 microbench.o ===\n" (render-binary-audit-report mb-rep))) in
+                    case check-microbench-elf "microbench-fnsec" mb-fnsec-bytes of
+                      Err e ->
+                        let _ = ioWrite (string-to-bytes (string-concat "microbench-fnsec error: " (string-concat (binary-audit-error-message e) "\n"))) in
+                        37
+                      Ok fn-pair -> case fn-pair of
+                        (fn-rep, fn-checks) ->
+                          let _ = ioWrite (string-to-bytes (string-concat "=== ARM64 Linux ELF64 -ffunction-sections microbench.o ===\n" (render-binary-audit-report fn-rep))) in
+                          let suite = (
+                            Cons (TestCase "arm64-linux-elf64-rel" (\_ -> check-fixture-image "ET_REL" rel-bytes))
+                            (Cons (TestCase "arm64-linux-elf64-exec" (\_ -> check-fixture-image "ET_EXEC" exec-bytes))
+                            (Cons (TestCase "arm64-linux-elf64-dyn" (\_ -> check-fixture-image "ET_DYN" dyn-bytes))
+                            (Cons (TestCase "arm64-linux-elf64-function-sections" (\_ -> check-fn-sections fnsec-bytes))
+                            (Cons (TestCase "arm64-linux-elf64-microbench-o3" (\_ -> mb-checks))
+                            (Cons (TestCase "arm64-linux-elf64-microbench-o3-fnsec" (\_ -> fn-checks)) Nil)))))) in
+                          let test-rep = run-suite suite in
+                          let _ = ioWrite (string-to-bytes (render-report test-rep)) in
+                          if report-ok test-rep then 0 else 1
 
-  main :: Unit ->{{IO r}} Int
-  main _ = with (io = newIO ()) in run-all ()
+main: [IO r] Int
+main = run-all
 "#
     );
 
@@ -1057,42 +1054,41 @@ spilling_leaf:
     assert!(assembled.status.success(), "{}", String::from_utf8_lossy(&assembled.stderr));
     let path = cinch_escape_path(&object);
     let source = format!(r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Engine.Audit
-  import Effect.Fs
+import data/bool
+import data/bytes
+import data/list
+import data/option
+import data/path
+import data/result
+import engine/audit
+import effect/fs
 
-  refused :: Bytes -> BinarySpillBudget -> Bool
-  refused bytes budget = case audit-native-binary bytes [budget] of
-    Err _ -> False
-    Ok report -> not (bin-report-passed report)
+refused: Bytes -> BinarySpillBudget -> Bool
+refused bytes budget = case audit-native-binary bytes [budget] of
+  Err _ -> False
+  Ok report -> not (bin-report-passed report)
 
-  accepted :: Bytes -> Bool
-  accepted bytes = case audit-native-binary bytes [
-        BinarySpillBudget "" "clean_leaf" 0 0 0 True,
-        BinarySpillBudget "" "spilling_leaf" 2 2 1 True] of
-    Err _ -> False
-    Ok report ->
-      let format-ok = (case bin-report-format report of FormatElf -> True; _ -> False) in
-      let arch-ok = (case bin-report-arch report of ArchArm64 -> True; _ -> False) in
-      format-ok && arch-ok && bin-report-passed report
+accepted: Bytes -> Bool
+accepted bytes = case audit-native-binary bytes [
+      BinarySpillBudget "" "clean_leaf" 0 0 0 True,
+      BinarySpillBudget "" "spilling_leaf" 2 2 1 True] of
+  Err _ -> False
+  Ok report ->
+    let format-ok = (case bin-report-format report of FormatElf -> True; _ -> False) in
+    let arch-ok = (case bin-report-arch report of ArchArm64 -> True; _ -> False) in
+    format-ok && arch-ok && bin-report-passed report
 
-  main :: Unit ->{{IO r}} Int
-  main _ = with (io = newIO ()) in case fs-read (path-from-string "{path}") of
-    Err _ -> 2
-    Ok bytes ->
-      let positive = accepted bytes in
-      let vector = refused bytes (BinarySpillBudget "" "spilling_leaf" 0 2 1 True) in
-      let general = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 0 1 True) in
-      let calls = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 2 0 True) in
-      let cold = refused bytes (BinarySpillBudget "Audit" "hot" 0 0 0 True) in
-      let missing = refused bytes (BinarySpillBudget "" "missing_leaf" 0 0 0 True) in
-      if positive && vector && general && calls && cold && missing then 0 else 1
+main: [IO r] Int
+main = case fs-read (path-from-string "{path}") of
+  Err _ -> 2
+  Ok bytes ->
+    let positive = accepted bytes in
+    let vector = refused bytes (BinarySpillBudget "" "spilling_leaf" 0 2 1 True) in
+    let general = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 0 1 True) in
+    let calls = refused bytes (BinarySpillBudget "" "spilling_leaf" 2 2 0 True) in
+    let cold = refused bytes (BinarySpillBudget "Audit" "hot" 0 0 0 True) in
+    let missing = refused bytes (BinarySpillBudget "" "missing_leaf" 0 0 0 True) in
+    if positive && vector && general && calls && cold && missing then 0 else 1
 "#);
     build_and_run_leak_checked(&dir, "arm64_elf_budget_boundaries", &source, Some(2), 0);
     let _ = std::fs::remove_dir_all(&dir);

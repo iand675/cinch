@@ -28,7 +28,7 @@ fn temp_project(label: &str) -> PathBuf {
 #[test]
 fn cinch_watch_query_cli_returns_clock_and_matches() {
     let root = temp_project("query");
-    fs::write(root.join("Alpha.cinch"), "module Alpha where\n  x = 1\n").unwrap();
+    fs::write(root.join("Alpha.cinch"), "x = 1\n").unwrap();
     fs::write(root.join("notes.txt"), "not a cinch source\n").unwrap();
 
     let out = Command::new(cinch_bin())
@@ -68,7 +68,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     let main_file = root.join("Main.cinch");
     fs::write(
         &main_file,
-        "module Main where\n  val :: Int\n  val = 10\n  main :: Int\n  main = val\n",
+        "val: Int\nval = 10\nmain: Int\nmain = val\n",
     )
     .unwrap();
 
@@ -108,7 +108,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     let tmp1 = root.join(".Main.cinch.tmp");
     fs::write(
         &tmp1,
-        "module Main where\n  val :: Int\n  val = \"not an int\"\n  main :: Int\n  main = val\n",
+        "val: Int\nval = \"not an int\"\nmain: Int\nmain = val\n",
     )
     .unwrap();
     fs::rename(&tmp1, &main_file).unwrap();
@@ -123,7 +123,7 @@ fn cinch_watch_check_reloads_on_save_through_error_and_recovery() {
     std::thread::sleep(Duration::from_millis(40));
     fs::write(
         &main_file,
-        "module Main where\n  val :: Int\n  val = 42\n  main :: Int\n  main = val\n",
+        "val: Int\nval = 42\nmain: Int\nmain = val\n",
     )
     .unwrap();
 
@@ -143,77 +143,75 @@ fn effect_watch_stdlib_runs_natively_in_cinch_program() {
     let root = temp_project("effect_watch_stdlib");
     let watched_dir = root.join("watched");
     fs::create_dir_all(&watched_dir).unwrap();
-    fs::write(watched_dir.join("Init.cinch"), "module Init where\n").unwrap();
+    fs::write(watched_dir.join("Init.cinch"), "\n").unwrap();
 
     let prog_path = root.join("Main.cinch");
     let watched_escaped = watched_dir.to_str().unwrap().replace('\\', "\\\\");
     let source = format!(
-        r#"module Main where
-  import Algebra.Semigroup
-  import Data.Bytes
-  import Data.Int
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Fs
-  import Effect.Watch
-  import Text.Scan (string-index-of)
+        r#"import algebra/semigroup
+import data/bytes
+import data/int
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/fs
+import effect/watch
+import text/scan (string-index-of)
 
-  foreign import ccall "write" raw-c-write :: I32 -> I64 -> I64 ->{{Global, IO}} I64
+foreign import ccall "write" raw-c-write: I32 -> I64 -> I64 -> [Global, IO] I64
 
-  #[inline(never)]
-  hold-bytes :: forall a. Bytes -> a -> a
-  hold-bytes b res =
-    let _ = bytes-len b in
-    res
+#[inline(never)]
+hold-bytes: forall a. Bytes -> a -> a
+hold-bytes b res =
+  let _ = bytes-len b in
+  res
 
-  println :: String ->{{Global, IO}} Unit
-  println s =
-    let bs = string-to-bytes (s <> "\n") in
-    let _ = hold-bytes bs (raw-c-write 1 (bytes-data bs) (bytes-len-i64 bs)) in
-    ()
+println: String -> [Global, IO] Unit
+println s =
+  let bs = string-to-bytes (s <> "\n") in
+  let _ = hold-bytes bs (raw-c-write 1 (bytes-data bs) (bytes-len-i64 bs)) in
+  ()
 
-  main :: Unit ->{{Global, IO, IO r}} Int
-  main u =
-    let root-dir = "{watched_escaped}" in
-    let cfg = WatchConfig
-          {{ settle-ms = 15
-          , max-settle-ms = 150
-          , ignore-unchanged-content = True
-          , use-default-ignores = True
-          , load-project-config = True
-          }} in
-    case watch-open root-dir cfg of
-      Err e ->
-        let _ = println ("open failed: " <> watch-error-message e) in
-        1
-      Ok w ->
-        case watch-clock w of
-          Err e ->
-            let _ = watch-close w in
-            2
-          Ok c0 ->
-            let _ = println ("clock0=" <> watch-clock-text c0) in
-            let _ = (with (io = newIO ()) in
-              ignore (fs-write (path-from-string (root-dir <> "/Live.cinch")) (string-to-bytes "module Live where\n"))) in
-            case watch-sync w 2000 of
-              Err e ->
-                let _ = watch-close w in
-                3
-              Ok c1 ->
-                let _ = println ("clock1=" <> watch-clock-text c1) in
-                case watch-query-since w c0 (watch-filter-suffix "cinch") of
-                  Err e ->
-                    let _ = watch-close w in
-                    4
-                  Ok batch ->
-                    let js = watch-batch-json batch in
-                    let _ = println ("batch=" <> js) in
-                    let _ = watch-close w in
-                    case string-index-of "Live.cinch" js of
-                      Some _ -> 0
-                      None -> 5
+main: [Global, IO, IO r] Int
+main =
+  let root-dir = "{watched_escaped}" in
+  let cfg = WatchConfig
+        {{ settle-ms = 15
+        , max-settle-ms = 150
+        , ignore-unchanged-content = True
+        , use-default-ignores = True
+        , load-project-config = True
+        }} in
+  case watch-open root-dir cfg of
+    Err e ->
+      let _ = println ("open failed: " <> watch-error-message e) in
+      1
+    Ok w ->
+      case watch-clock w of
+        Err e ->
+          let _ = watch-close w in
+          2
+        Ok c0 ->
+          let _ = println ("clock0=" <> watch-clock-text c0) in
+          let _ = (ignore (fs-write (path-from-string (root-dir <> "/Live.cinch")) (string-to-bytes "module Live where\n"))) in
+          case watch-sync w 2000 of
+            Err e ->
+              let _ = watch-close w in
+              3
+            Ok c1 ->
+              let _ = println ("clock1=" <> watch-clock-text c1) in
+              case watch-query-since w c0 (watch-filter-suffix "cinch") of
+                Err e ->
+                  let _ = watch-close w in
+                  4
+                Ok batch ->
+                  let js = watch-batch-json batch in
+                  let _ = println ("batch=" <> js) in
+                  let _ = watch-close w in
+                  case string-index-of "Live.cinch" js of
+                    Some _ -> 0
+                    None -> 5
 "#
     );
     fs::write(&prog_path, source).unwrap();

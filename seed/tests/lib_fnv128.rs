@@ -17,7 +17,7 @@ fn run(checks: Vec<String>) {
         std::fs::write(directory.path().join(format!("{name}.cinch")), source).unwrap();
     }
     let mut source = HELPERS.to_string();
-    source.push_str("\n  -- | Evaluate all runtime fixtures, returning the first failing position.\n  checks :: List Bool\n  checks = [\n");
+    source.push_str("\n  -- | Evaluate all runtime fixtures, returning the first failing position.\n  checks: List Bool\n  checks = [\n");
     source.push_str(
         &checks
             .iter()
@@ -25,7 +25,7 @@ fn run(checks: Vec<String>) {
             .collect::<Vec<_>>()
             .join(",\n"),
     );
-    source.push_str("\n    ]\n  -- | Exit successfully only when every independent check agrees.\n  main :: Int\n  main = inspect checks 0\n");
+    source.push_str("\n    ]\n  -- | Exit successfully only when every independent check agrees.\n  main: Int\n  main = inspect checks 0\n");
     std::fs::write(directory.path().join("Main.cinch"), source).unwrap();
     let exe = directory.path().join("consumer");
     let profile = cinch::core::TargetProfile {
@@ -150,7 +150,7 @@ fn fnv128_kernels_compile_for_32_bit_arm_and_big_endian_targets() {
             profile.endian = endian.into();
             profile
         });
-        let source = format!("{}\n{}\nmodule Main where\n  import Text.Fnv\n  main :: Int\n  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0\n", include_str!("../prelude/data/bytes/word.cinch"), include_str!("../prelude/text/fnv.cinch"));
+        let source = format!("{}\n{}\n  import text/fnv\n  main: Int\n  main = case fnv128a (bytes-new 17) of (high, low) -> if eq-u64 high low then 1 else 0\n", include_str!("../prelude/data/bytes/word.cinch"), include_str!("../prelude/text/fnv.cinch"));
         let (profile, program) = std::thread::Builder::new()
             .stack_size(64 * 1024 * 1024)
             .spawn(move || {
@@ -206,38 +206,37 @@ fn fnv128_declarations_have_canonical_documentation() {
 }
 
 /// Runtime reads prevent reference-vector checks from becoming literal-only hashes.
-const HELPERS: &str = r#"module Main where
-  import Text.Fnv
-  import Text.Hex
+const HELPERS: &str = r#"import text/fnv
+import text/hex
 
-  -- | Decode independent fixture bytes at runtime.
-  input :: String -> Bytes
-  input text = case hex-decode text of Err error -> bytes-new 0; Ok bytes -> bytes
+-- | Decode independent fixture bytes at runtime.
+input: String -> Bytes
+input text = case hex-decode text of Err error -> bytes-new 0; Ok bytes -> bytes
 
-  -- | Compare both numeric words of a full 128-bit digest, high word first.
-  hash-is :: (U64, U64) -> (U64, U64) -> Bool
-  hash-is actual expected = case actual of (ah, al) -> case expected of (eh, el) -> eq-u64 ah eh && eq-u64 al el
+-- | Compare both numeric words of a full 128-bit digest, high word first.
+hash-is: (U64, U64) -> (U64, U64) -> Bool
+hash-is actual expected = case actual of (ah, al) -> case expected of (eh, el) -> eq-u64 ah eh && eq-u64 al el
 
-  -- | Snapshot a checked byte range so chunk updates receive separate owned buffers.
-  part :: Bytes -> Nat -> Nat -> Bytes
-  part bytes start end = if start <= end && end <= bytes-len bytes then
-    let out = bytes-new (end - start) in
-    let copied = bytes-copy-range out bytes 0 start (end - start) in out
-    else bytes-new 0
+-- | Snapshot a checked byte range so chunk updates receive separate owned buffers.
+part: Bytes -> Nat -> Nat -> Bytes
+part bytes start end = if start <= end && end <= bytes-len bytes then
+  let out = bytes-new (end - start) in
+  let copied = bytes-copy-range out bytes 0 start (end - start) in out
+  else bytes-new 0
 
-  -- | Verify every split, including empty prefix, empty suffix and the unsplit input.
-  chunks-is :: Bool -> Bytes -> (U64, U64) -> Nat -> Bool
-  chunks-is alternate bytes expected i =
-    if i <= bytes-len bytes then
-      let first = part bytes 0 i in
-      let second = part bytes i (bytes-len bytes) in
-      let actual = if alternate then fnv128a-update (fnv128a first) second else fnv128-update (fnv128 first) second in
-      hash-is actual expected && chunks-is alternate bytes expected (i + 1)
-    else True
+-- | Verify every split, including empty prefix, empty suffix and the unsplit input.
+chunks-is: Bool -> Bytes -> (U64, U64) -> Nat -> Bool
+chunks-is alternate bytes expected i =
+  if i <= bytes-len bytes then
+    let first = part bytes 0 i in
+    let second = part bytes i (bytes-len bytes) in
+    let actual = if alternate then fnv128a-update (fnv128a first) second else fnv128-update (fnv128 first) second in
+    hash-is actual expected && chunks-is alternate bytes expected (i + 1)
+  else True
 
-  -- | Return a stable nonzero position for the first failed consumer check.
-  inspect :: List Bool -> Int -> Int
-  inspect checks n = case checks of
-    Nil -> 0
-    Cons valid rest -> if valid then inspect rest (n + 1) else n + 1
+-- | Return a stable nonzero position for the first failed consumer check.
+inspect: List Bool -> Int -> Int
+inspect checks n = case checks of
+  Nil -> 0
+  Cons valid rest -> if valid then inspect rest (n + 1) else n + 1
 "#;

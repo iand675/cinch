@@ -51,15 +51,14 @@ fn columnar_zip_refuses_direct_wide_tuple_fields_by_name() {
             let wide = format!("columnar-column (array-replicate {count} max-bound-u128)");
             let ordinary = format!("columnar-column (array-replicate {count} True)");
             let (left, right) = if wide_left { (&wide, &ordinary) } else { (&ordinary, &wide) };
-            let source = format!(r#"module Main where
-  import Data.Array
-  import Data.Columnar
-  import Data.Wide
-  -- | Keep both columns reachable so their actual row layout must be emitted.
-  main :: Int
-  main = case columnar-zip ({left}) ({right}) of
-    None -> 1
-    Some table -> if columnar-rows table == {count} then 0 else 2
+            let source = format!(r#"import data/array
+import data/columnar
+import data/wide
+-- | Keep both columns reachable so their actual row layout must be emitted.
+main: Int
+main = case columnar-zip ({left}) ({right}) of
+  None -> 1
+  Some table -> if columnar-rows table == {count} then 0 else 2
 "#);
             let dir = common::project("wide_columnar_refusal", &[
                 ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),

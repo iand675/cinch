@@ -16,7 +16,7 @@ fn guarded_calls_recheck_actual_body_declarations_and_stale_aliases() {
         ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedAssociation.cinch")),
     ]);
-    let (_, interfaces) = cinch::driver::check_sources_ifaces("module Main where\n  main :: Int\n  main = 0\n", "guarded-kernel-base.cinch").unwrap();
+    let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-kernel-base.cinch").unwrap();
     let nat = interfaces.iter().find(|iface| iface.module == "Data.Nat").unwrap();
     std::fs::write(dir.join("interface.json"), nat.to_json()).unwrap();
     let exe = common::build(&dir, "Main.cinch", "guarded-association").expect("compile independent guarded-body admission");

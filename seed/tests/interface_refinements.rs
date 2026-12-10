@@ -6,19 +6,18 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 #[test]
 fn interfaces_publish_preconditions_and_named_refinement_definitions() {
     let dir = common::project("interface_refinements", &[
-        ("Contract.cinch", r#"module Contract where
-  export bounded, Positive
-  type Positive = refine (x :: I64) with 0 < x
-  bounded :: using (0 <= x, x < y) => (x :: I64) -> (y :: I64) -> I64
-  bounded x y = x
+        ("Contract.cinch", r#"export bounded, Positive
+type Positive = { x: I64 | 0 < x }
+bounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64
+bounded x y = x
 "#),
-        ("Main.cinch", "module Main where\n  import Contract\n  main :: Int\n  main = 0\n"),
+        ("Main.cinch", "import Contract\nmain: Int\nmain = 0\n"),
     ]);
     common::build(&dir, "Main.cinch", "program").expect("build contract project");
     let iface = common::project_interface(&dir, "Main.cinch", "Contract");
     assert_eq!(iface.schema, SCHEMA_VERSION);
     let value = iface.exports.values.iter().find(|v| v.name == "bounded").expect("bounded export");
-    assert!(value.scheme.contains("using ("), "{}", value.scheme);
+    assert!(value.scheme.contains("("), "{}", value.scheme);
     assert!(value.scheme.contains("0 <= arg0"), "{}", value.scheme);
     assert!(value.scheme.contains("arg0 < arg1"), "{}", value.scheme);
     assert!(!value.scheme.contains('$'), "{}", value.scheme);
@@ -46,15 +45,14 @@ fn interfaces_publish_preconditions_and_named_refinement_definitions() {
 #[test]
 fn logical_literal_proof_contracts_round_trip_without_becoming_boolean_values() {
     let dir = common::project("logical_literal_contracts", &[
-        ("Evidence.cinch", r#"module Evidence where
-  export wrap, reject
-  wrap :: (h :: False) -> Dec False
-  wrap h = Yes h
-  reject :: (h :: Not False) -> Dec False
-  reject h = No h
+        ("Evidence.cinch", r#"export wrap, reject
+wrap: (h: False) -> Dec False
+wrap h = Yes h
+reject: (h: Not False) -> Dec False
+reject h = No h
 "#),
-        ("Facade.cinch", "module Facade where\n  import Evidence (wrap as evidence, reject as refute)\n  export evidence, refute\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = case decide False of Yes _ -> 1; No h -> case refute h of No _ -> 0; Yes _ -> 2\n"),
+        ("Facade.cinch", "import evidence (wrap as evidence, reject as refute)\nexport evidence, refute\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = case decide False of Yes _ -> 1; No h -> case refute h of No _ -> 0; Yes _ -> 2\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("emit logical literal proof contracts");
     let read = |name| common::project_interface(&dir, "Main.cinch", name);
@@ -82,24 +80,24 @@ fn logical_literal_proof_contracts_round_trip_without_becoming_boolean_values() 
 
 #[test]
 fn portable_proof_arrows_keep_kinds_effects_erasure_and_type_owners() {
-    let source = r#"module Evidence where
-  generic :: forall (p :: Prop). (h :: p) -> Dec p
+    let source = r#"module evidence
+  generic: forall (p: Prop). (h: p) -> Dec p
   generic h = Yes h
-  refute :: forall (p :: Prop). (h :: Not p) -> Dec p
+  refute: forall (p: Prop). (h: Not p) -> Dec p
   refute h = No h
-  literal :: False -> Int
+  literal: False -> Int
   literal h = 0
-  compound :: (True && Not False) -> Int
+  compound: (True && Not False) -> Int
   compound h = 0
-  effectful :: forall {r}. using (io :: Io r) => False ->{IO r} Int
+  effectful: forall {r}. False -> [IO r] Int
   effectful h = 0
-module Shadow where
-  data Dec where
-    ShadowDec :: Dec
-  keep :: Shadow.Dec -> Shadow.Dec
+module Shadow
+  data Dec
+    | ShadowDec: Dec
+  keep: Shadow.Dec -> Shadow.Dec
   keep value = value
-module Main where
-  main :: Int
+module main
+  main: Int
   main = 0
 "#;
     let (program, native_interfaces) = cinch::driver::check_sources_ifaces(source, "portable-proof-contracts.cinch").unwrap();
@@ -122,11 +120,11 @@ module Main where
         assert!(resolved.nominals.is_empty(), "kernel proof syntax must not invent module owners");
         assert!(value.total_body.is_none(), "an erased proof arrow is not a plain numeric function");
         if name == "generic" || name == "refute" {
-            assert!(resolved.scheme.contains("p :: Prop") && resolved.scheme.contains("Dec"), "{}", resolved.scheme);
+            assert!(resolved.scheme.contains("p: Prop") && resolved.scheme.contains("Dec"), "{}", resolved.scheme);
         }
         if name != "effectful" {
             let body = if name == "generic" { "Yes h" } else if name == "refute" { "No h" } else { "0" };
-            let readback = format!("module Main where\n  probe :: {}\n  probe h = {body}\n  main :: Int\n  main = 0\n", resolved.scheme);
+            let readback = format!("probe: {}\nprobe h = {body}\nmain: Int\nmain = 0\n", resolved.scheme);
             cinch::driver::check_sources(&readback, "proof-contract-readback.cinch")
                 .unwrap_or_else(|error| panic!("unreadable {name}: {}: {error:?}", resolved.scheme));
             if selected {
@@ -138,8 +136,8 @@ module Main where
             }
         }
         if name == "effectful" {
-            assert!(resolved.scheme.contains("r :: Region") && resolved.scheme.contains("io :: Io r")
-                && resolved.scheme.contains("->{IO r}"), "{}", resolved.scheme);
+            assert!(resolved.scheme.contains("r: Region") && resolved.scheme.contains("io: Io r")
+                && resolved.scheme.contains("-> [IO r] "), "{}", resolved.scheme);
         }
         // Both interface producers count source arrows and dictionaries.
         // Native Core separately checks the erased runtime slots.
@@ -158,9 +156,9 @@ module Main where
 #[test]
 fn literal_preconditions_keep_checked_truth_and_facade_contract_identity() {
     let dir = common::project("literal_precondition_contracts", &[
-        ("Conditions.cinch", "module Conditions where\n  export always, never\n  always :: using (True) => Int\n  always = 7\n  never :: using (False) => Int\n  never = 7\n"),
-        ("Facade.cinch", "module Facade where\n  import Conditions (always as answer, never as blocked)\n  export answer, blocked\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = answer\n"),
+        ("Conditions.cinch", "export always, never\nalways: (True) => Int\nalways = 7\nnever: (False) => Int\nnever = 7\n"),
+        ("Facade.cinch", "import Conditions (always as answer, never as blocked)\nexport answer, blocked\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = answer\n"),
     ]);
     let exe = common::build(&dir, "Main.cinch", "literal-precondition-program").expect("build literal context project");
     let result = std::process::Command::new(exe).current_dir(&dir).output().unwrap();
@@ -171,14 +169,14 @@ fn literal_preconditions_keep_checked_truth_and_facade_contract_identity() {
         let original = provider.exports.values.iter().find(|v| v.name==name).unwrap();
         let renamed = facade.exports.values.iter().find(|v| v.name==alias).unwrap();
         let resolved = original.resolved.as_ref().expect("literal precondition metadata");
-        assert!(resolved.scheme.contains("using (") && resolved.scheme.contains(predicate), "{}", resolved.scheme);
+        assert!(resolved.scheme.contains("(") && resolved.scheme.contains(predicate), "{}", resolved.scheme);
         assert_eq!(renamed.resolved.as_ref(), Some(resolved));
         assert_eq!(Iface::from_json(&facade.to_json()).unwrap(), facade);
         let mut changed = provider.clone();
         changed.exports.values.iter_mut().find(|v| v.name==name).unwrap().resolved.as_mut().unwrap().scheme.push_str(" changed");
         assert_ne!(provider.iface_hash(), changed.iface_hash());
     }
-    std::fs::write(dir.join("Main.cinch"), "module Main where\n  import Facade\n  main :: Int\n  main = blocked\n").unwrap();
+    std::fs::write(dir.join("Main.cinch"), "import Facade\nmain: Int\nmain = blocked\n").unwrap();
     assert!(common::check(&dir, "Main.cinch").is_err(), "an imported False precondition must not disappear");
     common::cleanup(&dir);
 }

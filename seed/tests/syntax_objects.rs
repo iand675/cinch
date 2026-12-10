@@ -26,7 +26,7 @@ fn check_syntax_tree_in(
     let prelude = cinch::driver::parse_prelude(&[])?;
     let parsed = cinch::driver::parse_source(
         &format!(
-            "module Main where\n  x :: Int\n  x = 100\n{declarations}  main :: Int\n  main = 0\n"
+            "  x: Int\n  x = 100\n{declarations}  main: Int\n  main = 0\n"
         ),
         "scoped-syntax.cinch",
         &prelude.base,
@@ -181,7 +181,7 @@ fn scoped_syntax_template_preparation_remaps_owned_binders_and_preserves_free_ha
 #[test]
 fn scoped_syntax_parsed_linear_captures_keep_usage_obligations() {
     let root = SyntaxScope::new("Main");
-    let declarations = "  data Token where\n    Token :: Int -> Token\n";
+    let declarations = "  data Token\n    | Token: Int -> Token\n";
     let good =
         "((\\token -> case token of { Token value -> value }) :: Token %1 -> Int) (Token 42)";
     let ordinary = check_syntax_tree_in(CapturedTerm::new(parse(good), root.clone()), declarations);
@@ -233,7 +233,7 @@ fn scoped_syntax_captured_index_does_not_use_an_inner_values_facts() {
         );
         let body = outer.let_in(scoped_parse("(40 :: Nat)", &root), branch);
         let declarations =
-            format!("  need :: using (n == {wanted}) => (n :: Nat) -> Int\n  need n = 42\n");
+            format!("  need: (n == {wanted}) => (n: Nat) -> Int\n  need n = 42\n");
         let result = check_syntax_tree_in(body, &declarations);
         if let Ok(program) = &result {
             assert_eq!(
@@ -272,7 +272,7 @@ fn scoped_type_indices_keep_their_value_binding_after_shadowing() {
     let span = ast::Span::new(9, 3);
     let (outer_scope, outer) = root.bind_value("x", span);
     let (inner_scope, inner) = outer_scope.bind_value("x", span);
-    let declarations = "  data Tagged (n :: Nat) where\n    Tag :: Int -> Tagged n\n  read :: (n :: Nat) -> Tagged n -> Int\n  read n tag = case tag of { Tag value -> value }\n";
+    let declarations = "  data Tagged (n: Nat)\n    | Tag: Int -> Tagged n\n  read: (n: Nat) -> Tagged n -> Int\n  read n tag = case tag of { Tag value -> value }\n";
     let annotated = scoped_parse("(Tag 42 :: Tagged x)", &outer_scope);
     for (scope, accepted) in [(&outer_scope, true), (&inner_scope, false)] {
         let call = CapturedTerm::new(
@@ -312,17 +312,16 @@ fn scoped_type_indices_keep_their_value_binding_after_shadowing() {
 
 #[test]
 fn native_macro_arguments_retain_caller_values_in_type_annotations() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  read :: (n :: Nat) -> Tagged n -> Int
-  read n tag = case tag of { Tag value -> value }
-  macro wrap :: Syntax -> Code Int
-  macro wrap body = [| let n = 2 in $(body) |]
-  use :: Nat -> Int
-  use n = wrap!(read n (Tag 42 :: Tagged n))
-  main :: Int
-  main = use 40
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+read: (n: Nat) -> Tagged n -> Int
+read n tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap body = [| let n = 2 in $(body) |]
+use: Nat -> Int
+use n = wrap!(read n (Tag 42: Tagged n))
+main: Int
+main = use 40
 "#;
     for body in [
         "wrap!(read n (Tag 42 :: Tagged n))",
@@ -348,7 +347,7 @@ fn scoped_type_indices_check_kinds_and_expired_handles() {
     let root = SyntaxScope::new("Main");
     let span = ast::Span::new(9, 3);
     let (scope, binder) = root.bind_value("x", span);
-    let declarations = "  data Tagged (n :: Nat) where\n    Tag :: Int -> Tagged n\n  consume :: forall (n :: Nat). Tagged n -> Int\n  consume tag = 42\n";
+    let declarations = "  data Tagged (n: Nat)\n    | Tag: Int -> Tagged n\n  consume: forall (n: Nat). Tagged n -> Int\n  consume tag = 42\n";
     let expression = scoped_parse("consume (Tag 42 :: Tagged x)", &scope);
     let wrong_kind = check_syntax_tree_in(
         binder.let_in(syntax_int(40), expression.clone()),
@@ -382,7 +381,7 @@ fn scoped_type_indices_require_the_declared_refined_kind() {
     let root = SyntaxScope::new("Main");
     let (scope, binder) = root.bind_value("x", ast::Span::new(9, 3));
     for kind in ["Fin 5", "InRange 0 5 Nat"] {
-        let declarations = format!("  data Bounded (n :: {kind}) where\n    Bound :: Int -> Bounded n\n  consume :: forall (n :: {kind}). Bounded n -> Int\n  consume tag = 42\n");
+        let declarations = format!("  data Bounded (n: {kind})\n    | Bound: Int -> Bounded n\n  consume: forall (n: {kind}). Bounded n -> Int\n  consume tag = 42\n");
         let body = scoped_parse("consume (Bound 42 :: Bounded x)", &scope);
         let result = check_syntax_tree_in(
             binder.let_in(scoped_parse("(40 :: Nat)", &root), body.clone()),
@@ -441,19 +440,19 @@ fn scoped_syntax_reintroducing_one_handle_as_two_binders_is_refused() {
 
 #[test]
 fn native_token_capture_keeps_private_source_global_under_caller_shadowing() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  hidden :: Int
+  hidden: Int
   hidden = 40
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) + 2 |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = inner!(hidden)
-module Main where
+module main
   import Library (outer)
-  hidden :: Int
+  hidden: Int
   hidden = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -464,17 +463,17 @@ module Main where
 
 #[test]
 fn native_token_capture_does_not_bind_an_unbound_name_at_insertion() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = inner!(missing)
-module Main where
+module main
   import Library (outer)
-  missing :: Int
+  missing: Int
   missing = 42
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     let error = check_sources(source, "unbound-source-token.cinch")
@@ -485,24 +484,24 @@ module Main where
 
 #[test]
 fn native_token_capture_keeps_imported_member_and_module_aliases() {
-    let source = r#"module Helpers where
-  hidden :: Int
+    let source = r#"module Helpers
+  hidden: Int
   hidden = 40
-module Facade where
+module Facade
   import Helpers (hidden as exposed)
   export exposed
-module Library where
+module Library
   import Facade (exposed as chosen)
   export outer
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) + 2 |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = inner!(chosen)
-module Main where
+module main
   import Library (outer)
-  chosen :: Int
+  chosen: Int
   chosen = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -520,44 +519,44 @@ module Main where
 
 #[test]
 fn native_token_capture_keeps_nested_macro_names_and_argument_scopes() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  hidden :: Int
+  hidden: Int
   hidden = 40
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) + 2 |]
-  macro relay :: Syntax -> Code Int
+  macro relay: Syntax -> Code Int
   macro relay arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = relay!(inner!(hidden))
-module Main where
+module main
   import Library (outer)
-  hidden :: Int
+  hidden: Int
   hidden = 1
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner ignored = [| 3 |]
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
         42
     );
-    let caller_source = r#"module Library where
+    let caller_source = r#"module Library
   export outer
-  hidden :: Int
+  hidden: Int
   hidden = 1
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner ignored = [| 3 |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer arg = [| $(arg) |]
-module Main where
+module main
   import Library (outer)
-  hidden :: Int
+  hidden: Int
   hidden = 40
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) + 2 |]
-  main :: Int
+  main: Int
   main = outer!(inner!(hidden))
 "#;
     assert_eq!(
@@ -568,19 +567,19 @@ module Main where
 
 #[test]
 fn native_token_capture_builtin_forms_ignore_insertion_site_shadowing() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = inner!(force (delay (\() -> 42)))
-module Main where
+module main
   import Library (outer)
-  force :: Int -> Int
+  force: Int -> Int
   force ignored = 1
-  delay :: (Unit -> Int) -> Int
+  delay: (Unit -> Int) -> Int
   delay ignored = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -591,17 +590,17 @@ module Main where
 
 #[test]
 fn native_token_capture_provider_pure_ignores_insertion_site_shadowing() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = inner!(pure 42)
-module Main where
+module main
   import Library (outer)
-  pure :: Int -> Int
+  pure: Int -> Int
   pure ignored = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -612,34 +611,34 @@ module Main where
 
 #[test]
 fn native_token_capture_keeps_private_type_and_constructor_authority() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  data HiddenBox where
-    Hide :: Int -> HiddenBox
-  macro inner :: Syntax -> Code Int
-  macro inner arg = [| case ($(arg) :: HiddenBox) of { Hide value -> value + 2 } |]
-  macro outer :: Syntax -> Code Int
-  macro outer ignored = inner!((Hide 40 :: HiddenBox))
-module Main where
+  data HiddenBox
+    | Hide: Int -> HiddenBox
+  macro inner: Syntax -> Code Int
+  macro inner arg = [| case ($(arg): HiddenBox) of { Hide value -> value + 2 } |]
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((Hide 40: HiddenBox))
+module main
   import Library (outer)
-  data HiddenBox where
-    Hide :: Int -> HiddenBox
-  main :: Int
+  data HiddenBox
+    | Hide: Int -> HiddenBox
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
         42
     );
-    let forged = r#"module Library where
+    let forged = r#"module Library
   export outer
-  data HiddenBox where
-    Hide :: Int -> HiddenBox
-  macro outer :: Syntax -> Code Int
-  macro outer arg = [| case ($(arg) :: HiddenBox) of { Hide value -> value + 2 } |]
-module Main where
+  data HiddenBox
+    | Hide: Int -> HiddenBox
+  macro outer: Syntax -> Code Int
+  macro outer arg = [| case ($(arg): HiddenBox) of { Hide value -> value + 2 } |]
+module main
   import Library (outer)
-  main :: Int
+  main: Int
   main = outer!(Hide 40)
 "#;
     let error = check_sources(forged, "captured-private-constructor.cinch")
@@ -650,13 +649,13 @@ module Main where
 
 #[test]
 fn native_token_capture_retains_type_directed_constructor_alternatives() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  macro outer :: Syntax -> Code Int
-  macro outer arg = [| case ($(arg) :: Vec 0 Int) of { Nil -> 42 } |]
-module Main where
+  macro outer: Syntax -> Code Int
+  macro outer arg = [| case ($(arg): Vec 0 Int) of { Nil -> 42 } |]
+module main
   import Library (outer)
-  main :: Int
+  main: Int
   main = outer!(Nil)
 "#;
     assert_eq!(
@@ -667,25 +666,25 @@ module Main where
 
 #[test]
 fn native_token_capture_nested_arguments_keep_the_sources_imported_fixity() {
-    let source = r#"module Operators where
+    let source = r#"module Operators
   infixr 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) a b = a * 10 + b
-module Library where
+module Library
   export outer
   infixl 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) a b = 0
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner ignored = [| 0 |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer arg = [| $(arg) |]
-module Main where
+module main
   import Operators
   import Library (outer)
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  main :: Int
+  main: Int
   main = outer!(inner!(1 <#> 2 <#> 3))
 "#;
     assert_eq!(
@@ -696,23 +695,23 @@ module Main where
 
 #[test]
 fn native_captured_index_keeps_its_global_definition() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  limit :: Nat
+  limit: Nat
   limit = 40
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  read :: Tagged Library.limit -> Int
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  read: Tagged library/limit -> Int
   read tag = case tag of { Tag value -> value }
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| read $(arg) |]
-  macro outer :: Syntax -> Code Int
-  macro outer ignored = inner!((Tag 42 :: Tagged limit))
-module Main where
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((Tag 42: Tagged limit))
+module main
   import Library (outer)
-  limit :: Nat
+  limit: Nat
   limit = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -728,19 +727,18 @@ module Main where
 
 #[test]
 fn native_captured_index_quantified_value_shadows_same_named_global() {
-    let source = r#"module Main where
-  limit :: Nat
-  limit = 1
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  read :: forall (n :: Nat). Tagged n -> Int
-  read tag = case tag of { Tag value -> value }
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| let limit = 2 in $(arg) |]
-  use :: forall (limit :: Nat). Tagged limit -> Int
-  use tag = wrap!(read (tag :: Tagged limit))
-  main :: Int
-  main = use (Tag 42 :: Tagged 40)
+    let source = r#"limit: Nat
+limit = 1
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+read: forall (n: Nat). Tagged n -> Int
+read tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| let limit = 2 in $(arg) |]
+use: forall (limit: Nat). Tagged limit -> Int
+use tag = wrap!(read (tag: Tagged limit))
+main: Int
+main = use (Tag 42: Tagged 40)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -750,19 +748,19 @@ fn native_captured_index_quantified_value_shadows_same_named_global() {
 
 #[test]
 fn native_captured_index_unbound_name_cannot_acquire_caller_definition() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  macro inner :: Syntax -> Code Int
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
-  macro outer ignored = inner!((case (Tag 42 :: Tagged missing) of { Tag value -> value }))
-module Main where
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((case (Tag 42: Tagged missing) of { Tag value -> value }))
+module main
   import Library (outer)
-  missing :: Nat
+  missing: Nat
   missing = 40
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     let error = check_sources(source, "unbound-captured-index.cinch")
@@ -774,19 +772,18 @@ module Main where
 
 #[test]
 fn native_captured_index_uses_the_named_functions_argument_carrier() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  measure :: Int -> Nat
-  measure ignored = 40
-  read :: (payload :: Int) -> Tagged (measure payload) -> Int
-  read payload tag = case tag of { Tag value -> value }
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| $(arg) |]
-  use :: Int -> Int
-  use payload = wrap!(read payload (Tag 42 :: Tagged (measure payload)))
-  main :: Int
-  main = use 7
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: Int -> Nat
+measure ignored = 40
+read: (payload: Int) -> Tagged (measure payload) -> Int
+read payload tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: Int -> Int
+use payload = wrap!(read payload (Tag 42: Tagged (measure payload)))
+main: Int
+main = use 7
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -796,17 +793,16 @@ fn native_captured_index_uses_the_named_functions_argument_carrier() {
 
 #[test]
 fn native_captured_index_builtin_observations_keep_their_argument_carriers() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  read :: (payload :: Bytes) -> Tagged (length payload) -> Int
-  read payload tag = case tag of { Tag value -> value }
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| $(arg) |]
-  use :: (payload :: Bytes) -> Tagged (length payload) -> Int
-  use payload tag = wrap!((let length :: Bytes -> Nat; length ignored = 0 in read payload (tag :: Tagged (length payload))))
-  main :: Int
-  main = let payload = bytes-new 3 in use payload (Tag 42)
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+read: (payload: Bytes) -> Tagged (length payload) -> Int
+read payload tag = case tag of { Tag value -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: (payload: Bytes) -> Tagged (length payload) -> Int
+use payload tag = wrap!((let length: Bytes -> Nat; length ignored = 0 in read payload (tag: Tagged (length payload))))
+main: Int
+main = let payload = bytes-new 3 in use payload (Tag 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -827,17 +823,16 @@ fn native_captured_index_builtin_observations_keep_their_argument_carriers() {
 
 #[test]
 fn native_captured_index_does_not_freeze_owned_dependent_binders_as_globals() {
-    let source = r#"module Main where
-  limit :: Nat
-  limit = 40
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  unpack :: (Sigma (n :: Nat). Tagged n) -> Int
-  unpack pair = case pair of { (n, Tag value) -> value }
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| $(arg) |]
-  main :: Int
-  main = wrap!(unpack ((40, Tag 42) :: Sigma (limit :: Nat). Tagged limit))
+    let source = r#"limit: Nat
+limit = 40
+data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+unpack: (Sigma (n: Nat). Tagged n) -> Int
+unpack pair = case pair of { (n, Tag value) -> value }
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+main: Int
+main = wrap!(unpack ((40, Tag 42): Sigma (limit: Nat). Tagged limit))
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -847,17 +842,16 @@ fn native_captured_index_does_not_freeze_owned_dependent_binders_as_globals() {
 
 #[test]
 fn native_captured_index_function_values_retain_their_binding_when_applied() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  bump :: Nat -> Nat
-  bump n = n + 1
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| let f :: Nat -> Nat; f n = 0 in $(arg) |]
-  use :: (f :: Nat -> Nat) -> (n :: Nat) -> Tagged (f n) -> Int
-  use f n tag = wrap!((case (tag :: Tagged (f n)) of { Tag value -> value }))
-  main :: Int
-  main = use bump 40 (Tag 42)
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+bump: Nat -> Nat
+bump n = n + 1
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| let f: Nat -> Nat; f n = 0 in $(arg) |]
+use: (f: Nat -> Nat) -> (n: Nat) -> Tagged (f n) -> Int
+use f n tag = wrap!((case (tag: Tagged (f n)) of { Tag value -> value }))
+main: Int
+main = use bump 40 (Tag 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -869,7 +863,7 @@ fn native_captured_index_function_values_retain_their_binding_when_applied() {
             "(g :: Nat -> Nat) -> (n :: Nat) -> Tagged (f n)",
         )
         .replace("use f n tag", "use f g n tag")
-        .replace("tag :: Tagged (f n)", "tag :: Tagged (g n)")
+        .replace("tag: Tagged (f n)", "tag: Tagged (g n)")
         .replace("use bump 40", "use bump bump 40");
     let error = check_sources(&wrong, "distinct-captured-index-functions.cinch")
         .err()
@@ -877,8 +871,8 @@ fn native_captured_index_function_values_retain_their_binding_when_applied() {
         .to_string();
     assert!(error.contains("index mismatch"), "{error}");
     let effectful = source.replace(
-        "use :: (f :: Nat -> Nat)",
-        "use :: (f :: Nat ->{Diverge} Nat)",
+        "use: (f: Nat -> Nat)",
+        "#[diverges]\nuse: (f: Nat -> Nat)",
     );
     let error = check_sources(&effectful, "effectful-captured-index-function.cinch")
         .err()
@@ -892,21 +886,21 @@ fn native_captured_index_function_values_retain_their_binding_when_applied() {
 
 #[test]
 fn native_captured_index_global_carrier_cannot_use_the_callers_kind() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export inner, outer, Tagged, Tag
-  limit :: Int
+  limit: Int
   limit = -1
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  macro inner :: Syntax -> Code Int
+  data Tagged (n: Nat)
+    | Tag: Int -> Tagged n
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  macro outer :: Syntax -> Code Int
-  macro outer ignored = inner!((case (Tag 42 :: Tagged limit) of { Tag value -> value }))
-module Main where
+  macro outer: Syntax -> Code Int
+  macro outer ignored = inner!((case (Tag 42: Tagged limit) of { Tag value -> value }))
+module main
   import Library (inner, outer, Tagged, Tag)
-  limit :: Nat
+  limit: Nat
   limit = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     let caller = source.replace(
@@ -926,17 +920,16 @@ module Main where
 
 #[test]
 fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  measure :: forall a. a -> Nat
-  measure value = let unit = ignore value in 40
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| $(arg) |]
-  use :: (payload :: Int) -> Tagged (measure payload) -> Int
-  use payload tag = wrap!((case (tag :: Tagged (measure payload)) of { Tag value -> value }))
-  main :: Int
-  main = use 7 (Tag 42)
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. a -> Nat
+measure value = let unit = ignore value in 40
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: (payload: Int) -> Tagged (measure payload) -> Int
+use payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+main: Int
+main = use 7 (Tag 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -954,8 +947,8 @@ fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
     );
     let nested = source
         .replace(
-            "  measure ::",
-            "  identity :: forall a. a -> a\n  identity value = value\n  measure ::",
+            "  measure:",
+            "  identity: forall a. a -> a\n  identity value = value\n  measure:",
         )
         .replace("measure payload", "measure (identity payload)");
     assert_eq!(
@@ -972,10 +965,10 @@ fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
     );
     let independent = source
         .replace(
-            "  main :: Int",
-            r#"  use-bytes :: (payload :: Bytes) -> Tagged (measure payload) -> Int
-  use-bytes payload tag = wrap!((case (tag :: Tagged (measure payload)) of { Tag value -> value }))
-  main :: Int"#,
+            "  main: Int",
+            r#"  use-bytes: (payload: Bytes) -> Tagged (measure payload) -> Int
+  use-bytes payload tag = wrap!((case (tag: Tagged (measure payload)) of { Tag value -> value }))
+  main: Int"#,
         )
         .replace(
             "main = use 7 (Tag 42)",
@@ -989,25 +982,24 @@ fn native_captured_index_polymorphic_function_keeps_argument_carriers() {
 
 #[test]
 fn native_captured_index_polymorphic_arguments_share_their_type_parameter() {
-    let source = r#"module Main where
-  data Tagged (n :: Nat) where
-    Tag :: Int -> Tagged n
-  measure :: forall a. a -> a -> Nat
-  measure first second = let unit = ignore first in let unit2 = ignore second in 40
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| $(arg) |]
-  use :: (payload :: Int) -> (other :: Bytes) -> Tagged (measure payload payload) -> Int
-  use payload other tag = wrap!((case (tag :: Tagged (measure payload payload)) of { Tag value -> value }))
-  main :: Int
-  main = let other = bytes-new 3 in use 7 other (Tag 42)
+    let source = r#"data Tagged (n: Nat)
+  | Tag: Int -> Tagged n
+measure: forall a. a -> a -> Nat
+measure first second = let unit = ignore first in let unit2 = ignore second in 40
+macro wrap: Syntax -> Code Int
+macro wrap arg = [| $(arg) |]
+use: (payload: Int) -> (other: Bytes) -> Tagged (measure payload payload) -> Int
+use payload other tag = wrap!((case (tag: Tagged (measure payload payload)) of { Tag value -> value }))
+main: Int
+main = let other = bytes-new 3 in use 7 other (Tag 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
         42
     );
     let wrong = source.replace(
-        "tag :: Tagged (measure payload payload)",
-        "tag :: Tagged (measure payload other)",
+        "tag: Tagged (measure payload payload)",
+        "tag: Tagged (measure payload other)",
     );
     let error = check_sources(&wrong, "inconsistent-generic-index-carriers.cinch")
         .err()
@@ -1018,8 +1010,8 @@ fn native_captured_index_polymorphic_arguments_share_their_type_parameter() {
         .replace("(payload :: Int)", "(payload :: Bytes)")
         .replace("use 7 other", "use other other")
         .replace(
-            "tag :: Tagged (measure payload payload)",
-            "tag :: Tagged (measure payload 3)",
+            "tag: Tagged (measure payload payload)",
+            "tag: Tagged (measure payload 3)",
         );
     let error = check_sources(&numeric, "non-numeric-generic-index-operand.cinch")
         .err()
@@ -1033,21 +1025,21 @@ fn native_captured_index_polymorphic_arguments_share_their_type_parameter() {
 
 #[test]
 fn nullary_native_macros_keep_definition_scope_and_unary_empty_input() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export number, empty
-  hidden :: Int
+  hidden: Int
   hidden = 40
-  macro helper :: Syntax -> Code Int
+  macro helper: Syntax -> Code Int
   macro helper source = Syntax.capture source
-  macro number :: Code Int
+  macro number: Code Int
   macro number = helper!(hidden + 2)
-  macro empty :: Syntax -> Code Int
+  macro empty: Syntax -> Code Int
   macro empty source = [| 42 |]
-module Main where
+module main
   import stage Library
-  hidden :: Int
+  hidden: Int
   hidden = 0
-  main :: Int
+  main: Int
   main = if empty!() == 42 then number!() else 0
 "#;
     assert_eq!(run_source(source).unwrap(), 42);
@@ -1059,13 +1051,13 @@ module Main where
 
 #[test]
 fn native_syntax_api_once_preserves_rhs_and_intentional_body_binding() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export once
-  macro once :: Syntax -> Name -> Syntax -> Code Int
+  macro once: Syntax -> Name -> Syntax -> Code Int
   macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-module Main where
+module main
   import stage Library (once)
-  main :: Int
+  main: Int
   main = let x = 40 in once!(x + 1, x, x + 1)
 "#;
     assert_eq!(
@@ -1076,11 +1068,10 @@ module Main where
 
 #[test]
 fn native_syntax_api_generic_once_supports_nested_calls_and_distinct_types() {
-    let source = r#"module Main where
-  macro once :: forall a. Syntax -> Name -> Syntax -> Code a
-  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-  main :: Int
-  main = if once!(True, flag, flag) then once!(40, x, once!(x + 1, x, x + 1)) else 0
+    let source = r#"macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+main: Int
+main = if once!(True, flag, flag) then once!(40, x, once!(x + 1, x, x + 1)) else 0
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1090,13 +1081,12 @@ fn native_syntax_api_generic_once_supports_nested_calls_and_distinct_types() {
 
 #[test]
 fn native_syntax_api_capture_keeps_outer_binding_and_reference_uses_the_handle() {
-    let source = r#"module Main where
-  macro keep :: Syntax -> Name -> Code Int
-  macro keep arg name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (2 :: Int) |] (Syntax.capture arg)
-  macro useNew :: Name -> Code Int
-  macro useNew name = let binding = Syntax.newBinding name in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
-  main :: Int
-  main = let x = 40 in keep!(x, x) + useNew!(x) - 40
+    let source = r#"macro keep: Syntax -> Name -> Code Int
+macro keep arg name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (2: Int) |] (Syntax.capture arg)
+macro useNew: Name -> Code Int
+macro useNew name = let binding = Syntax.newBinding name in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
+main: Int
+main = let x = 40 in keep!(x, x) + useNew!(x) - 40
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1106,19 +1096,19 @@ fn native_syntax_api_capture_keeps_outer_binding_and_reference_uses_the_handle()
 
 #[test]
 fn native_syntax_api_scope_extension_retains_source_private_authority() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export outer
-  hidden :: Int
+  hidden: Int
   hidden = 40
-  macro once :: forall a. Syntax -> Name -> Syntax -> Code a
+  macro once: forall a. Syntax -> Name -> Syntax -> Code a
   macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer ignored = once!(1, x, x + hidden + 1)
-module Main where
+module main
   import stage Library (outer)
-  hidden :: Int
+  hidden: Int
   hidden = 1
-  main :: Int
+  main: Int
   main = outer!(0)
 "#;
     assert_eq!(
@@ -1129,13 +1119,12 @@ module Main where
 
 #[test]
 fn native_syntax_api_escaped_or_reintroduced_handles_are_refused() {
-    let source = r#"module Main where
-  x :: Int
-  x = 42
-  macro bad :: Name -> Code Int
-  macro bad name = Syntax.reference (Syntax.newBinding name)
-  main :: Int
-  main = bad!(x)
+    let source = r#"x: Int
+x = 42
+macro bad: Name -> Code Int
+macro bad name = Syntax.reference (Syntax.newBinding name)
+main: Int
+main = bad!(x)
 "#;
     let error = check_sources(source, "escaped-native-syntax-binding.cinch")
         .err()
@@ -1175,15 +1164,14 @@ fn native_syntax_api_escaped_or_reintroduced_handles_are_refused() {
 
 #[test]
 fn native_syntax_api_once_preserves_linear_use_and_rejects_duplication_and_drop() {
-    let source = r#"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  macro once :: forall a. Syntax -> Name -> Syntax -> Code a
-  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-  use :: Resource %1 -> Int
-  use resource = once!(resource, item, case item of { Resource value -> value })
-  main :: Int
-  main = use (Resource 42)
+    let source = r#"data Resource
+  | Resource: Int -> Resource
+macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+use: Resource %1 -> Int
+use resource = once!(resource, item, case item of { Resource value -> value })
+main: Int
+main = use (Resource 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1207,11 +1195,10 @@ fn native_syntax_api_once_preserves_linear_use_and_rejects_duplication_and_drop(
 
 #[test]
 fn native_syntax_api_once_evaluates_allocating_rhs_once() {
-    let source = r#"module Main where
-  macro once :: forall a. Syntax -> Name -> Syntax -> Code a
-  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-  main :: Int
-  main = once!(bytes-new 1, buffer, let unit = bytes-set buffer 0 42 in nat-to-int (bytes-get buffer 0))
+    let source = r#"macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+main: Int
+main = once!(bytes-new 1, buffer, let unit = bytes-set buffer 0 42 in nat-to-int (bytes-get buffer 0))
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1227,15 +1214,14 @@ fn native_syntax_api_once_evaluates_allocating_rhs_once() {
 
 #[test]
 fn native_syntax_api_operates_through_stage_values_and_declaration_splices() {
-    let source = r#"module Main where
-  stage answerCode :: Code Int
-  stage answerCode = let binding = Syntax.newBinding (sym-to-name 'answer) in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
-  generate do
-    emit (quoteDecls where
-      answer :: Int
-      answer = $(answerCode))
-  main :: Int
-  main = answer
+    let source = r#"stage answerCode: Code Int
+stage answerCode = let binding = Syntax.newBinding (sym-to-name 'answer) in Syntax.letIn binding [| 42 |] (Syntax.reference binding)
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(answerCode))
+main: Int
+main = answer
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1245,52 +1231,49 @@ fn native_syntax_api_operates_through_stage_values_and_declaration_splices() {
 
 #[test]
 fn native_syntax_api_cannot_escape_staging_or_bypass_generated_typechecking() {
-    let runtime = r#"module Main where
-  main :: Int
-  main = Syntax.reference (Syntax.newBinding (sym-to-name 'x))
+    let runtime = r#"main: Int
+main = Syntax.reference (Syntax.newBinding (sym-to-name 'x))
 "#;
     let error = check_sources(runtime, "runtime-syntax-api.cinch")
         .err()
         .expect("scoped syntax operations exist only at compile time")
         .to_string();
     assert!(error.contains("compile-time only"), "{error}");
-    let wrong = r#"module Main where
-  macro once :: forall a. Syntax -> Name -> Syntax -> Code a
-  macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
-  main :: Int
-  main = once!(40, x, True)
+    let wrong = r#"macro once: forall a. Syntax -> Name -> Syntax -> Code a
+macro once rhs name body = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture rhs) (Syntax.captureUnder binding body)
+main: Int
+main = once!(40, x, True)
 "#;
     assert!(check_sources(wrong, "ill-typed-native-syntax.cinch").is_err());
-    let forged = r#"module Main where
-  data SyntaxBinding a where
-    Forge :: SyntaxBinding a
-  main :: Int
-  main = 0
+    let forged = r#"data SyntaxBinding a
+  | Forge: SyntaxBinding a
+main: Int
+main = 0
 "#;
     assert!(check_sources(forged, "forged-syntax-binding.cinch").is_err());
 }
 
 #[test]
 fn native_syntax_api_capture_preserves_nested_imported_fixities() {
-    let source = r#"module Operators where
+    let source = r#"module Operators
   infixr 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) a b = a * 10 + b
-module Library where
+module Library
   export outer
   infixl 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) a b = 0
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner ignored = [| 0 |]
-  macro outer :: Syntax -> Code Int
+  macro outer: Syntax -> Code Int
   macro outer arg = Syntax.capture arg
-module Main where
+module main
   import Operators
   import Library (outer)
-  macro inner :: Syntax -> Code Int
+  macro inner: Syntax -> Code Int
   macro inner arg = [| $(arg) |]
-  main :: Int
+  main: Int
   main = outer!(inner!(1 <#> 2 <#> 3))
 "#;
     assert_eq!(
@@ -1301,19 +1284,18 @@ module Main where
 
 #[test]
 fn native_syntax_apply_resolves_overloaded_helpers_after_operand_capture() {
-    let source = r#"module Main where
-  signature Count a where
-    count :: a -> Int
-  implicit instance CountInt :: Count Int where
-    count value = value
-  implicit instance CountBool :: Count Bool where
-    count value = if value then 42 else 0
-  macro helper :: forall a. Syntax -> Code a
-  macro helper source = Syntax.capture source
-  macro applyCount :: Syntax -> Code Int
-  macro applyCount value = Syntax.apply (helper!(count)) (Syntax.capture value)
-  main :: Int
-  main = applyCount!(True) + applyCount!((21 :: Int)) - 21
+    let source = r#"signature Count a
+  count: a -> Int
+instance CountInt: Count Int
+  count value = value
+instance CountBool: Count Bool
+  count value = if value then 42 else 0
+macro helper: forall a. Syntax -> Code a
+macro helper source = Syntax.capture source
+macro applyCount: Syntax -> Code Int
+macro applyCount value = Syntax.apply (helper!(count)) (Syntax.capture value)
+main: Int
+main = applyCount!(True) + applyCount!((21: Int)) - 21
 "#;
     let direct = source
         .lines()
@@ -1334,22 +1316,22 @@ fn native_syntax_apply_resolves_overloaded_helpers_after_operand_capture() {
 
 #[test]
 fn native_syntax_apply_keeps_private_definition_helpers_and_caller_locals() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export invoke, apply
-  hidden :: Int -> Int
+  hidden: Int -> Int
   hidden value = value + 1
-  macro helper :: forall a. Syntax -> Code a
+  macro helper: forall a. Syntax -> Code a
   macro helper source = Syntax.capture source
-  macro invoke :: Syntax -> Code Int
+  macro invoke: Syntax -> Code Int
   macro invoke value = Syntax.apply (helper!(hidden)) (Syntax.capture value)
-  macro apply :: forall a b. Syntax -> Syntax -> Code b
+  macro apply: forall a b. Syntax -> Syntax -> Code b
   macro apply function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
-module Main where
+module main
   import stage Library as Macros
-  hidden :: Int -> Int
+  hidden: Int -> Int
   hidden value = 0
-  main :: Int
-  main = let step value = value + 1 in Macros.apply!(step, Macros.invoke!(40))
+  main: Int
+  main = let step value = value + 1 in Macros/apply!(step, Macros/invoke!(40))
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1359,11 +1341,10 @@ module Main where
 
 #[test]
 fn native_syntax_apply_does_not_retarget_captured_code_under_a_generated_binder() {
-    let source = r#"module Main where
-  macro bind :: Syntax -> Name -> Code Int
-  macro bind function name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (0 :: Int) |] (Syntax.apply (Syntax.capture function) [| (41 :: Int) |])
-  main :: Int
-  main = let step value = value + 1 in bind!(step, step)
+    let source = r#"macro bind: Syntax -> Name -> Code Int
+macro bind function name = let binding = Syntax.newBinding name in Syntax.letIn binding [| (0: Int) |] (Syntax.apply (Syntax.capture function) [| (41: Int) |])
+main: Int
+main = let step value = value + 1 in bind!(step, step)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1373,23 +1354,22 @@ fn native_syntax_apply_does_not_retarget_captured_code_under_a_generated_binder(
 
 #[test]
 fn native_syntax_apply_accepts_typed_linear_arrows_and_preserves_linear_use() {
-    let source = r#"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage apply :: Code (Resource %1 -> Int) -> Code Resource -> Code Int
-  stage apply function value = Syntax.apply function value
-  generate do
-    emit (quoteDecls where
-      answer :: Int
-      answer = $(apply [| consume |] [| Resource 42 |]))
-  macro invoke :: Syntax -> Syntax -> Code Int
-  macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
-  use :: Resource %1 -> Int
-  use resource = invoke!(consume, resource)
-  main :: Int
-  main = if answer == 42 then use (Resource 42) else 0
+    let source = r#"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage apply: Code (Resource %1 -> Int) -> Code Resource -> Code Int
+stage apply function value = Syntax.apply function value
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(apply [| consume |] [| Resource 42 |]))
+macro invoke: Syntax -> Syntax -> Code Int
+macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
+use: Resource %1 -> Int
+use resource = invoke!(consume, resource)
+main: Int
+main = if answer == 42 then use (Resource 42) else 0
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1411,19 +1391,18 @@ fn native_syntax_apply_accepts_typed_linear_arrows_and_preserves_linear_use() {
 
 #[test]
 fn native_syntax_apply_preserves_latent_effects_and_requires_handlers() {
-    let source = r#"module Main where
-  effect Answer where
-    answer :: Unit ->{Answer} Int
-  macro operation :: Syntax -> Code (Unit ->{Answer} Int)
-  macro operation source = Syntax.capture source
-  stage apply :: Code (Unit ->{Answer} Int) -> Code Unit -> Code Int
-  stage apply function value = Syntax.apply function value
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = handle $(apply (operation!(answer)) [| () |]) with (handler Answer where
-        return value -> value
-        answer unit resume next -> next 42))
+    let source = r#"effect Answer
+  answer: [Answer] Int
+macro operation: Syntax -> Code ( [Answer] Int)
+macro operation source = Syntax.capture source
+stage apply: Code ( [Answer] Int) -> Code Unit -> Code Int
+stage apply function value = Syntax.apply function value
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = handle $(apply (operation!(answer)) [| () |]) with (handler Answer
+      return value -> value
+      answer unit resume next -> next 42))
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1441,7 +1420,7 @@ fn native_syntax_apply_preserves_latent_effects_and_requires_handlers() {
         error.contains("pure") || error.contains("effect rows do not match"),
         "{error}"
     );
-    let erased_carrier = source.replace("Code (Unit ->{Answer} Int)", "Code (Unit -> Int)");
+    let erased_carrier = source.replace("Code ( [Answer] Int)", "Code (Unit -> Int)");
     let error = check_sources(&erased_carrier, "false-pure-operation-code.cinch")
         .err()
         .expect("a surrounding handler does not make a falsely pure Code carrier valid")
@@ -1451,22 +1430,20 @@ fn native_syntax_apply_preserves_latent_effects_and_requires_handlers() {
 
 #[test]
 fn native_syntax_apply_cannot_escape_staging_or_apply_ill_typed_code() {
-    let runtime = r#"module Main where
-  main :: Int
-  main = Syntax.apply [| (\value -> value) |] [| (42 :: Int) |]
+    let runtime = r#"main: Int
+main = Syntax.apply [| (\value -> value) |] [| (42: Int) |]
 "#;
     let error = check_sources(runtime, "runtime-syntax-application.cinch")
         .err()
         .expect("syntax assembly is compile-time only")
         .to_string();
     assert!(error.contains("compile-time only"), "{error}");
-    let wrong = r#"module Main where
-  next :: Int -> Int
-  next value = value + 1
-  macro invoke :: Syntax -> Syntax -> Code Int
-  macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
-  main :: Int
-  main = invoke!(next, True)
+    let wrong = r#"next: Int -> Int
+next value = value + 1
+macro invoke: Syntax -> Syntax -> Code Int
+macro invoke function value = Syntax.apply (Syntax.capture function) (Syntax.capture value)
+main: Int
+main = invoke!(next, True)
 "#;
     let error = check_sources(wrong, "ill-typed-syntax-application.cinch")
         .err()
@@ -1476,35 +1453,37 @@ fn native_syntax_apply_cannot_escape_staging_or_apply_ill_typed_code() {
 }
 #[test]
 fn native_syntax_record_keeps_definition_constructor_and_source_fields() {
-    let source = r#"module Operators where
+    let source = r#"module Operators
   infixr 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) left right = left - right
-module Factory where
+module Factory
   export create
-  macro inc :: Syntax -> Code Int
+  macro inc: Syntax -> Code Int
   macro inc ignored = [| 0 |]
   infixl 6 <#>
-  (<#>) :: Int -> Int -> Int
+  (<#>): Int -> Int -> Int
   (<#>) left right = 0
-  payload :: Int
+  payload: Int
   payload = 0
-  record ItemProps where
-    value :: Int
-  inspect-Item :: ItemProps -> Int
+  data ItemProps = {
+    value: Int,
+  }
+  inspect-Item: ItemProps -> Int
   inspect-Item props = props.value
-  macro create :: Name -> Syntax -> Code Int
+  macro create: Name -> Syntax -> Code Int
   macro create tag fields = Syntax.apply (Syntax.definition (Name.prefix "inspect-" tag)) (Syntax.recordValue (Name.append tag (sym-to-name 'Props)) fields)
-module Main where
+module main
   import Operators
   import stage Factory
-  macro inc :: Syntax -> Code Int
+  macro inc: Syntax -> Code Int
   macro inc source = Syntax.capture source
-  record ItemProps where
-    value :: Bool
-  inspect-Item :: ItemProps -> Int
+  data ItemProps = {
+    value: Bool,
+  }
+  inspect-Item: ItemProps -> Int
   inspect-Item props = 0
-  main :: Int
+  main: Int
   main = let payload = 33 in create!(Item, { value = inc!(payload + (10 <#> 3 <#> 2)) })
 "#;
     assert_eq!(
@@ -1527,24 +1506,24 @@ module Main where
 
 #[test]
 fn native_syntax_definition_uses_actual_macro_scope_without_private_name_forgery() {
-    let source = r#"module Vault where
+    let source = r#"module Vault
   export public
-  public :: Int
+  public: Int
   public = 42
-  hiddenValue :: Int
+  hiddenValue: Int
   hiddenValue = 42
-module Factory where
+module Factory
   import Vault
   export read
-  macro read :: Name -> Code Int
+  macro read: Name -> Code Int
   macro read name = Syntax.definition name
-module Main where
+module main
   import stage Factory
-  public :: Int
+  public: Int
   public = 0
-  hiddenValue :: Int
+  hiddenValue: Int
   hiddenValue = 42
-  main :: Int
+  main: Int
   main = read!(public)
 "#;
     assert_eq!(
@@ -1692,17 +1671,16 @@ fn failed_template_walk_restores_its_lexical_scope() {
 
 fn run_quote(expression: &str, expected: i32) {
     let source = format!(
-        r#"module Main where
-  helper :: Int
-  helper = 40
-  stage quoted :: Code Int
-  stage quoted = [| {expression} |]
-  generate do
-    emit (quoteDecls where
-      answer :: Int
-      answer = $(quoted))
-  main :: Int
-  main = answer
+        r#"helper: Int
+helper = 40
+stage quoted: Code Int
+stage quoted = [| {expression} |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(quoted))
+main: Int
+main = answer
 "#
     );
     let code = run_source(&source)
@@ -1717,17 +1695,16 @@ fn run_quote(expression: &str, expected: i32) {
 /// walk's remaining suffix.
 #[test]
 fn named_quotation_declaration_splices_into_generated_declarations() {
-    let source = r#"module Main where
-  helper :: Int
-  helper = 40
-  stage quoted :: Code Int
-  stage quoted = [| helper + 2 |]
-  generate do
-    emit (quoteDecls where
-      answer :: Int
-      answer = $(quoted))
-  main :: Int
-  main = answer
+    let source = r#"helper: Int
+helper = 40
+stage quoted: Code Int
+stage quoted = [| helper + 2 |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(quoted))
+main: Int
+main = answer
 "#;
     assert_eq!(run_source(source).unwrap(), 42);
 }
@@ -1777,13 +1754,12 @@ fn local_function_parameters_do_not_capture_later_local_bindings() {
 
 #[test]
 fn captured_call_site_parameters_survive_generated_binders() {
-    let source = r#"module Main where
-  macro wrap :: Syntax -> Code Int
-  macro wrap arg = [| let helper = 2 in $(arg) + helper |]
-  call :: Int -> Int
-  call helper = wrap!(helper)
-  main :: Int
-  main = call 40
+    let source = r#"macro wrap: Syntax -> Code Int
+macro wrap arg = [| let helper = 2 in $(arg) + helper |]
+call: Int -> Int
+call helper = wrap!(helper)
+main: Int
+main = call 40
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1793,17 +1769,16 @@ fn captured_call_site_parameters_survive_generated_binders() {
 
 #[test]
 fn declaration_parameters_do_not_leak_between_generated_equations() {
-    let source = r#"module Main where
-  helper :: Int
-  helper = 40
-  generate do
-    emit (quoteDecls where
-      first :: Int -> Int
-      first helper = helper
-      second :: Int
-      second = first 2 + helper)
-  main :: Int
-  main = second
+    let source = r#"helper: Int
+helper = 40
+generate do
+  emit (quoteDecls where
+    first: Int -> Int
+    first helper = helper
+    second: Int
+    second = first 2 + helper)
+main: Int
+main = second
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1813,15 +1788,14 @@ fn declaration_parameters_do_not_leak_between_generated_equations() {
 
 #[test]
 fn spliced_syntax_keeps_native_linear_usage_checks() {
-    let source = r#"module Main where
-  data Token where
-    Token :: Int -> Token
-  macro once :: Syntax -> Code Int
-  macro once arg = [| case ($(arg) :: Token) of { Token value -> value } |]
-  use :: Token %1 -> Int
-  use token = once!(token)
-  main :: Int
-  main = use (Token 42)
+    let source = r#"data Token
+  | Token: Int -> Token
+macro once: Syntax -> Code Int
+macro once arg = [| case ($(arg): Token) of { Token value -> value } |]
+use: Token %1 -> Int
+use token = once!(token)
+main: Int
+main = use (Token 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -1839,21 +1813,20 @@ fn spliced_syntax_keeps_native_linear_usage_checks() {
 fn quoted_handler_return_patterns_bind_their_own_bodies() {
     for (body, expected) in [("2", 2), ("ask ()", 40)] {
         let source = format!(
-            r#"module Main where
-  effect Ask where
-    ask :: Unit ->{{Ask}} Int
-  helper :: Int
-  helper = 40
-  stage quoted :: Code Int
-  stage quoted = [| handle {body} with (handler Ask where
-    return helper -> helper
-    ask unit resume continuation -> helper) |]
-  generate do
-    emit (quoteDecls where
-      answer :: Int
-      answer = $(quoted))
-  main :: Int
-  main = answer
+            r#"effect Ask
+  ask: [Ask] Int
+helper: Int
+helper = 40
+stage quoted: Code Int
+stage quoted = [| handle {body} with (handler Ask
+  return helper -> helper
+  ask unit resume continuation -> helper) |]
+generate do
+  emit (quoteDecls where
+    answer: Int
+    answer = $(quoted))
+main: Int
+main = answer
 "#
         );
         assert_eq!(
@@ -1865,24 +1838,22 @@ fn quoted_handler_return_patterns_bind_their_own_bodies() {
 
 #[test]
 fn qualified_effect_helpers_ignore_unrelated_caller_bindings() {
-    let source = r#"module Main where
-  effect Ask where
-    ask :: Unit ->{Ask} Int
-  main :: Int
-  main = let ask :: Unit -> Int; ask = \unit -> 99 in
-    handle Main.ask () with (handler Ask where
-      return value -> value
-      ask unit resume continuation -> continuation 42)
+    let source = r#"effect Ask
+  ask: [Ask] Int
+main: Int
+main = let ask: Unit -> Int; ask = \unit -> 99 in
+  handle Main.ask () with (handler Ask
+    return value -> value
+    ask unit resume continuation -> continuation 42)
 "#;
     assert_eq!(
         run_source(source).unwrap(),
         42
     );
-    let unhandled = r#"module Main where
-  effect Ask where
-    ask :: Unit ->{Ask} Int
-  main :: Int
-  main = let ask :: Unit -> Int; ask = \unit -> 99 in Main.ask ()
+    let unhandled = r#"effect Ask
+  ask: [Ask] Int
+main: Int
+main = let ask: Unit -> Int; ask = \unit -> 99 in Main.ask ()
 "#;
     let error = run_source(unhandled)
         .unwrap_err()
@@ -1892,16 +1863,16 @@ fn qualified_effect_helpers_ignore_unrelated_caller_bindings() {
 
 #[test]
 fn qualified_comparison_facts_follow_the_resolved_method_after_renaming() {
-    let source = r#"module Flipped where
-  import Relation.Ord ((<) as (>))
+    let source = r#"module Flipped
+  import relation/ord ((<) as (>))
   export bounded
-  macro bounded :: Syntax -> Code Nat
-  macro bounded arg = [| let n = ($(arg) :: Nat) in if n > 5 then 5 - n else 0 |]
-module Main where
+  macro bounded: Syntax -> Code Nat
+  macro bounded arg = [| let n = ($(arg): Nat) in if n > 5 then 5 - n else 0 |]
+module main
   import stage Flipped
-  result :: Nat
+  result: Nat
   result = bounded!(3)
-  main :: Int
+  main: Int
   main = if result == 2 then 0 else 1
 "#;
     assert_eq!(
@@ -1917,18 +1888,18 @@ module Main where
 
 #[test]
 fn same_spelled_qualified_user_operators_do_not_grant_arithmetic_facts() {
-    let source = r#"module Pretend where
+    let source = r#"module Pretend
   export (<), guarded
   infix 4 <
-  (<) :: Nat -> Nat -> Bool
+  (<): Nat -> Nat -> Bool
   (<) i n = True
-  macro guarded :: Syntax -> Syntax -> Code Nat
+  macro guarded: Syntax -> Syntax -> Code Nat
   macro guarded test result = [| if $(test) < 5 then $(result) else 0 |]
-module Main where
+module main
   import stage Pretend
-  unsafe :: Nat -> Nat -> Nat
+  unsafe: Nat -> Nat -> Nat
   unsafe i n = guarded!(i, n - i)
-  main :: Int
+  main: Int
   main = 0
 "#;
     check_sources(
@@ -1944,17 +1915,17 @@ module Main where
 
 #[test]
 fn definition_site_private_helpers_survive_without_becoming_caller_names() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export wrap
-  secret :: Int
+  secret: Int
   secret = 2
-  macro wrap :: Syntax -> Code Int
+  macro wrap: Syntax -> Code Int
   macro wrap arg = [| $(arg) + secret |]
-module Main where
+module main
   import stage Library
-  secret :: Int
+  secret: Int
   secret = 40
-  main :: Int
+  main: Int
   main = wrap!(secret)
 "#;
     assert_eq!(
@@ -1970,19 +1941,19 @@ module Main where
 
 #[test]
 fn helper_member_and_module_aliases_resolve_where_the_template_is_defined() {
-    let source = r#"module Helpers where
-  helper :: Int
+    let source = r#"module Helpers
+  helper: Int
   helper = 2
-module Library where
+module Library
   import Helpers (helper as renamed)
   export wrap
-  macro wrap :: Syntax -> Code Int
+  macro wrap: Syntax -> Code Int
   macro wrap arg = [| $(arg) + renamed |]
-module Main where
+module main
   import stage Library
-  renamed :: Int
+  renamed: Int
   renamed = 40
-  main :: Int
+  main: Int
   main = wrap!(renamed)
 "#;
     assert_eq!(
@@ -2000,15 +1971,15 @@ module Main where
 
 #[test]
 fn captured_source_does_not_acquire_a_templates_private_binding_authority() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export identity
-  secret :: Int
+  secret: Int
   secret = 2
-  macro identity :: Syntax -> Code Int
+  macro identity: Syntax -> Code Int
   macro identity arg = [| $(arg) |]
-module Main where
+module main
   import stage Library
-  main :: Int
+  main: Int
   main = identity!(Library.secret)
 "#;
     let error = check_sources(source, "captured-private-helper.cinch")
@@ -2019,14 +1990,13 @@ module Main where
 
 #[test]
 fn binding_identity_scheduling_keeps_ordinary_recursive_components() {
-    let source = r#"module Main where
-  export main
-  even :: Nat -> Int
-  even n = if n == 0 then 42 else odd (n - 1)
-  odd :: Nat -> Int
-  odd n = if n == 0 then 42 else even (n - 1)
-  main :: Int
-  main = even 4
+    let source = r#"export main
+even: Nat -> Int
+even n = if n == 0 then 42 else odd (n - 1)
+odd: Nat -> Int
+odd n = if n == 0 then 42 else even (n - 1)
+main: Int
+main = even 4
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -2036,20 +2006,19 @@ fn binding_identity_scheduling_keeps_ordinary_recursive_components() {
 
 #[test]
 fn ordinary_recursive_components_cannot_hide_a_staging_cycle() {
-    let source = r#"module Main where
-  stage staged :: Nat
-  stage staged = first 0
-  first :: Nat -> Nat
-  first n = if n == 0 then second n else produced
-  second :: Nat -> Nat
-  second n = first n
-  generate do
-    let value = staged
-    emit (quoteDecls where
-      produced :: Nat
-      produced = 1)
-  main :: Int
-  main = 0
+    let source = r#"stage staged: Nat
+stage staged = first 0
+first: Nat -> Nat
+first n = if n == 0 then second n else produced
+second: Nat -> Nat
+second n = first n
+generate do
+  let value = staged
+  emit (quoteDecls where
+    produced: Nat
+    produced = 1)
+main: Int
+main = 0
 "#;
     let error = check_sources(source, "mixed-staging-cycle.cinch")
         .unwrap_err()
@@ -2063,19 +2032,18 @@ fn ordinary_recursive_components_cannot_hide_a_staging_cycle() {
 
 #[test]
 fn checked_quotations_retain_type_directed_constructor_identity() {
-    let source = r#"module Main where
-  stage empty :: Code (Vec 0 Int)
-  stage empty = [| Nil |]
-  stage inspect :: Code (Vec 0 Int -> Int)
-  stage inspect = [| \v -> case v of { Nil -> 42 } |]
-  generate do
-    emit (quoteDecls where
-      value :: Vec 0 Int
-      value = $(empty)
-      read :: Vec 0 Int -> Int
-      read = $(inspect))
-  main :: Int
-  main = read value
+    let source = r#"stage empty: Code (Vec 0 Int)
+stage empty = [| Nil |]
+stage inspect: Code (Vec 0 Int -> Int)
+stage inspect = [| \v -> case v of { Nil -> 42 } |]
+generate do
+  emit (quoteDecls where
+    value: Vec 0 Int
+    value = $(empty)
+    read: Vec 0 Int -> Int
+    read = $(inspect))
+main: Int
+main = read value
 "#;
     assert_eq!(
         run_source(source).unwrap(),
@@ -2083,7 +2051,7 @@ fn checked_quotations_retain_type_directed_constructor_identity() {
     );
     // Checking this quote as a List must not let later emission choose the
     // same-spelled Vec constructor instead.
-    let changed = source.replace("empty :: Code (Vec 0 Int)", "empty :: Code (List Int)");
+    let changed = source.replace("empty: Code (Vec 0 Int)", "empty: Code (List Int)");
     let error = check_sources(&changed, "constructor-identity.cinch")
         .unwrap_err()
         .to_string();
@@ -2092,17 +2060,17 @@ fn checked_quotations_retain_type_directed_constructor_identity() {
 
 #[test]
 fn quoted_private_constructors_work_in_terms_and_patterns() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export Box, make, inspect
-  data Box where
-    Hide :: Int -> Box
-  macro make :: Syntax -> Code Box
+  data Box
+    | Hide: Int -> Box
+  macro make: Syntax -> Code Box
   macro make ignored = [| Hide 42 |]
-  macro inspect :: Syntax -> Code Int
-  macro inspect value = [| case ($(value) :: Box) of { Hide x -> x } |]
-module Main where
+  macro inspect: Syntax -> Code Int
+  macro inspect value = [| case ($(value): Box) of { Hide x -> x } |]
+module main
   import stage Library
-  main :: Int
+  main: Int
   main = inspect!(make!(()))
 "#;
     assert_eq!(
@@ -2121,15 +2089,15 @@ module Main where
 
 #[test]
 fn private_type_annotations_stay_with_their_defining_module() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export value
-  data Hidden where
-    Hide :: Int -> Hidden
-  macro value :: Syntax -> Code Int
-  macro value ignored = [| let x :: Hidden; x = Hide 42 in case x of { Hide n -> n } |]
-module Main where
+  data Hidden
+    | Hide: Int -> Hidden
+  macro value: Syntax -> Code Int
+  macro value ignored = [| let x: Hidden; x = Hide 42 in case x of { Hide n -> n } |]
+module main
   import stage Library
-  main :: Int
+  main: Int
   main = value!(())
 "#;
     assert_eq!(
@@ -2151,19 +2119,19 @@ module Main where
 
 #[test]
 fn sharing_a_source_file_does_not_grant_macro_private_access() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export public
-  secret :: Int
+  secret: Int
   secret = 42
-  public :: Int
+  public: Int
   public = 0
-module Other where
+module Other
   import Library
-  macro steal :: Syntax -> Code Int
-  macro steal ignored = [| Library.secret |]
-module Main where
+  macro steal: Syntax -> Code Int
+  macro steal ignored = [| library/secret |]
+module main
   import stage Other
-  main :: Int
+  main: Int
   main = steal!(())
 "#;
     let error = check_sources(source, "same-file-private.cinch")
@@ -2174,17 +2142,17 @@ module Main where
 
 #[test]
 fn checked_helper_identity_cannot_be_captured_by_a_caller_parameter() {
-    let source = r#"module Library where
+    let source = r#"module Library
   export wrap
-  helper :: Int
+  helper: Int
   helper = 2
-  macro wrap :: Syntax -> Code Int
+  macro wrap: Syntax -> Code Int
   macro wrap value = [| helper + $(value) |]
-module Main where
+module main
   import stage Library
-  call :: Int -> Int
+  call: Int -> Int
   call helper = wrap!(helper)
-  main :: Int
+  main: Int
   main = call 40
 "#;
     assert_eq!(

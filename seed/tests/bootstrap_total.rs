@@ -10,7 +10,7 @@ fn compiled_cinch_checks_actual_total_body_graphs_and_forged_variants() {
         ("Main.cinch", include_str!("../../compiler/programs/Run.Total.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "total-bodies").expect("compile independent total-body checker");
-    let source = "module Main where\n  width :: Nat -> Nat\n  width cp = if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4\n  main :: Int\n  main = 0\n";
+    let source = "width: Nat -> Nat\nwidth cp = if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4\nmain: Int\nmain = 0\n";
     let native = cinch::driver::check_sources(source, "total-body-producer.cinch").unwrap();
     let graph = native.total_bodies.closure(["Main.width"]).unwrap().to_json();
     let run = |case: &str, data: &str, expected: i32| {
@@ -29,7 +29,7 @@ fn compiled_cinch_checks_actual_total_body_graphs_and_forged_variants() {
         ("ignored semantic qualifier", graph.replacen("\"version\":1", "\"version\":1,\"trust-me\":true", 1)),
         ("unknown body operation", graph.replace("\"NatCmp\"", "\"AssumeNumericClassSlot\"")),
     ] { run(name, &data, 4); }
-    let real_source = source.replace("module Main where\n", "module Main where\n  import Data.String (utf8-encode-width)\n")
+    let real_source = source.replace("\n", "import data/string (utf8-encode-width)\n")
         .replace("if cp < 128 then 1 else if cp < 2048 then 2 else if cp < 65536 then 3 else 4", "utf8-encode-width cp");
     let actual_measure = cinch::driver::check_sources(&real_source, "actual-library-measure.cinch").unwrap();
     run("actual UTF8 measure and a checked source subcall", &actual_measure.total_bodies.closure(["Main.width"]).unwrap().to_json(), 0);

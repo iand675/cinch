@@ -53,31 +53,31 @@ fn expect_run(name: &str, src: &str, expected: i32) {
 /// divisor (`NZ`), a refined small index (`Small`), and `using`
 /// obligations over one and two arguments.
 const DEFS: &str = r#"
-  type NZ = refine (n :: Int) with NonZero n
-  type Small = refine (k :: Nat) with k < 5
+  type NZ = { n: Int | NonZero n }
+  type Small = { k: Nat | k < 5 }
 
   -- A division-shaped operation: its divisor must be non-zero.
-  scaled :: Int -> NZ -> Int
+  scaled: Int -> NZ -> Int
   scaled n d = n * 10 + unrefine d
 
-  quotient :: using (NonZero d) => (n :: Int) -> (d :: Int) -> Int
+  quotient: (NonZero d) => (n: Int) -> (d: Int) -> Int
   quotient n d = n * 100 + d
 
-  slot :: Small -> Nat
+  slot: Small -> Nat
   slot s = unrefine s + 1
 
-  small :: using (x < 5) => (x :: Nat) -> Nat
+  small: (x < 5) => (x: Nat) -> Nat
   small x = x
 
-  below :: using (i < n) => (i :: Nat) -> (n :: Nat) -> Nat
+  below: (i < n) => (i: Nat) -> (n: Nat) -> Nat
   below i n = n + i * 10
 
-  at-or-above :: using (i >= n) => (i :: Nat) -> (n :: Nat) -> Nat
+  at-or-above: (i >= n) => (i: Nat) -> (n: Nat) -> Nat
   at-or-above i n = i + n * 10
 "#;
 
 fn program(body: &str, main: &str) -> String {
-    format!("\nmodule Main where\n{DEFS}\n{body}\n\n  main :: Int\n  main = {main}\n")
+    format!("\n{DEFS}\n{body}\n\n  main: Int\n  main = {main}\n")
 }
 
 // ------------------------------------------------------ `if` branches
@@ -91,10 +91,10 @@ fn else_branch_of_a_zero_test_discharges_non_zero() {
         "zero-test-else",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if d == 0 then 0 else scaled n d
 
-  by2 :: Int -> Int -> Int
+  by2: Int -> Int -> Int
   by2 n d = if d == 0 then 0 else quotient n d
 "#,
             "if by 4 3 == 43 && by 4 0 == 0 && by2 2 5 == 205 && by2 2 0 == 0 then 0 else 1",
@@ -106,7 +106,7 @@ fn else_branch_of_a_zero_test_discharges_non_zero() {
         "nonzero-test-then",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if d /= 0 then scaled n d else 0
 "#,
             "0",
@@ -117,7 +117,7 @@ fn else_branch_of_a_zero_test_discharges_non_zero() {
         "positive-test-then",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if d > 0 then quotient n d else 0
 "#,
             "0",
@@ -132,12 +132,11 @@ fn prelude_division_takes_its_divisor_from_a_zero_test() {
     expect_run(
         "prelude-division",
         r#"
-module Main where
-  average :: Nat -> Nat -> Nat
-  average total count = if count == 0 then 0 else nat-div total count
+average: Nat -> Nat -> Nat
+average total count = if count == 0 then 0 else nat-div total count
 
-  main :: Int
-  main = if average 10 3 == 3 && average 10 0 == 0 then 0 else 1
+main: Int
+main = if average 10 3 == 3 && average 10 0 == 0 then 0 else 1
 "#,
         0,
     );
@@ -149,7 +148,7 @@ fn less_than_discharges_in_then_and_its_negation_in_else() {
         "lt-then-ge-else",
         &program(
             r#"
-  pick :: Nat -> Nat -> Nat
+  pick: Nat -> Nat -> Nat
   pick i n = if i < n then below i n else at-or-above i n
 "#,
             "if pick 2 5 == 25 && pick 7 5 == 57 && pick 5 5 == 55 then 0 else 1",
@@ -162,7 +161,7 @@ fn less_than_discharges_in_then_and_its_negation_in_else() {
         "literal-bound-refinement",
         &program(
             r#"
-  index :: Nat -> Nat
+  index: Nat -> Nat
   index x = if x >= 5 then 0 else slot x
 "#,
             "if index 3 == 4 && index 9 == 0 then 0 else 1",
@@ -174,7 +173,7 @@ fn less_than_discharges_in_then_and_its_negation_in_else() {
         "stronger-bound",
         &program(
             r#"
-  index :: Nat -> Nat
+  index: Nat -> Nat
   index x = if x < 3 then small x else 0
 "#,
             "0",
@@ -190,7 +189,7 @@ fn nested_conditions_contribute_together() {
         "nested",
         &program(
             r#"
-  both :: Nat -> Nat -> Nat
+  both: Nat -> Nat -> Nat
   both i n = if i < n then (if i < 4 then below i n + small i else 0) else 0
 "#,
             "if both 2 6 == 28 && both 4 9 == 0 && both 7 3 == 0 then 0 else 1",
@@ -209,7 +208,7 @@ fn guards_carry_their_fact_and_their_refutation() {
         "guards",
         &program(
             r#"
-  classify :: Nat -> Nat -> Nat
+  classify: Nat -> Nat -> Nat
   classify a x = case a of
     0 | x < 5 -> small x
     _ | x >= 5 -> 0
@@ -225,7 +224,7 @@ fn guards_carry_their_fact_and_their_refutation() {
         "guard-rebinding",
         &program(
             r#"
-  swap :: (Nat, Nat) -> Nat
+  swap: (Nat, Nat) -> Nat
   swap p = case p of
     (x, y) | x < 5 -> small x
     (y, x) -> small x
@@ -245,19 +244,19 @@ fn short_circuit_operands_carry_the_left_outcome() {
         "short-circuit",
         &program(
             r#"
-  conj :: Int -> Int -> Bool
+  conj: Int -> Int -> Bool
   conj n d = d /= 0 && quotient n d > 200
 
-  disj :: Nat -> Bool
+  disj: Nat -> Bool
   disj x = x >= 5 || small x == 3
 
-  neg :: Nat -> Nat
+  neg: Nat -> Nat
   neg x = if not (x >= 5) then small x else 0
 
-  both :: Int -> Int -> Int
+  both: Int -> Int -> Int
   both n d = if d /= 0 && n > 3 then scaled n d else 0
 
-  outside :: Nat -> Nat
+  outside: Nat -> Nat
   outside x = if x >= 5 || x == 7 then 0 else slot x
 "#,
             "if conj 2 1 && not (conj 2 0) && disj 3 && disj 9 && not (disj 4) && neg 2 == 2 && both 4 2 == 42 && both 1 2 == 0 && outside 1 == 2 then 0 else 1",
@@ -269,7 +268,7 @@ fn short_circuit_operands_carry_the_left_outcome() {
         "or-left-true-gives-nothing",
         &program(
             r#"
-  disj :: Nat -> Bool
+  disj: Nat -> Bool
   disj x = x < 5 || small x == 3
 "#,
             "0",
@@ -286,7 +285,7 @@ fn structural_predicate_as_a_condition() {
         "predicate-condition",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if NonZero d then scaled n d else 0
 "#,
             "if by 1 2 == 12 && by 1 0 == 0 then 0 else 1",
@@ -304,7 +303,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "wrong-branch",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if d == 0 then scaled n d else 0
 "#,
             "0",
@@ -316,7 +315,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "weaker-bound",
         &program(
             r#"
-  index :: Nat -> Nat
+  index: Nat -> Nat
   index x = if x < 7 then small x else 0
 "#,
             "0",
@@ -328,7 +327,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "else-negation",
         &program(
             r#"
-  pick :: Nat -> Nat -> Nat
+  pick: Nat -> Nat -> Nat
   pick i n = if i < n then 0 else below i n
 "#,
             "0",
@@ -341,7 +340,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "swapped-names",
         &program(
             r#"
-  pick :: Nat -> Nat -> Nat
+  pick: Nat -> Nat -> Nat
   pick a b = if a < b then below b a else 0
 "#,
             "0",
@@ -352,7 +351,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "swapped-names-decide",
         &program(
             r#"
-  pick :: Nat -> Nat -> Nat
+  pick: Nat -> Nat -> Nat
   pick a b = case decide (a < b) of
     Yes h -> below b a
     No _ -> 0
@@ -375,8 +374,8 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "shadowed-name",
         &program(
             r#"
-  index :: Nat -> Nat
-  index x = if x < 5 then (let x = (9 :: Nat) in small x) else 0
+  index: Nat -> Nat
+  index x = if x < 5 then (let x = (9: Nat) in small x) else 0
 "#,
             "0",
         ),
@@ -387,10 +386,10 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "opaque-bool",
         &program(
             r#"
-  is-zero :: Int -> Bool
+  is-zero: Int -> Bool
   is-zero d = d == 0
 
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = if is-zero d then 0 else scaled n d
 "#,
             "0",
@@ -402,7 +401,7 @@ fn obligations_the_condition_does_not_imply_are_refused() {
         "no-condition",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = scaled n d
 "#,
             "0",
@@ -419,7 +418,7 @@ fn a_read_only_fact_survives_a_mutable_write() {
         "read-only-fact-survives-write",
         &program(
             r#"
-  probe :: forall view changed. Ref view Nat -> Mut changed Nat -> Nat
+  probe: forall view changed. Ref view Nat -> Mut changed Nat -> Nat
   probe r m = if copyOut r < 5 then (let u = refSet m 9 in small (copyOut r)) else 0
 "#,
             "0",
@@ -433,7 +432,7 @@ fn a_write_between_test_and_use_invalidates_the_fact() {
         "write-then-use",
         &program(
             r#"
-  probe :: forall region. Mut region Nat -> Nat
+  probe: forall region. Mut region Nat -> Nat
   probe m = if copyOut m < 5 then (let u = refSet m 9 in small (copyOut m)) else 0
 "#,
             "0",
@@ -445,7 +444,7 @@ fn a_write_between_test_and_use_invalidates_the_fact() {
         "use-before-write",
         &program(
             r#"
-  probe :: forall region. Mut region Nat -> Nat
+  probe: forall region. Mut region Nat -> Nat
   probe m = if copyOut m < 5 then small (copyOut m) else 0
 "#,
             "0",
@@ -456,7 +455,7 @@ fn a_write_between_test_and_use_invalidates_the_fact() {
         "re-test-after-write",
         &program(
             r#"
-  probe :: forall region. Mut region Nat -> Nat
+  probe: forall region. Mut region Nat -> Nat
   probe m = if copyOut m < 5 then (let u = refSet m 3 in if copyOut m < 5 then small (copyOut m) else 0) else 0
 "#,
             "0",
@@ -474,11 +473,11 @@ fn conditions_in_handled_computations_carry_facts() {
         "handled",
         &program(
             r#"
-  effect Poke where
-    poke :: Unit ->{Poke} Nat
+  effect Poke
+    poke: [Poke] Nat
 
-  probe :: Nat -> Nat
-  probe x = handle (if x < 5 then small x + poke () else poke ()) with (handler Poke where
+  probe: Nat -> Nat
+  probe x = handle (if x < 5 then small x + poke () else poke) with (handler Poke
     return v -> v
     poke u resume k -> k 10)
 "#,
@@ -496,24 +495,23 @@ fn conditions_in_handled_computations_carry_facts() {
 fn cost_program(step: &str) -> String {
     format!(
         r#"
-module Main where
-  foreign import ccall "cinch.prim.wrappingSubI64" sub64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.wrappingAddI64" add64 :: I64 -> I64 -> I64
-  foreign import ccall "cinch.prim.eqI64" eq64 :: I64 -> I64 -> Bool
+foreign import ccall "cinch.prim.wrappingSubI64" sub64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.wrappingAddI64" add64: I64 -> I64 -> I64
+foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool
 
-  type NZ = refine (n :: I64) with NonZero n
+type NZ = {{ n: I64 | NonZero n }}
 
-  keep :: I64 -> NZ -> I64
-  keep n d = n
+keep: I64 -> NZ -> I64
+keep n d = n
 
-  step :: I64 -> I64 -> I64
-  step n d = {step}
+step: I64 -> I64 -> I64
+step n d = {step}
 
-  loop :: I64 -> I64 -> I64
-  loop i acc = if eq64 i 0 then acc else loop (sub64 i 1) (add64 acc (step i (sub64 i 500)))
+loop: I64 -> I64 -> I64
+loop i acc = if eq64 i 0 then acc else loop (sub64 i 1) (add64 acc (step i (sub64 i 500)))
 
-  main :: Int
-  main = if eq64 (loop 100000 0) 0 then 1 else 0
+main: Int
+main = if eq64 (loop 100000 0) 0 then 1 else 0
 "#
     )
 }
@@ -570,17 +568,17 @@ fn case_on_a_comparison_binds_its_rows() {
         "case-bool",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = case d == 0 of
     True -> 0
     False -> scaled n d
 
-  by2 :: Int -> Int -> Int
+  by2: Int -> Int -> Int
   by2 n d = case d == 0 of
     True -> 0
     _ -> quotient n d
 
-  pick :: Nat -> Nat -> Nat
+  pick: Nat -> Nat -> Nat
   pick i n = case i < n of
     False -> at-or-above i n
     True -> below i n
@@ -594,7 +592,7 @@ fn case_on_a_comparison_binds_its_rows() {
         "case-bool-wrong-row",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = case d == 0 of
     True -> scaled n d
     False -> 0
@@ -615,26 +613,26 @@ fn case_on_a_value_binds_literal_and_default_rows() {
         "case-literal",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = case d of
     0 -> 0
     _ -> scaled n d
 
-  named :: Int -> Int -> Int
+  named: Int -> Int -> Int
   named n d = case d of
     0 -> 0
     e -> quotient n e
 
-  eqn :: Int -> Int -> Int
+  eqn: Int -> Int -> Int
   eqn n 0 = 0
   eqn n d = scaled n d
 
-  index :: Nat -> Nat
+  index: Nat -> Nat
   index x = case x of
     3 -> slot x
     _ -> 0
 
-  average :: Nat -> Nat -> Nat
+  average: Nat -> Nat -> Nat
   average total count = case count of
     0 -> 0
     _ -> nat-div total count
@@ -648,7 +646,7 @@ fn case_on_a_value_binds_literal_and_default_rows() {
         "default-other-name",
         &program(
             r#"
-  by :: Int -> Int -> Int -> Int
+  by: Int -> Int -> Int -> Int
   by n d e = case d of
     0 -> 0
     _ -> scaled n e
@@ -664,7 +662,7 @@ fn case_on_a_value_binds_literal_and_default_rows() {
         "guarded-literal-no-leak",
         &program(
             r#"
-  by :: Int -> Int -> Int
+  by: Int -> Int -> Int
   by n d = case d of
     0 | n > 5 -> 0
     _ -> scaled n d
@@ -683,14 +681,13 @@ fn case_on_a_three_way_comparison_binds_its_constructors() {
     expect_run(
         "comparing",
         r#"
-module Main where
-  pos :: Nat -> Nat -> Nat
-  pos n d = case comparing (\v -> v) d 0 of
-    GT -> nat-div n d
-    _ -> 0
+pos: Nat -> Nat -> Nat
+pos n d = case comparing (\v -> v) d 0 of
+  GT -> nat-div n d
+  _ -> 0
 
-  main :: Int
-  main = if pos 10 2 == 5 && pos 10 0 == 0 then 0 else 1
+main: Int
+main = if pos 10 2 == 5 && pos 10 0 == 0 then 0 else 1
 "#,
         0,
     );
@@ -698,14 +695,13 @@ module Main where
     expect_err(
         "comparing-default",
         r#"
-module Main where
-  pos :: Nat -> Nat -> Nat
-  pos n d = case comparing (\v -> v) d 0 of
-    LT -> 0
-    _ -> nat-div n d
+pos: Nat -> Nat -> Nat
+pos n d = case comparing (\v -> v) d 0 of
+  LT -> 0
+  _ -> nat-div n d
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["the obligation `NonZero d` needs"],
     );
@@ -716,84 +712,83 @@ fn case_on_a_list_binds_non_emptiness() {
     // `NotNull` is the vocabulary's predicate for list-shaped values: a
     // non-empty constructor's branch proves it, the empty one refutes it.
     let defs = r#"
-module Main where
-  first :: using (NotNull xs) => (xs :: List Nat) -> Nat
-  first xs = case xs of
-    Cons h _ -> h
-    Nil -> 0
+first: (NotNull xs) => (xs: List Nat) -> Nat
+first xs = case xs of
+  Cons h _ -> h
+  Nil -> 0
 "#;
     expect_run(
         "list-shape",
         &format!(
-            "{defs}
-  a :: List Nat -> Nat
-  a xs = case xs of
-    Nil -> 0
-    _ -> first xs
-
-  b :: List Nat -> Nat
-  b xs = case xs of
-    Nil -> 0
-    ys -> first ys
-
-  c :: List Nat -> Nat
-  c xs = case xs of
-    Cons _ _ -> first xs
-    Nil -> 0
-
-  main :: Int
-  main = if a (Cons 3 Nil) == 3 && a Nil == 0 && b (Cons 4 Nil) == 4 && c (Cons 5 Nil) == 5 then 0 else 1
-"
+            "{defs}\n\
+         \x20 a: List Nat -> Nat\n\
+         \x20 a xs = case xs of\n\
+         \x20   Nil -> 0\n\
+         \x20   _ -> first xs\n\
+         \n\
+         \x20 b: List Nat -> Nat\n\
+         \x20 b xs = case xs of\n\
+         \x20   Nil -> 0\n\
+         \x20   ys -> first ys\n\
+         \n\
+         \x20 c: List Nat -> Nat\n\
+         \x20 c xs = case xs of\n\
+         \x20   Cons _ _ -> first xs\n\
+         \x20   Nil -> 0\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = if a (Cons 3 Nil) == 3 && a Nil == 0 && b (Cons 4 Nil) == 4 && c (Cons 5 Nil) == 5 then 0 else 1\n\
+         "
         ),
         0,
     );
     expect_err(
         "list-shape-wrong-row",
         &format!(
-            "{defs}
-  a :: List Nat -> Nat
-  a xs = case xs of
-    Nil -> first xs
-    _ -> 0
-
-  main :: Int
-  main = 0
-"
+            "{defs}\n\
+         \x20 a: List Nat -> Nat\n\
+         \x20 a xs = case xs of\n\
+         \x20   Nil -> first xs\n\
+         \x20   _ -> 0\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &["the obligation `NotNull xs` needs"],
     );
     expect_run(
         "list-predicate-condition",
         &format!(
-            "{defs}
-  byIf :: List Nat -> Nat
-  byIf xs = if NotNull xs then first xs else 0
-
-  byCase :: List Nat -> Nat
-  byCase xs = case NotNull xs of
-    True -> first xs
-    False -> 0
-
-  byGuard :: List Nat -> Nat
-  byGuard xs | NotNull xs = first xs
-  byGuard xs = 0
-
-  main :: Int
-  main = if byIf (Cons 3 Nil) == 3 && byIf Nil == 0 && byCase (Cons 4 Nil) == 4 && byCase Nil == 0 && byGuard (Cons 5 Nil) == 5 && byGuard Nil == 0 then 0 else 1
-"
+            "{defs}\n\
+         \x20 byIf: List Nat -> Nat\n\
+         \x20 byIf xs = if NotNull xs then first xs else 0\n\
+         \n\
+         \x20 byCase: List Nat -> Nat\n\
+         \x20 byCase xs = case NotNull xs of\n\
+         \x20   True -> first xs\n\
+         \x20   False -> 0\n\
+         \n\
+         \x20 byGuard: List Nat -> Nat\n\
+         \x20 byGuard xs | NotNull xs = first xs\n\
+         \x20 byGuard xs = 0\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = if byIf (Cons 3 Nil) == 3 && byIf Nil == 0 && byCase (Cons 4 Nil) == 4 && byCase Nil == 0 && byGuard (Cons 5 Nil) == 5 && byGuard Nil == 0 then 0 else 1\n\
+         "
         ),
         0,
     );
     expect_err(
         "list-predicate-wrong-value",
         &format!(
-            "{defs}
-  bad :: List Nat -> List Nat -> Nat
-  bad xs ys = if NotNull xs then first ys else 0
-
-  main :: Int
-  main = 0
-"
+            "{defs}\n\
+         \x20 bad: List Nat -> List Nat -> Nat\n\
+         \x20 bad xs ys = if NotNull xs then first ys else 0\n\
+         \n\
+         \x20 main: Int\n\
+         \x20 main = 0\n\
+         "
         ),
         &["the obligation `NotNull ys` needs"],
     );
@@ -802,7 +797,7 @@ module Main where
 #[test]
 fn case_facts_go_stale_on_the_path_only() {
     let defs = r#"
-  poke :: forall r. Mut r Nat -> Bool
+  poke: forall r. Mut r Nat -> Bool
   poke m = let u = refSet m 9 in False
 "#;
     // A write between the match and the use invalidates the row fact.
@@ -810,12 +805,12 @@ fn case_facts_go_stale_on_the_path_only() {
         "case-write-then-use",
         &program(
             &format!(
-                "{defs}
-  probe :: forall r. Mut r Nat -> Nat
-  probe m = case copyOut m of
-    0 -> 0
-    _ -> let u = refSet m 0 in nat-div 10 (copyOut m)
-"
+                "{defs}\n\
+         \x20 probe: forall r. Mut r Nat -> Nat\n\
+         \x20 probe m = case copyOut m of\n\
+         \x20   0 -> 0\n\
+         \x20   _ -> let u = refSet m 0 in nat-div 10 (copyOut m)\n\
+         "
             ),
             "0",
         ),
@@ -827,10 +822,10 @@ fn case_facts_go_stale_on_the_path_only() {
         "write-inside-condition",
         &program(
             &format!(
-                "{defs}
-  probe :: forall r. Mut r Nat -> Nat
-  probe m = if copyOut m >= 5 || poke m then 0 else small (copyOut m)
-"
+                "{defs}\n\
+         \x20 probe: forall r. Mut r Nat -> Nat\n\
+         \x20 probe m = if copyOut m >= 5 || poke m then 0 else small (copyOut m)\n\
+         "
             ),
             "0",
         ),
@@ -841,10 +836,10 @@ fn case_facts_go_stale_on_the_path_only() {
         "sibling-branch-write",
         &program(
             &format!(
-                "{defs}
-  probe :: forall r. Mut r Nat -> Nat
-  probe m = if copyOut m >= 5 then (let u = refSet m 9 in 0) else small (copyOut m)
-"
+                "{defs}\n\
+         \x20 probe: forall r. Mut r Nat -> Nat\n\
+         \x20 probe m = if copyOut m >= 5 then (let u = refSet m 9 in 0) else small (copyOut m)\n\
+         "
             ),
             "0",
         ),
@@ -863,36 +858,35 @@ fn reading_a_condition_never_changes_how_it_typechecks() {
     expect_run(
         "mixed-type-conditions",
         r#"
-module Main where
-  build :: Int -> List Int -> List Int
-  build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = if n == 0 then acc else build (n - 1) (Cons n acc)
 
-  twice :: Int -> Int
-  twice n =
-    let xs = build n Nil in
-    if length xs == 2 * n && length xs > 0 then 0 else 1
+twice: Int -> Int
+twice n =
+  let xs = build n Nil in
+  if length xs == 2 * n && length xs > 0 then 0 else 1
 
-  doubled :: Int -> Int
-  doubled n =
-    let xs = build n Nil in
-    if length (append-l xs xs) == 2 * n then 0 else 1
+doubled: Int -> Int
+doubled n =
+  let xs = build n Nil in
+  if length (append-l xs xs) == 2 * n then 0 else 1
 
-  append-l :: forall a. List a -> List a -> List a
-  append-l xs ys = case xs of
-    Nil -> ys
-    Cons h t -> Cons h (append-l t ys)
+append-l: forall a. List a -> List a -> List a
+append-l xs ys = case xs of
+  Nil -> ys
+  Cons h t -> Cons h (append-l t ys)
 
-  once :: Int -> Int
-  once n = case length (build n Nil) == n of
-    True -> 0
-    False -> 1
+once: Int -> Int
+once n = case length (build n Nil) == n of
+  True -> 0
+  False -> 1
 
-  pair :: Int -> (List Nat, List Nat) -> Int
-  pair n p = case p of
-    (v, vs) -> if length v == n + 1 && length vs == 3 then 0 else 4
+pair: Int -> (List Nat, List Nat) -> Int
+pair n p = case p of
+  (v, vs) -> if length v == n + 1 && length vs == 3 then 0 else 4
 
-  main :: Int
-  main = if twice 0 == 1 && twice 3 == 1 && doubled 3 == 0 && once 4 == 0 && pair 0 (Cons 7 Nil, Cons 1 (Cons 2 (Cons 3 Nil))) == 0 then 0 else 1
+main: Int
+main = if twice 0 == 1 && twice 3 == 1 && doubled 3 == 0 && once 4 == 0 && pair 0 (Cons 7 Nil, Cons 1 (Cons 2 (Cons 3 Nil))) == 0 then 0 else 1
 "#,
         0,
     );
@@ -900,7 +894,7 @@ module Main where
         "comparing-opaque-order",
         &program(
             r#"
-  probe :: using (ordering :: Ord Nat) => Nat -> Nat
+  probe: (ordering: Ord Nat) => Nat -> Nat
   probe d = case comparing (\x -> x) d 0 of
     GT -> nat-div 10 d
     _ -> 0
@@ -913,7 +907,7 @@ module Main where
         "comparing-opaque-order-without-proof",
         &program(
             r#"
-  probe :: using (ordering :: Ord Nat) => Nat -> Nat
+  probe: (ordering: Ord Nat) => Nat -> Nat
   probe d = case comparing (\x -> x) d 0 of
     GT -> 1
     _ -> 0

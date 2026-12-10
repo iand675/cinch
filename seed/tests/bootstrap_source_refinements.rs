@@ -18,88 +18,88 @@ fn source_refinements_check_actual_values_and_preserve_effects() {
     let cases = [
         ("opaque cannot replace builtin Nat", "opaque type Nat :: Type", 4, "cannot redefine a builtin type"),
         ("opaque cannot replace builtin Scope", "opaque type Scope :: Type", 4, "cannot redefine a builtin type"),
-        ("opaque abstract identity", "opaque type Handle a :: Type\n  keep :: forall a. Handle a -> Handle a\n  keep x = x", 0, ""),
-        ("opaque carrier is not a literal", "opaque type Handle :: Type\n  bad :: Handle\n  bad = 0", 4, "type mismatch"),
-        ("opaque carrier cannot justify empty case", "opaque type Handle :: Type\n  bad :: Handle -> Nat\n  bad h = case h of {}", 4, "non-exhaustive"),
-        ("opaque identities remain distinct", "opaque type First :: Type\n  opaque type Second :: Type\n  bad :: First -> Second\n  bad x = x", 4, "type mismatch"),
-        ("opaque application checks parameter kind", "opaque type Handle a :: Type\n  bad :: Handle 0 -> Nat\n  bad h = 0", 4, "kind"),
-        ("opaque value parameter", "opaque type Mark (n :: Nat) :: Type\n  keep :: forall (n :: Nat). Mark n -> Mark n\n  keep x = x", 0, ""),
-        ("opaque higher kind parameter", "opaque type Wrap (f :: Type -> Type) :: Type\n  keep :: forall (f :: Type -> Type). Wrap f -> Wrap f\n  keep x = x", 0, ""),
-        ("bare structural NonZero", "positive :: refined NonZero Nat\n  positive = 1", 0, ""),
-        ("parenthesized structural NonZero", "positive :: refined (NonZero) Nat\n  positive = 1", 0, ""),
-        ("bare structural NonZero signed", "negative :: refined NonZero Int\n  negative = -1", 0, ""),
-        ("bare NonZero cannot accept zero", "bad :: refined NonZero Nat\n  bad = 0", 4, "refinement predicate is not established"),
-        ("bare NonZero does not capture argument", "bad :: (n :: Nat) -> refined NonZero Nat\n  bad n = 0", 4, "refinement predicate is not established"),
-        ("bare NonZero rejects Boolean carrier", "bad :: refined NonZero Bool\n  bad = True", 4, "`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `Bool`"),
-        ("certified refined argument dependent result", "below :: (d :: refined (n > 0) Nat) -> refined (out < d) Nat\n  below d = 0\n  use :: refined (r < 3) Nat\n  use = below 3", 0, ""),
-        ("certified argument witness survives result let", "below :: (d :: refined (n > 0) Nat) -> refined (out < d) Nat\n  below d = 0\n  use :: refined (r < 3) Nat\n  use = let value = below 3 in value", 0, ""),
-        ("certified argument result projects to carrier", "below :: (d :: refined (n > 0) Nat) -> refined (out < d) Nat\n  below d = 0\n  use :: Nat\n  use = below 3", 0, ""),
-        ("certified argument witness survives ordinary let", "below :: (d :: refined (n > 0) Nat) -> refined (out < d) Nat\n  below d = 0\n  use :: Nat\n  use = let value = below 3 in value", 0, ""),
-        ("certified argument cannot accept zero", "below :: (d :: refined (n > 0) Nat) -> refined (out < d) Nat\n  below d = 0\n  bad :: Nat\n  bad = below 0", 4, "refinement predicate is not established"),
-        ("certified argument retains call effect", "below :: (d :: refined (n > 0) Nat) ->{Diverge} refined (out < d) Nat\n  below d = 0\n  use :: Unit ->{Diverge} refined (r < 3) Nat\n  use unit = below 3", 0, ""),
-        ("certified argument cannot erase call effect", "below :: (d :: refined (n > 0) Nat) ->{Diverge} refined (out < d) Nat\n  below d = 0\n  bad :: Nat\n  bad = below 3", 4, "effect"),
-        ("call result reversed bound", "under :: (limit :: Nat) -> refined (limit >= out) Nat\n  under limit = 0\n  use :: refined (r <= 4) Nat\n  use = under 4", 0, ""),
-        ("call bound cannot strengthen from implementation", "under :: (limit :: Nat) -> refined (limit >= out) Nat\n  under limit = 0\n  bad :: refined (r < 4) Nat\n  bad = under 4", 4, "does not flow to the target"),
-        ("call bound cannot use another argument identity", "under :: (limit :: Nat) -> refined (limit >= out) Nat\n  under limit = 0\n  bad :: (a :: Nat) -> (b :: Nat) -> refined (out <= a) Nat\n  bad a b = under b", 4, "refinement predicate is not established"),
-        ("effectful result weakening retains row", "next :: Unit ->{Diverge} refined (r > 0) Nat\n  next unit = 1\n  use :: Unit ->{Diverge} refined (out >= 0) Nat\n  use unit = next unit", 0, ""),
-        ("effectful result weakening cannot erase row", "next :: Unit ->{Diverge} refined (r > 0) Nat\n  next unit = 1\n  bad :: Unit -> refined (out >= 0) Nat\n  bad unit = next unit", 4, "effect"),
-        ("named refined parameter dependent result", "keep :: (n :: refined (r > 0) Nat) -> refined (out == n) Nat\n  keep n = n", 0, ""),
-        ("named refined parameter dependent call", "keep :: (n :: refined (r > 0) Nat) -> refined (out == n) Nat\n  keep n = n\n  use :: (m :: refined (r > 0) Nat) -> refined (out == m) Nat\n  use m = keep m", 0, ""),
-        ("dependent arithmetic retains projection", "copy :: (n :: Nat) -> refined (out == n) Nat\n  copy n = n\n  use :: (m :: refined (r > 0) Nat) -> refined (out == m + 1) Nat\n  use m = copy (m + 1)", 0, ""),
-        ("dependent refined argument cannot borrow another identity", "bad :: (n :: refined (r > 0) Nat) -> (m :: refined (r > 0) Nat) -> refined (out == n) Nat\n  bad n m = m", 4, "refinement predicate is not established"),
-        ("mixed Nat Int contract", "keep :: using (n < i) => (n :: Nat) -> (i :: Int) -> refined (out > n) Int\n  keep n i = i", 0, ""),
-        ("mixed Nat Int contract cannot strengthen", "bad :: using (n <= i) => (n :: Nat) -> (i :: Int) -> refined (out > n) Int\n  bad n i = i", 4, "refinement predicate is not established"),
-        ("fixed integer comparison contract", "keep :: using (n > 0) => (n :: I64) -> refined (out > 0) I64\n  keep n = n", 0, ""),
-        ("fixed integer needs evidence", "bad :: (n :: I64) -> refined (out > 0) I64\n  bad n = n", 4, "refinement predicate is not established"),
-        ("fixed integer arithmetic needs result evidence", "bad :: (n :: I64) -> refined (out > n + 1) I64\n  bad n = n", 4, "refinement predicate is not established"),
-        ("type arithmetic is mathematical at the signed limit", "need :: using (n + 1 > n) => (n :: I64) -> I64\n  need n = n\n  edge :: I64\n  edge = need (9223372036854775807 :: I64)", 0, ""),
-        ("type arithmetic cannot use wrapping at the signed limit", "need :: using (n + 1 <= n) => (n :: I64) -> I64\n  need n = n\n  bad :: I64\n  bad = need (9223372036854775807 :: I64)", 4, "precondition is not established"),
-        ("generic result proof", "keep :: forall a. a -> refined (True) a\n  keep x = x", 0, ""),
-        ("generic refined identity", "keep :: forall a. refined (True) a -> refined (True) a\n  keep x = x", 0, ""),
-        ("non-comparison point needs explicit projection", "bad :: forall a. refined (True) a -> a\n  bad x = x", 4, "type mismatch"),
-        ("literal", "one :: refined (r > 0) Nat\n  one = 1", 0, ""),
-        ("integer literal", "one :: refined (r < 0) Int\n  one = -1", 0, ""),
-        ("global preserves result", "one :: refined (r > 0) Nat\n  one = 1\n  use :: refined (out > 0) Nat\n  use = one", 0, ""),
-        ("global numeric projection", "one :: refined (r > 0) Nat\n  one = 1\n  use :: Nat\n  use = one", 0, ""),
-        ("positive successor", "next :: Nat -> refined (r > 0) Nat\n  next n = n + 1", 0, ""),
-        ("branch evidence", "positive :: Nat -> refined (r > 0) Nat\n  positive n = if n > 0 then n else 1", 0, ""),
-        ("case branches", "choose :: Bool -> refined (r > 0) Nat\n  choose flag = case flag of True -> 1; False -> 2", 0, ""),
-        ("guard evidence", "positive :: Int -> refined (r > 0) Int\n  positive n | n > 0 = n\n  positive _ = 1", 0, ""),
-        ("let within expected result", "positive :: Nat -> refined (r > 0) Nat\n  positive n = let one = (1 :: Nat) in one", 0, ""),
-        ("local preserves refinement", "keep :: refined (r > 0) Nat -> refined (out > 0) Nat\n  keep n = n", 0, ""),
-        ("comparison weakening", "weaken :: refined (r > 0) Nat -> refined (out >= 0) Nat\n  weaken n = n", 0, ""),
-        ("numeric parameter projection", "plain :: refined (r > 0) Nat -> Nat\n  plain n = n", 0, ""),
-        ("refined arithmetic", "next :: Nat -> refined (r > 0) Nat\n  next n = n + 1\n  previous :: Nat -> Nat\n  previous n = let value = next n in value - 1", 0, ""),
-        ("refined comparison", "positive :: refined (r > 0) Nat -> Bool\n  positive n = n > 0", 0, ""),
-        ("refined equality", "zero :: refined (r > 0) Nat -> Bool\n  zero n = n == 0", 0, ""),
-        ("higher order result", "apply :: (Nat -> refined (r > 0) Nat) -> Nat -> refined (out > 0) Nat\n  apply f n = f n", 0, ""),
-        ("declared assumption", "keep :: using (n > 0) => (n :: Nat) -> refined (r > 0) Nat\n  keep n = n", 0, ""),
-        ("dependent result", "next :: (n :: Nat) -> refined (r > n) Nat\n  next n = n + 1", 0, ""),
-        ("effectful caller retains row", "next :: Unit ->{Diverge} refined (r > 0) Nat\n  next unit = 1\n  use :: Unit ->{Diverge} Nat\n  use unit = next unit", 0, ""),
-        ("own operator gives no mathematical fact", "infix 3 >\n  (>) :: Nat -> Nat -> Bool\n  (>) x y = True\n  bad :: Nat -> refined (r > 0) Nat\n  bad n = if n > 0 then n else 1", 4, "refinement predicate is not established"),
+        ("opaque abstract identity", "opaque type Handle a: Type\n  keep: forall a. Handle a -> Handle a\n  keep x = x", 0, ""),
+        ("opaque carrier is not a literal", "opaque type Handle: Type\n  bad: Handle\n  bad = 0", 4, "type mismatch"),
+        ("opaque carrier cannot justify empty case", "opaque type Handle: Type\n  bad: Handle -> Nat\n  bad h = case h of {}", 4, "non-exhaustive"),
+        ("opaque identities remain distinct", "opaque type First: Type\n  opaque type Second: Type\n  bad: First -> Second\n  bad x = x", 4, "type mismatch"),
+        ("opaque application checks parameter kind", "opaque type Handle a: Type\n  bad: Handle 0 -> Nat\n  bad h = 0", 4, "kind"),
+        ("opaque value parameter", "opaque type Mark (n: Nat): Type\n  keep: forall (n: Nat). Mark n -> Mark n\n  keep x = x", 0, ""),
+        ("opaque higher kind parameter", "opaque type Wrap (f: Type -> Type): Type\n  keep: forall (f: Type -> Type). Wrap f -> Wrap f\n  keep x = x", 0, ""),
+        ("bare structural NonZero", "positive: { n: Nat | NonZero n }\n  positive = 1", 0, ""),
+        ("parenthesized structural NonZero", "positive: { n: Nat | NonZero n }\n  positive = 1", 0, ""),
+        ("bare structural NonZero signed", "negative: { n: Int | NonZero n }\n  negative = -1", 0, ""),
+        ("bare NonZero cannot accept zero", "bad: { n: Nat | NonZero n }\n  bad = 0", 4, "refinement predicate is not established"),
+        ("bare NonZero does not capture argument", "bad: (n: Nat) -> { n: Nat | NonZero n }\n  bad n = 0", 4, "refinement predicate is not established"),
+        ("bare NonZero rejects Boolean carrier", "bad: { n: Bool | NonZero n }\n  bad = True", 4, "`NonZero` decides numeric values (`Nat`, `Int`, machine integers, `F32`, `F64`), not `Bool`"),
+        ("certified refined argument dependent result", "below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  use: { r: Nat | r < 3 }\n  use = below 3", 0, ""),
+        ("certified argument witness survives result let", "below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  use: { r: Nat | r < 3 }\n  use = let value = below 3 in value", 0, ""),
+        ("certified argument result projects to carrier", "below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  use: Nat\n  use = below 3", 0, ""),
+        ("certified argument witness survives ordinary let", "below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  use: Nat\n  use = let value = below 3 in value", 0, ""),
+        ("certified argument cannot accept zero", "below: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  bad: Nat\n  bad = below 0", 4, "refinement predicate is not established"),
+        ("certified argument retains call effect", "#[diverges]\nbelow: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  #[diverges]\n  use: { r: Nat | r < 3 }\n  use unit = below 3", 0, ""),
+        ("certified argument cannot erase call effect", "#[diverges]\nbelow: (d: { n: Nat | n > 0 }) -> { out: Nat | out < d }\n  below d = 0\n  bad: Nat\n  bad = below 3", 4, "effect"),
+        ("call result reversed bound", "under: (limit: Nat) -> { out: Nat | limit >= out }\n  under limit = 0\n  use: { r: Nat | r <= 4 }\n  use = under 4", 0, ""),
+        ("call bound cannot strengthen from implementation", "under: (limit: Nat) -> { out: Nat | limit >= out }\n  under limit = 0\n  bad: { r: Nat | r < 4 }\n  bad = under 4", 4, "does not flow to the target"),
+        ("call bound cannot use another argument identity", "under: (limit: Nat) -> { out: Nat | limit >= out }\n  under limit = 0\n  bad: (a: Nat) -> (b: Nat) -> { out: Nat | out <= a }\n  bad a b = under b", 4, "refinement predicate is not established"),
+        ("effectful result weakening retains row", "#[diverges]\nnext: { r: Nat | r > 0 }\n  next unit = 1\n  #[diverges]\n  use: { out: Nat | out >= 0 }\n  use unit = next unit", 0, ""),
+        ("effectful result weakening cannot erase row", "#[diverges]\nnext: { r: Nat | r > 0 }\n  next unit = 1\n  bad: Unit -> { out: Nat | out >= 0 }\n  bad unit = next unit", 4, "effect"),
+        ("named refined parameter dependent result", "keep: (n: { r: Nat | r > 0 }) -> { out: Nat | out == n }\n  keep n = n", 0, ""),
+        ("named refined parameter dependent call", "keep: (n: { r: Nat | r > 0 }) -> { out: Nat | out == n }\n  keep n = n\n  use: (m: { r: Nat | r > 0 }) -> { out: Nat | out == m }\n  use m = keep m", 0, ""),
+        ("dependent arithmetic retains projection", "copy: (n: Nat) -> { out: Nat | out == n }\n  copy n = n\n  use: (m: { r: Nat | r > 0 }) -> { out: Nat | out == m + 1 }\n  use m = copy (m + 1)", 0, ""),
+        ("dependent refined argument cannot borrow another identity", "bad: (n: { r: Nat | r > 0 }) -> (m: { r: Nat | r > 0 }) -> { out: Nat | out == n }\n  bad n m = m", 4, "refinement predicate is not established"),
+        ("mixed Nat Int contract", "keep: (n < i) => (n: Nat) -> (i: Int) -> { out: Int | out > n }\n  keep n i = i", 0, ""),
+        ("mixed Nat Int contract cannot strengthen", "bad: (n <= i) => (n: Nat) -> (i: Int) -> { out: Int | out > n }\n  bad n i = i", 4, "refinement predicate is not established"),
+        ("fixed integer comparison contract", "keep: (n > 0) => (n: I64) -> { out: I64 | out > 0 }\n  keep n = n", 0, ""),
+        ("fixed integer needs evidence", "bad: (n: I64) -> { out: I64 | out > 0 }\n  bad n = n", 4, "refinement predicate is not established"),
+        ("fixed integer arithmetic needs result evidence", "bad: (n: I64) -> { out: I64 | out > n + 1 }\n  bad n = n", 4, "refinement predicate is not established"),
+        ("type arithmetic is mathematical at the signed limit", "need: (n + 1 > n) => (n: I64) -> I64\n  need n = n\n  edge: I64\n  edge = need (9223372036854775807: I64)", 0, ""),
+        ("type arithmetic cannot use wrapping at the signed limit", "need: (n + 1 <= n) => (n: I64) -> I64\n  need n = n\n  bad: I64\n  bad = need (9223372036854775807: I64)", 4, "precondition is not established"),
+        ("generic result proof", "keep: forall a. a -> { out: a | True }\n  keep x = x", 0, ""),
+        ("generic refined identity", "keep: forall a. { out: a | True } -> { out: a | True }\n  keep x = x", 0, ""),
+        ("non-comparison point needs explicit projection", "bad: forall a. { out: a | True } -> a\n  bad x = x", 4, "type mismatch"),
+        ("literal", "one: { r: Nat | r > 0 }\n  one = 1", 0, ""),
+        ("integer literal", "one: { r: Int | r < 0 }\n  one = -1", 0, ""),
+        ("global preserves result", "one: { r: Nat | r > 0 }\n  one = 1\n  use: { out: Nat | out > 0 }\n  use = one", 0, ""),
+        ("global numeric projection", "one: { r: Nat | r > 0 }\n  one = 1\n  use: Nat\n  use = one", 0, ""),
+        ("positive successor", "next: Nat -> { r: Nat | r > 0 }\n  next n = n + 1", 0, ""),
+        ("branch evidence", "positive: Nat -> { r: Nat | r > 0 }\n  positive n = if n > 0 then n else 1", 0, ""),
+        ("case branches", "choose: Bool -> { r: Nat | r > 0 }\n  choose flag = case flag of True -> 1; False -> 2", 0, ""),
+        ("guard evidence", "positive: Int -> { r: Int | r > 0 }\n  positive n | n > 0 = n\n  positive _ = 1", 0, ""),
+        ("let within expected result", "positive: Nat -> { r: Nat | r > 0 }\n  positive n = let one = (1: Nat) in one", 0, ""),
+        ("local preserves refinement", "keep: { r: Nat | r > 0 } -> { out: Nat | out > 0 }\n  keep n = n", 0, ""),
+        ("comparison weakening", "weaken: { r: Nat | r > 0 } -> { out: Nat | out >= 0 }\n  weaken n = n", 0, ""),
+        ("numeric parameter projection", "plain: { r: Nat | r > 0 } -> Nat\n  plain n = n", 0, ""),
+        ("refined arithmetic", "next: Nat -> { r: Nat | r > 0 }\n  next n = n + 1\n  previous: Nat -> Nat\n  previous n = let value = next n in value - 1", 0, ""),
+        ("refined comparison", "positive: { r: Nat | r > 0 } -> Bool\n  positive n = n > 0", 0, ""),
+        ("refined equality", "zero: { r: Nat | r > 0 } -> Bool\n  zero n = n == 0", 0, ""),
+        ("higher order result", "apply: (Nat -> { r: Nat | r > 0 }) -> Nat -> { out: Nat | out > 0 }\n  apply f n = f n", 0, ""),
+        ("declared assumption", "keep: (n > 0) => (n: Nat) -> { r: Nat | r > 0 }\n  keep n = n", 0, ""),
+        ("dependent result", "next: (n: Nat) -> { r: Nat | r > n }\n  next n = n + 1", 0, ""),
+        ("effectful caller retains row", "#[diverges]\nnext: { r: Nat | r > 0 }\n  next unit = 1\n  #[diverges]\n  use: Nat\n  use unit = next unit", 0, ""),
+        ("own operator gives no mathematical fact", "infix 3 >\n  (>): Nat -> Nat -> Bool\n  (>) x y = True\n  bad: Nat -> { r: Nat | r > 0 }\n  bad n = if n > 0 then n else 1", 4, "refinement predicate is not established"),
         // A defined nullary index stays bound to its global even when the result is positive.
-        ("global name is not a result binder", "zeroGlobal :: Nat\n  zeroGlobal = 0\n  bad :: refined (zeroGlobal > 0) Nat\n  bad = 1", 4, "checked-call Main.zeroGlobal"),
-        ("argument name is not a result binder", "bad :: (r :: Nat) -> refined (r > 0) Nat\n  bad n = 1", 4, "refinement predicate is not established"),
-        ("scalar annotation enters typed checking", "one :: Int\n  one = (1 :: refined (r > 0) Int)", 0, ""),
-        ("annotation cannot erase failure", "bad :: Int\n  bad = (0 :: refined (r > 0) Int)", 4, "refinement predicate is not established"),
-        ("ignored annotation stays strict", "bad :: Int\n  bad = let ignored = (0 :: refined (r > 0) Int) in 0", 4, "refinement predicate is not established"),
-        ("zero rejected", "bad :: refined (r > 0) Nat\n  bad = 0", 4, "refinement predicate is not established"),
-        ("negative rejected", "bad :: refined (r > 0) Int\n  bad = -1", 4, "refinement predicate is not established"),
-        ("unproved parameter", "bad :: Nat -> refined (r > 0) Nat\n  bad n = n", 4, "refinement predicate is not established"),
-        ("bad branch", "bad :: Nat -> refined (r > 0) Nat\n  bad n = if n > 0 then n else 0", 4, "refinement predicate is not established"),
-        ("wrong identity", "bad :: Nat -> Nat -> refined (r > 0) Nat\n  bad n m = if m > 0 then n else 1", 4, "refinement predicate is not established"),
-        ("shadowed identity", "bad :: Nat -> refined (r > 0) Nat\n  bad n = if n > 0 then (let n = (0 :: Nat) in n) else 1", 4, "refinement predicate is not established"),
-        ("branch cannot escape", "bad :: Nat -> refined (r > 0) Nat\n  bad n = let ignored = if n > 0 then n else 1 in n", 4, "refinement predicate is not established"),
-        ("unused false definition", "bad :: refined (r > 0) Nat\n  bad = 0\n  safe :: Nat\n  safe = 1", 4, "refinement predicate is not established"),
-        ("strict argument", "need :: refined (r > 0) Nat -> Nat\n  need n = n\n  bad :: Nat\n  bad = let ignored = need 0 in 0", 4, "refinement predicate is not established"),
-        ("weak cannot strengthen", "bad :: refined (r >= 0) Nat -> refined (out > 0) Nat\n  bad n = n", 4, "refinement predicate is not established"),
-        ("unproved float refinement rejected", "bad :: F64 -> refined (r > 0) F64\n  bad n = n", 4, "refinement predicate is not established"),
-        ("ambiguous result names", "bad :: refined (r > 0 && other > 1) Nat\n  bad = 2", 4, "more than one unbound value name"),
-        ("unknown call stays opaque", "bad :: refined (measure r > 0) Nat\n  bad = 1", 4, "index application has no actual defining total body declaration"),
-        ("effect cannot erase", "next :: Unit ->{Diverge} refined (r > 0) Nat\n  next unit = 1\n  bad :: Unit -> Nat\n  bad unit = next unit", 4, "effect"),
+        ("global name is not a result binder", "zeroGlobal: Nat\n  zeroGlobal = 0\n  bad: { zeroGlobal: Nat | zeroGlobal > 0 }\n  bad = 1", 4, "checked-call Main.zeroGlobal"),
+        ("argument name is not a result binder", "bad: (r: Nat) -> { out: Nat | r > 0 }\n  bad n = 1", 4, "refinement predicate is not established"),
+        ("scalar annotation enters typed checking", "one: Int\n  one = (1: { r: Int | r > 0 })", 0, ""),
+        ("annotation cannot erase failure", "bad: Int\n  bad = (0: { r: Int | r > 0 })", 4, "refinement predicate is not established"),
+        ("ignored annotation stays strict", "bad: Int\n  bad = let ignored = (0: { r: Int | r > 0 }) in 0", 4, "refinement predicate is not established"),
+        ("zero rejected", "bad: { r: Nat | r > 0 }\n  bad = 0", 4, "refinement predicate is not established"),
+        ("negative rejected", "bad: { r: Int | r > 0 }\n  bad = -1", 4, "refinement predicate is not established"),
+        ("unproved parameter", "bad: Nat -> { r: Nat | r > 0 }\n  bad n = n", 4, "refinement predicate is not established"),
+        ("bad branch", "bad: Nat -> { r: Nat | r > 0 }\n  bad n = if n > 0 then n else 0", 4, "refinement predicate is not established"),
+        ("wrong identity", "bad: Nat -> Nat -> { r: Nat | r > 0 }\n  bad n m = if m > 0 then n else 1", 4, "refinement predicate is not established"),
+        ("shadowed identity", "bad: Nat -> { r: Nat | r > 0 }\n  bad n = if n > 0 then (let n = (0: Nat) in n) else 1", 4, "refinement predicate is not established"),
+        ("branch cannot escape", "bad: Nat -> { r: Nat | r > 0 }\n  bad n = let ignored = if n > 0 then n else 1 in n", 4, "refinement predicate is not established"),
+        ("unused false definition", "bad: { r: Nat | r > 0 }\n  bad = 0\n  safe: Nat\n  safe = 1", 4, "refinement predicate is not established"),
+        ("strict argument", "need: { r: Nat | r > 0 } -> Nat\n  need n = n\n  bad: Nat\n  bad = let ignored = need 0 in 0", 4, "refinement predicate is not established"),
+        ("weak cannot strengthen", "bad: { r: Nat | r >= 0 } -> { out: Nat | out > 0 }\n  bad n = n", 4, "refinement predicate is not established"),
+        ("unproved float refinement rejected", "bad: F64 -> { r: F64 | r > 0 }\n  bad n = n", 4, "refinement predicate is not established"),
+        ("ambiguous result names", "bad: { r: Nat | r > 0 && other > 1 }\n  bad = 2", 4, "more than one unbound value name"),
+        ("unknown call stays opaque", "bad: { r: Nat | measure r > 0 }\n  bad = 1", 4, "index application has no actual defining total body declaration"),
+        ("effect cannot erase", "#[diverges]\nnext: { r: Nat | r > 0 }\n  next unit = 1\n  bad: Unit -> Nat\n  bad unit = next unit", 4, "effect"),
     ];
     for (name, body, wanted, diagnostic) in cases {
-        let source = format!("module Main where\n  {body}\n  main :: Int\n  main = 0\n");
+        let source = format!("{body}\nmain: Int\nmain = 0\n");
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         let report = common::read_output(&dir, "refinement-report.txt");
@@ -115,17 +115,16 @@ fn source_refinements_check_actual_values_and_preserve_effects() {
         ("let temporary = hidden n in if n < 8 then temporary else 6", 4, 0),
         ("if n < 8 then hidden n else 6", 9, 4),
     ] {
-        let source = format!(r#"module Main where
-  hidden :: forall a. a -> Nat
-  hidden value = 6
-  wrap :: Nat -> Nat
-  wrap n = {wrapper}
-  bounds :: Nat -> Nat
-  bounds n = if n < 128 then 1 else {upper}
-  use-bounds :: Nat -> refined (out >= 1 && out <= 4) Nat
-  use-bounds n = bounds n
-  main :: Int
-  main = 0
+        let source = format!(r#"hidden: forall a. a -> Nat
+hidden value = 6
+wrap: Nat -> Nat
+wrap n = {wrapper}
+bounds: Nat -> Nat
+bounds n = if n < 128 then 1 else {upper}
+use-bounds: Nat -> {{ out: Nat | out >= 1 && out <= 4 }}
+use-bounds n = bounds n
+main: Int
+main = 0
 "#);
         std::fs::write(dir.join("source.cinch"), &source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -146,7 +145,7 @@ fn source_refinements_check_actual_values_and_preserve_effects() {
             ("erased", String::new(), 4),
             ("distinct", format!("{{{}}}", if effect == "Global" { "Blocking" } else { "Global" }), 4),
         ] {
-            let source = format!("module Main where\n  next :: Unit ->{{{effect}}} Int\n  next unit = 42\n  use :: Unit ->{caller} Int\n  use unit = next unit\n  main :: Int\n  main = 0\n");
+            let source = format!("next: [{effect}] Int\nnext = 42\nuse: Unit ->{caller} Int\nuse unit = next unit\nmain: Int\nmain = 0\n");
             std::fs::write(dir.join("source.cinch"), &source).unwrap();
             let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
             let report = common::read_output(&dir, "refinement-report.txt");
@@ -156,7 +155,7 @@ fn source_refinements_check_actual_values_and_preserve_effects() {
         }
     }
     for label in ["Global Int"] {
-        let source = format!("module Main where\n  bad :: Unit ->{{{label}}} Int\n  bad unit = 42\n  main :: Int\n  main = 0\n");
+        let source = format!("bad: [{label}] Int\nbad = 42\nmain: Int\nmain = 0\n");
         std::fs::write(dir.join("source.cinch"), source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
         assert_eq!(output.status.code(), Some(4), "invalid effect {label}: {}", common::read_output(&dir, "refinement-report.txt"));

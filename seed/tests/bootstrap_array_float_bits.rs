@@ -6,20 +6,19 @@ use std::process::Command;
 fn cinch_packed_float_arrays_preserve_ieee_payloads() {
     // Native produces only the checked external scalar fixture. The client,
     // array construction, updates, reads and bounds are compiled by Cinch.
-    let provider = common::project("array_float_provider", &[("FloatBits.cinch", r#"module FloatBits where
-  export float32-from-bits, float32-bits, float64-from-bits, float64-bits
-  foreign import ccall "cinch_test_from_f32_bits" make32 :: U32 ->{Global} F32
-  foreign import ccall "cinch_test_f32_bits" read32 :: F32 ->{Global} U32
-  foreign import ccall "cinch_test_from_f64_bits" make64 :: U64 ->{Global} F64
-  foreign import ccall "cinch_test_f64_bits" read64 :: F64 ->{Global} U64
-  float32-from-bits :: U32 ->{Global} F32
-  float32-from-bits bits = make32 bits
-  float32-bits :: F32 ->{Global} U32
-  float32-bits value = read32 value
-  float64-from-bits :: U64 ->{Global} F64
-  float64-from-bits bits = make64 bits
-  float64-bits :: F64 ->{Global} U64
-  float64-bits value = read64 value
+    let provider = common::project("array_float_provider", &[("FloatBits.cinch", r#"export float32-from-bits, float32-bits, float64-from-bits, float64-bits
+foreign import ccall "cinch_test_from_f32_bits" make32: U32 -> [Global] F32
+foreign import ccall "cinch_test_f32_bits" read32: F32 -> [Global] U32
+foreign import ccall "cinch_test_from_f64_bits" make64: U64 -> [Global] F64
+foreign import ccall "cinch_test_f64_bits" read64: F64 -> [Global] U64
+float32-from-bits: U32 -> [Global] F32
+float32-from-bits bits = make32 bits
+float32-bits: F32 -> [Global] U32
+float32-bits value = read32 value
+float64-from-bits: U64 -> [Global] F64
+float64-from-bits bits = make64 bits
+float64-bits: F64 -> [Global] U64
+float64-bits value = read64 value
 "#)]);
     let object = provider.join("provider.o");
     let profile = cinch::core::TargetProfile { rc_debug: true, ..cinch::core::TargetProfile::native() };
@@ -76,26 +75,25 @@ uint64_t cinch_test_f64_bits(double value) { uint64_t bits; memcpy(&bits, &value
     for (index, (width, patterns)) in cases.iter().enumerate() {
         let sentinel = if *width == 32 { 0x80000000_u64 } else { 0x8000000000000000_u64 };
         let checks = patterns.iter().map(|bits| format!("check {bits}")).collect::<Vec<_>>().join(" && ");
-        let source = format!(r#"module Main where
-  import Data.Core
-  import FloatBits (float{width}-from-bits as from-bits, float{width}-bits as bits-of)
-  foreign import ccall "cinch.runtime.arrayFromListF{width}" packed :: List F{width} -> Array F{width}
-  foreign import ccall "cinch.runtime.arrayGet" get :: forall a. Array a -> Nat -> Option a
-  foreign import ccall "cinch.runtime.arraySet" set :: forall a. Array a -> Nat -> a -> Option (Array a)
-  foreign import ccall "cinch.runtime.arraySlice" slice :: forall a. Array a -> Nat -> Nat -> Option (Array a)
-  foreign import ccall "cinch.runtime.arrayAppend" append :: forall a. Array a -> Array a -> Array a
-  foreign import ccall "cinch.runtime.arrayReplicate" repeat :: forall a. Nat -> a -> Array a
-  same-at :: U{width} -> Array F{width} -> Nat ->{{Global}} Bool
-  same-at bits values index = case get values index of None -> False; Some value -> bits-of value == bits
-  check :: U{width} ->{{Global}} Bool
-  check bits = let value = from-bits bits in let original = packed (Cons value (Cons (from-bits {sentinel}) Nil)) in
-    case set original 0 (from-bits {sentinel}) of
+        let source = format!(r#"import data/core
+import FloatBits (float{width}-from-bits as from-bits, float{width}-bits as bits-of)
+foreign import ccall "cinch.runtime.arrayFromListF{width}" packed: List F{width} -> Array F{width}
+foreign import ccall "cinch.runtime.arrayGet" get: forall a. Array a -> Nat -> Option a
+foreign import ccall "cinch.runtime.arraySet" set: forall a. Array a -> Nat -> a -> Option (Array a)
+foreign import ccall "cinch.runtime.arraySlice" slice: forall a. Array a -> Nat -> Nat -> Option (Array a)
+foreign import ccall "cinch.runtime.arrayAppend" append: forall a. Array a -> Array a -> Array a
+foreign import ccall "cinch.runtime.arrayReplicate" repeat: forall a. Nat -> a -> Array a
+same-at: U{width} -> Array F{width} -> Nat -> [Global] Bool
+same-at bits values index = case get values index of None -> False; Some value -> bits-of value == bits
+check: U{width} -> [Global] Bool
+check bits = let value = from-bits bits in let original = packed (Cons value (Cons (from-bits {sentinel}) Nil)) in
+  case set original 0 (from-bits {sentinel}) of
+    None -> False
+    Some updated -> case slice original 0 1 of
       None -> False
-      Some updated -> case slice original 0 1 of
-        None -> False
-        Some cut -> same-at bits original 0 && same-at {sentinel} original 1 && same-at {sentinel} updated 0 && same-at bits cut 0 && same-at bits (append original (repeat 1 value)) 2
-  main :: Unit ->{{Global}} Int
-  main unit = if {checks} then 42 else 1
+      Some cut -> same-at bits original 0 && same-at {sentinel} original 1 && same-at {sentinel} updated 0 && same-at bits cut 0 && same-at bits (append original (repeat 1 value)) 2
+main: [Global] Int
+main = if {checks} then 42 else 1
 "#);
         std::fs::write(dir.join(format!("input-{index}.source")), source).unwrap();
     }

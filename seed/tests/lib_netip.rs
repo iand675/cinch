@@ -117,13 +117,13 @@ fn addrs_match_go_reference() {
     let main = format!(
         r#"{COMMON_HELPERS}
   -- | Verify an invalid address string is rejected with a non-empty error message.
-  check-bad-addr :: String -> Bool
+  check-bad-addr: String -> Bool
   check-bad-addr input = case parse-addr input of
     Ok _ -> False
     Err e -> not (netip-error-message e == "")
 
   -- | Verify every Addr method against the Go reference row.
-  check-addr :: String -> String -> String -> Bool -> Bool -> Bool -> U64 -> String -> String -> Option String -> String -> String -> String -> Option String -> Option String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String -> String -> Bool
+  check-addr: String -> String -> String -> Bool -> Bool -> Bool -> U64 -> String -> String -> Option String -> String -> String -> String -> Option String -> Option String -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> Bool -> String -> String -> Bool
   check-addr input want-str want-exp want4 want6 want4in6 want-bits want-zone want-unmap want-as4 want-as16 want-slice want-bin want-next want-prev want-unspec want-loop want-mc want-ifmc want-llmc want-lluc want-guc want-priv want-wz-eth0 want-wz-empty =
     case parse-addr input of
       Err _ -> False
@@ -159,7 +159,7 @@ fn addrs_match_go_reference() {
         ok-str && ok-exp && ok-fam && ok-zone && ok-unmap && ok-as4 && ok-bytes && ok-bin && ok-slice-rt && ok-next && ok-prev && ok-preds && ok-reparse
 
   -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
-  main :: Int
+  main: Int
   main = first [{}] 0
 "#,
         rows.join(",\n    ")
@@ -217,14 +217,14 @@ fn comparisons_and_addrports_match_go_reference() {
     let main = format!(
         r#"{COMMON_HELPERS}
   -- | Compare two Ordering values.
-  eq-ord :: Ordering -> Ordering -> Bool
+  eq-ord: Ordering -> Ordering -> Bool
   eq-ord a b = case a of
     LT -> case b of LT -> True; _ -> False
     EQ -> case b of EQ -> True; _ -> False
     GT -> case b of GT -> True; _ -> False
 
   -- | Verify Addr comparison, Less, Eq, Ord, and Hash consistency.
-  check-cmp-addr :: String -> String -> Ordering -> Bool
+  check-cmp-addr: String -> String -> Ordering -> Bool
   check-cmp-addr sa sb want =
     case parse-addr sa of
       Err _ -> False
@@ -240,13 +240,13 @@ fn comparisons_and_addrports_match_go_reference() {
           ok-c && ok-less && ok-eq && ok-ord && ok-hash
 
   -- | Verify an invalid AddrPort string is rejected.
-  check-bad-ap :: String -> Bool
+  check-bad-ap: String -> Bool
   check-bad-ap input = case parse-addr-port input of
     Ok _ -> False
     Err e -> not (netip-error-message e == "")
 
   -- | Verify a valid AddrPort string, fields, formatting, Show, constructor, and binary codec.
-  check-ap :: String -> String -> String -> U16 -> String -> Bool
+  check-ap: String -> String -> String -> U16 -> String -> Bool
   check-ap input want-str want-addr want-port want-bin =
     case parse-addr-port input of
       Err _ -> False
@@ -260,7 +260,7 @@ fn comparisons_and_addrports_match_go_reference() {
         ok-str && ok-fields && ok-from && ok-bin && ok-reparse
 
   -- | Verify AddrPort comparison, Eq, Ord, and Hash consistency.
-  check-cmp-ap :: String -> String -> Ordering -> Bool
+  check-cmp-ap: String -> String -> Ordering -> Bool
   check-cmp-ap sa sb want =
     case parse-addr-port sa of
       Err _ -> False
@@ -275,7 +275,7 @@ fn comparisons_and_addrports_match_go_reference() {
           ok-c && ok-eq && ok-ord && ok-hash
 
   -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
-  main :: Int
+  main: Int
   main = first [{}] 0
 "#,
         rows.join(",\n    ")
@@ -356,13 +356,13 @@ fn prefixes_and_interop_match_go_reference() {
     let main = format!(
         r#"{COMMON_HELPERS}
   -- | Verify an invalid CIDR prefix string is rejected.
-  check-bad-prefix :: String -> Bool
+  check-bad-prefix: String -> Bool
   check-bad-prefix input = case parse-prefix input of
     Ok _ -> False
     Err e -> not (netip-error-message e == "")
 
   -- | Verify a valid CIDR prefix against Go reference values.
-  check-prefix :: String -> String -> String -> U64 -> Bool -> String -> String -> Bool
+  check-prefix: String -> String -> String -> U64 -> Bool -> String -> String -> Bool
   check-prefix input want-str want-addr want-bits want-single want-masked want-bin =
     case parse-prefix input of
       Err _ -> False
@@ -377,7 +377,7 @@ fn prefixes_and_interop_match_go_reference() {
         ok-str && ok-fields && ok-masked && ok-from && ok-bin && ok-reparse
 
   -- | Verify `addr-prefix` succeeds with the expected canonical prefix string.
-  check-addr-prefix :: String -> I64 -> String -> Bool
+  check-addr-prefix: String -> I64 -> String -> Bool
   check-addr-prefix addr-str bits want =
     case parse-addr addr-str of
       Err _ -> False
@@ -386,7 +386,7 @@ fn prefixes_and_interop_match_go_reference() {
         Ok p -> prefix-to-string p == want
 
   -- | Verify `addr-prefix` and `prefix-from` reject out-of-range prefix lengths.
-  check-bad-addr-prefix :: String -> I64 -> Bool
+  check-bad-addr-prefix: String -> I64 -> Bool
   check-bad-addr-prefix addr-str bits =
     case parse-addr addr-str of
       Err _ -> False
@@ -396,7 +396,7 @@ fn prefixes_and_interop_match_go_reference() {
         bad1 && bad2
 
   -- | Verify `prefix-contains`.
-  check-contains :: String -> String -> Bool -> Bool
+  check-contains: String -> String -> Bool -> Bool
   check-contains p-str a-str want =
     case parse-prefix p-str of
       Err _ -> False
@@ -405,7 +405,7 @@ fn prefixes_and_interop_match_go_reference() {
         Ok a -> prefix-contains p a == want
 
   -- | Verify `prefix-overlaps` (and symmetry).
-  check-overlaps :: String -> String -> Bool -> Bool
+  check-overlaps: String -> String -> Bool -> Bool
   check-overlaps a-str b-str want =
     case parse-prefix a-str of
       Err _ -> False
@@ -414,7 +414,7 @@ fn prefixes_and_interop_match_go_reference() {
         Ok b -> prefix-overlaps a b == want && prefix-overlaps b a == want
 
   -- | Verify well-known address constants.
-  check-constants :: Bool
+  check-constants: Bool
   check-constants =
     addr-to-string ipv4-unspecified == "0.0.0.0" &&
     addr-to-string ipv6-unspecified == "::" &&
@@ -428,7 +428,7 @@ fn prefixes_and_interop_match_go_reference() {
     addr-is-link-local-multicast ipv6-link-local-all-routers
 
   -- | Verify direct constructors (`addr-from4`, `addr-from16`, `addr-from-slice`, `addr-from-u32`, `addr-from-u128`).
-  check-constructors :: Bool
+  check-constructors: Bool
   check-constructors =
     let a4 = addr-from4 192 168 1 42 in
     let ok4 = addr-to-string a4 == "192.168.1.42" && a4 == addr-from-u32 3232235818 in
@@ -446,7 +446,7 @@ fn prefixes_and_interop_match_go_reference() {
     ok4 && ok16-mapped && ok16-bad && ok-slice-bad && ok-u128 && ok-zone-strip
 
   -- | Verify `prefix-compare`, `Eq`, `Ord`, and `Hash` laws on `Prefix`.
-  check-prefix-order :: Bool
+  check-prefix-order: Bool
   check-prefix-order =
     case parse-prefix "10.0.0.0/8" of
       Err _ -> False
@@ -465,7 +465,7 @@ fn prefixes_and_interop_match_go_reference() {
               (case prefix-compare p2 p2 of EQ -> True; _ -> False)
 
   -- | Verify `addr-to-ip-addr` and `addr-from-ip-addr` round-trips and zone refusal.
-  check-ipaddr-interop :: Bool
+  check-ipaddr-interop: Bool
   check-ipaddr-interop =
     let a4 = addr-from4 198 51 100 7 in
     let ok-v4 = (case addr-to-ip-addr a4 of
@@ -489,7 +489,7 @@ fn prefixes_and_interop_match_go_reference() {
     ok-v4 && ok-v6 && ok-mapped && ok-zoned
 
   -- | Verify binary decoding errors and `NetIpError` Eq/Show instances.
-  check-binary-errors :: Bool
+  check-binary-errors: Bool
   check-binary-errors =
     let bad-addr-len = (case addr-unmarshal-binary (bytes-new 3) of Err e -> e == e && show e == netip-error-message e; Ok _ -> False) in
     let bad-ap-len = (case addr-port-unmarshal-binary (bytes-new 1) of Err e -> not (show e == ""); Ok _ -> False) in
@@ -505,7 +505,7 @@ fn prefixes_and_interop_match_go_reference() {
     bad-addr-len && bad-ap-len && bad-pfx-len && bad-pfx-bits && bad-utf8-zone
 
   -- | Entry point: 200 if all rows pass, else the 0-based index of the first failing row.
-  main :: Int
+  main: Int
   main = first [{}] 0
 "#,
         rows.join(",\n    ")
@@ -520,49 +520,48 @@ fn prefixes_and_interop_match_go_reference() {
 }
 
 const COMMON_HELPERS: &str = r#"-- | Reference test consumer for Data.NetIp.
-module Main where
-  import Data.NetIp
-  import Data.IpAddr
-  import Data.Ordering
-  import Data.Bytes
-  import Data.String
-  import Data.Nat
-  import Data.Int
-  import Data.Machine
-  import Data.Option
-  import Data.Result
-  import Data.Hash
-  import Text.Show (show)
+import data/net-ip
+import data/ip-addr
+import data/ordering
+import data/bytes
+import data/string
+import data/nat
+import data/int
+import data/machine
+import data/option
+import data/result
+import data/hash
+import text/show (show)
 
-  -- | Convert a nibble in 0..=15 to a lowercase ASCII hex byte.
-  hex-char-byte :: Nat -> InRange 0 255 Nat
-  hex-char-byte n = if n < 10 then 48 + n else if n < 16 then 87 + n else 48
+-- | Convert a nibble in 0..=15 to a lowercase ASCII hex byte.
+hex-char-byte: Nat -> InRange 0 255 Nat
+hex-char-byte n = if n < 10 then 48 + n else if n < 16 then 87 + n else 48
 
-  -- | Encode a Bytes buffer as lowercase hexadecimal text.
-  bytes-to-hex :: Bytes -> String
-  bytes-to-hex b =
-    let n = bytes-len b in
-    let out = bytes-new (n * 2) in
-    let u = bytes-to-hex-loop b 0 out in
-    case string-from-bytes out of
-      Some s -> s
-      None -> ""
+-- | Encode a Bytes buffer as lowercase hexadecimal text.
+bytes-to-hex: Bytes -> String
+bytes-to-hex b =
+  let n = bytes-len b in
+  let out = bytes-new (n * 2) in
+  let u = bytes-to-hex-loop b 0 out in
+  case string-from-bytes out of
+    Some s -> s
+    None -> ""
 
-  -- | Tail-recursive hex encoding loop.
-  bytes-to-hex-loop :: Bytes -> Nat -> Bytes -> Unit
-  bytes-to-hex-loop b i out =
-    if i < bytes-len b then
-      let x = bytes-get b i in
-      let hi = hex-char-byte (nat-rem (nat-div x 16) 16) in
-      let lo = hex-char-byte (nat-rem x 16) in
-      let u0 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2) hi else () in
-      let u1 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2 + 1) lo else () in
-      bytes-to-hex-loop b (i + 1) out
-    else ()
+-- | Tail-recursive hex encoding loop.
+bytes-to-hex-loop: Bytes -> Nat -> Bytes -> Unit
+bytes-to-hex-loop b i out =
+  if i < bytes-len b then
+    let x = bytes-get b i in
+    let hi = hex-char-byte (nat-rem (nat-div x 16) 16) in
+    let lo = hex-char-byte (nat-rem x 16) in
+    let u0 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2) hi else () in
+    let u1 = if i * 2 + 1 < bytes-len out then bytes-set out (i * 2 + 1) lo else () in
+    bytes-to-hex-loop b (i + 1) out
+  else ()
 
-  -- | Index of the first False element, or 200 if every element is True.
-  first :: List Bool -> Int -> Int
-  first xs i = case xs of
-    Nil -> 200
-    Cons x rest -> if x then first rest (i + 1) else i
+-- | Index of the first False element, or 200 if every element is True.
+first: List Bool -> Int -> Int
+first xs i = case xs of
+  Nil -> 200
+  Cons x rest -> if x then first rest (i + 1) else i
 "#;

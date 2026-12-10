@@ -181,24 +181,23 @@ fn bv_shuffle16_pshufb_and_tbl1_lrat_kernel_cert() {
     // 5. End-to-end Cinch source `prim simd-u8x16-shuffle` with `justify verify` discharges to KernelCert
     //    (including both per-arch bodies AND the automatic cross-target equivalence obligation!).
     let cinch_src = r#"
-module SimdShuffleTest where
-  prim simd-u8x16-shuffle :: U128 -> U128 -> U128 where
-    llvm {
-      %vt = bitcast i128 %0 to <16 x i8>
-      %m = and i128 %1, 190825013606643922648088505344089624463
-      %vi = bitcast i128 %m to <16 x i8>
-      %vr = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %vt, <16 x i8> %vi)
-      %r = bitcast <16 x i8> %vr to i128
-      ret i128 %r
-    } when arch x86_64 justify verify
-    llvm {
-      %vt = bitcast i128 %0 to <16 x i8>
-      %m = and i128 %1, 190825013606643922648088505344089624463
-      %vi = bitcast i128 %m to <16 x i8>
-      %vr = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %vt, <16 x i8> %vi)
-      %r = bitcast <16 x i8> %vr to i128
-      ret i128 %r
-    } when arch aarch64 justify verify
+prim simd-u8x16-shuffle: U128 -> U128 -> U128
+  llvm {
+    %vt = bitcast i128 %0 to <16 x i8>
+    %m = and i128 %1, 190825013606643922648088505344089624463
+    %vi = bitcast i128 %m to <16 x i8>
+    %vr = call <16 x i8> @llvm.x86.ssse3.pshuf.b.128(<16 x i8> %vt, <16 x i8> %vi)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %vt = bitcast i128 %0 to <16 x i8>
+    %m = and i128 %1, 190825013606643922648088505344089624463
+    %vi = bitcast i128 %m to <16 x i8>
+    %vr = call <16 x i8> @llvm.aarch64.neon.tbl1.v16i8(<16 x i8> %vt, <16 x i8> %vi)
+    %r = bitcast <16 x i8> %vr to i128
+    ret i128 %r
+  } when arch aarch64 justify verify
 "#;
     let sems = engine.semantics_refs();
     let extracted = extract_source_obligations(cinch_src, &sems).expect("extract prim");
@@ -334,39 +333,38 @@ fn bv_crc32c_hardware_equals_scalar_lrat_kernel_cert() {
 
     // 6. Cinch source `prim hw-crc32c-u8/u32/u64` with `justify verify` discharges to KernelCert!
     let cinch_src = r#"
-module HwCrc32cTest where
-  prim hw-crc32c-u8 :: U32 -> U8 -> U32 where
-    llvm {
-      %r = call i32 @llvm.x86.sse42.crc32.32.8(i32 %0, i8 %1)
-      ret i32 %r
-    } when arch x86_64 justify verify
-    llvm {
-      %d = zext i8 %1 to i32
-      %r = call i32 @llvm.aarch64.crc32cb(i32 %0, i32 %d)
-      ret i32 %r
-    } when arch aarch64 justify verify
+prim hw-crc32c-u8: U32 -> U8 -> U32
+  llvm {
+    %r = call i32 @llvm.x86.sse42.crc32.32.8(i32 %0, i8 %1)
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %d = zext i8 %1 to i32
+    %r = call i32 @llvm.aarch64.crc32cb(i32 %0, i32 %d)
+    ret i32 %r
+  } when arch aarch64 justify verify
 
-  prim hw-crc32c-u32 :: U32 -> U32 -> U32 where
-    llvm {
-      %r = call i32 @llvm.x86.sse42.crc32.32.32(i32 %0, i32 %1)
-      ret i32 %r
-    } when arch x86_64 justify verify
-    llvm {
-      %r = call i32 @llvm.aarch64.crc32cw(i32 %0, i32 %1)
-      ret i32 %r
-    } when arch aarch64 justify verify
+prim hw-crc32c-u32: U32 -> U32 -> U32
+  llvm {
+    %r = call i32 @llvm.x86.sse42.crc32.32.32(i32 %0, i32 %1)
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = call i32 @llvm.aarch64.crc32cw(i32 %0, i32 %1)
+    ret i32 %r
+  } when arch aarch64 justify verify
 
-  prim hw-crc32c-u64 :: U32 -> U64 -> U32 where
-    llvm {
-      %a64 = zext i32 %0 to i64
-      %r64 = call i64 @llvm.x86.sse42.crc32.64.64(i64 %a64, i64 %1)
-      %r = trunc i64 %r64 to i32
-      ret i32 %r
-    } when arch x86_64 justify verify
-    llvm {
-      %r = call i32 @llvm.aarch64.crc32cx(i32 %0, i64 %1)
-      ret i32 %r
-    } when arch aarch64 justify verify
+prim hw-crc32c-u64: U32 -> U64 -> U32
+  llvm {
+    %a64 = zext i32 %0 to i64
+    %r64 = call i64 @llvm.x86.sse42.crc32.64.64(i64 %a64, i64 %1)
+    %r = trunc i64 %r64 to i32
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = call i32 @llvm.aarch64.crc32cx(i32 %0, i64 %1)
+    ret i32 %r
+  } when arch aarch64 justify verify
 "#;
     let sems = engine.semantics_refs();
     let extracted = extract_source_obligations(cinch_src, &sems).expect("extract crc32c prims");
@@ -400,26 +398,25 @@ fn mem_contract_v2_syscalls_atomics_and_cache_line_layout() {
 
     // 2. Valid dual-arch high-throughput Linux syscalls pass with 0 violations.
     let valid_src = r#"
-module GoodLinuxSyscalls where
-  prim linux-io-uring-setup :: I64 -> I64 ->{IO} I64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x8, #425\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1)
-      ret i64 %r
-    } when arch aarch64
-    unsafe llvm {
-      %r = call i64 asm sideeffect inteldialect "mov rax, 425\0A mov rdi, $1\0A mov rsi, $2\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1)
-      ret i64 %r
-    } when arch x86_64
+prim linux-io-uring-setup: I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x8, #425\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},~{x8},~{memory}"(i64 %0, i64 %1)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 425\0A mov rdi, $1\0A mov rsi, $2\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1)
+    ret i64 %r
+  } when arch x86_64
 
-  prim linux-socket :: I64 -> I64 -> I64 ->{IO} I64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x2, $3\0A mov x8, #198\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
-      ret i64 %r
-    } when arch aarch64
-    unsafe llvm {
-      %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
-      ret i64 %r
-    } when arch x86_64
+prim linux-socket: I64 -> I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x0, $1\0A mov x1, $2\0A mov x2, $3\0A mov x8, #198\0A svc #0\0A mov $0, x0", "={x0},{x1},{x2},{x3},~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A mov rdi, $1\0A mov rsi, $2\0A mov rdx, $3\0A syscall\0A mov $0, rax", "={rax},{rdi},{rsi},{rdx},~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch x86_64
 "#;
     let good_rep = audit_source_contracts(valid_src).expect("audit valid syscalls");
     assert!(good_rep.violations.is_empty(), "expected 0 violations, got: {:?}", good_rep.violations);
@@ -427,36 +424,35 @@ module GoodLinuxSyscalls where
 
     // 3. Mismatched syscall numbers (x86_64 vs aarch64) and bad atomic orderings MUST be caught.
     let bad_src = r#"
-module BadV2Contracts where
-  prim linux-socket :: I64 -> I64 -> I64 ->{IO} I64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect "mov x8, #41\0A svc #0\0A mov $0, x0", "={x0},r,r,r,~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
-      ret i64 %r
-    } when arch aarch64
-    unsafe llvm {
-      %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A syscall\0A mov $0, rax", "={rax},r,r,r,~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
-      ret i64 %r
-    } when arch x86_64
+prim linux-socket: I64 -> I64 -> I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x8, #41\0A svc #0\0A mov $0, x0", "={x0},r,r,r,~{x8},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 41\0A syscall\0A mov $0, rax", "={rax},r,r,r,~{rcx},~{r11},~{memory}"(i64 %0, i64 %1, i64 %2)
+    ret i64 %r
+  } when arch x86_64
 
-  prim custom-mismatched-pair :: I64 ->{IO} I64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect "mov x8, #215\0A svc #0\0A mov $0, x0", "={x0},r,~{x8},~{memory}"(i64 %0)
-      ret i64 %r
-    } when arch aarch64
-    unsafe llvm {
-      %r = call i64 asm sideeffect inteldialect "mov rax, 9\0A syscall\0A mov $0, rax", "={rax},r,~{rcx},~{r11},~{memory}"(i64 %0)
-      ret i64 %r
-    } when arch x86_64
+prim custom-mismatched-pair: I64 -> [IO] I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "mov x8, #215\0A svc #0\0A mov $0, x0", "={x0},r,~{x8},~{memory}"(i64 %0)
+    ret i64 %r
+  } when arch aarch64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 9\0A syscall\0A mov $0, rax", "={rax},r,~{rcx},~{r11},~{memory}"(i64 %0)
+    ret i64 %r
+  } when arch x86_64
 
-  prim bad-atomics :: U64 ->{IO} U64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %a = load atomic i64, ptr %p release, align 8
-      store atomic i64 %a, ptr %p acquire, align 8
-      %c = cmpxchg ptr %p, i64 %a, i64 1 monotonic seq_cst, align 8
-      fence monotonic
-      ret i64 %a
-    }
+prim bad-atomics: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %a = load atomic i64, ptr %p release, align 8
+    store atomic i64 %a, ptr %p acquire, align 8
+    %c = cmpxchg ptr %p, i64 %a, i64 1 monotonic seq_cst, align 8
+    fence monotonic
+    ret i64 %a
+  }
 "#;
     let bad_rep = audit_source_contracts(bad_src).expect("audit bad contracts");
     let rules: Vec<&str> = bad_rep.violations.iter().map(|v| v.rule.as_str()).collect();

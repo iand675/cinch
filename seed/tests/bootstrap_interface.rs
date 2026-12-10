@@ -43,31 +43,28 @@ const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Interface.cinch"
 /// literals on purpose: the bytes written into the project and the bytes
 /// handed to the program as "the module's own source" must be identical, and
 /// `\`-continuations would strip the indentation the language's layout needs.
-const LIB_SRC: &str = r#"module Lib where
-  import Dep
-  export Token, Tok, describe, add, (|+|)
-  infixl 6 |+|
-  data Token where
-    Tok :: Int -> Token
-  (|+|) :: Int -> Int -> Int
-  (|+|) a b = a + b
-  add :: Int -> Int -> Int
-  add a b = a |+| b
-  describe :: Token -> Int
-  describe t = case t of
-    Tok n -> Dep.twice n
+const LIB_SRC: &str = r#"import Dep
+export Token, Tok, describe, add, (|+|)
+infixl 6 |+|
+data Token
+  | Tok: Int -> Token
+(|+|): Int -> Int -> Int
+(|+|) a b = a + b
+add: Int -> Int -> Int
+add a b = a |+| b
+describe: Token -> Int
+describe t = case t of
+  Tok n -> dep/twice n
 "#;
 
-const DEP_SRC: &str = r#"module Dep where
-  export twice
-  twice :: Int -> Int
-  twice x = x + x
+const DEP_SRC: &str = r#"export twice
+twice: Int -> Int
+twice x = x + x
 "#;
 
-const MAIN_SRC: &str = r#"module Main where
-  import Lib
-  main :: Int
-  main = if Lib.describe (Lib.Tok 4) == 8 then 0 else 1
+const MAIN_SRC: &str = r#"import Lib
+main: Int
+main = if lib/describe (lib/Tok 4) == 8 then 0 else 1
 "#;
 
 // ---------------------------------------------------------------- hashing

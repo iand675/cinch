@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 /// artifact set).
 static BASE_IFACES: LazyLock<Vec<Iface>> = LazyLock::new(|| {
     let (_, ifaces) = check_sources_ifaces(
-        "module Main where\n  main :: Int\n  main = 0\n",
+        "main: Int\nmain = 0\n",
         "<package_store test>",
     )
     .expect("the embedded prelude checks");
@@ -115,11 +115,11 @@ fn sample_package() -> Package {
 
 fn sample_sources() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Alpha.cinch", "module Alpha where\n"),
-        ("Beta.cinch", "module Beta where\n  import Alpha\n"),
+        ("Alpha.cinch", "\n"),
+        ("Beta.cinch", "import Alpha\n"),
         (
             "Facade.cinch",
-            "module Facade where\n  import Alpha\n  import Beta\n",
+            "import Alpha\nimport Beta\n",
         ),
     ]
 }
@@ -208,7 +208,7 @@ fn the_package_key_is_stable_and_covers_its_inputs() {
     variants.push(("the module set", package_key_for(&p, &srcs, &profile, &[])));
 
     let mut s = sample_sources();
-    s[1].1 = "module Beta where\n  import Alpha\n  -- a body edit\n";
+    s[1].1 = "import Alpha\n-- a body edit\n";
     variants.push((
         "a module's source bytes",
         package_key_for(&pkg, &s, &profile, &[]),
@@ -367,7 +367,7 @@ fn interfaces_that_are_not_the_packages_are_not_cached() {
     let store = Store::at(scratch("shadow"));
     let pkg = base_package();
     let mut ifaces = BASE_IFACES.clone();
-    ifaces[0].source_hash = content_hash("module Data.Core where\n");
+    ifaces[0].source_hash = content_hash("\n");
     let outcome = store
         .write(pkg, &TargetProfile::native(), &[], &ifaces, false)
         .expect("a shadowed family is not an error");
@@ -679,7 +679,7 @@ fn the_cli_repairs_a_corrupt_entry_and_accepts_rebuild() {
     let dir = scratch("cli");
     std::fs::write(
         dir.join("Main.cinch"),
-        "module Main where\n  main :: Int\n  main = 0\n",
+        "main: Int\nmain = 0\n",
     )
     .expect("write the project");
     let store_dir = dir.join("store");

@@ -12,61 +12,58 @@ use std::process::Command;
 /// A program whose `local` builds a two-field block, matches it, and could
 /// not escape it: the canonical frame allocation.
 const LOCAL_PAIR: &str = r#"
-module Main where
-  data Pair a b where
-    MkPair :: a -> b -> Pair a b
+data Pair a b
+  | MkPair: a -> b -> Pair a b
 
-  sumPair :: Pair Int Int -> Int
-  sumPair p = case p of
-    MkPair a b -> a * 10 + b
+sumPair: Pair Int Int -> Int
+sumPair p = case p of
+  MkPair a b -> a * 10 + b
 
-  #[inline(never)]
-  local :: Int -> Int
-  local x = sumPair (MkPair x 2)
+#[inline(never)]
+local: Int -> Int
+local x = sumPair (MkPair x 2)
 
-  main :: Int
-  main = local 4
+main: Int
+main = local 4
 "#;
 
 /// A frame block whose payload holds counted heap blocks that the pattern
 /// does not move. Their release is the frame block's own: without it the
 /// lists leak, which `CINCH_LEAK_CHECK=1` reports.
 const LOCAL_TRIANGLE: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  data Tri where
-    Tri :: List Int -> List Int -> List Int -> Tri
+data Tri
+  | Tri: List Int -> List Int -> List Int -> Tri
 
-  first :: Tri -> Int
-  first t = case t of
-    Tri a _ _ -> length a
+first: Tri -> Int
+first t = case t of
+  Tri a _ _ -> length a
 
-  #[inline(never)]
-  local :: Int
-  local = first (Tri (Cons 1 Nil) (Cons 2 Nil) (Cons 3 Nil))
+#[inline(never)]
+local: Int
+local = first (Tri (Cons 1 Nil) (Cons 2 Nil) (Cons 3 Nil))
 
-  main :: Int
-  main = local
+main: Int
+main = local
 "#;
 
 /// A block that is returned: it leaves its activation, so it stays on the
 /// heap.
 const RETURNED: &str = r#"
-module Main where
-  data Box where
-    Box :: Int -> Box
+data Box
+  | Box: Int -> Box
 
-  unbox :: Box -> Int
-  unbox b = case b of
-    Box n -> n
+unbox: Box -> Int
+unbox b = case b of
+  Box n -> n
 
-  #[inline(never)]
-  build :: Int -> Box
-  build n = let r = Box n in r
+#[inline(never)]
+build: Int -> Box
+build n = let r = Box n in r
 
-  main :: Int
-  main = unbox (build 3)
+main: Int
+main = unbox (build 3)
 "#;
 
 fn dir(tag: &str) -> PathBuf {
@@ -271,18 +268,17 @@ fn a_program_with_no_candidate_keeps_byte_identical_ir() {
     // `CINCH_NO_PRUNE=1` because uncalled stdlib modules kept by `NO_PRUNE`
     // contain defunctionalized blocks that legitimately stack-allocate.
     const PLAIN: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  build :: Int -> List Int -> List Int
-  build n acc = case n == 0 of
-    True -> acc
-    False -> build (n - 1) (Cons n acc)
+build: Int -> List Int -> List Int
+build n acc = case n == 0 of
+  True -> acc
+  False -> build (n - 1) (Cons n acc)
 
-  main :: Int
-  main = case length (build 200 Nil) == 200 of
-    True -> 0
-    False -> 1
+main: Int
+main = case length (build 200 Nil) == 200 of
+  True -> 0
+  False -> 1
 "#;
     let dir = dir("oracle");
     let emit = |flags: &[&str]| -> String {
@@ -362,26 +358,25 @@ fn a_frame_block_releases_its_counted_payload_and_leaks_nothing() {
 /// A counted-payload child remains heap allocated even when its holder
 /// fits in the frame: an accessor may retain the child independently.
 const NATIVE_STORE: &str = r#"
-module Main where
-  import Data.List
+import data/list
 
-  data Box a where
-    Box :: a -> Box a
+data Box a
+  | Box: a -> Box a
 
-  data Holder where
-    Holder :: Box (List Int) -> Int -> Holder
+data Holder
+  | Holder: Box (List Int) -> Int -> Holder
 
-  #[inline(never)]
-  local :: Int
-  local =
-    let b = Box (Cons 1 Nil) in
-    let h = Holder b 0 in
-    case h of
-      Holder x _ -> case x of
-        Box xs -> length xs
+#[inline(never)]
+local: Int
+local =
+  let b = Box (Cons 1 Nil) in
+  let h = Holder b 0 in
+  case h of
+    Holder x _ -> case x of
+      Box xs -> length xs
 
-  main :: Int
-  main = local
+main: Int
+main = local
 "#;
 
 #[test]
@@ -442,24 +437,23 @@ fn a_counted_payload_stored_in_a_frame_block_stays_on_the_heap() {
 fn an_uncounted_payload_stored_in_a_frame_block_keeps_a_heap_counter() {
     let src = r#"
 -- | Exercise nested frame storage without an independently released payload.
-module Main where
-  import Data.Machine
-  -- | Store one raw machine word.
-  data Box where
-    -- | Construct the raw payload.
-    Box :: I64 -> Box
-  -- | Own the raw-payload box.
-  data Holder where
-    -- | Construct the outer owner.
-    Holder :: Box -> I64 -> Holder
-  -- | Inspect both owners within their allocating activation.
-  #[inline(never)]
-  local :: Int
-  local = let box = Box 7 in let holder = Holder box 0 in
-    case holder of Holder inner _ -> case inner of Box value -> if eq-i64 value 7 then 7 else 0
-  -- | Return the observed word.
-  main :: Int
-  main = local
+import data/machine
+-- | Store one raw machine word.
+data Box
+  -- | Construct the raw payload.
+  | Box: I64 -> Box
+-- | Own the raw-payload box.
+data Holder
+  -- | Construct the outer owner.
+  | Holder: Box -> I64 -> Holder
+-- | Inspect both owners within their allocating activation.
+#[inline(never)]
+local: Int
+local = let box = Box 7 in let holder = Holder box 0 in
+  case holder of Holder inner _ -> case inner of Box value -> if eq-i64 value 7 then 7 else 0
+-- | Return the observed word.
+main: Int
+main = local
 "#;
     let dir = dir("raw-nested-store");
     let entry = source(&dir, src);

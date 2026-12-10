@@ -198,19 +198,18 @@ fn golden_files_regenerate_byte_for_byte() {
 #[test]
 fn checked_and_owned_are_target_independent() {
     let src = r#"
-module Main where
-  import Data.List
+import data/list
 
-  pick :: forall a. using (oe :: Ord a) => a -> a -> a
-  pick x y = if x < y then y else x
+pick: forall a. (oe: Ord a) => a -> a -> a
+pick x y = if x < y then y else x
 
-  drain :: List Int -> Int
-  drain xs = case xs of
-                Nil -> 0
-                Cons h t -> h + drain t
+drain: List Int -> Int
+drain xs = case xs of
+              Nil -> 0
+              Cons h t -> h + drain t
 
-  main :: Int
-  main = drain (Cons (pick 1 2) Nil)
+main: Int
+main = drain (Cons (pick 1 2) Nil)
 "#;
     let triples = [
         "aarch64-apple-darwin",
@@ -640,9 +639,8 @@ fn dump_core_lowered_matches_the_manifest_digest() {
     let dir = std::env::temp_dir().join(format!("cinch_core_dump_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
-    let src = r#"module Main where
-  main :: Int
-  main = 41 + 1
+    let src = r#"main: Int
+main = 41 + 1
 "#;
     let entry = dir.join("Main.cinch");
     std::fs::write(&entry, src).expect("write source");
@@ -746,7 +744,7 @@ fn core_emit_writes_the_golden_file() {
 fn checked_sources_helper_is_reachable() {
     // `check_sources_ifaces` is the single-module entry the corpus harness
     // does not use; keep it exercised so the two entry points cannot drift.
-    let (_, ifaces) = check_sources_ifaces("module Main where\n  main :: Int\n  main = 0\n", "one.cinch")
+    let (_, ifaces) = check_sources_ifaces("main: Int\nmain = 0\n", "one.cinch")
         .expect("check");
     assert!(ifaces.iter().any(|iface| iface.module == "Main"));
 }

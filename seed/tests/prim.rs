@@ -145,17 +145,16 @@ fn intrinsic_families_migrate_onto_prim_bodies() {
     // same inline body, so the intrinsic families move onto `prim`
     // declarations without a foreign call surface.
     let src = r#"
-module Main where
-  prim addWrap :: I64 -> I64 -> I64 where
-    llvm {
-      %o = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %0, i64 %1)
-      %v = extractvalue { i64, i1 } %o, 0
-      ret i64 %v
-    }
+prim addWrap: I64 -> I64 -> I64
+  llvm {
+    %o = call { i64, i1 } @llvm.sadd.with.overflow.i64(i64 %0, i64 %1)
+    %v = extractvalue { i64, i1 } %o, 0
+    ret i64 %v
+  }
 
-  main :: Int
-  main =
-    if addWrap 40 2 == 42 then 0 else 1
+main: Int
+main =
+  if addWrap 40 2 == 42 then 0 else 1
 "#;
     let code = run_source(src).expect("the prim reproduces the intrinsic's inline lowering");
     assert_eq!(code, 0);
@@ -169,16 +168,15 @@ fn uses_contracts_declare_their_symbols_and_link() {
     // The contract is the C ABI, not the marshalling shape of a `foreign
     // import`: `I64` crosses as `i64` here, and a `Unit` result as `void`.
     let src = r#"
-module Main where
-  prim allocRoundTrip :: I64 -> I64 where
-    unsafe llvm {
-      %p = call ptr @malloc(i64 %0)
-      call void @free(ptr %p)
-      ret i64 0
-    } uses (malloc :: I64 -> I64), (free :: I64 -> Unit)
+prim allocRoundTrip: I64 -> I64
+  unsafe llvm {
+    %p = call ptr @malloc(i64 %0)
+    call void @free(ptr %p)
+    ret i64 0
+  } uses (malloc: I64 -> I64), (free: I64 -> Unit)
 
-  main :: Int
-  main = if allocRoundTrip 16 == 0 then 0 else 1
+main: Int
+main = if allocRoundTrip 16 == 0 then 0 else 1
 "#;
     let ir = ir_of("uses", src);
     assert!(
@@ -201,28 +199,26 @@ fn uses_entries_state_a_machine_abi() {
     expect_err_driver(
         "uses-aggregate",
         r#"
-module Main where
-  prim bad :: U32 -> U32 where
-    unsafe llvm {
-      ret i32 %0
-    } uses (takes :: Bytes -> U32)
+prim bad: U32 -> U32
+  unsafe llvm {
+    ret i32 %0
+  } uses (takes: Bytes -> U32)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "machine scalar",
     );
     expect_err_driver(
         "uses-result",
         r#"
-module Main where
-  prim bad :: U32 -> U32 where
-    unsafe llvm {
-      ret i32 %0
-    } uses (takes :: U32 -> Bytes)
+prim bad: U32 -> U32
+  unsafe llvm {
+    ret i32 %0
+  } uses (takes: U32 -> Bytes)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "machine scalar or `Unit`",
     );
@@ -235,15 +231,14 @@ fn escaping_body_fails_containment_naming_no_escape() {
     expect_err(
         "escape",
         r#"
-module Main where
-  prim leak :: U32 -> U32 where
-    llvm {
-      %v = call i32 @sneaky(i32 %0)
-      ret i32 %v
-    }
+prim leak: U32 -> U32
+  llvm {
+    %v = call i32 @sneaky(i32 %0)
+    ret i32 %v
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "no-escape",
     );
@@ -254,18 +249,17 @@ fn extra_parameters_fail_containment_naming_signature_discipline() {
     expect_err(
         "extra-params",
         r#"
-module Main where
-  prim wide :: U32 -> U32 where
-    llvm {
-      define i32 @extra(i32 %x, i32 %y) {
-        %s = add i32 %x, %y
-        ret i32 %s
-      }
-      ret i32 %0
+prim wide: U32 -> U32
+  llvm {
+    define i32 @extra(i32 %x, i32 %y) {
+      %s = add i32 %x, %y
+      ret i32 %s
     }
+    ret i32 %0
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "signature discipline",
     );
@@ -276,15 +270,14 @@ fn unwinding_body_fails_containment_naming_no_unwind() {
     expect_err(
         "unwind",
         r#"
-module Main where
-  prim raises :: U32 -> U32 where
-    llvm {
-      %v = invoke i32 @f(i32 %0) to label %ok unwind label %bad
-      ret i32 %v
-    }
+prim raises: U32 -> U32
+  llvm {
+    %v = invoke i32 @f(i32 %0) to label %ok unwind label %bad
+    ret i32 %v
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "no-unwind",
     );
@@ -295,15 +288,14 @@ fn effectful_body_fails_containment_naming_effects() {
     expect_err(
         "effects",
         r#"
-module Main where
-  prim writes :: U32 -> U32 where
-    llvm {
-      store i32 %0, ptr %1
-      ret i32 %0
-    }
+prim writes: U32 -> U32
+  llvm {
+    store i32 %0, ptr %1
+    ret i32 %0
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "determinism of effects",
     );
@@ -316,28 +308,26 @@ fn clr_and_jvm_body_slots_are_reserved() {
     expect_err(
         "clr",
         r#"
-module Main where
-  prim net :: U32 -> U32 where
-    clr {
-      ldarg.0
-    }
+prim net: U32 -> U32
+  clr {
+    ldarg.0
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "reserved",
     );
     expect_err(
         "jvm",
         r#"
-module Main where
-  prim jit :: U32 -> U32 where
-    jvm {
-      iload 1
-    }
+prim jit: U32 -> U32
+  jvm {
+    iload 1
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "reserved",
     );
@@ -352,20 +342,19 @@ fn capability_scoped_selection_is_manifest_only() {
     // is selection: fixed per artifact, recorded in the manifest, and
     // never observable from the source.
     let src = r#"
-module Main where
-  prim pick :: U32 -> U32 where
-    llvm {
-      %s = add i32 1, %0
-      ret i32 %s
-    } when Available VecU32Target
-    llvm {
-      %s = add i32 %0, 1
-      ret i32 %s
-    }
+prim pick: U32 -> U32
+  llvm {
+    %s = add i32 1, %0
+    ret i32 %s
+  } when Available VecU32Target
+  llvm {
+    %s = add i32 %0, 1
+    ret i32 %s
+  }
 
-  main :: Int
-  main =
-    if pick 41 == 42 then 0 else 1
+main: Int
+main =
+  if pick 41 == 42 then 0 else 1
 "#;
 
     // The baseline rule: without the capability the baseline body is
@@ -415,19 +404,18 @@ fn justified_prim_records_its_law_identity() {
     // plus the law identity (section 5), recorded in the manifest's
     // declared assumptions.
     let src = r#"
-module Main where
-  prim twice :: U32 -> U32 where
-    llvm {
-      %s = add i32 %0, %0
-      ret i32 %s
-    } justify TwiceLaws.twiceLaw
+prim twice: U32 -> U32
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify TwiceLaws.twiceLaw
 
-  signature TwiceLaws where
-    law twiceLaw :: (x :: U32) -> Eq (twice x) (wrapping-add-u32 x x)
+signature TwiceLaws
+  law twiceLaw: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
 
-  main :: Int
-  main =
-    if twice 21 == 42 then 0 else 1
+main: Int
+main =
+  if twice 21 == 42 then 0 else 1
 "#;
     let code = run_source(src).expect("the justified prim compiles and runs");
     assert_eq!(code, 0);
@@ -453,16 +441,15 @@ fn assumed_prim_identity_is_the_body_hash() {
     // the assumed prim's identity is a body hash, recorded in the
     // assumption manifest and tagged with its selected family.
     let src = r#"
-module Main where
-  prim addB :: U32 -> U32 -> U32 where
-    llvm {
-      %s = add i32 %0, %1
-      ret i32 %s
-    }
+prim addB: U32 -> U32 -> U32
+  llvm {
+    %s = add i32 %0, %1
+    ret i32 %s
+  }
 
-  main :: Int
-  main =
-    if addB 40 2 == 42 then 0 else 1
+main: Int
+main =
+  if addB 40 2 == 42 then 0 else 1
 "#;
     let m = manifest_of("tier-assumed", src, &TargetProfile::native());
     assert!(m.contains("\"tier\":\"assumed\""), "{m}");
@@ -470,8 +457,8 @@ module Main where
     assert!(m.contains("\"family\":\"llvm\""), "{m}");
 
     let with_intrinsic = src.replace(
-        "module Main where",
-        "module Main where\n  foreign import ccall \"cinch.prim.eqI64\" equal :: I64 -> I64 -> Bool",
+        "",
+        "foreign import ccall \"cinch.prim.eqI64\" equal: I64 -> I64 -> Bool",
     );
     let interface = |source: &str| {
         let interfaces = common::source_frontend::check_source_interfaces(source, "assumed-prim.cinch")
@@ -521,26 +508,25 @@ fn pure_prim_calls_leave_evidence_intact_and_carry_memory_none() {
     // its calls leave mutable-location evidence intact, and a caller
     // through it keeps `memory(none)`.
     let src = r#"
-module Main where
-  prim bump :: U32 -> U32 where
-    llvm {
-      %s = add i32 %0, 1
-      ret i32 %s
-    }
+prim bump: U32 -> U32
+  llvm {
+    %s = add i32 %0, 1
+    ret i32 %s
+  }
 
-  caller :: U32 -> U32
-  caller x = bump x
+caller: U32 -> U32
+caller x = bump x
 
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = caller 7 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = caller 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     common::source_frontend::check_sources(src, "pure-prim-evidence").expect("a pure prim call leaves evidence intact");
     let ir = ir_of("pure-prim-evidence", src);
@@ -555,22 +541,21 @@ fn effectful_prim_calls_invalidate_per_row() {
     expect_err(
         "io-prim",
         r#"
-module Main where
-  prim churn :: I64 ->{IO} I64 where
-    llvm {
-      ret i64 %0
-    }
+prim churn: I64 -> [IO] I64
+  llvm {
+    ret i64 %0
+  }
 
-  prog :: forall region. Mut region Nat ->{IO} Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = churn 7 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> [IO] Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = churn 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "stale evidence",
     );
@@ -583,14 +568,13 @@ fn unsafe_pure_prim_records_its_assumption_and_stays_scan_gated() {
     // scan-gated attributes stay gated (trust is recorded, the claim is
     // not free).
     let src = r#"
-module Main where
-  prim tick :: U32 -> U32 where
-    unsafe asm {
-      nop
-    }
+prim tick: U32 -> U32
+  unsafe asm {
+    nop
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let m = manifest_of("unsafe-trust", src, &TargetProfile::native());
     assert!(m.contains("\"trust\":[") && m.contains("trusted not verified"), "{m}");
@@ -612,15 +596,14 @@ fn containment_rejects_a_pure_row_with_stores_even_unsafe() {
     expect_err(
         "unsafe-stores",
         r#"
-module Main where
-  prim writes :: U32 -> U32 where
-    unsafe llvm {
-      store i32 %0, ptr %1
-      ret i32 %0
-    }
+prim writes: U32 -> U32
+  unsafe llvm {
+    store i32 %0, ptr %1
+    ret i32 %0
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "determinism of effects",
     );
@@ -631,7 +614,7 @@ fn memory_intrinsic_containment_requires_exact_abi_and_checked_effects() {
     let fill = "call void @llvm.memset.p0.i64(ptr %p, i8 %1, i64 %2, i1 false)";
     let copy = "call void @llvm.memmove.p0.p0.i64(ptr %p, ptr %p, i64 %2, i1 false)";
     let source = |body: &str, trust: &str, row: &str| format!(
-        "module Main where\n  prim memory :: I64 -> U8 -> U64 ->{row} I64 where\n    {trust}llvm {{\n      %p = inttoptr i64 %0 to ptr\n      {body}\n      ret i64 1\n    }}\n  main :: Int\n  main = 0\n"
+        "prim memory: I64 -> U8 -> U64 ->{row} I64\n  {trust}llvm {{\n    %p = inttoptr i64 %0 to ptr\n    {body}\n    ret i64 1\n  }}\nmain: Int\nmain = 0\n"
     );
     for call in [fill, copy] {
         let accepted = source(call, "unsafe ", "{MVar}");
@@ -670,14 +653,13 @@ fn unverifiable_bodies_without_unsafe_are_rejected() {
     expect_err(
         "asm-trust-required",
         r#"
-module Main where
-  prim silent :: U32 -> U32 where
-    asm {
-      nop
-    }
+prim silent: U32 -> U32
+  asm {
+    nop
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         "mark it `unsafe`",
     );
@@ -740,17 +722,16 @@ fn linux_x86_64() -> TargetProfile {
 
 #[test]
 fn embedded_register_assembly_requires_explicit_trust_even_when_unselected() {
-    let src = r#"module Main where
-  prim probe :: U32 -> U32 where
-    llvm {
-      %regs = call { i32, i32, i32, i32 } asm "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx}"(i32 1, i32 0)
-      %out = extractvalue { i32, i32, i32, i32 } %regs, 2
-      ret i32 %out
-    } when arch never-selected
-    llvm { ret i32 %0 }
+    let src = r#"prim probe: U32 -> U32
+  llvm {
+    %regs = call { i32, i32, i32, i32 } asm "cpuid", "={ax},={bx},={cx},={dx},{ax},{cx}"(i32 1, i32 0)
+    %out = extractvalue { i32, i32, i32, i32 } %regs, 2
+    ret i32 %out
+  } when arch never-selected
+  llvm { ret i32 %0 }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err("untrusted-asm", src, "unsafe");
     common::source_frontend::check_sources(&src.replacen("llvm {", "unsafe llvm {", 1), "trusted-asm")
@@ -759,15 +740,14 @@ fn embedded_register_assembly_requires_explicit_trust_even_when_unselected() {
 
 #[test]
 fn llvm_body_guards_follow_the_requested_target() {
-    let source = r#"module Main where
-  foreign import ccall "cinch.prim.eqU32" same-word :: U32 -> U32 -> Bool
-  prim guarded :: U32 -> U32 where
-    llvm { ret i32 101 } when os linux when arch aarch64
-    llvm { ret i32 202 }
-    llvm { ret i32 303 } when arch x86_64 when os linux
+    let source = r#"foreign import ccall "cinch.prim.eqU32" same-word: U32 -> U32 -> Bool
+prim guarded: U32 -> U32
+  llvm { ret i32 101 } when os linux when arch aarch64
+  llvm { ret i32 202 }
+  llvm { ret i32 303 } when arch x86_64 when os linux
 
-  main :: Int
-  main = if same-word (guarded 0) 101 then 0 else 1
+main: Int
+main = if same-word (guarded 0) 101 then 0 else 1
 "#;
     for (triple, portable, selected) in [
         ("aarch64-unknown-linux-gnu", false, 101),
@@ -794,17 +774,16 @@ fn llvm_body_guards_follow_the_requested_target() {
 
 #[test]
 fn the_selected_assembly_worker_returns_its_machine_value() {
-    let source = r#"module Main where
-  prim advance :: U32 -> U32 where
-    llvm {
-      ret i32 %0
-    }
-    unsafe asm {
-      leal 1($1), $0
-    } when arch x86_64
+    let source = r#"prim advance: U32 -> U32
+  llvm {
+    ret i32 %0
+  }
+  unsafe asm {
+    leal 1($1), $0
+  } when arch x86_64
 
-  main :: Int
-  main = if advance 41 == 42 then 42 else 41
+main: Int
+main = if advance 41 == 42 then 42 else 41
 "#;
     let expected = if cfg!(target_arch = "x86_64") { 42 } else { 41 };
     assert_eq!(run_source(source).unwrap(), expected);
@@ -816,21 +795,20 @@ fn platform_gated_asm_bodies_select_per_arch() {
     // `asm` bodies. Selection is manifest-only with the platform in the
     // body row's reason; a source probe cannot observe the choice.
     let src = r#"
-module Main where
-  prim pop :: U32 -> U32 where
-    unsafe asm {
-      popcnt
-    } when arch x86_64 immarg 0
-    unsafe asm {
-      cnt
-    } immarg 0 when arch aarch64
-    llvm {
-      ret i32 %0
-    }
+prim pop: U32 -> U32
+  unsafe asm {
+    popcnt
+  } when arch x86_64 immarg 0
+  unsafe asm {
+    cnt
+  } immarg 0 when arch aarch64
+  llvm {
+    ret i32 %0
+  }
 
-  main :: Int
-  main =
-    if pop 3 == 0 then 0 else 0
+main: Int
+main =
+  if pop 3 == 0 then 0 else 0
 "#;
     let x86 = profile_for("x86_64-unknown-linux-gnu", "linux", "x86_64", "glibc", 64);
     let arm = profile_for("aarch64-unknown-linux-gnu", "linux", "aarch64", "glibc", 64);
@@ -879,18 +857,17 @@ fn os_gated_bodies_select_the_target_os() {
     // are stated by hand, so this fails if a condition reads the build
     // host (this host is darwin) instead of the compile target.
     let src = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      linuxmarker
-    } when os linux
-    unsafe asm {
-      darwinmarker
-    } when os darwin
+prim probe: U32 -> U32
+  unsafe asm {
+    linuxmarker
+  } when os linux
+  unsafe asm {
+    darwinmarker
+  } when os darwin
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let linux = linux_x86_64();
     let darwin = profile_for("aarch64-apple-darwin", "darwin", "aarch64", "libSystem", 64);
@@ -917,18 +894,17 @@ fn the_driver_target_names_the_body_that_compiles() {
     // the syscall layer needs and the whole point of reading a target
     // profile rather than the host.
     let src = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      linuxmarker
-    } when os linux
-    unsafe asm {
-      darwinmarker
-    } when os darwin
+prim probe: U32 -> U32
+  unsafe asm {
+    linuxmarker
+  } when os linux
+  unsafe asm {
+    darwinmarker
+  } when os darwin
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let options = |target: &str| DriverOptions {
         target: Some(target.to_string()),
@@ -956,18 +932,17 @@ fn word_size_gated_bodies_select_the_target_width() {
     // host's: a 32-bit target takes the narrow body on this 64-bit
     // machine.
     let src = r#"
-module Main where
-  prim word :: U32 -> U32 where
-    unsafe asm {
-      narrowmarker
-    } when word-size 32
-    unsafe asm {
-      widemarker
-    } when word-size 64
+prim word: U32 -> U32
+  unsafe asm {
+    narrowmarker
+  } when word-size 32
+  unsafe asm {
+    widemarker
+  } when word-size 64
 
-  main :: Int
-  main =
-    if word 3 == 0 then 0 else 0
+main: Int
+main =
+  if word 3 == 0 then 0 else 0
 "#;
     let narrow = profile_for("i686-unknown-linux-gnu", "linux", "x86", "glibc", 32);
     let wide = linux_x86_64();
@@ -991,18 +966,17 @@ fn a_negated_atom_holds_where_the_target_is_not_that_os() {
     // partition the targets: Windows takes the first, everything else
     // the second.
     let src = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      windowsmarker
-    } when os windows
-    unsafe asm {
-      portablemarker
-    } when not (os windows)
+prim probe: U32 -> U32
+  unsafe asm {
+    windowsmarker
+  } when os windows
+  unsafe asm {
+    portablemarker
+  } when not (os windows)
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let linux = linux_x86_64();
     let windows = profile_for("x86_64-pc-windows-msvc", "windows", "x86_64", "msvcrt", 64);
@@ -1022,14 +996,13 @@ module Main where
     // The negated atom alone, with no other body, is unsatisfiable on the
     // target it negates: the refusal names the negated clause.
     let only_negated = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      portablemarker
-    } when not (os windows)
+prim probe: U32 -> U32
+  unsafe asm {
+    portablemarker
+  } when not (os windows)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err_profile(
         "not-windows-alone",
@@ -1046,18 +1019,17 @@ fn clauses_on_one_body_are_a_conjunction() {
     // (or reading them as a disjunction) would select the `asm` body on
     // one of the two profiles that must fall back to the baseline.
     let src = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      linuxarmmarker
-    } when os linux when arch aarch64
-    llvm {
-      ret i32 %0
-    }
+prim probe: U32 -> U32
+  unsafe asm {
+    linuxarmmarker
+  } when os linux when arch aarch64
+  llvm {
+    ret i32 %0
+  }
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let linux_arm = profile_for("aarch64-unknown-linux-gnu", "linux", "aarch64", "glibc", 64);
     let linux_x86 = linux_x86_64();
@@ -1090,14 +1062,13 @@ fn a_condition_no_body_satisfies_names_the_atom() {
     // target is instead, and the whole vocabulary, so a mistyped or
     // unsatisfiable condition is not confused with a missing body.
     let source = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      windowsmarker
-    } when os windows
+prim probe: U32 -> U32
+  unsafe asm {
+    windowsmarker
+  } when os windows
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let msg = expect_err_profile(
         "no-body-platform",
@@ -1124,14 +1095,13 @@ module Main where
     // profile does carry, so a missing capability reads as a capability
     // answer rather than a platform mismatch.
     let capability_source = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    llvm {
-      ret i32 %0
-    } when Available VecU32Target
+prim probe: U32 -> U32
+  llvm {
+    ret i32 %0
+  } when Available VecU32Target
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let mut profile = linux_x86_64();
     profile.required.clear();
@@ -1158,14 +1128,13 @@ fn conditional_only_prims_reject_naming_the_missing_platform() {
     // The reject-or-select rule (section 13): a conditional-only prim
     // whose conditions do not match rejects, naming the platform.
     let source = r#"
-module Main where
-  prim pop :: U32 -> U32 where
-    unsafe asm {
-      popcnt
-    } when arch x86_64
+prim pop: U32 -> U32
+  unsafe asm {
+    popcnt
+  } when arch x86_64
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let arm = profile_for("aarch64-unknown-linux-gnu", "linux", "aarch64", "glibc", 64);
     expect_err_profile("pop-missing", source, &arm, "arch x86_64", &["the target's arch is `aarch64`"]);
@@ -1182,18 +1151,17 @@ fn every_atom_and_negation_read_the_target_profile() {
     // in its family, so a wrong evaluation rejects instead of picking a
     // baseline.
     let src = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      gnu
-    } when libc glibc when endian little when target x86_64-unknown-linux-gnu
-    unsafe asm {
-      musl
-    } when libc musl
+prim probe: U32 -> U32
+  unsafe asm {
+    gnu
+  } when libc glibc when endian little when target x86_64-unknown-linux-gnu
+  unsafe asm {
+    musl
+  } when libc musl
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let linux = linux_x86_64();
     let irlin = ir_profile("atoms-linux", src, &linux);
@@ -1208,18 +1176,17 @@ module Main where
     // A big-endian target takes the negated endian atom, and a mismatched
     // triple is refused by name.
     let negated = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      littleendian
-    } when not (endian big)
-    unsafe asm {
-      bigendian
-    } when endian big
+prim probe: U32 -> U32
+  unsafe asm {
+    littleendian
+  } when not (endian big)
+  unsafe asm {
+    bigendian
+  } when endian big
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let irle = ir_profile("endian-little", negated, &linux);
     assert!(body_of(&irle, "Main.probe.asm").contains("littleendian"), "{irle}");
@@ -1229,14 +1196,13 @@ module Main where
     assert!(body_of(&irbe, "Main.probe.asm").contains("bigendian"), "{irbe}");
 
     let wrong_triple = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      exact
-    } when target aarch64-apple-darwin
+prim probe: U32 -> U32
+  unsafe asm {
+    exact
+  } when target aarch64-apple-darwin
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err_profile(
         "atoms-wrong-triple",
@@ -1250,18 +1216,17 @@ module Main where
     // grammar, so its clause spelling is pinned here, negated and as a
     // body's last clause.
     let negated_triple = r#"
-module Main where
-  prim probe :: U32 -> U32 where
-    unsafe asm {
-      nottriplemarker
-    } when not (target aarch64-apple-darwin)
-    unsafe asm {
-      exacttriplemarker
-    } when target aarch64-apple-darwin
+prim probe: U32 -> U32
+  unsafe asm {
+    nottriplemarker
+  } when not (target aarch64-apple-darwin)
+  unsafe asm {
+    exacttriplemarker
+  } when target aarch64-apple-darwin
 
-  main :: Int
-  main =
-    if probe 3 == 0 then 0 else 0
+main: Int
+main =
+  if probe 3 == 0 then 0 else 0
 "#;
     let irnot = ir_profile("triple-not-darwin", negated_triple, &linux);
     assert!(body_of(&irnot, "Main.probe.asm").contains("nottriplemarker"), "{irnot}");
@@ -1275,19 +1240,18 @@ module Main where
 #[test]
 fn verified_prim_with_source_spec_emits_receipts_and_preserves_iface_hash() {
     let src = r#"
-module Main where
-  spec twice-spec :: U32 -> U32
-  twice-spec x = wrapping-add-u32 x x
+spec twice-spec: U32 -> U32
+twice-spec x = wrapping-add-u32 x x
 
-  prim twice :: U32 -> U32 spec twice-spec where
-    llvm {
-      %s = add i32 %0, %0
-      ret i32 %s
-    } justify verify
+prim twice: U32 -> U32 spec twice-spec
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify verify
 
-  main :: Int
-  main =
-    if twice 21 == 42 then 0 else 1
+main: Int
+main =
+  if twice 21 == 42 then 0 else 1
 "#;
     let code = run_source(src).expect("the formally verified prim compiles and runs");
     assert_eq!(code, 0);
@@ -1328,16 +1292,15 @@ module Main where
 fn verified_prim_jpl_profile_rejects_compiled_lrat_tier() {
     let compiled_in_jpl = r#"
 #[profile("jpl")]
-module Main where
-  spec id-spec :: U32 -> U32
+  spec id-spec: U32 -> U32
   id-spec x = x
 
-  prim id-u32 :: U32 -> U32 spec id-spec where
+  prim id-u32: U32 -> U32 spec id-spec
     llvm {
       ret i32 %0
     } justify verify-compiled-lrat
 
-  main :: Int
+  main: Int
   main = case 2 + 2 of
     n -> case decide (n < 5) of
       Yes _ -> case decide (n < 3) of
@@ -1360,16 +1323,15 @@ fn lax_and_off_prim_verify_modes_relax_prereqs_honestly() {
     // module and records `compiled-cert` + `prim_verify: "lax"` honestly.
     let compiled_in_jpl = r#"
 #[profile("jpl")]
-module Main where
-  spec id-spec :: U32 -> U32
+  spec id-spec: U32 -> U32
   id-spec x = x
 
-  prim id-u32 :: U32 -> U32 spec id-spec where
+  prim id-u32: U32 -> U32 spec id-spec
     llvm {
       ret i32 %0
     } justify verify-compiled-lrat
 
-  main :: Int
+  main: Int
   main = case 2 + 2 of
     n -> case decide (n < 5) of
       Yes _ -> case decide (n < 3) of
@@ -1390,15 +1352,14 @@ module Main where
     // external SMT solver is available) to an explicit `assumed` receipt rather
     // than failing compilation OR falsely stamping `verified` in `.cinchif`.
     let float_prim = r#"
-module Main where
-  prim add-f64-local :: F64 -> F64 -> F64 where
-    llvm {
-      %r = fadd double %0, %1
-      ret double %r
-    } justify verify
+prim add-f64-local: F64 -> F64 -> F64
+  llvm {
+    %r = fadd double %0, %1
+    ret double %r
+  } justify verify
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     // In default mode (without an SMT solver), this fails as unverified unless a
     // solver is installed; in lax mode it ALWAYS compiles cleanly and records
@@ -1417,18 +1378,17 @@ module Main where
 
     // 3. Lax mode STILL rejects an actively disproved broken LLVM body!
     let broken = r#"
-module Main where
-  spec twice-spec :: U32 -> U32
-  twice-spec x = wrapping-add-u32 x x
+spec twice-spec: U32 -> U32
+twice-spec x = wrapping-add-u32 x x
 
-  prim twice :: U32 -> U32 spec twice-spec where
-    llvm {
-      %r = add i32 %0, 1
-      ret i32 %r
-    } justify verify
+prim twice: U32 -> U32 spec twice-spec
+  llvm {
+    %r = add i32 %0, 1
+    ret i32 %r
+  } justify verify
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err_profile(
         "lax-still-catches-counterexample",
@@ -1456,20 +1416,19 @@ fn verified_prim_return_refinements_flow_to_solver_and_prelude_has_zero_scalar_u
     //    and `u8-to-u128 :: (x :: U8) -> refined (0 <= r && r <= 255 && r == x) U128`) flow directly into
     //    Cinch's refinement solver without any hand-coded `prim_result_promise` entry!
     let src = r#"
-module Main where
-  import Data.Wide
+import data/wide
 
-  take-bit-count :: refined (0 <= r && r <= 8) U32 -> U32
-  take-bit-count n = n
+take-bit-count: { r: U32 | 0 <= r && r <= 8 } -> U32
+take-bit-count n = n
 
-  take-byte-wide :: refined (0 <= r && r <= 255) U128 -> U128
-  take-byte-wide n = n
+take-byte-wide: { r: U128 | 0 <= r && r <= 255 } -> U128
+take-byte-wide n = n
 
-  main :: Int
-  main =
-    let c = take-bit-count (count-ones-u8 170) in
-    let w = take-byte-wide (u8-to-u128 42) in
-    if c == 4 && w == 42 then 0 else 1
+main: Int
+main =
+  let c = take-bit-count (count-ones-u8 170) in
+  let w = take-byte-wide (u8-to-u128 42) in
+  if c == 4 && w == 42 then 0 else 1
 "#;
     let code = run_source(src).expect("prim-return-refinements should run");
     assert_eq!(code, 0);
@@ -1477,35 +1436,33 @@ module Main where
     // 2. Calling `raw-sdiv-i64` without discharging `b /= 0 && Not (a == MIN && b == -1)` is rejected,
     //    while guarding via `decide` discharges it cleanly (and `checked-div-i64` / `checked-div-i128` work).
     let bad_sdiv = r#"
-module Main where
-  import Prim.Machine
+import prim/machine
 
-  bad :: I64 -> I64 -> I64
-  bad a b = raw-sdiv-i64 a b
+bad: I64 -> I64 -> I64
+bad a b = raw-sdiv-i64 a b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err("raw-sdiv-unguarded", bad_sdiv, "refinement");
 
     let good_sdiv = r#"
-module Main where
-  import Data.Wide
+import data/wide
 
-  check-i128 :: Int
-  check-i128 = case checked-div-i128 (-170141183460469231731687303715884105728) (-1) of
+check-i128: Int
+check-i128 = case checked-div-i128 (-170141183460469231731687303715884105728) (-1) of
+  Some _ -> 1
+  None -> case checked-div-i128 100 (-4) of
+    Some q128 -> if q128 == -25 then 0 else 1
+    None -> 1
+
+main: Int
+main =
+  case checked-div-i64 (-9223372036854775808) (-1) of
     Some _ -> 1
-    None -> case checked-div-i128 100 (-4) of
-      Some q128 -> if q128 == -25 then 0 else 1
+    None -> case checked-div-i64 42 (-6) of
+      Some q -> if q == -7 then check-i128 else 1
       None -> 1
-
-  main :: Int
-  main =
-    case checked-div-i64 (-9223372036854775808) (-1) of
-      Some _ -> 1
-      None -> case checked-div-i64 42 (-6) of
-        Some q -> if q == -7 then check-i128 else 1
-        None -> 1
 "#;
     let code2 = run_source(good_sdiv).expect("checked-sdiv-i64-and-i128 should run");
     assert_eq!(code2, 0);
@@ -1544,18 +1501,17 @@ fn persistent_proof_cache_and_replay_only_fail_closed_on_tamper() {
     // 1. Cold build populates the disk proof cache and emits live `prim_proofs` for the prelude
     //    as well as the user's `prim ... justify verify`.
     let src = r#"
-module Main where
-  spec add1-spec :: U32 -> U32
-  add1-spec x = wrapping-add-u32 x 1
+spec add1-spec: U32 -> U32
+add1-spec x = wrapping-add-u32 x 1
 
-  prim add1-cached :: U32 -> U32 spec add1-spec where
-    llvm {
-      %r = add i32 %0, 1
-      ret i32 %r
-    } justify verify
+prim add1-cached: U32 -> U32 spec add1-spec
+  llvm {
+    %r = add i32 %0, 1
+    ret i32 %r
+  } justify verify
 
-  main :: Int
-  main = if add1-cached 41 == 42 then 0 else 1
+main: Int
+main = if add1-cached 41 == 42 then 0 else 1
 "#;
     let warm_profile = TargetProfile {
         proof_cache: Some(cache_dir.clone()),
@@ -1644,62 +1600,59 @@ module Main where
 fn acyclic_cfg_and_cross_target_equiv_work_end_to_end() {
     // 1. Acyclic multi-block `br`/`phi` prim compiles, verifies with LRAT, and executes!
     let cfg_src = r#"
-module Main where
-  prim guarded-div-u32 :: U32 -> U32 -> U32 where
-    llvm {
-      %z = icmp eq i32 %1, 0
-      br i1 %z, label %iszero, label %nonzero
-    iszero:
-      br label %join
-    nonzero:
-      %q = udiv i32 %0, %1
-      br label %join
-    join:
-      %r = phi i32 [ 0, %iszero ], [ %q, %nonzero ]
-      ret i32 %r
-    } justify verify
+prim guarded-div-u32: U32 -> U32 -> U32
+  llvm {
+    %z = icmp eq i32 %1, 0
+    br i1 %z, label %iszero, label %nonzero
+  iszero:
+    br label %join
+  nonzero:
+    %q = udiv i32 %0, %1
+    br label %join
+  join:
+    %r = phi i32 [ 0, %iszero ], [ %q, %nonzero ]
+    ret i32 %r
+  } justify verify
 
-  main :: Int
-  main =
-    if guarded-div-u32 42 0 == 0 && guarded-div-u32 42 6 == 7 then 0 else 1
+main: Int
+main =
+  if guarded-div-u32 42 0 == 0 && guarded-div-u32 42 6 == 7 then 0 else 1
 "#;
     let code = run_source(cfg_src).expect("acyclic CFG prim should compile and run");
     assert_eq!(code, 0);
 
     // 2. Cyclic backward `br` is rejected by containment!
     let cyclic_src = r#"
-module Main where
-  prim spin :: U32 -> U32 where
-    llvm {
-    loop:
-      br label %loop
-    }
+prim spin: U32 -> U32
+  llvm {
+  loop:
+    br label %loop
+  }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     expect_err("cyclic-br-rejected", cyclic_src, "no-escape");
 
     // 3. Cross-target equivalence across `when arch x86_64`, `when arch aarch64`, and baseline
     //    succeeds when bodies agree, and fails compilation when they disagree!
     let ct_good = r#"
-module Main where
-  prim dbl :: U32 -> U32 where
-    llvm {
-      %r = shl i32 %0, 1
-      ret i32 %r
-    } when arch x86_64 justify verify
-    llvm {
-      %r = add i32 %0, %0
-      ret i32 %r
-    } when arch aarch64 justify verify
-    llvm {
-      %r = mul i32 %0, 2
-      ret i32 %r
-    } justify verify
+prim dbl: U32 -> U32
+  llvm {
+    %r = shl i32 %0, 1
+    ret i32 %r
+  } when arch x86_64 justify verify
+  llvm {
+    %r = add i32 %0, %0
+    ret i32 %r
+  } when arch aarch64 justify verify
+  llvm {
+    %r = mul i32 %0, 2
+    ret i32 %r
+  } justify verify
 
-  main :: Int
-  main = if dbl 21 == 42 then 0 else 1
+main: Int
+main = if dbl 21 == 42 then 0 else 1
 "#;
     let code2 = run_source(ct_good).expect("agreeing cross-target prim should run");
     assert_eq!(code2, 0);

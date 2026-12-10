@@ -6,14 +6,14 @@ mod common;
 use common::source_frontend::check_sources;
 
 fn checks(body: &str) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     if let Err(e) = check_sources(&src, "<tactic-simp-test>") {
         panic!("expected acceptance:\n{e}");
     }
 }
 
 fn refuses(body: &str, needle: &str) {
-    let src = format!("module Main where\n{body}\n  main :: Int\n  main = 0\n");
+    let src = format!("{body}\n  main: Int\n  main = 0\n");
     let err = match check_sources(&src, "<tactic-simp-test>") {
         Ok(_) => panic!("expected rejection containing {needle:?}"),
         Err(e) => e.to_string(),
@@ -176,56 +176,56 @@ fn boolean_propositional_comparison_and_demorgan_laws() {
 fn bidirectional_oriented_equality_transitivity_and_congruence() {
     checks(r#"
   -- Both equality directions work inside runtime `Fin` proofs!
-  fin-forward :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-forward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
   fin-forward a b n = if a == b && b < n then Some (Fin a (by simp)) else None
 
-  fin-backward :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-backward: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
   fin-backward a b n = if b == a && b < n then Some (Fin a (by simp)) else None
 
-  fin-backward-target :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-backward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
   fin-backward-target a b n = if b == a && a < n then Some (Fin b (by simp)) else None
 
-  fin-forward-target :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-forward-target: (a: Nat) -> (b: Nat) -> (n: Nat) -> Option (Fin n)
   fin-forward-target a b n = if a == b && a < n then Some (Fin b (by simp)) else None
 
-  fin-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
   fin-chain a b c n = if b == a && c == b && c < n then Some (Fin a (by simp)) else None
 
-  fin-diamond :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (n :: Nat) -> Option (Fin n)
+  fin-diamond: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> Option (Fin n)
   fin-diamond a b c n = if c == a && c == b && b < n then Some (Fin a (by simp)) else None
 
-  proof trans-fwd :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hab :: Eq a b) -> (hbc :: Eq b c) -> Eq a c
-  proof trans-fwd a b c hab hbc = by simp
+  proof trans-fwd: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq a c
+  trans-fwd a b c hab hbc = by simp
 
-  proof trans-rev :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hab :: Eq a b) -> (hbc :: Eq b c) -> Eq c a
-  proof trans-rev a b c hab hbc = by simp
+  proof trans-rev: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: Eq a b) -> (hbc: Eq b c) -> Eq c a
+  trans-rev a b c hab hbc = by simp
 
-  proof diamond-eq :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hca :: Eq c a) -> (hcb :: Eq c b) -> Eq a b
-  proof diamond-eq a b c hca hcb = by simp
+  proof diamond-eq: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hca: Eq c a) -> (hcb: Eq c b) -> Eq a b
+  diamond-eq a b c hca hcb = by simp
 
-  proof cycle-terminates :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (n :: Nat) -> (h1 :: a == b) -> (h2 :: b == c) -> (h3 :: c == a) -> (h4 :: a < n) -> c < n
-  proof cycle-terminates a b c n h1 h2 h3 h4 = by simp
+  proof cycle-terminates: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a == b) -> (h2: b == c) -> (h3: c == a) -> (h4: a < n) -> c < n
+  cycle-terminates a b c n h1 h2 h3 h4 = by simp
 
-  proof congr-nonlinear :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: b == a) -> Eq (a * c) (b * c)
-  proof congr-nonlinear a b c h = by simp
+  proof congr-nonlinear: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: b == a) -> Eq (a * c) (b * c)
+  congr-nonlinear a b c h = by simp
 
-  proof congr-poly :: (a :: Nat) -> (b :: Nat) -> (h :: b == a) -> Eq ((a + 1) * (a + 1)) ((b + 1) * (b + 1))
-  proof congr-poly a b h = by simp
+  proof congr-poly: (a: Nat) -> (b: Nat) -> (h: b == a) -> Eq ((a + 1) * (a + 1)) ((b + 1) * (b + 1))
+  congr-poly a b h = by simp
 
-  proof congr-sum-rule :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (n :: Nat) -> (h1 :: a + b == c) -> (h2 :: c < n) -> (b + a) + 0 < n
-  proof congr-sum-rule a b c n h1 h2 = by simp
+  proof congr-sum-rule: (a: Nat) -> (b: Nat) -> (c: Nat) -> (n: Nat) -> (h1: a + b == c) -> (h2: c < n) -> (b + a) + 0 < n
+  congr-sum-rule a b c n h1 h2 = by simp
 
-  proof subgoal-conj :: (a :: Nat) -> (b :: Nat) -> (n :: Nat) -> (h1 :: b == a) -> (h2 :: b < n) -> (a < n) && (Eq a b)
-  proof subgoal-conj a b n h1 h2 = by simp
+  proof subgoal-conj: (a: Nat) -> (b: Nat) -> (n: Nat) -> (h1: b == a) -> (h2: b < n) -> (a < n) && (Eq a b)
+  subgoal-conj a b n h1 h2 = by simp
 
-  proof subgoal-disj-l :: (a :: Nat) -> (n :: Nat) -> (h :: a < n) -> (a < n) || (a == 0)
-  proof subgoal-disj-l a n h = by simp
+  proof subgoal-disj-l: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a < n) || (a == 0)
+  subgoal-disj-l a n h = by simp
 
-  proof subgoal-disj-r :: (a :: Nat) -> (n :: Nat) -> (h :: a < n) -> (a == 0) || (a < n)
-  proof subgoal-disj-r a n h = by simp
+  proof subgoal-disj-r: (a: Nat) -> (n: Nat) -> (h: a < n) -> (a == 0) || (a < n)
+  subgoal-disj-r a n h = by simp
 
-  proof generic-eq-chain :: forall a. (x :: a) -> (y :: a) -> (z :: a) -> (hxy :: Eq x y) -> (hyz :: Eq y z) -> Eq z x
-  proof generic-eq-chain x y z hxy hyz = by simp
+  proof generic-eq-chain: forall a. (x: a) -> (y: a) -> (z: a) -> (hxy: Eq x y) -> (hyz: Eq y z) -> Eq z x
+  generic-eq-chain x y z hxy hyz = by simp
 "#);
 }
 
@@ -261,30 +261,30 @@ fn ex_falso_and_contradictory_hypotheses() {
 #[test]
 fn pure_helper_unfolding_interleaved_with_simp() {
     checks(r#"
-  double :: Nat -> Nat
+  double: Nat -> Nat
   double n = n + n
 
-  bump :: Nat -> Nat
+  bump: Nat -> Nat
   bump n = n + 1
 
-  is-zero :: Nat -> Nat
+  is-zero: Nat -> Nat
   is-zero 0 = 1
   is-zero n = 0
 
-  proof unfold-double-zero :: (x :: Nat) -> Eq (double (x + 0)) (2 * x)
-  proof unfold-double-zero x = by simp
+  proof unfold-double-zero: (x: Nat) -> Eq (double (x + 0)) (2 * x)
+  unfold-double-zero x = by simp
 
-  proof unfold-double-eq :: (x :: Nat) -> (y :: Nat) -> (h :: y == x) -> Eq (double (x + 0)) (double y)
-  proof unfold-double-eq x y h = by simp
+  proof unfold-double-eq: (x: Nat) -> (y: Nat) -> (h: y == x) -> Eq (double (x + 0)) (double y)
+  unfold-double-eq x y h = by simp
 
-  proof unfold-bump-eq :: (x :: Nat) -> (h :: x == 4) -> Eq (bump (x + 0)) 5
-  proof unfold-bump-eq x h = by simp
+  proof unfold-bump-eq: (x: Nat) -> (h: x == 4) -> Eq (bump (x + 0)) 5
+  unfold-bump-eq x h = by simp
 
-  proof unfold-is-zero-fwd :: (x :: Nat) -> (h :: x == 0) -> Eq (is-zero (x + 0)) 1
-  proof unfold-is-zero-fwd x h = by simp
+  proof unfold-is-zero-fwd: (x: Nat) -> (h: x == 0) -> Eq (is-zero (x + 0)) 1
+  unfold-is-zero-fwd x h = by simp
 
-  proof unfold-is-zero-rev :: (x :: Nat) -> (h :: 0 == x) -> Eq (is-zero x) 1
-  proof unfold-is-zero-rev x h = by simp
+  proof unfold-is-zero-rev: (x: Nat) -> (h: 0 == x) -> Eq (is-zero x) 1
+  unfold-is-zero-rev x h = by simp
 "#);
 }
 
@@ -356,7 +356,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     // Stale mutable evidence must ALWAYS be rejected (direct, forward eq, backward eq, ex falso).
     refuses(
         r#"
-  unsafe :: forall region. Mut region Nat -> Option (Fin 5)
+  unsafe: forall region. Mut region Nat -> Option (Fin 5)
   unsafe m = case decide (copyOut m < 5) of
     Yes bound -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
     No _ -> None
@@ -365,7 +365,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     );
     refuses(
         r#"
-  unsafe :: forall region. Mut region Nat -> (a :: Nat) -> Option (Fin 5)
+  unsafe: forall region. Mut region Nat -> (a: Nat) -> Option (Fin 5)
   unsafe m a = case decide (copyOut m == a) of
     Yes eq -> case decide (a < 5) of
       Yes lt -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
@@ -376,7 +376,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     );
     refuses(
         r#"
-  unsafe :: forall region. Mut region Nat -> (a :: Nat) -> Option (Fin 5)
+  unsafe: forall region. Mut region Nat -> (a: Nat) -> Option (Fin 5)
   unsafe m a = case decide (a == copyOut m) of
     Yes eq -> case decide (a < 5) of
       Yes lt -> let u = refSet m 9 in Some (Fin (copyOut m) (by simp))
@@ -388,7 +388,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
 
     // Unrelated stale mutable fact must NOT pollute a valid live proof.
     checks(r#"
-  safe :: forall region. Mut region Nat -> (i :: Nat) -> (n :: Nat) -> Option (Fin n)
+  safe: forall region. Mut region Nat -> (i: Nat) -> (n: Nat) -> Option (Fin n)
   safe m i n = case decide (copyOut m < 5) of
     Yes stale -> let u = refSet m 9 in
       case decide (i < n) of

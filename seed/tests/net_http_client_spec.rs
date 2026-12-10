@@ -125,11 +125,10 @@ fn formal_model_m16_http_client_machine_verifies_uncapped_zero_violations() {
 
     // 1. Check via `common::drive_with_profile_opts` with `model_fail_on_capped = true`
     let check_src = r#"
-module Main where
-  import Net.Http.Client.Spec
+import net/http/client/spec
 
-  main :: Int
-  main = if hc-safety-ok hc-model-init then 0 else 1
+main: Int
+main = if hc-safety-ok hc-model-init then 0 else 1
 "#;
     check_project("m16-spec-check", check_src, true)
         .expect("Net.Http.Client.Spec must check cleanly with model_fail_on_capped=true");
@@ -244,212 +243,211 @@ module Main where
 #[test]
 fn deterministic_runtime_transitions_cover_all_adversarial_inputs() {
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Nat
-  import Data.Option
-  import Net.Http.Client.Spec
+import data/bool
+import data/nat
+import data/option
+import net/http/client/spec
 
-  unwrap-state :: Option ClientModelState -> ClientModelState
-  unwrap-state o = case o of
-    Some s -> s
-    None -> hc-model-init
+unwrap-state: Option ClientModelState -> ClientModelState
+unwrap-state o = case o of
+  Some s -> s
+  None -> hc-model-init
 
-  is-none-state :: Option ClientModelState -> Bool
-  is-none-state o = case o of
-    None -> True
-    Some _ -> False
+is-none-state: Option ClientModelState -> Bool
+is-none-state o = case o of
+  None -> True
+  Some _ -> False
 
-  -- Helper: start -> send -> finish-send into CReadingHead
-  to-reading-head :: ClientProto -> Bool -> Bool -> Bool -> ClientModelState
-  to-reading-head pr idemp is-https auth =
-    let s1 = unwrap-state (hc-step-start pr idemp is-https auth hc-model-init) in
-    let s2 = unwrap-state (hc-step-send s1) in
-    unwrap-state (hc-step-finish-send s2)
+-- Helper: start -> send -> finish-send into CReadingHead
+to-reading-head: ClientProto -> Bool -> Bool -> Bool -> ClientModelState
+to-reading-head pr idemp is-https auth =
+  let s1 = unwrap-state (hc-step-start pr idemp is-https auth hc-model-init) in
+  let s2 = unwrap-state (hc-step-send s1) in
+  unwrap-state (hc-step-finish-send s2)
 
-  -- 1. Honest keep-alive fixed-body across ProtoH1, ProtoH2, ProtoH3
-  test-ok-ka-fixed :: ClientProto -> Bool
-  test-ok-ka-fixed pr =
-    let rh = to-reading-head pr True True True in
-    let b1 = unwrap-state (hc-step-recv-head RespOkKaFixed rh) in
-    let b2 = unwrap-state (hc-step-read-body b1) in
-    let done = unwrap-state (hc-step-read-body b2) in
-    hc-safety-ok rh
-      && hc-safety-ok b1
-      && hc-safety-ok b2
-      && hc-safety-ok done
-      && client-proto-eq done.proto pr
-      && client-phase-eq b1.phase CReadingBody && b1.body-rem == 2 && b1.slot-held && b1.pool-active == 1
-      && client-phase-eq b2.phase CReadingBody && b2.body-rem == 1 && b2.slot-held && b2.pool-active == 1
-      && client-phase-eq done.phase CCompleted
-      && done.keep-alive
-      && not done.eof-body
-      && not done.slot-held
-      && done.pool-active == 0
-      && not done.poisoned-reuse
-      && is-none-state (hc-step-send done)
-      && is-none-state (hc-step-timeout done)
+-- 1. Honest keep-alive fixed-body across ProtoH1, ProtoH2, ProtoH3
+test-ok-ka-fixed: ClientProto -> Bool
+test-ok-ka-fixed pr =
+  let rh = to-reading-head pr True True True in
+  let b1 = unwrap-state (hc-step-recv-head RespOkKaFixed rh) in
+  let b2 = unwrap-state (hc-step-read-body b1) in
+  let done = unwrap-state (hc-step-read-body b2) in
+  hc-safety-ok rh
+    && hc-safety-ok b1
+    && hc-safety-ok b2
+    && hc-safety-ok done
+    && client-proto-eq done.proto pr
+    && client-phase-eq b1.phase CReadingBody && b1.body-rem == 2 && b1.slot-held && b1.pool-active == 1
+    && client-phase-eq b2.phase CReadingBody && b2.body-rem == 1 && b2.slot-held && b2.pool-active == 1
+    && client-phase-eq done.phase CCompleted
+    && done.keep-alive
+    && not done.eof-body
+    && not done.slot-held
+    && done.pool-active == 0
+    && not done.poisoned-reuse
+    && is-none-state (hc-step-send done)
+    && is-none-state (hc-step-timeout done)
 
-  -- 2. Honest close-delimited EOF body: MUST close slot, never poison pool
-  test-ok-close-eof :: Bool
-  test-ok-close-eof =
-    let rh = to-reading-head ProtoH1 True False False in
-    let b1 = unwrap-state (hc-step-recv-head RespOkCloseEof rh) in
-    let done = unwrap-state (hc-step-read-body b1) in
-    hc-safety-ok b1
-      && hc-safety-ok done
-      && client-phase-eq b1.phase CReadingBody
-      && not b1.keep-alive
-      && b1.eof-body
-      && b1.body-rem == 1
-      && client-phase-eq done.phase CCompleted
-      && not done.keep-alive
-      && done.eof-body
-      && not done.slot-held
-      && done.pool-active == 0
-      && not done.poisoned-reuse
+-- 2. Honest close-delimited EOF body: MUST close slot, never poison pool
+test-ok-close-eof: Bool
+test-ok-close-eof =
+  let rh = to-reading-head ProtoH1 True False False in
+  let b1 = unwrap-state (hc-step-recv-head RespOkCloseEof rh) in
+  let done = unwrap-state (hc-step-read-body b1) in
+  hc-safety-ok b1
+    && hc-safety-ok done
+    && client-phase-eq b1.phase CReadingBody
+    && not b1.keep-alive
+    && b1.eof-body
+    && b1.body-rem == 1
+    && client-phase-eq done.phase CCompleted
+    && not done.keep-alive
+    && done.eof-body
+    && not done.slot-held
+    && done.pool-active == 0
+    && not done.poisoned-reuse
 
-  -- 3. Adversarial RespSmuggleTeCl: MUST fail, mark smuggle-seen, close slot, stay absorbing
-  test-smuggle-te-cl :: Bool
-  test-smuggle-te-cl =
-    let rh = to-reading-head ProtoH1 True True True in
-    let failed = unwrap-state (hc-step-recv-head RespSmuggleTeCl rh) in
-    hc-safety-ok failed
-      && client-phase-eq failed.phase CFailed
-      && failed.smuggle-seen
-      && not failed.slot-held
-      && failed.pool-active == 0
-      && not failed.poisoned-reuse
-      && failed.terminal-entered
-      && is-none-state (hc-step-read-body failed)
-      && is-none-state (hc-step-reacquire failed)
-      && is-none-state (hc-step-recv-head RespOkKaFixed failed)
+-- 3. Adversarial RespSmuggleTeCl: MUST fail, mark smuggle-seen, close slot, stay absorbing
+test-smuggle-te-cl: Bool
+test-smuggle-te-cl =
+  let rh = to-reading-head ProtoH1 True True True in
+  let failed = unwrap-state (hc-step-recv-head RespSmuggleTeCl rh) in
+  hc-safety-ok failed
+    && client-phase-eq failed.phase CFailed
+    && failed.smuggle-seen
+    && not failed.slot-held
+    && failed.pool-active == 0
+    && not failed.poisoned-reuse
+    && failed.terminal-entered
+    && is-none-state (hc-step-read-body failed)
+    && is-none-state (hc-step-reacquire failed)
+    && is-none-state (hc-step-recv-head RespOkKaFixed failed)
 
-  -- 4. Adversarial RespRedirectCrossOrigin: MUST strip has-auth when origin changes 0 -> 1
-  test-redirect-cross-origin :: Bool
-  test-redirect-cross-origin =
-    let rh0 = to-reading-head ProtoH2 True True True in
-    let redir = unwrap-state (hc-step-recv-head RespRedirectCrossOrigin rh0) in
-    let acq = unwrap-state (hc-step-reacquire redir) in
-    let sending = unwrap-state (hc-step-send acq) in
-    let rh1 = unwrap-state (hc-step-finish-send sending) in
-    let b1 = unwrap-state (hc-step-recv-head RespOkKaFixed rh1) in
-    let b2 = unwrap-state (hc-step-read-body b1) in
-    let done = unwrap-state (hc-step-read-body b2) in
-    hc-safety-ok redir
-      && hc-safety-ok sending
-      && hc-safety-ok done
-      && client-phase-eq redir.phase CRedirecting
-      && redir.origin-id == 1
-      && not redir.has-auth
-      && not redir.slot-held
-      && redir.pool-active == 0
-      && redir.redirect-hops == 1
-      && client-phase-eq sending.phase CSending
-      && not sending.auth-leaked
-      && not sending.has-auth
-      && client-phase-eq done.phase CCompleted
-      && not done.slot-held
-      && done.pool-active == 0
+-- 4. Adversarial RespRedirectCrossOrigin: MUST strip has-auth when origin changes 0 -> 1
+test-redirect-cross-origin: Bool
+test-redirect-cross-origin =
+  let rh0 = to-reading-head ProtoH2 True True True in
+  let redir = unwrap-state (hc-step-recv-head RespRedirectCrossOrigin rh0) in
+  let acq = unwrap-state (hc-step-reacquire redir) in
+  let sending = unwrap-state (hc-step-send acq) in
+  let rh1 = unwrap-state (hc-step-finish-send sending) in
+  let b1 = unwrap-state (hc-step-recv-head RespOkKaFixed rh1) in
+  let b2 = unwrap-state (hc-step-read-body b1) in
+  let done = unwrap-state (hc-step-read-body b2) in
+  hc-safety-ok redir
+    && hc-safety-ok sending
+    && hc-safety-ok done
+    && client-phase-eq redir.phase CRedirecting
+    && redir.origin-id == 1
+    && not redir.has-auth
+    && not redir.slot-held
+    && redir.pool-active == 0
+    && redir.redirect-hops == 1
+    && client-phase-eq sending.phase CSending
+    && not sending.auth-leaked
+    && not sending.has-auth
+    && client-phase-eq done.phase CCompleted
+    && not done.slot-held
+    && done.pool-active == 0
 
-  -- 5. Same-origin redirects preserve auth up to max_hops=2; 3rd hop fails safely
-  test-redirect-same-origin-and-cap :: Bool
-  test-redirect-same-origin-and-cap =
-    let rh0 = to-reading-head ProtoH3 True True True in
-    let r1 = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh0) in
-    let rh1 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire r1))))) in
-    let r2 = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh1) in
-    let rh2 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire r2))))) in
-    let failed = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh2) in
-    hc-safety-ok r1
-      && hc-safety-ok r2
-      && hc-safety-ok failed
-      && r1.origin-id == 0 && r1.has-auth && r1.redirect-hops == 1
-      && r2.origin-id == 0 && r2.has-auth && r2.redirect-hops == 2
-      && client-phase-eq failed.phase CFailed
-      && failed.redirect-hops == 2
-      && not failed.slot-held
-      && failed.pool-active == 0
+-- 5. Same-origin redirects preserve auth up to max_hops=2; 3rd hop fails safely
+test-redirect-same-origin-and-cap: Bool
+test-redirect-same-origin-and-cap =
+  let rh0 = to-reading-head ProtoH3 True True True in
+  let r1 = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh0) in
+  let rh1 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire r1))))) in
+  let r2 = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh1) in
+  let rh2 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire r2))))) in
+  let failed = unwrap-state (hc-step-recv-head RespRedirectSameOrigin rh2) in
+  hc-safety-ok r1
+    && hc-safety-ok r2
+    && hc-safety-ok failed
+    && r1.origin-id == 0 && r1.has-auth && r1.redirect-hops == 1
+    && r2.origin-id == 0 && r2.has-auth && r2.redirect-hops == 2
+    && client-phase-eq failed.phase CFailed
+    && failed.redirect-hops == 2
+    && not failed.slot-held
+    && failed.pool-active == 0
 
-  -- 6. Adversarial RespRedirectDowngrade (https -> http): MUST reject into CFailed
-  test-redirect-downgrade :: Bool
-  test-redirect-downgrade =
-    let rh = to-reading-head ProtoH1 True True True in
-    let failed = unwrap-state (hc-step-recv-head RespRedirectDowngrade rh) in
-    hc-safety-ok failed
-      && client-phase-eq failed.phase CFailed
-      && failed.scheme-https
-      && not failed.downgrade-followed
-      && not failed.slot-held
-      && failed.pool-active == 0
-      && failed.terminal-entered
+-- 6. Adversarial RespRedirectDowngrade (https -> http): MUST reject into CFailed
+test-redirect-downgrade: Bool
+test-redirect-downgrade =
+  let rh = to-reading-head ProtoH1 True True True in
+  let failed = unwrap-state (hc-step-recv-head RespRedirectDowngrade rh) in
+  hc-safety-ok failed
+    && client-phase-eq failed.phase CFailed
+    && failed.scheme-https
+    && not failed.downgrade-followed
+    && not failed.slot-held
+    && failed.pool-active == 0
+    && failed.terminal-entered
 
-  -- 7. RespRetryable503 on GET (idempotent) vs POST (non-idempotent after bytes-sent)
-  test-retry-get-vs-post :: Bool
-  test-retry-get-vs-post =
-    -- GET retries once, then fails on second 503 (max_retries = 1)
-    let get-rh0 = to-reading-head ProtoH1 True True False in
-    let get-ret = unwrap-state (hc-step-recv-head RespRetryable503 get-rh0) in
-    let get-rh1 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire get-ret))))) in
-    let get-fail = unwrap-state (hc-step-recv-head RespRetryable503 get-rh1) in
-    -- POST after bytes-sent MUST NOT retry -> immediate CFailed with retries == 0
-    let post-rh = to-reading-head ProtoH1 False True True in
-    let post-fail = unwrap-state (hc-step-recv-head RespRetryable503 post-rh) in
-    -- POST BEFORE bytes-sent (CAcquired pre-write fault) MAY safely retry once
-    let post-acq = unwrap-state (hc-step-start ProtoH1 False True True hc-model-init) in
-    let post-pre-ret = unwrap-state (hc-step-prewrite-retry post-acq) in
-    let post-acq2 = unwrap-state (hc-step-reacquire post-pre-ret) in
-    let post-rh2 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send post-acq2))) in
-    let post-done = unwrap-state (hc-step-read-body (unwrap-state (hc-step-read-body (unwrap-state (hc-step-recv-head RespOkKaFixed post-rh2))))) in
-    hc-safety-ok get-ret
-      && hc-safety-ok get-fail
-      && hc-safety-ok post-fail
-      && hc-safety-ok post-pre-ret
-      && hc-safety-ok post-done
-      && client-phase-eq get-ret.phase CRetrying && get-ret.retries == 1 && not get-ret.slot-held && get-ret.pool-active == 0
-      && client-phase-eq get-fail.phase CFailed && get-fail.retries == 1 && not get-fail.slot-held
-      && client-phase-eq post-fail.phase CFailed && post-fail.retries == 0 && not post-fail.non-idempotent-replayed && not post-fail.slot-held
-      && client-phase-eq post-pre-ret.phase CRetrying && post-pre-ret.retries == 1 && not post-pre-ret.non-idempotent-replayed && not post-pre-ret.slot-held
-      && client-phase-eq post-done.phase CCompleted && not post-done.slot-held && post-done.pool-active == 0
+-- 7. RespRetryable503 on GET (idempotent) vs POST (non-idempotent after bytes-sent)
+test-retry-get-vs-post: Bool
+test-retry-get-vs-post =
+  -- GET retries once, then fails on second 503 (max_retries = 1)
+  let get-rh0 = to-reading-head ProtoH1 True True False in
+  let get-ret = unwrap-state (hc-step-recv-head RespRetryable503 get-rh0) in
+  let get-rh1 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send (unwrap-state (hc-step-reacquire get-ret))))) in
+  let get-fail = unwrap-state (hc-step-recv-head RespRetryable503 get-rh1) in
+  -- POST after bytes-sent MUST NOT retry -> immediate CFailed with retries == 0
+  let post-rh = to-reading-head ProtoH1 False True True in
+  let post-fail = unwrap-state (hc-step-recv-head RespRetryable503 post-rh) in
+  -- POST BEFORE bytes-sent (CAcquired pre-write fault) MAY safely retry once
+  let post-acq = unwrap-state (hc-step-start ProtoH1 False True True hc-model-init) in
+  let post-pre-ret = unwrap-state (hc-step-prewrite-retry post-acq) in
+  let post-acq2 = unwrap-state (hc-step-reacquire post-pre-ret) in
+  let post-rh2 = unwrap-state (hc-step-finish-send (unwrap-state (hc-step-send post-acq2))) in
+  let post-done = unwrap-state (hc-step-read-body (unwrap-state (hc-step-read-body (unwrap-state (hc-step-recv-head RespOkKaFixed post-rh2))))) in
+  hc-safety-ok get-ret
+    && hc-safety-ok get-fail
+    && hc-safety-ok post-fail
+    && hc-safety-ok post-pre-ret
+    && hc-safety-ok post-done
+    && client-phase-eq get-ret.phase CRetrying && get-ret.retries == 1 && not get-ret.slot-held && get-ret.pool-active == 0
+    && client-phase-eq get-fail.phase CFailed && get-fail.retries == 1 && not get-fail.slot-held
+    && client-phase-eq post-fail.phase CFailed && post-fail.retries == 0 && not post-fail.non-idempotent-replayed && not post-fail.slot-held
+    && client-phase-eq post-pre-ret.phase CRetrying && post-pre-ret.retries == 1 && not post-pre-ret.non-idempotent-replayed && not post-pre-ret.slot-held
+    && client-phase-eq post-done.phase CCompleted && not post-done.slot-held && post-done.pool-active == 0
 
-  -- 8. RespTimeout (in CReadingHead) and mid-body phase timeout (`hc-step-timeout`)
-  test-timeouts :: Bool
-  test-timeouts =
-    let rh = to-reading-head ProtoH2 True True True in
-    let t1 = unwrap-state (hc-step-recv-head RespTimeout rh) in
-    let body = unwrap-state (hc-step-recv-head RespOkKaFixed rh) in
-    let t2 = unwrap-state (hc-step-timeout body) in
-    hc-safety-ok t1
-      && hc-safety-ok t2
-      && client-phase-eq t1.phase CTimedOut && not t1.slot-held && t1.pool-active == 0 && t1.terminal-entered
-      && client-phase-eq t2.phase CTimedOut && not t2.slot-held && t2.pool-active == 0 && t2.body-rem == 0 && t2.terminal-entered
-      && is-none-state (hc-step-read-body t2)
+-- 8. RespTimeout (in CReadingHead) and mid-body phase timeout (`hc-step-timeout`)
+test-timeouts: Bool
+test-timeouts =
+  let rh = to-reading-head ProtoH2 True True True in
+  let t1 = unwrap-state (hc-step-recv-head RespTimeout rh) in
+  let body = unwrap-state (hc-step-recv-head RespOkKaFixed rh) in
+  let t2 = unwrap-state (hc-step-timeout body) in
+  hc-safety-ok t1
+    && hc-safety-ok t2
+    && client-phase-eq t1.phase CTimedOut && not t1.slot-held && t1.pool-active == 0 && t1.terminal-entered
+    && client-phase-eq t2.phase CTimedOut && not t2.slot-held && t2.pool-active == 0 && t2.body-rem == 0 && t2.terminal-entered
+    && is-none-state (hc-step-read-body t2)
 
-  -- 9. Ghost-monitor sensitivity check (`hc-check-poisoned`)
-  test-poison-monitor-sensitivity :: Bool
-  test-poison-monitor-sensitivity =
-    not (hc-check-poisoned False True 0 False False True)
-      && hc-check-poisoned False True 1 False False True
-      && hc-check-poisoned False True 0 True False True
-      && hc-check-poisoned False True 0 False True True
-      && hc-check-poisoned False True 0 False False False
-      && not (hc-check-poisoned False False 2 True True False)
+-- 9. Ghost-monitor sensitivity check (`hc-check-poisoned`)
+test-poison-monitor-sensitivity: Bool
+test-poison-monitor-sensitivity =
+  not (hc-check-poisoned False True 0 False False True)
+    && hc-check-poisoned False True 1 False False True
+    && hc-check-poisoned False True 0 True False True
+    && hc-check-poisoned False True 0 False True True
+    && hc-check-poisoned False True 0 False False False
+    && not (hc-check-poisoned False False 2 True True False)
 
-  main :: Int
-  main =
-    if test-ok-ka-fixed ProtoH1
-       && test-ok-ka-fixed ProtoH2
-       && test-ok-ka-fixed ProtoH3
-       && test-ok-close-eof
-       && test-smuggle-te-cl
-       && test-redirect-cross-origin
-       && test-redirect-same-origin-and-cap
-       && test-redirect-downgrade
-       && test-retry-get-vs-post
-       && test-timeouts
-       && test-poison-monitor-sensitivity
-    then 0
-    else 1
+main: Int
+main =
+  if test-ok-ka-fixed ProtoH1
+     && test-ok-ka-fixed ProtoH2
+     && test-ok-ka-fixed ProtoH3
+     && test-ok-close-eof
+     && test-smuggle-te-cl
+     && test-redirect-cross-origin
+     && test-redirect-same-origin-and-cap
+     && test-redirect-downgrade
+     && test-retry-get-vs-post
+     && test-timeouts
+     && test-poison-monitor-sensitivity
+  then 0
+  else 1
 "#;
     build_and_run_leak_checked("adversarial-runtime", src, 0);
 }
@@ -462,56 +460,55 @@ module Main where
 #[test]
 fn mutated_cross_origin_auth_leak_is_refuted_by_model_checker() {
     let buggy = r#"
-module Main where
-  import Data.Bool
-  import Data.Nat
-  import Data.Option
-  import Net.Http.Client.Spec
+import data/bool
+import data/nat
+import data/option
+import net/http/client/spec
 
-  buggy-recv-head :: RespInput -> ClientModelState -> Option ClientModelState
-  buggy-recv-head inp s = case s.phase of
-    CReadingHead ->
-      case inp of
-        RespRedirectCrossOrigin ->
-          if s.redirect-hops < 2 then
-            -- BUG: moves to origin-id = 1 WITHOUT stripping has-auth!
-            Some (ClientModelState {
-              phase = CRedirecting,
-              proto = s.proto,
-              method-idempotent = s.method-idempotent,
-              bytes-sent = False,
-              scheme-https = s.scheme-https,
-              origin-id = 1,
-              has-auth = s.has-auth,
-              auth-leaked = s.auth-leaked,
-              downgrade-followed = s.downgrade-followed,
-              non-idempotent-replayed = s.non-idempotent-replayed,
-              poisoned-reuse = s.poisoned-reuse,
-              slot-held = False,
-              pool-active = 0,
-              keep-alive = False,
-              eof-body = False,
-              body-rem = 0,
-              smuggle-seen = s.smuggle-seen,
-              redirect-hops = s.redirect-hops + 1,
-              retries = s.retries,
-              terminal-entered = s.terminal-entered
-            })
-          else hc-step-recv-head inp s
-        _ -> hc-step-recv-head inp s
-    _ -> None
+buggy-recv-head: RespInput -> ClientModelState -> Option ClientModelState
+buggy-recv-head inp s = case s.phase of
+  CReadingHead ->
+    case inp of
+      RespRedirectCrossOrigin ->
+        if s.redirect-hops < 2 then
+          -- BUG: moves to origin-id = 1 WITHOUT stripping has-auth!
+          Some (ClientModelState {
+            phase = CRedirecting,
+            proto = s.proto,
+            method-idempotent = s.method-idempotent,
+            bytes-sent = False,
+            scheme-https = s.scheme-https,
+            origin-id = 1,
+            has-auth = s.has-auth,
+            auth-leaked = s.auth-leaked,
+            downgrade-followed = s.downgrade-followed,
+            non-idempotent-replayed = s.non-idempotent-replayed,
+            poisoned-reuse = s.poisoned-reuse,
+            slot-held = False,
+            pool-active = 0,
+            keep-alive = False,
+            eof-body = False,
+            body-rem = 0,
+            smuggle-seen = s.smuggle-seen,
+            redirect-hops = s.redirect-hops + 1,
+            retries = s.retries,
+            terminal-entered = s.terminal-entered
+          })
+        else hc-step-recv-head inp s
+      _ -> hc-step-recv-head inp s
+  _ -> None
 
-  machine BuggyClientMachine where
-    state = ClientModelState
-    init = hc-model-init
-    actions = [hc-step-start, hc-step-send, hc-step-finish-send, buggy-recv-head, hc-step-read-body, hc-step-reacquire]
-    max_states = 8192
+machine BuggyClientMachine
+  state = ClientModelState
+  init = hc-model-init
+  actions = [hc-step-start, hc-step-send, hc-step-finish-send, buggy-recv-head, hc-step-read-body, hc-step-reacquire]
+  max_states = 8192
 
-  contract safety noAuthLeak for BuggyClientMachine where
-    always = (\s -> not s.auth-leaked)
+contract safety noAuthLeak for BuggyClientMachine where
+  always = (\s -> not s.auth-leaked)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_project("buggy-auth-leak", buggy, true)
         .expect_err("forgetting to strip has-auth on cross-origin redirect MUST fail model check");

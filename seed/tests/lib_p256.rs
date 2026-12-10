@@ -21,7 +21,7 @@ fn run_batch(rows: &[String]) {
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -95,7 +95,7 @@ fn p256_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Crypto.P256\n  import Crypto.Ecdsa\n  -- | Reach the kernels.\n  main :: Int\n  main = case p256-private-key (bytes-from-u8s [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]) of\n    Ok k -> (case ecdsa-sign k (bytes-new 32) of Ok s -> (if ecdsa-verify (p256-public-key-of k) (bytes-new 32) s then 0 else 3); Err e -> 1)\n    Err e -> 2\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import crypto/p256\nimport crypto/ecdsa\n-- | Reach the kernels.\nmain: Int\nmain = case p256-private-key (bytes-from-u8s [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7]) of\n  Ok k -> (case ecdsa-sign k (bytes-new 32) of Ok s -> (if ecdsa-verify (p256-public-key-of k) (bytes-new 32) s then 0 else 3); Err e -> 1)\n  Err e -> 2\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()
@@ -129,51 +129,50 @@ fn p256_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference P-256 consumers.
-module Main where
-  import Crypto.P256
-  import Crypto.Ecdsa
-  import Text.Hex
-  -- | Bytes from hex.
-  b :: String -> Bytes
-  b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
-  -- | A key row: the public key in both encodings, and parsing both back.
-  key :: String -> String -> String -> Bool
-  key d public compressed = case p256-private-key (b d) of
-    Err e -> False
-    Ok k ->
-      let pub = p256-public-key-of k in
-      hex-encode (p256-public-key-bytes pub) == public && hex-encode (p256-public-key-compressed pub) == compressed
-        && (case p256-public-key (b compressed) of Ok q -> hex-encode (p256-public-key-bytes q) == public; Err e -> False)
-        && (case p256-public-key (b public) of Ok q -> hex-encode (p256-public-key-compressed q) == compressed; Err e -> False)
-        && hex-encode (p256-private-key-bytes k) == d
-  -- | A deterministic signature row.
-  signs :: String -> String -> String -> String -> Bool
-  signs d digest rs der = case p256-private-key (b d) of
-    Err e -> False
-    Ok k ->
-      (case ecdsa-sign k (b digest) of Ok sig -> hex-encode sig == rs; Err e -> False)
-        && (case ecdsa-sign-der k (b digest) of Ok sig -> hex-encode sig == der; Err e -> False)
-        && ecdsa-verify-der (p256-public-key-of k) (b digest) (b der)
-  -- | An ECDH row.
-  agrees :: String -> String -> String -> Bool
-  agrees d peer shared = case (p256-private-key (b d), p256-public-key (b peer)) of
-    (Ok k, Ok q) -> (case p256-ecdh k q of Ok sec -> hex-encode sec == shared; Err e -> False)
-    other -> False
-  -- | A verification row: the raw form (possibly with s replaced by n - s) and the original DER agree with the expectation.
-  verifies :: String -> String -> String -> String -> Bool -> Bool
-  verifies public digest der rs valid = case p256-public-key (b public) of
-    Err e -> False
-    Ok q -> ecdsa-verify q (b digest) (b rs) == valid && ecdsa-verify-der q (b digest) (b der) == valid
-  -- | A malformed point is rejected.
-  bad-point :: String -> Bool
-  bad-point p = case p256-public-key (b p) of Err P256InvalidPublicKey -> True; other -> False
-  -- | A malformed private key is rejected.
-  bad-key :: String -> Bool
-  bad-key d = case p256-private-key (b d) of Err P256InvalidPrivateKey -> True; other -> False
-  -- | A malformed DER signature fails verification.
-  bad-der :: String -> String -> String -> Bool
-  bad-der d digest der = case p256-private-key (b d) of Ok k -> not (ecdsa-verify-der (p256-public-key-of k) (b digest) (b der)); Err e -> False
-  -- | Index of the first failing row, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+import crypto/p256
+import crypto/ecdsa
+import text/hex
+-- | Bytes from hex.
+b: String -> Bytes
+b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
+-- | A key row: the public key in both encodings, and parsing both back.
+key: String -> String -> String -> Bool
+key d public compressed = case p256-private-key (b d) of
+  Err e -> False
+  Ok k ->
+    let pub = p256-public-key-of k in
+    hex-encode (p256-public-key-bytes pub) == public && hex-encode (p256-public-key-compressed pub) == compressed
+      && (case p256-public-key (b compressed) of Ok q -> hex-encode (p256-public-key-bytes q) == public; Err e -> False)
+      && (case p256-public-key (b public) of Ok q -> hex-encode (p256-public-key-compressed q) == compressed; Err e -> False)
+      && hex-encode (p256-private-key-bytes k) == d
+-- | A deterministic signature row.
+signs: String -> String -> String -> String -> Bool
+signs d digest rs der = case p256-private-key (b d) of
+  Err e -> False
+  Ok k ->
+    (case ecdsa-sign k (b digest) of Ok sig -> hex-encode sig == rs; Err e -> False)
+      && (case ecdsa-sign-der k (b digest) of Ok sig -> hex-encode sig == der; Err e -> False)
+      && ecdsa-verify-der (p256-public-key-of k) (b digest) (b der)
+-- | An ECDH row.
+agrees: String -> String -> String -> Bool
+agrees d peer shared = case (p256-private-key (b d), p256-public-key (b peer)) of
+  (Ok k, Ok q) -> (case p256-ecdh k q of Ok sec -> hex-encode sec == shared; Err e -> False)
+  other -> False
+-- | A verification row: the raw form (possibly with s replaced by n - s) and the original DER agree with the expectation.
+verifies: String -> String -> String -> String -> Bool -> Bool
+verifies public digest der rs valid = case p256-public-key (b public) of
+  Err e -> False
+  Ok q -> ecdsa-verify q (b digest) (b rs) == valid && ecdsa-verify-der q (b digest) (b der) == valid
+-- | A malformed point is rejected.
+bad-point: String -> Bool
+bad-point p = case p256-public-key (b p) of Err P256InvalidPublicKey -> True; other -> False
+-- | A malformed private key is rejected.
+bad-key: String -> Bool
+bad-key d = case p256-private-key (b d) of Err P256InvalidPrivateKey -> True; other -> False
+-- | A malformed DER signature fails verification.
+bad-der: String -> String -> String -> Bool
+bad-der d digest der = case p256-private-key (b d) of Ok k -> not (ecdsa-verify-der (p256-public-key-of k) (b digest) (b der)); Err e -> False
+-- | Index of the first failing row, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

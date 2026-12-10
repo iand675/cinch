@@ -107,215 +107,211 @@ fn tree(tag: &str) -> PathBuf {
 }
 
 const WALK_MAIN: &str = r#"
-module Main where
 
-  -- `<>` (the curated list append the expectations are built with) is
-  -- not in the facade's surface, so the class module is imported; the
-  -- `infixr 6 <>` that `Algebra.Semigroup` declares travels with that
-  -- import, so this module parses it infix with no local declaration.
-  import Algebra.Semigroup
-  import Data.Path
-  import Effect.Fs
-  import Effect.Find
+-- `<>` (the curated list append the expectations are built with) is
+-- not in the facade's surface, so the class module is imported; the
+-- `infixr 6 <>` that `Algebra.Semigroup` declares travels with that
+-- import, so this module parses it infix with no local declaration.
+import algebra/semigroup
+import data/path
+import effect/fs
+import effect/find
 
-  root :: Path
-  root = path-from-string __DIR__
+root: Path
+root = path-from-string __DIR__
 
-  under :: Path -> String -> Path
-  under p n = path-join p (path-from-string n)
+under: Path -> String -> Path
+under p n = path-join p (path-from-string n)
 
-  a-dir :: Path
-  a-dir = under root "a"
+a-dir: Path
+a-dir = under root "a"
 
-  b-dir :: Path
-  b-dir = under root "b"
+b-dir: Path
+b-dir = under root "b"
 
-  empty-dir :: Path
-  empty-dir = under root "empty"
+empty-dir: Path
+empty-dir = under root "empty"
 
-  nested :: Path
-  nested = under a-dir "nested"
+nested: Path
+nested = under a-dir "nested"
 
-  f1 :: Path
-  f1 = under a-dir "f1.txt"
+f1: Path
+f1 = under a-dir "f1.txt"
 
-  zed :: Path
-  zed = under a-dir "z.txt"
+zed: Path
+zed = under a-dir "z.txt"
 
-  deep :: Path
-  deep = under nested "deep.txt"
+deep: Path
+deep = under nested "deep.txt"
 
-  deep2 :: Path
-  deep2 = under nested "deep2.txt"
+deep2: Path
+deep2 = under nested "deep2.txt"
 
-  f2 :: Path
-  f2 = under b-dir "f2.txt"
+f2: Path
+f2 = under b-dir "f2.txt"
 
-  -- The file this program writes through `Fs`: the walk must report it,
-  -- so the seed is what makes the tree the capability's, not Rust's.
-  seed :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  seed u = case fs-write f2 (string-to-bytes "f2") of
-    Ok _ -> True
-    Err e -> False
+-- The file this program writes through `Fs`: the walk must report it,
+-- so the seed is what makes the tree the capability's, not Rust's.
+seed: forall r. [IO r] Bool
+seed = case fs-write f2 (string-to-bytes "f2") of
+  Ok _ -> True
+  Err e -> False
 
-  -- Path identity for the checks: the texts the walk reports.
-  same-paths :: List Path -> List Path -> Bool
-  same-paths xs ys = case xs of
-    Nil -> case ys of
-      Nil -> True
-      Cons b bs -> False
-    Cons x xr -> case ys of
-      Nil -> False
-      Cons y yr -> case path-to-string x == path-to-string y of
-        True -> same-paths xr yr
-        False -> False
+-- Path identity for the checks: the texts the walk reports.
+same-paths: List Path -> List Path -> Bool
+same-paths xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons b bs -> False
+  Cons x xr -> case ys of
+    Nil -> False
+    Cons y yr -> case path-to-string x == path-to-string y of
+      True -> same-paths xr yr
+      False -> False
 
-  continue-all :: Path -> Step
-  continue-all p = Continue
+continue-all: Path -> Step
+continue-all p = Continue
 
-  -- The pre-order expectation in the pieces the checks share: the head
-  -- [root, a, a/f1.txt], then [nested, nested/deep.txt,
-  -- nested/deep2.txt], then [a/z.txt, b, b/f2.txt, empty].
-  order-head :: List Path
-  order-head = Cons root (Cons a-dir (Cons f1 Nil))
+-- The pre-order expectation in the pieces the checks share: the head
+-- [root, a, a/f1.txt], then [nested, nested/deep.txt,
+-- nested/deep2.txt], then [a/z.txt, b, b/f2.txt, empty].
+order-head: List Path
+order-head = Cons root (Cons a-dir (Cons f1 Nil))
 
-  order-nested :: List Path
-  order-nested = Cons nested (Cons deep (Cons deep2 Nil))
+order-nested: List Path
+order-nested = Cons nested (Cons deep (Cons deep2 Nil))
 
-  order-tail :: List Path
-  order-tail = Cons zed (Cons b-dir (Cons f2 (Cons empty-dir Nil)))
+order-tail: List Path
+order-tail = Cons zed (Cons b-dir (Cons f2 (Cons empty-dir Nil)))
 
-  expected-order :: List Path
-  expected-order = order-head <> order-nested <> order-tail
+expected-order: List Path
+expected-order = order-head <> order-nested <> order-tail
 
-  check-root-first :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-root-first u = case find root continue-all of
-    Err e -> False
-    Ok ps -> case ps of
-      Nil -> False
-      Cons p rest -> path-to-string p == path-to-string root
+check-root-first: forall r. [IO r] Bool
+check-root-first = case find root continue-all of
+  Err e -> False
+  Ok ps -> case ps of
+    Nil -> False
+    Cons p rest -> path-to-string p == path-to-string root
 
-  check-order :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-order u = case find root continue-all of
-    Err e -> False
-    Ok ps -> same-paths ps expected-order
+check-order: forall r. [IO r] Bool
+check-order = case find root continue-all of
+  Err e -> False
+  Ok ps -> same-paths ps expected-order
 
-  -- Pruning `nested` drops its contents; pruning a FILE (`a/f1.txt`)
-  -- must keep reporting it, so one visitor pins both.
-  pruner :: Path -> Step
-  pruner p = case path-to-string p == path-to-string nested of
+-- Pruning `nested` drops its contents; pruning a FILE (`a/f1.txt`)
+-- must keep reporting it, so one visitor pins both.
+pruner: Path -> Step
+pruner p = case path-to-string p == path-to-string nested of
+  True -> Prune
+  False -> case path-to-string p == path-to-string f1 of
     True -> Prune
-    False -> case path-to-string p == path-to-string f1 of
-      True -> Prune
-      False -> Continue
-
-  prune-order :: List Path
-  prune-order = Cons root (Cons a-dir (Cons f1 (Cons nested Nil))) <> order-tail
-
-  check-prune :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-prune u = case find root pruner of
-    Err e -> False
-    Ok ps -> same-paths ps prune-order
-
-  stopper :: Path -> Step
-  stopper p = case path-to-string p == path-to-string deep of
-    True -> Stop
     False -> Continue
 
-  stop-order :: List Path
-  stop-order = order-head <> Cons nested (Cons deep Nil)
+prune-order: List Path
+prune-order = Cons root (Cons a-dir (Cons f1 (Cons nested Nil))) <> order-tail
 
-  check-stop :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-stop u = case find root stopper of
-    Err e -> False
-    Ok ps -> same-paths ps stop-order
+check-prune: forall r. [IO r] Bool
+check-prune = case find root pruner of
+  Err e -> False
+  Ok ps -> same-paths ps prune-order
 
-  prune-every :: Path -> Step
-  prune-every p = Prune
+stopper: Path -> Step
+stopper p = case path-to-string p == path-to-string deep of
+  True -> Stop
+  False -> Continue
 
-  -- Pruning at the root reports the root and nothing else.
-  check-root-prune :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-root-prune u = case find root prune-every of
-    Err e -> False
-    Ok ps -> same-paths ps (Cons root Nil)
+stop-order: List Path
+stop-order = order-head <> Cons nested (Cons deep Nil)
 
-  files-order :: List Path
-  files-order = Cons f1 (Cons deep (Cons deep2 Nil)) <> Cons zed (Cons f2 Nil)
+check-stop: forall r. [IO r] Bool
+check-stop = case find root stopper of
+  Err e -> False
+  Ok ps -> same-paths ps stop-order
 
-  dirs-order :: List Path
-  dirs-order = Cons root (Cons a-dir (Cons nested Nil)) <> Cons b-dir (Cons empty-dir Nil)
+prune-every: Path -> Step
+prune-every p = Prune
 
-  check-filters :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-filters u = case find-files root of
-    Err e -> False
-    Ok fs -> case same-paths fs files-order of
-      False -> False
-      True -> case find-dirs root of
-        Err e -> False
-        Ok ds -> same-paths ds dirs-order
+-- Pruning at the root reports the root and nothing else.
+check-root-prune: forall r. [IO r] Bool
+check-root-prune = case find root prune-every of
+  Err e -> False
+  Ok ps -> same-paths ps (Cons root Nil)
 
-  checks :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  checks u =
-    let c1 = if check-root-first () then 0 else 2 in
-    let c2 = if check-order () then 0 else 4 in
-    let c3 = if check-prune () then 0 else 8 in
-    let c4 = if check-stop () then 0 else 16 in
-    let c5 = if check-root-prune () then 0 else 32 in
-    let c6 = if check-filters () then 0 else 64 in
-    c1 + c2 + c3 + c4 + c5 + c6
+files-order: List Path
+files-order = Cons f1 (Cons deep (Cons deep2 Nil)) <> Cons zed (Cons f2 Nil)
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    case seed () of
-      False -> 1
-      True -> checks ()
+dirs-order: List Path
+dirs-order = Cons root (Cons a-dir (Cons nested Nil)) <> Cons b-dir (Cons empty-dir Nil)
+
+check-filters: forall r. [IO r] Bool
+check-filters = case find-files root of
+  Err e -> False
+  Ok fs -> case same-paths fs files-order of
+    False -> False
+    True -> case find-dirs root of
+      Err e -> False
+      Ok ds -> same-paths ds dirs-order
+
+checks: forall r. [IO r] Int
+checks =
+  let c1 = if check-root-first () then 0 else 2 in
+  let c2 = if check-order () then 0 else 4 in
+  let c3 = if check-prune () then 0 else 8 in
+  let c4 = if check-stop () then 0 else 16 in
+  let c5 = if check-root-prune () then 0 else 32 in
+  let c6 = if check-filters () then 0 else 64 in
+  c1 + c2 + c3 + c4 + c5 + c6
+
+main: [IO r] Int
+main = case seed () of
+    False -> 1
+    True -> checks
 "#;
 
 const EDGES_MAIN: &str = r#"
-module Main where
 
-  import Data.Path
-  import Effect.Fs
-  import Effect.Find
+import data/path
+import effect/fs
+import effect/find
 
-  root :: Path
-  root = path-from-string __DIR__
+root: Path
+root = path-from-string __DIR__
 
-  missing :: Path
-  missing = path-join root (path-from-string "no-such-dir")
+missing: Path
+missing = path-join root (path-from-string "no-such-dir")
 
-  continue-all :: Path -> Step
-  continue-all p = Continue
+continue-all: Path -> Step
+continue-all p = Continue
 
-  -- A root that does not exist is the NAMED error, not a fault and not
-  -- an empty result, and the filters report it the same way.
-  check-missing :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-missing u = case find missing continue-all of
-    Ok _ -> False
-    Err e -> case e of
-      NotFound -> case find-files missing of
-        Ok _ -> False
-        Err e2 -> case e2 of
-          NotFound -> True
-          _ -> False
-      _ -> False
+-- A root that does not exist is the NAMED error, not a fault and not
+-- an empty result, and the filters report it the same way.
+check-missing: forall r. [IO r] Bool
+check-missing = case find missing continue-all of
+  Ok _ -> False
+  Err e -> case e of
+    NotFound -> case find-files missing of
+      Ok _ -> False
+      Err e2 -> case e2 of
+        NotFound -> True
+        _ -> False
+    _ -> False
 
-  -- An empty root walks to itself, exactly once: the empty directory is
-  -- a leaf with no entries to descend into.
-  check-empty-root :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-empty-root u = case find root continue-all of
-    Err e -> False
-    Ok ps -> case ps of
-      Nil -> False
-      Cons p rest -> case rest of
-        Nil -> path-to-string p == path-to-string root
-        Cons q qs -> False
+-- An empty root walks to itself, exactly once: the empty directory is
+-- a leaf with no entries to descend into.
+check-empty-root: forall r. [IO r] Bool
+check-empty-root = case find root continue-all of
+  Err e -> False
+  Ok ps -> case ps of
+    Nil -> False
+    Cons p rest -> case rest of
+      Nil -> path-to-string p == path-to-string root
+      Cons q qs -> False
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = if check-missing () then 0 else 1 in
-    let c2 = if check-empty-root () then 0 else 2 in
-    c1 + c2
+main: [IO r] Int
+main = let c1 = if check-missing () then 0 else 1 in
+  let c2 = if check-empty-root () then 0 else 2 in
+  c1 + c2
 "#;
 
 #[test]

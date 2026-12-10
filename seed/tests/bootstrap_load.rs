@@ -34,10 +34,10 @@ fn strings(row: &[String]) -> String { array(row.iter().map(|s| quote(s))) }
 #[test]
 fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     let source = common::project("load_source", &[
-        ("Dep.cinch", "module Dep where\n  twice :: Int -> Int\n  twice x = x + x\n"),
-        ("Lib.cinch", "module Lib where\n  import Dep\n  export answer, identity, bounded, Positive, (<+>), Mapper, reveal, secret-api, kernel-write\n  kernel-write :: forall r. using (io :: Io r) => Bytes ->{IO r} Unit\n  kernel-write bytes = ioWrite bytes\n  answer :: Int\n  answer = Dep.twice 21\n  identity :: forall a. a -> a\n  identity x = x\n  bounded :: using (0 <= x, x < y) => (x :: I64) -> (y :: I64) -> I64\n  bounded x y = x\n  type Positive = refine (x :: I64) with 0 < x\n  infixr 6 <+>\n  (<+>) :: Int -> Int -> Int\n  (<+>) a b = a - b\n  signature Mapper (f :: Type -> Type) where\n    map-item :: forall a b. (a -> b) -> f a -> f b\n  signature Hidden a where\n    reveal :: a -> a\n    private-method :: a -> a\n  signature Secret a where\n    locked :: a -> a\n  secret-api :: forall a. using (secret :: Secret a) => a -> a\n  secret-api x = x\n  instance Secret_Int :: Secret Int where\n    locked x = x\n"),
-        ("Facade.cinch", "module Facade where\n  import Lib (secret-api as use, reveal as show-one)\n  export use, show-one\n"),
-        ("Main.cinch", "module Main where\n  import Lib\n  import Facade\n  main :: Int\n  main = answer\n"),
+        ("Dep.cinch", "twice: Int -> Int\ntwice x = x + x\n"),
+        ("Lib.cinch", "import Dep\nexport answer, identity, bounded, Positive, (<+>), Mapper, reveal, secret-api, kernel-write\nkernel-write: forall r. Bytes -> [IO r] Unit\nkernel-write bytes = ioWrite bytes\nanswer: Int\nanswer = dep/twice 21\nidentity: forall a. a -> a\nidentity x = x\nbounded: (0 <= x, x < y) => (x: I64) -> (y: I64) -> I64\nbounded x y = x\ntype Positive = { x: I64 | 0 < x }\ninfixr 6 <+>\n(<+>): Int -> Int -> Int\n(<+>) a b = a - b\nsignature Mapper (f: Type -> Type)\n  map-item: forall a b. (a -> b) -> f a -> f b\nsignature Hidden a\n  reveal: a -> a\n  private-method: a -> a\nsignature Secret a\n  locked: a -> a\nsecret-api: forall a. (secret: Secret a) => a -> a\nsecret-api x = x\nnamed instance Secret_Int: Secret Int\n  locked x = x\n"),
+        ("Facade.cinch", "import Lib (secret-api as use, reveal as show-one)\nexport use, show-one\n"),
+        ("Main.cinch", "import Lib\nimport Facade\nmain: Int\nmain = answer\n"),
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("compile the contract fixture");
     let dir = common::project("load", &[
@@ -329,21 +329,20 @@ fn body_owners_keep_longest_dot_boundary_prefixes_for_utf8_identities() {
         "same (body-node-owner index (string-concat {} suffix)) {} && same (body-node-owner reversed (string-concat {} suffix)) {}",
         quote(identity), quote(owner), quote(identity), quote(owner),
     )).collect::<Vec<_>>().join(" &&\n          ");
-    let program = format!(r#"module Main where
-  import Cinch.Load
-  import Data.Path (path-from-string)
-  import Effect.Fs (fs-read)
-  same :: String -> String -> Bool
-  same a b = string-compare a b == 0
-  main :: Unit ->{{IO r}} Int
-  main unit = with (io = newIO ()) in case fs-read (path-from-string "nonce.txt") of
-    Err error -> 90
-    Ok input -> case load-interface-set [{interfaces}] of
-      Err error -> 91
-      Ok loaded -> let index = index-interfaces loaded in
-        let reversed = index-interfaces (reverse loaded) in
-        let suffix = string-repeat (bytes-len input) "λ" in
-        if {checks} then 0 else 1
+    let program = format!(r#"import cinch/load
+import data/path (path-from-string)
+import effect/fs (fs-read)
+same: String -> String -> Bool
+same a b = string-compare a b == 0
+main: [IO r] Int
+main = case fs-read (path-from-string "nonce.txt") of
+  Err error -> 90
+  Ok input -> case load-interface-set [{interfaces}] of
+    Err error -> 91
+    Ok loaded -> let index = index-interfaces loaded in
+      let reversed = index-interfaces (reverse loaded) in
+      let suffix = string-repeat (bytes-len input) "λ" in
+      if {checks} then 0 else 1
 "#);
     // Expose the private lookup and the index that feeds it only in this
     // test's owned module copy. Production exports and admission paths
@@ -388,29 +387,28 @@ fn the_body_loader_prunes_stale_importers_and_keeps_dependency_order() {
     };
     let stale = documents(&[&leaf, &middle, &independent, &root, &stale]);
     let ordered = documents(&[&child, &root, &independent]);
-    let main = format!(r#"module Main where
-  import Cinch.Interface (iface-parse)
-  import Cinch.Load (LoadedInterface, InterfaceSet, load-checked-body-interface-set-from-documents)
-  import Cinch.Document (Json)
-  documents :: List (String, String, String) -> Option (List (String, String, Json))
-  documents rows = case rows of
-    Nil -> Some Nil
-    Cons (name, hash, source) rest -> case (iface-parse (string-to-bytes source), documents rest) of
-      (Some doc, Some more) -> Some (Cons (name, hash, doc) more)
-      other -> None
-  same-modules :: List String -> List String -> Bool
-  same-modules actual expected = case (actual, expected) of
-    (Nil, Nil) -> True
-    (Cons a rest, Cons b more) -> string-compare a b == 0 && same-modules rest more
-    other -> False
-  admits :: List (String, String, String) -> List String -> Bool
-  admits rows expected = case documents rows of
-    None -> False
-    Some docs -> case load-checked-body-interface-set-from-documents docs of
-      Err error -> False
-      Ok checked -> same-modules (map (\i -> (i :: LoadedInterface).name) checked.set-members) expected
-  main :: Int
-  main = if admits [{stale}] ["Independent", "Root"] && admits [{ordered}] ["Root", "Child", "Independent"] then 0 else 1
+    let main = format!(r#"import cinch/interface (iface-parse)
+import cinch/load (LoadedInterface, InterfaceSet, load-checked-body-interface-set-from-documents)
+import cinch/document (Json)
+documents: List (String, String, String) -> Option (List (String, String, Json))
+documents rows = case rows of
+  Nil -> Some Nil
+  Cons (name, hash, source) rest -> case (iface-parse (string-to-bytes source), documents rest) of
+    (Some doc, Some more) -> Some (Cons (name, hash, doc) more)
+    other -> None
+same-modules: List String -> List String -> Bool
+same-modules actual expected = case (actual, expected) of
+  (Nil, Nil) -> True
+  (Cons a rest, Cons b more) -> string-compare a b == 0 && same-modules rest more
+  other -> False
+admits: List (String, String, String) -> List String -> Bool
+admits rows expected = case documents rows of
+  None -> False
+  Some docs -> case load-checked-body-interface-set-from-documents docs of
+    Err error -> False
+    Ok checked -> same-modules (map (\i -> (i: LoadedInterface).name) checked.set-members) expected
+main: Int
+main = if admits [{stale}] ["Independent", "Root"] && admits [{ordered}] ["Root", "Child", "Independent"] then 0 else 1
 "#);
     let dir = common::project("stale_body_closure", &[
         ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),

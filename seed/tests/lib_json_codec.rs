@@ -350,80 +350,79 @@ fn json_binary_partial_updates_aliases_and_policies_are_bounded() {
 #[test]
 fn json_word_kernels_match_every_lane_byte() {
     run(r#"-- | Independent JSON unsigned decimal SWAR and binary line-break SIMD validation.
-module Main where
-  import Text.Json.Codec
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Result
-  import Data.String
+import text/json/codec
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/result
+import data/string
 
-  -- | Model eight ASCII decimal digits independently with scalar arithmetic.
-  scalar-decimal :: Bytes -> Nat -> Nat -> Nat -> Nat
-  scalar-decimal input at end total = if at < end && at < bytes-len input then
-    let byte = bytes-get input at in
-    if byte >= 48 && byte <= 57 then scalar-decimal input (at + 1) end (total * 10 + (byte - 48)) else 100000000
-    else total
+-- | Model eight ASCII decimal digits independently with scalar arithmetic.
+scalar-decimal: Bytes -> Nat -> Nat -> Nat -> Nat
+scalar-decimal input at end total = if at < end && at < bytes-len input then
+  let byte = bytes-get input at in
+  if byte >= 48 && byte <= 57 then scalar-decimal input (at + 1) end (total * 10 + (byte - 48)) else 100000000
+  else total
 
-  -- | Check one mutated byte in the second 8-byte SWAR block of a 17-digit unsigned JSON number.
-  decimal-case :: Bytes -> Bool
-  decimal-case input =
-    let expected = scalar-decimal input 8 16 0 in
-    case json-unmarshal json-uint64-type input of
-      Ok got -> expected < 100000000 && eq-u64 got (wrapping-i64-to-u64 (nat-to-i64 (12345678000000000 + expected * 10 + 1)))
-      Err err -> expected == 100000000
+-- | Check one mutated byte in the second 8-byte SWAR block of a 17-digit unsigned JSON number.
+decimal-case: Bytes -> Bool
+decimal-case input =
+  let expected = scalar-decimal input 8 16 0 in
+  case json-unmarshal json-uint64-type input of
+    Ok got -> expected < 100000000 && eq-u64 got (wrapping-i64-to-u64 (nat-to-i64 (12345678000000000 + expected * 10 + 1)))
+    Err err -> expected == 100000000
 
-  -- | Test every byte value 0..255 in one lane of the second 8-byte SWAR block.
-  decimal-inner :: Bytes -> Nat -> Nat -> Bool
-  decimal-inner input lane byte = if lane < 8 && 17 <= bytes-len input then
-    if byte < 256 then
-      let written = bytes-set input (8 + lane) byte in
-      if decimal-case input then decimal-inner input lane (byte + 1) else False
-    else let restored = bytes-set input (8 + lane) (49 + lane) in True
-    else False
+-- | Test every byte value 0..255 in one lane of the second 8-byte SWAR block.
+decimal-inner: Bytes -> Nat -> Nat -> Bool
+decimal-inner input lane byte = if lane < 8 && 17 <= bytes-len input then
+  if byte < 256 then
+    let written = bytes-set input (8 + lane) byte in
+    if decimal-case input then decimal-inner input lane (byte + 1) else False
+  else let restored = bytes-set input (8 + lane) (49 + lane) in True
+  else False
 
-  -- | Sweep all 8 lanes of the second SWAR decimal block.
-  decimal-outer :: Bytes -> Nat -> Bool
-  decimal-outer input lane = if lane < 8 then
-    if decimal-inner input lane 0 then decimal-outer input (lane + 1) else False
-    else True
+-- | Sweep all 8 lanes of the second SWAR decimal block.
+decimal-outer: Bytes -> Nat -> Bool
+decimal-outer input lane = if lane < 8 then
+  if decimal-inner input lane 0 then decimal-outer input (lane + 1) else False
+  else True
 
-  -- | Strict JSON read options that forbid CR/LF inside Base64 binary strings.
-  strict-binary-options :: JsonReadOptions
-  strict-binary-options = json-read-options False False (json-policies [json-loose-base64-padding False])
+-- | Strict JSON read options that forbid CR/LF inside Base64 binary strings.
+strict-binary-options: JsonReadOptions
+strict-binary-options = json-read-options False False (json-policies [json-loose-base64-padding False])
 
-  -- | Build a JSON string of 20 Base64 'A' bytes with an optional escaped CR/LF at position pos.
-  base64-json :: Nat -> String -> Bytes
-  base64-json pos inserted =
-    let prefix = string-repeat pos "A" in
-    let suffix = string-repeat (saturating-sub 20 pos) "A" in
-    string-to-bytes (string-concat-all ["\"", prefix, inserted, suffix, "\""])
+-- | Build a JSON string of 20 Base64 'A' bytes with an optional escaped CR/LF at position pos.
+base64-json: Nat -> String -> Bytes
+base64-json pos inserted =
+  let prefix = string-repeat pos "A" in
+  let suffix = string-repeat (saturating-sub 20 pos) "A" in
+  string-to-bytes (string-concat-all ["\"", prefix, inserted, suffix, "\""])
 
-  -- | Verify strict rejection and loose acceptance of CR and LF at every 16-byte SIMD and tail lane.
-  linebreak-lanes :: Nat -> Bool
-  linebreak-lanes pos = if pos <= 20 then
-    let with-cr = base64-json pos "\\r" in
-    let with-lf = base64-json pos "\\n" in
-    let strict-cr = case json-unmarshal-with json-bytes-type strict-binary-options with-cr of Err err -> True; Ok out -> False in
-    let strict-lf = case json-unmarshal-with json-bytes-type strict-binary-options with-lf of Err err -> True; Ok out -> False in
-    let loose-cr = case json-unmarshal json-bytes-type with-cr of Ok out -> bytes-len out == 15; Err err -> False in
-    let loose-lf = case json-unmarshal json-bytes-type with-lf of Ok out -> bytes-len out == 15; Err err -> False in
-    strict-cr && strict-lf && loose-cr && loose-lf && linebreak-lanes (pos + 1)
-    else True
+-- | Verify strict rejection and loose acceptance of CR and LF at every 16-byte SIMD and tail lane.
+linebreak-lanes: Nat -> Bool
+linebreak-lanes pos = if pos <= 20 then
+  let with-cr = base64-json pos "\\r" in
+  let with-lf = base64-json pos "\\n" in
+  let strict-cr = case json-unmarshal-with json-bytes-type strict-binary-options with-cr of Err err -> True; Ok out -> False in
+  let strict-lf = case json-unmarshal-with json-bytes-type strict-binary-options with-lf of Err err -> True; Ok out -> False in
+  let loose-cr = case json-unmarshal json-bytes-type with-cr of Ok out -> bytes-len out == 15; Err err -> False in
+  let loose-lf = case json-unmarshal json-bytes-type with-lf of Ok out -> bytes-len out == 15; Err err -> False in
+  strict-cr && strict-lf && loose-cr && loose-lf && linebreak-lanes (pos + 1)
+  else True
 
-  -- | Verify a clean 20-byte Base64 string passes strict mode and exercises the 16-byte SIMD block.
-  clean-binary :: Bool
-  clean-binary = case json-unmarshal-with json-bytes-type strict-binary-options (base64-json 20 "") of
-    Ok out -> bytes-len out == 15
-    Err err -> False
+-- | Verify a clean 20-byte Base64 string passes strict mode and exercises the 16-byte SIMD block.
+clean-binary: Bool
+clean-binary = case json-unmarshal-with json-bytes-type strict-binary-options (base64-json 20 "") of
+  Ok out -> bytes-len out == 15
+  Err err -> False
 
-  -- | Return zero only when every decimal SWAR lane byte and every binary line-break lane agrees.
-  main :: Int
-  main =
-    let digits = string-to-bytes "12345678123456781" in
-    if decimal-outer digits 0 && clean-binary && linebreak-lanes 0 then 0 else 1
+-- | Return zero only when every decimal SWAR lane byte and every binary line-break lane agrees.
+main: Int
+main =
+  let digits = string-to-bytes "12345678123456781" in
+  if decimal-outer digits 0 && clean-binary && linebreak-lanes 0 then 0 else 1
 "#);
 }
 
@@ -486,7 +485,7 @@ fn json_codec_declarations_have_canonical_documentation() {
 /// Compile the actual public JSON record, map-key and binary32 paths for little- and big-endian foreign objects.
 #[test]
 fn rust_json_field_kernel_compiles_for_wasm_arm_and_big_endian_targets() {
-    let consumer = "-- | Reachable public JSON record, map-key and binary32 paths for foreign targets.\nmodule Main where\n  import Text.Json.Codec\n  import Text.Json.Value\n  import Data.Bool\n  import Data.Bytes\n  import Data.List\n  import Data.Machine\n  import Data.Nat\n  import Data.Result\n  import Data.String\n\n  -- | Record descriptor reaching 16-byte SIMD case-folding field matching and binary32 decoding.\n  record-codec :: JsonType F32\n  record-codec = json-record-type \"Probe\" (\\unit -> f64-to-f32 (i64-to-f64 0)) (\\v -> False) [json-field \"LongFieldNameValue\" json-float32-type (\\v -> v) (\\next prev -> next)]\n\n  -- | Byte-backed map key reaching 16-byte SIMD UTF-8 validation during map encoding.\n  raw-key :: JsonKey Bytes\n  raw-key = json-byte-key \"Bytes\" bytes-compare (\\opts k -> Ok k) (\\opts m -> Ok (string-to-bytes (json-member-name m)))\n\n  -- | Map descriptor reaching UTF-8 byte-key normalization and binary32 serialization.\n  map-codec :: JsonType (JsonMap Bytes F32)\n  map-codec = json-map-type raw-key json-float32-type\n\n  -- | Exercise public 16-byte SIMD matching, key scanning and binary32 bitcasts across targets.\n  main :: Int\n  main =\n    let raw = bytes-new 32 in\n    let rec = json-unmarshal record-codec raw in\n    let mapped = json-marshal map-codec (json-map-set raw (f64-to-f32 (i64-to-f64 1)) (json-map-empty raw-key)) in\n    case (rec, mapped) of\n      (Ok v, Ok out) -> if bytes-len out > 0 && is-finite-f32 v then 0 else 1\n      other -> 0\n";
+    let consumer = "-- | Reachable public JSON record, map-key and binary32 paths for foreign targets.\nimport text/json/codec\nimport text/json/value\nimport data/bool\nimport data/bytes\nimport data/list\nimport data/machine\nimport data/nat\nimport data/result\nimport data/string\n\n-- | Record descriptor reaching 16-byte SIMD case-folding field matching and binary32 decoding.\nrecord-codec: JsonType F32\nrecord-codec = json-record-type \"Probe\" (\\unit -> f64-to-f32 (i64-to-f64 0)) (\\v -> False) [json-field \"LongFieldNameValue\" json-float32-type (\\v -> v) (\\next prev -> next)]\n\n-- | Byte-backed map key reaching 16-byte SIMD UTF-8 validation during map encoding.\nraw-key: JsonKey Bytes\nraw-key = json-byte-key \"Bytes\" bytes-compare (\\opts k -> Ok k) (\\opts m -> Ok (string-to-bytes (json-member-name m)))\n\n-- | Map descriptor reaching UTF-8 byte-key normalization and binary32 serialization.\nmap-codec: JsonType (JsonMap Bytes F32)\nmap-codec = json-map-type raw-key json-float32-type\n\n-- | Exercise public 16-byte SIMD matching, key scanning and binary32 bitcasts across targets.\nmain: Int\nmain =\n  let raw = bytes-new 32 in\n  let rec = json-unmarshal record-codec raw in\n  let mapped = json-marshal map-codec (json-map-set raw (f64-to-f32 (i64-to-f64 1)) (json-map-empty raw-key)) in\n  case (rec, mapped) of\n    (Ok v, Ok out) -> if bytes-len out > 0 && is-finite-f32 v then 0 else 1\n    other -> 0\n";
     let directory = QualificationDirectory::new();
     if keep_qualification_projects() {
         std::fs::write(directory.path().join("Main.cinch"), consumer).unwrap();

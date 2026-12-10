@@ -46,13 +46,13 @@ fn assert_exhausted(out: &Output, line: &str) {
 
 /// Non-tail recursion: each call keeps its frame while `1 + _` waits.
 const DEEP: &str = r#"
-  deep :: Int -> Int
+  deep: Int -> Int
   deep n = if n == 0 then 0 else 1 + deep (n - 1)
 "#;
 
 fn deep_main(depth: &str) -> String {
     format!(
-        "module Main where\n{DEEP}\n  main :: Int\n  main = if deep {depth} == {depth} then 0 else 1\n"
+        "{DEEP}\n  main: Int\n  main = if deep {depth} == {depth} then 0 else 1\n"
     )
 }
 
@@ -92,15 +92,16 @@ fn deep_recursion_inside_a_task_exits_exhausted_stack() {
     // the budget is one thread.
     let src = format!(
         r#"
-module Main where
 {DEEP}
-  work :: forall r. using (io :: Io r) => Unit ->{{Async r, Cancel r, Diverge}} Result LoadError Int
-  work u = withScope $ \s -> do
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result LoadError Int
+  work = withScope $ \s -> do
     h <- spawn s (\() -> Ok (deep 1000000000000))
     joinAllOrCancel s h
 
-  main :: Unit ->{{Async r, Cancel r, Diverge}} Int
-  main u = with (io = newIO ()) in case work () of
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
     Ok n -> 0
     Err e -> 2
 "#
@@ -116,14 +117,13 @@ module Main where
 #[test]
 fn unbounded_allocation_exits_exhausted_heap() {
     let src = r#"
-module Main where
-  import Data.List
+import data/list
 
-  grow :: Int -> List Int -> Int
-  grow n acc = grow (n + 1) (Cons n acc)
+grow: Int -> List Int -> Int
+grow n acc = grow (n + 1) (Cons n acc)
 
-  main :: Unit -> Int
-  main u = grow 0 Nil
+main: Unit -> Int
+main u = grow 0 Nil
 "#;
     let (dir, exe) = built("exh_heap", src);
     let out = run_with(&exe, &[("CINCH_HEAP_LIMIT", "32M")]);

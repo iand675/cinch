@@ -61,57 +61,57 @@ fn expect_err(name: &str, src: &str, needles: &[&str]) {
 #[test]
 fn static_mut_scalar_struct_and_fixed_array_with_align() {
     let src = r#"
-module Main where
-  #[repr(value)]
-  record Slab where
-    head :: U64
-    count :: U64
+#[repr(value)]
+data Slab = {
+  head: U64,
+  count: U64,
 
-  #[static_mut]
-  static counter :: U64
+}
+#[static_mut]
+static counter: U64
 
-  #[static_mut]
-  #[align(64)]
-  static slab :: Slab
+#[static_mut]
+#[align(64)]
+static slab: Slab
 
-  #[static_mut(align(32))]
-  static ring :: FixedArray 4 U64
+#[static_mut(align(32))]
+static ring: FixedArray 4 U64
 
-  prim loadU64 :: forall a. RawPtr a -> Isize ->{Global} U64 where
-    unsafe llvm {
-      %p = getelementptr i8, ptr %0, i64 %1
-      %v = load i64, ptr %p, align 8
-      ret i64 %v
-    }
+prim loadU64: forall a. RawPtr a -> Isize -> [Global] U64
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    %v = load i64, ptr %p, align 8
+    ret i64 %v
+  }
 
-  prim storeU64 :: forall a. RawPtr a -> Isize -> U64 ->{Global} Unit where
-    unsafe llvm {
-      %p = getelementptr i8, ptr %0, i64 %1
-      store i64 %2, ptr %p, align 8
-      ret void
-    }
+prim storeU64: forall a. RawPtr a -> Isize -> U64 -> [Global] Unit
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    store i64 %2, ptr %p, align 8
+    ret void
+  }
 
-  prim atomicAddU64 :: RawPtr U64 -> U64 ->{Global} U64 where
-    unsafe llvm {
-      %old = atomicrmw add ptr %0, i64 %1 seq_cst
-      ret i64 %old
-    }
+prim atomicAddU64: RawPtr U64 -> U64 -> [Global] U64
+  unsafe llvm {
+    %old = atomicrmw add ptr %0, i64 %1 seq_cst
+    ret i64 %old
+  }
 
-  #[no-alloc]
-  bumpAll :: Unit ->{Global} U64
-  bumpAll _ =
-    let c0 = atomicAddU64 (counter ()) 10 in
-    let c1 = atomicAddU64 (counter ()) 5 in
-    let s0 = loadU64 (slab ()) 0 in
-    let _ = storeU64 (slab ()) 0 (wrapping-add-u64 (wrapping-add-u64 c0 c1) (wrapping-add-u64 s0 7)) in
-    let _ = storeU64 (slab ()) 8 20 in
-    let _ = storeU64 (ring ()) 24 3 in
-    wrapping-add-u64
-      (wrapping-add-u64 (loadU64 (slab ()) 0) (loadU64 (slab ()) 8))
-      (wrapping-add-u64 (loadU64 (ring ()) 24) (loadU64 (counter ()) 0))
+#[no-alloc]
+bumpAll: [Global] U64
+bumpAll =
+  let c0 = atomicAddU64 (counter ()) 10 in
+  let c1 = atomicAddU64 (counter ()) 5 in
+  let s0 = loadU64 (slab ()) 0 in
+  let _ = storeU64 (slab ()) 0 (wrapping-add-u64 (wrapping-add-u64 c0 c1) (wrapping-add-u64 s0 7)) in
+  let _ = storeU64 (slab ()) 8 20 in
+  let _ = storeU64 (ring ()) 24 3 in
+  wrapping-add-u64
+    (wrapping-add-u64 (loadU64 (slab ()) 0) (loadU64 (slab ()) 8))
+    (wrapping-add-u64 (loadU64 (ring ()) 24) (loadU64 (counter ()) 0))
 
-  main :: Unit ->{Global} Int
-  main _ = if bumpAll () == 55 then 55 else 1
+main: [Global] Int
+main = if bumpAll () == 55 then 55 else 1
 "#;
 
     let ir = emit_ir(src).expect("emit native IR");
@@ -162,42 +162,42 @@ module Main where
 #[test]
 fn thread_local_native_ir_wasm32_ir_and_runtime() {
     let src = r#"
-module Main where
-  #[repr(value)]
-  record TlsState where
-    cursor :: U64
-    limit :: U64
+#[repr(value)]
+data TlsState = {
+  cursor: U64,
+  limit: U64,
 
-  #[thread_local]
-  static tlsCounter :: U64
+}
+#[thread_local]
+static tlsCounter: U64
 
-  #[thread_local(align(64))]
-  static tlsState :: TlsState
+#[thread_local(align(64))]
+static tlsState: TlsState
 
-  prim tlsLoadU64 :: forall a. RawPtr a -> Isize ->{ThreadAffine} U64 where
-    unsafe llvm {
-      %p = getelementptr i8, ptr %0, i64 %1
-      %v = load i64, ptr %p, align 8
-      ret i64 %v
-    }
+prim tlsLoadU64: forall a. RawPtr a -> Isize -> [ThreadAffine] U64
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    %v = load i64, ptr %p, align 8
+    ret i64 %v
+  }
 
-  prim tlsStoreU64 :: forall a. RawPtr a -> Isize -> U64 ->{ThreadAffine} Unit where
-    unsafe llvm {
-      %p = getelementptr i8, ptr %0, i64 %1
-      store i64 %2, ptr %p, align 8
-      ret void
-    }
+prim tlsStoreU64: forall a. RawPtr a -> Isize -> U64 -> [ThreadAffine] Unit
+  unsafe llvm {
+    %p = getelementptr i8, ptr %0, i64 %1
+    store i64 %2, ptr %p, align 8
+    ret void
+  }
 
-  #[no-alloc]
-  stepTls :: Unit ->{ThreadAffine} U64
-  stepTls _ =
-    let a = tlsLoadU64 (tlsCounter ()) 0 in
-    let _ = tlsStoreU64 (tlsCounter ()) 0 (wrapping-add-u64 a 11) in
-    let _ = tlsStoreU64 (tlsState ()) 8 31 in
-    wrapping-add-u64 (tlsLoadU64 (tlsCounter ()) 0) (tlsLoadU64 (tlsState ()) 8)
+#[no-alloc]
+stepTls: [ThreadAffine] U64
+stepTls =
+  let a = tlsLoadU64 (tlsCounter ()) 0 in
+  let _ = tlsStoreU64 (tlsCounter ()) 0 (wrapping-add-u64 a 11) in
+  let _ = tlsStoreU64 (tlsState ()) 8 31 in
+  wrapping-add-u64 (tlsLoadU64 (tlsCounter ()) 0) (tlsLoadU64 (tlsState ()) 8)
 
-  main :: Unit ->{ThreadAffine} Int
-  main _ = if stepTls () == 42 then 42 else 1
+main: [ThreadAffine] Int
+main = if stepTls () == 42 then 42 else 1
 "#;
 
     let native_ir = emit_ir(src).expect("emit native TLS IR");
@@ -235,12 +235,11 @@ fn static_effect_and_no_raw_ptr_enforcement() {
     expect_err(
         "pure_calls_static_mut",
         r#"
-module Main where
-  #[static_mut]
-  static g :: U64
+#[static_mut]
+static g: U64
 
-  bad :: Unit -> RawPtr U64
-  bad () = g ()
+bad: Unit -> RawPtr U64
+bad () = g ()
 "#,
         &["Global", "effect"],
     );
@@ -249,12 +248,11 @@ module Main where
     expect_err(
         "pure_calls_thread_local",
         r#"
-module Main where
-  #[thread_local]
-  static t :: U64
+#[thread_local]
+static t: U64
 
-  bad :: Unit -> RawPtr U64
-  bad () = t ()
+bad: Unit -> RawPtr U64
+bad () = t ()
 "#,
         &["ThreadAffine", "effect"],
     );
@@ -263,14 +261,13 @@ module Main where
     expect_err(
         "par_both_forbids_thread_local",
         r#"
-module Main where
-  #[thread_local]
-  static t :: U64
+#[thread_local]
+static t: U64
 
-  bad :: Unit ->{ThreadAffine} Int
-  bad () =
-    let pair = parBoth (\() -> let _ = t () in 1) (\() -> 2) in
-    case pair of (a, b) -> a + b
+bad: [ThreadAffine] Int
+bad =
+  let pair = parBoth (\() -> let _ = t () in 1) (\() -> 2) in
+  case pair of (a, b) -> a + b
 "#,
         &["ThreadAffine", "parallel", "effect"],
     );
@@ -279,15 +276,14 @@ module Main where
     expect_err(
         "no_raw_ptr_rejects_static_mut",
         r#"
-module Main where
-  #[static_mut]
-  static g :: U64
+#[static_mut]
+static g: U64
 
-  #[no-raw-ptr]
-  bad :: Unit ->{Global} Int
-  bad () =
-    let _ = g () in
-    0
+#[no-raw-ptr]
+bad: [Global] Int
+bad =
+  let _ = g () in
+  0
 "#,
         &["no-raw-ptr", "RawPtr", "pointer"],
     );
@@ -296,15 +292,14 @@ module Main where
     expect_err(
         "no_raw_ptr_rejects_thread_local",
         r#"
-module Main where
-  #[thread_local]
-  static t :: U64
+#[thread_local]
+static t: U64
 
-  #[no-raw-ptr]
-  bad :: Unit ->{ThreadAffine} Int
-  bad () =
-    let _ = t () in
-    0
+#[no-raw-ptr]
+bad: [ThreadAffine] Int
+bad =
+  let _ = t () in
+  0
 "#,
         &["no-raw-ptr", "RawPtr", "pointer"],
     );
@@ -320,7 +315,7 @@ fn static_validation_rejects_non_pod_and_bad_attributes() {
         ("box", "Box U64"),
     ] {
         let src = format!(
-            "module Main where\n  #[static_mut]\n  static bad :: {ty}\n  main :: Int\n  main = 0\n"
+            "#[static_mut]\nstatic bad: {ty}\nmain: Int\nmain = 0\n"
         );
         expect_err(label, &src, &["POD", "non-refcounted"]);
     }
@@ -328,33 +323,33 @@ fn static_validation_rejects_non_pod_and_bad_attributes() {
     // Missing storage-class attribute.
     expect_err(
         "bare_static_missing_attr",
-        "module Main where\n  static x :: U64\n  main :: Int\n  main = 0\n",
+        "static x: U64\nmain: Int\nmain = 0\n",
         &["static_mut", "thread_local"],
     );
 
     // Conflicting #[static_mut] and #[thread_local].
     expect_err(
         "conflicting_static_attrs",
-        "module Main where\n  #[static_mut]\n  #[thread_local]\n  static x :: U64\n  main :: Int\n  main = 0\n",
+        "#[static_mut]\n#[thread_local]\nstatic x: U64\nmain: Int\nmain = 0\n",
         &["conflict", "static_mut", "thread_local"],
     );
 
     // Non-power-of-two alignment: 3 and 0.
     expect_err(
         "align_non_pow2",
-        "module Main where\n  #[static_mut]\n  #[align(3)]\n  static x :: U64\n  main :: Int\n  main = 0\n",
+        "#[static_mut]\n#[align(3)]\nstatic x: U64\nmain: Int\nmain = 0\n",
         &["power of two", "alignment"],
     );
     expect_err(
         "align_zero",
-        "module Main where\n  #[thread_local(align(0))]\n  static x :: U64\n  main :: Int\n  main = 0\n",
+        "#[thread_local(align(0))]\nstatic x: U64\nmain: Int\nmain = 0\n",
         &["power of two", "alignment"],
     );
 
     // Misplaced #[static_mut] on a function.
     expect_err(
         "misplaced_static_mut",
-        "module Main where\n  #[static_mut]\n  f :: Int\n  f = 1\n",
+        "#[static_mut]\nf: Int\nf = 1\n",
         &["static", "static_mut"],
     );
 }
@@ -362,49 +357,47 @@ fn static_validation_rejects_non_pod_and_bad_attributes() {
 #[test]
 fn static_cross_module_export_and_import() {
     let rt_src = r#"
-module Rt where
-  export shared_slot, tls_slot
+export shared_slot, tls_slot
 
-  #[static_mut]
-  #[align(64)]
-  static shared_slot :: U64
+#[static_mut]
+#[align(64)]
+static shared_slot: U64
 
-  #[thread_local]
-  static tls_slot :: U64
+#[thread_local]
+static tls_slot: U64
 "#;
     let main_src = r#"
-module Main where
-  import Rt (shared_slot, tls_slot)
+import Rt (shared_slot, tls_slot)
 
-  prim loadG :: RawPtr U64 ->{Global} U64 where
-    unsafe llvm {
-      %v = load i64, ptr %0, align 8
-      ret i64 %v
-    }
+prim loadG: RawPtr U64 -> [Global] U64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
 
-  prim storeG :: RawPtr U64 -> U64 ->{Global} Unit where
-    unsafe llvm {
-      store i64 %1, ptr %0, align 8
-      ret void
-    }
+prim storeG: RawPtr U64 -> U64 -> [Global] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
 
-  prim loadT :: RawPtr U64 ->{ThreadAffine} U64 where
-    unsafe llvm {
-      %v = load i64, ptr %0, align 8
-      ret i64 %v
-    }
+prim loadT: RawPtr U64 -> [ThreadAffine] U64
+  unsafe llvm {
+    %v = load i64, ptr %0, align 8
+    ret i64 %v
+  }
 
-  prim storeT :: RawPtr U64 -> U64 ->{ThreadAffine} Unit where
-    unsafe llvm {
-      store i64 %1, ptr %0, align 8
-      ret void
-    }
+prim storeT: RawPtr U64 -> U64 -> [ThreadAffine] Unit
+  unsafe llvm {
+    store i64 %1, ptr %0, align 8
+    ret void
+  }
 
-  main :: Unit ->{Global, ThreadAffine} Int
-  main _ =
-    let _ = storeG (shared_slot ()) 19 in
-    let _ = storeT (tls_slot ()) 23 in
-    if wrapping-add-u64 (loadG (shared_slot ())) (loadT (tls_slot ())) == 42 then 42 else 1
+main: [Global, ThreadAffine] Int
+main =
+  let _ = storeG (shared_slot ()) 19 in
+  let _ = storeT (tls_slot ()) 23 in
+  if wrapping-add-u64 (loadG (shared_slot ())) (loadT (tls_slot ())) == 42 then 42 else 1
 "#;
 
     let dir = std::env::temp_dir().join(format!("cinch-static-cross-{}", std::process::id()));

@@ -42,34 +42,32 @@ fn report(output: &Output) -> Value {
 fn count(report: &Value, key: &str) -> u64 { report[key].as_u64().unwrap_or_else(|| panic!("missing {key} counter: {report}")) }
 
 const DROP_PLUGIN: &str = r#"
-module TypedPlugins where
-  import Data.Bool
-  import Data.List
-  import Data.Machine
-  import Effect.Test.Mutate
-  export drop-right
-  #[mutator]
-  drop-right :: MutateCtx -> CoreExpr -> List Mutant
-  drop-right _ expression = case (expression, core-value wrapping-add-u8) of
-    (CCall _ (CGlobal _ actual) [a, _], CGlobal _ expected) ->
-      if symbol-equal actual expected then [mutant "drop checked u8 increment" a] else []
-    _ -> []
+import data/bool
+import data/list
+import data/machine
+import effect/test/mutate
+export drop-right
+#[mutator]
+drop-right: MutateCtx -> CoreExpr -> List Mutant
+drop-right _ expression = case (expression, core-value wrapping-add-u8) of
+  (CCall _ (CGlobal _ actual) [a, _], CGlobal _ expected) ->
+    if symbol-equal actual expected then [mutant "drop checked u8 increment" a] else []
+  _ -> []
 "#;
 
 #[test]
 fn typed_plugin_uses_resolved_operator_and_native_proof_observes_mutation() {
     let source = format!("{DROP_PLUGIN}\n{}", r#"
-module TypedTarget where
-  import Data.Bool
-  import Data.Machine
-  import TypedPlugins as Native
-  #[check_mutations(mutators = [Native.drop-right])]
-  bump :: U8 -> U8
-  bump x = wrapping-add-u8 x 1
-  proof bump-changes :: (x :: U8) -> Eq (ne-u8 (bump x) x) True
-  proof bump-changes x = by bv_decide
-  main :: Unit -> Int
-  main _ = 0
+import data/bool
+import data/machine
+import TypedPlugins as Native
+#[check_mutations(mutators = [Native/drop-right])]
+bump: U8 -> U8
+bump x = wrapping-add-u8 x 1
+proof bump-changes: (x: U8) -> Eq (ne-u8 (bump x) x) True
+bump-changes x = by bv_decide
+main: Unit -> Int
+main _ = 0
 "#);
     let fixture = Fixture::new("typed-native-proof", &source);
     fixture.check().expect("real native plugin candidate must be killed by the stated proof");
@@ -84,19 +82,19 @@ module TypedTarget where
 #[test]
 fn unrelated_same_spelling_operator_does_not_match_defining_identity() {
     let source = format!("{DROP_PLUGIN}\n{}", r#"
-module OtherOps where
-  import Data.Machine
+module OtherOps
+  import data/machine
   export wrapping-add-u8
-  wrapping-add-u8 :: U8 -> U8 -> U8
+  wrapping-add-u8: U8 -> U8 -> U8
   wrapping-add-u8 a _ = a
-module IdentityTarget where
-  import Data.Machine
+module IdentityTarget
+  import data/machine
   import OtherOps as Shadow
   import TypedPlugins as Native
-  #[check_mutations(mutators = [Native.drop-right])]
-  keep :: U8 -> U8 -> U8
-  keep a b = Shadow.wrapping-add-u8 a b
-  main :: Unit -> Int
+  #[check_mutations(mutators = [Native/drop-right])]
+  keep: U8 -> U8 -> U8
+  keep a b = Shadow/wrapping-add-u8 a b
+  main: Unit -> Int
   main _ = 0
 "#);
     let fixture = Fixture::new("typed-defining-identity", &source);
@@ -109,32 +107,32 @@ module IdentityTarget where
 #[test]
 fn aliased_plugin_identifier_does_not_select_same_named_foreign_plugin() {
     let fixture = Fixture::new("typed-plugin-alias", r#"
-module First where
-  import Data.List
-  import Effect.Test.Mutate
+module First
+  import data/list
+  import effect/test/mutate
   export choose
   #[mutator]
-  choose :: MutateCtx -> CoreExpr -> List Mutant
+  choose: MutateCtx -> CoreExpr -> List Mutant
   choose _ expression = case expression of
     CIf _ _ yes _ -> [mutant "first defining plugin" yes]
     _ -> []
-module Second where
-  import Data.List
-  import Effect.Test.Mutate
+module Second
+  import data/list
+  import effect/test/mutate
   export choose
   #[mutator]
-  choose :: MutateCtx -> CoreExpr -> List Mutant
+  choose: MutateCtx -> CoreExpr -> List Mutant
   choose _ expression = case expression of
     CIf _ _ _ no -> [mutant "second defining plugin" no]
     _ -> []
-module AliasTarget where
-  import Data.Bool
+module AliasTarget
+  import data/bool
   import First as Chosen
   import Second as Unchosen
-  #[check_mutations(mutators = [Chosen.choose])]
-  subject :: Bool -> Int
+  #[check_mutations(mutators = [Chosen/choose])]
+  subject: Bool -> Int
   subject condition = if condition then 1 else 0
-  main :: Unit -> Int
+  main: Unit -> Int
   main _ = 0
 "#);
     let error = fixture.check().expect_err("the selected plugin produces a real surviving mutant");
@@ -146,57 +144,55 @@ module AliasTarget where
 }
 
 const CARRIER_DECLARATIONS: &str = r#"
-module CarrierLaws where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Bool
-  import Data.Finite
-  import Data.List
-  import Effect.Test.Mutate
-  import Effect.Test.Mutate as Laws
-  export Choice, Low, High, Other, Left, Right, certified, uncertified, law-sensitive-swap
-  data Choice where
-    Low :: Choice
-    High :: Choice
-  data Other where
-    Left :: Other
-    Right :: Other
-  implicit instance Finite_Choice :: Finite Choice where
-    enumerate _ = [Low, High]
-  implicit instance Finite_Other :: Finite Other where
-    enumerate _ = [Left, Right]
-  implicit instance Semigroup_Choice :: Semigroup Choice where
-    (<>) a b = case a of Low -> b; High -> High
-  implicit instance Commutative_Choice :: Commutative Choice where
-    comm-witness _ = ()
-  implicit instance Idempotent_Choice :: Idempotent Choice where
-    idempotent-witness _ = ()
-  implicit instance Semigroup_Other :: Semigroup Other where
-    (<>) a _ = a
-  #[mutator]
-  law-sensitive-swap :: MutateCtx -> CoreExpr -> List Mutant
-  law-sensitive-swap ctx expression = case expression of
-    CCall ty fn [a, b] ->
-      if ctx-has-law ctx Laws.commutative-law expression then []
-      else [mutant "no universal law for this carrier and operator" (CCall ty fn [b, a])]
-    _ -> []
-  certified :: Choice -> Choice -> Choice
-  certified a b = a <> b
-  uncertified :: Other -> Other -> Other
-  uncertified a b = a <> b
+import algebra/semigroup
+import algebra/commutative
+import data/bool
+import data/finite
+import data/list
+import effect/test/mutate
+import effect/test/mutate as Laws
+export Choice, Low, High, Other, Left, Right, certified, uncertified, law-sensitive-swap
+data Choice
+  | Low: Choice
+  | High: Choice
+data Other
+  | Left: Other
+  | Right: Other
+instance Finite_Choice: Finite Choice
+  enumerate _ = [Low, High]
+instance Finite_Other: Finite Other
+  enumerate _ = [Left, Right]
+instance Semigroup_Choice: Semigroup Choice
+  (<>) a b = case a of Low -> b; High -> High
+instance Commutative_Choice: Commutative Choice
+  comm-witness _ = ()
+instance Idempotent_Choice: Idempotent Choice
+  idempotent-witness _ = ()
+instance Semigroup_Other: Semigroup Other
+  (<>) a _ = a
+#[mutator]
+law-sensitive-swap: MutateCtx -> CoreExpr -> List Mutant
+law-sensitive-swap ctx expression = case expression of
+  CCall ty fn [a, b] ->
+    if ctx-has-law ctx Laws/commutative-law expression then []
+    else [mutant "no universal law for this carrier and operator" (CCall ty fn [b, a])]
+  _ -> []
+certified: Choice -> Choice -> Choice
+certified a b = a <> b
+uncertified: Other -> Other -> Other
+uncertified a b = a <> b
 "#;
 
 #[test]
 fn exhaustive_carrier_law_filters_only_its_resolved_operator_and_type() {
     let source = format!("{CARRIER_DECLARATIONS}\n{}", r#"
-module LawTarget where
-  import CarrierLaws (Choice, Other, certified, uncertified)
-  import CarrierLaws as Domain
-  #[check_mutations(mutators = [Domain.law-sensitive-swap])]
-  good :: Choice -> Choice -> Choice
-  good a b = certified a b
-  main :: Unit -> Int
-  main _ = 0
+import CarrierLaws (Choice, Other, certified, uncertified)
+import CarrierLaws as Domain
+#[check_mutations(mutators = [Domain/law-sensitive-swap])]
+good: Choice -> Choice -> Choice
+good a b = certified a b
+main: Unit -> Int
+main _ = 0
 "#);
     // Mutate the actual semigroup implementation use, not an unrelated wrapper.
     let fixture = Fixture::new("typed-law-carrier-isolation", &source);
@@ -212,7 +208,7 @@ fn carrier_law_assumption_fixture(tag: &str, witness: &str, declarations: &str) 
     let original = "    (<>) a b = case a of Low -> b; High -> High";
     assert_eq!(CARRIER_DECLARATIONS.matches(original).count(), 1);
     let body = format!("    (<>) a b = case MkLawMark ({witness}) of\n      MkLawMark _ -> case a of Low -> b; High -> High");
-    let source = format!("{}\n  data LawMark where\n    MkLawMark :: Eq Low High -> LawMark\n{declarations}\nmodule LawTarget where\n  main :: Unit -> Int\n  main _ = 0\n", CARRIER_DECLARATIONS.replace(original, &body));
+    let source = format!("{}\n  data LawMark\n    | MkLawMark: Eq Low High -> LawMark\n{declarations}\n  main: Unit -> Int\n  main _ = 0\n", CARRIER_DECLARATIONS.replace(original, &body));
     Fixture::new(tag, &source)
 }
 
@@ -238,7 +234,7 @@ fn named_proof_todo_is_not_finite_carrier_law_evidence() {
 
 #[test]
 fn unrelated_proof_todo_does_not_suppress_finite_carrier_law() {
-    let source = format!("{CARRIER_DECLARATIONS}\n  proof unrelated :: Eq Low High\n  proof unrelated = by todo \"not used by the selected dictionary\"\nmodule LawTarget where\n  main :: Unit -> Int\n  main _ = 0\n");
+    let source = format!("{CARRIER_DECLARATIONS}\n  proof unrelated: Eq Low High\n  unrelated = by todo \"not used by the selected dictionary\"\n  main: Unit -> Int\n  main _ = 0\n");
     let fixture = Fixture::new("typed-law-unrelated-todo", &source);
     let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
     assert!(output.status.success(), "{}", output_text(&output));
@@ -248,25 +244,24 @@ fn unrelated_proof_todo_does_not_suppress_finite_carrier_law() {
 #[test]
 fn bounded_samples_of_an_unbounded_carrier_never_become_equivalence_evidence() {
     let fixture = Fixture::new("typed-law-unbounded", r#"
-module InfiniteCarrier where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Int
-  import Effect.Test.Mutate
-  import Effect.Test.Property
-  data Infinite where
-    Wrap :: Int -> Infinite
-  implicit instance Sample_Infinite :: Sample Infinite where
-    sample = gen-map Wrap (gen-int 100)
-  implicit instance Semigroup_Infinite :: Semigroup Infinite where
-    (<>) _ _ = Wrap 0
-  implicit instance Commutative_Infinite :: Commutative Infinite where
-    comm-witness _ = ()
-  #[check_mutations(mutators = [swap-non-comm])]
-  combine :: Infinite -> Infinite -> Infinite
-  combine a b = a <> b
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import algebra/commutative
+import data/int
+import effect/test/mutate
+import effect/test/property
+data Infinite
+  | Wrap: Int -> Infinite
+instance Sample_Infinite: Sample Infinite
+  sample = gen-map Wrap (gen-int 100)
+instance Semigroup_Infinite: Semigroup Infinite
+  (<>) _ _ = Wrap 0
+instance Commutative_Infinite: Commutative Infinite
+  comm-witness _ = ()
+#[check_mutations(mutators = [swap-non-comm])]
+combine: Infinite -> Infinite -> Infinite
+combine a b = a <> b
+main: Unit -> Int
+main _ = 0
 "#);
     let result = fixture.mutate(&["--fn", "combine"]);
     assert!(!result.status.success(), "{}", output_text(&result));
@@ -278,15 +273,14 @@ module InfiniteCarrier where
 #[test]
 fn checked_finite_associativity_uses_the_actual_carrier() {
     let source = format!("{CARRIER_DECLARATIONS}\n{}", r#"
-module AssociationTarget where
-  import Algebra.Semigroup
-  import CarrierLaws (Choice)
-  import Effect.Test.Mutate
-  #[check_mutations(mutators = [rebracket-non-assoc])]
-  combine :: Choice -> Choice -> Choice -> Choice
-  combine a b c = (a <> b) <> c
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import CarrierLaws (Choice)
+import effect/test/mutate
+#[check_mutations(mutators = [rebracket-non-assoc])]
+combine: Choice -> Choice -> Choice -> Choice
+combine a b c = (a <> b) <> c
+main: Unit -> Int
+main _ = 0
 "#);
     let fixture = Fixture::new("typed-law-association", &source);
     fixture.check().expect("complete finite associativity proof must justify this exact reassociation");
@@ -298,42 +292,42 @@ module AssociationTarget where
 #[test]
 fn domain_perturb_finite_bridge_constructs_checked_nominal_siblings() {
     let fixture = Fixture::new("typed-domain-bridge", r#"
-module ColourDomain where
-  import Data.Bool
-  import Data.Finite
-  import Data.List
-  import Data.Option
-  import Effect.Test.Property
-  import Effect.Test.Mutate
-  import Relation.Eq
+module ColourDomain
+  import data/bool
+  import data/finite
+  import data/list
+  import data/option
+  import effect/test/property
+  import effect/test/mutate
+  import relation/eq
   export Colour, Red, Blue, flip-colour
-  data Colour where
-    Red :: Colour
-    Blue :: Colour
-  implicit instance Eq_Colour :: Eq Colour where
+  data Colour
+    | Red: Colour
+    | Blue: Colour
+  instance Eq_Colour: Eq Colour
     (==) a b = case (a, b) of (Red, Red) -> True; (Blue, Blue) -> True; _ -> False
     (/=) a b = not (a == b)
-  implicit instance Finite_Colour :: Finite Colour where
+  instance Finite_Colour: Finite Colour
     enumerate _ = [Red, Blue]
-  implicit instance MutateValue_Colour :: MutateValue Colour where
+  instance MutateValue_Colour: MutateValue Colour
     perturb = perturb-finite
-  decode :: CoreExpr -> Option Colour
+  decode: CoreExpr -> Option Colour
   decode expression = case (expression, core-value Red, core-value Blue) of
     (CGlobal _ actual, CGlobal _ red, CGlobal _ blue) ->
       if symbol-equal actual red then Some Red else if symbol-equal actual blue then Some Blue else None
     _ -> None
-  encode :: Colour -> CoreExpr
+  encode: Colour -> CoreExpr
   encode colour = case colour of Red -> core-value Red; Blue -> core-value Blue
   #[mutator]
-  flip-colour :: MutateCtx -> CoreExpr -> List Mutant
+  flip-colour: MutateCtx -> CoreExpr -> List Mutant
   flip-colour = mutate-values decode encode
-module ColourTarget where
+module ColourTarget
   import ColourDomain (Colour, Red)
   import ColourDomain as Domain
-  #[check_mutations(mutators = [Domain.flip-colour])]
-  initial :: Unit -> Colour
+  #[check_mutations(mutators = [Domain/flip-colour])]
+  initial: Unit -> Colour
   initial _ = Red
-  main :: Unit -> Int
+  main: Unit -> Int
   main _ = 0
 "#);
     let result = fixture.mutate(&["--fn", "initial"]);
@@ -352,18 +346,17 @@ fn invalid_scope_type_and_opaque_handles_are_reported_not_counted_killed() {
         ("type", "CBool False", "type"),
     ] {
         let source = format!(r#"
-module InvalidCandidate where
-  import Data.Bool
-  import Data.List
-  import Effect.Test.Mutate
-  #[mutator]
-  invalid :: MutateCtx -> CoreExpr -> List Mutant
-  invalid _ expression = [mutant "invalid returned candidate" ({candidate})]
-  #[check_mutations(mutators = [invalid])]
-  subject :: Int -> Int
-  subject x = x
-  main :: Unit -> Int
-  main _ = 0
+import data/bool
+import data/list
+import effect/test/mutate
+#[mutator]
+invalid: MutateCtx -> CoreExpr -> List Mutant
+invalid _ expression = [mutant "invalid returned candidate" ({candidate})]
+#[check_mutations(mutators = [invalid])]
+subject: Int -> Int
+subject x = x
+main: Unit -> Int
+main _ = 0
 "#);
         let fixture = Fixture::new(&format!("typed-invalid-{tag}"), &source);
         let error = fixture.check().expect_err("an invalid plugin candidate cannot kill a test");
@@ -383,21 +376,22 @@ fn effectful_conditional_branch_and_condition_replacements_are_not_counted_kille
         ("effectful-condition", "CIf ty no yes no"),
     ] {
         let source = format!(r#"
-module UnsafeConditional where
-  import Data.Bool
-  import Data.List
-  import Effect.Test.Mutate
+module UnsafeConditional
+  import data/bool
+  import data/list
+  import effect/test/mutate
   #[mutator]
-  unsafe :: MutateCtx -> CoreExpr -> List Mutant
+  unsafe: MutateCtx -> CoreExpr -> List Mutant
   unsafe _ expression = case expression of
     CIf ty condition yes no -> [mutant "must retain the actual checked effect branches" ({replacement})]
     _ -> []
-module ConditionalTarget where
-  import Data.Bool
+module ConditionalTarget
+  import data/bool
   import UnsafeConditional
-  loop :: Bool ->{{Diverge}} Bool
+  #[diverges]
+  loop: Bool -> Bool
   loop condition = if condition then True else loop True
-  main :: Unit -> Int
+  main: Unit -> Int
   main _ = 0
 "#);
         let fixture = Fixture::new(&format!("typed-effectful-{tag}"), &source);
@@ -414,30 +408,30 @@ module ConditionalTarget where
 fn effectful_global_and_local_condition_calls_are_not_counted_killed() {
     for (tag, head) in [("global", "core-value probe"), ("local", "callback")] {
         let source = format!(r#"
-module UnsafeConditionalCall where
-  import Data.Bool
-  import Data.List
-  import Data.Machine
-  import Effect.Test.Mutate
+module UnsafeConditionalCall
+  import data/bool
+  import data/list
+  import data/machine
+  import effect/test/mutate
   export unsafe, probe, keep
-  foreign import ccall "getpid" get-pid :: Unit ->{{IO}} I32
-  probe :: Bool ->{{IO}} Bool
+  foreign import ccall "getpid" get-pid: [IO] I32
+  probe: Bool -> [IO] Bool
   probe flag = let pid = get-pid () in flag
-  keep :: (Bool ->{{IO}} Bool) -> Bool
+  keep: (Bool -> [IO] Bool) -> Bool
   keep _ = True
   #[mutator]
-  unsafe :: MutateCtx -> CoreExpr -> List Mutant
+  unsafe: MutateCtx -> CoreExpr -> List Mutant
   unsafe _ expression = case expression of
     CIf ty (CCall _ _ [callback]) yes no ->
       [mutant "condition must not invoke an effectful function value"
         (CIf ty (CCall CTBool ({head}) [CBool True]) yes no)]
     _ -> []
-module ConditionalCallTarget where
-  import Data.Bool
+module ConditionalCallTarget
+  import data/bool
   import UnsafeConditionalCall
-  subject :: (Bool ->{{IO}} Bool) ->{{IO}} Bool
+  subject: (Bool -> [IO] Bool) -> [IO] Bool
   subject callback = if keep callback then probe True else False
-  main :: Unit -> Int
+  main: Unit -> Int
   main _ = 0
 "#);
         let fixture = Fixture::new(&format!("typed-effectful-condition-call-{tag}"), &source);
@@ -456,25 +450,23 @@ module ConditionalCallTarget where
 #[test]
 fn unknown_plugin_alias_and_string_law_references_are_rejected() {
     let unknown = Fixture::new("typed-unknown-plugin", r#"
-module UnknownPlugin where
-  import Effect.Test.Mutate as Native
-  #[check_mutations(mutators = [Native.not-a-plugin])]
-  subject :: Int -> Int
-  subject x = x
-  main :: Unit -> Int
-  main _ = 0
+import effect/test/mutate as Native
+#[check_mutations(mutators = [Native/not-a-plugin])]
+subject: Int -> Int
+subject x = x
+main: Unit -> Int
+main _ = 0
 "#);
     let error = unknown.check().expect_err("normal identifier resolution must reject unknown plugin aliases");
     assert!(error.contains("not-a-plugin"), "{error}");
     let string_law = Fixture::new("typed-string-law", r#"
-module StringLaw where
-  import Data.List
-  import Effect.Test.Mutate
-  #[mutator]
-  invalid :: MutateCtx -> CoreExpr -> List Mutant
-  invalid ctx expression = if ctx-has-law ctx "Commutative" expression then [] else []
-  main :: Unit -> Int
-  main _ = 0
+import data/list
+import effect/test/mutate
+#[mutator]
+invalid: MutateCtx -> CoreExpr -> List Mutant
+invalid ctx expression = if ctx-has-law ctx "Commutative" expression then [] else []
+main: Unit -> Int
+main _ = 0
 "#);
     let error = string_law.check().expect_err("law references are typed identifiers, not source strings");
     assert!(error.contains("LawId") || error.contains("type"), "{error}");
@@ -483,34 +475,32 @@ module StringLaw where
 #[test]
 fn a_proved_law_with_a_familiar_name_is_not_an_axiom_for_another_equation() {
     let fake_law = r#"
-module Algebra.Commutative where
-  import Algebra.Semigroup
-  export Commutative, comm-witness
-  signature Commutative a where
-    comm-witness :: a -> Unit
-    law comm :: using (s :: Semigroup a) => (x :: a) -> (y :: a) -> Eq (x <> y) (x <> y)
+import algebra/semigroup
+export Commutative, comm-witness
+signature Commutative a
+  comm-witness: a -> Unit
+  law comm: (s: Semigroup a) => (x: a) -> (y: a) -> Eq (x <> y) (x <> y)
 "#;
     let fixture = Fixture::with_commutative("typed-forged-law-shape", r#"
-module ForgedLawTarget where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Finite
-  import Data.List
-  import Effect.Test.Mutate
-  data Side where
-    First :: Side
-    Second :: Side
-  implicit instance Finite_Side :: Finite Side where
-    enumerate _ = [First, Second]
-  implicit instance Semigroup_Side :: Semigroup Side where
-    (<>) a _ = a
-  implicit instance Commutative_Side :: Commutative Side where
-    comm-witness _ = ()
-  #[check_mutations(mutators = [swap-non-comm])]
-  combine :: Side -> Side -> Side
-  combine a b = a <> b
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import algebra/commutative
+import data/finite
+import data/list
+import effect/test/mutate
+data Side
+  | First: Side
+  | Second: Side
+instance Finite_Side: Finite Side
+  enumerate _ = [First, Second]
+instance Semigroup_Side: Semigroup Side
+  (<>) a _ = a
+instance Commutative_Side: Commutative Side
+  comm-witness _ = ()
+#[check_mutations(mutators = [swap-non-comm])]
+combine: Side -> Side -> Side
+combine a b = a <> b
+main: Unit -> Int
+main _ = 0
 "#, fake_law);
     let result = fixture.mutate(&["--fn", "combine"]);
     assert!(!result.status.success(), "{}", output_text(&result));
@@ -521,15 +511,15 @@ module ForgedLawTarget where
 #[test]
 fn typed_quotation_retains_checked_expression_without_executing_it() {
     let fixture = Fixture::new("typed-quote-not-evaluation", r#"
-module QuoteTarget where
-  import Data.List
-  import Effect.Test.Mutate
-  forever :: Unit ->{Diverge} Int
-  forever () = forever ()
-  quoted :: CoreExpr
-  quoted = core-value (forever ())
-  main :: Unit -> Int
-  main _ = case quoted of CCall _ _ [_] -> 0; COpaque _ _ -> 0; _ -> 1
+import data/list
+import effect/test/mutate
+#[diverges]
+forever: Int
+forever () = forever ()
+quoted: CoreExpr
+quoted = core-value (forever ())
+main: Unit -> Int
+main _ = case quoted of CCall _ _ [_] -> 0; COpaque _ _ -> 0; _ -> 1
 "#);
     assert_eq!(fixture.run().expect("quotation must neither execute nor inherit its operand's Diverge effect"), 0);
 }
@@ -537,10 +527,10 @@ module QuoteTarget where
 #[test]
 fn typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use() {
     for (tag, declaration) in [
-        ("nonclosed", "quote-local :: Int -> CoreExpr\n  quote-local value = core-value value"),
-        ("partial", "quote-function :: Int -> CoreExpr\n  quote-function = core-value"),
+        ("nonclosed", "quote-local: Int -> CoreExpr\n  quote-local value = core-value value"),
+        ("partial", "quote-function: Int -> CoreExpr\n  quote-function = core-value"),
     ] {
-        let source = format!("module InvalidQuotation where\n  import Effect.Test.Mutate\n  {declaration}\n  main :: Unit -> Int\n  main _ = 0\n");
+        let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
         let fixture = Fixture::new(&format!("typed-quote-{tag}"), &source);
         let error = fixture.check().expect_err("unsupported quotation must not become a runtime external or fabricated identity");
         assert!(error.contains("core-value") || error.to_lowercase().contains("closed"), "{tag}: {error}");
@@ -550,31 +540,30 @@ fn typed_quotation_rejects_nonclosed_operands_and_first_class_intrinsic_use() {
 #[test]
 fn incomplete_finite_enumeration_is_not_complete_carrier_evidence() {
     let fixture = Fixture::new("typed-incomplete-finite", r#"
-module MissingCarrierValue where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Finite
-  import Data.List
-  import Effect.Test.Mutate
-  import Effect.Test.Property
-  data Carrier where
-    First :: Carrier
-    Second :: Carrier
-    Missing :: Carrier
-  implicit instance Finite_Carrier :: Finite Carrier where
-    enumerate _ = [First, Second]
-  implicit instance Sample_Carrier :: Sample Carrier where
-    sample = gen-element [First, Second]
-  implicit instance Semigroup_Carrier :: Semigroup Carrier where
-    (<>) a b = case a of
-      Missing -> Missing
-      _ -> First
-  implicit instance Commutative_Carrier :: Commutative Carrier where
-    comm-witness _ = ()
-  subject :: Carrier -> Carrier -> Carrier
-  subject a b = a <> b
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import algebra/commutative
+import data/finite
+import data/list
+import effect/test/mutate
+import effect/test/property
+data Carrier
+  | First: Carrier
+  | Second: Carrier
+  | Missing: Carrier
+instance Finite_Carrier: Finite Carrier
+  enumerate _ = [First, Second]
+instance Sample_Carrier: Sample Carrier
+  sample = gen-element [First, Second]
+instance Semigroup_Carrier: Semigroup Carrier
+  (<>) a b = case a of
+    Missing -> Missing
+    _ -> First
+instance Commutative_Carrier: Commutative Carrier
+  comm-witness _ = ()
+subject: Carrier -> Carrier -> Carrier
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0
 "#);
     let result = fixture.mutate(&["--fn", "subject", "--mutators", "swap-non-comm"]);
     assert!(!result.status.success(), "an omitted real constructor cannot certify universal commutativity\n{}", output_text(&result));
@@ -590,12 +579,11 @@ module MissingCarrierValue where
 #[test]
 fn installed_seed_uses_real_embedded_default_plugins_outside_the_checkout() {
     let fixture = Fixture { directory: common::project("typed-installed-seed", &[("Main.cinch", r#"
-module InstalledConsumer where
-  import Data.Bool
-  subject :: Bool -> Int
-  subject condition = if condition then 1 else 0
-  main :: Unit -> Int
-  main _ = 0
+import data/bool
+subject: Bool -> Int
+subject condition = if condition then 1 else 0
+main: Unit -> Int
+main _ = 0
 "#)]) };
     let bin = fixture.directory.join("installed/bin");
     std::fs::create_dir_all(&bin).expect("create isolated toolchain bin");
@@ -620,46 +608,45 @@ module InstalledConsumer where
 #[test]
 fn a_law_helper_requiring_commutativity_is_not_universal_evidence() {
     let fixture = Fixture::new("typed-precondition-not-proof", r#"
-module AssumedLaw where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Bool
-  import Data.Finite
-  import Data.List
-  import Relation.Eq
-  import Effect.Test.Mutate
-  import Effect.Test.Property
-  data Side where
-    Left :: Side
-    Right :: Side
-  implicit instance Eq_Side :: Eq Side where
-    (==) a b = case (a, b) of
-      (Left, Left) -> True
-      (Right, Right) -> True
-      _ -> False
-    (/=) a b = case (a, b) of
-      (Left, Left) -> False
-      (Right, Right) -> False
-      _ -> True
-  implicit instance Finite_Side :: Finite Side where
-    enumerate _ = [Left, Right]
-  implicit instance Sample_Side :: Sample Side where
-    sample = gen-pure Left
-  left-op :: Side -> Side -> Side
-  left-op a _ = a
-  precondition-only :: using (Eq (left-op x y) (left-op y x)) => (x :: Side) -> (y :: Side) -> Unit
-  precondition-only _ _ = ()
-  implicit instance Semigroup_Side :: Semigroup Side where
-    (<>) a b = left-op a b
-  implicit instance Commutative_Side :: Commutative Side where
-    comm-witness _ = let { witness :: Eq (left-op Left Left) (left-op Left Left); witness = refl } in
-      case Yes witness of
-        Yes fact -> precondition-only Left Left
-        No _ -> ()
-  subject :: Side -> Side -> Side
-  subject a b = a <> b
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import algebra/commutative
+import data/bool
+import data/finite
+import data/list
+import relation/eq
+import effect/test/mutate
+import effect/test/property
+data Side
+  | Left: Side
+  | Right: Side
+instance Eq_Side: Eq Side
+  (==) a b = case (a, b) of
+    (Left, Left) -> True
+    (Right, Right) -> True
+    _ -> False
+  (/=) a b = case (a, b) of
+    (Left, Left) -> False
+    (Right, Right) -> False
+    _ -> True
+instance Finite_Side: Finite Side
+  enumerate _ = [Left, Right]
+instance Sample_Side: Sample Side
+  sample = gen-pure Left
+left-op: Side -> Side -> Side
+left-op a _ = a
+precondition-only: (Eq (left-op x y) (left-op y x)) => (x: Side) -> (y: Side) -> Unit
+precondition-only _ _ = ()
+instance Semigroup_Side: Semigroup Side
+  (<>) a b = left-op a b
+instance Commutative_Side: Commutative Side
+  comm-witness _ = let { witness: Eq (left-op Left Left) (left-op Left Left); witness = refl } in
+    case Yes witness of
+      Yes fact -> precondition-only Left Left
+      No _ -> ()
+subject: Side -> Side -> Side
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0
 "#);
     let result = fixture.mutate(&["--fn", "subject", "--mutators", "swap-non-comm"]);
     assert!(!result.status.success(), "assuming commutativity at a helper call cannot prove this noncommutative operator\n{}", output_text(&result));
@@ -675,10 +662,10 @@ module AssumedLaw where
 #[test]
 fn reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor() {
     for (tag, declaration) in [
-        ("foreign-marker", "foreign import ccall \"cinch.compiler.core-value\" quote :: forall a. a -> CoreExpr\n  forged :: CoreExpr\n  forged = quote (0 :: Int)"),
-        ("private-symbol", "forged :: CoreSymbol\n  forged = MkCoreSymbol \"Data.Machine.wrapping-add-u8\""),
+        ("foreign-marker", "foreign import ccall \"cinch.compiler.core-value\" quote: forall a. a -> CoreExpr\n  forged: CoreExpr\n  forged = quote (0: Int)"),
+        ("private-symbol", "forged: CoreSymbol\n  forged = MkCoreSymbol \"Data.Machine.wrapping-add-u8\""),
     ] {
-        let source = format!("module UntrustedReflection where\n  import Effect.Test.Mutate\n  {declaration}\n  main :: Unit -> Int\n  main _ = 0\n");
+        let source = format!("import effect/test/mutate\n{declaration}\nmain: Unit -> Int\nmain _ = 0\n");
         let fixture = Fixture::new(&format!("typed-authority-{tag}"), &source);
         let error = fixture.check().expect_err("defining authority must come from the checked canonical module, never marker strings or inaccessible constructors");
         assert!(error.contains("quote") || error.contains("foreign") || error.contains("intrinsic") || error.contains("MkCoreSymbol"), "{tag}: {error}");
@@ -688,25 +675,24 @@ fn reflection_authority_is_not_a_foreign_marker_or_public_symbol_constructor() {
 #[test]
 fn native_generated_unbounded_law_counterexample_fails_baseline_not_as_a_kill() {
     let fixture = Fixture::new("typed-generated-law-counterexample", r#"
-module GeneratedLawFailure where
-  import Algebra.Semigroup
-  import Algebra.Commutative
-  import Data.Int
-  import Effect.Test.Property
-  import Effect.Test.Mutate
-  data Infinite where
-    Wrap :: Int -> Infinite
-  implicit instance Sample_Infinite :: Sample Infinite where
-    sample = gen-map Wrap (gen-int 100)
-  implicit instance Semigroup_Infinite :: Semigroup Infinite where
-    (<>) a _ = a
-  implicit instance Commutative_Infinite :: Commutative Infinite where
-    comm-witness _ = ()
-  #[check_mutations(mutators = [swap-non-comm])]
-  subject :: Infinite -> Infinite -> Infinite
-  subject a b = a <> b
-  main :: Unit -> Int
-  main _ = 0
+import algebra/semigroup
+import algebra/commutative
+import data/int
+import effect/test/property
+import effect/test/mutate
+data Infinite
+  | Wrap: Int -> Infinite
+instance Sample_Infinite: Sample Infinite
+  sample = gen-map Wrap (gen-int 100)
+instance Semigroup_Infinite: Semigroup Infinite
+  (<>) a _ = a
+instance Commutative_Infinite: Commutative Infinite
+  comm-witness _ = ()
+#[check_mutations(mutators = [swap-non-comm])]
+subject: Infinite -> Infinite -> Infinite
+subject a b = a <> b
+main: Unit -> Int
+main _ = 0
 "#);
     let error = fixture.check().expect_err("the real native Sample/prop-check path must find the false unbounded law");
     assert!(error.contains("native generated counterexample"), "must report the actual generated law failure, not pretend samples proved it or skip native evaluation: {error}");
@@ -723,14 +709,13 @@ module GeneratedLawFailure where
 #[test]
 fn native_default_plugins_do_not_return_illtyped_heterogeneous_call_candidates() {
     let fixture = Fixture::new("typed-default-argument-types", r#"
-module HeterogeneousDefault where
-  import Data.Bool
-  keep :: Int -> Bool -> Int
-  keep value condition = if condition then value else 0
-  subject :: Int -> Bool -> Int
-  subject value condition = keep value condition
-  main :: Unit -> Int
-  main _ = 0
+import data/bool
+keep: Int -> Bool -> Int
+keep value condition = if condition then value else 0
+subject: Int -> Bool -> Int
+subject value condition = keep value condition
+main: Unit -> Int
+main _ = 0
 "#);
     let result = fixture.mutate(&["--fn", "subject"]);
     let document = report(&result);

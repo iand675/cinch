@@ -5,9 +5,9 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 #[test]
 fn private_refinement_contracts_survive_value_only_facades() {
     let dir = common::project("private_refinement_closure", &[
-        ("A.cinch", "module A where\n  export bounded, widen, positive\n  type Window (lo :: Int) (hi :: Int) a = refine (x :: a) with lo <= x && x <= hi\n  type Positive = refine (n :: Nat) with n > 0\n  bounded :: Window 0 10 Nat\n  bounded = 1\n  widen :: Window 2 8 Nat -> Window 0 10 Nat\n  widen n = n\n  positive :: Positive\n  positive = 1\n"),
-        ("Facade.cinch", "module Facade where\n  import A (bounded as one, widen as wide, positive as pos)\n  export one, wide, pos\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = 0\n"),
+        ("A.cinch", "export bounded, widen, positive\ntype Window (lo: Int) (hi: Int) a = { x: a | lo <= x && x <= hi }\ntype Positive = { n: Nat | n > 0 }\nbounded: Window 0 10 Nat\nbounded = 1\nwiden: Window 2 8 Nat -> Window 0 10 Nat\nwiden n = n\npositive: Positive\npositive = 1\n"),
+        ("Facade.cinch", "import A (bounded as one, widen as wide, positive as pos)\nexport one, wide, pos\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("emit actual private refinement contracts");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);
@@ -53,9 +53,9 @@ fn private_refinement_contracts_survive_value_only_facades() {
 #[test]
 fn list_refinement_contracts_keep_the_checked_carrier_and_predicate() {
     let dir = common::project("list_refinement_closure", &[
-        ("A.cinch", "module A where\n  export NonEmpty, as-list\n  type NonEmpty a = refine (xs :: List a) with NotNull xs\n  as-list :: forall a. NonEmpty a -> List a\n  as-list xs = unrefine xs\n"),
-        ("Facade.cinch", "module Facade where\n  import A (as-list as contents)\n  export contents\n"),
-        ("Main.cinch", "module Main where\n  import Facade\n  main :: Int\n  main = 0\n"),
+        ("A.cinch", "export NonEmpty, as-list\ntype NonEmpty a = { xs: List a | NotNull xs }\nas-list: forall a. NonEmpty a -> List a\nas-list xs = unrefine xs\n"),
+        ("Facade.cinch", "import A (as-list as contents)\nexport contents\n"),
+        ("Main.cinch", "import Facade\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("emit the checked list refinement");
     let read = |name: &str| common::project_interface(&dir, "Main.cinch", name);

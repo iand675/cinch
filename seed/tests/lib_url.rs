@@ -217,7 +217,7 @@ fn url_consumer() -> (String, Vec<String>) {
         declarations.push(body);
         blocks.push(name);
     }
-    let mut body="  -- | Check all shallow independent groups.\n  all-groups :: Unit -> Nat\n  all-groups unit =\n".to_string();
+    let mut body="  -- | Check all shallow independent groups.\n  all-groups: Unit -> Nat\n  all-groups unit =\n".to_string();
     for name in blocks {
         body.push_str(&format!(
             "    let result = {name} () in if result /= 0 then result else\n"
@@ -339,45 +339,44 @@ fn url_hex_pairs_match_complete_independent_domain_digest() {
     let hash = fixture["hex_pair_hash"].to_string();
     let source = format!(
         r#"-- | Every percent-digit pair agrees with an independent public-decoder digest.
-module Main where
-  import Text.Url.Codec
-  import Data.Bytes
-  import Data.Machine
-  import Data.Nat
-  import Data.Result
+import text/url/codec
+import data/bytes
+import data/machine
+import data/nat
+import data/result
 
-  -- | Decode one two-byte percent escape through the public URL decoder.
-  decode-pair :: Bytes -> U8 -> U8 -> U16
-  decode-pair buf first last =
-    if 3 <= bytes-len buf then
-      let w0 = bytes-set-u8 buf 0 37 in
-      let w1 = bytes-set-u8 buf 1 first in
-      let w2 = bytes-set-u8 buf 2 last in
-      case url-unescape UrlPath buf of
-        Ok out -> if 0 < bytes-len out then u8-to-u16 (bytes-get-u8 out 0) else 256
-        Err err -> 256
-    else 256
+-- | Decode one two-byte percent escape through the public URL decoder.
+decode-pair: Bytes -> U8 -> U8 -> U16
+decode-pair buf first last =
+  if 3 <= bytes-len buf then
+    let w0 = bytes-set-u8 buf 0 37 in
+    let w1 = bytes-set-u8 buf 1 first in
+    let w2 = bytes-set-u8 buf 2 last in
+    case url-unescape UrlPath buf of
+      Ok out -> if 0 < bytes-len out then u8-to-u16 (bytes-get-u8 out 0) else 256
+      Err err -> 256
+  else 256
 
-  -- | Accumulate both little-endian bytes of one independently observed U16 result.
-  accumulate :: U16 -> U64 -> U64
-  accumulate value hash =
-    let low = u16-to-u64 (bit-and-u16 value 255) in
-    let high = u16-to-u64 (wrapping-shr-u16 value 8) in
-    let first = wrapping-mul-u64 (bit-xor-u64 hash low) 1099511628211 in
-    wrapping-mul-u64 (bit-xor-u64 first high) 1099511628211
+-- | Accumulate both little-endian bytes of one independently observed U16 result.
+accumulate: U16 -> U64 -> U64
+accumulate value hash =
+  let low = u16-to-u64 (bit-and-u16 value 255) in
+  let high = u16-to-u64 (wrapping-shr-u16 value 8) in
+  let first = wrapping-mul-u64 (bit-xor-u64 hash low) 1099511628211 in
+  wrapping-mul-u64 (bit-xor-u64 first high) 1099511628211
 
-  -- | Visit all 65,536 byte pairs using exact unboxed machine counters.
-  pairs :: Bytes -> U32 -> U64 -> U64
-  pairs buf index hash = if lt-u32 index 65536 then
-    let first = wrapping-u32-to-u8 (wrapping-shr-u32 index 8) in
-    let last = wrapping-u32-to-u8 index in
-    let value = decode-pair buf first last in
-    let next = accumulate value hash in pairs buf (wrapping-add-u32 index 1) next
-    else hash
+-- | Visit all 65,536 byte pairs using exact unboxed machine counters.
+pairs: Bytes -> U32 -> U64 -> U64
+pairs buf index hash = if lt-u32 index 65536 then
+  let first = wrapping-u32-to-u8 (wrapping-shr-u32 index 8) in
+  let last = wrapping-u32-to-u8 index in
+  let value = decode-pair buf first last in
+  let next = accumulate value hash in pairs buf (wrapping-add-u32 index 1) next
+  else hash
 
-  -- | Verify every valid and invalid byte pair against independent public decoding.
-  main :: Int
-  main = if eq-u64 (pairs (bytes-new 3) 0 14695981039346656037) {hash} then 0 else 1
+-- | Verify every valid and invalid byte pair against independent public decoding.
+main: Int
+main = if eq-u64 (pairs (bytes-new 3) 0 14695981039346656037) {hash} then 0 else 1
 "#
     );
     run(&source, &["pairs".to_string()]);
@@ -482,7 +481,7 @@ fn url_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         }
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public URL codec and scanning paths for foreign targets.\nmodule Main where\n  import Text.Url.Codec\n  import Text.Url.Scan\n  import Data.Bytes\n  import Data.Nat\n  import Data.Result\n\n  -- | Exercise public 16-byte SIMD URL escaping, unescaping and scanning paths across targets.\n  main :: Int\n  main =\n    let input = bytes-new 32 in\n    let n = bytes-len input in\n    let escaped = url-escape UrlQueryComponent input in\n    let a = url-find-byte input 0 n 47 in\n    let b = url-last-byte input 0 n 47 in\n    let c = url-find-control input 0 n in\n    let d = url-count-byte input 0 n 47 in\n    let e = url-scheme-colon input in\n    let f = url-find-invalid-user input 0 n in\n    case url-unescape UrlQueryComponent escaped of\n      Ok decoded -> if bytes-len decoded == n && a + b + c + d + e + f >= 0 && url-escaped-length UrlPath input >= n then 0 else 1\n      Err err -> 1\n",
+            "-- | Reachable public URL codec and scanning paths for foreign targets.\nimport text/url/codec\nimport text/url/scan\nimport data/bytes\nimport data/nat\nimport data/result\n\n-- | Exercise public 16-byte SIMD URL escaping, unescaping and scanning paths across targets.\nmain: Int\nmain =\n  let input = bytes-new 32 in\n  let n = bytes-len input in\n  let escaped = url-escape UrlQueryComponent input in\n  let a = url-find-byte input 0 n 47 in\n  let b = url-last-byte input 0 n 47 in\n  let c = url-find-control input 0 n in\n  let d = url-count-byte input 0 n 47 in\n  let e = url-scheme-colon input in\n  let f = url-find-invalid-user input 0 n in\n  case url-unescape UrlQueryComponent escaped of\n    Ok decoded -> if bytes-len decoded == n && a + b + c + d + e + f >= 0 && url-escaped-length UrlPath input >= n then 0 else 1\n    Err err -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");

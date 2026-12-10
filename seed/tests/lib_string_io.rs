@@ -45,28 +45,28 @@ const STRING_IO: &str = include_str!("../prelude/data/string-io.cinch");
 /// instance) plus the byte constructors and the infallible seek the
 /// checks share.
 const HELPERS: &str = r#"
-  bytes-of :: List (InRange 0 255 Nat) -> Bytes
+  bytes-of: List (InRange 0 255 Nat) -> Bytes
   bytes-of xs = bytes-from-list xs
 
-  same :: Bytes -> Bytes -> Bool
+  same: Bytes -> Bytes -> Bool
   same a b = if bytes-len a == bytes-len b then same-at a b 0 else False
 
   -- `same` has compared the lengths, so each index below `a`'s is
   -- below `b`'s too.
-  same-at :: using (bytes-len a == bytes-len b) => (a :: Bytes) -> (b :: Bytes) -> Nat -> Bool
+  same-at: (bytes-len a == bytes-len b) => (a: Bytes) -> (b: Bytes) -> Nat -> Bool
   same-at a b i =
     if i >= bytes-len a then True
     else if bytes-get a i == bytes-get b i then same-at a b (i + 1)
     else False
 
-  seek-or :: StringIo -> U64 -> StringIo
+  seek-or: StringIo -> U64 -> StringIo
   seek-or io offset = case string-io-seek io offset of
     Err _ -> io
     Ok io2 -> io2
 "#;
 
 fn main_source(body: &str) -> String {
-    format!("module Main where\n  import Data.StringIo\n{HELPERS}{body}")
+    format!("  import data/string-io\n{HELPERS}{body}")
 }
 
 /// Compile and run the two-module project in a fresh temp directory,
@@ -100,7 +100,7 @@ fn write_then_read_round_trips_with_interleaved_cursor_movement() {
     expect_exit(
         "string-io-roundtrip",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io1 = string-io-write string-io-new (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     let io0 = string-io-rewind io1 in
@@ -116,7 +116,7 @@ fn write_then_read_round_trips_with_interleaved_cursor_movement() {
     let ok7 = string-io-eof io3 in
     if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 then 0 else 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let io1 = string-io-write string-io-new (bytes-of (Cons 97 (Cons 98 Nil))) in
     let io2 = string-io-write io1 (bytes-of (Cons 99 Nil)) in
@@ -131,7 +131,7 @@ fn write_then_read_round_trips_with_interleaved_cursor_movement() {
     let ok6 = string-io-pos io5 == 3 in
     if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 2
 
-  main :: Int
+  main: Int
   main = check1 + check2
 "#,
         0,
@@ -143,7 +143,7 @@ fn read_line_through_the_next_lf_with_and_without_a_terminator() {
     expect_exit(
         "string-io-readline",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io0 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 10 (Cons 99 (Cons 100 (Cons 10 Nil))))))) in
     let (l1, io1) = string-io-read-line io0 in
@@ -157,7 +157,7 @@ fn read_line_through_the_next_lf_with_and_without_a_terminator() {
     let ok6 = string-io-eof io2 in
     if ok1 && ok2 && ok3 && ok4 && ok5 && ok6 then 0 else 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let io0 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 10 (Cons 99 (Cons 100 Nil)))))) in
     let (l1, io1) = string-io-read-line io0 in
@@ -170,7 +170,7 @@ fn read_line_through_the_next_lf_with_and_without_a_terminator() {
     let ok5 = string-io-eof io2 in
     if ok1 && ok2 && ok3 && ok4 && ok5 then 0 else 2
 
-  check3 :: Int
+  check3: Int
   check3 =
     let (l1, io1) = string-io-read-line string-io-new in
     let ok1 = bytes-len l1 == 0 in
@@ -178,7 +178,7 @@ fn read_line_through_the_next_lf_with_and_without_a_terminator() {
     let ok3 = string-io-eof io1 in
     if ok1 && ok2 && ok3 then 0 else 4
 
-  check4 :: Int
+  check4: Int
   check4 =
     let io0 = string-io-from-bytes (bytes-of (Cons 10 (Cons 10 (Cons 97 Nil)))) in
     let (l1, io1) = string-io-read-line io0 in
@@ -190,7 +190,7 @@ fn read_line_through_the_next_lf_with_and_without_a_terminator() {
     let ok4 = string-io-eof io3 in
     if ok1 && ok2 && ok3 && ok4 then 0 else 8
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3 + check4
 "#,
         0,
@@ -202,7 +202,7 @@ fn read_at_end_of_buffer_is_empty_and_does_not_move_the_cursor() {
     expect_exit(
         "string-io-read-end",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io1 = string-io-write string-io-new (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     let io0 = string-io-rewind io1 in
@@ -214,7 +214,7 @@ fn read_at_end_of_buffer_is_empty_and_does_not_move_the_cursor() {
     let ok4 = string-io-eof io2 in
     if ok1 && ok2 && ok3 && ok4 then 0 else 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let io1 = string-io-write string-io-new (bytes-of (Cons 97 Nil)) in
     let io0 = string-io-rewind io1 in
@@ -228,7 +228,7 @@ fn read_at_end_of_buffer_is_empty_and_does_not_move_the_cursor() {
     let ok5 = string-io-pos io4 == 1 in
     if ok1 && ok2 && ok3 && ok4 && ok5 then 0 else 2
 
-  check3 :: Int
+  check3: Int
   check3 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 Nil))) in
     let (b1, io2) = string-io-read io1 9 in
@@ -236,7 +236,7 @@ fn read_at_end_of_buffer_is_empty_and_does_not_move_the_cursor() {
     let ok2 = string-io-pos io2 == 2 in
     if ok1 && ok2 then 0 else 4
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3
 "#,
         0,
@@ -248,7 +248,7 @@ fn rewind_restores_the_initial_state_and_conversions_copy() {
     expect_exit(
         "string-io-rewind",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     let (b1, io2) = string-io-read io1 2 in
@@ -260,7 +260,7 @@ fn rewind_restores_the_initial_state_and_conversions_copy() {
     let ok4 = string-io-pos io4 == 2 in
     if ok1 && ok2 && ok3 && ok4 then 0 else 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let b = bytes-of (Cons 0 (Cons 255 (Cons 10 Nil))) in
     let io1 = string-io-from-bytes b in
@@ -271,7 +271,7 @@ fn rewind_restores_the_initial_state_and_conversions_copy() {
 
   -- A list-built buffer carries no length fact, so each check guards
   -- its write; a too-short buffer fails the check's bit, never silently.
-  check3 :: Int
+  check3: Int
   check3 =
     let b = bytes-of (Cons 97 (Cons 98 Nil)) in
     let io1 = string-io-from-bytes b in
@@ -282,7 +282,7 @@ fn rewind_restores_the_initial_state_and_conversions_copy() {
       if ok1 && ok2 then 0 else 4
     else 4
 
-  check4 :: Int
+  check4: Int
   check4 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 Nil))) in
     let out = string-io-to-bytes io1 in
@@ -292,7 +292,7 @@ fn rewind_restores_the_initial_state_and_conversions_copy() {
       if ok1 then 0 else 8
     else 8
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3 + check4
 "#,
         0,
@@ -304,7 +304,7 @@ fn seek_past_the_end_is_refused_by_name() {
     expect_exit(
         "string-io-seek",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     case string-io-seek io1 4 of
@@ -312,14 +312,14 @@ fn seek_past_the_end_is_refused_by_name() {
         SeekOutOfRange t l -> if t == 4 then (if l == 3 then 0 else 1) else 1
       Ok _ -> 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     case string-io-seek io1 3 of
       Err _ -> 2
       Ok io2 -> if string-io-eof io2 then (if string-io-pos io2 == 3 then 0 else 2) else 2
 
-  check3 :: Int
+  check3: Int
   check3 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 Nil)))) in
     case string-io-seek io1 1 of
@@ -327,7 +327,7 @@ fn seek_past_the_end_is_refused_by_name() {
       Ok io2 -> case string-io-read io2 1 of
         (b, io3) -> if same b (bytes-of (Cons 98 Nil)) then (if string-io-pos io3 == 2 then 0 else 4) else 4
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3
 "#,
         0,
@@ -339,7 +339,7 @@ fn write_overwrites_at_the_cursor_and_truncate_clamps() {
     expect_exit(
         "string-io-write-truncate",
         r#"
-  check1 :: Int
+  check1: Int
   check1 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 (Cons 100 Nil))))) in
     let io2 = string-io-write (seek-or io1 1) (bytes-of (Cons 88 (Cons 89 Nil))) in
@@ -348,7 +348,7 @@ fn write_overwrites_at_the_cursor_and_truncate_clamps() {
     let ok3 = string-io-pos io2 == 3 in
     if ok1 && ok2 && ok3 then 0 else 1
 
-  check2 :: Int
+  check2: Int
   check2 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 Nil))) in
     let io2 = string-io-write (seek-or io1 2) (bytes-of (Cons 90 (Cons 90 (Cons 90 Nil)))) in
@@ -358,7 +358,7 @@ fn write_overwrites_at_the_cursor_and_truncate_clamps() {
     let ok4 = string-io-eof io2 in
     if ok1 && ok2 && ok3 && ok4 then 0 else 2
 
-  check3 :: Int
+  check3: Int
   check3 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 Nil)) in
     let io2 = string-io-write (seek-or io1 1) (bytes-of Nil) in
@@ -367,7 +367,7 @@ fn write_overwrites_at_the_cursor_and_truncate_clamps() {
     let ok3 = string-io-len io2 == 1 in
     if ok1 && ok2 && ok3 then 0 else 4
 
-  check4 :: Int
+  check4: Int
   check4 =
     let io1 = string-io-from-bytes (bytes-of (Cons 97 (Cons 98 (Cons 99 (Cons 100 (Cons 101 (Cons 102 Nil))))))) in
     let io2 = string-io-truncate io1 3 in
@@ -378,7 +378,7 @@ fn write_overwrites_at_the_cursor_and_truncate_clamps() {
     let ok5 = string-io-len (string-io-truncate io1 9) == 6 in
     if ok1 && ok2 && ok3 && ok4 && ok5 then 0 else 8
 
-  main :: Int
+  main: Int
   main = check1 + check2 + check3 + check4
 "#,
         0,
@@ -395,7 +395,7 @@ fn a_false_claim_names_exactly_its_bit() {
     expect_exit(
         "string-io-bit-control",
         r#"
-  main :: Int
+  main: Int
   main =
     let io1 = string-io-write string-io-new (bytes-of (Cons 97 Nil)) in
     let io0 = string-io-rewind io1 in

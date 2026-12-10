@@ -48,16 +48,16 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 /// The eager map library and its law: `mapLC` is the fused form of
 /// `mapL f (mapL g xs)`, and `OptLaws.mapPair` states the equation.
 const EAGER_LIB: &str = r#"
-  mapL :: forall a b. (a -> b) -> List a -> List b
+  mapL: forall a b. (a -> b) -> List a -> List b
   mapL f xs = case xs of
     Nil -> Nil
     Cons x rest -> Cons (f x) (mapL f rest)
 
-  mapLC :: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
+  mapLC: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
   mapLC f g xs = mapL (\x -> f (g x)) xs
 
-  signature OptLaws where
-    mapPair :: forall a b c. (f :: b -> c) -> (g :: a -> b) -> (xs :: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
+  signature OptLaws
+    mapPair: forall a b c. (f: b -> c) -> (g: a -> b) -> (xs: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
 "#;
 
 // ------------------------------------------- rewrite declarations (section 5)
@@ -68,25 +68,24 @@ fn rewrite_rule_fires_and_report_names_it() {
         "rule-fire",
         &format!(
             r#"
-module RuleFire where
 {EAGER_LIB}
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
     match mapL f (mapL g xs)
     replace mapLC f g xs
     justify OptLaws.mapPair f g xs
 
-  double :: U32 -> U32
+  double: U32 -> U32
   double x = wrapping-add-u32 x x
 
-  incr :: U32 -> U32
+  incr: U32 -> U32
   incr x = wrapping-add-u32 x 1
 
-  sumL :: List U32 -> U32
+  sumL: List U32 -> U32
   sumL xs = case xs of
     Nil -> 0
     Cons x rest -> wrapping-add-u32 x (sumL rest)
 
-  main :: Int
+  main: Int
   main =
     let xs = Cons 1 (Cons 2 Nil) in
     if sumL (mapL double (mapL incr xs)) == 10 then 0 else 1
@@ -113,25 +112,24 @@ module RuleFire where
         "rule-fire-run",
         &format!(
             r#"
-module RuleFireRun where
 {EAGER_LIB}
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
     match mapL f (mapL g xs)
     replace mapLC f g xs
     justify OptLaws.mapPair f g xs
 
-  double :: U32 -> U32
+  double: U32 -> U32
   double x = wrapping-add-u32 x x
 
-  incr :: U32 -> U32
+  incr: U32 -> U32
   incr x = wrapping-add-u32 x 1
 
-  sumL :: List U32 -> U32
+  sumL: List U32 -> U32
   sumL xs = case xs of
     Nil -> 0
     Cons x rest -> wrapping-add-u32 x (sumL rest)
 
-  main :: Int
+  main: Int
   main =
     let xs = Cons 1 (Cons 2 Nil) in
     if sumL (mapL double (mapL incr xs)) == 10 then 0 else 1
@@ -150,9 +148,8 @@ fn justify_failing_rule_is_rejected() {
         "justify-fail",
         &format!(
             r#"
-module JustifyFail where
 {EAGER_LIB}
-  rewrite wrongMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
+  rewrite wrongMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
     match mapL f (mapL g xs)
     replace mapL f xs
     justify OptLaws.mapPair f g xs
@@ -168,11 +165,10 @@ fn rule_that_would_change_definitional_equality_is_rejected() {
     expect_err(
         "defeq-var",
         r#"
-module DefeqVar where
-  rewrite everything forall (x :: U32) (y :: U32). where
-    match x
-    replace y
-    justify refl
+rewrite everything forall (x: U32) (y: U32). where
+  match x
+  replace y
+  justify refl
 "#,
         "change definitional equality",
     );
@@ -181,11 +177,10 @@ module DefeqVar where
     expect_err(
         "defeq-erased",
         r#"
-module DefeqErased where
-  rewrite overProof forall (x :: Nat) (h :: Eq x x). where
-    match h
-    replace h
-    justify refl
+rewrite overProof forall (x: Nat) (h: Eq x x). where
+  match h
+  replace h
+  justify refl
 "#,
         "definitional equality",
     );
@@ -199,14 +194,13 @@ fn rewrites_do_not_extend_conversion() {
         "conversion-unchanged",
         &format!(
             r#"
-module ConversionUnchanged where
 {EAGER_LIB}
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
     match mapL f (mapL g xs)
     replace mapLC f g xs
     justify OptLaws.mapPair f g xs
 
-  bogus :: (f :: U32 -> U32) -> (g :: U32 -> U32) -> (xs :: List U32) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
+  bogus: (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
   bogus f g xs = refl
 "#
         ),
@@ -220,22 +214,22 @@ module ConversionUnchanged where
 /// `Done`/`Skip`/`Yield`, `Producer s a`, `prod-map`, `prod-take` and
 /// `prod-fold`.
 const PRODUCER: &str = r#"
-  step3 :: Nat -> Step Nat Nat
+  step3: Nat -> Step Nat Nat
   step3 k = case k of
     0 -> Yield 3 1
     1 -> Yield 5 2
     _ -> Done
 
-  srcP :: Producer Nat Nat
+  srcP: Producer Nat Nat
   srcP = Producer step3 0
 
-  doubleN :: Nat -> Nat
+  doubleN: Nat -> Nat
   doubleN x = nat-add x x
 
-  tripleN :: Nat -> Nat
+  tripleN: Nat -> Nat
   tripleN x = nat-add x (nat-add x x)
 
-  sumP :: Nat
+  sumP: Nat
   sumP = prod-fold 0 nat-add (prod-map doubleN (prod-map tripleN srcP))
 "#;
 
@@ -245,31 +239,30 @@ fn map_fusion_preserves_values_and_effect_order() {
     // compute the same values and perform the callbacks in the same
     // observable order.
     let trace = r#"
-module TracePipe where
-  step3 :: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
 
-  srcP :: Producer Nat Nat
-  srcP = Producer step3 0
+srcP: Producer Nat Nat
+srcP = Producer step3 0
 
-  trace :: Nat
-  trace =
-    let log = bytes-new 1 in
-    let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
-    let g x = let _r = bump 1 in nat-add x (nat-add x x) in
-    let f x = let _q = bump 2 in nat-add x x in
-    let k acc x = let _p = bump 3 in nat-add acc x in
-    let _v = prod-fold 0 k (prod-map f (prod-map g srcP)) in
-    bytes-get log 0
+trace: Nat
+trace =
+  let log = bytes-new 1 in
+  let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
+  let g x = let _r = bump 1 in nat-add x (nat-add x x) in
+  let f x = let _q = bump 2 in nat-add x x in
+  let k acc x = let _p = bump 3 in nat-add acc x in
+  let _v = prod-fold 0 k (prod-map f (prod-map g srcP)) in
+  bytes-get log 0
 
-  main :: Int
-  -- Per element the callbacks run inner-map (1), outer-map (2), fold
-  -- (3): the log records 1,2,3 then 1,2,3 (order preserved under
-  -- fusion), which is 219 under the `*4 + m` accumulator.
-  main = if trace == 219 then 0 else 1
+main: Int
+-- Per element the callbacks run inner-map (1), outer-map (2), fold
+-- (3): the log records 1,2,3 then 1,2,3 (order preserved under
+-- fusion), which is 219 under the `*4 + m` accumulator.
+main = if trace == 219 then 0 else 1
 "#;
     let fused = run("trace-fused", trace, &TargetProfile::native());
     let base = run("trace-base", trace, &TargetProfile { fuel: 0, ..TargetProfile::native() });
@@ -291,35 +284,34 @@ fn map_headed_fusion_composes_every_stage() {
     // own (`addHundred`) as well as the inner ones. Each dropped-stage
     // combination gives a distinct sum, so the exit code says which.
     let src = r#"
-module MapHead where
-  step3 :: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
 
-  srcP :: Producer Nat Nat
-  srcP = Producer step3 0
+srcP: Producer Nat Nat
+srcP = Producer step3 0
 
-  addOne :: Nat -> Nat
-  addOne x = nat-add x 1
+addOne: Nat -> Nat
+addOne x = nat-add x 1
 
-  timesTen :: Nat -> Nat
-  timesTen x = nat-mul x 10
+timesTen: Nat -> Nat
+timesTen x = nat-mul x 10
 
-  addHundred :: Nat -> Nat
-  addHundred x = nat-add x 100
+addHundred: Nat -> Nat
+addHundred x = nat-add x 100
 
-  #[inline(never)]
-  pipe :: Producer Nat Nat
-  pipe = prod-map addHundred (prod-map timesTen (prod-map addOne srcP))
+#[inline(never)]
+pipe: Producer Nat Nat
+pipe = prod-map addHundred (prod-map timesTen (prod-map addOne srcP))
 
-  main :: Int
-  -- (3+1)*10+100 + (5+1)*10+100 = 300; addOne alone gives 10, without
-  -- the head 100, without addOne 280
-  main =
-    let t = prod-fold 0 nat-add pipe in
-    if t == 300 then 0 else if t == 10 then 3 else if t == 100 then 4 else if t == 280 then 5 else 1
+main: Int
+-- (3+1)*10+100 + (5+1)*10+100 = 300; addOne alone gives 10, without
+-- the head 100, without addOne 280
+main =
+  let t = prod-fold 0 nat-add pipe in
+  if t == 300 then 0 else if t == 10 then 3 else if t == 100 then 4 else if t == 280 then 5 else 1
 "#;
     let base = run("map-head-base", src, &TargetProfile { fuel: 0, ..TargetProfile::native() });
     assert_eq!(base, 0, "the unfused baseline must compute 300");
@@ -332,22 +324,21 @@ fn fusion_preserves_the_pull_boundary() {
     // A producer whose third step records that it ran: `prod-take 2`
     // means the fused pipeline must never pull it, so the log stays 0.
     let src = r#"
-module Pull where
-  stepF :: using (0 < bytes-len log) => (log :: Bytes) -> Nat -> Step Nat Nat
-  stepF log k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> let _p = bytes-set log 0 1 in Done
+stepF: (0 < bytes-len log) => (log: Bytes) -> Nat -> Step Nat Nat
+stepF log k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> let _p = bytes-set log 0 1 in Done
 
-  doubleN :: Nat -> Nat
-  doubleN x = nat-add x x
+doubleN: Nat -> Nat
+doubleN x = nat-add x x
 
-  main :: Int
-  main =
-    let log = bytes-new 1 in
-    let s = Producer (stepF log) 0 in
-    let taken = prod-take 2 (prod-map doubleN s) in
-    if prod-fold 0 nat-add taken == 16 && bytes-get log 0 == 0 then 0 else 1
+main: Int
+main =
+  let log = bytes-new 1 in
+  let s = Producer (stepF log) 0 in
+  let taken = prod-take 2 (prod-map doubleN s) in
+  if prod-fold 0 nat-add taken == 16 && bytes-get log 0 == 0 then 0 else 1
 "#;
     let fused = run("pull-fused", src, &TargetProfile::native());
     assert_eq!(fused, 0, "the fused pipeline must pull exactly two steps");
@@ -364,20 +355,19 @@ fn blocked_fusion_names_the_blocker() {
     // An allocation in a callback blocks fusion (memo structure may not
     // be reordered relative to its demand).
     let alloc = r#"
-module AllocBlock where
-  step3 :: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
 
-  mem :: Nat -> Nat
-  mem x = let ~y = nat-add x x in copyOut (demand y)
+mem: Nat -> Nat
+mem x = let ~y = nat-add x x in copyOut (demand y)
 
-  main :: Int
-  main =
-    let s = Producer step3 0 in
-    if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 8 then 0 else 1
+main: Int
+main =
+  let s = Producer step3 0 in
+  if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 8 then 0 else 1
 "#;
     let (_p, report) = opt_of("alloc-block", alloc, &TargetProfile::native());
     assert!(
@@ -392,14 +382,13 @@ module AllocBlock where
     // justification does not authorize the interleaving fusion performs.
     let eager = format!(
         r#"
-module EffectBlock where
 {EAGER_LIB}
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
+  rewrite mapMap forall (f: U32 -> U32) (g: U32 -> U32) (xs: List U32). where
     match mapL f (mapL g xs)
     replace mapLC f g xs
     justify OptLaws.mapPair f g xs
 
-  traceRun :: Nat
+  traceRun: Nat
   traceRun =
     let log = bytes-new 1 in
     let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
@@ -408,7 +397,7 @@ module EffectBlock where
     let _v = mapL f (mapL g (Cons 1 (Cons 2 Nil))) in
     bytes-get log 0
 
-  main :: Int
+  main: Int
   -- Unfused order: the inner map runs to completion (1,1) then the
   -- outer (2,2), which is 90 under the `*4 + m` accumulator.
   main = if traceRun == 90 then 0 else 1
@@ -434,8 +423,8 @@ module EffectBlock where
 
 const TARGET_RULE: &str = r#"
   target rewrite sumPair
-    forall t w n region (xs :: Ref region (Vec n U32)).
-    using (vectors :: VecU32Target t w) where
+    forall t w n region (xs: Ref region (Vec n U32)).
+    (vectors: VecU32Target t w) where
     match Scalar.sum-wrap32 xs
     replace Simd.sum-wrap32 vectors xs
     require Available vectors
@@ -446,12 +435,11 @@ const TARGET_RULE: &str = r#"
 fn target_rewrite_applies_in_capability_scope_only() {
     let src = format!(
         r#"
-module TargetScope where
 {TARGET_RULE}
-  fast :: forall t w n region. using (vectors :: VecU32Target t w) => Ref region (Vec n U32) -> U32
+  fast: forall t w n region. (vectors: VecU32Target t w) => Ref region (Vec n U32) -> U32
   fast xs = Scalar.sum-wrap32 xs
 
-  slow :: forall n region. Ref region (Vec n U32) -> U32
+  slow: forall n region. Ref region (Vec n U32) -> U32
   slow xs = Scalar.sum-wrap32 xs
 "#
     );
@@ -489,22 +477,21 @@ fn weights_survive_optimization() {
     let merged = ir_of(
         "weight-merge",
         r#"
-module WeightMerge where
-  data Tri where
-    A :: Tri
-    B :: Tri
-    C :: Tri
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
 
-  merged :: Tri -> Nat
-  merged x = case x of
-    #[weight(10)] A -> 1
-    #[weight(290)] y -> case x of
-      #[weight(200)] B -> 2
-      #[weight(100)] C -> 3
-      #[weight(7)] y2 -> 4
+merged: Tri -> Nat
+merged x = case x of
+  #[weight(10)] A -> 1
+  #[weight(290)] y -> case x of
+    #[weight(200)] B -> 2
+    #[weight(100)] C -> 3
+    #[weight(7)] y2 -> 4
 
-  main :: Int
-  main = if merged A == 1 then 0 else 1
+main: Int
+main = if merged A == 1 then 0 else 1
 "#,
         &TargetProfile::native(),
     );
@@ -519,22 +506,21 @@ module WeightMerge where
     let dead = ir_of(
         "weight-dead",
         r#"
-module WeightDead where
-  data Tri where
-    A :: Tri
-    B :: Tri
-    C :: Tri
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
 
-  dead :: Tri -> Nat
-  dead x = case x of
-    #[weight(10)] A -> 1
-    #[weight(290)] y -> let w = nat-add 1 2 in case x of
-      #[weight(10)] A -> 2
-      #[weight(20)] B -> 3
-      #[weight(10)] C -> 4
+dead: Tri -> Nat
+dead x = case x of
+  #[weight(10)] A -> 1
+  #[weight(290)] y -> let w = nat-add 1 2 in case x of
+    #[weight(10)] A -> 2
+    #[weight(20)] B -> 3
+    #[weight(10)] C -> 4
 
-  main :: Int
-  main = if dead A == 1 then 0 else 1
+main: Int
+main = if dead A == 1 then 0 else 1
 "#,
         &TargetProfile::native(),
     );
@@ -552,20 +538,19 @@ module WeightDead where
     let pushed = ir_of(
         "weight-push",
         r#"
-module WeightPush where
-  data Tri where
-    A :: Tri
-    B :: Tri
-    C :: Tri
+data Tri
+  | A: Tri
+  | B: Tri
+  | C: Tri
 
-  pushed :: Bool -> Tri -> Nat
-  pushed b x = case (if b then x else x) of
-    #[weight(5)] A -> 1
-    #[weight(7)] B -> 2
-    #[weight(11)] C -> 3
+pushed: Bool -> Tri -> Nat
+pushed b x = case (if b then x else x) of
+  #[weight(5)] A -> 1
+  #[weight(7)] B -> 2
+  #[weight(11)] C -> 3
 
-  main :: Int
-  main = if pushed True A == 1 then 0 else 1
+main: Int
+main = if pushed True A == 1 then 0 else 1
 "#,
         &TargetProfile::native(),
     );
@@ -581,15 +566,14 @@ module WeightPush where
 #[test]
 fn linear_value_generalizes_instead_of_duplicating() {
     let src = r#"
-module Linear where
-  dup2 :: Nat -> Nat
-  dup2 x = nat-add x x
+dup2: Nat -> Nat
+dup2 x = nat-add x x
 
-  consume1 :: Nat %1 -> Nat
-  consume1 y = dup2 y
+consume1: Nat %1 -> Nat
+consume1 y = dup2 y
 
-  main :: Int
-  main = if consume1 5 == 10 then 0 else 1
+main: Int
+main = if consume1 5 == 10 then 0 else 1
 "#;
     let (_p, report) = opt_of("linear", src, &TargetProfile::native());
     assert!(
@@ -610,9 +594,8 @@ module Linear where
 fn fuel_exhaustion_preserves_behavior() {
     let src = format!(
         r#"
-module Fuel where
 {PRODUCER}
-  main :: Int
+  main: Int
   main = if sumP == 48 then 0 else 1
 "#
     );
@@ -656,9 +639,8 @@ fn manifest_records_trust_level_and_target_conditions() {
         "Main.cinch",
         &format!(
             r#"
-module Main where
 {TARGET_RULE}
-  main :: Int
+  main: Int
   main = 0
 "#
         ),
@@ -685,9 +667,8 @@ fn contract_identity_is_unchanged_by_specialization() {
     // instances of the residual program are the generic form's.
     let src = format!(
         r#"
-module Identity where
 {PRODUCER}
-  main :: Int
+  main: Int
   main = if sumP == 48 then 0 else 1
 "#
     );
@@ -710,9 +691,8 @@ fn scalable_profile_does_not_pin_a_width() {
         "Main.cinch",
         &format!(
             r#"
-module Main where
 {TARGET_RULE}
-  main :: Int
+  main: Int
   main = 0
 "#
         ),

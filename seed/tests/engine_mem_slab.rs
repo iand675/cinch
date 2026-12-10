@@ -115,12 +115,11 @@ fn engine_mem_modules_registered_in_stdlib_package_manifest() {
 #[test]
 fn slab_machine_m1_formal_model_verifies_uncapped_with_zero_violations() {
     let main_src = r#"
-module Main where
-  import Engine.Mem.Slab.Spec
+import engine/mem/slab/spec
 
-  main :: Int
-  main =
-    if slab-model-invariants slab-model-init then 0 else 1
+main: Int
+main =
+  if slab-model-invariants slab-model-init then 0 else 1
 "#;
 
     let dir = common::project(
@@ -279,24 +278,23 @@ module Main where
 #[test]
 fn property_native_machine_simulation_over_slab_model_transitions() {
     let main_src = r#"
-module Main where
-  import Data.Bool
-  import Data.Nat
-  import Data.Result
-  import Effect.Test.Property
-  import Engine.Mem.Slab.Spec
+import data/bool
+import data/nat
+import data/result
+import effect/test/property
+import engine/mem/slab/spec
 
-  main :: Int
-  main =
-    let cfg = PropConfig 1200 256 80 (prop-seed 20261128) in
-    let actions = [
-          step-action "alloc" slab-step-alloc,
-          step-action-gen "free" (gen-element [S0, S1, S2]) slab-step-free,
-          step-action "stale-lookup" slab-step-stale-lookup
-        ] in
-    case prop-check-machine-with cfg 30 slab-model-init actions slab-model-invariants of
-      Ok trials -> if trials == 1200 then 0 else 2
-      Err _ -> 1
+main: Int
+main =
+  let cfg = PropConfig 1200 256 80 (prop-seed 20261128) in
+  let actions = [
+        step-action "alloc" slab-step-alloc,
+        step-action-gen "free" (gen-element [S0, S1, S2]) slab-step-free,
+        step-action "stale-lookup" slab-step-stale-lookup
+      ] in
+  case prop-check-machine-with cfg 30 slab-model-init actions slab-model-invariants of
+    Ok trials -> if trials == 1200 then 0 else 2
+    Err _ -> 1
 "#;
 
     let dir = project_with_property_and_spec("slab-property-sim", main_src);
@@ -307,231 +305,230 @@ module Main where
 #[test]
 fn raw_slab_typed_slab_bump_arena_functional_and_zero_alloc_hot_loops() {
     let main_src = r#"
-module Main where
-  import Data.Bool
-  import Data.Core
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Prim.Atomic
-  import Engine.Types
-  import Engine.Mem.Slab
-  import Engine.Mem.Arena
+import data/bool
+import data/core
+import data/machine
+import data/nat
+import data/option
+import prim/atomic
+import engine/types
+import engine/mem/slab
+import engine/mem/arena
 
-  #[no-alloc]
-  both-na :: Bool -> Bool -> Bool
-  both-na a b = if a then b else eq-u32 0 1
+#[no-alloc]
+both-na: Bool -> Bool -> Bool
+both-na a b = if a then b else eq-u32 0 1
 
-  -- 1. Functional RawSlab tests: alloc, full exhaustion, payload read/write,
-  --    free, double-free rejection, ABA reuse rejection, generation wrap.
-  test-raw-slab-functional :: Unit ->{IO, MVar} Int
-  test-raw-slab-functional _ =
-    if ne-u32 (slab-next-gen 4294967295) 1 then 10
-    else if ne-u32 (slab-next-gen 1) 2 then 11
+-- 1. Functional RawSlab tests: alloc, full exhaustion, payload read/write,
+--    free, double-free rejection, ABA reuse rejection, generation wrap.
+test-raw-slab-functional: [IO, MVar] Int
+test-raw-slab-functional =
+  if ne-u32 (slab-next-gen 4294967295) 1 then 10
+  else if ne-u32 (slab-next-gen 1) 2 then 11
+  else
+    let slab = raw-slab-new 3 64 in
+    if not (raw-slab-is-valid slab) then 12
+    else if ne-u32 (raw-slab-capacity slab) 3 then 13
+    else if ne-u32 (raw-slab-stride slab) 64 then 14
+    else if ne-u32 (raw-slab-live-count slab) 0 then 15
     else
-      let slab = raw-slab-new 3 64 in
-      if not (raw-slab-is-valid slab) then 12
-      else if ne-u32 (raw-slab-capacity slab) 3 then 13
-      else if ne-u32 (raw-slab-stride slab) 64 then 14
-      else if ne-u32 (raw-slab-live-count slab) 0 then 15
+      let h0 = raw-slab-alloc slab in
+      let h1 = raw-slab-alloc slab in
+      let h2 = raw-slab-alloc slab in
+      let h3 = raw-slab-alloc slab in
+      if gen-handle-is-null h0 || gen-handle-is-null h1 || gen-handle-is-null h2 then 16
+      else if not (gen-handle-is-null h3) then 17
+      else if ne-u32 (raw-slab-live-count slab) 3 then 18
+      else if not (raw-slab-write-u64 slab h0 0 1111111111) then 19
+      else if not (raw-slab-write-u64 slab h1 0 2222222222) then 20
+      else if not (raw-slab-write-u64 slab h2 8 3333333333) then 21
+      else if ne-u64 (raw-slab-read-u64 slab h0 0) 1111111111 then 22
+      else if ne-u64 (raw-slab-read-u64 slab h1 0) 2222222222 then 23
+      else if ne-u64 (raw-slab-read-u64 slab h2 8) 3333333333 then 24
       else
-        let h0 = raw-slab-alloc slab in
-        let h1 = raw-slab-alloc slab in
-        let h2 = raw-slab-alloc slab in
-        let h3 = raw-slab-alloc slab in
-        if gen-handle-is-null h0 || gen-handle-is-null h1 || gen-handle-is-null h2 then 16
-        else if not (gen-handle-is-null h3) then 17
-        else if ne-u32 (raw-slab-live-count slab) 3 then 18
-        else if not (raw-slab-write-u64 slab h0 0 1111111111) then 19
-        else if not (raw-slab-write-u64 slab h1 0 2222222222) then 20
-        else if not (raw-slab-write-u64 slab h2 8 3333333333) then 21
-        else if ne-u64 (raw-slab-read-u64 slab h0 0) 1111111111 then 22
-        else if ne-u64 (raw-slab-read-u64 slab h1 0) 2222222222 then 23
-        else if ne-u64 (raw-slab-read-u64 slab h2 8) 3333333333 then 24
+        -- Free h1 and verify double-free rejection + stale-handle rejection
+        let f1 = raw-slab-free slab h1 in
+        let f1-dup = raw-slab-free slab h1 in
+        if not f1 || f1-dup then 25
+        else if raw-slab-is-live slab h1 then 26
+        else if ne-u64 (raw-slab-slot-addr slab h1) 0 then 27
+        else if ne-u32 (raw-slab-live-count slab) 2 then 28
         else
-          -- Free h1 and verify double-free rejection + stale-handle rejection
-          let f1 = raw-slab-free slab h1 in
-          let f1-dup = raw-slab-free slab h1 in
-          if not f1 || f1-dup then 25
-          else if raw-slab-is-live slab h1 then 26
-          else if ne-u64 (raw-slab-slot-addr slab h1) 0 then 27
-          else if ne-u32 (raw-slab-live-count slab) 2 then 28
+          -- ABA reuse: reallocating pops the freed slot with gen + 1!
+          let h1-new = raw-slab-alloc slab in
+          if gen-handle-is-null h1-new then 29
+          else if ne-u32 (gen-handle-idx h1-new) (gen-handle-idx h1) then 30
+          else if eq-u32 (gen-handle-gen h1-new) (gen-handle-gen h1) then 31
+          else if raw-slab-is-live slab h1 then 32
+          else if ne-u64 (raw-slab-slot-addr slab h1) 0 then 33
+          else if raw-slab-free slab h1 then 34
+          else if raw-slab-write-u64 slab h1 0 999 then 35
+          else if not (raw-slab-is-live slab h1-new) then 36
+          else if eq-u64 (raw-slab-slot-addr slab h1-new) 0 then 37
+          else if not (raw-slab-write-u64 slab h1-new 0 4444444444) then 38
+          else if ne-u64 (raw-slab-read-u64 slab h1-new 0) 4444444444 then 39
+          else if not (raw-slab-free slab h0) then 40
+          else if not (raw-slab-free slab h1-new) then 41
+          else if not (raw-slab-free slab h2) then 42
+          else if ne-u32 (raw-slab-live-count slab) 0 then 43
+          else if raw-slab-free slab (gen-handle-null ()) then 44
           else
-            -- ABA reuse: reallocating pops the freed slot with gen + 1!
-            let h1-new = raw-slab-alloc slab in
-            if gen-handle-is-null h1-new then 29
-            else if ne-u32 (gen-handle-idx h1-new) (gen-handle-idx h1) then 30
-            else if eq-u32 (gen-handle-gen h1-new) (gen-handle-gen h1) then 31
-            else if raw-slab-is-live slab h1 then 32
-            else if ne-u64 (raw-slab-slot-addr slab h1) 0 then 33
-            else if raw-slab-free slab h1 then 34
-            else if raw-slab-write-u64 slab h1 0 999 then 35
-            else if not (raw-slab-is-live slab h1-new) then 36
-            else if eq-u64 (raw-slab-slot-addr slab h1-new) 0 then 37
-            else if not (raw-slab-write-u64 slab h1-new 0 4444444444) then 38
-            else if ne-u64 (raw-slab-read-u64 slab h1-new 0) 4444444444 then 39
-            else if not (raw-slab-free slab h0) then 40
-            else if not (raw-slab-free slab h1-new) then 41
-            else if not (raw-slab-free slab h2) then 42
-            else if ne-u32 (raw-slab-live-count slab) 0 then 43
-            else if raw-slab-free slab (gen-handle-null ()) then 44
+            let err = raw-slab-destroy slab in
+            if io-error-is-ok err then 0 else 45
+
+is-some-singleton: Nat -> Option (List Nat) -> Bool
+is-some-singleton expected opt = case opt of
+  Some (Cons x Nil) -> x == expected
+  _ -> False
+
+is-none-list: Option (List Nat) -> Bool
+is-none-list opt = case opt of
+  None -> True
+  Some _ -> False
+
+-- 2. Functional typed `Slab r a` tests (over heap-allocated Cinch values to
+--    verify clean RC release on free and no leaks).
+test-typed-slab: forall (r: Region). [Mut r] Int
+test-typed-slab =
+  let s = slab-new 2 in
+  if ne-u32 (slab-capacity s) 2 then 50
+  else if ne-u32 (slab-live-count s) 0 then 51
+  else
+    let h0 = slab-alloc s (Cons 10 (Cons 20 Nil)) in
+    let h1 = slab-alloc s (Cons 30 Nil) in
+    let h2 = slab-alloc s Nil in
+    if gen-handle-is-null h0 || gen-handle-is-null h1 then 52
+    else if not (gen-handle-is-null h2) then 53
+    else if ne-u32 (slab-live-count s) 2 then 54
+    else if not (slab-set s h0 (Cons 99 Nil)) then 55
+    else if not (is-some-singleton 99 (slab-get s h0)) then 56
+    else
+      let ok-free = is-some-singleton 99 (slab-free s h0) in
+      let dup-free = is-none-list (slab-free s h0) in
+      if not ok-free || not dup-free then 57
+      else
+        let h0-new = slab-alloc s (Cons 77 Nil) in
+        if gen-handle-is-null h0-new then 58
+        else if ne-u32 (gen-handle-idx h0-new) (gen-handle-idx h0) then 59
+        else if slab-is-live s h0 then 60
+        else if not (slab-is-live s h0-new) then 61
+        else if not (is-none-list (slab-get s h0)) then 62
+        else
+          let _ = slab-free s h0-new in
+          let _ = slab-free s h1 in
+          if eq-u32 (slab-live-count s) 0 then 0 else 63
+
+-- 3. Functional BumpArena tests: 8/16/64 alignment, non-pow2 rejection,
+--    OOM rejection, mark/rewind, 1-write reset.
+test-bump-arena-functional: [IO, MVar] Int
+test-bump-arena-functional =
+  let a = bump-arena-new 256 in
+  if not (bump-arena-is-valid a) then 70
+  else if eq-u64 (bump-arena-base-addr a) 0 then 71
+  else if ne-u64 (bump-arena-used a) 0 then 72
+  else if ne-u64 (bump-arena-remaining a) 256 then 73
+  else
+    -- Reject non-power-of-two alignment
+    let bad-align = bump-arena-alloc a 16 3 in
+    if ne-u64 bad-align 0 then 74
+    else
+      -- 1-byte alloc followed by 8-byte, 16-byte, and 64-byte aligned allocs
+      let p0 = bump-arena-alloc a 1 1 in
+      let p8 = bump-arena-alloc a 8 8 in
+      let p16 = bump-arena-alloc a 16 16 in
+      let m = bump-arena-mark a in
+      let p64 = bump-arena-alloc a 64 64 in
+      if eq-u64 p0 0 || eq-u64 p8 0 || eq-u64 p16 0 || eq-u64 p64 0 then 75
+      else if ne-u64 (bit-and-u64 p8 7) 0 then 76
+      else if ne-u64 (bit-and-u64 p16 15) 0 then 77
+      else if ne-u64 (bit-and-u64 p64 63) 0 then 78
+      else
+        -- Write & read through arena pointers
+        let _ = raw-store-u64 (wrapping-u64-to-i64 p8) 123456789 in
+        let _ = raw-store-u64 (wrapping-u64-to-i64 p64) 987654321 in
+        if ne-u64 (raw-load-u64 (wrapping-u64-to-i64 p8)) 123456789 then 79
+        else if ne-u64 (raw-load-u64 (wrapping-u64-to-i64 p64)) 987654321 then 80
+        else
+          -- Rewind past current cursor must fail; rewind to saved mark succeeds
+          let bad-rw = bump-arena-rewind a 9999 in
+          if bad-rw then 81
+          else if not (bump-arena-rewind a m) then 82
+          else if ne-u64 (bump-arena-used a) m then 83
+          else
+            -- OOM when requesting more than remaining
+            let oom = bump-arena-alloc a 512 8 in
+            if ne-u64 oom 0 then 84
             else
-              let err = raw-slab-destroy slab in
-              if io-error-is-ok err then 0 else 45
-
-  is-some-singleton :: Nat -> Option (List Nat) -> Bool
-  is-some-singleton expected opt = case opt of
-    Some (Cons x Nil) -> x == expected
-    _ -> False
-
-  is-none-list :: Option (List Nat) -> Bool
-  is-none-list opt = case opt of
-    None -> True
-    Some _ -> False
-
-  -- 2. Functional typed `Slab r a` tests (over heap-allocated Cinch values to
-  --    verify clean RC release on free and no leaks).
-  test-typed-slab :: forall (r :: Region). Unit ->{Mut r} Int
-  test-typed-slab _ =
-    let s = slab-new 2 in
-    if ne-u32 (slab-capacity s) 2 then 50
-    else if ne-u32 (slab-live-count s) 0 then 51
-    else
-      let h0 = slab-alloc s (Cons 10 (Cons 20 Nil)) in
-      let h1 = slab-alloc s (Cons 30 Nil) in
-      let h2 = slab-alloc s Nil in
-      if gen-handle-is-null h0 || gen-handle-is-null h1 then 52
-      else if not (gen-handle-is-null h2) then 53
-      else if ne-u32 (slab-live-count s) 2 then 54
-      else if not (slab-set s h0 (Cons 99 Nil)) then 55
-      else if not (is-some-singleton 99 (slab-get s h0)) then 56
-      else
-        let ok-free = is-some-singleton 99 (slab-free s h0) in
-        let dup-free = is-none-list (slab-free s h0) in
-        if not ok-free || not dup-free then 57
-        else
-          let h0-new = slab-alloc s (Cons 77 Nil) in
-          if gen-handle-is-null h0-new then 58
-          else if ne-u32 (gen-handle-idx h0-new) (gen-handle-idx h0) then 59
-          else if slab-is-live s h0 then 60
-          else if not (slab-is-live s h0-new) then 61
-          else if not (is-none-list (slab-get s h0)) then 62
-          else
-            let _ = slab-free s h0-new in
-            let _ = slab-free s h1 in
-            if eq-u32 (slab-live-count s) 0 then 0 else 63
-
-  -- 3. Functional BumpArena tests: 8/16/64 alignment, non-pow2 rejection,
-  --    OOM rejection, mark/rewind, 1-write reset.
-  test-bump-arena-functional :: Unit ->{IO, MVar} Int
-  test-bump-arena-functional _ =
-    let a = bump-arena-new 256 in
-    if not (bump-arena-is-valid a) then 70
-    else if eq-u64 (bump-arena-base-addr a) 0 then 71
-    else if ne-u64 (bump-arena-used a) 0 then 72
-    else if ne-u64 (bump-arena-remaining a) 256 then 73
-    else
-      -- Reject non-power-of-two alignment
-      let bad-align = bump-arena-alloc a 16 3 in
-      if ne-u64 bad-align 0 then 74
-      else
-        -- 1-byte alloc followed by 8-byte, 16-byte, and 64-byte aligned allocs
-        let p0 = bump-arena-alloc a 1 1 in
-        let p8 = bump-arena-alloc a 8 8 in
-        let p16 = bump-arena-alloc a 16 16 in
-        let m = bump-arena-mark a in
-        let p64 = bump-arena-alloc a 64 64 in
-        if eq-u64 p0 0 || eq-u64 p8 0 || eq-u64 p16 0 || eq-u64 p64 0 then 75
-        else if ne-u64 (bit-and-u64 p8 7) 0 then 76
-        else if ne-u64 (bit-and-u64 p16 15) 0 then 77
-        else if ne-u64 (bit-and-u64 p64 63) 0 then 78
-        else
-          -- Write & read through arena pointers
-          let _ = raw-store-u64 (wrapping-u64-to-i64 p8) 123456789 in
-          let _ = raw-store-u64 (wrapping-u64-to-i64 p64) 987654321 in
-          if ne-u64 (raw-load-u64 (wrapping-u64-to-i64 p8)) 123456789 then 79
-          else if ne-u64 (raw-load-u64 (wrapping-u64-to-i64 p64)) 987654321 then 80
-          else
-            -- Rewind past current cursor must fail; rewind to saved mark succeeds
-            let bad-rw = bump-arena-rewind a 9999 in
-            if bad-rw then 81
-            else if not (bump-arena-rewind a m) then 82
-            else if ne-u64 (bump-arena-used a) m then 83
-            else
-              -- OOM when requesting more than remaining
-              let oom = bump-arena-alloc a 512 8 in
-              if ne-u64 oom 0 then 84
+              -- 1-write reset brings used back to 0 and remaining back to 256
+              let _ = bump-arena-reset a in
+              if ne-u64 (bump-arena-used a) 0 then 85
+              else if ne-u64 (bump-arena-remaining a) 256 then 86
               else
-                -- 1-write reset brings used back to 0 and remaining back to 256
-                let _ = bump-arena-reset a in
-                if ne-u64 (bump-arena-used a) 0 then 85
-                else if ne-u64 (bump-arena-remaining a) 256 then 86
-                else
-                  let err = bump-arena-destroy a in
-                  if io-error-is-ok err then 0 else 87
+                let err = bump-arena-destroy a in
+                if io-error-is-ok err then 0 else 87
 
-  -- 4. Tight 50,000-cycle zero-allocation RawSlab loop (`#[no-alloc]`)
-  #[no-alloc]
-  slab-hot-loop :: RawSlab -> U32 -> U64 ->{MVar} U64
-  slab-hot-loop slab rem acc =
-    if eq-u32 rem 0 then acc
-    else
-      let h = raw-slab-alloc slab in
-      let addr = raw-slab-slot-addr slab h in
-      let ok-w = raw-slab-write-u64 slab h 0 (u32-to-u64 rem) in
-      let v = raw-slab-read-u64 slab h 0 in
-      let ok-f = raw-slab-free slab h in
-      let ok-step = both-na (both-na (ne-u64 addr 0) ok-w) (both-na (eq-u64 v (u32-to-u64 rem)) ok-f) in
-      let next-acc = if ok-step then wrapping-add-u64 acc 1 else acc in
-      slab-hot-loop slab (wrapping-sub-u32 rem 1) next-acc
+-- 4. Tight 50,000-cycle zero-allocation RawSlab loop (`#[no-alloc]`)
+#[no-alloc]
+slab-hot-loop: RawSlab -> U32 -> U64 -> [MVar] U64
+slab-hot-loop slab rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let h = raw-slab-alloc slab in
+    let addr = raw-slab-slot-addr slab h in
+    let ok-w = raw-slab-write-u64 slab h 0 (u32-to-u64 rem) in
+    let v = raw-slab-read-u64 slab h 0 in
+    let ok-f = raw-slab-free slab h in
+    let ok-step = both-na (both-na (ne-u64 addr 0) ok-w) (both-na (eq-u64 v (u32-to-u64 rem)) ok-f) in
+    let next-acc = if ok-step then wrapping-add-u64 acc 1 else acc in
+    slab-hot-loop slab (wrapping-sub-u32 rem 1) next-acc
 
-  -- 5. Tight 50,000-cycle zero-allocation BumpArena loop (`#[no-alloc]`)
-  #[no-alloc]
-  arena-hot-loop :: BumpArena -> U32 -> U64 ->{MVar} U64
-  arena-hot-loop arena rem acc =
-    if eq-u32 rem 0 then acc
-    else
-      let p8 = bump-arena-alloc arena 24 8 in
-      let p16 = bump-arena-alloc arena 32 16 in
-      let m = bump-arena-mark arena in
-      let p64 = bump-arena-alloc arena 64 64 in
-      let ok-rw = bump-arena-rewind arena m in
-      let _ = bump-arena-reset arena in
-      let ok-ptrs = both-na (both-na (ne-u64 p8 0) (ne-u64 p16 0)) (both-na (ne-u64 p64 0) ok-rw) in
-      let ok-align = both-na (eq-u64 (bit-and-u64 p16 15) 0) (eq-u64 (bit-and-u64 p64 63) 0) in
-      let next-acc = if both-na ok-ptrs ok-align then wrapping-add-u64 acc 1 else acc in
-      arena-hot-loop arena (wrapping-sub-u32 rem 1) next-acc
+-- 5. Tight 50,000-cycle zero-allocation BumpArena loop (`#[no-alloc]`)
+#[no-alloc]
+arena-hot-loop: BumpArena -> U32 -> U64 -> [MVar] U64
+arena-hot-loop arena rem acc =
+  if eq-u32 rem 0 then acc
+  else
+    let p8 = bump-arena-alloc arena 24 8 in
+    let p16 = bump-arena-alloc arena 32 16 in
+    let m = bump-arena-mark arena in
+    let p64 = bump-arena-alloc arena 64 64 in
+    let ok-rw = bump-arena-rewind arena m in
+    let _ = bump-arena-reset arena in
+    let ok-ptrs = both-na (both-na (ne-u64 p8 0) (ne-u64 p16 0)) (both-na (ne-u64 p64 0) ok-rw) in
+    let ok-align = both-na (eq-u64 (bit-and-u64 p16 15) 0) (eq-u64 (bit-and-u64 p64 63) 0) in
+    let next-acc = if both-na ok-ptrs ok-align then wrapping-add-u64 acc 1 else acc in
+    arena-hot-loop arena (wrapping-sub-u32 rem 1) next-acc
 
-  test-zero-alloc-loop :: Unit ->{IO, MVar} Int
-  test-zero-alloc-loop _ =
-    let slab = raw-slab-new 16 64 in
-    let arena = bump-arena-new 4096 in
-    if not (raw-slab-is-valid slab) || not (bump-arena-is-valid arena) then 90
-    else
-      let _ = engine-thread-counters-reset () in
-      let slab-ok = slab-hot-loop slab 50000 0 in
-      let arena-ok = arena-hot-loop arena 50000 0 in
-      let allocs = engine-thread-alloc-count () in
-      let atomic-rcs = engine-thread-atomic-rc-count () in
-      let _ = raw-slab-destroy slab in
-      let _ = bump-arena-destroy arena in
-      if ne-u64 slab-ok 50000 then 91
-      else if ne-u64 arena-ok 50000 then 92
-      else if ne-u64 allocs 0 then 93
-      else if ne-u64 atomic-rcs 0 then 94
-      else 0
+test-zero-alloc-loop: [IO, MVar] Int
+test-zero-alloc-loop =
+  let slab = raw-slab-new 16 64 in
+  let arena = bump-arena-new 4096 in
+  if not (raw-slab-is-valid slab) || not (bump-arena-is-valid arena) then 90
+  else
+    let _ = engine-thread-counters-reset () in
+    let slab-ok = slab-hot-loop slab 50000 0 in
+    let arena-ok = arena-hot-loop arena 50000 0 in
+    let allocs = engine-thread-alloc-count () in
+    let atomic-rcs = engine-thread-atomic-rc-count () in
+    let _ = raw-slab-destroy slab in
+    let _ = bump-arena-destroy arena in
+    if ne-u64 slab-ok 50000 then 91
+    else if ne-u64 arena-ok 50000 then 92
+    else if ne-u64 allocs 0 then 93
+    else if ne-u64 atomic-rcs 0 then 94
+    else 0
 
-  main :: forall (r :: Region). Unit ->{IO, MVar, Mut r} Int
-  main _ =
-    let r1 = test-raw-slab-functional () in
-    if r1 /= 0 then r1
+main: forall (r: Region). [IO, MVar, Mut r] Int
+main =
+  let r1 = test-raw-slab-functional in
+  if r1 /= 0 then r1
+  else
+    let r2 = test-typed-slab in
+    if r2 /= 0 then r2
     else
-      let r2 = test-typed-slab () in
-      if r2 /= 0 then r2
-      else
-        let r3 = test-bump-arena-functional () in
-        if r3 /= 0 then r3
-        else test-zero-alloc-loop ()
+      let r3 = test-bump-arena-functional in
+      if r3 /= 0 then r3
+      else test-zero-alloc-loop
 "#;
 
     let dir = project_with_mem_slab("engine-mem-slab-runtime", main_src);

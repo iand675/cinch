@@ -135,79 +135,77 @@ fn socket_round_trip_eof_refusal_and_resolution() {
     let port = echoing_peer();
     let dead = dead_port();
     let src = r#"
-module Main where
 
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.Result
-  import Data.String
-  import Effect.Net
+import data/bytes
+import data/list
+import data/nat
+import data/result
+import data/string
+import effect/net
 
-  -- Read the socket to its end, accumulating the text it produced (a
-  -- short read is legal, so a caller that wants a length loops).
-  read-all :: forall r. using (io :: Io r) => Socket -> String ->{IO r} Result NetError String
-  read-all s acc = case net-read s 4096 of
-    Err e -> Err e
-    Ok b -> case string-from-bytes b of
-      None -> Err NetIoError
-      Some t -> case string-byte-length t == 0 of
-        True -> Ok acc
-        False -> read-all s (string-concat acc t)
+-- Read the socket to its end, accumulating the text it produced (a
+-- short read is legal, so a caller that wants a length loops).
+read-all: forall r. Socket -> String -> [IO r] Result NetError String
+read-all s acc = case net-read s 4096 of
+  Err e -> Err e
+  Ok b -> case string-from-bytes b of
+    None -> Err NetIoError
+    Some t -> case string-byte-length t == 0 of
+      True -> Ok acc
+      False -> read-all s (string-concat acc t)
 
-  -- Connect, write, read the echo, read the end of the stream, close,
-  -- and the closed handle.
-  check-round-trip :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-round-trip u = case net-connect "127.0.0.1" __PORT__ of
-    Err e -> 1
-    Ok s -> case net-write s (string-to-bytes "hello\n") of
-      Err e -> 2
-      Ok n -> case n == 6 of
-        False -> 3
-        True -> case read-all s "" of
-          Err e -> 4
-          Ok text -> case text == "echo:hello\n" of
-            False -> 5
-            True -> case net-read s 4096 of
-              Err e -> 6
-              Ok b -> case bytes-len b == 0 of
-                False -> 7
-                True -> case net-close s of
-                  Err e -> 8
-                  Ok u -> case net-read s 16 of
-                    Err e -> case e of
-                      NetInvalidArgument -> 0
-                      _ -> 9
-                    Ok b -> 10
+-- Connect, write, read the echo, read the end of the stream, close,
+-- and the closed handle.
+check-round-trip: forall r. [IO r] Int
+check-round-trip = case net-connect "127.0.0.1" __PORT__ of
+  Err e -> 1
+  Ok s -> case net-write s (string-to-bytes "hello\n") of
+    Err e -> 2
+    Ok n -> case n == 6 of
+      False -> 3
+      True -> case read-all s "" of
+        Err e -> 4
+        Ok text -> case text == "echo:hello\n" of
+          False -> 5
+          True -> case net-read s 4096 of
+            Err e -> 6
+            Ok b -> case bytes-len b == 0 of
+              False -> 7
+              True -> case net-close s of
+                Err e -> 8
+                Ok -> case net-read s 16 of
+                  Err e -> case e of
+                    NetInvalidArgument -> 0
+                    _ -> 9
+                  Ok b -> 10
 
-  -- A refused connection and an invented handle are named errors.
-  check-refusal-and-stale-handles :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-refusal-and-stale-handles u = case net-connect "127.0.0.1" __DEAD__ of
-    Ok s -> 16
-    Err e -> case net-read (Socket 4096) 16 of
-      Ok b -> 17
-      Err e2 -> case e2 of
-        NetInvalidArgument -> case net-close (Socket 4096) of
-          Ok u -> 18
-          Err e3 -> case e3 of
-            NetInvalidArgument -> 0
-            _ -> 19
-        _ -> 20
+-- A refused connection and an invented handle are named errors.
+check-refusal-and-stale-handles: forall r. [IO r] Int
+check-refusal-and-stale-handles = case net-connect "127.0.0.1" __DEAD__ of
+  Ok s -> 16
+  Err e -> case net-read (Socket 4096) 16 of
+    Ok b -> 17
+    Err e2 -> case e2 of
+      NetInvalidArgument -> case net-close (Socket 4096) of
+        Ok -> 18
+        Err e3 -> case e3 of
+          NetInvalidArgument -> 0
+          _ -> 19
+      _ -> 20
 
-  -- Resolution answers at least one newline-terminated line.
-  check-resolve :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-resolve u = case net-resolve "localhost" __PORT__ of
-    Err e -> 32
-    Ok lines -> case bytes-len lines == 0 of
-      True -> 33
-      False -> 0
+-- Resolution answers at least one newline-terminated line.
+check-resolve: forall r. [IO r] Int
+check-resolve = case net-resolve "localhost" __PORT__ of
+  Err e -> 32
+  Ok lines -> case bytes-len lines == 0 of
+    True -> 33
+    False -> 0
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = check-round-trip () in
-    let c2 = check-refusal-and-stale-handles () in
-    let c3 = check-resolve () in
-    c1 + c2 + c3
+main: [IO r] Int
+main = let c1 = check-round-trip in
+  let c2 = check-refusal-and-stale-handles in
+  let c3 = check-resolve in
+  c1 + c2 + c3
 "#
     .replace("__PORT__", &port.to_string())
     .replace("__DEAD__", &dead.to_string());
@@ -226,80 +224,78 @@ fn piped_child_streams_cwd_env_exit_code_and_named_errors() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("scratch dir");
     let src = r#"
-module Main where
 
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.Option
-  import Data.Path
-  import Data.Result
-  import Data.String
-  import Effect.Process
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/path
+import data/result
+import data/string
+import effect/process
 
-  -- Read one output pipe to its end, accumulating the text it produced.
-  read-pipe :: forall r. using (io :: Io r) => Child -> Stream -> String ->{IO r} Result ProcessError String
-  read-pipe c s acc = case child-read c s 4096 of
-    Err e -> Err e
-    Ok b -> case string-from-bytes b of
-      None -> Err ProcessIoError
-      Some t -> case string-byte-length t == 0 of
-        True -> Ok acc
-        False -> read-pipe c s (string-concat acc t)
+-- Read one output pipe to its end, accumulating the text it produced.
+read-pipe: forall r. Child -> Stream -> String -> [IO r] Result ProcessError String
+read-pipe c s acc = case child-read c s 4096 of
+  Err e -> Err e
+  Ok b -> case string-from-bytes b of
+    None -> Err ProcessIoError
+    Some t -> case string-byte-length t == 0 of
+      True -> Ok acc
+      False -> read-pipe c s (string-concat acc t)
 
-  -- Spawn, write the input, read both streams apart, wait, close, and
-  -- the closed handle.
-  check-streams :: forall r. using (io :: Io r) => Path -> Path ->{IO r} Int
-  check-streams sh scratch =
-    let probe = command-with-env sh (Cons "-c" (Cons "echo \"$PROBE\"; cat; echo err >&2; echo here > cwd-check.txt" Nil)) (Cons ("PROBE", "visible") Nil) in
-    case process-spawn (Some scratch) probe of
-      Err e -> 1
-      Ok c -> case child-write-stdin c (string-to-bytes "payload\n") of
-        Err e -> 2
-        Ok n -> case n == 8 of
-          False -> 3
-          True -> case child-close-stdin c of
-            Err e -> 4
-            Ok u -> case read-pipe c Stdout "" of
-              Err e -> 5
-              Ok out -> case out == "visible\npayload\n" of
-                False -> 6
-                True -> case read-pipe c Stderr "" of
-                  Err e -> 7
-                  Ok err -> case err == "err\n" of
-                    False -> 8
-                    True -> case child-wait c of
-                      Err e -> 9
-                      Ok code -> case code == 0 of
-                        False -> 10
-                        True -> case child-close c of
-                          Err e -> 11
-                          Ok u -> case child-read c Stdout 16 of
-                            Err e -> case e of
-                              ProcessInvalidArgument -> 0
-                              _ -> 12
-                            Ok b -> 13
+-- Spawn, write the input, read both streams apart, wait, close, and
+-- the closed handle.
+check-streams: forall r. Path -> Path -> [IO r] Int
+check-streams sh scratch =
+  let probe = command-with-env sh (Cons "-c" (Cons "echo \"$PROBE\"; cat; echo err >&2; echo here > cwd-check.txt" Nil)) (Cons ("PROBE", "visible") Nil) in
+  case process-spawn (Some scratch) probe of
+    Err e -> 1
+    Ok c -> case child-write-stdin c (string-to-bytes "payload\n") of
+      Err e -> 2
+      Ok n -> case n == 8 of
+        False -> 3
+        True -> case child-close-stdin c of
+          Err e -> 4
+          Ok u -> case read-pipe c Stdout "" of
+            Err e -> 5
+            Ok out -> case out == "visible\npayload\n" of
+              False -> 6
+              True -> case read-pipe c Stderr "" of
+                Err e -> 7
+                Ok err -> case err == "err\n" of
+                  False -> 8
+                  True -> case child-wait c of
+                    Err e -> 9
+                    Ok code -> case code == 0 of
+                      False -> 10
+                      True -> case child-close c of
+                        Err e -> 11
+                        Ok u -> case child-read c Stdout 16 of
+                          Err e -> case e of
+                            ProcessInvalidArgument -> 0
+                            _ -> 12
+                          Ok b -> 13
 
-  -- A program that does not exist is `ProcessNotFound`, and an argument
-  -- list the NUL encoding cannot carry is refused rather than dropped.
-  check-named-errors :: forall r. using (io :: Io r) => Path ->{IO r} Int
-  check-named-errors sh = case process-spawn None (command (path-from-string "/nonexistent/cinch-program") Nil) of
-    Ok c -> 16
-    Err e -> case e of
-      ProcessNotFound -> case process-spawn None (command sh (Cons "a" (Cons "" (Cons "b" Nil)))) of
-        Ok c -> 17
-        Err e2 -> case e2 of
-          ProcessInvalidArgument -> 0
-          _ -> 18
-      _ -> 19
+-- A program that does not exist is `ProcessNotFound`, and an argument
+-- list the NUL encoding cannot carry is refused rather than dropped.
+check-named-errors: forall r. Path -> [IO r] Int
+check-named-errors sh = case process-spawn None (command (path-from-string "/nonexistent/cinch-program") Nil) of
+  Ok c -> 16
+  Err e -> case e of
+    ProcessNotFound -> case process-spawn None (command sh (Cons "a" (Cons "" (Cons "b" Nil)))) of
+      Ok c -> 17
+      Err e2 -> case e2 of
+        ProcessInvalidArgument -> 0
+        _ -> 18
+    _ -> 19
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let sh = path-from-string "/bin/sh" in
-    let scratch = path-from-string __DIR__ in
-    case check-streams sh scratch of
-      c1 -> case check-named-errors sh of
-        c2 -> c1 + c2
+main: [IO r] Int
+main = let sh = path-from-string "/bin/sh" in
+  let scratch = path-from-string __DIR__ in
+  case check-streams sh scratch of
+    c1 -> case check-named-errors sh of
+      c2 -> c1 + c2
 "#
     .replace("__DIR__", &lit(&dir));
     expect_ok("net-pipes", &src);

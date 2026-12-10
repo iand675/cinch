@@ -31,7 +31,7 @@ fn run(name: &str, src: &str) -> i32 {
 /// (so the round trip does not lean on the runtime's own formatter), and
 /// the `U64` crossings, which the language spells through `I64`.
 const HELPERS: &str = r#"
-  first-fail :: List Bool -> Int -> Int
+  first-fail: List Bool -> Int -> Int
   first-fail xs i = case xs of
     Nil -> 0
     Cons x rest -> if x then first-fail rest (i + 1) else i
@@ -39,39 +39,39 @@ const HELPERS: &str = r#"
   -- The digit's value as its low nibble: `c - 48` on every ASCII digit,
   -- and no lower bound to prove. The scan's own obligation keeps each
   -- read inside the buffer.
-  digits-nat :: using (i <= n, n <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> (n :: Nat) -> Nat -> Nat
+  digits-nat: (i <= n, n <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (n: Nat) -> Nat -> Nat
   digits-nat b i n acc =
     if i == n then acc else digits-nat b (i + 1) n (acc * 10 + bytes-get b i % 16)
 
-  parse-nat :: String -> Nat
+  parse-nat: String -> Nat
   parse-nat s =
     let b = string-to-bytes s in
     digits-nat b 0 (bytes-len b) 0
 
-  digits-int :: using (i <= n, n <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> (n :: Nat) -> Int -> Int
+  digits-int: (i <= n, n <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (n: Nat) -> Int -> Int
   digits-int b i n acc =
     if i == n then acc
     else digits-int b (i + 1) n (acc * 10 + nat-to-int (bytes-get b i % 16))
 
-  parse-int :: String -> Int
+  parse-int: String -> Int
   parse-int s =
     let b = string-to-bytes s in
     if bytes-len b == 0 then 0
     else if bytes-get b 0 == 45 then int-neg (digits-int b 1 (bytes-len b) 0)
     else digits-int b 0 (bytes-len b) 0
 
-  nat-round-trips :: Nat -> String -> Bool
+  nat-round-trips: Nat -> String -> Bool
   nat-round-trips n s = nat-to-string n == s && parse-nat s == n
 
-  int-round-trips :: Int -> String -> Bool
+  int-round-trips: Int -> String -> Bool
   int-round-trips n s = int-to-string n == s && parse-int s == n
 
-  two63 :: Nat
+  two63: Nat
   two63 = 9223372036854775808
 
   -- The sign bit cleared is the low 63 bits (`mask-i64`, a non-negative
   -- word): a negative word's `i - min-bound`, the same value.
-  u64-to-nat :: U64 -> Nat
+  u64-to-nat: U64 -> Nat
   u64-to-nat u =
     let i = wrapping-u64-to-i64 u in
     if i >= 0 then nat-from-i64 i
@@ -79,7 +79,7 @@ const HELPERS: &str = r#"
 
   -- The low 63 bits of `n - 2^63` (a residue below 2^63, so it is an
   -- `I64`): the value itself for every `n` below 2^64.
-  nat-to-u64 :: Nat -> U64
+  nat-to-u64: Nat -> U64
   nat-to-u64 n =
     if n < 9223372036854775808 then wrapping-i64-to-u64 (nat-to-i64 n)
     else
@@ -88,22 +88,22 @@ const HELPERS: &str = r#"
 
   -- An `Int` the checks know is in `I64` range (`0` would mark a
   -- conversion the check did not expect to leave the range).
-  i64-of :: Int -> I64
+  i64-of: Int -> I64
   i64-of x = case checked-int-to-i64 x of
     Some v -> v
     None -> 0
 
-  nat-found :: Nat -> Nat -> HashMap Nat Nat -> Bool
+  nat-found: Nat -> Nat -> HashMap Nat Nat -> Bool
   nat-found k v m = case hash-map-lookup k m of
     None -> False
     Some w -> w == v
 
-  int-found :: Int -> Nat -> HashMap Int Nat -> Bool
+  int-found: Int -> Nat -> HashMap Int Nat -> Bool
   int-found k v m = case hash-map-lookup k m of
     None -> False
     Some w -> w == v
 
-  nat-label :: Nat -> Nat
+  nat-label: Nat -> Nat
   nat-label n = case n of
     9223372036854775807 -> 1
     9223372036854775808 -> 2
@@ -116,21 +116,20 @@ const HELPERS: &str = r#"
 fn program(checks: &str) -> String {
     format!(
         r#"
-module Main where
-  import Data.List
-  import Data.Nat
-  import Data.Int
-  import Data.Bytes
-  import Data.String
-  import Data.Result
-  import Data.HashMap
-  import Text.Show
-  import Effect.Process
+  import data/list
+  import data/nat
+  import data/int
+  import data/bytes
+  import data/string
+  import data/result
+  import data/hash-map
+  import text/show
+  import effect/process
 {HELPERS}
 {checks}
 
-  main :: Unit ->{{IO r}} Int
-  main u = with (io = newIO ()) in case process-args () of
+  main: [IO r] Int
+  main = case process-args () of
     Err e -> 200
     Ok args -> first-fail (checks (list-length args)) 1
 "#
@@ -143,12 +142,12 @@ fn nat_crosses_the_immediate_edge_exactly_in_both_directions() {
         r#"
   -- A runtime divisor is decided before it divides (the divisor is a
   -- `NonZero`); a zero would fail the check rather than fault.
-  nat-quot-is :: Nat -> Nat -> Nat -> Bool
+  nat-quot-is: Nat -> Nat -> Nat -> Bool
   nat-quot-is a d q = case decide (NonZero d) of
     Yes w -> nat-div a (NonZero d w) == q
     No _ -> False
 
-  nat-rem-is :: Nat -> Nat -> Nat -> Bool
+  nat-rem-is: Nat -> Nat -> Nat -> Bool
   nat-rem-is a d r = case decide (NonZero d) of
     Yes w -> nat-rem a (NonZero d w) == r
     No _ -> False
@@ -157,12 +156,12 @@ fn nat_crosses_the_immediate_edge_exactly_in_both_directions() {
   -- them: each difference goes through `checked-sub` (the runtime
   -- subtraction on the same words), and a reversed pair would show as a
   -- failed check, not a fault.
-  minus :: Nat -> Nat -> Nat
+  minus: Nat -> Nat -> Nat
   minus a b = case checked-sub a b of
     Some d -> d
     None -> 0
 
-  checks :: Nat -> List Bool
+  checks: Nat -> List Bool
   checks z =
     let m62 = 4611686018427387903 + z in
     let p62 = m62 + 1 in
@@ -219,17 +218,17 @@ fn int_crosses_both_immediate_edges_and_their_negations() {
     let src = program(
         r#"
   -- A runtime divisor is decided before it divides (see the `Nat` edges).
-  int-quot-is :: Int -> Int -> Int -> Bool
+  int-quot-is: Int -> Int -> Int -> Bool
   int-quot-is a d q = case decide (NonZero d) of
     Yes w -> int-div a (NonZero d w) == q
     No _ -> False
 
-  int-rem-is :: Int -> Int -> Int -> Bool
+  int-rem-is: Int -> Int -> Int -> Bool
   int-rem-is a d r = case decide (NonZero d) of
     Yes w -> int-rem a (NonZero d w) == r
     No _ -> False
 
-  checks :: Nat -> List Bool
+  checks: Nat -> List Bool
   checks z =
     let zi = nat-to-int z in
     let imax = 4611686018427387903 + zi in
@@ -284,7 +283,7 @@ fn equal_values_agree_as_map_keys_whichever_path_built_them() {
     // a different computation of it, on both sides of each edge.
     let src = program(
         r#"
-  checks :: Nat -> List Bool
+  checks: Nat -> List Bool
   checks z =
     let m63 = (9223372036854775808 + z) - 1 in
     let p63 = (4611686018427387904 + z) * 2 in
@@ -322,7 +321,7 @@ fn division_by_an_immediate_takes_a_decided_divisor() {
         ("nat-rem", "let d = 3 + z in case decide (NonZero d) of\n      Yes w -> nat-rem (10 + z) (NonZero d w) == 1\n      No _ -> False"),
         ("zero-refused", "case decide (NonZero z) of\n      Yes w -> False\n      No _ -> True"),
     ] {
-        let checks = format!("  checks :: Nat -> List Bool\n  checks z = [ {expr} ]\n");
+        let checks = format!("  checks: Nat -> List Bool\n  checks z = [ {expr} ]\n");
         assert_eq!(run(name, &program(&checks)), 0, "{name}");
     }
 }
@@ -336,7 +335,7 @@ fn nat_subtraction_on_immediates_takes_its_evidence_from_a_test() {
         ("nat-sub-in-order", "if 4 <= 7 + z then (7 + z) - 4 == 3 else False"),
         ("nat-sub-reversed", "if 4 <= 3 + z then False else (case checked-sub (3 + z) 4 of None -> True; Some _ -> False)"),
     ] {
-        let checks = format!("  checks :: Nat -> List Bool\n  checks z = [ {expr} ]\n");
+        let checks = format!("  checks: Nat -> List Bool\n  checks z = [ {expr} ]\n");
         assert_eq!(run(name, &program(&checks)), 0, "{name}");
     }
 }
@@ -346,11 +345,11 @@ fn nat_from_a_possibly_negative_i64_is_refused_and_the_checked_form_answers() {
     // `nat-from-i64` states `0 <= x`: an argument that may be negative is
     // a compile error (the runtime's negative check is a compiler-bug
     // trap), and `checked-nat-from-i64` answers `None` for it.
-    let refused = "  checks :: Nat -> List Bool\n  checks z = [ nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1) == 0 ]\n";
+    let refused = "  checks: Nat -> List Bool\n  checks z = [ nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1) == 0 ]\n";
     match check_sources(&program(refused), "<test>") {
         Ok(_) => panic!("a possibly negative argument must be refused"),
         Err(e) => assert!(e.to_string().contains("the obligation `0 <= "), "{e}"),
     }
-    let checks = "  none-nat :: Option Nat -> Bool\n  none-nat o = case o of\n    None -> True\n    Some _ -> False\n\n  checks :: Nat -> List Bool\n  checks z = [ none-nat (checked-nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1)) ]\n";
+    let checks = "  none-nat: Option Nat -> Bool\n  none-nat o = case o of\n    None -> True\n    Some _ -> False\n\n  checks: Nat -> List Bool\n  checks z = [ none-nat (checked-nat-from-i64 (wrapping-sub-i64 (i64-of (nat-to-int z)) 1)) ]\n";
     assert_eq!(run("checked-nat-from-neg-i64", &program(checks)), 0, "checked-nat-from-neg-i64");
 }

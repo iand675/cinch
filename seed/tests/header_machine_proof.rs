@@ -3,58 +3,57 @@ mod common;
 use cinch::driver::Mode;
 
 const SOURCE: &str = r#"
-module Main where
-  import Data.Machine
-  import Data.Nat
-  import Data.Wide
+import data/machine
+import data/nat
+import data/wide
 
-  mix :: U128 -> U128
-  mix value = bit-xor-u128 value (wrapping-shl-u128 value 1)
+mix: U128 -> U128
+mix value = bit-xor-u128 value (wrapping-shl-u128 value 1)
 
-  circuit :: U128 -> U128
-  circuit value =
-    let a = mix value in
-    let b = mix a in
-    let c = mix b in
-    let d = mix c in
-    let e = mix d in
-    let f = mix e in
-    let g = mix f in
-    let h = mix g in
-    let i = mix h in
-    let j = mix i in
-    let k = mix j in
-    mix k
+circuit: U128 -> U128
+circuit value =
+  let a = mix value in
+  let b = mix a in
+  let c = mix b in
+  let d = mix c in
+  let e = mix d in
+  let f = mix e in
+  let g = mix f in
+  let h = mix g in
+  let i = mix h in
+  let j = mix i in
+  let k = mix j in
+  mix k
 
-  alias :: U128 -> U128
-  alias value = circuit value
+alias: U128 -> U128
+alias value = circuit value
 
-  proof alias-definition :: (value :: U128) -> Eq (alias value) (circuit value)
-  alias-definition value = by refl
+proof alias-definition: (value: U128) -> Eq (alias value) (circuit value)
+alias-definition value = by refl
 
-  proof alias-bitvectors :: (value :: U128) -> Eq (alias value) (circuit value)
-  alias-bitvectors value = by bv_decide
+proof alias-bitvectors: (value: U128) -> Eq (alias value) (circuit value)
+alias-bitvectors value = by bv_decide
 
-  proof alias-rewrite :: (value :: U128) -> Eq (alias value) (circuit value)
-  alias-rewrite value = by simp [alias-definition]
+proof alias-rewrite: (value: U128) -> Eq (alias value) (circuit value)
+alias-rewrite value = by simp [alias-definition]
 
-  proof concrete-machine :: Eq (mix 3) 5
-  concrete-machine = by refl
+proof concrete-machine: Eq (mix 3) 5
+concrete-machine = by refl
 
-  apply-word :: (U128 -> U128) -> U128 -> U128
-  apply-word callback value = callback value
+apply-word: (U128 -> U128) -> U128 -> U128
+apply-word callback value = callback value
 
-  proof concrete-closure :: Eq (apply-word (\value -> value) 3) 3
-  concrete-closure = by refl
+proof concrete-closure: Eq (apply-word (\value -> value) 3) 3
+concrete-closure = by refl
 
-  nat-identity :: Nat -> Nat
-  nat-identity value = value + 0
+nat-identity: Nat -> Nat
+nat-identity value = value + 0
 
-  proof symbolic-nat :: (value :: Nat) -> Eq (nat-identity value) value
-  symbolic-nat value = by refl
+proof symbolic-nat: (value: Nat) -> Eq (nat-identity value) value
+symbolic-nat value = by refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 #[test]
@@ -77,20 +76,19 @@ fn symbolic_machine_headers_use_checked_bodies_and_reject_false_definition() {
 }
 
 const BOOLEAN_EVIDENCE_SOURCE: &str = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  select :: U8 -> U8
-  select value = if ne-u8 value 0 then 1 else 0
+select: U8 -> U8
+select value = if ne-u8 value 0 then 1 else 0
 
-  proof select-nonzero :: (value :: U8) -> (h :: Eq (ne-u8 value 0) True) -> Eq (select value) 1
-  select-nonzero value h = by bv_decide
+proof select-nonzero: (value: U8) -> (h: Eq (ne-u8 value 0) True) -> Eq (select value) 1
+select-nonzero value h = by bv_decide
 
-  proof select-zero :: (value :: U8) -> (h :: Eq (ne-u8 value 0) False) -> Eq (select value) 0
-  select-zero value h = by bv_decide
+proof select-zero: (value: U8) -> (h: Eq (ne-u8 value 0) False) -> Eq (select value) 0
+select-zero value h = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 #[test]
@@ -113,26 +111,25 @@ fn boolean_evidence_uses_actual_checked_literals_and_rejects_false_body() {
 }
 
 const NAMED_SCALAR_SOURCE: &str = r#"
-module Main where
-  import Data.Machine
+import data/machine
 
-  expected :: U8
-  expected = 1
+expected: U8
+expected = 1
 
-  zero :: U8
-  zero = 0
+zero: U8
+zero = 0
 
-  select :: U8 -> U8
-  select value = if ne-u8 value 0 then expected else zero
+select: U8 -> U8
+select value = if ne-u8 value 0 then expected else zero
 
-  proof select-nonzero :: (value :: U8) -> (h :: Eq (ne-u8 value 0) True) -> Eq (select value) expected
-  select-nonzero value h = by bv_decide
+proof select-nonzero: (value: U8) -> (h: Eq (ne-u8 value 0) True) -> Eq (select value) expected
+select-nonzero value h = by bv_decide
 
-  proof select-zero :: (value :: U8) -> (h :: Eq (ne-u8 value 0) False) -> Eq (select value) zero
-  select-zero value h = by bv_decide
+proof select-zero: (value: U8) -> (h: Eq (ne-u8 value 0) False) -> Eq (select value) zero
+select-zero value h = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 #[test]
@@ -155,32 +152,30 @@ fn named_scalar_values_force_actual_checked_nullary_bodies() {
 }
 
 const SELECTED_LLVM_PRIMITIVE_SOURCE: &str = r#"
-module Fixture.Prims where
-  import Data.Machine
+import data/machine
 
-  prim shifted :: U32 -> U32 where
-    llvm {
-      %r = lshr i32 %0, 8
-      ret i32 %r
-    } justify verify
+prim shifted: U32 -> U32
+  llvm {
+    %r = lshr i32 %0, 8
+    ret i32 %r
+  } justify verify
 "#;
 
 const SELECTED_LLVM_SOURCE: &str = r#"
-module Main where
-  import Data.Machine
-  import Fixture.Prims
+import data/machine
+import fixture/prims
 
-  checked-shift :: U32 -> U32
-  checked-shift value = shifted value
+checked-shift: U32 -> U32
+checked-shift value = shifted value
 
-  reference-shift :: U32 -> U32
-  reference-shift value = wrapping-shr-u32 value 8
+reference-shift: U32 -> U32
+reference-shift value = wrapping-shr-u32 value 8
 
-  proof selected-shift-agrees :: (value :: U32) -> Eq (checked-shift value) (reference-shift value)
-  selected-shift-agrees value = by bv_decide
+proof selected-shift-agrees: (value: U32) -> Eq (checked-shift value) (reference-shift value)
+selected-shift-agrees value = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 #[test]
@@ -216,10 +211,9 @@ fn selected_scalar_llvm_uses_actual_payload_and_rejects_mutated_body() {
     eprintln!("Selected-LLVM ABI rejection: {}", result.expect_err("an i32 payload cannot implement the actual U64 declaration"));
 
     let ordinary_source = r#"
-module Fixture.Prims where
-  import Data.Machine
-  shifted :: U32 -> U32
-  shifted value = value
+import data/machine
+shifted: U32 -> U32
+shifted value = value
 "#;
     let changed_declaration = common::project("machine-proof-selected-llvm-declaration", &[
         ("Fixture.Prims.cinch", ordinary_source),
@@ -233,35 +227,34 @@ module Fixture.Prims where
 }
 
 const AES_MIX_LINEAR_SOURCE: &str = r#"
-module Main where
-  import Data.Machine
-  import Data.Wide
-  import Prim.Wide
+import data/machine
+import data/wide
+import prim/wide
 
-  #[inline(always)]
-  #[no-alloc]
-  aes-xtime-na :: U128 -> U128
-  aes-xtime-na v =
-    let doubled = simd-u8x16-add v v in
-    let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
-    bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
+#[inline(always)]
+#[no-alloc]
+aes-xtime-na: U128 -> U128
+aes-xtime-na v =
+  let doubled = simd-u8x16-add v v in
+  let high = simd-u8x16-cmpgt v (simd-u8x16-splat 127) in
+  bit-xor-u128 doubled (bit-and-u128 high (simd-u8x16-splat 27))
 
-  #[inline(always)]
-  #[no-alloc]
-  aes-mix-columns-na :: U128 -> U128
-  aes-mix-columns-na v =
-    let r1 = simd-u32x4-rotr v 8 in
-    let r2 = simd-u32x4-rotr v 16 in
-    let r3 = simd-u32x4-rotr v 24 in
-    bit-xor-u128 (bit-xor-u128 (aes-xtime-na (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
+#[inline(always)]
+#[no-alloc]
+aes-mix-columns-na: U128 -> U128
+aes-mix-columns-na v =
+  let r1 = simd-u32x4-rotr v 8 in
+  let r2 = simd-u32x4-rotr v 16 in
+  let r3 = simd-u32x4-rotr v 24 in
+  bit-xor-u128 (bit-xor-u128 (aes-xtime-na (bit-xor-u128 v r1)) r1) (bit-xor-u128 r2 r3)
 
-  proof aes-mix-columns-linear ::
-    (a :: U128) -> (b :: U128) ->
-    Eq (aes-mix-columns-na (bit-xor-u128 a b)) (bit-xor-u128 (aes-mix-columns-na a) (aes-mix-columns-na b))
-  aes-mix-columns-linear a b = by bv_decide
+proof aes-mix-columns-linear:
+  (a: U128) -> (b: U128) ->
+  Eq (aes-mix-columns-na (bit-xor-u128 a b)) (bit-xor-u128 (aes-mix-columns-na a) (aes-mix-columns-na b))
+aes-mix-columns-linear a b = by bv_decide
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
 
 #[test]
@@ -286,47 +279,46 @@ fn actual_universal_aes_mix_linearity_and_affine_mutant_use_checked_lrat() {
 #[test]
 fn numeric_if_joins_common_ranges_without_cross_buffer_equalities() {
     let source = r#"
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  import Data.Nat
-  import Data.String
+import data/bytes
+import data/machine
+import data/nat
+import data/string
 
-  minimum :: Bytes -> Bytes -> Nat
-  minimum a b =
-    let la = bytes-len-i64 a in
-    let lb = bytes-len-i64 b in
-    let lim = if lt-i64 la lb then la else lb in
-    nat-from-i64 lim
+minimum: Bytes -> Bytes -> Nat
+minimum a b =
+  let la = bytes-len-i64 a in
+  let lb = bytes-len-i64 b in
+  let lim = if lt-i64 la lb then la else lb in
+  nat-from-i64 lim
 
-  reverse-minimum :: Bytes -> Bytes -> Nat
-  reverse-minimum a b =
-    let la = bytes-len-i64 a in
-    let lb = bytes-len-i64 b in
-    let lim = if lt-i64 lb la then lb else la in
-    nat-from-i64 lim
+reverse-minimum: Bytes -> Bytes -> Nat
+reverse-minimum a b =
+  let la = bytes-len-i64 a in
+  let lb = bytes-len-i64 b in
+  let lim = if lt-i64 lb la then lb else la in
+  nat-from-i64 lim
 
-  with-literal :: Bool -> Bytes -> I64
-  with-literal pick a =
-    let la = bytes-len-i64 a in
-    let value = if pick then la else 0 in
-    wrapping-add-i64 value 1
+with-literal: Bool -> Bytes -> I64
+with-literal pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then la else 0 in
+  wrapping-add-i64 value 1
 
-  with-literal-first :: Bool -> Bytes -> I64
-  with-literal-first pick a =
-    let la = bytes-len-i64 a in
-    let value = if pick then 0 else la in
-    wrapping-add-i64 value 1
+with-literal-first: Bool -> Bytes -> I64
+with-literal-first pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then 0 else la in
+  wrapping-add-i64 value 1
 
-  main :: Int
-  main =
-    let a = string-to-bytes "abc" in
-    let b = string-to-bytes "12345" in
-    if nat-to-int (minimum a b) == 3 && nat-to-int (minimum b a) == 3
-      && nat-to-int (reverse-minimum a b) == 3 && nat-to-int (reverse-minimum b a) == 3
-      && eq-i64 (with-literal True a) 4 && eq-i64 (with-literal False a) 1
-      && eq-i64 (with-literal-first True a) 1 && eq-i64 (with-literal-first False a) 4
-    then 0 else 1
+main: Int
+main =
+  let a = string-to-bytes "abc" in
+  let b = string-to-bytes "12345" in
+  if nat-to-int (minimum a b) == 3 && nat-to-int (minimum b a) == 3
+    && nat-to-int (reverse-minimum a b) == 3 && nat-to-int (reverse-minimum b a) == 3
+    && eq-i64 (with-literal True a) 4 && eq-i64 (with-literal False a) 1
+    && eq-i64 (with-literal-first True a) 1 && eq-i64 (with-literal-first False a) 4
+  then 0 else 1
 "#;
     let project = common::project("numeric-if-common-range", &[("Main.cinch", source)]);
     let result = common::drive(Mode::Run, &project, "Main.cinch", None);
@@ -335,37 +327,34 @@ module Main where
 
     let controls = [
         ("numeric-if-different-carrier", r#"
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  bad :: Bool -> Bytes -> I64
-  bad pick a =
-    let la = bytes-len-i64 a in
-    let value = if pick then la else (0 :: U64) in
-    value
-  main :: Int
-  main = 0
+import data/bytes
+import data/machine
+bad: Bool -> Bytes -> I64
+bad pick a =
+  let la = bytes-len-i64 a in
+  let value = if pick then la else (0: U64) in
+  value
+main: Int
+main = 0
 "#),
         ("numeric-if-structural-bound", r#"
-module Main where
-  import Data.Bytes
-  keep :: (n :: Nat) -> Bool -> refined (n <= bytes-len bytes) Bytes -> refined (n + 1 <= bytes-len out) Bytes
-  keep n pick bytes =
-    let out = if pick then bytes else bytes in
-    out
-  main :: Int
-  main = 0
+import data/bytes
+keep: (n: Nat) -> Bool -> { bytes: Bytes | n <= bytes-len bytes } -> { out: Bytes | n + 1 <= bytes-len out }
+keep n pick bytes =
+  let out = if pick then bytes else bytes in
+  out
+main: Int
+main = 0
 "#),
         ("numeric-if-later-write", r#"
-module Main where
-  accept :: forall r. using (j < m) => (m :: Mut r Nat) -> (j :: Nat) -> Unit -> Nat
-  accept m j u = j
-  use :: forall r. (m :: Mut r Nat) -> Bool -> (Unit ->{IO r} refined (p < m) Nat) -> (Unit ->{IO r} Unit) -> Unit ->{IO r} Nat
-  use m pick provider writer u =
-    let captured = if pick then provider u else provider u in
-    accept m captured (writer u)
-  main :: Int
-  main = 0
+accept: forall r. (j < m) => (m: Mut r Nat) -> (j: Nat) -> Unit -> Nat
+accept m j u = j
+use: forall r. (m: Mut r Nat) -> Bool -> ( [IO r] { p: Nat | p < m }) -> ( [IO r] Unit) -> [IO r] Nat
+use m pick provider writer =
+  let captured = if pick then provider else provider in
+  accept m captured (writer)
+main: Int
+main = 0
 "#),
     ];
     for (tag, control) in controls {
@@ -425,19 +414,18 @@ module Main where
 #[test]
 fn numeric_if_branch_locals_keep_actual_parent_scope() {
     let source = r#"
-module Main where
-  import Data.Bytes
-  import Data.Nat
-  import Data.String
+import data/bytes
+import data/nat
+import data/string
 
-  local-length :: Bool -> Nat
-  local-length pick =
-    let buffer = string-to-bytes "outer" in
-    let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
-    nat-from-i64 result
+local-length: Bool -> Nat
+local-length pick =
+  let buffer = string-to-bytes "outer" in
+  let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+  nat-from-i64 result
 
-  main :: Int
-  main = if nat-to-int (local-length True) == 1 && nat-to-int (local-length False) == 3 then 0 else 1
+main: Int
+main = if nat-to-int (local-length True) == 1 && nat-to-int (local-length False) == 3 then 0 else 1
 "#;
     let project = common::project("numeric-if-private-parent-scope", &[("Main.cinch", source)]);
     let result = common::drive(Mode::Run, &project, "Main.cinch", None);
@@ -445,23 +433,22 @@ module Main where
     assert_eq!(result, Ok(0), "branch-local buffers keep actual identities and a common nonnegative range: {result:?}");
 
     let negative = r#"
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  import Data.String
+import data/bytes
+import data/machine
+import data/string
 
-  require-same :: using (actual == expected) => (actual :: I64) -> (expected :: I64) -> I64
-  require-same actual expected = actual
+require-same: (actual == expected) => (actual: I64) -> (expected: I64) -> I64
+require-same actual expected = actual
 
-  cannot-alias :: Bool -> I64
-  cannot-alias pick =
-    let buffer = string-to-bytes "12" in
-    let expected = bytes-len-i64 buffer in
-    let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
-    require-same result expected
+cannot-alias: Bool -> I64
+cannot-alias pick =
+  let buffer = string-to-bytes "12" in
+  let expected = bytes-len-i64 buffer in
+  let result = if pick then (let buffer = string-to-bytes "x" in bytes-len-i64 buffer) else (let buffer = string-to-bytes "abc" in bytes-len-i64 buffer) in
+  require-same result expected
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let project = common::project("numeric-if-private-not-parent", &[("Main.cinch", negative)]);
     let result = common::drive(Mode::Check, &project, "Main.cinch", None);

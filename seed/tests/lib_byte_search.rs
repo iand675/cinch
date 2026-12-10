@@ -18,7 +18,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     let mut source = HELPERS.to_owned();
     let mut names = Vec::new();
     for (i, batch) in checks.chunks(width).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent byte-search fixture batch {i}.\n  checks{i} :: Unit -> Bool\n  checks{i} unit = all [\n"));
+        source.push_str(&format!("\n  -- | Observe independent byte-search fixture batch {i}.\n  checks{i}: Unit -> Bool\n  checks{i} unit = all [\n"));
         source.push_str(
             &batch
                 .iter()
@@ -33,7 +33,7 @@ fn consumer(checks: &[String], width: usize) -> String {
     for (i, name) in names.iter().enumerate().rev() {
         dispatch = format!("if batch == \"{i}\" then {name} else {dispatch}");
     }
-    source.push_str(&format!("\n  -- | Select one bounded poison-quarantine batch.\n  selected :: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe one public query batch.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
+    source.push_str(&format!("\n  -- | Select one bounded poison-quarantine batch.\n  selected: String -> Bool\n  selected batch = {dispatch}\n  -- | Observe one public query batch.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons batch Nil) -> if selected batch then 0 else 1\n    other -> 2\n"));
 
     source
 }
@@ -147,28 +147,27 @@ fn byte_search_kernels_compile_for_wasm_arm_and_big_endian_targets() {
     let kernels = [
         SEARCH,
         r#"-- | Root all public byte-search SIMD and scalar-fringe workers in portable object code.
-module Main where
-  import Data.Bytes
-  import Data.Bytes.Search
-  import Data.Bool
-  import Data.Machine
-  import Data.Option
+import data/bytes
+import data/bytes/search
+import data/bool
+import data/machine
+import data/option
 
-  -- | Observe an optional exact byte offset.
-  is-at :: Option U64 -> U64 -> Bool
-  is-at found expected = case found of
-    None -> False
-    Some at -> eq-u64 at expected
+-- | Observe an optional exact byte offset.
+is-at: Option U64 -> U64 -> Bool
+is-at found expected = case found of
+  None -> False
+  Some at -> eq-u64 at expected
 
-  -- | Exercise forward, backward, membership and count queries across 16-byte SIMD blocks and fringes.
-  main :: Int
-  main =
-    let raw = bytes-from-u8s [0,1,0,1,128,255,0,1,0,2,3,4,5,6,7,8,0,9] in
-    let first = bytes-index-byte raw 0 in
-    let last = bytes-last-index-byte raw 0 in
-    let present = bytes-contains-byte raw 255 in
-    let count = bytes-count-byte raw 0 in
-    if is-at first 0 && is-at last 16 && present && eq-u64 count 5 then 0 else 1
+-- | Exercise forward, backward, membership and count queries across 16-byte SIMD blocks and fringes.
+main: Int
+main =
+  let raw = bytes-from-u8s [0,1,0,1,128,255,0,1,0,2,3,4,5,6,7,8,0,9] in
+  let first = bytes-index-byte raw 0 in
+  let last = bytes-last-index-byte raw 0 in
+  let present = bytes-contains-byte raw 255 in
+  let count = bytes-count-byte raw 0 in
+  if is-at first 0 && is-at last 16 && present && eq-u64 count 5 then 0 else 1
 "#,
     ]
     .join("\n");

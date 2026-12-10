@@ -155,130 +155,129 @@ fn public_corpus_h2_cves_and_h2spec_live() {
     }
 
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.Machine
-  import Data.Nat
-  import Data.String
-  import Engine.Types
-  import Net.Http.V2.Frame
-  import Net.Http.V2.Conn
-  import Prim.Atomic
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/v2/frame
+import net/http/v2/conn
+import prim/atomic
 
-  foreign import ccall "open" c-open :: I64 -> I32 ->{IO} I32
-  foreign import ccall "read" c-read :: I32 -> I64 -> U64 ->{IO} I64
-  foreign import ccall "close" c-close :: I32 ->{IO} I32
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
 
-  read-u32-le :: I64 -> U32 ->{MVar} U32
-  read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
 
-  dma-copy-raw :: I64 -> I64 -> U32 ->{MVar} Unit
-  dma-copy-raw dst src rem =
-    if eq-u32 rem 0 then ()
+dma-copy-raw: I64 -> I64 -> U32 -> [MVar] Unit
+dma-copy-raw dst src rem =
+  if eq-u32 rem 0 then ()
+  else
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    dma-copy-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
+
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
+
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
+
+-- Feed `n-frames` frames from blob starting at `pos` into `conn`.
+-- Returns `(next-pos, got-goaway-flag, goaway-err)`.
+run-frames: H2Conn -> I64 -> U32 -> U32 -> I64 -> I64 -> Bool -> U32 -> [MVar] (U32, Bool, U32)
+run-frames conn blob pos rem rx tx hit-ga ga-err =
+  if eq-u32 rem 0 then (pos, hit-ga, ga-err)
+  else
+    let flen = read-u32-le blob pos in
+    let fdata = wrapping-add-u32 pos 4 in
+    let next-pos = wrapping-add-u32 fdata flen in
+    if hit-ga then
+      run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True ga-err
     else
-      let _ = raw-store-u8 dst (raw-load-u8 src) in
-      dma-copy-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
-
-  copy-path-dma :: Bytes -> I64 -> Nat -> Nat ->{MVar} Unit
-  copy-path-dma src dst i n =
-    if i >= n then ()
-    else if i < bytes-len src then
-      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
-      copy-path-dma src dst (i + 1) n
-    else ()
-
-  load-blob :: String -> I64 -> U64 ->{IO, MVar} I64
-  load-blob path dst cap =
-    let pb = string-to-bytes path in
-    let n = bytes-len pb in
-    let _c = copy-path-dma pb dst 0 n in
-    let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
-    let fd = c-open dst 0 in
-    if lt-i32 fd 0 then -1
-    else
-      let got = read-all fd dst 0 cap in
-      let _cl = c-close fd in
-      got
-
-  read-all :: I32 -> I64 -> I64 -> U64 ->{IO} I64
-  read-all fd dst pos cap =
-    if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
-    else
-      let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
-      let n = c-read fd (wrapping-add-i64 dst pos) rem in
-      if le-i64 n 0 then pos
-      else read-all fd dst (wrapping-add-i64 pos n) cap
-
-  -- Feed `n-frames` frames from blob starting at `pos` into `conn`.
-  -- Returns `(next-pos, got-goaway-flag, goaway-err)`.
-  run-frames :: H2Conn -> I64 -> U32 -> U32 -> I64 -> I64 -> Bool -> U32 ->{MVar} (U32, Bool, U32)
-  run-frames conn blob pos rem rx tx hit-ga ga-err =
-    if eq-u32 rem 0 then (pos, hit-ga, ga-err)
-    else
-      let flen = read-u32-le blob pos in
-      let fdata = wrapping-add-u32 pos 4 in
-      let next-pos = wrapping-add-u32 fdata flen in
-      if hit-ga then
-        run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True ga-err
+      let _cp = dma-copy-raw rx (wrapping-add-i64 blob (u32-to-i64 fdata)) flen in
+      let fr = h2-conn-feed conn rx 0 flen tx 0 4096 in
+      if eq-u32 fr.fr-status h2-feed-goaway then
+        run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True fr.fr-error
       else
-        let _cp = dma-copy-raw rx (wrapping-add-i64 blob (u32-to-i64 fdata)) flen in
-        let fr = h2-conn-feed conn rx 0 flen tx 0 4096 in
-        if eq-u32 fr.fr-status h2-feed-goaway then
-          run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx True fr.fr-error
-        else
-          run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx False 0
+        run-frames conn blob next-pos (wrapping-sub-u32 rem 1) rx tx False 0
 
-  run-cases :: I64 -> U32 -> U32 -> U32 -> I64 -> I64 ->{IO, MVar} Int
-  run-cases blob pos idx total rx tx =
-    if ge-u32 idx total then 0
+run-cases: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> [IO, MVar] Int
+run-cases blob pos idx total rx tx =
+  if ge-u32 idx total then 0
+  else
+    let need-pref = read-u32-le blob pos in
+    let rst-bud = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let ctrl-bud = read-u32-le blob (wrapping-add-u32 pos 8) in
+    let exp-err = read-u32-le blob (wrapping-add-u32 pos 12) in
+    let n-frames = read-u32-le blob (wrapping-add-u32 pos 16) in
+    let fpos = wrapping-add-u32 pos 20 in
+    let conn = h2-conn-new h2-role-server 32 in
+    if not (h2-conn-valid conn) then 900
     else
-      let need-pref = read-u32-le blob pos in
-      let rst-bud = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let ctrl-bud = read-u32-le blob (wrapping-add-u32 pos 8) in
-      let exp-err = read-u32-le blob (wrapping-add-u32 pos 12) in
-      let n-frames = read-u32-le blob (wrapping-add-u32 pos 16) in
-      let fpos = wrapping-add-u32 pos 20 in
-      let conn = h2-conn-new h2-role-server 32 in
-      if not (h2-conn-valid conn) then 900
-      else
-        let _fl = h2-conn-set-flood-limits conn rst-bud ctrl-bud in
-        let pref-ok = (
-          if ne-u32 need-pref 0 then
-            let pn = h2-preface-write-dma rx 0 256 in
-            let fp = h2-conn-feed conn rx 0 pn tx 0 4096 in
-            eq-u32 fp.fr-status h2-feed-ok
-          else True) in
-        case run-frames conn blob fpos n-frames rx tx False 0 of
-          (next-pos, hit-ga, got-err) ->
-            let state-ga = eq-u8 (h2-conn-state conn) h2-conn-goaway in
-            let _d = h2-conn-destroy conn in
-            if not pref-ok then 800
-            else if not hit-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 1))
-            else if not state-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 101))
-            else if ne-u32 got-err exp-err then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 201))
-            else run-cases blob next-pos (wrapping-add-u32 idx 1) total rx tx
+      let _fl = h2-conn-set-flood-limits conn rst-bud ctrl-bud in
+      let pref-ok = (
+        if ne-u32 need-pref 0 then
+          let pn = h2-preface-write-dma rx 0 256 in
+          let fp = h2-conn-feed conn rx 0 pn tx 0 4096 in
+          eq-u32 fp.fr-status h2-feed-ok
+        else True) in
+      case run-frames conn blob fpos n-frames rx tx False 0 of
+        (next-pos, hit-ga, got-err) ->
+          let state-ga = eq-u8 (h2-conn-state conn) h2-conn-goaway in
+          let _d = h2-conn-destroy conn in
+          if not pref-ok then 800
+          else if not hit-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 1))
+          else if not state-ga then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 101))
+          else if ne-u32 got-err exp-err then wrapping-i32-to-int (wrapping-u32-to-i32 (wrapping-add-u32 idx 201))
+          else run-cases blob next-pos (wrapping-add-u32 idx 1) total rx tx
 
-  wrapping-i32-to-int :: I32 -> Int
-  wrapping-i32-to-int x = int-from-i64 (i32-to-i64 x)
+wrapping-i32-to-int: I32 -> Int
+wrapping-i32-to-int x = int-from-i64 (i32-to-i64 x)
 
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let dma = engine-dma-alloc 262144 4096 in
-    if eq-u64 dma 0 then 999
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 262144 4096 in
+  if eq-u64 dma 0 then 999
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let rx = wrapping-add-i64 blob 196608 in
+    let tx = wrapping-add-i64 rx 32768 in
+    let got = load-blob "__CORPUS_PATH__" blob 196608 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 262144 in 998
     else
-      let blob = wrapping-u64-to-i64 dma in
-      let rx = wrapping-add-i64 blob 196608 in
-      let tx = wrapping-add-i64 rx 32768 in
-      let got = load-blob "__CORPUS_PATH__" blob 196608 in
-      if le-i64 got 4 then
-        let _ = engine-dma-free dma 262144 in 998
-      else
-        let total = read-u32-le blob 0 in
-        let rc = run-cases blob 4 0 total rx tx in
-        let _ = engine-dma-free dma 262144 in
-        rc
+      let total = read-u32-le blob 0 in
+      let rc = run-cases blob 4 0 total rx tx in
+      let _ = engine-dma-free dma 262144 in
+      rc
 "#;
 
     build_and_run_with_blob("h2-cves-h2spec", src, &blob, 0);
@@ -338,165 +337,164 @@ fn public_corpus_autobahn_ws_utf8_and_close_live() {
     }
 
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.Machine
-  import Data.Nat
-  import Data.String
-  import Engine.Types
-  import Net.Http.WebSocket.Frame
-  import Prim.Atomic
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/web-socket/frame
+import prim/atomic
 
-  foreign import ccall "open" c-open :: I64 -> I32 ->{IO} I32
-  foreign import ccall "read" c-read :: I32 -> I64 -> U64 ->{IO} I64
-  foreign import ccall "close" c-close :: I32 ->{IO} I32
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
 
-  read-u32-le :: I64 -> U32 ->{MVar} U32
-  read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
 
-  copy-path-dma :: Bytes -> I64 -> Nat -> Nat ->{MVar} Unit
-  copy-path-dma src dst i n =
-    if i >= n then ()
-    else if i < bytes-len src then
-      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
-      copy-path-dma src dst (i + 1) n
-    else ()
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
 
-  read-all :: I32 -> I64 -> I64 -> U64 ->{IO} I64
-  read-all fd dst pos cap =
-    if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
+
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
+
+pack-res: U32 -> U32 -> U64
+pack-res pos rc = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 pos) 32) (u32-to-u64 rc)
+
+res-pos: U64 -> U32
+res-pos r = wrapping-u64-to-u32 (wrapping-shr-u64 r 32)
+
+res-rc: U64 -> U32
+res-rc r = wrapping-u64-to-u32 r
+
+run-utf8-cases: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U64
+run-utf8-cases blob pos idx total wire =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let valid = read-u32-le blob pos in
+    let plen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) plen in
+    let mask-key = wrapping-add-u32 0x13579BDF (wrapping-mul-u32 idx 2654435761) in
+    let wlen = ws-frame-encode-masked-raw wire 8192 True ws-op-text mask-key paddr plen in
+    if eq-u32 wlen 0 then pack-res next-pos 100
     else
-      let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
-      let n = c-read fd (wrapping-add-i64 dst pos) rem in
-      if le-i64 n 0 then pos
-      else read-all fd dst (wrapping-add-i64 pos n) cap
+      let ps = ws-parser-init-server ws-default-max-frame-size in
+      let fr = ws-parse-frame-dma ps wire 0 wlen in
+      let ok = (
+        if ne-u32 valid 0 then
+          eq-u8 fr.wfr-status ws-parse-ok && eq-u32 fr.wfr-payload-len plen
+        else
+          eq-u8 fr.wfr-status ws-parse-err-invalid-utf8 && eq-u16 fr.wfr-close-code ws-close-invalid-payload) in
+      if not ok then pack-res next-pos (wrapping-add-u32 idx 1)
+      else run-utf8-cases blob next-pos (wrapping-add-u32 idx 1) total wire
 
-  load-blob :: String -> I64 -> U64 ->{IO, MVar} I64
-  load-blob path dst cap =
-    let pb = string-to-bytes path in
-    let n = bytes-len pb in
-    let _c = copy-path-dma pb dst 0 n in
-    let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
-    let fd = c-open dst 0 in
-    if lt-i32 fd 0 then -1
+run-frag-seq: I64 -> U32 -> U32 -> U8 -> U8 -> U8 -> I64 -> U32 -> [MVar] U64
+run-frag-seq blob pos rem frag-op utf8-st closed wire failed =
+  if eq-u32 rem 0 then pack-res pos (if eq-u32 failed 0 then 1 else 0)
+  else
+    let op = wrapping-u32-to-u8 (read-u32-le blob pos) in
+    let fin-u = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let plen = read-u32-le blob (wrapping-add-u32 pos 8) in
+    let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 12) plen in
+    if ne-u32 failed 0 then
+      run-frag-seq blob next-pos (wrapping-sub-u32 rem 1) frag-op utf8-st closed wire 1
     else
-      let got = read-all fd dst 0 cap in
-      let _cl = c-close fd in
-      got
-
-  pack-res :: U32 -> U32 -> U64
-  pack-res pos rc = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 pos) 32) (u32-to-u64 rc)
-
-  res-pos :: U64 -> U32
-  res-pos r = wrapping-u64-to-u32 (wrapping-shr-u64 r 32)
-
-  res-rc :: U64 -> U32
-  res-rc r = wrapping-u64-to-u32 r
-
-  run-utf8-cases :: I64 -> U32 -> U32 -> U32 -> I64 ->{MVar} U64
-  run-utf8-cases blob pos idx total wire =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let valid = read-u32-le blob pos in
-      let plen = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) plen in
-      let mask-key = wrapping-add-u32 0x13579BDF (wrapping-mul-u32 idx 2654435761) in
-      let wlen = ws-frame-encode-masked-raw wire 8192 True ws-op-text mask-key paddr plen in
-      if eq-u32 wlen 0 then pack-res next-pos 100
+      let fin = ne-u32 fin-u 0 in
+      let wlen = ws-frame-encode-masked-raw wire 8192 fin op 0x2468ACE1 paddr plen in
+      let ps = WsParserState frag-op utf8-st 1 0 closed 0 0 ws-default-max-frame-size in
+      let fr = ws-parse-frame-dma ps wire 0 wlen in
+      if eq-u8 fr.wfr-status ws-parse-ok then
+        run-frag-seq blob next-pos (wrapping-sub-u32 rem 1) fr.wfr-next-frag-opcode fr.wfr-next-utf8-state fr.wfr-next-closed wire 0
       else
-        let ps = ws-parser-init-server ws-default-max-frame-size in
-        let fr = ws-parse-frame-dma ps wire 0 wlen in
-        let ok = (
-          if ne-u32 valid 0 then
-            eq-u8 fr.wfr-status ws-parse-ok && eq-u32 fr.wfr-payload-len plen
-          else
-            eq-u8 fr.wfr-status ws-parse-err-invalid-utf8 && eq-u16 fr.wfr-close-code ws-close-invalid-payload) in
-        if not ok then pack-res next-pos (wrapping-add-u32 idx 1)
-        else run-utf8-cases blob next-pos (wrapping-add-u32 idx 1) total wire
-
-  run-frag-seq :: I64 -> U32 -> U32 -> U8 -> U8 -> U8 -> I64 -> U32 ->{MVar} U64
-  run-frag-seq blob pos rem frag-op utf8-st closed wire failed =
-    if eq-u32 rem 0 then pack-res pos (if eq-u32 failed 0 then 1 else 0)
-    else
-      let op = wrapping-u32-to-u8 (read-u32-le blob pos) in
-      let fin-u = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let plen = read-u32-le blob (wrapping-add-u32 pos 8) in
-      let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 12) plen in
-      if ne-u32 failed 0 then
         run-frag-seq blob next-pos (wrapping-sub-u32 rem 1) frag-op utf8-st closed wire 1
-      else
-        let fin = ne-u32 fin-u 0 in
-        let wlen = ws-frame-encode-masked-raw wire 8192 fin op 0x2468ACE1 paddr plen in
-        let ps = WsParserState frag-op utf8-st 1 0 closed 0 0 ws-default-max-frame-size in
-        let fr = ws-parse-frame-dma ps wire 0 wlen in
-        if eq-u8 fr.wfr-status ws-parse-ok then
-          run-frag-seq blob next-pos (wrapping-sub-u32 rem 1) fr.wfr-next-frag-opcode fr.wfr-next-utf8-state fr.wfr-next-closed wire 0
-        else
-          run-frag-seq blob next-pos (wrapping-sub-u32 rem 1) frag-op utf8-st closed wire 1
 
-  run-frag-cases :: I64 -> U32 -> U32 -> U32 -> I64 ->{MVar} U64
-  run-frag-cases blob pos idx total wire =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let exp-ok = read-u32-le blob pos in
-      let n-frags = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let sr = run-frag-seq blob (wrapping-add-u32 pos 8) n-frags 0 0 0 wire 0 in
-      let next-pos = res-pos sr in
-      let got-ok = res-rc sr in
-      if ne-u32 got-ok exp-ok then pack-res next-pos (wrapping-add-u32 idx 150)
-      else run-frag-cases blob next-pos (wrapping-add-u32 idx 1) total wire
+run-frag-cases: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U64
+run-frag-cases blob pos idx total wire =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = read-u32-le blob pos in
+    let n-frags = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let sr = run-frag-seq blob (wrapping-add-u32 pos 8) n-frags 0 0 0 wire 0 in
+    let next-pos = res-pos sr in
+    let got-ok = res-rc sr in
+    if ne-u32 got-ok exp-ok then pack-res next-pos (wrapping-add-u32 idx 150)
+    else run-frag-cases blob next-pos (wrapping-add-u32 idx 1) total wire
 
-  run-close-cases :: I64 -> U32 -> U32 -> U32 -> I64 ->{MVar} U64
-  run-close-cases blob pos idx total wire =
-    if ge-u32 idx total then pack-res pos 0
+run-close-cases: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U64
+run-close-cases blob pos idx total wire =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let fin = ne-u32 (read-u32-le blob pos) 0 in
+    let exp-st = wrapping-u32-to-u8 (read-u32-le blob (wrapping-add-u32 pos 4)) in
+    let exp-code = wrapping-u32-to-u16 (read-u32-le blob (wrapping-add-u32 pos 8)) in
+    let plen = read-u32-le blob (wrapping-add-u32 pos 12) in
+    let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 16)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 16) plen in
+    let wlen = ws-frame-encode-masked-raw wire 8192 fin ws-op-close 0xCAFEBABE paddr plen in
+    if eq-u32 wlen 0 then pack-res next-pos 240
     else
-      let fin = ne-u32 (read-u32-le blob pos) 0 in
-      let exp-st = wrapping-u32-to-u8 (read-u32-le blob (wrapping-add-u32 pos 4)) in
-      let exp-code = wrapping-u32-to-u16 (read-u32-le blob (wrapping-add-u32 pos 8)) in
-      let plen = read-u32-le blob (wrapping-add-u32 pos 12) in
-      let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 16)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 16) plen in
-      let wlen = ws-frame-encode-masked-raw wire 8192 fin ws-op-close 0xCAFEBABE paddr plen in
-      if eq-u32 wlen 0 then pack-res next-pos 240
+      let ps = ws-parser-init-server ws-default-max-frame-size in
+      let fr = ws-parse-frame-dma ps wire 0 wlen in
+      if ne-u8 fr.wfr-status exp-st || ne-u16 fr.wfr-close-code exp-code then
+        pack-res next-pos (wrapping-add-u32 idx 180)
       else
-        let ps = ws-parser-init-server ws-default-max-frame-size in
-        let fr = ws-parse-frame-dma ps wire 0 wlen in
-        if ne-u8 fr.wfr-status exp-st || ne-u16 fr.wfr-close-code exp-code then
-          pack-res next-pos (wrapping-add-u32 idx 180)
-        else
-          run-close-cases blob next-pos (wrapping-add-u32 idx 1) total wire
+        run-close-cases blob next-pos (wrapping-add-u32 idx 1) total wire
 
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let dma = engine-dma-alloc 131072 4096 in
-    if eq-u64 dma 0 then 250
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 131072 4096 in
+  if eq-u64 dma 0 then 250
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let wire = wrapping-add-i64 blob 98304 in
+    let got = load-blob "__CORPUS_PATH__" blob 98304 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 131072 in 249
     else
-      let blob = wrapping-u64-to-i64 dma in
-      let wire = wrapping-add-i64 blob 98304 in
-      let got = load-blob "__CORPUS_PATH__" blob 98304 in
-      if le-i64 got 4 then
-        let _ = engine-dma-free dma 131072 in 249
+      let n-utf8 = read-u32-le blob 0 in
+      let r1 = run-utf8-cases blob 4 0 n-utf8 wire in
+      if ne-u32 (res-rc r1) 0 then
+        let _ = engine-dma-free dma 131072 in int-from-i64 (u32-to-i64 (res-rc r1))
       else
-        let n-utf8 = read-u32-le blob 0 in
-        let r1 = run-utf8-cases blob 4 0 n-utf8 wire in
-        if ne-u32 (res-rc r1) 0 then
-          let _ = engine-dma-free dma 131072 in int-from-i64 (u32-to-i64 (res-rc r1))
+        let p1 = res-pos r1 in
+        let n-frag = read-u32-le blob p1 in
+        let r2 = run-frag-cases blob (wrapping-add-u32 p1 4) 0 n-frag wire in
+        if ne-u32 (res-rc r2) 0 then
+          let _ = engine-dma-free dma 131072 in int-from-i64 (u32-to-i64 (res-rc r2))
         else
-          let p1 = res-pos r1 in
-          let n-frag = read-u32-le blob p1 in
-          let r2 = run-frag-cases blob (wrapping-add-u32 p1 4) 0 n-frag wire in
-          if ne-u32 (res-rc r2) 0 then
-            let _ = engine-dma-free dma 131072 in int-from-i64 (u32-to-i64 (res-rc r2))
-          else
-            let p2 = res-pos r2 in
-            let n-close = read-u32-le blob p2 in
-            let r3 = run-close-cases blob (wrapping-add-u32 p2 4) 0 n-close wire in
-            let _ = engine-dma-free dma 131072 in
-            int-from-i64 (u32-to-i64 (res-rc r3))
+          let p2 = res-pos r2 in
+          let n-close = read-u32-le blob p2 in
+          let r3 = run-close-cases blob (wrapping-add-u32 p2 4) 0 n-close wire in
+          let _ = engine-dma-free dma 131072 in
+          int-from-i64 (u32-to-i64 (res-rc r3))
 "#;
 
     build_and_run_with_blob("autobahn-ws-utf8-close", src, &blob, 0);
@@ -528,116 +526,115 @@ fn public_corpus_owasp_path_traversal_cves_live() {
     }
 
     let src = r#"
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.Machine
-  import Data.Nat
-  import Data.String
-  import Engine.Types
-  import Net.Http.Static
-  import Prim.Atomic
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/http/static
+import prim/atomic
 
-  foreign import ccall "open" c-open :: I64 -> I32 ->{IO} I32
-  foreign import ccall "read" c-read :: I32 -> I64 -> U64 ->{IO} I64
-  foreign import ccall "close" c-close :: I32 ->{IO} I32
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
 
-  read-u32-le :: I64 -> U32 ->{MVar} U32
-  read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
 
-  copy-path-dma :: Bytes -> I64 -> Nat -> Nat ->{MVar} Unit
-  copy-path-dma src dst i n =
-    if i >= n then ()
-    else if i < bytes-len src then
-      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
-      copy-path-dma src dst (i + 1) n
-    else ()
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
 
-  read-all :: I32 -> I64 -> I64 -> U64 ->{IO} I64
-  read-all fd dst pos cap =
-    if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
-    else
-      let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
-      let n = c-read fd (wrapping-add-i64 dst pos) rem in
-      if le-i64 n 0 then pos
-      else read-all fd dst (wrapping-add-i64 pos n) cap
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
 
-  load-blob :: String -> I64 -> U64 ->{IO, MVar} I64
-  load-blob path dst cap =
-    let pb = string-to-bytes path in
-    let n = bytes-len pb in
-    let _c = copy-path-dma pb dst 0 n in
-    let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
-    let fd = c-open dst 0 in
-    if lt-i32 fd 0 then -1
-    else
-      let got = read-all fd dst 0 cap in
-      let _cl = c-close fd in
-      got
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
 
-  mem-eq :: I64 -> I64 -> U32 ->{MVar} Bool
-  mem-eq a b rem =
-    if eq-u32 rem 0 then True
-    else if ne-u8 (raw-load-u8 a) (raw-load-u8 b) then False
-    else mem-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
+mem-eq: I64 -> I64 -> U32 -> [MVar] Bool
+mem-eq a b rem =
+  if eq-u32 rem 0 then True
+  else if ne-u8 (raw-load-u8 a) (raw-load-u8 b) then False
+  else mem-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
 
-  run-vecs :: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 ->{MVar} Int
-  run-vecs blob pos idx total out-rel out-full root-addr root-len =
-    if ge-u32 idx total then 0
-    else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let plen = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
-      let p2 = wrapping-add-u32 (wrapping-add-u32 pos 8) plen in
-      let elen = read-u32-le blob p2 in
-      let eaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p2 4)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 p2 4) elen in
-      let r1 = static-resolve-path-dma paddr plen 0 0 out-rel 2048 in
-      let r2 = static-resolve-full-path-dma root-addr root-len paddr plen 0 0 out-full 2048 in
-      if exp-ok then
-        if ne-u8 r1.sp-status static-path-ok || ne-u8 r2.sp-status static-path-ok then
-          int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 201))
-        else if ne-u32 r1.sp-len elen || not (mem-eq out-rel eaddr elen) then
-          int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 401))
-        else
-          -- Verify full path starts strictly with "/srv/www/"
-          if not (mem-eq out-full root-addr root-len) || ne-u8 (raw-load-u8 (wrapping-add-i64 out-full (u32-to-i64 root-len))) 47 then
-            int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 601))
-          else
-            run-vecs blob next-pos (wrapping-add-u32 idx 1) total out-rel out-full root-addr root-len
+run-vecs: I64 -> U32 -> U32 -> U32 -> I64 -> I64 -> I64 -> U32 -> [MVar] Int
+run-vecs blob pos idx total out-rel out-full root-addr root-len =
+  if ge-u32 idx total then 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let plen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let paddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let p2 = wrapping-add-u32 (wrapping-add-u32 pos 8) plen in
+    let elen = read-u32-le blob p2 in
+    let eaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p2 4)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 p2 4) elen in
+    let r1 = static-resolve-path-dma paddr plen 0 0 out-rel 2048 in
+    let r2 = static-resolve-full-path-dma root-addr root-len paddr plen 0 0 out-full 2048 in
+    if exp-ok then
+      if ne-u8 r1.sp-status static-path-ok || ne-u8 r2.sp-status static-path-ok then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 201))
+      else if ne-u32 r1.sp-len elen || not (mem-eq out-rel eaddr elen) then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 401))
       else
-        if eq-u8 r1.sp-status static-path-ok || eq-u8 r2.sp-status static-path-ok then
-          int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 1))
+        -- Verify full path starts strictly with "/srv/www/"
+        if not (mem-eq out-full root-addr root-len) || ne-u8 (raw-load-u8 (wrapping-add-i64 out-full (u32-to-i64 root-len))) 47 then
+          int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 601))
         else
           run-vecs blob next-pos (wrapping-add-u32 idx 1) total out-rel out-full root-addr root-len
-
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let dma = engine-dma-alloc 65536 4096 in
-    if eq-u64 dma 0 then 999
     else
-      let blob = wrapping-u64-to-i64 dma in
-      let out-rel = wrapping-add-i64 blob 49152 in
-      let out-full = wrapping-add-i64 out-rel 4096 in
-      let root-addr = wrapping-add-i64 out-full 4096 in
-      -- "/srv/www" (8 bytes)
-      let _0 = raw-store-u8 root-addr 47 in
-      let _1 = raw-store-u8 (wrapping-add-i64 root-addr 1) 115 in
-      let _2 = raw-store-u8 (wrapping-add-i64 root-addr 2) 114 in
-      let _3 = raw-store-u8 (wrapping-add-i64 root-addr 3) 118 in
-      let _4 = raw-store-u8 (wrapping-add-i64 root-addr 4) 47 in
-      let _5 = raw-store-u8 (wrapping-add-i64 root-addr 5) 119 in
-      let _6 = raw-store-u8 (wrapping-add-i64 root-addr 6) 119 in
-      let _7 = raw-store-u8 (wrapping-add-i64 root-addr 7) 119 in
-      let got = load-blob "__CORPUS_PATH__" blob 49152 in
-      if le-i64 got 4 then
-        let _ = engine-dma-free dma 65536 in 998
+      if eq-u8 r1.sp-status static-path-ok || eq-u8 r2.sp-status static-path-ok then
+        int-from-i64 (u32-to-i64 (wrapping-add-u32 idx 1))
       else
-        let total = read-u32-le blob 0 in
-        let rc = run-vecs blob 4 0 total out-rel out-full root-addr 8 in
-        let _ = engine-dma-free dma 65536 in
-        rc
+        run-vecs blob next-pos (wrapping-add-u32 idx 1) total out-rel out-full root-addr root-len
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 65536 4096 in
+  if eq-u64 dma 0 then 999
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let out-rel = wrapping-add-i64 blob 49152 in
+    let out-full = wrapping-add-i64 out-rel 4096 in
+    let root-addr = wrapping-add-i64 out-full 4096 in
+    -- "/srv/www" (8 bytes)
+    let _0 = raw-store-u8 root-addr 47 in
+    let _1 = raw-store-u8 (wrapping-add-i64 root-addr 1) 115 in
+    let _2 = raw-store-u8 (wrapping-add-i64 root-addr 2) 114 in
+    let _3 = raw-store-u8 (wrapping-add-i64 root-addr 3) 118 in
+    let _4 = raw-store-u8 (wrapping-add-i64 root-addr 4) 47 in
+    let _5 = raw-store-u8 (wrapping-add-i64 root-addr 5) 119 in
+    let _6 = raw-store-u8 (wrapping-add-i64 root-addr 6) 119 in
+    let _7 = raw-store-u8 (wrapping-add-i64 root-addr 7) 119 in
+    let got = load-blob "__CORPUS_PATH__" blob 49152 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 65536 in 998
+    else
+      let total = read-u32-le blob 0 in
+      let rc = run-vecs blob 4 0 total out-rel out-full root-addr 8 in
+      let _ = engine-dma-free dma 65536 in
+      rc
 "#;
 
     build_and_run_with_blob("owasp-traversal-cves", src, &blob, 0);
@@ -745,291 +742,290 @@ fn public_corpus_wycheproof_aead_quic_resp_live() {
     }
 
     let src = r#"
-module Main where
-  import Crypto.Tls
-  import Data.Bool
-  import Data.Bytes
-  import Data.Int
-  import Data.Machine
-  import Data.Nat
-  import Data.String
-  import Engine.Types
-  import Net.Tls.Fast
-  import Net.Quic.Types
-  import Net.Quic.Varint
-  import Net.Quic.Frame
-  import Net.Quic.Packet
-  import Prim.Atomic
-  import Store.Kv.Resp
+import crypto/tls
+import data/bool
+import data/bytes
+import data/int
+import data/machine
+import data/nat
+import data/string
+import engine/types
+import net/tls/fast
+import net/quic/types
+import net/quic/varint
+import net/quic/frame
+import net/quic/packet
+import prim/atomic
+import store/kv/resp
 
-  foreign import ccall "open" c-open :: I64 -> I32 ->{IO} I32
-  foreign import ccall "read" c-read :: I32 -> I64 -> U64 ->{IO} I64
-  foreign import ccall "close" c-close :: I32 ->{IO} I32
+foreign import ccall "open" c-open: I64 -> I32 -> [IO] I32
+foreign import ccall "read" c-read: I32 -> I64 -> U64 -> [IO] I64
+foreign import ccall "close" c-close: I32 -> [IO] I32
 
-  read-u32-le :: I64 -> U32 ->{MVar} U32
-  read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
+read-u32-le: I64 -> U32 -> [MVar] U32
+read-u32-le base off = raw-load-u32 (wrapping-add-i64 base (u32-to-i64 off))
 
-  read-u64-le :: I64 -> U32 ->{MVar} U64
-  read-u64-le base off = raw-load-u64 (wrapping-add-i64 base (u32-to-i64 off))
+read-u64-le: I64 -> U32 -> [MVar] U64
+read-u64-le base off = raw-load-u64 (wrapping-add-i64 base (u32-to-i64 off))
 
-  copy-path-dma :: Bytes -> I64 -> Nat -> Nat ->{MVar} Unit
-  copy-path-dma src dst i n =
-    if i >= n then ()
-    else if i < bytes-len src then
-      let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
-      copy-path-dma src dst (i + 1) n
-    else ()
+copy-path-dma: Bytes -> I64 -> Nat -> Nat -> [MVar] Unit
+copy-path-dma src dst i n =
+  if i >= n then ()
+  else if i < bytes-len src then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 src i) in
+    copy-path-dma src dst (i + 1) n
+  else ()
 
-  read-all :: I32 -> I64 -> I64 -> U64 ->{IO} I64
-  read-all fd dst pos cap =
-    if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
-    else
-      let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
-      let n = c-read fd (wrapping-add-i64 dst pos) rem in
-      if le-i64 n 0 then pos
-      else read-all fd dst (wrapping-add-i64 pos n) cap
+read-all: I32 -> I64 -> I64 -> U64 -> [IO] I64
+read-all fd dst pos cap =
+  if ge-u64 (wrapping-i64-to-u64 pos) cap then pos
+  else
+    let rem = wrapping-sub-u64 cap (wrapping-i64-to-u64 pos) in
+    let n = c-read fd (wrapping-add-i64 dst pos) rem in
+    if le-i64 n 0 then pos
+    else read-all fd dst (wrapping-add-i64 pos n) cap
 
-  load-blob :: String -> I64 -> U64 ->{IO, MVar} I64
-  load-blob path dst cap =
-    let pb = string-to-bytes path in
-    let n = bytes-len pb in
-    let _c = copy-path-dma pb dst 0 n in
-    let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
-    let fd = c-open dst 0 in
-    if lt-i32 fd 0 then -1
-    else
-      let got = read-all fd dst 0 cap in
-      let _cl = c-close fd in
-      got
+load-blob: String -> I64 -> U64 -> [IO, MVar] I64
+load-blob path dst cap =
+  let pb = string-to-bytes path in
+  let n = bytes-len pb in
+  let _c = copy-path-dma pb dst 0 n in
+  let _z = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 n)) 0 in
+  let fd = c-open dst 0 in
+  if lt-i32 fd 0 then -1
+  else
+    let got = read-all fd dst 0 cap in
+    let _cl = c-close fd in
+    got
 
-  dma-copy-raw :: I64 -> I64 -> U32 ->{MVar} Unit
-  dma-copy-raw dst src rem =
-    if eq-u32 rem 0 then ()
-    else
-      let _ = raw-store-u8 dst (raw-load-u8 src) in
-      dma-copy-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
+dma-copy-raw: I64 -> I64 -> U32 -> [MVar] Unit
+dma-copy-raw dst src rem =
+  if eq-u32 rem 0 then ()
+  else
+    let _ = raw-store-u8 dst (raw-load-u8 src) in
+    dma-copy-raw (wrapping-add-i64 dst 1) (wrapping-add-i64 src 1) (wrapping-sub-u32 rem 1)
 
-  mem-eq :: I64 -> I64 -> U32 ->{MVar} Bool
-  mem-eq a b rem =
-    if eq-u32 rem 0 then True
-    else if ne-u8 (raw-load-u8 a) (raw-load-u8 b) then False
-    else mem-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
+mem-eq: I64 -> I64 -> U32 -> [MVar] Bool
+mem-eq a b rem =
+  if eq-u32 rem 0 then True
+  else if ne-u8 (raw-load-u8 a) (raw-load-u8 b) then False
+  else mem-eq (wrapping-add-i64 a 1) (wrapping-add-i64 b 1) (wrapping-sub-u32 rem 1)
 
-  mem-all-zero :: I64 -> U32 ->{MVar} Bool
-  mem-all-zero a rem =
-    if eq-u32 rem 0 then True
-    else if ne-u8 (raw-load-u8 a) 0 then False
-    else mem-all-zero (wrapping-add-i64 a 1) (wrapping-sub-u32 rem 1)
+mem-all-zero: I64 -> U32 -> [MVar] Bool
+mem-all-zero a rem =
+  if eq-u32 rem 0 then True
+  else if ne-u8 (raw-load-u8 a) 0 then False
+  else mem-all-zero (wrapping-add-i64 a 1) (wrapping-sub-u32 rem 1)
 
-  dma-to-bytes-loop :: I64 -> Bytes -> Nat -> Nat ->{MVar} Unit
-  dma-to-bytes-loop src dst i n =
-    if i >= n then ()
-    else if i < bytes-len dst then
-      let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
-      dma-to-bytes-loop src dst (i + 1) n
-    else ()
+dma-to-bytes-loop: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
+dma-to-bytes-loop src dst i n =
+  if i >= n then ()
+  else if i < bytes-len dst then
+    let _ = bytes-set-u8 dst i (raw-load-u8 (wrapping-add-i64 src (nat-to-i64 i))) in
+    dma-to-bytes-loop src dst (i + 1) n
+  else ()
 
-  dma-to-bytes :: I64 -> U32 ->{MVar} Bytes
-  dma-to-bytes src len =
-    let n = u32-to-nat len in
-    let b = bytes-new n in
-    let _ = dma-to-bytes-loop src b 0 n in
-    b
+dma-to-bytes: I64 -> U32 -> [MVar] Bytes
+dma-to-bytes src len =
+  let n = u32-to-nat len in
+  let b = bytes-new n in
+  let _ = dma-to-bytes-loop src b 0 n in
+  b
 
-  suite-from-u32 :: U32 -> TlsCipherSuite
-  suite-from-u32 s =
-    if eq-u32 s 1 then TlsAes128GcmSha256
-    else if eq-u32 s 2 then TlsAes256GcmSha384
-    else TlsChacha20Poly1305Sha256
+suite-from-u32: U32 -> TlsCipherSuite
+suite-from-u32 s =
+  if eq-u32 s 1 then TlsAes128GcmSha256
+  else if eq-u32 s 2 then TlsAes256GcmSha384
+  else TlsChacha20Poly1305Sha256
 
-  pack-res :: U32 -> U32 -> U64
-  pack-res pos rc = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 pos) 32) (u32-to-u64 rc)
+pack-res: U32 -> U32 -> U64
+pack-res pos rc = bit-or-u64 (wrapping-shl-u64 (u32-to-u64 pos) 32) (u32-to-u64 rc)
 
-  res-pos :: U64 -> U32
-  res-pos r = wrapping-u64-to-u32 (wrapping-shr-u64 r 32)
+res-pos: U64 -> U32
+res-pos r = wrapping-u64-to-u32 (wrapping-shr-u64 r 32)
 
-  res-rc :: U64 -> U32
-  res-rc r = wrapping-u64-to-u32 r
+res-rc: U64 -> U32
+res-rc r = wrapping-u64-to-u32 r
 
-  -- Group 1: Wycheproof AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 live seal & open
-  run-wycheproof :: I64 -> U32 -> U32 -> U32 -> I64 ->{IO, MVar} U64
-  run-wycheproof blob pos idx total work =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let suite-u = read-u32-le blob pos in
-      let valid = ne-u32 (read-u32-le blob (wrapping-add-u32 pos 4)) 0 in
-      let klen = read-u32-le blob (wrapping-add-u32 pos 8) in
-      let kaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
-      let p1 = wrapping-add-u32 (wrapping-add-u32 pos 12) klen in
-      let ivlen = read-u32-le blob p1 in
-      let ivaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p1 4)) in
-      let p2 = wrapping-add-u32 (wrapping-add-u32 p1 4) ivlen in
-      let aadlen = read-u32-le blob p2 in
-      let aadaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p2 4)) in
-      let p3 = wrapping-add-u32 (wrapping-add-u32 p2 4) aadlen in
-      let msglen = read-u32-le blob p3 in
-      let msgaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p3 4)) in
-      let p4 = wrapping-add-u32 (wrapping-add-u32 p3 4) msglen in
-      let ctlen = read-u32-le blob p4 in
-      let ctaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p4 4)) in
-      let p5 = wrapping-add-u32 (wrapping-add-u32 p4 4) ctlen in
-      let taglen = read-u32-le blob p5 in
-      let tagaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p5 4)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 p5 4) taglen in
-      let key-b = dma-to-bytes kaddr klen in
-      let iv-b = dma-to-bytes ivaddr ivlen in
-      let akey = tls-aead-key-new (suite-from-u32 suite-u) key-b iv-b in
-      if not (tls-aead-key-is-valid akey) then pack-res next-pos 240
-      else if valid then
-        let _c1 = dma-copy-raw work msgaddr msglen in
-        let sealed = tls-fast-aead-seal-in-place akey 0 work msglen aadaddr aadlen in
-        let ct-ok = sealed && eq-u32 msglen ctlen && mem-eq work ctaddr ctlen in
-        let tag-ok = eq-u32 taglen 16 && mem-eq (wrapping-add-i64 work (u32-to-i64 ctlen)) tagaddr 16 in
-        let opened = if ct-ok && tag-ok then tls-fast-aead-open-in-place akey 0 work ctlen aadaddr aadlen else False in
-        let pt-ok = opened && mem-eq work msgaddr msglen in
-        let _d = tls-aead-key-destroy akey in
-        if not (ct-ok && tag-ok && pt-ok) then
-          pack-res next-pos (wrapping-add-u32 idx 1)
-        else
-          run-wycheproof blob next-pos (wrapping-add-u32 idx 1) total work
+-- Group 1: Wycheproof AES-128-GCM, AES-256-GCM, ChaCha20-Poly1305 live seal & open
+run-wycheproof: I64 -> U32 -> U32 -> U32 -> I64 -> [IO, MVar] U64
+run-wycheproof blob pos idx total work =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let suite-u = read-u32-le blob pos in
+    let valid = ne-u32 (read-u32-le blob (wrapping-add-u32 pos 4)) 0 in
+    let klen = read-u32-le blob (wrapping-add-u32 pos 8) in
+    let kaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
+    let p1 = wrapping-add-u32 (wrapping-add-u32 pos 12) klen in
+    let ivlen = read-u32-le blob p1 in
+    let ivaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p1 4)) in
+    let p2 = wrapping-add-u32 (wrapping-add-u32 p1 4) ivlen in
+    let aadlen = read-u32-le blob p2 in
+    let aadaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p2 4)) in
+    let p3 = wrapping-add-u32 (wrapping-add-u32 p2 4) aadlen in
+    let msglen = read-u32-le blob p3 in
+    let msgaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p3 4)) in
+    let p4 = wrapping-add-u32 (wrapping-add-u32 p3 4) msglen in
+    let ctlen = read-u32-le blob p4 in
+    let ctaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p4 4)) in
+    let p5 = wrapping-add-u32 (wrapping-add-u32 p4 4) ctlen in
+    let taglen = read-u32-le blob p5 in
+    let tagaddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 p5 4)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 p5 4) taglen in
+    let key-b = dma-to-bytes kaddr klen in
+    let iv-b = dma-to-bytes ivaddr ivlen in
+    let akey = tls-aead-key-new (suite-from-u32 suite-u) key-b iv-b in
+    if not (tls-aead-key-is-valid akey) then pack-res next-pos 240
+    else if valid then
+      let _c1 = dma-copy-raw work msgaddr msglen in
+      let sealed = tls-fast-aead-seal-in-place akey 0 work msglen aadaddr aadlen in
+      let ct-ok = sealed && eq-u32 msglen ctlen && mem-eq work ctaddr ctlen in
+      let tag-ok = eq-u32 taglen 16 && mem-eq (wrapping-add-i64 work (u32-to-i64 ctlen)) tagaddr 16 in
+      let opened = if ct-ok && tag-ok then tls-fast-aead-open-in-place akey 0 work ctlen aadaddr aadlen else False in
+      let pt-ok = opened && mem-eq work msgaddr msglen in
+      let _d = tls-aead-key-destroy akey in
+      if not (ct-ok && tag-ok && pt-ok) then
+        pack-res next-pos (wrapping-add-u32 idx 1)
       else
-        let _c1 = dma-copy-raw work ctaddr ctlen in
-        let _c2 = dma-copy-raw (wrapping-add-i64 work (u32-to-i64 ctlen)) tagaddr taglen in
-        let opened = tls-fast-aead-open-in-place akey 0 work ctlen aadaddr aadlen in
-        let zeroed = mem-all-zero work ctlen in
-        let _d = tls-aead-key-destroy akey in
-        if opened || not zeroed then
-          pack-res next-pos (wrapping-add-u32 idx 101)
-        else
-          run-wycheproof blob next-pos (wrapping-add-u32 idx 1) total work
-
-  -- Group 2: QUIC Varint cases
-  run-qvi :: I64 -> U32 -> U32 -> U32 ->{MVar} U64
-  run-qvi blob pos idx total =
-    if ge-u32 idx total then pack-res pos 0
+        run-wycheproof blob next-pos (wrapping-add-u32 idx 1) total work
     else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let exp-len = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let exp-val = read-u64-le blob (wrapping-add-u32 pos 8) in
-      let dlen = read-u32-le blob (wrapping-add-u32 pos 16) in
-      let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 20)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 20) dlen in
-      let r = quic-varint-decode-raw daddr 0 dlen in
-      let ok = (
-        if exp-ok then varint-decoded-ok r && eq-u32 r.consumed exp-len && eq-u64 r.val exp-val
-        else not (varint-decoded-ok r)) in
-      if not ok then pack-res next-pos (wrapping-add-u32 idx 150)
-      else run-qvi blob next-pos (wrapping-add-u32 idx 1) total
-
-  -- Group 3: QUIC Frame cases
-  run-qfr :: I64 -> U32 -> U32 -> U32 ->{MVar} U64
-  run-qfr blob pos idx total =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
-      let fr = quic-frame-decode-raw daddr 0 dlen in
-      if quic-frame-ok fr /= exp-ok then
-        pack-res next-pos (wrapping-add-u32 idx 165)
-      else run-qfr blob next-pos (wrapping-add-u32 idx 1) total
-
-  -- Group 4: QUIC Packet unprotect cases (using a real derived Initial key)
-  run-qpk :: QuicCryptoKey -> I64 -> U32 -> U32 -> U32 -> I64 ->{MVar} U64
-  run-qpk qkey blob pos idx total work =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let dcid-len = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let dlen = read-u32-le blob (wrapping-add-u32 pos 8) in
-      let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 12) dlen in
-      let _cp = dma-copy-raw work daddr dlen in
-      let hdr = quic-packet-unprotect-in-place qkey work dlen dcid-len quic-pn-none in
-      if quic-packet-header-ok hdr /= exp-ok then
-        pack-res next-pos (wrapping-add-u32 idx 195)
-      else run-qpk qkey blob next-pos (wrapping-add-u32 idx 1) total work
-
-  -- Group 5: RESP2/RESP3 Value cases
-  run-rval :: I64 -> U32 -> U32 -> U32 ->{MVar} U64
-  run-rval blob pos idx total =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
-      let rv = resp-parse-value daddr 0 dlen 1 in
-      let ok = (if exp-ok then resp-status-is-ok rv.rv-status else resp-status-is-err rv.rv-status) in
-      if not ok then pack-res next-pos (wrapping-add-u32 idx 210)
-      else run-rval blob next-pos (wrapping-add-u32 idx 1) total
-
-  -- Group 6: RESP Command cases
-  run-rcmd :: I64 -> U32 -> U32 -> U32 -> I64 ->{MVar} U64
-  run-rcmd blob pos idx total args-out =
-    if ge-u32 idx total then pack-res pos 0
-    else
-      let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
-      let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
-      let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
-      let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
-      let cv = resp-parse-command daddr 0 dlen 1 args-out 0 16 in
-      let ok = (if exp-ok then resp-status-is-ok cv.rc-status else resp-status-is-err cv.rc-status) in
-      if not ok then pack-res next-pos (wrapping-add-u32 idx 245)
-      else run-rcmd blob next-pos (wrapping-add-u32 idx 1) total args-out
-
-  main :: Unit ->{IO, MVar} Int
-  main _ =
-    let dma = engine-dma-alloc 262144 4096 in
-    if eq-u64 dma 0 then 254
-    else
-      let blob = wrapping-u64-to-i64 dma in
-      let work = wrapping-add-i64 blob 229376 in
-      let args-out = wrapping-add-i64 work 16384 in
-      let got = load-blob "__CORPUS_PATH__" blob 229376 in
-      if le-i64 got 4 then
-        let _ = engine-dma-free dma 262144 in 253
+      let _c1 = dma-copy-raw work ctaddr ctlen in
+      let _c2 = dma-copy-raw (wrapping-add-i64 work (u32-to-i64 ctlen)) tagaddr taglen in
+      let opened = tls-fast-aead-open-in-place akey 0 work ctlen aadaddr aadlen in
+      let zeroed = mem-all-zero work ctlen in
+      let _d = tls-aead-key-destroy akey in
+      if opened || not zeroed then
+        pack-res next-pos (wrapping-add-u32 idx 101)
       else
-        let n-aead = read-u32-le blob 0 in
-        let r1 = run-wycheproof blob 4 0 n-aead work in
-        if ne-u32 (res-rc r1) 0 then
-          let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r1))
+        run-wycheproof blob next-pos (wrapping-add-u32 idx 1) total work
+
+-- Group 2: QUIC Varint cases
+run-qvi: I64 -> U32 -> U32 -> U32 -> [MVar] U64
+run-qvi blob pos idx total =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let exp-len = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let exp-val = read-u64-le blob (wrapping-add-u32 pos 8) in
+    let dlen = read-u32-le blob (wrapping-add-u32 pos 16) in
+    let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 20)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 20) dlen in
+    let r = quic-varint-decode-raw daddr 0 dlen in
+    let ok = (
+      if exp-ok then varint-decoded-ok r && eq-u32 r.consumed exp-len && eq-u64 r.val exp-val
+      else not (varint-decoded-ok r)) in
+    if not ok then pack-res next-pos (wrapping-add-u32 idx 150)
+    else run-qvi blob next-pos (wrapping-add-u32 idx 1) total
+
+-- Group 3: QUIC Frame cases
+run-qfr: I64 -> U32 -> U32 -> U32 -> [MVar] U64
+run-qfr blob pos idx total =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
+    let fr = quic-frame-decode-raw daddr 0 dlen in
+    if quic-frame-ok fr /= exp-ok then
+      pack-res next-pos (wrapping-add-u32 idx 165)
+    else run-qfr blob next-pos (wrapping-add-u32 idx 1) total
+
+-- Group 4: QUIC Packet unprotect cases (using a real derived Initial key)
+run-qpk: QuicCryptoKey -> I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U64
+run-qpk qkey blob pos idx total work =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let dcid-len = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let dlen = read-u32-le blob (wrapping-add-u32 pos 8) in
+    let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 12)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 12) dlen in
+    let _cp = dma-copy-raw work daddr dlen in
+    let hdr = quic-packet-unprotect-in-place qkey work dlen dcid-len quic-pn-none in
+    if quic-packet-header-ok hdr /= exp-ok then
+      pack-res next-pos (wrapping-add-u32 idx 195)
+    else run-qpk qkey blob next-pos (wrapping-add-u32 idx 1) total work
+
+-- Group 5: RESP2/RESP3 Value cases
+run-rval: I64 -> U32 -> U32 -> U32 -> [MVar] U64
+run-rval blob pos idx total =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
+    let rv = resp-parse-value daddr 0 dlen 1 in
+    let ok = (if exp-ok then resp-status-is-ok rv.rv-status else resp-status-is-err rv.rv-status) in
+    if not ok then pack-res next-pos (wrapping-add-u32 idx 210)
+    else run-rval blob next-pos (wrapping-add-u32 idx 1) total
+
+-- Group 6: RESP Command cases
+run-rcmd: I64 -> U32 -> U32 -> U32 -> I64 -> [MVar] U64
+run-rcmd blob pos idx total args-out =
+  if ge-u32 idx total then pack-res pos 0
+  else
+    let exp-ok = ne-u32 (read-u32-le blob pos) 0 in
+    let dlen = read-u32-le blob (wrapping-add-u32 pos 4) in
+    let daddr = wrapping-add-i64 blob (u32-to-i64 (wrapping-add-u32 pos 8)) in
+    let next-pos = wrapping-add-u32 (wrapping-add-u32 pos 8) dlen in
+    let cv = resp-parse-command daddr 0 dlen 1 args-out 0 16 in
+    let ok = (if exp-ok then resp-status-is-ok cv.rc-status else resp-status-is-err cv.rc-status) in
+    if not ok then pack-res next-pos (wrapping-add-u32 idx 245)
+    else run-rcmd blob next-pos (wrapping-add-u32 idx 1) total args-out
+
+main: [IO, MVar] Int
+main =
+  let dma = engine-dma-alloc 262144 4096 in
+  if eq-u64 dma 0 then 254
+  else
+    let blob = wrapping-u64-to-i64 dma in
+    let work = wrapping-add-i64 blob 229376 in
+    let args-out = wrapping-add-i64 work 16384 in
+    let got = load-blob "__CORPUS_PATH__" blob 229376 in
+    if le-i64 got 4 then
+      let _ = engine-dma-free dma 262144 in 253
+    else
+      let n-aead = read-u32-le blob 0 in
+      let r1 = run-wycheproof blob 4 0 n-aead work in
+      if ne-u32 (res-rc r1) 0 then
+        let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r1))
+      else
+        let p1 = res-pos r1 in
+        let n-qvi = read-u32-le blob p1 in
+        let r2 = run-qvi blob (wrapping-add-u32 p1 4) 0 n-qvi in
+        if ne-u32 (res-rc r2) 0 then
+          let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r2))
         else
-          let p1 = res-pos r1 in
-          let n-qvi = read-u32-le blob p1 in
-          let r2 = run-qvi blob (wrapping-add-u32 p1 4) 0 n-qvi in
-          if ne-u32 (res-rc r2) 0 then
-            let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r2))
+          let p2 = res-pos r2 in
+          let n-qfr = read-u32-le blob p2 in
+          let r3 = run-qfr blob (wrapping-add-u32 p2 4) 0 n-qfr in
+          if ne-u32 (res-rc r3) 0 then
+            let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r3))
           else
-            let p2 = res-pos r2 in
-            let n-qfr = read-u32-le blob p2 in
-            let r3 = run-qfr blob (wrapping-add-u32 p2 4) 0 n-qfr in
-            if ne-u32 (res-rc r3) 0 then
-              let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r3))
-            else
-              let p3 = res-pos r3 in
-              let dcid = conn-id-make 0x0807060504030201 0 0 8 in
-              case quic-initial-crypto-keys-new dcid of
-                (ck, sk) ->
-                  let n-qpk = read-u32-le blob p3 in
-                  let r4 = run-qpk ck blob (wrapping-add-u32 p3 4) 0 n-qpk work in
-                  let _d1 = quic-crypto-key-destroy ck in
-                  let _d2 = quic-crypto-key-destroy sk in
-                  if ne-u32 (res-rc r4) 0 then
-                    let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r4))
+            let p3 = res-pos r3 in
+            let dcid = conn-id-make 0x0807060504030201 0 0 8 in
+            case quic-initial-crypto-keys-new dcid of
+              (ck, sk) ->
+                let n-qpk = read-u32-le blob p3 in
+                let r4 = run-qpk ck blob (wrapping-add-u32 p3 4) 0 n-qpk work in
+                let _d1 = quic-crypto-key-destroy ck in
+                let _d2 = quic-crypto-key-destroy sk in
+                if ne-u32 (res-rc r4) 0 then
+                  let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r4))
+                else
+                  let p4 = res-pos r4 in
+                  let n-rval = read-u32-le blob p4 in
+                  let r5 = run-rval blob (wrapping-add-u32 p4 4) 0 n-rval in
+                  if ne-u32 (res-rc r5) 0 then
+                    let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r5))
                   else
-                    let p4 = res-pos r4 in
-                    let n-rval = read-u32-le blob p4 in
-                    let r5 = run-rval blob (wrapping-add-u32 p4 4) 0 n-rval in
-                    if ne-u32 (res-rc r5) 0 then
-                      let _ = engine-dma-free dma 262144 in int-from-i64 (u32-to-i64 (res-rc r5))
-                    else
-                      let p5 = res-pos r5 in
-                      let n-rcmd = read-u32-le blob p5 in
-                      let r6 = run-rcmd blob (wrapping-add-u32 p5 4) 0 n-rcmd args-out in
-                      let _ = engine-dma-free dma 262144 in
-                      int-from-i64 (u32-to-i64 (res-rc r6))
+                    let p5 = res-pos r5 in
+                    let n-rcmd = read-u32-le blob p5 in
+                    let r6 = run-rcmd blob (wrapping-add-u32 p5 4) 0 n-rcmd args-out in
+                    let _ = engine-dma-free dma 262144 in
+                    int-from-i64 (u32-to-i64 (res-rc r6))
 "#;
 
     build_and_run_with_blob("wycheproof-aead-quic-resp", src, &blob, 0);

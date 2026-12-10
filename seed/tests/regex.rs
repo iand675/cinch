@@ -126,14 +126,14 @@ fn string_lit(s: &str) -> String {
 }
 
 /// The byte helpers the generated literals need.
-const BYTE_HELPERS: &str = r#"  cat-bytes :: Bytes -> Bytes -> Bytes
+const BYTE_HELPERS: &str = r#"  cat-bytes: Bytes -> Bytes -> Bytes
   cat-bytes a b =
     let out = bytes-new (bytes-len a + bytes-len b) in
     let u = copy-bytes-into out a 0 0 (bytes-len a) in
     let v = copy-bytes-into out b (bytes-len a) 0 (bytes-len b) in
     out
 
-  chunk-bytes :: List Bytes -> Bytes
+  chunk-bytes: List Bytes -> Bytes
   chunk-bytes cs = case cs of
     Nil -> bytes-new 0
     Cons c rest -> cat-bytes c (chunk-bytes rest)
@@ -144,14 +144,14 @@ const BYTE_HELPERS: &str = r#"  cat-bytes :: Bytes -> Bytes -> Bytes
 //    quantifiers, alternation, groups and captures, anchors, escapes.
 // ----------------------------------------------------------------
 
-const LANGUAGE_HELPERS: &str = r#"  shows :: String -> String -> String -> Bool
+const LANGUAGE_HELPERS: &str = r#"  shows: String -> String -> String -> Bool
   shows p t w = case parse-regex p of
     Err _ -> False
     Ok re -> case regex-match re t of
       None -> False
       Some m -> match-text m == w
 
-  shows-group :: String -> String -> Nat -> String -> Bool
+  shows-group: String -> String -> Nat -> String -> Bool
   shows-group p t k w = case parse-regex p of
     Err _ -> False
     Ok re -> case regex-match re t of
@@ -160,151 +160,151 @@ const LANGUAGE_HELPERS: &str = r#"  shows :: String -> String -> String -> Bool
         None -> False
         Some g -> g == w
 
-  no-match :: String -> String -> Bool
+  no-match: String -> String -> Bool
   no-match p t = case parse-regex p of
     Err _ -> False
     Ok re -> case regex-match re t of
       None -> True
       Some _ -> False
 
-  shows-span :: String -> String -> Nat -> Nat -> Bool
+  shows-span: String -> String -> Nat -> Nat -> Bool
   shows-span p t s0 e0 = case parse-regex p of
     Err _ -> False
     Ok re -> case regex-match re t of
       None -> False
       Some m -> if match-start m == s0 then match-end m == e0 else False
 
-  group-count-is :: String -> String -> Nat -> Bool
+  group-count-is: String -> String -> Nat -> Bool
   group-count-is p t n = case parse-regex p of
     Err _ -> False
     Ok re -> case regex-match re t of
       None -> False
       Some m -> match-group-count m == n
 
-  count-is :: String -> String -> Nat -> Bool
+  count-is: String -> String -> Nat -> Bool
   count-is p t n = case parse-regex p of
     Err _ -> False
     Ok re -> regex-count re t == n
 "#;
 
-const LANGUAGE_DEFS: &str = r#"  ck01 :: Bool
+const LANGUAGE_DEFS: &str = r#"  ck01: Bool
   ck01 = shows "abc" "xxabcyy" "abc"
 
-  ck02 :: Bool
+  ck02: Bool
   ck02 = shows "a.c" "xabcx" "abc"
 
-  ck03 :: Bool
+  ck03: Bool
   ck03 = shows "ab*" "cab" "ab"
 
-  ck04 :: Bool
+  ck04: Bool
   ck04 = shows "a+" "baaa" "aaa"
 
-  ck05 :: Bool
+  ck05: Bool
   ck05 = if shows "colou?r" "color" "color" then shows "colou?r" "xcolour" "colour" else False
 
-  ck06 :: Bool
+  ck06: Bool
   ck06 = shows "a{2,4}" "aaaaa" "aaaa"
 
-  ck07 :: Bool
+  ck07: Bool
   ck07 = shows "a{2,4}?" "aaaaa" "aa"
 
-  ck08 :: Bool
+  ck08: Bool
   ck08 = shows "a{3}" "zaaazz" "aaa"
 
-  ck09 :: Bool
+  ck09: Bool
   ck09 = shows "a{2,}" "zaaaz" "aaa"
 
-  ck10 :: Bool
+  ck10: Bool
   ck10 = shows "ab|cd" "xcd" "cd"
 
-  ck11 :: Bool
+  ck11: Bool
   ck11 = shows "[a-c]+" "zabcz" "abc"
 
-  ck12 :: Bool
+  ck12: Bool
   ck12 = shows "[^0-9]+" "12ab34" "ab"
 
-  ck13 :: Bool
+  ck13: Bool
   ck13 = shows "[\\x41-\\x43]+" "zABCz" "ABC"
 
-  ck14 :: Bool
+  ck14: Bool
   ck14 = shows "\\d+" "ab123cd" "123"
 
-  ck15 :: Bool
+  ck15: Bool
   ck15 = shows "\\w+@\\w+" "mail: bob@home" "bob@home"
 
-  ck16 :: Bool
+  ck16: Bool
   ck16 = shows-group "(\\w+)@(\\w+)" "mail: bob@home" 1 "bob"
 
-  ck17 :: Bool
+  ck17: Bool
   ck17 = shows-group "(\\w+)@(\\w+)" "mail: bob@home" 2 "home"
 
-  ck18 :: Bool
+  ck18: Bool
   ck18 = shows-span "(a)(b)" "zab" 1 3
 
-  ck19 :: Bool
+  ck19: Bool
   ck19 = if shows "^abc" "abc" "abc" then no-match "^a" "ba" else False
 
-  ck20 :: Bool
+  ck20: Bool
   ck20 = if shows "c$" "abc" "c" then no-match "b$" "abc" else False
 
-  ck21 :: Bool
+  ck21: Bool
   ck21 = if shows "\\bcat\\b" "the cat sat" "cat" then no-match "\\bcat\\b" "cats" else False
 
-  ck22 :: Bool
+  ck22: Bool
   ck22 = shows-span "a+" "baab" 1 3
 
-  ck23 :: Bool
+  ck23: Bool
   ck23 = shows "(a|ab)" "ab" "a"
 
-  ck24 :: Bool
+  ck24: Bool
   ck24 = shows "(ab|a)" "ab" "ab"
 
-  ck25 :: Bool
+  ck25: Bool
   ck25 = if shows "(a+)+b" "zaab" "aab" then shows-group "(a+)+b" "zaab" 1 "aa" else False
 
-  g26a :: Bool
+  g26a: Bool
   g26a = if shows "((a)(b))" "zab" "ab" then shows-group "((a)(b))" "zab" 1 "ab" else False
 
-  g26b :: Bool
+  g26b: Bool
   g26b = if g26a then shows-group "((a)(b))" "zab" 2 "a" else False
 
-  ck26 :: Bool
+  ck26: Bool
   ck26 = if g26b then shows-group "((a)(b))" "zab" 3 "b" else False
 
-  ck27 :: Bool
+  ck27: Bool
   ck27 = shows "" "ab" ""
 
-  ck28 :: Bool
+  ck28: Bool
   ck28 = no-match "a.b" "a\nb"
 
-  ck29 :: Bool
+  ck29: Bool
   ck29 = if shows "(?:ab)+" "xababy" "abab" then group-count-is "(?:ab)+" "xababy" 1 else False
 
-  ck30 :: Bool
+  ck30: Bool
   ck30 = group-count-is "(a)(b)" "ab" 3
 
-  ck31 :: Bool
+  ck31: Bool
   ck31 = shows "a*?" "aaa" ""
 
-  ck32 :: Bool
+  ck32: Bool
   ck32 = if shows (regex-escape "a.b*c") "zz a.b*c xx" "a.b*c" then no-match (regex-escape "a.b") "axb" else False
 
-  ck33 :: Bool
+  ck33: Bool
   ck33 = shows "\\x2b" "a+b" "+"
 
-  ck34 :: Bool
+  ck34: Bool
   ck34 = count-is "a" "banana" 3
 
-  ck35 :: Bool
+  ck35: Bool
   ck35 = shows-span "a" "banana" 1 2
 
-  ck36 :: Bool
+  ck36: Bool
   ck36 = shows "[0-9]{2,3}" "x12345y" "123"
 
-  ck37 :: Bool
+  ck37: Bool
   ck37 = count-is "a*" "bb" 3
 
-  ck38 :: Bool
+  ck38: Bool
   ck38 = count-is "\\d+" "a1b22c333" 3
 "#;
 
@@ -317,7 +317,7 @@ fn pattern_language_matches_and_captures_end_to_end() {
         "ck34", "ck35", "ck36", "ck37", "ck38",
     ];
     let src = format!(
-        "module Main where\n  import Text.Regex\n  import Data.String\n  import Data.Nat\n  import Data.Option\n\n{LANGUAGE_HELPERS}{LANGUAGE_DEFS}\n  main :: Int\n  main = {}\n",
+        "  import text/regex\n  import data/string\n  import data/nat\n  import data/option\n\n{LANGUAGE_HELPERS}{LANGUAGE_DEFS}\n  main: Int\n  main = {}\n",
         chain(checks)
     );
     expect_exit("pattern-language", &src, 0);
@@ -328,248 +328,248 @@ fn pattern_language_matches_and_captures_end_to_end() {
 //    with an error naming itself, never a silent misbehavior.
 // ----------------------------------------------------------------
 
-const REFUSAL_DEFS: &str = r#"  backref :: Bool
+const REFUSAL_DEFS: &str = r#"  backref: Bool
   backref = case parse-regex "(a)\\1" of
     Err e -> case e of
       BackreferenceRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  digit-escape :: Bool
+  digit-escape: Bool
   digit-escape = case parse-regex "\\0" of
     Err e -> case e of
       BackreferenceRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  lookaround :: String -> Bool
+  lookaround: String -> Bool
   lookaround p = case parse-regex p of
     Err e -> case e of
       LookaroundRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  named-group :: String -> Bool
+  named-group: String -> Bool
   named-group p = case parse-regex p of
     Err e -> case e of
       NamedGroupRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  flag-group :: Bool
+  flag-group: Bool
   flag-group = case parse-regex "(?i)" of
     Err e -> case e of
       FlagGroupRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  unicode-property :: Bool
+  unicode-property: Bool
   unicode-property = case parse-regex "\\p{L}" of
     Err e -> case e of
       UnicodePropertyRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  unsupported :: String -> Bool
+  unsupported: String -> Bool
   unsupported p = case parse-regex p of
     Err e -> case e of
       UnsupportedEscape _ _ -> True
       _ -> False
     Ok _ -> False
 
-  nested-repeat :: Bool
+  nested-repeat: Bool
   nested-repeat = case parse-regex "a**" of
     Err e -> case e of
       NestedRepeatRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  empty-width-repeat :: String -> Bool
+  empty-width-repeat: String -> Bool
   empty-width-repeat p = case parse-regex p of
     Err e -> case e of
       EmptyWidthRepeatRefused _ -> True
       _ -> False
     Ok _ -> False
 
-  dangling :: Bool
+  dangling: Bool
   dangling = case parse-regex "*a" of
     Err e -> case e of
       DanglingQuantifier _ -> True
       _ -> False
     Ok _ -> False
 
-  repeat-limit :: String -> Bool
+  repeat-limit: String -> Bool
   repeat-limit p = case parse-regex p of
     Err e -> case e of
       RepeatLimitExceeded _ -> True
       _ -> False
     Ok _ -> False
 
-  bad-repeat :: String -> Bool
+  bad-repeat: String -> Bool
   bad-repeat p = case parse-regex p of
     Err e -> case e of
       InvalidRepeatSyntax _ -> True
       _ -> False
     Ok _ -> False
 
-  bad-range :: Bool
+  bad-range: Bool
   bad-range = case parse-regex "a{2,1}" of
     Err e -> case e of
       InvalidRepeatRange _ -> True
       _ -> False
     Ok _ -> False
 
-  bad-class-range :: String -> Bool
+  bad-class-range: String -> Bool
   bad-class-range p = case parse-regex p of
     Err e -> case e of
       InvalidClassRange _ -> True
       _ -> False
     Ok _ -> False
 
-  unterminated :: Bool
+  unterminated: Bool
   unterminated = case parse-regex "(" of
     Err e -> case e of
       UnterminatedGroup _ -> True
       _ -> False
     Ok _ -> False
 
-  unterminated-class :: Bool
+  unterminated-class: Bool
   unterminated-class = case parse-regex "[a" of
     Err e -> case e of
       UnterminatedClass _ -> True
       _ -> False
     Ok _ -> False
 
-  stray-paren :: Bool
+  stray-paren: Bool
   stray-paren = case parse-regex "a)" of
     Err e -> case e of
       UnmatchedCloseParen _ -> True
       _ -> False
     Ok _ -> False
 
-  trailing-backslash :: Bool
+  trailing-backslash: Bool
   trailing-backslash = case parse-regex "a\\" of
     Err e -> case e of
       TrailingBackslash _ -> True
       _ -> False
     Ok _ -> False
 
-  bad-hex :: String -> Bool
+  bad-hex: String -> Bool
   bad-hex p = case parse-regex p of
     Err e -> case e of
       InvalidHexEscape _ -> True
       _ -> False
     Ok _ -> False
 
-  too-large :: Bool
+  too-large: Bool
   too-large = case parse-regex "(a{1000,1000}){1000,1000}" of
     Err e -> case e of
       ProgramTooLarge _ -> True
       _ -> False
     Ok _ -> False
 
-  render-names :: Bool
+  render-names: Bool
   render-names = case parse-regex "(a)\\1" of
     Err e -> string-contains "backreference-refused" (render-regex-error e)
     Ok _ -> False
 
-  r01 :: Bool
+  r01: Bool
   r01 = backref
 
-  r02 :: Bool
+  r02: Bool
   r02 = digit-escape
 
-  r03 :: Bool
+  r03: Bool
   r03 = lookaround "(?=x)"
 
-  r04 :: Bool
+  r04: Bool
   r04 = lookaround "(?!x)"
 
-  r05 :: Bool
+  r05: Bool
   r05 = lookaround "(?<=x)"
 
-  r06 :: Bool
+  r06: Bool
   r06 = lookaround "(?<!x)"
 
-  r07 :: Bool
+  r07: Bool
   r07 = named-group "(?<name>x)"
 
-  r08 :: Bool
+  r08: Bool
   r08 = named-group "(?P<name>x)"
 
-  r09 :: Bool
+  r09: Bool
   r09 = flag-group
 
-  r10 :: Bool
+  r10: Bool
   r10 = unicode-property
 
-  r11 :: Bool
+  r11: Bool
   r11 = unsupported "\\q"
 
-  r12 :: Bool
+  r12: Bool
   r12 = unsupported "\\A"
 
-  r13 :: Bool
+  r13: Bool
   r13 = unsupported "\\z"
 
-  r14 :: Bool
+  r14: Bool
   r14 = nested-repeat
 
-  r15 :: Bool
+  r15: Bool
   r15 = empty-width-repeat "^*"
 
-  r16 :: Bool
+  r16: Bool
   r16 = empty-width-repeat "\\b+"
 
-  r17 :: Bool
+  r17: Bool
   r17 = bad-range
 
-  r18 :: Bool
+  r18: Bool
   r18 = repeat-limit "a{1001}"
 
-  r19 :: Bool
+  r19: Bool
   r19 = repeat-limit "a{2000}"
 
-  r20 :: Bool
+  r20: Bool
   r20 = unterminated
 
-  r21 :: Bool
+  r21: Bool
   r21 = unterminated-class
 
-  r22 :: Bool
+  r22: Bool
   r22 = stray-paren
 
-  r23 :: Bool
+  r23: Bool
   r23 = trailing-backslash
 
-  r24 :: Bool
+  r24: Bool
   r24 = bad-hex "\\x{110000}"
 
-  r25 :: Bool
+  r25: Bool
   r25 = bad-hex "\\x{}"
 
-  r26 :: Bool
+  r26: Bool
   r26 = bad-hex "\\xg"
 
-  r27 :: Bool
+  r27: Bool
   r27 = dangling
 
-  r28 :: Bool
+  r28: Bool
   r28 = bad-repeat "a{"
 
-  r29 :: Bool
+  r29: Bool
   r29 = bad-repeat "a{,3}"
 
-  r30 :: Bool
+  r30: Bool
   r30 = bad-class-range "[\\d-z]"
 
-  r31 :: Bool
+  r31: Bool
   r31 = bad-class-range "[z-a]"
 
-  r32 :: Bool
+  r32: Bool
   r32 = too-large
 
-  r33 :: Bool
+  r33: Bool
   r33 = render-names
 "#;
 
@@ -581,7 +581,7 @@ fn named_refusals_refuse_by_name() {
         "r27", "r28", "r29", "r30", "r31", "r32", "r33",
     ];
     let src = format!(
-        "module Main where\n  import Text.Regex\n  import Text.Scan\n  import Data.String hiding (string-join)\n  import Data.Nat\n  import Data.Option\n\n{REFUSAL_DEFS}\n  main :: Int\n  main = {}\n",
+        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n\n{REFUSAL_DEFS}\n  main: Int\n  main = {}\n",
         chain(checks)
     );
     expect_exit("named-refusals", &src, 0);
@@ -593,202 +593,202 @@ fn named_refusals_refuse_by_name() {
 //    surface.
 // ----------------------------------------------------------------
 
-const SCAN_DEFS: &str = r#"  scan-join :: String -> String -> String -> String
+const SCAN_DEFS: &str = r#"  scan-join: String -> String -> String -> String
   scan-join p t sep = case parse-regex p of
     Err _ -> "!"
     Ok re -> string-join sep (regex-scan-texts re t)
 
-  split-join :: String -> String -> String -> String
+  split-join: String -> String -> String -> String
   split-join p t sep = case parse-regex p of
     Err _ -> "!"
     Ok re -> string-join sep (regex-split re t)
 
-  repl-all :: String -> String -> String
+  repl-all: String -> String -> String
   repl-all p t = case parse-regex p of
     Err _ -> "!"
     Ok re -> regex-replace-all re bracket t
 
-  repl-first :: String -> String -> String
+  repl-first: String -> String -> String
   repl-first p t = case parse-regex p of
     Err _ -> "!"
     Ok re -> regex-replace-first re bracket t
 
-  bracket :: Match -> String
+  bracket: Match -> String
   bracket m = string-concat "<" (string-concat (match-text m) ">")
 
-  repl-tpl :: String -> String -> String -> String
+  repl-tpl: String -> String -> String -> String
   repl-tpl p tpl t = case parse-regex p of
     Err _ -> "!"
     Ok re -> regex-replace-all-template re tpl t
 
-  count-of :: String -> String -> Nat
+  count-of: String -> String -> Nat
   count-of p t = case parse-regex p of
     Err _ -> 0
     Ok re -> regex-count re t
 
-  idx-is :: String -> String -> U64 -> Bool
+  idx-is: String -> String -> U64 -> Bool
   idx-is needle t n = case string-index-of needle t of
     None -> False
     Some i -> i == n
 
-  idx-none :: String -> String -> Bool
+  idx-none: String -> String -> Bool
   idx-none needle t = case string-index-of needle t of
     None -> True
     Some _ -> False
 
-  fmt-ok :: String -> List String -> String -> Bool
+  fmt-ok: String -> List String -> String -> Bool
   fmt-ok tmpl args w = case format tmpl args of
     Err _ -> False
     Ok s -> s == w
 
-  fmt-missing :: String -> List String -> Bool
+  fmt-missing: String -> List String -> Bool
   fmt-missing tmpl args = case format tmpl args of
     Err e -> case e of
       MissingFormatArgument _ -> True
       _ -> False
     Ok _ -> False
 
-  fmt-unused :: String -> List String -> Bool
+  fmt-unused: String -> List String -> Bool
   fmt-unused tmpl args = case format tmpl args of
     Err e -> case e of
       UnusedFormatArgument _ -> True
       _ -> False
     Ok _ -> False
 
-  fmt-brace :: String -> List String -> Bool
+  fmt-brace: String -> List String -> Bool
   fmt-brace tmpl args = case format tmpl args of
     Err e -> case e of
       UnmatchedFormatBrace _ -> True
       _ -> False
     Ok _ -> False
 
-  two-a :: List String
+  two-a: List String
   two-a = Cons "B" (Cons "D" Nil)
 
-  three-a :: List String
+  three-a: List String
   three-a = Cons "a" (Cons "b" (Cons "c" Nil))
 
-  s01 :: Bool
+  s01: Bool
   s01 = scan-join "\\w+" "hi there 42" "/" == "hi/there/42"
 
-  s02 :: Bool
+  s02: Bool
   s02 = split-join "[,;]+" "a,,b;c" "/" == "a/b/c"
 
-  s03 :: Bool
+  s03: Bool
   s03 = split-join "[,;]+" "a,b," "/" == "a/b"
 
-  s04 :: Bool
+  s04: Bool
   s04 = split-join "\\s+" " x y " "/" == "/x/y"
 
-  s05 :: Bool
+  s05: Bool
   s05 = repl-all "(\\d+)" "a1b22c" == "a<1>b<22>c"
 
-  s06 :: Bool
+  s06: Bool
   s06 = repl-first "(\\d+)" "a1b22c" == "a<1>b22c"
 
-  s07 :: Bool
+  s07: Bool
   s07 = repl-tpl "(\\w+)=(\\w+)" "$2=$1" "a=1 b=2" == "1=a 2=b"
 
-  s08 :: Bool
+  s08: Bool
   s08 = repl-tpl "a\\+b" "$$" "a+b" == "$"
 
-  s09 :: Bool
+  s09: Bool
   s09 = repl-tpl "(\\d)" "[$1]" "a1b" == "a[1]b"
 
-  s10 :: Bool
+  s10: Bool
   s10 = count-of "\\d" "a1b22" == 3
 
-  s11 :: Bool
+  s11: Bool
   s11 = regex-escape "a.b*c" == "a\\.b\\*c"
 
-  s12 :: Bool
+  s12: Bool
   s12 = idx-is "42" "call 42 now" 5
 
-  s13 :: Bool
+  s13: Bool
   s13 = idx-none "zz" "call"
 
-  s14 :: Bool
+  s14: Bool
   s14 = string-join "/" (string-split-on "," "a,b") == "a/b"
 
-  s15 :: Bool
+  s15: Bool
   s15 = string-join "/" (string-split-on "" "ab") == "a/b"
 
-  s16 :: Bool
+  s16: Bool
   s16 = string-join "," three-a == "a,b,c"
 
-  s17 :: Bool
+  s17: Bool
   s17 = string-strip "  hi \n" == "hi"
 
-  s18 :: Bool
+  s18: Bool
   s18 = string-chomp "hi\n\n" == "hi\n"
 
-  s19 :: Bool
+  s19: Bool
   s19 = string-chomp "hi\r\n" == "hi"
 
-  s20 :: Bool
+  s20: Bool
   s20 = string-chop "hi" == "h"
 
-  s21 :: Bool
+  s21: Bool
   s21 = string-upcase-ascii "mIx3d" == "MIX3D"
 
-  s22 :: Bool
+  s22: Bool
   s22 = string-downcase-ascii "mIx3d" == "mix3d"
 
-  s23 :: Bool
+  s23: Bool
   s23 = string-capitalize-ascii "hELLO" == "Hello"
 
-  s24 :: Bool
+  s24: Bool
   s24 = string-pad-left 5 "ab" == "   ab"
 
-  s25 :: Bool
+  s25: Bool
   s25 = string-pad-right 5 "ab" == "ab   "
 
-  s26 :: Bool
+  s26: Bool
   s26 = string-center 7 "ab" == "  ab   "
 
-  s27 :: Bool
+  s27: Bool
   s27 = string-normalize-newlines "a\r\nb\rc" == "a\nb\nc"
 
-  s28 :: Bool
+  s28: Bool
   s28 = fmt-ok "a{}c{}" two-a "aBcD"
 
-  s29 :: Bool
+  s29: Bool
   s29 = fmt-ok "x{{y" Nil "x{y"
 
-  s30 :: Bool
+  s30: Bool
   s30 = fmt-missing "{}{}" (Cons "A" Nil)
 
-  s31 :: Bool
+  s31: Bool
   s31 = fmt-unused "{}" two-a
 
-  s32 :: Bool
+  s32: Bool
   s32 = fmt-brace "{x" Nil
 
-  s33 :: Bool
+  s33: Bool
   s33 = fmt-brace "a}" Nil
 
-  s34 :: Bool
+  s34: Bool
   s34 = string-join "/" (string-words "  a  b\tc ") == "a/b/c"
 
-  s35 :: Bool
+  s35: Bool
   s35 = string-join "/" (string-lines "a\nb\n") == "a/b"
 
-  s36 :: Bool
+  s36: Bool
   s36 = string-join "/" (string-lines "a\n\nb") == "a//b"
 
-  g37a :: Bool
+  g37a: Bool
   g37a = if string-starts-with "ab" "abc" then string-ends-with "bc" "abc" else False
 
-  s37 :: Bool
+  s37: Bool
   s37 = if g37a then string-contains "b" "abc" else False
 
-  s38 :: Bool
+  s38: Bool
   s38 = idx-is "" "abc" 0
 
-  s39 :: Bool
+  s39: Bool
   s39 = string-chop "" == ""
 
-  s40 :: Bool
+  s40: Bool
   s40 = case string-lines "" of
     Nil -> True
     Cons _ _ -> False
@@ -803,7 +803,7 @@ fn scanning_and_formatting_utilities() {
         "s40",
     ];
     let src = format!(
-        "module Main where\n  import Text.Regex\n  import Text.Scan\n  import Data.String hiding (string-join)\n  import Data.Nat\n  import Data.Option\n  import Data.List\n\n{SCAN_DEFS}\n  main :: Int\n  main = {}\n",
+        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n  import data/list\n\n{SCAN_DEFS}\n  main: Int\n  main = {}\n",
         chain(checks)
     );
     expect_exit("scan-format", &src, 0);
@@ -816,79 +816,80 @@ fn scanning_and_formatting_utilities() {
 //    backtracking engine would never return.
 // ----------------------------------------------------------------
 
-const EVIL_SRC: &str = r#"module Main where
-  import Text.Regex
-  import Data.Nat
-  import Data.Bytes
-  import Data.String
-  import Data.List
-  import Data.Option
-  import Text.Show
+const EVIL_SRC: &str = r#"import text/regex
+import data/nat
+import data/bytes
+import data/string
+import data/list
+import data/option
+import text/show
 
-  run-of :: Nat -> String
-  run-of n =
-    let buf = bytes-new n in
-    let u = fill buf 0 n 97 in
-    case string-from-bytes buf of
-      None -> empty-string
-      Some t -> t
+run-of: Nat -> String
+run-of n =
+  let buf = bytes-new n in
+  let u = fill buf 0 n 97 in
+  case string-from-bytes buf of
+    None -> empty-string
+    Some t -> t
 
-  run-of-b :: Nat -> String
-  run-of-b n = string-concat (run-of n) "b"
+run-of-b: Nat -> String
+run-of-b n = string-concat (run-of n) "b"
 
-  fill :: using (n <= bytes-len b) => (b :: Bytes) -> (i :: Nat) -> (n :: Nat) -> InRange 0 255 Nat -> Unit
-  fill b i n v =
-    if i >= n then ()
-    else
-      let u = bytes-set b i v in
-      fill b (i + 1) n v
+fill: (n <= bytes-len b) => (b: Bytes) -> (i: Nat) -> (n: Nat) -> InRange 0 255 Nat -> Unit
+fill b i n v =
+  if i >= n then ()
+  else
+    let u = bytes-set b i v in
+    fill b (i + 1) n v
 
-  fields :: List String -> String
-  fields xs = case xs of
-    Nil -> empty-string
-    Cons y ys -> case ys of
-      Nil -> y
-      _ -> string-concat y (string-concat " " (fields ys))
+fields: List String -> String
+fields xs = case xs of
+  Nil -> empty-string
+  Cons y ys -> case ys of
+    Nil -> y
+    _ -> string-concat y (string-concat " " (fields ys))
 
-  none-flag :: Option Match -> String
-  none-flag m = case m of
-    None -> "0"
-    Some _ -> "1"
+none-flag: Option Match -> String
+none-flag m = case m of
+  None -> "0"
+  Some _ -> "1"
 
-  fail-line :: Regex -> Nat -> String
-  fail-line re n =
-    case regex-match-counted re (run-of n) of
-      (m, steps) -> fields (Cons "fail" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (none-flag m) Nil))))
+fail-line: Regex -> Nat -> String
+fail-line re n =
+  case regex-match-counted re (run-of n) of
+    (m, steps) -> fields (Cons "fail" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (none-flag m) Nil))))
 
-  ok-line :: Regex -> Nat -> String
-  ok-line re n =
-    case regex-match-counted re (run-of-b n) of
-      (m, steps) -> case m of
-        None -> "ok nomatch"
-        Some mm -> fields (Cons "ok" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (nat-to-string (match-start mm)) (Cons (nat-to-string (match-end mm)) (Cons (nat-to-string (string-length (match-text mm))) (Cons (group1-len mm) Nil)))))))
+ok-line: Regex -> Nat -> String
+ok-line re n =
+  case regex-match-counted re (run-of-b n) of
+    (m, steps) -> case m of
+      None -> "ok nomatch"
+      Some mm -> fields (Cons "ok" (Cons (nat-to-string n) (Cons (nat-to-string steps) (Cons (nat-to-string (match-start mm)) (Cons (nat-to-string (match-end mm)) (Cons (nat-to-string (string-length (match-text mm))) (Cons (group1-len mm) Nil)))))))
 
-  group1-len :: Match -> String
-  group1-len mm = case match-group mm 1 of
-    None -> "-"
-    Some g -> nat-to-string (string-length g)
+group1-len: Match -> String
+group1-len mm = case match-group mm 1 of
+  None -> "-"
+  Some g -> nat-to-string (string-length g)
 
-  main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    n -> n
+#[diverges]
+main: [IO r] Int
+main = case work () of
+  n -> n
 
-  work :: forall r. using (io :: Io r) => Unit ->{IO r, Diverge} Int
-  work u =
-    case parse-regex "(a+)+b" of
-      Err e -> case ioWrite (string-to-bytes (render-regex-error e)) of
-        w -> 1
-      Ok re ->
-        let l1 = fail-line re 2500 in
-        let l2 = fail-line re 5000 in
-        let l3 = fail-line re 10000 in
-        let l4 = ok-line re 10000 in
-        let all = string-concat l1 (string-concat "\n" (string-concat l2 (string-concat "\n" (string-concat l3 (string-concat "\n" (string-concat l4 "\n")))))) in
-        case ioWrite (string-to-bytes all) of
-          w -> 0
+#[diverges]
+work: forall r. [IO r] Int
+work =
+  case parse-regex "(a+)+b" of
+    Err e -> case ioWrite (string-to-bytes (render-regex-error e)) of
+      w -> 1
+    Ok re ->
+      let l1 = fail-line re 2500 in
+      let l2 = fail-line re 5000 in
+      let l3 = fail-line re 10000 in
+      let l4 = ok-line re 10000 in
+      let all = string-concat l1 (string-concat "\n" (string-concat l2 (string-concat "\n" (string-concat l3 (string-concat "\n" (string-concat l4 "\n")))))) in
+      case ioWrite (string-to-bytes all) of
+        w -> 0
 "#;
 
 /// One parsed `fail`/`ok` line of the evil probe.
@@ -1048,61 +1049,61 @@ fn unicode_scalars_flow_through_matching() {
     let checks: &[&str] = &[
         "u01", "u02", "u03", "u04", "u05", "u06", "u07", "u08", "u09", "u10", "u11",
     ];
-    let defs = r#"  subj-cafe-cup :: String
+    let defs = r#"  subj-cafe-cup: String
   subj-cafe-cup = @CAFE_CUP@
 
-  subj-jp :: String
+  subj-jp: String
   subj-jp = @JP@
 
-  subj-jp-pair :: String
+  subj-jp-pair: String
   subj-jp-pair = @JP_PAIR@
 
-  subj-acc :: String
+  subj-acc: String
   subj-acc = @ACCENTED@
 
-  subj-pre :: String
+  subj-pre: String
   subj-pre = @PRECOMPOSED@
 
-  subj-dec :: String
+  subj-dec: String
   subj-dec = @DECOMPOSED@
 
-  subj-cafe :: String
+  subj-cafe: String
   subj-cafe = @CAFE@
 
-  subj-cafe-up :: String
+  subj-cafe-up: String
   subj-cafe-up = @CAFE_UPPER@
 
-  u01 :: Bool
+  u01: Bool
   u01 = shows "\\x{2615}" subj-cafe-cup "\u{2615}"
 
-  u02 :: Bool
+  u02: Bool
   u02 = count-is "." subj-jp 3
 
-  u03 :: Bool
+  u03: Bool
   u03 = count-is "." subj-cafe-cup 5
 
-  u04 :: Bool
+  u04: Bool
   u04 = shows "[\\x{E9}-\\x{FC}]+" subj-acc "\u{E9}\u{FC}"
 
-  u05 :: Bool
+  u05: Bool
   u05 = if shows "^\\x{E9}$" subj-pre "\u{E9}" then no-match "^\\x{E9}$" subj-dec else False
 
-  u06 :: Bool
+  u06: Bool
   u06 = shows "^e\\x{301}$" subj-dec "e\u{301}"
 
-  u07 :: Bool
+  u07: Bool
   u07 = string-upcase-ascii subj-cafe == subj-cafe-up
 
-  u08 :: Bool
+  u08: Bool
   u08 = shows-group "(\\x{65E5}\\x{672C})" subj-jp-pair 1 "\u{65E5}\u{672C}"
 
-  u09 :: Bool
+  u09: Bool
   u09 = shows-span "\\x{2615}" subj-cafe-cup 5 8
 
-  u10 :: Bool
+  u10: Bool
   u10 = shows-span "." subj-jp 0 3
 
-  u11 :: Bool
+  u11: Bool
   u11 = count-is "\\w+" subj-cafe 1
 "#
     .replace("@CAFE_CUP@", &cafe_cup)
@@ -1114,7 +1115,7 @@ fn unicode_scalars_flow_through_matching() {
     .replace("@CAFE_UPPER@", &cafe_upper)
     .replace("@CAFE@", &cafe);
     let src = format!(
-        "module Main where\n  import Text.Regex\n  import Text.Scan\n  import Data.String hiding (string-join)\n  import Data.Nat\n  import Data.Option\n  import Data.List\n  import Data.Bytes\n\n{BYTE_HELPERS}\n{LANGUAGE_HELPERS}{defs}\n  main :: Int\n  main = {}\n",
+        "  import text/regex\n  import text/scan\n  import data/string hiding (string-join)\n  import data/nat\n  import data/option\n  import data/list\n  import data/bytes\n\n{BYTE_HELPERS}\n{LANGUAGE_HELPERS}{defs}\n  main: Int\n  main = {}\n",
         chain(checks)
     );
     expect_exit("unicode-scope", &src, 0);

@@ -78,18 +78,19 @@ fn spawned_task_results_join_correctly() {
     expect_ok(
         "join-pair",
         r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError (Nat, Nat)
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Ok 20)
-    h2 <- spawn s (\() -> Ok 2)
-    joinAllOrCancel s h h2
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 20)
+  h2 <- spawn s (\() -> Ok 2)
+  joinAllOrCancel s h h2
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok p -> case p of
-      (a, b) -> if a * 10 + b == 202 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok p -> case p of
+    (a, b) -> if a * 10 + b == 202 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -97,16 +98,17 @@ module Main where
     expect_ok(
         "join-one",
         r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Ok 7)
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Nat
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok n -> if n == 7 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 7 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -118,12 +120,12 @@ fn dropping_a_handle_is_rejected() {
     expect_err(
         "handle-to-sink",
         r#"
-module Main where
-  ignore :: forall a. a -> Unit
-  ignore x = ()
+ignore: forall a. a -> Unit
+ignore x = ()
 
-  bad :: forall r. using (io :: Io r) => Unit ->{Async r, Diverge} Unit
-  bad u = withScope $ \s -> ignore (spawn s (\() -> Ok 1))
+#[diverges]
+bad: forall r. [Async r] Unit
+bad = withScope $ \s -> ignore (spawn s (\() -> Ok 1))
 "#,
         "consumed exactly once",
     );
@@ -132,10 +134,10 @@ module Main where
     expect_err(
         "handle-never-joined",
         r#"
-module Main where
-  bad :: forall r. using (io :: Io r) => Unit ->{Async r, Diverge} Unit
-  bad u = withScope $ \s -> case spawn s (\() -> Ok 1) of
-    h -> ()
+#[diverges]
+bad: forall r. [Async r] Unit
+bad = withScope $ \s -> case spawn s (\() -> Ok 1) of
+  h -> ()
 "#,
         "task handle",
     );
@@ -146,9 +148,9 @@ fn task_handles_cannot_escape_their_scope() {
     expect_err(
         "handle-escapes",
         r#"
-module Main where
-  bad :: forall r. using (io :: Io r) => Unit ->{Async r, Diverge} Nat
-  bad u = withScope $ \s -> spawn s (\() -> Ok 1)
+#[diverges]
+bad: forall r. [Async r] Nat
+bad = withScope $ \s -> spawn s (\() -> Ok 1)
 "#,
         "leaves its `withScope`",
     );
@@ -166,36 +168,37 @@ fn join_all_or_cancel_cancels_siblings_on_failure() {
     expect_io(
         "cancel-sibling",
         r#"
-module Main where
-  -- One-byte buffer: binding `bytes-new 1` gives `bytes-len b == 1`,
-  -- which proves index 0; the value is typed as a byte.
-  fill :: InRange 0 255 Nat -> Bytes
-  fill v = let b = bytes-new 1 in case bytes-set b 0 v of
-    _ -> b
+-- One-byte buffer: binding `bytes-new 1` gives `bytes-len b == 1`,
+-- which proves index 0; the value is typed as a byte.
+fill: InRange 0 255 Nat -> Bytes
+fill v = let b = bytes-new 1 in case bytes-set b 0 v of
+  _ -> b
 
-  putByte :: forall r. using (io :: Io r) => InRange 0 255 Nat ->{IO r} Unit
-  putByte v = ioWrite (fill v)
+putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
+putByte v = ioWrite (fill v)
 
-  -- A long-running task: cancellation is observed at a defined point
-  -- (the `pollCancel` suspension), then cleanup completes.
-  spin :: forall r. using (io :: Io r) => Unit ->{IO r, Cancel r} Result LoadError Nat
-  spin u = case pollCancel () of
-    True -> case putByte 67 of
-      _ -> Ok 0
-    False -> case ioSleep 5 of
-      _ -> spin ()
+-- A long-running task: cancellation is observed at a defined point
+-- (the `pollCancel` suspension), then cleanup completes.
+spin: forall r. [IO r, Cancel r] Result LoadError Nat
+spin = case pollCancel () of
+  True -> case putByte 67 of
+    _ -> Ok 0
+  False -> case ioSleep 5 of
+    _ -> spin
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, IO r, Cancel r, Diverge} Result LoadError (Nat, Nat)
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Err (LoadError 2))
-    h2 <- spawn s (\() -> spin ())
-    joinAllOrCancel s h h2
+#[diverges]
+work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Err (LoadError 2))
+  h2 <- spawn s (\() -> spin)
+  joinAllOrCancel s h h2
 
-  main :: Unit ->{Async r, IO r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok p -> 1
-    Err e -> case e of
-      LoadError c -> if c == 2 then 0 else 3
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = case work () of
+  Ok p -> 1
+  Err e -> case e of
+    LoadError c -> if c == 2 then 0 else 3
 "#,
         b"",
         0,
@@ -212,19 +215,20 @@ fn a_linear_capture_transfers_into_a_task_exactly_once() {
     expect_ok(
         "linear-transfer",
         r#"
-module Main where
-  consume :: forall r. using (io :: Io r) => Bytes %1 ->{IO r} Nat
-  consume b = bytes-len b
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
 
-  work :: forall r. using (io :: Io r) => Bytes %1 ->{Async r, IO r, Cancel r, Diverge} Result LoadError Nat
-  work x = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (consume x))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result LoadError Nat
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (consume x))
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, IO r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work (bytes-new 3) of
-    Ok n -> if n == 3 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, IO r, Cancel r] Int
+main = case work (bytes-new 3) of
+  Ok n -> if n == 3 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -236,15 +240,15 @@ fn double_capture_of_a_linear_value_is_rejected() {
     expect_err(
         "double-capture",
         r#"
-module Main where
-  consume :: forall r. using (io :: Io r) => Bytes %1 ->{IO r} Nat
-  consume b = bytes-len b
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
 
-  work :: forall r. using (io :: Io r) => Bytes %1 ->{Async r, IO r, Cancel r, Diverge} Result LoadError (Nat, Nat)
-  work x = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (consume x))
-    h2 <- spawn s (\() -> Ok (consume x))
-    joinAllOrCancel s h h2
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+work x = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (consume x))
+  h2 <- spawn s (\() -> Ok (consume x))
+  joinAllOrCancel s h h2
 "#,
         "used 2 time(s)",
     );
@@ -257,16 +261,17 @@ fn an_affine_thunk_moves_into_a_task_by_transfer() {
     expect_ok(
         "thunk-transfer",
         r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  work u = let t = delay (\() -> 21) in withScope $ \s -> do
-    h <- spawn s (\() -> Ok (force t))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Nat
+work = let t = delay (\() -> 21) in withScope $ \s -> do
+  h <- spawn s (\() -> Ok (force t))
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok n -> if n == 21 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 21 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -278,14 +283,14 @@ fn a_mut_borrow_capture_is_rejected() {
     expect_err(
         "mut-capture",
         r#"
-module Main where
-  readMut :: forall g. Mut g Nat -> Nat
-  readMut m = copyOut m
+readMut: forall g. Mut g Nat -> Nat
+readMut m = copyOut m
 
-  bad :: forall r g. using (io :: Io r) => Mut g Nat ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  bad m = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (readMut m))
-    joinAllOrCancel s h
+#[diverges]
+bad: forall r g. Mut g Nat -> [Async r, Cancel r] Result LoadError Nat
+bad m = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (readMut m))
+  joinAllOrCancel s h
 "#,
         "exclusive `Mut` borrow cannot cross a task boundary",
     );
@@ -298,16 +303,17 @@ fn ref_and_copy_captures_are_accepted() {
     expect_ok(
         "ref-capture",
         r#"
-module Main where
-  work :: forall r g. using (io :: Io r) => Ref g Nat ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  work b = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (copyOut b))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r g. Ref g Nat -> [Async r, Cancel r] Result LoadError Nat
+work b = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (copyOut b))
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work (borrow 41) of
-    Ok n -> if n == 41 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work (borrow 41) of
+  Ok n -> if n == 41 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -315,16 +321,17 @@ module Main where
     expect_ok(
         "copy-capture",
         r#"
-module Main where
-  work :: forall r. using (io :: Io r) => Nat ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  work n = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (n + 1))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. Nat -> [Async r, Cancel r] Result LoadError Nat
+work n = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (n + 1))
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work 41 of
-    Ok n -> if n == 42 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work 41 of
+  Ok n -> if n == 42 then 0 else 1
+  Err e -> 2
 "#,
         0,
     );
@@ -333,16 +340,16 @@ module Main where
 #[test]
 fn task_shared_ref_requires_a_shareable_referent() {
     let source = r#"
-module Main where
-  touch :: forall g. Ref g Bytes -> Nat
-  touch b = 42
+touch: forall g. Ref g Bytes -> Nat
+touch b = 42
 
-  bad :: forall r g. using (io :: Io r) => Ref g Bytes ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  bad b = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (touch b))
-    joinAllOrCancel s h
-  main :: Int
-  main = 0
+#[diverges]
+bad: forall r g. Ref g Bytes -> [Async r, Cancel r] Result LoadError Nat
+bad b = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (touch b))
+  joinAllOrCancel s h
+main: Int
+main = 0
 "#;
     let aggregate = source.replace("Ref g Bytes", "Option (Ref g Bytes)");
     let transferred = source.replace("=> Ref g Bytes ->", "=> Ref g Bytes %1 ->");
@@ -356,17 +363,17 @@ module Main where
     // The wrapper's type has no reference-shaped argument. The actual
     // constructor field still contains a borrow after the move.
     let nominal = r#"
-module Main where
-  data Parcel where
-    Pack :: forall g. Ref g Bytes -> Parcel
-  touch :: Parcel -> Nat
-  touch parcel = 42
-  inspect :: forall r. using (io :: Io r) => Parcel %1 ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  inspect parcel = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (touch parcel))
-    joinAllOrCancel s h
-  main :: Int
-  main = 0
+data Parcel
+  | Pack: forall g. Ref g Bytes -> Parcel
+touch: Parcel -> Nat
+touch parcel = 42
+#[diverges]
+inspect: forall r. Parcel %1 -> [Async r, Cancel r] Result LoadError Nat
+inspect parcel = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (touch parcel))
+  joinAllOrCancel s h
+main: Int
+main = 0
 "#;
     expect_err("transferred-nominal-ref-bytes", nominal, "without shareable evidence");
     let safe = nominal.replace("Ref g Bytes", "Ref g Nat");
@@ -381,11 +388,11 @@ fn an_unshared_mutable_capture_is_rejected() {
     expect_err(
         "bytes-capture",
         r#"
-module Main where
-  bad :: forall r. using (io :: Io r) => Bytes ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  bad b = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (bytes-len b))
-    joinAllOrCancel s h
+#[diverges]
+bad: forall r. Bytes -> [Async r, Cancel r] Result LoadError Nat
+bad b = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (bytes-len b))
+  joinAllOrCancel s h
 "#,
         "without shareable evidence",
     );
@@ -418,16 +425,16 @@ fn source_task_forwarders_check_actual_captures() {
     expect_err("forwarded-bytes-capture", bad, "without shareable evidence");
     let safe = include_str!("../../compiler/programs/task-capture-counterexamples/wrapper-safe.cinch");
     let run = safe.replace("Bytes ->", "Unit ->").replace(
-        "  main :: Int\n  main = 0",
-        "  main :: Unit ->{Async r, Cancel r, Diverge} Int\n  main u = with (io = newIO ()) in case work () of\n    Ok n -> if n == 42 then 0 else 1\n    Err e -> 2",
+        "  main: Int\n  main = 0",
+        "  #[diverges]\n  main: [Async r, Cancel r] Int\n  main = case work () of\n    Ok n -> if n == 42 then 0 else 1\n    Err e -> 2",
     );
     expect_ok("forwarded-closed-callback", &run, 0);
     let interfaces = check_source_interfaces(safe, "source-forwarder.cinch").unwrap();
     let main = interfaces.iter().find(|iface| iface.module == "Main").unwrap();
     assert!(!main.exports.values.iter().any(|value| value.name == "fork"));
     let escaped = safe.replace(
-        "  main :: Int",
-        "  alias :: forall r s x a e. Scope r s -> (Unit ->{|e} Result x a) ->{Async r | e} Task s x a\n  alias = fork\n  main :: Int",
+        "  main: Int",
+        "  alias: forall r s x a e. Scope r s -> ( [..e] Result x a) -> [Async r, ..e] Task s x a\n  alias = fork\n  main: Int",
     );
     expect_err("first-class-source-forwarder", &escaped, "must be fully applied");
     let kernel = escaped.replace("alias = fork", "alias = spawn");
@@ -443,11 +450,11 @@ fn a_thread_shared_memo_cell_is_rejected() {
     expect_err(
         "memo-capture",
         r#"
-module Main where
-  bad :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError Nat
-  bad u = let ~y = bytes-len (bytes-new 2) in withScope $ \s -> do
-    h <- spawn s (\() -> Ok (copyOut (demand y)))
-    joinAllOrCancel s h
+#[diverges]
+bad: forall r. [Async r, Cancel r] Result LoadError Nat
+bad = let ~y = bytes-len (bytes-new 2) in withScope $ \s -> do
+  h <- spawn s (\() -> Ok (copyOut (demand y)))
+  joinAllOrCancel s h
 "#,
         "thread-shared memo",
     );
@@ -529,33 +536,34 @@ long long fix_noted(long long unused) {{ return noted; }}
         ),
     );
     let src = r#"
-module Main where
-  foreign import ccall "fix_note" note :: I64 ->{IO} I64
-  foreign import ccall "fix_noted" noted :: I64 ->{IO} I64
-  foreign import ccall "cinch_stm_wait_begin" waitBegin :: I64 ->{IO} I64
-  foreign import ccall "cinch_stm_wait_park" waitPark :: I64 ->{IO} I64
-  foreign import ccall "cinch_stm_wake" wake :: I64 ->{IO} I64
+foreign import ccall "fix_note" note: I64 -> [IO] I64
+foreign import ccall "fix_noted" noted: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wait_begin" waitBegin: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wait_park" waitPark: I64 -> [IO] I64
+foreign import ccall "cinch_stm_wake" wake: I64 -> [IO] I64
 
-  waiter :: Unit ->{IO} Result LoadError I64
-  waiter u = case note 1 of
-    _ -> case waitBegin 4 of
-      _ -> case waitPark 0 of
-        _ -> Ok (note 3)
+waiter: [IO] Result LoadError I64
+waiter = case note 1 of
+  _ -> case waitBegin 4 of
+    _ -> case waitPark 0 of
+      _ -> Ok (note 3)
 
-  waker :: Unit ->{IO} Result LoadError I64
-  waker u = case note 2 of
-    _ -> Ok (wake 4)
+waker: [IO] Result LoadError I64
+waker = case note 2 of
+  _ -> Ok (wake 4)
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, IO, Cancel r, Diverge} Result LoadError (I64, I64)
-  work u = withScope $ \s -> do
-    a <- spawn s (\() -> waiter ())
-    b <- spawn s (\() -> waker ())
-    joinAllOrCancel s a b
+#[diverges]
+work: forall r. [Async r, IO, Cancel r] Result LoadError (I64, I64)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> waiter)
+  b <- spawn s (\() -> waker)
+  joinAllOrCancel s a b
 
-  main :: Unit ->{Async r, IO, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok p -> if noted 0 == 123 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, IO, Cancel r] Int
+main = case work () of
+  Ok p -> if noted 0 == 123 then 0 else 1
+  Err e -> 2
 "#;
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "one-thread: expected exit 0, got {code}"),
@@ -570,28 +578,31 @@ fn ten_thousand_tasks_in_one_scope_join_and_leak_nothing() {
     // spawn sits in a function of its own because a handle bound inside
     // one branch of an `if` is not accepted as joined on every path.)
     let src = r#"
-module Main where
-  fan :: forall r s. using (io :: Io r) => Scope r s -> Int ->{Async r, Cancel r, Diverge} Result LoadError Int
-  fan s n = if n == 0 then Ok 0 else more s n
+#[diverges]
+fan: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
+fan s n = if n == 0 then Ok 0 else more s n
 
-  more :: forall r s. using (io :: Io r) => Scope r s -> Int ->{Async r, Cancel r, Diverge} Result LoadError Int
-  more s n = do
-    h <- spawn s (\() -> Ok n)
-    case fan s (n - 1) of
-      Ok sum -> case joinAllOrCancel s h of
-        Ok mine -> Ok (sum + mine)
-        Err e -> Err e
-      Err e -> case joinAllOrCancel s h of
-        Ok mine -> Err e
-        Err late -> Err e
+#[diverges]
+more: forall r s. Scope r s -> Int -> [Async r, Cancel r] Result LoadError Int
+more s n = do
+  h <- spawn s (\() -> Ok n)
+  case fan s (n - 1) of
+    Ok sum -> case joinAllOrCancel s h of
+      Ok mine -> Ok (sum + mine)
+      Err e -> Err e
+    Err e -> case joinAllOrCancel s h of
+      Ok mine -> Err e
+      Err late -> Err e
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result LoadError Int
-  work u = withScope (\s -> fan s 10000)
+#[diverges]
+work: forall r. [Async r, Cancel r] Result LoadError Int
+work = withScope (\s -> fan s 10000)
 
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok total -> if total == 50005000 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, Cancel r] Int
+main = case work () of
+  Ok total -> if total == 50005000 then 0 else 1
+  Err e -> 2
 "#;
     let (dir, exe) = built("green_many", src, true);
     for threads in ["4", "1"] {
@@ -609,13 +620,12 @@ module Main where
 #[test]
 fn the_failure_policy_and_sleeps_hold_on_one_thread() {
     let prelude = r#"
-module Main where
-  fill :: InRange 0 255 Nat -> Bytes
-  fill v = let b = bytes-new 1 in case bytes-set b 0 v of
-    _ -> b
+fill: InRange 0 255 Nat -> Bytes
+fill v = let b = bytes-new 1 in case bytes-set b 0 v of
+  _ -> b
 
-  putByte :: forall r. using (io :: Io r) => InRange 0 255 Nat ->{IO r} Unit
-  putByte v = ioWrite (fill v)
+putByte: forall r. InRange 0 255 Nat -> [IO r] Unit
+putByte v = ioWrite (fill v)
 "#;
     // The sibling polls for cancellation in a loop with no sleep, and is
     // spawned first. On one thread the failing task behind it only runs
@@ -623,20 +633,22 @@ module Main where
     // the request that follows is observed at that same point.
     let polling = format!(
         r#"{prelude}
-  spin :: forall r. using (io :: Io r) => Unit ->{{IO r, Cancel r}} Result LoadError Nat
-  spin u = case pollCancel () of
+  spin: forall r. [IO r, Cancel r] Result LoadError Nat
+  spin = case pollCancel () of
     True -> case putByte 67 of
       _ -> Ok 0
-    False -> spin ()
+    False -> spin
 
-  work :: forall r. using (io :: Io r) => Unit ->{{Async r, IO r, Cancel r, Diverge}} Result LoadError (Nat, Nat)
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> spin ())
+  #[diverges]
+  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> spin)
     h2 <- spawn s (\() -> Err (LoadError 2))
     joinAllOrCancel s h h2
 
-  main :: Unit ->{{Async r, IO r, Cancel r, Diverge}} Int
-  main u = with (io = newIO ()) in case work () of
+  #[diverges]
+  main: [Async r, IO r, Cancel r] Int
+  main = case work () of
     Ok p -> 1
     Err e -> case e of
       LoadError c -> if c == 2 then 0 else 3
@@ -654,23 +666,25 @@ module Main where
     // time has passed.
     let sleeping = format!(
         r#"{prelude}
-  sleeper :: forall r. using (io :: Io r) => Unit ->{{IO r, Cancel r}} Result LoadError Nat
-  sleeper u = case ioSleep 30 of
+  sleeper: forall r. [IO r, Cancel r] Result LoadError Nat
+  sleeper = case ioSleep 30 of
     _ -> case putByte 83 of
       _ -> Ok 1
 
-  quick :: forall r. using (io :: Io r) => Unit ->{{IO r, Cancel r}} Result LoadError Nat
-  quick u = case putByte 81 of
+  quick: forall r. [IO r, Cancel r] Result LoadError Nat
+  quick = case putByte 81 of
     _ -> Ok 2
 
-  work :: forall r. using (io :: Io r) => Unit ->{{Async r, IO r, Cancel r, Diverge}} Result LoadError (Nat, Nat)
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> sleeper ())
-    h2 <- spawn s (\() -> quick ())
+  #[diverges]
+  work: forall r. [Async r, IO r, Cancel r] Result LoadError (Nat, Nat)
+  work = withScope $ \s -> do
+    h <- spawn s (\() -> sleeper)
+    h2 <- spawn s (\() -> quick)
     joinAllOrCancel s h h2
 
-  main :: Unit ->{{Async r, IO r, Cancel r, Diverge}} Int
-  main u = with (io = newIO ()) in case work () of
+  #[diverges]
+  main: [Async r, IO r, Cancel r] Int
+  main = case work () of
     Ok p -> case p of
       (a, b) -> if a + b == 3 then 0 else 1
     Err e -> 2
@@ -720,22 +734,23 @@ long long fix_open_gate(long long x) {{
         ),
     );
     let src = r#"
-module Main where
-  foreign import ccall "fix_wait_at_gate" waitAtGate :: I64 ->{IO, Blocking} I64
-  foreign import ccall "fix_open_gate" openGate :: I64 ->{IO, Blocking} I64
+foreign import ccall "fix_wait_at_gate" waitAtGate: I64 -> [IO, Blocking] I64
+foreign import ccall "fix_open_gate" openGate: I64 -> [IO, Blocking] I64
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, IO, Blocking, Cancel r, Diverge} Result LoadError (I64, I64, I64)
-  work u = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (waitAtGate 10))
-    b <- spawn s (\() -> Ok (waitAtGate 20))
-    c <- spawn s (\() -> Ok (openGate 30))
-    joinAllOrCancel s a b c
+#[diverges]
+work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError (I64, I64, I64)
+work = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (waitAtGate 10))
+  b <- spawn s (\() -> Ok (waitAtGate 20))
+  c <- spawn s (\() -> Ok (openGate 30))
+  joinAllOrCancel s a b c
 
-  main :: Unit ->{Async r, IO, Blocking, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok r -> case r of
-      (x, y, z) -> if x == 11 then (if y == 21 then (if z == 30 then 0 else 1) else 1) else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, IO, Blocking, Cancel r] Int
+main = case work () of
+  Ok r -> case r of
+    (x, y, z) -> if x == 11 then (if y == 21 then (if z == 30 then 0 else 1) else 1) else 1
+  Err e -> 2
 "#;
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "blocking-gate: expected exit 0, got {code}"),
@@ -758,18 +773,19 @@ long long fix_block_inc(long long x) { return x + 1; }
     // label is accounted in the task body's row, which `spawn` folds
     // into the spawning scope's row and the program's declared row.
     let src = r#"
-module Main where
-  foreign import ccall "fix_block_inc" blockingInc :: I64 ->{IO, Blocking} I64
+foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, IO, Blocking, Cancel r, Diverge} Result LoadError I64
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (blockingInc 41))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. [Async r, IO, Blocking, Cancel r] Result LoadError I64
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (blockingInc 41))
+  joinAllOrCancel s h
 
-  main :: Unit ->{Async r, IO, Blocking, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok n -> if n == 42 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [Async r, IO, Blocking, Cancel r] Int
+main = case work () of
+  Ok n -> if n == 42 then 0 else 1
+  Err e -> 2
 "#;
     match run_source_objects(src, &[&o]) {
         Ok(code) => assert_eq!(code, 0, "blocking-task: expected exit 0, got {code}"),
@@ -780,13 +796,13 @@ module Main where
     expect_err(
         "blocking-unaccounted",
         r#"
-module Main where
-  foreign import ccall "fix_block_inc" blockingInc :: I64 ->{IO, Blocking} I64
+foreign import ccall "fix_block_inc" blockingInc: I64 -> [IO, Blocking] I64
 
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, IO, Cancel r, Diverge} Result LoadError I64
-  work u = withScope $ \s -> do
-    h <- spawn s (\() -> Ok (blockingInc 41))
-    joinAllOrCancel s h
+#[diverges]
+work: forall r. [Async r, IO, Cancel r] Result LoadError I64
+work = withScope $ \s -> do
+  h <- spawn s (\() -> Ok (blockingInc 41))
+  joinAllOrCancel s h
 "#,
         "Blocking",
     );
@@ -802,12 +818,12 @@ fn io_read_and_write_round_trip() {
     expect_io(
         "fetch-round-trip",
         r#"
-module Main where
-  main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in case fetch (Request 8) of
-    Ok b -> case ioWrite b of
-      _ -> if bytes-len b == 5 then 0 else 1
-    Err e -> 2
+#[diverges]
+main: [IO r] Int
+main = case fetch (Request 8) of
+  Ok b -> case ioWrite b of
+    _ -> if bytes-len b == 5 then 0 else 1
+  Err e -> 2
 "#,
         b"hello",
         0,
@@ -817,12 +833,12 @@ module Main where
     expect_io(
         "fetch-short-read",
         r#"
-module Main where
-  main :: Unit ->{IO r, Diverge} Int
-  main u = with (io = newIO ()) in case fetch (Request 8) of
-    Ok b -> 1
-    Err e -> case e of
-      LoadError c -> if c == 1 then 0 else 3
+#[diverges]
+main: [IO r] Int
+main = case fetch (Request 8) of
+  Ok b -> 1
+  Err e -> case e of
+    LoadError c -> if c == 1 then 0 else 3
 "#,
         b"",
         0,
@@ -847,26 +863,28 @@ fn example_11_structured_tasks_accepts() {
 #[test]
 fn partial_application_cannot_hide_a_scoped_token_in_an_escaping_closure() {
     let helper = r#"
-module Main where
-  hide :: forall r s. using (io :: Io r) => Scope r s -> Unit ->{Async r, Cancel r, Diverge} Result Int Nat
-  hide s u = do
-    h <- spawn s (\() -> Ok 7)
-    joinAllOrCancel s h
+#[diverges]
+hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
+hide s = do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h
 "#;
     for (body, result) in [
-        (r"withScope (\s -> hide s)", "Unit ->{Async r, Cancel r, Diverge} Result Int Nat"),
-        (r"withScope (\s -> let escaped = hide s in escaped)", "Unit ->{Async r, Cancel r, Diverge} Result Int Nat"),
-        (r"withScope (\s -> (hide s, 0))", "(Unit ->{Async r, Cancel r, Diverge} Result Int Nat, Int)"),
+        (r"withScope (\s -> hide s)", " [Async r, Cancel r, Diverge] Result Int Nat"),
+        (r"withScope (\s -> let escaped = hide s in escaped)", " [Async r, Cancel r, Diverge] Result Int Nat"),
+        (r"withScope (\s -> (hide s, 0))", "( [Async r, Cancel r, Diverge] Result Int Nat, Int)"),
     ] {
-        expect_err("hidden-scope-capture", &format!("{helper}\n  bad :: forall r. using (io :: Io r) => Unit ->{{Async r, Cancel r, Diverge}} ({result})\n  bad u = {body}\n"), "region escape");
+        expect_err("hidden-scope-capture", &format!("{helper}\n  #[diverges]\n  bad: forall r. [Async r, Cancel r] ({result})\n  bad = {body}\n"), "region escape");
     }
     // Saturating the same helper consumes the scoped token before exit;
     // only its ordinary Result returns, with no retained scope handle.
     expect_ok("saturated-scope-helper", &format!(r#"{helper}
-  work :: forall r. using (io :: Io r) => Unit ->{{Async r, Cancel r, Diverge}} Result Int Nat
-  work u = withScope (\s -> hide s ())
-  main :: Unit ->{{Async r, Cancel r, Diverge}} Int
-  main u = with (io = newIO ()) in case work () of
+  #[diverges]
+  work: forall r. [Async r, Cancel r] Result Int Nat
+  work = withScope (\s -> hide s ())
+  #[diverges]
+  main: [Async r, Cancel r] Int
+  main = case work () of
     Ok n -> if n == 7 then 0 else 1
     Err e -> 2
 "#), 0);
@@ -875,34 +893,36 @@ module Main where
 #[test]
 fn aggregate_results_cannot_hide_scoped_closure_captures() {
     expect_err("helper-hidden-in-tuple", r#"
-module Main where
-  hide :: forall r s. using (io :: Io r) => Scope r s -> Unit ->{Async r, Cancel r, Diverge} Result Int Nat
-  hide s u = do
-    h <- spawn s (\() -> Ok 7)
-    joinAllOrCancel s h
-  pack :: forall r s. using (io :: Io r) => Scope r s -> (Unit ->{Async r, Cancel r, Diverge} Result Int Nat, Int)
-  pack s = (hide s, 0)
-  bad :: forall r. using (io :: Io r) => Unit ->{Diverge} (Unit ->{Async r, Cancel r, Diverge} Result Int Nat, Int)
-  bad u = withScope (\s -> pack s)
+#[diverges]
+hide: forall r s. Scope r s -> [Async r, Cancel r] Result Int Nat
+hide s = do
+  h <- spawn s (\() -> Ok 7)
+  joinAllOrCancel s h
+#[diverges]
+pack: forall r s. Scope r s -> ( [Async r, Cancel r] Result Int Nat, Int)
+pack s = (hide s, 0)
+#[diverges]
+bad: forall r. ( [Async r, Cancel r] Result Int Nat, Int)
+bad u = withScope (\s -> pack s)
 "#, "region escape");
     expect_err("helper-hidden-in-data", r#"
-module Main where
-  data Holder where
-    Holder :: (Unit -> Int) -> Holder
-  pack :: forall r s. Scope r s -> Holder
-  pack s = Holder (\u -> case s of _ -> 7)
-  bad :: forall r. using (io :: Io r) => Unit ->{Diverge} Holder
-  bad u = withScope (\s -> pack s)
+data Holder
+  | Holder: (Unit -> Int) -> Holder
+pack: forall r s. Scope r s -> Holder
+pack s = Holder (\u -> case s of _ -> 7)
+#[diverges]
+bad: forall r. Holder
+bad u = withScope (\s -> pack s)
 "#, "region escape");
     expect_ok("scope-helper-returns-ordinary-data", r#"
-module Main where
-  data NumberBox where
-    NumberBox :: Int -> NumberBox
-  wrap :: forall r s. Scope r s -> NumberBox
-  wrap s = NumberBox 7
-  main :: Unit ->{Diverge} Int
-  main u = with (io = newIO ()) in case withScope (\s -> wrap s) of
-    NumberBox n -> if n == 7 then 0 else 1
+data NumberBox
+  | NumberBox: Int -> NumberBox
+wrap: forall r s. Scope r s -> NumberBox
+wrap s = NumberBox 7
+#[diverges]
+main: Int
+main u = case withScope (\s -> wrap s) of
+  NumberBox n -> if n == 7 then 0 else 1
 "#, 0);
 }
 
@@ -910,31 +930,32 @@ module Main where
 #[test]
 fn checked_private_and_recursive_data_results_do_not_capture_scope_regions() {
     expect_ok("private-plain-data-not-caller-shadow", r#"
-module Boxes where
+module Boxes
   export wrap, unbox
-  data NumberBox where
-    NumberBox :: Int -> NumberBox
-  wrap :: forall r s. Scope r s -> NumberBox
+  data NumberBox
+    | NumberBox: Int -> NumberBox
+  wrap: forall r s. Scope r s -> NumberBox
   wrap s = NumberBox 7
-  unbox :: NumberBox -> Int
+  unbox: NumberBox -> Int
   unbox (NumberBox n) = n
-module Main where
+module main
   import Boxes (wrap, unbox)
-  data NumberBox where
-    NumberBox :: (Unit -> Int) -> NumberBox
-  main :: Unit ->{Diverge} Int
-  main u = with (io = newIO ()) in if unbox (withScope (\s -> wrap s)) == 7 then 0 else 1
+  data NumberBox
+    | NumberBox: (Unit -> Int) -> NumberBox
+  #[diverges]
+  main: Int
+  main u = if unbox (withScope (\s -> wrap s)) == 7 then 0 else 1
 "#, 0);
     expect_ok("recursive-plain-data-result", r#"
-module Main where
-  data Tree where
-    Leaf :: Int -> Tree
-    Branch :: Tree -> Tree -> Tree
-  wrap :: forall r s. Scope r s -> Tree
-  wrap s = Branch (Leaf 3) (Leaf 4)
-  sum :: Tree -> Int
-  sum tree = case tree of Leaf n -> n; Branch left right -> sum left + sum right
-  main :: Unit ->{Diverge} Int
-  main u = with (io = newIO ()) in if sum (withScope (\s -> wrap s)) == 7 then 0 else 1
+data Tree
+  | Leaf: Int -> Tree
+  | Branch: Tree -> Tree -> Tree
+wrap: forall r s. Scope r s -> Tree
+wrap s = Branch (Leaf 3) (Leaf 4)
+sum: Tree -> Int
+sum tree = case tree of Leaf n -> n; Branch left right -> sum left + sum right
+#[diverges]
+main: Int
+main u = if sum (withScope (\s -> wrap s)) == 7 then 0 else 1
 "#, 0);
 }

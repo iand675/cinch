@@ -25,18 +25,17 @@ use std::process::Command;
 /// call. `id3` is a real foreign call so the unit that calls it cannot be
 /// folded into its caller.
 const PROGRAM: &str = r#"
-module Trace where
-  import Data.Int
-  import Data.Machine
+import data/int
+import data/machine
 
-  foreign import ccall "fault_now" fault-now :: forall r. Unit ->{IO r} Unit
-  foreign import ccall "id3" id3 :: forall r. I64 ->{IO r} I64
+foreign import ccall "fault_now" fault-now: forall r. [IO r] Unit
+foreign import ccall "id3" id3: forall r. I64 -> [IO r] I64
 
-  deep :: forall r. I64 ->{IO r} I64
-  deep n = let a = id3 n in let v = fault-now () in a
+deep: forall r. I64 -> [IO r] I64
+deep n = let a = id3 n in let v = fault-now () in a
 
-  main :: Unit ->{IO r} Int
-  main u = let v = deep 0 in int-from-i64 v
+main: [IO r] Int
+main = let v = deep 0 in int-from-i64 v
 "#;
 
 /// The C half: a foreign callee that faults through the runtime's own

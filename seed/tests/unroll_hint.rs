@@ -22,15 +22,13 @@ use common::source_frontend::{check_sources, emit_ir, run_source};
 /// annotates; an empty string is the unhinted program.
 fn tail(attr: &str) -> String {
     format!(
-        "\
-module Main where
-  {attr}
-  sum :: Nat -> Nat -> Nat
-  sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)
-
-  main :: Int
-  main = case sum 0 100 of
-    total -> if total == 5050 then 0 else 1
+        "{attr}\n\
+sum: Nat -> Nat -> Nat\n\
+sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)\n\
+\n\
+main: Int\n\
+main = case sum 0 100 of\n\
+\x20 total -> if total == 5050 then 0 else 1\n\
 "
     )
 }
@@ -39,16 +37,14 @@ module Main where
 /// hint has nowhere to attach.
 fn straight(attr: &str) -> String {
     format!(
-        "\
-module Main where
-  #[noinline]
-  {attr}
-  double :: Nat -> Nat
-  double x = x + x
-
-  main :: Int
-  main = case double 21 of
-    total -> if total == 42 then 0 else 1
+        "#[noinline]\n\
+{attr}\n\
+double: Nat -> Nat\n\
+double x = x + x\n\
+\n\
+main: Int\n\
+main = case double 21 of\n\
+\x20 total -> if total == 42 then 0 else 1\n\
 "
     )
 }
@@ -200,15 +196,13 @@ fn a_non_hint_argument_is_refused_naming_the_accepted_forms() {
     // duplicate.
     expect_err(
         "unroll-duplicate-across-declarations",
-        "\
-module Main where
-  #[unroll(2)]
-  sum :: Nat -> Nat -> Nat
-  #[unroll(disable)]
-  sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)
-
-  main :: Int
-  main = 0
+        "#[unroll(2)]\n\
+sum: Nat -> Nat -> Nat\n\
+#[unroll(disable)]\n\
+sum acc n = if n == 0 then acc else sum (acc + n) (n - 1)\n\
+\n\
+main: Int\n\
+main = 0\n\
 ",
         &["carries two unroll hints", "one hint family"],
     );
@@ -227,14 +221,13 @@ fn the_hint_never_changes_the_result() {
 
 #[test]
 fn hinted_tail_loop_transfers_shared_heap_arguments_before_dropping_the_frame() {
-    let src = r#"module Main where
-  #[unroll(2)]
-  rotate :: Nat -> List Nat -> List Nat -> Nat
-  rotate n xs ys = if n == 0 then
-    case ys of Cons value _ -> value; Nil -> 0
-    else rotate (n - 1) (Cons n ys) xs
-  main :: Int
-  main = if rotate 4 (Cons 11 Nil) (Cons 22 Nil) == 2 then 0 else 1
+    let src = r#"#[unroll(2)]
+rotate: Nat -> List Nat -> List Nat -> Nat
+rotate n xs ys = if n == 0 then
+  case ys of Cons value _ -> value; Nil -> 0
+  else rotate (n - 1) (Cons n ys) xs
+main: Int
+main = if rotate 4 (Cons 11 Nil) (Cons 22 Nil) == 2 then 0 else 1
 "#;
     assert_eq!(run_source(src).expect("run a hinted loop with live heap arguments"), 0);
 }

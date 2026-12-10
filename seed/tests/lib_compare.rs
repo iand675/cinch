@@ -12,28 +12,27 @@ fn compare_text_literal(value: &str) -> String {
 }
 
 fn compare_header() -> &'static str {
-    r#"module Main where
-  import Data.Compare
-  import Data.Machine
-  import Data.Ordering
-  import Data.Core
-  import Data.String
+    r#"import data/compare
+import data/machine
+import data/ordering
+import data/core
+import data/string
 
-  -- | Construct an exact binary32 fixture through an actual foreign object.
-  foreign import ccall "compare_from_f32" from-f32 :: U32 ->{Global} F32
-  -- | Read exact binary32 result bits through an actual foreign object.
-  foreign import ccall "compare_bits_f32" bits-f32 :: F32 ->{Global} U32
-  -- | Construct an exact binary64 fixture through an actual foreign object.
-  foreign import ccall "compare_from_f64" from-f64 :: U64 ->{Global} F64
-  -- | Read exact binary64 result bits through an actual foreign object.
-  foreign import ccall "compare_bits_f64" bits-f64 :: F64 ->{Global} U64
+-- | Construct an exact binary32 fixture through an actual foreign object.
+foreign import ccall "compare_from_f32" from-f32: U32 -> [Global] F32
+-- | Read exact binary32 result bits through an actual foreign object.
+foreign import ccall "compare_bits_f32" bits-f32: F32 -> [Global] U32
+-- | Construct an exact binary64 fixture through an actual foreign object.
+foreign import ccall "compare_from_f64" from-f64: U64 -> [Global] F64
+-- | Read exact binary64 result bits through an actual foreign object.
+foreign import ccall "compare_bits_f64" bits-f64: F64 -> [Global] U64
 
-  -- | Project a comparison to the independent reference's numeric result.
-  code :: Ordering -> I32
-  code x = case x of
-    LT -> -1
-    EQ -> 0
-    GT -> 1
+-- | Project a comparison to the independent reference's numeric result.
+code: Ordering -> I32
+code x = case x of
+  LT -> -1
+  EQ -> 0
+  GT -> 1
 "#
 }
 
@@ -78,10 +77,11 @@ fn compare_scalar_source(kind: &str, rows: &[serde_json::Value]) -> String {
     format!(
         "{}\n\
          \x20 -- | Frozen operands and independent expected comparison/precedence results.\n\
-         \x20 fixtures :: List ({stored}, ({stored}, (I32, Bool)))\n\
-         \x20 fixtures = {}\n\n\
+         \x20 fixtures: List ({stored}, ({stored}, (I32, Bool)))\n\
+         \x20 fixtures = {}\n\
+         \n\
          \x20 -- | Validate every frozen row, returning its one-based index on failure.\n\
-         \x20 check :: List ({stored}, ({stored}, (I32, Bool))) -> Int ->{{Global}} Int\n\
+         \x20 check: List ({stored}, ({stored}, (I32, Bool))) -> Int -> [Global] Int\n\
          \x20 check rows index = case rows of\n\
          \x20   Nil -> 0\n\
          \x20   Cons row rest -> case row of\n\
@@ -91,10 +91,12 @@ fn compare_scalar_source(kind: &str, rows: &[serde_json::Value]) -> String {
          \x20           let a = {a_expr} in\n\
          \x20           let b = {b_expr} in\n\
          \x20           if eq-i32 (code (compare a b)) expected && less a b == expectedLess{extra}\n\
-         \x20           then check rest (index + 1) else index\n\n\
+         \x20           then check rest (index + 1) else index\n\
+         \n\
          \x20 -- | Run the entire {kind} comparison corpus.\n\
-         \x20 main :: Unit ->{{Global}} Int\n\
-         \x20 main unit = check fixtures 1\n",
+         \x20 main: [Global] Int\n\
+         \x20 main unit = check fixtures 1\n\
+         ",
         compare_header(),
         corpus_runner::list_of(&values),
     )
@@ -166,39 +168,45 @@ fn compare_defaults_source(data: &serde_json::Value) -> String {
     let mut src = format!(
         "{}\n\
          \x20 -- | A custom record-like value with an explicit distinguished default.\n\
-         \x20 data Choice where\n\
+         \x20 data Choice\n\
          \x20   -- | No candidate has been supplied.\n\
-         \x20   Blank :: Choice\n\
+         \x20   | Blank: Choice\n\
          \x20   -- | A present payload, including zero.\n\
-         \x20   Value :: I32 -> Choice\n\
+         \x20   | Value: I32 -> Choice\n\
          \x20 -- | A custom default proves first-non-default needs no global Eq instance.\n\
-         \x20 implicit instance Default_Choice :: Default Choice where\n\
+         \x20 instance Default_Choice: Default Choice\n\
          \x20   default-value = Blank\n\
          \x20   is-default x = case x of Blank -> True; Value _ -> False\n\
          \x20 -- | Order absence before present values, then compare their payloads.\n\
-         \x20 implicit instance Compare_Choice :: Compare Choice where\n\
+         \x20 instance Compare_Choice: Compare Choice\n\
          \x20   compare x y = case x of\n\
          \x20     Blank -> case y of Blank -> EQ; Value _ -> LT\n\
-         \x20     Value a -> case y of Blank -> GT; Value b -> compare a b\n",
+         \x20     Value a -> case y of Blank -> GT; Value b -> compare a b\n\
+         ",
         compare_header()
     );
     for (i, expr) in checks.iter().enumerate() {
         src.push_str(&format!(
-            "\n  -- | Check default/selection policy case {}.\n\
-             \x20 step{i} :: Unit ->{{Global}} Int\n\
-             \x20 step{i} unit = if ({expr}) then step{} unit else {}\n",
+            "\n\
+             \x20 -- | Check default/selection policy case {}.\n\
+             \x20 step{i}: [Global] Int\n\
+             \x20 step{i} unit = if ({expr}) then step{} unit else {}\n\
+             ",
             i + 1,
             i + 1,
             i + 1,
         ));
     }
     src.push_str(&format!(
-        "\n  -- | Successful termination of the policy corpus.\n\
-         \x20 step{} :: Unit ->{{Global}} Int\n\
-         \x20 step{} unit = 0\n\n\
+        "\n\
+         \x20 -- | Successful termination of the policy corpus.\n\
+         \x20 step{}: [Global] Int\n\
+         \x20 step{} unit = 0\n\
+         \n\
          \x20 -- | Run every default/selection policy assertion.\n\
-         \x20 main :: Unit ->{{Global}} Int\n\
-         \x20 main unit = step0 unit\n",
+         \x20 main: [Global] Int\n\
+         \x20 main = step0\n\
+         ",
         checks.len(),
         checks.len(),
     ));

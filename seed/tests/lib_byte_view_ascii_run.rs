@@ -60,11 +60,11 @@ fn consumer(checks: &[String], width: usize) -> String {
     let mut text = HELPERS.to_owned();
     let mut dispatch = "False".to_owned();
     for (number, group) in checks.chunks(width).enumerate().rev() {
-        text.push_str(&format!("\n  -- | Run exact run-endpoint group {number}.\n  group{number} :: Unit -> Bool\n  group{number} unit = all [\n{}\n    ]\n",
+        text.push_str(&format!("\n  -- | Run exact run-endpoint group {number}.\n  group{number}: Unit -> Bool\n  group{number} unit = all [\n{}\n    ]\n",
             group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
         dispatch = format!("if index == \"{number}\" then group{number} () else {dispatch}");
     }
-    text.push_str(&format!("\n  -- | Select one independent bounded run observation.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index Nil) -> let accepted = {dispatch} in if accepted then 0 else 1\n    other -> 2\n"));
+    text.push_str(&format!("\n  -- | Select one independent bounded run observation.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons index Nil) -> let accepted = {dispatch} in if accepted then 0 else 1\n    other -> 2\n"));
     text
 }
 

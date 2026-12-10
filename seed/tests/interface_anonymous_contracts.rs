@@ -1,12 +1,12 @@
 //! Checked anonymous predicates retain computational argument identity.
 mod common;
 use cinch::interface::Iface;
-const DEFINITION: &str = "module A where\n  import Algebra.Arithmetic (NonZero)\n  export bounded, under, identity, positive, require-positive, below-zero, argument-only, collide, by-positive, fixed\n  bounded :: (limit :: Nat) -> refined (out <= limit) Nat\n  bounded limit = (0 :: Nat)\n  under :: (limit :: Nat) -> refined (limit >= out) Nat\n  under limit = (0 :: Nat)\n  identity :: (x :: Nat) -> refined (out == x) Nat\n  identity x = x\n  positive :: refined NonZero Nat\n  positive = (1 :: Nat)\n  require-positive :: refined (n > 0) Nat -> Nat\n  require-positive n = n\n  below-zero :: refined (n < 0) Int\n  below-zero = (-1 :: Int)\n  argument-only :: (limit :: Nat) -> refined (limit >= 0) Nat\n  argument-only limit = (0 :: Nat)\n  collide :: (cinch-result :: Nat) -> refined (out == cinch-result) Nat\n  collide cinch-result = cinch-result\n  by-positive :: (d :: NonZero Nat) -> refined (r < d) Nat\n  by-positive d = (0 :: Nat)\n  fixed :: refined (n >= 0) I64\n  fixed = (1 :: I64)\n";
-const FACADE: &str = "module Facade where\n  import A (bounded as bound, under, identity, positive as pos, require-positive as need, below-zero, argument-only, collide, by-positive, fixed)\n  export bound, under, identity, pos, need, below-zero, argument-only, collide, by-positive, fixed\n";
+const DEFINITION: &str = "import algebra/arithmetic (NonZero)\nexport bounded, under, identity, positive, require-positive, below-zero, argument-only, collide, by-positive, fixed\nbounded: (limit: Nat) -> { out: Nat | out <= limit }\nbounded limit = (0: Nat)\nunder: (limit: Nat) -> { out: Nat | limit >= out }\nunder limit = (0: Nat)\nidentity: (x: Nat) -> { out: Nat | out == x }\nidentity x = x\npositive: { n: Nat | NonZero n }\npositive = (1: Nat)\nrequire-positive: { n: Nat | n > 0 } -> Nat\nrequire-positive n = n\nbelow-zero: { n: Int | n < 0 }\nbelow-zero = (-1: Int)\nargument-only: (limit: Nat) -> { out: Nat | limit >= 0 }\nargument-only limit = (0: Nat)\ncollide: (cinch-result: Nat) -> { out: Nat | out == cinch-result }\ncollide cinch-result = cinch-result\nby-positive: (d: NonZero Nat) -> { r: Nat | r < d }\nby-positive d = (0: Nat)\nfixed: { n: I64 | n >= 0 }\nfixed = (1: I64)\n";
+const FACADE: &str = "import A (bounded as bound, under, identity, positive as pos, require-positive as need, below-zero, argument-only, collide, by-positive, fixed)\nexport bound, under, identity, pos, need, below-zero, argument-only, collide, by-positive, fixed\n";
 fn producer() -> std::path::PathBuf {
     let dir = common::project("anonymous_contract_producer", &[
         ("A.cinch", DEFINITION), ("Facade.cinch", FACADE),
-        ("Main.cinch", "module Main where\n  import Facade\n  import Data.Bytes\n  main :: Int\n  main = 0\n"),
+        ("Main.cinch", "import Facade\nimport data/bytes\nmain: Int\nmain = 0\n"),
     ]);
     common::check(&dir, "Main.cinch").expect("check real anonymous refinement definitions");
     dir
@@ -38,7 +38,7 @@ fn checked_anonymous_contracts_survive_facades() {
     assert!(remainder.nominals.iter().any(|row| row.identity == "Algebra.Arithmetic.NonZero" && row.refinement.is_some()));
     let bytes = read("Data.Bytes");
     let allocated = get(&bytes, "bytes-new").expect("checked byte-length primitive closes the allocation promise");
-    assert_eq!(allocated.scheme, "((n :: Nat) -> (refined ((b.bytesLen cinch-result) == n) Bytes))");
+    assert_eq!(allocated.scheme, "((n: Nat) -> (refined ((b.bytesLen cinch-result) == n) Bytes))");
     assert!(allocated.nominals.is_empty(), "kernel observation must not invent a nominal type");
     let mut changed = facade.clone();
     changed.exports.values.iter_mut().find(|v| v.name == "bound").unwrap().resolved.as_mut().unwrap().scheme = bounded.scheme.replace(" <= ", " < ");

@@ -35,17 +35,17 @@ fn expect_ok(name: &str, body: &str) {
 }
 
 /// The shared declarations every program uses: string equality, the document generators (a 400-piece list exercised by the oracle, a 3000-line scale builder, the LLVM-shaped module), and the little walkers the content properties need (a `Char` counter and a prefix comparison). All top-level so a `case` never sits in a `let` binder's right-hand side.
-const HELPERS: &str = r#"  u64-of-nat :: Nat -> U64
+const HELPERS: &str = r#"  u64-of-nat: Nat -> U64
   u64-of-nat n = case checked-nat-to-i64 n of
     Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
     None -> 18446744073709551615
 
-  same-str :: String -> String -> Bool
+  same-str: String -> String -> Bool
   same-str a b = string-compare a b == 0
 
   -- One non-ASCII scalar (U+4E2D) through Data.Char, never a literal, so the
   -- non-ASCII coverage rides on the tested conversion the spec names.
-  non-ascii-char :: String
+  non-ascii-char: String
   non-ascii-char = case char-from-code 20013 of
     Some c -> char-string c
     None -> ""
@@ -54,7 +54,7 @@ const HELPERS: &str = r#"  u64-of-nat :: Nat -> U64
   -- index modulo 7: an EMPTY piece, an embedded newline, a large Nat, a
   -- negative large Int, a non-ASCII scalar, a tab-and-number line, and a short
   -- non-ASCII run. Every piece is a `String`; the cycle is deterministic.
-  piece-at :: Nat -> String
+  piece-at: Nat -> String
   piece-at k =
     let m = nat-rem k 7 in
     if m == 0 then ""
@@ -65,105 +65,105 @@ const HELPERS: &str = r#"  u64-of-nat :: Nat -> U64
     else if m == 5 then string-concat "\t" (string-concat (nat-to-string k) "\n")
     else string-repeat 3 "\u{e9}"
 
-  pieces-from :: Nat -> List String -> List String
+  pieces-from: Nat -> List String -> List String
   pieces-from k acc = case k == 0 of
     True -> acc
     False -> pieces-from (k - 1) (Cons (piece-at k) acc)
 
-  count-empty :: List String -> Nat
+  count-empty: List String -> Nat
   count-empty xs = case xs of
     Nil -> 0
     Cons s rest -> if same-str s "" then 1 + count-empty rest else count-empty rest
 
   -- Fold a piece list into the builder, one append per piece (append order is
   -- document order: the flatten lays the spine out in append order).
-  build-all :: List String -> Builder -> Builder
+  build-all: List String -> Builder -> Builder
   build-all xs b = case xs of
     Nil -> b
     Cons s rest -> build-all rest (builder-add-string s b)
 
-  pieces-big :: List String
+  pieces-big: List String
   pieces-big = pieces-from 400 Nil
 
-  big-builder :: Builder
+  big-builder: Builder
   big-builder = build-all pieces-big builder-new
 
   -- How many times byte `v` occurs in a string, by a TAIL scan over the bytes
   -- (never a materialized `List Char` or a per-index scalar scan: both would
   -- recurse or rescan on the scale document). O(n).
-  count-byte-from :: Nat -> Bytes -> Nat -> Nat -> Nat
+  count-byte-from: Nat -> Bytes -> Nat -> Nat -> Nat
   count-byte-from v b i n =
     if i < bytes-len b then
       (if bytes-get b i == v then count-byte-from v b (i + 1) (n + 1) else count-byte-from v b (i + 1) n)
     else n
 
-  count-byte :: Nat -> Bytes -> Nat
+  count-byte: Nat -> Bytes -> Nat
   count-byte v b = count-byte-from v b 0 0
 
   -- The LF count of a string (byte 10 never occurs inside a multi-byte scalar).
-  newline-count :: String -> Nat
+  newline-count: String -> Nat
   newline-count s = count-byte 10 (string-to-bytes s)
 
   -- The first `n` scalars of `a` and `b` agree.
-  char-eq-at :: String -> String -> Nat -> Bool
+  char-eq-at: String -> String -> Nat -> Bool
   char-eq-at a b i = case string-char-at a i of
     None -> False
     Some c -> case string-char-at b i of
       None -> False
       Some d -> eq-char c d
 
-  prefix-eq-from :: String -> String -> Nat -> Nat -> Bool
+  prefix-eq-from: String -> String -> Nat -> Nat -> Bool
   prefix-eq-from a b i n = case i == n of
     True -> True
     False -> if char-eq-at a b i then prefix-eq-from a b (i + 1) n else False
 
-  prefix-eq :: String -> String -> Nat -> Bool
+  prefix-eq: String -> String -> Nat -> Bool
   prefix-eq a b n = prefix-eq-from a b 0 n
 
   -- The scale document: 3000 lines `line-<k>\n` appended in ascending order
   -- (line 1 first), one append per line.
-  line-text :: Nat -> String
+  line-text: Nat -> String
   line-text k = string-concat "line-" (nat-to-string k)
 
-  line-size :: Nat -> Nat
+  line-size: Nat -> Nat
   line-size k = 5 + nat-digit-count k + 1
 
-  scale-into :: Nat -> Nat -> Builder -> Builder
+  scale-into: Nat -> Nat -> Builder -> Builder
   scale-into k n b = case k > n of
     True -> b
     False -> scale-into (k + 1) n (builder-add-line (line-text k) b)
 
-  scale-total :: Nat -> Nat
+  scale-total: Nat -> Nat
   scale-total k = case k == 0 of
     True -> 0
     False -> line-size k + scale-total (k - 1)
 
-  scale-builder :: Builder
+  scale-builder: Builder
   scale-builder = scale-into 1 3000 builder-new
 
   -- The LLVM-shaped emission: a header line, N define-ish functions each built
   -- from several pieces with `builder-add-line` for the newlines, a trailing
   -- newline from the last line.
-  add-define :: Nat -> Builder -> Builder
+  add-define: Nat -> Builder -> Builder
   add-define k b =
     let b1 = builder-add-line (string-concat "define i32 @f" (string-concat (nat-to-string k) "() {")) b in
     let b2 = builder-add-line (string-concat "  ret i32 " (nat-to-string k)) b1 in
     builder-add-line "}" b2
 
-  add-defines :: Nat -> Nat -> Builder -> Builder
+  add-defines: Nat -> Nat -> Builder -> Builder
   add-defines k n b = case k > n of
     True -> b
     False -> add-defines (k + 1) n (add-define k b)
 
-  llvm-module :: Nat -> Builder -> Builder
+  llvm-module: Nat -> Builder -> Builder
   llvm-module n b = add-defines 1 n (builder-add-line "; ModuleID = 'm'" b)
 
-  llvm-expected :: String
+  llvm-expected: String
   llvm-expected = "; ModuleID = 'm'\ndefine i32 @f1() {\n  ret i32 1\n}\ndefine i32 @f2() {\n  ret i32 2\n}\n"
 "#;
 
 fn program(body: &str) -> String {
-    format!("module Main where\n  import Data.Machine\n  import Text.Builder\n\n{HELPERS}\n{body}\n")
+    format!("  import data/machine\n  import text/builder\n\n{HELPERS}\n{body}\n")
 }
 
 /// The differential oracle: a 400-piece document (empty pieces, embedded
@@ -175,28 +175,28 @@ fn program(body: &str) -> String {
 fn differential_oracle_matches_string_concat() {
     expect_ok(
         "oracle",
-        r#"  c1 :: Int
+        r#"  c1: Int
   c1 = if same-str (builder-run big-builder) (string-concat-all pieces-big) then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if string-to-bytes (builder-run big-builder) == string-to-bytes (string-concat-all pieces-big) then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if list-length pieces-big == 400 then 0 else 4
 
-  c4 :: Int
+  c4: Int
   c4 = if count-empty pieces-big > 0 then 0 else 8
 
-  c5 :: Int
+  c5: Int
   c5 = if newline-count (string-concat-all pieces-big) > 0 then 0 else 16
 
-  c6 :: Int
+  c6: Int
   c6 = if string-byte-length (string-concat-all pieces-big) > string-length (string-concat-all pieces-big) then 0 else 32
 
-  c7 :: Int
+  c7: Int
   c7 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 64
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3 + c4 + c5 + c6 + c7
 "#,
     );
@@ -211,62 +211,62 @@ fn structural_chunk_count_and_size() {
     // Size and chunk count on the small and large documents.
     expect_ok(
         "structural-size",
-        r#"  small :: Builder
+        r#"  small: Builder
   small = build-all (Cons "a" (Cons "" (Cons "bc" Nil))) builder-new
 
-  c1 :: Int
+  c1: Int
   c1 = if builder-chunks small == 3 then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if builder-chunks big-builder == 400 then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if builder-size small == 3 then 0 else 4
 
-  c4 :: Int
+  c4: Int
   c4 = if same-str (builder-run small) "abc" then 0 else 8
 
-  c5 :: Int
+  c5: Int
   c5 = if u64-of-nat (string-byte-length (builder-run big-builder)) == builder-size big-builder then 0 else 16
 
-  c6 :: Int
+  c6: Int
   c6 = if u64-of-nat (bytes-len (builder-bytes big-builder)) == builder-size big-builder then 0 else 32
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3 + c4 + c5 + c6
 "#,
     );
     // A builder that was never appended to, and `builder-add-line` semantics.
     expect_ok(
         "structural-empty-lines",
-        r#"  lines-b :: Builder
+        r#"  lines-b: Builder
   lines-b = builder-add-line "y" (builder-add-line "x" builder-new)
 
-  c1 :: Int
+  c1: Int
   c1 = if same-str (builder-run builder-new) "" then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if builder-is-empty builder-new then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if builder-chunks builder-new == 0 then 0 else 4
 
-  c4 :: Int
+  c4: Int
   c4 = if builder-size builder-new == 0 then 0 else 8
 
-  c5 :: Int
+  c5: Int
   c5 = if bytes-len (builder-bytes builder-new) == 0 then 0 else 16
 
-  c6 :: Int
+  c6: Int
   c6 = if same-str (builder-run lines-b) "x\ny\n" then 0 else 32
 
-  c7 :: Int
+  c7: Int
   c7 = if builder-chunks lines-b == 2 then 0 else 64
 
-  c8 :: Int
+  c8: Int
   c8 = if builder-size lines-b == 4 then 0 else 128
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8
 "#,
     );
@@ -274,31 +274,31 @@ fn structural_chunk_count_and_size() {
     // byte chunk, in append order.
     expect_ok(
         "structural-renders-bytes",
-        r#"  natint :: Builder
+        r#"  natint: Builder
   natint = builder-add-int (nat-to-int 42) (builder-add-int (int-neg (nat-to-int 7)) (builder-add-nat 12345 builder-new))
 
-  bytes-b :: Builder
+  bytes-b: Builder
   bytes-b = builder-add-bytes (bytes-from-list (Cons 104 (Cons 105 Nil))) builder-new
 
-  mixed :: Builder
+  mixed: Builder
   mixed = builder-add-bytes (bytes-from-list (Cons 33 Nil)) (builder-add-string "a" builder-new)
 
-  c1 :: Int
+  c1: Int
   c1 = if same-str (builder-run natint) "12345-742" then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if same-str (builder-run bytes-b) "hi" then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if string-to-bytes (builder-run bytes-b) == bytes-from-list (Cons 104 (Cons 105 Nil)) then 0 else 4
 
-  c4 :: Int
+  c4: Int
   c4 = if builder-size bytes-b == 2 then 0 else 8
 
-  c5 :: Int
+  c5: Int
   c5 = if same-str (builder-run mixed) "a!" then 0 else 16
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3 + c4 + c5
 "#,
     );
@@ -312,25 +312,25 @@ fn structural_chunk_count_and_size() {
 fn scale_few_thousand_lines() {
     expect_ok(
         "scale",
-        r#"  c1 :: Int
+        r#"  c1: Int
   c1 = if builder-chunks scale-builder == 3000 then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if builder-size scale-builder == u64-of-nat (scale-total 3000) then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if string-byte-length (builder-run scale-builder) == scale-total 3000 then 0 else 4
 
-  c4 :: Int
+  c4: Int
   c4 = if string-length (builder-run scale-builder) == scale-total 3000 then 0 else 8
 
-  c5 :: Int
+  c5: Int
   c5 = if newline-count (builder-run scale-builder) == 3000 then 0 else 16
 
-  c6 :: Int
+  c6: Int
   c6 = if prefix-eq (builder-run scale-builder) "line-1\n" 7 then 0 else 32
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3 + c4 + c5 + c6
 "#,
     );
@@ -344,16 +344,16 @@ fn scale_few_thousand_lines() {
 fn llvm_module_shape_exact_text() {
     expect_ok(
         "llvm",
-        r#"  c1 :: Int
+        r#"  c1: Int
   c1 = if same-str (builder-run (llvm-module 2 builder-new)) llvm-expected then 0 else 1
 
-  c2 :: Int
+  c2: Int
   c2 = if u64-of-nat (string-byte-length (builder-run (llvm-module 2 builder-new))) == builder-size (llvm-module 2 builder-new) then 0 else 2
 
-  c3 :: Int
+  c3: Int
   c3 = if newline-count (builder-run (llvm-module 2 builder-new)) == 7 then 0 else 4
 
-  main :: Int
+  main: Int
   main = c1 + c2 + c3
 "#,
     );
@@ -365,14 +365,13 @@ fn many_chunks_flatten_on_a_small_stack() {
     let dir = std::env::temp_dir().join(format!("cinch_builder_small_stack_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("Text.Builder.cinch"), BUILDER).unwrap();
-    std::fs::write(dir.join("Main.cinch"), r#"module Main where
-  import Text.Builder
-  import Data.String (string-byte-length)
-  make :: Nat -> Builder -> Builder
-  make count builder = if count == 0 then builder else make (count - 1) (builder-add-line "x" builder)
-  main :: Int
-  main = let builder = make 65536 builder-new in
-    if builder-chunks builder == 65536 && builder-size builder == 131072 && string-byte-length (builder-run builder) == 131072 then 0 else 1
+    std::fs::write(dir.join("Main.cinch"), r#"import text/builder
+import data/string (string-byte-length)
+make: Nat -> Builder -> Builder
+make count builder = if count == 0 then builder else make (count - 1) (builder-add-line "x" builder)
+main: Int
+main = let builder = make 65536 builder-new in
+  if builder-chunks builder == 65536 && builder-size builder == 131072 && string-byte-length (builder-run builder) == 131072 then 0 else 1
 "#).unwrap();
     let exe = dir.join("builder");
     let compiled = common::drive(Mode::Build, &dir, "Main.cinch", Some(exe.clone())).unwrap();

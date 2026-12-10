@@ -196,166 +196,164 @@ fn http_client_framing_headers_and_refusals() {
     let pget = canned_peer(one(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nping"));
 
     let src = r#"
-module Main where
 
-  import Data.Bytes
-  import Data.List
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Http
+import data/bytes
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/http
 
-  -- Print `s` and a newline (the observation the Rust side asserts on).
-  emit :: forall r. using (io :: Io r) => String ->{IO r} Unit
-  emit s = case ioWrite (string-to-bytes s) of
-    _ -> case ioWrite (string-to-bytes "\n") of
-      _ -> ()
+-- Print `s` and a newline (the observation the Rust side asserts on).
+emit: forall r. String -> [IO r] Unit
+emit s = case ioWrite (string-to-bytes s) of
+  _ -> case ioWrite (string-to-bytes "\n") of
+    _ -> ()
 
-  body-text :: HttpResponse -> Option String
-  body-text r = string-from-bytes (http-body r)
+body-text: HttpResponse -> Option String
+body-text r = string-from-bytes (http-body r)
 
-  -- A 200 whose body the program prints back.
-  check-ok :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-ok u = case http-request (MkHttpRequest "GET" "127.0.0.1" __P200__ "/" Nil None) of
-    Err e -> case emit "200:err" of
-      _ -> 1
-    Ok r -> case http-status r of
-      200 -> case body-text r of
-        Some t -> case emit (string-concat "200:" t) of
-          _ -> case t == "hello" of
-            True -> 0
-            False -> 2
-        None -> 3
-      _ -> 4
-
-  -- A 404 is a RESPONSE, not an error: the status is data.
-  check-notfound :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-notfound u = case http-request (MkHttpRequest "GET" "127.0.0.1" __P404__ "/missing" Nil None) of
-    Err e -> case emit "404:err" of
-      _ -> 1
-    Ok r -> case http-status r of
-      404 -> case body-text r of
-        Some t -> case emit (string-concat "404:" t) of
-          _ -> case t == "no!" of
-            True -> 0
-            False -> 2
-        None -> 3
-      _ -> 4
-
-  -- A chunked body reassembled across several reads.
-  check-chunked :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-chunked u = case http-request (MkHttpRequest "GET" "127.0.0.1" __PCHUNK__ "/" Nil None) of
-    Err e -> case emit "chunked:err" of
-      _ -> 1
-    Ok r -> case http-status r of
-      200 -> case body-text r of
-        Some t -> case emit (string-concat "chunked:" t) of
-          _ -> case t == "helloabc" of
-            True -> 0
-            False -> 2
-        None -> 3
-      _ -> 4
-
-  -- No framing: read to end of stream.
-  check-eof :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-eof u = case http-request (MkHttpRequest "GET" "127.0.0.1" __PEOF__ "/" Nil None) of
-    Err e -> case emit "eof:err" of
-      _ -> 1
-    Ok r -> case body-text r of
-      Some t -> case emit (string-concat "eof:" t) of
-        _ -> case t == "rawbody" of
+-- A 200 whose body the program prints back.
+check-ok: forall r. [IO r] Int
+check-ok = case http-request (MkHttpRequest "GET" "127.0.0.1" __P200__ "/" Nil None) of
+  Err e -> case emit "200:err" of
+    _ -> 1
+  Ok r -> case http-status r of
+    200 -> case body-text r of
+      Some t -> case emit (string-concat "200:" t) of
+        _ -> case t == "hello" of
           True -> 0
           False -> 2
       None -> 3
+    _ -> 4
 
-  -- A header appearing twice: every value is kept, in arrival order.
-  check-dup :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-dup u = case http-request (MkHttpRequest "GET" "127.0.0.1" __PDUP__ "/" Nil None) of
-    Err e -> case emit "dup:err" of
-      _ -> 1
-    Ok r -> case http-header-all r "x-dup" of
-      Cons a (Cons b Nil) -> case emit (string-concat "dup:" (string-concat a (string-concat "," b))) of
-        _ -> case a == "a" of
-          True -> case b == "b" of
-            True -> 0
-            False -> 2
-          False -> 3
-      _ -> 4
-
-  -- A header name matched case-insensitively (the reply's `Content-Type`
-  -- found through `content-type`).
-  check-ci :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-ci u = case http-request (MkHttpRequest "GET" "127.0.0.1" __PCI__ "/" Nil None) of
-    Err e -> case emit "ci:err" of
-      _ -> 1
-    Ok r -> case http-header r "content-type" of
-      Some v -> case emit (string-concat "ci:" v) of
-        _ -> case v == "text/plain" of
+-- A 404 is a RESPONSE, not an error: the status is data.
+check-notfound: forall r. [IO r] Int
+check-notfound = case http-request (MkHttpRequest "GET" "127.0.0.1" __P404__ "/missing" Nil None) of
+  Err e -> case emit "404:err" of
+    _ -> 1
+  Ok r -> case http-status r of
+    404 -> case body-text r of
+      Some t -> case emit (string-concat "404:" t) of
+        _ -> case t == "no!" of
           True -> 0
           False -> 2
       None -> 3
+    _ -> 4
 
-  -- A malformed status line is HttpBadStatusLine.
-  check-bad :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-bad u = case http-request (MkHttpRequest "GET" "127.0.0.1" __PBAD__ "/" Nil None) of
-    Err e -> case e of
-      HttpBadStatusLine -> case emit "bad-status" of
-        _ -> 0
-      _ -> case emit "bad-status:wrong" of
-        _ -> 1
-    Ok r -> case emit "bad-status:ok" of
-      _ -> 2
+-- A chunked body reassembled across several reads.
+check-chunked: forall r. [IO r] Int
+check-chunked = case http-request (MkHttpRequest "GET" "127.0.0.1" __PCHUNK__ "/" Nil None) of
+  Err e -> case emit "chunked:err" of
+    _ -> 1
+  Ok r -> case http-status r of
+    200 -> case body-text r of
+      Some t -> case emit (string-concat "chunked:" t) of
+        _ -> case t == "helloabc" of
+          True -> 0
+          False -> 2
+      None -> 3
+    _ -> 4
 
-  -- A body past the explicit bound is HttpBodyTooLarge.
-  check-big :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-big u = case http-request-max 32 (MkHttpRequest "GET" "127.0.0.1" __PBIG__ "/" Nil None) of
-    Err e -> case e of
-      HttpBodyTooLarge -> case emit "too-large" of
-        _ -> 0
-      _ -> case emit "too-large:wrong" of
-        _ -> 1
-    Ok r -> case emit "too-large:ok" of
-      _ -> 2
+-- No framing: read to end of stream.
+check-eof: forall r. [IO r] Int
+check-eof = case http-request (MkHttpRequest "GET" "127.0.0.1" __PEOF__ "/" Nil None) of
+  Err e -> case emit "eof:err" of
+    _ -> 1
+  Ok r -> case body-text r of
+    Some t -> case emit (string-concat "eof:" t) of
+      _ -> case t == "rawbody" of
+        True -> 0
+        False -> 2
+    None -> 3
 
-  -- https is refused by name (no TLS, so no plaintext downgrade).
-  check-tls :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-tls u = case http-get "https://example.com/" of
-    Err e -> case e of
-      HttpNoTls -> case emit "no-tls" of
-        _ -> 0
-      _ -> case emit "no-tls:wrong" of
-        _ -> 1
-    Ok r -> case emit "no-tls:ok" of
-      _ -> 2
+-- A header appearing twice: every value is kept, in arrival order.
+check-dup: forall r. [IO r] Int
+check-dup = case http-request (MkHttpRequest "GET" "127.0.0.1" __PDUP__ "/" Nil None) of
+  Err e -> case emit "dup:err" of
+    _ -> 1
+  Ok r -> case http-header-all r "x-dup" of
+    Cons a (Cons b Nil) -> case emit (string-concat "dup:" (string-concat a (string-concat "," b))) of
+      _ -> case a == "a" of
+        True -> case b == "b" of
+          True -> 0
+          False -> 2
+        False -> 3
+    _ -> 4
 
-  -- The http-get convenience over a real origin (URL parsed by Text.Uri).
-  check-get :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  check-get u = case http-get __URL__ of
-    Err e -> case emit "get:err" of
+-- A header name matched case-insensitively (the reply's `Content-Type`
+-- found through `content-type`).
+check-ci: forall r. [IO r] Int
+check-ci = case http-request (MkHttpRequest "GET" "127.0.0.1" __PCI__ "/" Nil None) of
+  Err e -> case emit "ci:err" of
+    _ -> 1
+  Ok r -> case http-header r "content-type" of
+    Some v -> case emit (string-concat "ci:" v) of
+      _ -> case v == "text/plain" of
+        True -> 0
+        False -> 2
+    None -> 3
+
+-- A malformed status line is HttpBadStatusLine.
+check-bad: forall r. [IO r] Int
+check-bad = case http-request (MkHttpRequest "GET" "127.0.0.1" __PBAD__ "/" Nil None) of
+  Err e -> case e of
+    HttpBadStatusLine -> case emit "bad-status" of
+      _ -> 0
+    _ -> case emit "bad-status:wrong" of
       _ -> 1
-    Ok r -> case http-status r of
-      200 -> case body-text r of
-        Some t -> case emit (string-concat "get:" t) of
-          _ -> case t == "ping" of
-            True -> 0
-            False -> 2
-        None -> 3
-      _ -> 4
+  Ok r -> case emit "bad-status:ok" of
+    _ -> 2
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let c1 = check-ok () in
-    let c2 = check-notfound () in
-    let c3 = check-chunked () in
-    let c4 = check-eof () in
-    let c5 = check-dup () in
-    let c6 = check-ci () in
-    let c7 = check-bad () in
-    let c8 = check-big () in
-    let c9 = check-tls () in
-    let c10 = check-get () in
-    c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10
+-- A body past the explicit bound is HttpBodyTooLarge.
+check-big: forall r. [IO r] Int
+check-big = case http-request-max 32 (MkHttpRequest "GET" "127.0.0.1" __PBIG__ "/" Nil None) of
+  Err e -> case e of
+    HttpBodyTooLarge -> case emit "too-large" of
+      _ -> 0
+    _ -> case emit "too-large:wrong" of
+      _ -> 1
+  Ok r -> case emit "too-large:ok" of
+    _ -> 2
+
+-- https is refused by name (no TLS, so no plaintext downgrade).
+check-tls: forall r. [IO r] Int
+check-tls = case http-get "https://example.com/" of
+  Err e -> case e of
+    HttpNoTls -> case emit "no-tls" of
+      _ -> 0
+    _ -> case emit "no-tls:wrong" of
+      _ -> 1
+  Ok r -> case emit "no-tls:ok" of
+    _ -> 2
+
+-- The http-get convenience over a real origin (URL parsed by Text.Uri).
+check-get: forall r. [IO r] Int
+check-get = case http-get __URL__ of
+  Err e -> case emit "get:err" of
+    _ -> 1
+  Ok r -> case http-status r of
+    200 -> case body-text r of
+      Some t -> case emit (string-concat "get:" t) of
+        _ -> case t == "ping" of
+          True -> 0
+          False -> 2
+      None -> 3
+    _ -> 4
+
+main: [IO r] Int
+main = let c1 = check-ok in
+  let c2 = check-notfound in
+  let c3 = check-chunked in
+  let c4 = check-eof in
+  let c5 = check-dup in
+  let c6 = check-ci in
+  let c7 = check-bad in
+  let c8 = check-big in
+  let c9 = check-tls in
+  let c10 = check-get in
+  c1 + c2 + c3 + c4 + c5 + c6 + c7 + c8 + c9 + c10
 "#
     .replace("__P200__", &p200.to_string())
     .replace("__P404__", &p404.to_string())

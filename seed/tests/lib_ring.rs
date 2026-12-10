@@ -48,9 +48,12 @@ fn kernel_source() -> String {
     }
     format!(
         "-- | Verify independent packed lane offsets at every scalar boundary.\n\
-         module Main where\n  import Data.Wide\n{}\n\
+         \x20 import data/wide\n\
+         {}\n\
          \x20 -- | Require every independently computed full-width lane result.\n\
-         \x20 main :: Int\n  main = if {} then 0 else 1\n",
+         \x20 main: Int\n\
+         \x20 main = if {} then 0 else 1\n\
+         ",
         &ring[start..end],
         checks.join(" && ")
     )
@@ -67,8 +70,8 @@ fn window_consumer(mut consumer: String) -> String {
             "  -- | Check every replayed result and callback, and complete post-states only in the selected observation window.",
         ),
         (
-            "steps-match :: forall r. World r -> List Step ->{Mut r} Bool",
-            "steps-match :: forall r. World r -> Nat -> Nat -> List Step ->{Mut r} Bool",
+            "steps-match: forall r. World r -> List Step -> [Mut r] Bool",
+            "steps-match: forall r. World r -> Nat -> Nat -> List Step -> [Mut r] Bool",
         ),
         (
             "steps-match world steps = case steps of\n    Nil -> True",
@@ -79,8 +82,8 @@ fn window_consumer(mut consumer: String) -> String {
             "(if exempt == 0 then eq-u64 (state-hash world) expected-state else True) && steps-match world (if exempt == 0 then 0 else exempt - 1) (remaining - 1) rest",
         ),
         (
-            "trace-case :: forall r. Nat -> List Step ->{Mut r} Bool",
-            "trace-case :: forall r. Nat -> List Step -> Nat -> Nat ->{Mut r} Bool",
+            "trace-case: forall r. Nat -> List Step -> [Mut r] Bool",
+            "trace-case: forall r. Nat -> List Step -> Nat -> Nat -> [Mut r] Bool",
         ),
         (
             "trace-case count steps =",
@@ -104,17 +107,20 @@ fn window_consumer(mut consumer: String) -> String {
 
 fn window_main(initial: &Value, count: usize, steps: &str) -> String {
     format!(
-        "\n  -- | Decode bounded decimal fixture arguments before replaying the independent trace.\n\
-         \x20 window-number :: List Char -> Nat -> Nat\n\
+        "\n\
+         \x20 -- | Decode bounded decimal fixture arguments before replaying the independent trace.\n\
+         \x20 window-number: List Char -> Nat -> Nat\n\
          \x20 window-number chars value = case chars of Nil -> value; Cons first rest -> case digit-value first of None -> 0; Some digit -> window-number rest (value * 10 + digit)\n\
-         \n  -- | Replay the complete prefix and observe only the requested half-open action window.\n\
-         \x20 main :: Unit ->{{IO r, Mut r}} Int\n\
-         \x20 main unit = with (io = newIO ()) in case process-args () of\n\
+         \n\
+         \x20 -- | Replay the complete prefix and observe only the requested half-open action window.\n\
+         \x20 main: [IO r, Mut r] Int\n\
+         \x20 main = case process-args () of\n\
          \x20   Ok (Cons first (Cons last Nil)) ->\n\
          \x20     let start = window-number (unpack first) 0 in\n\
          \x20     let end = window-number (unpack last) 0 in\n\
          \x20     if start < end && end <= {count} then (if trace-case {initial} {steps} start end then 0 else 1) else 2\n\
-         \x20   other -> 2\n"
+         \x20   other -> 2\n\
+         "
     )
 }
 
@@ -147,9 +153,11 @@ fn source(index: usize, mode: &str) -> String {
         return consumer;
     }
     consumer.push_str(&format!(
-        "\n  -- | Verify one complete independently recorded mutation trace.\n\
-         \x20 main :: Unit ->{{Mut r}} Int\n\
-         \x20 main unit = if trace-case {} {steps} then 0 else 1\n",
+        "\n\
+         \x20 -- | Verify one complete independently recorded mutation trace.\n\
+         \x20 main: [Mut r] Int\n\
+         \x20 main = if trace-case {} {steps} then 0 else 1\n\
+         ",
         row["initial"]
     ));
     consumer

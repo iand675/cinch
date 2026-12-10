@@ -90,7 +90,7 @@ fn retained_managed_array_values_outlive_default_and_forwarding_call_frames() {
         "read-managed",
         "read-raw",
     ];
-    source.push_str("\n  -- | Return a stable first-failure index after every retained-value and read-only control.\n  main :: Int\n  main = ");
+    source.push_str("\n  -- | Return a stable first-failure index after every retained-value and read-only control.\n  main: Int\n  main = ");
     for (index, name) in cases.iter().enumerate() {
         source.push_str(&format!("if {name} () then "));
         if index + 1 == cases.len() {

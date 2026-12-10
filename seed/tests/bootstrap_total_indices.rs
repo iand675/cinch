@@ -9,7 +9,7 @@ fn compiled_cinch_total_indices_preserve_body_authority_and_scoped_arguments() {
         ("Cinch.Kinds.cinch", include_str!("../../compiler/Cinch.Kinds.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalIndices.cinch")),
     ]);
-    let source = "module Main where\n  width :: Nat -> Nat\n  width cp = if cp < 128 then 1 else 2\n  main :: Int\n  main = 0\n";
+    let source = "width: Nat -> Nat\nwidth cp = if cp < 128 then 1 else 2\nmain: Int\nmain = 0\n";
     for (file, text) in [("bodies.json", source.to_string()), ("changed.json", source.replace("then 1 else", "then 7 else"))] {
         let checked = cinch::driver::check_sources(&text, "typed-total-source.cinch").unwrap();
         std::fs::write(dir.join(file), checked.total_bodies.closure(["Main.width"]).unwrap().to_json()).unwrap();

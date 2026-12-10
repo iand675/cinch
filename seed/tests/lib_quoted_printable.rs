@@ -102,9 +102,11 @@ fn qp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
             for (i, expr) in expressions.iter().enumerate() {
                 let name = corpus_runner::fixture_name(i);
                 source.push_str(&format!(
-                    "\n  -- | Validate independent {family} fixture {}.\n\
-                     \x20 {name} :: forall r. using (io :: Io r) => Unit ->{{IO r}} Bool\n\
-                     \x20 {name} unit = {expr}\n",
+                    "\n\
+                     \x20 -- | Validate independent {family} fixture {}.\n\
+                     \x20 {name}: forall r. [IO r] Bool\n\
+                     \x20 {name} unit = {expr}\n\
+                     ",
                     offset + i
                 ));
             }
@@ -114,10 +116,11 @@ fn qp_generated_cases(repo: &std::path::Path) -> std::collections::BTreeMap<Stri
                 res = format!("if {name} () then {res} else {}", i + 1);
             }
             source.push_str(&format!(
-                "\n  -- | Run this bounded fixture group and the linked independent kernel oracle.\n\
-                 \x20 main :: Unit ->{{IO r}} Int\n\
-                 \x20 main unit = with (io = newIO ()) in\n\
-                 \x20   if eq-i32 (raw-kernel-check 0) 0 then {res} else 250\n"
+                "\n\
+                 \x20 -- | Run this bounded fixture group and the linked independent kernel oracle.\n\
+                 \x20 main: [IO r] Int\n\
+                 \x20 main = if eq-i32 (raw-kernel-check 0) 0 then {res} else 250\n\
+                 "
             ));
             cases.insert(key, source);
         }
@@ -147,7 +150,7 @@ fn build_qp_fixture_objects(
     }
     let qp_path = probe.join("Text.QuotedPrintable.cinch");
     let qp_src = std::fs::read_to_string(&qp_path).unwrap();
-    assert!(qp_src.contains("classify-sixteen-mask ::"));
+    assert!(qp_src.contains("classify-sixteen-mask:"));
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();
     let qp_src = export_re
         .replace(&qp_src, "${1}classify-sixteen-mask, ")
@@ -156,20 +159,19 @@ fn build_qp_fixture_objects(
     std::fs::write(
         probe.join("Main.cinch"),
         r#"-- | Root pure-Cinch Text.QuotedPrintable SIMD kernel for foreign-object oracle verification.
-module Main where
-  import Data.Bytes
-  import Data.Machine
-  import Data.Wide
-  import Text.QuotedPrintable
-  -- | Non-inlinable wrapper around Text.QuotedPrintable.classify-sixteen-mask.
-  #[noinline]
-  probe-classify :: U128 -> U8 -> I64 -> U32
-  probe-classify v m k = if lt-i64 k 0 then probe-classify v m (wrapping-add-i64 k 1) else classify-sixteen-mask v m
-  -- | Keep pure-Cinch classify-sixteen-mask reachable in emitted LLVM IR with dynamic inputs.
-  main :: Int
-  main =
-    let b = bytes-new 16 in
-    int-from-i64 (u32-to-i64 (probe-classify (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
+import data/bytes
+import data/machine
+import data/wide
+import text/quoted-printable
+-- | Non-inlinable wrapper around Text.QuotedPrintable.classify-sixteen-mask.
+#[noinline]
+probe-classify: U128 -> U8 -> I64 -> U32
+probe-classify v m k = if lt-i64 k 0 then probe-classify v m (wrapping-add-i64 k 1) else classify-sixteen-mask v m
+-- | Keep pure-Cinch classify-sixteen-mask reachable in emitted LLVM IR with dynamic inputs.
+main: Int
+main =
+  let b = bytes-new 16 in
+  int-from-i64 (u32-to-i64 (probe-classify (bytes-load-u128-at b 0) (bytes-get-u8-at b 0) 0))
 "#,
     )
     .unwrap();

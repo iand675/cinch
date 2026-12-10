@@ -6,16 +6,15 @@ use common::source_frontend::{check_sources, run_source};
 fn program(body: &str, captured: bool) -> String {
     let body = format!("congr ({body}) (same next)");
     let body = if captured { format!("wrap!(({body}))") } else { body };
-    format!(r#"module Main where
-  macro wrap :: forall a. Syntax -> Code a
-  macro wrap source = Syntax.capture source
-  data Count where
-    Z :: Count
-    S :: Count -> Count
-  same :: (value :: Count) -> Eq value value
-  same value = case value of Z -> refl; S next -> {body}
-  main :: Int
-  main = 42
+    format!(r#"macro wrap: forall a. Syntax -> Code a
+macro wrap source = Syntax.capture source
+data Count
+  | Z: Count
+  | S: Count -> Count
+same: (value: Count) -> Eq value value
+same value = case value of Z -> refl; S next -> {body}
+main: Int
+main = 42
 "#)
 }
 
@@ -49,13 +48,12 @@ fn nested_captured_index_lambdas_keep_distinct_same_spelled_binders() {
     }
 }
 
-const OUTER: &str = r#"module Main where
-  macro constant :: Syntax -> Name -> Code (Nat -> Nat)
-  macro constant source name = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.capture source)
-  same :: (point :: Nat) -> Eq point point
-  same point = congr (constant!((point), point)) refl
-  main :: Int
-  main = 42
+const OUTER: &str = r#"macro constant: Syntax -> Name -> Code (Nat -> Nat)
+macro constant source name = let binding = Syntax.newBinding name in Syntax.lambda binding (Syntax.capture source)
+same: (point: Nat) -> Eq point point
+same point = congr (constant!((point), point)) refl
+main: Int
+main = 42
 "#;
 
 #[test]
@@ -74,15 +72,14 @@ fn an_introduced_index_binder_cannot_retarget_an_outer_proof_goal() {
 
 #[test]
 fn index_lambdas_in_captured_type_annotations_retain_their_handles() {
-    let source = r#"module Main where
-  macro wrap :: Syntax -> Code Int
-  macro wrap source = Syntax.capture source
-  data Tagged (index :: Nat) where
-    Tag :: Int -> Tagged index
-  use :: Tagged 0 -> Int
-  use token = BODY
-  main :: Int
-  main = use (Tag 42)
+    let source = r#"macro wrap: Syntax -> Code Int
+macro wrap source = Syntax.capture source
+data Tagged (index: Nat)
+  | Tag: Int -> Tagged index
+use: Tagged 0 -> Int
+use token = BODY
+main: Int
+main = use (Tag 42)
 "#;
     let body = "case (token :: Tagged ((\\index -> index) 0)) of Tag value -> value";
     for captured in [false, true] {

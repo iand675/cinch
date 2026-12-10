@@ -37,58 +37,58 @@ const MATRIX: &str = include_str!("../prelude/data/matrix.cinch");
 /// unwrapper for well-formed inputs, the `Result`/`MatrixError`
 /// observers, and list/row builders.
 const HELPERS: &str = r#"
-  ff :: String -> F64
+  ff: String -> F64
   ff s = f64-from-decimal (string-to-bytes s)
 
-  un :: List (List F64) -> Matrix
+  un: List (List F64) -> Matrix
   un xss = case matrix xss of
     Ok m -> m
     Err e -> identity 0
 
-  row2 :: F64 -> F64 -> List F64
+  row2: F64 -> F64 -> List F64
   row2 a b = Cons a (Cons b Nil)
 
-  row3 :: F64 -> F64 -> F64 -> List F64
+  row3: F64 -> F64 -> F64 -> List F64
   row3 a b c = Cons a (Cons b (Cons c Nil))
 
-  is-ok :: forall e a. Result e a -> Bool
+  is-ok: forall e a. Result e a -> Bool
   is-ok r = case r of
     Ok _ -> True
     Err _ -> False
 
-  err-is :: forall a. (MatrixError -> Bool) -> Result MatrixError a -> Bool
+  err-is: forall a. (MatrixError -> Bool) -> Result MatrixError a -> Bool
   err-is p r = case r of
     Err e -> p e
     Ok _ -> False
 
-  result-eq :: Result MatrixError Matrix -> Matrix -> Bool
+  result-eq: Result MatrixError Matrix -> Matrix -> Bool
   result-eq r m = case r of
     Ok x -> equals x m
     Err e -> False
 
-  result-eq2 :: Result MatrixError Matrix -> Result MatrixError Matrix -> Bool
+  result-eq2: Result MatrixError Matrix -> Result MatrixError Matrix -> Bool
   result-eq2 r s = case r of
     Ok x -> case s of
       Ok y -> equals x y
       Err e -> False
     Err e -> False
 
-  transpose-of :: Result MatrixError Matrix -> Result MatrixError Matrix
+  transpose-of: Result MatrixError Matrix -> Result MatrixError Matrix
   transpose-of r = case r of
     Ok x -> Ok (transpose x)
     Err e -> Err e
 
-  det-eq :: Result MatrixError F64 -> F64 -> Bool
+  det-eq: Result MatrixError F64 -> F64 -> Bool
   det-eq r expected = case r of
     Ok d -> fle-f64 (abs-f64 (sub-f64 d expected)) (ff "0.000001")
     Err e -> False
 
-  at-eq :: Result MatrixError F64 -> F64 -> Bool
+  at-eq: Result MatrixError F64 -> F64 -> Bool
   at-eq r expected = case r of
     Ok x -> feq-f64 x expected
     Err e -> False
 
-  eq-list-f64 :: List F64 -> List F64 -> Bool
+  eq-list-f64: List F64 -> List F64 -> Bool
   eq-list-f64 xs ys = case xs of
     Nil -> case ys of
       Nil -> True
@@ -97,27 +97,27 @@ const HELPERS: &str = r#"
       Nil -> False
       Cons y yr -> feq-f64 x y && eq-list-f64 xr yr
 
-  is-ragged :: MatrixError -> Bool
+  is-ragged: MatrixError -> Bool
   is-ragged e = case e of
     RaggedRows i w f -> True
     _ -> False
 
-  is-dim :: MatrixError -> Bool
+  is-dim: MatrixError -> Bool
   is-dim e = case e of
     DimensionMismatch r1 c1 r2 c2 -> True
     _ -> False
 
-  is-vector :: MatrixError -> Bool
+  is-vector: MatrixError -> Bool
   is-vector e = case e of
     VectorMismatch c n -> True
     _ -> False
 
-  is-index :: MatrixError -> Bool
+  is-index: MatrixError -> Bool
   is-index e = case e of
     IndexOutOfRange i j r c -> True
     _ -> False
 
-  is-notsquare :: MatrixError -> Bool
+  is-notsquare: MatrixError -> Bool
   is-notsquare e = case e of
     NotSquare r c -> True
     _ -> False
@@ -133,7 +133,7 @@ fn run_main(name: &str, body: &str) -> i32 {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    let main_src = format!("module Main where\n\n  import Data.Matrix\n\n{HELPERS}\n{body}\n");
+    let main_src = format!("\n  import data/matrix\n\n{HELPERS}\n{body}\n");
     std::fs::write(dir.join("Matrix.cinch"), MATRIX).expect("write Matrix.cinch");
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
     match common::drive(Mode::Run, &dir, "Main.cinch", None) {
@@ -153,7 +153,7 @@ fn identity_laws() {
     expect_ok(
         "identity",
         r#"
-  main :: Int
+  main: Int
   main =
     let m = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) Nil)) in
     let left = mul (identity 2) m in
@@ -172,7 +172,7 @@ fn transpose_involution_and_anti_distributivity() {
     expect_ok(
         "transpose",
         r#"
-  main :: Int
+  main: Int
   main =
     let a = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "0") (ff "1") (ff "4")) Nil)) in
     let b = un (Cons (row2 (ff "1") (ff "0")) (Cons (row2 (ff "2") (ff "1")) (Cons (row2 (ff "3") (ff "1")) Nil))) in
@@ -190,7 +190,7 @@ fn determinant_hand_computed_identity_and_singular() {
     expect_ok(
         "determinant",
         r#"
-  main :: Int
+  main: Int
   main =
     let a = un (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row3 (ff "4") (ff "5") (ff "6")) (Cons (row3 (ff "7") (ff "8") (ff "10")) Nil))) in
     let c1 = if det-eq (determinant a) (ff "-3") then 0 else 1 in
@@ -207,7 +207,7 @@ fn ragged_input_is_rejected_at_construction() {
     expect_ok(
         "ragged",
         r#"
-  main :: Int
+  main: Int
   main =
     let short = matrix (Cons (row2 (ff "1") (ff "2")) (Cons (row3 (ff "3") (ff "4") (ff "5")) Nil)) in
     let long = matrix (Cons (row3 (ff "1") (ff "2") (ff "3")) (Cons (row2 (ff "4") (ff "5")) Nil)) in
@@ -223,7 +223,7 @@ fn dimension_mismatches_are_named_errors() {
     expect_ok(
         "dims",
         r#"
-  main :: Int
+  main: Int
   main =
     let a2 = un (Cons (row2 (ff "1") (ff "2")) (Cons (row2 (ff "3") (ff "4")) Nil)) in
     let a3 = un (Cons (row3 (ff "1") (ff "0") (ff "0")) (Cons (row3 (ff "0") (ff "1") (ff "0")) (Cons (row3 (ff "0") (ff "0") (ff "1")) Nil))) in
@@ -246,12 +246,12 @@ fn surface_operations_scale_within_and_tostring() {
     expect_ok(
         "surface",
         r#"
-  vec-eq :: Result MatrixError (List F64) -> List F64 -> Bool
+  vec-eq: Result MatrixError (List F64) -> List F64 -> Bool
   vec-eq r expected = case r of
     Ok xs -> eq-list-f64 xs expected
     Err e -> False
 
-  main :: Int
+  main: Int
   main =
     let m = un (Cons (row2 (ff "1") (ff "2")) (Cons (row2 (ff "3") (ff "4")) Nil)) in
     let doubled = un (Cons (row2 (ff "2") (ff "4")) (Cons (row2 (ff "6") (ff "8")) Nil)) in

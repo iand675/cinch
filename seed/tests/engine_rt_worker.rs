@@ -43,33 +43,32 @@ fn expect_ok_objects(name: &str, src: &str, objects: &[&str], expected: i32) {
 #[test]
 fn dma_alloc_alignment_and_free_from_cinch() {
     let src = r#"
-module Main where
-  foreign import ccall "cinch_engine_cpu_count" cpuCount :: Unit ->{IO} I64
-  foreign import ccall "cinch_engine_dma_alloc" dmaAlloc :: I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_dma_free" dmaFree :: I64 -> I64 ->{IO} I64
+foreign import ccall "cinch_engine_cpu_count" cpuCount: [IO] I64
+foreign import ccall "cinch_engine_dma_alloc" dmaAlloc: I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_dma_free" dmaFree: I64 -> I64 -> [IO] I64
 
-  main :: Unit ->{IO} Int
-  main _ =
-    let cpus = cpuCount () in
-    if cpus < 1 then 1
+main: [IO] Int
+main =
+  let cpus = cpuCount () in
+  if cpus < 1 then 1
+  else
+    let p4 = dmaAlloc 4096 4096 in
+    if p4 == 0 then 2
+    else if bit-and-i64 p4 4095 /= 0 then 3
     else
-      let p4 = dmaAlloc 4096 4096 in
-      if p4 == 0 then 2
-      else if bit-and-i64 p4 4095 /= 0 then 3
+      let r4 = dmaFree p4 4096 in
+      if r4 /= 0 then 4
       else
-        let r4 = dmaFree p4 4096 in
-        if r4 /= 0 then 4
+        let p64 = dmaAlloc 16384 65536 in
+        if p64 == 0 then 5
+        else if bit-and-i64 p64 65535 /= 0 then 6
         else
-          let p64 = dmaAlloc 16384 65536 in
-          if p64 == 0 then 5
-          else if bit-and-i64 p64 65535 /= 0 then 6
+          let r64 = dmaFree p64 16384 in
+          if r64 /= 0 then 7
           else
-            let r64 = dmaFree p64 16384 in
-            if r64 /= 0 then 7
-            else
-              let bad = dmaAlloc 4096 1024 in
-              if bad /= 0 then 8
-              else 0
+            let bad = dmaAlloc 4096 1024 in
+            if bad /= 0 then 8
+            else 0
 "#;
     expect_ok("dma-alloc-alignment", src, 0);
 }
@@ -131,76 +130,75 @@ int64_t engine_get_local_alloc_closure(void) {
     );
 
     let src = r#"
-module Main where
-  foreign import ccall "cinch_engine_spawn_pinned" spawnPinned :: I64 -> I64 -> I64 ->{IO} I64
-  foreign import ccall "cinch_engine_join" joinPinned :: I64 ->{IO} I64
-  foreign import ccall "cinch_engine_thread_alloc_count" threadAllocCount :: Unit ->{IO} I64
-  foreign import ccall "cinch_engine_thread_atomic_rc_count" threadAtomicRcCount :: Unit ->{IO} I64
-  foreign import ccall "cinch_engine_thread_counters_reset" resetCounters :: Unit ->{IO} I64
-  foreign import ccall "engine_get_pure_loop_closure" getPureClosure :: Unit ->{IO} I64
-  foreign import ccall "engine_get_local_alloc_closure" getLocalAllocClosure :: Unit ->{IO} I64
+foreign import ccall "cinch_engine_spawn_pinned" spawnPinned: I64 -> I64 -> I64 -> [IO] I64
+foreign import ccall "cinch_engine_join" joinPinned: I64 -> [IO] I64
+foreign import ccall "cinch_engine_thread_alloc_count" threadAllocCount: [IO] I64
+foreign import ccall "cinch_engine_thread_atomic_rc_count" threadAtomicRcCount: [IO] I64
+foreign import ccall "cinch_engine_thread_counters_reset" resetCounters: [IO] I64
+foreign import ccall "engine_get_pure_loop_closure" getPureClosure: [IO] I64
+foreign import ccall "engine_get_local_alloc_closure" getLocalAllocClosure: [IO] I64
 
-  #[no-alloc]
-  sumLoop :: I64 -> I64 -> I64
-  sumLoop n acc =
-    if n <= 0 then acc
-    else sumLoop (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n)
+#[no-alloc]
+sumLoop: I64 -> I64 -> I64
+sumLoop n acc =
+  if n <= 0 then acc
+  else sumLoop (wrapping-sub-i64 n 1) (wrapping-add-i64 acc n)
 
-  workerPureLoop :: I64 ->{IO} I64
-  workerPureLoop n =
-    let _ = resetCounters () in
-    let total = sumLoop n 0 in
-    let allocs = threadAllocCount () in
-    let atomicRcs = threadAtomicRcCount () in
-    if allocs /= 0 then -100
-    else if atomicRcs /= 0 then -200
-    else total
+workerPureLoop: I64 -> [IO] I64
+workerPureLoop n =
+  let _ = resetCounters () in
+  let total = sumLoop n 0 in
+  let allocs = threadAllocCount () in
+  let atomicRcs = threadAtomicRcCount () in
+  if allocs /= 0 then -100
+  else if atomicRcs /= 0 then -200
+  else total
 
-  foreign export ccall "worker_pure_loop" workerPureLoop :: I64 ->{IO} I64
+foreign export ccall "worker_pure_loop" workerPureLoop: I64 -> [IO] I64
 
-  buildList :: I64 -> List I64 -> List I64
-  buildList n acc =
-    if n <= 0 then acc
-    else buildList (wrapping-sub-i64 n 1) (Cons n acc)
+buildList: I64 -> List I64 -> List I64
+buildList n acc =
+  if n <= 0 then acc
+  else buildList (wrapping-sub-i64 n 1) (Cons n acc)
 
-  sumList :: List I64 -> I64 -> I64
-  sumList xs acc = case xs of
-    Nil -> acc
-    Cons h t -> sumList t (wrapping-add-i64 acc h)
+sumList: List I64 -> I64 -> I64
+sumList xs acc = case xs of
+  Nil -> acc
+  Cons h t -> sumList t (wrapping-add-i64 acc h)
 
-  workerLocalAlloc :: I64 ->{IO} I64
-  workerLocalAlloc n =
-    let _ = resetCounters () in
-    let xs = buildList n Nil in
-    let s = sumList xs 0 in
-    let allocs = threadAllocCount () in
-    let atomicRcs = threadAtomicRcCount () in
-    if allocs <= 0 then -300
-    else if atomicRcs /= 0 then -400
-    else s
+workerLocalAlloc: I64 -> [IO] I64
+workerLocalAlloc n =
+  let _ = resetCounters () in
+  let xs = buildList n Nil in
+  let s = sumList xs 0 in
+  let allocs = threadAllocCount () in
+  let atomicRcs = threadAtomicRcCount () in
+  if allocs <= 0 then -300
+  else if atomicRcs /= 0 then -400
+  else s
 
-  foreign export ccall "worker_local_alloc" workerLocalAlloc :: I64 ->{IO} I64
+foreign export ccall "worker_local_alloc" workerLocalAlloc: I64 -> [IO] I64
 
-  main :: Unit ->{IO} Int
-  main _ =
-    let pureClo = getPureClosure () in
-    let allocClo = getLocalAllocClosure () in
-    let h0 = spawnPinned 0 pureClo 100 in
-    let h1 = spawnPinned 1 pureClo 200 in
-    let h2 = spawnPinned 2 pureClo 300 in
-    let h3 = spawnPinned 3 allocClo 50 in
-    if h0 <= 0 || h1 <= 0 || h2 <= 0 || h3 <= 0 then 1
-    else
-      let r0 = joinPinned h0 in
-      let r1 = joinPinned h1 in
-      let r2 = joinPinned h2 in
-      let r3 = joinPinned h3 in
-      if r0 /= 5050 then 2
-      else if r1 /= 20100 then 3
-      else if r2 /= 45150 then 4
-      else if r3 /= 1275 then 5
-      else if joinPinned h0 /= -1 then 6
-      else 0
+main: [IO] Int
+main =
+  let pureClo = getPureClosure () in
+  let allocClo = getLocalAllocClosure () in
+  let h0 = spawnPinned 0 pureClo 100 in
+  let h1 = spawnPinned 1 pureClo 200 in
+  let h2 = spawnPinned 2 pureClo 300 in
+  let h3 = spawnPinned 3 allocClo 50 in
+  if h0 <= 0 || h1 <= 0 || h2 <= 0 || h3 <= 0 then 1
+  else
+    let r0 = joinPinned h0 in
+    let r1 = joinPinned h1 in
+    let r2 = joinPinned h2 in
+    let r3 = joinPinned h3 in
+    if r0 /= 5050 then 2
+    else if r1 /= 20100 then 3
+    else if r2 /= 45150 then 4
+    else if r3 /= 1275 then 5
+    else if joinPinned h0 /= -1 then 6
+    else 0
 "#;
     expect_ok_objects("pinned-workers-and-telemetry", src, &[&bridge], 0);
 }

@@ -6,7 +6,7 @@ use common::source_frontend::check_source_interfaces;
 use cinch::total::{Expr, Op, Sort};
 #[test]
 fn plain_primitive_values_survive_without_an_ordinary_caller() {
-    let interfaces = check_source_interfaces("module Main where\n  main :: Int\n  main = 0\n", "primitive-roots.cinch").unwrap();
+    let interfaces = check_source_interfaces("main: Int\nmain = 0\n", "primitive-roots.cinch").unwrap();
     let nat = interfaces.iter().find(|interface| interface.module == "Data.Nat").unwrap();
     for (name, operation, result) in [("nat-add", Op::NatAdd, Sort::Nat), ("nat-mul", Op::NatMul, Sort::Nat), ("nat-cmp", Op::NatCmp, Sort::I64)] {
         let value = nat.exports.values.iter().find(|value| value.name == name).unwrap();
@@ -24,18 +24,19 @@ fn plain_primitive_values_survive_without_an_ordinary_caller() {
 }
 #[test]
 fn primitive_identity_and_actual_scheme_survive_aliases_without_name_axioms() {
-    let source = r#"module Owner where
-  foreign import ccall "cinch.runtime.natAdd" actual :: Nat -> Nat -> Nat
-  foreign import ccall "cinch.prim.wrappingAddI64" wrapping :: I64 -> I64 -> I64
-  foreign import ccall "custom.opaque_add" foreign-fn :: I64 -> I64 ->{Diverge} I64
-  nat-add :: Nat -> Nat -> Nat
+    let source = r#"module Owner
+  foreign import ccall "cinch.runtime.natAdd" actual: Nat -> Nat -> Nat
+  foreign import ccall "cinch.prim.wrappingAddI64" wrapping: I64 -> I64 -> I64
+  #[diverges]
+  foreign import ccall "custom.opaque_add" foreign-fn: I64 -> I64 -> I64
+  nat-add: Nat -> Nat -> Nat
   nat-add x y = y
-module Facade where
+module Facade
   import Owner (actual as renamed)
   export renamed
-module Main where
+module main
   import Facade
-  main :: Int
+  main: Int
   main = 0
 "#;
     let interfaces = check_source_interfaces(source, "primitive-aliases.cinch").unwrap();

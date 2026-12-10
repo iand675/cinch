@@ -94,34 +94,34 @@ fn cert_preamble() -> String {
     let ec = &certs[1];
     let rsa = &certs[2];
     format!(
-        r#"  ed-root :: Bytes
+        r#"  ed-root: Bytes
   ed-root = string-to-bytes {ed_root}
-  ed-chain :: Bytes
+  ed-chain: Bytes
   ed-chain = string-to-bytes {ed_chain}
-  ed-key :: Bytes
+  ed-key: Bytes
   ed-key = string-to-bytes {ed_key}
 
-  ec-root :: Bytes
+  ec-root: Bytes
   ec-root = string-to-bytes {ec_root}
-  ec-chain :: Bytes
+  ec-chain: Bytes
   ec-chain = string-to-bytes {ec_chain}
-  ec-key :: Bytes
+  ec-key: Bytes
   ec-key = string-to-bytes {ec_key}
 
-  rsa-root :: Bytes
+  rsa-root: Bytes
   rsa-root = string-to-bytes {rsa_root}
-  rsa-chain :: Bytes
+  rsa-chain: Bytes
   rsa-chain = string-to-bytes {rsa_chain}
-  rsa-key :: Bytes
+  rsa-key: Bytes
   rsa-key = string-to-bytes {rsa_key}
 
-  valid-now :: I64
+  valid-now: I64
   valid-now = 1700003600
 
-  pool-from-pem :: Bytes -> CertPool
+  pool-from-pem: Bytes -> CertPool
   pool-from-pem pem = case cert-pool-append-pem cert-pool-new pem of (p, _) -> p
 
-  drive-hs :: TlsClient -> TlsServer -> Bytes -> Nat -> Result TlsError (TlsClient, TlsServer)
+  drive-hs: TlsClient -> TlsServer -> Bytes -> Nat -> Result TlsError (TlsClient, TlsServer)
   drive-hs cli srv to-srv fuel =
     if fuel == 0 then Err (TlsProtocolError AlertInternalError "handshake loop exceeded fuel")
     else case tls-server-feed srv to-srv of
@@ -138,7 +138,7 @@ fn cert_preamble() -> String {
             if tls-client-handshake-complete cli1 && tls-server-handshake-complete srv1 then Ok (cli1, srv1)
             else drive-hs cli1 srv1 next-to-srv (if fuel > 0 then fuel - 1 else 0)
 
-  first-fail :: List Bool -> Int -> Int
+  first-fail: List Bool -> Int -> Int
   first-fail xs i = case xs of
     Nil -> 200
     Cons b rest -> if b then first-fail rest (i + 1) else i
@@ -162,39 +162,38 @@ fn cert_preamble() -> String {
 fn tls12_role_defaults_and_handshake_matrix() {
     let preamble = cert_preamble();
     let src = format!(
-        r#"module Main where
-  import Crypto.Tls
-  import Crypto.X509
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Build
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Net.Http.Server
-  import Text.Sha256
+        r#"  import crypto/tls
+  import crypto/x509
+  import data/bool
+  import data/bytes
+  import data/bytes/build
+  import data/int
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
+  import net/http/server
+  import text/sha256
 
 {preamble}
 
-  ver-list-eq :: List TlsVersion -> List TlsVersion -> Bool
+  ver-list-eq: List TlsVersion -> List TlsVersion -> Bool
   ver-list-eq a b = case (a, b) of
     (Nil, Nil) -> True
     (Cons x xs, Cons y ys) -> tls-version-equal x y && ver-list-eq xs ys
     _ -> False
 
-  bytes-eq :: Bytes -> Bytes -> Bool
+  bytes-eq: Bytes -> Bytes -> Bool
   bytes-eq a b = eq-i64 (bytes-compare a b) 0
 
-  make-big-payload :: U64 -> Bytes
+  make-big-payload: U64 -> Bytes
   make-big-payload n =
     let unit = string-to-bytes "0123456789abcdef" in
     bytes-repeat n unit
 
-  check-role-defaults :: Bool
+  check-role-defaults: Bool
   check-role-defaults =
     let http-def = http-server-config-default () in
     let http-dual = http-server-config-with-tls-versions [Tls13, Tls12] http-def in
@@ -211,7 +210,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
       && (case tls-version-from-id 770 of None -> True; Some _ -> False)
 
   -- Default client ([Tls13, Tls12]) <-> Default server ([Tls13]) negotiates TLS 1.3!
-  check-default-client-vs-default-server-is-tls13 :: Bool
+  check-default-client-vs-default-server-is-tls13: Bool
   check-default-client-vs-default-server-is-tls13 =
     case tls-load-x509-key-pair ec-chain ec-key of
       Err _ -> False
@@ -228,7 +227,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
           _ -> False
 
   -- TLS 1.2-only client <-> Default server ([Tls13]) MUST BE REJECTED with TlsUnsupportedVersion!
-  check-tls12-client-vs-default-server-rejected :: Bool
+  check-tls12-client-vs-default-server-rejected: Bool
   check-tls12-client-vs-default-server-rejected =
     case tls-load-x509-key-pair ec-chain ec-key of
       Err _ -> False
@@ -243,7 +242,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
           _ -> False
 
   -- Run a full TLS 1.2 handshake + bidirectional multi-record (> 16 KiB) exchange + exporter + close_notify!
-  run-tls12-scenario :: Bytes -> Bytes -> Bytes -> String -> TlsCipherSuite -> TlsCurve -> List TlsSignatureScheme -> String -> Bool
+  run-tls12-scenario: Bytes -> Bytes -> Bytes -> String -> TlsCipherSuite -> TlsCurve -> List TlsSignatureScheme -> String -> Bool
   run-tls12-scenario root-pem chain-pem key-pem sni want-suite curve cli-sigs alpn-proto =
     case tls-load-x509-key-pair chain-pem key-pem of
       Err _ -> False
@@ -294,7 +293,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
           _ -> False
 
   -- TLS 1.2-only client <-> dual-version server ([Tls13, Tls12]) negotiates TLS 1.2 AND server emits "DOWNGRD\x01" canary!
-  check-tls12-client-vs-dual-server-sets-canary :: Bool
+  check-tls12-client-vs-dual-server-sets-canary: Bool
   check-tls12-client-vs-dual-server-sets-canary =
     case tls-load-x509-key-pair ec-chain ec-key of
       Err _ -> False
@@ -325,7 +324,7 @@ fn tls12_role_defaults_and_handshake_matrix() {
                   Err _ -> False
           _ -> False
 
-  main :: Int
+  main: Int
   main = first-fail [
     check-role-defaults,
     check-default-client-vs-default-server-is-tls13,
@@ -356,32 +355,31 @@ fn tls12_role_defaults_and_handshake_matrix() {
 fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
     let preamble = cert_preamble();
     let src = format!(
-        r#"module Main where
-  import Crypto.Tls
-  import Crypto.Tls.Kernel
-  import Crypto.X509
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Build
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Text.Sha256
+        r#"  import crypto/tls
+  import crypto/tls/kernel
+  import crypto/x509
+  import data/bool
+  import data/bytes
+  import data/bytes/build
+  import data/int
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
+  import text/sha256
 
 {preamble}
 
-  empty-bytes :: Bytes
+  empty-bytes: Bytes
   empty-bytes = bytes-new 0
 
-  u8-mod :: Nat -> U8
+  u8-mod: Nat -> U8
   u8-mod n = wrapping-i64-to-u8 (nat-to-i64 (nat-rem n 256))
 
   -- Build a synthetic TLS 1.2 ServerHello wire record with explicit 8-byte random tail and optional EMS/reneg_info extensions.
-  make-synth-tls12-sh :: Bytes -> Bool -> Bool -> Bytes
+  make-synth-tls12-sh: Bytes -> Bool -> Bool -> Bytes
   make-synth-tls12-sh tail8 with-ems with-reneg =
     let rand = bytes-concat [bytes-repeat 24 (bytes-from-u8s [0x42]), tail8] in
     let ext-ems = if with-ems then bytes-from-u8s [0x00, 0x17, 0x00, 0x00] else empty-bytes in
@@ -402,7 +400,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
     let rlen = bytes-len hs in
     bytes-concat [bytes-from-u8s [22, 3, 3, u8-mod (nat-div rlen 256), u8-mod rlen], hs]
 
-  check-kernel-canary :: Bool
+  check-kernel-canary: Bool
   check-kernel-canary =
     tls-check-downgrade-canary tls-downgrade-canary-tls12
       && tls-check-downgrade-canary tls-downgrade-canary-tls11
@@ -410,7 +408,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
       && not (tls-check-downgrade-canary 0)
 
   -- MITM intercepts ClientHello, strips TLS 1.3 so dual-version server sends TLS 1.2 SH with DOWNGRD\x01 -> client MUST abort with TlsDowngradeDetected (AlertIllegalParameter)!
-  check-mitm-downgrade-tls12-canary :: Bool
+  check-mitm-downgrade-tls12-canary: Bool
   check-mitm-downgrade-tls12-canary =
     let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
     case tls-client-start cli-cfg (sha256-sum (string-to-bytes "mitm-c1")) of
@@ -422,7 +420,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
           _ -> False
 
   -- MITM injects DOWNGRD\x00 canary -> client MUST abort with TlsDowngradeDetected (AlertIllegalParameter)!
-  check-mitm-downgrade-tls11-canary :: Bool
+  check-mitm-downgrade-tls11-canary: Bool
   check-mitm-downgrade-tls11-canary =
     let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
     case tls-client-start cli-cfg (sha256-sum (string-to-bytes "mitm-c0")) of
@@ -434,7 +432,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
           _ -> False
 
   -- Missing extended_master_secret in TLS 1.2 ServerHello MUST be rejected!
-  check-missing-ems-rejected :: Bool
+  check-missing-ems-rejected: Bool
   check-missing-ems-rejected =
     let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
     case tls-client-start cli-cfg (sha256-sum (string-to-bytes "no-ems")) of
@@ -446,7 +444,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
           _ -> False
 
   -- Missing renegotiation_info in TLS 1.2 ServerHello MUST be rejected!
-  check-missing-reneg-info-rejected :: Bool
+  check-missing-reneg-info-rejected: Bool
   check-missing-reneg-info-rejected =
     let cli-cfg = tls-config-with-now valid-now (tls-config-with-roots (pool-from-pem ec-root) (tls-config-with-server-name "ecdsa.test" tls-config-client-default)) in
     case tls-client-start cli-cfg (sha256-sum (string-to-bytes "no-reneg")) of
@@ -458,7 +456,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
           _ -> False
 
   -- Mid-session TLS 1.2 HelloRequest (encrypted handshake msg type 0) MUST be rejected with AlertNoRenegotiation!
-  check-tls12-renegotiation-rejected :: Bool
+  check-tls12-renegotiation-rejected: Bool
   check-tls12-renegotiation-rejected =
     case tls-load-x509-key-pair ec-chain ec-key of
       Err _ -> False
@@ -482,7 +480,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
           _ -> False
 
   -- Fail-closed startup validation tests
-  check-fail-closed-validation :: Bool
+  check-fail-closed-validation: Bool
   check-fail-closed-validation =
     let empty-vers = case tls-config-validate (tls-config-with-versions Nil tls-config-default) of Err (TlsInvalidConfig _) -> True; _ -> False in
     let no-matching-suites = case tls-config-validate (tls-config-with-versions [Tls12] (tls-config-with-cipher-suites [TlsAes128GcmSha256] tls-config-default)) of Err (TlsInvalidConfig _) -> True; _ -> False in
@@ -492,7 +490,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
     empty-vers && no-matching-suites && empty-curves && empty-sigs && start-empty-vers
 
   -- Subtractive kill-switches: disable-version, disable-rsa, disable-aes128, disable-chacha20, disable-curve, disable-signature-scheme, disable-feature, strict RSA 3072
-  check-kill-switches :: Bool
+  check-kill-switches: Bool
   check-kill-switches =
     case (tls-load-x509-key-pair ec-chain ec-key, tls-load-x509-key-pair rsa-chain rsa-key) of
       (Ok ec-cert, Ok rsa-cert) ->
@@ -561,7 +559,7 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
         ks-v12 && ks-rsa && ks-aes128 && ks-chacha && ks-curve && ks-sig && ks-feat-ku && ks-strict-rsa
       _ -> False
 
-  main :: Int
+  main: Int
   main = first-fail [
     check-kernel-canary,
     check-mitm-downgrade-tls12-canary,
@@ -585,31 +583,30 @@ fn tls12_downgrade_refutation_kill_switches_and_fail_closed_policies() {
 fn tls12_fast_hardware_offload_parity_and_handoff() {
     let preamble = cert_preamble();
     let src = format!(
-        r#"module Main where
-  import Crypto.Tls
-  import Crypto.X509
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Build
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Engine.Types
-  import Net.Http.Server
-  import Net.Tls.Fast
-  import Prim.Atomic
-  import Text.Sha256
+        r#"  import crypto/tls
+  import crypto/x509
+  import data/bool
+  import data/bytes
+  import data/bytes/build
+  import data/int
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
+  import engine/types
+  import net/http/server
+  import net/tls/fast
+  import prim/atomic
+  import text/sha256
 
 {preamble}
 
-  bytes-eq :: Bytes -> Bytes -> Bool
+  bytes-eq: Bytes -> Bytes -> Bool
   bytes-eq a b = eq-i64 (bytes-compare a b) 0
 
-  copy-bytes-to-dma :: Bytes -> Nat -> I64 -> Nat ->{{MVar}} Unit
+  copy-bytes-to-dma: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
   copy-bytes-to-dma src i dst n =
     if i >= n then ()
     else if i < bytes-len src then
@@ -617,7 +614,7 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
       copy-bytes-to-dma src (i + 1) dst n
     else ()
 
-  copy-dma-to-bytes :: I64 -> Bytes -> Nat -> Nat ->{{MVar}} Unit
+  copy-dma-to-bytes: I64 -> Bytes -> Nat -> Nat -> [MVar] Unit
   copy-dma-to-bytes src dst i n =
     if i >= n then ()
     else if i < bytes-len dst then
@@ -625,7 +622,7 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
       copy-dma-to-bytes src dst (i + 1) n
     else ()
 
-  check-parity-case :: TlsCipherSuite -> Bytes -> Bytes -> Nat -> U64 -> Bytes ->{{IO, MVar}} Bool
+  check-parity-case: TlsCipherSuite -> Bytes -> Bytes -> Nat -> U64 -> Bytes -> [IO, MVar] Bool
   check-parity-case suite key iv seq-n seq-u payload =
     case tls12-record-seal suite key iv seq-n 23 payload of
       Err _ -> False
@@ -671,7 +668,7 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
             seal-match && open-ok && pt-match && ref-open-ok && tamper-rej
 
   -- Live TLS 1.2 handshake -> tls-client-traffic-keys / tls-server-traffic-keys -> tls-fast-conn-from-tkm -> Fast seal/open <-> Crypto.Tls!
-  check-live-tls12-handoff :: TlsCipherSuite ->{{IO, MVar}} Bool
+  check-live-tls12-handoff: TlsCipherSuite -> [IO, MVar] Bool
   check-live-tls12-handoff want-suite =
     case tls-load-x509-key-pair ec-chain ec-key of
       Err _ -> False
@@ -713,7 +710,7 @@ fn tls12_fast_hardware_offload_parity_and_handoff() {
                   _ -> False
           _ -> False
 
-  main :: Unit ->{{IO, MVar}} Int
+  main: [IO, MVar] Int
   main _ =
     let k16 = bytes-from-u8s [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] in
     let k32 = bytes-concat [k16, k16] in

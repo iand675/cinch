@@ -13,13 +13,13 @@ use std::collections::HashMap;
 const CHACHA: &str = include_str!("../prelude/crypto/chacha20-poly1305.cinch");
 const ATOMIC: &str = include_str!("../prelude/prim/atomic.cinch");
 const TLS: &str = include_str!("../prelude/net/tls/fast.cinch");
-const HEADER: &str = "module Main where\n  import Data.Machine\n  import Data.Wide\n";
+const HEADER: &str = "import data/machine\nimport data/wide\n";
 
 // Keep the declaration bytes unchanged, including attributes, all primitive
 // variants, specs and equations. No source-to-LLVM replacement lives here.
 fn declaration(source: &str, name: &str, kind: &str) -> String {
     let lines: Vec<_> = source.lines().collect();
-    let prefix = if kind == "record " { format!("  record {name} where") }
+    let prefix = if kind == "record " { format!("  data {name} = {{\n  }}") }
         else { format!("  {kind}{name} ::") };
     let at = lines.iter().position(|line| line.starts_with(&prefix))
         .unwrap_or_else(|| panic!("missing actual declaration {name}"));
@@ -128,7 +128,7 @@ fn unchanged_actual_chacha_quarter_round_records_use_checked_register_abi() {
 
 #[test]
 fn public_loop_with_secret_data_is_allowed_but_secret_loop_bound_is_not() {
-    let source = format!("{HEADER}{}\n  rounds :: U32 -> U128 -> U128\n  rounds n state = if eq-u32 n 0 then state else rounds (wrapping-sub-u32 n 1) (bump state)\n",
+    let source = format!("{HEADER}{}\n  rounds: U32 -> U128 -> U128\n  rounds n state = if eq-u32 n 0 then state else rounds (wrapping-sub-u32 n 1) (bump state)\n",
         declaration(CHACHA, "bump", ""));
     let checked = checked(&source, &TargetProfile::native());
     let root = GlobalId("Main.rounds".into());
@@ -157,7 +157,7 @@ fn actual_crypto_source_branch_address_and_unknown_callee_mutants_are_rejected()
     // An unchanged real raw-load body makes the mutant's address dependency
     // observable in production LLVM. Unsafe is not a trusted CT summary: the
     // full emitted primitive body is traversed and rejected independently.
-    let address = original.replace("U128 -> U64", "U128 ->{MVar} U64")
+    let address = original.replace("U128 -> U64", "U128 -> [MVar] U64")
         .replace(expression, "raw-load-u64 (wrapping-u64-to-i64 (wrapping-u128-to-u64 rk))");
     let address_checked = checked(&format!("{HEADER}{}{address}",
         declaration(ATOMIC, "raw-load-u64", "prim ")), &TargetProfile::native());
@@ -165,9 +165,9 @@ fn actual_crypto_source_branch_address_and_unknown_callee_mutants_are_rejected()
     let error = certify_checked(&address_checked.context(), &root, &schema).unwrap_err();
     assert!(error.contains("secret-dependent load address"), "{error}");
 
-    let unknown = original.replace("U128 -> U64", "U128 ->{Foreign Ct, IO, Diverge} U64")
+    let unknown = original.replace("U128 -> U64", "U128 -> [Foreign Ct, IO, Diverge] U64")
         .replace(expression, "unavailable (wrapping-u128-to-u64 rk)");
-    let unknown_checked = checked(&format!("{HEADER}  foreign import ccall \"ct_unavailable\" unavailable :: U64 ->{{Foreign Ct, IO, Diverge}} U64\n{unknown}"),
+    let unknown_checked = checked(&format!("{HEADER}  foreign import ccall \"ct_unavailable\" unavailable: U64 -> [Foreign Ct, IO, Diverge] U64\n{unknown}"),
         &TargetProfile::native());
     let schema = policy(&unknown_checked, &[InputPolicy::Secret]);
     let error = certify_checked(&unknown_checked.context(), &root, &schema).unwrap_err();

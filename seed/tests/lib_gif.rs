@@ -17,7 +17,7 @@ fn run_batch(rows: &[String]) {
         ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main :: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
+        ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");
     common::cleanup(&dir);
@@ -91,7 +91,7 @@ fn gif_kernels_compile_for_arm_wasm_and_big_endian_targets() {
         ] {
             std::fs::write(project.join(format!("{name}.cinch")), text).unwrap();
         }
-        std::fs::write(project.join("Main.cinch"), "module Main where\n  import Image.Gif\n  import Image.Raster\n  -- | Reach the kernels.\n  main :: Int\n  main = case gif-decode (bytes-new 3) of\n    Ok r -> 0\n    Err e -> 1\n").unwrap();
+        std::fs::write(project.join("Main.cinch"), "import image/gif\nimport image/raster\n-- | Reach the kernels.\nmain: Int\nmain = case gif-decode (bytes-new 3) of\n  Ok r -> 0\n  Err e -> 1\n").unwrap();
         let ir_path = project.join("program.ll");
         let entry = project.join("Main.cinch");
         let ir = std::thread::Builder::new()
@@ -124,100 +124,99 @@ fn gif_declarations_have_canonical_documentation() {
 
 /// Checked consumer helpers.
 const HELPERS: &str = r#"-- | Reference GIF vector consumers.
-module Main where
-  import Image.Gif
-  import Image.Raster
-  import Text.Hex
-  -- | One expected frame: left, top, width, height, indices, RGBA palette, delay and disposal number.
-  data Spec where
-    -- | Fields in the order listed above.
-    Spec :: Nat -> Nat -> Nat -> Nat -> String -> String -> Nat -> Nat -> Spec
-  -- | An expected animation: width, height, loop count (-1 once, 0 forever), background, global palette and frames.
-  data Want where
-    -- | Fields in the order listed above.
-    Want :: Nat -> Nat -> Int -> Nat -> String -> List Spec -> Want
-  -- | Bytes from hex.
-  b :: String -> Bytes
-  b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
-  -- | The loop setting for a reference loop count.
-  loop-of :: Int -> GifLoop
-  loop-of n = if n < 0 then GifPlayOnce else if n == 0 then GifLoopForever else GifLoopTimes (int-to-nat n)
-  -- | A non-negative integer as a natural number.
-  int-to-nat :: Int -> Nat
-  int-to-nat n = if n <= 0 then 0 else 1 + int-to-nat (n - 1)
-  -- | The disposal for its number.
-  disposal :: Nat -> GifDisposal
-  disposal n = if n == 0 then GifDisposalUnspecified else if n == 1 then GifDisposalNone else if n == 2 then GifDisposalBackground else if n == 3 then GifDisposalPrevious else GifDisposalReserved n
-  -- | The disposal's number.
-  number :: GifDisposal -> Nat
-  number d = case d of GifDisposalUnspecified -> 0; GifDisposalNone -> 1; GifDisposalBackground -> 2; GifDisposalPrevious -> 3; GifDisposalReserved n -> n
-  -- | Build the frame a spec describes.
-  build :: Spec -> GifFrame
-  build s = case s of
-    Spec left top w h pix pal delay d -> case raster Indexed w h (b pix) (b pal) of
-      Some r -> gif-frame r left top delay (disposal d)
-      None -> gif-frame (raster-new Indexed 0 0) left top delay (disposal d)
-  -- | Build the animation a description gives.
-  animation :: Want -> Gif
-  animation w = case w of Want width height loop bg global frames -> gif width height (map build frames) (loop-of loop) bg (b global)
-  -- | An encoding row.
-  encodes :: Want -> String -> Bool
-  encodes w expected = case gif-encode-all (animation w) of Ok out -> hex-encode out == expected; Err e -> False
-  -- | Loops agree.
-  same-loop :: GifLoop -> Int -> Bool
-  same-loop l n = case l of GifPlayOnce -> n < 0; GifLoopForever -> n == 0; GifLoopTimes k -> n > 0 && k == int-to-nat n
-  -- | A decoded frame equals its spec.
-  frame-is :: GifFrame -> Spec -> Bool
-  frame-is f s = case s of
-    Spec left top w h pix pal delay d ->
-      gif-frame-left f == left && gif-frame-top f == top && raster-width (gif-frame-raster f) == w && raster-height (gif-frame-raster f) == h
-        && hex-encode (raster-pixels (gif-frame-raster f)) == pix && hex-encode (raster-palette (gif-frame-raster f)) == pal
-        && gif-frame-delay f == delay && number (gif-frame-disposal f) == d
-  -- | Frames agree in order.
-  frames-are :: List GifFrame -> List Spec -> Bool
-  frames-are got want = case got of
-    Nil -> (case want of Nil -> True; Cons s rest -> False)
-    Cons f more -> case want of Nil -> False; Cons s rest -> frame-is f s && frames-are more rest
-  -- | A decoding row.
-  decodes :: String -> Want -> Bool
-  decodes input w = case w of
-    Want width height loop bg global frames -> case gif-decode-all (b input) of
+import image/gif
+import image/raster
+import text/hex
+-- | One expected frame: left, top, width, height, indices, RGBA palette, delay and disposal number.
+data Spec
+  -- | Fields in the order listed above.
+  | Spec: Nat -> Nat -> Nat -> Nat -> String -> String -> Nat -> Nat -> Spec
+-- | An expected animation: width, height, loop count (-1 once, 0 forever), background, global palette and frames.
+data Want
+  -- | Fields in the order listed above.
+  | Want: Nat -> Nat -> Int -> Nat -> String -> List Spec -> Want
+-- | Bytes from hex.
+b: String -> Bytes
+b text = case hex-decode text of Ok v -> v; Err e -> bytes-new 0
+-- | The loop setting for a reference loop count.
+loop-of: Int -> GifLoop
+loop-of n = if n < 0 then GifPlayOnce else if n == 0 then GifLoopForever else GifLoopTimes (int-to-nat n)
+-- | A non-negative integer as a natural number.
+int-to-nat: Int -> Nat
+int-to-nat n = if n <= 0 then 0 else 1 + int-to-nat (n - 1)
+-- | The disposal for its number.
+disposal: Nat -> GifDisposal
+disposal n = if n == 0 then GifDisposalUnspecified else if n == 1 then GifDisposalNone else if n == 2 then GifDisposalBackground else if n == 3 then GifDisposalPrevious else GifDisposalReserved n
+-- | The disposal's number.
+number: GifDisposal -> Nat
+number d = case d of GifDisposalUnspecified -> 0; GifDisposalNone -> 1; GifDisposalBackground -> 2; GifDisposalPrevious -> 3; GifDisposalReserved n -> n
+-- | Build the frame a spec describes.
+build: Spec -> GifFrame
+build s = case s of
+  Spec left top w h pix pal delay d -> case raster Indexed w h (b pix) (b pal) of
+    Some r -> gif-frame r left top delay (disposal d)
+    None -> gif-frame (raster-new Indexed 0 0) left top delay (disposal d)
+-- | Build the animation a description gives.
+animation: Want -> Gif
+animation w = case w of Want width height loop bg global frames -> gif width height (map build frames) (loop-of loop) bg (b global)
+-- | An encoding row.
+encodes: Want -> String -> Bool
+encodes w expected = case gif-encode-all (animation w) of Ok out -> hex-encode out == expected; Err e -> False
+-- | Loops agree.
+same-loop: GifLoop -> Int -> Bool
+same-loop l n = case l of GifPlayOnce -> n < 0; GifLoopForever -> n == 0; GifLoopTimes k -> n > 0 && k == int-to-nat n
+-- | A decoded frame equals its spec.
+frame-is: GifFrame -> Spec -> Bool
+frame-is f s = case s of
+  Spec left top w h pix pal delay d ->
+    gif-frame-left f == left && gif-frame-top f == top && raster-width (gif-frame-raster f) == w && raster-height (gif-frame-raster f) == h
+      && hex-encode (raster-pixels (gif-frame-raster f)) == pix && hex-encode (raster-palette (gif-frame-raster f)) == pal
+      && gif-frame-delay f == delay && number (gif-frame-disposal f) == d
+-- | Frames agree in order.
+frames-are: List GifFrame -> List Spec -> Bool
+frames-are got want = case got of
+  Nil -> (case want of Nil -> True; Cons s rest -> False)
+  Cons f more -> case want of Nil -> False; Cons s rest -> frame-is f s && frames-are more rest
+-- | A decoding row.
+decodes: String -> Want -> Bool
+decodes input w = case w of
+  Want width height loop bg global frames -> case gif-decode-all (b input) of
+    Err e -> False
+    Ok g -> gif-width g == width && gif-height g == height && same-loop (gif-loop g) loop && gif-background-index g == bg
+      && hex-encode (gif-palette g) == global && frames-are (gif-frames g) frames
+      && (case gif-config (b input) of Ok (cw, ch, cp) -> cw == width && ch == height && hex-encode cp == global; Err e -> False)
+-- | The fixture's kind for an error.
+kind: GifError -> String
+kind e = case e of
+  GifBadHeader -> "header"
+  GifTruncated -> "truncated"
+  GifUnknownBlock n -> "block"
+  GifUnknownExtension n -> "extension"
+  GifBadGraphicControl -> "graphic-control"
+  GifFrameOutOfBounds -> "bounds"
+  GifNoColorTable -> "no-color-table"
+  GifBadLiteralWidth n -> "literal-width"
+  GifNotEnoughData -> "not-enough"
+  GifTooMuchData -> "too-much"
+  GifBadPixel -> "bad-pixel"
+  GifBadImageData cause -> "image-data"
+  GifMissingImage -> "missing-image"
+  other -> "encoder"
+-- | A rejection row.
+rejects: String -> String -> Bool
+rejects input expected = case gif-decode-all (b input) of Ok g -> False; Err e -> kind e == expected
+-- | Single-image encoding and decoding, and encoder refusals.
+single: Unit -> Bool
+single unit = case raster Indexed 3 2 (bytes-from-u8s [0, 1, 1, 0, 2, 2]) (bytes-from-u8s [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0]) of
+  None -> False
+  Some r -> (case gif-encode r of
       Err e -> False
-      Ok g -> gif-width g == width && gif-height g == height && same-loop (gif-loop g) loop && gif-background-index g == bg
-        && hex-encode (gif-palette g) == global && frames-are (gif-frames g) frames
-        && (case gif-config (b input) of Ok (cw, ch, cp) -> cw == width && ch == height && hex-encode cp == global; Err e -> False)
-  -- | The fixture's kind for an error.
-  kind :: GifError -> String
-  kind e = case e of
-    GifBadHeader -> "header"
-    GifTruncated -> "truncated"
-    GifUnknownBlock n -> "block"
-    GifUnknownExtension n -> "extension"
-    GifBadGraphicControl -> "graphic-control"
-    GifFrameOutOfBounds -> "bounds"
-    GifNoColorTable -> "no-color-table"
-    GifBadLiteralWidth n -> "literal-width"
-    GifNotEnoughData -> "not-enough"
-    GifTooMuchData -> "too-much"
-    GifBadPixel -> "bad-pixel"
-    GifBadImageData cause -> "image-data"
-    GifMissingImage -> "missing-image"
-    other -> "encoder"
-  -- | A rejection row.
-  rejects :: String -> String -> Bool
-  rejects input expected = case gif-decode-all (b input) of Ok g -> False; Err e -> kind e == expected
-  -- | Single-image encoding and decoding, and encoder refusals.
-  single :: Unit -> Bool
-  single unit = case raster Indexed 3 2 (bytes-from-u8s [0, 1, 1, 0, 2, 2]) (bytes-from-u8s [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 0]) of
-    None -> False
-    Some r -> (case gif-encode r of
-        Err e -> False
-        Ok out -> (case gif-decode out of Ok back -> hex-encode (raster-pixels back) == "000101000202" && hex-encode (raster-palette back) == "ff0000ff00ff00ff00000000000000ff"; Err e -> False))
-      && (case gif-encode (raster-new Rgb8 2 2) of Err GifNotIndexed -> True; other -> False)
-      && (case gif-encode-all (gif 2 2 Nil GifPlayOnce 0 (bytes-new 0)) of Err GifNoFrames -> True; other -> False)
-      && (case gif-encode-all (gif 2 1 (Cons (gif-frame r 0 0 0 GifDisposalNone) Nil) GifPlayOnce 0 (bytes-new 0)) of Err GifTooLarge -> True; other -> False)
-      && gif-error-message GifTooMuchData == "gif: too much image data"
-  -- | Index of the first failing row, or 200 when all pass.
-  first :: List Bool -> Int -> Int
-  first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
+      Ok out -> (case gif-decode out of Ok back -> hex-encode (raster-pixels back) == "000101000202" && hex-encode (raster-palette back) == "ff0000ff00ff00ff00000000000000ff"; Err e -> False))
+    && (case gif-encode (raster-new Rgb8 2 2) of Err GifNotIndexed -> True; other -> False)
+    && (case gif-encode-all (gif 2 2 Nil GifPlayOnce 0 (bytes-new 0)) of Err GifNoFrames -> True; other -> False)
+    && (case gif-encode-all (gif 2 1 (Cons (gif-frame r 0 0 0 GifDisposalNone) Nil) GifPlayOnce 0 (bytes-new 0)) of Err GifTooLarge -> True; other -> False)
+    && gif-error-message GifTooMuchData == "gif: too much image data"
+-- | Index of the first failing row, or 200 when all pass.
+first: List Bool -> Int -> Int
+first values i = case values of Nil -> 200; Cons x rest -> if x then first rest (i + 1) else i
 "#;

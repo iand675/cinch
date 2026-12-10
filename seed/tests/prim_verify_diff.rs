@@ -315,15 +315,14 @@ fn differential_llvm_sem_matches_clang_across_150_randomized_fragments() {
 #[test]
 fn translation_validation_proves_simplify_and_codegen_with_lrat_and_catches_tamper() {
     let src = r#"
-module Main where
-  mix :: U32 -> U32 -> U32
-  mix a b =
-    let s = wrapping-add-u32 a b in
-    let x = bit-xor-u32 s a in
-    if eq-u32 x 0 then wrapping-sub-u32 a b else x
+mix: U32 -> U32 -> U32
+mix a b =
+  let s = wrapping-add-u32 a b in
+  let x = bit-xor-u32 s a in
+  if eq-u32 x 0 then wrapping-sub-u32 a b else x
 
-  main :: Int
-  main = if mix 10 20 == 20 then 0 else 1
+main: Int
+main = if mix 10 20 == 20 then 0 else 1
 "#;
     let program = check_sources(src, "<tv>").expect("check");
     let prim_bodies = collect_program_prim_bodies(&program);
@@ -371,35 +370,33 @@ module Main where
 #[test]
 fn verified_rewrite_rules_prove_valid_identities_and_reject_bogus_rewrites() {
     let good = r#"
-module Main where
-  rewrite xor-cancel forall (x :: U32) (y :: U32). where
-    match (bit-xor-u32 (bit-xor-u32 x y) y)
-    replace x
-    justify verify
+rewrite xor-cancel forall (x: U32) (y: U32). where
+  match (bit-xor-u32 (bit-xor-u32 x y) y)
+  replace x
+  justify verify
 
-  rewrite double-shift forall (x :: U32). where
-    match (wrapping-add-u32 x x)
-    replace (wrapping-shl-u32 x 1)
-    justify verify
+rewrite double-shift forall (x: U32). where
+  match (wrapping-add-u32 x x)
+  replace (wrapping-shl-u32 x 1)
+  justify verify
 
-  main :: Int
-  main =
-    let a = bit-xor-u32 (bit-xor-u32 123 456) 456 in
-    let b = wrapping-add-u32 21 21 in
-    if a == 123 && b == 42 then 0 else 1
+main: Int
+main =
+  let a = bit-xor-u32 (bit-xor-u32 123 456) 456 in
+  let b = wrapping-add-u32 21 21 in
+  if a == 123 && b == 42 then 0 else 1
 "#;
     let code = common::source_frontend::run_source(good).expect("verified rewrites should compile & run");
     assert_eq!(code, 0);
 
     let bad = r#"
-module Main where
-  rewrite bogus-rule forall (x :: U32). where
-    match (wrapping-add-u32 x x)
-    replace (wrapping-add-u32 x 1)
-    justify verify
+rewrite bogus-rule forall (x: U32). where
+  match (wrapping-add-u32 x x)
+  replace (wrapping-add-u32 x 1)
+  justify verify
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_sources(bad, "<bad-rewrite>").expect_err("bogus rewrite must be rejected");
     let msg = err.to_string();
@@ -429,32 +426,31 @@ fn memory_and_atomic_boundary_contracts_audit_prelude_cleanly_and_catch_violatio
 
     // Negative tests: invalid atomic orderings, alignment, pure effect leak, missing syscall clobbers!
     let bad_contracts = r#"
-module Bad where
-  prim bad-load-rel :: I64 ->{STM} I64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %v = load atomic i64, ptr %p release, align 4
-      ret i64 %v
-    }
-  prim bad-cas :: I64 -> I64 -> I64 ->{STM} I64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %r = cmpxchg ptr %p, i64 %1, i64 %2 monotonic seq_cst
-      %ok = extractvalue { i64, i1 } %r, 1
-      %z = zext i1 %ok to i64
-      ret i64 %z
-    }
-  prim bad-pure-store :: I64 -> I64 -> I64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      store atomic i64 %1, ptr %p acquire, align 8
-      ret i64 %1
-    }
-  prim bad-syscall :: I64 -> I64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect inteldialect "mov rax, 39\0A syscall\0A mov $0, rax", "={rax},~{memory}"()
-      ret i64 %r
-    }
+prim bad-load-rel: I64 -> [STM] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load atomic i64, ptr %p release, align 4
+    ret i64 %v
+  }
+prim bad-cas: I64 -> I64 -> I64 -> [STM] I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %r = cmpxchg ptr %p, i64 %1, i64 %2 monotonic seq_cst
+    %ok = extractvalue { i64, i1 } %r, 1
+    %z = zext i1 %ok to i64
+    ret i64 %z
+  }
+prim bad-pure-store: I64 -> I64 -> I64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    store atomic i64 %1, ptr %p acquire, align 8
+    ret i64 %1
+  }
+prim bad-syscall: I64 -> I64
+  unsafe llvm {
+    %r = call i64 asm sideeffect inteldialect "mov rax, 39\0A syscall\0A mov $0, rax", "={rax},~{memory}"()
+    ret i64 %r
+  }
 "#;
     let rep = audit_source_contracts(bad_contracts).expect("parse bad contracts");
     let rules: Vec<&str> = rep.violations.iter().map(|v| v.rule.as_str()).collect();
@@ -473,14 +469,13 @@ fn target_arch_pointer_and_word_size_end_to_end() {
 
     // 1. Atomic `ptr` load alignment obeys target pointer width (4 bytes on 32-bit, 8 bytes on 64-bit).
     let ptr_atomic_src = r#"
-module PtrAtomic where
-  prim load-ptr :: Usize ->{STM} Usize where
-    unsafe llvm {
-      %p = inttoptr i32 %0 to ptr
-      %v = load atomic ptr, ptr %p acquire, align 4
-      %r = ptrtoint ptr %v to i32
-      ret i32 %r
-    }
+prim load-ptr: Usize -> [STM] Usize
+  unsafe llvm {
+    %p = inttoptr i32 %0 to ptr
+    %v = load atomic ptr, ptr %p acquire, align 4
+    %r = ptrtoint ptr %v to i32
+    ret i32 %r
+  }
 "#;
     let rep32 = audit_source_contracts_for_word_bits(ptr_atomic_src, 32).expect("audit 32-bit");
     assert!(
@@ -498,31 +493,31 @@ module PtrAtomic where
     // 2. FFI C ABI, `repr(C)` layout, `prim` verification, verified `rewrite`, and Core->LLVM TV
     //    all use 32-bit / 4-byte pointers on `wasm32` and 64-bit / 8-byte pointers on 64-bit native.
     let wasm32_src = r#"
-module Main where
-  #[repr(C)]
-  record PtrPair where
-    tag :: U8
-    len :: Usize
-    buf :: RawPtr U8
+#[repr(C)]
+data PtrPair = {
+  tag: U8,
+  len: Usize,
+  buf: RawPtr U8,
 
-  foreign import ccall "c_touch" c-touch :: forall r . RawPtr U8 -> Usize -> Isize ->{IO r} Usize
+}
+foreign import ccall "c_touch" c-touch: forall r . RawPtr U8 -> Usize -> Isize -> [IO r] Usize
 
-  prim add-usize-word :: Usize -> Usize -> Usize where
-    llvm {
-      %r = add i32 %0, %1
-      ret i32 %r
-    } justify verify
+prim add-usize-word: Usize -> Usize -> Usize
+  llvm {
+    %r = add i32 %0, %1
+    ret i32 %r
+  } justify verify
 
-  rewrite usize-xor-cancel forall (x :: Usize) (y :: Usize). where
-    match (bit-xor-usize (bit-xor-usize x y) y)
-    replace x
-    justify verify
+rewrite usize-xor-cancel forall (x: Usize) (y: Usize). where
+  match (bit-xor-usize (bit-xor-usize x y) y)
+  replace x
+  justify verify
 
-  dbl-usize :: Usize -> Usize
-  dbl-usize x = add-usize-word x x
+dbl-usize: Usize -> Usize
+dbl-usize x = add-usize-word x x
 
-  main :: Int
-  main = if dbl-usize 21 == 42 then 0 else 1
+main: Int
+main = if dbl-usize 21 == 42 then 0 else 1
 "#;
     let wasm_profile = TargetProfile::wasm32(ArtifactProfile::CoreWasm);
     let prog32 = check_sources_profile(wasm32_src, "<wasm32-ptrs>", &wasm_profile)
@@ -600,35 +595,37 @@ fn wasm32_clang_backend_and_repr_c_layout_parity() {
     use cinch::driver::check_sources_profile;
 
     let src = r#"
-module Main where
-  #[repr(C)]
-  record Mixed where
-    tag :: U8
-    ptr-idx :: Usize
-    count :: U32
-    delta :: Isize
+#[repr(C)]
+data Mixed = {
+  tag: U8,
+  ptr-idx: Usize,
+  count: U32,
+  delta: Isize,
 
-  #[repr(packed)]
-  record Tight where
-    a :: U8
-    b :: Usize
+}
+#[repr(packed)]
+data Tight = {
+  a: U8,
+  b: Usize,
 
-  #[repr(C, align(16))]
-  record Aligned where
-    x :: U32
+}
+#[repr(C, align(16))]
+data Aligned = {
+  x: U32,
 
-  prim add-usize-word :: Usize -> Usize -> Usize where
-    llvm {
-      %r = add i32 %0, %1
-      ret i32 %r
-    } when word-size 32 justify verify
-    llvm {
-      %r = add i64 %0, %1
-      ret i64 %r
-    } justify verify
+}
+prim add-usize-word: Usize -> Usize -> Usize
+  llvm {
+    %r = add i32 %0, %1
+    ret i32 %r
+  } when word-size 32 justify verify
+  llvm {
+    %r = add i64 %0, %1
+    ret i64 %r
+  } justify verify
 
-  main :: Int
-  main = if add-usize-word 20 22 == 42 then 0 else 1
+main: Int
+main = if add-usize-word 20 22 == 42 then 0 else 1
 "#;
 
     let wasm_profile = TargetProfile::wasm32(ArtifactProfile::CoreWasm);
@@ -735,25 +732,24 @@ module Main where
 fn prelude_verified_rewrites_and_verify_codegen_cli() {
     // 1. Prelude verified algebraic rewrites in Data.Machine & Data.Wide fire & execute cleanly.
     let src = r#"
-module Main where
-  import Data.Wide
+import data/wide
 
-  dbl32 :: U32 -> U32
-  dbl32 x = wrapping-add-u32 x x
+dbl32: U32 -> U32
+dbl32 x = wrapping-add-u32 x x
 
-  cancel64 :: U64 -> U64 -> U64
-  cancel64 x y = bit-xor-u64 (bit-xor-u64 x y) y
+cancel64: U64 -> U64 -> U64
+cancel64 x y = bit-xor-u64 (bit-xor-u64 x y) y
 
-  id128 :: U128 -> U128
-  id128 x = bit-not-u128 (bit-not-u128 (wrapping-add-u128 x 0))
+id128: U128 -> U128
+id128 x = bit-not-u128 (bit-not-u128 (wrapping-add-u128 x 0))
 
-  main :: Int
-  main =
-    let a = dbl32 21 in
-    let b = cancel64 100 777 in
-    let c = id128 99 in
-    let z = bit-and-u128 c 0 in
-    if a == 42 && b == 100 && c == 99 && z == 0 then 0 else 1
+main: Int
+main =
+  let a = dbl32 21 in
+  let b = cancel64 100 777 in
+  let c = id128 99 in
+  let z = bit-and-u128 c 0 in
+  if a == 42 && b == 100 && c == 99 && z == 0 then 0 else 1
 "#;
     let code = common::source_frontend::run_source(src)
         .expect("prelude verified rewrites program should compile & run");
@@ -777,49 +773,48 @@ fn float_refinements_not_nan_finite_in_range_and_verified_ieee754_prims() {
     // 1. Runtime `decide (NotNaN x)` / `decide (Finite x)` + static `Finite x => NotNaN x` implication
     //    + LRAT-verified IEEE-754 float prims preserving `NotNaN`, `Finite`, and `InRange`!
     let src = r#"
-module Main where
-  -- `abs` preserves `NotNaN`, `Finite`, and maps `InRange (-10) 10` into `InRange 0 10` —
-  -- all proved by our built-in kernel-checked LRAT bit-blaster over IEEE-754 bits!
-  prim abs-finite-f64 :: (x :: refined (Finite x) F64) -> refined (Finite r) F64 where
-    llvm {
-      %r = call double @llvm.fabs.f64(double %0)
-      ret double %r
-    } justify verify
+-- `abs` preserves `NotNaN`, `Finite`, and maps `InRange (-10) 10` into `InRange 0 10` —
+-- all proved by our built-in kernel-checked LRAT bit-blaster over IEEE-754 bits!
+prim abs-finite-f64: (x: { x: F64 | Finite x }) -> { r: F64 | Finite r }
+  llvm {
+    %r = call double @llvm.fabs.f64(double %0)
+    ret double %r
+  } justify verify
 
-  prim neg-not-nan-f32 :: (x :: refined (NotNaN x) F32) -> refined (NotNaN r) F32 where
-    llvm {
-      %r = fneg float %0
-      ret float %r
-    } justify verify
+prim neg-not-nan-f32: (x: { x: F32 | NotNaN x }) -> { r: F32 | NotNaN r }
+  llvm {
+    %r = fneg float %0
+    ret float %r
+  } justify verify
 
-  prim abs-range-f64 :: (x :: refined (InRange (-10) 10 x) F64) -> refined (InRange 0 10 r) F64 where
-    llvm {
-      %r = call double @llvm.fabs.f64(double %0)
-      ret double %r
-    } justify verify
+prim abs-range-f64: (x: { x: F64 | InRange (-10) 10 x }) -> { r: F64 | InRange 0 10 r }
+  llvm {
+    %r = call double @llvm.fabs.f64(double %0)
+    ret double %r
+  } justify verify
 
-  use-not-nan :: using (NotNaN x) => (x :: F64) -> F64
-  use-not-nan x = neg-f64 x
+use-not-nan: (NotNaN x) => (x: F64) -> F64
+use-not-nan x = neg-f64 x
 
-  -- `Finite x` statically implies `NotNaN x` without an extra runtime check!
-  finite-to-not-nan :: using (Finite x) => (x :: F64) -> F64
-  finite-to-not-nan x = use-not-nan x
+-- `Finite x` statically implies `NotNaN x` without an extra runtime check!
+finite-to-not-nan: (Finite x) => (x: F64) -> F64
+finite-to-not-nan x = use-not-nan x
 
-  main :: Int
-  main =
-    let nan64 = f64-from-bits 9221120237041090560 in
-    let inf64 = f64-from-bits 9218868437227405312 in
-    let ok64 = i32-to-f64 42 in
-    let r1 = case decide (NotNaN nan64) of Yes _ -> 1; No _ -> 0 in
-    let r2 = case decide (Finite inf64) of Yes _ -> 1; No _ -> 0 in
-    let r3 = case decide (NotNaN inf64) of Yes _ -> 0; No _ -> 1 in
-    let r4 = (case decide (Finite ok64) of
-      Yes _ ->
-        let _ = finite-to-not-nan ok64 in
-        let _ = abs-finite-f64 ok64 in
-        0
-      No _ -> 1) in
-    if r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 then 0 else 1
+main: Int
+main =
+  let nan64 = f64-from-bits 9221120237041090560 in
+  let inf64 = f64-from-bits 9218868437227405312 in
+  let ok64 = i32-to-f64 42 in
+  let r1 = case decide (NotNaN nan64) of Yes _ -> 1; No _ -> 0 in
+  let r2 = case decide (Finite inf64) of Yes _ -> 1; No _ -> 0 in
+  let r3 = case decide (NotNaN inf64) of Yes _ -> 0; No _ -> 1 in
+  let r4 = (case decide (Finite ok64) of
+    Yes _ ->
+      let _ = finite-to-not-nan ok64 in
+      let _ = abs-finite-f64 ok64 in
+      0
+    No _ -> 1) in
+  if r1 == 0 && r2 == 0 && r3 == 0 && r4 == 0 then 0 else 1
 "#;
     let code = common::source_frontend::run_source(src)
         .expect("float refinements and verified IEEE-754 prims should compile & run");
@@ -827,16 +822,15 @@ module Main where
 
     // 2. Bogus IEEE-754 float refinement postcondition MUST be disproved with a counterexample!
     let bad_fp_post = r#"
-module Main where
-  -- `fneg` does NOT turn NaN into NotNaN!
-  prim bogus-neg-not-nan :: F32 -> refined (NotNaN r) F32 where
-    llvm {
-      %r = fneg float %0
-      ret float %r
-    } justify verify
+-- `fneg` does NOT turn NaN into NotNaN!
+prim bogus-neg-not-nan: F32 -> { r: F32 | NotNaN r }
+  llvm {
+    %r = fneg float %0
+    ret float %r
+  } justify verify
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#;
     let err = check_sources(bad_fp_post, "<bad-fp-post>")
         .expect_err("bogus float NotNaN postcondition must be disproved");
@@ -856,36 +850,35 @@ fn verify_codegen_interproc_tail_loops_aggregates_and_perceus_rc() {
     //    - self-tail-recursive loop (`sum-down`),
     //    - heap allocation + Perceus RC (`pair-sum` / `main`).
     let src = r#"
-module Main where
-  import Data.Machine
-  export helper, caller, sum-down, pair-sum, main
+import data/machine
+export helper, caller, sum-down, pair-sum, main
 
-  #[inline(never)]
-  helper :: U64 -> U64
-  helper x = wrapping-add-u64 x x
+#[inline(never)]
+helper: U64 -> U64
+helper x = wrapping-add-u64 x x
 
-  caller :: U64 -> U64
-  caller x = wrapping-add-u64 (helper x) 1
+caller: U64 -> U64
+caller x = wrapping-add-u64 (helper x) 1
 
-  sum-down :: U64 -> U64 -> U64
-  sum-down n acc =
-    if eq-u64 n 0 then acc
-    else sum-down (wrapping-sub-u64 n 1) (wrapping-add-u64 acc n)
+sum-down: U64 -> U64 -> U64
+sum-down n acc =
+  if eq-u64 n 0 then acc
+  else sum-down (wrapping-sub-u64 n 1) (wrapping-add-u64 acc n)
 
-  #[repr(C)]
-  data Pair where
-    MkPair :: U64 -> U64 -> Pair
+#[repr(C)]
+data Pair
+  | MkPair: U64 -> U64 -> Pair
 
-  #[inline(never)]
-  pair-sum :: Pair -> U64
-  pair-sum p = case p of
-    MkPair x y -> wrapping-add-u64 x y
+#[inline(never)]
+pair-sum: Pair -> U64
+pair-sum p = case p of
+  MkPair x y -> wrapping-add-u64 x y
 
-  main :: Int
-  main =
-    let p = MkPair 1 2 in
-    let s = wrapping-add-u64 (caller 3) (wrapping-add-u64 (sum-down 5 0) (pair-sum p)) in
-    if eq-u64 s 0 then 1 else 0
+main: Int
+main =
+  let p = MkPair 1 2 in
+  let s = wrapping-add-u64 (caller 3) (wrapping-add-u64 (sum-down 5 0) (pair-sum p)) in
+  if eq-u64 s 0 then 1 else 0
 "#;
     let program = check_sources(src, "<tv-ext>").expect("extended TV sample should check");
     let program = cinch::rc::insert(program, &cinch::core::TargetProfile::native()).expect("rc insert");
@@ -1384,36 +1377,35 @@ fn hardware_crypto_inline_asm_and_stronger_atomic_contracts() {
     }
 
     let bad_contracts = r#"
-module BadContracts where
-  prim bad-scope :: U64 ->{IO} U64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %v = load atomic i64, ptr %p syncscope("") seq_cst, align 8
-      ret i64 %v
-    }
-  prim bad-rmw :: U64 ->{IO} U64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %v = atomicrmw bogusop ptr %p, i64 1 seq_cst, align 4
-      ret i64 %v
-    }
-  prim bad-cas-align :: U64 ->{IO} U64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %r = cmpxchg ptr %p, i64 0, i64 1 seq_cst seq_cst, align 4
-      ret i64 0
-    }
-  prim bad-pure-volatile :: U64 -> U64 where
-    unsafe llvm {
-      %p = inttoptr i64 %0 to ptr
-      %v = load volatile i64, ptr %p, align 8
-      ret i64 %v
-    }
-  prim bad-sys-mem :: U64 ->{IO} U64 where
-    unsafe llvm {
-      %r = call i64 asm sideeffect "syscall", "={rax},{rdi},~{rcx},~{r11}"(i64 %0)
-      ret i64 %r
-    }
+prim bad-scope: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load atomic i64, ptr %p syncscope("") seq_cst, align 8
+    ret i64 %v
+  }
+prim bad-rmw: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = atomicrmw bogusop ptr %p, i64 1 seq_cst, align 4
+    ret i64 %v
+  }
+prim bad-cas-align: U64 -> [IO] U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %r = cmpxchg ptr %p, i64 0, i64 1 seq_cst seq_cst, align 4
+    ret i64 0
+  }
+prim bad-pure-volatile: U64 -> U64
+  unsafe llvm {
+    %p = inttoptr i64 %0 to ptr
+    %v = load volatile i64, ptr %p, align 8
+    ret i64 %v
+  }
+prim bad-sys-mem: U64 -> [IO] U64
+  unsafe llvm {
+    %r = call i64 asm sideeffect "syscall", "={rax},{rdi},~{rcx},~{r11}"(i64 %0)
+    ret i64 %r
+  }
 "#;
     let bad_rep = audit_source_contracts(bad_contracts).expect("bad contracts parses");
     assert!(bad_rep.violations.iter().any(|v| v.rule == "atomic-syncscope"), "got: {:?}", bad_rep.violations);
@@ -1483,7 +1475,7 @@ fn arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence() {
 
     // This part follows the selected frontend, including direct Stage 3 runs.
     let x86 = "%s = bitcast i128 %0 to <16 x i8>\n%k = bitcast i128 %1 to <16 x i8>\n%a = call <16 x i8> asm \"aesenc $2, $0\", \"=x,0,x\"(<16 x i8> %s, <16 x i8> %k)\n%r = bitcast <16 x i8> %a to i128\nret i128 %r\n";
-    let source = format!("module Main where\n  import Prim.Wide (ArmAes)\n  prim round :: U128 -> U128 -> U128 where\n    llvm {{\n{x86}    }} when arch x86_64 justify verify\n    llvm {{\n{round}    }} when arch aarch64 when Available ArmAes justify verify\n    unsafe llvm {{ ret i128 %0 }}\n  main :: Int\n  main = 0\n");
+    let source = format!("  import prim/wide (ArmAes)\n  prim round: U128 -> U128 -> U128\n    llvm {{\n{x86}    }} when arch x86_64 justify verify\n    llvm {{\n{round}    }} when arch aarch64 when Available ArmAes justify verify\n    unsafe llvm {{ ret i128 %0 }}\n  main: Int\n  main = 0\n");
     common::source_frontend::check_sources(&source, "aes-intrinsic-equivalence.cinch").expect("selected frontend verifies the AES intrinsic cutover");
     if cfg!(target_arch = "aarch64") {
         let execution = source

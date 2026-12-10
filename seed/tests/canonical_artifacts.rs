@@ -21,49 +21,48 @@ mod common;
 use cinch::interface::Iface;
 use std::path::{Path, PathBuf};
 
-const LIB: &str = "module Lib where\n\
-  \x20 export Token, Tok, describe\n\
-  \x20 data Token where\n\
-  \x20   Tok :: I64 -> Token\n\
-  \x20 describe :: Token -> I64\n\
-  \x20 describe t = case t of\n\
-  \x20   Tok n -> n\n";
+const LIB: &str = "export Token, Tok, describe\n\
+  data Token\n\
+  \x20 | Tok: I64 -> Token\n\
+  describe: Token -> I64\n\
+  describe t = case t of\n\
+  \x20 Tok n -> n\n\
+  ";
 
-const MAIN: &str = "module Main where\n\
-  \x20 import Lib\n\
-  \x20 main :: Int\n\
-  \x20 main = if Lib.describe (Lib.Tok 7) == 7 then 0 else 1\n";
+const MAIN: &str = "import Lib\n\
+  main: Int\n\
+  main = if lib/describe (lib/Tok 7) == 7 then 0 else 1\n\
+  ";
 
 /// Reads each listed artifact and exits 0 when every one is canonical,
 /// else the 1-based index of the first that is not.
-const LAW: &str = r#"module Main where
-  import Text.Json (parse-json, canonical-bytes)
-  import Text.Parse (ParseOutcome, Parsed, Failed)
-  import Data.Bytes
-  import Data.List
-  import Data.Path
-  import Data.Result
-  import Effect.Fs
+const LAW: &str = r#"import text/json (parse-json, canonical-bytes)
+import text/parse (ParseOutcome, Parsed, Failed)
+import data/bytes
+import data/list
+import data/path
+import data/result
+import effect/fs
 
-  artifacts :: List String
-  artifacts = __ARTIFACTS__
+artifacts: List String
+artifacts = __ARTIFACTS__
 
-  is-canonical :: forall r. using (io :: Io r) => String ->{IO r} Bool
-  is-canonical p = case fs-read (path-from-string p) of
-    Err e -> False
-    Ok b -> case parse-json p b of
-      Failed x -> False
-      Parsed v soft -> canonical-bytes v == b
+is-canonical: forall r. String -> [IO r] Bool
+is-canonical p = case fs-read (path-from-string p) of
+  Err e -> False
+  Ok b -> case parse-json p b of
+    Failed x -> False
+    Parsed v soft -> canonical-bytes v == b
 
-  first-mismatch :: forall r. using (io :: Io r) => List String -> Int ->{IO r} Int
-  first-mismatch ps i = case ps of
-    Nil -> 0
-    Cons p rest -> case is-canonical p of
-      True -> first-mismatch rest (i + 1)
-      False -> i
+first-mismatch: forall r. List String -> Int -> [IO r] Int
+first-mismatch ps i = case ps of
+  Nil -> 0
+  Cons p rest -> case is-canonical p of
+    True -> first-mismatch rest (i + 1)
+    False -> i
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in first-mismatch artifacts 1
+main: [IO r] Int
+main = first-mismatch artifacts 1
 "#;
 
 /// A path as a Cinch string literal.

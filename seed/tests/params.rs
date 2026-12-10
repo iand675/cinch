@@ -33,18 +33,19 @@ fn check_entry(dir: &Path, entry: &str) -> Result<(), String> {
 /// The shared vocabulary: a user-declared `signature` and two explicit
 /// dictionaries of it (non-implicit: selected by name at instantiation,
 /// never by default resolution).
-const API: &str = "module Api where\n\
-    \x20 signature Stepper where\n\
-    \x20   step :: Int -> Int\n\
-    \x20 instance StepUp :: Stepper where\n\
-    \x20   step x = x + 1\n\
-    \x20 instance StepDown :: Stepper where\n\
-    \x20   step x = x - 1\n";
+const API: &str = "signature Stepper\n\
+    \x20 step: Int -> Int\n\
+    named instance StepUp: Stepper\n\
+    \x20 step x = x + 1\n\
+    named instance StepDown: Stepper\n\
+    \x20 step x = x - 1\n\
+    ";
 
-const TALLY: &str = "module Tally (S :: Stepper) where\n\
-    \x20 import Api\n\
-    \x20 bump :: Int -> Int\n\
-    \x20 bump x = step x\n";
+const TALLY: &str = "module (S: Stepper)\n\
+    import Api\n\
+    bump: Int -> Int\n\
+    bump x = step x\n\
+    ";
 
 #[test]
 fn two_instantiations_observe_different_dictionaries() {
@@ -55,12 +56,12 @@ fn two_instantiations_observe_different_dictionaries() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Tally (StepUp) as Up\n\
-             \x20 import Tally (Api.StepDown) as Down\n\
-             \x20 main :: Int\n\
-             \x20 main = if Up.bump 1 == 2 && Down.bump 1 == 0 then 0 else 1\n",
+            "import Api\n\
+             import Tally (StepUp) as Up\n\
+             import Tally (api/StepDown) as Down\n\
+             main: Int\n\
+             main = if Up/bump 1 == 2 && Down/bump 1 == 0 then 0 else 1\n\
+             ",
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("two instantiations run");
@@ -76,35 +77,36 @@ fn signature_passed_as_a_parameter_sequences_through_it() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "module Lib where\n\
-             \x20 data ConfigError where\n\
-             \x20   Bad :: ConfigError\n\
-             \x20 fetch :: Int -> Result ConfigError Int\n\
-             \x20 fetch n = if n > 0 then Ok n else Err Bad\n\
-             \x20 parse :: Int -> Result ConfigError Int\n\
-             \x20 parse n = Ok (n + 1)\n\
-             \x20 fromOk :: Result ConfigError Int -> Int\n\
-             \x20 fromOk r = case r of\n\
-             \x20   Ok v -> v + 100\n\
-             \x20   Err _ -> 0\n",
+            "data ConfigError\n\
+             \x20 | Bad: ConfigError\n\
+             fetch: Int -> Result ConfigError Int\n\
+             fetch n = if n > 0 then Ok n else Err Bad\n\
+             parse: Int -> Result ConfigError Int\n\
+             parse n = Ok (n + 1)\n\
+             fromOk: Result ConfigError Int -> Int\n\
+             fromOk r = case r of\n\
+             \x20 Ok v -> v + 100\n\
+             \x20 Err _ -> 0\n\
+             ",
         ),
         (
             "ImportConfig.cinch",
-            "module ImportConfig (Seq :: ResultSequencing ConfigError) where\n\
-             \x20 import Lib\n\
-             \x20 load :: Int -> Result ConfigError Int\n\
-             \x20 load n = do\n\
-             \x20   v <- fetch n\n\
-             \x20   w <- parse v\n\
-             \x20   pure w\n",
+            "module (Seq: ResultSequencing ConfigError)\n\
+             import Lib\n\
+             load: Int -> Result ConfigError Int\n\
+             load n = do\n\
+             \x20 v <- fetch n\n\
+             \x20 w <- parse v\n\
+             \x20 pure w\n\
+             ",
         ),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Lib\n\
-             \x20 import ImportConfig (SeqResult) as IC\n\
-             \x20 main :: Int\n\
-             \x20 main = if fromOk (IC.load 2) == 103 && fromOk (IC.load 0) == 0 then 0 else 1\n",
+            "import Lib\n\
+             import ImportConfig (SeqResult) as IC\n\
+             main: Int\n\
+             main = if fromOk (IC/load 2) == 103 && fromOk (IC/load 0) == 0 then 0 else 1\n\
+             ",
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("sequencing parameter run");
@@ -118,24 +120,25 @@ fn value_parameter_is_an_ordinary_binding() {
     let dir = write_project(&[
         (
             "Lib.cinch",
-            "module Lib where\n\
-             \x20 base :: Int\n\
-             \x20 base = 41\n",
+            "base: Int\n\
+             base = 41\n\
+             ",
         ),
         (
             "AddK.cinch",
-            "module AddK (k :: Int) where\n\
-             \x20 bump :: Int -> Int\n\
-             \x20 bump x = x + k\n",
+            "module (k: Int)\n\
+             bump: Int -> Int\n\
+             bump x = x + k\n\
+             ",
         ),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Lib\n\
-             \x20 import AddK (base) as ByName\n\
-             \x20 import AddK (1) as ByLit\n\
-             \x20 main :: Int\n\
-             \x20 main = if ByName.bump 1 == 42 && ByLit.bump 1 == 2 then 0 else 1\n",
+            "import Lib\n\
+             import AddK (base) as ByName\n\
+             import AddK (1) as ByLit\n\
+             main: Int\n\
+             main = if ByName/bump 1 == 42 && ByLit/bump 1 == 2 then 0 else 1\n\
+             ",
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("value parameter run");
@@ -150,10 +153,10 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Tally (SeqDirect) as X\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Tally (SeqDirect) as X\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("wrong signature");
@@ -165,10 +168,10 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Tally (42) as X\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Tally (42) as X\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("literal dictionary");
@@ -179,17 +182,18 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Api.cinch", API),
         (
             "AddK.cinch",
-            "module AddK (k :: Int) where\n\
-             \x20 bump :: Int -> Int\n\
-             \x20 bump x = x + k\n",
+            "module (k: Int)\n\
+             bump: Int -> Int\n\
+             bump x = x + k\n\
+             ",
         ),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import AddK (StepUp) as X\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Api\n\
+             import AddK (StepUp) as X\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("dictionary value");
@@ -201,10 +205,10 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Tally (StepUp, StepDown) as X\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Tally (StepUp, StepDown) as X\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("arity");
@@ -216,10 +220,10 @@ fn wrong_typed_instantiation_is_rejected() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Tally (NoSuchInstance) as X\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Tally (NoSuchInstance) as X\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("unknown instance");
@@ -236,12 +240,12 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Tally (StepUp) as Up\n\
-             \x20 import Tally (StepDown) as Down\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Api\n\
+             import Tally (StepUp) as Up\n\
+             import Tally (StepDown) as Down\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     check_entry(&with_units, "Main.cinch").expect("check with units");
@@ -270,11 +274,11 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Tally\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Api\n\
+             import Tally\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     check_entry(&without_units, "Main.cinch").expect("check without units");
@@ -295,11 +299,11 @@ fn parameter_identity_is_recorded_and_instantiation_is_representation() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Tally (StepUp) as Up\n\
-             \x20 main :: Int\n\
-             \x20 main = 0\n",
+            "import Api\n\
+             import Tally (StepUp) as Up\n\
+             main: Int\n\
+             main = 0\n\
+             ",
         ),
     ]);
     check_entry(&one_unit, "Main.cinch").expect("check one unit");
@@ -324,11 +328,11 @@ fn direct_use_of_a_parameterized_module_is_rejected() {
         ("Tally.cinch", TALLY),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Tally\n\
-             \x20 main :: Int\n\
-             \x20 main = Tally.bump 1\n",
+            "import Api\n\
+             import Tally\n\
+             main: Int\n\
+             main = tally/bump 1\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("direct use");
@@ -341,13 +345,13 @@ fn instances_from_two_instantiations_do_not_merge() {
     // copy per instantiation; two copies of one class are ambiguous at
     // default resolution and the program is rejected (coherence intact,
     // nothing silently merges them).
-    let api = "module Api where\n\
-        \x20 signature Tag where\n\
-        \x20   tag :: Int -> Int\n\
-        \x20 instance TagA :: Tag where\n\
-        \x20   tag x = 1\n\
-        \x20 instance TagB :: Tag where\n\
-        \x20   tag x = 2\n";
+    let api = "signature Tag\n\
+        \x20 tag: Int -> Int\n\
+        named instance TagA: Tag\n\
+        \x20 tag x = 1\n\
+        named instance TagB: Tag\n\
+        \x20 tag x = 2\n\
+        ";
     let pub_mod = "module Pub (S :: Tag) where\n\
         \x20 import Api\n\
         \x20 implicit instance LocalTag :: Tag where\n\
@@ -357,12 +361,12 @@ fn instances_from_two_instantiations_do_not_merge() {
         ("Pub.cinch", pub_mod),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Pub (TagA) as A\n\
-             \x20 import Pub (TagB) as B\n\
-             \x20 main :: Int\n\
-             \x20 main = if tag 0 == 3 then 0 else 1\n",
+            "import Api\n\
+             import Pub (TagA) as A\n\
+             import Pub (TagB) as B\n\
+             main: Int\n\
+             main = if tag 0 == 3 then 0 else 1\n\
+             ",
         ),
     ]);
     let err = check_entry(&dir, "Main.cinch").expect_err("two published instances");
@@ -375,11 +379,11 @@ fn instances_from_two_instantiations_do_not_merge() {
         ("Pub.cinch", pub_mod),
         (
             "Main.cinch",
-            "module Main where\n\
-             \x20 import Api\n\
-             \x20 import Pub (TagA) as A\n\
-             \x20 main :: Int\n\
-             \x20 main = if tag 0 == 3 then 0 else 1\n",
+            "import Api\n\
+             import Pub (TagA) as A\n\
+             main: Int\n\
+             main = if tag 0 == 3 then 0 else 1\n\
+             ",
         ),
     ]);
     let code = run_entry(&dir, "Main.cinch").expect("one published instance");

@@ -57,17 +57,16 @@ fn derive_then_mutate_then_use_rejects_naming_both_sites() {
     expect_err(
         "derive-mutate-use",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = refSet m 9 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["stale evidence", "invalidated by the write"],
     );
@@ -79,15 +78,14 @@ fn derive_use_before_mutate_checks() {
     expect_checks(
         "derive-use-before-mutate",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound -> Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound -> Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -100,19 +98,18 @@ fn re_derive_after_mutate_checks() {
     expect_checks(
         "re-derive-after-mutate",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes _ ->
-        let u = refSet m 3 in
-        case decide (copyOut m < 5) of
-          Yes bound2 -> Some (Fin (copyOut m) bound2)
-          No _ -> None
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes _ ->
+      let u = refSet m 3 in
+      case decide (copyOut m < 5) of
+        Yes bound2 -> Some (Fin (copyOut m) bound2)
+        No _ -> None
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -127,23 +124,22 @@ fn ref_evidence_survives_its_region() {
     expect_checks(
         "ref-survives",
         r#"
-module Main where
-  prog :: forall region. Ref region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound -> Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Ref region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound -> Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  useTwice :: forall region. Ref region Nat -> Option (Fin 5)
-  useTwice m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let one = Fin (copyOut m) bound in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+useTwice: forall region. Ref region Nat -> Option (Fin 5)
+useTwice m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let one = Fin (copyOut m) bound in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -158,20 +154,19 @@ fn call_with_mut_argument_invalidates() {
     expect_err(
         "mut-arg-call",
         r#"
-module Main where
-  writer :: forall region. Mut region Nat -> Nat
-  writer m = copyOut m
+writer: forall region. Mut region Nat -> Nat
+writer m = copyOut m
 
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = writer m in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = writer m in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["stale evidence", "invalidated by the write"],
     );
@@ -185,20 +180,19 @@ fn call_with_write_effect_invalidates() {
     expect_err(
         "effect-row-write",
         r#"
-module Main where
-  writer :: forall region. using (io :: Io region) => Nat ->{IO region} Nat
-  writer n = n
+writer: forall region. (io: Io region) => Nat -> [IO region] Nat
+writer n = n
 
-  prog :: forall region. using (io :: Io region) => Mut region Nat ->{IO region} Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = writer 7 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. (io: Io region) => Mut region Nat -> [IO region] Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = writer 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["stale evidence", "invalidated by the write"],
     );
@@ -211,20 +205,19 @@ fn call_with_no_write_does_not_invalidate() {
     expect_checks(
         "pure-call-no-invalidate",
         r#"
-module Main where
-  pureFn :: Nat -> Nat
-  pureFn n = n
+pureFn: Nat -> Nat
+pureFn n = n
 
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = pureFn 7 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = pureFn 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -238,17 +231,16 @@ fn immutable_evidence_never_invalidates() {
     expect_checks(
         "immutable-survives",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Nat -> Option (Fin 5)
-  prog m x =
-    case decide (x < 5) of
-      Yes bound ->
-        let u = refSet m 9 in
-        Some (Fin x bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Nat -> Option (Fin 5)
+prog m x =
+  case decide (x < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      Some (Fin x bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
     );
 }
@@ -262,15 +254,14 @@ fn rawptr_targets_carry_no_evidence() {
     expect_err(
         "rawptr-no-evidence",
         r#"
-module Main where
-  prog :: forall region. RawPtr U8 -> Option (Fin 5)
-  prog p =
-    case decide (copyOut p < 5) of
-      Yes bound -> Some (Fin (copyOut p) bound)
-      No _ -> None
+prog: forall region. RawPtr U8 -> Option (Fin 5)
+prog p =
+  case decide (copyOut p < 5) of
+    Yes bound -> Some (Fin (copyOut p) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["RawPtr"],
     );
@@ -285,18 +276,17 @@ fn rawptr_writes_invalidate_mutable_evidence() {
     expect_err(
         "rawptr-write-invalidate",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Option (Fin 5)
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let b = bytes-new 4 in
-        let u = bytes-set b 0 7 in
-        Some (Fin (copyOut m) bound)
-      No _ -> None
+prog: forall region. Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let b = bytes-new 4 in
+      let u = bytes-set b 0 7 in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["stale evidence", "invalidated by the write"],
     );
@@ -313,20 +303,19 @@ fn erased_proofs_are_not_resurrected_after_invalidation() {
     expect_err(
         "erased-not-resurrected",
         r#"
-module Main where
-  consume :: (n :: Nat) -> (i :: Nat) -> (bound :: i < n) -> Nat
-  consume n i bound = 0
+consume: (n: Nat) -> (i: Nat) -> (bound: i < n) -> Nat
+consume n i bound = 0
 
-  prog :: forall region. Mut region Nat -> Nat
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes bound ->
-        let u = refSet m 9 in
-        consume 5 (copyOut m) bound
-      No _ -> 0
+prog: forall region. Mut region Nat -> Nat
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = refSet m 9 in
+      consume 5 (copyOut m) bound
+    No _ -> 0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 "#,
         &["stale evidence", "invalidated by the write"],
     );
@@ -342,19 +331,18 @@ fn mutation_is_observable_through_the_borrow() {
     expect_run(
         "mutation-observable",
         r#"
-module Main where
-  prog :: forall region. Mut region Nat -> Int
-  prog m =
-    case decide (copyOut m < 5) of
-      Yes _ ->
-        let u = refSet m 9 in
-        case decide (copyOut m < 5) of
-          Yes _ -> 1
-          No _ -> 0
-      No _ -> 0
+prog: forall region. Mut region Nat -> Int
+prog m =
+  case decide (copyOut m < 5) of
+    Yes _ ->
+      let u = refSet m 9 in
+      case decide (copyOut m < 5) of
+        Yes _ -> 1
+        No _ -> 0
+    No _ -> 0
 
-  main :: Int
-  main = prog (mutBorrow 3)
+main: Int
+main = prog (mutBorrow 3)
 "#,
         0,
     );
@@ -365,24 +353,23 @@ fn mutation_is_observable_after_passing_the_borrow_to_a_callee() {
     expect_run(
         "mutation-through-call",
         r#"
-module Main where
-  overwrite :: forall region. Mut region Nat -> Unit
-  overwrite m = refSet m 18446744073709551617
+overwrite: forall region. Mut region Nat -> Unit
+overwrite m = refSet m 18446744073709551617
 
-  preserve :: forall region. Mut region Nat -> Unit
-  preserve m = refSet m (copyOut m)
+preserve: forall region. Mut region Nat -> Unit
+preserve m = refSet m (copyOut m)
 
-  through :: forall region. Mut region Nat -> Nat
-  through m = let first = overwrite m in let second = preserve m in copyOut m
+through: forall region. Mut region Nat -> Nat
+through m = let first = overwrite m in let second = preserve m in copyOut m
 
-  overwriteRaw :: forall region. Mut region I64 -> Unit
-  overwriteRaw m = refSet m (7 :: I64)
+overwriteRaw: forall region. Mut region I64 -> Unit
+overwriteRaw m = refSet m (7: I64)
 
-  throughRaw :: forall region. Mut region I64 -> I64
-  throughRaw m = let u = overwriteRaw m in copyOut m
+throughRaw: forall region. Mut region I64 -> I64
+throughRaw m = let u = overwriteRaw m in copyOut m
 
-  main :: Int
-  main = if through (mutBorrow 18446744073709551615) == 18446744073709551617 && throughRaw (mutBorrow (3 :: I64)) == (7 :: I64) then 0 else 1
+main: Int
+main = if through (mutBorrow 18446744073709551615) == 18446744073709551617 && throughRaw (mutBorrow (3: I64)) == (7: I64) then 0 else 1
 "#,
         0,
     );

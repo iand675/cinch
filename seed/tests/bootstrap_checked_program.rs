@@ -19,7 +19,7 @@ fn files() -> Vec<(&'static str, &'static str)> {
 fn checked_program_retains_runtime_source_core_and_its_typed_emitter_boundary() {
     let dir = common::project("checked_program", &files());
     let exe = common::build_executable(&dir, "Main.cinch", "checked-program").expect("build actual Cinch checked boundary probe");
-    let valid = "module Main where\n  data Box a where\n    Box :: a -> Box a\n  identity :: forall a. a -> a\n  identity x = x\n  unwrap :: forall a. Box a -> a\n  unwrap (Box value) = identity value\n  main :: Int\n  main = 0\n";
+    let valid = "data Box a\n  | Box: a -> Box a\nidentity: forall a. a -> a\nidentity x = x\nunwrap: forall a. Box a -> a\nunwrap (Box value) = identity value\nmain: Int\nmain = 0\n";
     for (source, expected) in [(valid.to_owned(), 0), (valid.replace("identity value", "identity True"), 4)] {
         std::fs::write(dir.join("input.cinch"), source).unwrap();
         let output = std::process::Command::new(&exe).current_dir(&dir).output().unwrap();
@@ -31,7 +31,7 @@ fn checked_program_retains_runtime_source_core_and_its_typed_emitter_boundary() 
 fn checked_program_constructor_is_not_an_external_authority_bypass() {
     let mut project = files();
     project.retain(|(name, _)| *name != "Main.cinch");
-    project.push(("Main.cinch", "module Main where\n  import Cinch.Ast\n  import Cinch.Infer (Elaboration)\n  import Cinch.Check\n  forge :: Program -> Elaboration -> CheckedProgram\n  forge surface typed = MkCheckedProgram surface typed\n  main :: Int\n  main = 0\n"));
+    project.push(("Main.cinch", "import cinch/ast\nimport cinch/infer (Elaboration)\nimport cinch/check\nforge: Program -> Elaboration -> CheckedProgram\nforge surface typed = MkCheckedProgram surface typed\nmain: Int\nmain = 0\n"));
     let dir = common::project("checked_program_private", &project);
     let error = common::check(&dir, "Main.cinch").expect_err("private checked constructor must be inaccessible");
     assert!(error.contains("MkCheckedProgram"), "{error}");

@@ -19,7 +19,7 @@ fn consumer(checks: &[String], width: usize) -> String {
         let mut dispatch = "False".to_owned();
         for (offset, group) in chunk_slice.iter().enumerate().rev() {
             let index = base + offset;
-            source.push_str(&format!("\n  -- | Observe complete independent split group {index}.\n  group{index} :: Unit -> Bool\n  group{index} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
+            source.push_str(&format!("\n  -- | Observe complete independent split group {index}.\n  group{index}: Unit -> Bool\n  group{index} unit = all [\n{}\n    ]\n", group.iter().map(|value| format!("    ({value})")).collect::<Vec<_>>().join(",\n")));
             dispatch = format!("if index == \"{index}\" then group{index} () else {dispatch}");
         }
         let batch_fn = format!("selected-batch{batch_idx}");
@@ -27,7 +27,7 @@ fn consumer(checks: &[String], width: usize) -> String {
         batch_names.push(format!("{batch_fn} index"));
     }
     let combined = batch_names.join(" || ");
-    source.push_str(&format!("\n  -- | Select a bounded complete output and lifecycle observation.\n  selected :: String -> Bool\n  selected index = {combined}\n  -- | Run the selected independent split group with runtime deep-input sizes.\n  main :: Unit ->{{IO r}} Int\n  main unit = with (io = newIO ()) in case process-args () of\n    Ok (Cons index (Cons size Nil)) -> if index == \"deep\" then (if deep-case (decimal size) then 0 else 1) else 2\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
+    source.push_str(&format!("\n  -- | Select a bounded complete output and lifecycle observation.\n  selected: String -> Bool\n  selected index = {combined}\n  -- | Run the selected independent split group with runtime deep-input sizes.\n  main: [IO r] Int\n  main = case process-args () of\n    Ok (Cons index (Cons size Nil)) -> if index == \"deep\" then (if deep-case (decimal size) then 0 else 1) else 2\n    Ok (Cons index Nil) -> if selected index then 0 else 1\n    other -> 2\n"));
     source
 }
 

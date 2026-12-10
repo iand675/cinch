@@ -309,32 +309,31 @@ mod common;
 #[test]
 fn pattern_borrows_and_escaping_aliases_run_without_leaks() {
     const SOURCE: &str = r#"
-module Main where
-  import Data.List
-  data Box where
-    Box :: List Int -> Box
+import data/list
+data Box
+  | Box: List Int -> Box
 
-  #[inline(never)]
-  build :: Int -> List Int -> List Int
-  build n xs = if n == 0 then xs else build (n - 1) (Cons n xs)
+#[inline(never)]
+build: Int -> List Int -> List Int
+build n xs = if n == 0 then xs else build (n - 1) (Cons n xs)
 
-  #[inline(never)]
-  count :: Int -> List Int -> Int
-  count n xs = case xs of
-    same -> case same of
-      Nil -> n
-      Cons h rest -> count (n + 1) rest
+#[inline(never)]
+count: Int -> List Int -> Int
+count n xs = case xs of
+  same -> case same of
+    Nil -> n
+    Cons h rest -> count (n + 1) rest
 
-  #[inline(never)]
-  keep :: Box -> Box
-  keep box = case box of same -> same
+#[inline(never)]
+keep: Box -> Box
+keep box = case box of same -> same
 
-  main :: Int
-  main =
-    let xs = build 1000 Nil in
-    let saved = keep (Box (build 257 Nil)) in
-    case saved of
-      Box ys -> if count 0 xs == 1000 then (if count 0 ys == 257 then 0 else 2) else 1
+main: Int
+main =
+  let xs = build 1000 Nil in
+  let saved = keep (Box (build 257 Nil)) in
+  case saved of
+    Box ys -> if count 0 xs == 1000 then (if count 0 ys == 257 then 0 else 2) else 1
 "#;
     let dir = common::project("borrow_patterns", &[("Main.cinch", SOURCE)]);
     for debug in [false, true] {

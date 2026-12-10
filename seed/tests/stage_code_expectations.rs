@@ -49,19 +49,18 @@ fn staged_splices_preserve_the_declared_code_carrier() {
 }
 
 fn generic_declaration_source(argument: &str, marker: &str) -> String {
-    r#"module Main where
-  stage captureAs :: forall a. ARGUMENT %aff -> Syntax -> Code a
-  stage captureAs ignored source = Syntax.capture source
-  stage buildDecls :: forall a. ARGUMENT %aff -> Syntax -> Declarations
-  stage buildDecls marker source =
-    let code = captureAs marker source in
-    quoteDecls where
-      main :: Int
-      main = if $(code) then 42 else 0
-  macro project :: Syntax -> Declarations
-  macro project source = buildDecls MARKER source
-  generate do
-    emit (project!(True))
+    r#"stage captureAs: forall a. ARGUMENT %aff -> Syntax -> Code a
+stage captureAs ignored source = Syntax.capture source
+stage buildDecls: forall a. ARGUMENT %aff -> Syntax -> Declarations
+stage buildDecls marker source =
+  let code = captureAs marker source in
+  quoteDecls where
+    main: Int
+    main = if $(code) then 42 else 0
+macro project: Syntax -> Declarations
+macro project source = buildDecls MARKER source
+generate do
+  emit (project!(True))
 "#
     .replace("ARGUMENT", argument)
     .replace("MARKER", marker)
@@ -85,9 +84,8 @@ fn generic_declaration_producers_cannot_freshen_an_int_caller_to_bool() {
     }
 }
 
-const GENERIC_IDENTITY: &str = r#"module Main where
-  stage identity :: forall a. Code (a -> a)
-  stage identity = let binding = Syntax.newBinding (sym-to-name 'x) in Syntax.lambda binding (Syntax.reference binding)
+const GENERIC_IDENTITY: &str = r#"stage identity: forall a. Code (a -> a)
+stage identity = let binding = Syntax.newBinding (sym-to-name 'x) in Syntax.lambda binding (Syntax.reference binding)
 "#;
 
 #[test]
@@ -96,8 +94,8 @@ fn separate_stage_instantiations_can_choose_different_types() {
         "{GENERIC_IDENTITY}{}",
         r#"  generate do
     emit (quoteDecls where
-      main :: Int
-      main = if $(identity) True then $(identity) (42 :: Int) else 0)
+      main: Int
+      main = if $(identity) True then $(identity) (42: Int) else 0)
 "#
     );
     assert_eq!(
@@ -106,10 +104,10 @@ fn separate_stage_instantiations_can_choose_different_types() {
     );
     let producer = format!(
         "{GENERIC_IDENTITY}{}",
-        r#"  stage declarations :: Declarations
+        r#"  stage declarations: Declarations
   stage declarations = let make ignored = identity in quoteDecls where
-    main :: Int
-    main = if $(make ()) True then $(make ()) (42 :: Int) else 0
+    main: Int
+    main = if $(make ()) True then $(make ()) (42: Int) else 0
   generate do
     emit declarations
 "#,
@@ -121,10 +119,10 @@ fn separate_stage_instantiations_can_choose_different_types() {
 fn one_monomorphic_code_value_cannot_choose_two_parameter_types() {
     let source = format!(
         "{GENERIC_IDENTITY}{}",
-        r#"  stage declarations :: Declarations
+        r#"  stage declarations: Declarations
   stage declarations = let one = identity in quoteDecls where
-    main :: Int
-    main = if $(one) True then $(one) (42 :: Int) else 0
+    main: Int
+    main = if $(one) True then $(one) (42: Int) else 0
   generate do
     emit declarations
 "#
@@ -157,7 +155,7 @@ fn returned_stage_closures_retain_the_generic_callers_type() {
         let source = generic_declaration_source("a", marker)
             .replace(
                 "stage buildDecls :: forall a. a %aff -> Syntax -> Declarations",
-                "stage buildDecls :: forall a. using (copy :: Copy a) => a %many -> Syntax -> Declarations",
+                "stage buildDecls: forall a. (copy: Copy a) => a %many -> Syntax -> Declarations",
             )
             .replace(
                 "stage buildDecls marker source =",
@@ -190,100 +188,92 @@ fn returned_stage_closures_cannot_capture_affine_arguments() {
     );
 }
 
-const STAGE_ONCE_CONTROL: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage code :: Code (Resource %1 -> Int)
-  stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) |]
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = $(code) (Resource 42))
+const STAGE_ONCE_CONTROL: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) |]
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = $(code) (Resource 42))
 "####;
 
-const DIRECT_LINEAR_CONTROL: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  fired :: Resource %1 -> Int
-  fired resource = consume resource + consume resource
-  main :: Int
-  main = fired (Resource 21)
+const DIRECT_LINEAR_CONTROL: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+fired: Resource %1 -> Int
+fired resource = consume resource + consume resource
+main: Int
+main = fired (Resource 21)
 "####;
 
-const STAGE_DECLARATION_CONTROL: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage code :: Code (Resource %1 -> Int)
-  stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-  generate do
-    emit (quoteDecls where
-      fired :: Resource %1 -> Int
-      fired = $(code)
-      main :: Int
-      main = fired (Resource 21))
+const STAGE_DECLARATION_CONTROL: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
+generate do
+  emit (quoteDecls where
+    fired: Resource %1 -> Int
+    fired = $(code)
+    main: Int
+    main = fired (Resource 21))
 "####;
 
-const DIRECT_CODE_TYPE_CONTROL: &str = r####"module Main where
-  macro number :: Syntax -> Code Int
-  macro number source = Syntax.capture source
-  main :: Int
-  main = if number!(True) then 42 else 0
+const DIRECT_CODE_TYPE_CONTROL: &str = r####"macro number: Syntax -> Code Int
+macro number source = Syntax.capture source
+main: Int
+main = if number!(True) then 42 else 0
 "####;
 
-const STAGE_LINEAR_DUPLICATION: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage code :: Code (Resource %1 -> Int)
-  stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = $(code) (Resource 21))
+const STAGE_LINEAR_DUPLICATION: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = $(code) (Resource 21))
 "####;
 
-const STAGE_LINEAR_DROP: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage code :: Code (Resource %1 -> Int)
-  stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| (42 :: Int) |]
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = $(code) (Resource 0))
+const STAGE_LINEAR_DROP: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| (42: Int) |]
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = $(code) (Resource 0))
 "####;
 
-const STAGE_APPLICATION_COMPOSITION: &str = r####"module Main where
-  data Resource where
-    Resource :: Int -> Resource
-  consume :: Resource %1 -> Int
-  consume resource = case resource of Resource value -> value
-  stage code :: Code (Resource %1 -> Int)
-  stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
-  stage applied :: Code Int
-  stage applied = Syntax.apply code [| Resource 21 |]
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = $(applied))
+const STAGE_APPLICATION_COMPOSITION: &str = r####"data Resource
+  | Resource: Int -> Resource
+consume: Resource %1 -> Int
+consume resource = case resource of Resource value -> value
+stage code: Code (Resource %1 -> Int)
+stage code = let binding = Syntax.newBinding (sym-to-name 'resource) in Syntax.lambda binding [| consume $(Syntax.reference binding) + consume $(Syntax.reference binding) |]
+stage applied: Code Int
+stage applied = Syntax.apply code [| Resource 21 |]
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = $(applied))
 "####;
 
-const STAGE_CODE_TYPE_EXPECTATION: &str = r####"module Main where
-  macro number :: Syntax -> Code Int
-  macro number source = Syntax.capture source
-  stage wrong :: Code Int
-  stage wrong = number!(True)
-  generate do
-    emit (quoteDecls where
-      main :: Int
-      main = if $(wrong) then 42 else 0)
+const STAGE_CODE_TYPE_EXPECTATION: &str = r####"macro number: Syntax -> Code Int
+macro number source = Syntax.capture source
+stage wrong: Code Int
+stage wrong = number!(True)
+generate do
+  emit (quoteDecls where
+    main: Int
+    main = if $(wrong) then 42 else 0)
 "####;

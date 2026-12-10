@@ -44,7 +44,7 @@ fn consumer(checks: &[String], extra: &str) -> String {
     let mut source = format!("{HELPERS}\n{extra}\n");
     let mut names = Vec::new();
     for (index, batch) in checks.chunks(192).enumerate() {
-        source.push_str(&format!("\n  -- | Observe independent runtime fixture batch {index}.\n  checks{index} :: Unit -> Bool\n  checks{index} unit = all [\n"));
+        source.push_str(&format!("\n  -- | Observe independent runtime fixture batch {index}.\n  checks{index}: Unit -> Bool\n  checks{index} unit = all [\n"));
         source.push_str(
             &batch
                 .iter()
@@ -55,7 +55,7 @@ fn consumer(checks: &[String], extra: &str) -> String {
         source.push_str("\n    ]\n");
         names.push(format!("checks{index} ()"));
     }
-    source.push_str(&format!("\n  -- | Observe the complete executable fixture result.\n  main :: Int\n  main = if {} then 0 else 1\n", names.join(" && ")));
+    source.push_str(&format!("\n  -- | Observe the complete executable fixture result.\n  main: Int\n  main = if {} then 0 else 1\n", names.join(" && ")));
     source
 }
 
@@ -238,7 +238,7 @@ fn slash_path_scan_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         .unwrap();
         std::fs::write(
             project.join("Main.cinch"),
-            "-- | Reachable public slash-path scanning and glob paths for foreign targets.\nmodule Main where\n  import Text.Path\n  import Data.Bytes\n  import Data.Nat\n  import Data.Option\n  import Data.Result\n  import Data.String\n\n  -- | Exercise public 16-byte SIMD forward, backward and metacharacter scans across targets.\n  main :: Int\n  main =\n    let raw = case string-from-bytes (bytes-new 32) of Some s -> s; None -> \"/a/b/c.txt\" in\n    let cleaned = path-clean raw in\n    let base = path-base cleaned in\n    let ext = path-ext base in\n    case path-match \"*.txt\" ext of\n      Ok matched -> if matched || bytes-len (string-to-bytes cleaned) == 32 then 0 else 1\n      Err err -> 1\n",
+            "-- | Reachable public slash-path scanning and glob paths for foreign targets.\nimport text/path\nimport data/bytes\nimport data/nat\nimport data/option\nimport data/result\nimport data/string\n\n-- | Exercise public 16-byte SIMD forward, backward and metacharacter scans across targets.\nmain: Int\nmain =\n  let raw = case string-from-bytes (bytes-new 32) of Some s -> s; None -> \"/a/b/c.txt\" in\n  let cleaned = path-clean raw in\n  let base = path-base cleaned in\n  let ext = path-ext base in\n  case path-match \"*.txt\" ext of\n    Ok matched -> if matched || bytes-len (string-to-bytes cleaned) == 32 then 0 else 1\n    Err err -> 1\n",
         )
         .unwrap();
         let entry = project.join("Main.cinch");

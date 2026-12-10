@@ -115,53 +115,57 @@ fn atomic_multithreaded_fetch_add_cas_and_bool() {
     expect_clean(
         "atomic_mt",
         r#"
-module Main where
-  import Effect.Concurrent.Atomic
-  import Data.Machine
+import effect/concurrent/atomic
+import data/machine
 
-  bump :: AtomicI64 -> I64 ->{MVar, Diverge} I64
-  bump counter n = if n == 0 then 0 else case atomic-i64-fetch-add counter 1 AcqRel of
-    _ -> bump counter (wrapping-sub-i64 n 1)
+#[diverges]
+bump: AtomicI64 -> I64 -> [MVar] I64
+bump counter n = if n == 0 then 0 else case atomic-i64-fetch-add counter 1 AcqRel of
+  _ -> bump counter (wrapping-sub-i64 n 1)
 
-  cas-add :: AtomicI64 -> I64 ->{MVar, Diverge} Unit
-  cas-add counter delta =
-    let cur = atomic-i64-load counter Acquire in
-    if atomic-i64-cas counter cur (wrapping-add-i64 cur delta) AcqRel Acquire then ()
-    else cas-add counter delta
+#[diverges]
+cas-add: AtomicI64 -> I64 -> [MVar] Unit
+cas-add counter delta =
+  let cur = atomic-i64-load counter Acquire in
+  if atomic-i64-cas counter cur (wrapping-add-i64 cur delta) AcqRel Acquire then ()
+  else cas-add counter delta
 
-  cas-loop :: AtomicI64 -> I64 ->{MVar, Diverge} I64
-  cas-loop counter n = if n == 0 then 0 else case cas-add counter 2 of
-    _ -> cas-loop counter (wrapping-sub-i64 n 1)
+#[diverges]
+cas-loop: AtomicI64 -> I64 -> [MVar] I64
+cas-loop counter n = if n == 0 then 0 else case cas-add counter 2 of
+  _ -> cas-loop counter (wrapping-sub-i64 n 1)
 
-  work :: forall r. using (io :: Io r) => AtomicI64 -> AtomicI64 ->{Async r, Cancel r, Diverge, MVar} Result LoadError (I64, I64, I64, I64)
-  work c1 c2 = withScope $ \s -> do
-    a <- spawn s (\() -> Ok (bump c1 2000))
-    b <- spawn s (\() -> Ok (bump c1 2000))
-    c <- spawn s (\() -> Ok (cas-loop c2 500))
-    d <- spawn s (\() -> Ok (cas-loop c2 500))
-    joinAllOrCancel s a b c d
+#[diverges]
+work: forall r. AtomicI64 -> AtomicI64 -> [Async r, Cancel r, MVar] Result LoadError (I64, I64, I64, I64)
+work c1 c2 = withScope $ \s -> do
+  a <- spawn s (\() -> Ok (bump c1 2000))
+  b <- spawn s (\() -> Ok (bump c1 2000))
+  c <- spawn s (\() -> Ok (cas-loop c2 500))
+  d <- spawn s (\() -> Ok (cas-loop c2 500))
+  joinAllOrCancel s a b c d
 
-  main :: Unit ->{Async r, Cancel r, Diverge, MVar} Int
-  main u = with (io = newIO ()) in do
-    c1 <- atomic-i64-new 0
-    c2 <- atomic-i64-new 0
-    flag <- atomic-bool-new False
-    u64c <- atomic-u64-new (10 :: U64)
-    prev-u <- atomic-u64-fetch-add u64c (5 :: U64) SeqCst
-    cur-u <- atomic-u64-load u64c SeqCst
-    cas-ok <- atomic-bool-cas flag False True AcqRel Acquire
-    cas-no <- atomic-bool-cas flag False True AcqRel Acquire
-    _ <- atomic-fence SeqCst
-    res <- work c1 c2
-    v1 <- atomic-i64-load c1 SeqCst
-    v2 <- atomic-i64-load c2 SeqCst
-    f <- atomic-bool-load flag Acquire
-    pure (case res of
-      Ok _ ->
-        if v1 == 4000 && v2 == 2000 && f && cas-ok && not cas-no && prev-u == (10 :: U64) && cur-u == (15 :: U64)
-        then 0
-        else 1
-      Err _ -> 2)
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = do
+  c1 <- atomic-i64-new 0
+  c2 <- atomic-i64-new 0
+  flag <- atomic-bool-new False
+  u64c <- atomic-u64-new (10: U64)
+  prev-u <- atomic-u64-fetch-add u64c (5: U64) SeqCst
+  cur-u <- atomic-u64-load u64c SeqCst
+  cas-ok <- atomic-bool-cas flag False True AcqRel Acquire
+  cas-no <- atomic-bool-cas flag False True AcqRel Acquire
+  _ <- atomic-fence SeqCst
+  res <- work c1 c2
+  v1 <- atomic-i64-load c1 SeqCst
+  v2 <- atomic-i64-load c2 SeqCst
+  f <- atomic-bool-load flag Acquire
+  pure (case res of
+    Ok _ ->
+      if v1 == 4000 && v2 == 2000 && f && cas-ok && not cas-no && prev-u == (10: U64) && cur-u == (15: U64)
+      then 0
+      else 1
+    Err _ -> 2)
 "#,
         2,
     );
@@ -172,43 +176,46 @@ fn rwlock_concurrent_readers_and_writer_swaps_counted_values() {
     expect_clean(
         "rwlock_mt",
         r#"
-module Main where
-  import Effect.Concurrent.RwLock
-  import Data.List
-  import Data.Machine
+import effect/concurrent/rwlock
+import data/list
+import data/machine
 
-  read-loop :: RwLock (List Nat) -> I64 -> Nat ->{MVar, Diverge} Nat
-  read-loop lock n acc = if n == 0 then acc else
-    let xs = rwlock-read lock in
-    read-loop lock (wrapping-sub-i64 n 1) (acc + sum-list 0 xs)
+#[diverges]
+read-loop: RwLock (List Nat) -> I64 -> Nat -> [MVar] Nat
+read-loop lock n acc = if n == 0 then acc else
+  let xs = rwlock-read lock in
+  read-loop lock (wrapping-sub-i64 n 1) (acc + sum-list 0 xs)
 
-  write-loop :: RwLock (List Nat) -> I64 -> Nat ->{MVar, Diverge} Nat
-  write-loop lock n k = if n == 0 then k else
-    let old = rwlock-swap lock [1, 2, 3] in
-    write-loop lock (wrapping-sub-i64 n 1) (k + sum-list 0 old)
+#[diverges]
+write-loop: RwLock (List Nat) -> I64 -> Nat -> [MVar] Nat
+write-loop lock n k = if n == 0 then k else
+  let old = rwlock-swap lock [1, 2, 3] in
+  write-loop lock (wrapping-sub-i64 n 1) (k + sum-list 0 old)
 
-  work :: forall r. using (io :: Io r) => RwLock (List Nat) ->{Async r, Cancel r, Diverge, MVar} Result LoadError (Nat, Nat, Nat, Nat)
-  work lock = withScope $ \s -> do
-    r1 <- spawn s (\() -> Ok (read-loop lock 400 0))
-    r2 <- spawn s (\() -> Ok (read-loop lock 400 0))
-    r3 <- spawn s (\() -> Ok (read-loop lock 400 0))
-    w1 <- spawn s (\() -> Ok (write-loop lock 200 0))
-    joinAllOrCancel s r1 r2 r3 w1
+#[diverges]
+work: forall r. RwLock (List Nat) -> [Async r, Cancel r, MVar] Result LoadError (Nat, Nat, Nat, Nat)
+work lock = withScope $ \s -> do
+  r1 <- spawn s (\() -> Ok (read-loop lock 400 0))
+  r2 <- spawn s (\() -> Ok (read-loop lock 400 0))
+  r3 <- spawn s (\() -> Ok (read-loop lock 400 0))
+  w1 <- spawn s (\() -> Ok (write-loop lock 200 0))
+  joinAllOrCancel s r1 r2 r3 w1
 
-  main :: Unit ->{Async r, Cancel r, Diverge, MVar} Int
-  main u = with (io = newIO ()) in do
-    lock <- rwlock-new ([1, 2, 3] :: List Nat)
-    tr <- rwlock-try-read lock
-    tw <- rwlock-try-write lock [1, 2, 3]
-    res <- work lock
-    _ <- rwlock-write lock [10, 20]
-    after <- rwlock-read lock
-    pure (case (tr, res) of
-      (Some _, Ok (a, b, c, w)) ->
-        if tw && a == 2400 && b == 2400 && c == 2400 && w == 1200 && sum-list 0 after == 30
-        then 0
-        else 1
-      _ -> 2)
+#[diverges]
+main: [Async r, Cancel r, MVar] Int
+main = do
+  lock <- rwlock-new ([1, 2, 3]: List Nat)
+  tr <- rwlock-try-read lock
+  tw <- rwlock-try-write lock [1, 2, 3]
+  res <- work lock
+  _ <- rwlock-write lock [10, 20]
+  after <- rwlock-read lock
+  pure (case (tr, res) of
+    (Some _, Ok (a, b, c, w)) ->
+      if tw && a == 2400 && b == 2400 && c == 2400 && w == 1200 && sum-list 0 after == 30
+      then 0
+      else 1
+    _ -> 2)
 "#,
         2,
     );
@@ -219,34 +226,33 @@ fn par_map_captures_region_ref_borrow_without_leaks() {
     expect_clean(
         "par_map_ref",
         r#"
-module Main where
-  import Data.Array
-  import Data.List
+import data/array
+import data/list
 
-  data Env where
-    MkEnv :: Nat -> List Nat -> Env
+data Env
+  | MkEnv: Nat -> List Nat -> Env
 
-  sum-ref-list :: forall r. Nat -> Ref r (List Nat) -> Nat
-  sum-ref-list acc xs = case xs of
-    Nil -> acc
-    Cons x rest -> sum-ref-list (acc + copyOut x) rest
+sum-ref-list: forall r. Nat -> Ref r (List Nat) -> Nat
+sum-ref-list acc xs = case xs of
+  Nil -> acc
+  Cons x rest -> sum-ref-list (acc + copyOut x) rest
 
-  score :: forall r. Ref r Env -> Nat -> Nat
-  score env x = case env of
-    MkEnv tag weights -> copyOut tag + sum-ref-list 0 weights + x
+score: forall r. Ref r Env -> Nat -> Nat
+score env x = case env of
+  MkEnv tag weights -> copyOut tag + sum-ref-list 0 weights + x
 
-  run-with-ref :: forall r. Ref r Env -> Nat
-  run-with-ref ref =
-    let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] in
-    let ys = parMap (\x -> score ref x) xs in
-    sum-list 0 ys
+run-with-ref: forall r. Ref r Env -> Nat
+run-with-ref ref =
+  let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16] in
+  let ys = parMap (\x -> score ref x) xs in
+  sum-list 0 ys
 
-  main :: Int
-  main =
-    let env = MkEnv 5 [10, 20, 30] in
-    let total = run-with-ref (borrow env) in
-    -- Each of 16 items adds 5 + 60 = 65; sum(1..16) = 136; 16*65 + 136 = 1176
-    if total == 1176 then 0 else 1
+main: Int
+main =
+  let env = MkEnv 5 [10, 20, 30] in
+  let total = run-with-ref (borrow env) in
+  -- Each of 16 items adds 5 + 60 = 65; sum(1..16) = 136; 16*65 + 136 = 1176
+  if total == 1176 then 0 else 1
 "#,
         2,
     );
@@ -255,41 +261,40 @@ module Main where
 #[test]
 fn phase_arena_with_par_map_and_heap_leaves_is_zero_leak_and_immortal() {
     let src = r#"
-module Main where
-  import Data.Array
-  import Data.List
-  import Data.String
+import data/array
+import data/list
+import data/string
 
-  foreign import ccall "cinch.runtime.arenaEnterPhase" arena-enter-phase :: I64 -> I64
-  foreign import ccall "cinch.runtime.arenaExitPhase" arena-exit-phase :: I64 -> I64
+foreign import ccall "cinch.runtime.arenaEnterPhase" arena-enter-phase: I64 -> I64
+foreign import ccall "cinch.runtime.arenaExitPhase" arena-exit-phase: I64 -> I64
 
-  data SharedTree where
-    Leaf :: String -> Nat -> SharedTree
-    Node :: SharedTree -> SharedTree -> SharedTree
+data SharedTree
+  | Leaf: String -> Nat -> SharedTree
+  | Node: SharedTree -> SharedTree -> SharedTree
 
-  tree-weight :: SharedTree -> Nat
-  tree-weight t = case t of
-    Leaf s n -> bytes-len (string-to-bytes s) + n
-    Node l r -> tree-weight l + tree-weight r
+tree-weight: SharedTree -> Nat
+tree-weight t = case t of
+  Leaf s n -> bytes-len (string-to-bytes s) + n
+  Node l r -> tree-weight l + tree-weight r
 
-  build-tree :: Nat -> SharedTree
-  build-tree d =
-    if d == 0 then Leaf (string-concat "payload-" (nat-to-string d)) 7
-    else Node (build-tree (d - 1)) (build-tree (d - 1))
+build-tree: Nat -> SharedTree
+build-tree d =
+  if d == 0 then Leaf (string-concat "payload-" (nat-to-string d)) 7
+  else Node (build-tree (d - 1)) (build-tree (d - 1))
 
-  phase-work :: Unit -> Int
-  phase-work u =
-    let arena = arena-enter-phase 262144 in
-    let shared = build-tree 7 in
-    let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24] in
-    let out = parMap (\x -> tree-weight shared + x) xs in
-    let total = sum-list 0 out in
-    -- 128 leaves * (9 + 7) = 2048 per tree; 24 * 2048 + 300 = 49452
-    let status = if total == 49452 then 0 else 1 in
-    case arena-exit-phase arena of _ -> status
+phase-work: Unit -> Int
+phase-work u =
+  let arena = arena-enter-phase 262144 in
+  let shared = build-tree 7 in
+  let xs = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24] in
+  let out = parMap (\x -> tree-weight shared + x) xs in
+  let total = sum-list 0 out in
+  -- 128 leaves * (9 + 7) = 2048 per tree; 24 * 2048 + 300 = 49452
+  let status = if total == 49452 then 0 else 1 in
+  case arena-exit-phase arena of _ -> status
 
-  main :: Int
-  main = phase-work ()
+main: Int
+main = phase-work ()
 "#;
     let dir = project("phase_arena_par", src);
     for debug in [false, true] {

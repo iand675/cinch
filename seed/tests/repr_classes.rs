@@ -46,24 +46,23 @@ fn of(all: &[String], unit: &str) -> Vec<String> {
 /// `pick` recurses on its counter, so driving leaves real calls to it
 /// (a fully unfolded call would reach no copy at all).
 const PICK: &str = r#"
-module Main where
-  pick :: forall a. Nat -> a -> a -> a
-  pick n x y = if n == 0 then x else pick (n - 1) y x
+pick: forall a. Nat -> a -> a -> a
+pick n x y = if n == 0 then x else pick (n - 1) y x
 
-  atI64 :: I64
-  atI64 = pick 40 7 9
+atI64: I64
+atI64 = pick 40 7 9
 
-  atNat :: Nat
-  atNat = pick 41 7 9
+atNat: Nat
+atNat = pick 41 7 9
 
-  atStr :: String
-  atStr = pick 40 "seven" "nine"
+atStr: String
+atStr = pick 40 "seven" "nine"
 
-  unused :: forall a. a -> a -> a
-  unused x y = y
+unused: forall a. a -> a -> a
+unused x y = y
 
-  main :: Int
-  main = if atI64 == 7 then (if atNat == 9 then (if atStr == "seven" then 0 else 3) else 2) else 1
+main: Int
+main = if atI64 == 7 then (if atNat == 9 then (if atStr == "seven" then 0 else 3) else 2) else 1
 "#;
 
 #[test]
@@ -90,27 +89,26 @@ fn an_unused_polymorphic_function_has_no_copy() {
 /// constructor application, so its class is `Obj` whatever `a` is, and
 /// the recursion reaches `[Obj]` and stops there.
 const NEST: &str = r#"
-module Main where
-  data Pair a where
-    Pair :: a -> a -> Pair a
+data Pair a
+  | Pair: a -> a -> Pair a
 
-  data Nest a where
-    Flat :: a -> Nest a
-    Deep :: Nest (Pair a) -> Nest a
+data Nest a
+  | Flat: a -> Nest a
+  | Deep: Nest (Pair a) -> Nest a
 
-  depth :: forall a. Nest a -> Nat
-  depth t = case t of
-    Flat x -> 0
-    Deep inner -> 1 + depth inner
+depth: forall a. Nest a -> Nat
+depth t = case t of
+  Flat x -> 0
+  Deep inner -> 1 + depth inner
 
-  build :: forall a. Nat -> a -> Nest a
-  build k x = if k == 0 then Flat x else Deep (build (k - 1) (Pair x x))
+build: forall a. Nat -> a -> Nest a
+build k x = if k == 0 then Flat x else Deep (build (k - 1) (Pair x x))
 
-  seed :: I64
-  seed = 3
+seed: I64
+seed = 3
 
-  main :: Int
-  main = if depth (build 12 seed) == 12 then 0 else 1
+main: Int
+main = if depth (build 12 seed) == 12 then 0 else 1
 "#;
 
 #[test]

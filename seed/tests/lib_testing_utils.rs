@@ -142,7 +142,7 @@ fn io_test_matches_reference_vectors() {
     }
 
     let main_src = format!(
-        "{IO_HELPERS}\n  -- | Run every Effect.Test.Io check.\n  main :: Unit ->{{IO r}} Int\n  main u = with (io = newIO ()) in\n    {runner}\n"
+        "{IO_HELPERS}\n  -- | Run every Effect.Test.Io check.\n  main: [IO r] Int\n  main = {runner}\n"
     );
 
     let dir = common::project("testing-utils-io", &[
@@ -268,7 +268,7 @@ fn fs_test_matches_reference_vectors() {
     }
 
     let main_src = format!(
-        "{FS_HELPERS}\n  -- | Fixture filesystem matching Go reference specs.\n  build-fixture :: MapFs\n  build-fixture = map-fs-from-list {files_list}\n\n  -- | Run every Effect.Test.Fs check.\n  main :: Unit ->{{IO r}} Int\n  main u = with (io = newIO ()) in\n    let fixture = build-fixture in\n    {runner}\n"
+        "{FS_HELPERS}\n  -- | Fixture filesystem matching Go reference specs.\n  build-fixture: MapFs\n  build-fixture = map-fs-from-list {files_list}\n\n  -- | Run every Effect.Test.Fs check.\n  main: [IO r] Int\n  main = let fixture = build-fixture in\n    {runner}\n"
     );
 
     let dir = common::project("testing-utils-fs", &[
@@ -309,7 +309,7 @@ fn quick_test_matches_reference_vectors() {
     }
 
     let main_src = format!(
-        "{QUICK_HELPERS}\n  -- | Run every Effect.Test.Quick check.\n  main :: Int\n  main = {runner}\n"
+        "{QUICK_HELPERS}\n  -- | Run every Effect.Test.Quick check.\n  main: Int\n  main = {runner}\n"
     );
 
     let dir = common::project("testing-utils-quick", &[
@@ -326,201 +326,129 @@ fn quick_test_matches_reference_vectors() {
 }
 
 const IO_HELPERS: &str = r#"-- | Consumer harness for Effect.Test.Io reference vectors.
-module Main where
-  import Algebra.Semigroup
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Stream
-  import Effect.Test.Io
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/stream
+import effect/test/io
 
-  -- | Expected outcome for a single TimeoutReader step.
-  data TimeoutExpect where
-    -- | Request size, expected data, timeout flag, EOF flag.
-    TimeoutExpect :: U64 -> String -> Bool -> Bool -> TimeoutExpect
+-- | Expected outcome for a single TimeoutReader step.
+data TimeoutExpect
+  -- | Request size, expected data, timeout flag, EOF flag.
+  | TimeoutExpect: U64 -> String -> Bool -> Bool -> TimeoutExpect
 
-  -- | Compare a Bytes buffer against a UTF-8 String.
-  bytes-eq-str :: Bytes -> String -> Bool
-  bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
+-- | Compare a Bytes buffer against a UTF-8 String.
+bytes-eq-str: Bytes -> String -> Bool
+bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
 
-  -- | Drain a reader using 8-byte requests and verify the chunk sequence.
-  drain-chunks :: forall r. using (io :: Io r) => ByteReader r -> List String ->{IO r} Bool
-  drain-chunks r expected =
-    case stream-read r 8 of
-      (Err _, _) -> False
-      (Ok chunk, next) ->
-        if bytes-len chunk == 0 then
-          case expected of
-            Nil -> True
-            _ -> False
-        else
-          case expected of
-            Nil -> False
-            Cons want rest ->
-              if bytes-eq-str chunk want then drain-chunks next rest
-              else False
-
-  -- | Verify OneByteReader vector.
-  check-one-byte :: forall r. using (io :: Io r) => String -> List String ->{IO r} Bool
-  check-one-byte inp chunks = drain-chunks (one-byte-reader (reader-from-string inp)) chunks
-
-  -- | Verify HalfReader vector against exact request and chunk sequences.
-  check-half-loop :: forall r. using (io :: Io r) => ByteReader r -> List U64 -> List String ->{IO r} Bool
-  check-half-loop r reqs wants = case (reqs, wants) of
-    (Nil, Nil) -> True
-    (Cons req rrest, Cons want wrest) ->
-      case stream-read r req of
-        (Err _, _) -> False
-        (Ok got, next) ->
-          if bytes-eq-str got want then check-half-loop next rrest wrest
-          else False
-    _ -> False
-
-  -- | Verify HalfReader vector.
-  check-half :: forall r. using (io :: Io r) => String -> List U64 -> List String ->{IO r} Bool
-  check-half inp reqs wants = check-half-loop (half-reader (reader-from-string inp)) reqs wants
-
-  -- | Verify TimeoutReader steps.
-  check-timeout-loop :: forall r. using (io :: Io r) => ByteReader r -> List TimeoutExpect ->{IO r} Bool
-  check-timeout-loop r steps = case steps of
-    Nil -> True
-    Cons st rest -> case st of
-      TimeoutExpect req want-data want-to want-eof ->
-        case stream-read r req of
-          (Err e, next) ->
-            if want-to && is-timeout-error e then check-timeout-loop next rest
+-- | Drain a reader using 8-byte requests and verify the chunk sequence.
+drain-chunks: forall r. ByteReader r -> List String -> [IO r] Bool
+drain-chunks r expected =
+  case stream-read r 8 of
+    (Err _, _) -> False
+    (Ok chunk, next) ->
+      if bytes-len chunk == 0 then
+        case expected of
+          Nil -> True
+          _ -> False
+      else
+        case expected of
+          Nil -> False
+          Cons want rest ->
+            if bytes-eq-str chunk want then drain-chunks next rest
             else False
-          (Ok got, next) ->
-            if want-to then False
-            else if want-eof then
-              if bytes-len got == 0 then check-timeout-loop next rest else False
-            else
-              if bytes-eq-str got want-data then check-timeout-loop next rest else False
 
-  -- | Verify TimeoutReader vector.
-  check-timeout :: forall r. using (io :: Io r) => String -> List TimeoutExpect ->{IO r} Bool
-  check-timeout inp steps = check-timeout-loop (timeout-reader (reader-from-string inp)) steps
+-- | Verify OneByteReader vector.
+check-one-byte: forall r. String -> List String -> [IO r] Bool
+check-one-byte inp chunks = drain-chunks (one-byte-reader (reader-from-string inp)) chunks
 
-  -- | Verify DataErrReader vector with plain, one_byte, or half wrapper.
-  check-data-err :: forall r. using (io :: Io r) => String -> String -> String ->{IO r} Bool
-  check-data-err inp wrapper expected =
-    let base = reader-from-string inp in
-    let wrapped =
-          if wrapper == "one_byte" then one-byte-reader base
-          else if wrapper == "half" then half-reader base
-          else base in
-    case stream-read-all 4 (data-err-reader wrapped) of
-      (Ok got, _) -> bytes-eq-str got expected
+-- | Verify HalfReader vector against exact request and chunk sequences.
+check-half-loop: forall r. ByteReader r -> List U64 -> List String -> [IO r] Bool
+check-half-loop r reqs wants = case (reqs, wants) of
+  (Nil, Nil) -> True
+  (Cons req rrest, Cons want wrest) ->
+    case stream-read r req of
       (Err _, _) -> False
+      (Ok got, next) ->
+        if bytes-eq-str got want then check-half-loop next rrest wrest
+        else False
+  _ -> False
 
-  -- | Write chunks into a writer and verify reported write counts and final buffer.
-  check-truncate-loop :: forall r. using (io :: Io r) => ByteWriter r -> List String -> List U64 -> String ->{IO r} Bool
-  check-truncate-loop w chunks wants expected = case (chunks, wants) of
-    (Nil, Nil) -> True
-    (Cons ch crest, Cons want wrest) ->
-      case stream-write w (string-to-bytes ch) of
-        (Err _, _) -> False
-        (Ok n, next) ->
-          if eq-u64 n want then check-truncate-loop next crest wrest expected
+-- | Verify HalfReader vector.
+check-half: forall r. String -> List U64 -> List String -> [IO r] Bool
+check-half inp reqs wants = check-half-loop (half-reader (reader-from-string inp)) reqs wants
+
+-- | Verify TimeoutReader steps.
+check-timeout-loop: forall r. ByteReader r -> List TimeoutExpect -> [IO r] Bool
+check-timeout-loop r steps = case steps of
+  Nil -> True
+  Cons st rest -> case st of
+    TimeoutExpect req want-data want-to want-eof ->
+      case stream-read r req of
+        (Err e, next) ->
+          if want-to && is-timeout-error e then check-timeout-loop next rest
           else False
-    _ -> False
+        (Ok got, next) ->
+          if want-to then False
+          else if want-eof then
+            if bytes-len got == 0 then check-timeout-loop next rest else False
+          else
+            if bytes-eq-str got want-data then check-timeout-loop next rest else False
 
-  -- | Capture written bytes using a side-channel preallocated buffer and length slot.
-  buf-capture-writer :: forall r. using (io :: Io r) => Bytes -> Bytes -> ByteWriter r
-  buf-capture-writer cap-len cap-buf = stream-writer (\chunk ->
-    let n = bytes-len chunk in
-    let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
-    let written =
-          if pos + n <= bytes-len cap-buf && 0 < bytes-len cap-len && pos + n < 256 then
-            let c = bytes-copy-range cap-buf chunk pos 0 n in
-            bytes-set cap-len 0 (pos + n)
-          else () in
-    (Ok (wrapping-i64-to-u64 (bytes-len-i64 chunk)), buf-capture-writer cap-len cap-buf))
+-- | Verify TimeoutReader vector.
+check-timeout: forall r. String -> List TimeoutExpect -> [IO r] Bool
+check-timeout inp steps = check-timeout-loop (timeout-reader (reader-from-string inp)) steps
 
-  -- | Verify TruncateWriter vector.
-  check-truncate :: forall r. using (io :: Io r) => List String -> U64 -> List U64 -> String ->{IO r} Bool
-  check-truncate chunks limit reported expected =
-    let cap-len = bytes-new 1 in
-    let cap-buf = bytes-new 64 in
-    let sink = truncate-writer (buf-capture-writer cap-len cap-buf) limit in
-    if not (check-truncate-loop sink chunks reported expected) then False
-    else
-      let total = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
-      let want = string-to-bytes expected in
-      if total /= bytes-len want then False
-      else if total <= bytes-len cap-buf then
-        let actual = bytes-new total in
-        let c = bytes-copy-range actual cap-buf 0 0 total in
-        eq-i64 (bytes-compare actual want) 0
-      else False
+-- | Verify DataErrReader vector with plain, one_byte, or half wrapper.
+check-data-err: forall r. String -> String -> String -> [IO r] Bool
+check-data-err inp wrapper expected =
+  let base = reader-from-string inp in
+  let wrapped =
+        if wrapper == "one_byte" then one-byte-reader base
+        else if wrapper == "half" then half-reader base
+        else base in
+  case stream-read-all 4 (data-err-reader wrapped) of
+    (Ok got, _) -> bytes-eq-str got expected
+    (Err _, _) -> False
 
-  -- | Verify TestReader vector.
-  check-test-reader :: forall r. using (io :: Io r) => String -> String -> String -> Bool ->{IO r} Bool
-  check-test-reader kind inp expected should-pass =
-    let base = reader-from-string inp in
-    let r =
-          if kind == "one_byte" then one-byte-reader base
-          else if kind == "half" then half-reader base
-          else if kind == "one_byte_half" then one-byte-reader (half-reader base)
-          else if kind == "data_err" then data-err-reader base
-          else if kind == "timeout" then timeout-reader base
-          else if kind == "err" then err-reader (StreamEncodingError "test" 0 "boom")
-          else base in
-    case test-reader r (string-to-bytes expected) of
-      Ok _ -> should-pass
-      Err _ -> not should-pass
+-- | Write chunks into a writer and verify reported write counts and final buffer.
+check-truncate-loop: forall r. ByteWriter r -> List String -> List U64 -> String -> [IO r] Bool
+check-truncate-loop w chunks wants expected = case (chunks, wants) of
+  (Nil, Nil) -> True
+  (Cons ch crest, Cons want wrest) ->
+    case stream-write w (string-to-bytes ch) of
+      (Err _, _) -> False
+      (Ok n, next) ->
+        if eq-u64 n want then check-truncate-loop next crest wrest expected
+        else False
+  _ -> False
 
-  -- | Verify DataErrReader surfaces underlying errors after delivering preceding data.
-  check-data-err-propagates-error :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-data-err-propagates-error u =
-    let r = data-err-reader (timeout-reader (one-byte-reader (reader-from-string "abcd"))) in
-    case stream-read r 1 of
-      (Ok b1, r1) ->
-        if not (bytes-eq-str b1 "a") then False
-        else case stream-read r1 1 of
-          (Err e, _) -> is-timeout-error e
-          _ -> False
-      _ -> False
+-- | Capture written bytes using a side-channel preallocated buffer and length slot.
+buf-capture-writer: forall r. Bytes -> Bytes -> ByteWriter r
+buf-capture-writer cap-len cap-buf = stream-writer (\chunk ->
+  let n = bytes-len chunk in
+  let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let written =
+        if pos + n <= bytes-len cap-buf && 0 < bytes-len cap-len && pos + n < 256 then
+          let c = bytes-copy-range cap-buf chunk pos 0 n in
+          bytes-set cap-len 0 (pos + n)
+        else () in
+  (Ok (wrapping-i64-to-u64 (bytes-len-i64 chunk)), buf-capture-writer cap-len cap-buf))
 
-  -- | Verify err-reader behavior on zero and positive reads.
-  check-err-reader :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-err-reader u =
-    let custom = StreamClosed "custom" in
-    let r = err-reader custom in
-    case stream-read r 0 of
-      (Ok z, r1) ->
-        if bytes-len z /= 0 then False
-        else case stream-read r1 4 of
-          (Err (StreamClosed tag), r2) ->
-            if tag /= "custom" then False
-            else case stream-read r2 1 of
-              (Err (StreamClosed tag2), _) -> tag2 == "custom"
-              _ -> False
-          _ -> False
-      _ -> False
-
-  -- | Append prefix and bytes into a capture buffer (slot 0 holds byte count).
-  log-into :: Bytes -> Bytes -> String -> Bytes -> Unit
-  log-into cap-len cap-buf prefix payload =
-    let pb = string-to-bytes prefix in
-    let plen = bytes-len pb in
-    let dlen = bytes-len payload in
-    let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
-    let total = pos + plen + dlen in
-    if total <= bytes-len cap-buf && total < 256 && 0 < bytes-len cap-len then
-      let c1 = bytes-copy-range cap-buf pb pos 0 plen in
-      let c2 = bytes-copy-range cap-buf payload (pos + plen) 0 dlen in
-      bytes-set cap-len 0 total
-    else ()
-
-  -- | Check captured log bytes against an expected string.
-  captured-eq :: Bytes -> Bytes -> String -> Bool
-  captured-eq cap-len cap-buf expected =
+-- | Verify TruncateWriter vector.
+check-truncate: forall r. List String -> U64 -> List U64 -> String -> [IO r] Bool
+check-truncate chunks limit reported expected =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 64 in
+  let sink = truncate-writer (buf-capture-writer cap-len cap-buf) limit in
+  if not (check-truncate-loop sink chunks reported expected) then False
+  else
     let total = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
     let want = string-to-bytes expected in
     if total /= bytes-len want then False
@@ -530,473 +458,542 @@ module Main where
       eq-i64 (bytes-compare actual want) 0
     else False
 
-  -- | Verify read-logger invokes callback with prefix and read chunks.
-  check-read-logger :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-read-logger u =
-    let cap-len = bytes-new 1 in
-    let cap-buf = bytes-new 128 in
-    let r = read-logger "R:" (\p b -> log-into cap-len cap-buf p b) (one-byte-reader (reader-from-string "hi")) in
-    case stream-read-all 4 r of
-      (Ok got, _) -> bytes-eq-str got "hi" && captured-eq cap-len cap-buf "R:hR:iR:"
-      _ -> False
-
-  -- | Verify write-logger invokes callback with prefix and written chunks.
-  check-write-logger :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-write-logger u =
-    let cap-len = bytes-new 1 in
-    let cap-buf = bytes-new 128 in
-    let w = write-logger "W:" (\p b -> log-into cap-len cap-buf p b) writer-buffer in
-    case stream-write w (string-to-bytes "ab") of
-      (Ok n1, w1) ->
-        if n1 /= 2 then False
-        else case stream-write w1 (string-to-bytes "cd") of
-          (Ok n2, _) -> n2 == 2 && captured-eq cap-len cap-buf "W:abW:cd"
-          _ -> False
-      _ -> False
-
-  -- | A faulty reader that emits data after signaling EOF once.
-  extra-after-eof-reader :: forall r. using (io :: Io r) => Nat -> ByteReader r
-  extra-after-eof-reader step = stream-reader (\n ->
-    if step == 0 then (Ok (string-to-bytes "a"), extra-after-eof-reader 1)
-    else if step == 1 then (Ok (bytes-new 0), extra-after-eof-reader 2)
-    else (Ok (string-to-bytes "!"), extra-after-eof-reader 3))
-
-  -- | Verify IoTestExtraData detection, is-timeout-error, and io-test-error-message coverage.
-  check-extra-data-and-messages :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
-  check-extra-data-and-messages u =
-    let extra-ok = case test-reader (extra-after-eof-reader 0) (string-to-bytes "a") of
-          Err (IoTestExtraData b) -> bytes-eq-str b "!"
-          _ -> False in
-    let to-ok = is-timeout-error err-timeout && not (is-timeout-error (StreamClosed "x")) in
-    let msgs-ok =
-          io-test-error-message (IoTestStreamError err-timeout) /= "" &&
-          io-test-error-message (IoTestContentMismatch (bytes-new 0) (bytes-new 0)) /= "" &&
-          io-test-error-message (IoTestShortRead 5 2) /= "" &&
-          io-test-error-message (IoTestExtraData (bytes-new 1)) /= "" &&
-          io-test-error-message (IoTestZeroReadNonEmpty (bytes-new 1)) /= "" in
-    extra-ok && to-ok && msgs-ok
-"#;
-
-const FS_HELPERS: &str = r#"-- | Consumer harness for Effect.Test.Fs reference vectors.
-module Main where
-  import Algebra.Semigroup
-  import Data.Bool
-  import Data.Bytes
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Effect.Stream
-  import Effect.Test.Fs
-  import Effect.Test.Io
-
-  -- | Compare Bytes with a UTF-8 String.
-  bytes-eq-str :: Bytes -> String -> Bool
-  bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
-
-  -- | Map MapFsError to fixture error classification string.
-  fs-err-tag :: MapFsError -> String
-  fs-err-tag e = case e of
-    FsInvalidPath _ -> "invalid"
-    FsNotFound _ -> "not_found"
-    FsIsDirectory _ -> "is_dir"
-    FsNotDirectory _ -> "not_dir"
-    FsBadPattern _ -> "bad_pattern"
-
-  -- | Verify map-fs-read-file vector.
-  check-read-file :: MapFs -> String -> String -> String -> Bool
-  check-read-file fs path want-data want-err = case map-fs-read-file fs path of
-    Ok b -> want-err == "" && bytes-eq-str b want-data
-    Err e -> want-err /= "" && fs-err-tag e == want-err
-
-  -- | Verify map-fs-stat vector.
-  check-stat :: MapFs -> String -> String -> U64 -> U32 -> Bool -> String -> Bool
-  check-stat fs path want-name want-size want-mode want-dir want-err = case map-fs-stat fs path of
-    Ok info ->
-      want-err == "" &&
-      file-info-name info == want-name &&
-      eq-u64 (file-info-size info) want-size &&
-      eq-u32 (file-info-mode info) want-mode &&
-      file-info-is-dir info == want-dir
-    Err e -> want-err /= "" && fs-err-tag e == want-err
-
-  -- | Compare directory entry list against expected (name, is_dir) pairs.
-  dir-entries-match :: List MapDirEntry -> List (String, Bool) -> Bool
-  dir-entries-match got wants = case (got, wants) of
-    (Nil, Nil) -> True
-    (Cons e erest, Cons pair wrest) -> case pair of
-      (wname, wdir) ->
-        if dir-entry-name e == wname && dir-entry-is-dir e == wdir then
-          dir-entries-match erest wrest
-        else False
-    _ -> False
-
-  -- | Verify map-fs-read-dir vector.
-  check-read-dir :: MapFs -> String -> List (String, Bool) -> String -> Bool
-  check-read-dir fs path wants want-err = case map-fs-read-dir fs path of
-    Ok entries -> want-err == "" && dir-entries-match entries wants
-    Err e -> want-err /= "" && fs-err-tag e == want-err
-
-  -- | Compare two string lists for exact equality.
-  str-list-eq :: List String -> List String -> Bool
-  str-list-eq xs ys = case (xs, ys) of
-    (Nil, Nil) -> True
-    (Cons a ra, Cons b rb) -> if a == b then str-list-eq ra rb else False
-    _ -> False
-
-  -- | Verify map-fs-glob vector.
-  check-glob :: MapFs -> String -> List String -> String -> Bool
-  check-glob fs pat wants want-err = case map-fs-glob fs pat of
-    Ok matches -> want-err == "" && str-list-eq matches wants
-    Err e -> want-err /= "" && fs-err-tag e == want-err
-
-  -- | Verify map-fs-sub vector.
-  check-sub :: MapFs -> String -> List (String, Bool) -> String -> String -> String -> Bool
-  check-sub fs dir wants sample-path sample-data want-err = case map-fs-sub fs dir of
-    Err e -> want-err /= "" && fs-err-tag e == want-err
-    Ok sub ->
-      if want-err /= "" then False
-      else case map-fs-read-dir sub "." of
-        Err _ -> False
-        Ok entries ->
-          if not (dir-entries-match entries wants) then False
-          else if sample-path == "" then True
-          else case map-fs-read-file sub sample-path of
-            Ok b -> bytes-eq-str b sample-data
-            Err _ -> False
-
-  -- | Verify test-fs vector.
-  check-test-fs :: MapFs -> List String -> Bool -> Bool
-  check-test-fs fs expected should-pass = case test-fs fs expected of
+-- | Verify TestReader vector.
+check-test-reader: forall r. String -> String -> String -> Bool -> [IO r] Bool
+check-test-reader kind inp expected should-pass =
+  let base = reader-from-string inp in
+  let r =
+        if kind == "one_byte" then one-byte-reader base
+        else if kind == "half" then half-reader base
+        else if kind == "one_byte_half" then one-byte-reader (half-reader base)
+        else if kind == "data_err" then data-err-reader base
+        else if kind == "timeout" then timeout-reader base
+        else if kind == "err" then err-reader (StreamEncodingError "test" 0 "boom")
+        else base in
+  case test-reader r (string-to-bytes expected) of
     Ok _ -> should-pass
     Err _ -> not should-pass
 
-  -- | Verify snapshot immutability, explicit directory helpers, error messages, and invalid raw key detection.
-  check-fs-extra :: MapFs -> Bool
-  check-fs-extra fixture =
-    let raw = string-to-bytes "abc" in
-    let f = map-file raw in
-    let mutated-in = if 0 < bytes-len raw then bytes-set raw 0 88 else () in
-    let fs1 = map-fs-insert map-fs-empty "f.txt" f in
-    let snap-ok = case map-fs-read-file fs1 "f.txt" of
-          Ok b1 ->
-            let mutated-out = if 0 < bytes-len b1 then bytes-set b1 0 90 else () in
-            case map-fs-read-file fs1 "f.txt" of
-              Ok b2 -> bytes-eq-str b2 "abc"
-              Err _ -> False
-          Err _ -> False in
-    let dir-f = map-dir 493 1700000099 in
-    let dir-ok =
-          map-file-is-dir dir-f &&
-          eq-i64 (map-file-mod-time dir-f) 1700000099 &&
-          eq-u32 (bit-and-u32 (map-file-mode dir-f) fs-mode-dir) fs-mode-dir in
-    let fs2 = map-fs-insert fs1 "d" dir-f in
-    let info-ok = case map-fs-stat fs2 "d" of
-          Ok st -> eq-i64 (file-info-mod-time st) 1700000099 && file-info-is-dir st
-          Err _ -> False in
-    let entry-ok = case map-fs-read-dir fs2 "." of
-          Ok (Cons e1 (Cons e2 Nil)) ->
-            dir-entry-name e1 == "d" &&
-            eq-u32 (dir-entry-type e1) fs-mode-dir &&
-            file-info-is-dir (dir-entry-info e1) &&
-            dir-entry-name e2 == "f.txt" &&
-            eq-u32 (dir-entry-type e2) 0
-          _ -> False in
-    let sub-errs-ok =
-          (case map-fs-sub fixture "README.md" of Err (FsNotDirectory _) -> True; _ -> False) &&
-          (case map-fs-sub fixture "missing" of Err (FsNotFound _) -> True; _ -> False) in
-    let bad-fs = map-fs-insert map-fs-empty "/illegal" (map-file (string-to-bytes "x")) in
-    let bad-key-ok = case test-fs bad-fs Nil of Err _ -> True; Ok _ -> False in
-    let msgs-ok =
-          map-fs-error-message (FsInvalidPath "x") /= "" &&
-          map-fs-error-message (FsNotFound "x") /= "" &&
-          map-fs-error-message (FsIsDirectory "x") /= "" &&
-          map-fs-error-message (FsNotDirectory "x") /= "" &&
-          map-fs-error-message (FsBadPattern "[") /= "" in
-    snap-ok && dir-ok && info-ok && entry-ok && sub-errs-ok && bad-key-ok && msgs-ok
+-- | Verify DataErrReader surfaces underlying errors after delivering preceding data.
+check-data-err-propagates-error: forall r. [IO r] Bool
+check-data-err-propagates-error =
+  let r = data-err-reader (timeout-reader (one-byte-reader (reader-from-string "abcd"))) in
+  case stream-read r 1 of
+    (Ok b1, r1) ->
+      if not (bytes-eq-str b1 "a") then False
+      else case stream-read r1 1 of
+        (Err e, _) -> is-timeout-error e
+        _ -> False
+    _ -> False
 
-  -- | Verify map-fs-open-reader interoperates with Effect.Test.Io test-reader and reports errors cleanly.
-  check-fs-stream-interop :: forall r. using (io :: Io r) => MapFs ->{IO r} Bool
-  check-fs-stream-interop fixture =
-    let ok-read = case map-fs-open-reader fixture "a/b/c.txt" of
+-- | Verify err-reader behavior on zero and positive reads.
+check-err-reader: forall r. [IO r] Bool
+check-err-reader =
+  let custom = StreamClosed "custom" in
+  let r = err-reader custom in
+  case stream-read r 0 of
+    (Ok z, r1) ->
+      if bytes-len z /= 0 then False
+      else case stream-read r1 4 of
+        (Err (StreamClosed tag), r2) ->
+          if tag /= "custom" then False
+          else case stream-read r2 1 of
+            (Err (StreamClosed tag2), _) -> tag2 == "custom"
+            _ -> False
+        _ -> False
+    _ -> False
+
+-- | Append prefix and bytes into a capture buffer (slot 0 holds byte count).
+log-into: Bytes -> Bytes -> String -> Bytes -> Unit
+log-into cap-len cap-buf prefix payload =
+  let pb = string-to-bytes prefix in
+  let plen = bytes-len pb in
+  let dlen = bytes-len payload in
+  let pos = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let total = pos + plen + dlen in
+  if total <= bytes-len cap-buf && total < 256 && 0 < bytes-len cap-len then
+    let c1 = bytes-copy-range cap-buf pb pos 0 plen in
+    let c2 = bytes-copy-range cap-buf payload (pos + plen) 0 dlen in
+    bytes-set cap-len 0 total
+  else ()
+
+-- | Check captured log bytes against an expected string.
+captured-eq: Bytes -> Bytes -> String -> Bool
+captured-eq cap-len cap-buf expected =
+  let total = if 0 < bytes-len cap-len then bytes-get cap-len 0 else 0 in
+  let want = string-to-bytes expected in
+  if total /= bytes-len want then False
+  else if total <= bytes-len cap-buf then
+    let actual = bytes-new total in
+    let c = bytes-copy-range actual cap-buf 0 0 total in
+    eq-i64 (bytes-compare actual want) 0
+  else False
+
+-- | Verify read-logger invokes callback with prefix and read chunks.
+check-read-logger: forall r. [IO r] Bool
+check-read-logger =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 128 in
+  let r = read-logger "R:" (\p b -> log-into cap-len cap-buf p b) (one-byte-reader (reader-from-string "hi")) in
+  case stream-read-all 4 r of
+    (Ok got, _) -> bytes-eq-str got "hi" && captured-eq cap-len cap-buf "R:hR:iR:"
+    _ -> False
+
+-- | Verify write-logger invokes callback with prefix and written chunks.
+check-write-logger: forall r. [IO r] Bool
+check-write-logger =
+  let cap-len = bytes-new 1 in
+  let cap-buf = bytes-new 128 in
+  let w = write-logger "W:" (\p b -> log-into cap-len cap-buf p b) writer-buffer in
+  case stream-write w (string-to-bytes "ab") of
+    (Ok n1, w1) ->
+      if n1 /= 2 then False
+      else case stream-write w1 (string-to-bytes "cd") of
+        (Ok n2, _) -> n2 == 2 && captured-eq cap-len cap-buf "W:abW:cd"
+        _ -> False
+    _ -> False
+
+-- | A faulty reader that emits data after signaling EOF once.
+extra-after-eof-reader: forall r. Nat -> ByteReader r
+extra-after-eof-reader step = stream-reader (\n ->
+  if step == 0 then (Ok (string-to-bytes "a"), extra-after-eof-reader 1)
+  else if step == 1 then (Ok (bytes-new 0), extra-after-eof-reader 2)
+  else (Ok (string-to-bytes "!"), extra-after-eof-reader 3))
+
+-- | Verify IoTestExtraData detection, is-timeout-error, and io-test-error-message coverage.
+check-extra-data-and-messages: forall r. [IO r] Bool
+check-extra-data-and-messages =
+  let extra-ok = case test-reader (extra-after-eof-reader 0) (string-to-bytes "a") of
+        Err (IoTestExtraData b) -> bytes-eq-str b "!"
+        _ -> False in
+  let to-ok = is-timeout-error err-timeout && not (is-timeout-error (StreamClosed "x")) in
+  let msgs-ok =
+        io-test-error-message (IoTestStreamError err-timeout) /= "" &&
+        io-test-error-message (IoTestContentMismatch (bytes-new 0) (bytes-new 0)) /= "" &&
+        io-test-error-message (IoTestShortRead 5 2) /= "" &&
+        io-test-error-message (IoTestExtraData (bytes-new 1)) /= "" &&
+        io-test-error-message (IoTestZeroReadNonEmpty (bytes-new 1)) /= "" in
+  extra-ok && to-ok && msgs-ok
+"#;
+
+const FS_HELPERS: &str = r#"-- | Consumer harness for Effect.Test.Fs reference vectors.
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import effect/stream
+import effect/test/fs
+import effect/test/io
+
+-- | Compare Bytes with a UTF-8 String.
+bytes-eq-str: Bytes -> String -> Bool
+bytes-eq-str b s = eq-i64 (bytes-compare b (string-to-bytes s)) 0
+
+-- | Map MapFsError to fixture error classification string.
+fs-err-tag: MapFsError -> String
+fs-err-tag e = case e of
+  FsInvalidPath _ -> "invalid"
+  FsNotFound _ -> "not_found"
+  FsIsDirectory _ -> "is_dir"
+  FsNotDirectory _ -> "not_dir"
+  FsBadPattern _ -> "bad_pattern"
+
+-- | Verify map-fs-read-file vector.
+check-read-file: MapFs -> String -> String -> String -> Bool
+check-read-file fs path want-data want-err = case map-fs-read-file fs path of
+  Ok b -> want-err == "" && bytes-eq-str b want-data
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Verify map-fs-stat vector.
+check-stat: MapFs -> String -> String -> U64 -> U32 -> Bool -> String -> Bool
+check-stat fs path want-name want-size want-mode want-dir want-err = case map-fs-stat fs path of
+  Ok info ->
+    want-err == "" &&
+    file-info-name info == want-name &&
+    eq-u64 (file-info-size info) want-size &&
+    eq-u32 (file-info-mode info) want-mode &&
+    file-info-is-dir info == want-dir
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Compare directory entry list against expected (name, is_dir) pairs.
+dir-entries-match: List MapDirEntry -> List (String, Bool) -> Bool
+dir-entries-match got wants = case (got, wants) of
+  (Nil, Nil) -> True
+  (Cons e erest, Cons pair wrest) -> case pair of
+    (wname, wdir) ->
+      if dir-entry-name e == wname && dir-entry-is-dir e == wdir then
+        dir-entries-match erest wrest
+      else False
+  _ -> False
+
+-- | Verify map-fs-read-dir vector.
+check-read-dir: MapFs -> String -> List (String, Bool) -> String -> Bool
+check-read-dir fs path wants want-err = case map-fs-read-dir fs path of
+  Ok entries -> want-err == "" && dir-entries-match entries wants
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Compare two string lists for exact equality.
+str-list-eq: List String -> List String -> Bool
+str-list-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons a ra, Cons b rb) -> if a == b then str-list-eq ra rb else False
+  _ -> False
+
+-- | Verify map-fs-glob vector.
+check-glob: MapFs -> String -> List String -> String -> Bool
+check-glob fs pat wants want-err = case map-fs-glob fs pat of
+  Ok matches -> want-err == "" && str-list-eq matches wants
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+
+-- | Verify map-fs-sub vector.
+check-sub: MapFs -> String -> List (String, Bool) -> String -> String -> String -> Bool
+check-sub fs dir wants sample-path sample-data want-err = case map-fs-sub fs dir of
+  Err e -> want-err /= "" && fs-err-tag e == want-err
+  Ok sub ->
+    if want-err /= "" then False
+    else case map-fs-read-dir sub "." of
+      Err _ -> False
+      Ok entries ->
+        if not (dir-entries-match entries wants) then False
+        else if sample-path == "" then True
+        else case map-fs-read-file sub sample-path of
+          Ok b -> bytes-eq-str b sample-data
           Err _ -> False
-          Ok r -> case test-reader (one-byte-reader r) (string-to-bytes "hello") of
-            Ok _ -> True
-            Err _ -> False in
-    let err-dir = case map-fs-open-reader fixture "a" of
-          Err (FsIsDirectory _) -> True
-          _ -> False in
-    let err-miss = case map-fs-open-reader fixture "nope" of
-          Err (FsNotFound _) -> True
-          _ -> False in
-    let err-inv = case map-fs-open-reader fixture "/nope" of
-          Err (FsInvalidPath _) -> True
-          _ -> False in
-    ok-read && err-dir && err-miss && err-inv
+
+-- | Verify test-fs vector.
+check-test-fs: MapFs -> List String -> Bool -> Bool
+check-test-fs fs expected should-pass = case test-fs fs expected of
+  Ok _ -> should-pass
+  Err _ -> not should-pass
+
+-- | Verify snapshot immutability, explicit directory helpers, error messages, and invalid raw key detection.
+check-fs-extra: MapFs -> Bool
+check-fs-extra fixture =
+  let raw = string-to-bytes "abc" in
+  let f = map-file raw in
+  let mutated-in = if 0 < bytes-len raw then bytes-set raw 0 88 else () in
+  let fs1 = map-fs-insert map-fs-empty "f.txt" f in
+  let snap-ok = case map-fs-read-file fs1 "f.txt" of
+        Ok b1 ->
+          let mutated-out = if 0 < bytes-len b1 then bytes-set b1 0 90 else () in
+          case map-fs-read-file fs1 "f.txt" of
+            Ok b2 -> bytes-eq-str b2 "abc"
+            Err _ -> False
+        Err _ -> False in
+  let dir-f = map-dir 493 1700000099 in
+  let dir-ok =
+        map-file-is-dir dir-f &&
+        eq-i64 (map-file-mod-time dir-f) 1700000099 &&
+        eq-u32 (bit-and-u32 (map-file-mode dir-f) fs-mode-dir) fs-mode-dir in
+  let fs2 = map-fs-insert fs1 "d" dir-f in
+  let info-ok = case map-fs-stat fs2 "d" of
+        Ok st -> eq-i64 (file-info-mod-time st) 1700000099 && file-info-is-dir st
+        Err _ -> False in
+  let entry-ok = case map-fs-read-dir fs2 "." of
+        Ok (Cons e1 (Cons e2 Nil)) ->
+          dir-entry-name e1 == "d" &&
+          eq-u32 (dir-entry-type e1) fs-mode-dir &&
+          file-info-is-dir (dir-entry-info e1) &&
+          dir-entry-name e2 == "f.txt" &&
+          eq-u32 (dir-entry-type e2) 0
+        _ -> False in
+  let sub-errs-ok =
+        (case map-fs-sub fixture "README.md" of Err (FsNotDirectory _) -> True; _ -> False) &&
+        (case map-fs-sub fixture "missing" of Err (FsNotFound _) -> True; _ -> False) in
+  let bad-fs = map-fs-insert map-fs-empty "/illegal" (map-file (string-to-bytes "x")) in
+  let bad-key-ok = case test-fs bad-fs Nil of Err _ -> True; Ok _ -> False in
+  let msgs-ok =
+        map-fs-error-message (FsInvalidPath "x") /= "" &&
+        map-fs-error-message (FsNotFound "x") /= "" &&
+        map-fs-error-message (FsIsDirectory "x") /= "" &&
+        map-fs-error-message (FsNotDirectory "x") /= "" &&
+        map-fs-error-message (FsBadPattern "[") /= "" in
+  snap-ok && dir-ok && info-ok && entry-ok && sub-errs-ok && bad-key-ok && msgs-ok
+
+-- | Verify map-fs-open-reader interoperates with Effect.Test.Io test-reader and reports errors cleanly.
+check-fs-stream-interop: forall r. MapFs -> [IO r] Bool
+check-fs-stream-interop fixture =
+  let ok-read = case map-fs-open-reader fixture "a/b/c.txt" of
+        Err _ -> False
+        Ok r -> case test-reader (one-byte-reader r) (string-to-bytes "hello") of
+          Ok _ -> True
+          Err _ -> False in
+  let err-dir = case map-fs-open-reader fixture "a" of
+        Err (FsIsDirectory _) -> True
+        _ -> False in
+  let err-miss = case map-fs-open-reader fixture "nope" of
+        Err (FsNotFound _) -> True
+        _ -> False in
+  let err-inv = case map-fs-open-reader fixture "/nope" of
+        Err (FsInvalidPath _) -> True
+        _ -> False in
+  ok-read && err-dir && err-miss && err-inv
 "#;
 
 const QUICK_HELPERS: &str = r#"-- | Consumer harness for Effect.Test.Quick reference vectors.
-module Main where
-  import Algebra.Semigroup
-  import Data.Bool
-  import Data.Bytes
-  import Data.Char
-  import Data.Float
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Rand
-  import Data.Result
-  import Data.String
-  import Effect.Test.Quick
+import algebra/semigroup
+import data/bool
+import data/bytes
+import data/char
+import data/float
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/rand
+import data/result
+import data/string
+import effect/test/quick
 
-  -- | Always-true I64 property.
-  p-true-i64 :: I64 -> Bool
-  p-true-i64 x = True
+-- | Always-true I64 property.
+p-true-i64: I64 -> Bool
+p-true-i64 x = True
 
-  -- | Always-false I64 property.
-  p-false-i64 :: I64 -> Bool
-  p-false-i64 x = False
+-- | Always-false I64 property.
+p-false-i64: I64 -> Bool
+p-false-i64 x = False
 
-  -- | Wrapping addition commutativity on I64.
-  p-add-comm-i64 :: I64 -> I64 -> Bool
-  p-add-comm-i64 x y = eq-i64 (wrapping-add-i64 x y) (wrapping-add-i64 y x)
+-- | Wrapping addition commutativity on I64.
+p-add-comm-i64: I64 -> I64 -> Bool
+p-add-comm-i64 x y = eq-i64 (wrapping-add-i64 x y) (wrapping-add-i64 y x)
 
-  -- | Self-XOR is zero on U32.
-  p-xor-zero-u32 :: U32 -> Bool
-  p-xor-zero-u32 x = eq-u32 (bit-xor-u32 x x) 0
+-- | Self-XOR is zero on U32.
+p-xor-zero-u32: U32 -> Bool
+p-xor-zero-u32 x = eq-u32 (bit-xor-u32 x x) 0
 
-  -- | Double negation on Bool.
-  p-double-neg :: Bool -> Bool
-  p-double-neg b = not (not b) == b
+-- | Double negation on Bool.
+p-double-neg: Bool -> Bool
+p-double-neg b = not (not b) == b
 
-  -- | String concatenation associativity.
-  p-str-assoc :: String -> String -> String -> Bool
-  p-str-assoc a b c = ((a <> b) <> c) == (a <> (b <> c))
+-- | String concatenation associativity.
+p-str-assoc: String -> String -> String -> Bool
+p-str-assoc a b c = ((a <> b) <> c) == (a <> (b <> c))
 
-  -- | Double an I64 via addition.
-  f-add-self :: I64 -> I64
-  f-add-self x = wrapping-add-i64 x x
+-- | Double an I64 via addition.
+f-add-self: I64 -> I64
+f-add-self x = wrapping-add-i64 x x
 
-  -- | Double an I64 via multiplication.
-  f-mul-two :: I64 -> I64
-  f-mul-two x = wrapping-mul-i64 x 2
+-- | Double an I64 via multiplication.
+f-mul-two: I64 -> I64
+f-mul-two x = wrapping-mul-i64 x 2
 
-  -- | Identity on I64.
-  f-id-i64 :: I64 -> I64
-  f-id-i64 x = x
+-- | Identity on I64.
+f-id-i64: I64 -> I64
+f-id-i64 x = x
 
-  -- | Flip lowest bit on I64.
-  f-flip-i64 :: I64 -> I64
-  f-flip-i64 x = bit-xor-i64 x 1
+-- | Flip lowest bit on I64.
+f-flip-i64: I64 -> I64
+f-flip-i64 x = bit-xor-i64 x 1
 
-  -- | Run a named Go quick vector case.
-  check-quick-vector :: String -> U64 -> Bool -> U64 -> Bool
-  check-quick-vector name max-count should-pass fail-count =
-    let cfg = QuickConfig max-count 50 (pcg-new 12345 67890) in
-    if name == "always_true_100" then
-      case quick-check-with cfg p-true-i64 of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "always_false_10" then
-      case quick-check-with cfg p-false-i64 of
-        Ok _ -> False
-        Err f -> not should-pass && quick-failure-count f == fail-count
-    else if name == "add_comm_i64" then
-      case quick-check2-with cfg p-add-comm-i64 of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "xor_self_zero_u32" then
-      case quick-check-with cfg p-xor-zero-u32 of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "double_neg_bool" then
-      case quick-check-with cfg p-double-neg of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "string_concat_assoc" then
-      case quick-check3-with cfg p-str-assoc of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "eq_double" then
-      case quick-check-equal-with cfg f-add-self f-mul-two of
-        Ok n -> should-pass && n == max-count
-        Err _ -> False
-    else if name == "eq_mismatch" then
-      case quick-check-equal-with cfg f-id-i64 f-flip-i64 of
+-- | Run a named Go quick vector case.
+check-quick-vector: String -> U64 -> Bool -> U64 -> Bool
+check-quick-vector name max-count should-pass fail-count =
+  let cfg = QuickConfig max-count 50 (pcg-new 12345 67890) in
+  if name == "always_true_100" then
+    case quick-check-with cfg p-true-i64 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "always_false_10" then
+    case quick-check-with cfg p-false-i64 of
+      Ok _ -> False
+      Err f -> not should-pass && quick-failure-count f == fail-count
+  else if name == "add_comm_i64" then
+    case quick-check2-with cfg p-add-comm-i64 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "xor_self_zero_u32" then
+    case quick-check-with cfg p-xor-zero-u32 of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "double_neg_bool" then
+    case quick-check-with cfg p-double-neg of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "string_concat_assoc" then
+    case quick-check3-with cfg p-str-assoc of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "eq_double" then
+    case quick-check-equal-with cfg f-add-self f-mul-two of
+      Ok n -> should-pass && n == max-count
+      Err _ -> False
+  else if name == "eq_mismatch" then
+    case quick-check-equal-with cfg f-id-i64 f-flip-i64 of
+      Ok _ -> False
+      Err f ->
+        not should-pass &&
+        quick-equal-count f == fail-count &&
+        eq-i64 (quick-equal-left f) (quick-equal-input f) &&
+        eq-i64 (quick-equal-right f) (bit-xor-i64 (quick-equal-input f) 1)
+  else False
+
+-- | Check whether a Result is Ok with expected count.
+is-ok-count: forall e. Result e U64 -> U64 -> Bool
+is-ok-count res expected = case res of
+  Ok n -> n == expected
+  Err _ -> False
+
+-- | Typed properties for each Arbitrary instance.
+p-bool: Bool -> Bool
+p-bool b = b || not b
+
+-- | U8 identity under XOR 0.
+p-u8: U8 -> Bool
+p-u8 x = eq-u8 (bit-xor-u8 x 0) x
+
+-- | U16 identity under XOR 0.
+p-u16: U16 -> Bool
+p-u16 x = eq-u16 (bit-xor-u16 x 0) x
+
+-- | U32 identity under XOR 0.
+p-u32: U32 -> Bool
+p-u32 x = eq-u32 (bit-xor-u32 x 0) x
+
+-- | U64 identity under XOR 0.
+p-u64: U64 -> Bool
+p-u64 x = eq-u64 (bit-xor-u64 x 0) x
+
+-- | I8 identity under adding 0.
+p-i8: I8 -> Bool
+p-i8 x = eq-i8 (wrapping-add-i8 x 0) x
+
+-- | I16 identity under adding 0.
+p-i16: I16 -> Bool
+p-i16 x = eq-i16 (wrapping-add-i16 x 0) x
+
+-- | I32 identity under adding 0.
+p-i32: I32 -> Bool
+p-i32 x = eq-i32 (wrapping-add-i32 x 0) x
+
+-- | I64 identity under adding 0.
+p-i64: I64 -> Bool
+p-i64 x = eq-i64 (wrapping-add-i64 x 0) x
+
+-- | Nat additive identity.
+p-nat: Nat -> Bool
+p-nat n = n + 0 == n
+
+-- | Int double negation.
+p-int: Int -> Bool
+p-int n = (0 - (0 - n)) == n
+
+-- | F64 finiteness.
+p-f64: F64 -> Bool
+p-f64 x = not (is-nan-f64 x) && not (is-inf-f64 x 0)
+
+-- | Char scalar bound.
+p-char: Char -> Bool
+p-char c = le-u32 (char-to-u32 c) 1114111
+
+-- | String reflexivity.
+p-str: String -> Bool
+p-str s = s == s
+
+-- | Bytes size bound.
+p-bytes: Bytes -> Bool
+p-bytes b = bytes-len b <= 12
+
+-- | Option exhaustiveness.
+p-opt: Option U16 -> Bool
+p-opt o = case o of None -> True; Some _ -> True
+
+-- | List size bound and reverse length preservation.
+p-list: List U8 -> Bool
+p-list xs = list-len xs <= 12 && list-len (reverse xs) == list-len xs
+
+-- | Pair property.
+p-pair: U32 -> Bool -> Bool
+p-pair a b = eq-u32 a a && (b || not b)
+
+-- | Triple property.
+p-triple: I16 -> Char -> Option Bool -> Bool
+p-triple a b c = eq-i16 a a
+
+-- | Length of reversed Nat list.
+f-rev-rev: List Nat -> Nat
+f-rev-rev xs = list-len (reverse xs)
+
+-- | Length of Nat list.
+f-id-list: List Nat -> Nat
+f-id-list xs = list-len xs
+
+-- | Small U8 predicate that falsifies on >= 10.
+p-u8-small: U8 -> Bool
+p-u8-small n = lt-u8 n 10
+
+-- | Small U8 predicate that falsifies on >= 128.
+p-u8-half: U8 -> Bool
+p-u8-half n = lt-u8 n 128
+
+-- | Exercise every exported Arbitrary instance across all primitive and compound types.
+check-all-arbitrary-instances: Unit -> Bool
+check-all-arbitrary-instances u =
+  let cfg = QuickConfig 25 12 (pcg-new 7 13) in
+  let ok-bool = is-ok-count (quick-check p-bool) 100 in
+  let ok-u8 = is-ok-count (quick-check-with cfg p-u8) 25 in
+  let ok-u16 = is-ok-count (quick-check-with cfg p-u16) 25 in
+  let ok-u32 = is-ok-count (quick-check-with cfg p-u32) 25 in
+  let ok-u64 = is-ok-count (quick-check-with cfg p-u64) 25 in
+  let ok-i8 = is-ok-count (quick-check-with cfg p-i8) 25 in
+  let ok-i16 = is-ok-count (quick-check-with cfg p-i16) 25 in
+  let ok-i32 = is-ok-count (quick-check-with cfg p-i32) 25 in
+  let ok-i64 = is-ok-count (quick-check-with cfg p-i64) 25 in
+  let ok-nat = is-ok-count (quick-check-with cfg p-nat) 25 in
+  let ok-int = is-ok-count (quick-check-with cfg p-int) 25 in
+  let ok-f64 = is-ok-count (quick-check-with cfg p-f64) 25 in
+  let ok-char = is-ok-count (quick-check-with cfg p-char) 25 in
+  let ok-str = is-ok-count (quick-check-with cfg p-str) 25 in
+  let ok-bytes = is-ok-count (quick-check-with cfg p-bytes) 25 in
+  let ok-opt = is-ok-count (quick-check-with cfg p-opt) 25 in
+  let ok-list = is-ok-count (quick-check-with cfg p-list) 25 in
+  let ok-pair = is-ok-count (quick-check2 p-pair) 100 in
+  let ok-triple = is-ok-count (quick-check3 p-triple) 100 in
+  let ok-eq = is-ok-count (quick-check-equal f-rev-rev f-id-list) 100 in
+  ok-bool && ok-u8 && ok-u16 && ok-u32 && ok-u64 && ok-i8 && ok-i16 && ok-i32 && ok-i64 &&
+  ok-nat && ok-int && ok-f64 && ok-char && ok-str && ok-bytes && ok-opt && ok-list &&
+  ok-pair && ok-triple && ok-eq
+
+-- | Compute list length tail-recursively.
+list-len: forall a. List a -> Nat
+list-len xs = list-len-acc xs 0
+
+-- | Tail-recursive list length accumulator.
+list-len-acc: forall a. List a -> Nat -> Nat
+list-len-acc xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> list-len-acc rest (acc + 1)
+
+-- | Verify QuickConfig accessors and QuickFailure/QuickEqualFailure counterexample fields.
+check-quick-config-and-failures: Unit -> Bool
+check-quick-config-and-failures u =
+  let cfg-ok =
+        quick-config-max-count default-quick-config == 100 &&
+        quick-config-max-size default-quick-config == 50 in
+  let seed-ok = case pcg-uint64 (quick-config-seed default-quick-config) of
+        (w1, _) -> case pcg-uint64 (pcg-new 1 2) of
+          (w2, _) -> eq-u64 w1 w2 in
+  let fail-ok = case quick-check p-u8-small of
         Ok _ -> False
         Err f ->
-          not should-pass &&
-          quick-equal-count f == fail-count &&
-          eq-i64 (quick-equal-left f) (quick-equal-input f) &&
-          eq-i64 (quick-equal-right f) (bit-xor-i64 (quick-equal-input f) 1)
-    else False
+          quick-failure-count f >= 1 &&
+          not (lt-u8 (quick-failure-input f) 10) &&
+          quick-failure-reason f /= "" in
+  cfg-ok && seed-ok && fail-ok
 
-  -- | Check whether a Result is Ok with expected count.
-  is-ok-count :: forall e. Result e U64 -> U64 -> Bool
-  is-ok-count res expected = case res of
-    Ok n -> n == expected
-    Err _ -> False
-
-  -- | Typed properties for each Arbitrary instance.
-  p-bool :: Bool -> Bool
-  p-bool b = b || not b
-
-  -- | U8 identity under XOR 0.
-  p-u8 :: U8 -> Bool
-  p-u8 x = eq-u8 (bit-xor-u8 x 0) x
-
-  -- | U16 identity under XOR 0.
-  p-u16 :: U16 -> Bool
-  p-u16 x = eq-u16 (bit-xor-u16 x 0) x
-
-  -- | U32 identity under XOR 0.
-  p-u32 :: U32 -> Bool
-  p-u32 x = eq-u32 (bit-xor-u32 x 0) x
-
-  -- | U64 identity under XOR 0.
-  p-u64 :: U64 -> Bool
-  p-u64 x = eq-u64 (bit-xor-u64 x 0) x
-
-  -- | I8 identity under adding 0.
-  p-i8 :: I8 -> Bool
-  p-i8 x = eq-i8 (wrapping-add-i8 x 0) x
-
-  -- | I16 identity under adding 0.
-  p-i16 :: I16 -> Bool
-  p-i16 x = eq-i16 (wrapping-add-i16 x 0) x
-
-  -- | I32 identity under adding 0.
-  p-i32 :: I32 -> Bool
-  p-i32 x = eq-i32 (wrapping-add-i32 x 0) x
-
-  -- | I64 identity under adding 0.
-  p-i64 :: I64 -> Bool
-  p-i64 x = eq-i64 (wrapping-add-i64 x 0) x
-
-  -- | Nat additive identity.
-  p-nat :: Nat -> Bool
-  p-nat n = n + 0 == n
-
-  -- | Int double negation.
-  p-int :: Int -> Bool
-  p-int n = (0 - (0 - n)) == n
-
-  -- | F64 finiteness.
-  p-f64 :: F64 -> Bool
-  p-f64 x = not (is-nan-f64 x) && not (is-inf-f64 x 0)
-
-  -- | Char scalar bound.
-  p-char :: Char -> Bool
-  p-char c = le-u32 (char-to-u32 c) 1114111
-
-  -- | String reflexivity.
-  p-str :: String -> Bool
-  p-str s = s == s
-
-  -- | Bytes size bound.
-  p-bytes :: Bytes -> Bool
-  p-bytes b = bytes-len b <= 12
-
-  -- | Option exhaustiveness.
-  p-opt :: Option U16 -> Bool
-  p-opt o = case o of None -> True; Some _ -> True
-
-  -- | List size bound and reverse length preservation.
-  p-list :: List U8 -> Bool
-  p-list xs = list-len xs <= 12 && list-len (reverse xs) == list-len xs
-
-  -- | Pair property.
-  p-pair :: U32 -> Bool -> Bool
-  p-pair a b = eq-u32 a a && (b || not b)
-
-  -- | Triple property.
-  p-triple :: I16 -> Char -> Option Bool -> Bool
-  p-triple a b c = eq-i16 a a
-
-  -- | Length of reversed Nat list.
-  f-rev-rev :: List Nat -> Nat
-  f-rev-rev xs = list-len (reverse xs)
-
-  -- | Length of Nat list.
-  f-id-list :: List Nat -> Nat
-  f-id-list xs = list-len xs
-
-  -- | Small U8 predicate that falsifies on >= 10.
-  p-u8-small :: U8 -> Bool
-  p-u8-small n = lt-u8 n 10
-
-  -- | Small U8 predicate that falsifies on >= 128.
-  p-u8-half :: U8 -> Bool
-  p-u8-half n = lt-u8 n 128
-
-  -- | Exercise every exported Arbitrary instance across all primitive and compound types.
-  check-all-arbitrary-instances :: Unit -> Bool
-  check-all-arbitrary-instances u =
-    let cfg = QuickConfig 25 12 (pcg-new 7 13) in
-    let ok-bool = is-ok-count (quick-check p-bool) 100 in
-    let ok-u8 = is-ok-count (quick-check-with cfg p-u8) 25 in
-    let ok-u16 = is-ok-count (quick-check-with cfg p-u16) 25 in
-    let ok-u32 = is-ok-count (quick-check-with cfg p-u32) 25 in
-    let ok-u64 = is-ok-count (quick-check-with cfg p-u64) 25 in
-    let ok-i8 = is-ok-count (quick-check-with cfg p-i8) 25 in
-    let ok-i16 = is-ok-count (quick-check-with cfg p-i16) 25 in
-    let ok-i32 = is-ok-count (quick-check-with cfg p-i32) 25 in
-    let ok-i64 = is-ok-count (quick-check-with cfg p-i64) 25 in
-    let ok-nat = is-ok-count (quick-check-with cfg p-nat) 25 in
-    let ok-int = is-ok-count (quick-check-with cfg p-int) 25 in
-    let ok-f64 = is-ok-count (quick-check-with cfg p-f64) 25 in
-    let ok-char = is-ok-count (quick-check-with cfg p-char) 25 in
-    let ok-str = is-ok-count (quick-check-with cfg p-str) 25 in
-    let ok-bytes = is-ok-count (quick-check-with cfg p-bytes) 25 in
-    let ok-opt = is-ok-count (quick-check-with cfg p-opt) 25 in
-    let ok-list = is-ok-count (quick-check-with cfg p-list) 25 in
-    let ok-pair = is-ok-count (quick-check2 p-pair) 100 in
-    let ok-triple = is-ok-count (quick-check3 p-triple) 100 in
-    let ok-eq = is-ok-count (quick-check-equal f-rev-rev f-id-list) 100 in
-    ok-bool && ok-u8 && ok-u16 && ok-u32 && ok-u64 && ok-i8 && ok-i16 && ok-i32 && ok-i64 &&
-    ok-nat && ok-int && ok-f64 && ok-char && ok-str && ok-bytes && ok-opt && ok-list &&
-    ok-pair && ok-triple && ok-eq
-
-  -- | Compute list length tail-recursively.
-  list-len :: forall a. List a -> Nat
-  list-len xs = list-len-acc xs 0
-
-  -- | Tail-recursive list length accumulator.
-  list-len-acc :: forall a. List a -> Nat -> Nat
-  list-len-acc xs acc = case xs of
-    Nil -> acc
-    Cons _ rest -> list-len-acc rest (acc + 1)
-
-  -- | Verify QuickConfig accessors and QuickFailure/QuickEqualFailure counterexample fields.
-  check-quick-config-and-failures :: Unit -> Bool
-  check-quick-config-and-failures u =
-    let cfg-ok =
-          quick-config-max-count default-quick-config == 100 &&
-          quick-config-max-size default-quick-config == 50 in
-    let seed-ok = case pcg-uint64 (quick-config-seed default-quick-config) of
-          (w1, _) -> case pcg-uint64 (pcg-new 1 2) of
-            (w2, _) -> eq-u64 w1 w2 in
-    let fail-ok = case quick-check p-u8-small of
-          Ok _ -> False
-          Err f ->
-            quick-failure-count f >= 1 &&
-            not (lt-u8 (quick-failure-input f) 10) &&
-            quick-failure-reason f /= "" in
-    cfg-ok && seed-ok && fail-ok
-
-  -- | Verify deterministic replay under identical PCG seeds.
-  check-quick-determinism :: Unit -> Bool
-  check-quick-determinism u =
-    let cfg1 = QuickConfig 100 20 (pcg-new 42 99) in
-    let cfg2 = QuickConfig 100 20 (pcg-new 42 99) in
-    case (quick-check-with cfg1 p-u8-half, quick-check-with cfg2 p-u8-half) of
-      (Err f1, Err f2) ->
-        quick-failure-count f1 == quick-failure-count f2 &&
-        eq-u8 (quick-failure-input f1) (quick-failure-input f2)
-      _ -> False
+-- | Verify deterministic replay under identical PCG seeds.
+check-quick-determinism: Unit -> Bool
+check-quick-determinism u =
+  let cfg1 = QuickConfig 100 20 (pcg-new 42 99) in
+  let cfg2 = QuickConfig 100 20 (pcg-new 42 99) in
+  case (quick-check-with cfg1 p-u8-half, quick-check-with cfg2 p-u8-half) of
+    (Err f1, Err f2) ->
+      quick-failure-count f1 == quick-failure-count f2 &&
+      eq-u8 (quick-failure-input f1) (quick-failure-input f2)
+    _ -> False
 "#;
