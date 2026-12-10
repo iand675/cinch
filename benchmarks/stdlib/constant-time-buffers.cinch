@@ -61,9 +61,9 @@ run: forall r. Nat -> U32 -> U32 -> [IO r] Int
 run size count mode =
   let destination = prepared size 3 in let left = prepared size 1 in
   let alternate = prepared size 4 in let right = prepared size 2 in
-  let start = now () in
+  let start = now in
   let consumed = repeat count mode destination left alternate right 0 in
-  let finish = now () in
+  let finish = now in
   let hash = fingerprint destination 0 14695981039346656037 in
   let printed = report (wrapping-sub-i64 finish start) consumed hash in
   if size <= 9223372036854775807 then
@@ -71,7 +71,7 @@ run size count mode =
   else 2
 -- | Select public sizes, iteration counts, and alias scenarios at runtime.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons size (Cons count (Cons mode Nil))) ->
     let requested = decimal count in let selected = decimal mode in
     if requested <= 4294967295 && selected <= 7 then

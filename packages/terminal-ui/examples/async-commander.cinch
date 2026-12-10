@@ -162,8 +162,9 @@ view m =
                "[1] async uname  [2] async 200ms job  [3] async read /etc/hostname  [e] foreground CmdExec  [q] quit" in
   view-text (join-lines [title, "", status, "", style-render log-box log-body, "", help])
 
-main: forall r. [Async r, Cancel r, IO r, STM, Diverge] Int
-main _u = with (io = newIO ()) in
+#[diverges]
+main: forall r. [Async r, Cancel r, IO r, STM] Int
+main = with (io = newIO ()) in
   let app = app-new init-state update on-event view in
   let _final = run-program-async config-fullscreen app in
   0

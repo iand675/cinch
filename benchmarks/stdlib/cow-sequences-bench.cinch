@@ -204,7 +204,7 @@ emit-line label elapsed-ns checksum =
   let _ = ioWrite (string-to-bytes line) in ()
 
 main: [IO r] Int
-main _ = with (io = newIO ()) in
+main = with (io = newIO ()) in
   -- 1. Build 100,000 elements
   let t0 = clock-monotonic-ns () in
   let xs-list = build-list 0 100000 Nil in

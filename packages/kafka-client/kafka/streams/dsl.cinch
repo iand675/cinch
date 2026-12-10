@@ -174,7 +174,7 @@ data StreamsBuilder (r: Region)
   | MkStreamsBuilder: Var r StreamGraph -> StreamsBuilder r
 
 streams-builder-new: forall (r: Region). [Mut r] StreamsBuilder r
-streams-builder-new _ =
+streams-builder-new =
   let g = StreamGraph { topology = topology-empty, actions = Nil, next-id = 1 } in
   MkStreamsBuilder (var-new g)
 

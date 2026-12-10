@@ -1,57 +1,76 @@
 import game-api
 
-echoString: Borrowed CinchValues -> String -> [Foreign Cxx, IO, Diverge] String
+#[diverges]
+echoString: Borrowed CinchValues -> String -> [Foreign Cxx, IO] String
 echoString self value = value
 
-echoStringName: Borrowed CinchValues -> String -> [Foreign Cxx, IO, Diverge] String
+#[diverges]
+echoStringName: Borrowed CinchValues -> String -> [Foreign Cxx, IO] String
 echoStringName self value = value
 
-echoBool: Borrowed CinchValues -> Bool -> [Foreign Cxx, IO, Diverge] Bool
+#[diverges]
+echoBool: Borrowed CinchValues -> Bool -> [Foreign Cxx, IO] Bool
 echoBool self value = value
 
-echoVector2: Borrowed CinchValues -> GDVector2 -> [Foreign Cxx, IO, Diverge] GDVector2
+#[diverges]
+echoVector2: Borrowed CinchValues -> GDVector2 -> [Foreign Cxx, IO] GDVector2
 echoVector2 self value = value
 
-echoVector3: Borrowed CinchValues -> GDVector3 -> [Foreign Cxx, IO, Diverge] GDVector3
+#[diverges]
+echoVector3: Borrowed CinchValues -> GDVector3 -> [Foreign Cxx, IO] GDVector3
 echoVector3 self value = value
 
-echoVector4: Borrowed CinchValues -> GDVector4 -> [Foreign Cxx, IO, Diverge] GDVector4
+#[diverges]
+echoVector4: Borrowed CinchValues -> GDVector4 -> [Foreign Cxx, IO] GDVector4
 echoVector4 self value = value
 
-echoVector2i: Borrowed CinchValues -> GDVector2i -> [Foreign Cxx, IO, Diverge] GDVector2i
+#[diverges]
+echoVector2i: Borrowed CinchValues -> GDVector2i -> [Foreign Cxx, IO] GDVector2i
 echoVector2i self value = value
 
-echoVector3i: Borrowed CinchValues -> GDVector3i -> [Foreign Cxx, IO, Diverge] GDVector3i
+#[diverges]
+echoVector3i: Borrowed CinchValues -> GDVector3i -> [Foreign Cxx, IO] GDVector3i
 echoVector3i self value = value
 
-echoVector4i: Borrowed CinchValues -> GDVector4i -> [Foreign Cxx, IO, Diverge] GDVector4i
+#[diverges]
+echoVector4i: Borrowed CinchValues -> GDVector4i -> [Foreign Cxx, IO] GDVector4i
 echoVector4i self value = value
 
-echoColor: Borrowed CinchValues -> GDColor -> [Foreign Cxx, IO, Diverge] GDColor
+#[diverges]
+echoColor: Borrowed CinchValues -> GDColor -> [Foreign Cxx, IO] GDColor
 echoColor self value = value
 
-echoVariant: Borrowed CinchValues -> Borrowed GDVariant -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDVariant
+#[diverges]
+echoVariant: Borrowed CinchValues -> Borrowed GDVariant -> [Foreign Cxx, IO] Owned GDHeap GDVariant
 echoVariant self value = gdVariantCopy value
 
-echoArray: Borrowed CinchValues -> Borrowed GDArray -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDArray
+#[diverges]
+echoArray: Borrowed CinchValues -> Borrowed GDArray -> [Foreign Cxx, IO] Owned GDHeap GDArray
 echoArray self value = gdArrayCopy value
 
-echoDictionary: Borrowed CinchValues -> Borrowed GDDictionary -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDDictionary
+#[diverges]
+echoDictionary: Borrowed CinchValues -> Borrowed GDDictionary -> [Foreign Cxx, IO] Owned GDHeap GDDictionary
 echoDictionary self value = gdDictionaryCopy value
 
-echoObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> [Foreign Cxx, IO, Diverge] MaybeNull (RawPtr GDObject)
+#[diverges]
+echoObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> [Foreign Cxx, IO] MaybeNull (RawPtr GDObject)
 echoObject self value = value
 
-arrayAppend: Borrowed CinchValues -> Borrowed GDArray -> Borrowed GDVariant -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDArray
+#[diverges]
+arrayAppend: Borrowed CinchValues -> Borrowed GDArray -> Borrowed GDVariant -> [Foreign Cxx, IO] Owned GDHeap GDArray
 arrayAppend self array value = let u = gdArrayAppend array value in gdArrayCopy array
-callObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> Borrowed GDArray -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDVariant
+#[diverges]
+callObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> Borrowed GDArray -> [Foreign Cxx, IO] Owned GDHeap GDVariant
 callObject self object method args = gdObjectCall object method args
-getObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDVariant
+#[diverges]
+getObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> [Foreign Cxx, IO] Owned GDHeap GDVariant
 getObject self object key = gdObjectGet object key
-setObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> Borrowed GDVariant -> [Foreign Cxx, IO, Diverge] Unit
+#[diverges]
+setObject: Borrowed CinchValues -> MaybeNull (RawPtr GDObject) -> String -> Borrowed GDVariant -> [Foreign Cxx, IO] Unit
 setObject self object key value = gdObjectSet object key value
 
-exerciseCollections: Borrowed CinchValues -> [Foreign Cxx, IO, Diverge] I64
+#[diverges]
+exerciseCollections: Borrowed CinchValues -> [Foreign Cxx, IO] I64
 exerciseCollections self =
   let dict = gdDictionaryNew () in
   let key = gdValueString "answer λ" in
@@ -84,8 +103,10 @@ exerciseCollections self =
   let d8 = gdDictionaryDelete dict in
   if present == 1 then (if keyCount == 1 then (if size == 0 then (if remaining == 0 then (if n == m then n else 0) else 0) else 0) else 0) else 0
 
-duplicateDictionary: Borrowed CinchValues -> Borrowed GDDictionary -> [Foreign Cxx, IO, Diverge] Owned GDHeap GDDictionary
+#[diverges]
+duplicateDictionary: Borrowed CinchValues -> Borrowed GDDictionary -> [Foreign Cxx, IO] Owned GDHeap GDDictionary
 duplicateDictionary self dict = gdDictionaryDuplicate dict
 
-emitVariant: Borrowed CinchValues -> Borrowed GDVariant -> [Foreign Cxx, IO, Diverge] Unit
+#[diverges]
+emitVariant: Borrowed CinchValues -> Borrowed GDVariant -> [Foreign Cxx, IO] Unit
 emitVariant self value = emitCinchValuesDelivered self value

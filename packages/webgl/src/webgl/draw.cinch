@@ -38,12 +38,12 @@ gl-set-viewport: GlViewport -> [Foreign, IO] Unit
 gl-set-viewport vp = raw-gl-viewport vp.vx vp.vy vp.vw vp.vh
 
 gl-enable-alpha-blend: [Foreign, IO] Unit
-gl-enable-alpha-blend _ =
+gl-enable-alpha-blend =
   let _ = raw-gl-enable gl-blend in
   raw-gl-blend-func gl-src-alpha gl-one-minus-src-alpha
 
 gl-enable-additive-blend: [Foreign, IO] Unit
-gl-enable-additive-blend _ =
+gl-enable-additive-blend =
   let _ = raw-gl-enable gl-blend in
   raw-gl-blend-func gl-src-alpha gl-one
 
@@ -83,7 +83,7 @@ gl-set-uniform-f32-array u buf count =
   hold-bytes buf (raw-gl-uniform1fv (webgl-uniform-loc u) (bytes-addr buf) count)
 
 gl-new-array-buffer: forall (r: Region). [Foreign, IO] WebGlBuffer r ArrayBuffer
-gl-new-array-buffer _ = mk-webgl-buffer (raw-gl-create-buffer ())
+gl-new-array-buffer = mk-webgl-buffer (raw-gl-create-buffer)
 
 gl-upload-f32-bytes: forall (r: Region). WebGlBuffer r ArrayBuffer -> Bytes -> U32 -> U32 -> [Foreign, IO] Unit
 gl-upload-f32-bytes buf buf-bytes count usage =
@@ -94,13 +94,13 @@ gl-draw-interleaved-vbo buf mode stride-floats a0-size a1-size vert-count =
   raw-gl-draw-vertex-buffer (webgl-buffer-id buf) mode stride-floats a0-size a1-size vert-count
 
 gl-draw-quad: [Foreign, IO] Unit
-gl-draw-quad _ = raw-gl-draw-fullscreen-quad ()
+gl-draw-quad = raw-gl-draw-fullscreen-quad
 
 gl-viewport-width: [Foreign, IO] I32
-gl-viewport-width _ = raw-gl-canvas-width ()
+gl-viewport-width = raw-gl-canvas-width
 
 gl-viewport-height: [Foreign, IO] I32
-gl-viewport-height _ = raw-gl-canvas-height ()
+gl-viewport-height = raw-gl-canvas-height
 
 gl-write-f32: Bytes -> Nat -> F32 -> Unit
 gl-write-f32 buf idx val =

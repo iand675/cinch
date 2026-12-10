@@ -191,7 +191,7 @@ bump-seq target-tp delta xs = case xs of
     else Cons ps (bump-seq target-tp delta rest)
 
 now-ms: forall (r: Region). (io: Io r) => [IO r] I64
-now-ms _ =
+now-ms =
   let ns = clock-wall-ns () in
   let ms = div-u64 ns 1000000 in
   case checked-u64-to-i64 ms of
@@ -310,7 +310,7 @@ extract-produce-offset tp topics = case topics of
 -- | Synchronously send a record to an explicit partition.
 producer-send-to-partition: forall (r: Region). (io: Io r) => Producer r -> String -> I32 -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Result KafkaError RecordMetadata
 producer-send-to-partition p topic part key-opt val-opt hdrs =
-  let ts = now-ms () in
+  let ts = now-ms in
   let pr = PendingRecord { key = key-opt, val = val-opt, headers = hdrs, timestamp = ts } in
   let tp = TopicPartition { topic = topic, partition = part } in
   case send-batch-wire p tp False [pr] of
@@ -361,7 +361,7 @@ producer-publish p top k-opt v hdrs =
 producer-enqueue: forall (r: Region). (io: Io r) => Producer r -> String -> Option Bytes -> Option Bytes -> List RecordHeader -> [IO r, Mut r, Cancel r] Unit
 producer-enqueue p topic key-opt val-opt hdrs = case p of
   MkProducer _ _ st-var ->
-    let ts = now-ms () in
+    let ts = now-ms in
     let part = producer-select-partition p topic key-opt in
     let st = var-read st-var in
     let tp = TopicPartition { topic = topic, partition = part } in

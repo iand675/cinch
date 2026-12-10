@@ -1,9 +1,10 @@
 import counter
 
-main: [Foreign Cxx, IO, Diverge] Int
-main _ =
+#[diverges]
+main: [Foreign Cxx, IO] Int
+main =
   let c = newCounter 40 in
   let n = addCounter c 2 in
   let u = deleteCounter c in
-  let remaining = liveCount () in
+  let remaining = liveCount in
   if n == 42 then (if remaining == 0 then 0 else 2) else 1

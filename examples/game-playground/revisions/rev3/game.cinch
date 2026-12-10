@@ -4,6 +4,7 @@
 -- authorized `rollback-game :: GameStateV2 %1 -> GameStateV1` that folds combo
 -- bonus points into `score` when rolling back live!
 #[hotpatch(strategy = "drain", version = 3)]
+module game
 import prim/machine
 
 #[hotpatch(state = 1)]

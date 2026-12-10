@@ -108,7 +108,7 @@ owners-match count = if gt-i64 count 0 then
 
 -- | Execute every ordered entry, independent query and retained factory-owner observation.
 main: [IO r] Int
-main unit = with (io = newIO ()) in
+main = with (io = newIO ()) in
   let plan9 = color-palette-plan9 () in
   let web = color-palette-web-safe () in
   let plan9-model = color-palette-model plan9 in

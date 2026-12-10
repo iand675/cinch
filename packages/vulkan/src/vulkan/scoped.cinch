@@ -34,7 +34,7 @@ get-u32-le buf off =
 
 -- Query the Vulkan loader's supported API version via `vkEnumerateInstanceVersion`.
 vk-instance-version: [Foreign, IO] Result VkResult VkVersion
-vk-instance-version _ =
+vk-instance-version =
   let buf = bytes-new 4 in
   let rc = vk-enumerate-instance-version (bytes-data buf) in
   case vk-check rc of
@@ -69,7 +69,7 @@ get-i64-le buf off =
 
 -- Create a Vulkan 1.0+ headless/default `VkInstance` (64-byte `VkInstanceCreateInfo`).
 vk-create-instance-default: forall (r: Region). [Foreign, IO] Result VkResult (VkInstance r)
-vk-create-instance-default _ =
+vk-create-instance-default =
   let info = put-u32-le (bytes-new 64) 0 vk-structure-type-instance-create-info in
   let out-inst = bytes-new 8 in
   let rc = vk-create-instance (bytes-data info) 0 (bytes-data out-inst) in

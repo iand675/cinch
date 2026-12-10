@@ -83,7 +83,7 @@ conn-config c = case c of MkBrokerConnection _ cfg _ -> cfg
 -- | The public clock returns U64; checked narrowing keeps this boundary safe
 -- even without importing its implementation's machine-range refinement.
 conn-monotonic-ns: forall (r: Region). (io: Io r) => [IO r] I64
-conn-monotonic-ns u = case checked-u64-to-i64 (clock-monotonic-ns u) of
+conn-monotonic-ns = case checked-u64-to-i64 (clock-monotonic-ns) of
   Some now -> now
   None -> max-bound-i64
 
@@ -94,7 +94,7 @@ conn-request-deadline cfg = conn-deadline-after-ms cfg.request-timeout-ms
 
 conn-deadline-after-ms: forall (r: Region). (io: Io r) => I32 -> [IO r] I64
 conn-deadline-after-ms timeout-ms =
-  let now = conn-monotonic-ns () in
+  let now = conn-monotonic-ns in
   let ms = i32-to-i64 timeout-ms in
   let ns = if gt-i64 ms 0 then wrapping-mul-i64 ms 1000000 else 0 in
   if gt-i64 now (wrapping-sub-i64 9223372036854775807 ns) then 9223372036854775807
@@ -103,7 +103,7 @@ conn-deadline-after-ms timeout-ms =
 conn-check-deadline: forall (r: Region). (io: Io r) => I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
 conn-check-deadline deadline honor-cancel =
   if honor-cancel && pollCancel () then Err (mk-kafka-error CancelledError "Kafka operation cancelled")
-  else if ge-i64 (conn-monotonic-ns ()) deadline then Err (mk-kafka-error TimeoutError "Kafka request deadline expired")
+  else if ge-i64 (conn-monotonic-ns) deadline then Err (mk-kafka-error TimeoutError "Kafka request deadline expired")
   else Ok ()
 
 resolved-addresses: I32 -> List (IpAddr, U64) -> List BrokerAddress

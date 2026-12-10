@@ -2,6 +2,7 @@
 -- `migrate :: PricingConfigV2 %1 -> PricingConfigV3` function.
 -- `cinch check` and `cinch hotpatch verify` MUST reject this file!
 #[hotpatch(strategy = "drain", version = 3)]
+module pricing
 #[hotpatch(state = 2)]
 data PricingConfigV2 = { tax-bps: I64, loyalty-bps: I64 }
 #[hotpatch(state = 3)]

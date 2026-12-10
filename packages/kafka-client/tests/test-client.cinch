@@ -170,7 +170,7 @@ total-assigned-parts xs = case xs of
   Cons ma rest -> wrapping-add-i64 (list-len-i64 ma.partitions 0) (total-assigned-parts rest)
 
 test-producer-buffer-recovery: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
-test-producer-buffer-recovery _ =
+test-producer-buffer-recovery =
   let cluster = mock-cluster-new (mock-cluster-add-topic "buffered" 1 (mock-cluster-state-new "buffered")) in
   case connect-mock-pool cluster "buffered" of
     Err e -> Err e
@@ -315,8 +315,9 @@ test-produce-codec cluster label codec =
           let _ = pool-close pool in
           res
 
-test-e2e-mock-cluster: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result String Unit
-test-e2e-mock-cluster _ =
+#[diverges]
+test-e2e-mock-cluster: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+test-e2e-mock-cluster =
   let st0 = mock-cluster-state-new "mock-cluster-1" in
   let cluster = mock-cluster-new st0 in
   case connect-mock-pool cluster "admin-1" of
@@ -563,7 +564,7 @@ assert-transaction-batch pid epoch batches = case batches of
     else assert-transaction-batch pid epoch rest
 
 test-producer-recovery: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
-test-producer-recovery _ =
+test-producer-recovery =
   let cluster = mock-cluster-new (mock-cluster-add-topic "recover" 1 (mock-cluster-state-new "recover")) in
   case connect-mock-pool cluster "recover" of
     Err e -> Err e
@@ -595,7 +596,7 @@ test-producer-recovery _ =
           res
 
 test-producer-uncertain: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
-test-producer-uncertain _ =
+test-producer-uncertain =
   let cluster = mock-cluster-new (mock-cluster-add-topic "uncertain" 1 (mock-cluster-state-new "uncertain")) in
   case connect-mock-pool cluster "uncertain" of
     Err e -> Err e
@@ -615,8 +616,8 @@ test-producer-uncertain _ =
           res
 
 test-streams-recovery: forall (r: Region). [Mut r] Result String Unit
-test-streams-recovery _ =
-  let b = streams-builder-new () in
+test-streams-recovery =
+  let b = streams-builder-new in
   let top = typed-topic "recover-input" string-serde i64-serde in
   let source = stream-from-topic b top in
   let _ = kgrouped-count "recover-count" (kstream-group-by-key source) in
@@ -647,8 +648,8 @@ test-streams-recovery _ =
       Ok n -> assert-eq-i64 "migrated driver resumes correct state" n 2))))))))))))
 
 test-streams-dsl: forall (r: Region). [Mut r] Result String Unit
-test-streams-dsl _ =
-  let b = streams-builder-new () in
+test-streams-dsl =
+  let b = streams-builder-new in
   let in-top = typed-topic "clicks" string-serde i64-serde in
   let users-top = string-topic "users" in
   let left-top = string-topic "left-events" in
@@ -712,8 +713,9 @@ test-streams-dsl _ =
       None -> Err "ss-join val None"
     Nil -> Err "ss-join empty")))))))))))))))
 
-test-streams-live-bridge: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result String Unit
-test-streams-live-bridge _ =
+#[diverges]
+test-streams-live-bridge: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+test-streams-live-bridge =
   let st0 = mock-cluster-add-topic "stream-out" 1 (mock-cluster-add-topic "stream-in" 1 (mock-cluster-state-new "streams-cluster")) in
   let cluster = mock-cluster-new st0 in
   and-then (case connect-mock-pool cluster "seed-prod" of
@@ -732,7 +734,7 @@ test-streams-live-bridge _ =
           let _ = pool-close pool in
           and-then r1 (\_ -> r2)) (\_ ->
 
-  let b = streams-builder-new () in
+  let b = streams-builder-new in
   let s = stream-from-topic b (string-topic "stream-in") in
   let s2 = kstream-map-values string-serde (\v -> string-concat "LIVE:" v) s in
   let _ = kstream-to-topic "stream-out" s2 in
@@ -803,7 +805,7 @@ test-streams-live-bridge _ =
           let _ = pool-close pool in
           res))
 
-run-named: forall (r: Region). (io: Io r) => String -> Result String [IO r] Result String Unit
+run-named: forall (r: Region). (io: Io r) => String -> Result String Unit -> [IO r] Result String Unit
 run-named name res = case res of
   Ok _ ->
     let _ = println (string-concat "  [ok] " name) in
@@ -812,25 +814,27 @@ run-named name res = case res of
     let _ = println (string-concat "  [FAIL] " (string-concat name (string-concat ": " msg))) in
     Err msg
 
-run-all: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result String Unit
-run-all _ =
+#[diverges]
+run-all: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+run-all =
   let _ = println "Running kafka/client + Kafka.Streams test suite..." in
   and-then (run-named "murmur2 JVM vectors" (test-murmur2 ())) (\_ ->
   and-then (run-named "headers & serdes" (test-headers-and-serdes ())) (\_ ->
   and-then (run-named "SASL (PLAIN, SCRAM-SHA-256/512, OAUTHBEARER, AWS_MSK_IAM)" (test-sasl ())) (\_ ->
   and-then (run-named "assignors & ConsumerProtocol codec" (test-assignors ())) (\_ ->
-  and-then (run-named "E2E MockCluster (Admin, Producer x5 codecs, Consumer, Groups, KIP-848/932, Txn, Faults)" (test-e2e-mock-cluster ())) (\_ ->
+  and-then (run-named "E2E MockCluster (Admin, Producer x5 codecs, Consumer, Groups, KIP-848/932, Txn, Faults)" (test-e2e-mock-cluster)) (\_ ->
   and-then (run-named "Streams state stores (VersionedKv, TtlKv, Session)" (test-state-stores ())) (\_ ->
-  and-then (run-named "Streams DSL (filter, map, count, window, KTable join, windowed join, DOT)" (test-streams-dsl ())) (\_ ->
-  and-then (run-named "Producer buffered failure recovery" (test-producer-buffer-recovery ())) (\_ ->
-  and-then (run-named "Producer dropped request/ACK recovery" (test-producer-recovery ())) (\_ ->
-  and-then (run-named "Producer exhausted uncertain delivery" (test-producer-uncertain ())) (\_ ->
-  and-then (run-named "Streams runtime checkpoint/crash/restore/migrate" (test-streams-recovery ())) (\_ ->
-  run-named "Streams live bridge (Consumer -> Topology -> Producer over MockCluster)" (test-streams-live-bridge ()))))))))))))
+  and-then (run-named "Streams DSL (filter, map, count, window, KTable join, windowed join, DOT)" (test-streams-dsl)) (\_ ->
+  and-then (run-named "Producer buffered failure recovery" (test-producer-buffer-recovery)) (\_ ->
+  and-then (run-named "Producer dropped request/ACK recovery" (test-producer-recovery)) (\_ ->
+  and-then (run-named "Producer exhausted uncertain delivery" (test-producer-uncertain)) (\_ ->
+  and-then (run-named "Streams runtime checkpoint/crash/restore/migrate" (test-streams-recovery)) (\_ ->
+  run-named "Streams live bridge (Consumer -> Topology -> Producer over MockCluster)" (test-streams-live-bridge))))))))))))
 
-main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Int
-main _ = with (io = newIO ()) in
-  case run-all () of
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = with (io = newIO ()) in
+  case run-all of
     Ok _ ->
       let _ = println "ALL KAFKA CLIENT & STREAMS TESTS PASSED!" in
       0

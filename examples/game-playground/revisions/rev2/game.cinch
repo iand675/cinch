@@ -2,6 +2,7 @@
 -- Doubles ship speed, adds turbo thruster trails, and swaps palette to Neon Magenta / Cyan
 -- while preserving the exact live `(x, y, heading, score)` mid-flight!
 #[hotpatch(strategy = "drain", version = 2)]
+module game
 import prim/machine
 
 #[hotpatch(state = 1)]

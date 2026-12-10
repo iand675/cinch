@@ -145,7 +145,7 @@ tcp-send-all srv cfd src off len tries =
 
 -- Build the unified world-record route table.
 build-world-record-router: [IO, MVar] Result String RouterFrozen
-build-world-record-router _ =
+build-world-record-router =
   let b0 = router-builder-new () in
   case router-add b0 route-method-get "/plaintext" 1 of
     Err e -> Err e
@@ -180,13 +180,13 @@ pump-h3-udp-loop srv cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa now-ns rounds =
     pump-h3-udp-loop srv cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa (wrapping-add-u64 t1 1000000) (wrapping-sub-u32 rounds 1)
 
 run-self-test: [IO, MVar] Int
-run-self-test _ =
+run-self-test =
   let static-dir = "/tmp/cinch-http-world-record-static" in
   let static-file = "/tmp/cinch-http-world-record-static/hello.txt" in
   let dir-c = cstr-bytes static-dir in
   let _mk = sys-held dir-c (c-mkdir (bytes-data dir-c) 493) in
   let _wf = write-temp-file static-file "Hello from Cinch Static sendfile!" in
-  case build-world-record-router () of
+  case build-world-record-router of
     Err _ -> 10
     Ok router ->
       let cfg = http-server-config-with-alt-svc 1 86400 (http-server-config-default ()) in
@@ -338,4 +338,4 @@ run-self-test _ =
                 else 26
 
 main: [IO, MVar] Int
-main _ = run-self-test ()
+main = run-self-test

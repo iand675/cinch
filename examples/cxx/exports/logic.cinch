@@ -21,15 +21,18 @@ value: Borrowed Counter -> [Foreign Cxx, IO] I64
 value self = getCounterCount self
 
 destroyed: [Foreign Cxx, IO] I64
-destroyed _ = readDestroyed ()
+destroyed = readDestroyed
 
-buildValues: I64 -> List I64 -> [Diverge] List I64
+#[diverges]
+buildValues: I64 -> List I64 -> List I64
 buildValues n acc = if n == 0 then acc else buildValues (wrapping-sub-i64 n 1) (Cons n acc)
 
-countValues: List I64 -> I64 -> [Diverge] I64
+#[diverges]
+countValues: List I64 -> I64 -> I64
 countValues xs n = case xs of
   Nil -> n
   Cons value rest -> countValues rest (wrapping-add-i64 n 1)
 
-heap-length: I64 -> [Diverge] I64
+#[diverges]
+heap-length: I64 -> I64
 heap-length n = countValues (buildValues n Nil) 0

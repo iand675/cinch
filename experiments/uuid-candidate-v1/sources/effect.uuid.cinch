@@ -20,21 +20,22 @@ data UuidV7Generator
 
 -- | Generate the current default version 4 value using 16 fresh secure random bytes.
 uuid-new: forall (r: Region). (io: Io r) => [IO r] Result UuidError Uuid
-uuid-new unit = uuid-new-v4 unit
+uuid-new = uuid-new-v4 unit
 
 -- | Acquire real secure entropy and preserve 122 random bits after version/variant masking.
 uuid-new-v4: forall (r: Region). (io: Io r) => [IO r] Result UuidError Uuid
-uuid-new-v4 unit = uuid-v4-from-random (random-bytes 16)
+uuid-new-v4 = uuid-v4-from-random (random-bytes 16)
 
 -- | Allocate one serialized version 7 sequence; retain and share this handle for shared ordering.
 uuid-v7-generator: [MVar] UuidV7Generator
-uuid-v7-generator unit = Generator (mvar-new uuid-v7-initial)
+uuid-v7-generator = Generator (mvar-new uuid-v7-initial)
 
 -- | Sample real wall time under the state lock, commit its transition, then acquire eight secure random bytes.
 -- A whole-second clock rollback resets the ordering constraint. Same-second
 -- rollback and equal timestamps advance the logical fraction monotonically.
 -- Checked clock refusals restore the old state before returning an error.
-uuid-new-v7: forall (r: Region). (io: Io r) => UuidV7Generator -> [MVar, IO r, Diverge] Result UuidError Uuid
+#[diverges]
+uuid-new-v7: forall (r: Region). (io: Io r) => UuidV7Generator -> [MVar, IO r] Result UuidError Uuid
 uuid-new-v7 generator unit = case generator of
   Generator cell ->
     let previous = mvar-take cell in

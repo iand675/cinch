@@ -80,8 +80,8 @@ part input at count = if at + count <= bytes-len input then
   else bytes-new 0
 
 -- | Copy every caller byte before retaining a buffer.
-snapshot: Bytes -> Bytes
-snapshot input = part input 0 (bytes-len input)
+copy-bytes: Bytes -> Bytes
+copy-bytes input = part input 0 (bytes-len input)
 
 -- | Total independently retained pieces before one aggregate allocation.
 total: List Bytes -> Nat -> Nat
@@ -106,7 +106,7 @@ same first second = eq-i64 (bytes-compare first second) 0
 
 -- | Snapshot a complete ordered multi-value list.
 copy-values: List Bytes -> List Bytes
-copy-values values = case values of Nil -> Nil; Cons value rest -> Cons (snapshot value) (copy-values rest)
+copy-values values = case values of Nil -> Nil; Cons value rest -> Cons (copy-bytes value) (copy-values rest)
 
 -- | Privately retained exact keys and ordered values.
 data MultipartHeaders
@@ -140,7 +140,7 @@ append-value values value = case values of Nil -> Cons value Nil; Cons first res
 own-entries: List (Bytes, List Bytes) -> List (Bytes, List Bytes) -> List (Bytes, List Bytes)
 own-entries entries owned = case entries of
   Nil -> owned
-  Cons entry rest -> case entry of (key, values) -> own-entries rest (set-entry (snapshot key) (copy-values values) owned)
+  Cons entry rest -> case entry of (key, values) -> own-entries rest (set-entry (copy-bytes key) (copy-values values) owned)
 
 -- | Construct exact-key headers, including empty lists and arbitrary raw keys.
 multipart-headers: List (Bytes, List Bytes) -> MultipartHeaders
@@ -153,7 +153,7 @@ compare-entry first second = case first of
 
 -- | Return fully independent key/value observations.
 copy-entries: List (Bytes, List Bytes) -> List (Bytes, List Bytes)
-copy-entries entries = case entries of Nil -> Nil; Cons entry rest -> case entry of (key, values) -> Cons (snapshot key, copy-values values) (copy-entries rest)
+copy-entries entries = case entries of Nil -> Nil; Cons entry rest -> case entry of (key, values) -> Cons (copy-bytes key, copy-values values) (copy-entries rest)
 
 -- | Observe sorted raw keys and original per-key value order in fresh storage.
 multipart-header-pairs: MultipartHeaders -> List (Bytes, List Bytes)
@@ -186,7 +186,7 @@ canonical-fill out input at upper = if at < bytes-len input && at < bytes-len ou
 multipart-header-key: Bytes -> Bytes
 multipart-header-key key = if key-valid key 0 then
   let out = bytes-new (bytes-len key) in let written = canonical-fill out key 0 True in out
-  else snapshot key
+  else copy-bytes key
 
 -- | Read every value for a canonicalized lookup key into fresh snapshots.
 multipart-header-values: Bytes -> MultipartHeaders -> List Bytes
@@ -198,11 +198,11 @@ multipart-header-get key headers = case multipart-header-values key headers of N
 
 -- | Replace an exact raw key with privately owned values.
 multipart-header-set-raw: Bytes -> List Bytes -> MultipartHeaders -> MultipartHeaders
-multipart-header-set-raw key values headers = case headers of Headers entries -> Headers (set-entry (snapshot key) (copy-values values) entries)
+multipart-header-set-raw key values headers = case headers of Headers entries -> Headers (set-entry (copy-bytes key) (copy-values values) entries)
 
 -- | Append an independently retained raw-key value without changing key spelling.
 multipart-header-append-raw: Bytes -> Bytes -> MultipartHeaders -> MultipartHeaders
-multipart-header-append-raw key value headers = case headers of Headers entries -> Headers (set-entry (snapshot key) (append-value (get-entry key entries) (snapshot value)) entries)
+multipart-header-append-raw key value headers = case headers of Headers entries -> Headers (set-entry (copy-bytes key) (append-value (get-entry key entries) (copy-bytes value)) entries)
 
 -- | Delete only the exact raw-key entry.
 multipart-header-drop-raw: Bytes -> MultipartHeaders -> MultipartHeaders
@@ -480,8 +480,8 @@ multipart-parse-header-line input =
     let key = part input 0 colon in
     let value = multipart-trim-header-line (part input (colon + 1) (bytes-len input - (colon + 1))) in
     if parse-key-valid key 0 && parse-value-valid value 0 then Ok (multipart-header-key key, value)
-    else Err (MultipartHeaderMalformed (snapshot input))
-  else Err (MultipartHeaderMissingColon (snapshot input))
+    else Err (MultipartHeaderMalformed (copy-bytes input))
+  else Err (MultipartHeaderMissingColon (copy-bytes input))
 
 -- | Drop trailing POSIX separators before choosing the final component.
 filename-end: Bytes -> Nat -> Nat

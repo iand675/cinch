@@ -8,7 +8,7 @@ foreign import ccall "color_fixture_field" raw-field: forall (r: Region). I64 ->
 
 -- | This attempted callback erasure must fail before any emission or execution.
 invalid: forall (r: Region). (io: Io r) => [IO r] ColorModel
-invalid unit = color-model (\value -> Some (color-rgba16 (wrapping-i64-to-u16 (raw-field 0 -1 0)) 0 0 65535))
+invalid = color-model (\value -> Some (color-rgba16 (wrapping-i64-to-u16 (raw-field 0 -1 0)) 0 0 65535))
 
 -- | Keep the negative fixture independently source-checkable.
 main: Int

@@ -46,7 +46,8 @@ quick-app = app-new
     let hint = style-new |> style-fg (color-ansi256 243) |> (\s -> style-apply-inline s "+/- to change • q to quit") in
     view-text (style-render card-style (join-lines [string-concat "Counter: " num, "", hint])))
 
-main: [IO r, Diverge] Int
-main u = with (io = newIO ()) in
+#[diverges]
+main: [IO r] Int
+main = with (io = newIO ()) in
   let final-count = run-program quick-app in
   0

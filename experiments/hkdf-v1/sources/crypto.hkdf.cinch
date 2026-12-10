@@ -101,15 +101,15 @@ hkdf-digest-size: Digest -> HkdfSize
 hkdf-digest-size digest = hkdf-hash-output-size (hkdf-digest-hash digest)
 
 -- | Copy complete input contents into a fresh owner before any caller callback can retain them.
-snapshot: Bytes -> Bytes
-snapshot input = let out = bytes-new (bytes-len input) in
+copy-bytes: Bytes -> Bytes
+copy-bytes input = let out = bytes-new (bytes-len input) in
   let copied = bytes-copy-range out input 0 0 (bytes-len input) in out
 
 -- | Materialize an absent salt as output-width zero bytes; preserve a supplied empty salt distinctly.
 snapshot-salt: HkdfSize -> Option Bytes -> Bytes
 snapshot-salt size salt = case salt of
   None -> bytes-new (hkdf-size-value size)
-  Some input -> snapshot input
+  Some input -> copy-bytes input
 
 -- | Copy only the source prefix fitting the destination, including zero-width pads.
 copy-prefix: Bytes -> Bytes -> Unit
@@ -157,7 +157,7 @@ join first second = let size = bytes-len first + bytes-len second in
 
 -- | Validate a provider result before snapshotting it away from retained or reused aliases.
 checked-result: forall e. HkdfSize -> Bytes -> Result (HkdfError e) Bytes
-checked-result size value = if bytes-len value == hkdf-size-value size then Ok (snapshot value)
+checked-result size value = if bytes-len value == hkdf-size-value size then Ok (copy-bytes value)
   else Err (HkdfDigestLengthMismatch (hkdf-size-value size) (bytes-len value))
 
 -- | Preserve digest effects and provider errors while isolating the exact returned digest bytes.
@@ -190,20 +190,20 @@ use-key shape digest key use =
 -- | Normalize long HMAC keys before exposing the prepared computation to its scoped continuation.
 prepare-hash: forall e (fx: Row). HkdfHash -> (Bytes -> [..fx] Result e Bytes) -> Bytes -> ((Bytes -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes
 prepare-hash shape digest key use = if bytes-len key > hkdf-hash-block-size shape then
-  case checked-digest (hkdf-hash-output-size shape) digest (snapshot key) of
+  case checked-digest (hkdf-hash-output-size shape) digest (copy-bytes key) of
     Err error -> Err error
     Ok normalized -> use-key shape digest normalized use
   else use-key shape digest key use
 
 -- | Isolate each direct HMAC invocation from retained key/message/result aliases.
 direct-mac: forall e (fx: Row). HkdfSize -> (Bytes -> Bytes -> [..fx] Result e Bytes) -> Bytes -> Bytes -> [..fx] Result (HkdfError e) Bytes
-direct-mac size mac key message = case mac (snapshot key) (snapshot message) of
+direct-mac size mac key message = case mac (copy-bytes key) (copy-bytes message) of
   Err error -> Err (HkdfHashFailure error)
   Ok value -> checked-result size value
 
 -- | Capture a stable direct-HMAC key without introducing a nominal carrier that hides callback effects.
 prepare-direct: forall e (fx: Row). HkdfSize -> (Bytes -> Bytes -> [..fx] Result e Bytes) -> Bytes -> ((Bytes -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes
-prepare-direct size mac key use = let owned = snapshot key in use (\message -> direct-mac size mac owned message)
+prepare-direct size mac key use = let owned = copy-bytes key in use (\message -> direct-mac size mac owned message)
 
 -- | Provide an explicit effect-preserving no-policy callback for the normal operation families.
 allow: forall e (fx: Row). HkdfOperation -> Bytes -> [..fx] Result e Unit
@@ -211,7 +211,7 @@ allow operation input = Ok ()
 
 -- | Run caller policy before protocol length validation, preserving its full effects and error value.
 policy-check: forall e (fx: Row). (HkdfOperation -> Bytes -> [..fx] Result e Unit) -> HkdfOperation -> Bytes -> [..fx] Result (HkdfError e) Unit
-policy-check policy operation input = case policy operation (snapshot input) of
+policy-check policy operation input = case policy operation (copy-bytes input) of
   Err error -> Err (HkdfPolicyFailure error)
   Ok unit -> Ok ()
 
@@ -260,7 +260,7 @@ expand-output info requested mac = fill-output mac info (bytes-new 0) (bytes-new
 -- | Extract from complete snapshots with caller policy checked before any hash invocation.
 extract-core: forall e (fx: Row). HkdfSize -> (Bytes -> ((Bytes -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> (HkdfOperation -> Bytes -> [..fx] Result e Unit) -> Bytes -> Option Bytes -> [..fx] Result (HkdfError e) Bytes
 extract-core size prepare policy secret salt =
-  let input = snapshot secret in
+  let input = copy-bytes secret in
   let key = snapshot-salt size salt in
   case policy-check policy HkdfExtract input of
     Err error -> Err error
@@ -269,8 +269,8 @@ extract-core size prepare policy secret salt =
 -- | Expand from complete key/context snapshots and validate policy before the exact output-length bound.
 expand-core: forall e (fx: Row). HkdfSize -> (Bytes -> ((Bytes -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> (HkdfOperation -> Bytes -> [..fx] Result e Unit) -> Bytes -> Bytes -> Nat -> [..fx] Result (HkdfError e) Bytes
 expand-core size prepare policy pseudorandom info requested =
-  let key = snapshot pseudorandom in
-  let context = snapshot info in
+  let key = copy-bytes pseudorandom in
+  let context = copy-bytes info in
   case policy-check policy HkdfExpand key of
     Err error -> Err error
     Ok unit -> case length-check size requested of
@@ -280,9 +280,9 @@ expand-core size prepare policy pseudorandom info requested =
 -- | Combine extraction and expansion under one original-secret policy check and one exact length validation.
 key-core: forall e (fx: Row). HkdfSize -> (Bytes -> ((Bytes -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> [..fx] Result (HkdfError e) Bytes) -> (HkdfOperation -> Bytes -> [..fx] Result e Unit) -> Bytes -> Option Bytes -> Bytes -> Nat -> [..fx] Result (HkdfError e) Bytes
 key-core size prepare policy secret salt info requested =
-  let input = snapshot secret in
+  let input = copy-bytes secret in
   let key = snapshot-salt size salt in
-  let context = snapshot info in
+  let context = copy-bytes info in
   case policy-check policy HkdfKey input of
     Err error -> Err error
     Ok unit -> case length-check size requested of

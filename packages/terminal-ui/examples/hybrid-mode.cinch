@@ -213,8 +213,9 @@ view m = case m.m-mode of
   ModeInline -> view-inline m
   ModeFramebuffer -> view-framebuffer m
 
-main: forall r. [IO r, Diverge] Int
-main _u = with (io = newIO ()) in
+#[diverges]
+main: forall r. [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new init-state update on-event view in
   let _final = run-program-with config-hybrid app in
   0

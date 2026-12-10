@@ -288,7 +288,8 @@ showcase-app = app-new
   (\ev -> Some (OnEvent ev))
   view-model
 
-main: [IO r, Diverge] Int
-main u = with (io = newIO ()) in
+#[diverges]
+main: [IO r] Int
+main = with (io = newIO ()) in
   let _final = run-program showcase-app in
   0

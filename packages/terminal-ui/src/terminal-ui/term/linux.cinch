@@ -235,7 +235,7 @@ read-u16-le b off =
   else 0
 
 linux-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
-linux-winsize _u =
+linux-winsize =
   let ws = bytes-new 8 in
   -- Linux TIOCGWINSZ = 0x5413 (21523) on stdout (fd 1)
   let r = hold-bytes ws (sys-ioctl 1 0x5413 (bytes-data ws)) in
@@ -250,7 +250,7 @@ data LinuxRawState
   | LinuxRawNotTty: LinuxRawState
 
 linux-enter-raw: forall r. (io: Io r) => [IO r] LinuxRawState
-linux-enter-raw _u =
+linux-enter-raw =
   if not (linux-isatty 0) then LinuxRawNotTty
   else
     let orig = bytes-new 128 in
@@ -318,7 +318,7 @@ read-i32-le b off =
 -- for SIGINT(2), SIGTERM(15), SIGCONT(18), SIGTSTP(20), SIGWINCH(28).
 -- Works safely across multi-threaded runtimes (Cinch guarded-stack + async STM pool).
 linux-winch-open: forall r. (io: Io r) => [IO r] I32
-linux-winch-open _u =
+linux-winch-open =
   let fds = bytes-new 8 in
   -- O_NONBLOCK (0x800) | O_CLOEXEC (0x80000) = 526336
   let r = hold-bytes fds (sys-pipe2 (bytes-data fds) 526336) in
@@ -378,7 +378,7 @@ prim l-raise: I32 -> I32
 
 -- Send SIGSTOP (19 on Linux) to suspend the process until shell `fg` sends SIGCONT.
 linux-suspend-self: forall r. (io: Io r) => [IO r] Unit
-linux-suspend-self _u =
+linux-suspend-self =
   let _r = l-raise 19 in ()
 
 store-i32-le: Bytes -> Nat -> I32 -> Unit

@@ -765,7 +765,7 @@ test-join-member-authority _ = do
   check "join rejection and recovery never mutate committed offsets" (eq-i64 final-offset.committed-offset 42)
 
 run-all: (seq: ResultSequencing String) => Unit -> Result String Unit
-run-all _ = do
+run-all = do
   _ <- test-commit-and-ack-loss ()
   _ <- test-abort-fencing-and-new-transaction ()
   _ <- test-concurrent-aborts ()
@@ -777,7 +777,7 @@ run-all _ = do
   test-topic-configs ()
 
 main: forall (r: Region). [IO r] Int
-main _ = with (io = newIO ()) in
-  case run-all () of
+main = with (io = newIO ()) in
+  case run-all of
     Ok _ -> 0
     Err message -> let _ = ioWrite (string-to-bytes (string-concat message "\n")) in 1

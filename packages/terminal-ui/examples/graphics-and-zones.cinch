@@ -176,8 +176,9 @@ view: Model -> View
 view m = case render-view-and-zones m of
   (clean-str, _) -> view-text clean-str
 
-main: forall r. [IO r, Diverge] Int
-main _u = with (io = newIO ()) in
+#[diverges]
+main: forall r. [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new (init-model, cmd-set-title "Graphics & Zones") update on-event view in
   let _final = run-program-with (config-fullscreen |> config-mouse-cell True) app in
   0

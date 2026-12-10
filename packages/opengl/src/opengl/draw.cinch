@@ -23,12 +23,12 @@ gl-clear-color-depth-frame color =
   gl-clear (bit-or-u32 gl-color-buffer-bit gl-depth-buffer-bit)
 
 gl-set-alpha-blending: [Foreign, IO] Unit
-gl-set-alpha-blending _ =
+gl-set-alpha-blending =
   let _ = gl-enable gl-blend in
   gl-blend-func gl-src-alpha gl-one-minus-src-alpha
 
 gl-poll-error: [Foreign, IO] GlError
-gl-poll-error _ = GlError { code = gl-get-error () }
+gl-poll-error = GlError { code = gl-get-error }
 
 gl-draw-triangles: I32 -> I32 -> [Foreign, IO] Unit
 gl-draw-triangles first count = gl-draw-arrays gl-triangles first count

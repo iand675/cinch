@@ -44,6 +44,6 @@ measure unit count iterations =
   let printed = ioWrite (string-to-bytes output) in 0
 -- | Resolve runtime materialization sizes and patterns before all clock readings.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons name (Cons count (Cons iterations Nil))) -> measure (pattern name) (decimal count) (decimal iterations)
   other -> 2

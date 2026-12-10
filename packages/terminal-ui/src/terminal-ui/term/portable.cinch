@@ -32,10 +32,10 @@ portable-getenv: forall r. (io: Io r) => String -> [IO r] Option String
 portable-getenv _name = None
 
 portable-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
-portable-winsize _u = None
+portable-winsize = None
 
 portable-enter-raw: forall r. (io: Io r) => [IO r] PortableRawState
-portable-enter-raw _u = PortableRawNotTty
+portable-enter-raw = PortableRawNotTty
 
 portable-exit-raw: forall r. (io: Io r) => PortableRawState -> [IO r] Unit
 portable-exit-raw _st = ()
@@ -48,7 +48,7 @@ portable-read-stdin: forall r. (io: Io r) => Nat -> [IO r] Bytes
 portable-read-stdin _max = bytes-new 0
 
 portable-winch-open: forall r. (io: Io r) => [IO r] I32
-portable-winch-open _u = wrapping-i64-to-i32 (-1)
+portable-winch-open = wrapping-i64-to-i32 (-1)
 
 portable-winch-drain: forall r. (io: Io r) => I32 -> [IO r] Nat
 portable-winch-drain _fd = 0
@@ -63,4 +63,4 @@ portable-exec-foreground: forall r. (io: Io r) => String -> List String -> [IO r
 portable-exec-foreground _prog _args = (-1)
 
 portable-suspend-self: forall r. (io: Io r) => [IO r] Unit
-portable-suspend-self _u = ()
+portable-suspend-self = ()

@@ -14,7 +14,7 @@ module generic-effects
 module import-config (Seq: ResultSequencing ConfigError)
   -- The signature marks Seq as this module's sequencing provider.
   loadConfig: forall r. (io: Io r) =>
-                Path -> [IO r, Async r, Cancel r, Diverge] 
+                Path -> [IO r, Async r, Cancel r] 
                   Result ConfigError Config
   loadConfig path = do
     bytes <- read-config-bytes path

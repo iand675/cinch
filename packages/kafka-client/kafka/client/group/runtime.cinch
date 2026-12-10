@@ -61,25 +61,27 @@ validate-runtime-config cfg =
 
 -- Empty topics permit custom subscription in the bracket; the convenience
 -- runners below require a subscription and reject empty topics.
-with-group-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-group-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-group-consumer foreground prepared cfg action =
   case validate-runtime-config cfg of
     Err error -> Err error
     Ok _ ->
       if pollCancel () then Err (mk-kafka-error CancelledError "group consumer cancelled before admission")
       else
-        let state = new-acknowledgements () in
+        let state = new-acknowledgements in
         with-prepared-consumer foreground prepared cfg state action
 
 new-acknowledgements: forall (r: Region). (io: Io r) => [IO r, Mut r] Var r Acknowledgements
-new-acknowledgements _ = var-new (Acknowledgements {
+new-acknowledgements = var-new (Acknowledgements {
   offsets = Nil, last-commit-ns = clock-monotonic-ns (),
   blocked = Nil, restart-allowed = True
 })
 
 -- This internal bracket is also entered by the reusable default driver.
 -- Only that driver is restarted; an arbitrary affine public body runs once.
-with-prepared-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> GroupConfig -> Var r Acknowledgements -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-prepared-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> GroupConfig -> Var r Acknowledgements -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-prepared-consumer foreground prepared cfg state action =
   case consumer-from-pool cfg.consumer foreground of
     Err error -> Err error
@@ -94,7 +96,8 @@ with-prepared-consumer foreground prepared cfg state action =
       let _ = consumer-close consumer in
       outcome
 
-run-prepared-action: forall (r: Region) a. (io: Io r) => Consumer r -> GroupConfig -> Var r Acknowledgements -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> GroupService -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+run-prepared-action: forall (r: Region) a. (io: Io r) => Consumer r -> GroupConfig -> Var r Acknowledgements -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> GroupService -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 run-prepared-action consumer cfg state action service =
   let gc = MkGroupConsumer consumer service cfg state in
   let subscribed = (case cfg.topics of
@@ -130,7 +133,8 @@ runtime-hooks gc = ConsumerRebalanceHooks {
   assigned = \_ -> let _ = discard-acknowledgements gc in let _ = restore-blocked-partitions gc in Ok ()
 }
 
-poll-once: forall (r: Region). (io: Io r) => GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List ConsumerRecord)
+#[diverges]
+poll-once: forall (r: Region). (io: Io r) => GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 poll-once gc = case gc of
   MkGroupConsumer consumer _ cfg _ ->
     if pollCancel () then Ok Nil
@@ -171,7 +175,8 @@ acknowledged-offsets records paused offsets = case records of
 -- Custom loops call this ONLY after handling the complete supplied prefix
 -- successfully. It does not derive acknowledgement from consumer positions.
 -- Paused failed partitions are deliberately excluded, even in a fetched tail.
-acknowledge: forall (r: Region). (io: Io r) => GroupConsumer r -> List ConsumerRecord -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+acknowledge: forall (r: Region). (io: Io r) => GroupConsumer r -> List ConsumerRecord -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 acknowledge gc records = case gc of
   MkGroupConsumer consumer service cfg state ->
     if pollCancel () then Ok ()
@@ -194,7 +199,8 @@ acknowledge gc records = case gc of
 
 -- Explicit commit flushes only acknowledged records. In manual mode this is
 -- the caller's explicit sync commit, not the Haskell helper's silent no-op.
-commit: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+commit: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 commit gc = case gc of
   MkGroupConsumer consumer _ cfg state ->
     let previous = var-read state in
@@ -217,7 +223,8 @@ commit gc = case gc of
 -- The timer runs on foreground progress, including empty polls and every
 -- successful handler. A slow handler never causes its own unhandled offset
 -- to be auto-committed. The independent heartbeat still runs during it.
-maybe-auto-commit: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+maybe-auto-commit: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 maybe-auto-commit gc = case gc of
   MkGroupConsumer _ _ cfg state -> case cfg.commit-mode of
     CommitManual ->
@@ -231,7 +238,8 @@ maybe-auto-commit gc = case gc of
           if ge-u64 elapsed (wrapping-i64-to-u64 interval) then commit gc else Ok ()
     _ -> Ok ()
 
-finish-acknowledgements: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+finish-acknowledgements: forall (r: Region). (io: Io r) => GroupConsumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 finish-acknowledgements gc = case gc of
   MkGroupConsumer consumer service cfg state ->
     -- Final acknowledged work, worker drain, socket close and LeaveGroup
@@ -243,7 +251,8 @@ finish-acknowledgements gc = case gc of
       CommitManual -> if cfg.consumer.enable-auto-commit then commit closing else Ok ()
       _ -> commit closing
 
-configured-error-handler: forall (r: Region). (io: Io r) => ErrorPolicy -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool
+#[diverges]
+configured-error-handler: forall (r: Region). (io: Io r) => ErrorPolicy -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool
 configured-error-handler policy error =
   let _ = ioWrite (string-to-bytes (string-concat "Kafka consumer handler failed: " (string-concat (kafka-error-message error) "\n"))) in
   case policy of
@@ -307,7 +316,8 @@ prevent-restart (MkGroupConsumer _ _ _ state) =
 
 -- True continues other partitions. The failed partition is paused and
 -- rewound: no later successful record can acknowledge past its failure.
-handle-records: forall (r: Region). (io: Io r) => GroupConsumer r -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool) -> List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool
+#[diverges]
+handle-records: forall (r: Region). (io: Io r) => GroupConsumer r -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool
 handle-records gc callback on-error records = case records of
   Nil -> Ok True
   Cons rec rest ->
@@ -327,7 +337,8 @@ handle-records gc callback on-error records = case records of
             Ok False -> let _ = prevent-restart gc in let _ = rewind-records gc records in Ok False
             Ok True -> handle-records gc callback on-error rest
 
-record-loop: forall (r: Region). (io: Io r) => GroupConsumer r -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+record-loop: forall (r: Region). (io: Io r) => GroupConsumer r -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 record-loop gc callback on-error =
   if pollCancel () then Ok ()
   else case poll-once gc of
@@ -338,7 +349,8 @@ record-loop gc callback on-error =
       Ok False -> Ok ()
       Ok True -> record-loop gc callback on-error
 
-batch-loop: forall (r: Region). (io: Io r) => GroupConsumer r -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+batch-loop: forall (r: Region). (io: Io r) => GroupConsumer r -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 batch-loop gc callback on-error =
   if pollCancel () then Ok ()
   else case poll-once gc of
@@ -362,23 +374,28 @@ batch-loop gc callback on-error =
 -- Preparation and any resolver work run outside the previous owned scope.
 -- The reusable default driver may restart, but never reuses fetched offsets:
 -- each new subscription reads the coordinator's actual committed offsets.
-run-consumer: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-consumer: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-consumer pool connection cfg callback =
   run-consumer-with-error-handler pool connection cfg callback (configured-error-handler cfg.on-error)
 
-run-consumer-with-error-handler: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-consumer-with-error-handler: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-consumer-with-error-handler pool connection cfg callback on-error =
   start-managed-loop pool connection cfg (\gc -> record-loop gc callback on-error)
 
-run-batched-consumer: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-batched-consumer: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-batched-consumer pool connection cfg callback =
   run-batched-consumer-with-error-handler pool connection cfg callback (configured-error-handler cfg.on-error)
 
-run-batched-consumer-with-error-handler: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-batched-consumer-with-error-handler: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-batched-consumer-with-error-handler pool connection cfg callback on-error =
   start-managed-loop pool connection cfg (\gc -> batch-loop gc callback on-error)
 
-start-managed-loop: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+start-managed-loop: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 start-managed-loop pool connection cfg driver =
   case validate-runtime-config cfg of
     Err error -> Err error
@@ -387,7 +404,7 @@ start-managed-loop pool connection cfg driver =
       _ ->
         if pollCancel () then Ok ()
         else
-          let state = new-acknowledgements () in
+          let state = new-acknowledgements in
           run-prepared-loop pool connection cfg driver state None Nil None
 
 host-port-in: (String, I32) -> List (String, I32) -> Bool
@@ -453,7 +470,8 @@ recover-membership foreground pending = case pending of
           -- Only UNKNOWN_MEMBER_ID proves the old member is already gone.
           if eq-i16 error.error-code 25 then Ok () else Err error
 
-run-prepared-loop: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-prepared-loop: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-prepared-loop raw connection cfg driver state pinned hosts pending =
   -- Never enter the resolver after observing cancellation.
   if pollCancel () then case pending of
@@ -477,7 +495,8 @@ run-prepared-loop raw connection cfg driver state pinned hosts pending =
               Ok _ -> Ok ()
               Err error -> restart-after-resolution raw connection cfg driver state (Some actual) hosts None error
 
-restart-after-resolution: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+restart-after-resolution: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 restart-after-resolution raw connection cfg driver state pinned hosts pending error =
   if not (var-read state).restart-allowed then Err error
   else case error.kind of

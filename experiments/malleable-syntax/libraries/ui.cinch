@@ -30,7 +30,7 @@ render-attr attr = case attr of
   Flag name enabled -> if enabled then string-concat " " name else ""
 element: String -> List Attribute -> List Html -> Html
 void-tag: String -> Bool
-void-tag tag = tag == "input" || tag == "br" || tag == "hr" || tag == "img" || tag == "meta" || tag == "link" || tag == "area" || tag == "base" || tag == "col" || tag == "embed" || tag == "param" || tag == "source" || tag == "track" || tag == "wbr"
+void-tag tag = tag == "input" || tag == "br" || tag == "hr" || tag == "img" || tag == "msg-meta" || tag == "link" || tag == "area" || tag == "base" || tag == "col" || tag == "embed" || tag == "param" || tag == "source" || tag == "track" || tag == "wbr"
 element tag attrs children = Html (string-concat-all ["<", tag, string-concat-all (render-attr <$> attrs), ">", string-concat-all (render <$> children), if void-tag tag then "" else string-concat-all ["</", tag, ">"]])
 fragment: List Html -> Html
 fragment nodes = Html (string-concat-all (render <$> nodes))

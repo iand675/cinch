@@ -41,7 +41,7 @@ measure iterations mask scale =
   if checksum < 0 then 1 else 0
 
 main: [IO r] Int
-main _ = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons "small" Nil) -> measure 400000 65535 1
   Ok (Cons "word" Nil) -> measure 400000 4611686018427387903 1
   Ok (Cons "wide" Nil) -> measure 40000 4611686018427387903 10000000000000000000000000000000000000000

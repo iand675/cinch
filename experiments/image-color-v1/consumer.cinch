@@ -321,7 +321,7 @@ live-owner-match unit =
 
 -- | Retain caller callbacks and managed channels through models and selected palette results.
 ownership-match: forall (r: Region). (io: Io r) => [IO r] Bool
-ownership-match unit =
+ownership-match =
   let source = retained-source (wrapping-i64-to-u16 (raw-field 0 -1 0)) 257 32768 65535 in
   let identity = color-model-total (\value -> value) in
   let selected = color-palette-convert (color-palette (Cons source Nil)) source in
@@ -335,11 +335,11 @@ ownership-match unit =
 
 -- | Execute all concrete, helper, optional-model, palette and owner observations.
 main: [IO r] Int
-main unit = with (io = newIO ()) in
+main = with (io = newIO ()) in
   if vectors-match 0 (raw-total 0) then
     if helpers-match 0 0 (raw-helper-count 0) && helpers-match 1 0 (raw-helper-count 1) && helpers-match 2 0 (raw-helper-count 2) && helpers-match 3 0 (raw-helper-count 3) then
       if palettes-match 0 (raw-palette-count 0) then
-        if constant-match color-black 0 && constant-match color-white 1 && constant-match color-transparent 2 && constant-match color-opaque 3 then (if ownership-match () && live-owner-match () && escaped-owner-match (wrapping-i64-to-u8 (raw-field 0 -1 0)) then 0 else 4) else 5
+        if constant-match color-black 0 && constant-match color-white 1 && constant-match color-transparent 2 && constant-match color-opaque 3 then (if ownership-match && live-owner-match () && escaped-owner-match (wrapping-i64-to-u8 (raw-field 0 -1 0)) then 0 else 4) else 5
       else 3
     else 2
   else 1

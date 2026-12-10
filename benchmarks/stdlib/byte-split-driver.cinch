@@ -121,6 +121,6 @@ measure kind name size iterations = let raw = bytes-new size in let initialized 
 
 -- | Resolve arguments before allocating inputs or reading the runtime clock.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons kind (Cons name (Cons size (Cons iterations Nil)))) -> measure kind name (decimal size) (decimal iterations)
   other -> 2

@@ -144,8 +144,8 @@ part input at count = if at + count <= bytes-len input then
   else bytes-new 0
 
 -- | Own a complete input snapshot without retaining caller mutation authority.
-snapshot: (input: Bytes) -> { r: Bytes | bytes-len r == bytes-len input }
-snapshot input =
+copy-bytes: (input: Bytes) -> { r: Bytes | bytes-len r == bytes-len input }
+copy-bytes input =
   let output = bytes-new (bytes-len input) in
   let copied = bytes-copy-range output input 0 0 (bytes-len input) in output
 
@@ -179,7 +179,7 @@ data MultipartOutputPart r e
 multipart-writer-boundary: forall (r: Region) e. Bytes -> MultipartSink r e -> [Mut r] Result (MultipartError e) (MultipartWriter r e)
 multipart-writer-boundary boundary sink = case multipart-check-boundary boundary of
   Err error -> Err (MultipartProtocolFailure error)
-  Ok unit -> let cell = var-new (WriterState (snapshot boundary) sink None) in Ok (Writer cell)
+  Ok unit -> let cell = var-new (WriterState (copy-bytes boundary) sink None) in Ok (Writer cell)
 
 -- | Produce one bounded lowercase hexadecimal digit.
 random-digit: Nat -> InRange 0 255 Nat
@@ -206,7 +206,7 @@ random-read source remaining pieces =
     ((output, status), next) ->
       if bytes-len output > remaining then (Err (MultipartInvalidCount remaining (bytes-len output)), next)
       else
-        let owned = snapshot output in
+        let owned = copy-bytes output in
         if bytes-len owned == remaining then (Ok (pieces-output (Cons owned pieces)), next)
         else case status of
           MultipartMore -> random-read next (remaining - bytes-len owned) (Cons owned pieces)
@@ -223,7 +223,7 @@ multipart-writer-random entropy sink = case random-read entropy 30 Nil of
 -- | Observe an independently mutable boundary snapshot from the shared session.
 multipart-writer-get-boundary: forall (r: Region) e. MultipartWriter r e -> [Mut r] Bytes
 multipart-writer-get-boundary writer = case writer of
-  Writer cell -> let state = var-read cell in case state of WriterState boundary sink current -> snapshot boundary
+  Writer cell -> let state = var-read cell in case state of WriterState boundary sink current -> copy-bytes boundary
 
 -- | Observe the actual advanced borrowed sink without closing it.
 multipart-writer-sink: forall (r: Region) e. MultipartWriter r e -> [Mut r] MultipartSink r e
@@ -244,7 +244,7 @@ multipart-writer-set-boundary writer boundary = case writer of
         Some previous -> Err MultipartAfterWrite
         None -> case multipart-check-boundary boundary of
           Err error -> Err (MultipartProtocolFailure error)
-          Ok unit -> let written = var-write cell (WriterState (snapshot boundary) sink None) in Ok ()
+          Ok unit -> let written = var-write cell (WriterState (copy-bytes boundary) sink None) in Ok ()
 
 -- | Finish a body cell even when its sticky error prevents subsequent output.
 close-output: forall (r: Region) e. Var r (OutputState e) -> [Mut r] Option (MultipartError e)
@@ -445,7 +445,7 @@ strip-newline line =
       if size > 1 then
         if bytes-get line (size - 2) == 13 then part line 0 (size - 2) else part line 0 (size - 1)
       else bytes-new 0
-    else snapshot line
+    else copy-bytes line
   else bytes-new 0
 
 -- | Retain a trailing CR across a full header fragment so its following LF stays paired.
@@ -610,7 +610,7 @@ data MultipartPart r e
 multipart-reader-with-policy: forall (r: Region) e. MultipartSource r e -> Bytes -> MultipartPolicy -> [Mut r] MultipartReader r e
 multipart-reader-with-policy source boundary policy =
   let input = var-new (InputState source (bytes-new 0) MultipartMore) in
-  let cell = var-new (ReaderState (snapshot boundary) False 0 input None policy) in
+  let cell = var-new (ReaderState (copy-bytes boundary) False 0 input None policy) in
   Reader cell
 
 -- | Begin a borrowed reader with explicit default limits and POSIX filename policy.
@@ -664,7 +664,7 @@ multipart-part-filename borrowed = case borrowed of
     let filename = disposition-parameter (string-to-bytes "filename") parsed in
     if bytes-len filename == 0 then filename
     else let state = var-read reader in case state of
-      ReaderState boundary lf parts input current policy -> case policy of Policy memory headers maximum combine basename -> snapshot (basename filename)
+      ReaderState boundary lf parts input current policy -> case policy of Policy memory headers maximum combine basename -> copy-bytes (basename filename)
 
 -- | Update only raw progress, preserving header/cache changes made through aliases.
 put-raw: forall (r: Region) e. Var r (PartState e) -> RawState e -> [Mut r] Unit
@@ -1042,17 +1042,17 @@ data MultipartFile r e key fileHandle state
 -- | Construct an owned memory file header without hidden scratch resources.
 multipart-file-memory: forall (r: Region) e key fileHandle state. Bytes -> MultipartHeaders -> Bytes -> [Mut r] MultipartFileHeader r e key fileHandle state
 multipart-file-memory filename headers content =
-  let owned = snapshot content in
-  let cell = var-new (FileHeaderState (snapshot filename) headers (nat-to-i64 (bytes-len owned)) (MemoryBacking owned)) in FileHeader cell
+  let owned = copy-bytes content in
+  let cell = var-new (FileHeaderState (copy-bytes filename) headers (nat-to-i64 (bytes-len owned)) (MemoryBacking owned)) in FileHeader cell
 
 -- | Observe an independently mutable filename snapshot.
 multipart-file-filename: forall (r: Region) e key fileHandle state. MultipartFileHeader r e key fileHandle state -> [Mut r] Bytes
-multipart-file-filename header = case header of FileHeader cell -> let value = var-read cell in case value of FileHeaderState filename headers size backing -> snapshot filename
+multipart-file-filename header = case header of FileHeader cell -> let value = var-read cell in case value of FileHeaderState filename headers size backing -> copy-bytes filename
 
 -- | Replace filename metadata without renaming or reopening its backing object.
 multipart-file-set-filename: forall (r: Region) e key fileHandle state. MultipartFileHeader r e key fileHandle state -> Bytes -> [Mut r] Unit
 multipart-file-set-filename header filename = case header of
-  FileHeader cell -> let value = var-read cell in case value of FileHeaderState old headers size backing -> var-write cell (FileHeaderState (snapshot filename) headers size backing)
+  FileHeader cell -> let value = var-read cell in case value of FileHeaderState old headers size backing -> var-write cell (FileHeaderState (copy-bytes filename) headers size backing)
 
 -- | Observe full immutable header context with fresh public byte views.
 multipart-file-headers: forall (r: Region) e key fileHandle state. MultipartFileHeader r e key fileHandle state -> [Mut r] MultipartHeaders
@@ -1094,7 +1094,7 @@ multipart-file-open header = case header of
 checked-read: forall e. Nat -> (Bytes, MultipartReadStatus e) -> (Bytes, MultipartReadStatus (MultipartError e))
 checked-read wanted result = case result of
   (output, status) -> if bytes-len output > wanted then (bytes-new 0, MultipartReadFailure (MultipartInvalidCount wanted (bytes-len output)))
-    else (snapshot output, source-status status)
+    else (copy-bytes output, source-status status)
 
 -- | Read owned memory through positioned semantics, preserving exact-fill success.
 memory-read-at: forall e. Bytes -> Nat -> I64 -> (Bytes, MultipartReadStatus (MultipartError e))
@@ -1213,7 +1213,7 @@ fields-append values value = case values of Nil -> Cons value Nil; Cons first re
 
 -- | Copy byte-valued form fields before retaining or publishing them.
 values-copy: List Bytes -> List Bytes
-values-copy values = case values of Nil -> Nil; Cons value rest -> Cons (snapshot value) (values-copy rest)
+values-copy values = case values of Nil -> Nil; Cons value rest -> Cons (copy-bytes value) (values-copy rest)
 
 -- | Compare exact form keys for deterministic public enumeration.
 fields-compare: forall a. (Bytes, List a) -> (Bytes, List a) -> Ordering
@@ -1224,13 +1224,13 @@ fields-compare first second = case first of
 values-map-copy: List (Bytes, List Bytes) -> List (Bytes, List Bytes)
 values-map-copy fields = case fields of
   Nil -> Nil
-  Cons field rest -> case field of (key, values) -> Cons (snapshot key, values-copy values) (values-map-copy rest)
+  Cons field rest -> case field of (key, values) -> Cons (copy-bytes key, values-copy values) (values-map-copy rest)
 
 -- | Snapshot keys while retaining explicit shared file-header identities.
 files-map-copy: forall a. List (Bytes, List a) -> List (Bytes, List a)
 files-map-copy fields = case fields of
   Nil -> Nil
-  Cons field rest -> case field of (key, values) -> Cons (snapshot key, values) (files-map-copy rest)
+  Cons field rest -> case field of (key, values) -> Cons (copy-bytes key, values) (files-map-copy rest)
 
 -- | Form state owns editable field maps; file headers have independent shared cells.
 data FormState r e key fileHandle state
@@ -1244,7 +1244,7 @@ data MultipartForm r e key fileHandle state
 
 -- | Construct an empty form whose later file backings use explicit capability types.
 multipart-form-empty: forall (r: Region) e key fileHandle state. [Mut r] MultipartForm r e key fileHandle state
-multipart-form-empty unit = let cell = var-new (FormState Nil Nil) in Form cell
+multipart-form-empty = let cell = var-new (FormState Nil Nil) in Form cell
 
 -- | Enumerate sorted field keys and fresh ordered raw value snapshots.
 multipart-form-values: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> [Mut r] List (Bytes, List Bytes)
@@ -1259,7 +1259,7 @@ multipart-form-values-at form name = case form of
 -- | Replace every value under one exact field name, including with an empty list.
 multipart-form-set-values: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> Bytes -> List Bytes -> [Mut r] Unit
 multipart-form-set-values form name values = case form of
-  Form cell -> let old = var-read cell in case old of FormState previous files -> var-write cell (FormState (fields-set (snapshot name) (values-copy values) previous) files)
+  Form cell -> let old = var-read cell in case old of FormState previous files -> var-write cell (FormState (fields-set (copy-bytes name) (values-copy values) previous) files)
 
 -- | Append a privately owned value while retaining original field occurrence order.
 multipart-form-append-value: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> Bytes -> Bytes -> [Mut r] Unit
@@ -1284,7 +1284,7 @@ multipart-form-files-at form name = case form of
 -- | Replace one whole header list, allowing retained, duplicated or moved headers.
 multipart-form-set-files: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> Bytes -> List (MultipartFileHeader r e key fileHandle state) -> [Mut r] Unit
 multipart-form-set-files form name files = case form of
-  Form cell -> let old = var-read cell in case old of FormState values previous -> var-write cell (FormState values (fields-set (snapshot name) files previous))
+  Form cell -> let old = var-read cell in case old of FormState values previous -> var-write cell (FormState values (fields-set (copy-bytes name) files previous))
 
 -- | Append a stable header handle without implicitly closing or unlinking it.
 multipart-form-append-file: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> Bytes -> MultipartFileHeader r e key fileHandle state -> [Mut r] Unit
@@ -1459,7 +1459,7 @@ finish-disk-header form storage work name filename header key file size =
       case closed of
         Err error -> Err error
         Ok unit ->
-          let cell = var-new (FileHeaderState (snapshot filename) header size (DiskBacking storage key offset False)) in
+          let cell = var-new (FileHeaderState (copy-bytes filename) header size (DiskBacking storage key offset False)) in
           let appended = multipart-form-append-file form name (FileHeader cell) in
           let written = var-write work (FormWork memory fileMemory headers parts (if combine then active else None) (wrapping-add-i64 offset size) count combine) in Ok ()
 
@@ -1594,7 +1594,7 @@ pending-close storage active closed = case closed of
     Some pair -> case pair of (key, file) -> Cons (Cleanup error (\unit -> cleanup-close storage file unit)) Nil
 
 -- | Close the final active writer, preserve returned-form/error independence and clean failures.
-finalize-form: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> Result (MultipartError e) [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
+finalize-form: forall (r: Region) e key fileHandle state. MultipartForm r e key fileHandle state -> MultipartStorage r e key fileHandle state -> Var r (FormWork key fileHandle) -> Result (MultipartError e) Unit -> [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
 finalize-form form storage work result =
   let state = var-read work in
   case state of
@@ -1622,7 +1622,7 @@ finalize-form form storage work result =
 -- Cleanup always preserves the primary failure and retains retry capabilities.
 multipart-read-form: forall (r: Region) e key fileHandle state. MultipartReader r e -> I64 -> MultipartStorage r e key fileHandle state -> [IO r, Mut r] MultipartFormReadOutcome r e key fileHandle state
 multipart-read-form reader maximum storage =
-  let form = multipart-form-empty () in
+  let form = multipart-form-empty in
   case reader of
     Reader cell ->
       let state = var-read cell in

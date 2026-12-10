@@ -154,8 +154,9 @@ view-model m =
   in
   view-text (join-lines [header, "", t1, "", t2, "", t3, "", help])
 
-main: [IO r, Diverge] Int
-main u = with (io = newIO ()) in
+#[diverges]
+main: [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new
         (init-model, cmd-batch [cmd-set-title "Harmonica Spring Physics", cmd-tick 16 (\t -> OnTick t)])
         update-model

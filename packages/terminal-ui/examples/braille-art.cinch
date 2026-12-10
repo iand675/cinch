@@ -157,8 +157,9 @@ update-model msg m = case msg of
       else (Model (tabs-update ev m.ba-tabs) m.ba-phase m.ba-paused, cmd-none)
     _ -> (m, cmd-none)
 
-main: [IO r, Diverge] Int
-main u = with (io = newIO ()) in
+#[diverges]
+main: [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new
         (init-model, cmd-batch [cmd-set-title "Ratatui BrailleCanvas Gallery", cmd-tick 90 (\t -> OnTick t)])
         update-model

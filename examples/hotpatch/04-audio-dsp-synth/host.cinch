@@ -26,7 +26,7 @@ abs-i64: I64 -> I64
 abs-i64 x = if lt-i64 x 0 then wrapping-sub-i64 0 x else x
 
 main: [Global, IO] Int
-main _ =
+main =
   let v1-manifest = "build/v1/SynthDsp.hotpatch.json" in
   let v2-manifest = "build/v2/SynthDsp.hotpatch.json" in
   let m = evo-module-new "synth-dsp" in

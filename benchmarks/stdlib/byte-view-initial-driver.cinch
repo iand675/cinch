@@ -126,6 +126,6 @@ measure kind name size iterations = let raw = bench-input name size in let view 
   let printed = ioWrite (string-to-bytes out) in 0
 -- | Resolve runtime workload arguments before all clock readings.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons kind (Cons name (Cons size (Cons iterations Nil)))) -> measure kind name (decimal size) (decimal iterations)
   other -> 2

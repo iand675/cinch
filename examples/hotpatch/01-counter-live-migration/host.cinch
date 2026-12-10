@@ -27,7 +27,7 @@ show-poll r = case r of
   Err e -> "error: " <> evo-error-message e
 
 main: [Global, IO] Int
-main _ =
+main =
   let v1-manifest = "build/v1/Counter.hotpatch.json" in
   let v2-manifest = "build/v2/Counter.hotpatch.json" in
   let m = evo-module-new "counter-demo" in

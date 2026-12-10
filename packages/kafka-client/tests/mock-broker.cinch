@@ -304,10 +304,12 @@ handle-frame state frame = case get-i16-be frame 4 (bytes-len-i64 frame) of
 
 -- Exact reads tolerate arbitrary pipe fragmentation without quadratic
 -- prefix concatenation. Clean EOF is permitted only before a new frame.
-read-exact: forall (r: Region). (io: Io r) => Nat -> [IO r, Diverge] Result Unit (Option Bytes)
+#[diverges]
+read-exact: forall (r: Region). (io: Io r) => Nat -> [IO r] Result Unit (Option Bytes)
 read-exact count = let buffer = bytes-new count in read-fill buffer 0
 
-read-fill: forall (r: Region). (io: Io r, filled <= bytes-len buffer) => (buffer: Bytes) -> (filled: Nat) -> [IO r, Diverge] Result Unit (Option Bytes)
+#[diverges]
+read-fill: forall (r: Region). (io: Io r, filled <= bytes-len buffer) => (buffer: Bytes) -> (filled: Nat) -> [IO r] Result Unit (Option Bytes)
 read-fill buffer filled =
   if filled == bytes-len buffer then Ok (Some buffer)
   else case ioRead (bytes-len buffer - filled) of
@@ -323,7 +325,8 @@ read-fill buffer filled =
 dropped-ack-frame: Unit -> Bytes
 dropped-ack-frame _ = run-wire-put (\bb -> put-i32-be bb -1)
 
-broker-loop: forall (r: Region). (io: Io r) => MockCluster r -> [IO r, Mut r, Diverge] Int
+#[diverges]
+broker-loop: forall (r: Region). (io: Io r) => MockCluster r -> [IO r, Mut r] Int
 broker-loop cluster = case read-exact 4 of
   Err _ -> 1
   Ok None -> 0
@@ -346,6 +349,7 @@ broker-loop cluster = case read-exact 4 of
             Err _ -> ioWrite (dropped-ack-frame ())) in
           broker-loop cluster
 
-main: forall (r: Region). [IO r, Mut r, Diverge] Int
-main _ = with (io = newIO ()) in
+#[diverges]
+main: forall (r: Region). [IO r, Mut r] Int
+main = with (io = newIO ()) in
   broker-loop (mock-cluster-new (mock-cluster-state-new "native-wire-fixture"))

@@ -2,7 +2,8 @@ import game-api
 foreign import ccall "example_godot_destroyed" noteDestroyed: [Foreign Cxx, IO] Unit
 
 destroy: Borrowed CinchResource -> [Foreign Cxx, IO] Unit
-destroy self = noteDestroyed ()
+destroy self = noteDestroyed
 
-echo: Borrowed CinchResource -> String -> [Foreign Cxx, IO, Diverge] String
+#[diverges]
+echo: Borrowed CinchResource -> String -> [Foreign Cxx, IO] String
 echo self text = text

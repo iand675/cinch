@@ -373,10 +373,12 @@ membership-eq a b =
     && eq-i64 (string-compare a.group-id b.group-id) 0
     && eq-i64 (string-compare a.member-id b.member-id) 0
 
-service-membership: GroupService -> [MVar, Diverge] Option GroupMembership
+#[diverges]
+service-membership: GroupService -> [MVar] Option GroupMembership
 service-membership (MkGroupService state _ _ _ _ _) = (mvar-read state).membership
 
-service-event: GroupService -> [MVar, Diverge] Option GroupServiceEvent
+#[diverges]
+service-event: GroupService -> [MVar] Option GroupServiceEvent
 service-event (MkGroupService state _ _ _ _ _) =
   let current = mvar-read state in
   if current.running then current.pending
@@ -385,7 +387,8 @@ service-event (MkGroupService state _ _ _ _ _) =
 -- | The first cleanup participant fixes one absolute budget. EOS abort,
 -- worker close, async drain, and LeaveGroup all use this same value, even
 -- when cleanup begins on an already-cancelled task.
-service-close-deadline: forall (r: Region). (io: Io r) => GroupService -> I32 -> [IO r, MVar, Diverge] I64
+#[diverges]
+service-close-deadline: forall (r: Region). (io: Io r) => GroupService -> I32 -> [IO r, MVar] I64
 service-close-deadline (MkGroupService _ _ _ deadline _ _) close-ms =
   let existing = mvar-take deadline in
   if gt-i64 existing 0 then
@@ -401,7 +404,8 @@ terminal-event pending = case pending of
   Some (ReprepareRequired error) -> Some (ReprepareRequired error)
   _ -> None
 
-service-set-membership: GroupService -> GroupMembership -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-set-membership: GroupService -> GroupMembership -> [MVar] Result KafkaError Unit
 service-set-membership (MkGroupService state events heartbeats _ _ _) membership =
   if lt-i32 membership.generation-id 0 || eq-i64 (string-compare membership.member-id "") 0
     || eq-i64 (string-compare membership.group-id "") 0 then
@@ -417,13 +421,15 @@ service-set-membership (MkGroupService state events heartbeats _ _ _) membership
       let _ = mvar-put state (ServiceState { membership = Some membership, leave-membership = Some membership, pending = pending, running = True, queued = Nil, revision = wrapping-add-i64 current.revision 1 }) in
       case pending of None -> Ok (); Some event -> Err (event-error event)
 
-service-suspend-membership: GroupService -> [MVar, Diverge] Unit
+#[diverges]
+service-suspend-membership: GroupService -> [MVar] Unit
 service-suspend-membership (MkGroupService state _ _ _ _ _) =
   let current = mvar-take state in
   if not current.running then mvar-put state current else
     mvar-put state (ServiceState { membership = None, leave-membership = current.leave-membership, pending = current.pending, running = current.running, queued = Nil, revision = wrapping-add-i64 current.revision 1 })
 
-service-request-stop: GroupService -> [MVar, Diverge] Unit
+#[diverges]
+service-request-stop: GroupService -> [MVar] Unit
 service-request-stop (MkGroupService state _ _ _ stop _) =
   let current = mvar-take state in
   let _ = mvar-put state (ServiceState {
@@ -432,14 +438,17 @@ service-request-stop (MkGroupService state _ _ _ stop _) =
   }) in
   let _ = mvar-try-put stop () in ()
 
-service-await-closed: GroupService -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-await-closed: GroupService -> [MVar] Result KafkaError Unit
 service-await-closed (MkGroupService _ _ _ _ _ closed) = mvar-read closed
 
-service-stop-task: forall (r: Region). (io: Io r) => GroupService -> [Cancel r, MVar, Diverge] Result Unit Unit
+#[diverges]
+service-stop-task: forall (r: Region). (io: Io r) => GroupService -> [Cancel r, MVar] Result Unit Unit
 service-stop-task (MkGroupService _ _ _ _ stop _) =
   case mvar-take-or-cancel stop of None -> Err (); Some _ -> Err ()
 
-service-confirm-left: GroupService -> I64 -> Option GroupMembership -> Result KafkaError [MVar, Diverge] Unit
+#[diverges]
+service-confirm-left: GroupService -> I64 -> Option GroupMembership -> Result KafkaError Unit -> [MVar] Unit
 service-confirm-left service revision membership left = case membership of
   None -> ()
   Some departed ->
@@ -456,7 +465,8 @@ service-confirm-left service revision membership left = case membership of
 
 -- Complete this service before returning, while leaving its foreground pool
 -- borrowed. The same receipt is available to the enclosing bracket.
-service-leave-now: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> I32 -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-leave-now: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> I32 -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 service-leave-now foreground service close-ms = case service of
   MkGroupService state _ _ _ _ _ ->
     if not (pool-is-prepared foreground) then Err (mk-kafka-error NetworkError "Leave requires a prepared foreground pool")
@@ -502,27 +512,33 @@ state-guard current membership allow-rejoin allow-stopped =
         Some active -> if membership-eq membership active then Ok () else Err (kafka-error-from-code 22 "stale consumer generation")
         None -> Err (kafka-error-from-code 27 "consumer group membership is suspended")
 
-guard-service: GroupService -> GroupMembership -> Bool -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+guard-service: GroupService -> GroupMembership -> Bool -> [MVar] Result KafkaError Unit
 guard-service (MkGroupService state _ _ _ _ _) membership allow-rejoin =
   state-guard (mvar-read state) membership allow-rejoin False
 
-service-guard-generation: GroupService -> GroupMembership -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-guard-generation: GroupService -> GroupMembership -> [MVar] Result KafkaError Unit
 service-guard-generation service membership = guard-service service membership False
 
 -- Only pre-rejoin drain may attempt the retained old generation. Lost,
 -- reprepare, and failed services never acquire this permit.
-service-guard-rejoin-generation: GroupService -> GroupMembership -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-guard-rejoin-generation: GroupService -> GroupMembership -> [MVar] Result KafkaError Unit
 service-guard-rejoin-generation service membership = guard-service service membership True
 
 -- Notifications acknowledge actual worker RPC outcomes, not elapsed time.
 -- Consuming a notification does not clear the independently latched fence.
-service-await-event: forall (r: Region). (io: Io r) => GroupService -> [MVar, Cancel r, Diverge] Option GroupServiceEvent
+#[diverges]
+service-await-event: forall (r: Region). (io: Io r) => GroupService -> [MVar, Cancel r] Option GroupServiceEvent
 service-await-event (MkGroupService _ events _ _ _ _) = mvar-take-or-cancel events
 
-service-await-heartbeat: forall (r: Region). (io: Io r) => GroupService -> [MVar, Cancel r, Diverge] Option GroupMembership
+#[diverges]
+service-await-heartbeat: forall (r: Region). (io: Io r) => GroupService -> [MVar, Cancel r] Option GroupMembership
 service-await-heartbeat (MkGroupService _ _ heartbeats _ _ _) = mvar-take-or-cancel heartbeats
 
-service-commit-async: GroupService -> GroupMembership -> List (TopicPartition, I64) -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-commit-async: GroupService -> GroupMembership -> List (TopicPartition, I64) -> [MVar] Result KafkaError Unit
 service-commit-async (MkGroupService state _ _ _ _ _) membership offsets =
   let current = mvar-take state in
   case state-guard current membership False False of
@@ -533,7 +549,8 @@ service-commit-async (MkGroupService state _ _ _ _ _) membership offsets =
         membership = current.membership, leave-membership = current.leave-membership, pending = current.pending, running = current.running, queued = queued, revision = current.revision
       }) in Ok ()
 
-service-take-commits: GroupService -> [MVar, Diverge] List ManagedCommit
+#[diverges]
+service-take-commits: GroupService -> [MVar] List ManagedCommit
 service-take-commits (MkGroupService state _ _ _ _ _) =
   let current = mvar-take state in
   let _ = mvar-put state (ServiceState {
@@ -542,7 +559,8 @@ service-take-commits (MkGroupService state _ _ _ _ _) =
 
 -- A worker owns the removed tail until acknowledgement. Cancellation during
 -- shutdown hands only its unchanged subscription's tail back to the owner.
-service-return-stopped-commits: GroupService -> List ManagedCommit -> [MVar, Diverge] Unit
+#[diverges]
+service-return-stopped-commits: GroupService -> List ManagedCommit -> [MVar] Unit
 service-return-stopped-commits service commits = case commits of
   Nil -> ()
   Cons first _ -> case service of
@@ -557,7 +575,8 @@ service-return-stopped-commits service commits = case commits of
       } else current) in
       mvar-put state updated
 
-service-submit-commits: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> Bool -> List ManagedCommit -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+service-submit-commits: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> Bool -> List ManagedCommit -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 service-submit-commits pool service allow-stopped commits = case commits of
   Nil -> Ok ()
   Cons commit rest -> case service of
@@ -575,7 +594,8 @@ service-submit-commits pool service allow-stopped commits = case commits of
             let _ = service-record-outcome service commit.revision (Some commit.membership) error in Err error
           Ok _ -> service-submit-commits pool service allow-stopped rest
 
-service-record-heartbeat: GroupService -> I64 -> GroupMembership -> [MVar, Diverge] Unit
+#[diverges]
+service-record-heartbeat: GroupService -> I64 -> GroupMembership -> [MVar] Unit
 service-record-heartbeat (MkGroupService state _ heartbeats _ _ _) revision membership =
   let current = mvar-take state in
   let permit = if eq-i64 current.revision revision then state-guard current membership False False else Err (kafka-error-from-code 22 "late heartbeat") in
@@ -590,7 +610,8 @@ classify-service-error error = case error.kind of
     else if eq-i16 error.error-code 27 || is-retriable error then RejoinPending error
     else ServiceFailed error
 
-service-record-outcome: GroupService -> I64 -> Option GroupMembership -> KafkaError -> [MVar, Diverge] Unit
+#[diverges]
+service-record-outcome: GroupService -> I64 -> Option GroupMembership -> KafkaError -> [MVar] Unit
 service-record-outcome (MkGroupService state events _ _ _ _) revision sent error =
   let current = mvar-take state in
   let applies = (case sent of
@@ -603,7 +624,8 @@ service-record-outcome (MkGroupService state events _ _ _ _) revision sent error
   let _ = if current.running && applies then mvar-try-put events event else False in
   mvar-put state next
 
-service-worker: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> Nat -> [IO r, Mut r, Cancel r, MVar, Diverge] Unit
+#[diverges]
+service-worker: forall (r: Region). (io: Io r) => BrokerPool r -> GroupService -> Nat -> [IO r, Mut r, Cancel r, MVar] Unit
 service-worker pool service interval = case service of
   MkGroupService state _ _ close-deadline _ _ ->
     let before = mvar-read state in
@@ -625,7 +647,8 @@ service-worker pool service interval = case service of
         let _ = ioSleep interval in
         service-worker pool service interval
 
-service-io-worker: forall (r: Region). (io: Io r) => PreparedBrokerPool %aff -> GroupService -> Nat -> I32 -> MVar (Result KafkaError Unit) -> MVar (Result KafkaError Unit) -> [IO r, Mut r, Cancel r, MVar, Diverge] Result Unit Unit
+#[diverges]
+service-io-worker: forall (r: Region). (io: Io r) => PreparedBrokerPool %aff -> GroupService -> Nat -> I32 -> MVar (Result KafkaError Unit) -> MVar (Result KafkaError Unit) -> [IO r, Mut r, Cancel r, MVar] Result Unit Unit
 service-io-worker prepared service interval close-ms ready closed =
   case pool-open-prepared prepared of
     Err error ->
@@ -639,7 +662,8 @@ service-io-worker prepared service interval close-ms ready closed =
       let outcome = pool-close-until pool deadline in
       let _ = mvar-put closed outcome in Ok ()
 
-service-owned-worker: forall (r: Region). (io: Io r) => PreparedBrokerPool %aff -> GroupService -> Nat -> I32 -> MVar (Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result Unit Unit
+#[diverges]
+service-owned-worker: forall (r: Region). (io: Io r) => PreparedBrokerPool %aff -> GroupService -> Nat -> I32 -> MVar (Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar] Result Unit Unit
 service-owned-worker prepared service interval close-ms ready =
   let closed = mvar-new-empty () in
   let _ = (withScope $ \scope -> do
@@ -664,11 +688,13 @@ unreleased-membership error membership left = case error.kind of
 -- Manual bracket bodies run once. A resolution event is returned only after
 -- the old worker has stopped and all cleanup has used one bounded budget;
 -- reusable default runners reprepare outside this scope.
-with-group-service: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-group-service: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-group-service foreground prepared interval-ms action =
   with-group-service-timeout foreground prepared interval-ms 30000 action
 
-with-group-service-timeout: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> I32 -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-group-service-timeout: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> I32 -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-group-service-timeout foreground prepared interval-ms close-ms action =
   let interval = i32-to-i64 interval-ms in
   if interval <= 0 || le-i32 close-ms 0 then
@@ -678,7 +704,8 @@ with-group-service-timeout foreground prepared interval-ms close-ms action =
     Err error -> Err error
     Ok admitted -> with-validated-group-service foreground admitted (nat-from-i64 interval) close-ms action
 
-with-validated-group-service: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> Nat -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-validated-group-service: forall (r: Region) a. (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> Nat -> I32 -> (GroupService -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-validated-group-service foreground prepared interval close-ms action =
   withScope $ \scope -> do
     closed <- mvar-new-empty ()

@@ -59,10 +59,10 @@ data ConsumerSubscription = {
 }
 -- Hooks run only on the foreground driver, never on the heartbeat worker.
 data ConsumerRebalanceHooks (r: Region) = {
-  before-rejoin: [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit,
-  revoked: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit,
-  lost: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit,
-  assigned: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit,
+  before-rejoin: [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit,
+  revoked: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit,
+  lost: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit,
+  assigned: List TopicPartition -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit,
 
 }
 default-consumer-rebalance-hooks: forall (r: Region). ConsumerRebalanceHooks r
@@ -209,7 +209,8 @@ consumer-group-service c = case c of
 
 -- | Subscribe through the coordinator; explicit consumer-assign remains the
 -- manual-assignment API. A subscription resumes broker-committed offsets.
-consumer-subscribe: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> List String -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List TopicPartition)
+#[diverges]
+consumer-subscribe: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> List String -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe service c topics = consumer-subscribe-group service c (GroupConfig {
   consumer = consumer-config c, topics = topics, assignor-name = "range",
   commit-mode = CommitSync, on-error = LogAndRaise, poll-timeout-ms = 1000, close-timeout-ms = 30000
@@ -254,7 +255,8 @@ initialize-subscription c reset partitions = case partitions of
           OffsetNone -> Err (kafka-error-from-code 1 "no committed offset and auto-offset-reset is none")) in
       case seek of Err e -> Err e; Ok _ -> initialize-subscription c reset rest
 
-consumer-subscribe-group: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List TopicPartition)
+#[diverges]
+consumer-subscribe-group: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe-group service c group = case service-event service of
   Some (ServiceFailed error) -> Err error
   Some (ReprepareRequired error) -> Err error
@@ -272,7 +274,8 @@ retained-positions keep positions = case positions of
   Cons position rest -> if tp-in position.tp keep then Cons position (retained-positions keep rest)
     else retained-positions keep rest
 
-cooperative-release: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError GroupMembership
+#[diverges]
+cooperative-release: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
 cooperative-release service c group strategy counts hooks previous membership =
   case service-set-membership service membership of
     Err error -> Err error
@@ -291,7 +294,8 @@ cooperative-release service c group strategy counts hooks previous membership =
                 Err error -> Err error
                 Ok next -> cooperative-release service c group strategy counts hooks keep next
 
-checked-subscription-hook: GroupService -> Result KafkaError [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+checked-subscription-hook: GroupService -> Result KafkaError Unit -> [MVar] Result KafkaError Unit
 checked-subscription-hook service outcome = case outcome of
   Err _ -> outcome
   Ok _ -> case service-event service of
@@ -299,7 +303,8 @@ checked-subscription-hook service outcome = case outcome of
     Some (ReprepareRequired error) -> Err error
     _ -> outcome
 
-subscribe-with-hooks: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> ConsumerRebalanceHooks r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List TopicPartition)
+#[diverges]
+subscribe-with-hooks: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> ConsumerRebalanceHooks r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 subscribe-with-hooks service c group hooks lost = case c of
   MkConsumer cfg pool st-var ->
     let st = var-read st-var in
@@ -640,10 +645,12 @@ poll-partitions cfg pool isolation assigned positions paused timeout-ms = case a
                 Err e -> Err e
                 Ok (more, final-positions) -> Ok (list-append records more, final-positions)
 
-consumer-poll: forall (r: Region). (io: Io r) => Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List ConsumerRecord)
+#[diverges]
+consumer-poll: forall (r: Region). (io: Io r) => Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll c timeout-ms = consumer-poll-with-hooks default-consumer-rebalance-hooks c timeout-ms
 
-consumer-poll-with-hooks: forall (r: Region). (io: Io r) => ConsumerRebalanceHooks r -> Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError (List ConsumerRecord)
+#[diverges]
+consumer-poll-with-hooks: forall (r: Region). (io: Io r) => ConsumerRebalanceHooks r -> Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll-with-hooks hooks c timeout-ms =
   let ready = (case c of
     MkConsumer _ _ state -> case (var-read state).subscription of
@@ -690,7 +697,8 @@ rewind-unreturned records positions = case records of
     rewind-unreturned rest (upsert-pos tp offset positions)
 
 -- | Commit explicit `(TopicPartition, offset)` pairs to the consumer group coordinator.
-consumer-commit-offsets: forall (r: Region). (io: Io r) => Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+consumer-commit-offsets: forall (r: Region). (io: Io r) => Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-offsets c offs =
   let permit = (case c of
     MkConsumer _ _ state -> case (var-read state).subscription of
@@ -711,7 +719,8 @@ commit-permitted-offsets c offs = case c of
 
 -- Fire-and-forget needs a visible owner to drain and surface failures. It is
 -- never a synchronous alias and never silently detaches a task/socket.
-consumer-commit-offsets-async: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [Mut r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+consumer-commit-offsets-async: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [Mut r, MVar] Result KafkaError Unit
 consumer-commit-offsets-async c offsets = case c of
   MkConsumer _ _ state -> case (var-read state).subscription of
     None -> Err (mk-kafka-error (ConfigurationError ["async commit requires an active group service"]) "async commit requires an active group service")
@@ -723,7 +732,8 @@ pos-to-pairs xs = case xs of
   Cons pp rest -> Cons (pp.tp, pp.offset) (pos-to-pairs rest)
 
 -- | Commit current positions for all assigned partitions synchronously.
-consumer-commit-sync: forall (r: Region). (io: Io r) => Consumer r -> [IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+consumer-commit-sync: forall (r: Region). (io: Io r) => Consumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-sync c = case c of
   MkConsumer _ _ st-var ->
     let st = var-read st-var in

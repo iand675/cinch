@@ -4,8 +4,9 @@ data BoundedBytes (limit: Nat) = {
   erased bound: length bytes <= limit,
 
 }
+#[diverges]
 decode: forall region. Ref region Bytes -> (limit: U32)
-       -> [Foreign Component, Diverge] 
+       -> [Foreign Component] 
          Result BoundaryError (BoundedBytes (toNat limit))
 decode input limit = do
   outcome <- Raw.decode input limit

@@ -33,7 +33,7 @@ println s =
   ()
 
 main: [Global, IO, IO r] Int
-main u =
+main =
   let cfg = WatchConfig
         { settle-ms = 20
         , max-settle-ms = 200

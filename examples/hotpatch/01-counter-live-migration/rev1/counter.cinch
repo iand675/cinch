@@ -1,4 +1,5 @@
 #[hotpatch(strategy = "drain", version = 1)]
+module counter
 import prim/machine
 
 #[hotpatch(state = 1)]

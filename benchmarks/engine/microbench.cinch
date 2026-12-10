@@ -170,7 +170,7 @@ slab-bench-loop slab rem acc =
     slab-bench-loop slab (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-slab: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-slab _ =
+bench-slab =
   let slab = raw-slab-new 16 64 in
   if not (raw-slab-is-valid slab) then 10
   else
@@ -203,7 +203,7 @@ arena-bench-cap: Unit -> U64
 arena-bench-cap _ = 4096
 
 bench-arena: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-arena _ =
+bench-arena =
   let arena = bump-arena-new (arena-bench-cap ()) in
   if not (bump-arena-is-valid arena) then 11
   else
@@ -237,7 +237,7 @@ dma-bench-loop pool rem acc =
     dma-bench-loop pool (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc got)
 
 bench-dma-pool: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-dma-pool _ =
+bench-dma-pool =
   case dma-pool-new 4096 16 of
     None -> 12
     Some pool ->
@@ -273,7 +273,7 @@ spsc-batch-loop ring src dst batches acc =
     spsc-batch-loop ring src dst (wrapping-sub-u32 batches 1) (wrapping-add-u64 acc (wrapping-add-u64 pushed popped))
 
 bench-spsc-batch: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-spsc-batch _ =
+bench-spsc-batch =
   case spsc-new 1024 of
     None -> 13
     Some ring ->
@@ -318,7 +318,7 @@ timer-bench-loop tw rem acc =
     timer-bench-loop tw (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-timer-wheel: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-timer-wheel _ =
+bench-timer-wheel =
   case timer-wheel-new 1024 0 of
     None -> 14
     Some tw ->
@@ -380,7 +380,7 @@ simd-ws-mask-loop dma rem acc =
     simd-ws-mask-loop dma (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc sample)
 
 bench-simd-all: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-simd-all _ =
+bench-simd-all =
   let dma-u64 = engine-dma-alloc 4096 4096 in
   if eq-u64 dma-u64 0 then 15
   else
@@ -463,7 +463,7 @@ router-bench-loop router p-static len-static p-param len-param params-out rem ac
     router-bench-loop router p-static len-static p-param len-param params-out (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-http-router: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-http-router _ =
+bench-http-router =
   case build-bench-router () of
     Err _ -> 20
     Ok builder -> case router-freeze builder of
@@ -507,7 +507,7 @@ http1-bench-loop req-addr req-len hdrs-out rem acc =
     http1-bench-loop req-addr req-len hdrs-out (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-http1-parser: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-http1-parser _ =
+bench-http1-parser =
   let dma-u64 = engine-dma-alloc 8192 4096 in
   if eq-u64 dma-u64 0 then 23
   else
@@ -542,7 +542,7 @@ http1-resp-bench-loop resp-addr resp-len hdrs-out is-head rem acc =
     http1-resp-bench-loop resp-addr resp-len hdrs-out is-head (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-http1-response-parser: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-http1-response-parser _ =
+bench-http1-response-parser =
   let dma-u64 = engine-dma-alloc 8192 4096 in
   if eq-u64 dma-u64 0 then 34
   else
@@ -575,7 +575,7 @@ http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host ho
     http1-ser-req-bench-loop out-buf meth meth-len req-target req-target-len host host-len keep-alive chunked hdrs hdr-cnt (wrapping-sub-u32 rem 1) next-acc
 
 bench-http1-serialize-request: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-http1-serialize-request _ =
+bench-http1-serialize-request =
   let dma-u64 = engine-dma-alloc 8192 4096 in
   if eq-u64 dma-u64 0 then 35
   else
@@ -661,7 +661,7 @@ hpack-bench-loop enc dec src wire-buf out-hdrs out-txt rem acc =
     hpack-bench-loop enc dec src wire-buf out-hdrs out-txt (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-hpack: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-hpack _ =
+bench-hpack =
   let enc = hpack-encoder-new 4096 hpack-str-auto in
   let dec = hpack-decoder-new 4096 in
   let dma-u64 = engine-dma-alloc 4096 4096 in
@@ -717,7 +717,7 @@ qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs rem acc =
       qpack-bench-loop in-pairs src-txt wire-buf out-txt out-pairs (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-qpack: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-qpack _ =
+bench-qpack =
   let dma-u64 = engine-dma-alloc 4096 4096 in
   if eq-u64 dma-u64 0 then 25
   else
@@ -771,7 +771,7 @@ tls-gcm-bench-loop key rec-addr seq rem acc =
         tls-gcm-bench-loop key rec-addr (wrapping-add-u64 seq 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc sample)
 
 bench-tls-aes128-gcm: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-tls-aes128-gcm _ =
+bench-tls-aes128-gcm =
   let key-bytes = bytes-from-u8s [
     0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88,
     0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff, 0x01
@@ -830,7 +830,7 @@ quic-bench-loop qkey dcid pkt-addr vbuf pn rem acc =
     quic-bench-loop qkey dcid pkt-addr vbuf (wrapping-add-u64 pn 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-quic-one-rtt: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-quic-one-rtt _ =
+bench-quic-one-rtt =
   let key-bytes = bytes-from-u8s [
     0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37, 0x38,
     0x39, 0x3a, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40
@@ -904,7 +904,7 @@ resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf rem acc =
       resp3-bench-loop rx-buf rx-len cmds-out args-out tx-out val-buf (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-resp3-pipeline: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-resp3-pipeline _ =
+bench-resp3-pipeline =
   let dma-u64 = engine-dma-alloc 16384 4096 in
   if eq-u64 dma-u64 0 then 28
   else
@@ -957,7 +957,7 @@ bloom-probe-loop bf rem acc =
     bloom-probe-loop bf (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-lsm-bloom: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-lsm-bloom _ =
+bench-lsm-bloom =
   let bf = bloom-create 100000 10 in
   if not (bloom-is-valid bf) then 29
   else
@@ -995,7 +995,7 @@ maglev-bench-loop tbl rem h acc =
     maglev-bench-loop tbl (wrapping-sub-u32 rem 1) next-h (wrapping-add-u64 acc (u16-to-u64 backend))
 
 bench-maglev: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-maglev _ =
+bench-maglev =
   let tbl = maglev-table-new maglev-default-size 64 in
   if not (maglev-table-valid tbl) then 30
   else
@@ -1028,7 +1028,7 @@ wal-frame-bench-loop dst-addr payload-addr lsn prev-crc rem acc =
     wal-frame-bench-loop dst-addr payload-addr (wrapping-add-u64 lsn 1) crc (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc (u32-to-u64 crc))
 
 bench-wal-frame: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-wal-frame _ =
+bench-wal-frame =
   let dma-u64 = engine-dma-alloc 8192 4096 in
   if eq-u64 dma-u64 0 then 32
   else
@@ -1062,7 +1062,7 @@ vsr-codec-bench-loop msg-buf op rem acc =
     vsr-codec-bench-loop msg-buf (wrapping-add-u64 op 1) (wrapping-sub-u32 rem 1) (wrapping-add-u64 acc delta)
 
 bench-vsr-codec: forall r. (io: Io r) => [IO r, IO, MVar] Int
-bench-vsr-codec _ =
+bench-vsr-codec =
   let dma-u64 = engine-dma-alloc 4096 4096 in
   if eq-u64 dma-u64 0 then 33
   else
@@ -1082,28 +1082,27 @@ bench-vsr-codec _ =
 -- =========================================================================
 
 run-all: forall r. (io: Io r) => [IO r, IO, MVar] Int
-run-all _ =
-  let r1 = bench-slab () in
-  let r2 = bench-arena () in
-  let r3 = bench-dma-pool () in
-  let r4 = bench-spsc-batch () in
-  let r5 = bench-timer-wheel () in
-  let r6 = bench-simd-all () in
-  let r7 = bench-http-router () in
-  let r8 = bench-http1-parser () in
-  let r8b = bench-http1-response-parser () in
-  let r8c = bench-http1-serialize-request () in
-  let r9 = bench-hpack () in
-  let r10 = bench-qpack () in
-  let r11 = bench-tls-aes128-gcm () in
-  let r12 = bench-quic-one-rtt () in
-  let r13 = bench-resp3-pipeline () in
-  let r14 = bench-lsm-bloom () in
-  let r15 = bench-maglev () in
-  let r16 = bench-wal-frame () in
-  let r17 = bench-vsr-codec () in
+run-all =
+  let r1 = bench-slab in
+  let r2 = bench-arena in
+  let r3 = bench-dma-pool in
+  let r4 = bench-spsc-batch in
+  let r5 = bench-timer-wheel in
+  let r6 = bench-simd-all in
+  let r7 = bench-http-router in
+  let r8 = bench-http1-parser in
+  let r8b = bench-http1-response-parser in
+  let r8c = bench-http1-serialize-request in
+  let r9 = bench-hpack in
+  let r10 = bench-qpack in
+  let r11 = bench-tls-aes128-gcm in
+  let r12 = bench-quic-one-rtt in
+  let r13 = bench-resp3-pipeline in
+  let r14 = bench-lsm-bloom in
+  let r15 = bench-maglev in
+  let r16 = bench-wal-frame in
+  let r17 = bench-vsr-codec in
   r1 + r2 + r3 + r4 + r5 + r6 + r7 + r8 + r8b + r8c + r9 + r10 + r11 + r12 + r13 + r14 + r15 + r16 + r17
 
 main: [IO r, IO, MVar] Int
-main _ = with (io = newIO ()) in run-all ()
-let x = 
+main = with (io = newIO ()) in run-all

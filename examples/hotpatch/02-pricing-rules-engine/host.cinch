@@ -22,7 +22,7 @@ say s =
   ()
 
 main: [Global, IO] Int
-main _ =
+main =
   let v1-manifest = "build/v1/Pricing.hotpatch.json" in
   let v2-manifest = "build/v2/Pricing.hotpatch.json" in
   let m = evo-module-new "pricing-engine" in

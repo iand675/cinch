@@ -176,8 +176,9 @@ draw-dashboard m area buf =
       buf-set-string r-foot.x r-foot.y " j/k or ↑/↓: select process  •  Space: pause/resume  •  q/Esc: quit" (style-new |> style-faint True) b6
     _ -> buf
 
-main: [IO r, Diverge] Int
-main u = with (io = newIO ()) in
+#[diverges]
+main: [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new
         (init-model, cmd-batch [cmd-set-title "Cinch System Monitor", cmd-tick 250 (\t -> OnTick t)])
         update-model

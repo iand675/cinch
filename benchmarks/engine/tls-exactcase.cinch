@@ -44,7 +44,7 @@ fill p n =
     fill (wrapping-add-i64 p 1) (wrapping-sub-u32 n 1)
 
 main: [IO r, IO, MVar] Int
-main _ = with (io = newIO ()) in
+main = with (io = newIO ()) in
   let key = tls-aead-key-new TlsAes128GcmSha256 (bytes-from-u8s [17,34,51,68,85,102,119,136,153,170,187,204,221,238,255,1]) (bytes-from-u8s [161,162,163,164,165,166,167,168,169,170,171,172]) in
   let dma = engine-dma-alloc 32768 4096 in
   let addr = wrapping-u64-to-i64 dma in

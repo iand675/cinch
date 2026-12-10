@@ -53,7 +53,7 @@ dump-frame path =
   hold-bytes bs (gfx-dump-ppm (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs))))
 
 is-interactive: [Foreign, IO] Bool
-is-interactive _ = ne-i64 (gfx-is-interactive ()) 0
+is-interactive = ne-i64 (gfx-is-interactive) 0
 
 -- Convert integer coordinate in [-500, 500] or RGB byte [0, 255] to F32.
 i64-div-f32: I64 -> F32 -> F32
@@ -107,7 +107,7 @@ render-frame m frame =
   let _ = if gt-i64 shield-lvl 0 then
             gfx-draw-hud-bar (i64-div-f32 shield-lvl 10.0) 1.0 0.85 0.2 0.85
           else () in
-  gfx-present ()
+  gfx-present
 
 step-frames: EvoModule -> I64 -> I64 -> [Global, Foreign, IO] Unit
 step-frames m start-frame remaining =
@@ -137,7 +137,7 @@ interactive-loop m manifest frame =
     interactive-loop m manifest (wrapping-add-i64 frame 1)
 
 run-headless-showcase: [Global, Foreign, IO] Int
-run-headless-showcase _ =
+run-headless-showcase =
   let rc = gfx-init 320 240 1 in
   if lt-i64 rc 0 then
     let _ = say ("Headless EGL init failed: " <> int-to-string (int-from-i64 rc)) in
@@ -153,7 +153,7 @@ run-headless-showcase _ =
     let _ = step-frames m 1 12 in
     let hud1 = evo-call1 m "game_read_hud" (evo-state-payload m) in
     let score1 = bit-and-i64 (wrapping-shr-i64 hud1 16) 65535 in
-    let hash1 = gfx-fb-hash () in
+    let hash1 = gfx-fb-hash in
     let _ = dump-frame "frames/01_v1_neon_emerald.ppm" in
     let _ = say ("[Stage 1: V1 Neon Emerald] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score1) <> " fb_hash=" <> int-to-string (int-from-i64 hash1)) in
 
@@ -163,7 +163,7 @@ run-headless-showcase _ =
     let _ = step-frames m 13 12 in
     let hud2 = evo-call1 m "game_read_hud" (evo-state-payload m) in
     let score2 = bit-and-i64 (wrapping-shr-i64 hud2 16) 65535 in
-    let hash2 = gfx-fb-hash () in
+    let hash2 = gfx-fb-hash in
     let _ = dump-frame "frames/02_v2_cyberpunk_hyperdrive.ppm" in
     let _ = say ("[Stage 2: V2 Cyberpunk Swap] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score2) <> " fb_hash=" <> int-to-string (int-from-i64 hash2)) in
 
@@ -175,7 +175,7 @@ run-headless-showcase _ =
     let score3 = bit-and-i64 (wrapping-shr-i64 hud3 16) 65535 in
     let shield3 = bit-and-i64 (wrapping-shr-i64 hud3 8) 255 in
     let combo3 = bit-and-i64 hud3 255 in
-    let hash3 = gfx-fb-hash () in
+    let hash3 = gfx-fb-hash in
     let _ = dump-frame "frames/03_v3_solar_overdrive_migrated.ppm" in
     let _ = say ("[Stage 3: V3 Schema Migration 1->2] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score3) <> " shield=" <> int-to-string (int-from-i64 shield3) <> " combo=" <> int-to-string (int-from-i64 combo3) <> " fb_hash=" <> int-to-string (int-from-i64 hash3)) in
 
@@ -184,11 +184,11 @@ run-headless-showcase _ =
     let _ = step-frames m 37 4 in
     let hud4 = evo-call1 m "game_read_hud" (evo-state-payload m) in
     let score4 = bit-and-i64 (wrapping-shr-i64 hud4 16) 65535 in
-    let hash4 = gfx-fb-hash () in
+    let hash4 = gfx-fb-hash in
     let _ = dump-frame "frames/04_rollback_v2_restored.ppm" in
-    let err = gl-poll-error () in
+    let err = gl-poll-error in
     let _ = say ("[Stage 4: Live Rollback 2->1] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score4) <> " fb_hash=" <> int-to-string (int-from-i64 hash4) <> " gl=" <> gl-error-name err) in
-    let _ = gfx-shutdown () in
+    let _ = gfx-shutdown in
 
     let distinct = ne-i64 hash1 hash2 && ne-i64 hash2 hash3 && ne-i64 hash3 hash4 in
     let scores-ok = eq-i64 score1 120 && eq-i64 score2 420 && eq-i64 shield3 10 && gt-i64 score4 score3 in
@@ -197,8 +197,8 @@ run-headless-showcase _ =
       Err _ -> 3
 
 main: [Global, Foreign, IO] Int
-main _ =
-  if is-interactive () then
+main =
+  if is-interactive then
     let rc = gfx-init 800 600 0 in
     if lt-i64 rc 0 then 1
     else
@@ -206,7 +206,7 @@ main _ =
       let _ = ignore (evo-state-seed m 1 initial-v1-state) in
       let _ = say "Interactive Cinch Live-Hotpatch Arena started! Polling build/live/Game.hotpatch.json..." in
       let code = interactive-loop m "build/live/Game.hotpatch.json" 1 in
-      let _ = gfx-shutdown () in
+      let _ = gfx-shutdown in
       code
   else
-    run-headless-showcase ()
+    run-headless-showcase

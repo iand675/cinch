@@ -60,6 +60,6 @@ measure repeat text count iterations =
   let printed = ioWrite (string-to-bytes (string-concat (string-from-u64 (saturating-sub-u64 end start)) (string-concat " " (string-concat (nat-to-string checksum) (string-concat " " (string-concat digest "\n")))))) in if valid then 0 else 1
 -- | Resolve validated harness arguments before the clock boundary.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons mode (Cons text (Cons count (Cons iterations Nil)))) -> measure (mode == "repeat") text (decimal count) (decimal iterations)
   other -> 2

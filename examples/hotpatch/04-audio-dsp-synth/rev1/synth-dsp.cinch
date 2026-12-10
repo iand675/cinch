@@ -1,6 +1,7 @@
 -- Example 04 (Revision 1): Fixed-point phase-preserving audio DSP oscillator.
 -- StateV1 packs oscillator phase in [0, 65535].
 #[hotpatch(strategy = "drain", version = 1)]
+module synth-dsp
 import prim/machine
 
 #[hotpatch(state = 1)]

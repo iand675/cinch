@@ -241,7 +241,7 @@ win-getenv name =
   else None
 
 win-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
-win-winsize _u =
+win-winsize =
   let h = w-get-std-handle (wrapping-i64-to-i32 (-11)) in
   if eq-i64 h 0 || eq-i64 h (-1) then None
   else
@@ -262,7 +262,7 @@ data WinRawState
   | WinRawNotTty: WinRawState
 
 win-enter-raw: forall r. (io: Io r) => [IO r] WinRawState
-win-enter-raw _u =
+win-enter-raw =
   let hin = w-get-std-handle (wrapping-i64-to-i32 (-10)) in
   let hout = w-get-std-handle (wrapping-i64-to-i32 (-11)) in
   let saved = bytes-new 8 in
@@ -322,7 +322,7 @@ win-read-stdin max-bytes =
     else bytes-new 0
 
 win-winch-open: forall r. (io: Io r) => [IO r] I32
-win-winch-open _u = wrapping-i64-to-i32 (-1)
+win-winch-open = wrapping-i64-to-i32 (-1)
 
 win-winch-drain: forall r. (io: Io r) => I32 -> [IO r] Nat
 win-winch-drain _fd = 0
@@ -331,7 +331,7 @@ win-winch-close: forall r. (io: Io r) => I32 -> [IO r] Unit
 win-winch-close _fd = ()
 
 win-suspend-self: forall r. (io: Io r) => [IO r] Unit
-win-suspend-self _u = ()
+win-suspend-self = ()
 
 win-poll-fds: forall r. (io: Io r) => I32 -> Nat -> [IO r] Nat
 win-poll-fds _winch timeout-ms =

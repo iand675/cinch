@@ -450,7 +450,7 @@ retry-pause pool delay = case check-pool-deadline pool of
   Err e -> Err e
   Ok _ ->
     let policy = pool-policy pool in
-    let remaining = wrapping-sub-i64 policy.ceiling (conn-monotonic-ns ()) in
+    let remaining = wrapping-sub-i64 policy.ceiling (conn-monotonic-ns) in
     if remaining <= 0 then Err (mk-kafka-error TimeoutError "Kafka retry deadline expired")
     else if le-i64 delay 0 || not policy.honor-cancel then Ok ()
     else case checked-div-i64 remaining 1000000 of
@@ -465,7 +465,7 @@ request-routed pool resolve refresh msg-meta ver body decode base-ms attempt ret
   case check-pool-deadline pool of
     Err e -> Err e
     Ok _ ->
-      let result = (case resolve () of
+      let result = (case resolve of
         Err e -> Err e
         Ok addr -> case pool-send-at pool addr msg-meta ver body of Err e -> Err e; Ok raw -> decode raw) in
       case result of
@@ -477,7 +477,7 @@ request-routed pool resolve refresh msg-meta ver body decode base-ms attempt ret
             RetryRefreshMetadata delay ->
               case retry-pause pool delay of
                 Err pause-error -> Err pause-error
-                Ok _ -> case refresh () of
+                Ok _ -> case refresh of
                   Err refresh-error -> Err refresh-error
                   Ok _ -> request-routed pool resolve refresh msg-meta ver body decode base-ms (wrapping-add-i32 attempt 1) retries
             RetryWithBackoff delay ->
@@ -547,7 +547,7 @@ abort-pool pool = case pool of
       let _ = abort-connections (var-read cache) in
       let _ = var-write cache Nil in var-write routes Nil
 
-close-connections-until: forall (r: Region). (io: Io r) => List (BrokerConnection r) -> I64 -> Result KafkaError [IO r, Mut r, Cancel r] Result KafkaError Unit
+close-connections-until: forall (r: Region). (io: Io r) => List (BrokerConnection r) -> I64 -> Result KafkaError Unit -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 close-connections-until conns deadline first-error = case conns of
   Nil -> first-error
   Cons conn rest ->

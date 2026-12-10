@@ -3,6 +3,7 @@
 -- `upgrade` to verify that a sliding-window router upgrade preserves the
 -- flow-control invariant (`in-flight <= window`) across live migration.
 #[hotpatch(strategy = "drain", version = 2)]
+module protocol-router
 
 #[hotpatch(state = 1)]
 data RouterV1 = { in-flight: Nat }
@@ -44,8 +45,9 @@ machine RouterMachine
   actions = [send-frame, ack-frame]
   max_states = 64
 
-contract safety window-never-exceeded for RouterMachine where
-  always = (\s -> s.in-flight <= s.window)
+#[invariant(RouterMachine)]
+window-never-exceeded: RouterMachine -> Bool
+window-never-exceeded = (\s -> s.in-flight <= s.window)
 
 apply-or-keep: (RouterV2 -> Option RouterV2) -> RouterV2 -> RouterV2
 apply-or-keep f s = case f s of

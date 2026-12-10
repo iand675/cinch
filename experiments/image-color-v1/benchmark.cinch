@@ -226,7 +226,7 @@ measure mode size count = if size <= 65535 && count <= 9223372036854775807 then
 
 -- | Accept one validated public mode, input pixel count and repetition count.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons mode (Cons size (Cons count Nil))) -> let code = mode-code mode in
     if code >= 0 then measure code (decimal size) (decimal count) else 2
   _ -> 2

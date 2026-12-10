@@ -150,7 +150,8 @@ connect-endpoint fixture address =
   let _ = var-write fixture.connects (wrapping-add-i32 (var-read fixture.connects) 1) in
   conn-from-transport address default-connection-config (transport-loopback (\frame -> route-frame fixture address frame))
 
-run-routing: forall (r: Region). (io: Io r) => RoutingFixture r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run-routing: forall (r: Region). (io: Io r) => RoutingFixture r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-routing fixture pool =
   and-then (producer-from-pool default-producer-config pool) (\producer ->
   and-then (producer-send producer "routing" None (Some (string-to-bytes "partition-zero")) Nil) (\first ->
@@ -182,8 +183,9 @@ run-routing fixture pool =
 record-count: List ConsumerRecord -> I64
 record-count records = case records of Nil -> 0; Cons _ rest -> wrapping-add-i64 1 (record-count rest)
 
-main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Int
-main _ = with (io = newIO ()) in
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = with (io = newIO ()) in
   let cluster = mock-cluster-new (mock-cluster-add-topic "routing" 2 (mock-cluster-state-new "native-routing")) in
   let fixture = RoutingFixture {
     cluster = cluster, moved = var-new False, coordinator = var-new 9093,

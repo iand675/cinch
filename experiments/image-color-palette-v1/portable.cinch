@@ -21,7 +21,7 @@ selected-match result expected canonical = case result of
 
 -- | Exercise both factories, all nearest paths and retained original lists with independent expectations.
 main: [IO r] Int
-main unit = with (io = newIO ()) in
+main = with (io = newIO ()) in
   let seed = raw-seed 0 in
   let channel = wrapping-i64-to-u16 (wrapping-mul-i64 seed 257) in
   let query = color-rgba16 channel channel channel 65535 in

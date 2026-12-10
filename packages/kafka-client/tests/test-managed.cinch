@@ -39,7 +39,8 @@ within-close-bound started =
   let now = clock-monotonic-ns () in
   if le-u64 started now then lt-u64 (wrapping-sub-u64 now started) 1500000000 else False
 
-step: forall (r: Region) a b. (io: Io r) => Result KafkaError a -> (a -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError b) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError b
+#[diverges]
+step: forall (r: Region) a b. (io: Io r) => Result KafkaError a -> (a -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError b) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError b
 step result next = case result of Err error -> Err error; Ok value -> next value
 
 ensure: Bool -> String -> Result KafkaError Unit
@@ -98,37 +99,44 @@ policy-config gid policy = GroupConfig {
   commit-mode = CommitSync, on-error = policy, poll-timeout-ms = 1, close-timeout-ms = 250
 }
 
-with-consumer-config: forall (r: Region) a. (io: Io r) => BrokerPool r -> ConsumerConfig -> (Consumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-consumer-config: forall (r: Region) a. (io: Io r) => BrokerPool r -> ConsumerConfig -> (Consumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-consumer-config pool cfg action = case consumer-from-pool cfg pool of
   Err error -> Err error
   Ok consumer ->
     let outcome = action consumer in
     let closed = consumer-close consumer in outcome
 
-with-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> String -> (Consumer r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+with-consumer: forall (r: Region) a. (io: Io r) => BrokerPool r -> String -> (Consumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 with-consumer pool gid action = with-consumer-config pool (consumer-config-for gid False 500) action
 
-prepared: forall (r: Region) a. (io: Io r) => BrokerPool r -> (BrokerPool r -> PreparedBrokerPool %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError a
+#[diverges]
+prepared: forall (r: Region) a. (io: Io r) => BrokerPool r -> (BrokerPool r -> PreparedBrokerPool %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a) %aff -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError a
 prepared raw action = case prepare-group-pools raw connection-config of
   Err error -> Err error
   Ok (foreground, plan) -> action foreground plan
 
-membership: GroupService -> [MVar, Diverge] Result KafkaError GroupMembership
+#[diverges]
+membership: GroupService -> [MVar] Result KafkaError GroupMembership
 membership service = case service-membership service of
   None -> Err (mk-kafka-error UnknownError "managed subscription has no real membership")
   Some current -> Ok current
 
-heartbeat-receipt: forall (r: Region). (io: Io r) => GroupService -> [Cancel r, MVar, Diverge] Result KafkaError GroupMembership
+#[diverges]
+heartbeat-receipt: forall (r: Region). (io: Io r) => GroupService -> [Cancel r, MVar] Result KafkaError GroupMembership
 heartbeat-receipt service = case service-await-heartbeat service of
   None -> Err (mk-kafka-error CancelledError "heartbeat receipt cancelled")
   Some current -> Ok current
 
-check-committed: forall (r: Region). (io: Io r) => BrokerPool r -> String -> TopicPartition -> Option I64 -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+check-committed: forall (r: Region). (io: Io r) => BrokerPool r -> String -> TopicPartition -> Option I64 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 check-committed pool gid partition expected = with-consumer pool gid (\consumer ->
   step (consumer-committed consumer partition) (\actual ->
     ensure (case expected of None -> no-offset actual; Some offset -> is-offset offset actual) "actual OffsetFetch differs from successful handler prefix"))
 
-seed-records: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+seed-records: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 seed-records pool = case producer-from-pool default-producer-config pool of
   Err error -> Err error
   Ok producer ->
@@ -140,7 +148,8 @@ seed-records pool = case producer-from-pool default-producer-config pool of
       step (producer-send-to-partition producer "drop" 0 None (Some (string-to-bytes "released")) Nil) (\_ -> Ok ())))))) in
     let closed = producer-close producer in outcome
 
-manual-assignment: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+manual-assignment: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 manual-assignment raw = with-consumer raw "manual" (\consumer ->
   step (consumer-assign consumer [tp "keep" 0]) (\_ ->
   step (ensure (case consumer-group-metadata consumer of None -> True; Some _ -> False) "manual assignment acquired group identity") (\_ ->
@@ -149,7 +158,8 @@ manual-assignment raw = with-consumer raw "manual" (\consumer ->
   step (consumer-commit-offsets consumer [(tp "keep" 0, 1)]) (\_ ->
   check-committed raw "manual" (tp "keep" 0) (Some 1)))))))
 
-reject-manual-membership: GroupService -> [MVar, Diverge] Result KafkaError Unit
+#[diverges]
+reject-manual-membership: GroupService -> [MVar] Result KafkaError Unit
 reject-manual-membership service =
   let invalid = GroupMembership {
     group-id = "subscribe", member-id = "not-a-member", generation-id = -1,
@@ -161,7 +171,8 @@ reject-manual-membership service =
       Some _ -> Err (mk-kafka-error NetworkError "refused membership changed the active generation")
       None -> Ok ()
 
-subscription-and-leave: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+subscription-and-leave: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 subscription-and-leave raw =
   step (with-consumer raw "subscribe" (\manual -> consumer-commit-offsets manual [(tp "keep" 0, 1)])) (\_ ->
   prepared raw (\foreground plan ->
@@ -184,13 +195,15 @@ subscription-and-leave raw =
     step (error-code 25 (group-commit-offsets foreground (group-txn-metadata departed) [(tp "keep" 0, 2)])) (\_ ->
     step (pool-refresh-metadata foreground ["keep"]) (\_ -> Ok ()))))))
 
-expect-event: forall (r: Region). (io: Io r) => GroupService -> Bool -> [Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+expect-event: forall (r: Region). (io: Io r) => GroupService -> Bool -> [Cancel r, MVar] Result KafkaError Unit
 expect-event service lost = case service-await-event service of
   Some (RejoinPending error) -> ensure (not lost && eq-i16 error.error-code 27) "expected real error27 rejoin event"
   Some (MembershipLost error) -> ensure (lost && eq-i16 error.error-code 25) "expected real error25 lost-membership event"
   _ -> Err (mk-kafka-error UnknownError "wrong or cancelled worker event")
 
-rejoin-and-lost: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+rejoin-and-lost: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 rejoin-and-lost control raw lost = prepared raw (\foreground plan ->
   with-group-service-timeout foreground plan 10 250 (\service ->
   with-consumer foreground "rebalance" (\consumer ->
@@ -220,7 +233,8 @@ rejoin-and-lost control raw lost = prepared raw (\foreground plan ->
     step (error-code 22 (group-commit-offsets foreground (group-txn-metadata old) [(tp "keep" 0, 2)])) (\_ ->
     step (heartbeat-receipt service) (\wire -> ensure (same wire.member-id fresh.member-id) "fresh generation never heartbeated"))))))))))))))))
 
-cooperative-release-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+cooperative-release-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 cooperative-release-case control raw = prepared raw (\foreground plan ->
   with-group-service-timeout foreground plan 10 250 (\service ->
   with-consumer foreground "cooperative" (\consumer ->
@@ -244,7 +258,8 @@ cooperative-release-case control raw = prepared raw (\foreground plan ->
     step (consumer-poll-with-hooks hooks consumer 1) (\_ ->
     ensure (var-read revoked && eq-i64 (count (consumer-assignment consumer)) 2 && is-offset 1 (consumer-position consumer (tp "keep" 0)) && no-offset (consumer-position consumer (tp "drop" 0))) "cooperative release hook, retained position, or removed partition state failed"))))))))))
 
-explicit-ack-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+explicit-ack-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 explicit-ack-case raw = prepared raw (\foreground plan ->
   with-group-consumer foreground plan (group-config-for "explicit" CommitManual False 500 ["keep"] "range") (\gc ->
     step (poll-once gc) (\records -> case records of
@@ -257,7 +272,8 @@ explicit-ack-case raw = prepared raw (\foreground plan ->
         step (check-committed foreground "explicit" (tp "keep" 0) (Some 1)) (\_ ->
         check-committed foreground "explicit" (tp "keep" 1) None))))))))
 
-prefix-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> String -> CommitMode -> Bool -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+prefix-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> String -> CommitMode -> Bool -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 prefix-case control raw address gid mode auto restart =
   let failed = var-new 0 in
   let crossed = var-new False in
@@ -280,7 +296,8 @@ prefix-case control raw address gid mode auto restart =
   step (check-committed raw gid (tp "keep" 0) (case mode of CommitManual -> if auto then Some 1 else None; _ -> Some 1)) (\_ ->
   check-committed raw gid (tp "keep" 1) (case mode of CommitManual -> if auto then Some 1 else None; _ -> Some 1))))
 
-failed-batch-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+failed-batch-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 failed-batch-case raw =
   let first = var-new True in
   let retries = var-new 0 in
@@ -295,7 +312,8 @@ failed-batch-case raw =
   step (ensure (eq-i32 (var-read retries) 2) "failed batch did not retry exactly once") (\_ ->
   step (check-committed raw "batch" (tp "keep" 0) None) (\_ -> check-committed raw "batch" (tp "keep" 1) None)))
 
-configured-skip-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+configured-skip-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 configured-skip-case control raw =
   let failed = var-new 0 in
   let crossed = var-new False in
@@ -319,7 +337,8 @@ configured-skip-case control raw =
   step (check-committed raw "configured-skip" (tp "keep" 0) (Some 1)) (\_ ->
   check-committed raw "configured-skip" (tp "keep" 1) (Some 1))))
 
-batch-success-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+batch-success-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 batch-success-case raw =
   let calls = var-new 0 in
   let callback = (\records ->
@@ -335,7 +354,8 @@ batch-success-case raw =
   step (check-committed raw "batch-success" (tp "keep" 0) (Some 2)) (\_ ->
   check-committed raw "batch-success" (tp "keep" 1) None)))
 
-error-policy-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+error-policy-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 error-policy-case raw stop =
   let gid = if stop then "policy-stop" else "policy-raise" in
   let calls = var-new 0 in
@@ -347,7 +367,8 @@ error-policy-case raw stop =
   step (ensure (eq-i32 (var-read calls) 1) "configured policy replayed failed user handler") (\_ ->
   step (check-committed raw gid (tp "keep" 0) None) (\_ -> check-committed raw gid (tp "keep" 1) None)))
 
-handler-blocked-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+handler-blocked-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 handler-blocked-case raw =
   let calls = var-new 0 in
   let callback = (\rec ->
@@ -365,7 +386,8 @@ has-host host port values = case values of
   Nil -> False
   Cons (actual, actual-port) rest -> same host actual && eq-i32 port actual-port || has-host host port rest
 
-resolution-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+resolution-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 resolution-case control raw address = prepared raw (\foreground plan ->
   let calls = var-new 0 in
   let outcome = with-group-service-timeout foreground plan 10 250 (\service ->
@@ -383,7 +405,8 @@ resolution-case control raw address = prepared raw (\foreground plan ->
       ResolutionRequired hosts _ -> ensure (has-host "localhost" address.port hosts && eq-i32 (var-read calls) 1) "structured resolution error lost host or replayed affine body"
       _ -> Err error)
 
-queue-newer-after-stall: forall (r: Region). (io: Io r) => BrokerPool r -> Consumer r -> GroupService -> GroupMembership -> String -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+queue-newer-after-stall: forall (r: Region). (io: Io r) => BrokerPool r -> Consumer r -> GroupService -> GroupMembership -> String -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 queue-newer-after-stall foreground consumer service joined gid =
   step (check-committed foreground gid (tp "keep" 0) None) (\_ ->
   step (consumer-poll consumer 1) (\records ->
@@ -391,7 +414,8 @@ queue-newer-after-stall foreground consumer service joined gid =
   step (service-commit-async service joined [(tp "keep" 0, 2)]) (\_ ->
   input-barrier "COMMIT UNPROCESSED"))))
 
-async-drain-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+async-drain-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 async-drain-case raw early =
   let gid = if early then "async-early-drain" else "async-close-drain" in
   prepared raw (\foreground plan ->
@@ -409,7 +433,8 @@ async-drain-case raw early =
     step (check-committed raw gid (tp "keep" 0) (Some 2)) (\_ ->
     input-barrier "DRAIN CLOSED")))
 
-explicit-service-leave-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+explicit-service-leave-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 explicit-service-leave-case raw = prepared raw (\foreground plan ->
   with-group-service-timeout foreground plan 10 250 (\service ->
     with-consumer foreground "explicit-leave" (\consumer ->
@@ -419,7 +444,8 @@ explicit-service-leave-case raw = prepared raw (\foreground plan ->
       step (error-code 25 (group-heartbeat raw joined)) (\_ ->
       ensure (case service-membership service of None -> True; Some _ -> False) "confirmed Leave retained commit authorization")))))))
 
-suspended-resolution-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+suspended-resolution-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 suspended-resolution-case control raw address = prepared raw (\foreground plan ->
   let departed = var-new None in
   let outcome = with-group-service-timeout foreground plan 10 250 (\service ->
@@ -443,7 +469,8 @@ suspended-resolution-case control raw address = prepared raw (\foreground plan -
           Some joined -> error-code 25 (group-heartbeat raw joined))
       _ -> Err error)
 
-prepared-extra-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+prepared-extra-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 prepared-extra-case control raw address = case prepare-group-pools-for raw connection-config [("localhost", address.port)] of
   Err error -> Err error
   Ok (foreground, plan) -> with-group-service-timeout foreground plan 10 250 (\_ ->
@@ -453,14 +480,16 @@ prepared-extra-case control raw address = case prepare-group-pools-for raw conne
 wire-result: forall a. Result WireError a -> Result KafkaError a
 wire-result result = case result of Err error -> Err (mk-kafka-error NetworkError (wire-error-message error)); Ok value -> Ok value
 
-input-barrier: forall (r: Region). (io: Io r) => String -> [IO r, Diverge] Result KafkaError Unit
+#[diverges]
+input-barrier: forall (r: Region). (io: Io r) => String -> [IO r] Result KafkaError Unit
 input-barrier marker =
   let printed = println marker in
   case ioRead 1 of
     Some byte -> ensure (bytes-len byte == 1) "fixture input barrier was short"
     None -> Err (mk-kafka-error UnknownError "fixture input barrier closed")
 
-ready-mismatch-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+ready-mismatch-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 ready-mismatch-case raw = prepared raw (\foreground plan ->
   let entered = var-new False in
   case input-barrier "PREPARED" of
@@ -471,7 +500,8 @@ ready-mismatch-case raw = prepared raw (\foreground plan ->
         Ok _ -> Err (mk-kafka-error UnknownError "worker admitted actual wrong cluster ID")
         Err error -> step (ensure (not (var-read entered)) "callback ran before worker cluster admission") (\_ -> if eq-i16 error.error-code 104 then Ok () else Err error))
 
-restart-pin-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+restart-pin-case: forall (r: Region). (io: Io r) => BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 restart-pin-case control raw address =
   let calls = var-new 0 in
   let callback = (\_ ->
@@ -483,7 +513,8 @@ restart-pin-case control raw address =
     Ok _ -> Err (mk-kafka-error UnknownError "default owner accepted a different cluster during reprepare")
     Err error -> ensure (eq-i32 (var-read calls) 1 && same error.message "consumer cluster identity changed during route recovery") (string-concat "wrong pinned identity outcome: " error.message)
 
-stall-close-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+stall-close-case: forall (r: Region). (io: Io r) => BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 stall-close-case raw = prepared raw (\foreground plan ->
   let closing-start = var-new (0: U64) in
   let outcome = with-group-service-timeout foreground plan 10 250 (\service ->
@@ -500,7 +531,8 @@ stall-close-case raw = prepared raw (\foreground plan ->
   step (error-code 25 (group-heartbeat foreground departed)) (\_ ->
   step (pool-refresh-metadata foreground ["keep"]) (\_ -> Ok ()))))))
 
-cancel-owned-worker: forall (r: Region). (io: Io r) => BrokerAddress -> MVar Unit -> MVar (Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result Unit Unit
+#[diverges]
+cancel-owned-worker: forall (r: Region). (io: Io r) => BrokerAddress -> MVar Unit -> MVar (Result KafkaError Unit) -> [Async r, IO r, Mut r, Cancel r, MVar] Result Unit Unit
 cancel-owned-worker address blocker done =
   let outcome = (case conn-connect address connection-config of
     Err error -> Err error
@@ -535,7 +567,8 @@ cancel-owned-worker address blocker done =
       checked) in
   let saved = mvar-put done outcome in Ok ()
 
-cancel-stall-case: forall (r: Region). (io: Io r) => BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+cancel-stall-case: forall (r: Region). (io: Io r) => BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 cancel-stall-case address =
   let blocker = mvar-new-empty () in
   let done = mvar-new-empty () in
@@ -546,7 +579,8 @@ cancel-stall-case address =
   let _ = ignore joined in
   step (mvar-take done) (\_ -> input-barrier "CANCEL CLOSED")
 
-deadline-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+deadline-case: forall (r: Region). (io: Io r) => BrokerPool r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 deadline-case raw worker = case prepare-group-pools raw short-connection-config of
   Err error -> Err error
   Ok (foreground, plan) ->
@@ -572,7 +606,8 @@ deadline-case raw worker = case prepare-group-pools raw short-connection-config 
         TimeoutError -> step (ensure (within-close-bound (var-read started)) "prepared 100ms request inherited raw bootstrap 30000ms budget") (\_ -> input-barrier "DEADLINE CLOSED")
         _ -> Err error
 
-dispatch: forall (r: Region). (io: Io r) => String -> BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+dispatch: forall (r: Region). (io: Io r) => String -> BrokerConnection r -> BrokerPool r -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 dispatch name control raw address =
   if same name "manual" then manual-assignment raw
   else if same name "subscription" then subscription-and-leave raw
@@ -605,7 +640,8 @@ dispatch name control raw address =
   else if same name "deadline-worker" then deadline-case raw True
   else Err (mk-kafka-error UnknownError "unknown managed scenario")
 
-run: forall (r: Region). (io: Io r) => String -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Result KafkaError Unit
+#[diverges]
+run: forall (r: Region). (io: Io r) => String -> BrokerAddress -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run name address = case conn-connect address connection-config of
   Err error -> Err error
   Ok control ->
@@ -625,12 +661,13 @@ run name address = case conn-connect address connection-config of
             let closed = pool-close raw in result)))) in
     let closed = conn-close control in outcome
 
-main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar, Diverge] Int
-main _ = with (io = newIO ()) in
+#[diverges]
+main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
+main = with (io = newIO ()) in
   let outcome = step (case process-args () of
     Err _ -> Err (mk-kafka-error UnknownError "cannot read scenario argument")
     Ok args -> case args of Cons name Nil -> Ok name; _ -> Err (mk-kafka-error UnknownError "expected one scenario argument")) (\name ->
-    step (mock-address-from-env ()) (\address ->
+    step (mock-address-from-env) (\address ->
     step (run name address) (\_ -> let printed = println (string-concat "PASS " name) in Ok ()))) in
   case outcome of
     Err error -> let printed = println (string-concat "FAIL " error.message) in 1

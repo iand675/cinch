@@ -65,15 +65,15 @@ term-is-tty: forall r. (io: Io r) => I32 -> [IO r] Bool
 term-is-tty fd = os-isatty fd
 
 term-stdin-is-tty: forall r. (io: Io r) => [IO r] Bool
-term-stdin-is-tty _u = os-isatty 0
+term-stdin-is-tty = os-isatty 0
 
 term-stdout-is-tty: forall r. (io: Io r) => [IO r] Bool
-term-stdout-is-tty _u = os-isatty 1
+term-stdout-is-tty = os-isatty 1
 
 -- | Auto-detect the terminal's color capability from stdout TTY state and env vars.
 term-detect-profile: forall r. (io: Io r) => [IO r] ColorProfile
-term-detect-profile _u =
-  let tty = term-stdout-is-tty () in
+term-detect-profile =
+  let tty = term-stdout-is-tty in
   let nc = term-env "NO_COLOR" in
   let fc = term-env "CLICOLOR_FORCE" in
   let ct = term-env "COLORTERM" in
@@ -263,8 +263,8 @@ merge-terminfo-capabilities base ti =
 -- | Detect full terminal capabilities from the live process environment AND
 -- compiled local `terminfo` binary database (`/usr/share/terminfo`, `$TERMINFO`, etc.).
 term-detect-capabilities: forall r. (io: Io r) => [IO r] TermCapabilities
-term-detect-capabilities _u =
-  let tty = term-stdout-is-tty () in
+term-detect-capabilities =
+  let tty = term-stdout-is-tty in
   let nc = term-env "NO_COLOR" in
   let fc = term-env "CLICOLOR_FORCE" in
   let ct = term-env "COLORTERM" in
@@ -476,18 +476,18 @@ probe-read-loop iters acc =
 -- | Actively probe the live TTY for ground-truth capabilities (Kitty graphics,
 -- Kitty keyboard, DECRQM 2026 sync output, OSC 11 background theme, and DA1 Sixel).
 -- Uses DA1 as a sentinel so local terminals finish in <1ms; caps timeout at ~80ms.
--- Safe on non-TTYs (returns `term-detect-capabilities ()` unchanged).
+-- Safe on non-TTYs (returns `term-detect-capabilities` unchanged).
 term-probe-capabilities: forall r. (io: Io r) => [IO r] TermCapabilities
-term-probe-capabilities _u =
-  let base = term-detect-capabilities () in
-  if not (term-stdin-is-tty ()) || not (term-stdout-is-tty ()) then base
+term-probe-capabilities =
+  let base = term-detect-capabilities in
+  if not (term-stdin-is-tty) || not (term-stdout-is-tty) then base
   else
     let kitty-q = term-wrap-passthrough base "\u{1b}_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\u{1b}\\" in
     let kbd-q = "\u{1b}[?u" in
     let sync-q = "\u{1b}[?2026$p" in
     let bg-q = term-wrap-passthrough base (string-concat-all [osc, "11;?", bel]) in
     let da1-q = "\u{1b}[c" in
-    let raw = term-enter-raw () in
+    let raw = term-enter-raw in
     let _w = term-write-str (string-concat-all [kitty-q, kbd-q, sync-q, bg-q, da1-q]) in
     let reply = probe-read-loop 4 "" in
     let _exit = term-exit-raw raw in
@@ -597,8 +597,8 @@ theme-from-colorfgbg opt = case opt of
 -- with a short 60ms timeout. Automatically wraps in tmux/screen DCS passthrough
 -- when `$TMUX` or `$STY` is set. Safe on non-TTYs (returns `None`).
 term-query-bg: forall r. (io: Io r) => [IO r] Option (Nat, Nat, Nat)
-term-query-bg _u =
-  if not (term-stdin-is-tty ()) || not (term-stdout-is-tty ()) then None
+term-query-bg =
+  if not (term-stdin-is-tty) || not (term-stdout-is-tty) then None
   else
     let raw-q = string-concat-all [osc, "11;?", bel] in
     let q =
@@ -606,7 +606,7 @@ term-query-bg _u =
           else if is-some-nonempty (term-env "STY") then screen-passthrough raw-q
           else raw-q
     in
-    let raw = term-enter-raw () in
+    let raw = term-enter-raw in
     let _w = term-write-str q in
     let ready = term-poll-stdin 60 in
     let res =
@@ -623,10 +623,10 @@ term-query-bg _u =
 -- | Auto-detect dark vs. light terminal background (`COLORFGBG` first, then
 -- OSC 11 probe when attached to a TTY, defaulting to `theme-dark-bg`).
 term-detect-theme: forall r. (io: Io r) => [IO r] ColorTheme
-term-detect-theme _u =
+term-detect-theme =
   case theme-from-colorfgbg (term-env "COLORFGBG") of
     Some th -> th
-    None -> case term-query-bg () of
+    None -> case term-query-bg of
       Some (r, g, b) -> if is-dark-rgb r g b then theme-dark-bg else theme-light-bg
       None -> theme-dark-bg
 
@@ -649,13 +649,13 @@ parse-nat-str s =
 
 -- | Query terminal `(width, height)` in columns and rows.
 term-size: forall r. (io: Io r) => [IO r] TermSize
-term-size _u =
+term-size =
   case os-winsize () of
     Some (cols, rows) -> TermSize { ts-width = cols, ts-height = rows }
-    None -> term-size-from-env ()
+    None -> term-size-from-env
 
 term-size-from-env: forall r. (io: Io r) => [IO r] TermSize
-term-size-from-env _u =
+term-size-from-env =
   let w = case term-env "COLUMNS" of
         Some s -> case parse-nat-str s of Some n -> if n > 0 then n else 80; None -> 80
         None -> 80
@@ -674,7 +674,7 @@ data RawState
   | RawStateWrap: OsRawState -> RawState
 
 term-enter-raw: forall r. (io: Io r) => [IO r] RawState
-term-enter-raw _u = RawStateWrap (os-enter-raw ())
+term-enter-raw = RawStateWrap (os-enter-raw ())
 
 term-exit-raw: forall r. (io: Io r) => RawState -> [IO r] Unit
 term-exit-raw st = case st of
@@ -710,7 +710,7 @@ signal-from-code code =
 -- `SIGTSTP`, `SIGCONT` via Linux `signalfd4` or Darwin `kqueue`). Safe no-op
 -- on targets without POSIX signals.
 term-watch-winch: forall r. (io: Io r) => [IO r] WinchWatcher
-term-watch-winch _u = WinchFd (os-winch-open ())
+term-watch-winch = WinchFd (os-winch-open ())
 
 -- | Stop watching OS terminal signals and restore default signal dispositions.
 term-unwatch-winch: forall r. (io: Io r) => WinchWatcher -> [IO r] Unit
@@ -720,7 +720,7 @@ term-unwatch-winch w = case w of
 -- | Stop the current process (`raise(SIGSTOP)`) for job-control suspend (`Ctrl+Z`).
 -- Caller MUST restore terminal state before calling and re-enter raw mode after resume.
 term-suspend-self: forall r. (io: Io r) => [IO r] Unit
-term-suspend-self _u = os-suspend-self ()
+term-suspend-self = os-suspend-self ()
 
 -- | Wait up to `timeout-ms` for stdin bytes or an instant `SIGWINCH` resize.
 term-poll-wait: forall r. (io: Io r) => WinchWatcher -> Nat -> [IO r] PollResult

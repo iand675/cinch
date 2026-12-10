@@ -228,7 +228,7 @@ read-u16-le b off =
   else 0
 
 darwin-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
-darwin-winsize _u =
+darwin-winsize =
   let ws = bytes-new 8 in
   let r = hold-bytes ws (darwin-ioctl-winsize 1 (bytes-data ws)) in
   if eq-i32 r 0 then
@@ -242,7 +242,7 @@ data DarwinRawState
   | DarwinRawNotTty: DarwinRawState
 
 darwin-enter-raw: forall r. (io: Io r) => [IO r] DarwinRawState
-darwin-enter-raw _u =
+darwin-enter-raw =
   if not (darwin-isatty 0) then DarwinRawNotTty
   else
     let orig = bytes-new 128 in
@@ -308,7 +308,7 @@ register-darwin-sig kq signo-u8 signo-i32 =
 
 -- Darwin struct kevent (32 bytes): watch SIGWINCH(28), SIGTERM(15), SIGINT(2), SIGTSTP(18), SIGCONT(19).
 darwin-winch-open: forall r. (io: Io r) => [IO r] I32
-darwin-winch-open _u =
+darwin-winch-open =
   let kq = d-kqueue 0 in
   if lt-i32 kq 0 then wrapping-i64-to-i32 (-1)
   else
@@ -357,7 +357,7 @@ prim d-raise: I32 -> I32
 
 -- Send SIGSTOP (17 on Darwin) to suspend process until shell `fg` sends SIGCONT.
 darwin-suspend-self: forall r. (io: Io r) => [IO r] Unit
-darwin-suspend-self _u =
+darwin-suspend-self =
   let _r = d-raise 17 in ()
 
 store-i32-le: Bytes -> Nat -> I32 -> Unit

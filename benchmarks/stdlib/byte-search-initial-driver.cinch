@@ -73,6 +73,6 @@ measure kind dense size iterations =
   let printed = ioWrite (string-to-bytes output) in 0
 -- | Resolve runtime workload arguments before all measured operations.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons kind (Cons pattern (Cons size (Cons iterations Nil)))) -> measure kind (pattern == "dense") (decimal size) (decimal iterations)
   other -> 2

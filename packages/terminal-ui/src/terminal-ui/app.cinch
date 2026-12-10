@@ -620,7 +620,7 @@ rt-push-msg m st = RuntimeState
   }
 
 now-ms: forall r. (io: Io r) => [IO r] Nat
-now-ms _u = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns ()) 1000000) of
+now-ms = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns ()) 1000000) of
   Some i -> if 0 <= i then nat-from-i64 i else 0
   None -> 0
 
@@ -646,7 +646,8 @@ format-fs-err e = case e of
   InvalidName -> "invalid path"
   IoError -> "filesystem I/O error"
 
-run-shell-io: forall r. (io: Io r) => String -> List String -> [IO r, Diverge] Result String (Int, String)
+#[diverges]
+run-shell-io: forall r. (io: Io r) => String -> List String -> [IO r] Result String (Int, String)
 run-shell-io prog args =
   case process-run (command (path-from-string prog) args) "" of
     Err e -> Err (format-proc-err e)
@@ -664,7 +665,8 @@ run-read-file-io path =
       Some s -> Ok s
       None -> Err "invalid UTF-8"
 
-default-request-handler: forall r. (io: Io r) => String -> String -> [IO r, Diverge] Result String String
+#[diverges]
+default-request-handler: forall r. (io: Io r) => String -> String -> [IO r] Result String String
 default-request-handler tag payload =
   if tag == "env" then
     case term-env payload of
@@ -907,10 +909,10 @@ run-exec-foreground prog args on-done st =
   -- Release signal watcher before spawning child so vim/less/etc. get normal signals.
   let _unwatch = term-unwatch-winch st.rs-winch in
   let code = term-exec-foreground prog args in
-  let new-winch = term-watch-winch () in
-  let new-raw = term-enter-raw () in
+  let new-winch = term-watch-winch in
+  let new-raw = term-enter-raw in
   let _reenter = term-write-str (term-enter-seq st.rs-cfg st.rs-alt-screen) in
-  let new-sz = term-size () in
+  let new-sz = term-size in
   RuntimeState
     { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
     , rs-size = new-sz, rs-profile = st.rs-profile, rs-theme = st.rs-theme
@@ -930,11 +932,11 @@ run-suspend-self app st =
   let _leave = term-write-str (string-concat pre-erase (term-leave-seq st.rs-cfg st.rs-alt-screen False)) in
   let _unraw = term-exit-raw st.rs-raw in
   let _unwatch = term-unwatch-winch st.rs-winch in
-  let _stop = term-suspend-self () in
-  let new-winch = term-watch-winch () in
-  let new-raw = term-enter-raw () in
+  let _stop = term-suspend-self in
+  let new-winch = term-watch-winch in
+  let new-raw = term-enter-raw in
   let _reenter = term-write-str (term-enter-seq st.rs-cfg st.rs-alt-screen) in
-  let new-sz = term-size () in
+  let new-sz = term-size in
   let st1 = RuntimeState
         { rs-model = st.rs-model, rs-quit = st.rs-quit, rs-alt-screen = st.rs-alt-screen
         , rs-size = new-sz, rs-profile = st.rs-profile, rs-theme = st.rs-theme
@@ -951,7 +953,8 @@ run-suspend-self app st =
 -- Synchronous command executor (`run-program` / `run-program-with`)
 -- ------------------------------------------------------------------
 
-exec-cmd: forall r model msg. (io: Io r) => App model msg -> Cmd msg -> Nat -> RuntimeState model msg -> [IO r, Diverge] RuntimeState model msg
+#[diverges]
+exec-cmd: forall r model msg. (io: Io r) => App model msg -> Cmd msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
 exec-cmd app cmd cur-ms st = case cmd of
   CmdNone -> st
   CmdQuit -> rt-set-quit True st
@@ -1012,7 +1015,8 @@ exec-cmd app cmd cur-ms st = case cmd of
     let res = default-request-handler tag payload in
     rt-push-msg (on-done res) st
 
-drain-msgs: forall r model msg. (io: Io r) => Nat -> App model msg -> Nat -> RuntimeState model msg -> [IO r, Diverge] RuntimeState model msg
+#[diverges]
+drain-msgs: forall r model msg. (io: Io r) => Nat -> App model msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
 drain-msgs fuel app cur-ms st =
   if fuel == 0 || st.rs-quit then st
   else case st.rs-queued-msgs of
@@ -1165,7 +1169,7 @@ render-frame app st =
 
 resolve-startup-theme: forall r. (io: Io r) => ProgramConfig -> [IO r] ColorTheme
 resolve-startup-theme cfg =
-  if cfg.pc-detect-bg then term-detect-theme ()
+  if cfg.pc-detect-bg then term-detect-theme
   else if cfg.pc-auto-theme then
     case theme-from-colorfgbg (term-env "COLORFGBG") of
       Some th -> th
@@ -1189,16 +1193,16 @@ resolve-esc-timeout t1 prev-since raw-evs p1 =
 -- Returns `(should-continue, now-ms, updated-state)`.
 poll-stream-step: forall r model msg. (io: Io r) => Nat -> App model msg -> RuntimeState model msg -> [IO r] (Bool, Nat, RuntimeState model msg)
 poll-stream-step frame-ms app st =
-  let t0 = now-ms () in
+  let t0 = now-ms in
   let wait-ms = effective-wait-ms t0 frame-ms st in
   case term-wait-stream st.rs-winch st.rs-input wait-ms of
     (sig, ev-opt, p1) ->
-      let t1 = now-ms () in
+      let t1 = now-ms in
       case sig of
         SigTerminate -> (False, t1, rt-set-quit True st)
         SigSuspend ->
           let st-resumed = run-suspend-self app (rt-set-input p1 st.rs-esc-since st) in
-          (True, now-ms (), st-resumed)
+          (True, now-ms, st-resumed)
         _ ->
           let sig-resized = case sig of SigWinch -> True; SigContinue -> True; _ -> False in
           case ev-opt of
@@ -1207,7 +1211,7 @@ poll-stream-step frame-ms app st =
               case resolve-esc-timeout t1 st.rs-esc-since raw-evs p1 of
                 (evs, p2, next-esc) ->
                   let st-inp = rt-set-input p2 next-esc st in
-                  let cur-sz = term-size () in
+                  let cur-sz = term-size in
                   let size-changed = not (cur-sz.ts-width == st-inp.rs-size.ts-width && cur-sz.ts-height == st-inp.rs-size.ts-height) in
                   let resized = sig-resized || size-changed in
                   let all-evs = if resized then Cons (EventResize cur-sz.ts-width cur-sz.ts-height) evs else evs in
@@ -1233,7 +1237,8 @@ poll-stream-step frame-ms app st =
                   (True, t1, st-ev)
 
 -- Main synchronous event loop with streaming input, 30ms ESC disambiguation, and instant OS signals.
-event-loop: forall r model msg. (io: Io r) => Nat -> App model msg -> RuntimeState model msg -> [IO r, Diverge] RuntimeState model msg
+#[diverges]
+event-loop: forall r model msg. (io: Io r) => Nat -> App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
 event-loop frame-ms app st =
   if st.rs-quit then st
   else
@@ -1258,20 +1263,21 @@ event-loop frame-ms app st =
             event-loop frame-ms app st-ren
 
 -- | Run a Bubble Tea / Ratatui app with custom `ProgramConfig`, returning the final model.
-run-program-with: forall r model msg. (io: Io r) => ProgramConfig -> App model msg -> [IO r, Diverge] model
+#[diverges]
+run-program-with: forall r model msg. (io: Io r) => ProgramConfig -> App model msg -> [IO r] model
 run-program-with cfg app =
-  let caps = if cfg.pc-probe-caps then term-probe-capabilities () else term-detect-capabilities () in
+  let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
   let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
   let theme = if eff-cfg.pc-probe-caps then caps.tc-theme else resolve-startup-theme eff-cfg in
-  let winch = term-watch-winch () in
-  let raw = term-enter-raw () in
+  let winch = term-watch-winch in
+  let raw = term-enter-raw in
   let prof = case eff-cfg.pc-profile of
         Some p -> p
         None -> caps.tc-profile
   in
-  let sz = term-size () in
+  let sz = term-size in
   let _u0 = term-write-str (term-enter-seq eff-cfg eff-cfg.pc-alt-screen) in
-  let t0 = now-ms () in
+  let t0 = now-ms in
   case app.app-init of
     (init-model, init-cmd) ->
       let st0 = RuntimeState
@@ -1309,7 +1315,8 @@ run-program-with cfg app =
       final-st.rs-model
 
 -- | Run a Bubble Tea / Ratatui app with default fullscreen settings.
-run-program: forall r model msg. (io: Io r) => App model msg -> [IO r, Diverge] model
+#[diverges]
+run-program: forall r model msg. (io: Io r) => App model msg -> [IO r] model
 run-program app = run-program-with config-default app
 
 -- ------------------------------------------------------------------
@@ -1343,10 +1350,11 @@ data AsyncRuntimeState model msg = {
   ars-callbacks: List (PendingCallback msg),
 
 }
+#[diverges]
 async-io-worker: forall r. (io: Io r)
   => TQueue BgTask
   -> TQueue BgReply
-  -> [IO r, STM, Diverge] Unit
+  -> [IO r, STM] Unit
 async-io-worker io-q reply-q =
   case atomically (tqueue-read io-q) of
     BgStop -> ()
@@ -1359,11 +1367,12 @@ async-io-worker io-q reply-q =
       let _w = atomically (tqueue-write reply-q (BgReadFileDone jid res)) in
       async-io-worker io-q reply-q
 
+#[diverges]
 async-req-worker: forall r. (io: Io r)
-  => (String -> String -> [IO r, Diverge] Result String String)
+  => (String -> String -> [IO r] Result String String)
   -> TQueue BgReqTask
   -> TQueue BgReply
-  -> [IO r, STM, Diverge] Unit
+  -> [IO r, STM] Unit
 async-req-worker req-handler req-q reply-q =
   case atomically (tqueue-read req-q) of
     BgReqStop -> ()
@@ -1399,8 +1408,9 @@ resolve-bg-replies replies cbs acc = case replies of
       (Some (CbRequest _ mk), rem-cbs) -> resolve-bg-replies rest rem-cbs (Cons (mk res) acc)
       (_, rem-cbs) -> resolve-bg-replies rest rem-cbs acc
 
+#[diverges]
 exec-cmd-async: forall r model msg. (io: Io r)
-  => App model msg -> TQueue BgTask -> TQueue BgReqTask -> Cmd msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM, Diverge] AsyncRuntimeState model msg
+  => App model msg -> TQueue BgTask -> TQueue BgReqTask -> Cmd msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 exec-cmd-async app io-q req-q cmd cur-ms ast = case cmd of
   CmdBatch a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
   CmdSequence a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
@@ -1432,8 +1442,9 @@ exec-cmd-async app io-q req-q cmd cur-ms ast = case cmd of
     let rt1 = exec-cmd app cmd cur-ms ast.ars-rt in
     AsyncRuntimeState { ars-rt = rt1, ars-next-id = ast.ars-next-id, ars-callbacks = ast.ars-callbacks }
 
+#[diverges]
 drain-msgs-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> Nat -> App model msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM, Diverge] AsyncRuntimeState model msg
+  => TQueue BgTask -> TQueue BgReqTask -> Nat -> App model msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 drain-msgs-async io-q req-q fuel app cur-ms ast =
   let st = ast.ars-rt in
   if fuel == 0 || st.rs-quit then ast
@@ -1468,8 +1479,9 @@ drain-msgs-async io-q req-q fuel app cur-ms ast =
           let ast2 = exec-cmd-async app io-q req-q cmd cur-ms ast1 in
           drain-msgs-async io-q req-q (fuel - 1) app cur-ms ast2
 
+#[diverges]
 event-loop-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> Nat -> App model msg -> AsyncRuntimeState model msg -> [IO r, STM, Diverge] AsyncRuntimeState model msg
+  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> Nat -> App model msg -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 event-loop-async io-q req-q reply-q frame-ms app ast =
   let st = ast.ars-rt in
   if st.rs-quit then ast
@@ -1501,21 +1513,22 @@ event-loop-async io-q req-q reply-q frame-ms app ast =
                 let ast-ren = AsyncRuntimeState { ars-rt = rt-ren, ars-next-id = ast-upd.ars-next-id, ars-callbacks = ast-upd.ars-callbacks } in
                 event-loop-async io-q req-q reply-q frame-ms app ast-ren
 
+#[diverges]
 run-ui-loop-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg -> [IO r, STM, Diverge] model
+  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg -> [IO r, STM] model
 run-ui-loop-async io-q req-q reply-q cfg app =
-  let caps = if cfg.pc-probe-caps then term-probe-capabilities () else term-detect-capabilities () in
+  let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
   let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
   let theme = if eff-cfg.pc-probe-caps then caps.tc-theme else resolve-startup-theme eff-cfg in
-  let winch = term-watch-winch () in
-  let raw = term-enter-raw () in
+  let winch = term-watch-winch in
+  let raw = term-enter-raw in
   let prof = case eff-cfg.pc-profile of
         Some p -> p
         None -> caps.tc-profile
   in
-  let sz = term-size () in
+  let sz = term-size in
   let _u0 = term-write-str (term-enter-seq eff-cfg eff-cfg.pc-alt-screen) in
-  let t0 = now-ms () in
+  let t0 = now-ms in
   let final-ast = case app.app-init of
         (init-model, init-cmd) ->
           let st0 = RuntimeState
@@ -1565,11 +1578,12 @@ run-ui-loop-async io-q req-q reply-q cfg app =
 -- | Run a Bubble Tea / Ratatui app with a structured-concurrency background
 -- worker pool (`CmdShell` and `CmdReadFile` run across 4 parallel workers;
 -- `CmdRequest` runs on a dedicated concurrent worker owning `req-handler`).
+#[diverges]
 run-program-async-with-handler: forall r model msg. (io: Io r)
   => ProgramConfig
-  -> (String -> String -> [IO r, Diverge] Result String String) %1
+  -> (String -> String -> [IO r] Result String String) %1
   -> App model msg
-  -> [Async r, Cancel r, IO r, STM, Diverge] model
+  -> [Async r, Cancel r, IO r, STM] model
 run-program-async-with-handler cfg req-handler app =
   let io-q = tqueue-new-io () in
   let req-q = tqueue-new-io () in
@@ -1589,6 +1603,7 @@ run-program-async-with-handler cfg req-handler app =
     Err _ -> case app.app-init of (m0, _) -> m0
 
 -- | Run a Bubble Tea / Ratatui app with non-blocking concurrent background workers.
+#[diverges]
 run-program-async: forall r model msg. (io: Io r)
-  => ProgramConfig -> App model msg -> [Async r, Cancel r, IO r, STM, Diverge] model
+  => ProgramConfig -> App model msg -> [Async r, Cancel r, IO r, STM] model
 run-program-async cfg app = run-program-async-with-handler cfg default-request-handler app

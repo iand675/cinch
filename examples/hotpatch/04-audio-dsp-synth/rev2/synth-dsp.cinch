@@ -2,6 +2,7 @@
 -- Live migration preserves the exact oscillator phase across the swap so
 -- the audio waveform continues seamlessly with zero click discontinuity!
 #[hotpatch(strategy = "drain", version = 2)]
+module synth-dsp
 import prim/machine
 
 #[hotpatch(state = 1)]

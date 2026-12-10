@@ -1,10 +1,12 @@
 import tasks
 import syntax "../../syntax/spawn.syntax.json" as spawn-in
-work: forall r. (io: Io r) => [Async r, Cancel r, Diverge] Result LoadError Nat
-work u = withScope $ \scope -> do
+#[diverges]
+work: forall r. (io: Io r) => [Async r, Cancel r] Result LoadError Nat
+work = withScope $ \scope -> do
   task-handle <- spawn-in!{ {scope} run {Ok 42} }
   Ok 42
-main: [Async r, Cancel r, Diverge] Int
-main u = with (io = newIO ()) in case work () of
+#[diverges]
+main: [Async r, Cancel r] Int
+main = with (io = newIO ()) in case work of
   Ok n -> if n == 42 then 0 else 1
   Err e -> 2

@@ -142,6 +142,6 @@ measure kind name size iterations = if size <= 9223372036854775806 then
 
 -- | Parse caller-selected public pipeline and sizes before entering either timing boundary.
 main: [IO r, Mut s] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons kind (Cons name (Cons size (Cons iterations Nil)))) -> measure kind name (decimal size) (decimal iterations)
   other -> 2

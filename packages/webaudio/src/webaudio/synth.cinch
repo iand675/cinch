@@ -23,10 +23,10 @@ bytes-addr: Bytes -> U32
 bytes-addr b = wrapping-i64-to-u32 (bytes-data b)
 
 audio-sample-rate: [Foreign, IO] F32
-audio-sample-rate _ = raw-audio-sample-rate ()
+audio-sample-rate = raw-audio-sample-rate
 
 audio-time: [Foreign, IO] F64
-audio-time _ = raw-audio-current-time ()
+audio-time = raw-audio-current-time
 
 audio-set-master-gain: F32 -> [Foreign, IO] Unit
 audio-set-master-gain g = raw-audio-master-gain g
@@ -75,7 +75,7 @@ audio-read-scope-bytes buf count =
   hold-bytes buf (raw-audio-read-scope (bytes-addr buf) count)
 
 audio-rms-energy: [Foreign, IO] F32
-audio-rms-energy _ = raw-audio-energy ()
+audio-rms-energy = raw-audio-energy
 
 -- Pure Cinch DSP primitives (runs directly in compiled Wasm32).
 tau: F64

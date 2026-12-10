@@ -46,11 +46,11 @@ say s =
   ()
 
 main: [Foreign, IO] Int
-main _ =
+main =
   let _chain = verified-buffer-chain in
   let _usage = vertex-transfer-usage in
   let _info = default-buf-info in
-  case vk-instance-version () of
+  case vk-instance-version of
     Err e ->
       let _ = say ("vkEnumerateInstanceVersion failed: " <> vk-result-name e) in
       1
@@ -59,7 +59,7 @@ main _ =
       let min = u32-str (vk-api-version-minor ver) in
       let pat = u32-str (vk-api-version-patch ver) in
       let _ = say ("Vulkan loader API: " <> maj <> "." <> min <> "." <> pat) in
-      case vk-create-instance-default () of
+      case vk-create-instance-default of
         Err e ->
           let _ = say ("vkCreateInstance failed: " <> vk-result-name e) in
           2

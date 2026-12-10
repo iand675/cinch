@@ -7,7 +7,7 @@ signature SafeCodec
 
   }
   decode: forall region. Mut region Decoder -> Ref region Bytes
-         -> (limit: Nat) -> [Foreign Codec, Blocking, Diverge] 
+         -> (limit: Nat) -> [Foreign Codec, Blocking] 
             Result DecodeError (BoundedBytes limit)
 
 -- The signature intentionally leaves the concrete wrapper implementation abstract.

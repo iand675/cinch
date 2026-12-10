@@ -547,7 +547,7 @@ test-glamour-and-huh-v2 _u =
         , "2. Second step"
         , ""
         , "```rust"
-        , "pub fn main() { let x = 42; }"
+        , "pub fn main { let x = 42; }"
         , "```"
         , ""
         , "[docs]: https://cinch.dev"
@@ -579,7 +579,7 @@ test-glamour-and-huh-v2 _u =
   , assert "md-ref-link" (str-contains md-plain "Cinch Docs (https://cinch.dev)")
   , assert "md-nested-quote" (str-contains md-plain "│ │ Nested quote")
   , assert "md-ordered-list" (str-contains md-plain "1. First step" && str-contains md-plain "2. Second step")
-  , assert "md-rust-fence-tag" (str-contains md-plain "// rust" && str-contains md-plain "pub fn main()")
+  , assert "md-rust-fence-tag" (str-contains md-plain "// rust" && str-contains md-plain "pub fn main")
   , assert "form-cond-skips-group" (str-contains f-view "Finish" && str-contains f-view "Mode: No")
   , assert "form-accessible-no-ansi" (f-view == strip-ansi f-view)
   , assert "form-cond-completes" (form-is-complete f-done)
@@ -1435,7 +1435,7 @@ suite =
   ]
 
 main: [IO r] Int
-main u = with (io = newIO ()) in
+main = with (io = newIO ()) in
   let report = run-suite suite in
   let summary = render-report report in
   let w = ioWrite (string-to-bytes summary) in

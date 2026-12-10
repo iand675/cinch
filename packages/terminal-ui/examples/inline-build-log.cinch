@@ -84,8 +84,9 @@ view m =
   let line2 = string-concat "  " (progress-view m.m-prog) in
   view-text (join-lines [line1, line2])
 
-main: forall r. [IO r, Diverge] Int
-main _u = with (io = newIO ()) in
+#[diverges]
+main: forall r. [IO r] Int
+main = with (io = newIO ()) in
   let app = app-new init-state update on-event view in
   let _final = run-program-with config-inline app in
   0

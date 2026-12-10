@@ -46,15 +46,15 @@ run size iterations mode control =
     let value = wrapping-i64-to-u8 (nat-to-i64 (bytes-get right mismatch)) in
     bytes-set right mismatch (u8-to-nat (bit-xor-u8 value 128))
     else ()) in
-  let start = now () in
+  let start = now in
   let observed = repeat iterations left alternate right control 0 in
-  let finish = now () in
+  let finish = now in
   let elapsed = wrapping-sub-i64 finish start in
   let printed = report elapsed observed in
   if observed == (if control || mode == "equal" || size == 0 then u32-to-u64 iterations else 0) then 0 else 1
 -- | Select runtime dimensions and an independently checkable scenario.
 main: [IO r] Int
-main unit = with (io = newIO ()) in case process-args () of
+main = with (io = newIO ()) in case process-args () of
   Ok (Cons size (Cons count (Cons mode (Cons control Nil)))) ->
     let requested = decimal count in
     if requested <= 4294967295 then run (decimal size) (wrapping-i64-to-u32 (nat-to-i64 requested)) mode (control == "control") else 2
