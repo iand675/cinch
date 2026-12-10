@@ -5162,6 +5162,91 @@ impl Checker {
     /// annotation classifies each one as a type, runtime identity or index value
     /// (`data Vec (n :: Nat) (a :: Type)`); an un-annotated parameter is a
     /// type parameter (dependent core kernel design, section 5).
+    /// An unannotated data parameter that a constructor field uses as an
+    /// effect label's region argument (`data Reader r | Step: (U64 -> [IO r]
+    /// Bytes) -> Reader r`) is a `Region`, exactly as the constructor's own
+    /// scheme classifies it. Leaving the nominal kind at `Type` made every
+    /// signature mentioning `Reader r` quantify `r` as a type while the
+    /// constructor quantified it as a region, so no implicit `forall r.`
+    /// signature could build the value.
+    fn data_nominal_params(&mut self, data: &ast::DataDecl) -> Result<(Vec<String>, Vec<ParamKind>)> {
+        let (names, mut kinds) = self.nominal_params(&data.params)?;
+        self.infer_region_data_params(data, &mut kinds);
+        Ok((names, kinds))
+    }
+
+    fn infer_region_data_params(&self, data: &ast::DataDecl, kinds: &mut [ParamKind]) {
+        let mut regions = std::collections::BTreeSet::new();
+        match &data.body {
+            ast::DataBody::Ctors(ctors) => {
+                for ctor in ctors {
+                    self.collect_region_label_args(&ctor.ty, &mut regions);
+                }
+            }
+            ast::DataBody::Record { fields, .. } => {
+                for field in fields.iter().filter_map(ast::FieldDecl::as_field) {
+                    self.collect_region_label_args(&field.ty, &mut regions);
+                }
+            }
+        }
+        for (binder, kind) in data.params.iter().zip(kinds.iter_mut()) {
+            if binder.ann.is_none() && matches!(kind, ParamKind::Type) && regions.contains(&binder.name.text) {
+                *kind = ParamKind::Region;
+            }
+        }
+    }
+
+    /// Names used as the region argument of an effect label anywhere in `ty`.
+    /// A label whose effect takes a type argument (`Throw e`) names a type,
+    /// not a region, and is skipped.
+    #[crate::grows_stack]
+    fn collect_region_label_args(&self, ty: &ast::Type, out: &mut std::collections::BTreeSet<String>) {
+        use ast::Type as T;
+        match ty {
+            T::Comp(row, inner, _) => {
+                for (idx, (path, args)) in row.labels.iter().enumerate() {
+                    if let Some(Some(label_ty)) = row.label_tys.get(idx) {
+                        self.collect_region_label_args(label_ty, out);
+                    }
+                    let type_param = self.effect_head(path, false).is_ok_and(|head| {
+                        self.type_param_effects.contains(&head)
+                            || self.effects.get(&head).is_some_and(|e| e.type_param.is_some())
+                    });
+                    if !type_param {
+                        out.extend(args.iter().map(|arg| arg.text.clone()));
+                    }
+                }
+                self.collect_region_label_args(inner, out);
+            }
+            T::App(f, a, _) => {
+                self.collect_region_label_args(f, out);
+                self.collect_region_label_args(a, out);
+            }
+            T::Fun { arg, res, .. } => {
+                self.collect_region_label_args(arg, out);
+                self.collect_region_label_args(res, out);
+            }
+            T::Forall(_, body, _) | T::Constraint(_, body, _) | T::SpliceConstraint(_, body, _) => {
+                self.collect_region_label_args(body, out)
+            }
+            T::DepFun(_, dom, _, cod, _) | T::Sigma(_, dom, cod, _) | T::Exists(_, dom, cod, _) => {
+                self.collect_region_label_args(dom, out);
+                self.collect_region_label_args(cod, out);
+            }
+            T::Refine { base, .. } => self.collect_region_label_args(base, out),
+            T::IndexAnnotated(inner, _, _) | T::Via(inner, _, _) | T::Proj(inner, _, _) | T::Lam(_, inner, _) => {
+                self.collect_region_label_args(inner, out)
+            }
+            T::Tuple(items, _) | T::List(items, _) | T::Infix(items, _, _) => {
+                for item in items {
+                    self.collect_region_label_args(item, out);
+                }
+            }
+            T::Elaborated(..) | T::IndexOperand(..) | T::Con(..) | T::Var(..) | T::Splice(..)
+            | T::Unit(_) | T::Num(..) | T::StrLit(..) => {}
+        }
+    }
+
     fn nominal_params(&mut self, params: &[ast::TypeBinder]) -> Result<(Vec<String>, Vec<ParamKind>)> {
         let mut names: Vec<String> = Vec::new();
         let mut kinds: Vec<ParamKind> = Vec::new();
@@ -5866,7 +5951,7 @@ impl Checker {
                     if reserved {
                         continue;
                     }
-                    let (_, param_kinds) = self.nominal_params(&data.params)?;
+                    let (_, param_kinds) = self.data_nominal_params(data)?;
                     if let Some(entry) = self
                         .types
                         .get_mut(&data.name.text)
@@ -7719,7 +7804,7 @@ impl Checker {
                     // Nat) (a :: Type)`); an un-annotated parameter is a
                     // type parameter (dependent core kernel design,
                     // section 5).
-                    let (params, param_kinds) = self.nominal_params(&data.params)?;
+                    let (params, param_kinds) = self.data_nominal_params(data)?;
                     // The head is already registered: every data and record
                     // head in the module was registered before any
                     // constructor type converted, so a data declaration may

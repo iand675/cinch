@@ -279,7 +279,7 @@ main =
 
 #[test]
 fn recursive_value_cannot_escape_its_region() {
-    let initializer = r"    letrec r :: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)";
+    let initializer = r"  letrec r: (Nat, Unit -> Nat); r = (41, \w -> case r of (n, f) -> n + 1)";
     for (name, declaration, equation, body) in [
         ("return-knot", "keep: Unit -> (Nat, Unit -> Nat)", "keep u", "r"),
         ("return-knot-closure", "keep: Unit -> Unit -> Nat", "keep u", "case r of (n, f) -> f"),
@@ -291,7 +291,7 @@ fn recursive_value_cannot_escape_its_region() {
         ),
     ] {
         let source = format!(
-            "  {declaration}\n  {equation} =\n{initializer}\n    in {body}\n  main: Int\n  main = 0\n",
+            "{declaration}\n{equation} =\n{initializer}\n  in {body}\nmain: Int\nmain = 0\n",
         );
         expect_err(name, &source, "region escape: a value retains recursive binding `r`");
     }

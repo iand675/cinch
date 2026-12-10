@@ -23,8 +23,8 @@ fn region_callback_constructs_destructures_and_crosses_an_interface() {
         dir.path().join("Main.cinch"),
         r#"import Action
 main: [IO r] Int
-main = let work = pack (\() -> 42) in
-  if apply work () == 42 then 0 else 1
+main = let work = pack 42 in
+  if apply work == 42 then 0 else 1
 "#,
     )
     .unwrap();
@@ -66,4 +66,23 @@ fn callback_region_cannot_be_a_numeric_family_index() {
         result.is_err(),
         "a numeric index was accepted as a runtime identity"
     );
+}
+
+/// An unannotated family parameter that only appears as a field's effect
+/// region is a region, so a signature quantifying it with plain `forall r.`
+/// builds the value from a lambda (the `ByteReader` shape in `effect/stream`).
+#[test]
+fn unannotated_region_parameter_builds_from_a_lambda() {
+    let source = "data Reader r\n  | Step: (Nat -> [IO r] (Nat, Reader r)) -> Reader r\n\
+read-at: forall r. Nat -> Nat -> [IO r] (Nat, Reader r)\nread-at base n = (base + n, Step (\\m -> (m, done)))\n\
+#[diverges]\ndone: forall r. Reader r\ndone = Step (\\n -> (n, done))\n\
+reader: forall r. Nat -> Reader r\nreader base = Step (\\n -> read-at base n)\n\
+main: Int\nmain = 0\n";
+    let result = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || common::source_frontend::check_sources(source, "region-param.cinch"))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert!(result.is_ok(), "{:?}", result.err());
 }
