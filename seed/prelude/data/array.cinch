@@ -1,13 +1,25 @@
--- Immutable contiguous arrays. Failed reads/updates/ranges return None.
+-- Immutable contiguous arrays with proved-terminating combinators and
+-- full standard class instances (`Eq`, `Ord`, `Semigroup`, `Monoid`,
+-- `Functor`, `Foldable`, `FromList`). Failed reads/updates/ranges return `None`.
+
+import data/bool
 import data/option
 import data/from-list
-import data/list
+import data/list (List, Nil, Cons)
 import data/nat
+import data/int
+import relation/eq
 import relation/ord
 import algebra/arithmetic
+import algebra/semigroup
+import algebra/monoid
+import category/functor
+import category/foldable
 
+export array-empty, array-singleton, array-is-empty
 export array-from-list, array-replicate, array-length, array-get
 export array-set, array-slice, array-append, array-tabulate, array-to-list
+export array-map, array-foldl, array-foldr, array-all, array-any, array-find
 
 foreign import ccall "cinch.runtime.arrayFromList" array-from-list: forall a. List a -> Array a
 foreign import ccall "cinch.runtime.arrayReplicate" array-replicate: forall a. Nat -> a -> Array a
@@ -17,20 +29,177 @@ foreign import ccall "cinch.runtime.arraySet" array-set: forall a. Array a -> Na
 foreign import ccall "cinch.runtime.arraySlice" array-slice: forall a. Array a -> Nat -> Nat -> Option (Array a)
 foreign import ccall "cinch.runtime.arrayAppend" array-append: forall a. Array a -> Array a -> Array a
 
+-- | The empty array (`0` elements).
+array-empty: forall a. Array a
+array-empty = array-from-list Nil
+
+-- | A one-element array containing `x`.
+array-singleton: forall a. a -> Array a
+array-singleton x = array-from-list (Cons x Nil)
+
+-- | True when `a` has `0` elements.
+array-is-empty: forall a. Array a -> Bool
+array-is-empty a = array-length a == 0
+
+#[decreases(n - i)]
+tabulate-from: forall a. Nat -> Nat -> (Nat -> a) -> List a
+tabulate-from i n f =
+  if i < n then Cons (f i) (tabulate-from (i + 1) n f) else Nil
+
 array-tabulate: forall a. Nat -> (Nat -> a) -> Array a
 array-tabulate n f = array-from-list (tabulate-from 0 n f)
 
-tabulate-from: forall a. Nat -> Nat -> (Nat -> a) -> List a
-tabulate-from i n f = if i < n then Cons (f i) (tabulate-from (i + 1) n f) else Nil
+#[decreases(n - i)]
+list-from-bounded: forall a. Array a -> Nat -> Nat -> List a
+list-from-bounded a i n =
+  if i < n then
+    case array-get a i of
+      None -> Nil
+      Some x -> Cons x (list-from-bounded a (i + 1) n)
+  else Nil
 
 array-to-list: forall a. Array a -> List a
-array-to-list a = list-from a 0
+array-to-list a = list-from-bounded a 0 (array-length a)
 
-#[diverges]
-list-from: forall a. Array a -> Nat -> List a
-list-from a i = case array-get a i of
-  None -> Nil
-  Some x -> Cons x (list-from a (i + 1))
+-- | Map `f` over every element of `a`, producing a new contiguous `Array b` of equal length.
+array-map: forall a b. (a -> b) -> Array a -> Array b
+array-map f a = array-from-list (map-from-bounded f a 0 (array-length a))
+
+#[decreases(n - i)]
+map-from-bounded: forall a b. (a -> b) -> Array a -> Nat -> Nat -> List b
+map-from-bounded f a i n =
+  if i < n then
+    case array-get a i of
+      None -> Nil
+      Some x -> Cons (f x) (map-from-bounded f a (i + 1) n)
+  else Nil
+
+-- | Left-to-right strict fold over `a`.
+array-foldl: forall a b. (b -> a -> b) -> b -> Array a -> b
+array-foldl f z a = foldl-from-bounded f z a 0 (array-length a)
+
+#[decreases(n - i)]
+foldl-from-bounded: forall a b. (b -> a -> b) -> b -> Array a -> Nat -> Nat -> b
+foldl-from-bounded f acc a i n =
+  if i < n then
+    case array-get a i of
+      None -> acc
+      Some x -> foldl-from-bounded f (f acc x) a (i + 1) n
+  else acc
+
+-- | Right-to-left fold over `a`.
+array-foldr: forall a b. (a -> b -> b) -> b -> Array a -> b
+array-foldr f z a = foldr-from-bounded f z a 0 (array-length a)
+
+#[decreases(n - i)]
+foldr-from-bounded: forall a b. (a -> b -> b) -> b -> Array a -> Nat -> Nat -> b
+foldr-from-bounded f z a i n =
+  if i < n then
+    case array-get a i of
+      None -> z
+      Some x -> f x (foldr-from-bounded f z a (i + 1) n)
+  else z
+
+-- | True when every element of `a` satisfies `p`.
+array-all: forall a. (a -> Bool) -> Array a -> Bool
+array-all p a = all-from-bounded p a 0 (array-length a)
+
+#[decreases(n - i)]
+all-from-bounded: forall a. (a -> Bool) -> Array a -> Nat -> Nat -> Bool
+all-from-bounded p a i n =
+  if i < n then
+    case array-get a i of
+      None -> True
+      Some x -> if p x then all-from-bounded p a (i + 1) n else False
+  else True
+
+-- | True when at least one element of `a` satisfies `p`.
+array-any: forall a. (a -> Bool) -> Array a -> Bool
+array-any p a = any-from-bounded p a 0 (array-length a)
+
+#[decreases(n - i)]
+any-from-bounded: forall a. (a -> Bool) -> Array a -> Nat -> Nat -> Bool
+any-from-bounded p a i n =
+  if i < n then
+    case array-get a i of
+      None -> False
+      Some x -> if p x then True else any-from-bounded p a (i + 1) n
+  else False
+
+-- | Return the first element of `a` satisfying `p`, or `None`.
+array-find: forall a. (a -> Bool) -> Array a -> Option a
+array-find p a = find-from-bounded p a 0 (array-length a)
+
+#[decreases(n - i)]
+find-from-bounded: forall a. (a -> Bool) -> Array a -> Nat -> Nat -> Option a
+find-from-bounded p a i n =
+  if i < n then
+    case array-get a i of
+      None -> None
+      Some x -> if p x then Some x else find-from-bounded p a (i + 1) n
+  else None
+
+#[decreases(n - i)]
+eq-array-from: forall a. (ea: Eq a) => Array a -> Array a -> Nat -> Nat -> Bool
+eq-array-from xs ys i n =
+  if i < n then
+    case array-get xs i of
+      None -> False
+      Some x -> case array-get ys i of
+        None -> False
+        Some y -> if x == y then eq-array-from xs ys (i + 1) n else False
+  else True
+
+same-array: forall a. (ea: Eq a) => Array a -> Array a -> Bool
+same-array xs ys =
+  let nx = array-length xs in
+  if nx == array-length ys then eq-array-from xs ys 0 nx else False
+
+#[decreases(lim - i)]
+lt-array-from: forall a. (ea: Eq a, oa: Ord a) => Array a -> Array a -> Nat -> Nat -> Nat -> Nat -> Bool
+lt-array-from xs ys i lim nx ny =
+  if i < lim then
+    case array-get xs i of
+      None -> nx < ny
+      Some x -> case array-get ys i of
+        None -> False
+        Some y -> if x < y then True else if x == y then lt-array-from xs ys (i + 1) lim nx ny else False
+  else nx < ny
+
+lt-array: forall a. (ea: Eq a, oa: Ord a) => Array a -> Array a -> Bool
+lt-array xs ys =
+  let
+    nx = array-length xs
+    ny = array-length ys
+    lim = if nx <= ny then nx else ny
+  in lt-array-from xs ys 0 lim nx ny
 
 instance FromList_Array a: FromList (Array a) a
   from-list xs = array-from-list xs
+
+instance Eq_Array a: (ea: Eq a) => Eq (Array a)
+  (==) xs ys = same-array xs ys
+  (/=) xs ys = if same-array xs ys then False else True
+
+instance Ord_Array a: (ea: Eq a, oa: Ord a) => Ord (Array a)
+  (<) xs ys = lt-array xs ys
+  (<=) xs ys = if lt-array ys xs then False else True
+  (>) xs ys = lt-array ys xs
+  (>=) xs ys = if lt-array xs ys then False else True
+
+instance Semigroup_Array a: Semigroup (Array a)
+  (<>) xs ys = array-append xs ys
+
+instance Monoid_Array a: Monoid (Array a)
+  mempty = array-empty
+
+instance Functor_Array: Functor Array
+  map f xs = array-map f xs
+  (<$>) f xs = array-map f xs
+
+instance Foldable_Array: Foldable Array
+  foldr f z xs = array-foldr f z xs
+  foldl f z xs = array-foldl f z xs
+  to-list xs = array-to-list xs
+  null xs = array-is-empty xs
+  length xs = nat-to-int (array-length xs)
