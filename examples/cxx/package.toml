@@ -1,13 +1,9 @@
 name = "demo/cxx-counter"
 version = "0.1.0"
+local_link = { libdirs = [ "." ] }
+link = { libs = [ "counter", "stdc++" ] }
 
 modules = [
-  { name = "Counter", path = "Counter.cinch" },
-  { name = "Main", path = "Main.cinch" },
+  { path = "counter.cinch" },
+  { path = "main.cinch" },
 ]
-
-[link]
-libs = ["counter", "stdc++"]
-
-[local_link]
-libdirs = ["."]

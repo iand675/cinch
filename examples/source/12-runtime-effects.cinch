@@ -1,6 +1,6 @@
 -- Surface 0.2. Proposed APIs, not a compiled program.
-module GenericEffects where
-  traverse :: forall a b e. (a ->{|e} b) -> List a ->{|e} List b
+module generic-effects
+  traverse: forall a b e. (a -> [..e] b) -> List a -> [..e] List b
   traverse f xs = case xs of
     Nil -> Nil
     Cons x rest -> do
@@ -11,10 +11,10 @@ module GenericEffects where
   -- One definition supports pure and suspending callbacks through row e.
   -- Direct sequencing binds ordinary results; callbacks are reusable here.
 
-module ImportConfig (Seq :: ResultSequencing ConfigError) where
+module import-config (Seq: ResultSequencing ConfigError)
   -- The signature marks Seq as this module's sequencing provider.
-  loadConfig :: forall r. using (io :: Io r) =>
-                Path ->{IO r, Async r, Cancel r, Diverge}
+  loadConfig: forall r. (io: Io r) =>
+                Path -> [IO r, Async r, Cancel r, Diverge] 
                   Result ConfigError Config
   loadConfig path = do
     bytes <- read-config-bytes path

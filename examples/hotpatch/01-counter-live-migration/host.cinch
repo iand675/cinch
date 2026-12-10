@@ -1,0 +1,49 @@
+-- Host process for Example 01: Counter Live Migration & Rollback.
+-- Demonstrates `Effect.Evolution` loading V1, live-migrating state to V2,
+-- executing V2's 2x increment rule, and rolling back to V1 with zero lost state.
+import algebra/semigroup
+import data/bytes
+import data/nat
+import effect/evolution
+import text/show
+
+#[inline(never)]
+hold-bytes: forall a. Bytes -> a -> a
+hold-bytes b x = case bytes-len b of
+  _ -> x
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+say: String -> [IO] Unit
+say s =
+  let bs = string-to-bytes (s <> "\n") in
+  let _ = hold-bytes bs (c-write 1 (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs)))) in
+  ()
+
+show-poll: Result EvoError (Option I64) -> String
+show-poll r = case r of
+  Ok (Some ep) -> "activated epoch " <> int-to-string (int-from-i64 ep)
+  Ok None -> "unchanged"
+  Err e -> "error: " <> evo-error-message e
+
+main: [Global, IO] Int
+main _ =
+  let v1-manifest = "build/v1/Counter.hotpatch.json" in
+  let v2-manifest = "build/v2/Counter.hotpatch.json" in
+  let m = evo-module-new "counter-demo" in
+  let _ = ignore (evo-state-seed m 1 100) in
+  let r1 = evo-watch-poll m v1-manifest in
+  let _ = say ("[V1 load] " <> show-poll r1) in
+  let s1 = evo-call-state m "counter_step" 5 in
+  let _ = say ("[V1 step +5] state = " <> int-to-string (int-from-i64 s1)) in
+  let r2 = evo-watch-poll m v2-manifest in
+  let _ = say ("[V2 migrate] " <> show-poll r2 <> " (gen=" <> int-to-string (int-from-i64 (evo-state-generation m)) <> ")") in
+  let s2 = evo-call-state m "counter_step" 5 in
+  let _ = say ("[V2 step +5 (2x)] packed state = " <> int-to-string (int-from-i64 s2)) in
+  let rb = evo-rollback m in
+  let _ = say ("[Rollback -> V1] payload = " <> int-to-string (int-from-i64 (evo-state-payload m))) in
+  let s3 = evo-call-state m "counter_step" 1 in
+  let _ = say ("[V1 resumed +1] state = " <> int-to-string (int-from-i64 s3)) in
+  case rb of
+    Ok _ -> if eq-i64 s1 105 && eq-i64 s2 1050010 && eq-i64 s3 116 then 0 else 1
+    Err _ -> 2

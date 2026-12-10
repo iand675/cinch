@@ -1,17 +1,17 @@
 #[hotpatch(strategy = "drain", version = 1)]
-module Pricing where
-  import Prim.Machine
+  import prim/machine
 
   -- StateV1: basis-points sales tax rate (e.g., 825 = 8.25%).
   #[hotpatch(state = 1)]
-  record PricingConfigV1 where
-    tax-bps :: I64
+  data PricingConfigV1 = {
+    tax-bps: I64,
 
+  }
   -- Compute total price in cents given packed config and subtotal in cents.
   #[hotpatch(slot = "price_order")]
-  price-order :: I64 -> I64 -> I64
+  price-order: I64 -> I64 -> I64
   price-order tax-bps subtotal =
     let tax = raw-sdiv-i64 (wrapping-mul-i64 subtotal tax-bps) 10000 in
     wrapping-add-i64 subtotal tax
 
-  foreign export ccall "price_order" price-order :: I64 -> I64 -> I64
+  foreign export ccall "price_order" price-order: I64 -> I64 -> I64

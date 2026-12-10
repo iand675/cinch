@@ -1,0 +1,13 @@
+#[hotpatch(strategy = "drain", version = 1)]
+  import prim/machine
+
+  #[hotpatch(state = 1)]
+  data StateV1 = {
+    value: I64,
+
+  }
+  #[hotpatch(slot = "counter_step")]
+  step: I64 -> I64 -> I64
+  step x delta = wrapping-add-i64 x delta
+
+  foreign export ccall "counter_step" step: I64 -> I64 -> I64

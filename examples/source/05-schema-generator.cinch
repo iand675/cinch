@@ -1,9 +1,9 @@
 -- Surface 0.2. API sketch; no real database connection or credentials.
-module SchemaBindings where
-  stage derive :: SchemaSnapshot -> Declarations
+module schema-bindings
+  stage derive: SchemaSnapshot -> Declarations
   stage derive schema = CodecGenerator.derive schema
 
-module Billing where
+module billing
   import stage SchemaBindings
 
   generate do

@@ -1,23 +1,23 @@
 -- Example 04 (Revision 1): Fixed-point phase-preserving audio DSP oscillator.
 -- StateV1 packs oscillator phase in [0, 65535].
 #[hotpatch(strategy = "drain", version = 1)]
-module SynthDsp where
-  import Prim.Machine
+  import prim/machine
 
   #[hotpatch(state = 1)]
-  record OscStateV1 where
-    phase :: I64
+  data OscStateV1 = {
+    phase: I64,
 
+  }
   -- Advance sawtooth oscillator phase by `freq_step` (modulo 65536).
   #[hotpatch(slot = "synth_tick")]
-  synth-tick :: I64 -> I64 -> I64
+  synth-tick: I64 -> I64 -> I64
   synth-tick phase freq-step =
     bit-and-i64 (wrapping-add-i64 phase freq-step) 65535
 
   -- Sample amplitude from V1 state in [-32768, 32767].
   #[hotpatch(slot = "synth_sample")]
-  synth-sample :: I64 -> I64
+  synth-sample: I64 -> I64
   synth-sample phase = wrapping-sub-i64 (bit-and-i64 phase 65535) 32768
 
-  foreign export ccall "synth_tick" synth-tick :: I64 -> I64 -> I64
-  foreign export ccall "synth_sample" synth-sample :: I64 -> I64
+  foreign export ccall "synth_tick" synth-tick: I64 -> I64 -> I64
+  foreign export ccall "synth_sample" synth-sample: I64 -> I64

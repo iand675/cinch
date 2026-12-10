@@ -1,0 +1,49 @@
+-- Host process for Example 02: Live Pricing & Tax Rules Engine.
+-- Demonstrates hot-swapping from flat sales tax (V1) to tiered loyalty + tax (V2)
+-- with checked live state migration and authorized rollback.
+import algebra/semigroup
+import data/bytes
+import data/nat
+import effect/evolution
+import prim/machine
+import text/show
+
+#[inline(never)]
+hold-bytes: forall a. Bytes -> a -> a
+hold-bytes b x = case bytes-len b of
+  _ -> x
+
+foreign import ccall "write" c-write: I32 -> I64 -> I64 -> [IO] I64
+
+say: String -> [IO] Unit
+say s =
+  let bs = string-to-bytes (s <> "\n") in
+  let _ = hold-bytes bs (c-write 1 (bytes-data bs) (int-to-i64 (nat-to-int (bytes-len bs)))) in
+  ()
+
+main: [Global, IO] Int
+main _ =
+  let v1-manifest = "build/v1/Pricing.hotpatch.json" in
+  let v2-manifest = "build/v2/Pricing.hotpatch.json" in
+  let m = evo-module-new "pricing-engine" in
+  -- Seed V1 state: 8.25% sales tax (825 bps).
+  let _ = ignore (evo-state-seed m 1 825) in
+  let _ = ignore (evo-watch-poll m v1-manifest) in
+  let cfg1 = evo-state-payload m in
+  -- Price a $100.00 (10000 cents) order under V1 -> 10825 cents.
+  let total-v1 = evo-call2 m "price_order" cfg1 10000 in
+  let _ = say ("[V1 flat tax 8.25%] $100.00 -> " <> int-to-string (int-from-i64 total-v1) <> " cents") in
+  -- Live upgrade to V2 (migrates 825 -> 8250500: 8.25% tax + 5.00% loyalty discount).
+  let _ = ignore (evo-watch-poll m v2-manifest) in
+  let cfg2 = evo-state-payload m in
+  -- $100.00 - 5% = $95.00; $95.00 * 1.0825 = 10283 cents.
+  let total-v2 = evo-call2 m "price_order" cfg2 10000 in
+  let _ = say ("[V2 5% loyalty + 8.25% tax] $100.00 -> " <> int-to-string (int-from-i64 total-v2) <> " cents") in
+  -- Roll back to V1 and verify tax rate preserved.
+  let rb = evo-rollback m in
+  let cfg-rb = evo-state-payload m in
+  let total-rb = evo-call2 m "price_order" cfg-rb 10000 in
+  let _ = say ("[Rollback -> V1] $100.00 -> " <> int-to-string (int-from-i64 total-rb) <> " cents") in
+  case rb of
+    Ok _ -> if eq-i64 total-v1 10825 && eq-i64 total-v2 10283 && eq-i64 total-rb 10825 then 0 else 1
+    Err _ -> 2

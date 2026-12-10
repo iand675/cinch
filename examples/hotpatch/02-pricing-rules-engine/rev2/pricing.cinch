@@ -1,21 +1,22 @@
 #[hotpatch(strategy = "drain", version = 2)]
-module Pricing where
-  import Prim.Machine
+  import prim/machine
 
   #[hotpatch(state = 1)]
-  record PricingConfigV1 where
-    tax-bps :: I64
+  data PricingConfigV1 = {
+    tax-bps: I64,
 
+  }
   -- StateV2 adds a loyalty discount rate (basis points) applied before tax.
   #[hotpatch(state = 2)]
-  record PricingConfigV2 where
-    tax-bps :: I64
-    loyalty-bps :: I64
+  data PricingConfigV2 = {
+    tax-bps: I64,
+    loyalty-bps: I64,
 
-  migrate-pricing :: PricingConfigV1 %1 -> PricingConfigV2
+  }
+  migrate-pricing: PricingConfigV1 %1 -> PricingConfigV2
   migrate-pricing old = PricingConfigV2 { tax-bps = old.tax-bps, loyalty-bps = 500 }
 
-  rollback-pricing :: PricingConfigV2 %1 -> PricingConfigV1
+  rollback-pricing: PricingConfigV2 %1 -> PricingConfigV1
   rollback-pricing cur = PricingConfigV1 { tax-bps = cur.tax-bps }
 
   upgrade PricingConfigV1 to PricingConfigV2 where
@@ -25,7 +26,7 @@ module Pricing where
 
   -- Packed V2 state: tax_bps * 10000 + loyalty_bps.
   #[hotpatch(slot = "price_order")]
-  price-order :: I64 -> I64 -> I64
+  price-order: I64 -> I64 -> I64
   price-order packed subtotal =
     let tax-bps = raw-sdiv-i64 packed 10000 in
     let loyalty-bps = raw-srem-i64 packed 10000 in
@@ -35,13 +36,13 @@ module Pricing where
     wrapping-add-i64 discounted tax
 
   #[hotpatch(slot = "pricing_migrate")]
-  migrate-raw :: I64 -> I64
+  migrate-raw: I64 -> I64
   migrate-raw tax-bps = wrapping-add-i64 (wrapping-mul-i64 tax-bps 10000) 500
 
   #[hotpatch(slot = "pricing_rollback")]
-  rollback-raw :: I64 -> I64
+  rollback-raw: I64 -> I64
   rollback-raw packed = raw-sdiv-i64 packed 10000
 
-  foreign export ccall "price_order" price-order :: I64 -> I64 -> I64
-  foreign export ccall "pricing_migrate" migrate-raw :: I64 -> I64
-  foreign export ccall "pricing_rollback" rollback-raw :: I64 -> I64
+  foreign export ccall "price_order" price-order: I64 -> I64 -> I64
+  foreign export ccall "pricing_migrate" migrate-raw: I64 -> I64
+  foreign export ccall "pricing_rollback" rollback-raw: I64 -> I64

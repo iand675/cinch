@@ -1,0 +1,341 @@
+-- | Unified Multi-Protocol High-Throughput HTTP Server Showcase (`http-world-record`)
+--
+-- Registers a complete production-style route table on ONE single TCP+UDP port:
+--   * `GET  /plaintext`                 -> Tier-1 `#[no-alloc]` `"Hello, World!"`
+--   * `GET  /json`                      -> Tier-1 `#[no-alloc]` `{"message":"Hello, World!"}`
+--   * `GET  /users/:id`                 -> Radix trie `:param` extraction (`"user:<id>"`)
+--   * `GET  /static/*path`              -> `Net.Http.Static` zero-copy file serving (`sendfile`)
+--   * `GET  /ws`                        -> `Net.Http.WebSocket` RFC 6455 upgrade + `WsHub` echo
+--   * `POST /echo.EchoService/Unary`    -> `Net.Http.Grpc` unary RPC over HTTP/2
+--
+-- Runs a self-contained single-port loopback self-test exercising HTTP/1.1,
+-- Static files, WebSockets, HTTP/2, gRPC, and HTTP/3 (QUIC + H3 Datagram),
+-- prints summary telemetry, tears down cleanly (0 leaks), and exits 0.
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import engine/reactor/darwin
+import engine/types
+import net/http/grpc
+import net/http/hpack/codec
+import net/http/router
+import net/http/server
+import net/http/static
+import net/http/types
+import net/http/v2/conn
+import net/http/v2/frame
+import net/http/v3/conn
+import net/http/v3/frame
+import net/http/web-socket/frame
+import net/quic/conn
+import net/quic/types
+import prim/atomic
+import prim/sys/io/darwin
+
+foreign import ccall "mkdir" c-mkdir: I64 -> U16 -> [IO] I32
+foreign import ccall "unlink" c-unlink: I64 -> [IO] I32
+foreign import ccall "rmdir" c-rmdir: I64 -> [IO] I32
+foreign import ccall "usleep" c-usleep: U32 -> [IO] I32
+foreign import ccall "puts" c-puts: I64 -> [IO] I32
+
+print-line: String -> [IO, MVar] Unit
+print-line s =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let z = bytes-new (n + 1) in
+  let _c = if n <= bytes-len z && n <= bytes-len b then bytes-copy-range z b 0 0 n else () in
+  let _0 = if n < bytes-len z then bytes-set-u8 z n 0 else () in
+  let _p = sys-held z (c-puts (bytes-data z)) in
+  ()
+
+copy-str-dma: String -> I64 -> [MVar] U32
+copy-str-dma s dst =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let _ = copy-bytes-loop b 0 dst n in
+  wrapping-i64-to-u32 (bytes-len-i64 b)
+
+copy-bytes-loop: Bytes -> Nat -> I64 -> Nat -> [MVar] Unit
+copy-bytes-loop b i dst n =
+  if i >= n then ()
+  else if i < bytes-len b then
+    let _ = raw-store-u8 (wrapping-add-i64 dst (nat-to-i64 i)) (bytes-get-u8 b i) in
+    copy-bytes-loop b (i + 1) dst n
+  else ()
+
+cstr-bytes: String -> Bytes
+cstr-bytes s =
+  let b = string-to-bytes s in
+  let n = bytes-len b in
+  let z = bytes-new (n + 1) in
+  let _c = if n <= bytes-len z && n <= bytes-len b then bytes-copy-range z b 0 0 n else () in
+  let _0 = if n < bytes-len z then bytes-set-u8 z n 0 else () in
+  z
+
+write-temp-file: String -> String -> [IO, MVar] Bool
+write-temp-file path content =
+  let pb = string-to-bytes path in
+  case darwin-open-direct pb (wrapping-i64-to-i32 (bit-or-i64 (bit-or-i64 o-rdwr o-creat) o-trunc)) of
+    Err _ -> False
+    Ok fd ->
+      let cb = string-to-bytes content in
+      let n = wrapping-i64-to-u32 (bytes-len-i64 cb) in
+      let wr = sys-held cb (darwin-pwrite-dma fd (bytes-data cb) n 0) in
+      let _cl = darwin-close-fd fd in
+      eq-i32 wr (wrapping-u32-to-i32 n)
+
+-- Byte-substring search inside DMA buffer `[hay, hay + hlen)` for `needle`.
+dma-contains-at: I64 -> U32 -> Bytes -> Nat -> Nat -> [MVar] Bool
+dma-contains-at hay pos needle i n =
+  if i >= n then True
+  else if i < bytes-len needle then
+    let hb = raw-load-u8 (wrapping-add-i64 hay (u32-to-i64 (wrapping-add-u32 pos (wrapping-i64-to-u32 (nat-to-i64 i))))) in
+    if ne-u8 hb (bytes-get-u8 needle i) then False
+    else dma-contains-at hay pos needle (i + 1) n
+  else False
+
+dma-contains-loop: I64 -> U32 -> U32 -> Bytes -> Nat -> [MVar] Bool
+dma-contains-loop hay pos limit needle n =
+  if gt-u32 pos limit then False
+  else if dma-contains-at hay pos needle 0 n then True
+  else dma-contains-loop hay (wrapping-add-u32 pos 1) limit needle n
+
+dma-contains-str: I64 -> U32 -> String -> [MVar] Bool
+dma-contains-str hay hlen s =
+  let nb = string-to-bytes s in
+  let n = bytes-len nb in
+  let n32 = wrapping-i64-to-u32 (bytes-len-i64 nb) in
+  if eq-u32 n32 0 then True
+  else if lt-u32 hlen n32 then False
+  else dma-contains-loop hay 0 (wrapping-sub-u32 hlen n32) nb n
+
+-- Pump server + read from client TCP fd until `needle` appears, EOF, or retries exhausted.
+tcp-recv-until: HttpServer -> Fd -> I64 -> U32 -> U32 -> String -> U32 -> [IO, MVar] U32
+tcp-recv-until srv cfd dst cur cap needle tries =
+  if (gt-u32 cur 0 && dma-contains-str dst cur needle) || eq-u32 tries 0 then cur
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nr = darwin-recv-dma cfd (wrapping-add-i64 dst (u32-to-i64 cur)) (saturating-sub-u32 cap cur) in
+    if gt-i32 nr 0 then
+      tcp-recv-until srv cfd dst (wrapping-add-u32 cur (wrapping-i32-to-u32 nr)) cap needle tries
+    else if eq-i32 nr 0 then cur
+    else
+      let _sl = c-usleep 500 in
+      tcp-recv-until srv cfd dst cur cap needle (wrapping-sub-u32 tries 1)
+
+-- Send full DMA buffer on non-blocking TCP fd while pumping server.
+tcp-send-all: HttpServer -> Fd -> I64 -> U32 -> U32 -> U32 -> [IO, MVar] Bool
+tcp-send-all srv cfd src off len tries =
+  if ge-u32 off len then True
+  else if eq-u32 tries 0 then False
+  else
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nw = darwin-send-dma cfd (wrapping-add-i64 src (u32-to-i64 off)) (wrapping-sub-u32 len off) in
+    if gt-i32 nw 0 then
+      tcp-send-all srv cfd src (wrapping-add-u32 off (wrapping-i32-to-u32 nw)) len tries
+    else
+      let _sl = c-usleep 500 in
+      tcp-send-all srv cfd src off len (wrapping-sub-u32 tries 1)
+
+-- Build the unified world-record route table.
+build-world-record-router: [IO, MVar] Result String RouterFrozen
+build-world-record-router _ =
+  let b0 = router-builder-new () in
+  case router-add b0 route-method-get "/plaintext" 1 of
+    Err e -> Err e
+    Ok b1 -> case router-add b1 route-method-get "/json" 2 of
+      Err e -> Err e
+      Ok b2 -> case router-add b2 route-method-get "/users/:id" 3 of
+        Err e -> Err e
+        Ok b3 -> case router-add b3 route-method-get "/static/*path" 4 of
+          Err e -> Err e
+          Ok b4 -> case router-add b4 route-method-get "/ws" 5 of
+            Err e -> Err e
+            Ok b5 -> case router-add b5 route-method-post "/echo.EchoService/Unary" 6 of
+              Err e -> Err e
+              Ok b6 -> router-freeze b6
+
+-- Drive one live UDP QUIC+HTTP/3 client/server exchange over loopback on `port`.
+pump-h3-udp-loop: HttpServer -> Fd -> QuicConn -> H3Conn -> I64 -> I64 -> I64 -> U64 -> U32 -> [IO, MVar] U64
+pump-h3-udp-loop srv cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa now-ns rounds =
+  if eq-u32 rounds 0 then now-ns
+  else
+    let _cs = if quic-conn-needs-crypto-step cli-q then let _ = quic-conn-step-crypto cli-q now-ns in () else () in
+    let _ci = if quic-conn-is-established cli-q then let _ = h3-conn-init-quic-streams cli-h3 cli-q in () else () in
+    let tx = quic-conn-poll-tx cli-q pkt-buf 2048 now-ns in
+    let _sd = if ne-u8 tx.tx-ok 0 then let _ = darwin-udp-sendto-dma cli-ufd pkt-buf tx.tx-len srv-sa in () else () in
+    let _tk = http-server-worker-tick srv 0 0 in
+    let nr = darwin-udp-recvfrom-dma cli-ufd pkt-buf 2048 src-sa 0 in
+    let t1 = wrapping-add-u64 now-ns 2000000 in
+    let _rx = if gt-i32 nr 0 then let _ = quic-conn-on-datagram cli-q pkt-buf (wrapping-i32-to-u32 nr) 1 t1 in () else () in
+    let _cs2 = if quic-conn-needs-crypto-step cli-q then let _ = quic-conn-step-crypto cli-q t1 in () else () in
+    let _pl = if quic-conn-is-established cli-q then let _ = h3-conn-poll-quic cli-h3 cli-q in () else () in
+    let _sl = c-usleep 500 in
+    pump-h3-udp-loop srv cli-ufd cli-q cli-h3 pkt-buf srv-sa src-sa (wrapping-add-u64 t1 1000000) (wrapping-sub-u32 rounds 1)
+
+run-self-test: [IO, MVar] Int
+run-self-test _ =
+  let static-dir = "/tmp/cinch-http-world-record-static" in
+  let static-file = "/tmp/cinch-http-world-record-static/hello.txt" in
+  let dir-c = cstr-bytes static-dir in
+  let _mk = sys-held dir-c (c-mkdir (bytes-data dir-c) 493) in
+  let _wf = write-temp-file static-file "Hello from Cinch Static sendfile!" in
+  case build-world-record-router () of
+    Err _ -> 10
+    Ok router ->
+      let cfg = http-server-config-with-alt-svc 1 86400 (http-server-config-default ()) in
+      case http-server-new cfg router of
+        Err _ ->
+          let _fr = router-destroy router in
+          11
+        Ok srv ->
+          let _r1 = http-server-bind-inline-route srv 1 200 "text/plain" "Hello, World!" in
+          let _r2 = http-server-bind-inline-route srv 2 200 "application/json" "{\"message\":\"Hello, World!\"}" in
+          let _r3 = http-server-bind-param-route srv 3 200 "text/plain" "user:" "" in
+          let _r4 = http-server-bind-static-route srv 4 in
+          let _r5 = http-server-bind-ws-route srv 5 0 in
+          let _r6 = http-server-bind-grpc-route srv 6 in
+          case static-cache-new (string-to-bytes static-dir) (string-to-bytes "index.html") 16 5000000000 of
+            None ->
+              let _fs = http-server-destroy srv in
+              let _fr = router-destroy router in
+              12
+            Some scache ->
+              let _as = http-server-attach-static srv scache "/static" in
+              let port = http-server-port srv in
+              let buf-u = engine-dma-alloc 32768 4096 in
+              let tx-buf = wrapping-u64-to-i64 buf-u in
+              let rx-buf = wrapping-add-i64 tx-buf 16384 in
+              -- 1. HTTP/1.1 pipelined keep-alive: /plaintext + /json + /users/42
+              let ok-h1 = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ -> False
+                Ok cfd ->
+                  let reqs = "GET /plaintext HTTP/1.1\r\nHost: localhost\r\n\r\nGET /json HTTP/1.1\r\nHost: localhost\r\n\r\nGET /users/42 HTTP/1.1\r\nHost: localhost\r\n\r\n" in
+                  let nreq = copy-str-dma reqs tx-buf in
+                  let _sd = tcp-send-all srv cfd tx-buf 0 nreq 40 in
+                  let got = tcp-recv-until srv cfd rx-buf 0 16384 "user:42" 80 in
+                  let _cl = darwin-close-fd cfd in
+                  dma-contains-str rx-buf got "Hello, World!"
+                    && dma-contains-str rx-buf got "{\"message\":\"Hello, World!\"}"
+                    && dma-contains-str rx-buf got "user:42"
+                    && dma-contains-str rx-buf got "Alt-Svc: h3="
+                    && dma-contains-str rx-buf got "Date: ") in
+              -- 2. Static file GET /static/hello.txt via sendfile(2)
+              let ok-static = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ -> False
+                Ok cfd ->
+                  let req = "GET /static/hello.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" in
+                  let nreq = copy-str-dma req tx-buf in
+                  let _sd = tcp-send-all srv cfd tx-buf 0 nreq 40 in
+                  let got = tcp-recv-until srv cfd rx-buf 0 16384 "Hello from Cinch Static sendfile!" 80 in
+                  let _cl = darwin-close-fd cfd in
+                  dma-contains-str rx-buf got "HTTP/1.1 200 OK"
+                    && dma-contains-str rx-buf got "Hello from Cinch Static sendfile!") in
+              -- 3. WebSocket 101 Switching Protocols + masked text frame echo
+              let ok-ws = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ -> False
+                Ok cfd ->
+                  let upg = "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n" in
+                  let nupg = copy-str-dma upg tx-buf in
+                  let _sd = tcp-send-all srv cfd tx-buf 0 nupg 40 in
+                  let got1 = tcp-recv-until srv cfd rx-buf 0 16384 "\r\n\r\n" 80 in
+                  let upg-ok = (dma-contains-str rx-buf got1 "101 Switching Protocols"
+                    && dma-contains-str rx-buf got1 "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") in
+                  let msg-buf = wrapping-add-i64 tx-buf 4096 in
+                  let mlen = copy-str-dma "ping-ws!" msg-buf in
+                  let flen = ws-frame-encode-masked-raw tx-buf 256 True ws-op-text 0x11223344 msg-buf mlen in
+                  let _sd2 = tcp-send-all srv cfd tx-buf 0 flen 40 in
+                  let got2 = tcp-recv-until srv cfd rx-buf 0 16384 "ping-ws!" 80 in
+                  let _cl = darwin-close-fd cfd in
+                  upg-ok && dma-contains-str rx-buf got2 "ping-ws!") in
+              -- 4. HTTP/2 (H2C prior-knowledge) + gRPC /echo.EchoService/Unary
+              let ok-h2-grpc = (case darwin-tcp-connect-nonblock ipv4-loopback port of
+                Err _ -> False
+                Ok cfd ->
+                  let cli-h2 = h2-conn-new h2-role-client 16 in
+                  let p0 = h2-preface-write-dma tx-buf 0 4096 in
+                  let p1 = h2-conn-write-initial-settings cli-h2 tx-buf p0 4096 in
+                  -- Stream 1: gRPC POST /echo.EchoService/Unary
+                  let gpath = wrapping-add-i64 tx-buf 8192 in
+                  let gplen = copy-str-dma "/echo.EchoService/Unary" gpath in
+                  let gauth = wrapping-add-i64 tx-buf 8320 in
+                  let galen = copy-str-dma "localhost" gauth in
+                  let gpay = wrapping-add-i64 tx-buf 8448 in
+                  let gpaylen = copy-str-dma "hello-grpc" gpay in
+                  let w1 = grpc-send-request-headers cli-h2 1 gpath gplen gauth galen 0 tx-buf p1 4096 in
+                  let w2 = grpc-send-message cli-h2 1 0 gpay gpaylen 1 tx-buf w1.wr-tx-pos 4096 in
+                  let _sd = tcp-send-all srv cfd tx-buf 0 w2.wr-tx-pos 40 in
+                  let got = tcp-recv-until srv cfd rx-buf 0 16384 "hello-grpc" 100 in
+                  let _cl = darwin-close-fd cfd in
+                  let _fh2 = h2-conn-destroy cli-h2 in
+                  dma-contains-str rx-buf got "hello-grpc") in
+              -- 5. Live UDP QUIC + HTTP/3 on the exact same port!
+              let ok-h3 = (case darwin-udp-bind-reuseport 0 of
+                Err _ -> False
+                Ok (cli-ufd, _) ->
+                  let scid = quic-cid-encode-core (core-id 0) 777 0 8 in
+                  let dcid = quic-cid-encode-core (core-id 0) 888 0 8 in
+                  let t0 = darwin-clock-monotonic-ns () in
+                  let cli-q = quic-conn-new-client scid dcid 1 1280 t0 12345 in
+                  case h3-conn-new h3-role-client of
+                    None ->
+                      let _fq = quic-conn-destroy cli-q in
+                      let _cu = darwin-close-fd cli-ufd in
+                      False
+                    Some cli-h3 ->
+                      let srv-sa = wrapping-add-i64 tx-buf 12288 in
+                      let src-sa = wrapping-add-i64 tx-buf 12320 in
+                      let _ws = darwin-sockaddr-write-dma srv-sa ipv4-loopback port in
+                      let t1 = pump-h3-udp-loop srv cli-ufd cli-q cli-h3 tx-buf srv-sa src-sa t0 30 in
+                      let h3-path = wrapping-add-i64 rx-buf 8192 in
+                      let h3-plen = copy-str-dma "/plaintext" h3-path in
+                      let h3-auth = wrapping-add-i64 rx-buf 8320 in
+                      let h3-alen = copy-str-dma "localhost" h3-auth in
+                      let sid = h3-conn-send-request-quic cli-h3 cli-q method-code-get h3-path h3-plen h3-auth h3-alen 0 0 in
+                      let dg-pay = wrapping-add-i64 rx-buf 8448 in
+                      let dg-len = copy-str-dma "h3-dgram!" dg-pay in
+                      let _sdg = h3-conn-send-datagram cli-h3 cli-q sid dg-pay dg-len in
+                      let _t2 = pump-h3-udp-loop srv cli-ufd cli-q cli-h3 tx-buf srv-sa src-sa t1 25 in
+                      let dg-out = wrapping-add-i64 rx-buf 8704 in
+                      let dg-rx = h3-conn-recv-datagram cli-h3 cli-q dg-out 64 in
+                      let h3-st = h3-conn-req-status cli-h3 sid in
+                      let h3-body-ok = dma-contains-str (h3-conn-last-data-addr cli-h3) (h3-conn-last-data-len cli-h3) "Hello, World!" in
+                      let dg-ok = ne-u8 dg-rx.h3dg-ok 0 && dma-contains-str dg-out dg-rx.h3dg-payload-len "h3-dgram!" in
+                      let _fh3 = h3-conn-destroy cli-h3 in
+                      let _fq = quic-conn-destroy cli-q in
+                      let _cu = darwin-close-fd cli-ufd in
+                      eq-u16 h3-st 200 && h3-body-ok && dg-ok) in
+              let st = http-server-stats srv in
+              let _fb = engine-dma-free buf-u 32768 in
+              let _fsc = static-cache-destroy scache in
+              let _fsrv = http-server-destroy srv in
+              let _frot = router-destroy router in
+              let fc = cstr-bytes static-file in
+              let _u1 = sys-held fc (c-unlink (bytes-data fc)) in
+              let _u2 = sys-held dir-c (c-rmdir (bytes-data dir-c)) in
+              let all-ok = (ok-h1 && ok-static && ok-ws && ok-h2-grpc && ok-h3
+                && gt-u64 st.stats-h1-requests 0
+                && gt-u64 st.stats-h3-requests 0
+                && gt-u64 st.stats-ws-upgrades 0
+                && gt-u64 st.stats-grpc-calls 0
+                && gt-u64 st.stats-static-hits 0) in
+              if all-ok then
+                let _ = print-line "http-world-record: ALL PROTOCOLS OK (H1 + Static + WS + H2 + gRPC + H3 + H3-Datagram)" in
+                0
+              else
+                let _ = print-line "http-world-record: FAILED" in
+                if not ok-h1 then 21
+                else if not ok-static then 22
+                else if not ok-ws then 23
+                else if not ok-h2-grpc then 24
+                else if not ok-h3 then 25
+                else 26
+
+main: [IO, MVar] Int
+main _ = run-self-test ()

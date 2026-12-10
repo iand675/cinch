@@ -2,20 +2,21 @@
 -- Live migration preserves the exact oscillator phase across the swap so
 -- the audio waveform continues seamlessly with zero click discontinuity!
 #[hotpatch(strategy = "drain", version = 2)]
-module SynthDsp where
-  import Prim.Machine
+  import prim/machine
 
   #[hotpatch(state = 1)]
-  record OscStateV1 where
-    phase :: I64
+  data OscStateV1 = {
+    phase: I64,
 
+  }
   #[hotpatch(state = 2)]
-  record OscStateV2 where
-    phase :: I64
-    detune-phase :: I64
-    filter-z1 :: I64
+  data OscStateV2 = {
+    phase: I64,
+    detune-phase: I64,
+    filter-z1: I64,
 
-  migrate-osc :: OscStateV1 %1 -> OscStateV2
+  }
+  migrate-osc: OscStateV1 %1 -> OscStateV2
   migrate-osc s =
     let p = s.phase in
     OscStateV2 {
@@ -24,7 +25,7 @@ module SynthDsp where
       filter-z1 = wrapping-sub-i64 p 32768
     }
 
-  rollback-osc :: OscStateV2 %1 -> OscStateV1
+  rollback-osc: OscStateV2 %1 -> OscStateV1
   rollback-osc s = OscStateV1 { phase = s.phase }
 
   upgrade OscStateV1 to OscStateV2 where
@@ -35,7 +36,7 @@ module SynthDsp where
   -- Packed V2 state word: bits [0..15] = phase, bits [16..31] = detune_phase,
   -- bits [32..47] = biased filter_z1 (z1 + 32768).
   #[hotpatch(slot = "synth_tick")]
-  synth-tick :: I64 -> I64 -> I64
+  synth-tick: I64 -> I64 -> I64
   synth-tick packed freq-step =
     let p1 = bit-and-i64 packed 65535 in
     let p2 = bit-and-i64 (wrapping-shr-i64 packed 16) 65535 in
@@ -47,22 +48,22 @@ module SynthDsp where
     bit-or-i64 np1 (bit-or-i64 (wrapping-shl-i64 np2 16) (wrapping-shl-i64 (bit-and-i64 nz1-u 65535) 32))
 
   #[hotpatch(slot = "synth_sample")]
-  synth-sample :: I64 -> I64
+  synth-sample: I64 -> I64
   synth-sample packed =
     let z1-u = bit-and-i64 (wrapping-shr-i64 packed 32) 65535 in
     wrapping-sub-i64 z1-u 32768
 
   #[hotpatch(slot = "synth_migrate")]
-  migrate-raw :: I64 -> I64
+  migrate-raw: I64 -> I64
   migrate-raw phase =
     let p = bit-and-i64 phase 65535 in
     bit-or-i64 p (bit-or-i64 (wrapping-shl-i64 p 16) (wrapping-shl-i64 p 32))
 
   #[hotpatch(slot = "synth_rollback")]
-  rollback-raw :: I64 -> I64
+  rollback-raw: I64 -> I64
   rollback-raw packed = bit-and-i64 packed 65535
 
-  foreign export ccall "synth_tick" synth-tick :: I64 -> I64 -> I64
-  foreign export ccall "synth_sample" synth-sample :: I64 -> I64
-  foreign export ccall "synth_migrate" migrate-raw :: I64 -> I64
-  foreign export ccall "synth_rollback" rollback-raw :: I64 -> I64
+  foreign export ccall "synth_tick" synth-tick: I64 -> I64 -> I64
+  foreign export ccall "synth_sample" synth-sample: I64 -> I64
+  foreign export ccall "synth_migrate" migrate-raw: I64 -> I64
+  foreign export ccall "synth_rollback" rollback-raw: I64 -> I64

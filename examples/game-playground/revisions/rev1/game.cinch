@@ -1,23 +1,23 @@
 -- Revision 1: Neon Emerald Arena (state_repr = 1).
 -- Deep midnight-blue arena, emerald-teal ship, steady thruster physics.
 #[hotpatch(strategy = "drain", version = 1)]
-module Game where
-  import Prim.Machine
+  import prim/machine
 
   #[hotpatch(state = 1)]
-  record GameStateV1 where
-    x :: I64
-    y :: I64
-    heading :: I64
-    score :: I64
+  data GameStateV1 = {
+    x: I64,
+    y: I64,
+    heading: I64,
+    score: I64,
 
-  clamp-coord :: I64 -> I64
+  }
+  clamp-coord: I64 -> I64
   clamp-coord v =
     if lt-i64 v -450 then -450
     else if gt-i64 v 450 then 450
     else v
 
-  pack-v1 :: I64 -> I64 -> I64 -> I64 -> I64
+  pack-v1: I64 -> I64 -> I64 -> I64 -> I64
   pack-v1 x y h sc =
     let xb = bit-and-i64 (wrapping-add-i64 x 500) 2047 in
     let yb = bit-and-i64 (wrapping-add-i64 y 500) 2047 in
@@ -28,7 +28,7 @@ module Game where
         (bit-or-i64 (wrapping-shl-i64 hb 22) (wrapping-shl-i64 sb 31)))
 
   #[hotpatch(slot = "game_tick")]
-  game-tick :: I64 -> I64 -> I64
+  game-tick: I64 -> I64 -> I64
   game-tick packed input =
     let x = wrapping-sub-i64 (bit-and-i64 packed 2047) 500 in
     let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 packed 11) 2047) 500 in
@@ -46,22 +46,22 @@ module Game where
 
   -- Theme: Midnight Blue background (0x081428) + Emerald Ship (0x22E59B).
   #[hotpatch(slot = "game_render_theme")]
-  game-render-theme :: I64 -> I64
+  game-render-theme: I64 -> I64
   game-render-theme _ =
     bit-or-i64 (wrapping-shl-i64 529448 24) 2287003
 
   -- Visual FX: shield=0, trail=20.
   #[hotpatch(slot = "game_visual_fx")]
-  game-visual-fx :: I64 -> I64
+  game-visual-fx: I64 -> I64
   game-visual-fx _ = 20
 
   #[hotpatch(slot = "game_read_hud")]
-  game-read-hud :: I64 -> I64
+  game-read-hud: I64 -> I64
   game-read-hud packed =
     let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
     wrapping-shl-i64 sc 16
 
-  foreign export ccall "game_tick" game-tick :: I64 -> I64 -> I64
-  foreign export ccall "game_render_theme" game-render-theme :: I64 -> I64
-  foreign export ccall "game_visual_fx" game-visual-fx :: I64 -> I64
-  foreign export ccall "game_read_hud" game-read-hud :: I64 -> I64
+  foreign export ccall "game_tick" game-tick: I64 -> I64 -> I64
+  foreign export ccall "game_render_theme" game-render-theme: I64 -> I64
+  foreign export ccall "game_visual_fx" game-visual-fx: I64 -> I64
+  foreign export ccall "game_read_hud" game-read-hud: I64 -> I64

@@ -4,28 +4,29 @@
 -- authorized `rollback-game :: GameStateV2 %1 -> GameStateV1` that folds combo
 -- bonus points into `score` when rolling back live!
 #[hotpatch(strategy = "drain", version = 3)]
-module Game where
-  import Prim.Machine
+  import prim/machine
 
   #[hotpatch(state = 1)]
-  record GameStateV1 where
-    x :: I64
-    y :: I64
-    heading :: I64
-    score :: I64
+  data GameStateV1 = {
+    x: I64,
+    y: I64,
+    heading: I64,
+    score: I64,
 
+  }
   #[hotpatch(state = 2)]
-  record GameStateV2 where
-    x :: I64
-    y :: I64
-    heading :: I64
-    score :: I64
-    shield :: I64
-    combo :: I64
-    dash-cd :: I64
+  data GameStateV2 = {
+    x: I64,
+    y: I64,
+    heading: I64,
+    score: I64,
+    shield: I64,
+    combo: I64,
+    dash-cd: I64,
 
+  }
   -- Compile-time checked linear migration (`%1`).
-  migrate-game :: GameStateV1 %1 -> GameStateV2
+  migrate-game: GameStateV1 %1 -> GameStateV2
   migrate-game old = GameStateV2 {
     x = old.x,
     y = old.y,
@@ -37,7 +38,7 @@ module Game where
   }
 
   -- Compile-time checked authorized reverse transition (`%1`).
-  rollback-game :: GameStateV2 %1 -> GameStateV1
+  rollback-game: GameStateV2 %1 -> GameStateV1
   rollback-game cur = GameStateV1 {
     x = cur.x,
     y = cur.y,
@@ -50,13 +51,13 @@ module Game where
     rollback = rollback-game
     strategy = "drain"
 
-  clamp-coord :: I64 -> I64
+  clamp-coord: I64 -> I64
   clamp-coord v =
     if lt-i64 v -450 then -450
     else if gt-i64 v 450 then 450
     else v
 
-  pack-v2 :: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
+  pack-v2: I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64 -> I64
   pack-v2 x y h sc sh cb dc =
     let xb = bit-and-i64 (wrapping-add-i64 x 500) 2047 in
     let yb = bit-and-i64 (wrapping-add-i64 y 500) 2047 in
@@ -73,7 +74,7 @@ module Game where
               (bit-or-i64 (wrapping-shl-i64 cbb 51) (wrapping-shl-i64 dcb 55))))))
 
   #[hotpatch(slot = "game_tick")]
-  game-tick :: I64 -> I64 -> I64
+  game-tick: I64 -> I64 -> I64
   game-tick packed input =
     let x = wrapping-sub-i64 (bit-and-i64 packed 2047) 500 in
     let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 packed 11) 2047) 500 in
@@ -98,19 +99,19 @@ module Game where
 
   -- Theme: Solar Ember background (0x2D1206) + Radiant Gold Ship (0xFFD12A).
   #[hotpatch(slot = "game_render_theme")]
-  game-render-theme :: I64 -> I64
+  game-render-theme: I64 -> I64
   game-render-theme _ =
     bit-or-i64 (wrapping-shl-i64 2953734 24) 16765226
 
   -- Visual FX: hexagonal energy shield ring (level from live state!) + overdrive trail=95.
   #[hotpatch(slot = "game_visual_fx")]
-  game-visual-fx :: I64 -> I64
+  game-visual-fx: I64 -> I64
   game-visual-fx packed =
     let sh = bit-and-i64 (wrapping-shr-i64 packed 47) 15 in
     wrapping-add-i64 (wrapping-mul-i64 sh 1000) 95
 
   #[hotpatch(slot = "game_read_hud")]
-  game-read-hud :: I64 -> I64
+  game-read-hud: I64 -> I64
   game-read-hud packed =
     let sc = bit-and-i64 (wrapping-shr-i64 packed 31) 65535 in
     let sh = bit-and-i64 (wrapping-shr-i64 packed 47) 15 in
@@ -119,7 +120,7 @@ module Game where
 
   -- Native runtime callbacks invoked atomically during `evo-activate` / `evo-rollback`.
   #[hotpatch(slot = "game_migrate")]
-  game-migrate-raw :: I64 -> I64
+  game-migrate-raw: I64 -> I64
   game-migrate-raw v1 =
     let x = wrapping-sub-i64 (bit-and-i64 v1 2047) 500 in
     let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 v1 11) 2047) 500 in
@@ -128,7 +129,7 @@ module Game where
     pack-v2 x y h sc 10 3 0
 
   #[hotpatch(slot = "game_rollback")]
-  game-rollback-raw :: I64 -> I64
+  game-rollback-raw: I64 -> I64
   game-rollback-raw v2 =
     let x = wrapping-sub-i64 (bit-and-i64 v2 2047) 500 in
     let y = wrapping-sub-i64 (bit-and-i64 (wrapping-shr-i64 v2 11) 2047) 500 in
@@ -144,9 +145,9 @@ module Game where
       (bit-or-i64 (wrapping-shl-i64 yb 11)
         (bit-or-i64 (wrapping-shl-i64 hb 22) (wrapping-shl-i64 sb 31)))
 
-  foreign export ccall "game_tick" game-tick :: I64 -> I64 -> I64
-  foreign export ccall "game_render_theme" game-render-theme :: I64 -> I64
-  foreign export ccall "game_visual_fx" game-visual-fx :: I64 -> I64
-  foreign export ccall "game_read_hud" game-read-hud :: I64 -> I64
-  foreign export ccall "game_migrate" game-migrate-raw :: I64 -> I64
-  foreign export ccall "game_rollback" game-rollback-raw :: I64 -> I64
+  foreign export ccall "game_tick" game-tick: I64 -> I64 -> I64
+  foreign export ccall "game_render_theme" game-render-theme: I64 -> I64
+  foreign export ccall "game_visual_fx" game-visual-fx: I64 -> I64
+  foreign export ccall "game_read_hud" game-read-hud: I64 -> I64
+  foreign export ccall "game_migrate" game-migrate-raw: I64 -> I64
+  foreign export ccall "game_rollback" game-rollback-raw: I64 -> I64

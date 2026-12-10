@@ -1,8 +1,7 @@
 -- Example for the bootstrap compiler: recursion, class-method operators.
 -- `cinch run examples/compiler/fib.cinch` exits 0 when fib 10 == 55.
-module Main where
-  fib :: Int -> Int
-  fib n = if n == 0 then 0 else if n == 1 then 1 else fib (n - 1) + fib (n - 2)
+fib: Int -> Int
+fib n = if n == 0 then 0 else if n == 1 then 1 else fib (n - 1) + fib (n - 2)
 
-  main :: Int
-  main = if fib 10 == 55 then 0 else 1
+main: Int
+main = if fib 10 == 55 then 0 else 1
