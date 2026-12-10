@@ -161,24 +161,24 @@ fn packed_scalars_roundtrip_through_generic_operations() {
 #[test]
 fn array_intrinsic_signatures_and_primitive_kinds_cannot_be_forged() {
     for declaration in [
-        "foreign import ccall \"cinch.runtime.arrayGet\" bad :: forall a. Array a -> Nat -> a",
-        "foreign import ccall \"cinch.runtime.arrayFromList\" bad :: forall a b. List a -> Array b",
-        "foreign import ccall \"cinch.runtime.arrayFromList\" bad :: List Int -> Array Int",
-        "foreign import ccall \"cinch.runtime.tensorReshape\" bad :: forall a. Array Int -> Array a -> Option (Tensor a)",
-        "foreign import ccall \"cinch.runtime.columnarZip\" bad :: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))",
-        "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad :: List U16 -> Array U8",
-        "bad: NDArray Int\n  bad = 0",
-        "foreign import ccall \"cinch.runtime.ndarrayGet\" bad :: forall a. Tensor a -> Array Nat -> Option a",
-        "bad: Array\n  bad = 0",
-        "bad: Array 3\n  bad = 0",
-        "data Array a\n    | Forged: a -> Array a",
-        "opaque type Tensor a :: Type",
-        "data Columnar a = {\n    value: a,\n}",
+        "foreign import ccall \"cinch.runtime.arrayGet\" bad: forall a. Array a -> Nat -> a",
+        "foreign import ccall \"cinch.runtime.arrayFromList\" bad: forall a b. List a -> Array b",
+        "foreign import ccall \"cinch.runtime.arrayFromList\" bad: List Int -> Array Int",
+        "foreign import ccall \"cinch.runtime.tensorReshape\" bad: forall a. Array Int -> Array a -> Option (Tensor a)",
+        "foreign import ccall \"cinch.runtime.columnarZip\" bad: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))",
+        "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad: List U16 -> Array U8",
+        "bad: NDArray Int\nbad = 0",
+        "foreign import ccall \"cinch.runtime.ndarrayGet\" bad: forall a. Tensor a -> Array Nat -> Option a",
+        "bad: Array\nbad = 0",
+        "bad: Array 3\nbad = 0",
+        "data Array a\n  | Forged: a -> Array a",
+        "opaque type Tensor a: Type",
+        "data Columnar a = {\n  value: a\n}",
     ] {
         let source = format!("{declaration}\nmain: Int\nmain = 0\n");
         let dir = common::project("arrays_reject", &[("Main.cinch", &source)]);
         let error = common::check(&dir, "Main.cinch").expect_err(declaration);
-        assert!(error.contains("intrinsic") || error.contains("kind") || error.contains("applied") || error.contains("builtin") || error.contains("not a type") || error.contains("unknown type"), "{declaration}: {error}");
+        assert!(error.contains("intrinsic") || error.contains("kind") || error.contains("applied") || error.contains("builtin") || error.contains("not a type") || error.contains("unknown type") || error.contains("cannot have type"), "{declaration}: {error}");
         common::cleanup(&dir);
     }
 }
@@ -221,7 +221,7 @@ fn invalid_shapes_empty_dimensions_and_column_lengths_are_typed_failures() {
 
 #[test]
 fn native_staging_refuses_arrays_by_name_until_the_evaluator_supports_them() {
-    let source = "import data/array\nstage size: Nat\nstage size = array-length (array-replicate 2 (1: Int))\ngenerate do\n  emit (quoteDecls where\n    result: Nat\n    result = $(quoteNat size))\nmain: Int\nmain = if result == 2 then 0 else 1\n";
+    let source = "import data/array\nstage size: Nat\nstage size = array-length (array-replicate 2 (1: Int))\ngenerate do\n  emit (quoteDecls\n    result: Nat\n    result = $(quoteNat size))\nmain: Int\nmain = if result == 2 then 0 else 1\n";
     let mut files = SOURCES.to_vec();
     files.push(("Main.cinch", source));
     let dir = common::project("arrays_stage_refusal", &files);
@@ -378,18 +378,18 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
         println!("Cinch array {name}: exit {expected}; {}", String::from_utf8_lossy(&output.stderr).trim());
     }
     for (name, declaration) in [
-        ("erased-option", "foreign import ccall \"cinch.runtime.arrayGet\" bad :: forall a. Array a -> Nat -> a"),
-        ("changed-element", "foreign import ccall \"cinch.runtime.arrayFromList\" bad :: forall a b. List a -> Array b"),
-        ("monomorphic-forgery", "foreign import ccall \"cinch.runtime.arrayFromList\" bad :: List Int -> Array Int"),
-        ("wrong-shape", "foreign import ccall \"cinch.runtime.tensorReshape\" bad :: forall a. Array Int -> Array a -> Option (Tensor a)"),
-        ("reversed-row", "foreign import ccall \"cinch.runtime.columnarZip\" bad :: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))"),
-        ("wrong-packed", "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad :: List U16 -> Array U8"),
-        ("unsaturated-kind", "bad: Array\n  bad = 0"),
-        ("wrong-kind", "bad: Array 3\n  bad = 0"),
-        ("usize-overflow", "bad: Usize\n  bad = 18446744073709551616"),
-        ("isize-overflow", "bad: Isize\n  bad = 9223372036854775808"),
-        ("forge-data", "data Array a\n    | Forged: a -> Array a"),
-        ("forge-opaque", "opaque type Tensor a :: Type"),
+        ("erased-option", "foreign import ccall \"cinch.runtime.arrayGet\" bad: forall a. Array a -> Nat -> a"),
+        ("changed-element", "foreign import ccall \"cinch.runtime.arrayFromList\" bad: forall a b. List a -> Array b"),
+        ("monomorphic-forgery", "foreign import ccall \"cinch.runtime.arrayFromList\" bad: List Int -> Array Int"),
+        ("wrong-shape", "foreign import ccall \"cinch.runtime.tensorReshape\" bad: forall a. Array Int -> Array a -> Option (Tensor a)"),
+        ("reversed-row", "foreign import ccall \"cinch.runtime.columnarZip\" bad: forall a b. Columnar a -> Columnar b -> Option (Columnar (b, a))"),
+        ("wrong-packed", "foreign import ccall \"cinch.runtime.arrayFromListU8\" bad: List U16 -> Array U8"),
+        ("unsaturated-kind", "bad: Array\nbad = 0"),
+        ("wrong-kind", "bad: Array 3\nbad = 0"),
+        ("usize-overflow", "bad: Usize\nbad = 18446744073709551616"),
+        ("isize-overflow", "bad: Isize\nbad = 9223372036854775808"),
+        ("forge-data", "data Array a\n  | Forged: a -> Array a"),
+        ("forge-opaque", "opaque type Tensor a: Type"),
     ] {
         std::fs::remove_file(dir.join("batch.count")).unwrap_or(());
         std::fs::write(dir.join("input.source"), format!("import data/core\n{declaration}\nmain: Int\nmain = 0\n")).unwrap();
