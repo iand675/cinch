@@ -351,3 +351,105 @@ fn meta_explain_renders_a_2000_level_proof_tree_on_a_small_stack() {
     drop(checked);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --------------------------------------------------------------- meta diff
+
+/// A git repository holding one fixture project, committed at `base` and
+/// then again at `head` with `head_source`.
+///
+/// The test builds the repository itself rather than reaching into this
+/// checkout's history: the diff is over one file's converged tables, so the
+/// repository only has to contain that file and its manifest.
+fn git_project(base_source: &str, head_source: &str) -> PathBuf {
+    static CTR: AtomicU64 = AtomicU64::new(0);
+    let n = CTR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cinch_meta_diff_{}_{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create repo dir");
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .current_dir(&dir)
+            .args(args)
+            .output()
+            .expect("run git");
+        assert!(
+            out.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    git(&["init", "-q", "."]);
+    std::fs::write(
+        dir.join(".cinchpkg"),
+        r#"{
+  "schema": 2,
+  "name": "acme/meta-diff-fixture",
+  "version": "0.1.0",
+  "modules": [ { "path": "routes.cinch", "name": "Main", "exposed": true } ]
+}"#,
+    )
+    .unwrap();
+    let commit = |source: &str, message: &str| {
+        std::fs::write(dir.join("routes.cinch"), source).expect("write fixture");
+        git(&["add", "-A"]);
+        git(&[
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "user.name=test",
+            "commit",
+            "-qm",
+            message,
+        ]);
+    };
+    commit(base_source, "base");
+    commit(head_source, "head");
+    dir
+}
+
+const DIFF_BASE: &str = "\
+#[key(name)]
+meta table Route = { name: String, handler: Symbol }
+fact Route { name = \"/a\", handler = 'alpha }
+main: Int
+main = 0
+";
+
+const DIFF_HEAD: &str = "\
+#[key(name)]
+meta table Route = { name: String, handler: Symbol }
+fact Route { name = \"/a\", handler = 'alpha }
+fact Route { name = \"/b\", handler = 'beta }
+main: Int
+main = 0
+";
+
+#[test]
+fn meta_diff_between_two_git_revisions_reports_added_rows() {
+    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let text = ok(&dir, &["diff", "HEAD~1..HEAD", "routes.cinch"]);
+    // The new route appears, and nothing else: the base row is unchanged,
+    // and the line shifts the second fact caused are not semantic changes.
+    assert_eq!(text.trim(), "+ user/Main/Route: \"/b\", 'beta", "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_diff_between_identical_revisions_reports_no_differences() {
+    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let text = ok(&dir, &["diff", "HEAD..HEAD", "routes.cinch"]);
+    assert_eq!(text.trim(), "no table differences", "{text}");
+    // The three-word spelling names the same range.
+    let spaced = ok(&dir, &["diff", "HEAD~1", "HEAD", "routes.cinch"]);
+    assert_eq!(spaced.trim(), "+ user/Main/Route: \"/b\", 'beta", "{spaced}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_diff_rejects_a_malformed_range() {
+    let dir = git_project(DIFF_BASE, DIFF_HEAD);
+    let (code, _, stderr) = meta(&dir, &["diff", "HEAD", "routes.cinch"]);
+    assert_eq!(code, 1);
+    assert!(stderr.contains("is not a revision range"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
