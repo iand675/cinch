@@ -650,3 +650,38 @@ instance Traversable_List: Traversable List
     Nil -> pure Nil
     Cons y ys -> lift-a2 (\b bs -> Cons b bs) (f y) (traverse f ys)
   sequence xs = traverse (\x -> x) xs
+
+same-list-elems: forall a. (ea: Eq a) => List a -> List a -> Bool
+same-list-elems xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons _ _ -> False
+  Cons a ra -> case ys of
+    Nil -> False
+    Cons b rb -> if a == b then same-list-elems ra rb else False
+
+lt-list-elems: forall a. (ea: Eq a, oa: Ord a) => List a -> List a -> Bool
+lt-list-elems xs ys = case xs of
+  Nil -> case ys of
+    Nil -> False
+    Cons _ _ -> True
+  Cons a ra -> case ys of
+    Nil -> False
+    Cons b rb -> if a < b then True else if a == b then lt-list-elems ra rb else False
+
+le-list-elems: forall a. (ea: Eq a, oa: Ord a) => List a -> List a -> Bool
+le-list-elems xs ys = case xs of
+  Nil -> True
+  Cons a ra -> case ys of
+    Nil -> False
+    Cons b rb -> if a < b then True else if a == b then le-list-elems ra rb else False
+
+instance Eq_List a: (ea: Eq a) => Eq (List a)
+  (==) xs ys = same-list-elems xs ys
+  (/=) xs ys = if same-list-elems xs ys then False else True
+
+instance Ord_List a: (ea: Eq a, oa: Ord a) => Ord (List a)
+  (<) xs ys = lt-list-elems xs ys
+  (<=) xs ys = le-list-elems xs ys
+  (>) xs ys = lt-list-elems ys xs
+  (>=) xs ys = le-list-elems ys xs

@@ -71,18 +71,6 @@ same-result a b = case a of
     Err q -> False
     Ok y -> x == y
 
-instance Eq_List_T a: (ea: Eq a) => Eq (List a)
-  (==) x y = same-list x y
-  (/=) x y = if same-list x y then False else True
-
-instance Eq_Option_T a: (ea: Eq a) => Eq (Option a)
-  (==) x y = same-option x y
-  (/=) x y = if same-option x y then False else True
-
-instance Eq_Result_T e a: (ee: Eq e, ea: Eq a) => Eq (Result e a)
-  (==) x y = same-result x y
-  (/=) x y = if same-result x y then False else True
-
 instance Eq_Identity_T a: (ea: Eq a) => Eq (Identity a)
   (==) x y = run-identity x == run-identity y
   (/=) x y = if run-identity x == run-identity y then False else True

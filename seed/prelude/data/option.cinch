@@ -16,6 +16,8 @@
 -- exactly one place now.
 import data/core
 import effect/sequencing (OptionSequencing)
+import relation/eq
+import relation/ord
 import algebra/semigroup
 import algebra/monoid
 import category/functor
@@ -206,6 +208,32 @@ instance Traversable_Option: Traversable Option
     None -> pure None
     Some a -> (<*>) (pure (\b -> Some b)) (f a)
   sequence o = traverse (\x -> x) o
+
+instance Eq_Option a: (ea: Eq a) => Eq (Option a)
+  (==) x y = case x of
+    None -> case y of
+      None -> True
+      Some _ -> False
+    Some a -> case y of
+      None -> False
+      Some b -> a == b
+  (/=) x y = if x == y then False else True
+
+instance Ord_Option a: (ea: Eq a, oa: Ord a) => Ord (Option a)
+  (<) x y = case x of
+    None -> case y of
+      None -> False
+      Some _ -> True
+    Some a -> case y of
+      None -> False
+      Some b -> a < b
+  (<=) x y = case x of
+    None -> True
+    Some a -> case y of
+      None -> False
+      Some b -> a <= b
+  (>) x y = y < x
+  (>=) x y = y <= x
 
 -- ---------------------------------------------------------------------
 -- Machine-checked Option combinator laws (erased at runtime).

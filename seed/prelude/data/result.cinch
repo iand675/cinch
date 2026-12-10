@@ -12,6 +12,8 @@
 -- ambiguity error.
 import data/core
 import effect/sequencing (ResultSequencing)
+import relation/eq
+import relation/ord
 import category/functor
 import category/applicative
 import category/monad
@@ -161,6 +163,34 @@ instance Monad_Result e: Monad (Result e)
   join rr = case rr of
     Err e -> Err e
     Ok r -> r
+
+instance Eq_Result e a: (ee: Eq e, ea: Eq a) => Eq (Result e a)
+  (==) x y = case x of
+    Err p -> case y of
+      Err q -> p == q
+      Ok _ -> False
+    Ok a -> case y of
+      Err _ -> False
+      Ok b -> a == b
+  (/=) x y = if x == y then False else True
+
+instance Ord_Result e a: (ee: Eq e, oe: Ord e, oa: Ord a) => Ord (Result e a)
+  (<) x y = case x of
+    Err p -> case y of
+      Err q -> p < q
+      Ok _ -> True
+    Ok a -> case y of
+      Err _ -> False
+      Ok b -> a < b
+  (<=) x y = case x of
+    Err p -> case y of
+      Err q -> p <= q
+      Ok _ -> True
+    Ok a -> case y of
+      Err _ -> False
+      Ok b -> a <= b
+  (>) x y = y < x
+  (>=) x y = y <= x
 
 -- ---------------------------------------------------------------------
 -- Machine-checked Result combinator laws (erased at runtime).
