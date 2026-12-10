@@ -1,0 +1,365 @@
+==========================================
+root: implicit module, column-1 declarations
+==========================================
+x: Int
+x = 1
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))))
+
+==========================================
+root: inner attributes before declarations
+==========================================
+#![deny-warnings]
+#![profile "jpl"]
+
+x: Int
+x = 0
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (inner_attribute
+        (inner_attr_open)
+        (attr_name)
+        (rbracket)))
+    (declaration
+      (inner_attribute
+        (inner_attr_open)
+        (attr_name)
+        (attr_args)
+        (rbracket)))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))))
+
+==========================================
+root: parameterized module header
+==========================================
+module (ord: Ord a, limit: Nat)
+
+sort-bounded: List a -> List a
+sort-bounded xs = xs
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (module_declaration
+        (kw_module)
+        (module_parameter_header
+          (lparen)
+          (module_parameter
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier)))
+          (comma)
+          (module_parameter
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor)))
+          (rparen))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))))
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier)))))))
+
+==========================================
+root: SPJ explicit block
+==========================================
+{ x: Int
+; x = 1
+}
+
+---
+
+(source_file
+  (declaration_block
+    (lbrace)
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))))
+    (semicolon)
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))
+    (rbrace)))
+
+==========================================
+nested module: indented body
+==========================================
+module word
+  read-u32: Bytes -> Nat -> U32
+  read-u32 b i = i
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (module_declaration
+        (kw_module)
+        (nested_module
+          (module_path
+            (module_segment
+              (identifier)))
+          (declaration_block
+            (declaration
+              (value_signature
+                (identifier)
+                (colon)
+                (constructor_path
+                  (constructor))
+                (arrow_head
+                  (arrow))
+                (constructor_path
+                  (constructor))
+                (arrow_head
+                  (arrow))
+                (constructor_path
+                  (constructor))))
+            (declaration
+              (equation
+                (identifier)
+                (identifier)
+                (identifier)
+                (equals)
+                (application
+                  (variable
+                    (identifier)))))))))))
+
+==========================================
+nested module: explicit brace body
+==========================================
+module ascii
+  { is-digit: U8 -> Bool
+  ; is-digit b = b >= 48
+  }
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (module_declaration
+        (kw_module)
+        (nested_module
+          (module_path
+            (module_segment
+              (identifier)))
+          (declaration_block
+            (lbrace)
+            (declaration
+              (value_signature
+                (identifier)
+                (colon)
+                (constructor_path
+                  (constructor))
+                (arrow_head
+                  (arrow))
+                (constructor_path
+                  (constructor))))
+            (semicolon)
+            (declaration
+              (equation
+                (identifier)
+                (identifier)
+                (equals)
+                (application
+                  (variable
+                    (identifier)))
+                (op_ge)
+                (application
+                  (int_literal))))
+            (rbrace)))))))
+
+==========================================
+nested module: parameterized
+==========================================
+module ordered (ord: Ord a)
+  least: List a -> Option a
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (module_declaration
+        (kw_module)
+        (nested_module
+          (module_path
+            (module_segment
+              (identifier)))
+          (module_parameter_header
+            (lparen)
+            (module_parameter
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor))
+              (type_variable
+                (identifier)))
+            (rparen))
+          (declaration_block
+            (declaration
+              (value_signature
+                (identifier)
+                (colon)
+                (constructor_path
+                  (constructor))
+                (type_variable
+                  (identifier))
+                (arrow_head
+                  (arrow))
+                (constructor_path
+                  (constructor))
+                (type_variable
+                  (identifier))))))))))
+
+==========================================
+imports: lowercase slash paths with member selection
+==========================================
+import data/list as list
+import data/path (Path, join)
+import algebra/semigroup hiding (append)
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (import_declaration
+        (kw_import)
+        (module_path
+          (module_segment
+            (identifier))
+          (qual_slash)
+          (module_segment
+            (identifier)))
+        (kw_as)
+        (identifier)))
+    (declaration
+      (import_declaration
+        (kw_import)
+        (module_path
+          (module_segment
+            (identifier))
+          (qual_slash)
+          (module_segment
+            (identifier)))
+        (import_clause
+          (lparen)
+          (import_item
+            (constructor))
+          (comma)
+          (import_item
+            (identifier))
+          (rparen))))
+    (declaration
+      (import_declaration
+        (kw_import)
+        (module_path
+          (module_segment
+            (identifier))
+          (qual_slash)
+          (module_segment
+            (identifier)))
+        (hiding_clause
+          (kw_hiding)
+          (lparen)
+          (identifier)
+          (rparen))))))
+
+==========================================
+export: names, operators and nested modules
+==========================================
+export List, (:), map
+export module word
+export word/read-u32
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (export_declaration
+        (kw_export)
+        (export_item
+          (constructor))
+        (comma)
+        (export_item
+          (lparen)
+          (op_cons)
+          (rparen))
+        (comma)
+        (export_item
+          (identifier))))
+    (declaration
+      (export_declaration
+        (kw_export)
+        (export_item
+          (kw_module)
+          (module_path
+            (module_segment
+              (identifier))))))
+    (declaration
+      (export_declaration
+        (kw_export)
+        (export_item
+          (identifier)
+          (qual_slash)
+          (identifier))))))

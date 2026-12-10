@@ -334,6 +334,22 @@ module.exports = grammar({
     [$.constraint_item],
     [$.method_signature, $.equation],
     [$.machine_clause, $._atom],
+    [$.inline_handler, $._atom],
+    [$.instance_name, $.type_variable],
+    [$.instance_name, $.constructor_path],
+    [$.instance_name, $._type],
+    [$.instance_name, $.constraint_item],
+    [$.parenthesized_type, $.tuple_type],
+    [$.export_item],
+    [$.qualified_variable, $.export_item],
+    [$.qualified_variable, $.module_path],
+    [$.module_segment, $.qualified_variable],
+    [$.type_family_equation_block, $.refinement_type],
+    [$.meta_lattice, $.meta_attr, $.method_signature],
+    [$.typed_binder, $.meta_lattice],
+
+    [$.instance_name, $._type_application],
+    [$.instance_declaration, $._type_application],
   ],
 
   rules: {
@@ -374,6 +390,7 @@ module.exports = grammar({
         $.equation,
         $.inner_attribute,
       ),
+
 
     // ----------------------------------------------------------- modules
 
@@ -442,6 +459,13 @@ module.exports = grammar({
     export_item: ($) =>
       choice(
         seq($.kw_module, $.module_path),
+        // `export word/read-u32` re-exports a nested module's member.
+        prec.dynamic(2, seq(
+          $.identifier,
+          repeat(seq($.qual_slash, $.identifier)),
+          $.qual_slash,
+          $._name,
+        )),
         seq($._name, repeat1(seq($.proj_dot, $._name))),
         $._name,
       ),
@@ -492,13 +516,15 @@ module.exports = grammar({
         optional($.kw_named),
         $.kw_instance,
         choice(
-          prec.right(
+          prec.dynamic(
             2,
-            seq(
-              $.instance_name,
-              repeat(choice($.identifier, $.constructor)),
-              $.colon,
-              $._type,
+            prec.right(
+              seq(
+                $.instance_name,
+                repeat(choice($.identifier, $.constructor)),
+                $.colon,
+                $._type,
+              ),
             ),
           ),
           $._type,
@@ -506,7 +532,7 @@ module.exports = grammar({
         $.instance_block,
       ),
 
-    instance_name: ($) => prec(1, choice($.identifier, $.constructor)),
+    instance_name: ($) => choice($.identifier, $.constructor),
 
     instance_block: ($) => block($, $.equation),
 
@@ -520,11 +546,9 @@ module.exports = grammar({
         $.constructor,
         repeat($._parameter),
         optional(seq($.colon, $._type)),
-        choice($.record_body, $.constructor_body, $.deriving_only_tail),
+        optional(choice($.record_body, $.constructor_body)),
+        repeat($.deriving_clause),
       ),
-
-    // A bodiless `data T` may still carry a `deriving` clause.
-    deriving_only_tail: ($) => repeat1($.deriving_clause),
 
     // `= [Ctor] { field: T, ... }`
     record_body: ($) =>
@@ -614,6 +638,8 @@ module.exports = grammar({
 
     // `type family Rank sh: Nat { Rank Z = 0; ... }` and the equation-only
     // and open forms.
+    // The return kind is a type atom (`Nat`, `Type`), so a following
+    // `{ ... }` is unambiguously the equation block.
     type_family_declaration: ($) =>
       seq(
         optional($._attribute_list),
@@ -621,16 +647,23 @@ module.exports = grammar({
         $.kw_family,
         $.constructor,
         repeat($._parameter),
-        optional(seq($.colon, $._type)),
-        optional(
-          choice(
-            seq($.equals, $._type),
-            $.type_family_equation_block,
-          ),
+        optional(seq($.colon, $._family_kind)),
+        choice(
+          seq($.equals, $._type),
+          $.type_family_equation_block,
         ),
+        repeat($.deriving_clause),
       ),
 
-    type_family_equation_block: ($) => block($, $.type_family_equation),
+    // A family's return kind: a bare kind name (`Nat`, `Type`) or a
+    // parenthesized type. It never swallows a following `{ ... }` block.
+    _family_kind: ($) =>
+      choice($.constructor_path, $.type_variable, $.parenthesized_type),
+
+    // The equation block's items are `Ctor args = rhs` equations.
+
+    type_family_equation_block: ($) =>
+      prec.dynamic(5, block($, $.type_family_equation)),
 
     type_family_equation: ($) =>
       seq(
@@ -811,6 +844,7 @@ module.exports = grammar({
         $._type,
       ),
 
+    // `f pats = body` and `f pats | guard = body`.
     equation: ($) =>
       seq(
         optional($._attribute_list),
@@ -853,7 +887,7 @@ module.exports = grammar({
           $.meta_rule,
           $.meta_lint,
           $.meta_test,
-          $.method_signature,
+          prec.dynamic(2, $.method_signature),
           $.meta_fn_equation,
         ),
       ),
@@ -865,18 +899,26 @@ module.exports = grammar({
       seq(
         $.kw_lattice,
         $.constructor,
-        $.lparen,
-        sepBy($.comma, $.typed_binder),
-        $.rparen,
+        optional($.meta_parameter_list),
         $.colon,
         $._type,
       ),
+
+    meta_parameter_list: ($) =>
+      seq($.lparen, sepBy($.comma, $.meta_parameter), $.rparen),
+
+    meta_parameter: ($) => seq($.identifier, $.colon, $._type),
+
+    // The qualified-value path in term position: `list/map`, `f/x`.
+    _qualified_path_value: ($) =>
+      seq($.module_path, $.qual_slash, choice($.identifier, $.operator_value)),
+
 
     meta_attr: ($) =>
       seq(
         $.kw_attr,
         $._value_name,
-        optional(seq($.lparen, sepBy($.comma, $.typed_binder), $.rparen)),
+        optional($.meta_parameter_list),
         optional(seq($.colon, $._type)),
         optional(
           seq(
@@ -890,13 +932,14 @@ module.exports = grammar({
       seq(
         $.kw_rule,
         $._value_name,
+        repeat($._atomic_pattern),
         optional(seq($.colon, $._type)),
         $.equals,
         $._term,
       ),
 
     meta_lint: ($) =>
-      seq($.kw_lint, $._value_name, $.equals, $._term),
+      seq($.kw_lint, $._value_name, repeat($._atomic_pattern), $.equals, $._term),
 
     meta_test: ($) =>
       seq($.kw_test, $.string_literal, $.equals, $._term),
@@ -985,7 +1028,8 @@ module.exports = grammar({
         $.rbracket,
       ),
 
-    // `#![name]` annotates the file's (implicit root) module.
+    // `#![name]` annotates the file's (implicit root) module. A file's
+    // inner attributes come first, each on its own line.
     inner_attribute: ($) =>
       seq(
         $.inner_attr_open,
@@ -1167,11 +1211,17 @@ module.exports = grammar({
         $.macro_invocation,
       ),
 
-    // `list/map` qualifies with `/`; `.` is exclusively projection.
+    // `list/map` qualifies with `/`; `.` is exclusively projection. A
+    // qualified name is a module path, a slash, then the name.
     variable: ($) => choice($.identifier, $.qualified_variable),
 
     qualified_variable: ($) =>
-      seq($.module_path, $.qual_slash, choice($.identifier, $.operator_value)),
+      prec.right(
+        seq(
+          $.identifier,
+          repeat1(seq($.qual_slash, choice($.identifier, $.operator_value))),
+        ),
+      ),
 
     constructor_path: ($) =>
       choice(
@@ -1184,11 +1234,15 @@ module.exports = grammar({
       seq(
         $.constructor_path,
         $.lbrace,
-        optional($.record_spread),
         optional(
-          seq(
-            sepBy($.comma, $.record_field_init),
-            optional($.comma),
+          choice(
+            // `{ ..p }`, `{ ..p, x = 1 }`
+            seq(
+              $.record_spread,
+              optional(seq($.comma, sepBy($.comma, $.record_field_init), optional($.comma))),
+            ),
+            // `{ x = 1, y }`
+            seq(sepBy($.comma, $.record_field_init), optional($.comma)),
           ),
         ),
         $.rbrace,
@@ -1212,7 +1266,17 @@ module.exports = grammar({
     record_update_field: ($) =>
       seq($.update_path, $.equals, $._term),
 
-    update_path: ($) => seq($.identifier, repeat1($.proj_dot), repeat1($.optic_segment)),
+    // A deep field path: `a.b.c` (projections) and optic segments.
+    update_path: ($) =>
+      seq(
+        $.identifier,
+        repeat1(
+          seq(
+            $.proj_dot,
+            choice($.identifier, $.constructor, seq($.lbracket, optional($._term), $.rbracket)),
+          ),
+        ),
+      ),
 
     unit: ($) => seq($.lparen, $.rparen),
 
@@ -1350,10 +1414,17 @@ module.exports = grammar({
         choice(prec.dynamic(1, $.inline_handler), $._term),
       ),
 
-    // `handle e with Eff` + clauses (an inline handler names only its
-    // effect; a parameterized handler is a `handler Eff arg` value).
+    // `handle e with Eff [arg]` + clauses. The optional argument is the
+    // effect's region or type parameter (`Throw e`, `State s`).
     inline_handler: ($) =>
-      prec.right(1, seq($.constructor_path, $.handler_block)),
+      prec.right(
+        1,
+        seq(
+          $.constructor_path,
+          optional(choice($.identifier, $.constructor)),
+          $.handler_block,
+        ),
+      ),
 
     // `with (x = e) in body`, `with (Read val) in body`, `with (T via I) in`.
     // `with (x = e) in body` binds a capability; `with (T via I) in body`
@@ -1502,9 +1573,16 @@ module.exports = grammar({
           $.arrow_head,
           $._type,
         ),
+
         seq(
           $._type_infix,
-          optional(seq(optional($._multiplicity), $.arrow_head, $._type)),
+          optional(
+            seq(
+              optional($._multiplicity),
+              $.arrow_head,
+              $._type,
+            ),
+          ),
         ),
         seq(
           choice($.constraint_list, $.constraint_item),
@@ -1597,6 +1675,7 @@ module.exports = grammar({
         $.unit,
         $.tuple_type,
         $.parenthesized_type,
+        $.wildcard,
         $.refinement_type,
         $.effect_row,
         $.type_name_literal,
@@ -1629,7 +1708,8 @@ module.exports = grammar({
 
     tuple_former: ($) => seq($.lparen, repeat1($.comma), $.rparen),
 
-    // `{ x: T | P }`
+    // `{ x: T | P }`, optionally followed by `-> R` when it is a
+    // signature's domain or codomain.
     refinement_type: ($) =>
       seq(
         $.lbrace,
@@ -1649,7 +1729,7 @@ module.exports = grammar({
       seq(
         $.lbracket,
         sepBy($.comma, $._type),
-        optional($.effect_row_tail),
+        optional(seq($.comma, $.effect_row_tail)),
         $.rbracket,
       ),
 

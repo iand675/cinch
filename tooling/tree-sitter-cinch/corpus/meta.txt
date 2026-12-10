@@ -1,0 +1,257 @@
+==========================================
+meta: table, lattice, attr, rule, lint, test and fn
+==========================================
+meta table Function = {
+  name: String,
+  arity: Nat,
+}
+meta lattice Severity (n: Nat): Nat
+meta attr route (p: String) on ValueDecl
+meta rule derive-eq f: Type = f
+meta lint unused x = x
+meta test "derives eq" = 1
+meta fn helper x = x
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_table
+          (kw_table)
+          (constructor)
+          (equals)
+          (field_block
+            (lbrace)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (comma)
+            (field_declaration
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (comma)
+            (rbrace)))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_lattice
+          (kw_lattice)
+          (constructor)
+          (meta_parameter_list
+            (lparen)
+            (meta_parameter
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (rparen))
+          (colon)
+          (constructor_path
+            (constructor)))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_attr
+          (kw_attr)
+          (identifier)
+          (meta_parameter_list
+            (lparen)
+            (meta_parameter
+              (identifier)
+              (colon)
+              (constructor_path
+                (constructor)))
+            (rparen))
+          (kw_on)
+          (constructor))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_rule
+          (kw_rule)
+          (identifier)
+          (identifier)
+          (colon)
+          (constructor_path
+            (constructor))
+          (equals)
+          (application
+            (variable
+              (identifier))))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_lint
+          (kw_lint)
+          (identifier)
+          (identifier)
+          (equals)
+          (application
+            (variable
+              (identifier))))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_test
+          (kw_test)
+          (string_literal)
+          (equals)
+          (application
+            (int_literal)))))
+    (declaration
+      (meta_declaration
+        (kw_meta)
+        (meta_fn_equation
+          (identifier)
+          (identifier)
+          (identifier)
+          (equals)
+          (application
+            (variable
+              (identifier))))))))
+
+==========================================
+meta: scoped rule and fact
+==========================================
+scoped meta rule local-only f = f
+fact meta/functions { name = "f", arity = 1 }
+scoped fact local/notes key = "v"
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (meta_declaration
+        (kw_scoped)
+        (kw_meta)
+        (meta_rule
+          (kw_rule)
+          (identifier)
+          (identifier)
+          (equals)
+          (application
+            (variable
+              (identifier))))))
+    (declaration
+      (fact_declaration
+        (kw_fact)
+        (table_ref
+          (module_path
+            (module_segment
+              (identifier))
+            (qual_slash)
+            (module_segment
+              (identifier))))
+        (lbrace)
+        (identifier)
+        (equals)
+        (application
+          (string_literal))
+        (comma)
+        (identifier)
+        (equals)
+        (application
+          (int_literal))
+        (rbrace)))
+    (declaration
+      (fact_declaration
+        (kw_scoped)
+        (kw_fact)
+        (table_ref
+          (module_path
+            (module_segment
+              (identifier))
+            (qual_slash)
+            (module_segment
+              (identifier))))
+        (variable
+          (identifier))
+        (equals)
+        (application
+          (string_literal))))))
+
+==========================================
+meta: use meta and snapshot
+==========================================
+use meta data/rules (cfg) as r
+snapshot "schema.json" (mode = "strict") into Schema
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (use_meta_declaration
+        (kw_use)
+        (kw_meta)
+        (module_path
+          (module_segment
+            (identifier))
+          (qual_slash)
+          (module_segment
+            (identifier)))
+        (lparen)
+        (application
+          (variable
+            (identifier)))
+        (rparen)
+        (kw_as)
+        (identifier)))
+    (declaration
+      (snapshot_declaration
+        (kw_snapshot)
+        (string_literal)
+        (lparen)
+        (identifier)
+        (equals)
+        (application
+          (string_literal))
+        (rparen)
+        (kw_into)
+        (constructor_path
+          (constructor))))))
+
+==========================================
+attributes: outer, inner and argument forms
+==========================================
+#[inline]
+#[repr(C, value)]
+#[when(target/os == Linux)]
+x: Int
+x = 0
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (attr_open)
+        (attr_name)
+        (rbracket)
+        (attr_open)
+        (attr_name)
+        (attr_args)
+        (rbracket)
+        (attr_open)
+        (attr_name)
+        (attr_args)
+        (rbracket)
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))))))

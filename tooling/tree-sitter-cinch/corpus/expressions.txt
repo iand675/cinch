@@ -1,627 +1,273 @@
 ==========================================
-expressions: application binds tighter than infix
+terms: optics
 ==========================================
-module M where
-  f = g x y + h z
+names = map .name users
+cities = map .user.address.city orders
+first = preview .users.[0].contact.Some.email team
+all-names = to-list .users.[].name team
 
 ---
 
 (source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (application
-            (variable
-              (identifier))
-            (variable
-              (identifier))
-            (variable
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (optic_literal
+            (optic_dot)
+            (optic_segment
               (identifier)))
-          (op_plus)
-          (application
-            (variable
+          (variable
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (optic_literal
+            (optic_dot)
+            (optic_segment
               (identifier))
-            (variable
-              (identifier))))))))
-
-==========================================
-expressions: lambda with several patterns
-==========================================
-module M where
-  f = \x y -> x + y
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (lambda
-            (backslash)
-            (identifier)
-            (identifier)
-            (arrow)
-            (application
-              (variable
-                (identifier)))
-            (op_plus)
-            (application
-              (variable
-                (identifier)))))))))
-
-==========================================
-expressions: if, case, do, and let in one term
-==========================================
-module M where
-  f = do
-    x <- get
-    let y = x + 1
-    pure (if y == 0 then case y of
-      0 -> 1
-      _ -> 2
-     else y)
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (do_expression
-            (kw_do)
-            (do_block
-              (do_statement
-                (identifier)
-                (larrow)
-                (application
-                  (variable
-                    (identifier))))
-              (do_statement
-                (kw_let)
-                (local_block
-                  (local_declaration
-                    (pattern_binding
-                      (identifier)
-                      (equals)
-                      (application
-                        (variable
-                          (identifier)))
-                      (op_plus)
-                      (application
-                        (int_literal))))))
-              (do_statement
-                (application
-                  (variable
-                    (identifier))
-                  (parenthesized_expression
-                    (lparen)
-                    (if_expression
-                      (kw_if)
-                      (application
-                        (variable
-                          (identifier)))
-                      (op_eqeq)
-                      (application
-                        (int_literal))
-                      (kw_then)
-                      (case_expression
-                        (kw_case)
-                        (application
-                          (variable
-                            (identifier)))
-                        (kw_of)
-                        (alternative_block
-                          (alternative
-                            (int_literal)
-                            (arrow)
-                            (application
-                              (int_literal)))
-                          (alternative
-                            (wildcard)
-                            (arrow)
-                            (application
-                              (int_literal)))))
-                      (kw_else)
-                      (application
-                        (variable
-                          (identifier))))
-                    (rparen)))))))))))
-
-==========================================
-expressions: patterns with constructor, record, as, list, tuple
-==========================================
-module M where
-  f p = case p of
-    Cons x xs -> x
-    Point { x = a, y = b } -> a
-    z @ (Some _) -> z
-    [q, r] -> q
-    (s, t) -> s
-    -3 -> 0
-    _ -> 1
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (identifier)
-          (equals)
-          (case_expression
-            (kw_case)
-            (application
-              (variable
-                (identifier)))
-            (kw_of)
-            (alternative_block
-              (alternative
-                (constructor_pattern
-                  (constructor_path
-                    (constructor))
-                  (identifier)
-                  (identifier))
-                (arrow)
-                (application
-                  (variable
-                    (identifier))))
-              (alternative
-                (record_pattern
-                  (constructor_path
-                    (constructor))
-                  (lbrace)
-                  (identifier)
-                  (equals)
-                  (variable
-                    (identifier))
-                  (comma)
-                  (identifier)
-                  (equals)
-                  (variable
-                    (identifier))
-                  (rbrace))
-                (arrow)
-                (application
-                  (variable
-                    (identifier))))
-              (alternative
-                (as_pattern
-                  (identifier)
-                  (at)
-                  (parenthesized_pattern
-                    (lparen)
-                    (constructor_pattern
-                      (constructor_path
-                        (constructor))
-                      (wildcard))
-                    (rparen)))
-                (arrow)
-                (application
-                  (variable
-                    (identifier))))
-              (alternative
-                (list_pattern
-                  (lbracket)
-                  (identifier)
-                  (comma)
-                  (identifier)
-                  (rbracket))
-                (arrow)
-                (application
-                  (variable
-                    (identifier))))
-              (alternative
-                (tuple_pattern
-                  (lparen)
-                  (identifier)
-                  (comma)
-                  (identifier)
-                  (rparen))
-                (arrow)
-                (application
-                  (variable
-                    (identifier))))
-              (alternative
-                (int_literal)
-                (arrow)
-                (application
-                  (int_literal)))
-              (alternative
-                (wildcard)
-                (arrow)
-                (application
-                  (int_literal))))))))))
-
-==========================================
-expressions: record construction and projection
-==========================================
-module M where
-  f = Point { x = 1, y = 2 }.x
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (application
-            (record_construction
-              (constructor_path
-                (constructor))
-              (lbrace)
-              (assignment
-                (identifier)
-                (equals)
-                (application
-                  (int_literal)))
-              (comma)
-              (assignment
-                (identifier)
-                (equals)
-                (application
-                  (int_literal)))
-              (rbrace))
-            (projection
-              (dot)
-              (identifier))))))))
-
-==========================================
-expressions: map and list literals
-==========================================
-module M where
-  f = {k => v, k2 => v2}
-  g = [1, 2, 3]
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (application
-            (map_literal
-              (lbrace)
-              (application
-                (variable
-                  (identifier)))
-              (darrow)
-              (application
-                (variable
-                  (identifier)))
-              (comma)
-              (application
-                (variable
-                  (identifier)))
-              (darrow)
-              (application
-                (variable
-                  (identifier)))
-              (rbrace)))))
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (application
-            (list_literal
+            (proj_dot)
+            (optic_segment
+              (identifier))
+            (proj_dot)
+            (optic_segment
+              (identifier)))
+          (variable
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (optic_literal
+            (optic_dot)
+            (optic_segment
+              (identifier))
+            (proj_dot)
+            (optic_segment
               (lbracket)
               (application
                 (int_literal))
-              (comma)
-              (application
-                (int_literal))
-              (comma)
-              (application
-                (int_literal))
-              (rbracket))))))))
-
-==========================================
-expressions: a where block after an equation
-==========================================
-module M where
-  f x = y where
-    y = x + 1
-    z = y + 1
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (identifier)
-          (equals)
-          (application
-            (variable
+              (rbracket))
+            (proj_dot)
+            (optic_segment
+              (identifier))
+            (proj_dot)
+            (optic_segment
+              (constructor))
+            (proj_dot)
+            (optic_segment
               (identifier)))
-          (kw_where)
-          (local_block
-            (local_declaration
-              (pattern_binding
-                (identifier)
-                (equals)
-                (application
-                  (variable
-                    (identifier)))
-                (op_plus)
-                (application
-                  (int_literal))))
-            (local_declaration
-              (equation
-                (identifier)
-                (equals)
-                (application
-                  (variable
-                    (identifier)))
-                (op_plus)
-                (application
-                  (int_literal))))))))))
-
-==========================================
-types: arrow formers, tuples, application, effect rows
-==========================================
-module M where
-  f :: (->) Int Int
-  g :: (,) Int Int
-  h :: (Int, Bool)
-  i :: Vec n a
-  j :: a ->{IO r} b
-  k :: a ->{|e} b
-  l :: Thunk {e} a
-  m :: (x :: Nat) -> Vec n a
-
----
-
-(source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (arrow_former
-            (lparen)
-            (arrow)
-            (rparen))
-          (constructor_path
-            (constructor))
-          (constructor_path
-            (constructor))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (tuple_former
-            (lparen)
-            (comma)
-            (rparen))
-          (constructor_path
-            (constructor))
-          (constructor_path
-            (constructor))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (tuple_type
-            (lparen)
-            (constructor_path
-              (constructor))
-            (comma)
-            (constructor_path
-              (constructor))
-            (rparen))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (constructor_path
-            (constructor))
-          (type_variable
+          (variable
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
             (identifier))
-          (type_variable
-            (identifier))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (type_variable
-            (identifier))
-          (arrow_head
-            (arrow)
-            (effect_row
-              (lbrace)
-              (effect_label
-                (constructor_path
-                  (constructor))
-                (identifier))
-              (rbrace)))
-          (type_variable
-            (identifier))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (type_variable
-            (identifier))
-          (arrow_head
-            (arrow)
-            (effect_row
-              (lbrace)
-              (pipe)
-              (identifier)
-              (rbrace)))
-          (type_variable
-            (identifier))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (constructor_path
-            (constructor))
-          (effect_row
-            (lbrace)
-            (identifier)
-            (rbrace))
-          (type_variable
-            (identifier))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (typed_binder
-            (lparen)
-            (identifier)
-            (colon_colon)
-            (constructor_path
-              (constructor))
-            (rparen))
-          (arrow_head
-            (arrow))
-          (constructor_path
-            (constructor))
-          (type_variable
-            (identifier))
-          (type_variable
+          (optic_literal
+            (optic_dot)
+            (optic_segment
+              (identifier))
+            (proj_dot)
+            (optic_segment
+              (lbracket)
+              (rbracket))
+            (proj_dot)
+            (optic_segment
+              (identifier)))
+          (variable
             (identifier)))))))
 
 ==========================================
-types: computed index and infix constraints
+terms: record construction, spread, punning and update
 ==========================================
-module M where
-  f :: Vec (n + 1) a -> Nat
-  g :: using (copy :: Copy a) => Ref r a -> a
+p = Point { x = 0, y = 3 }
+p2 = Point { ..p, x = 10 }
+order2 = Order { ..order, user.address.city = "Portland" }
+punned = Point { x, y }
 
 ---
 
 (source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (constructor_path
-            (constructor))
-          (parenthesized_type
-            (lparen)
-            (type_variable
-              (identifier))
-            (op_plus)
-            (int_literal)
-            (rparen))
-          (type_variable
-            (identifier))
-          (arrow_head
-            (arrow))
-          (constructor_path
-            (constructor))))
-      (declaration
-        (value_signature
-          (identifier)
-          (colon_colon)
-          (using_type
-            (using_clause
-              (kw_using)
-              (lparen)
-              (constraint
-                (identifier)
-                (colon_colon)
-                (constructor_path
-                  (constructor))
-                (type_variable
-                  (identifier)))
-              (rparen))
-            (darrow)
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (record_construction
             (constructor_path
               (constructor))
-            (type_variable
-              (identifier))
-            (type_variable
-              (identifier))
-            (arrow_head
-              (arrow))
-            (type_variable
-              (identifier))))))))
+            (lbrace)
+            (record_field_init
+              (record_field
+                (identifier)
+                (equals)
+                (application
+                  (int_literal))))
+            (comma)
+            (record_field_init
+              (record_field
+                (identifier)
+                (equals)
+                (application
+                  (int_literal))))
+            (rbrace)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (record_construction
+            (constructor_path
+              (constructor))
+            (lbrace)
+            (record_spread
+              (dotdot)
+              (application
+                (variable
+                  (identifier))))
+            (comma)
+            (record_field_init
+              (record_field
+                (identifier)
+                (equals)
+                (application
+                  (int_literal))))
+            (rbrace)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (record_construction
+            (constructor_path
+              (constructor))
+            (lbrace)
+            (record_spread
+              (dotdot)
+              (application
+                (variable
+                  (identifier))))
+            (comma)
+            (record_field_init
+              (record_update_field
+                (update_path
+                  (identifier)
+                  (proj_dot)
+                  (identifier)
+                  (proj_dot)
+                  (identifier))
+                (equals)
+                (application
+                  (string_literal))))
+            (rbrace)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (record_construction
+            (constructor_path
+              (constructor))
+            (lbrace)
+            (record_field_init
+              (record_pun
+                (identifier)))
+            (comma)
+            (record_field_init
+              (record_pun
+                (identifier)))
+            (rbrace)))))))
 
 ==========================================
-lambdas bind looser than nothing: body is a whole term
+terms: cons versus typing
 ==========================================
-module M where
-  f = \x -> let y = x in y + 1
+xs = 1 : 2 : Nil
+ys = (0: U128) : Nil
 
 ---
 
 (source_file
-  (module_declaration
-    (kw_module)
-    (module_path
-      (constructor))
-    (kw_where)
-    (declaration_block
-      (declaration
-        (equation
-          (identifier)
-          (equals)
-          (lambda
-            (backslash)
-            (identifier)
-            (arrow)
-            (let_expression
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (int_literal))
+        (op_cons)
+        (application
+          (int_literal))
+        (op_cons)
+        (application
+          (constructor_path
+            (constructor)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (parenthesized_expression
+            (lparen)
+            (application
+              (int_literal))
+            (colon)
+            (constructor_path
+              (constructor))
+            (rparen)))
+        (op_cons)
+        (application
+          (constructor_path
+            (constructor)))))))
+
+==========================================
+terms: do block with plain and short-circuit binds
+==========================================
+drain c s acc = do
+  b <-? child-read c s 4096
+  let n = bytes-len b
+  if n == 0 then Ok acc else drain c s (acc + n)
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (identifier)
+        (identifier)
+        (equals)
+        (do_expression
+          (kw_do)
+          (do_block
+            (do_statement
+              (identifier)
+              (larrow_opt)
+              (application
+                (variable
+                  (identifier))
+                (variable
+                  (identifier))
+                (variable
+                  (identifier))
+                (int_literal)))
+            (do_statement
               (kw_let)
               (local_block
                 (local_declaration
@@ -630,11 +276,434 @@ module M where
                     (equals)
                     (application
                       (variable
-                        (identifier))))))
-              (kw_in)
+                        (identifier))
+                      (variable
+                        (identifier)))))))
+            (do_statement
+              (if_expression
+                (kw_if)
+                (application
+                  (variable
+                    (identifier)))
+                (op_eqeq)
+                (application
+                  (int_literal))
+                (kw_then)
+                (application
+                  (constructor_path
+                    (constructor))
+                  (variable
+                    (identifier)))
+                (kw_else)
+                (application
+                  (variable
+                    (identifier))
+                  (variable
+                    (identifier))
+                  (variable
+                    (identifier))
+                  (parenthesized_expression
+                    (lparen)
+                    (application
+                      (variable
+                        (identifier)))
+                    (op_plus)
+                    (application
+                      (variable
+                        (identifier)))
+                    (rparen)))))))))))
+
+==========================================
+terms: do with local provider
+==========================================
+run m = do (Result)
+  x <- step m
+  Ok x
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (do_expression
+          (kw_do)
+          (do_provider
+            (lparen)
+            (constructor_path
+              (constructor))
+            (rparen))
+          (do_block
+            (do_statement
+              (identifier)
+              (larrow)
               (application
                 (variable
-                  (identifier)))
-              (op_plus)
+                  (identifier))
+                (variable
+                  (identifier))))
+            (do_statement
               (application
-                (int_literal)))))))))
+                (constructor_path
+                  (constructor))
+                (variable
+                  (identifier))))))))))
+
+==========================================
+terms: handle with an inline effect handler
+==========================================
+catch body = handle body with Throw e
+  return x -> Ok x
+  throw err -> Err err
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (handle_expression
+          (kw_handle)
+          (application
+            (variable
+              (identifier)))
+          (kw_with)
+          (inline_handler
+            (constructor_path
+              (constructor))
+            (identifier)
+            (handler_block
+              (handler_clause
+                (kw_return)
+                (identifier)
+                (arrow)
+                (application
+                  (constructor_path
+                    (constructor))
+                  (variable
+                    (identifier))))
+              (handler_clause
+                (identifier)
+                (identifier)
+                (arrow)
+                (application
+                  (constructor_path
+                    (constructor))
+                  (variable
+                    (identifier)))))))))))
+
+==========================================
+terms: with capability supply
+==========================================
+f o i = with (add = WrappingAddI64) in o + i
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (identifier)
+        (equals)
+        (with_expression
+          (kw_with)
+          (lparen)
+          (capability_binding
+            (identifier)
+            (equals)
+            (application
+              (constructor_path
+                (constructor))))
+          (rparen)
+          (kw_in)
+          (application
+            (variable
+              (identifier)))
+          (op_plus)
+          (application
+            (variable
+              (identifier))))))))
+
+==========================================
+terms: if/case with real semicolons
+==========================================
+hmac-size a = case a of HmacSha256 -> 32; HmacSha512 -> 64
+flag n = if n == 0 then True else False
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (case_expression
+          (kw_case)
+          (application
+            (variable
+              (identifier)))
+          (kw_of)
+          (alternative_block
+            (alternative
+              (constructor_path
+                (constructor))
+              (arrow)
+              (application
+                (int_literal)))
+            (semicolon)
+            (alternative
+              (constructor_path
+                (constructor))
+              (arrow)
+              (application
+                (int_literal)))))))
+    (declaration
+      (equation
+        (identifier)
+        (identifier)
+        (equals)
+        (if_expression
+          (kw_if)
+          (application
+            (variable
+              (identifier)))
+          (op_eqeq)
+          (application
+            (int_literal))
+          (kw_then)
+          (application
+            (constructor_path
+              (constructor)))
+          (kw_else)
+          (application
+            (constructor_path
+              (constructor))))))))
+
+==========================================
+terms: lambda, let and letrec
+==========================================
+f = \x y -> x + y
+g = let a = 1
+        b = 2
+    in a + b
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (lambda
+          (backslash)
+          (identifier)
+          (identifier)
+          (arrow)
+          (application
+            (variable
+              (identifier)))
+          (op_plus)
+          (application
+            (variable
+              (identifier))))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (let_expression
+          (kw_let)
+          (local_block
+            (local_declaration
+              (pattern_binding
+                (identifier)
+                (equals)
+                (application
+                  (int_literal))))
+            (local_declaration
+              (pattern_binding
+                (identifier)
+                (equals)
+                (application
+                  (int_literal)))))
+          (kw_in)
+          (application
+            (variable
+              (identifier)))
+          (op_plus)
+          (application
+            (variable
+              (identifier))))))))
+
+==========================================
+terms: quotation, splice and macro call
+==========================================
+q = [| 1 + 2 |]
+s = $(code)
+m = build!(a b c)
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (quotation
+            (lquote)
+            (application
+              (int_literal))
+            (op_plus)
+            (application
+              (int_literal))
+            (rquote)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (splice
+            (splice_open)
+            (application
+              (variable
+                (identifier)))
+            (rparen)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (macro_invocation
+            (variable
+              (identifier))
+            (bang)
+            (token_tree)))))))
+
+==========================================
+terms: map literal, list and range
+==========================================
+m = { "a" => 1, "b" => 2 }
+xs = [1, 2, 3]
+r = [0 .. 10]
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (map_literal
+            (lbrace)
+            (application
+              (string_literal))
+            (darrow)
+            (application
+              (int_literal))
+            (comma)
+            (application
+              (string_literal))
+            (darrow)
+            (application
+              (int_literal))
+            (rbrace)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (list_literal
+            (lbracket)
+            (application
+              (int_literal))
+            (comma)
+            (application
+              (int_literal))
+            (comma)
+            (application
+              (int_literal))
+            (rbracket)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (range_literal
+            (lbracket)
+            (application
+              (int_literal))
+            (dotdot)
+            (application
+              (int_literal))
+            (rbracket)))))))
+
+==========================================
+terms: projections and qualified values
+==========================================
+x = p.x
+y = list/map f xs
+z = (semigroup/(<>)) a b
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (projection
+            (proj_dot)
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (qualified_variable
+              (identifier)
+              (qual_slash)
+              (identifier)))
+          (variable
+            (identifier))
+          (variable
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (parenthesized_expression
+            (lparen)
+            (application
+              (variable
+                (qualified_variable
+                  (identifier)
+                  (qual_slash)
+                  (operator_value
+                    (lparen)
+                    (op_ltgt)
+                    (rparen)))))
+            (rparen))
+          (variable
+            (identifier))
+          (variable
+            (identifier)))))))

@@ -249,6 +249,8 @@ typedef struct {
   bool on;
   char prev_char;
   bool saw_newline;
+  /* True when whitespace separates the cursor from `prev_char`. */
+  bool spaced;
   uint32_t line;
   uint32_t col;
   bool leading;
@@ -280,12 +282,19 @@ typedef struct {
   uint16_t header_depth;
   bool header_is_prim;
   bool header_is_type;
+  bool header_is_module;
+  bool module_header_is_root;
+  uint16_t named_col;
   uint16_t header_col;
 
   bool supply_in_pending;
   bool with_paren_pending;
+  bool do_provider_pending;
   bool root_open;
   bool in_inner_attr;
+
+  bool prev_was_type;
+  bool prev_was_export;
 
   bool prim_active;
   uint16_t prim_col;
@@ -311,6 +320,8 @@ typedef struct {
      tight. */
   char prev_char;
   bool saw_newline;
+  /* True when whitespace separates the cursor from `prev_char`. */
+  bool spaced;
 
   uint32_t prev_tok_line;
   bool prev_tok_valid;
@@ -382,7 +393,7 @@ static bool sign_minus_context(char prev, char next) {
 /* Tightness: the previous character is an expression end on the same line
    (so `x: T` types, `p.x` projects, `list/map` qualifies). */
 static bool tight_left(const Scanner *s) {
-  if (s->saw_newline) return false;
+  if (s->saw_newline || s->spaced) return false;
   return is_ident_char(s->prev_char) || is_expr_end_char(s->prev_char);
 }
 
@@ -546,6 +557,7 @@ static void mark(Scanner *s, TSLexer *lexer) {
   }
   s->marks.prev_char = s->prev_char;
   s->marks.saw_newline = s->saw_newline;
+  s->marks.spaced = s->spaced;
   s->marks.line = s->cur_line;
   s->marks.col = s->cur_col;
   s->marks.leading = s->line_leading;
@@ -579,6 +591,9 @@ static void take(Scanner *s, TSLexer *lexer, bool skip) {
       s->line_leading = false;
       s->prev_char = c;
       s->saw_newline = false;
+      s->spaced = false;
+    } else {
+      s->spaced = true;
     }
   }
 }
@@ -934,14 +949,10 @@ static bool scan_attr_args(Scanner *s, TSLexer *lexer) {
     }
     return true;
   }
-  if (peekc(s, lexer) == ' ' || peekc(s, lexer) == '\t') {
-    /* A space-separated quoted string argument (`#[trust "reason"]`). */
-    while (peekc(s, lexer) == ' ' || peekc(s, lexer) == '\t') {
-      take(s, lexer, false);
-    }
-    if (peekc(s, lexer) != '"') return false;
-    bool ok = scan_string(s, lexer);
-    return ok;
+  if (peekc(s, lexer) == '"') {
+    /* A space-separated quoted string argument (`#[trust "reason"]`,
+       `#![profile "jpl"]`). */
+    return scan_string(s, lexer);
   }
   return false;
 }
@@ -1084,8 +1095,6 @@ static int word_symbol(const bool *valid, const char *word,
     case KW_RULE:
     case KW_LINT:
     case KW_TEST:
-      /* `meta table`, `import table`, `fact` tables: only after `meta` or
-         `import`. */
       if (valid[ctx]) return ctx;
       break;
     default:
@@ -1120,7 +1129,10 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
       out->kind = KIND_ATTR_CLOSE;
       return true;
     }
-    if (c == '(' || c == '=' || c == ' ' || c == '\t') {
+    /* `#[name(args)]`, `#[name = literal]`, or a space-separated quoted
+       argument (`#![profile "jpl"]`; the whitespace before it is skipped
+       by the scan loop, so the quote is the first character seen). */
+    if (c == '(' || c == '=' || c == '"') {
       if (!scan_attr_args(s, lexer)) return false;
       out->symbol = ATTR_ARGS;
       return true;
@@ -1436,18 +1448,21 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
        previous character is the one just before the cursor, which during a
        mark-free lookahead is the replay/tracking record, not the lexer's
        position. */
+    /* Tight on the left (`x: T`, `(0: U128)`) is the typing colon; spaced
+       or after a delimiter (`x : xs`, `1 : Nil`, `(:)`) is cons. The
+       decision reads the character before the token, which the caller
+       restored. */
     bool tight = tight_left(s);
     take(s, lexer, false);
+    mark(s, lexer);
     char next = peekc(s, lexer);
     if (!is_symbol_char(next)) {
-      mark(s, lexer);
       out->symbol = tight ? COLON : OP_CONS;
       return true;
     }
     char run[MAX_WORD];
     size_t rlen = 0;
     run[rlen++] = ':';
-    mark(s, lexer);
     scan_run(s, lexer, run, &rlen);
     out->symbol = operator_symbol(run);
     if (out->symbol < 0) out->symbol = OPERATOR;
@@ -1507,6 +1522,23 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
   return false;
 }
 
+/* Is the next non-space character on the line `(`? Scans mark-free; the
+   caller's position is restored by the mark/replay machinery. */
+static bool next_is_lparen(Scanner *s, TSLexer *lexer) {
+  Scanner tmp = *s;
+  tmp.marks.on = false;
+  tmp.r_pos = 0;
+  for (unsigned i = 0; i < 32; i++) {
+    char c = peekc(&tmp, lexer);
+    if (c == ' ' || c == '\t') {
+      take(&tmp, lexer, false);
+      continue;
+    }
+    return c == '(';
+  }
+  return false;
+}
+
 /* ------------------------------------------------------------ layout */
 
 static bool frame_is_block(uint8_t kind) {
@@ -1545,17 +1577,16 @@ static bool with_starts_effect_path(Scanner *s, TSLexer *lexer) {
   tmp.marks.on = false;
   tmp.r_pos = 0;
   tmp.attr_state = 0;
-  TokenClass tc;
-  /* Skip the `with` itself is already done: the cursor is past it. */
-  for (unsigned steps = 0; steps < 64; steps++) {
-    if (!scan_token(&tmp, lexer, &tc)) return false;
-    if (tc.kind == KIND_COMMENT) continue;
-    if (tc.kind != KIND_WORD) return false;
-    /* A word followed by `/` or a constructor spelling starts a path. */
-    if (tc.word[0] >= 'A' && tc.word[0] <= 'Z') return true;
+  /* Skip whitespace, then look at the first character: an uppercase letter
+     starts an effect constructor (`Throw`, `State`), and `(` is the
+     capability supply. */
+  for (unsigned i = 0; i < 64; i++) {
     char c = peekc(&tmp, lexer);
-    if (c == '/') return true;
-    return false;
+    if (c == ' ' || c == '\t') {
+      take(&tmp, lexer, false);
+      continue;
+    }
+    return c >= 'A' && c <= 'Z';
   }
   return false;
 }
@@ -1595,7 +1626,9 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       queue_push(s, LAYOUT_CLOSE);
       s->header_pending = false;
     } else if (!same_line) {
-      if (tok_col > s->header_col) {
+      if (s->module_header_is_root) {
+        s->header_pending = false;
+      } else if (tok_col > s->header_col) {
         uint32_t enc = enclosing_block_col(s);
         if (enc != 0 && tok_col <= enc) {
           /* Must indent farther than the enclosing block; refuse to open so
@@ -1718,8 +1751,11 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
                        : (tc->kind == KIND_LBRACE ? FRAME_BRACE : FRAME_PAREN);
     /* `with ( ... ) in body`: the `in` belongs to the clause, so it must
        not close an enclosing `let` block. */
-    uint16_t flag = (s->with_paren_pending && kind == FRAME_PAREN) ? 1 : 0;
+    uint16_t flag = 0;
+    if (kind == FRAME_PAREN && s->with_paren_pending) flag = 1;
+    if (kind == FRAME_PAREN && s->do_provider_pending) flag = 2;
     s->with_paren_pending = false;
+    s->do_provider_pending = false;
     push_frame(s, kind, flag);
   }
 
@@ -1784,18 +1820,24 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
   if (s->word_before_slash || s->after_qual_slash) return;
 
   const char *w = tc->word;
-  bool at_boundary = s->root_open || s->n_frames > 0;
-  (void)at_boundary;
 
   /* Header-triggered blocks. */
   bool opens_header = false;
   bool is_type_header = false;
   bool is_prim_header = false;
+  bool is_named_instance = false;
   if (strcmp(w, "module") == 0) {
-    opens_header = true;
+    /* `export module word` names a nested module in an export list. */
+    opens_header = s->prev_was_export == 0;
+  } else if (strcmp(w, "instance") == 0 && s->prev_was_type) {
+    /* `type instance F a = b`: an equation, not an instance declaration. */
   } else if (strcmp(w, "signature") == 0 || strcmp(w, "instance") == 0 ||
              strcmp(w, "effect") == 0) {
     opens_header = true;
+    /* `named instance n: ...`: the header starts at `named`. */
+    if (strcmp(w, "instance") == 0) {
+      is_named_instance = true;
+    }
   } else if (strcmp(w, "prim") == 0) {
     opens_header = true;
     is_prim_header = true;
@@ -1818,7 +1860,13 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
     s->header_depth = (uint16_t)s->n_frames;
     s->header_is_prim = is_prim_header;
     s->header_is_type = is_type_header;
-    s->header_col = (uint16_t)tok_col;
+    s->header_is_module = strcmp(w, "module") == 0;
+    /* `module (` is the root parameter header; `module name` a nested
+       module. */
+    s->module_header_is_root =
+        s->header_is_module && next_is_lparen(s, lexer);
+    /* `named instance n: ...`: the header starts at `named`. */
+    s->header_col = (uint16_t)(is_named_instance ? s->named_col : tok_col);
   }
 
   /* `of`/`do`/`let`/`letrec`/`where`/`quote-*` open their block directly. */
@@ -1836,7 +1884,8 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
       c = peekc(s, lexer);
     }
     if (c == '(') {
-      push_frame(s, FRAME_PAREN, 2);
+      /* The provider paren: its close opens the statement block. */
+      s->do_provider_pending = true;
     } else {
       s->pending_layout = true;
       s->pending_layout_is_let = false;
@@ -1847,6 +1896,9 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
     s->pending_layout_is_let = false;
   }
 
+  s->prev_was_type = strcmp(w, "type") == 0;
+  s->prev_was_export = strcmp(w, "export") == 0;
+
   /* `handle` remembers its enclosing column for the `with` that opens an
      inline handler's clause block. */
   if (strcmp(w, "handle") == 0) {
@@ -1855,15 +1907,22 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
       s->handle_col[s->n_handles] = enclosing_block_col(s);
       s->n_handles++;
     }
+  } else if (strcmp(w, "named") == 0) {
+    s->named_col = tok_col;
   } else if (strcmp(w, "with") == 0) {
-    if (s->n_handles > 0 && s->handle_depth[s->n_handles - 1] == s->n_frames) {
+    /* `handle e with L` opens the handler's clause block; `with (x = e)
+       in body` is the capability supply and opens nothing. The lookahead
+       distinguishes them by the next token. */
+    if (s->n_handles > 0) {
       uint32_t col = s->handle_col[s->n_handles - 1];
       s->n_handles--;
       if (with_starts_effect_path(s, lexer)) {
+
         s->header_pending = true;
         s->header_depth = (uint16_t)s->n_frames;
         s->header_is_prim = false;
         s->header_is_type = false;
+        s->header_is_module = false;
         s->header_col = (uint16_t)col;
       }
     }
@@ -1881,6 +1940,7 @@ static void classify_next(Scanner *s, TSLexer *lexer, TokenClass *out,
   tmp.cur_col = s->marks.col;
   tmp.prev_char = s->marks.prev_char;
   tmp.saw_newline = s->marks.saw_newline;
+  tmp.spaced = s->marks.spaced;
   tmp.line_leading = s->marks.leading;
   for (;;) {
     /* `skip = true`: the whitespace consumed by the lookahead must not
@@ -1984,6 +2044,7 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
      cursor far ahead. */
   char pre_prev_char = s->prev_char;
   bool pre_saw_newline = s->saw_newline;
+  bool pre_spaced = s->spaced;
 
   s->marks.on = true;
   TokenClass tc;
@@ -1993,11 +2054,13 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
   }
   s->prev_char = pre_prev_char;
   s->saw_newline = pre_saw_newline;
+  s->spaced = pre_spaced;
 
   if (tc.kind == KIND_COMMENT) {
     /* Comments are trivia: no layout machine, no note. */
     s->prev_char = s->marks.prev_char;
     s->saw_newline = s->marks.saw_newline;
+    s->spaced = s->marks.spaced;
     s->cur_line = s->marks.line;
     s->cur_col = s->marks.col;
     s->line_leading = s->marks.leading;
@@ -2038,6 +2101,7 @@ bool tree_sitter_cinch_external_scanner_scan(void *payload, TSLexer *lexer,
   /* Commit position tracking up to the final mark. */
   s->prev_char = s->marks.prev_char;
   s->saw_newline = s->marks.saw_newline;
+  s->spaced = s->marks.spaced;
   s->cur_line = s->marks.line;
   s->cur_col = s->marks.col;
   s->line_leading = s->marks.leading;

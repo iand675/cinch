@@ -1,0 +1,391 @@
+==========================================
+types: effect rows and open tails
+==========================================
+map-eff: (a -> [e] b) -> List a -> [e] List b
+with-io: (a -> [IO r, ..e] b) -> a -> [IO r, ..e] b
+pure: [] Int -> Int
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (parenthesized_type
+          (lparen)
+          (type_variable
+            (identifier))
+          (arrow_head
+            (arrow)
+            (effect_row
+              (lbracket)
+              (type_variable
+                (identifier))
+              (rbracket)))
+          (type_variable
+            (identifier))
+          (rparen))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow)
+          (effect_row
+            (lbracket)
+            (type_variable
+              (identifier))
+            (rbracket)))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (parenthesized_type
+          (lparen)
+          (type_variable
+            (identifier))
+          (arrow_head
+            (arrow)
+            (effect_row
+              (lbracket)
+              (constructor_path
+                (constructor))
+              (type_variable
+                (identifier))
+              (comma)
+              (effect_row_tail
+                (dotdot)
+                (identifier))
+              (rbracket)))
+          (type_variable
+            (identifier))
+          (rparen))
+        (arrow_head
+          (arrow))
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow)
+          (effect_row
+            (lbracket)
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier))
+            (comma)
+            (effect_row_tail
+              (dotdot)
+              (identifier))
+            (rbracket)))
+        (type_variable
+          (identifier))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (effect_row
+          (lbracket)
+          (rbracket))
+        (constructor_path
+          (constructor))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))))))
+
+==========================================
+types: constraints
+==========================================
+less: Compare a => a -> a -> Bool
+hash-map-lookup: (Hash k, Eq k) => k -> HashMap k v -> Option v
+ask: (r: Read a) => a
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constraint_item
+          (constructor_path
+            (constructor))
+          (type_variable
+            (identifier)))
+        (darrow)
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constraint_list
+          (lparen)
+          (constraint_item
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier)))
+          (comma)
+          (constraint_item
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier)))
+          (rparen))
+        (darrow)
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))
+        (type_variable
+          (identifier))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))
+        (type_variable
+          (identifier))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constraint_list
+          (lparen)
+          (constraint_item
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor))
+            (type_variable
+              (identifier)))
+          (rparen))
+        (darrow)
+        (type_variable
+          (identifier))))))
+
+==========================================
+types: forall, refinement and tuple
+==========================================
+run-with: forall {r: Region} {e: Row} a b. a -> [IO r, ..e] b
+raw-div: U128 -> { d: U128 | d /= 0 } -> U128
+pair: (Int, String)
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (forall_type
+          (kw_forall)
+          (implicit_binder
+            (lbrace)
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor))
+            (rbrace))
+          (implicit_binder
+            (lbrace)
+            (identifier)
+            (colon)
+            (constructor_path
+              (constructor))
+            (rbrace))
+          (identifier)
+          (identifier)
+          (dot)
+          (type_variable
+            (identifier))
+          (arrow_head
+            (arrow)
+            (effect_row
+              (lbracket)
+              (constructor_path
+                (constructor))
+              (type_variable
+                (identifier))
+              (comma)
+              (effect_row_tail
+                (dotdot)
+                (identifier))
+              (rbracket)))
+          (type_variable
+            (identifier)))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (arrow_head
+          (arrow))
+        (refinement_type
+          (lbrace)
+          (identifier)
+          (colon)
+          (constructor_path
+            (constructor))
+          (pipe)
+          (type_variable
+            (identifier))
+          (op_slasheq)
+          (int_literal)
+          (rbrace))
+        (arrow_head
+          (arrow))
+        (constructor_path
+          (constructor))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (tuple_type
+          (lparen)
+          (constructor_path
+            (constructor))
+          (comma)
+          (constructor_path
+            (constructor))
+          (rparen))))))
+
+==========================================
+types: type-level lists and arrow former
+==========================================
+shape: List [(10, Int32), (20, Int32)]
+reader: (->) r
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (constructor_path
+          (constructor))
+        (effect_row
+          (lbracket)
+          (tuple_type
+            (lparen)
+            (int_literal)
+            (comma)
+            (constructor_path
+              (constructor))
+            (rparen))
+          (comma)
+          (tuple_type
+            (lparen)
+            (int_literal)
+            (comma)
+            (constructor_path
+              (constructor))
+            (rparen))
+          (rbracket))))
+    (declaration
+      (value_signature
+        (identifier)
+        (colon)
+        (arrow_former
+          (lparen)
+          (arrow)
+          (rparen))
+        (type_variable
+          (identifier))))))
+
+==========================================
+type application: positional, wildcard and named supply
+==========================================
+f = map @_ @Int @String g xs
+h = choose True @Int 42
+k = run-with @{ r = my-reg, a = Int } x
+
+---
+
+(source_file
+  (declaration_block
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (type_argument
+            (at)
+            (wildcard))
+          (type_argument
+            (at)
+            (constructor_path
+              (constructor)))
+          (type_argument
+            (at)
+            (constructor_path
+              (constructor)))
+          (variable
+            (identifier))
+          (variable
+            (identifier)))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (constructor_path
+            (constructor))
+          (type_argument
+            (at)
+            (constructor_path
+              (constructor)))
+          (int_literal))))
+    (declaration
+      (equation
+        (identifier)
+        (equals)
+        (application
+          (variable
+            (identifier))
+          (capability_supply
+            (at)
+            (lbrace)
+            (identifier)
+            (equals)
+            (application
+              (variable
+                (identifier)))
+            (comma)
+            (identifier)
+            (equals)
+            (application
+              (constructor_path
+                (constructor)))
+            (rbrace))
+          (variable
+            (identifier)))))))
