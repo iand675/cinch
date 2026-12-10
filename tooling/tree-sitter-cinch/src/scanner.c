@@ -1956,11 +1956,11 @@ static void classify_next(Scanner *s, TSLexer *lexer, TokenClass *out,
   tmp.spaced = s->marks.spaced;
   tmp.line_leading = s->marks.leading;
   for (;;) {
-    /* `skip = true`: the whitespace consumed by the lookahead must not
-       join the next token's span. */
+    /* `skip = false`: the lookahead drives the real lexer, and a skipped
+       advance would move the current token's start position. */
     while (peekc(&tmp, lexer) == ' ' || peekc(&tmp, lexer) == '\t' ||
            peekc(&tmp, lexer) == '\n' || peekc(&tmp, lexer) == '\r') {
-      take(&tmp, lexer, true);
+      take(&tmp, lexer, false);
     }
     *tok_col = tmp.cur_col;
     *tok_line = tmp.cur_line;
