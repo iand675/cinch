@@ -1,5 +1,4 @@
-#[hotpatch(strategy = "drain", version = 1)]
-module pricing
+#![hotpatch(strategy = "drain", version = 1)]
 import prim/machine
 
 -- StateV1: basis-points sales tax rate (e.g., 825 = 8.25%).

@@ -1,7 +1,6 @@
 -- Revision 1: Neon Emerald Arena (state_repr = 1).
 -- Deep midnight-blue arena, emerald-teal ship, steady thruster physics.
-#[hotpatch(strategy = "drain", version = 1)]
-module game
+#![hotpatch(strategy = "drain", version = 1)]
 import prim/machine
 
 #[hotpatch(state = 1)]

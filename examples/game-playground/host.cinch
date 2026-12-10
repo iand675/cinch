@@ -11,7 +11,7 @@
 --     dumping 4 real OpenGL PPM screenshots under `frames/` and verifying distinct
 --     framebuffer hashes + exact state preservation.
 --   * Interactive (`CINCH_GAME_INTERACTIVE=1`): opens an 800x600 SDL2 + OpenGL window
---     polling `build/live/Game.hotpatch.json` every frame while you play (WASD/Arrows,
+--     polling `build/live/game.hotpatch.json` every frame while you play (WASD/Arrows,
 --     Space dash, R live rollback, Esc quit).
 import algebra/semigroup
 import data/bytes
@@ -148,7 +148,7 @@ run-headless-showcase =
     let _ = ignore (evo-state-seed m 1 initial-v1-state) in
 
     -- Stage 1: Revision 1 (Neon Emerald Arena, state_repr = 1)
-    let p1 = evo-watch-poll m "build/v1/Game.hotpatch.json" in
+    let p1 = evo-watch-poll m "build/v1/game.hotpatch.json" in
     let _ = ignore p1 in
     let _ = step-frames m 1 12 in
     let hud1 = evo-call1 m "game_read_hud" (evo-state-payload m) in
@@ -158,7 +158,7 @@ run-headless-showcase =
     let _ = say ("[Stage 1: V1 Neon Emerald] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score1) <> " fb_hash=" <> int-to-string (int-from-i64 hash1)) in
 
     -- Stage 2: Live Same-Schema Hot-Swap -> Revision 2 (Cyberpunk Hyperdrive, state_repr = 1)
-    let p2 = evo-watch-poll m "build/v2/Game.hotpatch.json" in
+    let p2 = evo-watch-poll m "build/v2/game.hotpatch.json" in
     let _ = ignore p2 in
     let _ = step-frames m 13 12 in
     let hud2 = evo-call1 m "game_read_hud" (evo-state-payload m) in
@@ -168,7 +168,7 @@ run-headless-showcase =
     let _ = say ("[Stage 2: V2 Cyberpunk Swap] repr=" <> int-to-string (int-from-i64 (evo-state-repr m)) <> " score=" <> int-to-string (int-from-i64 score2) <> " fb_hash=" <> int-to-string (int-from-i64 hash2)) in
 
     -- Stage 3: Live Checked Schema Migration -> Revision 3 (Solar Overdrive, state_repr 1 -> 2)
-    let p3 = evo-watch-poll m "build/v3/Game.hotpatch.json" in
+    let p3 = evo-watch-poll m "build/v3/game.hotpatch.json" in
     let _ = ignore p3 in
     let _ = step-frames m 25 12 in
     let hud3 = evo-call1 m "game_read_hud" (evo-state-payload m) in
@@ -204,8 +204,8 @@ main =
     else
       let m = evo-module-new "neon-arena" in
       let _ = ignore (evo-state-seed m 1 initial-v1-state) in
-      let _ = say "Interactive Cinch Live-Hotpatch Arena started! Polling build/live/Game.hotpatch.json..." in
-      let code = interactive-loop m "build/live/Game.hotpatch.json" 1 in
+      let _ = say "Interactive Cinch Live-Hotpatch Arena started! Polling build/live/game.hotpatch.json..." in
+      let code = interactive-loop m "build/live/game.hotpatch.json" 1 in
       let _ = gfx-shutdown in
       code
   else

@@ -39,14 +39,8 @@ fn expect_err(name: &str, src: &str, needle: &str) {
 
 // ------------------------------------------------- upgrade: migration (item 1)
 
-#[test]
-fn upgrade_with_a_checked_migration_migrates_old_state() {
-    // `migrate : StateV1 %1 -> StateV2` is checked as the upgrade's field
-    // mapping and, when run, produces the observable new view (runtime
-    // evolution specification section 3).
-    expect_ok(
-        "migrate-observable",
-        r#"
+/// Two state revisions: `value` becomes `base` plus `delta`.
+const STATES: &str = r#"import data/upgrade
 data StateV1 = {
   value: Nat,
 }
@@ -54,15 +48,26 @@ data StateV2 = {
   base: Nat,
   delta: Nat,
 }
-migrate: StateV1 %1 -> StateV2
-migrate s = StateV2 { base = s.value, delta = 0 }
-upgrade StateV1 to StateV2 where
-  migrate = migrate
-viewV2: StateV2 -> Nat
-viewV2 s = s.base + s.delta
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }
+"#;
+
+#[test]
+fn upgrade_with_a_checked_migration_migrates_old_state() {
+    // `migrate: StateV1 %1 -> StateV2` is checked as the instance's method
+    // and, when run, produces the observable new view (runtime evolution
+    // specification section 3).
+    expect_ok(
+        "migrate-observable",
+        &format!(
+            "{STATES}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+view-v2: StateV2 -> Nat
+view-v2 s = s.base + s.delta
 main: Int
-main = if viewV2 (migrate (StateV1 { value = 5 })) == 5 then 0 else 1
-"#,
+main = if view-v2 (migrate (StateV1 {{ value = 5 }})) == 5 then 0 else 1
+"
+        ),
         0,
     );
 }
@@ -72,106 +77,82 @@ fn migration_type_mismatch_is_rejected() {
     // The migration must be exactly `Old %1 -> New`.
     expect_err(
         "migrate-wrong-type",
-        r#"
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  base: Nat,
-  delta: Nat,
-}
-bad: StateV1 %1 -> StateV1
+        &format!(
+            "{STATES}bad: StateV1 %1 -> StateV1
 bad s = s
-upgrade StateV1 to StateV2 where
+instance Upgrade StateV1 StateV2
   migrate = bad
 main: Int
 main = 0
-"#,
-        "the migration must have type",
+"
+        ),
+        "StateV2",
     );
 }
 
 #[test]
-fn incompatible_change_without_migration_is_rejected() {
-    // A retyped field is an incompatible change (runtime evolution
-    // section 2): it needs a migration. A migration-free record view is
-    // refused across it.
+fn upgrade_without_a_migration_is_rejected() {
+    // Every evolution names its migration: there is no implicit record view.
     expect_err(
-        "retype-no-migration",
-        r#"
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  value: Int,
-}
-upgrade StateV1 to StateV2 where
-  related = StateV1
-main: Int
-main = 0
-"#,
-        "incompatible field change `value`",
-    );
-}
-
-// --------------------------------------- record views and compatibility (item 2)
-
-#[test]
-fn record_view_admits_compatible_additive_evolution() {
-    // A migration-free record view across a purely additive change is
-    // admitted (runtime evolution section 2: compatible changes are
-    // admitted with record-view evidence).
-    expect_ok(
-        "view-additive",
-        r#"
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  value: Nat,
-  extra: Option Nat,
-}
-upgrade StateV1 to StateV2 where
-  related = StateV1
-viewV1: StateV1 -> Nat
-viewV1 s = s.value
-main: Int
-main = if viewV1 (StateV1 { value = 3 }) == 3 then 0 else 1
-"#,
-        0,
+        "no-migration",
+        &format!("{STATES}instance Upgrade StateV1 StateV2\nmain: Int\nmain = 0\n"),
+        "does not define method migrate",
     );
 }
 
 #[test]
-fn record_view_preserves_missing_vs_none() {
-    // The core rule: a missing field and a field holding `None` stay
-    // distinguishable under a record view. The view of an old record
-    // (which has no `extra`) marks `extra` missing-able; a new record may
-    // hold `extra = None`. The interface evidence keeps the added field
-    // distinct rather than collapsing it onto `None`.
-    let iface = iface_of(
-        r#"
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  value: Nat,
-  extra: Option Nat,
-}
-upgrade StateV1 to StateV2 where
-  related = StateV1
+fn upgrade_relates_record_types() {
+    expect_err(
+        "not-a-record",
+        &format!(
+            "{STATES}to-nat: StateV1 %1 -> Nat
+to-nat s = s.value
+instance Upgrade StateV1 Nat
+  migrate = to-nat
 main: Int
 main = 0
-"#,
+"
+        ),
+        "an Upgrade instance relates two record types",
     );
-    let upgrades = iface.upgrade_evidences();
-    let ev = upgrades
-        .iter()
-        .find(|u| u.old == "StateV1" && u.new == "StateV2")
-        .expect("the record view records its evidence");
-    assert!(!ev.migrated, "a record view has no migration");
-    assert_eq!(ev.added, vec![("extra".to_string(), "Option Nat".to_string())]);
-    assert!(ev.retyped.is_empty(), "a compatible view retypes nothing");
+}
+
+#[test]
+fn upgrade_strategy_is_a_constructor_not_a_string() {
+    expect_err(
+        "string-strategy",
+        &format!(
+            "{STATES}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  strategy = \"drain\"
+main: Int
+main = 0
+"
+        ),
+        "an Upgrade strategy is one of the constructors",
+    );
+}
+
+#[test]
+fn upgrade_rollback_is_stated_directly() {
+    // Whether a rollback is authorized is interface evidence, so the
+    // instance states it as `None` or `Some f`, not a computed option.
+    expect_err(
+        "computed-rollback",
+        &format!(
+            "{STATES}back: StateV2 %1 -> StateV1
+back s = StateV1 {{ value = s.base + s.delta }}
+choose: Option (StateV2 %1 -> StateV1)
+choose = Some back
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = choose
+main: Int
+main = 0
+"
+        ),
+        "an Upgrade rollback is written `None` or `Some f`",
+    );
 }
 
 // ------------------------------------ interface compatibility evidence (item 8)
@@ -180,20 +161,46 @@ main = 0
 fn upgrade_evidence_records_the_migration_field_mapping() {
     // A checked migration records its schema compatibility evidence in
     // the module's interface (runtime evolution section 11): the added
-    // fields and the incompatible fields the migration covers.
+    // fields and the fields the migration retypes and removes.
+    let iface = iface_of(&format!(
+        "{STATES}instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+main: Int
+main = 0
+"
+    ));
+    let upgrades = iface.upgrade_evidences();
+    let ev = upgrades
+        .iter()
+        .find(|u| u.old == "StateV1" && u.new == "StateV2")
+        .expect("the migration records its evidence");
+    let mut added: Vec<&str> = ev.added.iter().map(|(n, _)| n.as_str()).collect();
+    added.sort_unstable();
+    assert_eq!(added, vec!["base", "delta"], "the migration produces the new fields");
+    assert!(ev.retyped.is_empty(), "no field is retyped across this evolution");
+    assert_eq!(ev.removed, vec!["value".to_string()], "removed fields are recorded");
+    assert_eq!(ev.migrate_symbol.as_deref(), Some("migrate-v1"));
+    assert!(!ev.rollback, "no rollback was authorized");
+    assert_eq!(ev.strategy, None, "the instance left the strategy at its default");
+}
+
+#[test]
+fn upgrade_evidence_records_added_and_retyped_fields() {
+    // An added optional field keeps its type in the evidence, and a field
+    // whose type changes is recorded as retyped.
     let iface = iface_of(
-        r#"
+        r#"import data/upgrade
 data StateV1 = {
   value: Nat,
 }
 data StateV2 = {
-  base: Nat,
-  delta: Nat,
+  value: Int,
+  extra: Option Nat,
 }
-migrate: StateV1 %1 -> StateV2
-migrate s = StateV2 { base = s.value, delta = 0 }
-upgrade StateV1 to StateV2 where
-  migrate = migrate
+widen: StateV1 %1 -> StateV2
+widen s = StateV2 { value = nat-to-int s.value, extra = None }
+instance Upgrade StateV1 StateV2
+  migrate = widen
 main: Int
 main = 0
 "#,
@@ -203,41 +210,38 @@ main = 0
         .iter()
         .find(|u| u.old == "StateV1" && u.new == "StateV2")
         .expect("the migration records its evidence");
-    assert!(ev.migrated, "a migration checked the field mapping");
-    let mut added: Vec<&str> = ev.added.iter().map(|(n, _)| n.as_str()).collect();
-    added.sort_unstable();
-    assert_eq!(added, vec!["base", "delta"], "the migration produces the new fields");
-    assert!(ev.retyped.is_empty(), "no field is retyped across this evolution");
-    assert_eq!(ev.removed, vec!["value".to_string()], "removed fields are recorded");
+    assert_eq!(ev.added, vec![("extra".to_string(), "Option Nat".to_string())]);
+    assert_eq!(ev.retyped, vec!["value".to_string()]);
+    assert!(ev.removed.is_empty());
 }
 
 #[test]
 fn upgrade_with_rollback_and_strategy_records_full_evidence() {
     let iface = iface_of(
-        r#"
-#[hotpatch(strategy = "drain", version = 2)]
-  #[hotpatch(state = 1)]
-  data StateV1 = {
-    value: Nat,
-  }
-  #[hotpatch(state = 2)]
-  data StateV2 = {
-    base: Nat,
-    delta: Nat,
-  }
-  migrate: StateV1 %1 -> StateV2
-  migrate s = StateV2 { base = s.value, delta = 0 }
-  rollback-v2: StateV2 %1 -> StateV1
-  rollback-v2 s = StateV1 { value = s.base + s.delta }
-  upgrade StateV1 to StateV2 where
-    migrate = migrate
-    rollback = rollback-v2
-    strategy = "drain"
-  #[hotpatch(slot = "step_v2")]
-  step: StateV2 -> Nat
-  step s = s.base + s.delta
-  main: Int
-  main = 0
+        r#"#![hotpatch(strategy = "drain", version = 2)]
+import data/upgrade
+#[hotpatch(state = 1)]
+data StateV1 = {
+  value: Nat,
+}
+#[hotpatch(state = 2)]
+data StateV2 = {
+  base: Nat,
+  delta: Nat,
+}
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }
+rollback-v2: StateV2 %1 -> StateV1
+rollback-v2 s = StateV1 { value = s.base + s.delta }
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = Some rollback-v2
+  strategy = Coexist
+#[hotpatch(slot = "step_v2")]
+step: StateV2 -> Nat
+step s = s.base + s.delta
+main: Int
+main = 0
 "#,
     );
     let upgrades = iface.upgrade_evidences();
@@ -245,17 +249,16 @@ fn upgrade_with_rollback_and_strategy_records_full_evidence() {
         .iter()
         .find(|u| u.old == "StateV1" && u.new == "StateV2")
         .expect("upgrade evidence recorded");
-    assert!(ev.migrated);
     assert!(ev.rollback);
-    assert_eq!(ev.strategy.as_deref(), Some("drain"));
-    assert_eq!(ev.migrate_symbol.as_deref(), Some("migrate"));
+    assert_eq!(ev.strategy.as_deref(), Some("coexist"));
+    assert_eq!(ev.migrate_symbol.as_deref(), Some("migrate-v1"));
     assert_eq!(ev.rollback_symbol.as_deref(), Some("rollback-v2"));
     assert_eq!(ev.removed, vec!["value".to_string()]);
 
     let hotpatch = iface.hotpatch_entries();
     let mod_hp = hotpatch
         .iter()
-        .find(|h| h.kind == "module" && h.name == "Main")
+        .find(|h| h.kind == "module" && h.name == "main")
         .expect("module #[hotpatch] recorded");
     assert_eq!(mod_hp.strategy.as_deref(), Some("drain"));
     assert_eq!(mod_hp.version, Some(2));
@@ -274,48 +277,20 @@ fn upgrade_with_rollback_and_strategy_records_full_evidence() {
 }
 
 #[test]
-fn incompatible_field_removal_without_migration_is_rejected() {
-    expect_err(
-        "remove-no-migration",
-        r#"
-data StateV1 = {
-  value: Nat,
-  legacy: Nat,
-}
-data StateV2 = {
-  value: Nat,
-}
-upgrade StateV1 to StateV2 where
-  related = StateV1
-main: Int
-main = 0
-"#,
-        "incompatible field removal `legacy`",
-    );
-}
-
-#[test]
 fn rollback_type_mismatch_is_rejected() {
     expect_err(
         "rollback-wrong-type",
-        r#"
-data StateV1 = {
-  value: Nat,
-}
-data StateV2 = {
-  base: Nat,
-}
-mig: StateV1 %1 -> StateV2
-mig s = StateV2 { base = s.value }
-bad-rb: StateV2 %1 -> StateV2
+        &format!(
+            "{STATES}bad-rb: StateV2 %1 -> StateV2
 bad-rb s = s
-upgrade StateV1 to StateV2 where
-  migrate = mig
-  rollback = bad-rb
+instance Upgrade StateV1 StateV2
+  migrate = migrate-v1
+  rollback = Some bad-rb
 main: Int
 main = 0
-"#,
-        "the rollback must have type",
+"
+        ),
+        "StateV1",
     );
 }
 
@@ -324,9 +299,9 @@ fn invalid_hotpatch_strategy_is_rejected() {
     expect_err(
         "bad-hotpatch-strategy",
         r#"
-#[hotpatch(strategy = "teleport")]
-  main: Int
-  main = 0
+#![hotpatch(strategy = "teleport")]
+main: Int
+main = 0
 "#,
         "unknown hotpatch strategy",
     );
@@ -548,6 +523,6 @@ fn iface_of(src: &str) -> Iface {
     let ifaces = check_source_interfaces(src, "<test>").expect("the program checks");
     ifaces
         .into_iter()
-        .find(|i| i.module == "Main")
+        .find(|i| i.module == "main")
         .expect("the entry module publishes an interface")
 }

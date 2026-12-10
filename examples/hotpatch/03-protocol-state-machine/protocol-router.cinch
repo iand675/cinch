@@ -1,9 +1,9 @@
 -- Example 03: Protocol Flow-Control State Machine + Checked Live Upgrade.
--- Combines explicit-state `machine`, `contract safety`, `#[hotpatch]`, and
--- `upgrade` to verify that a sliding-window router upgrade preserves the
+-- Combines explicit-state `machine`, `#[invariant]`, `#[hotpatch]`, and
+-- `instance Upgrade` to verify that a sliding-window router upgrade preserves the
 -- flow-control invariant (`in-flight <= window`) across live migration.
-#[hotpatch(strategy = "drain", version = 2)]
-module protocol-router
+#![hotpatch(strategy = "drain", version = 2)]
+import data/upgrade
 
 #[hotpatch(state = 1)]
 data RouterV1 = { in-flight: Nat }
@@ -20,8 +20,8 @@ rollback-router r = RouterV1 { in-flight = r.in-flight }
 
 instance Upgrade_RouterV1_RouterV2: Upgrade RouterV1 RouterV2
   migrate = migrate-router
-  rollback = rollback-router
-  strategy = "drain"
+  rollback = Some rollback-router
+  strategy = Drain
 
 router-init: RouterV2
 router-init = RouterV2 { in-flight = 0, window = 4, acked = 0 }

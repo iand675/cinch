@@ -23,8 +23,8 @@ say s =
 
 main: [Global, IO] Int
 main =
-  let v1-manifest = "build/v1/Pricing.hotpatch.json" in
-  let v2-manifest = "build/v2/Pricing.hotpatch.json" in
+  let v1-manifest = "build/v1/pricing.hotpatch.json" in
+  let v2-manifest = "build/v2/pricing.hotpatch.json" in
   let m = evo-module-new "pricing-engine" in
   -- Seed V1 state: 8.25% sales tax (825 bps).
   let _ = ignore (evo-state-seed m 1 825) in

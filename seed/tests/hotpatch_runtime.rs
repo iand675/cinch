@@ -50,73 +50,71 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
 
     // Revision 1: StateV1 encoded as an I64 counter payload; step adds delta.
     let v1_src = r#"
-#[hotpatch(strategy = "drain", version = 1)]
-  import prim/machine
+#![hotpatch(strategy = "drain", version = 1)]
+import prim/machine
 
-  #[hotpatch(state = 1)]
-  data StateV1 = {
-    value: I64,
+#[hotpatch(state = 1)]
+data StateV1 = {
+  value: I64,
+}
+#[hotpatch(slot = "counter_step")]
+step: I64 -> I64 -> I64
+step x delta = wrapping-add-i64 x delta
 
-  }
-  #[hotpatch(slot = "counter_step")]
-  step: I64 -> I64 -> I64
-  step x delta = wrapping-add-i64 x delta
-
-  foreign export ccall "counter_step" step: I64 -> I64 -> I64
+foreign export ccall "counter_step" step: I64 -> I64 -> I64
 "#;
 
     // Revision 2: StateV2 splits value into base + bonus (packed as base*1000 + bonus),
     // proves checked linear migration + authorized rollback, and exports C entry points
     // for the live runtime evolution engine.
     let v2_src = r#"
-#[hotpatch(strategy = "drain", version = 2)]
-  import prim/machine
+#![hotpatch(strategy = "drain", version = 2)]
+import prim/machine
+import data/upgrade
 
-  #[hotpatch(state = 1)]
-  data StateV1 = {
-    value: I64,
+#[hotpatch(state = 1)]
+data StateV1 = {
+  value: I64,
+}
+#[hotpatch(state = 2)]
+data StateV2 = {
+  base: I64,
+  bonus: I64,
+}
+migrate-state: StateV1 %1 -> StateV2
+migrate-state s = StateV2 { base = s.value, bonus = 5 }
 
-  }
-  #[hotpatch(state = 2)]
-  data StateV2 = {
-    base: I64,
-    bonus: I64,
+rollback-state: StateV2 %1 -> StateV1
+rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.bonus }
 
-  }
-  migrate-state: StateV1 %1 -> StateV2
-  migrate-state s = StateV2 { base = s.value, bonus = 5 }
+instance Upgrade StateV1 StateV2
+  migrate = migrate-state
+  rollback = Some rollback-state
+  strategy = Drain
 
-  rollback-state: StateV2 %1 -> StateV1
-  rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.bonus }
+#[hotpatch(slot = "counter_step")]
+step: I64 -> I64 -> I64
+step packed delta = wrapping-add-i64 packed (wrapping-mul-i64 delta 10)
 
-  upgrade StateV1 to StateV2 where
-    migrate = migrate-state
-    rollback = rollback-state
-    strategy = "drain"
+#[hotpatch(slot = "counter_migrate")]
+migrate-raw: I64 -> I64
+migrate-raw v = wrapping-add-i64 (wrapping-mul-i64 v 1000) 5
 
-  #[hotpatch(slot = "counter_step")]
-  step: I64 -> I64 -> I64
-  step packed delta = wrapping-add-i64 packed (wrapping-mul-i64 delta 10)
+#[hotpatch(slot = "counter_rollback")]
+rollback-raw: I64 -> I64
+rollback-raw packed = wrapping-add-i64 (raw-sdiv-i64 packed 1000) (raw-srem-i64 packed 1000)
 
-  #[hotpatch(slot = "counter_migrate")]
-  migrate-raw: I64 -> I64
-  migrate-raw v = wrapping-add-i64 (wrapping-mul-i64 v 1000) 5
-
-  #[hotpatch(slot = "counter_rollback")]
-  rollback-raw: I64 -> I64
-  rollback-raw packed = wrapping-add-i64 (raw-sdiv-i64 packed 1000) (raw-srem-i64 packed 1000)
-
-  foreign export ccall "counter_step" step: I64 -> I64 -> I64
-  foreign export ccall "counter_migrate" migrate-raw: I64 -> I64
-  foreign export ccall "counter_rollback" rollback-raw: I64 -> I64
+foreign export ccall "counter_step" step: I64 -> I64 -> I64
+foreign export ccall "counter_migrate" migrate-raw: I64 -> I64
+foreign export ccall "counter_rollback" rollback-raw: I64 -> I64
 "#;
 
     let v1_dir = dir.join("rev1");
     let v2_dir = dir.join("rev2");
     fs::create_dir_all(&v1_dir).unwrap();
     fs::create_dir_all(&v2_dir).unwrap();
-    let v1_path = v1_dir.join("Counter.cinch");
-    let v2_path = v2_dir.join("Counter.cinch");
+    let v1_path = v1_dir.join("counter.cinch");
+    let v2_path = v2_dir.join("counter.cinch");
     fs::write(&v1_path, v1_src).unwrap();
     fs::write(&v2_path, v2_src).unwrap();
 
@@ -132,7 +130,7 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
     );
     let inspect_json: serde_json::Value =
         serde_json::from_slice(&inspect_out.stdout).expect("valid inspect json");
-    assert_eq!(inspect_json["module"], "Counter");
+    assert_eq!(inspect_json["module"], "counter");
     assert_eq!(inspect_json["hotpatch_registered"], true);
     assert_eq!(inspect_json["upgrades"][0]["old"], "StateV1");
     assert_eq!(inspect_json["upgrades"][0]["new"], "StateV2");
@@ -156,7 +154,7 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
         String::from_utf8_lossy(&verify_out.stderr)
     );
 
-    // 3. `cinch hotpatch bundle` for V1 -> creates real .so and atomic Counter.hotpatch.json
+    // 3. `cinch hotpatch bundle` for V1 -> creates real .so and atomic counter.hotpatch.json
     let out_v1_dir = dir.join("bundles_v1");
     let bundle_v1 = run_cinch(
         &[
@@ -178,7 +176,7 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
         String::from_utf8_lossy(&bundle_v1.stdout),
         String::from_utf8_lossy(&bundle_v1.stderr)
     );
-    let manifest_v1_path = out_v1_dir.join("Counter.hotpatch.json");
+    let manifest_v1_path = out_v1_dir.join("counter.hotpatch.json");
     assert!(manifest_v1_path.exists(), "manifest written for V1");
 
     // 4. `cinch hotpatch bundle` for V2 -> updates manifest with migrate + rollback symbols
@@ -211,7 +209,7 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
         String::from_utf8_lossy(&bundle_v2.stdout),
         String::from_utf8_lossy(&bundle_v2.stderr)
     );
-    let manifest_v2_path = out_v2_dir.join("Counter.hotpatch.json");
+    let manifest_v2_path = out_v2_dir.join("counter.hotpatch.json");
     assert!(manifest_v2_path.exists(), "manifest written for V2");
 
     // Also verify `cinch hotpatch rollback` restores V1 when applied to the same out-dir
@@ -248,7 +246,7 @@ fn cli_hotpatch_inspect_verify_bundle_and_live_swap_with_migration_and_rollback(
         &dir,
     );
     assert!(b2.status.success(), "hist bundle v2 failed");
-    let history_manifest = hist_dir.join("Counter.hotpatch.json");
+    let history_manifest = hist_dir.join("counter.hotpatch.json");
     let rb_out = run_cinch(
         &[
             "hotpatch",

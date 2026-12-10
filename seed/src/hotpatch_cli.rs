@@ -150,11 +150,7 @@ fn inferred_strategy(iface: &Iface) -> String {
             return s.clone();
         }
     }
-    if upgrades.iter().any(|u| u.migrated) {
-        "drain".to_string()
-    } else {
-        "drain".to_string()
-    }
+    "drain".to_string()
 }
 
 fn inferred_state_repr(iface: &Iface) -> u64 {
@@ -188,7 +184,6 @@ fn upgrade_to_json(u: &UpgradeEvidence) -> serde_json::Value {
     serde_json::json!({
         "old": u.old,
         "new": u.new,
-        "migrated": u.migrated,
         "rollback": u.rollback,
         "strategy": u.strategy,
         "migrate_symbol": u.migrate_symbol,
@@ -325,11 +320,10 @@ fn cli_inspect(args: &[String]) -> i32 {
     } else {
         println!("upgrades ({}):", upgrades.len());
         for u in &upgrades {
-            let mode = if u.migrated { "migrated" } else { "record-view" };
             let rb = if u.rollback { "rollback=authorized" } else { "rollback=none" };
             let strat = u.strategy.as_deref().unwrap_or(&strategy);
             println!(
-                "  - {} -> {} [{mode}, {rb}, strategy={strat}, added={}, retyped={}, removed={}]",
+                "  - {} -> {} [{rb}, strategy={strat}, added={}, retyped={}, removed={}]",
                 u.old,
                 u.new,
                 u.added.len(),
@@ -465,8 +459,7 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
 
     // 3. Check state_repr evolution & checked `upgrade` coverage.
     let requires_migration = old_state_repr != new_state_repr || !layout_changed_types.is_empty();
-    let checked_upgrade = new_upgrades.iter().find(|u| u.migrated);
-    let compatible_view = new_upgrades.iter().find(|u| !u.migrated);
+    let checked_upgrade = new_upgrades.first();
 
     let migration_verified;
     let rollback_authorized;
@@ -482,9 +475,6 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
                     old_state_repr, new_state_repr, u.old, u.new, u.rollback
                 ),
             });
-        } else if old_state_repr == new_state_repr && compatible_view.is_some() {
-            migration_verified = true;
-            rollback_authorized = true;
         } else {
             migration_verified = false;
             rollback_authorized = false;
@@ -493,7 +483,7 @@ fn verify_revisions(old_iface: &Iface, new_iface: &Iface) -> VerifyReport {
                     severity: "error",
                     dimension: "missing-state-migration",
                     message: format!(
-                        "state representation changed ({old_state_repr} -> {new_state_repr}), but new revision declares no checked `upgrade ... where migrate = ...` declaration"
+                        "state representation changed ({old_state_repr} -> {new_state_repr}), but new revision declares no checked `instance Upgrade Old New`"
                     ),
                 });
             }
@@ -883,7 +873,7 @@ fn build_one_bundle(cfg: &BundleArgs) -> crate::Result<serde_json::Value> {
     let new_hotpatch = new_iface.hotpatch_entries();
     let new_upgrades = new_iface.upgrade_evidences();
     // Resolve migrate / rollback C export symbols from explicit flags or checked `upgrade` evidence.
-    let latest_upgrade = new_upgrades.iter().rev().find(|u| u.migrated);
+    let latest_upgrade = new_upgrades.last();
     let migrate_symbol = cfg
         .migrate_symbol
         .clone()

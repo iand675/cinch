@@ -1,9 +1,9 @@
 -- Example 04 (Revision 2): Dual-detuned sawtooth + 1-pole lowpass filter.
 -- Live migration preserves the exact oscillator phase across the swap so
 -- the audio waveform continues seamlessly with zero click discontinuity!
-#[hotpatch(strategy = "drain", version = 2)]
-module synth-dsp
+#![hotpatch(strategy = "drain", version = 2)]
 import prim/machine
+import data/upgrade
 
 #[hotpatch(state = 1)]
 data OscStateV1 = { phase: I64 }
@@ -23,8 +23,8 @@ rollback-osc s = OscStateV1 { phase = s.phase }
 
 instance Upgrade_OscStateV1_OscStateV2: Upgrade OscStateV1 OscStateV2
   migrate = migrate-osc
-  rollback = rollback-osc
-  strategy = "drain"
+  rollback = Some rollback-osc
+  strategy = Drain
 
 -- Packed V2 state word: bits [0..15] = phase, bits [16..31] = detune_phase,
 -- bits [32..47] = biased filter_z1 (z1 + 32768).

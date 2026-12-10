@@ -963,20 +963,15 @@ pub struct PrimProofFact {
     pub tcb: Vec<String>,
 }
 
-/// Schema compatibility evidence for one checked `upgrade` (runtime
-/// evolution specification sections 2, 3 and 11): the record evolution
-/// from `old` to `new`, whether a migration checked its field mapping,
-/// the added fields (whose absence under a record view stays
-/// distinguishable from an explicit `None`), and the incompatible
-/// (retyped) fields the migration covers. Recorded in the interface so
-/// the "checked against" chain extends to versioned identities.
+/// Schema compatibility evidence for one checked `instance Upgrade Old New`
+/// (runtime evolution specification sections 2, 3 and 11): the record
+/// evolution from `old` to `new` and the added, retyped and removed fields
+/// its migration covers. Exported as a `meta/upgrades` fact row so the
+/// "checked against" chain extends to versioned identities.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct UpgradeEvidence {
     pub old: String,
     pub new: String,
-    /// Whether a migration function checked the field mapping (a
-    /// migration-free upgrade is a compatible record view).
-    pub migrated: bool,
     /// Added fields `(name, rendered type)`.
     pub added: Vec<(String, String)>,
     /// Incompatible (retyped) fields the migration covers.
@@ -1308,7 +1303,6 @@ impl Iface {
                 let mut fields: Vec<(&str, JsonValue)> = vec![
                     ("old", (&u.old).into()),
                     ("new", (&u.new).into()),
-                    ("migrated", u.migrated.into()),
                     (
                         "added",
                         JsonValue::arr(&added, |(n, t)| {
@@ -1350,10 +1344,9 @@ impl Iface {
             }
             for row in &f.rows {
                 if let Ok(o) = row.as_object() {
-                    if let (Ok(old), Ok(new), Ok(migrated), Ok(retyped)) = (
+                    if let (Ok(old), Ok(new), Ok(retyped)) = (
                         field_str(o, "old"),
                         field_str(o, "new"),
-                        field_bool(o, "migrated"),
                         field_list(o, "retyped"),
                     ) {
                         let mut added = Vec::new();
@@ -1374,7 +1367,6 @@ impl Iface {
                         out.push(UpgradeEvidence {
                             old,
                             new,
-                            migrated,
                             added,
                             retyped,
                             removed,
@@ -4166,7 +4158,6 @@ mod tests {
         iface.push_upgrade_evidences(&[UpgradeEvidence {
             old: "A".into(),
             new: "B".into(),
-            migrated: false,
             added: Vec::new(),
             retyped: Vec::new(),
             removed: Vec::new(),

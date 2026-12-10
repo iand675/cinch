@@ -1,11 +1,11 @@
 -- Revision 3: Solar Overdrive with LIVE CHECKED SCHEMA MIGRATION (state_repr 1 -> 2)!
 -- Upgrades `GameStateV1` to `GameStateV2` adding `shield`, `combo`, and `dash-cd`
--- via checked linear `migrate-game :: GameStateV1 %1 -> GameStateV2`, plus an
--- authorized `rollback-game :: GameStateV2 %1 -> GameStateV1` that folds combo
+-- via checked linear `migrate-game: GameStateV1 %1 -> GameStateV2`, plus an
+-- authorized `rollback-game: GameStateV2 %1 -> GameStateV1` that folds combo
 -- bonus points into `score` when rolling back live!
-#[hotpatch(strategy = "drain", version = 3)]
-module game
+#![hotpatch(strategy = "drain", version = 3)]
 import prim/machine
+import data/upgrade
 
 #[hotpatch(state = 1)]
 data GameStateV1 = { x: I64, y: I64, heading: I64, score: I64 }
@@ -34,8 +34,8 @@ rollback-game cur = GameStateV1 {
 
 instance Upgrade_GameStateV1_GameStateV2: Upgrade GameStateV1 GameStateV2
   migrate = migrate-game
-  rollback = rollback-game
-  strategy = "drain"
+  rollback = Some rollback-game
+  strategy = Drain
 
 clamp-coord: I64 -> I64
 clamp-coord v =

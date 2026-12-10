@@ -1,6 +1,6 @@
-#[hotpatch(strategy = "drain", version = 2)]
-module counter
+#![hotpatch(strategy = "drain", version = 2)]
 import prim/machine
+import data/upgrade
 
 #[hotpatch(state = 1)]
 data StateV1 = { value: I64 }
@@ -16,8 +16,8 @@ rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.delta }
 
 instance Upgrade_StateV1_StateV2: Upgrade StateV1 StateV2
   migrate = migrate-state
-  rollback = rollback-state
-  strategy = "drain"
+  rollback = Some rollback-state
+  strategy = Drain
 
 -- Packed representation for the C ABI state word: base * 10000 + delta.
 #[hotpatch(slot = "counter_step")]

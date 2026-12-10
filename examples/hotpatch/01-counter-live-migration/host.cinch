@@ -28,8 +28,8 @@ show-poll r = case r of
 
 main: [Global, IO] Int
 main =
-  let v1-manifest = "build/v1/Counter.hotpatch.json" in
-  let v2-manifest = "build/v2/Counter.hotpatch.json" in
+  let v1-manifest = "build/v1/counter.hotpatch.json" in
+  let v2-manifest = "build/v2/counter.hotpatch.json" in
   let m = evo-module-new "counter-demo" in
   let _ = ignore (evo-state-seed m 1 100) in
   let r1 = evo-watch-poll m v1-manifest in

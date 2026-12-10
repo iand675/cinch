@@ -911,6 +911,9 @@ impl ModuleEquations {
     }
 }
 
+/// The prelude signature an `instance Upgrade Old New` names (`data/upgrade`).
+const UPGRADE_CLASS: &str = "data/upgrade.Upgrade";
+
 impl Checker {
     /// Methods and laws classify quantified binders by the same native kind
     /// rules as ordinary signatures. Class indices are erased dictionary
@@ -7793,6 +7796,9 @@ impl Checker {
                 }
                 ast::Decl::Data(data) => {
                     let set = self.validate_attr_site(decl_attrs, AttrSite::TypeDecl)?;
+                    if let Some(hp) = set.hotpatch.clone() {
+                        self.record_hotpatch_entry(&module, "state", &data.name.text, hp);
+                    }
                     if reserved_data_type_name(&data.name.text) {
                         return Err(Error::at(
                             data.name.span,
@@ -11202,6 +11208,9 @@ impl Checker {
         let args = resolved.args;
         if class == "Represent" {
             return self.check_represent_instance(module, inst, declaration);
+        }
+        if class == UPGRADE_CLASS {
+            self.record_upgrade_instance(module, inst, &args)?;
         }
         let sig = self
             .class_sigs
@@ -20613,79 +20622,122 @@ impl Checker {
         }
     }
 
-    /// The field names, field types and result arguments of a visible
-    /// `record` type, from its single constructor (the record type name).
-    fn record_fields(&self, name: &str, span: ast::Span) -> Result<(Vec<String>, Vec<Ty>, Vec<Ty>)> {
-        let mut found = None;
-        for v in self.values.get(name).into_iter().flatten() {
-            if !self.visible.contains(&v.module) {
-                continue;
-            }
-            if let ValueKind::Ctor {
-                field_binders,
-                field_tys,
-                res_args,
-                ..
-            } = &v.kind
-            {
-                found = Some((field_binders.clone(), field_tys.clone(), res_args.clone()));
-                break;
-            }
-        }
-        found.ok_or_else(|| {
-            Error::at(span, format!("{name} is not a record type (an upgrade relates two records)"))
-        })
-    }
-
-    /// The type of a simple `migrate`/`related` term: it names a visible
-    /// value, whose scheme is the migration's type (runtime evolution
-    /// specification section 3).
-    fn component_ty(&self, tm: &ast::Term, span: ast::Span, what: &str) -> Result<Ty> {
-        let name = match tm {
-            ast::Term::Var(v) => v.name.text.clone(),
-            _ => {
-                return Err(Error::at(
-                    span,
-                    format!("the {what} component must name a function"),
-                ))
-            }
+    /// The declared fields and their types of the record a checked
+    /// `Upgrade` argument names.
+    fn upgrade_record_fields(&self, ty: &Ty, span: ast::Span) -> Result<(String, Vec<String>, Vec<Ty>)> {
+        let not_record = || {
+            Error::at(
+                span,
+                crate::diagnostic!("an Upgrade instance relates two record types, and `{}` is not one", ty),
+            )
         };
-        for v in self.values.get(&name).into_iter().flatten() {
-            if self.visible.contains(&v.module) {
-                return Ok(v.scheme.ty.clone());
-            }
-        }
-        for module in &self.visible {
-            if let Some(s) = self.top_schemes.get(&(module.clone(), name.clone())) {
-                return Ok(s.ty.clone());
-            }
-        }
-        Err(Error::at(span, format!("unknown {what} function {name}")))
+        let Ty::Adt(identity, _) = ty else { return Err(not_record()) };
+        let kind = self.known_type(identity.as_str()).ok_or_else(not_record)?;
+        let (Some(names), [(ctor, _)]) = (&kind.fields, kind.ctors.as_slice()) else { return Err(not_record()) };
+        let Some(ValueKind::Ctor { field_tys, .. }) =
+            self.qualified.get(&(kind.module.clone(), ctor.clone())).map(|v| &v.kind)
+        else {
+            return Err(not_record());
+        };
+        Ok((kind.name.clone(), names.clone(), field_tys.clone()))
     }
 
-    /// One `upgrade` declaration (runtime evolution specification
-    /// sections 2-3). The migration field checking classifies every field
-    /// of the two records (kept, added, removed, retyped) and enforces:
-    /// a retyped field is an incompatible change and needs a migration; a
-    /// migration's function type is exactly `Old %1 -> New`; a record view
-    /// (no migration) admits only compatible (additive) changes and keeps
-    /// added optional fields distinguishable from missing ones.
+    /// Record the schema evidence of one `instance Upgrade Old New`
+    /// (runtime evolution specification sections 2, 3, 10 and 11). The
+    /// method types are checked with every other instance; this classifies
+    /// every field of the two records (kept, added, removed, retyped) and
+    /// reads the migration and rollback symbols and the strategy from the
+    /// instance's equations, which must state them directly so the
+    /// evidence is static.
+    fn record_upgrade_instance(&mut self, module: &str, inst: &ast::InstDecl, args: &[Ty]) -> Result<()> {
+        let [old_ty, new_ty] = args else {
+            return Err(Error::at(inst.span, "an Upgrade instance names an old and a new record type"));
+        };
+        let (old, old_fields, old_tys) = self.upgrade_record_fields(old_ty, inst.span)?;
+        let (new, new_fields, new_tys) = self.upgrade_record_fields(new_ty, inst.span)?;
+        let mut added: Vec<(String, Ty)> = Vec::new();
+        let mut retyped: Vec<String> = Vec::new();
+        for (field, ty) in new_fields.iter().zip(&new_tys) {
+            match old_fields.iter().position(|f| f == field) {
+                Some(j) if old_tys[j] != *ty => retyped.push(field.clone()),
+                Some(_) => {}
+                None => added.push((field.clone(), ty.clone())),
+            }
+        }
+        let removed: Vec<String> = old_fields.iter().filter(|f| !new_fields.contains(f)).cloned().collect();
+
+        let equation = |name: &str| inst.methods.iter().find(|e| e.name.text == name);
+        // A migration named by a bare variable exports that symbol; a
+        // migration written inline has none for `cinch hotpatch` to bind.
+        let migrate_symbol = equation("migrate").and_then(|e| match &e.body {
+            ast::Term::Var(v) if e.pats.is_empty() && e.guard.is_none() => Some(v.name.text.clone()),
+            _ => None,
+        });
+        let (rollback, rollback_symbol) = match equation("rollback") {
+            None => (false, None),
+            Some(e) => match &e.body {
+                ast::Term::Con(c) if e.pats.is_empty() && c.segments.last().is_some_and(|n| n.text == "None") => (false, None),
+                ast::Term::App(head, items, _)
+                    if e.pats.is_empty()
+                        && matches!(&**head, ast::Term::Con(c) if c.segments.last().is_some_and(|n| n.text == "Some")) =>
+                {
+                    let symbol = match items.as_slice() {
+                        [ast::Term::Var(v)] => Some(v.name.text.clone()),
+                        _ => None,
+                    };
+                    (true, symbol)
+                }
+                _ => {
+                    return Err(Error::at(
+                        e.span,
+                        "an Upgrade rollback is written `None` or `Some f`, so the interface evidence can say whether a rollback is authorized",
+                    ))
+                }
+            },
+        };
+        let strategy = match equation("strategy") {
+            None => None,
+            Some(e) => match &e.body {
+                ast::Term::Con(c) if e.pats.is_empty() => {
+                    let name = c.segments.last().map(|n| n.text.as_str()).unwrap_or_default();
+                    match name {
+                        "Drain" | "Coexist" | "Checkpoint" => Some(name.to_ascii_lowercase()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            }
+            .map(Some)
+            .ok_or_else(|| {
+                Error::at(e.span, "an Upgrade strategy is one of the constructors `Drain`, `Coexist` or `Checkpoint`")
+            })?,
+        };
+        self.record_upgrade_evidence(
+            module,
+            crate::interface::UpgradeEvidence {
+                old,
+                new,
+                added: Vec::new(),
+                retyped,
+                removed,
+                rollback,
+                strategy,
+                migrate_symbol,
+                rollback_symbol,
+            },
+            &added,
+        );
+        Ok(())
+    }
 
     /// Record the schema compatibility evidence of one upgrade in the
-    /// module's interface (runtime evolution specification section 11).
-    #[allow(clippy::too_many_arguments)]
+    /// module's interface (runtime evolution specification section 11),
+    /// rendering each added field's type.
     fn record_upgrade_evidence(
         &mut self,
-        old: &str,
-        new: &str,
-        migrated: bool,
+        module: &str,
+        mut evidence: crate::interface::UpgradeEvidence,
         added: &[(String, Ty)],
-        retyped: &[String],
-        removed: &[String],
-        rollback: bool,
-        strategy: Option<String>,
-        migrate_symbol: Option<String>,
-        rollback_symbol: Option<String>,
     ) {
         #[crate::grows_stack]
         fn short_ty(t: &Ty) -> String {
@@ -20713,21 +20765,8 @@ impl Checker {
                 other => other.to_string(),
             }
         }
-        self.upgrade_evidence.push((
-            self.current_module.clone(),
-            crate::interface::UpgradeEvidence {
-                old: old.to_string(),
-                new: new.to_string(),
-                migrated,
-                added: added.iter().map(|(n, t)| (n.clone(), short_ty(t))).collect(),
-                retyped: retyped.to_vec(),
-                removed: removed.to_vec(),
-                rollback,
-                strategy,
-                migrate_symbol,
-                rollback_symbol,
-            },
-        ));
+        evidence.added = added.iter().map(|(n, t)| (n.clone(), short_ty(t))).collect();
+        self.upgrade_evidence.push((module.to_string(), evidence));
     }
 
     fn record_hotpatch_entry(
@@ -33735,8 +33774,10 @@ impl Checker {
         if let Some(schemas) = self.meta_exported_schemas.get(module) {
             iface.meta_schemas = schemas.clone();
         }
+        // Appended, not assigned: `push_must_use_names`, the upgrade
+        // evidence and the hotpatch entries above are `meta_facts` rows too.
         if let Some(facts) = self.meta_exported_facts.get(module) {
-            iface.meta_facts = facts.clone();
+            iface.meta_facts.extend(facts.iter().cloned());
         }
         if let Some(rules) = self.meta_exported_rules.get(module) {
             iface.meta_rules = rules.clone();

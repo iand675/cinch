@@ -1,6 +1,6 @@
-#[hotpatch(strategy = "drain", version = 2)]
-module pricing
+#![hotpatch(strategy = "drain", version = 2)]
 import prim/machine
+import data/upgrade
 
 #[hotpatch(state = 1)]
 data PricingConfigV1 = { tax-bps: I64 }
@@ -15,8 +15,8 @@ rollback-pricing cur = PricingConfigV1 { tax-bps = cur.tax-bps }
 
 instance Upgrade_PricingConfigV1_PricingConfigV2: Upgrade PricingConfigV1 PricingConfigV2
   migrate = migrate-pricing
-  rollback = rollback-pricing
-  strategy = "drain"
+  rollback = Some rollback-pricing
+  strategy = Drain
 
 -- Packed V2 state: tax_bps * 10000 + loyalty_bps.
 #[hotpatch(slot = "price_order")]

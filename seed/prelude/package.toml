@@ -14,6 +14,7 @@ modules = [
   { path = "data/int.cinch" },
   { path = "effect/sequencing.cinch" },
   { path = "data/option.cinch" },
+  { path = "data/upgrade.cinch" },
   { path = "data/result.cinch" },
   { path = "data/list.cinch" },
   { path = "data/enum.cinch" },
