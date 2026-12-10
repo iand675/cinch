@@ -1767,6 +1767,7 @@ module.exports = grammar({
     _operator_lexeme: ($) =>
       choice(
         $.operator,
+        $.dollar,
         $.pipe,
         $.op_cons,
         $.op_star,
