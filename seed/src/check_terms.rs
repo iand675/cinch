@@ -5111,6 +5111,9 @@ impl Checker {
         if name == "refSet" {
             return self.infer_refset_app(env, args, span);
         }
+        if name == crate::island::ISLAND_FORM_NAME {
+            return self.infer_syntax_island_app(env, args, span);
+        }
         if matches!(name, "withLocal" | "with-local") {
             return self.infer_with_local(env, args, span);
         }
@@ -5621,6 +5624,61 @@ impl Checker {
             }
             _ => unreachable!(),
         }
+    }
+
+    /// Elaborate `$syntax-island fn_name site_id tag [parts...] hole0 hole1 ...`.
+    ///
+    /// If a Step-2b `meta rule` injected `fn_name` (`__island_<site_id>`) into
+    /// the enclosing module via `compiler/ValueDecl`, dispatch directly to
+    /// `fn_name hole0 hole1 ...` so synthesized row types, cardinality wrappers
+    /// (such as `Option row` for `LIMIT 1`), and hole parameter types unify
+    /// with full source-span fidelity. Otherwise, dispatch to `tag [parts...] [holes...]`.
+    fn infer_syntax_island_app(
+        &mut self,
+        env: &mut Env,
+        args: &[ast::Term],
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
+        if args.len() < 4 {
+            return Err(Error::at(
+                span,
+                "internal error: malformed `$syntax-island` invocation",
+            ));
+        }
+        let ast::Term::Str(fn_name, _) = &args[0] else {
+            return Err(Error::at(span, "internal error: `$syntax-island` missing site fn name"));
+        };
+        let ast::Term::Str(tag_str, tag_span) = &args[2] else {
+            return Err(Error::at(span, "internal error: `$syntax-island` missing tag path"));
+        };
+        let parts_list = &args[3];
+        let holes = &args[4..];
+
+        if self.lookup_value(None, fn_name).is_ok() {
+            let head = ast::Term::Var(ast::VarPath {
+                quals: Vec::new(),
+                name: ast::Name::new(fn_name.as_str(), span),
+            });
+            if holes.is_empty() {
+                return self.infer(env, &head);
+            }
+            let call = ast::Term::App(Box::new(head), holes.to_vec(), span);
+            return self.infer(env, &call);
+        }
+
+        let tag_vp = crate::island::parse_var_path_str(tag_str, *tag_span);
+        let part_items: &[ast::Term] = match parts_list {
+            ast::Term::List(items, _) => items.as_slice(),
+            _ => &[],
+        };
+        let parts_cons = crate::island::mk_cons_list(part_items, span);
+        let holes_cons = crate::island::mk_cons_list(holes, span);
+        let call = ast::Term::App(
+            Box::new(ast::Term::Var(tag_vp)),
+            vec![parts_cons, holes_cons],
+            span,
+        );
+        self.infer(env, &call)
     }
 
     /// `refSet m v` / `refSet m.x v` / `refSet m.a.b v`: write `v` through the

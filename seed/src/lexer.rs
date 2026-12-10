@@ -313,6 +313,10 @@ pub enum Tok {
     /// sits between its real `LBrace` and `RBrace` tokens so the layout
     /// pass still sees balanced braces.
     Fragment(String),
+    /// Verbatim text segments and `${ ... }` hole slices of a raw syntax island
+    /// (`tag!{ ... }`, `tag!#{ ... }#`, or `` tag`...` ``), bracketed by real
+    /// `LBrace` and `RBrace` tokens so indentation layout shields the island.
+    Island(crate::island::IslandLexeme),
 
     LParen,
     RParen,
@@ -371,7 +375,7 @@ fn is_dash_glue_char(c: char) -> bool {
 /// calls (surface syntax `macro_call`), so a `!` tight before a token tree
 /// opener ends the word.
 fn is_macro_bang(c: char, next: Option<char>) -> bool {
-    c == '!' && matches!(next, Some('(') | Some('[') | Some('{'))
+    c == '!' && matches!(next, Some('(') | Some('[') | Some('{') | Some('#'))
 }
 
 /// Characters that end an expression and so keep a following `-` in
@@ -584,6 +588,15 @@ pub fn lex(src: &str) -> Result<Vec<Token>> {
     Lexer::new(&normalized).run()
 }
 
+pub(crate) fn lex_at(src: &str, start_line: u32, start_col: u32) -> Result<Vec<Token>> {
+    let normalized = normalize_unicode_math(src);
+    let mut lx = Lexer::new(&normalized);
+    lx.line = start_line;
+    lx.col = start_col;
+    lx.leading = false;
+    lx.run()
+}
+
 #[derive(Clone, Debug)]
 struct PrimLexState {
     prim_col: u32,
@@ -716,13 +729,52 @@ impl Lexer {
     fn run(mut self) -> Result<Vec<Token>> {
         let mut out = Vec::new();
         loop {
+            let before_blank = self.i;
             self.skip_blank()?;
+            let tight_to_prev = self.i == before_blank;
             let span = self.span();
             let at_line_start = self.leading;
             let Some(c) = self.peek() else {
                 out.push(Token { tok: Tok::Eof, span, virtual_: false });
                 return Ok(out);
             };
+            if tight_to_prev && self.last_was_ident {
+                if c == '!' && crate::island::is_island_bang_at(&self.cs, self.i) {
+                    self.bump(); // consume `!`
+                    let (open, isl, close) = crate::island::scan_raw_island(
+                        &self.cs,
+                        &mut self.i,
+                        &mut self.line,
+                        &mut self.col,
+                        &mut self.leading,
+                    )?;
+                    out.push(Token { tok: Tok::Bang, span, virtual_: false });
+                    out.push(Token { tok: Tok::LBrace, span: open, virtual_: false });
+                    out.push(Token { tok: Tok::Island(isl), span: open, virtual_: false });
+                    out.push(Token { tok: Tok::RBrace, span: close, virtual_: false });
+                    self.last_word = None;
+                    self.last_was_ident = false;
+                    self.after_qual_slash = false;
+                    continue;
+                }
+                if c == '`' {
+                    let (open, isl, close) = crate::island::scan_raw_island(
+                        &self.cs,
+                        &mut self.i,
+                        &mut self.line,
+                        &mut self.col,
+                        &mut self.leading,
+                    )?;
+                    out.push(Token { tok: Tok::Bang, span, virtual_: false });
+                    out.push(Token { tok: Tok::LBrace, span: open, virtual_: false });
+                    out.push(Token { tok: Tok::Island(isl), span: open, virtual_: false });
+                    out.push(Token { tok: Tok::RBrace, span: close, virtual_: false });
+                    self.last_word = None;
+                    self.last_was_ident = false;
+                    self.after_qual_slash = false;
+                    continue;
+                }
+            }
             // A `prim` body's inline fragment: a registered target-IR
             // family name's `{` opens a raw capture (primitive
             // operations and inline target IR specification section 2;
@@ -1523,7 +1575,11 @@ impl Lexer {
         loop {
             match self.peek() {
                 Some(c) if is_ident_char(c) => {
-                    if !w.is_empty() && is_macro_bang(c, self.peek_at(1)) {
+                    if !w.is_empty()
+                        && is_macro_bang(c, self.peek_at(1))
+                        && (self.peek_at(1) != Some('#')
+                            || crate::island::is_island_bang_at(&self.cs, self.i))
+                    {
                         break;
                     }
                     w.push(c);
@@ -1719,7 +1775,10 @@ mod tests {
                 Tok::VarId("h".into()),
                 Tok::Bang,
                 Tok::LBrace,
-                Tok::VarId("z".into()),
+                Tok::Island(crate::island::IslandLexeme {
+                    parts: vec![("z".into(), Span::new(1, 16))],
+                    holes: vec![],
+                }),
                 Tok::RBrace,
                 Tok::VarId("f!".into()),
                 Tok::VarId("x".into()),

@@ -43668,6 +43668,11 @@ impl Checker {
                 }
             }
         }
+        crate::island::populate_syntax_islands_table(
+            engine,
+            &self.meta_state.source_decls_snap,
+            &self.embedded_modules,
+        );
         // Seed `#[allow(...)]` / `#![allow(...)]` and `#[deny(...)]` annotations
         // into `compiler/AllowLint` and `compiler/DenyLint` so `meta lint` `AntiJoin`
         // queries observe them directly.
@@ -45195,7 +45200,7 @@ impl Checker {
                     if let Some(ds) = self.meta_state.ast_payloads.get_decls(dv) {
                         return Ok(Some((target_mod, ds.to_vec(), origin)));
                     }
-                    if let MetaValue::String(src) = dv {
+                    if let MetaValue::String(src) | MetaValue::DeclAst(src) = dv {
                         let decls = parse_inline_decls(&target_mod, src, origin)?;
                         return Ok(Some((target_mod, decls, origin)));
                     }
@@ -45223,7 +45228,7 @@ impl Checker {
                     }
                 }
             }
-            if let MetaValue::String(src) = &row[1] {
+            if let MetaValue::String(src) | MetaValue::DeclAst(src) = &row[1] {
                 let decls = parse_inline_decls(&target_mod, src, origin)?;
                 return Ok(Some((target_mod, decls, origin)));
             }
@@ -56742,6 +56747,78 @@ main = f
 ";
         let err_typo = check_d03_meta(&[("Main", typo)], StagingCx::default()).map(|_| ()).unwrap_err().message;
         assert!(err_typo.contains("did you mean `#[route]`"), "unexpected: {err_typo}");
+    }
+
+    #[test]
+    fn syntax_island_meta_and_direct_dispatch() {
+        // 1. Relational Step-2b `meta rule` over `meta/syntax-islands` synthesizing
+        //    a row record type and `Option` cardinality wrapper for `LIMIT 1`,
+        //    while enforcing `${hole}` argument types at Step 3.
+        let sql_ok = "\
+data Option a | None | Some a
+data Citext | MkCitext Int
+
+meta rule elaborate-sql = do
+  isl <- meta/syntax-islands { tag_name = \"sql\" }
+  insert compiler/TypeDecl (decl/in isl.module isl.span \"data FoundUser = { id: Int }\")
+  let sig = str-append isl.fn_name \": Citext -> Option FoundUser\\n\"
+  let eq  = str-append isl.fn_name \" _ = Some (FoundUser { id = 42 })\"
+  insert compiler/ValueDecl (decl/in isl.module isl.span (str-append sig eq))
+
+lookup: Citext -> Int
+lookup target =
+  case sql!{
+    SELECT u.id, 'active' AS st
+    FROM users u
+    WHERE u.email = ${target}
+    LIMIT 1
+  } of
+    Some row -> row.id
+    None -> 0
+
+main: Int
+main = lookup (MkCitext 1)
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) = check_d03_meta(&[("Main", sql_ok)], scx)
+            .expect("sql!{} island elaborated via meta/syntax-islands should typecheck");
+        assert!(
+            report.meta_tables.get("meta/syntax-islands").is_some_and(|r| r.len() == 1),
+            "expected 1 row in meta/syntax-islands"
+        );
+
+        // Passing an `Int` hole where `Citext` is expected fails typechecking at the hole.
+        let sql_bad_hole = sql_ok.replace("${target}", "${123}");
+        let mut scx_bad = StagingCx::default();
+        scx_bad.entry_modules = vec!["Main".into()];
+        let err_msg = check_d03_meta(&[("Main", &sql_bad_hole)], scx_bad)
+            .map(|_| ())
+            .expect_err("type-mismatched hole inside sql!{} must fail")
+            .message;
+        assert!(
+            err_msg.contains("Citext") || err_msg.contains("Int"),
+            "unexpected hole error: {err_msg}"
+        );
+
+        // 2. Direct stateless function island (`fmt!{ ... }` / `` fmt`...` ``) with no meta rule.
+        let str_mod = "export String, StrBuf\ndata String | StrBuf Bytes\n";
+        let direct_src = "\
+import data/string
+data List a | Nil | Cons a (List a)
+
+fmt: List String -> List Int -> Int
+fmt _ xs = case xs of
+  Cons h _ -> h
+  Nil -> 0
+
+main: Int
+main = fmt!{ count is ${40 + 2}! } + fmt`also ${7}`
+";
+        let mut scx_direct = StagingCx::default();
+        scx_direct.entry_modules = vec!["Main".into()];
+        check_d03_meta(&[("data/string", str_mod), ("Main", direct_src)], scx_direct)
+            .expect("direct function syntax island should typecheck");
     }
 
     #[test]

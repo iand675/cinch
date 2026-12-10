@@ -2971,6 +2971,7 @@ pub(crate) fn builtin_syntax_form(name: &str) -> bool {
             | "fixedArrayRef" | "fixed-array-ref"
             | "fixedArrayMut" | "fixed-array-mut"
             | "fixedArrayLen" | "fixed-array-len"
+            | "$syntax-island"
     )
 }
 

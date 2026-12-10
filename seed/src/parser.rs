@@ -618,6 +618,7 @@ fn describe(tok: &Tok) -> String {
         Tok::SymLit(s) => format!("symbol `'{s}`"),
         Tok::TypeNameLit(s) => format!("type name `''{s}`"),
         Tok::Fragment(_) => "an inline target-IR fragment".into(),
+        Tok::Island(_) => "a syntax island".into(),
         Tok::Colon => "`:`".into(),
         Tok::QualSlash => "`/`".into(),
         Tok::ProjDot | Tok::OpticDot | Tok::Dot => "`.`".into(),
@@ -734,6 +735,7 @@ struct Parser<'a> {
     own_fixities: FixityTable,
     stop_at_by: bool,
     stop_at_on: bool,
+    island_ordinal: u64,
 }
 
 impl<'a> Parser<'a> {
@@ -745,6 +747,7 @@ impl<'a> Parser<'a> {
             own_fixities: FixityTable::new(),
             stop_at_by: false,
             stop_at_on: false,
+            island_ordinal: 0,
         }
     }
 
@@ -5391,9 +5394,22 @@ impl<'a> Parser<'a> {
                         }
                     };
                     self.bump();
-                    let args = self.parse_token_tree()?;
                     let span = t.span();
-                    t = Term::MacroCall { path: Box::new(path), args: Box::new(args), span };
+                    if self.at(&Tok::LBrace)
+                        && matches!(self.peek_tok_at(1), Some(Tok::Island(_)))
+                    {
+                        self.bump(); // LBrace
+                        let Tok::Island(lexeme) = self.bump().tok else {
+                            unreachable!()
+                        };
+                        self.expect(&Tok::RBrace, "`}` closing syntax island")?;
+                        let ord = self.island_ordinal;
+                        self.island_ordinal += 1;
+                        t = crate::island::lower_island_term(path, ord, lexeme, span)?;
+                    } else {
+                        let args = self.parse_token_tree()?;
+                        t = Term::MacroCall { path: Box::new(path), args: Box::new(args), span };
+                    }
                 }
                 Tok::LBrace if !self.peek().virtual_ => match t {
                     Term::Var(vp) => {
@@ -7679,6 +7695,18 @@ pub fn parse_term_tokens(tokens: &[Token], fix: &FixityTable) -> Result<Term> {
     let mut t = p.parse_term()?;
     p.expect_eof()?;
     resolve_term(&mut t, fix)?;
+    Ok(t)
+}
+
+/// Parse an expression token stream without resolving infix chains yet, so an
+/// enclosing module parse can resolve infix operators with its complete fixities.
+pub(crate) fn parse_unfixed_term_tokens(tokens: &[Token]) -> Result<Term> {
+    let mut toks = tokens.to_vec();
+    let span = toks.last().map(|t| t.span).unwrap_or(Span::new(0, 0));
+    toks.push(Token { tok: Tok::Eof, span, virtual_: false });
+    let mut p = Parser::new(&toks);
+    let t = p.parse_term()?;
+    p.expect_eof()?;
     Ok(t)
 }
 

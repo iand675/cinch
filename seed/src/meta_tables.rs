@@ -2613,6 +2613,26 @@ impl TableRegistry {
             &["symbol"],
             true,
         );
+        add_set(
+            &mut r,
+            "meta/syntax-islands",
+            TableStep::Step1Parse,
+            PopulationMode::Eager,
+            vec![
+                col("site_id", MetaColType::Nat, 0, true),
+                col("fn_name", MetaColType::String, 1, true),
+                col("module", MetaColType::ModulePath, 2, true),
+                col("tag", MetaColType::String, 3, true),
+                col("tag_name", MetaColType::String, 4, true),
+                col("parts", MetaColType::List(Box::new(MetaColType::String)), 5, false),
+                col("part_spans", MetaColType::List(Box::new(MetaColType::Span)), 6, false),
+                col("hole_count", MetaColType::Nat, 7, false),
+                col("hole_spans", MetaColType::List(Box::new(MetaColType::Span)), 8, false),
+                col("span", MetaColType::Span, 9, false),
+            ],
+            &["site_id"],
+            false,
+        );
 
         // --- Step 2 `meta/*` (Eager) ---
         let type_cols = || {
@@ -3894,6 +3914,7 @@ mod tests {
             "meta/attrs",
             "meta/target",
             "meta/source-decls",
+            "meta/syntax-islands",
             "meta/source-types",
             "meta/types",
             "meta/fields",
