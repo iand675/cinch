@@ -25,6 +25,10 @@ import cinch/parse/token (hotpatch-attribute, indexed-module-scope-fixes, is-bou
 import cinch/parse/token (module-fix-errors, profile-attribute, run-span, scan-fixities, slice-src)
 import cinch/parse/token (split-top-level-module-ranges, take-bal, take-term-region)
 import cinch/parse/expr (parse-expr, parse-record-expr-fields)
+import cinch/parse/island (
+  IslandChunk, IslandHole, IslandText, SyntaxIslandRow,
+  extract-module-syntax-islands, extract-program-syntax-islands, mask-island-source
+)
 import cinch/parse/pragma (derive-marker-owner, json-marker-owner, parse-csv-nonempty, parse-fields-with-evidence)
 import cinch/parse/decl (DeriveExpandState, JsonDeriveOptions, decls-loop, derive-generic-alias, derive-json-generic-alias)
 import cinch/parse/decl (derive-json-types-alias, derive-string-alias, parse-block, parse-decl-recover, parse-json-attr-bool)
@@ -33,6 +37,8 @@ import cinch/parse/decl (parse-json-attr-casing, unquote-json-attr-str)
 export derive-format-type-text, parse-program, parse-program-with, parse-program-with-index
 export parse-program-with-index-tuned, parse-stage-declarations, parse-tree-record-fields, parse-tree-term
 export parse-tree-value-fields
+export IslandChunk, IslandHole, IslandText, SyntaxIslandRow
+export extract-module-syntax-islands, extract-program-syntax-islands
 
 parse-program: String -> Bytes -> ParseOutcome Program
 parse-program name src = parse-program-with name src []
@@ -48,15 +54,14 @@ parse-nat-to-u64 n = case checked-nat-to-i64 n of
   Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
   None -> max-bound-u64
 
-parse-range-chunk: Bytes -> HashMap String Module -> List (Nat, Nat, Nat) -> List Module -> Option (List Module)
-parse-range-chunk src headers ranges acc = case ranges of
+parse-range-chunk: Bytes -> Bytes -> HashMap String Module -> List (Nat, Nat, Nat) -> List Module -> Option (List Module)
+parse-range-chunk src lex-src headers ranges acc = case ranges of
   [] -> Some (reverse acc)
-  (start, finish, line) : rest -> case lex-source-slice src (parse-nat-to-u64 start) (parse-nat-to-u64 finish) (parse-nat-to-u64 line) of
+  (start, finish, line) : rest -> case lex-source-slice lex-src (parse-nat-to-u64 start) (parse-nat-to-u64 finish) (parse-nat-to-u64 line) of
     LexedFail sp k -> None
     LexedTokens toks -> case parse-module toks src headers [] of
-      POk m tail -> parse-range-chunk src headers rest (m : acc)
+      POk m tail -> parse-range-chunk src lex-src headers rest (m : acc)
       PBad -> None
-
 collect-parsed-chunks: List (Option (List Module)) -> List (List Module) -> Option (List Module)
 collect-parsed-chunks results acc = case results of
   [] -> Some (flatten-lists (reverse acc))
@@ -64,20 +69,20 @@ collect-parsed-chunks results acc = case results of
     None -> None
     Some ms -> collect-parsed-chunks rest (ms : acc)
 
-parse-modules-parallel: CompileTuning -> Bytes -> List LToken -> HashMap String Module -> Option (List Module)
-parse-modules-parallel tuning src toks headers =
+parse-modules-parallel: CompileTuning -> Bytes -> Bytes -> List LToken -> HashMap String Module -> Option (List Module)
+parse-modules-parallel tuning src lex-src toks headers =
   case split-top-level-module-ranges toks (bytes-len src) [] of
     None -> None
     Some ranges ->
       let count = list-length ranges in
       if count <= 1 then None
-      else case string-from-bytes src of
-        None -> None
-        Some src-text ->
+      else case (string-from-bytes src, string-from-bytes lex-src) of
+        (Some src-text, Some lex-text) ->
           let width = tuning-chunk-size tuning count in
           let chunks = chunk-list width ranges in
-          let parsed = parMap (\chunk -> parse-range-chunk (string-to-bytes src-text) headers chunk []) chunks in
+          let parsed = parMap (\chunk -> parse-range-chunk (string-to-bytes src-text) (string-to-bytes lex-text) headers chunk []) chunks in
           collect-parsed-chunks parsed []
+        _ -> None
 
 bytes-all-ascii: Bytes -> Nat -> Bool
 bytes-all-ascii bs i =
@@ -162,13 +167,14 @@ normalize-unicode-source src =
 parse-program-with-index-tuned: CompileTuning -> String -> Bytes -> HashMap String Module -> ParseOutcome Program
 parse-program-with-index-tuned tuning name raw-src interfaces =
   let src = normalize-unicode-source raw-src in
-  case lex-source src of
+  let lex-src = mask-island-source src in
+  case lex-source lex-src of
   LexedFail s k -> Failed (Bundle name src ([EFail s (lex-error-message k)]))
   LexedTokens toks ->
     case parse-modules toks src hash-map-empty (("$bootstrap-header", Fix "header" 0) : (scan-fixities toks)) [] of
       POk headers rest ->
         let indexed = index-module-names (reverse headers) interfaces in
-        case parse-modules-parallel tuning src toks indexed of
+        case parse-modules-parallel tuning src lex-src toks indexed of
           Some ms -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)
           None -> case parse-modules toks src indexed [] [] of
             POk ms tail -> Parsed (Program (program-span-of ms) ms) (module-fix-errors ms)

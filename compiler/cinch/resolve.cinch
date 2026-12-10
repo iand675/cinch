@@ -9,6 +9,7 @@ import cinch/inputs (embedded-library-home)
 import cinch/contracts (public-global, interface-fixity-header, interface-declarations, overload-references, materialize-externals, reference-index, reference-index-from, referenced, declaration-references, imported-class-references, kernel-references)
 import cinch/contracts (prepare-externals, select-externals)
 import cinch/parse/token (indexed-exported-fixities)
+import cinch/parse/island (try-resolve-syntax-island)
 import text/lex (Span, span-start, span-end)
 import text/scan (string-drop)
 import cinch/document
@@ -297,6 +298,31 @@ rename-do visible locals statements = case statements of
   EArg sp first rest -> (case rename-expr visible locals first of
     (value, errors) -> case rename-do visible locals rest of (more, others) -> (EArg sp value more, errors <> others))
   other -> (other, fail (expr-span other) "malformed do statement spine")
+resolve-app-fold: Expr -> List Expr -> Expr
+resolve-app-fold head args = case args of
+  [] -> head
+  a : rest -> resolve-app-fold (EApp (span-join (expr-span head) (expr-span a)) head a) rest
+
+rename-expr-list: Visible -> List String -> List Expr -> (List Expr, List Diagnostic)
+rename-expr-list visible locals es = case es of
+  [] -> ([], [])
+  first : rest -> case rename-expr visible locals first of
+    (head, errs) -> case rename-expr-list visible locals rest of
+      (tail, more) -> (head : tail, errs <> more)
+
+rename-syntax-island: Visible -> List String -> Span -> String -> Expr -> Expr -> List Expr -> (Expr, List Diagnostic)
+rename-syntax-island visible locals sp fn-name tag-var parts-list holes =
+  case rename-expr-list visible locals holes of
+    (renamed-holes, hole-errs) ->
+      case visible-lookup fn-name visible of
+        Some binding | not (macro-binding binding) ->
+          (resolve-app-fold (EVar sp (binding.symbol)) renamed-holes, hole-errs)
+        _ ->
+          case rename-expr visible locals tag-var of
+            (renamed-tag, tag-errs) ->
+              let holes-list = EList sp (expr-spine sp renamed-holes) in
+              (EApp sp (EApp sp renamed-tag parts-list) holes-list, tag-errs <> hole-errs)
+
 rename-expr: Visible -> List String -> Expr -> (Expr, List Diagnostic)
 rename-expr visible locals e = case e of
   -- The payload is already resolved in its authenticated defining scope.
@@ -336,8 +362,11 @@ rename-expr visible locals e = case e of
   ESupplied s callee supplies -> case rename-expr visible locals callee of
     (head, errors) -> case rename-expr visible locals supplies of
       (fields, more) -> (ESupplied s head fields, errors <> more)
-  EApp s f a -> if builtin-decision-use visible locals f then
-    (case rename-expr visible locals f of (head, errors) -> case rename-decision-syntax visible locals a of (argument, more) -> (EApp s head argument, errors <> more))
+  EApp s f a -> case try-resolve-syntax-island e of
+    Some (fn-name, tag-var, parts-list, holes) ->
+      rename-syntax-island visible locals s fn-name tag-var parts-list holes
+    None -> if builtin-decision-use visible locals f then
+      (case rename-expr visible locals f of (head, errors) -> case rename-decision-syntax visible locals a of (argument, more) -> (EApp s head argument, errors <> more))
     else (case rename-expr visible locals f of
       (head, errors) -> case rename-expr visible locals a of
         (arg, more) -> (case head of

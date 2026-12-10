@@ -27,6 +27,7 @@ import cinch/parse/pattern (mark-step-alt, name-atom, parse-macro-call, parse-pa
 import cinch/parse/pattern (parse-tactic-head-path, parse-tactic-lemma-list, parse-token-tree, parse-value-name, prim-spec-tokens)
 import cinch/parse/pattern (record-expr-spine, record-field-label, simple-do-group, split-before-by, split-calc-rel, stage-word-t)
 import cinch/parse/pattern (starts-atom, starts-by-tactic, starts-layout-tactic-tok, strict-locals, tactic-groups-to-str)
+import cinch/parse/island (try-parse-syntax-island)
 
 export MachineDraft, MkMachineDraft, at-boundary, dedup-strs, empty-machine-draft, encode-fair-lists
 export finish-machine, parse-atom, parse-bindings, parse-ctor-name, parse-do-statement, parse-expr
@@ -735,7 +736,11 @@ parse-postfix value toks src fix = case toks of
         TVar name -> if name == "_" then PBad else parse-postfix (EProject (span-join (expr-span value) (sp-of label)) value name) more src fix
         other -> PBad)
       [] -> PBad)
-    else if is-punct-t (lt-token t) "!" then parse-macro-call value rest
+    else if is-punct-t (lt-token t) "!" then
+      (case try-parse-syntax-island parse-expr value t rest src fix of
+        Some (POk isl more) -> parse-postfix isl more src fix
+        Some PBad -> PBad
+        None -> parse-macro-call value rest)
     else POk value toks
   [] -> POk value toks
 

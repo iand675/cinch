@@ -1,0 +1,955 @@
+-- Quote-, comment-, and dollar-quote-aware raw syntax islands
+-- (`tag!{ ... ${expr} ... }`, `tag!#{ ... }#`, and `tag`...``) plus
+-- pure Step-1 `meta/syntax-islands` row extraction for Stage 3.
+--
+-- Pre-lex masking (`mask-island-source`) blanks only non-newline interior
+-- bytes of raw syntax islands into `[TPunct "!", TPunct "{", TPunct "}"]`
+-- at identical byte offsets, line numbers, and columns so foreign DSL
+-- punctuation (e.g. SQL `'Ada'::text`, `/* ... */`, `$$...$$`, `$1`) never
+-- hits `text/lex.lex-source`, while `try-parse-syntax-island` reads the
+-- original unmasked `src: Bytes` and re-enters `lex-source-slice` +
+-- `parse-expr` for each `${ expr }` hole with exact file-relative spans.
+
+import algebra/bits ((&), (|), (^), (<<), (>>))
+import algebra/semigroup
+import cinch/ast
+import cinch/ast/codec (source-expression-children)
+import cinch/parse/token (Fix)
+import cinch/parse/type (PBad, POk, Ps, is-punct-t, sp-of)
+import data/bool
+import data/bytes
+import data/list
+import data/machine (
+  checked-u64-to-i64, le-u64, lt-u64, max-bound-u64, u8-to-u64,
+  wrapping-add-u64, wrapping-i64-to-u64, wrapping-mul-u64,
+  wrapping-sub-u8, wrapping-u64-to-u8, wrapping-u64-to-u32
+)
+import data/nat (checked-nat-to-i64, nat-from-i64, saturating-sub)
+import data/option (None, Option, Some)
+import data/string
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/lex (
+  LToken, LexedFail, LexedTokens, Span, TPunct, lex-source-slice,
+  lt-span, lt-token, lt-virtual, span-col, span-end, span-line, span-start
+)
+
+export IslandChunk, IslandHole, IslandText, SyntaxIslandRow
+export compute-island-site-id, extract-module-syntax-islands, extract-program-syntax-islands
+export island-form-name, mask-island-source, meta-hash64
+export try-parse-syntax-island, try-resolve-syntax-island
+
+island-form-name: String
+island-form-name = "$syntax-island"
+
+data IslandChunk
+  | IslandText: Span -> String -> IslandChunk
+  | IslandHole: Span -> IslandChunk
+
+data SyntaxIslandRow = {
+  site-id: U64,
+  fn-name: String,
+  tag: String,
+  tag-name: String,
+  module-name: String,
+  span: Span,
+  chunks: List IslandChunk,
+}
+
+data IslandMode
+  | ModeBraced: Nat -> IslandMode
+  | ModeBacktick: IslandMode
+
+data IslandHoleSlice = {
+  start-byte: Nat,
+  end-byte: Nat,
+  span: Span,
+}
+
+data IslandScan = {
+  parts: List (String, Span),
+  holes: List IslandHoleSlice,
+  end-byte: Nat,
+  open-span: Span,
+  close-span: Span,
+}
+
+island-nat-to-u64: Nat -> U64
+island-nat-to-u64 n = case checked-nat-to-i64 n of
+  Some i -> if 0 <= i then wrapping-i64-to-u64 i else 0
+  None -> max-bound-u64
+
+island-u64-to-nat: U64 -> Nat
+island-u64-to-nat u = case checked-u64-to-i64 u of
+  Some i -> if 0 <= i then nat-from-i64 i else 0
+  None -> 0
+
+b-at: Bytes -> Nat -> U8
+b-at src idx = if idx < bytes-len src then bytes-get-u8 src idx else 0
+
+is-ident-byte: U8 -> Bool
+is-ident-byte b =
+  (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || (b >= 48 && b <= 57) || b == 95 || b == 45
+
+is-dq-start-byte: U8 -> Bool
+is-dq-start-byte b =
+  (b >= 97 && b <= 122) || (b >= 65 && b <= 90) || b == 95 || b >= 128
+
+is-dq-cont-byte: U8 -> Bool
+is-dq-cont-byte b =
+  is-dq-start-byte b || (b >= 48 && b <= 57)
+
+is-cinch-op-byte: U8 -> Bool
+is-cinch-op-byte b =
+  b == 33 || b == 35 || b == 36 || b == 37 || b == 38 || b == 42 || b == 43
+    || b == 45 || b == 46 || b == 47 || b == 58 || b == 60 || b == 61
+    || b == 62 || b == 63 || b == 64 || b == 92 || b == 94 || b == 124 || b == 126
+
+step-byte: Bytes -> Nat -> U64 -> U64 -> (Nat, U64, U64)
+step-byte src idx line col =
+  let b = b-at src idx in
+  if b == 10 then (idx + 1, wrapping-add-u64 line 1, 1)
+  else if b == 13 && b-at src (idx + 1) /= 10 then (idx + 1, wrapping-add-u64 line 1, 1)
+  else if b < 128 || b >= 192 then (idx + 1, line, wrapping-add-u64 col 1)
+  else (idx + 1, line, col)
+
+#[diverges]
+step-n-bytes: Bytes -> Nat -> U64 -> U64 -> Nat -> (Nat, U64, U64)
+step-n-bytes src idx line col rem =
+  if rem == 0 then (idx, line, col)
+  else
+    let (i1, l1, c1) = step-byte src idx line col in
+    step-n-bytes src i1 l1 c1 (saturating-sub rem 1)
+
+#[diverges]
+copy-step-n: Bytes -> Nat -> U64 -> U64 -> Nat -> List U8 -> (Nat, U64, U64, List U8)
+copy-step-n src idx line col rem rev-bs =
+  if rem == 0 then (idx, line, col, rev-bs)
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    copy-step-n src i1 l1 c1 (saturating-sub rem 1) (b : rev-bs)
+
+#[diverges]
+count-hashes: Bytes -> Nat -> Nat -> Nat
+count-hashes src idx acc =
+  if idx >= bytes-len src then acc
+  else if b-at src idx == 35 then count-hashes src (idx + 1) (acc + 1)
+  else acc
+
+#[diverges]
+hashes-follow: Bytes -> Nat -> Nat -> Bool
+hashes-follow src idx rem =
+  if rem == 0 then True
+  else b-at src idx == 35 && hashes-follow src (idx + 1) (saturating-sub rem 1)
+
+is-bang-island-at: Bytes -> Nat -> Bool
+is-bang-island-at src idx =
+  if b-at src idx /= 33 then False
+  else
+    let b1 = b-at src (idx + 1) in
+    if b1 == 123 then True
+    else if b1 == 35 then
+      let k = count-hashes src (idx + 1) 0 in
+      b-at src (idx + 1 + k) == 123
+    else False
+
+#[diverges]
+bytes-may-have-island: Bytes -> Nat -> Bool
+bytes-may-have-island src idx =
+  if idx >= bytes-len src then False
+  else
+    let b = b-at src idx in
+    if b == 96 then True
+    else if b == 33 && (b-at src (idx + 1) == 123 || b-at src (idx + 1) == 35) then True
+    else bytes-may-have-island src (idx + 1)
+
+#[diverges]
+skip-dashes: Bytes -> Nat -> Nat
+skip-dashes src idx =
+  if idx < bytes-len src && b-at src idx == 45 then skip-dashes src (idx + 1) else idx
+
+is-cinch-line-comment-at: Bytes -> Nat -> Bool
+is-cinch-line-comment-at src idx =
+  if b-at src idx /= 45 || b-at src (idx + 1) /= 45 then False
+  else
+    let k = skip-dashes src (idx + 2) in
+    if k >= bytes-len src then True
+    else
+      let next-b = b-at src k in
+      next-b == 10 || next-b == 13 || next-b == 32 || next-b == 9 || not (is-cinch-op-byte next-b)
+
+is-cinch-char-lit-at: Bytes -> Nat -> Bool
+is-cinch-char-lit-at src idx =
+  if b-at src idx /= 39 then False
+  else
+    let b1 = b-at src (idx + 1) in
+    if b1 == 92 then True
+    else if b1 == 39 || b1 == 10 || b1 == 13 || idx + 2 >= bytes-len src then False
+    else b-at src (idx + 2) == 39
+
+#[diverges]
+skip-to-eol: Bytes -> Nat -> U64 -> U64 -> (Nat, U64, U64)
+skip-to-eol src idx line col =
+  if idx >= bytes-len src then (idx, line, col)
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    if b == 10 then (i1, l1, c1) else skip-to-eol src i1 l1 c1
+
+#[diverges]
+skip-cinch-block-comment: Bytes -> Nat -> U64 -> U64 -> Nat -> Option (Nat, U64, U64)
+skip-cinch-block-comment src idx line col depth =
+  if depth == 0 then Some (idx, line, col)
+  else if idx >= bytes-len src then None
+  else if b-at src idx == 123 && b-at src (idx + 1) == 45 then
+    let (i2, l2, c2) = step-n-bytes src idx line col 2 in
+    skip-cinch-block-comment src i2 l2 c2 (depth + 1)
+  else if b-at src idx == 45 && b-at src (idx + 1) == 125 then
+    let (i2, l2, c2) = step-n-bytes src idx line col 2 in
+    skip-cinch-block-comment src i2 l2 c2 (saturating-sub depth 1)
+  else
+    let (i1, l1, c1) = step-byte src idx line col in
+    skip-cinch-block-comment src i1 l1 c1 depth
+
+#[diverges]
+skip-cinch-string: Bytes -> Nat -> U64 -> U64 -> Option (Nat, U64, U64)
+skip-cinch-string src idx line col =
+  if idx >= bytes-len src then None
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    if b == 92 then
+      if i1 >= bytes-len src then None
+      else
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        skip-cinch-string src i2 l2 c2
+    else if b == 34 then Some (i1, l1, c1)
+    else skip-cinch-string src i1 l1 c1
+
+#[diverges]
+skip-cinch-char: Bytes -> Nat -> U64 -> U64 -> Option (Nat, U64, U64)
+skip-cinch-char src idx line col =
+  if idx >= bytes-len src then None
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    if b == 92 then
+      if i1 >= bytes-len src then None
+      else
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        skip-cinch-char src i2 l2 c2
+    else if b == 39 then Some (i1, l1, c1)
+    else skip-cinch-char src i1 l1 c1
+
+#[diverges]
+scan-cinch-hole: Bytes -> Nat -> U64 -> U64 -> Nat -> Option (Nat, Nat, U64, U64)
+scan-cinch-hole src idx line col depth =
+  if idx >= bytes-len src then None
+  else if is-cinch-line-comment-at src idx then
+    let (i1, l1, c1) = skip-to-eol src idx line col in
+    scan-cinch-hole src i1 l1 c1 depth
+  else if b-at src idx == 123 && b-at src (idx + 1) == 45 then
+    let (i2, l2, c2) = step-n-bytes src idx line col 2 in
+    case skip-cinch-block-comment src i2 l2 c2 1 of
+      None -> None
+      Some (i3, l3, c3) -> scan-cinch-hole src i3 l3 c3 depth
+  else if b-at src idx == 34 then
+    let (i1, l1, c1) = step-byte src idx line col in
+    case skip-cinch-string src i1 l1 c1 of
+      None -> None
+      Some (i2, l2, c2) -> scan-cinch-hole src i2 l2 c2 depth
+  else if is-cinch-char-lit-at src idx then
+    let (i1, l1, c1) = step-byte src idx line col in
+    case skip-cinch-char src i1 l1 c1 of
+      None -> None
+      Some (i2, l2, c2) -> scan-cinch-hole src i2 l2 c2 depth
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    if b == 123 then scan-cinch-hole src i1 l1 c1 (depth + 1)
+    else if b == 125 then
+      if depth <= 1 then Some (idx, i1, l1, c1)
+      else scan-cinch-hole src i1 l1 c1 (saturating-sub depth 1)
+    else scan-cinch-hole src i1 l1 c1 depth
+
+#[diverges]
+match-dq-tail: Bytes -> Nat -> Nat -> Option Nat
+match-dq-tail src start cur =
+  if cur >= bytes-len src then None
+  else
+    let b = b-at src cur in
+    if b == 36 then Some ((saturating-sub cur start) + 1)
+    else if is-dq-cont-byte b then match-dq-tail src start (cur + 1)
+    else None
+
+match-dollar-quote-tag: Bytes -> Nat -> Option Nat
+match-dollar-quote-tag src idx =
+  if b-at src idx /= 36 then None
+  else if b-at src (idx + 1) == 36 then Some 2
+  else if not (is-dq-start-byte (b-at src (idx + 1))) then None
+  else match-dq-tail src idx (idx + 2)
+
+#[diverges]
+bytes-range-eq: Bytes -> Nat -> Nat -> Nat -> Bool
+bytes-range-eq src a b rem =
+  if rem == 0 then True
+  else if a >= bytes-len src || b >= bytes-len src then False
+  else b-at src a == b-at src b && bytes-range-eq src (a + 1) (b + 1) (saturating-sub rem 1)
+
+#[diverges]
+copy-to-eol: Bytes -> Nat -> U64 -> U64 -> List U8 -> (Nat, U64, U64, List U8)
+copy-to-eol src idx line col rev-bs =
+  if idx >= bytes-len src then (idx, line, col, rev-bs)
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    let acc1 = b : rev-bs in
+    if b == 10 then (i1, l1, c1, acc1) else copy-to-eol src i1 l1 c1 acc1
+
+#[diverges]
+copy-sql-block-comment: Bytes -> Nat -> U64 -> U64 -> Nat -> List U8 -> Option (Nat, U64, U64, List U8)
+copy-sql-block-comment src idx line col depth rev-bs =
+  if depth == 0 then Some (idx, line, col, rev-bs)
+  else if idx >= bytes-len src then None
+  else if b-at src idx == 47 && b-at src (idx + 1) == 42 then
+    let (i2, l2, c2, acc2) = copy-step-n src idx line col 2 rev-bs in
+    copy-sql-block-comment src i2 l2 c2 (depth + 1) acc2
+  else if b-at src idx == 42 && b-at src (idx + 1) == 47 then
+    let (i2, l2, c2, acc2) = copy-step-n src idx line col 2 rev-bs in
+    copy-sql-block-comment src i2 l2 c2 (saturating-sub depth 1) acc2
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    copy-sql-block-comment src i1 l1 c1 depth (b : rev-bs)
+
+#[diverges]
+copy-sql-single-quote: Bytes -> Nat -> U64 -> U64 -> Bool -> List U8 -> Option (Nat, U64, U64, List U8)
+copy-sql-single-quote src idx line col is-e-str rev-bs =
+  if idx >= bytes-len src then None
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    let acc1 = b : rev-bs in
+    if is-e-str && b == 92 then
+      if i1 >= bytes-len src then None
+      else
+        let b2 = b-at src i1 in
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        copy-sql-single-quote src i2 l2 c2 is-e-str (b2 : acc1)
+    else if b == 39 then
+      if b-at src i1 == 39 then
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        copy-sql-single-quote src i2 l2 c2 is-e-str (39 : acc1)
+      else Some (i1, l1, c1, acc1)
+    else copy-sql-single-quote src i1 l1 c1 is-e-str acc1
+
+#[diverges]
+copy-sql-double-quote: Bytes -> Nat -> U64 -> U64 -> List U8 -> Option (Nat, U64, U64, List U8)
+copy-sql-double-quote src idx line col rev-bs =
+  if idx >= bytes-len src then None
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    let acc1 = b : rev-bs in
+    if b == 92 then
+      if i1 >= bytes-len src then None
+      else
+        let b2 = b-at src i1 in
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        copy-sql-double-quote src i2 l2 c2 (b2 : acc1)
+    else if b == 34 then
+      if b-at src i1 == 34 then
+        let (i2, l2, c2) = step-byte src i1 l1 c1 in
+        copy-sql-double-quote src i2 l2 c2 (34 : acc1)
+      else Some (i1, l1, c1, acc1)
+    else copy-sql-double-quote src i1 l1 c1 acc1
+
+#[diverges]
+copy-dollar-quoted: Bytes -> Nat -> U64 -> U64 -> Nat -> Nat -> List U8 -> Option (Nat, U64, U64, List U8)
+copy-dollar-quoted src idx line col tag-pos tag-len rev-bs =
+  if idx >= bytes-len src then None
+  else if bytes-range-eq src idx tag-pos tag-len then
+    let (i2, l2, c2, acc2) = copy-step-n src idx line col tag-len rev-bs in
+    Some (i2, l2, c2, acc2)
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    copy-dollar-quoted src i1 l1 c1 tag-pos tag-len (b : rev-bs)
+
+finish-part-str: List U8 -> String
+finish-part-str rev-bs = case string-from-bytes (bytes-from-u8s (reverse rev-bs)) of
+  Some s -> s
+  None -> empty-string
+
+#[diverges]
+scan-raw-island-at: Bytes -> Nat -> U64 -> U64 -> Option IslandScan
+scan-raw-island-at src bang-idx line col =
+  let b0 = b-at src bang-idx in
+  if b0 == 96 then
+    let open-sp = Span (island-nat-to-u64 bang-idx) (island-nat-to-u64 (bang-idx + 1)) line col in
+    let (i1, l1, c1) = step-byte src bang-idx line col in
+    scan-island-loop src ModeBacktick i1 l1 c1 1 open-sp i1 l1 c1 [] [] []
+  else if b0 == 33 then
+    let (_, l1, c1) = step-byte src bang-idx line col in
+    let hashes = count-hashes src (bang-idx + 1) 0 in
+    let brace-idx = bang-idx + 1 + hashes in
+    if b-at src brace-idx /= 123 then None
+    else
+      let (bi, bl, bc) = step-n-bytes src (bang-idx + 1) l1 c1 hashes in
+      let open-sp = Span (island-nat-to-u64 bi) (island-nat-to-u64 (bi + 1)) bl bc in
+      let (body-i, body-l, body-c) = step-byte src bi bl bc in
+      scan-island-loop src (ModeBraced hashes) body-i body-l body-c 1 open-sp body-i body-l body-c [] [] []
+  else None
+
+#[diverges]
+scan-island-loop:
+  Bytes ->
+  IslandMode ->
+  Nat ->
+  U64 ->
+  U64 ->
+  Nat ->
+  Span ->
+  Nat ->
+  U64 ->
+  U64 ->
+  List U8 ->
+  List (String, Span) ->
+  List IslandHoleSlice ->
+  Option IslandScan
+scan-island-loop src mode idx line col depth open-sp seg-start seg-line seg-col rev-bs rev-parts rev-holes =
+  if idx >= bytes-len src then None
+  else
+    let b = b-at src idx in
+    case mode of
+      ModeBacktick ->
+        if b == 92 && b-at src (idx + 1) == 96 then
+          let (i2, l2, c2) = step-n-bytes src idx line col 2 in
+          scan-island-loop src mode i2 l2 c2 depth open-sp seg-start seg-line seg-col (96 : rev-bs) rev-parts rev-holes
+        else if b == 96 then
+          let seg-sp = Span (island-nat-to-u64 seg-start) (island-nat-to-u64 idx) seg-line seg-col in
+          let close-sp = Span (island-nat-to-u64 idx) (island-nat-to-u64 (idx + 1)) line col in
+          Some (IslandScan {
+            parts = reverse ((finish-part-str rev-bs, seg-sp) : rev-parts),
+            holes = reverse rev-holes,
+            end-byte = idx + 1,
+            open-span = open-sp,
+            close-span = close-sp,
+          })
+        else scan-island-common src mode idx line col depth open-sp seg-start seg-line seg-col rev-bs rev-parts rev-holes
+      ModeBraced hashes ->
+        if b == 125 then
+          if hashes > 0 then
+            if hashes-follow src (idx + 1) hashes then
+              let seg-sp = Span (island-nat-to-u64 seg-start) (island-nat-to-u64 idx) seg-line seg-col in
+              let end-i = idx + 1 + hashes in
+              let close-sp = Span (island-nat-to-u64 idx) (island-nat-to-u64 end-i) line col in
+              Some (IslandScan {
+                parts = reverse ((finish-part-str rev-bs, seg-sp) : rev-parts),
+                holes = reverse rev-holes,
+                end-byte = end-i,
+                open-span = open-sp,
+                close-span = close-sp,
+              })
+            else scan-island-common src mode idx line col depth open-sp seg-start seg-line seg-col rev-bs rev-parts rev-holes
+          else if depth <= 1 then
+            let seg-sp = Span (island-nat-to-u64 seg-start) (island-nat-to-u64 idx) seg-line seg-col in
+            let close-sp = Span (island-nat-to-u64 idx) (island-nat-to-u64 (idx + 1)) line col in
+            Some (IslandScan {
+              parts = reverse ((finish-part-str rev-bs, seg-sp) : rev-parts),
+              holes = reverse rev-holes,
+              end-byte = idx + 1,
+              open-span = open-sp,
+              close-span = close-sp,
+            })
+          else
+            let (i1, l1, c1) = step-byte src idx line col in
+            scan-island-loop src mode i1 l1 c1 (saturating-sub depth 1) open-sp seg-start seg-line seg-col (125 : rev-bs) rev-parts rev-holes
+        else if b == 123 && hashes == 0 then
+          let (i1, l1, c1) = step-byte src idx line col in
+          scan-island-loop src mode i1 l1 c1 (depth + 1) open-sp seg-start seg-line seg-col (123 : rev-bs) rev-parts rev-holes
+        else scan-island-common src mode idx line col depth open-sp seg-start seg-line seg-col rev-bs rev-parts rev-holes
+
+#[diverges]
+scan-island-common:
+  Bytes ->
+  IslandMode ->
+  Nat ->
+  U64 ->
+  U64 ->
+  Nat ->
+  Span ->
+  Nat ->
+  U64 ->
+  U64 ->
+  List U8 ->
+  List (String, Span) ->
+  List IslandHoleSlice ->
+  Option IslandScan
+scan-island-common src mode idx line col depth open-sp seg-start seg-line seg-col rev-bs rev-parts rev-holes =
+  let b = b-at src idx in
+  if b == 92 && b-at src (idx + 1) == 36 && b-at src (idx + 2) == 123 then
+    let (i3, l3, c3) = step-n-bytes src idx line col 3 in
+    scan-island-loop src mode i3 l3 c3 depth open-sp seg-start seg-line seg-col (123 : 36 : rev-bs) rev-parts rev-holes
+  else if b == 36 && b-at src (idx + 1) == 123 then
+    let seg-sp = Span (island-nat-to-u64 seg-start) (island-nat-to-u64 idx) seg-line seg-col in
+    let (h-start, h-line, h-col) = step-n-bytes src idx line col 2 in
+    case scan-cinch-hole src h-start h-line h-col 1 of
+      None -> None
+      Some (h-end, after-i, after-l, after-c) ->
+        let h-sp = Span (island-nat-to-u64 h-start) (island-nat-to-u64 h-end) h-line h-col in
+        let hole = IslandHoleSlice { start-byte = h-start, end-byte = h-end, span = h-sp } in
+        scan-island-loop src mode after-i after-l after-c depth open-sp after-i after-l after-c [] ((finish-part-str rev-bs, seg-sp) : rev-parts) (hole : rev-holes)
+  else
+    case mode of
+      ModeBacktick ->
+        let (i1, l1, c1) = step-byte src idx line col in
+        scan-island-loop src mode i1 l1 c1 depth open-sp seg-start seg-line seg-col (b : rev-bs) rev-parts rev-holes
+      ModeBraced _ ->
+        if b == 45 && b-at src (idx + 1) == 45 then
+          let (i1, l1, c1, acc1) = copy-to-eol src idx line col rev-bs in
+          scan-island-loop src mode i1 l1 c1 depth open-sp seg-start seg-line seg-col acc1 rev-parts rev-holes
+        else if b == 47 && b-at src (idx + 1) == 42 then
+          let (i2, l2, c2, acc2) = copy-step-n src idx line col 2 rev-bs in
+          case copy-sql-block-comment src i2 l2 c2 1 acc2 of
+            None -> None
+            Some (i3, l3, c3, acc3) ->
+              scan-island-loop src mode i3 l3 c3 depth open-sp seg-start seg-line seg-col acc3 rev-parts rev-holes
+        else if b == 39 then
+          let prev = if idx > 0 then b-at src (saturating-sub idx 1) else 0 in
+          let prev2 = if idx > 1 then b-at src (saturating-sub idx 2) else 0 in
+          let is-e = (prev == 69 || prev == 101) && not (is-dq-cont-byte prev2) in
+          let (i1, l1, c1) = step-byte src idx line col in
+          case copy-sql-single-quote src i1 l1 c1 is-e (39 : rev-bs) of
+            None -> None
+            Some (i2, l2, c2, acc2) ->
+              scan-island-loop src mode i2 l2 c2 depth open-sp seg-start seg-line seg-col acc2 rev-parts rev-holes
+        else if b == 34 then
+          let (i1, l1, c1) = step-byte src idx line col in
+          case copy-sql-double-quote src i1 l1 c1 (34 : rev-bs) of
+            None -> None
+            Some (i2, l2, c2, acc2) ->
+              scan-island-loop src mode i2 l2 c2 depth open-sp seg-start seg-line seg-col acc2 rev-parts rev-holes
+        else if b == 36 then
+          case match-dollar-quote-tag src idx of
+            Some tag-len ->
+              let (i2, l2, c2, acc2) = copy-step-n src idx line col tag-len rev-bs in
+              case copy-dollar-quoted src i2 l2 c2 idx tag-len acc2 of
+                None -> None
+                Some (i3, l3, c3, acc3) ->
+                  scan-island-loop src mode i3 l3 c3 depth open-sp seg-start seg-line seg-col acc3 rev-parts rev-holes
+            None ->
+              let (i1, l1, c1) = step-byte src idx line col in
+              scan-island-loop src mode i1 l1 c1 depth open-sp seg-start seg-line seg-col (b : rev-bs) rev-parts rev-holes
+        else
+          let (i1, l1, c1) = step-byte src idx line col in
+          scan-island-loop src mode i1 l1 c1 depth open-sp seg-start seg-line seg-col (b : rev-bs) rev-parts rev-holes
+
+-- ------------------------------------------------------------------
+-- Pre-lex byte-offset-preserving island masking (`mask-island-source`)
+-- ------------------------------------------------------------------
+
+#[diverges]
+push-raw-range: Bytes -> Nat -> Nat -> List U8 -> List U8
+push-raw-range src cur end-i rev-bs =
+  if cur >= end-i then rev-bs
+  else push-raw-range src (cur + 1) end-i (b-at src cur : rev-bs)
+
+#[diverges]
+push-masked-interior: Bytes -> Nat -> Nat -> List U8 -> List U8
+push-masked-interior src cur end-i rev-bs =
+  if cur >= end-i then rev-bs
+  else
+    let b = b-at src cur in
+    let out-b = (if b == 10 || b == 13 then b else 32: U8) in
+    push-masked-interior src (cur + 1) end-i (out-b : rev-bs)
+
+emit-masked-island: Bytes -> Nat -> Nat -> List U8 -> List U8
+emit-masked-island src bang-idx end-i rev-bs =
+  let acc1 = 123 : 33 : rev-bs in
+  let acc2 = push-masked-interior src (bang-idx + 2) (saturating-sub end-i 1) acc1 in
+  125 : acc2
+
+#[diverges]
+mask-walk: Bytes -> Nat -> U64 -> U64 -> Bool -> List U8 -> List U8
+mask-walk src idx line col prev-ident rev-bs =
+  if idx >= bytes-len src then rev-bs
+  else if is-cinch-line-comment-at src idx then
+    let (i1, l1, c1) = skip-to-eol src idx line col in
+    mask-walk src i1 l1 c1 False (push-raw-range src idx i1 rev-bs)
+  else if b-at src idx == 123 && b-at src (idx + 1) == 45 then
+    let (i2, l2, c2) = step-n-bytes src idx line col 2 in
+    case skip-cinch-block-comment src i2 l2 c2 1 of
+      None -> push-raw-range src idx (bytes-len src) rev-bs
+      Some (i3, l3, c3) -> mask-walk src i3 l3 c3 False (push-raw-range src idx i3 rev-bs)
+  else if b-at src idx == 34 then
+    let (i1, l1, c1) = step-byte src idx line col in
+    case skip-cinch-string src i1 l1 c1 of
+      None -> push-raw-range src idx (bytes-len src) rev-bs
+      Some (i2, l2, c2) -> mask-walk src i2 l2 c2 False (push-raw-range src idx i2 rev-bs)
+  else if is-cinch-char-lit-at src idx then
+    let (i1, l1, c1) = step-byte src idx line col in
+    case skip-cinch-char src i1 l1 c1 of
+      None -> push-raw-range src idx (bytes-len src) rev-bs
+      Some (i2, l2, c2) -> mask-walk src i2 l2 c2 False (push-raw-range src idx i2 rev-bs)
+  else if prev-ident && (is-bang-island-at src idx || b-at src idx == 96) then
+    case scan-raw-island-at src idx line col of
+      Some scan | scan.end-byte >= idx + 3 ->
+        let (_, l2, c2) = step-n-bytes src idx line col (saturating-sub scan.end-byte idx) in
+        mask-walk src scan.end-byte l2 c2 False (emit-masked-island src idx scan.end-byte rev-bs)
+      _ ->
+        let b = b-at src idx in
+        let (i1, l1, c1) = step-byte src idx line col in
+        mask-walk src i1 l1 c1 (is-ident-byte b) (b : rev-bs)
+  else
+    let b = b-at src idx in
+    let (i1, l1, c1) = step-byte src idx line col in
+    mask-walk src i1 l1 c1 (is-ident-byte b) (b : rev-bs)
+
+mask-island-source: Bytes -> Bytes
+mask-island-source src =
+  if not (bytes-may-have-island src 0) then src
+  else bytes-from-u8s (reverse (mask-walk src 0 1 1 False []))
+
+-- ------------------------------------------------------------------
+-- Deterministic 128-bit FNV-1a / `meta-hash64` site hash & hex formatting
+-- ------------------------------------------------------------------
+
+fnv-step128: U64 -> U64 -> U8 -> (U64, U64)
+fnv-step128 hi lo byte =
+  let xlo = lo ^ u8-to-u64 byte in
+  let lo-l = xlo & 0xFFFFFFFF in
+  let lo-h = xlo >> 32 in
+  let p0 = wrapping-mul-u64 lo-l 0x13B in
+  let p1 = wrapping-add-u64 (wrapping-mul-u64 lo-h 0x13B) (p0 >> 32) in
+  let new-lo = (p0 & 0xFFFFFFFF) | (p1 << 32) in
+  let carry = p1 >> 32 in
+  let new-hi = wrapping-add-u64 (wrapping-add-u64 (wrapping-mul-u64 hi 0x13B) carry) (xlo << 24) in
+  (new-hi, new-lo)
+
+#[diverges]
+fnv-loop128: Bytes -> Nat -> U64 -> U64 -> (U64, U64)
+fnv-loop128 bs idx hi lo =
+  if idx >= bytes-len bs then (hi, lo)
+  else
+    let (h1, l1) = fnv-step128 hi lo (b-at bs idx) in
+    fnv-loop128 bs (idx + 1) h1 l1
+
+meta-hash64: Bytes -> U64
+meta-hash64 bs =
+  let (hi, lo) = fnv-loop128 bs 0 0x6C62272E07BB0142 0x62B821756295C58D in
+  lo ^ ((hi << 29) | (hi >> 35))
+
+hex-digit-u8: U64 -> U8
+hex-digit-u8 nib =
+  let v = nib & 15 in
+  if v < 10 then wrapping-u64-to-u8 (wrapping-add-u64 48 v)
+  else wrapping-u64-to-u8 (wrapping-add-u64 87 v)
+
+#[diverges]
+push-hex-loop: U64 -> Nat -> List U8 -> List U8
+push-hex-loop w rem rev-bs =
+  if rem == 0 then rev-bs
+  else
+    let shift = wrapping-u64-to-u32 (island-nat-to-u64 ((saturating-sub rem 1) * 4)) in
+    push-hex-loop w (saturating-sub rem 1) (hex-digit-u8 (w >> shift) : rev-bs)
+
+u64-to-hex: U64 -> String
+u64-to-hex w = finish-part-str (push-hex-loop w 16 [])
+
+push-u64-le-rev: U64 -> List U8 -> List U8
+push-u64-le-rev w rev-bs =
+  wrapping-u64-to-u8 (w >> 56)
+    : wrapping-u64-to-u8 (w >> 48)
+    : wrapping-u64-to-u8 (w >> 40)
+    : wrapping-u64-to-u8 (w >> 32)
+    : wrapping-u64-to-u8 (w >> 24)
+    : wrapping-u64-to-u8 (w >> 16)
+    : wrapping-u64-to-u8 (w >> 8)
+    : wrapping-u64-to-u8 w
+    : rev-bs
+
+#[diverges]
+push-parts-hash: List (String, Span) -> List U8 -> List U8
+push-parts-hash parts rev-bs = case parts of
+  [] -> rev-bs
+  (s, _) : rest ->
+    let sb = string-to-bytes s in
+    let acc1 = push-u64-le-rev (island-nat-to-u64 (bytes-len sb)) rev-bs in
+    let acc2 = push-raw-range sb 0 (bytes-len sb) acc1 in
+    push-parts-hash rest acc2
+
+compute-island-site-id: U64 -> String -> List (String, Span) -> U64
+compute-island-site-id ordinal-u64 tag parts =
+  let tb = string-to-bytes tag in
+  let acc0 = push-u64-le-rev ordinal-u64 [] in
+  let acc1 = 255 : push-raw-range tb 0 (bytes-len tb) acc0 in
+  let acc2 = push-parts-hash parts acc1 in
+  meta-hash64 (bytes-from-u8s (reverse acc2))
+
+-- ------------------------------------------------------------------
+-- Postfix syntax-island parser (`try-parse-syntax-island`)
+-- ------------------------------------------------------------------
+
+#[diverges]
+island-app-fold: Expr -> List Expr -> Expr
+island-app-fold head args = case args of
+  [] -> head
+  a : rest -> island-app-fold (EApp (span-join (expr-span head) (expr-span a)) head a) rest
+
+#[diverges]
+hole-tail-clean: List LToken -> Bool
+hole-tail-clean toks = case toks of
+  [] -> True
+  t : rest ->
+    if is-punct-t (lt-token t) ";" || is-punct-t (lt-token t) "}" then hole-tail-clean rest
+    else case rest of
+      [] -> True
+      _ : _ -> False
+
+mask-hole-subslice: Bytes -> Bytes -> Nat -> Nat -> Bytes
+mask-hole-subslice src outer-masked h-start h-end =
+  let sub-bytes = bytes-from-u8s (reverse (push-raw-range src h-start h-end [])) in
+  let masked-sub = mask-island-source sub-bytes in
+  let prefix-rev = push-raw-range outer-masked 0 h-start [] in
+  let full-rev = push-raw-range masked-sub 0 (bytes-len masked-sub) prefix-rev in
+  bytes-from-u8s (reverse full-rev)
+
+#[diverges]
+parse-one-hole:
+  (List LToken -> Bytes -> List (String, Fix) -> Ps Expr) ->
+  Bytes ->
+  Bytes ->
+  List (String, Fix) ->
+  IslandHoleSlice ->
+  Option Expr
+parse-one-hole parse-expr-fn src lex-src fix hole =
+  let hs = island-nat-to-u64 hole.start-byte in
+  let he = island-nat-to-u64 hole.end-byte in
+  let hl = span-line hole.span in
+  let hole-lex-src = mask-hole-subslice src lex-src hole.start-byte hole.end-byte in
+  case lex-source-slice hole-lex-src hs he hl of
+    LexedFail _ _ -> None
+    LexedTokens htoks -> case parse-expr-fn htoks src fix of
+      POk expr rem ->
+        if hole-tail-clean rem then Some expr else None
+      PBad -> None
+
+#[diverges]
+parse-all-holes:
+  (List LToken -> Bytes -> List (String, Fix) -> Ps Expr) ->
+  Bytes ->
+  Bytes ->
+  List (String, Fix) ->
+  List IslandHoleSlice ->
+  List Expr ->
+  Option (List Expr)
+parse-all-holes parse-expr-fn src lex-src fix holes acc = case holes of
+  [] -> Some (reverse acc)
+  h : rest -> case parse-one-hole parse-expr-fn src lex-src fix h of
+    None -> None
+    Some e -> parse-all-holes parse-expr-fn src lex-src fix rest (e : acc)
+
+#[diverges]
+parts-to-lit-exprs: List (String, Span) -> List Expr
+parts-to-lit-exprs parts = case parts of
+  [] -> []
+  (s, sp) : rest -> ELitStr sp s : parts-to-lit-exprs rest
+
+#[diverges]
+drop-tokens-until-byte: List LToken -> U64 -> List LToken
+drop-tokens-until-byte toks end-u64 = case toks of
+  [] -> []
+  t : rest ->
+    if lt-virtual t then
+      if lt-u64 (span-start (lt-span t)) end-u64 then drop-tokens-until-byte rest end-u64 else toks
+    else if le-u64 (span-end (lt-span t)) end-u64 then drop-tokens-until-byte rest end-u64
+    else toks
+
+#[diverges]
+try-parse-syntax-island:
+  (List LToken -> Bytes -> List (String, Fix) -> Ps Expr) ->
+  Expr ->
+  LToken ->
+  List LToken ->
+  Bytes ->
+  List (String, Fix) ->
+  Option (Ps Expr)
+try-parse-syntax-island parse-expr-fn value bang-tok rest src fix =
+  case value of
+    EVar tag-sp tag-name ->
+      let bang-pos = island-u64-to-nat (span-start (sp-of bang-tok)) in
+      if lt-virtual bang-tok || not (is-bang-island-at src bang-pos || b-at src bang-pos == 96) then None
+      else
+        case rest of
+          opener : _ | is-punct-t (lt-token opener) "{" && not (lt-virtual opener) ->
+            case scan-raw-island-at src bang-pos (span-line (sp-of bang-tok)) (span-col (sp-of bang-tok)) of
+              None -> Some PBad
+              Some scan ->
+                let end-u64 = island-nat-to-u64 scan.end-byte in
+                let after-toks = drop-tokens-until-byte rest end-u64 in
+                let lex-src = mask-island-source src in
+                case parse-all-holes parse-expr-fn src lex-src fix scan.holes [] of
+                  None -> Some PBad
+                  Some hole-exprs ->
+                    let full-sp = span-join tag-sp scan.close-span in
+                    let site-id = compute-island-site-id (span-start tag-sp) tag-name scan.parts in
+                    let hex = u64-to-hex site-id in
+                    let fn-name = "__island_" <> hex in
+                    let part-exprs = parts-to-lit-exprs scan.parts in
+                    let header-args = [
+                          ELitStr full-sp fn-name,
+                          ELitStr full-sp ("0x" <> hex),
+                          ELitStr tag-sp tag-name,
+                          EVar tag-sp tag-name,
+                          EList full-sp (expr-spine full-sp part-exprs)
+                        ] in
+                    let lowered = island-app-fold (EVar full-sp island-form-name) (header-args <> hole-exprs) in
+                    Some (POk lowered after-toks)
+          _ -> None
+    _ -> None
+
+-- ------------------------------------------------------------------
+-- Name-resolution lowering (`try-resolve-syntax-island`)
+-- ------------------------------------------------------------------
+
+#[diverges]
+unwind-island-app: Expr -> List Expr -> (Expr, List Expr)
+unwind-island-app e args = case e of
+  EApp _ f a -> unwind-island-app f (a : args)
+  other -> (other, args)
+
+try-resolve-syntax-island: Expr -> Option (String, Expr, Expr, List Expr)
+try-resolve-syntax-island e = case unwind-island-app e [] of
+  (EVar _ head-name, fn-arg : _ : _ : tag-var : parts-list : holes) | head-name == island-form-name ->
+    case fn-arg of
+      ELitStr _ fn-name -> Some (fn-name, tag-var, parts-list, holes)
+      _ -> None
+  _ -> None
+
+-- ------------------------------------------------------------------
+-- Step-1 `meta/syntax-islands` row extraction over `Program` / `Module`
+-- ------------------------------------------------------------------
+
+#[diverges]
+parse-hex-u64-loop: Bytes -> Nat -> U64 -> U64
+parse-hex-u64-loop bs idx acc =
+  if idx >= bytes-len bs then acc
+  else
+    let b = b-at bs idx in
+    let nib =
+          if b >= 48 && b <= 57 then u8-to-u64 (wrapping-sub-u8 b 48)
+          else if b >= 97 && b <= 102 then wrapping-add-u64 (u8-to-u64 (wrapping-sub-u8 b 97)) 10
+          else if b >= 65 && b <= 70 then wrapping-add-u64 (u8-to-u64 (wrapping-sub-u8 b 65)) 10
+          else 0 in
+    parse-hex-u64-loop bs (idx + 1) ((acc << 4) | nib)
+
+parse-hex-site-id: String -> U64
+parse-hex-site-id s =
+  let bs = string-to-bytes s in
+  if bytes-len bs >= 2 && b-at bs 0 == 48 && b-at bs 1 == 120 then parse-hex-u64-loop bs 2 0
+  else parse-hex-u64-loop bs 0 0
+
+#[diverges]
+last-slash-segment: Bytes -> Nat -> Nat -> String
+last-slash-segment bs idx start =
+  if idx >= bytes-len bs then
+    finish-part-str (push-raw-range bs start (bytes-len bs) [])
+  else if b-at bs idx == 47 then last-slash-segment bs (idx + 1) (idx + 1)
+  else last-slash-segment bs (idx + 1) start
+
+#[diverges]
+interleave-island-chunks: List Expr -> List Expr -> List IslandChunk
+interleave-island-chunks parts holes = case parts of
+  [] -> []
+  p : more-parts ->
+    let p-chunk = case p of
+          ELitStr p-sp txt -> [IslandText p-sp txt]
+          other -> [IslandText (expr-span other) empty-string] in
+    case holes of
+      [] -> p-chunk <> interleave-island-chunks more-parts []
+      h : more-holes -> p-chunk <> [IslandHole (expr-span h)] <> interleave-island-chunks more-parts more-holes
+
+try-extract-row: String -> Expr -> Option (SyntaxIslandRow, List Expr)
+try-extract-row mod-name e = case unwind-island-app e [] of
+  (EVar _ head-name, (ELitStr _ fn-name) : (ELitStr _ site-hex) : (ELitStr _ tag) : _ : (EList _ parts-spine) : holes) | head-name == island-form-name ->
+    let tag-bs = string-to-bytes tag in
+    Some (SyntaxIslandRow {
+      site-id = parse-hex-site-id site-hex,
+      fn-name = fn-name,
+      tag = tag,
+      tag-name = last-slash-segment tag-bs 0 0,
+      module-name = mod-name,
+      span = expr-span e,
+      chunks = interleave-island-chunks (exprs-of parts-spine) holes,
+    }, holes)
+  _ -> None
+
+#[diverges]
+collect-expr-islands: String -> Expr -> List SyntaxIslandRow
+collect-expr-islands mod-name e = case try-extract-row mod-name e of
+  Some (r, holes) -> r : collect-expr-list-islands mod-name holes
+  None -> collect-expr-list-islands mod-name (source-expression-children e)
+
+#[diverges]
+collect-expr-list-islands: String -> List Expr -> List SyntaxIslandRow
+collect-expr-list-islands mod-name es = case es of
+  [] -> []
+  e : rest -> collect-expr-islands mod-name e <> collect-expr-list-islands mod-name rest
+
+#[diverges]
+collect-clauses-islands: String -> List (List Pat, Expr) -> List SyntaxIslandRow
+collect-clauses-islands mod-name clauses = case clauses of
+  [] -> []
+  (_, body) : rest -> collect-expr-islands mod-name body <> collect-clauses-islands mod-name rest
+
+#[diverges]
+collect-meta-decl-islands: String -> MetaDecl -> List SyntaxIslandRow
+collect-meta-decl-islands mod-name md = case md of
+  MetaRule _ _ _ _ body -> collect-expr-islands mod-name body
+  MetaLint _ _ _ body -> collect-expr-islands mod-name body
+  MetaTest _ _ body -> collect-expr-islands mod-name body
+  MetaFnEq _ _ _ body -> collect-expr-islands mod-name body
+  MetaSnapshot _ _ _ _ (Some src-e) -> collect-expr-islands mod-name src-e
+  _ -> []
+
+#[diverges]
+collect-decl-islands: String -> Decl -> List SyntaxIslandRow
+collect-decl-islands mod-name d = case d of
+  DFun _ _ clauses -> collect-clauses-islands mod-name clauses
+  DMeta _ md -> collect-meta-decl-islands mod-name md
+  DInstance _ _ _ _ _ members -> collect-decls-islands mod-name (decls-of members)
+  DProof _ inner -> collect-decl-islands mod-name inner
+  DSpec _ inner -> collect-decl-islands mod-name inner
+  DCorec _ inner -> collect-decl-islands mod-name inner
+  DMacro _ inner -> collect-decl-islands mod-name inner
+  DStage _ inner -> collect-decl-islands mod-name inner
+  DGenerate _ inner -> collect-decl-islands mod-name inner
+  DStageLet _ e -> collect-expr-islands mod-name e
+  DStageEmitValue _ e -> collect-expr-islands mod-name e
+  DStageEmit _ inner -> collect-decl-islands mod-name inner
+  DStageBranch _ cond yes no ->
+    collect-expr-islands mod-name cond <> collect-decl-islands mod-name yes <> collect-decl-islands mod-name no
+  DConditional _ guards inner ->
+    collect-expr-list-islands mod-name guards <> collect-decl-islands mod-name inner
+  DDecl _ a b -> collect-decl-islands mod-name a <> collect-decl-islands mod-name b
+  _ -> []
+
+#[diverges]
+collect-decls-islands: String -> List Decl -> List SyntaxIslandRow
+collect-decls-islands mod-name ds = case ds of
+  [] -> []
+  d : rest -> collect-decl-islands mod-name d <> collect-decls-islands mod-name rest
+
+extract-module-syntax-islands: Module -> List SyntaxIslandRow
+extract-module-syntax-islands m = collect-decls-islands m.name (module-decls m)
+
+extract-program-syntax-islands: Program -> List SyntaxIslandRow
+extract-program-syntax-islands prog = extract-modules-loop prog.modules
+
+#[diverges]
+extract-modules-loop: List Module -> List SyntaxIslandRow
+extract-modules-loop ms = case ms of
+  [] -> []
+  m : rest -> extract-module-syntax-islands m <> extract-modules-loop rest
