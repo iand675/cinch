@@ -356,6 +356,12 @@ pub struct CompiledRulePlan {
     pub writes: Vec<(TableId, Span)>,
     pub var_names: HashMap<VarId, String>,
     pub span: Span,
+    /// The plan as it stood before each top-level `do` statement, paired
+    /// with that statement's source position. Statement `k`'s own row count
+    /// is the row count of statement `k + 1`'s entry, and the last
+    /// statement's is the finished `plan`'s. Empty for a rule whose body is
+    /// not a `do` block.
+    pub steps: Vec<(Span, RelPlan)>,
 }
 
 impl CompiledRulePlan {
@@ -385,6 +391,15 @@ struct LowerCx<'a> {
     /// `lower_do_stmts`; the last one wins, which is the outermost body because
     /// subqueries lower first.
     projection: Option<VarId>,
+    /// Every top-level `do` statement's plan-so-far and its source line, in
+    /// order. A statement's row count at that line is the number of rows its
+    /// prefix produces, which is what the editor's rule-step hover shows.
+    /// Subqueries lower first, so only the outermost body's statements are
+    /// recorded (`step_depth == 0`).
+    steps: Vec<(Span, RelPlan)>,
+    /// How many `do` bodies are being lowered; only the outermost records
+    /// steps.
+    step_depth: u32,
 }
 
 impl<'a> LowerCx<'a> {
@@ -401,6 +416,8 @@ impl<'a> LowerCx<'a> {
             lint_name: None,
             writes_world: false,
             projection: None,
+            steps: Vec::new(),
+            step_depth: 0,
         }
     }
 
@@ -1219,7 +1236,22 @@ fn lower_do_stmts(
     stmts: &[DoStmt],
     mut plan: RelPlan,
 ) -> Result<RelPlan, PlanError> {
+    // Only the outermost body records steps; a subquery's statements are
+    // evaluated per outer row and their counts are not the rule's.
+    let outermost = cx.step_depth == 0;
+    cx.step_depth += 1;
+    // The plan before each statement is what the *previous* statement left,
+    // so statement `k`'s own count is the row count of the prefix recorded
+    // for `k + 1`, or of the finished plan for the last statement.
+    let mut marks: Vec<(Span, RelPlan)> = Vec::new();
     for stmt in stmts {
+        let stmt_span = match stmt {
+            DoStmt::Bind { span, .. } | DoStmt::Let { span, .. } | DoStmt::Expr { span, .. } => *span,
+            DoStmt::Splice { span, .. } => *span,
+        };
+        if outermost {
+            marks.push((stmt_span, plan.clone()));
+        }
         match stmt {
             DoStmt::Bind { pat, term, span, .. } => {
                 let rhs = peel_parens(term);
@@ -1915,6 +1947,13 @@ fn lower_do_stmts(
             DoStmt::Splice { .. } => {}
         }
     }
+    cx.step_depth -= 1;
+    if outermost {
+        // `marks` holds each statement's *incoming* plan; a statement's own
+        // count is the row count of its outgoing plan, which is the next
+        // statement's incoming plan.
+        cx.steps = marks;
+    }
     Ok(plan)
 }
 
@@ -2099,6 +2138,7 @@ pub fn lower_meta_rule_decl(
         writes: cx.writes,
         var_names: cx.var_names,
         span,
+        steps: cx.steps,
     })
 }
 
@@ -4054,6 +4094,8 @@ pub fn compiled_rule_from_serde(
         writes,
         var_names,
         span: sp,
+        // A deserialized plan has no source positions, so no step hovers.
+        steps: Vec::new(),
     })
 }
 

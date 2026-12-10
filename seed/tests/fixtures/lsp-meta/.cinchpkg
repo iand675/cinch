@@ -1,0 +1,6 @@
+{
+  "schema": 2,
+  "name": "acme/lsp-meta-fixture",
+  "version": "0.1.0",
+  "modules": [ { "path": "Main.cinch", "name": "Main", "exposed": true } ]
+}
