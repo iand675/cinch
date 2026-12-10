@@ -13757,7 +13757,7 @@ impl Checker {
         let mut hits: Vec<(TypeKind, usize)> = Vec::new();
         for ts in self.types.values() {
             for t in ts {
-                if !(t.module == "<builtin>" || self.def_in_scope(&t.module, &t.name)) {
+                if !(t.module == "<builtin>" || self.def_in_scope(&t.module, &t.name)) || self.is_builtin_row_type(t) {
                     continue;
                 }
                 if let Some(fields) = &t.fields {
@@ -16224,11 +16224,14 @@ impl Checker {
         }
         let short = name.rsplit('/').next().unwrap_or(&name).rsplit('.').next().unwrap_or(&name);
         let parts: Vec<&str> = name.split(['/', '.']).collect();
+        // A `meta table`'s row record counts the table's rows, not its one
+        // constructor, so it falls through to the table lookups below.
         let resolved_tk = self
             .lookup_type(&parts)
             .or_else(|_| self.lookup_type(&[short]))
             .ok()
-            .or_else(|| self.known_type(&name).or_else(|| self.known_type(short)).cloned());
+            .or_else(|| self.known_type(&name).or_else(|| self.known_type(short)).cloned())
+            .filter(|tk| !self.meta_state.row_types.contains(&tk.identity));
 
         let mut count: Option<usize> = None;
         if let Some(ref tk) = resolved_tk {
@@ -22564,6 +22567,7 @@ include!("check_pattern_fallback.rs");
 include!("check_code.rs");
 include!("check_dictionary.rs");
 include!("check_decls.rs");
+include!("check_meta_rows.rs");
 include!("check_mutation.rs");
 include!("check_mutation_laws.rs");
 include!("check_law_equality.rs");

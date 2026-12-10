@@ -15,7 +15,7 @@ use crate::meta_tables::{
     AttrTargetSite, MetaColType, MetaValue, TableRegistry, TableStep,
 };
 use crate::{Error, Result};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 /// Payload arena for lossless AST syntax (`Decls`, `TypeSyntax`, `Code`) carried
@@ -464,6 +464,13 @@ pub struct MetaState {
     pub meta_artifacts: Vec<MetaArtifactRecord>,
     pub opt_hints: Vec<AppliedOptHint>,
     pub open_variants: HashMap<String, Vec<(String, String, Option<crate::interface::JsonValue>)>>,
+    /// The identity of every table's row type: the built-in
+    /// `meta/*`/`compiler/*` rows, `attr/*` and `snapshot/*` rows, and each
+    /// user `meta table`'s record.
+    pub row_types: BTreeSet<String>,
+    /// The `(module, name)` of each user `meta table` that declares its row
+    /// record.
+    pub user_row_types: HashSet<(String, String)>,
 }
 
 impl MetaState {

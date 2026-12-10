@@ -44,6 +44,22 @@ known! {
     STEP = "data/producer.Step";
     /// The type a map literal defaults to.
     MAP = "data/map.Map";
+    /// The ordered set a `Set` table column converts to.
+    SET = "data/set.Set";
+    /// The relational metaprogramming reflection handles (relational
+    /// metaprogramming specification section 3.1). Each one's private
+    /// constructor shares its type's name, so the constructor's
+    /// identity is the same string.
+    MODULE_PATH = "data/reflect.ModulePath";
+    TYPE_ID = "data/reflect.TypeId";
+    TYPE_EXPR = "data/reflect.TypeExpr";
+    SCHEME = "data/reflect.Scheme";
+    SPAN = "data/reflect.Span";
+    EXP_ID = "data/reflect.ExpId";
+    ATTR_ARG = "data/reflect.AttrArg";
+    CORE_EXPR_ID = "data/reflect.CoreExprId";
+    CORE_VAR_ID = "data/reflect.CoreVarId";
+    CORE_BLOCK_ID = "data/reflect.CoreBlockId";
 }
 
 known! {
@@ -72,6 +88,16 @@ known! {
     ORDERING_LT = "data/ordering.LT";
     ORDERING_EQ = "data/ordering.EQ";
     ORDERING_GT = "data/ordering.GT";
+    /// The constructors a relational value builds when it crosses into
+    /// compile-time Cinch code, and reads back on the way out.
+    LIST_NIL = "data/core.Nil";
+    LIST_CONS = "data/core.Cons";
+    OPTION_NONE = "data/core.None";
+    OPTION_SOME = "data/core.Some";
+    SET_TIP = "data/set.Tip";
+    SET_BIN = "data/set.Bin";
+    MAP_TIP = "data/map.Tip";
+    MAP_BIN = "data/map.Bin";
 }
 
 known! {

@@ -48,6 +48,7 @@ modules = [
   { path = "data/from-map.cinch" },
   { path = "text/show.cinch" },
   { path = "data/sym.cinch" },
+  { path = "data/reflect.cinch" },
   { name = "prelude", path = "prelude.cinch", facade = true },
   { path = "algebra/semigroup.cinch" },
   { path = "algebra/commutative.cinch" },

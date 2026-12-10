@@ -1,0 +1,249 @@
+-- Data.Reflect: the reflection handles of relational metaprogramming
+-- (design/relational-metaprogramming-proposal.md section 3.1, item 2).
+--
+-- A `meta table` column, a built-in table's row field and a `meta fn`
+-- parameter name these types. The compiler builds and reads the values
+-- when a table row crosses into Cinch code, so the constructors stay
+-- private to this module: a handle names something the compiler
+-- reflected, and source code reads it through the views below and
+-- compares it, but never forges one.
+--
+-- `Eq` is structural and `Ord` is the order the relational engine sorts
+-- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
+-- then column, and the numbered handles by number. `Symbol` is `Sym`
+-- itself, whose instances live in `Data.Sym`.
+
+import data/nat
+import data/string
+import data/sym
+import relation/eq
+import relation/ord
+import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
+
+export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
+export CoreExprId, CoreVarId, CoreBlockId
+export module-path-name, symbol-name, span-line, span-column
+
+
+-- A module path such as `app/main`.
+data ModulePath
+  | ModulePath: String -> ModulePath
+
+-- A resolved nominal type identity.
+data TypeId
+  | TypeId: String -> TypeId
+
+-- A rendered type expression.
+data TypeExpr
+  | TypeExpr: String -> TypeExpr
+
+-- A rendered type scheme.
+data Scheme
+  | Scheme: String -> Scheme
+
+-- A source position: line, then column.
+data Span
+  | Span: Nat -> Nat -> Span
+
+-- A checked expression's identifier.
+data ExpId
+  | ExpId: Nat -> ExpId
+
+-- An attribute argument, held as the canonical text of the relational
+-- value it carries.
+data AttrArg
+  | AttrArg: String -> AttrArg
+
+-- Core IR expression, variable and block identifiers.
+data CoreExprId
+  | CoreExprId: Nat -> CoreExprId
+
+data CoreVarId
+  | CoreVarId: Nat -> CoreVarId
+
+data CoreBlockId
+  | CoreBlockId: Nat -> CoreBlockId
+
+
+module-path-name: ModulePath -> String
+module-path-name p = case p of
+  ModulePath s -> s
+
+symbol-name: Sym -> String
+symbol-name s = sym-name s
+
+span-line: Span -> Nat
+span-line s = case s of
+  Span line _ -> line
+
+span-column: Span -> Nat
+span-column s = case s of
+  Span _ column -> column
+
+
+-- Each handle's three-way comparison, as the raw -1/0/1 immediate the
+-- `string-compare` and `nat-cmp` conventions use.
+compare-module-path: ModulePath -> ModulePath -> I64
+compare-module-path x y = string-compare (module-path-name x) (module-path-name y)
+
+type-id-name: TypeId -> String
+type-id-name t = case t of
+  TypeId s -> s
+
+compare-type-id: TypeId -> TypeId -> I64
+compare-type-id x y = string-compare (type-id-name x) (type-id-name y)
+
+type-expr-text: TypeExpr -> String
+type-expr-text t = case t of
+  TypeExpr s -> s
+
+compare-type-expr: TypeExpr -> TypeExpr -> I64
+compare-type-expr x y = string-compare (type-expr-text x) (type-expr-text y)
+
+scheme-text: Scheme -> String
+scheme-text t = case t of
+  Scheme s -> s
+
+compare-scheme: Scheme -> Scheme -> I64
+compare-scheme x y = string-compare (scheme-text x) (scheme-text y)
+
+attr-arg-text: AttrArg -> String
+attr-arg-text a = case a of
+  AttrArg s -> s
+
+compare-attr-arg: AttrArg -> AttrArg -> I64
+compare-attr-arg x y = string-compare (attr-arg-text x) (attr-arg-text y)
+
+compare-span: Span -> Span -> I64
+compare-span x y = case nat-cmp (span-line x) (span-line y) of
+  0 -> nat-cmp (span-column x) (span-column y)
+  ordered -> ordered
+
+exp-id-number: ExpId -> Nat
+exp-id-number i = case i of
+  ExpId n -> n
+
+compare-exp-id: ExpId -> ExpId -> I64
+compare-exp-id x y = nat-cmp (exp-id-number x) (exp-id-number y)
+
+core-expr-id-number: CoreExprId -> Nat
+core-expr-id-number i = case i of
+  CoreExprId n -> n
+
+compare-core-expr-id: CoreExprId -> CoreExprId -> I64
+compare-core-expr-id x y = nat-cmp (core-expr-id-number x) (core-expr-id-number y)
+
+core-var-id-number: CoreVarId -> Nat
+core-var-id-number i = case i of
+  CoreVarId n -> n
+
+compare-core-var-id: CoreVarId -> CoreVarId -> I64
+compare-core-var-id x y = nat-cmp (core-var-id-number x) (core-var-id-number y)
+
+core-block-id-number: CoreBlockId -> Nat
+core-block-id-number i = case i of
+  CoreBlockId n -> n
+
+compare-core-block-id: CoreBlockId -> CoreBlockId -> I64
+compare-core-block-id x y = nat-cmp (core-block-id-number x) (core-block-id-number y)
+
+
+instance Eq_ModulePath: Eq ModulePath
+  (==) x y = eq-i64 (compare-module-path x y) 0
+  (/=) x y = ne-i64 (compare-module-path x y) 0
+
+instance Ord_ModulePath: Ord ModulePath
+  (<) x y = lt-i64 (compare-module-path x y) 0
+  (<=) x y = le-i64 (compare-module-path x y) 0
+  (>) x y = gt-i64 (compare-module-path x y) 0
+  (>=) x y = ge-i64 (compare-module-path x y) 0
+
+instance Eq_TypeId: Eq TypeId
+  (==) x y = eq-i64 (compare-type-id x y) 0
+  (/=) x y = ne-i64 (compare-type-id x y) 0
+
+instance Ord_TypeId: Ord TypeId
+  (<) x y = lt-i64 (compare-type-id x y) 0
+  (<=) x y = le-i64 (compare-type-id x y) 0
+  (>) x y = gt-i64 (compare-type-id x y) 0
+  (>=) x y = ge-i64 (compare-type-id x y) 0
+
+instance Eq_TypeExpr: Eq TypeExpr
+  (==) x y = eq-i64 (compare-type-expr x y) 0
+  (/=) x y = ne-i64 (compare-type-expr x y) 0
+
+instance Ord_TypeExpr: Ord TypeExpr
+  (<) x y = lt-i64 (compare-type-expr x y) 0
+  (<=) x y = le-i64 (compare-type-expr x y) 0
+  (>) x y = gt-i64 (compare-type-expr x y) 0
+  (>=) x y = ge-i64 (compare-type-expr x y) 0
+
+instance Eq_Scheme: Eq Scheme
+  (==) x y = eq-i64 (compare-scheme x y) 0
+  (/=) x y = ne-i64 (compare-scheme x y) 0
+
+instance Ord_Scheme: Ord Scheme
+  (<) x y = lt-i64 (compare-scheme x y) 0
+  (<=) x y = le-i64 (compare-scheme x y) 0
+  (>) x y = gt-i64 (compare-scheme x y) 0
+  (>=) x y = ge-i64 (compare-scheme x y) 0
+
+instance Eq_AttrArg: Eq AttrArg
+  (==) x y = eq-i64 (compare-attr-arg x y) 0
+  (/=) x y = ne-i64 (compare-attr-arg x y) 0
+
+instance Ord_AttrArg: Ord AttrArg
+  (<) x y = lt-i64 (compare-attr-arg x y) 0
+  (<=) x y = le-i64 (compare-attr-arg x y) 0
+  (>) x y = gt-i64 (compare-attr-arg x y) 0
+  (>=) x y = ge-i64 (compare-attr-arg x y) 0
+
+instance Eq_Span: Eq Span
+  (==) x y = eq-i64 (compare-span x y) 0
+  (/=) x y = ne-i64 (compare-span x y) 0
+
+instance Ord_Span: Ord Span
+  (<) x y = lt-i64 (compare-span x y) 0
+  (<=) x y = le-i64 (compare-span x y) 0
+  (>) x y = gt-i64 (compare-span x y) 0
+  (>=) x y = ge-i64 (compare-span x y) 0
+
+instance Eq_ExpId: Eq ExpId
+  (==) x y = eq-i64 (compare-exp-id x y) 0
+  (/=) x y = ne-i64 (compare-exp-id x y) 0
+
+instance Ord_ExpId: Ord ExpId
+  (<) x y = lt-i64 (compare-exp-id x y) 0
+  (<=) x y = le-i64 (compare-exp-id x y) 0
+  (>) x y = gt-i64 (compare-exp-id x y) 0
+  (>=) x y = ge-i64 (compare-exp-id x y) 0
+
+instance Eq_CoreExprId: Eq CoreExprId
+  (==) x y = eq-i64 (compare-core-expr-id x y) 0
+  (/=) x y = ne-i64 (compare-core-expr-id x y) 0
+
+instance Ord_CoreExprId: Ord CoreExprId
+  (<) x y = lt-i64 (compare-core-expr-id x y) 0
+  (<=) x y = le-i64 (compare-core-expr-id x y) 0
+  (>) x y = gt-i64 (compare-core-expr-id x y) 0
+  (>=) x y = ge-i64 (compare-core-expr-id x y) 0
+
+instance Eq_CoreVarId: Eq CoreVarId
+  (==) x y = eq-i64 (compare-core-var-id x y) 0
+  (/=) x y = ne-i64 (compare-core-var-id x y) 0
+
+instance Ord_CoreVarId: Ord CoreVarId
+  (<) x y = lt-i64 (compare-core-var-id x y) 0
+  (<=) x y = le-i64 (compare-core-var-id x y) 0
+  (>) x y = gt-i64 (compare-core-var-id x y) 0
+  (>=) x y = ge-i64 (compare-core-var-id x y) 0
+
+instance Eq_CoreBlockId: Eq CoreBlockId
+  (==) x y = eq-i64 (compare-core-block-id x y) 0
+  (/=) x y = ne-i64 (compare-core-block-id x y) 0
+
+instance Ord_CoreBlockId: Ord CoreBlockId
+  (<) x y = lt-i64 (compare-core-block-id x y) 0
+  (<=) x y = le-i64 (compare-core-block-id x y) 0
+  (>) x y = gt-i64 (compare-core-block-id x y) 0
+  (>=) x y = ge-i64 (compare-core-block-id x y) 0

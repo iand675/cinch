@@ -1187,6 +1187,7 @@ impl Checker {
         self.install_index_families();
         self.install_optics_api();
         self.install_staging_api();
+        self.install_meta_row_types();
         self.install_concurrency_api();
         self.install_parallel_api();
         self.install_eval_api();
@@ -6654,6 +6655,25 @@ impl Checker {
         if !self.meta_state.source_decls_snap.iter().any(|(mn, _)| mn == &module) {
             self.meta_state.source_decls_snap.push((module.clone(), flat.clone()));
         }
+        // A user `meta table T` declares the record `T` with the table's
+        // fields; it joins after the source snapshot, so
+        // `meta/source-decls` lists the table as written. `snapshot/*`
+        // tables get their built-in row types alongside.
+        let mut row_decls = Vec::new();
+        for (_, d) in &flat {
+            match d {
+                ast::Decl::Meta(ast::MetaDecl::Table { name, fields, span }) => {
+                    if let Some(row) = self.meta_row_decl(&module, &flat, name, fields, *span) {
+                        row_decls.push((Vec::new(), row));
+                    }
+                }
+                ast::Decl::Meta(ast::MetaDecl::Snapshot { name, .. }) => {
+                    self.install_snapshot_row_type(&name.text);
+                }
+                _ => {}
+            }
+        }
+        flat.extend(row_decls);
         let mut insert_lint_attr = |attr_name: &str, raw: &str, target: Option<String>| {
             for part in crate::meta_driver::split_attr_args(raw) {
                 let code = arg_text(part.trim()).trim().trim_matches('"').to_string();
@@ -6823,6 +6843,7 @@ impl Checker {
         let prev_world_scope = self.in_world_root_scope;
         self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(&module);
         let res = (|| {
+            self.resolve_meta_row_columns(&module, &mut state.flat);
             self.pre_register_value_headers(&module, &state.flat)?;
             for (decl_attrs, d) in &state.flat {
                 self.collect_module_type_decl(&module, decl_attrs, d)?;
@@ -39780,6 +39801,14 @@ impl Checker {
                                 }
                                 true
                             }
+                            // A compile-time string is the `StrBuf`
+                            // representation over its UTF-8 bytes, as its
+                            // field projection already reads it.
+                            Value::Str(text) if *tag == 0 && fields.len() == 1 => {
+                                let bytes = Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(text.as_bytes().to_vec())));
+                                saved.push((fields[0].0, set_local(frame, fields[0].0, bytes)));
+                                true
+                            }
                             Value::Word(w) if fields.is_empty() && (*tag as i64) == *w => true,
                             Value::Bool(b) if fields.is_empty() && *tag == usize::from(*b) => true,
                             Value::Unit if fields.is_empty() && *tag == 0 => true,
@@ -43892,7 +43921,7 @@ impl Checker {
                 .collect()
         };
         let raw_targets = targets.iter().map(|t| t.text.clone()).collect();
-        let param_meta = params
+        let param_meta: Vec<(String, crate::meta_tables::MetaColType)> = params
             .iter()
             .map(|p| {
                 let cty = p
@@ -43903,6 +43932,8 @@ impl Checker {
                 (p.name.text.clone(), cty)
             })
             .collect();
+        let payload_meta = payload.as_ref().map(crate::meta_tables::ast_type_to_meta_col_type);
+        self.install_attr_row_type(module, &name.text, &param_meta, payload_meta, span);
         self.meta_state.attr_defs.insert(
             name.text.clone(),
             crate::meta_driver::MetaAttrDef {
@@ -45442,148 +45473,6 @@ impl Checker {
         Ok(())
     }
 
-    #[crate::grows_stack]
-    fn meta_val_to_core_val(
-        &self,
-        v: &crate::meta_tables::MetaValue,
-    ) -> crate::core::Value {
-        use crate::core::Value;
-        use crate::meta_tables::MetaValue;
-        match v {
-            MetaValue::Unit => Value::Unit,
-            MetaValue::Bool(b) => Value::Bool(*b),
-            MetaValue::Int(i) => Value::Word(*i as i64),
-            MetaValue::Nat(n) => Value::Word(*n as i64),
-            MetaValue::Char(c) => Value::Word(*c as i64),
-            MetaValue::String(s) => Value::Str(s.clone()),
-            MetaValue::Symbol(s) => Value::Sym(s.clone()),
-            MetaValue::ModulePath(s) => Value::Str(s.clone()),
-            MetaValue::Option(None) => Value::Adt {
-                ctor: "None".into(),
-                tag: 0,
-                fields: Vec::new(),
-            },
-            MetaValue::Option(Some(inner)) => Value::Adt {
-                ctor: "Some".into(),
-                tag: 1,
-                fields: vec![self.meta_val_to_core_val(inner)],
-            },
-            MetaValue::List(items) => {
-                let mut list = Value::Adt {
-                    ctor: "Nil".into(),
-                    tag: 0,
-                    fields: Vec::new(),
-                };
-                for it in items.iter().rev() {
-                    list = Value::Adt {
-                        ctor: "Cons".into(),
-                        tag: 1,
-                        fields: vec![self.meta_val_to_core_val(it), list],
-                    };
-                }
-                list
-            }
-            MetaValue::Tuple(items) => Value::Adt {
-                ctor: format!("Tuple{}", items.len()),
-                tag: 0,
-                fields: items.iter().map(|x| self.meta_val_to_core_val(x)).collect(),
-            },
-            MetaValue::Adt { ctor, tag, fields } => {
-                if ctor == "__meta_ast_decls" {
-                    if let Some(ds) = self.meta_state.ast_payloads.get_decls(v) {
-                        return Value::Decls(ds.to_vec());
-                    }
-                }
-                if ctor == "__meta_ast_expr" {
-                    if let Some(t) = self.meta_state.ast_payloads.get_expr(v) {
-                        return Value::Code(t.clone());
-                    }
-                }
-                if ctor == "__meta_ast_type" {
-                    if let Some(ty) = self.meta_state.ast_payloads.get_type(v) {
-                        return Value::TypeSyntax(ty.clone());
-                    }
-                }
-                Value::Adt {
-                    ctor: ctor.clone(),
-                    tag: *tag as usize,
-                    fields: fields.iter().map(|f| self.meta_val_to_core_val(f)).collect(),
-                }
-            }
-            MetaValue::Record { fields } => Value::Adt {
-                ctor: String::new(),
-                tag: 0,
-                fields: fields
-                    .iter()
-                    .map(|(_, f)| self.meta_val_to_core_val(f))
-                    .collect(),
-            },
-            other => Value::Str(format!("{other:?}")),
-        }
-    }
-
-    #[crate::grows_stack]
-    fn core_val_to_meta_val(
-        &mut self,
-        v: &crate::core::Value,
-    ) -> crate::meta_tables::MetaValue {
-        use crate::core::Value;
-        use crate::meta_tables::MetaValue;
-        match v {
-            Value::Unit => MetaValue::Unit,
-            Value::Bool(b) => MetaValue::Bool(*b),
-            Value::Word(w) => MetaValue::Int(*w as i128),
-            Value::Big { digits, .. } => digits
-                .parse::<i128>()
-                .map(MetaValue::Int)
-                .unwrap_or_else(|_| MetaValue::String(digits.clone())),
-            Value::Str(s) => MetaValue::String(s.clone()),
-            Value::Sym(s) => MetaValue::Symbol(s.clone()),
-            Value::Name(n) => MetaValue::Symbol(n.clone()),
-            Value::Decls(ds) => self.meta_state.ast_payloads.push_decls(ds.clone()),
-            Value::Code(t) => self.meta_state.ast_payloads.push_expr(t.clone()),
-            Value::TypeSyntax(ty) => self.meta_state.ast_payloads.push_type(ty.clone()),
-            Value::Adt { ctor, tag, fields } => {
-                let short = ctor.rsplit('.').next().unwrap_or(ctor);
-                if (ctor.is_empty() && ((*tag == 0 && fields.is_empty()) || (*tag == 1 && fields.len() == 2)))
-                    || matches!(short, "[]" | ":" | "Nil" | "Cons" | "ListNil" | "ListCons")
-                {
-                    let mut out = Vec::new();
-                    let mut cur = v;
-                    let mut ok = true;
-                    loop {
-                        match cur {
-                            Value::Adt { tag: 0, fields, .. } if fields.is_empty() => break,
-                            Value::Adt { tag: 1, fields, .. } if fields.len() == 2 => {
-                                out.push(self.core_val_to_meta_val(&fields[0]));
-                                cur = &fields[1];
-                            }
-                            _ => {
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if ok {
-                        return MetaValue::List(out);
-                    }
-                }
-                if short == "None" && fields.is_empty() {
-                    return MetaValue::Option(None);
-                }
-                if short == "Some" && fields.len() == 1 {
-                    return MetaValue::Option(Some(Box::new(self.core_val_to_meta_val(&fields[0]))));
-                }
-                MetaValue::Adt {
-                    ctor: ctor.clone(),
-                    tag: *tag as u32,
-                    fields: fields.iter().map(|f| self.core_val_to_meta_val(f)).collect(),
-                }
-            }
-            other => MetaValue::String(value_kind_name(other).to_string()),
-        }
-    }
-
     fn resolve_meta_fn_target(&self, current_module: &str, fn_name: &str) -> Option<(String, String)> {
         if let Some((m, n)) = fn_name.rsplit_once('.') {
             let m = m.to_string();
@@ -45642,7 +45531,16 @@ impl Checker {
         let Some((target_mod, target_name)) = self.resolve_meta_fn_target(current_module, fn_name) else {
             return Err(format!("unknown meta function `{fn_name}`"));
         };
-        let core_args: Vec<Value> = args.iter().map(|a| self.meta_val_to_core_val(a)).collect();
+        // Each argument crosses at the parameter type the `meta fn`
+        // declares (a row as a record of its row type, field by name), and
+        // the result crosses back at the declared result type.
+        let (param_tys, result_ty) = self.meta_fn_signature(&target_mod, &target_name, args.len());
+        let core_args: Vec<Value> = args
+            .iter()
+            .enumerate()
+            .map(|(i, a)| self.meta_to_value(a, param_tys.get(i)))
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| format!("meta function `{fn_name}`: {e}"))?;
         self.compile_ordinary_on_demand(cx, &target_mod, &target_name)
             .map_err(|e| e.message)?;
         let id = fn_id(&target_mod, &target_name);
@@ -45663,7 +45561,7 @@ impl Checker {
         cx.def_module = save_def;
         cx.origin = save_origin;
         let val = result.map_err(|e| e.message)?;
-        Ok(self.core_val_to_meta_val(&val))
+        Ok(self.value_to_meta(&val, result_ty.as_ref()))
     }
 
     /// Decode a sink row's declaration payload. `Ok(None)` means the row carries no
@@ -58082,6 +57980,121 @@ main = 0
             "300-edge chain transitive closure must have exact 300*301/2 = 45150 rows, got {}",
             paths.len()
         );
+    }
+
+    /// Check `src` as `Main.cinch` against the real base library (the
+    /// typed row tests need `String`, `Eq`, `Ord` and `Data.Reflect`).
+    fn meta_typed_rows_check(src: &str) -> Result<StageReport> {
+        crate::driver::check_sources_full_report(src, "Main.cinch").map(|(_, _, report)| report)
+    }
+
+    fn meta_typed_rows_strings(report: &StageReport, table: &str, column: usize) -> Vec<String> {
+        let rows = report
+            .meta_tables
+            .iter()
+            .find(|(name, _)| name.ends_with(table))
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default();
+        let mut out: Vec<String> = rows
+            .iter()
+            .filter_map(|row| row.get(column).and_then(|v| v.as_str_like()).map(str::to_string))
+            .collect();
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn meta_typed_rows_user_row_reaches_meta_fn_by_field_name() {
+        let report = meta_typed_rows_check(
+            "\
+meta table Tagged = { name: String, weight: Nat }
+meta table Shown = { s: String }
+fact Tagged { name = \"alpha\", weight = 3 }
+fact Tagged { name = \"beta\", weight = 5 }
+
+meta describe: Tagged -> String
+meta describe r = if r.weight > 4 then r.name else \"light\"
+
+meta rule show = do
+  r <- Tagged
+  insert Shown { s = describe r }
+
+main: Int
+main = 0
+",
+        )
+        .expect("a `meta fn` typed with the row type reads the row's fields by name");
+        assert_eq!(meta_typed_rows_strings(&report, "/Shown", 0), vec!["beta", "light"]);
+    }
+
+    #[test]
+    fn meta_typed_rows_builtin_row_type_and_row_constructor() {
+        let report = meta_typed_rows_check(
+            "\
+meta table Shown = { s: String }
+
+meta decl-module: MetaSourceDecls -> String
+meta decl-module d = module-path-name d.module
+
+meta shown: String -> Shown
+meta shown s = Shown { s = s }
+
+meta rule modules = do
+  d <- meta/source-decls
+  guard (d.name == \"helper\")
+  insert Shown { s = decl-module d }
+
+meta rule built = do
+  d <- meta/source-decls
+  guard (d.name == \"helper\")
+  insert Shown (shown d.name)
+
+helper: Int
+helper = 1
+
+main: Int
+main = 0
+",
+        )
+        .expect("built-in rows cross as `MetaSourceDecls` and a `Shown` record inserts as a row");
+        assert_eq!(meta_typed_rows_strings(&report, "/Shown", 0), vec!["Main", "helper"]);
+    }
+
+    #[test]
+    fn meta_typed_rows_handles_compare_structurally() {
+        let report = meta_typed_rows_check(
+            "\
+meta table Before = { first: String, second: String }
+
+meta before: MetaSourceDecls -> MetaSourceDecls -> Bool
+meta before a b = a.module == b.module && a.span < b.span
+
+#[allow(meta-cartesian)]
+meta rule order = do
+  a <- meta/source-decls
+  b <- meta/source-decls
+  guard (a.name == \"first-def\" || a.name == \"second-def\")
+  guard (b.name == \"first-def\" || b.name == \"second-def\")
+  guard (a.name /= b.name)
+  guard (before a b)
+  insert Before { first = a.name, second = b.name }
+
+first-def: Int
+first-def = 1
+
+second-def: Int
+second-def = 2
+
+main: Int
+main = 0
+",
+        )
+        .expect("`Eq ModulePath` and `Ord Span` run in a `meta fn`");
+        // Each definition is two source rows (signature and equation); only
+        // the earlier definition comes first, whichever rows pair up.
+        let mut firsts = meta_typed_rows_strings(&report, "/Before", 0);
+        firsts.dedup();
+        assert_eq!(firsts, vec!["first-def"]);
     }
 
     #[test]

@@ -1862,6 +1862,23 @@ impl TableSchema {
     }
 }
 
+/// The Cinch row type name of a registry table: the PascalCase of its whole
+/// path (`meta/calls` is `MetaCalls`, `compiler/ValueDecl` is
+/// `CompilerValueDecl`, `meta/source-decls` is `MetaSourceDecls`). Each
+/// `/`, `-` or `_` separated segment keeps its own spelling with the
+/// first letter capitalized, so an already PascalCase segment survives.
+pub fn row_type_name(canonical: &str) -> String {
+    let mut out = String::with_capacity(canonical.len());
+    for segment in canonical.split(['/', '-', '_']) {
+        let mut chars = segment.chars();
+        if let Some(first) = chars.next() {
+            out.extend(first.to_uppercase());
+            out.push_str(chars.as_str());
+        }
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttrTargetSite {
     Function,
