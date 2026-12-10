@@ -1231,11 +1231,15 @@ module.exports = grammar({
     // qualified name is a module path, a slash, then the name.
     variable: ($) => choice($.identifier, $.qualified_variable),
 
+    // `list/map`, `DT/date`, `Utf8/utf8-full-rune`: a lowercase or
+    // capitalized module segment then the value name.
     qualified_variable: ($) =>
       prec.right(
         seq(
-          $.identifier,
-          repeat1(seq($.qual_slash, choice($.identifier, $.operator_value))),
+          choice($.identifier, $.constructor),
+          repeat(seq($.qual_slash, choice($.identifier, $.constructor))),
+          $.qual_slash,
+          choice($.identifier, $.operator_value),
         ),
       ),
 
