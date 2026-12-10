@@ -179,7 +179,7 @@ fn escaped_program(n: usize) -> String {
     for i in 0..299 {
         ctors.push_str(&format!("    C{i} :: Big\n"));
     }
-    ctors.push_str("    C299 :: Big -> Big\n");
+    ctors.push_str("    C299: Big -> Big\\n");
     format!(
         r#"
   foreign import ccall "cinch.prim.eqI64" eq64: I64 -> I64 -> Bool

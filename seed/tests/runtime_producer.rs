@@ -66,10 +66,10 @@ fn actual_native_cabi_declaration_getter_and_consumer() {
             "import data/machine\nimport data/nat\nimport data/bytes\n",
             "  probe: I64 -> I64\n",
             "  probe value = if 0 <= value then nat-cmp (nat-add 9223372036854775807 (nat-from-i64 value)) 9223372036854775807 else value\n",
-            "  foreign export ccall \"native_decl_probe\" probe :: I64 -> I64\n",
+            "  foreign export ccall \\\"native_decl_probe\\\" probe :: I64 -> I64\\n",
             "  bytes-probe: I64 -> I64\n",
             "  bytes-probe value = if 0 <= value then nat-to-i64 (bytes-len (bytes-new (nat-from-i64 value))) else value\n",
-            "  foreign export ccall \"native_bytes_probe\" bytes-probe :: I64 -> I64\n",
+            "  foreign export ccall \\\"native_bytes_probe\\\" bytes-probe :: I64 -> I64\\n",
         );
         let checked = cinch::driver::check_sources_profile_with_source(source, "NativeDecl.cinch", &profile).unwrap()
             .with_runtime_artifact(artifact.clone()).unwrap();
@@ -220,7 +220,7 @@ fn actual_native_runtime_allocator_caller_and_fail_closed_authority() {
         let fast_source = concat!(
             "import data/machine\nimport data/nat\nimport data/bytes\nimport effect/concurrent\n",
             "  roundtrip: I64 -> I64\n  roundtrip value = if 0 <= value then let natural = nat-from-i64 value in nat-to-i64 natural else value\n",
-            "  foreign export ccall \"native_nat_roundtrip\" roundtrip :: I64 -> I64\n",
+            "  foreign export ccall \\\"native_nat_roundtrip\\\" roundtrip :: I64 -> I64\\n",
             "  #[diverges]\n  two: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)\n",
             "  two _ = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (bytes-new 1))\n    second <- spawn scope (\\() -> Ok (nat-add 9223372036854775807 1))\n    joinAllOrCancel scope first second\n",
             "  #[diverges]\n  one: forall r. [Async r, Cancel r] Result LoadError Nat\n",
@@ -228,7 +228,7 @@ fn actual_native_runtime_allocator_caller_and_fail_closed_authority() {
             "  #[diverges]\n  bad: forall r. [Async r, Cancel r] Result LoadError (Bytes, Nat)\n",
             "  bad _ = withScope $ \\scope -> do\n    first <- spawn scope (\\() -> Ok (bytes-new 1))\n    second <- spawn scope (\\() -> Err (LoadError 7))\n    joinAllOrCancel scope first second\n",
             "  #[diverges]\n  wide: forall r. [Async r, Cancel r] Result LoadError (I64, I64, I64, I64, I64)\n",
-            "  wide _ = withScope $ \\scope -> do\n    a <- spawn scope (\\() -> Ok (1 :: I64))\n    b <- spawn scope (\\() -> Ok (2 :: I64))\n    c <- spawn scope (\\() -> Ok (3 :: I64))\n    d <- spawn scope (\\() -> Ok (4 :: I64))\n    e <- spawn scope (\\() -> Ok (5 :: I64))\n    joinAllOrCancel scope a b c d e\n",
+            "  wide _ = withScope $ \\\\scope -> do\\n    a <- spawn scope (\\\\() -> Ok (1: I64))\\n    b <- spawn scope (\\\\() -> Ok (2: I64))\\n    c <- spawn scope (\\\\() -> Ok (3: I64))\\n    d <- spawn scope (\\\\() -> Ok (4: I64))\\n    e <- spawn scope (\\\\() -> Ok (5: I64))\\n    joinAllOrCancel scope a b c d e\\n",
             "  two-ok: Result LoadError (Bytes, Nat) -> Bool\n  two-ok result = case result of\n    Err _ -> False\n    Ok (buffer,number) -> bytes-len buffer == 1 && nat-cmp number 9223372036854775807 == 1\n",
             "  one-ok: Result LoadError Nat -> Bool\n  one-ok result = case result of\n    Err _ -> False\n    Ok number -> nat-cmp number 9223372036854775807 == 1\n",
             "  bad-ok: Result LoadError (Bytes, Nat) -> Bool\n  bad-ok result = case result of\n    Ok _ -> False\n    Err (LoadError code) -> code == 7\n",

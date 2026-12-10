@@ -36,45 +36,45 @@ fn refuses(body: &str, needle: &str) {
 fn ring_positivity_nlinarith_and_norm_num() {
     checks(r#"
   -- Binomial square identity via `by ring`.
-  proof sq-sum :: (a :: Int) -> (b :: Int) -> Eq ((a + b) * (a + b)) (a * a + 2 * a * b + b * b)
-  proof sq-sum a b = by ring
+  proof sq-sum: (a: Int) -> (b: Int) -> Eq ((a + b) * (a + b)) (a * a + 2 * a * b + b * b)
+  sq-sum a b = by ring
 
   -- Difference of squares via `by ring`.
-  proof diff-sq :: (a :: Int) -> (b :: Int) -> Eq ((a + b) * (a - b)) (a * a - b * b)
-  proof diff-sq a b = by ring
+  proof diff-sq: (a: Int) -> (b: Int) -> Eq ((a + b) * (a - b)) (a * a - b * b)
+  diff-sq a b = by ring
 
   -- Cubic identity (classic Mathlib / Physics algebra check).
-  proof cube-sum :: (x :: Int) -> (y :: Int) -> Eq ((x + y) * (x + y) * (x + y)) (x * x * x + 3 * x * x * y + 3 * x * y * y + y * y * y)
-  proof cube-sum x y = by ring
+  proof cube-sum: (x: Int) -> (y: Int) -> Eq ((x + y) * (x + y) * (x + y)) (x * x * x + 3 * x * x * y + 3 * x * y * y + y * y * y)
+  cube-sum x y = by ring
 
   -- AM-GM inequality `2 * a * b <= a * a + b * b` via `by positivity` and `by nlinarith`.
-  proof am-gm-pos :: (a :: Int) -> (b :: Int) -> 2 * a * b <= a * a + b * b
-  proof am-gm-pos a b = by positivity
+  proof am-gm-pos: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-pos a b = by positivity
 
-  proof am-gm-nlin :: (a :: Int) -> (b :: Int) -> 2 * a * b <= a * a + b * b
-  proof am-gm-nlin a b = by nlinarith
+  proof am-gm-nlin: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  am-gm-nlin a b = by nlinarith
 
   -- Squares are always nonnegative; sum of squares + 1 is strictly positive.
-  proof sq-nonneg :: (x :: Int) -> 0 <= x * x
-  proof sq-nonneg x = by positivity
+  proof sq-nonneg: (x: Int) -> 0 <= x * x
+  sq-nonneg x = by positivity
 
-  proof sos-pos :: (x :: Int) -> (y :: Int) -> 0 < x * x + y * y + 1
-  proof sos-pos x y = by positivity
+  proof sos-pos: (x: Int) -> (y: Int) -> 0 < x * x + y * y + 1
+  sos-pos x y = by positivity
 
   -- Nonlinear monotonicity: `0 <= a && a <= b && 0 <= c && c <= d ==> a * c <= b * d`.
-  proof mul-mono :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (d :: Int) -> (ha :: 0 <= a) -> (hab :: a <= b) -> (hc :: 0 <= c) -> (hcd :: c <= d) -> a * c <= b * d
-  proof mul-mono a b c d ha hab hc hcd = by nlinarith
+  proof mul-mono: (a: Int) -> (b: Int) -> (c: Int) -> (d: Int) -> (ha: 0 <= a) -> (hab: a <= b) -> (hc: 0 <= c) -> (hcd: c <= d) -> a * c <= b * d
+  mul-mono a b c d ha hab hc hcd = by nlinarith
 
   -- Exact ground arithmetic via `by norm_num`.
-  proof arith-ground :: (17 * 23 + 9 == 400) && (2 * 2 * 2 * 2 * 2 == 32)
-  proof arith-ground = by norm_num
+  proof arith-ground: (17 * 23 + 9 == 400) && (2 * 2 * 2 * 2 * 2 == 32)
+  arith-ground = by norm_num
 "#);
 
     // Negative: false polynomial identity must be rejected!
     refuses(
         r#"
-  proof bad-ring :: (a :: Int) -> (b :: Int) -> Eq ((a + b) * (a + b)) (a * a + b * b)
-  proof bad-ring a b = by ring
+  proof bad-ring: (a: Int) -> (b: Int) -> Eq ((a + b) * (a + b)) (a * a + b * b)
+  bad-ring a b = by ring
 "#,
         "could not prove",
     );
@@ -82,8 +82,8 @@ fn ring_positivity_nlinarith_and_norm_num() {
     // Negative: `x > 0` for arbitrary `Int` is false and must be rejected!
     refuses(
         r#"
-  proof bad-pos :: (x :: Int) -> 0 < x
-  proof bad-pos x = by positivity
+  proof bad-pos: (x: Int) -> 0 < x
+  bad-pos x = by positivity
 "#,
         "could not prove",
     );
@@ -146,8 +146,8 @@ fn open_props_quantifiers_implication_iff_and_tactics() {
     // Negative: `use (-1)` for `exists (k :: Nat)` must be rejected!
     refuses(
         r#"
-  proof bad-nat-witness :: exists (k :: Nat). k + 1 == 0
-  proof bad-nat-witness = by { use (-1); omega }
+  proof bad-nat-witness: exists (k: Nat). k + 1 == 0
+  bad-nat-witness = by { use (-1); omega }
 "#,
         "could not prove",
     );
@@ -186,8 +186,8 @@ fn calc_blocks_assert_by_and_have_by() {
     // Negative: a false intermediate step in `calc` must be rejected!
     refuses(
         r#"
-  proof bad-calc :: (x :: Nat) -> x <= x + 1
-  proof bad-calc x = calc {
+  proof bad-calc: (x: Nat) -> x <= x + 1
+  bad-calc x = calc {
     x <= x - 1 by omega;
     _ <= x + 1 by omega
   }
@@ -211,21 +211,21 @@ fn calc_blocks_assert_by_and_have_by() {
 fn axioms_and_grind_quantifier_ematching() {
     checks(r#"
   -- Manifest-tracked erased classical axiom in `Prop`.
-  axiom classical-em :: (p :: Prop) -> p || Not p
+  axiom classical-em: (p: Prop) -> p || Not p
 
   -- `by grind` with E-matching over universal and implication hypotheses!
-  proof grind-forall-inst :: (f :: Nat -> Nat) -> (h :: forall (x :: Nat). Eq (f x) (x + 1)) -> Eq (f 5) 6
-  proof grind-forall-inst f h = by grind
+  proof grind-forall-inst: (f: Nat -> Nat) -> (h: forall (x: Nat). Eq (f x) (x + 1)) -> Eq (f 5) 6
+  grind-forall-inst f h = by grind
 
   -- `by grind` peeling top-level `forall` and `==>` automatically.
-  proof grind-auto-intro :: (a :: Int) -> (b :: Int) -> (a == b) ==> (a + 3 == b + 3)
-  proof grind-auto-intro a b = by grind
+  proof grind-auto-intro: (a: Int) -> (b: Int) -> (a == b) ==> (a + 3 == b + 3)
+  grind-auto-intro a b = by grind
 "#);
 
     // Negative: `axiom` cannot declare a non-Prop runtime value!
     refuses(
         r#"
-  axiom bogus-int :: Int
+  axiom bogus-int: Int
 "#,
         "proposition",
     );
@@ -254,27 +254,27 @@ fn showcase_proof_libraries_verify() {
 fn unicode_aliases_math_operators_and_long_tactic_plans() {
     checks(r#"
   -- Optional Unicode math syntax: ∀, ∃, →, ⇒, ↔, ≤, ≥, ≠, ∧, ∨, ¬, ←, ∣, ×
-  proof unicode-ring :: (a :: Int) → (b :: Int) → (a + b)^2 == a^2 + 2 × a × b + b^2
-  proof unicode-ring a b = by ring
+  proof unicode-ring:(a:Int) → (b:Int) → (a + b)^2 == a^2 + 2 × a × b + b^2
+  unicode-ring a b = by ring
 
-  proof unicode-divides :: 3 ∣ 12
-  proof unicode-divides = by { use 4; norm_num }
+  proof unicode-divides:3 ∣ 12
+  unicode-divides = by { use 4; norm_num }
 
-  proof ascii-divides :: 5 %| 35
-  proof ascii-divides = by { use 7; norm_num }
+  proof ascii-divides: 5 %| 35
+  ascii-divides = by { use 7; norm_num }
 
-  proof unicode-logic :: (x :: Int) → (y :: Int) → (x ≤ y ∧ 0 ≤ x) ↔ (0 ≤ x ∧ x ≤ y)
-  proof unicode-logic x y = by {
+  proof unicode-logic:(x:Int) → (y:Int) → (x ≤ y ∧ 0 ≤ x) ↔ (0 ≤ x ∧ x ≤ y)
+  unicode-logic x y = by {
     split;
     intro h; cases h; split; assumption; assumption;
     intro h; cases h; split; assumption; assumption
   }
 
-  proof unicode-quant :: (a :: Nat) → (0 ≤ a) ⇒ (∀ (n :: Nat). n ≤ n + 1)
-  proof unicode-quant a = by { intro h; intro n; positivity }
+  proof unicode-quant:(a:Nat) → (0 ≤ a) ⇒ (∀ (n:Nat). n ≤ n + 1)
+  unicode-quant a = by { intro h; intro n; positivity }
 
   -- Verify there is no arbitrary 32-step cap on `by { ... }` tactic blocks (40 steps).
-  proof long-tactic-plan :: (a :: Int) -> (b :: Int) ->
+  proof long-tactic-plan: (a: Int) -> (b: Int) ->
     (a == a) && (b == b) && (a + 1 == 1 + a) && (b + 1 == 1 + b)
     && ((a + b)^2 == a^2 + 2 * a * b + b^2)
     && (0 <= a^2) && (0 <= b^2) && (2 * a * b <= a^2 + b^2)
@@ -283,7 +283,7 @@ fn unicode_aliases_math_operators_and_long_tactic_plans() {
     && (0 < a^2 + b^2 + 1) && (a + 0 == a)
     && (b + 0 == b) && (a * 1 == a)
     && (b * 1 == b) && (2 %| 6)
-  proof long-tactic-plan a b = by {
+  long-tactic-plan a b = by {
     split; refl;
     split; refl;
     split; ring;
@@ -309,14 +309,14 @@ fn unicode_aliases_math_operators_and_long_tactic_plans() {
 #[test]
 fn semicolon_free_layout_by_calc_have_assert() {
     checks(r#"
-  proof layout-by :: (a :: Nat) -> (0 <= a) ==> (forall (n :: Nat). n <= n + 1)
-  proof layout-by a = by
+  proof layout-by: (a: Nat) -> (0 <= a) ==> (forall (n: Nat). n <= n + 1)
+  layout-by a = by
     intro h
     intro n
     positivity
 
-  proof braced-no-semi :: (a :: Int) -> (b :: Int) -> (a <= b && 0 <= a) <-> (0 <= a && a <= b)
-  proof braced-no-semi a b = by {
+  proof braced-no-semi: (a: Int) -> (b: Int) -> (a <= b && 0 <= a) <-> (0 <= a && a <= b)
+  braced-no-semi a b = by {
     split
     intro h
     cases h
@@ -330,17 +330,17 @@ fn semicolon_free_layout_by_calc_have_assert() {
     assumption
   }
 
-  proof layout-calc :: (x :: Int) -> (x + 1)^2 - 1 == x * (x + 2)
-  proof layout-calc x = calc
+  proof layout-calc: (x: Int) -> (x + 1)^2 - 1 == x * (x + 2)
+  layout-calc x = calc
     (x + 1)^2 - 1 == x^2 + 2 * x + 1 - 1 by ring
     _ == x^2 + 2 * x by ring
     _ == x * (x + 2) by ring
 
-  proof layout-have-assert :: (a :: Int) -> (b :: Int) -> (a >= 0) -> (b >= 0) ->
+  proof layout-have-assert: (a: Int) -> (b: Int) -> (a >= 0) -> (b >= 0) ->
     (a + 1) * (b + 1) >= 1
-  proof layout-have-assert a b ha hb =
-    have h1 :: a + 1 >= 1 by omega
-    have h2 :: b + 1 >= 1 by omega
+  layout-have-assert a b ha hb =
+    have h1: a + 1 >= 1 by omega
+    have h2: b + 1 >= 1 by omega
     assert (a + 1) * (b + 1) >= 1 by nlinarith
     by nlinarith
 "#);
@@ -484,36 +484,36 @@ fn carrying_proofs_through_mutations() {
 fn counterexamples_and_gradual_verification_ladder() {
     // 1. Bug-vs-proof: false arithmetic goal reports a concrete counterexample.
     refuses(r#"
-  proof freshman-dream :: (x :: Int) -> (y :: Int) -> (x + y) * (x + y) == x * x + y * y
-  proof freshman-dream x y = by omega
+  proof freshman-dream: (x: Int) -> (y: Int) -> (x + y) * (x + y) == x * x + y * y
+  freshman-dream x y = by omega
 "#, "counterexample:");
 
     // 2. Bug-vs-proof: true nonlinear goal with a linear tactic reports no small counterexample found.
     refuses(r#"
-  proof sq-nonneg :: (x :: Int) -> x * x >= 0
-  proof sq-nonneg x = by omega
+  proof sq-nonneg: (x: Int) -> x * x >= 0
+  sq-nonneg x = by omega
 "#, "no small counterexample found");
 
     // 3. Gradual verification ladder: `by fuzz` and `by bounded` accept true properties
     //    (after checking small-domain samples).
     checks(r#"
-  proof fuzz-ok :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
-  proof fuzz-ok a b = by fuzz
+  proof fuzz-ok: (a: Int) -> (b: Int) -> (a + b) * (a + b) == a * a + 2 * a * b + b * b
+  fuzz-ok a b = by fuzz
 
-  proof bounded-ok :: (x :: Int) -> x * x >= 0
-  proof bounded-ok x = by bounded "upgrade to positivity"
+  proof bounded-ok: (x: Int) -> x * x >= 0
+  bounded-ok x = by bounded "upgrade to positivity"
 "#);
 
     // 4. `by fuzz` hard-fails compilation with a concrete counterexample on false goals.
     refuses(r#"
-  proof fuzz-bad :: (a :: Int) -> (b :: Int) -> (a + b) * (a + b) == a * a + b * b
-  proof fuzz-bad a b = by fuzz
+  proof fuzz-bad: (a: Int) -> (b: Int) -> (a + b) * (a + b) == a * a + b * b
+  fuzz-bad a b = by fuzz
 "#, "counterexample:");
 
     // 5. `by bounded` hard-fails compilation with a concrete counterexample on false goals.
     refuses(r#"
-  proof bounded-bad :: (x :: Int) -> x + 1 < x
-  proof bounded-bad x = by bounded
+  proof bounded-bad: (x: Int) -> x + 1 < x
+  bounded-bad x = by bounded
 "#, "counterexample:");
 }
 

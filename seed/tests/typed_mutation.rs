@@ -224,7 +224,7 @@ fn selected_proof_todo_is_not_finite_carrier_law_evidence() {
 
 #[test]
 fn named_proof_todo_is_not_finite_carrier_law_evidence() {
-    let fixture = carrier_law_assumption_fixture("typed-law-named-todo", "pending-proof", "  proof pending-proof :: Eq Low High\n  proof pending-proof = by todo \"explicitly assumed, not verified\"");
+    let fixture = carrier_law_assumption_fixture("typed-law-named-todo", "pending-proof", "  proof pending-proof: Eq Low High\\n  proof pending-proof = by todo \\\"explicitly assumed, not verified\\\"");
     let output = fixture.mutate(&["--fn", "CarrierLaws.certified", "--mutators", "CarrierLaws.law-sensitive-swap"]);
     assert!(!output.status.success(), "{}", output_text(&output));
     let report = report(&output);

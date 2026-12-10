@@ -178,7 +178,7 @@ main =
   if atomic-load emits-b-local SeqCst /= (1: U64) || atomic-load emits-b-whole SeqCst /= (1: U64) then 12 else
 
   -- 2. Whitespace + comment-only edit in A -> ItemTree(A) AND BodyMap(A) cut off!
-  let src-a1 = "-- leading comment\n\nmodule A where\n\n  -- another comment\n  helper :: Int -> Int\n  helper x = x + 1\n\n  spec magic :: Int\n  spec magic = 7\n" in
+  let src-a1 = "-- leading comment\\n\\nmodule A where\\n\\n  -- another comment\\n  helper :: Int -> Int\\n  helper x = x + 1\\n\\n  spec magic :: Int\\n  spec magic = 7\\n" in
   let _ = compiler-db-set-file db "A" src-a1 DurLow in
   let r-ca1 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
   let r-cb1 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in

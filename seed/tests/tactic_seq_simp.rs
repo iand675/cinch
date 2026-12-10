@@ -119,8 +119,8 @@ fn simp_attribute_ground_parameterized_and_propositional_lemmas() {
     refuses(
         r#"
   #[simp(bad)]
-  proof ok-eq :: Eq 1 1
-  proof ok-eq = by refl
+  proof ok-eq: Eq 1 1
+  ok-eq = by refl
 "#,
         "no arguments",
     );
@@ -130,8 +130,8 @@ fn simp_attribute_ground_parameterized_and_propositional_lemmas() {
         r#"
   #[simp]
   #[simp]
-  proof ok-eq :: Eq 1 1
-  proof ok-eq = by refl
+  proof ok-eq: Eq 1 1
+  ok-eq = by refl
 "#,
         "two `simp`",
     );
@@ -140,8 +140,8 @@ fn simp_attribute_ground_parameterized_and_propositional_lemmas() {
     refuses(
         r#"
   #[simp]
-  proof bogus :: Eq 1 2
-  proof bogus = by simp
+  proof bogus: Eq 1 2
+  bogus = by simp
 "#,
         "",
     );
@@ -150,11 +150,11 @@ fn simp_attribute_ground_parameterized_and_propositional_lemmas() {
     refuses(
         r#"
   #[simp]
-  proof nat-nonneg :: (x :: Nat) -> x >= 0
-  proof nat-nonneg x = by omega
+  proof nat-nonneg: (x: Nat) -> x >= 0
+  nat-nonneg x = by omega
 
-  proof bad-int-nonneg :: (y :: Int) -> y >= 0
-  proof bad-int-nonneg y = by simp
+  proof bad-int-nonneg: (y: Int) -> y >= 0
+  bad-int-nonneg y = by simp
 "#,
         "could not prove",
     );
@@ -317,15 +317,15 @@ module main
     // Negative 1: unknown name rejected in `by simp [...]` and `by rw [...]`.
     refuses(
         r#"
-  proof bad :: Eq 1 1
-  proof bad = by simp [does-not-exist]
+  proof bad: Eq 1 1
+  bad = by simp [does-not-exist]
 "#,
         "could not find",
     );
     refuses(
         r#"
-  proof bad :: Eq 1 1
-  proof bad = by rw [does-not-exist]
+  proof bad: Eq 1 1
+  bad = by rw [does-not-exist]
 "#,
         "could not find",
     );
@@ -333,15 +333,15 @@ module main
     // Negative 2: non-proof variable rejected in `by rw [...]` and `by simp [...]`.
     refuses(
         r#"
-  proof bad :: (x :: Nat) -> Eq x x
-  proof bad x = by rw [x]
+  proof bad: (x: Nat) -> Eq x x
+  bad x = by rw [x]
 "#,
         "not a proof",
     );
     refuses(
         r#"
-  proof bad :: (x :: Nat) -> Eq x x
-  proof bad x = by simp [x]
+  proof bad: (x: Nat) -> Eq x x
+  bad x = by simp [x]
 "#,
         "not a proof",
     );
@@ -349,15 +349,15 @@ module main
     // Negative 3: non-equality hypothesis rejected in `by rw [...]` and `by simp [...]`.
     refuses(
         r#"
-  proof bad :: (a :: Nat) -> (b :: Nat) -> (h :: a < b) -> a < b
-  proof bad a b h = by rw [h]
+  proof bad: (a: Nat) -> (b: Nat) -> (h: a < b) -> a < b
+  bad a b h = by rw [h]
 "#,
         "equality",
     );
     refuses(
         r#"
-  proof bad :: (a :: Nat) -> (b :: Nat) -> (h :: a < b) -> a < b
-  proof bad a b h = by simp [h]
+  proof bad: (a: Nat) -> (b: Nat) -> (h: a < b) -> a < b
+  bad a b h = by simp [h]
 "#,
         "equality",
     );
@@ -365,15 +365,15 @@ module main
     // Negative 4: self-referential proof cannot cite itself via `by simp [evil]` or `by rw [evil]`.
     refuses(
         r#"
-  proof evil :: Eq 1 2
-  proof evil = by simp [evil]
+  proof evil: Eq 1 2
+  evil = by simp [evil]
 "#,
         "",
     );
     refuses(
         r#"
-  proof evil :: Eq 1 2
-  proof evil = by rw [evil]
+  proof evil: Eq 1 2
+  evil = by rw [evil]
 "#,
         "",
     );
@@ -381,8 +381,8 @@ module main
     // Negative 5: `by rw [h]` fails cleanly when pattern does not match goal.
     refuses(
         r#"
-  proof bad :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: Eq a b) -> Eq c c
-  proof bad a b c h = by rw [h]
+  proof bad: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b) -> Eq c c
+  bad a b c h = by rw [h]
 "#,
         "did not match",
     );
@@ -492,8 +492,8 @@ fn sequential_tactic_composition_simp_rw_split_omega_grind() {
     // Negative 1: verify `simp` alone really CANNOT solve Presburger division.
     refuses(
         r#"
-  proof need-omega :: (x :: Nat) -> (h :: 2 * x <= 5) -> x <= 2
-  proof need-omega x h = by simp
+  proof need-omega: (x: Nat) -> (h: 2 * x <= 5) -> x <= 2
+  need-omega x h = by simp
 "#,
         "could not prove",
     );
@@ -501,8 +501,8 @@ fn sequential_tactic_composition_simp_rw_split_omega_grind() {
     // Negative 2: verify `omega` alone really CANNOT solve nonlinear noise.
     refuses(
         r#"
-  proof need-simp :: (x :: Int) -> (y :: Int) -> (h :: 2 * x + (x * y - y * x) <= 5) -> x <= 2
-  proof need-simp x y h = by omega
+  proof need-simp: (x: Int) -> (y: Int) -> (h: 2 * x + (x * y - y * x) <= 5) -> x <= 2
+  need-simp x y h = by omega
 "#,
         "could not prove",
     );
@@ -510,8 +510,8 @@ fn sequential_tactic_composition_simp_rw_split_omega_grind() {
     // Negative 3: `split` on non-conjunction fails cleanly.
     refuses(
         r#"
-  proof bad-split :: (x :: Nat) -> x <= x
-  proof bad-split x = by { split; omega }
+  proof bad-split: (x: Nat) -> x <= x
+  bad-split x = by { split; omega }
 "#,
         "conjunction",
     );
@@ -519,8 +519,8 @@ fn sequential_tactic_composition_simp_rw_split_omega_grind() {
     // Negative 4: false goal rejected even with sequential composition.
     refuses(
         r#"
-  proof false-seq :: (x :: Nat) -> (h :: 2 * x <= 6) -> x <= 2
-  proof false-seq x h = by { simp; omega }
+  proof false-seq: (x: Nat) -> (h: 2 * x <= 6) -> x <= 2
+  false-seq x h = by { simp; omega }
 "#,
         "could not prove",
     );
@@ -564,7 +564,7 @@ fn backward_compatibility_macro_fallback_and_or_else() {
   import data/machine
 
   -- Closing-only blocks retain the existing bitvector certificate path.
-  proof closing-block-bv :: (x :: U32) -> Eq (bit-xor-u32 x x) 0
-  proof closing-block-bv x = by { assumption; bv_decide }
+  proof closing-block-bv: (x: U32) -> Eq (bit-xor-u32 x x) 0
+  closing-block-bv x = by { assumption; bv_decide }
 "#);
 }

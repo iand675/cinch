@@ -199,7 +199,7 @@ fn erased_reflexivity(dir: &Path, exe: &Path) {
     for (invalid, reason) in [
         (named.replacen("Eq (2 + 3) 5", "Eq (2 + 3) 6", 1), "obligation disproved"),
         (named.replace("proof arithmetic = (refl)", "proof arithmetic = arithmetic"), "must terminate"),
-        (named.replace("  proof arithmetic :: Eq (2 + 3) 5\n", ""), "no proof signature"),
+        (named.replace("  proof arithmetic: Eq (2 + 3) 5\\n", ""), "no proof signature"),
         (named.replace("proof arithmetic = (refl)", "proof arithmetic = refl\n  proof arithmetic = refl"), "exactly one argument-free proof equation"),
     ] {
         std::fs::write(&input, invalid).unwrap();
@@ -245,7 +245,7 @@ fn staged_sources(dir: &Path, exe: &Path) {
     assert_eq!(exit, Some(4), "unguarded divisor: {diagnostic}");
     assert!(diagnostic.contains("division needs checked NonZero evidence"), "{diagnostic}");
 
-    let shadowed = generated.replacen("  stage bump ::", "  stage quoteNat :: Nat -> Nat\n  stage quoteNat n = n\n  stage bump ::", 1);
+    let shadowed = generated.replacen("  stage bump ::", "  stage quoteNat: Nat -> Nat\\n  stage quoteNat n = n\\n  stage bump:", 1);
     let (exit, diagnostic) = run("--check", &shadowed);
     assert_eq!(exit, Some(4), "a stage function returned a number in a code splice: {diagnostic}");
     assert!(diagnostic.contains("type mismatch"), "{diagnostic}");
@@ -618,7 +618,7 @@ instance UnitComparison: UnitOf Comparison
     assert_eq!(unsampled.laws[0].status, "not checked (no samples for the law binder `x :: (Int -> Int)`)");
 
     let incompatible = edited.replace("Option, None, Some", "Option, None, Some, Missing")
-        .replace("    None :: Option a", "    None :: Option a\n    Missing :: Option a");
+        .replace("    None :: Option a", "    None: Option a\\n    Missing: Option a");
     let (status, diagnostics) = invoke("--emit-interfaces", &format!("{incompatible}\n{main}"), "stale-core-source");
     assert_eq!(status, Some(4), "{diagnostics}");
     assert!(diagnostics.contains("stale interface dependency: Data.Core"), "{diagnostics}");

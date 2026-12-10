@@ -16,16 +16,16 @@ fn refuses(source: &str, reason: &str) {
 }
 
 fn captured() -> String {
-    BASE.replace("  stage family :: Declarations", r#"  macro hide :: forall a. Syntax -> Name -> Code a
+    BASE.replace("  stage family :: Declarations", r#"  macro hide: forall a. Syntax -> Name -> Code a
   macro hide syntax name = let binding = Syntax.newBinding name in Syntax.letIn binding [| False |] (Syntax.capture syntax)
-  stage family :: Declarations"#)
+  stage family: Declarations"#)
         .replace("Refined value witness", "Refined value (hide!((witness), witness))")
 }
 
 fn surrounded(rhs: &str) -> String {
-    BASE.replace("  stage family :: Declarations", r#"  macro surround :: forall a. Syntax -> Name -> Syntax -> Code a
+    BASE.replace("  stage family :: Declarations", r#"  macro surround: forall a. Syntax -> Name -> Syntax -> Code a
   macro surround evidence name input = let binding = Syntax.newBinding name in Syntax.letIn binding (Syntax.capture input) (Syntax.capture evidence)
-  stage family :: Declarations"#)
+  stage family: Declarations"#)
         .replace("Refined value witness", &format!("Refined value (surround!((witness), ignored, ({rhs})))"))
 }
 
@@ -76,7 +76,7 @@ cycle value = let alias = cycle value in alias
 main: Int
 main = 42
 "#, "must terminate");
-    let source = captured().replace("  stage family :: Declarations", "  proof known :: Eq 3 3\n  proof known = refl\n  stage family :: Declarations")
+    let source = captured().replace("  stage family :: Declarations", "  proof known: Eq 3 3\\n  proof known = refl\\n  stage family: Declarations")
         .replace("Some (Refined value (hide!((witness), witness)))",
             "let constructed = Some (Refined value (hide!((witness), witness))) in let leaked = known in constructed");
     refuses(&source, "erased ghost code");

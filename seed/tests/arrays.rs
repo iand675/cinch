@@ -407,7 +407,7 @@ fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
             "  main: Int\n  main = case arrayget (arrayfromlist (Cons Nil (42: Int))) 0 of None -> 1; Some _ -> 42\n"),
         ("changed-option-payload", original_core.replace("Some :: a -> Option a", "Some :: List a -> Option a"),
             "  main: Int\n  main = case arrayget (arrayreplicate 1 (42: Int)) 0 of None -> 1; Some _ -> 42\n"),
-        ("changed-option-tags", original_core.replace("None :: Option a\n    Some :: a -> Option a", "Some :: a -> Option a\n    None :: Option a"),
+        ("changed-option-tags", original_core.replace("None: Option a\\n    Some: a -> Option a", "Some: a -> Option a\\n    None: Option a"),
             "  main: Int\n  main = case arrayget (arrayreplicate 1 (42: Int)) 0 of None -> 1; Some _ -> 42\n"),
     ] {
         assert_ne!(core_source, original_core, "{name}: mutation did not apply");
@@ -524,8 +524,8 @@ fn array_test_reorder_option_nominals(value: &mut serde_json::Value) {
 fn array_interface_producer_refuses_reordered_mandatory_option_tags() {
     let directory = tempfile::tempdir().unwrap();
     let source = include_str!("../prelude/data/core.cinch").replace(
-        "None :: Option a\n    Some :: a -> Option a",
-        "Some :: a -> Option a\n    None :: Option a",
+        "None: Option a\\n    Some: a -> Option a",
+        "Some: a -> Option a\\n    None: Option a",
     );
     let error = array_test_interfaces(directory.path(), &source).unwrap_err();
     assert!(error.message.contains("constructor Data.Core.None at tag 0"), "{error}");

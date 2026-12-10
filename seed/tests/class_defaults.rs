@@ -117,7 +117,7 @@ fn a_wide_instance_keeps_equation_order_and_can_take_a_default() {
         source.push_str(&format!("    method{index}: a -> Nat\n"));
     }
     source.push_str(
-        "    method9 value = method0 value\n  implicit instance WideBool :: Wide Bool where\n",
+        "    method9 value = method0 value\\n  implicit instance WideBool: Wide Bool where\\n",
     );
     source.push_str("    method0 True = 1\n    method0 _ = 2\n");
     for index in (1..9).rev() {

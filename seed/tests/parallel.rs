@@ -286,13 +286,13 @@ fill: InRange 0 255 Nat -> Bytes
 fill v = let b = bytes-new 1 in case bytes-set b 0 v of
   _ -> b
 
-put: forall r. InRange 0 255 Nat ->{IO r} Unit
+put: forall r. InRange 0 255 Nat -> [IO r] Unit
 put v = ioWrite (fill v)
 
-check: forall r. Bool ->{IO r} Unit
+check: forall r. Bool -> [IO r] Unit
 check ok = if ok then put 65 else put 66
 
-main: Unit ->{IO r, Diverge} Int
+main: [IO r, Diverge] Int
 main u = let xs = build 0 100000
   in case parBoth (\() -> sum-nats (triple xs)) (\() -> sum-nats (reference xs)) of
     (parallel, sequential) ->

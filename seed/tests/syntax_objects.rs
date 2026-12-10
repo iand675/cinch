@@ -329,7 +329,7 @@ main = use 40
         "(\\k -> wrap!(read k (Tag 42 :: Tagged k))) n",
         "case n of { k -> wrap!(read k (Tag 42 :: Tagged k)) }",
         "letrec f k = wrap!(read k (Tag 42 :: Tagged k)) in f n",
-        "f n\n    where\n      f k = wrap!(read k (Tag 42 :: Tagged k))",
+        "f n\\n    where\\n      f k = wrap!(read k (Tag 42: Tagged k))",
     ] {
         let program = source.replace("wrap!(read n (Tag 42 :: Tagged n))", body);
         assert_eq!(
@@ -1742,7 +1742,7 @@ fn local_signatures_and_definitions_share_one_binding() {
 #[test]
 fn recursive_groups_prebind_all_names_and_pair_their_annotations() {
     run_quote(
-        r#"letrec even :: Nat -> Bool; odd :: Nat -> Bool; even = \n -> if n == 0 then True else odd (n - 1); odd = \n -> if n == 0 then False else even (n - 1) in if even 4 then helper + 2 else 1"#,
+        r#"letrec even: Nat -> Bool; odd: Nat -> Bool; even = \n -> if n == 0 then True else odd (n - 1); odd = \n -> if n == 0 then False else even (n - 1) in if even 4 then helper + 2 else 1"#,
         42,
     );
 }
