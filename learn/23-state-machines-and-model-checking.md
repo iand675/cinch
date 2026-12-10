@@ -225,7 +225,7 @@ Cinch checks four progress and persistence shapes on machines. Each is a separat
 | --- | --- | --- |
 | `#[liveness(M)]` | `eventually P` | Starting from `init`, every valid infinite run reaches a state where `P` holds. |
 | `#[liveness(M, to = Q)]` | `P ~> Q` | Whenever the system reaches a state where `P` holds, it eventually reaches a state where `Q` holds. |
-| `#[liveness(M, to = Q)]` with a constantly-true `P` | `[]<> Q` | `Q` becomes true infinitely often (it never stops happening). |
+| `#[recurrence(M)]` | `[]<> P` | `P` becomes true infinitely often (it never stops happening). |
 | `#[stable(M)]` | `[]<>` of `P` holding forever | Once `P` becomes true, it stays true forever. |
 
 Unlike safety, you cannot disprove *"this request eventually gets a response"* with a finite prefix, because the response might arrive on the next step. Instead, the model checker looks for an **infinite loop** (called a **lasso** or **fair cycle**): a path from `init` into a repeating cycle that never satisfies `Q`.
@@ -286,15 +286,15 @@ machine JobService
 always-completes: Job -> Bool
 always-completes = (\s -> s.pending)
 
-#[liveness(JobService, to = (\s -> not s.pending))]
+#[recurrence(JobService)]
 keeps-serving: Job -> Bool
-keeps-serving _ = True
+keeps-serving s = not s.pending
 
 main: Int
 main = 0
 ```
 
-Because `complete` is weakly fair, any infinite loop staying in `pending = True` violates weak fairness. The second claim states recurrence: its predicate is constantly `True`, so `to = (\s -> not s.pending)` says every run reaches an idle state again and again, and `submit` being weakly fair is what makes that true.
+Because `complete` is weakly fair, any infinite loop staying in `pending = True` violates weak fairness. The second claim states recurrence directly: `[]<> (not s.pending)` says every fair run reaches an idle state again and again, and `submit` being weakly fair is what makes that true. Writing the same property as `#[liveness(M, to = Q)]` over a constantly-true `P` would check the same formula, but it would say nothing about `P`; `#[recurrence]` is the form whose predicate *is* the state that has to recur, and it refuses a predicate no reachable state satisfies as vacuous.
 
 ## Strong fairness: intermittently ready work (flaky links and contended locks)
 

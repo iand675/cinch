@@ -1350,17 +1350,24 @@ impl Checker {
         if pending_machines.is_empty() {
             // An attribute with no machine to check would otherwise verify
             // nothing: the attribute names a machine in this build or it is an
-            // error, never silently unchecked.
+            // error, never silently unchecked. A `#[recurrence(f)]` left over
+            // here names a definition instead: it is the definition-recursion
+            // form, and its claim attaches to the definition it names.
             if let Some(attr) = self.pending_temporal_attrs.first() {
-                return Err(Error::at(
-                    attr.span,
+                let message = if matches!(attr.kind, TemporalAttrKind::Recurrence { .. }) {
+                    format!(
+                        "E-RECURRENCE-NOT-FOUND: `#[recurrence({})]` on `{}.{}` names neither a machine nor a recursive definition checked in this build: a `#[recurrence]` names a machine (`[]<> P` over its fair runs) or a recursive definition whose cycles re-establish the predicate",
+                        attr.target, attr.module, attr.function
+                    )
+                } else {
                     format!(
                         "E-MACHINE-NOT-FOUND: `#[{}]` on `{}.{}` names no machine in this build",
                         attr.kind.attr_name(),
                         attr.module,
                         attr.function
-                    ),
-                ));
+                    )
+                };
+                return Err(Error::at(attr.span, message));
             }
             return Ok(());
         }
@@ -1427,6 +1434,25 @@ impl Checker {
         // the annotated function's own body, and the machine is the one the
         // attribute names.
         let temporal_attrs = std::mem::take(&mut self.pending_temporal_attrs);
+        // A liveness, recurrence or stability claim constrains fair runs, so a
+        // refinement *from* the machine it names must preserve liveness (safety
+        // alone would let an infinite silent stutter pass). Mark the targets
+        // before any attribute is checked: a `#[refines]` may be declared
+        // before the claim that makes its abstract machine liveness-bearing.
+        for attr in &temporal_attrs {
+            if matches!(
+                attr.kind,
+                TemporalAttrKind::Liveness { .. }
+                    | TemporalAttrKind::Recurrence { .. }
+                    | TemporalAttrKind::Stable
+            ) {
+                if let Some(key) = resolve_machine_target(&order, &attr.target, attr.span, attr.kind.attr_name()).ok() {
+                    if let Some(m) = explored.get_mut(&key) {
+                        m.has_liveness = true;
+                    }
+                }
+            }
+        }
         for attr in &temporal_attrs {
             let res = match &attr.kind {
                 TemporalAttrKind::Invariant => self.check_invariant_attr(&mut explored, &order, attr),
@@ -1438,6 +1464,9 @@ impl Checker {
                 }
                 TemporalAttrKind::Liveness { .. } => {
                     self.check_liveness_attr(&mut explored, &order, attr)
+                }
+                TemporalAttrKind::Recurrence { .. } => {
+                    self.check_recurrence_attr(&mut explored, &order, attr)
                 }
                 TemporalAttrKind::Refines { .. } => {
                     self.check_refines_attr(&mut explored, &order, attr)
@@ -1945,6 +1974,166 @@ impl Checker {
         let detail = format!("model-checked liveness ({states_len} states; 0 violations)");
         let m = explored.get_mut(&mkey).unwrap();
         self.record_temporal_pass(m, attr, "Liveness", formula, assumptions, detail);
+        Ok(())
+    }
+
+    /// `#[recurrence(M, assume = A, fair = [...])] n: S -> Bool`: `[]<> P`
+    /// over the machine `M`. No reachable fair cycle or fair deadlock may stay
+    /// in `!P` (the check the retired `contract recurrence ... recur (P)` ran
+    /// on a machine, core specification section 10). The optional clauses add
+    /// fairness obligations to the machine's own, and `assume` restricts
+    /// reachability to paths whose every state satisfies it; a claim no
+    /// reachable state can satisfy is vacuous and refused, never passed.
+    fn check_recurrence_attr(
+        &mut self,
+        explored: &mut HashMap<(String, String), ExploredMachine>,
+        order: &[(String, String)],
+        attr: &PendingTemporalAttr,
+    ) -> Result<()> {
+        let TemporalAttrKind::Recurrence {
+            assume,
+            fair,
+            strong_fair,
+            fair_each,
+            strong_fair_each,
+        } = &attr.kind
+        else {
+            unreachable!("check_recurrence_attr on a non-recurrence attribute")
+        };
+        let mkey = resolve_machine_target(order, &attr.target, attr.span, "recurrence")?;
+        self.current_module = attr.module.clone();
+
+        let mut weak_fair = explored.get(&mkey).unwrap().fair.clone();
+        let mut strong = explored.get(&mkey).unwrap().strong_fair.clone();
+        let mut weak_each = explored.get(&mkey).unwrap().fair_each.clone();
+        let mut strong_each = explored.get(&mkey).unwrap().strong_fair_each.clone();
+        let mut assumptions: Vec<String> = Vec::new();
+        let action_names: Vec<String> = explored
+            .get(&mkey)
+            .unwrap()
+            .actions
+            .iter()
+            .map(|a| a.name.clone())
+            .collect();
+        let add_fair = |names: &[ast::Name],
+                            set: &mut HashSet<usize>,
+                            label: &str,
+                            assumptions: &mut Vec<String>|
+         -> Result<()> {
+            for a in names {
+                let Some(idx) = action_names.iter().position(|act| act == &a.text) else {
+                    return Err(Error::at(
+                        a.span,
+                        format!(
+                            "`#[recurrence]` on `{}.{}`: unknown `{label}` action `{}`",
+                            attr.module, attr.function, a.text
+                        ),
+                    ));
+                };
+                set.insert(idx);
+                assumptions.push(format!("{label} {}", a.text));
+            }
+            Ok(())
+        };
+        add_fair(fair, &mut weak_fair, "weak_fair", &mut assumptions)?;
+        add_fair(strong_fair, &mut strong, "strong_fair", &mut assumptions)?;
+        add_fair(fair_each, &mut weak_each, "fair_each", &mut assumptions)?;
+        add_fair(strong_fair_each, &mut strong_each, "strong_fair_each", &mut assumptions)?;
+
+        let pred_term = self.temporal_predicate_term(attr);
+        let p_vals = {
+            let m = explored.get(&mkey).unwrap();
+            self.eval_attr_predicate(m, attr, &pred_term)?
+        };
+        let assume_vals = match assume {
+            Some(a) => {
+                let m = explored.get(&mkey).unwrap();
+                let vals = self.eval_attr_predicate(m, attr, a)?;
+                assumptions.push(format!("assume ({})", render_formula_term(a)));
+                Some(vals)
+            }
+            None => None,
+        };
+        let formula = format!("recur ({})", render_formula_term(&pred_term));
+
+        let n = p_vals.len();
+        let env_ok: Vec<bool> = match &assume_vals {
+            Some(v) => v.clone(),
+            None => vec![true; n],
+        };
+        let env_reachable: Vec<bool> = {
+            let m = explored.get(&mkey).unwrap();
+            let mut reach = vec![false; n];
+            if n > 0 && env_ok[0] {
+                let mut q = std::collections::VecDeque::from([0usize]);
+                reach[0] = true;
+                while let Some(u) = q.pop_front() {
+                    for &(_, _, v) in &m.edges[u] {
+                        if env_ok[v] && !reach[v] {
+                            reach[v] = true;
+                            q.push_back(v);
+                        }
+                    }
+                }
+            }
+            reach
+        };
+        // A `[]<> P` claim no reachable state can satisfy says nothing about
+        // the system: it is vacuous, and a vacuous contract is refused, never
+        // passed (the retired checker's rule).
+        if !env_reachable.iter().zip(p_vals.iter()).any(|(&er, &pv)| er && pv) {
+            let message = format!(
+                "vacuous temporal contract `{}` on `{}.{}`: `recur` predicate is satisfied by 0 reachable states",
+                attr.function, attr.module, mkey.1
+            );
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Recurrence",
+                formula,
+                assumptions,
+                message,
+            ));
+        }
+        let (violation, states_len) = {
+            let m = explored.get(&mkey).unwrap();
+            // `[]<> P`: every reachable fair cycle (and every fair deadlock)
+            // stays in `!P && env_ok` is a counterexample. Unlike
+            // `eventually P` (which starts at `init`), the search starts from
+            // every `!P` state: a run that reaches `!P` must leave it again.
+            let allowed: Vec<bool> = (0..n).map(|s| env_reachable[s] && !p_vals[s]).collect();
+            let starts: Vec<usize> = (0..n).filter(|&s| allowed[s]).collect();
+            let found = find_fair_violating_lasso(
+                m,
+                &starts,
+                &allowed,
+                &weak_fair,
+                &strong,
+                &weak_each,
+                &strong_each,
+            );
+            let viol = found.map(|(entry, cycle)| self.format_lasso_trace(m, entry, &cycle));
+            (viol, m.states.len())
+        };
+        if let Some(trace) = violation {
+            let message = format!(
+                "temporal recurrence violation in `{}.{}` (recurrence `{}`): `{formula}` fails along a fair cycle that never re-establishes P:\n{trace}",
+                attr.module, mkey.1, attr.function
+            );
+            return Err(self.temporal_failure(
+                explored,
+                &mkey,
+                attr,
+                "Recurrence",
+                formula,
+                assumptions,
+                message,
+            ));
+        }
+        let detail = format!("model-checked recurrence ({states_len} states; 0 violations)");
+        let m = explored.get_mut(&mkey).unwrap();
+        self.record_temporal_pass(m, attr, "Recurrence", formula, assumptions, detail);
         Ok(())
     }
 

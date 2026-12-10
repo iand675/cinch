@@ -10212,7 +10212,8 @@ impl Checker {
                     }
                     out.direct = true;
                 }
-                "invariant" | "deadlock-free" | "stable" | "liveness" | "refines" | "measure" => {
+                "invariant" | "deadlock-free" | "stable" | "liveness" | "recurrence" | "refines"
+                | "measure" => {
                     // A temporal contract attaches to the ordinary typed
                     // function that states its predicate (or, for
                     // `#[refines]`, the refinement's view).
@@ -10325,7 +10326,13 @@ impl Checker {
             .filter(|a| {
                 matches!(
                     a.name().as_str(),
-                    "invariant" | "deadlock-free" | "stable" | "liveness" | "refines" | "measure"
+                    "invariant"
+                        | "deadlock-free"
+                        | "stable"
+                        | "liveness"
+                        | "recurrence"
+                        | "refines"
+                        | "measure"
                 )
             })
             .collect();
@@ -16478,6 +16485,11 @@ impl Checker {
                 logical,
                 eqs[0].span,
             )?;
+            // A `#[recurrence(f)]` claim naming this definition is checked in
+            // `finish_fn` against the resolved per-step write log (core
+            // specification section 10); preparing it here binds the
+            // predicate's names at the definition's parameter domains.
+            self.prepare_definition_recurrences(&module, name, eqs, &doms_safety, eqs[0].span)?;
             let is_diverges = self.diverges_defs.contains(id.0.as_str());
             if is_diverges {
                 self.check_diverges_nonempty(&rest, &scheme, eqs[0].span, name)?;
@@ -17756,6 +17768,9 @@ impl Checker {
         // Evidence invalidation over mutable state: regions unify during
         // constraint solving, so the deferred staleness check runs here.
         self.check_ev_uses()?;
+        // Definition-recursion recurrence claims (core specification section
+        // 10) read the same resolved write log.
+        self.check_definition_recurrences(&id)?;
         Self::fill_holes(&mut body, &sol)?;
         for (module, span, mut expression) in std::mem::take(&mut self.pending_erasure_checks) {
             Self::fill_holes(&mut expression, &sol)?;
@@ -23594,6 +23609,12 @@ fn parse_temporal_attr(
         };
         match key {
             "to" => {
+                if attr == "recurrence" {
+                    return Err(Error::at(
+                        a.span,
+                        "`#[recurrence(...)]` takes no `to` clause: its formula is `[]<> P` (P recurs on every fair run), not `P ~> Q` (use `#[liveness(M, to = Q)]` for leads-to)",
+                    ));
+                }
                 if attr != "liveness" {
                     return Err(unsupported(key));
                 }
@@ -23602,7 +23623,7 @@ fn parse_temporal_attr(
                 }
             }
             "assume" => {
-                if attr != "liveness" {
+                if attr != "liveness" && attr != "recurrence" {
                     return Err(unsupported(key));
                 }
                 if assume.replace(parse_attr_term(value, fix, a.span, &what)?).is_some() {
@@ -23610,7 +23631,7 @@ fn parse_temporal_attr(
                 }
             }
             "fair" | "strong_fair" | "fair_each" | "strong_fair_each" => {
-                if attr != "liveness" {
+                if attr != "liveness" && attr != "recurrence" {
                     return Err(unsupported(key));
                 }
                 let names = attr_action_names(value, a.span, &attr)?;
@@ -23643,6 +23664,21 @@ fn parse_temporal_attr(
             fair_each,
             strong_fair_each,
         },
+        "recurrence" => {
+            if to.is_some() {
+                return Err(Error::at(
+                    a.span,
+                    "`#[recurrence(...)]` takes no `to` clause: its formula is `[]<> P` (P recurs on every fair run), not `P ~> Q` (use `#[liveness(M, to = Q)]` for leads-to)",
+                ));
+            }
+            TemporalAttrKind::Recurrence {
+                assume,
+                fair,
+                strong_fair,
+                fair_each,
+                strong_fair_each,
+            }
+        }
         "refines" => TemporalAttrKind::Refines { measure: None },
         other => {
             return Err(Error::at(

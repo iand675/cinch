@@ -29,7 +29,7 @@ If you already model protocols in TLA+, you can map most TLC concepts directly o
 | Deadlock checking (TLC default) | `#[invariant] deadlock_free = True` | Explicit safety property; fails with a shortest trace to a state with zero enabled actions. |
 | `<>Q` | `#[liveness] q = eventually (\s -> Q s)` | Checked via Tarjan SCC and Emerson-Lei fair-cycle search. |
 | `P ~> Q` | `#[liveness] pq = (\s -> P s) ~> (\s -> Q s)` | Reports a shortest prefix to a `P`-state plus a fair cycle avoiding `Q`. |
-| `[]<>Q` | `#[liveness] q = recur (\s -> Q s)` | Checks that no fair cycle permanently avoids `Q`. |
+| `[]<>Q` | `#[recurrence(M)] q` (with `q s = Q s`) | Checks that no fair cycle permanently avoids `Q`. |
 | Stability (`[](P => []P)`) | `#[invariant] p = stable (\s -> P s)` | Checks that no reachable transition turns `P` from `True` to `False`. |
 | `WF_vars(Act)` | `fair = [act]` | Placed on the `machine` (applies to all liveness properties) or per property. |
 | `SF_vars(Act)` | `strong_fair = [act]` | Discards cycles where `act` is enabled in at least one state of the cycle without firing. |
@@ -92,7 +92,7 @@ main = 0
 ## What is the same as TLA+ / TLC
 
 - **Explicit-state BFS over finite graphs:** Like TLC, Cinch explores reachable states breadth-first from `init`, so every `#[invariant]` and `deadlock_free` counterexample is guaranteed to be a **shortest** path from `init`.
-- **Tarjan SCC and Emerson-Lei liveness checking:** Liveness properties (`eventually`, `~>`, `recur`) detect accepting cycles under weak fairness (`fair`) and strong fairness (`strong_fair`) and print a concrete **lasso trace** (a prefix from `init` into a repeating fair cycle).
+- **Tarjan SCC and Emerson-Lei liveness checking:** Liveness properties (`eventually`, `~>`, `[]<>` via `#[recurrence]`) detect accepting cycles under weak fairness (`fair`) and strong fairness (`strong_fair`) and print a concrete **lasso trace** (a prefix from `init` into a repeating fair cycle).
 - **Stuttering invariance by construction:** TLA+ forbids a bare prime-only temporal next operator so refinements can introduce internal steps. Cinch enforces the same rule: writing `next` in a public machine property triggers a check-time error (`stuttering-invariant`).
 - **Stuttering refinement (`#[refines]`):** Just as TLA+ proves `Concrete => Spec` under a refinement mapping, `#[refines]` checks that initial states match under `view` and that every concrete step either stutters (`view c1 == view c2`) or matches an edge in the target machine.
 - **Symmetry reduction:** Both TLC and Cinch canonicalize states modulo permutations of symmetric actor sets to shrink the explored state graph.
@@ -115,7 +115,7 @@ Cinch's model checker runs inside your compiler's normal check loop rather than 
 | Capability in TLA+ ecosystem | Status in Cinch today | Practical workaround |
 | --- | --- | --- |
 | **Unbounded symbolic checking (Apalache / SMT) or deductive proofs (TLAPS)** | Not implemented. Checking runs bounded explicit-state BFS up to `max_states` (default `4096`). | Check small finite instantiations (`Fin 3`, `symmetry = [Node]`) and pair with Cinch's refinement and dependent types for unbounded invariants. |
-| **Arbitrary nested LTL / TLA formulas** (`[](P => <>(Q /\ []R))`, `Until`, prophecy variables) | Not implemented. Properties support the six top-level forms (`#[invariant]`, `deadlock_free`, `stable`, `eventually`, `~>`, `recur`) plus `assume`. | Factor temporal phases into explicit state fields or decompose with a `#[refines]` specification machine. |
+| **Arbitrary nested LTL / TLA formulas** (`[](P => <>(Q /\ []R))`, `Until`, prophecy variables) | Not implemented. Properties support the six top-level forms (`#[invariant]`, `#[deadlock-free]`, `#[stable]`, `#[liveness]` (`eventually` and `~>`), `#[recurrence]` (`[]<>`)) plus `assume`. | Factor temporal phases into explicit state fields or decompose with a `#[refines]` specification machine. |
 | **Built-in `Set`, `SUBSET` (powerset), `[S -> T]` function spaces, and `CHOOSE`** | Not built into the model checker. | Represent finite sets and maps as small records, tuples, `Option` fields, or canonicalized `List` values. |
 | **Per-instance fairness (`\A n \in Nodes : WF_v(Act(n))`)** | `fair = [act]` applies at the action-name level rather than per enumerated argument value. | Split per-actor actions (such as `step-a` and `step-b`) or track round-robin turn state explicitly when actors need independent fairness. |
 | **Multi-core disk-backed state stores (millions of states)** | Single-threaded in-memory BFS inside the compiler check pass. | Keep checked models compact with `symmetry`, product decomposition, `assume`, and `#[refines]` layers. |

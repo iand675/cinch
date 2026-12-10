@@ -69,6 +69,7 @@ Every compiler-owned attribute accepted today is grouped below by role. Variant 
 | `#[rewrite]`, `#[rewrite(target = ...)]` | Law/equation declaration | Registers a Core rewrite rule in `compiler/RewriteRule` | Yes |
 | `#[invariant]`, `#[invariant(target, ...)]` | `machine` property, or top-level function declaration | Registers a safety invariant across reachable `machine` or `Mut` states | Yes |
 | `#[liveness]`, `#[liveness(target, ...)]` | `machine` property, or top-level function declaration | Registers a temporal liveness property checked under fairness | Yes |
+| `#[recurrence]`, `#[recurrence(target, ...)]` | `machine` property, a top-level function declaration naming a machine, or a predicate naming a recursive definition | Registers a `[]<> P` recurrence property (`P` holds infinitely often on every fair run) | Yes |
 | `#[refines]`, `#[refines(Concrete, Abstract, ...)]` | `machine` property, or top-level projection function | Asserts stuttering refinement against an abstract `machine` | Yes |
 
 ## Instrumentation, capabilities, deriving, and lints
@@ -141,7 +142,7 @@ Attributes may sit on the line immediately above their target; layout separators
 | --- | --- | --- |
 | Module (inner) | At top of file (implicit root module) or start of nested `module` block | `meta`, `profile`, `deny-warnings`, `global-allocator`, `no-alloc`, `allow`, `deny` |
 | Nested module (outer) | Before `module name` | `meta`, `when` |
-| Declaration | Before signature or declaration | `meta` (any); `when` (top-level); `repr`, `capability`, `delegate` (`data`); `inline`, `noinline`, `unroll`, `cold`, safety assertions, `diverges`, `decreases`, `wrappable`, `allow-wrap`, `no-instrument`, `constant-time` (functions); `invariant`, `liveness`, `refines` (top-level contract or projection functions naming their target); `byval`, `sret` (`foreign`); `trust-contract` (`foreign import`); `rewrite` (rewrite rules) |
+| Declaration | Before signature or declaration | `meta` (any); `when` (top-level); `repr`, `capability`, `delegate` (`data`); `inline`, `noinline`, `unroll`, `cold`, safety assertions, `diverges`, `decreases`, `wrappable`, `allow-wrap`, `no-instrument`, `constant-time` (functions); `invariant`, `liveness`, `recurrence`, `refines` (top-level contract or projection functions naming their target); `byval`, `sret` (`foreign`); `trust-contract` (`foreign import`); `rewrite` (rewrite rules) |
 | Machine property | Inside `machine` block before property | `invariant`, `liveness`, `refines`, `meta` |
 | Meta declaration | Before `meta table`, `meta lattice`, or `meta rule` | `key`, `check`, `foreign-key`, `private`, `check-conflicts`, `widen-after`, `meta-limit`, `materialize`, `unchecked-lattice`, `lsp-badge`, `allow(meta-cartesian)` |
 | Constructor | Before a `data` constructor | `meta` |
@@ -552,7 +553,7 @@ Several additional compiler-owned attributes govern termination, target selectio
 - **Totality and termination (`#[diverges]`, `#[decreases(expr)]`):** Functions are total by default. Attach `#[diverges]` when a function may loop forever (requiring a `Nonempty` return type; callers stay total unless checked under `#![profile("jpl")]`), or `#[decreases(expr)]` to supply an explicit termination measure when recursion is not structurally decreasing.
 - **Conditional compilation (`#[when(...)]`):** Gates any top-level declaration against Step-1 `meta/target` facts (`arch`, `os`, `triple`, `features`) without introducing a separate conditional syntax block.
 - **Rewrite rules (`#[rewrite]`, `#[rewrite(target = ...)]`):** Marks an equation or lemma as a verified Core rewrite rule recorded in `compiler/RewriteRule` (optionally gated on a target or capability).
-- **Temporal contracts and state machines (`#[invariant]`, `#[liveness]`, `#[refines]`):** Attach checked safety invariants, temporal liveness properties, and stuttering refinements either to property clauses inside a `machine` block or to top-level functions naming their target (such as `#[invariant(countdown, assume = ...)]` or `#[refines(ConcImpl, AbsSpec, measure = ...)]`; see [Chapter 17](17-upgrades-and-temporal-contracts.md#temporal-contract-declarations)).
+- **Temporal contracts and state machines (`#[invariant]`, `#[liveness]`, `#[recurrence]`, `#[refines]`):** Attach checked safety invariants, temporal liveness properties, and stuttering refinements either to property clauses inside a `machine` block or to top-level functions naming their target (such as `#[invariant(countdown, assume = ...)]` or `#[refines(ConcImpl, AbsSpec, measure = ...)]`; see [Chapter 17](17-upgrades-and-temporal-contracts.md#temporal-contract-declarations)).
 - **Automatic deriving (`#[delegate(Sig)]`):** Delegates a signature's methods through a single-field `data` wrapper type cleanly via `meta/delegate`.
 
 # Module policy: `profile` and module `deny-warnings`

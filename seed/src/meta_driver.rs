@@ -610,6 +610,7 @@ pub const BUILTIN_META_AND_CORE_ATTRS: &[&str] = &[
     "rewrite",
     "invariant",
     "liveness",
+    "recurrence",
     "refines",
 ];
 

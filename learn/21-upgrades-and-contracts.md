@@ -140,6 +140,7 @@ Temporal attributes attach to ordinary typed functions and name the `machine` th
 | `#[stable(M)] f` | `<>[] f`: once `f` holds it survives every fair step. |
 | `#[liveness(M)] f` | `eventually f`. |
 | `#[liveness(M, to = Q)] f` | `f ~> Q`, under the machine's fairness. |
+| `#[recurrence(M)] f` | `[]<> f`: `f` holds infinitely often on every fair run. |
 | `#[refines(A)]` with `#[measure(g)]` | A checked stuttering simulation of `A`, whose silent steps strictly decrease `g`. |
 
 A countdown over mutable state is the loop shape these contracts police. Its counter is a `Nat`, so the termination checker proves `countdown` total from the counter alone (`Nat` is non-negative by type, and the surface `-` on `Nat` is the exact difference), which is what lets the `#[invariant]` below quantify over every reachable step:
@@ -268,7 +269,7 @@ To check full multi-step protocols, deadlocks, fairness, and `#[refines]` betwee
 - `Upgrade` requires `migrate: old %1 -> new`, consuming the old state once; the instance names that function, and there is no implicit record view standing in for it.
 - `rollback` is `None` or `Some f` with `f: new %1 -> old`, and `strategy` is one of `Drain`, `Coexist`, or `Checkpoint`.
 - `compiler/WrapFn` preserves signatures, effect rows, and `%1` linearity for `Around`, keeps `Observe` read-only, and rejects `MockReplace` in production builds (`E-META-MOCK-IN-PROD`).
-- `#[invariant(M)]`, `#[deadlock-free(M)]`, `#[stable(M)]`, `#[liveness(M, ...)]`, and `#[refines(A)]` name the machine they contract, and every clause the checker does not understand is an error naming it.
+- `#[invariant(M)]`, `#[deadlock-free(M)]`, `#[stable(M)]`, `#[liveness(M, ...)]`, `#[recurrence(M)]`, and `#[refines(A)]` name the machine they contract, and every clause the checker does not understand is an error naming it.
 - Every reachable state of every checked `machine` is explored up to `max_states` (default `4096`), and a capped exploration is reported rather than passed off as exhaustive.
 - All verified contracts and stated assumptions are recorded in `.cpk` interfaces and `build/<entry>.manifest.json`.
 

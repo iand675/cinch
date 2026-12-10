@@ -219,6 +219,8 @@ Checking temporal invariants does not require a separate specification sublangua
 | `#[liveness(M, to = Q)] f` | `f ~> Q` under the machine's fairness | a predicate over the machine's state type |
 | `#[refines(A)]` + `#[measure(g)]` | stuttering simulation of `A`, silent steps decreasing `g` | the view function `ConcreteState -> AbstractState` |
 
+`#[recurrence]` is the `[]<> P` form: its predicate is the state that must recur, so a predicate no reachable state satisfies is refused as vacuous rather than passed. It accepts the same `assume = P` and `fair = [...]`, `strong_fair = [...]`, `fair_each = [...]`, `strong_fair_each = [...]` clauses as `#[liveness]` but no `to`.
+
 `#[liveness]` additionally accepts `assume = P` (restrict the check to runs whose every state satisfies `P`; an `assume` no reachable state satisfies is refused as vacuous) and `fair = [a, ...]`, `strong_fair = [a, ...]`, `fair_each = [a, ...]`, `strong_fair_each = [a, ...]` to add fairness obligations beyond the machine's own. Every clause the checker does not understand is an error naming that clause, so a misspelled `assums = ...` cannot silently verify a weaker contract.
 
 Because temporal predicates are ordinary Cinch functions, they receive full typechecking, LSP hover, and go-to-definition.
@@ -333,7 +335,7 @@ Cinch checks temporal properties over explicit-state `machine` declarations, inc
 | `#[stable(M)]` | `<>[] P` | Once `P` holds, no fair execution makes it false again; a fair lasso reaching `!P` is the counterexample. |
 | `#[liveness(M)]` | `eventually P` | No fair cycle or fair deadlock avoids `P`, found with Tarjan SCCs and Emerson-Lei fairness checking. |
 | `#[liveness(M, to = Q)]` | `P ~> Q` | From every reachable `P`-state, every fair infinite run reaches a `Q`-state, or a fair-cycle lasso is printed. |
-| `#[liveness(M, to = Q)]` with a constantly-true `P` | `[]<> Q` | `Q` holds infinitely often on every fair run. |
+| `#[recurrence(M)]` | `[]<> P` | `P` holds infinitely often on every fair run. |
 | `#[refines(A)]` + `#[measure(g)]` | stuttering simulation | Initial states agree under the view, every concrete step stutters or matches an abstract edge, and every stuttering step strictly decreases `g`. |
 
 Claims outside these fragments receive a named check-time refusal. Because `liveness` cannot prove that external I/O or network calls eventually succeed, an external guarantee needs an explicit `assume` clause, and a vacuous `assume` is refused rather than passed.
