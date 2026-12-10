@@ -381,6 +381,10 @@ struct LowerCx<'a> {
     default_scope: MetaScope,
     lint_name: Option<String>,
     writes_world: bool,
+    /// The binding a `do` body's `yield`/`pure` names as its result. Set by
+    /// `lower_do_stmts`; the last one wins, which is the outermost body because
+    /// subqueries lower first.
+    projection: Option<VarId>,
 }
 
 impl<'a> LowerCx<'a> {
@@ -396,6 +400,7 @@ impl<'a> LowerCx<'a> {
             default_scope,
             lint_name: None,
             writes_world: false,
+            projection: None,
         }
     }
 
@@ -1891,8 +1896,16 @@ fn lower_do_stmts(
                         }
                     }
                 }
-                let expr = lower_expr(cx, expr_t)?;
-                let bind = cx.fresh_var("_");
+                // `yield e` / `pure e` names the query's result, so its
+                // binding is the one `query_rows` projects.
+                let (expr, bind) = match projection_body(expr_t) {
+                    Some(body) => {
+                        let bind = cx.fresh_var("result");
+                        cx.projection = Some(bind);
+                        (lower_expr(cx, body)?, bind)
+                    }
+                    None => (lower_expr(cx, expr_t)?, cx.fresh_var("_")),
+                };
                 plan = RelPlan::Let {
                     input: Box::new(plan),
                     bind,
@@ -1903,6 +1916,37 @@ fn lower_do_stmts(
         }
     }
     Ok(plan)
+}
+
+/// Recognize a query body's projection: `yield e` or `pure e`, the two
+/// spellings a `do` comprehension uses to name its result. `None` for any
+/// other term, which then plans as an ordinary statement.
+fn projection_body(term: &Term) -> Option<&Term> {
+    let Term::App(head, args, _) = peel_parens(term) else {
+        return None;
+    };
+    let Term::Var(vp) = head.as_ref() else {
+        return None;
+    };
+    match (vp.name.text.as_str(), args.len()) {
+        ("yield" | "pure", 1) => Some(&args[0]),
+        _ => None,
+    }
+}
+
+/// Lower a standalone read-only query body (`cinch meta query`) to a `RelPlan`
+/// plus the binding that names its result, if the body used `yield`/`pure`.
+///
+/// The body is planned exactly like a `meta rule` body, against the same
+/// registry, so a query sees the same tables, keyed probes and joins a rule
+/// would. The caller checks the resulting plan for writes.
+pub fn lower_query_body(
+    term: &Term,
+    registry: &TableRegistry,
+) -> Result<(RelPlan, Option<VarId>), PlanError> {
+    let mut cx = LowerCx::new(registry, MetaScope::Package);
+    let plan = lower_query_term(&mut cx, term, RelPlan::UnitRow, EdgePolarity::Positive, "query")?;
+    Ok((plan, cx.projection))
 }
 
 pub fn lower_meta_rule_decl(

@@ -294,7 +294,10 @@ impl ProvenanceArena {
             .get(&entry.rule_id)
             .cloned()
             .unwrap_or_else(|| (format!("rule#{}", entry.rule_id), 0));
-        let start = entry.in_off as usize;
+        // A witness recorded by a different arena (or one whose inputs were
+        // trimmed) can name an offset past the end; report no premises rather
+        // than panicking on an inspection command.
+        let start = (entry.in_off as usize).min(self.inputs.len());
         let end = (start + entry.in_len as usize).min(self.inputs.len());
         DerivationTrace {
             rule,
@@ -302,6 +305,87 @@ impl ProvenanceArena {
             iteration: entry.iter as u32,
             inputs: self.inputs[start..end].to_vec(),
         }
+    }
+
+    /// Fill in witnesses this arena lacks from an earlier stage's arena.
+    ///
+    /// The Step 3/4 engine replays the Step 1/2 converged tables as base facts,
+    /// so a Step 1/2 table keeps its rows at the same row ids; only rows the
+    /// later stage inserted itself carry later witnesses. Copying just the
+    /// missing slots therefore preserves both stages' derivations.
+    ///
+    /// An entry's `in_off` indexes the arena that recorded it, so each copied
+    /// entry is re-pointed at the tail of this arena's own input list.
+    pub fn absorb_missing(&mut self, earlier: &ProvenanceArena) {
+        let per_table: Vec<(TableId, Vec<Option<DerivationEntry>>)> = earlier
+            .by_table
+            .iter()
+            .map(|(table, slots)| (*table, slots.clone()))
+            .collect();
+        for (table, slots) in per_table {
+            // Copy first, then place: `copy_entry` appends to `self.inputs`,
+            // so it must not run while a slot vector is borrowed.
+            let mut filled = slots.clone();
+            for (index, slot) in slots.iter().enumerate() {
+                let Some(entry) = *slot else { continue };
+                let taken = self
+                    .by_table
+                    .get(&table)
+                    .and_then(|own| own.get(index))
+                    .is_some_and(Option::is_some);
+                if !taken {
+                    filled[index] = Some(self.copy_entry(earlier, entry));
+                }
+            }
+            let own = self.by_table.entry(table).or_default();
+            if own.len() < filled.len() {
+                own.resize(filled.len(), None);
+            }
+            for (index, slot) in filled.iter().enumerate() {
+                if own[index].is_none() {
+                    own[index] = *slot;
+                }
+            }
+        }
+        let lattice: Vec<((TableId, u32), DerivationEntry)> =
+            earlier.lattice_entries.iter().map(|(k, v)| (*k, *v)).collect();
+        for (key, entry) in lattice {
+            if !self.lattice_entries.contains_key(&key) {
+                let copied = self.copy_entry(earlier, entry);
+                self.lattice_entries.insert(key, copied);
+            }
+        }
+        let conflicts: Vec<((TableId, u32), (DerivationEntry, DerivationEntry))> =
+            earlier.conflict_entries.iter().map(|(k, v)| (*k, *v)).collect();
+        for (key, (left, right)) in conflicts {
+            if !self.conflict_entries.contains_key(&key) {
+                let l = self.copy_entry(earlier, left);
+                let r = self.copy_entry(earlier, right);
+                self.conflict_entries.insert(key, (l, r));
+            }
+        }
+        for (rule_id, meta) in &earlier.rule_meta {
+            self.rule_meta.entry(*rule_id).or_insert_with(|| meta.clone());
+        }
+    }
+
+    /// Re-point `entry` at this arena's input list, appending its premises.
+    fn copy_entry(
+        &mut self,
+        earlier: &ProvenanceArena,
+        mut entry: DerivationEntry,
+    ) -> DerivationEntry {
+        let start = entry.in_off as usize;
+        let end = (start + entry.in_len as usize).min(earlier.inputs.len());
+        if start > end {
+            entry.in_len = 0;
+            entry.in_off = self.inputs.len() as u32;
+            return entry;
+        }
+        entry.in_off = self.inputs.len() as u32;
+        entry.in_len = (end - start) as u8;
+        self.inputs.extend_from_slice(&earlier.inputs[start..end]);
+        entry
     }
 }
 
@@ -2460,6 +2544,45 @@ impl<'a> MetaEngine<'a> {
         } else {
             let rows = self.table_rows_decoded(table);
             CanonicalRows::from_meta_rows(table, scope, false, schema.columns.len() as u16, rows)
+        }
+    }
+
+    /// Evaluate a standalone read-only query plan (`cinch meta query`) against
+    /// the converged rows, returning one row of cells per result.
+    ///
+    /// `projection` is the binding the planner marked as the query's result
+    /// (`yield`/`pure`); without one, the widest-scoped binding is the result.
+    /// A tuple or record result becomes one cell per element or field, so a
+    /// query reads back as a table rather than one nested value per row.
+    /// Nothing is ever inserted: writes are the caller's to reject.
+    pub fn query_rows(
+        &mut self,
+        plan: &RelPlan,
+        projection: Option<VarId>,
+        evaluator: &mut dyn MetaFnEvaluator,
+    ) -> Result<Vec<Vec<MetaValue>>, EvalError> {
+        let rows = self.eval_subquery_rows(plan, &HashMap::new(), None, evaluator)?;
+        Ok(rows
+            .into_iter()
+            .map(|(_, env)| {
+                let picked = projection
+                    .and_then(|v| env.get(&v))
+                    .or_else(|| env.iter().max_by_key(|(v, _)| v.0).map(|(_, b)| b));
+                match picked {
+                    Some(bv) => self.query_row_cells(&self.bindval_to_meta(bv)),
+                    None => Vec::new(),
+                }
+            })
+            .collect())
+    }
+
+    /// Flatten one query result value into cells: a tuple yields its elements,
+    /// a record its field values in declaration order, anything else one cell.
+    fn query_row_cells(&self, value: &MetaValue) -> Vec<MetaValue> {
+        match value {
+            MetaValue::Tuple(xs) | MetaValue::List(xs) | MetaValue::Set(xs) => xs.clone(),
+            MetaValue::Record { fields } => fields.iter().map(|(_, v)| v.clone()).collect(),
+            other => vec![other.clone()],
         }
     }
 
