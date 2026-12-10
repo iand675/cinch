@@ -683,10 +683,25 @@ module.exports = grammar({
         repeat($.deriving_clause),
       ),
 
-    // A family's return kind: a bare kind name (`Nat`, `Type`) or a
+    // A family's return kind: a kind application (`Nat`, `List Nat`) or a
     // parenthesized type. It never swallows a following `{ ... }` block.
     _family_kind: ($) =>
-      choice($.constructor_path, $.type_variable, $.parenthesized_type),
+      choice(
+        seq($.constructor_path, repeat1($._type_atom_no_block)),
+        $.constructor_path,
+        $.type_variable,
+        $.parenthesized_type,
+      ),
+
+    // A type atom that cannot be a `{ ... }` block (the family body).
+    _type_atom_no_block: ($) =>
+      choice(
+        $.constructor_path,
+        $.type_variable,
+        $.int_literal,
+        $.tuple_type,
+        $.parenthesized_type,
+      ),
 
     // The equation block's items are `Ctor args = rhs` equations.
 
