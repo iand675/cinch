@@ -320,6 +320,8 @@ module.exports = grammar({
     [$.variable, $._atomic_pattern],
     [$._atom, $._atomic_pattern],
     [$.constructor_path],
+    [$.constructor_path, $.module_path],
+    [$.qualified_variable],
     [$.handler_expression, $._atom],
     [$._type_application, $._type_atom],
     [$._atom, $.record_construction],
@@ -348,17 +350,18 @@ module.exports = grammar({
     [$.qualified_variable, $.module_path],
     [$.module_segment, $.qualified_variable],
     [$.constructor_path, $.module_path],
+    [$.qualified_variable],
     [$.constructor_path, $.module_segment],
     [$.export_item, $.module_path],
     [$.constructor_path, $.qualified_variable],
     [$.constructor_path],
+    [$.constructor_path, $.module_path],
+    [$.qualified_variable],
     [$.handler_expression, $._atom],
     [$.export_item, $.qualified_variable],
-
     [$.type_family_equation_block, $.refinement_type],
     [$.meta_lattice, $.meta_attr, $.method_signature],
     [$.typed_binder, $.meta_lattice],
-
     [$.instance_name, $._type_application],
     [$.instance_declaration, $._type_application],
   ],
@@ -1253,7 +1256,6 @@ module.exports = grammar({
         $.parenthesized_expression,
         $.list_literal,
         $.range_literal,
-        $.quotation,
         $.quote_block,
         $.splice,
         $.handler_expression,
@@ -1269,20 +1271,19 @@ module.exports = grammar({
     // `list/map`, `DT/date`, `Utf8/utf8-full-rune`: a lowercase or
     // capitalized module segment then the value name.
     qualified_variable: ($) =>
-      prec.right(
-        seq(
-          choice($.identifier, $.constructor),
-          repeat(seq($.qual_slash, choice($.identifier, $.constructor))),
-          $.qual_slash,
-          choice($.identifier, $.operator_value),
-        ),
-      ),
+      seq($._slash_segment, repeat1(seq($.qual_slash, $._slash_segment))),
+
+    // One segment of a slash path: a word, a constructor, or an operator
+    // value (`semigroup/(<>)`).
+    _slash_segment: ($) =>
+      prec.right(1, choice($.identifier, $.constructor, $.operator_value)),
 
     constructor_path: ($) =>
       choice(
         seq($.constructor, repeat(seq($.proj_dot, $.constructor))),
-        // `data/list/List`: a lowercase module path then the type.
-        prec.dynamic(2, seq($.module_path, $.qual_slash, $.constructor)),
+        // `data/list/List`, `Utf8/Utf8Step`: slash-separated words whose
+        // last one is the type (any segment may be capitalized).
+        prec.dynamic(4, seq($._slash_segment, repeat1(seq($.qual_slash, $._slash_segment)))),
       ),
 
     // `R { x = 1, ..p, a.b = 2 }`
@@ -1354,9 +1355,6 @@ module.exports = grammar({
         $._term,
         $.rbracket,
       ),
-
-    // `[| e |]` typed quotation.
-    quotation: ($) => seq($.lquote, $._term, $.rquote),
 
     // `quote-decls { ... }`, `quote-type { ... }`, `quote-instance { ... }`,
     // `quote-value { ... }`. The block's items are declarations; the

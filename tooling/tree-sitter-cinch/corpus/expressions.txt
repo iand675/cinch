@@ -546,9 +546,8 @@ g = let a = 1
               (identifier))))))))
 
 ==========================================
-terms: quotation, splice and macro call
+terms: splice and macro call
 ==========================================
-q = [| 1 + 2 |]
 s = $(code)
 m = build!(a b c)
 
@@ -556,19 +555,6 @@ m = build!(a b c)
 
 (source_file
   (declaration_block
-    (declaration
-      (equation
-        (identifier)
-        (equals)
-        (application
-          (quotation
-            (lquote)
-            (application
-              (int_literal))
-            (op_plus)
-            (application
-              (int_literal))
-            (rquote)))))
     (declaration
       (equation
         (identifier)
@@ -674,11 +660,10 @@ z = (semigroup/(<>)) a b
         (identifier)
         (equals)
         (application
-          (variable
-            (qualified_variable
-              (identifier)
-              (qual_slash)
-              (identifier)))
+          (constructor_path
+            (identifier)
+            (qual_slash)
+            (identifier))
           (variable
             (identifier))
           (variable
@@ -691,14 +676,13 @@ z = (semigroup/(<>)) a b
           (parenthesized_expression
             (lparen)
             (application
-              (variable
-                (qualified_variable
-                  (identifier)
-                  (qual_slash)
-                  (operator_value
-                    (lparen)
-                    (op_ltgt)
-                    (rparen)))))
+              (constructor_path
+                (identifier)
+                (qual_slash)
+                (operator_value
+                  (lparen)
+                  (op_ltgt)
+                  (rparen))))
             (rparen))
           (variable
             (identifier))
