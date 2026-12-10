@@ -66,3 +66,19 @@ instance Ord_Down a: (oa: Ord a) => Ord (Down a)
   (>=) x y = case x of
     Down a -> case y of
       Down b -> b >= a
+
+instance Ord_Unit: Ord Unit
+  (<) _ _ = False
+  (<=) _ _ = True
+  (>) _ _ = False
+  (>=) _ _ = True
+
+instance Ord_Tuple2 a b: (ea: Eq a, oa: Ord a, ob: Ord b) => Ord (a, b)
+  (<) x y = case x of
+    (x1, x2) -> case y of
+      (y1, y2) -> if x1 < y1 then True else if x1 == y1 then x2 < y2 else False
+  (<=) x y = case x of
+    (x1, x2) -> case y of
+      (y1, y2) -> if x1 < y1 then True else if x1 == y1 then x2 <= y2 else False
+  (>) x y = y < x
+  (>=) x y = y <= x
