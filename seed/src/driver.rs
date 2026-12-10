@@ -4464,6 +4464,7 @@ fn check_project_with<T>(
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),
+        meta_inspection: None,
     };
     check(&prelude.modules, &modules, &hashes, &scx, &adapters, profile,
         &project.module_preludes)
@@ -4608,6 +4609,7 @@ pub fn run_meta_tests_for_file(
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),
+        meta_inspection: None,
     };
     let (_program, _ifaces, report, _) = check::check_program_multi_full_with_preludes(
         &prelude.modules,
@@ -4741,6 +4743,7 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
         captured_meta_diagnostics: Some(captured_meta_diags.clone()),
         demand_elab_info: false,
         demand_core_tables: Default::default(),
+        meta_inspection: None,
     };
     let check_res = check::check_program_multi_full_with_preludes(
         &prelude.modules,
@@ -8272,6 +8275,7 @@ fn driver_with_profile_opts_impl(
         captured_meta_diagnostics: sarif_cap.clone(),
         demand_elab_info: false,
         demand_core_tables: Default::default(),
+        meta_inspection: None,
     };
     let prelude_module_names: Vec<String> = prelude
         .modules
@@ -9632,11 +9636,23 @@ pub fn run_meta_graph_for_file(path: &Path, dot: bool) -> Result<String> {
     )
 }
 
-/// Inspect relational meta rules, table dependencies, and module SCCs for `cinch meta graph`
-/// supporting `--dot`, `--json`, and `--strata` output formats.
-pub fn run_meta_graph_for_file_fmt(path: &Path, format: MetaGraphFormat) -> Result<String> {
+/// Everything `cinch meta` inspection needs from one checked file: the parsed
+/// project, its prelude, and a staging context wired to it.
+struct LoadedMetaProject {
+    prelude: PreludeSources,
+    modules: Vec<crate::ast::Module>,
+    hashes: HashMap<String, String>,
+    adapters: Vec<crate::interface::WitAdapter>,
+    scx: StagingCx,
+    module_preludes: HashMap<String, String>,
+    profile: crate::core::TargetProfile,
+    project: Project,
+}
+
+/// Parse `path`'s project once, exactly as `cinch check` would.
+fn load_meta_project(path: &Path) -> Result<LoadedMetaProject> {
     let build = crate::core::BuildProfiles::of_target(&crate::core::TargetProfile::native());
-    let profile = &build.target;
+    let profile = build.target.clone();
     let mut parse_tokens = HashMap::new();
     let project = load_project_for(path, &build, Some(&mut parse_tokens), None, false)?;
     let adapters = wit_for_source(path)?;
@@ -9719,15 +9735,42 @@ pub fn run_meta_graph_for_file_fmt(path: &Path, format: MetaGraphFormat) -> Resu
         captured_meta_diagnostics: None,
         demand_elab_info: false,
         demand_core_tables: Default::default(),
+        meta_inspection: None,
     };
+    Ok(LoadedMetaProject {
+        prelude,
+        modules,
+        hashes,
+        adapters,
+        scx,
+        module_preludes: project.module_preludes.clone(),
+        profile: profile.clone(),
+        project,
+    })
+}
+
+/// Inspect relational meta rules, table dependencies, and module SCCs for `cinch meta graph`
+/// supporting `--dot`, `--json`, and `--strata` output formats.
+pub fn run_meta_graph_for_file_fmt(path: &Path, format: MetaGraphFormat) -> Result<String> {
+    let loaded = load_meta_project(path)?;
+    let LoadedMetaProject {
+        prelude,
+        modules,
+        hashes,
+        adapters,
+        scx,
+        module_preludes,
+        profile,
+        project,
+    } = loaded;
     let (_program, ifaces, report, _) = check::check_program_multi_full_with_preludes(
         &prelude.modules,
         &modules,
         &hashes,
         &scx,
         &adapters,
-        profile,
-        &project.module_preludes,
+        &profile,
+        &module_preludes,
     )?;
     if format == MetaGraphFormat::Dot {
         let mut out = String::from("digraph MetaGraph {\n  rankdir=LR;\n");
@@ -9832,6 +9875,41 @@ pub fn run_meta_graph_for_file_fmt(path: &Path, format: MetaGraphFormat) -> Resu
         }
     }
     Ok(lines.join("\n"))
+}
+
+/// Check `path` once, retaining the converged meta fixed point in `capture`.
+///
+/// `cinch meta schema|query|inspect|explain|stats` all start here: the checker
+/// records the registry, rule plans, strata, converged rows and provenance
+/// arena through `StagingCx::meta_inspection` as it computes them, and the
+/// command reads them back instead of re-running evaluation.
+pub fn check_for_meta_inspection(
+    path: &Path,
+    capture: std::sync::Arc<
+        std::sync::Mutex<Option<crate::meta_cli::MetaInspection>>,
+    >,
+) -> Result<()> {
+    let LoadedMetaProject {
+        prelude,
+        modules,
+        hashes,
+        adapters,
+        mut scx,
+        module_preludes,
+        profile,
+        ..
+    } = load_meta_project(path)?;
+    scx.meta_inspection = Some(capture);
+    let _ = check::check_program_multi_full_with_preludes(
+        &prelude.modules,
+        &modules,
+        &hashes,
+        &scx,
+        &adapters,
+        &profile,
+        &module_preludes,
+    )?;
+    Ok(())
 }
 
 /// Compare two `CINCHPK1` `.cpk` artifacts for metadata/contract changes (`cinch meta diff`).

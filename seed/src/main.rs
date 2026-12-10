@@ -50,6 +50,21 @@ usage:
   cinch doc markdown [<file.md>] [--out <html>]  highlight cinch fences on stdin or a file
   cinch doc highlight <file.cinch> [--out <html>]
   cinch repl                       interactive session in the current project
+  cinch meta schema [--json] <file.cinch>
+                                   every meta/*, compiler/* and user table/lattice
+                                   with fields, types, keys and indices
+  cinch meta query '<do-expr>' [--format table|json|csv] <file.cinch>
+                                   read-only one-line query over the converged tables
+  cinch meta inspect <scope/Table> [--filter key=val] <file.cinch>
+                                   pretty-print a converged table or lattice
+  cinch meta explain <Table> <key-or-row> <file.cinch>
+                                   derivation proof tree for one row or lattice cell
+  cinch meta stats [--explain-plan <rule>] <file.cinch>
+                                   per-stratum iteration counts, row counts and join order
+  cinch meta graph [--dot|--json|--strata] <file.cinch>
+                                   table dependency graph, SCC strata and rule edges
+  cinch meta diff <old.cpk> <new.cpk>   semantic diff of two CINCHPK1 artifacts
+  cinch meta test <file.cinch>     run inline `meta test` declarations
   cinch jit <file.cinch>           JIT-compile and run (requires the jit feature)
   cinch jit --native-stage <stage-dir> [--runtime <library>] [--serve] <file.cinch> [-- <args>...]
                                    use a staged native compiler and prebuilt base
@@ -267,9 +282,13 @@ fn main() {
                             }
                         }
                     }
+                    Some("schema") | Some("query") | Some("inspect") | Some("explain")
+                    | Some("stats") => exit(cinch::meta_cli::cli(&args[1..])),
                     Some("test") => {}
                     _ => {
-                        eprintln!("usage: cinch meta <test|graph|diff> ...");
+                        eprintln!(
+                            "usage: cinch meta <schema|query|inspect|explain|stats|graph|diff|test> ..."
+                        );
                         exit(2);
                     }
                 }

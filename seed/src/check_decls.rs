@@ -35887,6 +35887,11 @@ pub struct StagingCx {
     /// M1.3c Area 1: explicit LSP/query demand for `meta/elab-info` and `meta/core-*` tables.
     pub demand_elab_info: bool,
     pub demand_core_tables: std::collections::BTreeSet<String>,
+    /// `cinch meta schema|query|inspect|explain|stats` inspection capture. When set, the
+    /// checker retains the converged registry, rule plans, strata and provenance arena so
+    /// those commands can answer questions about the fixed point it just computed. Unset for
+    /// ordinary compilations, which therefore pay nothing for it.
+    pub meta_inspection: Option<std::sync::Arc<std::sync::Mutex<Option<crate::meta_cli::MetaInspection>>>>,
 }
 
 /// Result of one inline `meta test` declaration.
@@ -35921,6 +35926,7 @@ impl Default for StagingCx {
             captured_meta_diagnostics: None,
             demand_elab_info: false,
             demand_core_tables: std::collections::BTreeSet::new(),
+            meta_inspection: None,
         }
     }
 }
@@ -47979,6 +47985,10 @@ struct MetaStep12Artifact {
     materialized_subs: Vec<crate::meta_plan::MaterializedSubquery>,
     converged_tables: HashMap<String, Vec<Vec<crate::meta_tables::MetaValue>>>,
     prebody_executed_rules: HashSet<crate::meta_stratify::RuleId>,
+    /// The Step 1/2 provenance arena. Step 3/4 replays these rows as base
+    /// facts, so its engine starts without their witnesses; merging this in
+    /// keeps `cinch meta explain` able to prove a Step 1/2 row.
+    provenance: crate::meta_eval::ProvenanceArena,
 }
 
 impl Checker {
@@ -48670,6 +48680,22 @@ impl Checker {
         self.seal_package_open_data();
 
         let (tables_snap, cols_snap) = crate::meta_driver::snapshot_all_tables(&engine);
+        let step12_provenance = engine.provenance.clone();
+        // Step 1/2 alone may be the whole fixed point (a file whose rules all
+        // run before module bodies), so record it here too; Step 3/4 extends
+        // the capture rather than replacing it.
+        if let Some(ref cap) = scx.meta_inspection {
+            let inspection = crate::meta_cli::MetaInspection {
+                registry: registry.clone(),
+                rules: compiled_rules.clone(),
+                strata: step12_strata.clone(),
+                tables: tables_snap.clone(),
+                provenance: step12_provenance.clone(),
+            };
+            if let Ok(mut guard) = cap.lock() {
+                *guard = Some(inspection);
+            }
+        }
         drop(engine);
         report.meta_tables = tables_snap.clone();
         report.meta_table_cols = cols_snap;
@@ -48684,6 +48710,7 @@ impl Checker {
             materialized_subs,
             converged_tables: tables_snap,
             prebody_executed_rules: prebody_rule_ids,
+            provenance: step12_provenance,
         }))
     }
 
@@ -51133,6 +51160,12 @@ impl Checker {
             self.populate_meta_step1(scx, &mut engine);
             self.populate_meta_step2_tables(&mut engine, true)?;
         }
+        // Replayed Step 1/2 rows keep their row ids here, so their witnesses
+        // still line up; without them `explain` could only prove rows this
+        // stage inserted itself.
+        if let Some(ref s12) = step12 {
+            engine.provenance.absorb_missing(&s12.provenance);
+        }
 
         // Union `world_ifaces` module headers into `meta/modules` when not already in `self.module_names`.
         if !scx.world_ifaces.is_empty() {
@@ -51482,6 +51515,9 @@ impl Checker {
             .cloned()
             .collect();
         let has_step34_rules = !step34_rules.is_empty();
+        // Hoisted out of the block below so the inspection capture after the
+        // engine goes out of scope can still report the strata that ran.
+        let mut step34_strata = Vec::new();
         if has_step34_rules {
             let summaries: Vec<_> = step34_rules.iter().map(|r| r.to_summary()).collect();
             let err_span = active_rules.first().map(|r| r.span).unwrap_or_else(|| ast::Span::new(1, 1));
@@ -51497,7 +51533,7 @@ impl Checker {
                 &summaries,
             )
             .map_err(|e| Error::at(err_span, e.message().to_string()))?;
-            let mut step34_strata = step3_graph.strata;
+            step34_strata = step3_graph.strata;
             step34_strata.extend(step4_graph.strata);
 
             if !step34_strata.is_empty() {
@@ -51591,6 +51627,28 @@ impl Checker {
         )?;
 
         let (tables_snap, cols_snap) = crate::meta_driver::snapshot_all_tables(&engine);
+        // Retain the fixed point for `cinch meta` inspection before the engine
+        // (which borrows `registry`) goes out of scope.
+        if let Some(ref cap) = scx.meta_inspection {
+            // Keep the Step 1/2 strata the earlier capture recorded: Step 3/4
+            // strata are additional, not a replacement.
+            let mut strata = cap
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|i| i.strata.clone()))
+                .unwrap_or_default();
+            strata.extend(step34_strata.iter().cloned());
+            let inspection = crate::meta_cli::MetaInspection {
+                registry: registry.clone(),
+                rules: compiled_rules.clone(),
+                strata,
+                tables: tables_snap.clone(),
+                provenance: engine.provenance.clone(),
+            };
+            if let Ok(mut guard) = cap.lock() {
+                *guard = Some(inspection);
+            }
+        }
         drop(engine);
         report.meta_tables = tables_snap.clone();
         report.meta_table_cols = cols_snap;
