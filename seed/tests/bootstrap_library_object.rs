@@ -127,7 +127,7 @@ uint32_t make_u32(void) { return UINT32_C(4000000000); }
     assert!(status.success());
     let object = cinch::lsp::parse_json(&std::fs::read_to_string(objects).unwrap()).unwrap();
     let object = object.get("object").and_then(Json::as_str).unwrap();
-    let eq = "  foreign import ccall \"cinch.prim.eqI64\" eq :: I64 -> I64 -> Bool\n";
+    let eq = "  foreign import ccall \\\"cinch.prim.eqI64\\\" eq :: I64 -> I64 -> Bool\\n";
     let check_and_run = |name: &str, source: &str, selected_manifest: &Path| {
         let case = root.join(name); std::fs::create_dir(&case).unwrap();
         let input = case.join("Main.cinch"); let ir = case.join("program.ll"); let exe = case.join("program");

@@ -7,40 +7,40 @@
 mod common;
 use std::process::Command;
 
-const PRIMS: &str = r#"  prim equal :: I128 -> I128 -> Bool where
+const PRIMS: &str = r#"  prim equal: I128 -> I128 -> Bool
     llvm {
       %c = icmp eq i128 %0, %1
       %r = zext i1 %c to i8
       ret i8 %r
     }
-  prim differ :: I128 -> I128 -> Bool where
+  prim differ: I128 -> I128 -> Bool
     llvm {
       %c = icmp ne i128 %0, %1
       %r = zext i1 %c to i8
       ret i8 %r
     }
-  prim plus :: I128 -> I128 -> I128 where
+  prim plus: I128 -> I128 -> I128
     llvm {
       %r = add i128 %0, %1
       ret i128 %r
     }
-  prim minus :: I128 -> I128 -> I128 where
+  prim minus: I128 -> I128 -> I128
     llvm {
       %r = sub i128 %0, %1
       ret i128 %r
     }
-  prim equal-u :: U128 -> U128 -> Bool where
+  prim equal-u: U128 -> U128 -> Bool
     llvm {
       %c = icmp eq i128 %0, %1
       %r = zext i1 %c to i8
       ret i8 %r
     }
-  prim plus-u :: U128 -> U128 -> U128 where
+  prim plus-u: U128 -> U128 -> U128
     llvm {
       %r = add i128 %0, %1
       ret i128 %r
     }
-  prim minus-u :: U128 -> U128 -> U128 where
+  prim minus-u: U128 -> U128 -> U128
     llvm {
       %r = sub i128 %0, %1
       ret i128 %r

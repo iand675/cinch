@@ -149,9 +149,9 @@ fn instance_coherence_keeps_generic_heads_in_nominal_buckets() {
         main: Int\n\
         main = 0\n\
         ";
-    let alpha = "  implicit instance EchoAlpha :: Echo Alpha where\n    echo x = x\n";
-    let beta = "  implicit instance EchoBeta :: Echo Beta where\n    echo x = x\n";
-    let generic = "  implicit instance EchoAny a :: Echo a where\n    echo x = x\n";
+    let alpha = "  instance EchoAlpha: Echo Alpha where\\n    echo x = x\\n";
+    let beta = "  instance EchoBeta: Echo Beta where\\n    echo x = x\\n";
+    let generic = "  instance EchoAny a: Echo a where\\n    echo x = x\\n";
     for (first, second, conflict) in [(alpha, beta, false), (alpha, generic, true), (generic, beta, true)] {
         let source = format!("{header}{first}{second}");
         let dir = write_project(&[("Main.cinch", &source)]);
@@ -183,7 +183,7 @@ main = 0
     let dir = write_project(&[("Main.cinch", header)]);
     check_entry(&dir, "Main.cinch").expect("the later nominal argument distinguishes the instances");
 
-    let generic = "  implicit instance FitAny a b :: Fit (List a) b where\n    fits x y = True\n";
+    let generic = "  instance FitAny a b: Fit (List a) b where\\n    fits x y = True\\n";
     std::fs::write(dir.join("Main.cinch"), format!("{header}{generic}")).unwrap();
     let err = check_entry(&dir, "Main.cinch").expect_err("the flexible later argument can overlap");
     assert!(err.contains("FitAlpha and FitAny have unifiable targets"), "{err}");

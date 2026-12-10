@@ -40,11 +40,11 @@ fn actual_expected_goals_and_multiple_facts_drive_search() {
 #[test]
 fn native_macro_contracts_preserve_goals_scope_and_checked_evidence() {
     let macros = r#"
-  macro helper :: forall a. Syntax -> Code a
+  macro helper: forall a. Syntax -> Code a
   macro helper source = Syntax.capture source
-  macro attempt :: forall a. Code a
+  macro attempt: forall a. Code a
   macro attempt = helper!(Proof.search "assumption linear")
-  macro relay :: forall a. Syntax -> Code a
+  macro relay: forall a. Syntax -> Code a
   macro relay source = Syntax.capture source
 "#;
     checks(&format!(r#"{macros}
@@ -731,8 +731,8 @@ fn composable_simp_and_rewrite_tactics() {
 
     // Negative 2: `by rewrite [...]` whose rule does not match the goal MUST fail.
     refuses(r#"
-  proof bad-no-match :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: Eq a b) -> Eq c c
-  proof bad-no-match a b c h = by rewrite [h]
+  proof bad-no-match: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b) -> Eq c c
+  bad-no-match a b c h = by rewrite [h]
 "#, "could not match");
 
     // Negative 3: `by simp [...]` that cannot close the simplified goal MUST fail.
@@ -758,21 +758,21 @@ fn proof_case_guards_are_pure_and_exhaustive() {
     // Positive: pure `case` guards inside a `proof` declaration carry both the
     // positive guard fact and the negated fallthrough fact.
     checks(r#"
-  proof nat-trichotomy-bound :: (n :: Nat) -> (n == 0) || (n >= 1)
-  proof nat-trichotomy-bound n = case n of
+  proof nat-trichotomy-bound: (n: Nat) -> (n == 0) || (n >= 1)
+  nat-trichotomy-bound n = case n of
     x | x == 0 -> by omega
     x -> by omega
 
-  proof clamped-step :: (n :: Nat) -> (n < 10) || (n >= 10)
-  proof clamped-step n = case n of
+  proof clamped-step: (n: Nat) -> (n < 10) || (n >= 10)
+  clamped-step n = case n of
     x | x < 10 -> by omega
     _ -> by omega
 "#);
 
     // Negative 1: non-exhaustive guarded `case` inside a `proof` MUST fail.
     refuses(r#"
-  proof non-exhaustive-guard :: (n :: Nat) -> (n == 0)
-  proof non-exhaustive-guard n = case n of
+  proof non-exhaustive-guard: (n: Nat) -> (n == 0)
+  non-exhaustive-guard n = case n of
     x | x == 0 -> by assumption
 "#, "non-exhaustive");
 }
@@ -813,27 +813,27 @@ fn structural_induction_checks_unbounded_list_reassembly() {
 #[test]
 fn structural_induction_refuses_every_erased_recursion_escape() {
     for body in [
-        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = loop xs\n",
-        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = by simp [loop]\n",
-        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = by simp [loop xs]\n",
-        "  proof loop :: (xs :: List Bytes) -> (n :: Nat) -> (m :: Nat) -> Eq (n + m) (m + n)\n  proof loop xs n m = by rewrite [loop xs n m]\n",
-        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = sym (loop xs)\n",
-        "  proof loop :: (xs :: List Bytes) -> Eq xs xs\n  proof loop xs = let same = xs in loop same\n",
+        "  proof loop: (xs: List Bytes) -> Eq xs xs\\n  proof loop xs = loop xs\\n",
+        "  proof loop: (xs: List Bytes) -> Eq xs xs\\n  proof loop xs = by simp [loop]\\n",
+        "  proof loop: (xs: List Bytes) -> Eq xs xs\\n  proof loop xs = by simp [loop xs]\\n",
+        "  proof loop: (xs: List Bytes) -> (n: Nat) -> (m: Nat) -> Eq (n + m) (m + n)\\n  proof loop xs n m = by rewrite [loop xs n m]\\n",
+        "  proof loop: (xs: List Bytes) -> Eq xs xs\\n  proof loop xs = sym (loop xs)\\n",
+        "  proof loop: (xs: List Bytes) -> Eq xs xs\\n  proof loop xs = let same = xs in loop same\\n",
         // A subterm of ANOTHER parameter is not a decrease in its own
         // position: this loops forever once the second argument is rest.
-        "  proof loop :: (xs :: List Bytes) -> (ys :: List Bytes) -> Eq xs xs\n  proof loop xs ys = case xs of\n    Nil -> refl\n    Cons x rest -> loop xs rest\n",
+        "  proof loop: (xs: List Bytes) -> (ys: List Bytes) -> Eq xs xs\\n  proof loop xs ys = case xs of\\n    Nil -> refl\\n    Cons x rest -> loop xs rest\\n",
     ] {
         refusal(body);
     }
     refuses(r#"
-  proof first :: (xs :: List Bytes) -> Eq xs xs
-  proof first xs = by simp [second xs]
-  proof second :: (xs :: List Bytes) -> Eq xs xs
-  proof second xs = by simp [first xs]
+  proof first: (xs: List Bytes) -> Eq xs xs
+  first xs = by simp [second xs]
+  proof second: (xs: List Bytes) -> Eq xs xs
+  second xs = by simp [first xs]
 "#, "recursive");
     refuses(r#"
-  proof incomplete :: (xs :: List Bytes) -> Eq xs xs
-  proof incomplete xs = case xs of
+  proof incomplete: (xs: List Bytes) -> Eq xs xs
+  incomplete xs = case xs of
     Cons x rest -> by simp [incomplete rest]
 "#, "non-exhaustive");
 }

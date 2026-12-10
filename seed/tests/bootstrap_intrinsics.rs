@@ -62,8 +62,8 @@ fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
         ("unknown C symbol", "foreign import ccall \"untrusted_hash\" native :: Bytes -> Bytes", Some("accounted result effects")),
         ("wrong ABI", "foreign import component \"cinch.runtime.textSha256\" native :: Bytes -> Bytes", Some("requires foreign import ccall")),
         ("export", "foreign export ccall \"cinch.runtime.textSha256\" native :: Bytes -> Bytes", Some("a foreign export wraps a defined function")),
-        ("duplicate", "foreign import ccall \"cinch.runtime.textSha256\" native :: Bytes -> Bytes\n  foreign import ccall \"cinch.runtime.textMd5\" native :: Bytes -> Bytes", Some("duplicate intrinsic binding")),
-        ("source replacement", "foreign import ccall \"cinch.runtime.textSha256\" native :: Bytes -> Bytes\n  native input = input", Some("cannot also have a source definition")),
+        ("duplicate", "foreign import ccall \\\"cinch.runtime.textSha256\\\" native :: Bytes -> Bytes\\n  foreign import ccall \\\"cinch.runtime.textMd5\\\" native :: Bytes -> Bytes", Some("duplicate intrinsic binding")),
+        ("source replacement", "foreign import ccall \\\"cinch.runtime.textSha256\\\" native :: Bytes -> Bytes\\n  native input = input", Some("cannot also have a source definition")),
     ] {
         cases.push((symbol.into(), "cinch_text_sha256".into(), source.into(), message.map(|m| (name, m))));
     }

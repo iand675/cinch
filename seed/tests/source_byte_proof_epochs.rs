@@ -148,7 +148,7 @@ fn actual_source_proofs_cannot_cross_byte_write_epochs() {
             ("callee", "  stale left right h =\n    let written = write-first left in\n    ByteClaim left right (relay left right h)\n"),
             ("returned-proof", "  stale left right h =\n    let captured = ByteClaim left right h in\n    let written = write-first left in\n    case captured of\n      ByteClaim oldLeft oldRight oldProof -> ByteClaim oldLeft oldRight (by simp [oldProof])\n"),
             ("delayed-callee", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let written = write-first left in\n    later ()\n"),
-            ("monomorphic-delayed-callee", "  stale left right h =\n    let later :: Unit -> ByteClaim; later unit = ByteClaim left right (by simp [h]) in\n    let written = write-first left in\n    later ()\n"),
+            ("monomorphic-delayed-callee", "  stale left right h =\\n    let later: Unit -> ByteClaim; later unit = ByteClaim left right (by simp [h]) in\\n    let written = write-first left in\\n    later ()\\n"),
             ("delayed-callee-alias", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let alias = later in\n    let written = write-first left in\n    alias ()\n"),
             ("conditional-delayed-callee", "  stale left right h =\n    let later = if True then (\\unit -> ByteClaim left right (by simp [h])) else (\\unit -> ByteClaim left right (by simp [h])) in\n    let written = write-first left in\n    later ()\n"),
             ("returned-delayed-callee", "  stale left right h =\n    let later = \\unit -> ByteClaim left right (by simp [h]) in\n    let returned = keep-claim later in\n    let written = write-first left in\n    returned ()\n"),
@@ -253,9 +253,9 @@ fn source_refined_content_return_keeps_its_capture_epoch() {
 fn recursive_source_proof_is_not_its_own_pending_axiom() {
     on_compiler_stack(|| {
         let program = source(r#"
-  proof circular :: (left :: Bytes) -> (right :: Bytes) -> Eq (bytes-compare left right) 0
-  proof circular left right =
-    letrec forged :: Eq (bytes-compare left right) 0; forged = by simp [forged] in forged
+  proof circular: (left: Bytes) -> (right: Bytes) -> Eq (bytes-compare left right) 0
+  circular left right =
+    letrec forged: Eq (bytes-compare left right) 0; forged = by simp [forged] in forged
 "#);
         check_sources(&program, "Main.cinch").expect_err("a recursive pending proof is not evidence");
     });

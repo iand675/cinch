@@ -47,35 +47,35 @@ const HELPERS: &str = r#"
 fn congruence_closure_symmetry_transitivity_nested_and_multi_arg() {
     checks(&format!(
         r#"{HELPERS}
-  proof eq-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (hab :: a == b) -> (hbc :: b == c) -> c == a
-  proof eq-chain a b c hab hbc = by grind
+  proof eq-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (hab: a == b) -> (hbc: b == c) -> c == a
+  eq-chain a b c hab hbc = by grind
 
-  proof eq-prop-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: Eq a b && Eq b c) -> Eq c a
-  proof eq-prop-chain a b c h = by grind
+  proof eq-prop-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: Eq a b && Eq b c) -> Eq c a
+  eq-prop-chain a b c h = by grind
 
-  proof unary-congr :: (a :: Nat) -> (b :: Nat) -> (hab :: a == b) -> f a == f b
-  proof unary-congr a b hab = by grind
+  proof unary-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f a == f b
+  unary-congr a b hab = by grind
 
-  proof nested-congr :: (a :: Nat) -> (b :: Nat) -> (hab :: a == b) -> f (g a) == f (g b)
-  proof nested-congr a b hab = by grind
+  proof nested-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f (g a) == f (g b)
+  nested-congr a b hab = by grind
 
-  proof nested-congr-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: a == b && g b == c) -> f (g a) == f c
-  proof nested-congr-chain a b c h = by grind
+  proof nested-congr-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b && g b == c) -> f (g a) == f c
+  nested-congr-chain a b c h = by grind
 
-  proof multi-arg-congr :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (d :: Nat) -> (hac :: a == c) -> (hbd :: b == d) -> h a b == h c d
-  proof multi-arg-congr a b c d hac hbd = by grind
+  proof multi-arg-congr: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (hac: a == c) -> (hbd: b == d) -> h a b == h c d
+  multi-arg-congr a b c d hac hbd = by grind
 
-  proof const-arith-congr :: (a :: Nat) -> (b :: Nat) -> (ha :: a == 2) -> (hb :: b == 3) -> f (a + b) == f 5
-  proof const-arith-congr a b ha hb = by grind
+  proof const-arith-congr: (a: Nat) -> (b: Nat) -> (ha: a == 2) -> (hb: b == 3) -> f (a + b) == f 5
+  const-arith-congr a b ha hb = by grind
 
-  proof zero-id-congr :: (a :: Nat) -> (b :: Nat) -> (hab :: a == b) -> f (a + 0) == f b
-  proof zero-id-congr a b hab = by grind
+  proof zero-id-congr: (a: Nat) -> (b: Nat) -> (hab: a == b) -> f (a + 0) == f b
+  zero-id-congr a b hab = by grind
 
-  proof same-const-congr :: (a :: Nat) -> (b :: Nat) -> (ha :: a == 3) -> (hb :: b == 3) -> f a == f b
-  proof same-const-congr a b ha hb = Proof.search "grind"
+  proof same-const-congr: (a: Nat) -> (b: Nat) -> (ha: a == 3) -> (hb: b == 3) -> f a == f b
+  same-const-congr a b ha hb = Proof.search "grind"
 
-  proof str-len-congr :: (s1 :: String) -> (s2 :: String) -> (heq :: Eq s1 s2) -> string-length s1 == string-length s2
-  proof str-len-congr s1 s2 heq = by grind
+  proof str-len-congr: (s1: String) -> (s2: String) -> (heq: Eq s1 s2) -> string-length s1 == string-length s2
+  str-len-congr s1 s2 heq = by grind
 "#
     ));
 }
@@ -160,26 +160,26 @@ fn cc_and_linear_arithmetic_theory_combination() {
 fn distinctness_contradictions_and_ex_falso() {
     checks(&format!(
         r#"{HELPERS}
-  proof distinct-numerals :: (a :: Nat) -> (b :: Nat) -> (x :: Nat) -> (y :: Nat) -> (h1 :: a == 0) -> (h2 :: b == 1) -> (h3 :: a == b) -> x < y
-  proof distinct-numerals a b x y h1 h2 h3 = by grind
+  proof distinct-numerals: (a: Nat) -> (b: Nat) -> (x: Nat) -> (y: Nat) -> (h1: a == 0) -> (h2: b == 1) -> (h3: a == b) -> x < y
+  distinct-numerals a b x y h1 h2 h3 = by grind
 
-  proof diseq-congr-contra :: (a :: Nat) -> (b :: Nat) -> (x :: Nat) -> (y :: Nat) -> (h1 :: a == b) -> (h2 :: f a /= f b) -> x < y
-  proof diseq-congr-contra a b x y h1 h2 = by grind
+  proof diseq-congr-contra: (a: Nat) -> (b: Nat) -> (x: Nat) -> (y: Nat) -> (h1: a == b) -> (h2: f a /= f b) -> x < y
+  diseq-congr-contra a b x y h1 h2 = by grind
 
-  proof congr-contrapositive :: (a :: Nat) -> (b :: Nat) -> (h :: f a /= f b) -> a /= b
-  proof congr-contrapositive a b h = by grind
+  proof congr-contrapositive: (a: Nat) -> (b: Nat) -> (h: f a /= f b) -> a /= b
+  congr-contrapositive a b h = by grind
 
-  proof bool-distinct-direct :: (x :: Nat) -> (y :: Nat) -> (h :: Eq True False) -> x < y
-  proof bool-distinct-direct x y h = by grind
+  proof bool-distinct-direct: (x: Nat) -> (y: Nat) -> (h: Eq True False) -> x < y
+  bool-distinct-direct x y h = by grind
 
-  proof bool-distinct :: (b :: Bool) -> (x :: Nat) -> (y :: Nat) -> (h1 :: Eq b True) -> (h2 :: Eq b False) -> x < y
-  proof bool-distinct b x y h1 h2 = by grind
+  proof bool-distinct: (b: Bool) -> (x: Nat) -> (y: Nat) -> (h1: Eq b True) -> (h2: Eq b False) -> x < y
+  bool-distinct b x y h1 h2 = by grind
 
-  proof false-ex-falso :: forall (q :: Prop). (hf :: False) -> q
-  proof false-ex-falso hf = by grind
+  proof false-ex-falso: forall (q: Prop). (hf: False) -> q
+  false-ex-falso hf = by grind
 
-  proof prop-contradict :: forall (p :: Prop) (q :: Prop). (hp :: p) -> (hnp :: Not p) -> q
-  proof prop-contradict hp hnp = by grind
+  proof prop-contradict: forall (p: Prop) (q: Prop). (hp: p) -> (hnp: Not p) -> q
+  prop-contradict hp hnp = by grind
 "#
     ));
 }
@@ -188,26 +188,26 @@ fn distinctness_contradictions_and_ex_falso() {
 fn propositional_decomposition_and_bounded_case_splitting() {
     checks(&format!(
         r#"{HELPERS}
-  proof conj-hyp-and-goal :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: (a == b && b == c) && c < 10) -> f a == f c && a < 10
-  proof conj-hyp-and-goal a b c h = by grind
+  proof conj-hyp-and-goal: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: (a == b && b == c) && c < 10) -> f a == f c && a < 10
+  conj-hyp-and-goal a b c h = by grind
 
-  proof disj-goal :: (a :: Nat) -> (b :: Nat) -> (h :: a == b) -> f a == f b || a == 999
-  proof disj-goal a b h = by grind
+  proof disj-goal: (a: Nat) -> (b: Nat) -> (h: a == b) -> f a == f b || a == 999
+  disj-goal a b h = by grind
 
-  proof disj-hyp-split :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: a == b || a == c) -> (h1 :: f b == 10) -> (h2 :: f c == 10) -> f a == 10
-  proof disj-hyp-split a b c h h1 h2 = by grind
+  proof disj-hyp-split: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b || a == c) -> (h1: f b == 10) -> (h2: f c == 10) -> f a == 10
+  disj-hyp-split a b c h h1 h2 = by grind
 
-  proof demorgan-split :: (a :: Nat) -> (h1 :: f a == 0) -> (h2 :: Not (a == 1 && f a == 0)) -> a /= 1
-  proof demorgan-split a h1 h2 = by grind
+  proof demorgan-split: (a: Nat) -> (h1: f a == 0) -> (h2: Not (a == 1 && f a == 0)) -> a /= 1
+  demorgan-split a h1 h2 = by grind
 
-  proof diseq-lt-split :: (a :: Nat) -> (b :: Nat) -> (h1 :: a /= b) -> (h2 :: a <= b) -> a < b
-  proof diseq-lt-split a b h1 h2 = by grind
+  proof diseq-lt-split: (a: Nat) -> (b: Nat) -> (h1: a /= b) -> (h2: a <= b) -> a < b
+  diseq-lt-split a b h1 h2 = by grind
 
-  proof prop-disj-elim :: forall (p :: Prop) (q :: Prop). (h :: p || q) -> (hnp :: Not p) -> q
-  proof prop-disj-elim h hnp = by grind
+  proof prop-disj-elim: forall (p: Prop) (q: Prop). (h: p || q) -> (hnp: Not p) -> q
+  prop-disj-elim h hnp = by grind
 
-  proof disj-preserves-or-goal :: (a :: Nat) -> (h :: a == 0 || a == 1) -> f a == f 0 || f a == f 1
-  proof disj-preserves-or-goal a h = by grind
+  proof disj-preserves-or-goal: (a: Nat) -> (h: a == 0 || a == 1) -> f a == f 0 || f a == f 1
+  disj-preserves-or-goal a h = by grind
 "#
     ));
 }
@@ -218,8 +218,8 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-non-congr :: (a :: Nat) -> (b :: Nat) -> (h :: a == b) -> f a == g b
-  proof bad-non-congr a b h = by grind
+  proof bad-non-congr: (a: Nat) -> (b: Nat) -> (h: a == b) -> f a == g b
+  bad-non-congr a b h = by grind
 "#
         ),
         "could not prove",
@@ -229,8 +229,8 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-partial-congr :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (d :: Nat) -> (hac :: a == c) -> h a b == h c d
-  proof bad-partial-congr a b c d hac = by grind
+  proof bad-partial-congr: (a: Nat) -> (b: Nat) -> (c: Nat) -> (d: Nat) -> (hac: a == c) -> h a b == h c d
+  bad-partial-congr a b c d hac = by grind
 "#
         ),
         "could not prove",
@@ -240,8 +240,8 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-split-one-branch :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h :: a == b || a == c) -> (h1 :: f b == 10) -> f a == 10
-  proof bad-split-one-branch a b c h h1 = by grind
+  proof bad-split-one-branch: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h: a == b || a == c) -> (h1: f b == 10) -> f a == 10
+  bad-split-one-branch a b c h h1 = by grind
 "#
         ),
         "could not prove",
@@ -251,8 +251,8 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-one-sided :: (a :: Nat) -> (b :: Nat) -> (h :: a <= b) -> f a == f b
-  proof bad-one-sided a b h = by grind
+  proof bad-one-sided: (a: Nat) -> (b: Nat) -> (h: a <= b) -> f a == f b
+  bad-one-sided a b h = by grind
 "#
         ),
         "could not prove",
@@ -262,15 +262,14 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-wide-slack
-    :: (u0 :: Nat) -> (u1 :: Nat) -> (u2 :: Nat) -> (u3 :: Nat)
-    -> (a :: Nat) -> (b :: Nat) -> (c :: Nat)
-    -> (hu :: f u0 <= u0 + 10 && f u1 <= u1 + 11 && f u2 <= u2 + 12 && f u3 <= u3 + 13)
-    -> (hsum :: a + b <= 2 * c + 1)
-    -> (ha :: c <= a)
-    -> (hb :: c <= b)
+  proof bad-wide-slack: (u0: Nat) -> (u1: Nat) -> (u2: Nat) -> (u3: Nat)
+    -> (a: Nat) -> (b: Nat) -> (c: Nat)
+    -> (hu: f u0 <= u0 + 10 && f u1 <= u1 + 11 && f u2 <= u2 + 12 && f u3 <= u3 + 13)
+    -> (hsum: a + b <= 2 * c + 1)
+    -> (ha: c <= a)
+    -> (hb: c <= b)
     -> f a == f b
-  proof bad-wide-slack u0 u1 u2 u3 a b c hu hsum ha hb = by grind
+  bad-wide-slack u0 u1 u2 u3 a b c hu hsum ha hb = by grind
 "#
         ),
         "could not prove",
@@ -440,8 +439,8 @@ fn polynomial_ring_congruence_and_stale_evidence() {
     refuses(
         &format!(
             r#"{HELPERS}
-  proof bad-ring-distrib :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> f (a * (b + c)) == f (a * b + c)
-  proof bad-ring-distrib a b c = by grind
+  proof bad-ring-distrib: (a: Nat) -> (b: Nat) -> (c: Nat) -> f (a * (b + c)) == f (a * b + c)
+  bad-ring-distrib a b c = by grind
 "#
         ),
         "could not prove",
@@ -492,8 +491,8 @@ fn gcd_deglex_monotonicity_and_int_promoted_parity() {
 
     refuses(
         r#"
-  proof bad-mono-signed :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (h :: a <= b) -> a * c <= b * c
-  proof bad-mono-signed a b c h = by grind
+  proof bad-mono-signed: (a: Int) -> (b: Int) -> (c: Int) -> (h: a <= b) -> a * c <= b * c
+  bad-mono-signed a b c h = by grind
 "#,
         "could not prove",
     );
@@ -552,8 +551,8 @@ fn groebner_spoly_cancellation_and_signed_nonlinear_parity() {
 
     refuses(
         r#"
-  proof bad-cancel-no-nz :: (a :: Int) -> (x :: Int) -> (y :: Int) -> (h :: a * x == a * y) -> x == y
-  proof bad-cancel-no-nz a x y h = by grind
+  proof bad-cancel-no-nz: (a: Int) -> (x: Int) -> (y: Int) -> (h: a * x == a * y) -> x == y
+  bad-cancel-no-nz a x y h = by grind
 "#,
         "could not prove",
     );
@@ -577,23 +576,23 @@ fn groebner_spoly_cancellation_and_signed_nonlinear_parity() {
 fn nonmonic_spoly_scaled_amgm_and_multibinding_stale_parity() {
     checks(&format!(
         r#"{HELPERS}
-  proof amgm-unparen :: (a :: Int) -> (b :: Int) -> 2 * a * b <= a * a + b * b
-  proof amgm-unparen a b = by grind
+  proof amgm-unparen: (a: Int) -> (b: Int) -> 2 * a * b <= a * a + b * b
+  amgm-unparen a b = by grind
 
-  proof neg-peel-m2 :: (a :: Int) -> (b :: Int) -> (ha :: 0 <= a) -> (hb :: 0 <= b) -> (0 - a) * b <= 0
-  proof neg-peel-m2 a b ha hb = by grind
+  proof neg-peel-m2: (a: Int) -> (b: Int) -> (ha: 0 <= a) -> (hb: 0 <= b) -> (0 - a) * b <= 0
+  neg-peel-m2 a b ha hb = by grind
 
-  proof scaled-m1 :: (i :: Int) -> (rows :: Int) -> (cols :: Int) -> (h :: i <= rows) -> (hc :: 0 <= cols) -> 2 * i * cols <= 2 * rows * cols
-  proof scaled-m1 i rows cols h hc = by grind
+  proof scaled-m1: (i: Int) -> (rows: Int) -> (cols: Int) -> (h: i <= rows) -> (hc: 0 <= cols) -> 2 * i * cols <= 2 * rows * cols
+  scaled-m1 i rows cols h hc = by grind
 
-  proof spoly-nonmonic :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: 2 * a * b == 1) -> (h2 :: 3 * b * c == 1) -> f (2 * a) == f (3 * c)
-  proof spoly-nonmonic a b c h1 h2 = by grind
+  proof spoly-nonmonic: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h1: 2 * a * b == 1) -> (h2: 3 * b * c == 1) -> f (2 * a) == f (3 * c)
+  spoly-nonmonic a b c h1 h2 = by grind
 
-  proof lin-nonunit-chain :: (a :: Nat) -> (b :: Nat) -> (c :: Nat) -> (h1 :: 2 * a == 3 * b) -> (h2 :: 3 * b == 2 * c) -> f a == f c
-  proof lin-nonunit-chain a b c h1 h2 = by grind
+  proof lin-nonunit-chain: (a: Nat) -> (b: Nat) -> (c: Nat) -> (h1: 2 * a == 3 * b) -> (h2: 3 * b == 2 * c) -> f a == f c
+  lin-nonunit-chain a b c h1 h2 = by grind
 
-  proof lin-nonunit-sum :: (a :: Int) -> (b :: Int) -> (c :: Int) -> (h1 :: 2 * a == 3 * b) -> (h2 :: 2 * a + 3 * c == 6) -> b + c == 2
-  proof lin-nonunit-sum a b c h1 h2 = by grind
+  proof lin-nonunit-sum: (a: Int) -> (b: Int) -> (c: Int) -> (h1: 2 * a == 3 * b) -> (h2: 2 * a + 3 * c == 6) -> b + c == 2
+  lin-nonunit-sum a b c h1 h2 = by grind
 "#
     ));
 

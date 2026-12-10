@@ -70,45 +70,45 @@ fn omega_gcd_cuts_prove_parity_and_tightened_bounds() {
 fn omega_derived_cuts_and_int_split_solve_presburger_polytopes() {
     checks(r#"
   -- Rational solution in (4/3, 3/2), no integer solution.
-  proof gap-no-int :: (x :: Int) -> (h1 :: 2 * x <= 3) -> (h2 :: 3 * x >= 4) -> False
-  proof gap-no-int x h1 h2 = by omega
+  proof gap-no-int: (x: Int) -> (h1: 2 * x <= 3) -> (h2: 3 * x >= 4) -> False
+  gap-no-int x h1 h2 = by omega
 
   -- 4-row diamond around (1/2, 1/2): every input constraint has gcd == 1,
   -- requiring Fourier-Motzkin elimination followed by GCD cuts.
-  proof diamond-unsat :: (x :: Int) -> (y :: Int) -> (h1 :: x + y >= 1) -> (h2 :: x + y <= 1) -> (h3 :: x - y <= 0) -> (h4 :: y - x <= 0) -> False
-  proof diamond-unsat x y h1 h2 h3 h4 = by omega
+  proof diamond-unsat: (x: Int) -> (y: Int) -> (h1: x + y >= 1) -> (h2: x + y <= 1) -> (h3: x - y <= 0) -> (h4: y - x <= 0) -> False
+  diamond-unsat x y h1 h2 h3 h4 = by omega
 
   -- 4-corner-cut unit square: rational solutions exist at (0, 1/2), (1, 1/2),
   -- (1/2, 0), (1/2, 1), so both x and y project onto [0, 1] with exact integer
   -- endpoints; requires IntSplit + GcdCut.
-  proof unit-square-corners :: (x :: Int) -> (y :: Int)
-    -> (h1 :: 3 * x + 2 * y >= 1)
-    -> (h2 :: 2 * x + 3 * y <= 4)
-    -> (h3 :: 3 * x - 2 * y <= 2)
-    -> (h4 :: 2 * y - 3 * x <= 1)
-    -> (hx0 :: 0 <= x) -> (hx1 :: x <= 1)
-    -> (hy0 :: 0 <= y) -> (hy1 :: y <= 1)
+  proof unit-square-corners: (x: Int) -> (y: Int)
+    -> (h1: 3 * x + 2 * y >= 1)
+    -> (h2: 2 * x + 3 * y <= 4)
+    -> (h3: 3 * x - 2 * y <= 2)
+    -> (h4: 2 * y - 3 * x <= 1)
+    -> (hx0: 0 <= x) -> (hx1: x <= 1)
+    -> (hy0: 0 <= y) -> (hy1: y <= 1)
     -> False
-  proof unit-square-corners x y h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
+  unit-square-corners x y h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
 
   -- Shifted unbounded gray shadow: x, y, z are all individually unbounded,
   -- while (x - z) and (y - z) span [0, 1].
-  proof shifted-gray-shadow :: (x :: Int) -> (y :: Int) -> (z :: Int)
-    -> (h1 :: 3 * (x - z) + 2 * (y - z) >= 1)
-    -> (h2 :: 2 * (x - z) + 3 * (y - z) <= 4)
-    -> (h3 :: 3 * (x - z) - 2 * (y - z) <= 2)
-    -> (h4 :: 2 * (y - z) - 3 * (x - z) <= 1)
-    -> (hx0 :: 0 <= x - z) -> (hx1 :: x - z <= 1)
-    -> (hy0 :: 0 <= y - z) -> (hy1 :: y - z <= 1)
+  proof shifted-gray-shadow: (x: Int) -> (y: Int) -> (z: Int)
+    -> (h1: 3 * (x - z) + 2 * (y - z) >= 1)
+    -> (h2: 2 * (x - z) + 3 * (y - z) <= 4)
+    -> (h3: 3 * (x - z) - 2 * (y - z) <= 2)
+    -> (h4: 2 * (y - z) - 3 * (x - z) <= 1)
+    -> (hx0: 0 <= x - z) -> (hx1: x - z <= 1)
+    -> (hy0: 0 <= y - z) -> (hy1: y - z <= 1)
     -> False
-  proof shifted-gray-shadow x y z h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
+  shifted-gray-shadow x y z h1 h2 h3 h4 hx0 hx1 hy0 hy1 = by omega
 
   -- Frobenius coin problems over Nat (using Nat non-negativity + IntSplit + GcdCut).
-  proof frobenius-two-three :: (x :: Nat) -> (y :: Nat) -> 2 * x + 3 * y /= 1
-  proof frobenius-two-three x y = by omega
+  proof frobenius-two-three: (x: Nat) -> (y: Nat) -> 2 * x + 3 * y /= 1
+  frobenius-two-three x y = by omega
 
-  proof frobenius-three-five :: (x :: Nat) -> (y :: Nat) -> 3 * x + 5 * y /= 7
-  proof frobenius-three-five x y = by omega
+  proof frobenius-three-five: (x: Nat) -> (y: Nat) -> 3 * x + 5 * y /= 7
+  frobenius-three-five x y = by omega
 "#);
 }
 
@@ -167,51 +167,51 @@ fn omega_handles_propositional_connectives_nat_nonzero_and_ex_falso() {
 fn omega_soundness_rejects_satisfiable_int_nonneg_wrapping_and_stale() {
     // Satisfiable: x = 2 satisfies 2 * x <= 4 but not x <= 1.
     refuses_any(r#"
-  proof bad-tight :: (x :: Int) -> (h :: 2 * x <= 4) -> x <= 1
-  proof bad-tight x h = by omega
+  proof bad-tight: (x: Int) -> (h: 2 * x <= 4) -> x <= 1
+  bad-tight x h = by omega
 "#, &["could not prove"]);
 
     // Satisfiable: x = 1, y = 1 satisfies 2 * x + 2 * y == 4.
     refuses_any(r#"
-  proof bad-parity :: (x :: Int) -> (y :: Int) -> (h :: 2 * x + 2 * y == 4) -> False
-  proof bad-parity x y h = by omega
+  proof bad-parity: (x: Int) -> (y: Int) -> (h: 2 * x + 2 * y == 4) -> False
+  bad-parity x y h = by omega
 "#, &["could not prove", "obligation disproved"]);
 
     // Satisfiable Frobenius: x = 1, y = 1 gives 3*1 + 5*1 == 8.
     refuses_any(r#"
-  proof bad-frob8 :: (x :: Nat) -> (y :: Nat) -> 3 * x + 5 * y /= 8
-  proof bad-frob8 x y = by omega
+  proof bad-frob8: (x: Nat) -> (y: Nat) -> 3 * x + 5 * y /= 8
+  bad-frob8 x y = by omega
 "#, &["could not prove"]);
 
     // Satisfiable negative bound: x = -1 satisfies 2 * x <= -2 but not x <= -2.
     refuses_any(r#"
-  proof bad-neg :: (x :: Int) -> (h :: 2 * x <= -2) -> x <= -2
-  proof bad-neg x h = by omega
+  proof bad-neg: (x: Int) -> (h: 2 * x <= -2) -> x <= -2
+  bad-neg x h = by omega
 "#, &["could not prove"]);
 
     // Satisfiable: x = 1 satisfies 2 * x <= 3 && 3 * x >= 3.
     refuses_any(r#"
-  proof bad-gap :: (x :: Int) -> (h1 :: 2 * x <= 3) -> (h2 :: 3 * x >= 3) -> False
-  proof bad-gap x h1 h2 = by omega
+  proof bad-gap: (x: Int) -> (h1: 2 * x <= 3) -> (h2: 3 * x >= 3) -> False
+  bad-gap x h1 h2 = by omega
 "#, &["could not prove", "obligation disproved"]);
 
     // Soundness: Int must NEVER be assumed >= 0.
     refuses_any(r#"
-  proof bad-int-nonneg :: (x :: Int) -> x >= 0
-  proof bad-int-nonneg x = by omega
+  proof bad-int-nonneg: (x: Int) -> x >= 0
+  bad-int-nonneg x = by omega
 "#, &["could not prove"]);
 
     refuses_any(r#"
-  proof bad-int-double-nonneg :: (x :: Int) -> 2 * x >= 0
-  proof bad-int-double-nonneg x = by omega
+  proof bad-int-double-nonneg: (x: Int) -> 2 * x >= 0
+  bad-int-double-nonneg x = by omega
 "#, &["could not prove"]);
 
     // Soundness: wrapping machine integers (U64) must NEVER be linearized.
     refuses_any(r#"
   import data/machine
 
-  proof bad-u64-wrap :: (x :: U64) -> wrapping-add-u64 x 1 > x
-  proof bad-u64-wrap x = by omega
+  proof bad-u64-wrap: (x: U64) -> wrapping-add-u64 x 1 > x
+  bad-u64-wrap x = by omega
 "#, &["could not prove", "no actual defining total body", "ill-sorted"]);
 
     refuses_any(r#"

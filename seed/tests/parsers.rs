@@ -325,7 +325,7 @@ fn drift_corpus() -> Vec<(&'static str, String)> {
     );
     push(
         "layout-letrec",
-        "g =\n  letrec go :: Nat -> Nat\n         go n = go n\n  in go 0\n".to_string(),
+        "g =\\n  letrec go: Nat -> Nat\\n         go n = go n\\n  in go 0\\n".to_string(),
     );
     // String content with multi-byte scalars keeps one column per
     // scalar (the compiler's columns are character columns).

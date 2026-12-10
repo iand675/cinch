@@ -282,11 +282,11 @@ fn native_record_fields_keep_private_definition_types_under_same_spelled_caller_
 
 #[test]
 fn native_record_fields_cannot_acquire_private_types_from_insertion() {
-    let source = definition_source().replace("  generate do\n    emit (declare!(Envelope))", r#"  macro plain :: Name -> Syntax -> Declarations
+    let source = definition_source().replace("  generate do\n    emit (declare!(Envelope))", r#"  macro plain: Name -> Syntax -> Declarations
   macro plain name fields = Syntax.recordDeclaration name fields
   generate do
     emit (declare!(Envelope))
-    emit (plain!(Leak, {payload :: Library.Token}))"#);
+    emit (plain!(Leak, {payload: Library.Token}))"#);
     refuses(&source, &["unknown type Library.Token"]);
 }
 

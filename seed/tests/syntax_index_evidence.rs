@@ -196,7 +196,7 @@ instance Specific: Count Small
     assert_eq!(run_source(program).unwrap(), 0);
     let semantic = program.replace("n < 10", "NonZero n").replace("((7 :: Nat) < 10)", "(NonZero (7 :: Nat))");
     assert_eq!(run_source(&semantic).unwrap(), 42);
-    let base_only = semantic.replace("  implicit instance Specific :: Count Small where\n    readCount value = 41\n", "");
+    let base_only = semantic.replace("  instance Specific: Count Small where\\n    readCount value = 41\\n", "");
     assert_eq!(run_source(&base_only).unwrap(), 0);
 }
 
@@ -249,7 +249,7 @@ instance One: OnlyInt Int
   witness = ()
 "#;
     assert_eq!(run_source(program).unwrap(), 42);
-    let missing = program.replace("  implicit instance One :: OnlyInt Int where\n    witness = ()\n", "");
+    let missing = program.replace("  instance One: OnlyInt Int where\\n    witness = ()\\n", "");
     let error = check_sources(&missing, "missing-specific-evidence.cinch")
         .err().expect("unresolved constraints must not choose a provisional type").to_string();
     assert!(error.contains("OnlyInt"), "{error}");

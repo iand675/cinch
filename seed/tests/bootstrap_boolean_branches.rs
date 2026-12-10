@@ -55,7 +55,7 @@ fn compiled_cinch_retains_only_valid_one_way_boolean_facts() {
         ("case true inequality keeps nonzero", "case d /= 0 of\n    True -> keep d d\n    False -> 0", true),
         ("case false inequality cannot prove nonzero", "case d /= 0 of\n    True -> 0\n    False -> keep d d", false),
         ("case successive literals keep ordered refutations", "case d of\n    0 -> 0\n    1 -> keep d d\n    _ -> keep d d", true),
-        ("case facts do not escape to another local", "case d of\n    0 -> 0\n    _ -> let other = (0 :: I64) in keep other other", false),
+        ("case facts do not escape to another local", "case d of\\n    0 -> 0\\n    _ -> let other = (0: I64) in keep other other", false),
     ] {
         cases.push((name, format!("type NZ = {{ n: I64 | NonZero n }}\n  keep: I64 -> NZ -> I64\n  keep n d = n\n  probe: Bool -> I64 -> I64\n  probe guard d = {expression}"), accepted));
     }
