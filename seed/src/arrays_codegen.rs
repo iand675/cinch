@@ -125,7 +125,12 @@ pub(super) fn emit(
                         arg(1),
                         // The pair the zip builds per row, as a
                         // description word the runtime allocates from.
-                        format!("i64 {}", super::description_word(&reg.descs.borrow(), reg.shape_desc(&classes, 0))),
+                        {
+                            // `shape_desc` mutably borrows the descriptor table,
+                            // so it runs before the shared borrow that renders it.
+                            let desc = reg.shape_desc(&classes, 0);
+                            format!("i64 {}", super::description_word(&reg.descs.borrow(), desc))
+                        },
                     ],
                 ),
                 _ => unreachable!(),
