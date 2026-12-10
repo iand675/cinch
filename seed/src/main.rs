@@ -263,27 +263,8 @@ fn main() {
                             }
                         }
                     }
-                    Some("diff") => {
-                        let (Some(old_p), Some(new_p)) = (args.get(2), args.get(3)) else {
-                            eprintln!("usage: cinch meta diff <old.cpk> <new.cpk>");
-                            exit(2);
-                        };
-                        match cinch::driver::run_meta_diff(
-                            std::path::Path::new(old_p),
-                            std::path::Path::new(new_p),
-                        ) {
-                            Ok(rendered) => {
-                                println!("{rendered}");
-                                exit(0);
-                            }
-                            Err(e) => {
-                                eprintln!("cinch meta diff: {e}");
-                                exit(1);
-                            }
-                        }
-                    }
                     Some("schema") | Some("query") | Some("inspect") | Some("explain")
-                    | Some("stats") => exit(cinch::meta_cli::cli(&args[1..])),
+                    | Some("stats") | Some("diff") => exit(cinch::meta_cli::cli(&args[1..])),
                     Some("test") => {}
                     _ => {
                         eprintln!(

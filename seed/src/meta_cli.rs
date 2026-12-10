@@ -1,9 +1,11 @@
-//! CLI subcommands `cinch meta schema|query|inspect|explain|stats`.
+//! CLI subcommands `cinch meta schema|query|inspect|explain|stats|diff`.
 //!
 //! Each command checks the named file exactly once, then asks the same fixed
 //! point the compiler just computed. `schema` reads the engine's table
 //! registry; `query`, `inspect` and `explain` read the converged tables and
-//! the retained `ProvenanceArena`; `stats` reads `meta/rule-stats`.
+//! the retained `ProvenanceArena`; `stats` reads `meta/rule-stats`; `diff`
+//! compares two fixed points, either two `.cpk` artifacts or one source file
+//! at two git revisions.
 //!
 //! The checker only retains that state when `StagingCx::meta_inspection` is
 //! set, so ordinary compilations never pay for it.
@@ -113,9 +115,11 @@ usage:
       print the derivation proof tree for why that row or cell exists
   cinch meta stats [--explain-plan <rule>] <file.cinch>
       per-stratum iteration and row counts, join order, and elapsed ms
+  cinch meta diff <base>..<head> <file.cinch>
+      semantic diff of the converged tables between two git revisions
 ";
 
-/// Entry point for `cinch meta <schema|query|inspect|explain|stats> ...`.
+/// Entry point for `cinch meta <schema|query|inspect|explain|stats|diff> ...`.
 pub fn cli(args: &[String]) -> i32 {
     match args.first().map(String::as_str) {
         None | Some("-h") | Some("--help") | Some("help") => {
@@ -127,6 +131,7 @@ pub fn cli(args: &[String]) -> i32 {
         Some("inspect") => run(args, "inspect", inspect_cli),
         Some("explain") => run(args, "explain", explain_cli),
         Some("stats") => run(args, "stats", stats_cli),
+        Some("diff") => run(args, "diff", diff_cli),
         Some(other) => {
             eprintln!("cinch meta: unknown subcommand `{other}`");
             eprint!("{META_CLI_USAGE}");
@@ -1418,3 +1423,261 @@ fn render_value(value: &MetaValue) -> String {
 /// signature indirectly through `TableSchema::columns`.
 #[allow(dead_code)]
 fn _column_schema_is_public(_: &ColumnSchema) {}
+
+// ------------------------------------------------------------------ diff
+
+/// Tables whose rows carry wall-clock measurements rather than facts about
+/// the program. They differ between two runs of the same source, so a
+/// semantic diff skips them.
+const DIFF_TIMING_TABLES: [&str; 2] = ["meta/rule-stats", "meta/compile-stats"];
+
+fn diff_cli(raw: &[String]) -> Result<String> {
+    let args = Args::parse(raw, &[])?;
+    let pos = &args.positionals;
+    match pos.len() {
+        // Two `.cpk` artifacts: the artifact diff `cinch meta diff` has
+        // always answered.
+        2 if pos[0].ends_with(".cpk") && pos[1].ends_with(".cpk") => {
+            driver::run_meta_diff(Path::new(&pos[0]), Path::new(&pos[1]))
+        }
+        // `<base>..<head> <file>`: check the same source at two revisions.
+        2 => {
+            let (base, head) = split_ref_range(&pos[0])?;
+            diff_revisions(&base, &head, Path::new(&pos[1]))
+        }
+        // The same thing written as three words.
+        3 => diff_revisions(&pos[0], &pos[1], Path::new(&pos[2])),
+        _ => Err(Error::plain(
+            "usage: cinch meta diff <base>..<head> <file.cinch> | cinch meta diff <old.cpk> <new.cpk>",
+        )),
+    }
+}
+
+/// Split `base..head` into its two revisions.
+fn split_ref_range(spec: &str) -> Result<(String, String)> {
+    let Some((base, head)) = spec.split_once("..") else {
+        return Err(Error::plain(format!(
+            "`{spec}` is not a revision range; write it as `<base>..<head>`"
+        )));
+    };
+    if base.is_empty() || head.is_empty() || head.starts_with('.') {
+        return Err(Error::plain(format!(
+            "`{spec}` needs a revision on both sides of `..`"
+        )));
+    }
+    Ok((base.to_string(), head.to_string()))
+}
+
+/// Check `file` as it exists at `base` and at `head`, then diff the two
+/// converged fixed points.
+fn diff_revisions(base: &str, head: &str, file: &Path) -> Result<String> {
+    let repo = git_root()?;
+    let rel = repo_relative(&repo, file)?;
+    let mut old_tree = RevisionTree::materialize(&repo, base)?;
+    let mut new_tree = RevisionTree::materialize(&repo, head)?;
+    let old_inspection = load_inspection(&old_tree.path.join(&rel))?;
+    let new_inspection = load_inspection(&new_tree.path.join(&rel))?;
+    old_tree.remove(&repo);
+    new_tree.remove(&repo);
+    Ok(diff_inspections(&old_inspection, &new_inspection))
+}
+
+/// `file`'s path inside `repo`.
+///
+/// The argument may be relative to the working directory and may name a file
+/// that only exists at one of the two revisions, so the file itself is never
+/// canonicalized: its parent directory is, because that is what exists.
+fn repo_relative(repo: &Path, file: &Path) -> Result<std::path::PathBuf> {
+    let absolute = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| Error::plain(format!("current directory: {e}")))?
+            .join(file)
+    };
+    let resolved = match (absolute.parent(), absolute.file_name()) {
+        (Some(parent), Some(name)) => parent
+            .canonicalize()
+            .map(|p| p.join(name))
+            .unwrap_or_else(|_| absolute.clone()),
+        _ => absolute.clone(),
+    };
+    let repo = repo.canonicalize().unwrap_or_else(|_| repo.to_path_buf());
+    resolved
+        .strip_prefix(&repo)
+        .map(Path::to_path_buf)
+        .map_err(|_| {
+            Error::plain(format!(
+                "{}: not inside the git repository at {}",
+                file.display(),
+                repo.display()
+            ))
+        })
+}
+
+/// The repository root of the working directory.
+fn git_root() -> Result<std::path::PathBuf> {
+    let out = git_output(None, &["rev-parse", "--show-toplevel"])?;
+    Ok(std::path::PathBuf::from(out.trim()))
+}
+
+/// Run one git command, returning stdout.
+fn git_output(dir: Option<&Path>, args: &[&str]) -> Result<String> {
+    let mut cmd = std::process::Command::new("git");
+    if let Some(dir) = dir {
+        cmd.current_dir(dir);
+    }
+    let out = cmd
+        .args(args)
+        .output()
+        .map_err(|e| Error::plain(format!("git {}: {e}", args.join(" "))))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        return Err(Error::plain(format!(
+            "git {}: {}",
+            args.join(" "),
+            stderr.trim()
+        )));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// One revision's tree, checked out detached into a scratch directory.
+///
+/// `git worktree add --detach` gives the whole project (manifest, imports,
+/// sibling modules) at that revision, which is what checking the file there
+/// needs. The worktree is removed on drop.
+struct RevisionTree {
+    path: std::path::PathBuf,
+}
+
+impl RevisionTree {
+    fn materialize(repo: &Path, rev: &str) -> Result<RevisionTree> {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "cinch-meta-diff-{}-{n}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&path);
+        git_output(
+            Some(repo),
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                "--force",
+                &path.to_string_lossy(),
+                rev,
+            ],
+        )?;
+        Ok(RevisionTree { path })
+    }
+
+    fn remove(&mut self, repo: &Path) {
+        let _ = git_output(
+            Some(repo),
+            &[
+                "worktree",
+                "remove",
+                "--force",
+                &self.path.to_string_lossy(),
+            ],
+        );
+        if self.path.exists() {
+            let _ = std::fs::remove_dir_all(&self.path);
+            let _ = git_output(Some(repo), &["worktree", "prune"]);
+        }
+    }
+}
+
+impl Drop for RevisionTree {
+    fn drop(&mut self) {
+        // `remove` normally runs first and takes the repository with it; a
+        // path that survives an error still must not leak a checkout.
+        if self.path.exists() {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+}
+
+/// The semantic table diff of two fixed points.
+///
+/// A row's identity is its non-positional content: inserting a line above a
+/// declaration shifts every span in the file, and that is not a semantic
+/// change. Rows are therefore keyed by their columns with `Span` columns
+/// elided, and printed in full, so a moved declaration disappears from the
+/// diff while a new route still shows where it lives.
+fn diff_inspections(old: &MetaInspection, new: &MetaInspection) -> String {
+    let mut names: Vec<&String> = old
+        .tables
+        .keys()
+        .chain(new.tables.keys())
+        .filter(|n| !DIFF_TIMING_TABLES.contains(&n.as_str()))
+        .collect();
+    names.sort();
+    names.dedup();
+    let mut added: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    for name in names {
+        let old_rows = row_texts(old, name);
+        let new_rows = row_texts(new, name);
+        for (identity, rendered) in &new_rows {
+            if !old_rows.contains_key(identity) {
+                added.push(format!("+ {name}: {rendered}"));
+            }
+        }
+        for (identity, rendered) in &old_rows {
+            if !new_rows.contains_key(identity) {
+                removed.push(format!("- {name}: {rendered}"));
+            }
+        }
+    }
+    if added.is_empty() && removed.is_empty() {
+        return "no table differences".to_string();
+    }
+    // Rows are already sorted by table; a table's additions and removals
+    // interleave only when a cell changed, and the two blocks read better
+    // than a line-by-line interleave.
+    let mut lines = added;
+    lines.extend(removed);
+    lines.join("\n")
+}
+
+/// One table's rows as an identity map: the identity is the row without its
+/// span columns, the value is the whole row rendered.
+fn row_texts(
+    inspection: &MetaInspection,
+    table: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let Some(rows) = inspection.tables.get(table) else {
+        return Default::default();
+    };
+    let positional: Vec<bool> = inspection
+        .registry
+        .lookup(table)
+        .map(|schema| {
+            schema
+                .columns
+                .iter()
+                .map(|c| matches!(c.col_type, crate::meta_tables::MetaColType::Span))
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut out = std::collections::BTreeMap::new();
+    for row in rows {
+        let render = |keep_span: bool| {
+            row.iter()
+                .enumerate()
+                .filter(|(i, _)| keep_span || !positional.get(*i).copied().unwrap_or(false))
+                .map(|(_, v)| render_value(v))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        // Two rows with the same non-positional content are the same fact;
+        // the first rendering is as good as any.
+        out.entry(render(false)).or_insert_with(|| render(true));
+    }
+    out
+}
