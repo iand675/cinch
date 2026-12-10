@@ -6684,11 +6684,12 @@ struct PendingOpticCombinator {
     span: ast::Span,
 }
 
-/// One `#[invariant(M)]` / `#[deadlock-free(M)]` / `#[liveness(M, ...)]` /
-/// `#[refines(A)]` + `#[measure(g)]` attachment awaiting verification against
-/// the machine it names. A predicate or view function's body is the predicate
-/// itself (the surface retired the redundant `from = ...` spelling), so the
-/// record carries the function's name and the attribute's own arguments.
+/// One `#[invariant(M)]` / `#[deadlock-free(M)]` / `#[stable(M)]` /
+/// `#[liveness(M, ...)]` / `#[recurrence(...)]` / `#[refines(A)]` +
+/// `#[measure(g)]` attachment awaiting verification. A predicate or view
+/// function's body is the predicate itself (the surface retired the redundant
+/// `from = ...` spelling), so the record carries the function's name and the
+/// attribute's own arguments.
 struct PendingTemporalAttr {
     module: String,
     /// The annotated function (the predicate, or the refinement view).
@@ -6717,6 +6718,19 @@ enum TemporalAttrKind {
         fair_each: Vec<ast::Name>,
         strong_fair_each: Vec<ast::Name>,
     },
+    /// `#[recurrence(M, assume = A, fair = [...])]`: `[]<> P`, `P` recurs
+    /// infinitely often on every fair run. The same shape as `#[liveness]`
+    /// with an always-true antecedent, but a distinct temporal kind with its
+    /// own refusal (a `P` no reachable state satisfies is vacuous), and, on a
+    /// recursive definition rather than a machine, the structural-recursion
+    /// cycle check of the retired `contract recurrence ... recur (P)`.
+    Recurrence {
+        assume: Option<ast::Term>,
+        fair: Vec<ast::Name>,
+        strong_fair: Vec<ast::Name>,
+        fair_each: Vec<ast::Name>,
+        strong_fair_each: Vec<ast::Name>,
+    },
     /// `#[refines(A)]`, with the measure from `#[measure(g)]` when present.
     Refines { measure: Option<ast::Term> },
 }
@@ -6729,6 +6743,7 @@ impl TemporalAttrKind {
             TemporalAttrKind::DeadlockFree => "deadlock-free",
             TemporalAttrKind::Stable => "stable",
             TemporalAttrKind::Liveness { .. } => "liveness",
+            TemporalAttrKind::Recurrence { .. } => "recurrence",
             TemporalAttrKind::Refines { .. } => "refines",
         }
     }
@@ -6743,9 +6758,35 @@ impl TemporalAttrKind {
                 | (TemporalAttrKind::DeadlockFree, TemporalAttrKind::DeadlockFree)
                 | (TemporalAttrKind::Stable, TemporalAttrKind::Stable)
                 | (TemporalAttrKind::Liveness { .. }, TemporalAttrKind::Liveness { .. })
+                | (TemporalAttrKind::Recurrence { .. }, TemporalAttrKind::Recurrence { .. })
                 | (TemporalAttrKind::Refines { .. }, TemporalAttrKind::Refines { .. })
         )
     }
+}
+
+/// One `#[recurrence(f)]` claim on a recursive *definition* `f`: the
+/// definition-recursion form of the retired `contract recurrence ... for f`
+/// (core specification section 10). The predicate is the annotated function's
+/// own body, read over `f`'s parameters (positionally); `f`'s cycles must
+/// re-establish it. Prepared where `f`'s parameter scope exists and checked in
+/// `finish_fn`, against the resolved per-step write log.
+struct DefinitionRecurrenceClaim {
+    /// The annotated predicate function.
+    predicate: String,
+    span: ast::Span,
+    /// The contracted definition (`Module.name`), for diagnostics and rows.
+    display: String,
+    /// The definition's parameter names, positionally (the spelling the write
+    /// log and the subject resolution speak).
+    param_names: Vec<String>,
+    /// The predicate's parameters bound at the definition's domains, in
+    /// position order.
+    params: Vec<(String, Ty)>,
+    /// The definition's equations (the cycle walk).
+    eqs: Vec<ast::Equation>,
+    /// The predicate's single equation (its patterns and body).
+    pred: ast::Equation,
+    def_span: ast::Span,
 }
 
 struct Checker {
@@ -7434,6 +7475,12 @@ struct Checker {
     /// The verified temporal contract rows for the artifact manifest
     /// (core specification section 10).
     temporal_rows: Vec<TemporalRow>,
+    /// The `#[recurrence]` claims on the definition whose body is being
+    /// elaborated: prepared where its parameter scope exists (the predicate's
+    /// own names bound at the definition's domains) and checked in
+    /// [`Checker::finish_fn`], where the per-step write log's regions have
+    /// resolved.
+    cur_definition_recurrences: Vec<DefinitionRecurrenceClaim>,
     /// Explored state-machine summaries retained for CLI (`cinch model`),
     /// REPL (`:machines`/`:explore`/`:trace`), and LSP hover.
     machine_reports: Vec<MachineReport>,
@@ -8234,6 +8281,7 @@ impl Checker {
             safety_facts: HashMap::new(),
             contract_facts: HashMap::new(),
             temporal_rows: Vec::new(),
+            cur_definition_recurrences: Vec::new(),
             machine_reports: Vec::new(),
             machine_trace_result: None,
             cur_runtime_decides: Vec::new(),
@@ -22520,6 +22568,7 @@ include!("check_mutation.rs");
 include!("check_mutation_laws.rs");
 include!("check_law_equality.rs");
 include!("check_temporal_mc.rs");
+include!("check_temporal_def.rs");
 include!("check_default_wire.rs");
 include!("check_interface.rs");
 include!("check_total.rs");

@@ -1487,6 +1487,7 @@ fn is_builtin_attr(name: &str) -> bool {
             | "deadlock-free"
             | "stable"
             | "liveness"
+            | "recurrence"
             | "refines"
             | "measure"
             | "inline"

@@ -388,3 +388,296 @@ fn measure_without_refines_is_an_error() {
         &["has no `#[refines(A)]`"],
     );
 }
+
+// --------------------------------------------------------- `#[recurrence]`
+
+/// The structurally recursive loop whose state recurs every cycle (the
+/// retired `contract recurrence ... recur (P)` shape, in attribute form).
+const WALK_MUT: &str = "\
+module Main
+  walk: forall region. Mut region Nat -> List Nat -> Nat
+  walk m xs = case xs of
+    Nil -> copyOut m
+    Cons x rest ->
+      let u = refSet m 3 in
+      walk m rest
+";
+
+#[test]
+fn recurrence_on_a_definition_holds_over_structural_recursion() {
+    // The bound is the decreasing argument's size, and every cycle writes
+    // the value the predicate admits, so the state recurs.
+    expect_ok(
+        "recurrence definition passes",
+        &format!(
+            "{WALK_MUT}
+  #[recurrence(walk)]
+  marker: forall region. Mut region Nat -> List Nat -> Bool
+  marker m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+"
+        ),
+    );
+}
+
+#[test]
+fn recurrence_on_a_definition_fails_when_a_cycle_does_not_re_establish() {
+    // The recursive cycle never writes the state, so nothing re-establishes
+    // `copyOut m < 5` between one call and the next.
+    expect_err(
+        "recurrence definition unwitnessed",
+        &format!(
+            "{WALK_MUT}
+  #[recurrence(walk)]
+  marker: forall region. Mut region Nat -> List Nat -> Bool
+  marker m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+"
+        )
+        .replace("      let u = refSet m 3 in\n      walk m rest", "      walk m rest"),
+        &["temporal recurrence", "not witnessed at the recursive call", "no step of the cycle re-establishes"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_definition_fails_when_the_written_value_violates_it() {
+    // The same shape with the write mutated to `refSet m 9`: the step exists
+    // but leaves the predicate false, so the cycle does not re-establish it.
+    expect_err(
+        "recurrence definition mutated guard",
+        &format!(
+            "{WALK_MUT}
+  #[recurrence(walk)]
+  marker: forall region. Mut region Nat -> List Nat -> Bool
+  marker m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+"
+        )
+        .replace("refSet m 3", "refSet m 9"),
+        &["temporal recurrence", "not witnessed at the recursive call"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_definition_without_a_structural_bound_is_refused() {
+    // The bound of a recurrence claim comes from structural recursion. A
+    // recursion whose descent is unbounded (here `n + 1`) has no bound, and
+    // an obligation the checker cannot establish is refused, never trusted.
+    expect_err(
+        "recurrence definition unbounded",
+        r#"
+module Main
+  grow: forall region. Mut region Nat -> Nat -> Nat
+  grow m n =
+    let u = refSet m 3 in
+    grow m (n + 1)
+
+  #[recurrence(grow)]
+  marker: forall region. Mut region Nat -> Nat -> Bool
+  marker m n = copyOut m < 5
+
+  main: Int
+  main = 0
+"#,
+        &["not proved terminating", "no strictly decreasing parameter"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_definition_needs_a_cycle() {
+    // A recurrence claim is over the cycles of a recursion: a non-recursive
+    // definition has none.
+    expect_err(
+        "recurrence definition non-recursive",
+        r#"
+module Main
+  once: forall region. Mut region Nat -> Nat
+  once m = let u = refSet m 3 in copyOut m
+
+  #[recurrence(once)]
+  marker: forall region. Mut region Nat -> Bool
+  marker m = copyOut m < 5
+
+  main: Int
+  main = 0
+"#,
+        &["temporal recurrence", "has no cycle", "does not recurse"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_definition_needs_mutable_state() {
+    // The claim is over a `Mut` location its cycles re-establish: a predicate
+    // that reads no mutable state claims nothing about the recursion.
+    expect_err(
+        "recurrence definition stateless",
+        r#"
+module Main
+  count: Nat -> Nat
+  count n = if n == 0 then 0 else count (n - 1)
+
+  #[recurrence(count)]
+  marker: Nat -> Bool
+  marker n = n < 5
+
+  main: Int
+  main = 0
+"#,
+        &["temporal recurrence", "reads no mutable state"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_machine_holds_when_the_state_recurs_on_every_fair_run() {
+    // The retired `[]<> Q` machine claim: with `complete` and `submit` fair,
+    // no fair cycle stays in `pending` forever.
+    expect_ok(
+        "recurrence machine passes",
+        r#"
+module Main
+  data Job = { pending: Bool, ticks: Nat }
+
+  tick: Job -> Option Job
+  tick s =
+    if s.ticks < 2
+    then Some (Job { ..s, ticks = s.ticks + 1 })
+    else Some (Job { ..s, ticks = 0 })
+
+  complete: Job -> Option Job
+  complete s =
+    if s.pending
+    then Some (Job { ..s, pending = False })
+    else None
+
+  submit: Job -> Option Job
+  submit s =
+    if not s.pending
+    then Some (Job { ..s, pending = True })
+    else None
+
+  machine JobService
+    state = Job
+    init = Job { pending = True, ticks = 0 }
+    actions = [tick, complete, submit]
+    fair = [complete, submit]
+
+  #[recurrence(JobService)]
+  idle-recurs: Job -> Bool
+  idle-recurs s = not s.pending
+
+  main: Int
+  main = 0
+"#,
+    );
+}
+
+#[test]
+fn recurrence_on_a_machine_fails_with_a_fair_cycle_counterexample() {
+    // `atS1` holds once, but the machine then parks at `S2` forever: a fair
+    // cycle that never re-establishes it.
+    expect_err(
+        "recurrence machine fails",
+        r#"
+module Main
+  data Step | S0 | S1 | S2
+  data Counter = { val: Step }
+
+  step: Counter -> Option Counter
+  step s = case s.val of
+    S0 -> Some (Counter { val = S1 })
+    S1 -> Some (Counter { val = S2 })
+    S2 -> Some (Counter { val = S2 })
+
+  machine CounterM
+    state = Counter
+    init = Counter { val = S0 }
+    max_states = 16
+    actions = [step]
+
+  #[recurrence(CounterM)]
+  atS1: Counter -> Bool
+  atS1 s = case s.val of
+    S1 -> True
+    _ -> False
+
+  main: Int
+  main = 0
+"#,
+        &["temporal recurrence violation", "atS1", "fair cycle"],
+    );
+}
+
+#[test]
+fn recurrence_on_a_machine_refuses_a_vacuous_claim() {
+    // No reachable state satisfies the predicate, so `[]<> P` proves nothing
+    // and must be refused rather than passed.
+    expect_err(
+        "recurrence machine vacuous",
+        r#"
+module Main
+  data Step | S0 | S1
+  data Counter = { val: Step }
+
+  step: Counter -> Option Counter
+  step s = case s.val of
+    S0 -> Some (Counter { val = S1 })
+    S1 -> Some (Counter { val = S1 })
+
+  machine CounterM
+    state = Counter
+    init = Counter { val = S0 }
+    max_states = 16
+    actions = [step]
+
+  #[recurrence(CounterM)]
+  unreachable: Counter -> Bool
+  unreachable _ = False
+
+  main: Int
+  main = 0
+"#,
+        &["vacuous temporal contract", "0 reachable states"],
+    );
+}
+
+#[test]
+fn recurrence_rejects_a_leads_to_clause() {
+    expect_err(
+        "recurrence with to",
+        &format!(
+            "{WALK_MUT}
+  #[recurrence(CounterM, to = (\\s -> True))]
+  oops: forall region. Mut region Nat -> List Nat -> Bool
+  oops m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+"
+        ),
+        &["takes no `to` clause"],
+    );
+}
+
+#[test]
+fn recurrence_naming_nothing_is_an_error() {
+    expect_err(
+        "recurrence unknown target",
+        &format!(
+            "{WALK_MUT}
+  #[recurrence(nothinghere)]
+  marker: forall region. Mut region Nat -> List Nat -> Bool
+  marker m xs = copyOut m < 5
+
+  main: Int
+  main = 0
+"
+        ),
+        &["E-RECURRENCE-NOT-FOUND", "nothinghere"],
+    );
+}
