@@ -676,9 +676,11 @@ module.exports = grammar({
         $.constructor,
         repeat($._parameter),
         optional(seq($.colon, $._family_kind)),
-        choice(
-          seq($.equals, $._type),
-          $.type_family_equation_block,
+        optional(
+          choice(
+            seq($.equals, $._type),
+            $.type_family_equation_block,
+          ),
         ),
         repeat($.deriving_clause),
       ),
