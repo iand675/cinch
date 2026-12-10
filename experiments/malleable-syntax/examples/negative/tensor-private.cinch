@@ -1,0 +1,5 @@
+import tensor (Matrix)
+bad: Matrix 1 1
+bad = tensor/MkMatrix 1 1 [[7]]
+main: Int
+main = 0

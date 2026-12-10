@@ -1,0 +1,5 @@
+import checkout
+bad: Thunk {} CheckoutBuyerP1
+bad = delay (\() -> checkout/MkCheckoutBuyerP1 0)
+main: Int
+main = 0

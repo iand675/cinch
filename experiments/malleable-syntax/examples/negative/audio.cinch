@@ -1,0 +1,6 @@
+import audio
+import syntax "../../syntax/audio.syntax.json" as audio
+main: Int
+main =
+  let output = audio!{ input {audio/mono 5} |> duplicate |> gain 2 } in
+  if audio/observe output == 20 then 0 else 1

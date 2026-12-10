@@ -1,0 +1,24 @@
+import tensor
+data Diff (r: Nat) (c: Nat) (xr: Nat) (xc: Nat) = {
+  primal: Matrix r c,
+  pullback: Matrix r c -> Matrix xr xc,
+
+}
+variable: forall (r: Nat) (c: Nat). Matrix r c -> Diff r c r c
+variable point = Diff { primal = point, pullback = \seed -> seed }
+constant: forall (r: Nat) (c: Nat) (xr: Nat) (xc: Nat). Matrix xr xc -> Matrix r c -> Diff r c xr xc
+constant point value = Diff { primal = value, pullback = \seed -> tensor/fill-like point 0 }
+add: forall (r: Nat) (c: Nat) (xr: Nat) (xc: Nat). Diff r c xr xc -> Diff r c xr xc -> Diff r c xr xc
+add left right = Diff { primal = tensor/add left.primal right.primal, pullback = \seed -> tensor/add (left.pullback seed) (right.pullback seed) }
+multiply: forall (r: Nat) (c: Nat) (xr: Nat) (xc: Nat). Diff r c xr xc -> Diff r c xr xc -> Diff r c xr xc
+multiply left right = Diff { primal = tensor/multiply left.primal right.primal, pullback = \seed -> tensor/add (left.pullback (tensor/multiply seed right.primal)) (right.pullback (tensor/multiply seed left.primal)) }
+matmul: forall (r: Nat) (k: Nat) (c: Nat) (xr: Nat) (xc: Nat). Diff r k xr xc -> Diff k c xr xc -> Diff r c xr xc
+matmul left right = Diff { primal = tensor/matmul left.primal right.primal, pullback = \seed -> tensor/add (left.pullback (tensor/matmul seed (tensor/transpose right.primal))) (right.pullback (tensor/matmul (tensor/transpose left.primal) seed)) }
+transpose: forall (r: Nat) (c: Nat) (xr: Nat) (xc: Nat). Diff r c xr xc -> Diff c r xr xc
+transpose value = Diff { primal = tensor/transpose value.primal, pullback = \seed -> value.pullback (tensor/transpose seed) }
+sum: forall (r: Nat) (c: Nat) (xr: Nat) (xc: Nat). Diff r c xr xc -> Diff 1 1 xr xc
+sum value = Diff { primal = tensor/scalar (tensor/sum value.primal), pullback = \seed -> value.pullback (tensor/fill-like value.primal (tensor/scalar-value seed)) }
+loss: forall (r: Nat) (c: Nat). Diff 1 1 r c -> Int
+loss value = tensor/scalar-value value.primal
+gradient: forall (r: Nat) (c: Nat). Diff 1 1 r c -> Matrix r c
+gradient value = value.pullback (tensor/scalar 1)

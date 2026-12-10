@@ -1,0 +1,7 @@
+import tensor (Matrix, matrix22, scalar)
+import tensor-ad
+import syntax "../../syntax/tensor-ad.syntax.json" as tensor-ad
+bad: Diff 1 1 2 2
+bad = tensor-ad!{ at {tensor/matrix22 1 2 3 4} of sum (x @ {tensor/scalar 3}) }
+main: Int
+main = 0
