@@ -25,6 +25,7 @@ modules = [
   { path = "data/bytes.cinch" },
   { path = "data/map.cinch" },
   { path = "prim/wide.cinch" },
+  { path = "meta/compiler.cinch" },
   { path = "data/string.cinch" },
   { path = "data/json.cinch" },
   { path = "data/producer.cinch" },

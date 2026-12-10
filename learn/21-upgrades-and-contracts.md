@@ -61,6 +61,7 @@ When a schema evolution is purely additive (every existing field keeps its name 
 
 <!-- cinch:reject contains="incompatible field change" -->
 ```cinch
+import algebra/semigroup
 import meta/compiler (diag)
 
 meta table AdditiveView = { old_ty: Symbol, new_ty: Symbol }
@@ -118,11 +119,16 @@ import meta/compiler (wrap)
 step: I64 -> I64 -> I64
 step packed inc = wrapping-add-i64 packed inc
 
+-- An `Observe` wrapper takes the static meta, then the target's arguments.
+record-span: Sym -> I64 -> I64 -> I64
+record-span site packed inc = wrapping-add-i64 packed inc
+
 meta rule trace-wrappable = do
   fn <- package/meta/functions
   guard (has-attr fn.symbol "wrappable")
+  observer <- package/meta/functions { name = "record-span" }
   insert compiler/WrapFn (
-    wrap/observe fn.symbol 'telemetry/record-span
+    wrap/observe fn.symbol observer.symbol
       |> wrap/priority 10
   )
 ```

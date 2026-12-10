@@ -86,17 +86,19 @@ Cinch runs propagation rules like `seed-pii` and `propagate-pii` until nothing c
 <a id="quote-typed-code-and-splice-it"></a>
 # Generate typed declarations with quote-decls
 
-When you want a rule to generate a constant or function, write a typed code template with `quote-value` (or `quote-decls` for multiple declarations) and insert it into `compiler/ValueDecl` using `decl/here`. Inside a template, `[| ... |]` quotes a typed expression, and `$(...)` splices a quoted expression into place:
+When you want a rule to generate a constant or function, write a typed code template with `quote-value` (or `quote-decls` for multiple declarations) and insert it into `compiler/ValueDecl` using `decl/here`. A template is a declaration block; a `$(...)` slot splices a name into it, so one template can emit a family of declarations:
 
 <!-- cinch:run exit=0 -->
 ```cinch
 import meta/compiler (decl)
 
+meta gen-answer: Sym -> ValueDeclAst
+meta gen-answer name = quote-value
+  $(name): Int
+  $(name) = 42
+
 meta rule emit-answer = do
-  let offset = [| 21 |]
-  insert compiler/ValueDecl (decl/here (quote-value
-    answer: Int
-    answer = $(offset) + 21))
+  insert compiler/ValueDecl (decl/here (gen-answer 'answer))
 
 main: Int
 main = if answer == 42 then 0 else 1
@@ -108,11 +110,13 @@ Every emitted declaration is checked by the ordinary Cinch type, effect, and own
 ```cinch
 import meta/compiler (decl)
 
+meta gen-broken: Sym -> ValueDeclAst
+meta gen-broken name = quote-value
+  $(name): Int
+  $(name) = "not an int"
+
 meta rule emit-broken = do
-  let bad-val = [| "not an int" |]
-  insert compiler/ValueDecl (decl/here (quote-value
-    broken: Int
-    broken = $(bad-val)))
+  insert compiler/ValueDecl (decl/here (gen-broken 'broken))
 
 main: Int
 main = 0
@@ -129,17 +133,19 @@ import meta/compiler (decl)
 x: Int
 x = 41
 
+meta gen-hygienic: Sym -> ValueDeclAst
+meta gen-hygienic name = quote-value
+  $(name): Int
+  $(name) = let x = 1 in x + 41
+
 meta rule emit-hygienic = do
-  let arg = [| x |]
-  insert compiler/ValueDecl (decl/here (quote-value
-    result: Int
-    result = let x = 1 in x + $(arg)))
+  insert compiler/ValueDecl (decl/here (gen-hygienic 'result))
 
 main: Int
 main = if result == 42 then 0 else 1
 ```
 
-Here `result` evaluates to `42`: the template's local `let x = 1` stays isolated from the spliced `arg` (`x = 41`).
+Here `result` evaluates to `42`: the template's own `let x = 1` shadows the module's `x` only inside the generated declaration, and the module's `x` (`41`) is never captured by the template.
 
 Rules must also avoid self-contradictions. If a rule checks that a row is absent with `none?` and then inserts that same row, neither "present" nor "absent" is consistent. Cinch orders rules into dependency layers (called **stratification**) and rejects any cycle through `none?` or recursive declaration generation with `E-META-STRATIFY` or `E-META-GEN-CYCLE`:
 

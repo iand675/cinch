@@ -1,0 +1,82 @@
+-- Meta.Compiler: ergonomic row builders for the `compiler/*` writable sinks.
+--
+-- `design/relational-metaprogramming-proposal.md` section 2.4: instead of
+-- spelling a seven-field `compiler/Diagnostic` record at every `insert`, a
+-- rule writes `diag/warning "code" span "message"` and threads the rest
+-- through `diag/note`, `diag/path`, `diag/for-symbol`, and `diag/fix`.
+-- `decl/here` and `decl/in` build the `compiler/*Decl` rows.
+--
+-- Why nested modules rather than slashed declarations: a declaration name
+-- cannot contain `/` (the lexer reads a tight slash as qualification, not as
+-- part of a name), so `meta diag/error: ...` does not parse. A nested
+-- `module diag { ... }` gives the qualifier a surface, and
+-- `import meta/compiler (diag)` brings that qualifier into scope. Each
+-- nested module also needs a same-named value at the outer level, because a
+-- member selection names a member of the exporting module's surface.
+--
+-- The builders below are the names and arities a rule uses. Their bodies are
+-- placeholders: the seed's meta DSL answers `diag/*` and `decl/*` natively
+-- before ordinary resolution (`eval_meta_dsl_builtin` in
+-- `seed/src/meta_driver.rs`), so a rule never runs these. Each native
+-- binding is listed in the lane report so the typed-rule lane can replace it
+-- with a real Cinch body once rule bodies are ordinary typed Cinch.
+--
+-- `test/*`, `artifact/*`, and `wrap/*` are deliberately absent: the seed has
+-- no native implementation of them, so exporting declarations here would be
+-- stubs that fail at use. They land with the typed-rule lane.
+
+module diag {
+  export error, warning, warn, hint, info, note, path, fix, for-symbol;
+
+  error: String -> Int -> String -> Unit;
+  error code line message = ();
+
+  warning: String -> Int -> String -> Unit;
+  warning code line message = ();
+
+  warn: String -> Int -> String -> Unit;
+  warn code line message = ();
+
+  hint: String -> Int -> String -> Unit;
+  hint code line message = ();
+
+  info: String -> Int -> String -> Unit;
+  info code line message = ();
+
+  note: Unit -> Int -> String -> Unit;
+  note diagnostic line message = ();
+
+  path: Unit -> List (Int, String) -> Unit;
+  path diagnostic steps = ();
+
+  fix: Unit -> Int -> String -> Unit;
+  fix diagnostic line replacement = ();
+
+  for-symbol: Unit -> String -> Unit;
+  for-symbol diagnostic symbol = ()
+}
+
+module decl {
+  export here;
+
+  here: Unit -> Unit;
+  here declaration = ()
+}
+
+-- `has-attr symbol name` is the existential attribute question, ordinary
+-- Cinch over `meta/attrs`' key columns: a caller binds it with `any?`
+-- (present) or `none?` (absent).
+has-attr: Sym -> String -> Query a
+has-attr symbol name = package/meta/attrs { target = symbol, name = name }
+
+-- The qualifiers themselves, so `import meta/compiler (diag)` selects a
+-- member and the qualified spellings `diag/error` resolve.
+diag: Unit
+diag = ()
+
+decl: Unit
+decl = ()
+
+export diag, decl, has-attr
+export module diag
+export module decl
