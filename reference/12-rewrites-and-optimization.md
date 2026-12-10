@@ -2,8 +2,8 @@
 
 Abstractions such as wrapper types, algebraic laws, and stream pipelines stay clean in source code, yet naive compilation would pay intermediate allocations for every abstraction boundary. Cinch eliminates that overhead on Core IR after type, effect, and ownership checking and before LLVM code generation using two mechanisms:
 
-1. **Proof-guided rewrites (`#[rewrite]` and `compiler/RewriteRule`)** — kernel-checked equality lemmas and harvested `signature` laws that rewrite expressions safely.
-2. **Automatic driving, fusion, and specialization** — unfolding, constructor folding, dictionary specialization, `data/producer` stream fusion, and optimization hints (`compiler/OptHint`).
+1. **Proof-guided rewrites (`#[rewrite]` and `compiler/RewriteRule`)**: kernel-checked equality lemmas and harvested `signature` laws that rewrite expressions safely.
+2. **Automatic driving, fusion, and specialization**: unfolding, constructor folding, dictionary specialization, `data/producer` stream fusion, and optimization hints (`compiler/OptHint`).
 
 Optimization never alters a program's types, effect rows, or public interface contract. Every residual definition passes a full post-optimization recheck before installation; any candidate that fails rechecking is discarded in favor of the generic definition.
 
@@ -346,8 +346,8 @@ Compile-time `meta rule` passes can also insert programmatic advisories (such as
 
 Alongside stream fusion, code generation removes short-lived constructor boxes across return boundaries:
 
-- **Constructed Product Results (CPR):** functions whose tail leaves build the same 1–3 word single-constructor product return fields directly in registers when the caller immediately destructures the result.
-- **Constructed Sum Results (CSR):** functions returning an eligible two-variant sum with 0–2 uniform-word payloads (`Option`, `Result`, and user two-constructor types) return unboxed in a `{ i8, i64 }` or `{ i8, i64, i64 }` register aggregate with exact Perceus reference counting, keeping a standard boxed wrapper for escaping or higher-order uses (see [type layout](24-type-layout.md#constructed-sum-results-csr)).
+- **Constructed Product Results (CPR):** functions whose tail leaves build the same 1 to 3 word single-constructor product return fields directly in registers when the caller immediately destructures the result.
+- **Constructed Sum Results (CSR):** functions returning an eligible two-variant sum with 0 to 2 uniform-word payloads (`Option`, `Result`, and user two-constructor types) return unboxed in a `{ i8, i64 }` or `{ i8, i64, i64 }` register aggregate with exact Perceus reference counting, keeping a standard boxed wrapper for escaping or higher-order uses (see [type layout](24-type-layout.md#constructed-sum-results-csr)).
 
 ## Target-gated and capability-gated rewrites
 

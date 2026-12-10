@@ -127,7 +127,7 @@ Surface metadata tables such as `meta/modules` and `meta/calls` follow semantic 
 
 ## Writable `compiler/*` sinks
 
-Build compiler extensions by inserting rows into these built-in sinks—or use helpers from `meta/compiler` (such as `diag/warning` and `decl/in`) so you rarely construct full records by hand:
+Build compiler extensions by inserting rows into these built-in sinks, or use helpers from `meta/compiler` (such as `diag/warning` and `decl/in`) so you rarely construct full records by hand:
 
 | Sink | Row payload | Step consumed |
 | --- | --- | --- |
@@ -136,9 +136,9 @@ Build compiler extensions by inserting rows into these built-in sinks—or use h
 | `compiler/ValueDecl` | `{ module, decl: ValueDeclAst, origin: Span }` | Step 2b |
 | `compiler/HideSymbol` | `{ in_module, symbol, reason, span }` | Step 2b / LSP completion |
 | `compiler/DeriveRequest` | `{ target, signature, options, target_module, span }` | Step 1 -> 2b |
-| `compiler/Diagnostic` | `{ severity, code, span, message, notes, code_flow, suggest_edit, target }` | Step 1–4 / SARIF / `cinch fix` |
-| `compiler/AllowLint` | `{ target: LintTarget, code, reason, span }` | Step 1–4 |
-| `compiler/DenyLint` | `{ target: LintTarget, code, span }` | Step 1–4 |
+| `compiler/Diagnostic` | `{ severity, code, span, message, notes, code_flow, suggest_edit, target }` | Step 1 to 4 / SARIF / `cinch fix` |
+| `compiler/AllowLint` | `{ target: LintTarget, code, reason, span }` | Step 1 to 4 |
+| `compiler/DenyLint` | `{ target: LintTarget, code, span }` | Step 1 to 4 |
 | `compiler/OpenVariant` | `{ open_type, ctor_name, arg_types, owner_module, span }` | Step 2b / Step 4 |
 | `compiler/Test` | `{ name, fn_symbol, kind, tags, timeout_ms, span }` | `cinch test` |
 | `compiler/Artifact` | `{ rel_path, content: Bytes, format, span }` | Step 4 (`build/artifacts/...`) |
@@ -214,7 +214,7 @@ Hand-written deriving logic in compilers often guesses overly strict type constr
 
 1. When mutually recursive types reference each other (such as a tree and forest pair), deciding whether `Eq (Tree a)` needs `Eq a` requires iterating across both definitions together. `meta/derive` models that reachability question as a boolean lattice (`ParamNeeds`), propagating reachability until both types settle.
 2. Strategy arguments (`deriving (ToJson (json/snake-case))`) and newtype delegation (`deriving newtype` or `#[delegate(Sig)]`) pass straight into `compiler/DeriveRequest`.
-3. Every generated instance enforces the strict orphan rule—either the target type or the signature belongs to the current package, or the declaration is a `named instance`—and registers into `compiler/InstanceIndex` so overlapping instances fail coherence (`E-META-CONFLICT`).
+3. Every generated instance enforces the strict orphan rule (either the target type or the signature belongs to the current package, or the declaration is a `named instance`) and registers into `compiler/InstanceIndex` so overlapping instances fail coherence (`E-META-CONFLICT`).
 
 ## Extensible sums (`open data` and `extend`)
 
@@ -236,7 +236,7 @@ Consider an endpoint that checks permissions in only one branch, or passes `req.
 
 - **Parameterized `meta` modules:** Instantiate a generic taint analyzer over your own sources, sinks, and sanitizers (`use meta meta/taint (cfg) as sqli`).
 - **Summaries and field sensitivity:** `meta/dataflow` propagates source, sink, sanitizer, and call-summary relations using bounded field projections (`AccessPath`), keeping `req.headers` distinct from `req.method`.
-- **Dominator-checked guards (`BarrierGuard`):** A sanitizer clears taint only when `meta/core-dominates` verifies **dominance**—meaning the guard executes on *every* control-flow path before the sink is reached.
+- **Dominator-checked guards (`BarrierGuard`):** A sanitizer clears taint only when `meta/core-dominates` verifies **dominance**, meaning the guard executes on *every* control-flow path before the sink is reached.
 - **Witness paths:** `shortest-witness` reconstructs the exact call chain into `compiler/Diagnostic.code_flow`, rendering clickable step-by-step traces in your editor and SARIF 2.1.0 `codeFlows` in CI (`cinch check --format sarif`).
 
 For common architectural rules, `meta/std` provides ready-made predicates:

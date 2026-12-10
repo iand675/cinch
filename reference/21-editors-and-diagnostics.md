@@ -189,7 +189,7 @@ Declare an `instance Pretty Color` block (all `instance` blocks are implicit by 
 
 # Programmable diagnostics, SARIF, and auto-fix
 
-Teams often need project-specific rules—such as forbidding blocking calls in request handlers or tracing untrusted HTTP inputs to SQL queries—to fail the build with the same clarity as built-in type errors. In Cinch, relational `meta rule` and `meta lint` blocks emit custom warnings and errors by writing rows to `compiler/Diagnostic`, while `#[allow(...)]` and `#[deny(...)]` write to `compiler/AllowLint` and `compiler/DenyLint` to tune severity per item or module.
+Teams often need project-specific rules (such as forbidding blocking calls in request handlers, or tracing untrusted HTTP inputs to SQL queries) to fail the build with the same clarity as built-in type errors. In Cinch, relational `meta rule` and `meta lint` blocks emit custom warnings and errors by writing rows to `compiler/Diagnostic`, while `#[allow(...)]` and `#[deny(...)]` write to `compiler/AllowLint` and `compiler/DenyLint` to tune severity per item or module.
 
 | `compiler/Diagnostic` field | Purpose |
 | --- | --- |
@@ -212,7 +212,7 @@ Manual cleanups across dozens of lint sites waste developer time, while unverifi
 
 ## Explaining derived diagnostics (`cinch meta explain`)
 
-When a custom rule fires an unexpected error, you need to see which source declarations triggered the chain. Running `cinch meta explain <Table> <key>` prints the compiler's recorded `DerivationTrace`—the exact rule, evaluation stratum, iteration, and source spans that produced that diagnostic or row (including `compiler/WrapFn` wrapper selections).
+When a custom rule fires an unexpected error, you need to see which source declarations triggered the chain. Running `cinch meta explain <Table> <key>` prints the compiler's recorded `DerivationTrace`: the exact rule, evaluation stratum, iteration, and source spans that produced that diagnostic or row (including `compiler/WrapFn` wrapper selections).
 
 ## Metaprogramming and wrapper diagnostic codes
 

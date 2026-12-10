@@ -1,6 +1,6 @@
 # Safety assertions, must-use results, and LLVM contracts
 
-Performance and safety constraints—such as avoiding heap allocations or bounding recursion depth—rot quickly when left in comments. A **safety assertion** turns those rules into machine-checked contracts attached directly to a definition or module:
+Performance and safety constraints (such as avoiding heap allocations, or bounding recursion depth) rot quickly when left in comments. A **safety assertion** turns those rules into machine-checked contracts attached directly to a definition or module:
 
 - If the check succeeds, the compiler records the verified claim as a **contract fact** in the module's `.cpk` v1 (`CINCHPK1`) binary interface (hashed into `iface_hash`), reports it in `build/<entry>.manifest.json`, and lowers it into LLVM IR attributes wherever LLVM can express it.
 - If the check fails, compilation stops with a diagnostic naming the attribute, the rule violated, and the offending site.
@@ -198,7 +198,7 @@ main = case 2 + 2 of
 
 In `build/main.manifest.json`, the profile reports one row per rule for every definition (for `classify`: `jpl recursion`, `jpl complexity<=10`, `jpl lines<=60`, `jpl assert-min=2`, `jpl alloc=none`, `jpl no-macros`, `jpl no-raw-ptr`, and `jpl deny-warnings`, each with its measured value).
 
-A definition that falls short of any rule fails compilation—for example, omitting runtime `decide` checks:
+A definition that falls short of any rule fails compilation. For example, omitting runtime `decide` checks:
 
 <!-- cinch:reject contains="the `jpl` profile mandates 2 runtime checks on exported functions" -->
 ```cinch

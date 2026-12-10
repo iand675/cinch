@@ -19,7 +19,7 @@ signature Score a
   score: a -> Nat
 ```
 
-The indented lines under `signature` belong to its body. `Score a` declares a dictionary of operations, not a data constructor—writing `Score 3` fails with `unknown name Score`.
+The indented lines under `signature` belong to its body. `Score a` declares a dictionary of operations, not a data constructor: writing `Score 3` fails with `unknown name Score`.
 
 In [algebra/monoid](../library/algebra/monoid.md), the library defines `signature Monoid a` with methods `mempty: Monoid a => a` and `mconcat: (Monoid a, Semigroup a) => List a -> a`.
 
@@ -87,7 +87,7 @@ main =
 
 # Resolve an instance from the library
 
-`Nat` has two natural monoids—addition (`0`) and multiplication (`1`)—so `algebra/monoid` provides `Sum` and `Product` newtypes rather than picking one on bare `Nat`. Each newtype carries its own implicit `Monoid` and `Semigroup` instances (`Monoid Sum`, `Monoid Product`, `Semigroup Sum`), so `Sum earned` resolves automatically once `algebra/monoid` is imported.
+`Nat` has two natural monoids, addition (`0`) and multiplication (`1`), so `algebra/monoid` provides `Sum` and `Product` newtypes rather than picking one on bare `Nat`. Each newtype carries its own implicit `Monoid` and `Semigroup` instances (`Monoid Sum`, `Monoid Product`, `Semigroup Sum`), so `Sum earned` resolves automatically once `algebra/monoid` is imported.
 
 [relation/eq](../library/relation/eq.md) works the same way for equality: `signature Eq a` defines `==` and `/=`, and types implement `instance Eq ...` alongside their declarations.
 
@@ -185,7 +185,7 @@ When a module should depend on an explicit choice rather than automatic instance
 
 # Laws are claims with a status
 
-A `signature` can record algebraic laws—for example, `Monoid` states left and right identity with `mempty`, and `Semigroup` states associativity of `<>`. [Laws and optimization](../reference/12-rewrites-and-optimization.md) explains how checked laws interact with compiler rewrites.
+A `signature` can record algebraic laws. For example, `Monoid` states left and right identity with `mempty`, and `Semigroup` states associativity of `<>`. [Laws and optimization](../reference/12-rewrites-and-optimization.md) explains how checked laws interact with compiler rewrites.
 
 # Exercises
 

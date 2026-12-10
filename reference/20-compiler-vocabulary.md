@@ -213,8 +213,8 @@ The compiler populates `meta/*` tables automatically across the four compilation
 | `compiler/ValueDecl` | 1, 2, 4 | Injects functions and bindings checked through the full type and proof pipeline. |
 | `compiler/HideSymbol` | 2, 3, 4 | Removes symbols from scope and LSP completion (`#![safe]`, `#![no-alloc]`). |
 | `compiler/DeriveRequest` | 1, 2 | Records `deriving (...)` requests answered by Step-2b rules. |
-| `compiler/Diagnostic` | 1–4 | Emits errors, warnings, notes, SARIF `code_flow` paths, and verified `suggest_edit` fixes. |
-| `compiler/AllowLint`, `compiler/DenyLint` | 1–4 | Suppresses warnings or upgrades them to hard errors (`#[allow]`, `#[deny]`). |
+| `compiler/Diagnostic` | 1 to 4 | Emits errors, warnings, notes, SARIF `code_flow` paths, and verified `suggest_edit` fixes. |
+| `compiler/AllowLint`, `compiler/DenyLint` | 1 to 4 | Suppresses warnings or upgrades them to hard errors (`#[allow]`, `#[deny]`). |
 | `compiler/OpenVariant` | 2, 4 | Adds constructors to `open data` types before `package` or `world` sealing. |
 | `compiler/Test` | 2, 3, 4 | Registers `#[test]`, property, and synthesized roundtrip tests for `cinch test`. |
 | `compiler/Artifact` | 2, 3, 4 | Writes deterministic files under `build/artifacts/`. |

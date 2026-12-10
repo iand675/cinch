@@ -60,10 +60,10 @@ Every numeric conversion is explicit. Implicit widening, narrowing, or signednes
 
 Conversion names follow a uniform scheme across machine integer pairs (documented in [data/machine](../library/data/machine.md)):
 
-- `<src>-to-<dst>` — total lossless conversion (for example `u8-to-i32`, `u32-to-nat`, and `i64-to-isize`).
-- `checked-<src>-to-<dst>` — returns `Option <dst>`, yielding `None` if out of range.
-- `saturating-<src>-to-<dst>` — clamps out-of-range inputs to the target's bounds.
-- `wrapping-<src>-to-<dst>` — truncates or reinterprets in two's complement.
+- `<src>-to-<dst>`: total lossless conversion (for example `u8-to-i32`, `u32-to-nat`, and `i64-to-isize`).
+- `checked-<src>-to-<dst>`: returns `Option <dst>`, yielding `None` if out of range.
+- `saturating-<src>-to-<dst>`: clamps out-of-range inputs to the target's bounds.
+- `wrapping-<src>-to-<dst>`: truncates or reinterprets in two's complement.
 
 Conversions between mathematical integers and machine integers carry proof obligations or refined equalities where applicable:
 
@@ -251,7 +251,7 @@ Zero-overhead float refinements (such as `Finite` and `InRange`), `InRange`-guar
 
 # Characters and UTF-8 text
 
-`Char` represents a Unicode scalar value (`0`–`0x10FFFF`, excluding UTF-16 surrogates `0xD800`–`0xDFFF`). Construction from integers checks bounds and returns `Option Char`:
+`Char` represents a Unicode scalar value (`0` to `0x10FFFF`, excluding UTF-16 surrogates `0xD800` to `0xDFFF`). Construction from integers checks bounds and returns `Option Char`:
 
 | Function | Signature |
 | --- | --- |

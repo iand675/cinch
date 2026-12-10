@@ -128,10 +128,10 @@ An attribute name consists of ASCII alphanumerics, `_`, `'`, `.`, and `-`, and m
 
 Four argument forms are lexed:
 
-1. **Bare:** `#[name]` or `#![name]` — no arguments.
-2. **Parenthesized:** `#[name(...)]` — balanced text inside parentheses; quoted strings are scanned opaquely so `)` inside a string does not close the attribute.
-3. **Compact `=`:** `#[name=literal]` — attached `=` tail up to `]` (no spaces around `=`). Reaches the same validators as parenthesized arguments, except where parentheses are explicitly required (such as `#[repr(...)]`).
-4. **Space-separated string:** `#[name "arg"]` or `#![name "arg"]` — shorthand for a single string argument.
+1. **Bare:** `#[name]` or `#![name]`, with no arguments.
+2. **Parenthesized:** `#[name(...)]`, balanced text inside parentheses; quoted strings are scanned opaquely so `)` inside a string does not close the attribute.
+3. **Compact `=`:** `#[name=literal]`, an attached `=` tail up to `]` (no spaces around `=`). Reaches the same validators as parenthesized arguments, except where parentheses are explicitly required (such as `#[repr(...)]`).
+4. **Space-separated string:** `#[name "arg"]` or `#![name "arg"]`, shorthand for a single string argument.
 
 ## Attachment positions
 
@@ -206,7 +206,7 @@ main = 0
 <a id="macro-owned-attributes"></a>
 ## User-defined attributes (`meta attr`)
 
-Libraries and frameworks often need custom, compiler-checked annotations—such as HTTP route paths or serialization field renames—without modifying the compiler itself. `meta attr` declares a typed attribute, specifies which declaration targets accept it, and makes every attached attribute queryable inside `meta/attrs`:
+Libraries and frameworks often need custom, compiler-checked annotations (such as HTTP route paths or serialization field renames) without modifying the compiler itself. `meta attr` declares a typed attribute, specifies which declaration targets accept it, and makes every attached attribute queryable inside `meta/attrs`:
 
 ```cinch
 meta attr route (method: String, path: String) on Function
@@ -557,7 +557,7 @@ Several additional compiler-owned attributes govern termination, target selectio
 
 # Module policy: `profile` and module `deny-warnings`
 
-Module-wide policy attributes appear as inner attributes (`#![...]`) at the top of a file or at the start of a nested `module` block—most commonly `#![profile("jpl")]`, `#![deny-warnings]`, and `#![allow(...)]` (see the module policy tables above). Any unsupported inner module attribute fails checking.
+Module-wide policy attributes appear as inner attributes (`#![...]`) at the top of a file or at the start of a nested `module` block, most commonly `#![profile("jpl")]`, `#![deny-warnings]`, and `#![allow(...)]` (see the module policy tables above). Any unsupported inner module attribute fails checking.
 
 - `#![profile("jpl")]` accepts only `"jpl"` and may appear at most once per module. See [Chapter 22](22-safety-assertions-and-llvm.md#the-jpl-profile) for the exact rule baseline and stricter-only override rules.
 - `#![deny-warnings]` takes no arguments, may appear at most once per module, and promotes all warnings in the module to errors.

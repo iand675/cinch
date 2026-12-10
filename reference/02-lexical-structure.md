@@ -313,7 +313,7 @@ main: Int
 main = if 1 <+> 2 <+> 3 == 123 then 0 else 1
 ```
 
-Precedences outside `0`–`9`, reserved tokens such as `!`, and unparenthesized chains of non-associative (`infix`) operators are rejected:
+Precedences outside `0` to `9`, reserved tokens such as `!`, and unparenthesized chains of non-associative (`infix`) operators are rejected:
 
 <!-- cinch:reject contains="precedence 10 is out of range" -->
 ```cinch

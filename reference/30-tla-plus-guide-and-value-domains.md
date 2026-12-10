@@ -1,6 +1,6 @@
 # Guide for TLA+ users and checkable value domains
 
-Standalone model checkers catch subtle concurrency bugs, but specifications in a separate language drift out of sync with production code. Cinch avoids that drift by checking `machine` declarations—along with `#[invariant]`, `#[liveness]`, and `#[refines]` properties—directly over the same `data` types and pure transition functions your program runs.
+Standalone model checkers catch subtle concurrency bugs, but specifications in a separate language drift out of sync with production code. Cinch avoids that drift by checking `machine` declarations, along with `#[invariant]`, `#[liveness]`, and `#[refines]` properties, directly over the same `data` types and pure transition functions your program runs.
 
 This chapter has two parts:
 
@@ -138,11 +138,11 @@ Every value reachable inside `StateType` must be **inspectable and structurally 
 | Records and tuples | **Yes** (recursively) | `data State = { ... }`, `(Nat, Bool)` |
 | Algebraic `data` types | **Yes** (recursively) | Nullary enums, payload constructors, `Option a`, `Result e a`, `List a`, trees |
 | Refined value types | **Yes** | `InRange 0 10 Nat`, `Fin 4`, `NonZero Int`, `{ n: Nat \| n < 8 }` |
-| Functions and closures (`a -> b`) | **No** — rejected | Storing a callback `Int -> Int` in `State` fails with `not inspectable/hashable data` |
-| Lazy thunks and `codata` streams | **No** — rejected | `[e] a`, `Later k a`, and `codata` values cannot be hashed as finite state |
-| Mutable references and borrows | **No** — rejected | `Mut r a`, `Ref r a` |
-| Concurrency and scope handles | **No** — rejected | `MVar a`, `TVar a`, `Task s x a`, `Scope r s` |
-| Foreign opaque pointers | **No** — rejected | `RawPtr t` |
+| Functions and closures (`a -> b`) | **No**, rejected | Storing a callback `Int -> Int` in `State` fails with `not inspectable/hashable data` |
+| Lazy thunks and `codata` streams | **No**, rejected | `[e] a`, `Later k a`, and `codata` values cannot be hashed as finite state |
+| Mutable references and borrows | **No**, rejected | `Mut r a`, `Ref r a` |
+| Concurrency and scope handles | **No**, rejected | `MVar a`, `TVar a`, `Task s x a`, `Scope r s` |
+| Foreign opaque pointers | **No**, rejected | `RawPtr t` |
 
 Storing a function or closure inside a `machine` state fails immediately at check time:
 
@@ -179,14 +179,14 @@ Every action listed in `actions` takes `StateType` as its **last** parameter and
 | Tuple `(A, B)` or `(A, B, ...)` of enumerable types (product `<= 256`) | **Yes** | All combinations `(a, b, ...)` in lexicographic order |
 | User record or payload ADT implementing `data/finite/Finite` (`<= 256`) | **Yes** | Evaluates `enumerate (): List P` at check time |
 | Multiple prefix params `P1 -> P2 -> ... -> State -> ...` | **Yes** (product `<= 1024`) | Cartesian product of each parameter's domain |
-| Bare `Nat`, `Int`, `U64`, `I64`, `Char` | **No** — rejected | Unbounded or too large; refine with `InRange lo hi Nat` or `Fin n` |
-| `String`, `Bytes`, `Sym` | **No** — rejected | Infinite domain; replace with a finite enum or a custom `Finite` wrapper |
-| `List a`, `Map k v` | **No** — rejected | Unbounded length; replace with a fixed tuple, `Finite` wrapper, or simulate with `effect/test/property` |
-| Payload-carrying or recursive `data` without `Finite` | **No** — rejected | Implement `data/finite/Finite` or pass components as separate parameters |
-| `Fin n` with non-constant `n`, or range size `> 256` | **No** — rejected | Keep per-parameter domains small and static |
-| Functions (`a -> b`) | **No** — rejected | Higher-order action parameters are not enumerated |
+| Bare `Nat`, `Int`, `U64`, `I64`, `Char` | **No**, rejected | Unbounded or too large; refine with `InRange lo hi Nat` or `Fin n` |
+| `String`, `Bytes`, `Sym` | **No**, rejected | Infinite domain; replace with a finite enum or a custom `Finite` wrapper |
+| `List a`, `Map k v` | **No**, rejected | Unbounded length; replace with a fixed tuple, `Finite` wrapper, or simulate with `effect/test/property` |
+| Payload-carrying or recursive `data` without `Finite` | **No**, rejected | Implement `data/finite/Finite` or pass components as separate parameters |
+| `Fin n` with non-constant `n`, or range size `> 256` | **No**, rejected | Keep per-parameter domains small and static |
+| Functions (`a -> b`) | **No**, rejected | Higher-order action parameters are not enumerated |
 
-Here is a valid action combining multiple prefix parameters—an enum `Node`, an `Option Node`, and a tuple `(Bool, InRange 1 2 Nat)`—checked cleanly:
+Here is a valid action combining multiple prefix parameters (an enum `Node`, an `Option Node`, and a tuple `(Bool, InRange 1 2 Nat)`), checked cleanly:
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -340,4 +340,4 @@ Finite-state exploration stops cleanly when a model grows too large or violates 
 
 ---
 
-For hands-on patterns that keep state spaces small while verifying multi-component systems—product records, assume-guarantee properties, refinement towers, horizontal multi-view refinement, and CLI/REPL/editor debugging—continue to [Learn Chapter 24: Composing state machines and debugging models](../learn/24-composing-state-machines.md).
+For hands-on patterns that keep state spaces small while verifying multi-component systems (product records, assume-guarantee properties, refinement towers, horizontal multi-view refinement, and CLI/REPL/editor debugging), continue to [Learn Chapter 24: Composing state machines and debugging models](../learn/24-composing-state-machines.md).

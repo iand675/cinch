@@ -135,7 +135,7 @@ main: Int
 main = if double 20 == 42 then 0 else 1
 ```
 
-The type checker verifies types, not business logic—a program that passes `check` can still take the `else` branch and exit 1.
+The type checker verifies types, not business logic: a program that passes `check` can still take the `else` branch and exit 1.
 
 # Exercises
 

@@ -23,7 +23,7 @@ All six stages preserve source-level semantics, type identity, instance resoluti
 
 # Representation classes
 
-To decide which values need reference-count traffic and pointer maps at runtime, the compiler assigns each slot—function parameter, local binder, constructor field, and return value—a representation class (`seed/src/repr.rs` and `compiler/cinch/runtime-ir.cinch`):
+To decide which values need reference-count traffic and pointer maps at runtime, the compiler assigns each slot (function parameter, local binder, constructor field, and return value) a representation class (`seed/src/repr.rs` and `compiler/cinch/runtime-ir.cinch`):
 
 | Class | ABI token | Width | Counted | LLVM type | Used for |
 | --- | --- | --- | --- | --- | --- |
@@ -32,8 +32,8 @@ To decide which values need reference-count traffic and pointer maps at runtime,
 | `TObj` | `T` | 1 word | If bit 0 is `0` | `i64` | Arbitrary-precision `Nat`/`Int` (immediate when odd, boxed bignum when even), pointer-tagged `Obj` niche sums, active polymorphic niche sums |
 | `Wide` | `W` | 2 words | Never | `i128` | `I128`, `U128` (boxed at polymorphic word-only edges via `WideBox`) |
 | `Val` | `V<sz>a<al>` | `sz` bytes | Never | `i64`, `{ i64, i64 }`, or indirect `ptr` / `sret` | `#[repr(value)]` POD structs and `FixedArray n a` |
-| `Param(i)` | — | Specialized | Per call vector | Resolved on demand | Generic type parameters, specialized into `unit@RO`, `unit@OO`, and so on |
-| `PolyNiche(mask)` | — | Specialized | Per call vector | `TObj` if all masked params are `Obj`, else `Obj` | Polymorphic sums eligible for pointer-tagged niche specialization |
+| `Param(i)` | none | Specialized | Per call vector | Resolved on demand | Generic type parameters, specialized into `unit@RO`, `unit@OO`, and so on |
+| `PolyNiche(mask)` | none | Specialized | Per call vector | `TObj` if all masked params are `Obj`, else `Obj` | Polymorphic sums eligible for pointer-tagged niche specialization |
 
 ## Direct-boundary narrowing
 
@@ -394,8 +394,8 @@ main =
 
 Returning `Result`, `Option`, or a small record from a helper would normally allocate a temporary heap block just for the caller to unpack immediately. Even when a type's canonical representation is a boxed `Obj` block, five cooperating passes eliminate short-lived allocations across function boundaries:
 
-1. **Constructed Product Results (CPR):** When every return path of a function constructs the same 1–3 field product (or tail-calls a function that does), its internal body returns the fields directly in registers as `{ i64, ... }`, avoiding heap allocation when callers immediately destructure the result.
-2. **Constructed Sum Results (CSR):** When every return path constructs one of two distinct uniform constructors (tags `0..=255`, each with `0..=2` non-wide fields—including `Option` and `Result`), its body returns `{ i8, i64 }` or `{ i8, i64, i64 }` in registers. Chained functions matching and forwarding arms of the same sum stay unboxed even across `#[noinline]` boundaries.
+1. **Constructed Product Results (CPR):** When every return path of a function constructs the same 1 to 3 field product (or tail-calls a function that does), its internal body returns the fields directly in registers as `{ i64, ... }`, avoiding heap allocation when callers immediately destructure the result.
+2. **Constructed Sum Results (CSR):** When every return path constructs one of two distinct uniform constructors (tags `0..=255`, each with `0..=2` non-wide fields, including `Option` and `Result`), its body returns `{ i8, i64 }` or `{ i8, i64, i64 }` in registers. Chained functions matching and forwarding arms of the same sum stay unboxed even across `#[noinline]` boundaries.
 3. **Multi-parameter product worker-wrapper (`#ww` / `#cprww`):** When a function pattern-matches small product parameters (`<= 4` fields each, up to `8` total flattened parameters), the compiler generates an unboxed worker taking the fields directly in registers and rewrites direct constructor-argument call sites to call it.
 4. **Stack-frame allocation (`RC_FRAME`):** Non-escaping heap blocks whose lifetime is bounded by the current call frame move to stack `alloca` slots (`seed/src/stack.rs`) with `rc = RC_FRAME`, eliminating heap allocator traffic while staying compatible with runtime release paths.
 5. **Perceus in-place reuse and static uniqueness:** When a `case` arm consumes a dying block and allocates a same-size constructor, Perceus overwrites the dying cell in place. When static uniqueness proves `rc == 1`, the compiler elides the runtime uniqueness branch altogether.

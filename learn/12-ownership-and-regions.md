@@ -87,7 +87,7 @@ main = 0
 cinch: 2:15: multiplicity %1: n must be used exactly once on every path, but is used 2 time(s) (in main.cinch)
 ```
 
-Dropping a `%1` value reports `but is never used`. `%aff` allows zero or one use, and `%0` forbids any runtime use. Never work around a protocol error by changing `%1` to `%many`—keep the type honest.
+Dropping a `%1` value reports `but is never used`. `%aff` allows zero or one use, and `%0` forbids any runtime use. Never work around a protocol error by changing `%1` to `%many`; keep the type honest.
 
 # Copy is controlled by the compiler
 
@@ -134,7 +134,7 @@ main =
   in if observed == 42 then 0 else 1
 ```
 
-Two live `Mut` borrows of the same region—or a `Ref` and `Mut` of the same region in one signature—are rejected because a shared read and an exclusive write cannot coexist.
+Two live `Mut` borrows of the same region, or a `Ref` and `Mut` of the same region in one signature, are rejected because a shared read and an exclusive write cannot coexist.
 
 # A borrow must not outlive its region
 

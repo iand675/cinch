@@ -279,11 +279,11 @@ Compiled executables read runtime tuning variables (such as `CINCH_HEAP_LIMIT`, 
 
 `cinch hotpatch` (alias `cinch upgrade`) inspects, verifies, bundles, watches, and rolls back modules registered with `#[hotpatch]`, `Upgrade` instances, and `meta rule` migrations (see [Chapter 17](17-upgrades-and-temporal-contracts.md)):
 
-- `cinch hotpatch inspect <file.cinch> [--json]` — report `#[hotpatch]` slots, state schemas, migration/rollback evidence, foreign C exports, and ABI layouts.
-- `cinch hotpatch verify <old.cinch> <new.cinch> [--json]` — verify slot compatibility, required linear migrations, rollback authorization, and dependent staleness.
-- `cinch hotpatch bundle <file.cinch> --out-dir <dir> [--from <old.cinch>] [--from-repr <N>] [--state-repr <N>] [--migrate-symbol <sym>] [--rollback-symbol <sym>] [--strategy drain|coexist|checkpoint]` — compile a content-addressed `.so`/`.dylib` and atomically publish `<dir>/<Module>.hotpatch.json`.
-- `cinch hotpatch watch <file.cinch> --out-dir <dir> [--interval-ms <N>]` — watch `<file.cinch>` on save and atomically swap the live manifest without breaking the active epoch on compile error.
-- `cinch hotpatch rollback <manifest.hotpatch.json> [--json]` — atomically restore the previous authorized revision from `<Module>.hotpatch.history.json`.
+- `cinch hotpatch inspect <file.cinch> [--json]`: report `#[hotpatch]` slots, state schemas, migration/rollback evidence, foreign C exports, and ABI layouts.
+- `cinch hotpatch verify <old.cinch> <new.cinch> [--json]`: verify slot compatibility, required linear migrations, rollback authorization, and dependent staleness.
+- `cinch hotpatch bundle <file.cinch> --out-dir <dir> [--from <old.cinch>] [--from-repr <N>] [--state-repr <N>] [--migrate-symbol <sym>] [--rollback-symbol <sym>] [--strategy drain|coexist|checkpoint]`: compile a content-addressed `.so`/`.dylib` and atomically publish `<dir>/<Module>.hotpatch.json`.
+- `cinch hotpatch watch <file.cinch> --out-dir <dir> [--interval-ms <N>]`: watch `<file.cinch>` on save and atomically swap the live manifest without breaking the active epoch on compile error.
+- `cinch hotpatch rollback <manifest.hotpatch.json> [--json]`: atomically restore the previous authorized revision from `<Module>.hotpatch.history.json`.
 
 # Current boundaries
 

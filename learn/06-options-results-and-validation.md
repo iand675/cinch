@@ -91,7 +91,7 @@ total-of price count = case validate-count count of
 
 # Propagate a failure instead of guessing
 
-Chaining several `Result`-returning steps with nested `case` expressions quickly drifts rightward. Inside a `do` block, `<-?` unwraps an `Ok` or `Some` value and short-circuits immediately on `Err` or `None`—compiling straight to flat `case` branches with zero closures and no extra constraints in your function signature. For blocks where every step shares the same container, local `do (Result)` or `do (Option)` selects that sequencing locally without changing the signature (see [chapter 11](11-handlers-and-sequencing.md)).
+Chaining several `Result`-returning steps with nested `case` expressions quickly drifts rightward. Inside a `do` block, `<-?` unwraps an `Ok` or `Some` value and short-circuits immediately on `Err` or `None`, compiling straight to flat `case` branches with zero closures and no extra constraints in your function signature. For blocks where every step shares the same container, local `do (Result)` or `do (Option)` selects that sequencing locally without changing the signature (see [chapter 11](11-handlers-and-sequencing.md)).
 
 Short-circuiting reports the *first* failure and stops, which fits dependent pipelines where step two needs step one's output. When validating independent form fields and collecting *all* errors, evaluate each check separately and combine the results yourself.
 

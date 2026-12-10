@@ -12,7 +12,7 @@ You need a terminal, a text editor, a Rust toolchain with Cargo, and a `clang` l
 
 Work through the first ten chapters in order. Save each complete example as `main.cinch` in a fresh directory unless the chapter specifies a multi-file project (the filename supplies the module name, so no `module` header is needed). Commands assume `cinch` is on `PATH`. Runnable examples state their expected output or exit status, deliberately rejected programs quote the compiler diagnostic, and unmarked fragments cannot run on their own.
 
-Chapters 1–21 and 23–25 each end with exercises and answers. Chapters 11–21 and 23–25 extend the foundations into effects, verification, and systems programming, while Chapter 22 builds a complete order calculator.
+Chapters 1 to 21 and 23 to 25 each end with exercises and answers. Chapters 11 to 21 and 23 to 25 extend the foundations into effects, verification, and systems programming, while Chapter 22 builds a complete order calculator.
 
 <span class="support-tag support-tag--planned">Coming soon</span> marks specified behavior that the compiler does not enforce yet, alongside the current boundary. The [support matrix](../reference/16-support-and-roadmap.md) summarizes these boundaries, and no runnable example depends on planned features.
 

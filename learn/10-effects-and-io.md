@@ -18,7 +18,7 @@ You need function types from [chapter 3](03-functions.md), `case` and `List` fro
 
 Effect rows sit directly in front of the return type: `Int -> [IO r] Unit` takes an `Int`, may perform `IO` in region `r`, and returns `Unit`. A function with no `[...]` prefix is pure. Rows may list multiple effects or end with a tail variable (`[IO r, ..e] a`) so higher-order functions can forward a callback's effects.
 
-Only program boundaries—such as `main: [IO r] Int`, `#[test]` functions, and foreign exports—introduce root `IO` authority. Helper functions simply declare `[IO r]` in their return type and receive that authority from their caller.
+Only program boundaries such as `main: [IO r] Int`, `#[test]` functions, and foreign exports introduce root `IO` authority. Helper functions simply declare `[IO r]` in their return type and receive that authority from their caller.
 
 # The two operations this chapter uses
 
@@ -63,7 +63,7 @@ A `do` block executes statements in source order and passes each result forward:
 | `let x = expression` | bind a pure expression without sequencing effects |
 | `expression` (final line) | value returned by the `do` block |
 
-Plain `do` adds no wrapper type—statements evaluate directly in order, and the block's effect row is the union of the effects performed inside it. ([Chapter 11](11-handlers-and-sequencing.md) shows how `<-?` and `do (Result)` short-circuit error containers.)
+Plain `do` adds no wrapper type: statements evaluate directly in order, and the block's effect row is the union of the effects performed inside it. ([Chapter 11](11-handlers-and-sequencing.md) shows how `<-?` and `do (Result)` short-circuit error containers.)
 
 # Exit statuses are the returned number
 
@@ -90,7 +90,7 @@ main = do
 cinch: 2:1: effect rows do not match: [] vs [IO r#845, ..?r894] (in main.cinch)
 ```
 
-Calling an `[IO r]` helper from a pure `main: Int` fails for the exact same reason—the caller's row lacks `IO r`:
+Calling an `[IO r]` helper from a pure `main: Int` fails for the exact same reason: the caller's row lacks `IO r`:
 
 <!-- cinch:reject contains="effect rows do not match" -->
 ```cinch
