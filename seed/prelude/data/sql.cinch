@@ -141,9 +141,9 @@ hex-nibble n =
   else 48
 
 -- | Fill a pre-allocated buffer with lowercase hexadecimal bytes for the input buffer.
-bytes-hex-into: Bytes -> Bytes -> I64 -> Unit
-bytes-hex-into dst src i =
-  if i < 0 || i >= bytes-len-i64 src then ()
+bytes-hex-into: Bytes -> Bytes -> I64 -> Nat -> Unit
+bytes-hex-into dst src i rem =
+  if rem == 0 || i < 0 || i >= bytes-len-i64 src then ()
   else
     let b = bytes-get-u8-at src i in
     let hi = div-u8 b 16 in
@@ -156,11 +156,10 @@ bytes-hex-into dst src i =
           if 0 <= p1 && p1 < dlen then
             let u1 = bytes-set-u8-at dst pos (hex-nibble hi) in
             let u2 = bytes-set-u8-at dst p1 (hex-nibble lo) in
-            bytes-hex-into dst src (wrapping-add-i64 i 1)
+            bytes-hex-into dst src (wrapping-add-i64 i 1) (rem - 1)
           else ()
         else ()
       None -> ()
-
 -- | Render a byte buffer as a lowercase `0x...` hexadecimal string.
 bytes-to-hex: Bytes -> String
 bytes-to-hex b =
@@ -168,7 +167,7 @@ bytes-to-hex b =
   let out = case checked-mul-i64 n 2 of
         Some cap -> if 0 <= cap then bytes-new (nat-from-i64 cap) else bytes-new 0
         None -> bytes-new (nat-from-i64 9223372036854775807) in
-  let u = bytes-hex-into out b 0 in
+  let u = bytes-hex-into out b 0 (bytes-len b) in
   let hex = (case string-from-bytes out of
     Some s -> s
     None -> "") in
@@ -518,26 +517,21 @@ row-get-by-name row name = case row-column-index row name of
   Some idx -> row-get row idx
   None -> Err (SqlErrScan (string-concat "unknown column: " name))
 
--- | Structural equality for string lists.
-string-list-eq: List String -> List String -> Bool
-string-list-eq xs ys = case (xs, ys) of
-  (Nil, Nil) -> True
-  (Cons a ra, Cons b rb) -> if a == b then string-list-eq ra rb else False
-  _ -> False
-
--- | Structural equality for `SqlValue` lists.
-value-list-eq: List SqlValue -> List SqlValue -> Bool
-value-list-eq xs ys = case (xs, ys) of
-  (Nil, Nil) -> True
-  (Cons a ra, Cons b rb) -> if sql-value-eq a b then value-list-eq ra rb else False
-  _ -> False
+-- | Total structural equality on `List a` via `Eq a`.
+list-eq: forall a. Eq a => List a -> List a -> Bool
+list-eq xs ys = case xs of
+  Nil -> case ys of
+    Nil -> True
+    Cons _ _ -> False
+  Cons a ra -> case ys of
+    Nil -> False
+    Cons b rb -> a == b && list-eq ra rb
 
 -- | Structural equality instance for `SqlRow`.
-instance Eq_SqlRow: Eq SqlRow
+instance Eq SqlRow
   (==) a b = case (a, b) of
-    (MkSqlRow c1 v1, MkSqlRow c2 v2) -> string-list-eq c1 c2 && value-list-eq v1 v2
+    (MkSqlRow c1 v1, MkSqlRow c2 v2) -> list-eq c1 c2 && list-eq v1 v2
   (/=) a b = not (a == b)
-
 -- | Decode a non-null `SqlInt` into an `I64`.
 value-as-i64: SqlValue -> Result SqlError I64
 value-as-i64 v = case v of

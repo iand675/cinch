@@ -1,0 +1,975 @@
+-- | High-performance, zero-copy binary SQL backend protocol (`BackendOps`),
+-- composable `SqlCodec d a` and `RowDecoder d a` (`Functor`, `Applicative`,
+-- `Monad`) over `ByteView` wire cells, bounded per-connection LRU
+-- prepared-statement caching with `schema-epoch` invalidation, formally
+-- verified STM connection pooling (wired directly to `data/sql/kernel`'s
+-- `decide-checkin` and `step-tx`), out-of-band query cancellation, savepoints,
+-- multi-resultset streaming, and causal primary/replica tokens.
+
+import algebra/semigroup ((<>))
+import category/applicative (Applicative, pure, (<*>))
+import category/foldable (foldl)
+import category/functor (Functor, (<$>))
+import category/monad (Monad, (>>=))
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err, is-ok)
+import data/sql
+import data/sql/dialect
+import data/sql/kernel as kernel
+import data/string
+import effect/stm
+import function/combinators (($), (|>))
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export WireFormat, BinaryFormat, TextFormat
+export ByteView, bytes-view, byte-view-slice, byte-view-u8, byte-view-to-bytes
+export WireCell, null-cell, data-cell
+export WireRow, row-cell
+export ParamCell, ParamNull, ParamBytes
+export DecodeError, UnexpectedNull, ColumnOutOfBounds, TypeCodeMismatch, MalformedPayload, RefinementFailed
+export SqlCodec, codec-type-ident, codec-wire-format, codec-encode, codec-decode
+export RowDecoder, run-decoder, decode-col, decode-nullable-col, decode-col-with
+export CacheEntry, StmtCache, new-cache, lookup-stmt, insert-stmt, drain-cache
+export BackendError, NoRows, TxAborted, TxDone, PoolClosed, Cancelled, BadConn, DecodeFailed, ProtocolError, ServerError
+export BackendOps
+export PooledSlot, PoolStats, Pool
+export open-pool, pool-stats, bump-schema-epoch, set-max-open, set-max-idle, close-pool
+export with-conn, with-tx
+export TxHandle, tx-conn, with-savepoint
+export MultiResultCursor, next-row, next-result-set, close-cursor
+export CausalToken
+
+-- =========================================================================
+-- 1. Zero-Copy Wire Cells, Rows & Composable `RowDecoder`
+-- =========================================================================
+
+-- | Wire format tag of an encoded parameter or result column (`BinaryFormat` vs `TextFormat`).
+data WireFormat
+  -- | Native database binary wire format (PG format code `1`, MySQL `Binary::ResultsetRow`).
+  | BinaryFormat
+  -- | UTF-8 text wire representation (PG format code `0`, MySQL `Text::ResultsetRow`).
+  | TextFormat
+
+-- | Structural equality for `WireFormat`.
+instance Eq WireFormat
+  (==) a b = case (a, b) of
+    (BinaryFormat, BinaryFormat) -> True
+    (TextFormat, TextFormat) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Zero-copy window `(buf, offset, len)` over an inbound wire packet buffer.
+data ByteView = {
+  buf: Bytes,
+  offset: I64,
+  len: I64,
+}
+
+-- | Borrow an entire `Bytes` buffer as a zero-copy `ByteView`.
+bytes-view: Bytes -> ByteView
+bytes-view b = ByteView { buf = b, offset = 0, len = bytes-len-i64 b }
+
+-- | Borrow `[off .. off + n)` inside `b` as a zero-copy `ByteView` clamped to bounds.
+byte-view-slice: Bytes -> I64 -> I64 -> ByteView
+byte-view-slice b off n =
+  let
+    total = bytes-len-i64 b
+    start = if off < 0 then 0 else if off > total then total else off
+    avail = wrapping-sub-i64 total start
+    clamped = if n < 0 then 0 else if n > avail then avail else n
+  in ByteView { buf = b, offset = start, len = clamped }
+
+-- | Read byte `idx` (`0 <= idx < v.len`) from a `ByteView`.
+byte-view-u8: ByteView -> I64 -> Option U8
+byte-view-u8 v idx =
+  if idx < 0 || idx >= v.len then None
+  else
+    let
+      b = v.buf
+      pos = wrapping-add-i64 v.offset idx
+    in if 0 <= pos && pos < bytes-len-i64 b then Some (bytes-get-u8-at b pos)
+    else None
+
+-- | Copy `rem` bytes from `v` into `dst` starting at `idx`.
+copy-view-loop: ByteView -> Bytes -> I64 -> Nat -> Unit
+copy-view-loop v dst idx rem =
+  if rem == 0 then ()
+  else
+    case byte-view-u8 v idx of
+      None -> ()
+      Some b ->
+        if 0 <= idx && idx < bytes-len-i64 dst then
+          let _ = bytes-set-u8-at dst idx b in
+          copy-view-loop v dst (wrapping-add-i64 idx 1) (rem - 1)
+        else ()
+
+-- | Materialize an owned `Bytes` copy of a `ByteView` window when escaping packet lifetime.
+byte-view-to-bytes: ByteView -> Bytes
+byte-view-to-bytes v =
+  let
+    len = v.len
+    n = if 0 <= len then nat-from-i64 len else 0
+    dst = bytes-new n
+    _ = copy-view-loop v dst 0 n
+  in dst
+
+-- | Zero-copy view of one column cell inside a database result frame (`DataRow` / `BinaryResultsetRow`).
+data WireCell = {
+  is-null: Bool,
+  view: ByteView,
+  type-code: U32,
+  typmod: I32,
+  format: WireFormat,
+}
+
+-- | Construct a `NULL` wire cell carrying column type code and `typmod` metadata.
+null-cell: U32 -> I32 -> WireFormat -> WireCell
+null-cell code tm fmt = WireCell {
+  is-null = True,
+  view = bytes-view (bytes-new 0),
+  type-code = code,
+  typmod = tm,
+  format = fmt,
+}
+
+-- | Construct a non-null wire cell borrowing `v` directly from the packet buffer.
+data-cell: ByteView -> U32 -> I32 -> WireFormat -> WireCell
+data-cell v code tm fmt = WireCell {
+  is-null = False,
+  view = v,
+  type-code = code,
+  typmod = tm,
+  format = fmt,
+}
+
+-- | Zero-copy wire row providing $O(1)$ indexed column lookup without `List SqlValue` boxing.
+data WireRow = {
+  width: U64,
+  cell-at: U64 -> Option WireCell,
+}
+
+-- | Fetch column `idx` (`0`-based) from `row` with bounds checking.
+row-cell: WireRow -> U64 -> Option WireCell
+row-cell row idx =
+  if idx < row.width then row.cell-at idx else None
+
+-- | Encoded outbound query parameter ready for framing (`NULL` or binary/text bytes + type ident).
+data ParamCell
+  -- | Typed `NULL` parameter (`TypeIdent`).
+  | ParamNull TypeIdent
+  -- | Non-null parameter (`TypeIdent`, `WireFormat`, encoded payload bytes).
+  | ParamBytes TypeIdent WireFormat Bytes
+
+-- | Structured binary/text cell decoding failure.
+data DecodeError
+  -- | Non-nullable decoder encountered SQL `NULL` at column `col`.
+  | UnexpectedNull U64
+  -- | Requested column `col` exceeded row `width`.
+  | ColumnOutOfBounds U64 U64
+  -- | Wire type code did not match expected codec (`col`, `expected`, `actual_code`).
+  | TypeCodeMismatch U64 String U32
+  -- | Wire payload bytes were truncated or invalid (`col`, `detail`).
+  | MalformedPayload U64 String
+  -- | Domain or refinement predicate rejected the decoded value (`col`, `reason`).
+  | RefinementFailed U64 String
+
+-- | Render an unsigned 64-bit integer as a decimal `String`.
+fmt-u64: U64 -> String
+fmt-u64 n = case string-from-bytes (format-u64-dec-bytes n) of
+  Some s -> s
+  None -> "0"
+
+-- | Human-readable `Show` instance for `DecodeError`.
+instance Show DecodeError
+  show err = case err of
+    UnexpectedNull col ->
+      "sql decode: unexpected NULL at column " <> fmt-u64 col
+    ColumnOutOfBounds col width ->
+      "sql decode: column " <> fmt-u64 col <> " out of bounds (width " <> fmt-u64 width <> ")"
+    TypeCodeMismatch col exp code ->
+      "sql decode: type mismatch at column " <> fmt-u64 col <> ": expected " <> exp <> ", got wire code " <> fmt-u64 (u32-to-u64 code)
+    MalformedPayload col msg ->
+      "sql decode: malformed payload at column " <> fmt-u64 col <> ": " <> msg
+    RefinementFailed col msg ->
+      "sql decode: domain refinement failed at column " <> fmt-u64 col <> ": " <> msg
+
+-- | Extensible binary/text codec for host type `a` on SQL dialect `d`.
+signature SqlCodec d a
+  -- | Static or dynamic extension/domain type identifier.
+  codec-type-ident: d -> a -> TypeIdent
+  -- | Preferred wire format (`BinaryFormat` for all native PG and MySQL binary types).
+  codec-wire-format: d -> a -> WireFormat
+  -- | Encode a non-null value of type `a` into a `%1`-linear `BytesBuilder`.
+  codec-encode: d -> a -> BytesBuilder %1 -> BytesBuilder
+  -- | Decode a non-null `WireCell` at column `col`.
+  codec-decode: d -> U64 -> WireCell -> Result DecodeError a
+
+-- | Composable zero-boxing row decoder extracting typed values `a` straight from a `WireRow`.
+data RowDecoder d a = {
+  decode: d -> WireRow -> Result DecodeError a,
+}
+
+-- | Execute a `RowDecoder d a` against one `WireRow`.
+run-decoder: forall d a. RowDecoder d a -> d -> WireRow -> Result DecodeError a
+run-decoder dec = dec.decode
+
+-- | `Functor` instance for `RowDecoder d`.
+instance Functor (RowDecoder d)
+  map f dec = RowDecoder { decode = \d row -> f <$> dec.decode d row }
+  (<$>) f dec = RowDecoder { decode = \d row -> f <$> dec.decode d row }
+
+-- | `Applicative` instance for `RowDecoder d` (`MkUser <$> decode-col 0 <*> decode-col 1`).
+instance Applicative (RowDecoder d)
+  pure x = RowDecoder { decode = \_ _ -> Ok x }
+  (<*>) df dx = RowDecoder {
+    decode = \d row ->
+      case df.decode d row of
+        Err e -> Err e
+        Ok f -> f <$> dx.decode d row
+  }
+  lift-a2 f dx dy = RowDecoder {
+    decode = \d row ->
+      case dx.decode d row of
+        Err e -> Err e
+        Ok x -> (f x) <$> dy.decode d row
+  }
+
+-- | `Monad` instance for `RowDecoder d` (enables tag-dependent sum/polymorphic row decoding).
+instance Monad (RowDecoder d)
+  (>>=) dx k = RowDecoder {
+    decode = \d row ->
+      case dx.decode d row of
+        Err e -> Err e
+        Ok x -> (k x).decode d row
+  }
+  join ddx = RowDecoder {
+    decode = \d row ->
+      case ddx.decode d row of
+        Err e -> Err e
+        Ok dx -> dx.decode d row
+  }
+
+-- | Decode required non-null column `idx` using an explicit cell decoder function.
+decode-col-with:
+  forall d a.
+  U64 ->
+  (d -> U64 -> WireCell -> Result DecodeError a) ->
+  RowDecoder d a
+decode-col-with idx cell-fn = RowDecoder {
+  decode = \d row ->
+    case row-cell row idx of
+      None -> Err (ColumnOutOfBounds idx row.width)
+      Some cell | cell.is-null -> Err (UnexpectedNull idx)
+      Some cell -> cell-fn d idx cell
+}
+
+-- | Decode required non-null column `idx` via `SqlCodec d a`.
+decode-col: forall a d. SqlCodec d a => U64 -> RowDecoder d a
+decode-col idx = decode-col-with idx codec-decode
+
+-- | Decode nullable column `idx` as `Option a` via `SqlCodec d a` (`NULL` -> `Ok None`).
+decode-nullable-col: forall a d. SqlCodec d a => U64 -> RowDecoder d (Option a)
+decode-nullable-col idx = RowDecoder {
+  decode = \d row ->
+    case row-cell row idx of
+      None -> Err (ColumnOutOfBounds idx row.width)
+      Some cell | cell.is-null -> Ok None
+      Some cell -> Some <$> codec-decode d idx cell
+}
+
+-- =========================================================================
+-- 2. Bounded Per-Connection LRU Prepared-Statement Cache (Epoch-Aware)
+-- =========================================================================
+
+-- | One entry in a connection's prepared-statement LRU cache (MRU at head).
+data CacheEntry k v = {
+  key: k,
+  stmt: v,
+}
+
+-- | Bounded per-connection LRU cache stamped with the schema epoch under which entries were prepared.
+data StmtCache k v = {
+  capacity: U64,
+  epoch: U64,
+  size: U64,
+  entries: List (CacheEntry k v),
+}
+
+-- | Construct an empty prepared-statement cache with bounded `cap` at `ep`.
+new-cache: forall k v. U64 -> U64 -> StmtCache k v
+new-cache cap ep = StmtCache { capacity = cap, epoch = ep, size = 0, entries = Nil }
+
+-- | Search and promote `target` to the front of `xs` if present.
+#[decreases(xs)]
+lru-extract:
+  forall k v.
+  Eq k =>
+  k ->
+  List (CacheEntry k v) ->
+  List (CacheEntry k v) ->
+  Option (v, List (CacheEntry k v))
+lru-extract target xs prefix-rev = case xs of
+  Nil -> None
+  Cons entry rest | entry.key == target -> Some (entry.stmt, entry : (reverse prefix-rev <> rest))
+  Cons entry rest -> lru-extract target rest (entry : prefix-rev)
+
+-- | Lookup `key` in `cache`, promoting it to MRU position on hit.
+lookup-stmt: forall k v. Eq k => k -> StmtCache k v -> (Option v, StmtCache k v)
+lookup-stmt key cache = case lru-extract key cache.entries Nil of
+  None -> (None, cache)
+  Some (val, promoted) -> (Some val, StmtCache { ..cache, entries = promoted })
+
+-- | Pop the least-recently-used tail entry when `cache` is at capacity.
+#[decreases(xs)]
+pop-lru: forall k v. List (CacheEntry k v) -> List (CacheEntry k v) -> (List (CacheEntry k v), Option v)
+pop-lru xs acc-rev = case xs of
+  Nil -> (reverse acc-rev, None)
+  Cons last-item Nil -> (reverse acc-rev, Some last-item.stmt)
+  Cons h rest -> pop-lru rest (h : acc-rev)
+
+-- | Insert `(key, val)` at MRU head, returning any evicted prepared statement so the caller can close it on the wire.
+insert-stmt: forall k v. Eq k => k -> v -> StmtCache k v -> (StmtCache k v, Option v)
+insert-stmt key val cache =
+  if cache.capacity == 0 then (cache, Some val)
+  else case lru-extract key cache.entries Nil of
+    Some (old-v, promoted) ->
+      let
+        fresh = CacheEntry { key = key, stmt = val }
+        replaced = case promoted of
+          Nil -> [fresh]
+          Cons _ rest -> fresh : rest
+      in (StmtCache { ..cache, entries = replaced }, Some old-v)
+    None | cache.size < cache.capacity ->
+      let fresh = CacheEntry { key = key, stmt = val } in
+      (StmtCache { ..cache, size = wrapping-add-u64 cache.size 1, entries = fresh : cache.entries }, None)
+    None ->
+      let
+        (kept, evicted) = pop-lru cache.entries Nil
+        fresh = CacheEntry { key = key, stmt = val }
+      in (StmtCache { ..cache, entries = fresh : kept }, evicted)
+
+-- | Drain all cached statements and reset `cache` to `new-epoch`.
+drain-cache: forall k v. U64 -> StmtCache k v -> (List v, StmtCache k v)
+drain-cache new-epoch cache =
+  let stmts = (.stmt) <$> cache.entries in
+  (stmts, new-cache cache.capacity new-epoch)
+
+-- =========================================================================
+-- 3. Dialect-Rich Backend Error & Explicit Backend Vtable (`BackendOps`)
+-- =========================================================================
+
+-- | Typed error parameterized by the dialect's rich server error payload `srv_err`
+-- (e.g. `PgServerError` carrying 5-char SQLSTATE + constraint + detail + hint, or `MySqlServerError`).
+data BackendError srv_err
+  -- | Expected at least one row, got 0 rows.
+  | NoRows
+  -- | Attempted statement in an aborted `'E'` transaction block without `ROLLBACK TO SAVEPOINT`.
+  | TxAborted
+  -- | Transaction or savepoint handle was already finished.
+  | TxDone
+  -- | Pool has been closed.
+  | PoolClosed
+  -- | Operation cancelled or deadline exceeded (out-of-band cancel issued).
+  | Cancelled
+  -- | Broken transport socket eligible for idempotent retry before bytes commit.
+  | BadConn String
+  -- | Binary/text row cell decoding failure.
+  | DecodeFailed DecodeError
+  -- | Wire framing, TLS, or SASL/SCRAM handshake violation.
+  | ProtocolError String
+  -- | Database server returned an `ErrorResponse` / `ERR_Packet`.
+  | ServerError srv_err
+
+-- | Explicit capability record implementing a database engine backend (`Postgres`, `MySql`, `SqlMemory`).
+data BackendOps d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok = {
+  dialect: d,
+  connect: cfg -> [IO r, STM] Result (BackendError srv_err) (conn, cancel_tok),
+  ping: conn -> [IO r, STM] Result (BackendError srv_err) Unit,
+  close-conn: conn -> [IO r, STM] Result (BackendError srv_err) Unit,
+  close-prepared: conn -> prepared -> [IO r, STM] Result (BackendError srv_err) Unit,
+  begin-tx: conn -> tx_opts -> [IO r, STM] Result (BackendError srv_err) Unit,
+  commit-tx: conn -> [IO r, STM] Result (BackendError srv_err) Unit,
+  rollback-tx: conn -> [IO r, STM] Result (BackendError srv_err) Unit,
+  savepoint: conn -> String -> [IO r, STM] Result (BackendError srv_err) Unit,
+  rollback-to: conn -> String -> [IO r, STM] Result (BackendError srv_err) Unit,
+  release-savepoint: conn -> String -> [IO r, STM] Result (BackendError srv_err) Unit,
+  reset-session: conn -> [IO r, STM] Result (BackendError srv_err) Unit,
+  cancel-query: cancel_tok -> [IO r, STM] Result (BackendError srv_err) Unit,
+  conn-is-broken: conn -> [IO r, STM] Bool,
+  conn-tx-phase: conn -> [IO r, STM] kernel/TxPhase,
+  conn-session-dirty: conn -> [IO r, STM] Bool,
+}
+
+-- =========================================================================
+-- 4. Verified STM Connection Pool Wired to `data/sql/kernel`
+-- =========================================================================
+
+-- | One pooled physical connection slot paired with its out-of-band cancel token and LRU statement cache.
+data PooledSlot conn stmt_key prepared cancel_tok = {
+  conn: conn,
+  cancel-token: cancel_tok,
+  stmt-cache: TVar (StmtCache stmt_key prepared),
+  slot-id: U64,
+}
+
+-- | Internal STM pool state tracking capacity, live counts, wait telemetry, and schema invalidation epoch.
+data PoolState = {
+  max-open: U64,
+  max-idle: U64,
+  stmt-cache-cap: U64,
+  open-count: U64,
+  in-use: U64,
+  idle-count: U64,
+  closed: Bool,
+  wait-count: I64,
+  idle-closed: I64,
+  schema-epoch: U64,
+  next-slot-id: U64,
+}
+
+-- | Verified STM connection pool for any `BackendOps` engine (`Postgres`, `MySql`, etc.).
+data Pool d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok = {
+  ops: BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok,
+  config: cfg,
+  state: TVar PoolState,
+  idle-slots: TVar (List (PooledSlot conn stmt_key prepared cancel_tok)),
+}
+
+-- | Saturating `U64 -> I64` helper for pool statistics counters.
+u64-to-i64-sat: U64 -> I64
+u64-to-i64-sat w = case checked-u64-to-i64 w of
+  Some i -> i
+  None -> max-bound-i64
+
+-- | Open a verified STM connection pool with `(max-open, max-idle, stmt-cache-cap)`.
+open-pool:
+  forall d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  cfg ->
+  U64 ->
+  U64 ->
+  U64 ->
+  [STM] Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok
+open-pool ops cfg max-open max-idle stmt-cap =
+  let
+    clamped-idle = if max-open > 0 && max-idle > max-open then max-open else max-idle
+    init-st = PoolState {
+      max-open = max-open,
+      max-idle = clamped-idle,
+      stmt-cache-cap = stmt-cap,
+      open-count = 0,
+      in-use = 0,
+      idle-count = 0,
+      closed = False,
+      wait-count = 0,
+      idle-closed = 0,
+      schema-epoch = 1,
+      next-slot-id = 1,
+    }
+  in Pool {
+    ops = ops,
+    config = cfg,
+    state = tvar-new-io init-st,
+    idle-slots = tvar-new-io Nil,
+  }
+
+-- | Consistent runtime metrics snapshot for a managed `Pool`.
+data PoolStats = {
+  max-open: U64,
+  open-count: U64,
+  in-use: U64,
+  idle-count: U64,
+  wait-count: I64,
+  idle-closed: I64,
+  schema-epoch: U64,
+}
+
+-- | Read a consistent `PoolStats` snapshot from `pool`.
+pool-stats:
+  forall d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  [STM] PoolStats
+pool-stats pool =
+  let st = tvar-read-io pool.state in
+  PoolStats {
+    max-open = st.max-open,
+    open-count = st.open-count,
+    in-use = st.in-use,
+    idle-count = st.idle-count,
+    wait-count = st.wait-count,
+    idle-closed = st.idle-closed,
+    schema-epoch = st.schema-epoch,
+  }
+-- | Advance the pool-wide `schema-epoch` (e.g. after concurrent DDL or PostgreSQL `0A000` invalidation),
+-- causing each checked-out connection to drain and re-prepare cached statements lazily on next use.
+#[diverges]
+bump-schema-epoch:
+  forall d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  [STM] U64
+bump-schema-epoch pool =
+  atomically $ stm-bind (tvar-read pool.state) (\st ->
+    let next-ep = wrapping-add-u64 st.schema-epoch 1 in
+    stm-then
+      (tvar-write pool.state (PoolState { ..st, schema-epoch = next-ep }))
+      (stm-pure next-ep))
+
+-- | Close a list of evicted prepared statements on `conn`, ignoring transport errors during teardown.
+#[diverges]
+close-prepared-list:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  conn ->
+  List prepared ->
+  [IO r, STM] Unit
+close-prepared-list ops conn ps = case ps of
+  Nil -> ()
+  Cons p rest ->
+    let _ = ignore (ops.close-prepared conn p) in
+    close-prepared-list ops conn rest
+
+-- | Close a physical pooled slot and all its cached prepared statements.
+#[diverges]
+destroy-slot:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  PooledSlot conn stmt_key prepared cancel_tok ->
+  [IO r, STM] Unit
+destroy-slot ops slot =
+  let
+    (stmts, empty-c) = drain-cache 0 (tvar-read-io slot.stmt-cache)
+    _ = atomically (tvar-write slot.stmt-cache empty-c)
+    _ = close-prepared-list ops slot.conn stmts
+    _ = ignore (ops.close-conn slot.conn)
+  in ()
+
+-- | Close a list of pooled slots sequentially.
+#[diverges]
+destroy-slots:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  List (PooledSlot conn stmt_key prepared cancel_tok) ->
+  [IO r, STM] Unit
+destroy-slots ops slots = case slots of
+  Nil -> ()
+  Cons s rest ->
+    let _ = destroy-slot ops s in
+    destroy-slots ops rest
+
+-- | Count list items as `U64` via `Foldable.foldl`.
+count-u64: forall a. List a -> U64
+count-u64 = foldl (\acc _ -> wrapping-add-u64 acc 1) 0
+
+-- | Split a slot list into `(keep_prefix, evict_rest)` of length at most `k`.
+#[decreases(xs)]
+split-at-u64: forall a. U64 -> List a -> List a -> (List a, List a)
+split-at-u64 k xs kept =
+  if k == 0 then (reverse kept, xs)
+  else case xs of
+    Nil -> (reverse kept, Nil)
+    Cons x rest -> split-at-u64 (wrapping-sub-u64 k 1) rest (x : kept)
+
+-- | Update `max-open` limit on `pool`, evicting surplus idle connections immediately.
+#[diverges]
+set-max-open:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  U64 ->
+  [IO r, STM] Unit
+set-max-open pool n =
+  let evicted = atomically $ stm-bind (tvar-read pool.state) (\st ->
+    let new-mi = if n > 0 && st.max-idle > n then n else st.max-idle in
+    stm-bind (tvar-read pool.idle-slots) (\slots ->
+      let
+        (keep, drop-slots) = split-at-u64 new-mi slots Nil
+        dropped = count-u64 drop-slots
+        next-st = PoolState {
+          ..st,
+          max-open = n,
+          max-idle = new-mi,
+          open-count = saturating-sub-u64 st.open-count dropped,
+          idle-count = saturating-sub-u64 st.idle-count dropped,
+          idle-closed = wrapping-add-i64 st.idle-closed (u64-to-i64-sat dropped),
+        }
+      in stm-then
+        (tvar-write pool.idle-slots keep)
+        (stm-then (tvar-write pool.state next-st) (stm-pure drop-slots)))) in
+  destroy-slots pool.ops evicted
+
+-- | Update `max-idle` limit on `pool`, evicting surplus idle connections immediately.
+#[diverges]
+set-max-idle:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  U64 ->
+  [IO r, STM] Unit
+set-max-idle pool n =
+  let evicted = atomically $ stm-bind (tvar-read pool.state) (\st ->
+    let new-mi = if st.max-open > 0 && n > st.max-open then st.max-open else n in
+    stm-bind (tvar-read pool.idle-slots) (\slots ->
+      let
+        (keep, drop-slots) = split-at-u64 new-mi slots Nil
+        dropped = count-u64 drop-slots
+        next-st = PoolState {
+          ..st,
+          max-idle = new-mi,
+          open-count = saturating-sub-u64 st.open-count dropped,
+          idle-count = saturating-sub-u64 st.idle-count dropped,
+          idle-closed = wrapping-add-i64 st.idle-closed (u64-to-i64-sat dropped),
+        }
+      in stm-then
+        (tvar-write pool.idle-slots keep)
+        (stm-then (tvar-write pool.state next-st) (stm-pure drop-slots)))) in
+  destroy-slots pool.ops evicted
+
+-- | Mark `pool` closed and destroy all currently idle connections.
+#[diverges]
+close-pool:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  [IO r, STM] Unit
+close-pool pool =
+  let drained = atomically $ stm-bind (tvar-read pool.state) (\st ->
+    stm-bind (tvar-read pool.idle-slots) (\slots ->
+      let
+        n = count-u64 slots
+        next-st = PoolState {
+          ..st,
+          open-count = saturating-sub-u64 st.open-count n,
+          idle-count = 0,
+          closed = True,
+        }
+      in stm-then
+        (tvar-write pool.idle-slots Nil)
+        (stm-then (tvar-write pool.state next-st) (stm-pure slots)))) in
+  destroy-slots pool.ops drained
+
+-- | Internal STM acquisition outcome for `Pool`.
+data AcquireOutcome slot
+  -- | Pool is closed.
+  | AcqClosed
+  -- | Popped an existing idle slot together with the pool's current `schema-epoch`.
+  | AcqReused slot U64
+  -- | Reserved fresh slot capacity (`stmt_cache_cap`, `schema_epoch`, `slot_id`).
+  | AcqOpenNew U64 U64 U64
+  -- | All `max-open` slots are checked out; caller must block on STM `retry`.
+  | AcqWait
+
+-- | Single STM acquisition step (`blocking = True` uses `retry` instead of recording `AcqWait`).
+stm-acquire-step:
+  forall slot.
+  TVar PoolState ->
+  TVar (List slot) ->
+  Bool ->
+  STM (AcquireOutcome slot)
+stm-acquire-step pvar ivar blocking =
+  stm-bind (tvar-read pvar) (\st ->
+    if st.closed then stm-pure AcqClosed
+    else stm-bind (tvar-read ivar) (\slots -> case slots of
+      Cons s rest ->
+        let next-st = PoolState {
+          ..st,
+          in-use = wrapping-add-u64 st.in-use 1,
+          idle-count = saturating-sub-u64 st.idle-count 1,
+        } in
+        stm-then (tvar-write ivar rest) (stm-then (tvar-write pvar next-st) (stm-pure (AcqReused s st.schema-epoch)))
+      Nil | st.max-open == 0 || st.open-count < st.max-open ->
+        let next-st = PoolState {
+          ..st,
+          open-count = wrapping-add-u64 st.open-count 1,
+          in-use = wrapping-add-u64 st.in-use 1,
+          next-slot-id = wrapping-add-u64 st.next-slot-id 1,
+        } in
+        stm-then (tvar-write pvar next-st) (stm-pure (AcqOpenNew st.stmt-cache-cap st.schema-epoch st.next-slot-id))
+      Nil | blocking -> retry
+      Nil ->
+        let next-st = PoolState { ..st, wait-count = wrapping-add-i64 st.wait-count 1 } in
+        stm-then (tvar-write pvar next-st) (stm-pure AcqWait)))
+
+-- | Acquire a pooled slot and synchronize its `schema-epoch` prepared-statement cache.
+#[diverges]
+acquire-slot:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  [IO r, STM] Result (BackendError srv_err) (PooledSlot conn stmt_key prepared cancel_tok)
+acquire-slot pool =
+  let
+    first = atomically (stm-acquire-step pool.state pool.idle-slots False)
+    outcome = case first of
+      AcqWait -> atomically (stm-acquire-step pool.state pool.idle-slots True)
+      other -> other
+  in case outcome of
+    AcqClosed -> Err PoolClosed
+    AcqWait -> Err PoolClosed
+    AcqReused slot cur-ep ->
+      let cache = tvar-read-io slot.stmt-cache in
+      if cache.epoch /= cur-ep then
+        let
+          (stale, fresh-c) = drain-cache cur-ep cache
+          _ = atomically (tvar-write slot.stmt-cache fresh-c)
+          _ = close-prepared-list pool.ops slot.conn stale
+        in Ok slot
+      else Ok slot
+    AcqOpenNew sc cur-ep sid ->
+      case pool.ops.connect pool.config of
+        Ok (conn, ctok) ->
+          Ok (PooledSlot {
+            conn = conn,
+            cancel-token = ctok,
+            stmt-cache = tvar-new-io (new-cache sc cur-ep),
+            slot-id = sid,
+          })
+        Err e ->
+          let _ = atomically $ tvar-modify pool.state (\st -> PoolState {
+            ..st,
+            open-count = saturating-sub-u64 st.open-count 1,
+            in-use = saturating-sub-u64 st.in-use 1,
+          }) in
+          Err e
+
+-- | Release a checked-out slot strictly obeying `Kernel.decide-checkin`:
+-- rolls back leaked open/aborted transactions, resets dirty session state, and closes broken or surplus sockets.
+#[diverges]
+release-slot:
+  forall d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  PooledSlot conn stmt_key prepared cancel_tok ->
+  Bool ->
+  [IO r, STM] Unit
+release-slot pool slot force-drop =
+  let
+    ops = pool.ops
+    is-broken = if force-drop then True else ops.conn-is-broken slot.conn
+    tx-ph = if is-broken then kernel/Idle else ops.conn-tx-phase slot.conn
+    is-dirty = if is-broken then False else ops.conn-session-dirty slot.conn
+    snap = tvar-read-io pool.state
+    verdict = kernel/decide-checkin (kernel/CheckinInput {
+      pool-closed = snap.closed,
+      conn-broken = is-broken,
+      tx-phase = tx-ph,
+      session-dirty = is-dirty,
+      idle-count = snap.idle-count,
+      max-idle = snap.max-idle,
+    })
+    cleaned-ok = case verdict of
+      kernel/KeepClean -> True
+      kernel/RollbackThenKeep -> is-ok (ops.rollback-tx slot.conn)
+      kernel/ResetThenKeep -> is-ok (ops.reset-session slot.conn)
+      kernel/RollbackAndReset ->
+        is-ok $ do
+          _ <-? ops.rollback-tx slot.conn
+          ops.reset-session slot.conn
+      kernel/CloseConn -> False
+    should-destroy = atomically $ stm-bind (tvar-read pool.state) (\st ->
+      let
+        next-iu = saturating-sub-u64 st.in-use 1
+        final-act =
+          if not cleaned-ok then kernel/CloseConn
+          else kernel/decide-checkin (kernel/CheckinInput {
+            pool-closed = st.closed,
+            conn-broken = False,
+            tx-phase = kernel/Idle,
+            session-dirty = False,
+            idle-count = st.idle-count,
+            max-idle = st.max-idle,
+          })
+      in case final-act of
+        kernel/KeepClean ->
+          let next-st = PoolState { ..st, in-use = next-iu, idle-count = wrapping-add-u64 st.idle-count 1 } in
+          stm-then (tvar-modify pool.idle-slots (\xs -> slot : xs)) (stm-then (tvar-write pool.state next-st) (stm-pure False))
+        _ ->
+          let
+            hit-cap = cleaned-ok && not st.closed && st.idle-count >= st.max-idle
+            next-st = PoolState {
+              ..st,
+              open-count = saturating-sub-u64 st.open-count 1,
+              in-use = next-iu,
+              idle-closed = if hit-cap then wrapping-add-i64 st.idle-closed 1 else st.idle-closed,
+            }
+          in stm-then (tvar-write pool.state next-st) (stm-pure True))
+  in if should-destroy then destroy-slot ops slot else ()
+
+-- | Check out a pooled slot, run `body`, and guarantee verified hygiene checkin on every exit path.
+#[diverges]
+with-conn:
+  forall a d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  (PooledSlot conn stmt_key prepared cancel_tok -> [IO r, STM] Result (BackendError srv_err) a) ->
+  [IO r, STM] Result (BackendError srv_err) a
+with-conn pool body = do
+  slot <-? acquire-slot pool
+  (let
+    res = body slot
+    drop-it = case res of
+      Err (BadConn _) -> True
+      _ -> False
+    _ = release-slot pool slot drop-it
+  in res)
+
+-- =========================================================================
+-- 5. Verified Transaction & Nested Savepoint Bracket (`Kernel.step-tx`)
+-- =========================================================================
+
+-- | Handle to an active transaction governed by `Kernel.TxState`.
+data TxHandle d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok = {
+  ops: BackendOps d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok,
+  slot: PooledSlot conn stmt_key prepared cancel_tok,
+  tx-state: TVar kernel/TxState,
+}
+
+-- | Borrow the underlying connection from an active `TxHandle`.
+tx-conn:
+  forall d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  TxHandle d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  conn
+tx-conn h = h.slot.conn
+
+-- | Execute `body` inside a managed database transaction: commits on `Ok`, rolls back on `Err`,
+-- and enforces `Kernel.step-tx` so committing a poisoned `'E'` transaction is impossible.
+#[diverges]
+with-tx:
+  forall a d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  Pool d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  tx_opts ->
+  Bool ->
+  (TxHandle d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok -> [IO r, STM] Result (BackendError srv_err) a) ->
+  [IO r, STM] Result (BackendError srv_err) a
+with-tx pool opts is-read-only body =
+  with-conn pool (\slot ->
+    let begin-evt = if is-read-only then kernel/BeginRo else kernel/BeginRw in
+    case kernel/step-tx kernel/tx-init begin-evt of
+      None -> Err TxDone
+      Some st1 -> do
+        _ <-? pool.ops.begin-tx slot.conn opts
+        kvar <-? Ok (tvar-new-io st1)
+        let txh = TxHandle { ops = pool.ops, slot = slot, tx-state = kvar }
+        case body txh of
+          Ok val ->
+            case kernel/step-tx (tvar-read-io kvar) kernel/Commit of
+              None ->
+                let _ = ignore (pool.ops.rollback-tx slot.conn) in
+                Err TxAborted
+              Some committed ->
+                let _ = atomically (tvar-write kvar committed) in
+                do
+                  _ <-? pool.ops.commit-tx slot.conn
+                  Ok val
+          Err err ->
+            let
+              cur = tvar-read-io kvar
+              rolled = case kernel/step-tx cur kernel/Rollback of
+                Some next -> next
+                None -> kernel/tx-init
+              _ = atomically (tvar-write kvar rolled)
+              _ = ignore (pool.ops.rollback-tx slot.conn)
+            in Err err)
+
+-- | Execute `body` inside a nested `SAVEPOINT`: releases the savepoint on `Ok`,
+-- and executes `ROLLBACK TO SAVEPOINT` + `RELEASE SAVEPOINT` on `Err` (cleanly recovering
+-- PostgreSQL `'E'` poisoned blocks via `kernel/step-tx` without aborting the outer transaction!).
+#[diverges]
+with-savepoint:
+  forall a d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok.
+  TxHandle d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok ->
+  (TxHandle d r conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok -> [IO r, STM] Result (BackendError srv_err) a) ->
+  [IO r, STM] Result (BackendError srv_err) a
+with-savepoint txh body =
+  let k0 = tvar-read-io txh.tx-state in
+  case kernel/step-tx k0 kernel/Savepoint of
+    None -> Err (if k0.phase == kernel/Aborted then TxAborted else TxDone)
+    Some k-sp ->
+      let sp-name = "cinch_sp_" <> fmt-u64 (u8-to-u64 k-sp.sp-depth) in
+      do
+        _ <-? txh.ops.savepoint txh.slot.conn sp-name
+        _ <-? Ok (atomically (tvar-write txh.tx-state k-sp))
+        case body txh of
+          Ok val ->
+            let k-cur = tvar-read-io txh.tx-state in
+            case kernel/step-tx k-cur kernel/ReleaseSavepoint of
+              Some k-rel ->
+                let _ = atomically (tvar-write txh.tx-state k-rel) in
+                do
+                  _ <-? txh.ops.release-savepoint txh.slot.conn sp-name
+                  Ok val
+              None ->
+                let
+                  _ = ignore (txh.ops.rollback-to txh.slot.conn sp-name)
+                  _ = ignore (txh.ops.release-savepoint txh.slot.conn sp-name)
+                  recovered = case kernel/step-tx k-cur kernel/RollbackTo of
+                    Some kr -> case kernel/step-tx kr kernel/ReleaseSavepoint of
+                      Some kp -> kp
+                      None -> kr
+                    None -> k-cur
+                  _ = atomically (tvar-write txh.tx-state recovered)
+                in Err TxAborted
+          Err err ->
+            let
+              k-cur = tvar-read-io txh.tx-state
+              k-fail =
+                if k-cur.phase == kernel/Active then
+                  case kernel/step-tx k-cur kernel/StmtFail of
+                    Some kf -> kf
+                    None -> k-cur
+                else k-cur
+            in do
+              _ <-? txh.ops.rollback-to txh.slot.conn sp-name
+              (let
+                k-pop = case kernel/step-tx k-fail kernel/RollbackTo of
+                  Some kr -> case kernel/step-tx kr kernel/ReleaseSavepoint of
+                    Some kp -> kp
+                    None -> kr
+                  None -> k-cur
+                _ = atomically (tvar-write txh.tx-state k-pop)
+                _ = ignore (txh.ops.release-savepoint txh.slot.conn sp-name)
+              in Err err)
+
+-- =========================================================================
+-- 6. Multi-Resultset Streaming & Causal Replication Tokens
+-- =========================================================================
+
+-- | Streaming cursor over multi-resultset responses (MySQL `CALL` stored procedures
+-- with `SERVER_MORE_RESULTS_EXISTS` and PostgreSQL multi-statement batches).
+data MultiResultCursor (r: Region) exec_meta srv_err = {
+  pull-row: [IO r, STM] Result (BackendError srv_err) (Option WireRow),
+  pull-set: [IO r, STM] Result (BackendError srv_err) (Option exec_meta),
+  close: [IO r, STM] Result (BackendError srv_err) Unit,
+}
+
+-- | Advance to the next zero-copy `WireRow` within the active result set (`Ok None` at end of current set).
+#[diverges]
+next-row:
+  forall r exec_meta srv_err.
+  MultiResultCursor r exec_meta srv_err ->
+  [IO r, STM] Result (BackendError srv_err) (Option WireRow)
+next-row cur = cur.pull-row
+
+-- | Advance to the next result set in a multi-result response (`Ok None` when no further sets remain).
+#[diverges]
+next-result-set:
+  forall r exec_meta srv_err.
+  MultiResultCursor r exec_meta srv_err ->
+  [IO r, STM] Result (BackendError srv_err) (Option exec_meta)
+next-result-set cur = cur.pull-set
+
+-- | Close a multi-resultset cursor and drain/release its underlying stream.
+#[diverges]
+close-cursor:
+  forall r exec_meta srv_err.
+  MultiResultCursor r exec_meta srv_err ->
+  [IO r, STM] Result (BackendError srv_err) Unit
+close-cursor cur = cur.close
+
+-- | Causal replication position token (PostgreSQL 64-bit WAL LSN or MySQL GTID set string)
+-- used to route read-your-writes replica queries only to caught-up standbys.
+data CausalToken d = {
+  lsn: U64,
+  gtid: String,
+}

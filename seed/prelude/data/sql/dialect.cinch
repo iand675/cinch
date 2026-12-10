@@ -1,0 +1,780 @@
+-- | Dialect-parameterized SQL capabilities, 3-valued `Nullity` type algebra,
+-- lossless dynamic value representation (supporting unsigned MySQL integers,
+-- exact `BigDecimal`, `Uuid`, arrays, and extension/domain wire payloads),
+-- type identifiers for relocatable extensions and domains, and a 1-line
+-- function/operator/aggregate/window/table-function registration DSL.
+
+import algebra/semigroup (Semigroup, (<>))
+import data/bool
+import data/int
+import data/bytes
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/sql
+import data/string
+import data/wide
+import function/combinators (($), (|>))
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export Nullity, NotNull, Null
+export JoinNull, JoinNull3, JoinNull4, NullValue
+export PlaceholderStyle, DollarIndexed, QuestionPositional, ColonNamed
+export IdentQuoteStyle, DoubleQuoteIdent, BacktickQuoteIdent
+export quote-ident, format-placeholder
+export SqlDialect, dialect-name, dialect-placeholder-style, dialect-quote-style
+export SupportsReturning, supports-returning-tag
+export SupportsOnConflict, supports-on-conflict-tag
+export SupportsOnDuplicateKey, supports-on-duplicate-key-tag
+export SupportsDistinctOn, supports-distinct-on-tag
+export SupportsLateral, supports-lateral-tag
+export SupportsLockSkipLocked, supports-skip-locked-tag
+export SupportsIndexHints, supports-index-hints-tag
+export SupportsCopyBinary, supports-copy-binary-tag
+export SupportsLocalInfile, supports-local-infile-tag
+export SupportsMultiResult, supports-multi-result-tag
+export SupportsXa, supports-xa-tag
+export SupportsCausalConsistency, supports-causal-tag
+export TypeIdent, StaticType, ExtensionType, DomainType, CompositeType, EnumType, RangeType, SchemaType
+export Volatility, Immutable, Stable, Volatile
+export NullPolicy, StrictNull, AlwaysNullable, TotalNotNull
+export DynamicValue
+export DynNull, DynBool, DynI16, DynI32, DynI64, DynI128
+export DynU8, DynU16, DynU32, DynU64, DynU128
+export DynF32, DynF64, DynDecimal, DynText, DynBytes, DynUuid, DynTimestamp
+export DynArray, DynCustom
+export from-sql-value, is-dyn-null, dyn-type-label
+export OpFixity, PrefixOp, InfixOp, PostfixOp
+export SortDir, Asc, Desc
+export NullsOrder, NullsDefault, NullsFirst, NullsLast
+export OrderItem, asc, desc, asc-nulls-last, desc-nulls-last
+export FrameBound, UnboundedPreceding, Preceding, CurrentRow, Following, UnboundedFollowing
+export WindowSpec, empty-window, partition-by, order-window-by, rows-between
+export ExprNode, ColNode, ParamNode, RawLitNode, NullLitNode, CallNode, OpNode, CastNode, CoalesceNode, AggNode
+export Expr, expr-node, null-lit, raw-lit, cast-as, coalesce2
+export strict-fn0, strict-fn1, strict-fn2, strict-fn3, strict-fn4
+export nullable-fn1, nullable-fn2, nullable-fn3
+export total-fn0, total-fn1, total-fn2, total-fn3
+export strict-infix, nullable-infix, strict-prefix, strict-postfix
+export Agg, agg-node, count-star, agg1, agg2, distinct-agg, filter-where, order-agg-by, over-window
+export TableFn, table-fn0, table-fn1, table-fn2, table-fn3
+
+-- =========================================================================
+-- 1. Compile-Time 3-Valued SQL Nullity Type Algebra
+-- =========================================================================
+
+-- | Type-level and value-level SQL nullability tag (`NotNull` vs `Null`).
+data Nullity
+  -- | Guaranteed non-null expression or column (`a` at decode time).
+  | NotNull
+  -- | Potentially `NULL` expression or outer-joined column (`Option a` at decode time).
+  | Null
+
+-- | Structural equality for `Nullity`.
+instance Eq Nullity
+  (==) a b = case (a, b) of
+    (NotNull, NotNull) -> True
+    (Null, Null) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Semigroup on `Nullity` (`NotNull <> NotNull = NotNull`, otherwise `Null`).
+instance Semigroup Nullity
+  (<>) a b = case (a, b) of
+    (NotNull, NotNull) -> NotNull
+    _ -> Null
+
+-- | Propagate SQL `STRICT` (`RETURNS NULL ON NULL INPUT`) across two arguments.
+type family JoinNull (n1: Nullity) (n2: Nullity): Nullity {
+  JoinNull NotNull NotNull = NotNull;
+  JoinNull NotNull Null    = Null;
+  JoinNull Null    NotNull = Null;
+  JoinNull Null    Null    = Null
+}
+
+-- | Propagate SQL `STRICT` across three arguments.
+type family JoinNull3 (n1: Nullity) (n2: Nullity) (n3: Nullity): Nullity {
+  JoinNull3 NotNull NotNull NotNull = NotNull;
+  JoinNull3 n1      n2      n3      = Null
+}
+
+-- | Propagate SQL `STRICT` across four arguments.
+type family JoinNull4 (n1: Nullity) (n2: Nullity) (n3: Nullity) (n4: Nullity): Nullity {
+  JoinNull4 NotNull NotNull NotNull NotNull = NotNull;
+  JoinNull4 n1      n2      n3      n4      = Null
+}
+
+-- | Map a SQL `(Nullity, Type)` pair to its decoded Cinch host value type.
+type family NullValue (n: Nullity) (a: Type): Type {
+  NullValue NotNull a = a;
+  NullValue Null    a = Option a
+}
+
+-- =========================================================================
+-- 2. SQL Dialect Quoting, Placeholders & Capability Signatures
+-- =========================================================================
+
+-- | Wire placeholder syntax emitted by query rendering for a dialect.
+data PlaceholderStyle
+  -- | PostgreSQL indexed placeholders (`$1`, `$2`, ...).
+  | DollarIndexed
+  -- | MySQL / MariaDB / SQLite positional question-mark placeholders (`?`).
+  | QuestionPositional
+  -- | Named colon-prefixed placeholders (`:p1`, `:p2`).
+  | ColonNamed
+
+-- | Structural equality for `PlaceholderStyle`.
+instance Eq PlaceholderStyle
+  (==) a b = case (a, b) of
+    (DollarIndexed, DollarIndexed) -> True
+    (QuestionPositional, QuestionPositional) -> True
+    (ColonNamed, ColonNamed) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Identifier quoting convention for a SQL dialect.
+data IdentQuoteStyle
+  -- | ANSI / PostgreSQL double-quoted identifiers (`"users"`, escaping `"` as `""`).
+  | DoubleQuoteIdent
+  -- | MySQL / MariaDB backtick-quoted identifiers (`` `users` ``, escaping `` ` `` as `` `` ``).
+  | BacktickQuoteIdent
+
+-- | Structural equality for `IdentQuoteStyle`.
+instance Eq IdentQuoteStyle
+  (==) a b = case (a, b) of
+    (DoubleQuoteIdent, DoubleQuoteIdent) -> True
+    (BacktickQuoteIdent, BacktickQuoteIdent) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Escape occurrences of byte `quote-byte` inside `src` by doubling it.
+escape-quote-loop: Bytes -> U8 -> I64 -> Nat -> List U8 -> List U8
+escape-quote-loop src quote-byte idx rem acc =
+  if rem == 0 || idx < 0 || idx >= bytes-len-i64 src then reverse acc
+  else
+    let
+      b = bytes-get-u8-at src idx
+      next-acc = if b == quote-byte then quote-byte : quote-byte : acc else b : acc
+    in escape-quote-loop src quote-byte (wrapping-add-i64 idx 1) (rem - 1) next-acc
+
+-- | Copy a byte list into a freshly allocated `Bytes` buffer.
+#[decreases(xs)]
+write-u8-list: Bytes -> I64 -> List U8 -> Unit
+write-u8-list dst idx xs = case xs of
+  Nil -> ()
+  Cons b rest ->
+    if 0 <= idx && idx < bytes-len-i64 dst then
+      let _ = bytes-set-u8-at dst idx b in
+      write-u8-list dst (wrapping-add-i64 idx 1) rest
+    else ()
+
+-- | Structural `Nat` length of a byte list.
+list-nat-len: forall a. List a -> Nat
+list-nat-len xs = case xs of
+  Nil -> 0
+  Cons _ rest -> 1 + list-nat-len rest
+
+-- | Quote a SQL identifier safely according to `style`, doubling any embedded quote delimiter.
+quote-ident: IdentQuoteStyle -> String -> String
+quote-ident style ident =
+  let
+    qb = (case style of { DoubleQuoteIdent -> 34; BacktickQuoteIdent -> 96 }: U8)
+    raw = string-to-bytes ident
+    framed = (qb : escape-quote-loop raw qb 0 (bytes-len raw) Nil) <> [qb]
+    out = bytes-new (list-nat-len framed)
+    _ = write-u8-list out 0 framed
+  in case string-from-bytes out of
+    Some s -> s
+    None -> ident
+
+-- | Render the 1-based parameter placeholder token for `style` at index `idx1`.
+format-placeholder: PlaceholderStyle -> Nat -> String
+format-placeholder style idx1 = case style of
+  DollarIndexed -> "$" <> show idx1
+  QuestionPositional -> "?"
+  ColonNamed -> ":p" <> show idx1
+
+-- | Core dialect metadata implemented by `Postgres`, `MySql`, `MariaDb`, `Sqlite`, etc.
+signature SqlDialect d
+  -- | Canonical engine identifier (`"postgres"`, `"mysql"`, `"sqlite"`).
+  dialect-name: d -> String
+  -- | Parameter placeholder rendering convention.
+  dialect-placeholder-style: d -> PlaceholderStyle
+  -- | Identifier quoting convention.
+  dialect-quote-style: d -> IdentQuoteStyle
+
+-- | Witness that dialect `d` supports `INSERT/UPDATE/DELETE ... RETURNING` (PostgreSQL, MariaDB 10.5+, SQLite 3.35+).
+signature SupportsReturning d
+  -- | Witness tag for `RETURNING` clause generation.
+  supports-returning-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `INSERT ... ON CONFLICT (...) DO NOTHING / DO UPDATE` (PostgreSQL, SQLite).
+signature SupportsOnConflict d
+  -- | Witness tag for `ON CONFLICT` clause generation.
+  supports-on-conflict-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `INSERT ... AS new ON DUPLICATE KEY UPDATE` (MySQL 8.0.19+, MariaDB).
+signature SupportsOnDuplicateKey d
+  -- | Witness tag for `ON DUPLICATE KEY UPDATE` clause generation.
+  supports-on-duplicate-key-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `SELECT DISTINCT ON (...)` (PostgreSQL).
+signature SupportsDistinctOn d
+  -- | Witness tag for `DISTINCT ON` projections.
+  supports-distinct-on-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `LATERAL` subqueries and table functions (PostgreSQL, MySQL 8.0.14+).
+signature SupportsLateral d
+  -- | Witness tag for `LATERAL` joins.
+  supports-lateral-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `FOR UPDATE / FOR SHARE` with `NOWAIT` and `SKIP LOCKED` (PostgreSQL, MySQL 8.0+).
+signature SupportsLockSkipLocked d
+  -- | Witness tag for non-blocking row lock clauses.
+  supports-skip-locked-tag: d -> Bool
+
+-- | Witness that dialect `d` supports index/optimizer hints such as MySQL `USE/FORCE/IGNORE INDEX`.
+signature SupportsIndexHints d
+  -- | Witness tag for index hints.
+  supports-index-hints-tag: d -> Bool
+
+-- | Witness that dialect `d` supports binary `COPY ... FROM STDIN / TO STDOUT` (PostgreSQL).
+signature SupportsCopyBinary d
+  -- | Witness tag for binary `COPY` streaming.
+  supports-copy-binary-tag: d -> Bool
+
+-- | Witness that dialect `d` supports `LOAD DATA LOCAL INFILE` client stream packets (MySQL / MariaDB).
+signature SupportsLocalInfile d
+  -- | Witness tag for `LOCAL INFILE` streaming.
+  supports-local-infile-tag: d -> Bool
+
+-- | Witness that dialect `d` supports multi-resultset responses (MySQL `CALL` procedures, PG simple multi-query).
+signature SupportsMultiResult d
+  -- | Witness tag for multi-resultset iteration.
+  supports-multi-result-tag: d -> Bool
+
+-- | Witness that dialect `d` supports 2-phase commit / XA distributed transactions.
+signature SupportsXa d
+  -- | Witness tag for XA / 2PC commands.
+  supports-xa-tag: d -> Bool
+
+-- | Witness that dialect `d` tracks causal replication positions (Postgres WAL LSN, MySQL GTID set).
+signature SupportsCausalConsistency d
+  -- | Witness tag for causal primary/replica read-your-writes routing.
+  supports-causal-tag: d -> Bool
+
+-- =========================================================================
+-- 3. Extensible Type Identifiers & Lossless Dynamic Value Model
+-- =========================================================================
+
+-- | Identifies a database wire type across builtin OIDs/codes, relocatable extensions
+-- (e.g. PostGIS `geometry`, `pgvector` `vector`), SQL domains, composites, enums, and ranges.
+data TypeIdent
+  -- | Builtin type with fixed wire code/OID (e.g. PG `int4` = `23`, MySQL `MYSQL_TYPE_LONGLONG` = `8`).
+  | StaticType U32 String
+  -- | Type owned by a relocatable extension (`extension_name`, `typname`), resolved via `pg_extension`.
+  | ExtensionType String String
+  -- | SQL `CREATE DOMAIN` (`schema_or_empty`, `domain_name`, `fallback_base_code`).
+  | DomainType String String U32
+  -- | Named composite / structured row type (`schema_or_empty`, `type_name`).
+  | CompositeType String String
+  -- | SQL `CREATE TYPE ... AS ENUM` (`schema_or_empty`, `enum_name`).
+  | EnumType String String
+  -- | SQL range or multirange type (`schema_or_empty`, `range_name`, `subtype_name`).
+  | RangeType String String String
+  -- | Schema-qualified or search-path user type.
+  | SchemaType (Option String) String
+
+-- | Structural equality on `Option String` schema qualifiers.
+opt-str-eq: Option String -> Option String -> Bool
+opt-str-eq a b = case (a, b) of
+  (None, None) -> True
+  (Some x, Some y) -> x == y
+  _ -> False
+
+-- | Structural equality for `TypeIdent`.
+instance Eq TypeIdent
+  (==) a b = case (a, b) of
+    (StaticType c1 n1, StaticType c2 n2) -> c1 == c2 && n1 == n2
+    (ExtensionType e1 n1, ExtensionType e2 n2) -> e1 == e2 && n1 == n2
+    (DomainType s1 n1 b1, DomainType s2 n2 b2) -> s1 == s2 && n1 == n2 && b1 == b2
+    (CompositeType s1 n1, CompositeType s2 n2) -> s1 == s2 && n1 == n2
+    (EnumType s1 n1, EnumType s2 n2) -> s1 == s2 && n1 == n2
+    (RangeType s1 n1 t1, RangeType s2 n2 t2) -> s1 == s2 && n1 == n2 && t1 == t2
+    (SchemaType s1 n1, SchemaType s2 n2) -> opt-str-eq s1 s2 && n1 == n2
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Volatility classification of a SQL function (drives indexability and query optimizer safety).
+data Volatility
+  -- | Pure function of its arguments alone (`IMMUTABLE` / `DETERMINISTIC`).
+  | Immutable
+  -- | Pure within a single statement scan (`STABLE`).
+  | Stable
+  -- | May read/modify database state or vary within a scan (`VOLATILE`).
+  | Volatile
+
+-- | Structural equality for `Volatility`.
+instance Eq Volatility
+  (==) a b = case (a, b) of
+    (Immutable, Immutable) -> True
+    (Stable, Stable) -> True
+    (Volatile, Volatile) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Null-handling contract of a SQL function or operator.
+data NullPolicy
+  -- | `STRICT` / `RETURNS NULL ON NULL INPUT`: returns `NULL` iff any argument is `NULL`.
+  | StrictNull
+  -- | May return `NULL` even when all inputs are non-null (e.g. `nullif`, `ST_LineMerge`).
+  | AlwaysNullable
+  -- | Accepts `NULL` inputs and guarantees a non-null result (e.g. `coalesce`, `count`).
+  | TotalNotNull
+
+-- | Structural equality for `NullPolicy`.
+instance Eq NullPolicy
+  (==) a b = case (a, b) of
+    (StrictNull, StrictNull) -> True
+    (AlwaysNullable, AlwaysNullable) -> True
+    (TotalNotNull, TotalNotNull) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Lossless dynamic SQL value universe for untyped inspection, REPLs, and schema tools.
+data DynamicValue
+  -- | SQL `NULL`.
+  | DynNull
+  -- | Boolean cell.
+  | DynBool Bool
+  -- | Signed 16-bit integer (`SMALLINT` / `int2`).
+  | DynI16 I16
+  -- | Signed 32-bit integer (`INTEGER` / `int4`).
+  | DynI32 I32
+  -- | Signed 64-bit integer (`BIGINT` / `int8`).
+  | DynI64 I64
+  -- | Signed 128-bit integer.
+  | DynI128 I128
+  -- | Unsigned 8-bit integer (MySQL `TINYINT UNSIGNED` / PG `"char"`).
+  | DynU8 U8
+  -- | Unsigned 16-bit integer (MySQL `SMALLINT UNSIGNED`).
+  | DynU16 U16
+  -- | Unsigned 32-bit integer (MySQL `INT UNSIGNED` / PG `oid`).
+  | DynU32 U32
+  -- | Unsigned 64-bit integer (MySQL `BIGINT UNSIGNED` / PG `xid8`).
+  | DynU64 U64
+  -- | Unsigned 128-bit integer.
+  | DynU128 U128
+  -- | IEEE-754 32-bit float (`REAL` / `float4`).
+  | DynF32 F32
+  -- | IEEE-754 64-bit float (`DOUBLE PRECISION` / `float8`).
+  | DynF64 F64
+  -- | Arbitrary-precision exact decimal (`unscaled * 10^exponent` over bignum `Int`).
+  | DynDecimal Int Int
+  -- | Validated UTF-8 text (`TEXT` / `VARCHAR` / `JSON`).
+  | DynText String
+  -- | Raw binary payload (`BYTEA` / `BLOB` / `VARBINARY`).
+  | DynBytes Bytes
+  -- | 128-bit RFC 9562 UUID stored as `(hi_u64, lo_u64)` in network order.
+  | DynUuid U64 U64
+  -- | Unix epoch nanosecond or microsecond timestamp.
+  | DynTimestamp I64
+  -- | Homogeneous or heterogeneous SQL array / multiset.
+  | DynArray (List DynamicValue)
+  -- | Extension, domain, range, or spatial wire payload (`schema`, `typname`, `wire_bytes`).
+  | DynCustom String String Bytes
+
+-- | Lift a legacy `SqlValue` losslessly into `DynamicValue`.
+from-sql-value: SqlValue -> DynamicValue
+from-sql-value v = case v of
+  SqlNull -> DynNull
+  SqlBool b -> DynBool b
+  SqlInt n -> DynI64 n
+  SqlFloat f -> DynF64 f
+  SqlString s -> DynText s
+  SqlBytes bs -> DynBytes bs
+  SqlTimestamp ts -> DynTimestamp ts
+
+-- | Report whether a `DynamicValue` is `DynNull`.
+is-dyn-null: DynamicValue -> Bool
+is-dyn-null v = case v of
+  DynNull -> True
+  _ -> False
+
+-- | Return a diagnostic type label for a `DynamicValue`.
+dyn-type-label: DynamicValue -> String
+dyn-type-label v = case v of
+  DynNull -> "NULL"
+  DynBool _ -> "BOOL"
+  DynI16 _ -> "INT2"
+  DynI32 _ -> "INT4"
+  DynI64 _ -> "INT8"
+  DynI128 _ -> "INT16"
+  DynU8 _ -> "UINT1"
+  DynU16 _ -> "UINT2"
+  DynU32 _ -> "UINT4"
+  DynU64 _ -> "UINT8"
+  DynU128 _ -> "UINT16"
+  DynF32 _ -> "FLOAT4"
+  DynF64 _ -> "FLOAT8"
+  DynDecimal _ _ -> "NUMERIC"
+  DynText _ -> "TEXT"
+  DynBytes _ -> "BYTEA"
+  DynUuid _ _ -> "UUID"
+  DynTimestamp _ -> "TIMESTAMPTZ"
+  DynArray _ -> "ARRAY"
+  DynCustom sch nm _ -> if sch == "" then nm else sch <> "." <> nm
+
+-- =========================================================================
+-- 4. Declarative Extension Function, Operator, Aggregate & Table-Fn DSL
+-- =========================================================================
+
+-- | Operator placement and precedence for registered custom SQL operators.
+data OpFixity
+  -- | Prefix unary operator (`NOT`, `~`, `@`).
+  | PrefixOp String U8
+  -- | Infix binary operator (`&&`, `<->`, `@>`, `->>`, `||`) with precedence `0..9`.
+  | InfixOp String U8
+  -- | Postfix unary operator (`IS NULL`, `IS TRUE`).
+  | PostfixOp String U8
+
+-- | Sort direction in `ORDER BY` and window specifications.
+data SortDir
+  -- | Ascending (`ASC`).
+  | Asc
+  -- | Descending (`DESC`).
+  | Desc
+
+-- | Null placement modifier in `ORDER BY`.
+data NullsOrder
+  -- | Engine default null ordering.
+  | NullsDefault
+  -- | `NULLS FIRST`.
+  | NullsFirst
+  -- | `NULLS LAST`.
+  | NullsLast
+
+-- | Untyped ordering item record used inside `ORDER BY`, aggregates, and window frames.
+data OrderItem = {
+  expr: ExprNode,
+  dir: SortDir,
+  nulls: NullsOrder,
+}
+
+-- | Window frame boundary (`ROWS` / `RANGE` frame start or end).
+data FrameBound
+  -- | `UNBOUNDED PRECEDING`.
+  | UnboundedPreceding
+  -- | `k PRECEDING`.
+  | Preceding U64
+  -- | `CURRENT ROW`.
+  | CurrentRow
+  -- | `k FOLLOWING`.
+  | Following U64
+  -- | `UNBOUNDED FOLLOWING`.
+  | UnboundedFollowing
+
+-- | Window specification for `OVER (PARTITION BY ... ORDER BY ... ROWS BETWEEN ...)`.
+data WindowSpec = {
+  partitions: List ExprNode,
+  ordering: List OrderItem,
+  frame: Option (FrameBound, FrameBound),
+}
+
+-- | Untyped dialect-agnostic SQL expression AST backing typed `Expr d s n a` values.
+data ExprNode
+  -- | Qualified column reference (`table_alias`, `column_name`).
+  | ColNode String String
+  -- | Bound binary query parameter with type metadata (`type_ident`, `encoded_value`).
+  | ParamNode TypeIdent DynamicValue
+  -- | Trusted SQL literal token rendered verbatim (e.g. `TRUE`, `FALSE`, numeric constant).
+  | RawLitNode String
+  -- | Typed `NULL` literal (`CAST(NULL AS ...)` when type context requires an explicit OID).
+  | NullLitNode (Option String)
+  -- | Scalar function application (`schema_opt`, `fn_name`, `args`).
+  | CallNode (Option String) String (List ExprNode)
+  -- | Unary or binary operator application.
+  | OpNode OpFixity (List ExprNode)
+  -- | Explicit `CAST(expr AS sql_type_name)`.
+  | CastNode ExprNode String
+  -- | `COALESCE(e1, e2, ...)`.
+  | CoalesceNode (List ExprNode)
+  -- | Aggregate / window function node (`fn_name`, `distinct`, `args`, `order_by`, `filter_opt`, `window_opt`).
+  | AggNode String Bool (List ExprNode) (List OrderItem) (Option ExprNode) (Option WindowSpec)
+
+-- | Phantom-typed SQL expression scoped to dialect `d`, query scope `s`, nullability `n`, and Cinch type `a`.
+data Expr d s (n: Nullity) (a: Type) = {
+  node: ExprNode,
+}
+
+-- | Extract the underlying `ExprNode` from a typed `Expr`.
+expr-node: forall d s (n: Nullity) a. Expr d s n a -> ExprNode
+expr-node e = e.node
+
+-- | Construct a typed `NULL` SQL expression (`Null` nullability).
+null-lit: forall d s a. Option String -> Expr d s Null a
+null-lit cast-ty = Expr { node = NullLitNode cast-ty }
+
+-- | Construct a non-null trusted constant literal SQL expression.
+raw-lit: forall d s a. String -> Expr d s NotNull a
+raw-lit lit = Expr { node = RawLitNode lit }
+
+-- | Cast a SQL expression to target SQL type `target-sql-type`, preserving its nullability `n`.
+cast-as: forall b d s (n: Nullity) a. String -> Expr d s n a -> Expr d s n b
+cast-as target-sql-type e = Expr { node = CastNode e.node target-sql-type }
+
+-- | `COALESCE(nullable_expr, fallback_not_null)` refining `Null` back to `NotNull`!
+coalesce2: forall d s (n1: Nullity) a. Expr d s n1 a -> Expr d s NotNull a -> Expr d s NotNull a
+coalesce2 e1 e2 = Expr { node = CoalesceNode [e1.node, e2.node] }
+
+-- | Build an ascending `ORDER BY` item from any typed `Expr`.
+asc: forall d s (n: Nullity) a. Expr d s n a -> OrderItem
+asc e = OrderItem { expr = e.node, dir = Asc, nulls = NullsDefault }
+
+-- | Build a descending `ORDER BY` item from any typed `Expr`.
+desc: forall d s (n: Nullity) a. Expr d s n a -> OrderItem
+desc e = OrderItem { expr = e.node, dir = Desc, nulls = NullsDefault }
+
+-- | Build an ascending `NULLS LAST` `ORDER BY` item.
+asc-nulls-last: forall d s (n: Nullity) a. Expr d s n a -> OrderItem
+asc-nulls-last e = OrderItem { expr = e.node, dir = Asc, nulls = NullsLast }
+
+-- | Build a descending `NULLS LAST` `ORDER BY` item.
+desc-nulls-last: forall d s (n: Nullity) a. Expr d s n a -> OrderItem
+desc-nulls-last e = OrderItem { expr = e.node, dir = Desc, nulls = NullsLast }
+
+-- | Empty window specification (`OVER ()`).
+empty-window: WindowSpec
+empty-window = WindowSpec { partitions = Nil, ordering = Nil, frame = None }
+
+-- | Attach `PARTITION BY` expressions to a `WindowSpec`.
+partition-by: List ExprNode -> WindowSpec -> WindowSpec
+partition-by parts w = WindowSpec { ..w, partitions = parts }
+
+-- | Attach `ORDER BY` items to a `WindowSpec`.
+order-window-by: List OrderItem -> WindowSpec -> WindowSpec
+order-window-by ord w = WindowSpec { ..w, ordering = ord }
+
+-- | Attach `ROWS BETWEEN lo AND hi` frame bounds to a `WindowSpec`.
+rows-between: FrameBound -> FrameBound -> WindowSpec -> WindowSpec
+rows-between lo hi w = WindowSpec { ..w, frame = Some (lo, hi) }
+
+-- | Register a 0-argument non-null SQL function (e.g. `now()`, `gen_random_uuid()`).
+strict-fn0: forall d s r. String -> Expr d s NotNull r
+strict-fn0 fn-name = Expr { node = CallNode None fn-name Nil }
+
+-- | Register a 1-argument `STRICT` SQL function (`NotNull -> NotNull`, `Null -> Null`), e.g. `ST_Area`, `lower`.
+strict-fn1: forall d s (n1: Nullity) a r. String -> Expr d s n1 a -> Expr d s n1 r
+strict-fn1 fn-name a1 = Expr { node = CallNode None fn-name [a1.node] }
+
+-- | Register a 2-argument `STRICT` SQL function propagating `JoinNull n1 n2`, e.g. `ST_Distance`, `ST_Intersects`.
+strict-fn2:
+  forall d s (n1: Nullity) (n2: Nullity) a b r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s (JoinNull n1 n2) r
+strict-fn2 fn-name a1 a2 = Expr { node = CallNode None fn-name [a1.node, a2.node] }
+
+-- | Register a 3-argument `STRICT` SQL function propagating `JoinNull3 n1 n2 n3`, e.g. `ST_DWithin`.
+strict-fn3:
+  forall d s (n1: Nullity) (n2: Nullity) (n3: Nullity) a b c r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s n3 c ->
+  Expr d s (JoinNull3 n1 n2 n3) r
+strict-fn3 fn-name a1 a2 a3 = Expr { node = CallNode None fn-name [a1.node, a2.node, a3.node] }
+
+-- | Register a 4-argument `STRICT` SQL function propagating `JoinNull4 n1 n2 n3 n4`, e.g. `ST_MakeEnvelope`.
+strict-fn4:
+  forall d s (n1: Nullity) (n2: Nullity) (n3: Nullity) (n4: Nullity) a b c e r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s n3 c ->
+  Expr d s n4 e ->
+  Expr d s (JoinNull4 n1 n2 n3 n4) r
+strict-fn4 fn-name a1 a2 a3 a4 =
+  Expr { node = CallNode None fn-name [a1.node, a2.node, a3.node, a4.node] }
+
+-- | Register a 1-argument SQL function whose output may be `NULL` even on non-null input.
+nullable-fn1: forall d s (n1: Nullity) a r. String -> Expr d s n1 a -> Expr d s Null r
+nullable-fn1 fn-name a1 = Expr { node = CallNode None fn-name [a1.node] }
+
+-- | Register a 2-argument SQL function whose output may be `NULL` (e.g. `nullif`, `jsonb_extract_path_text`).
+nullable-fn2:
+  forall d s (n1: Nullity) (n2: Nullity) a b r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s Null r
+nullable-fn2 fn-name a1 a2 = Expr { node = CallNode None fn-name [a1.node, a2.node] }
+
+-- | Register a 3-argument SQL function whose output may be `NULL`.
+nullable-fn3:
+  forall d s (n1: Nullity) (n2: Nullity) (n3: Nullity) a b c r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s n3 c ->
+  Expr d s Null r
+nullable-fn3 fn-name a1 a2 a3 = Expr { node = CallNode None fn-name [a1.node, a2.node, a3.node] }
+
+-- | Register a 0-argument total non-null SQL function.
+total-fn0: forall d s r. String -> Expr d s NotNull r
+total-fn0 fn-name = Expr { node = CallNode None fn-name Nil }
+
+-- | Register a 1-argument total SQL function returning `NotNull` regardless of input nullability.
+total-fn1: forall d s (n1: Nullity) a r. String -> Expr d s n1 a -> Expr d s NotNull r
+total-fn1 fn-name a1 = Expr { node = CallNode None fn-name [a1.node] }
+
+-- | Register a 2-argument total SQL function returning `NotNull`.
+total-fn2:
+  forall d s (n1: Nullity) (n2: Nullity) a b r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s NotNull r
+total-fn2 fn-name a1 a2 = Expr { node = CallNode None fn-name [a1.node, a2.node] }
+
+-- | Register a 3-argument total SQL function returning `NotNull`.
+total-fn3:
+  forall d s (n1: Nullity) (n2: Nullity) (n3: Nullity) a b c r.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s n3 c ->
+  Expr d s NotNull r
+total-fn3 fn-name a1 a2 a3 = Expr { node = CallNode None fn-name [a1.node, a2.node, a3.node] }
+
+-- | Register a binary `STRICT` infix operator (e.g. PostGIS `&&`, KNN `<->`, JSONB `@>`).
+strict-infix:
+  forall d s (n1: Nullity) (n2: Nullity) a b r.
+  String ->
+  U8 ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s (JoinNull n1 n2) r
+strict-infix op prec a1 a2 = Expr { node = OpNode (InfixOp op prec) [a1.node, a2.node] }
+
+-- | Register a binary infix operator whose output may be `NULL` (e.g. JSONB `->`, `->>`).
+nullable-infix:
+  forall d s (n1: Nullity) (n2: Nullity) a b r.
+  String ->
+  U8 ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s Null r
+nullable-infix op prec a1 a2 = Expr { node = OpNode (InfixOp op prec) [a1.node, a2.node] }
+
+-- | Register a unary `STRICT` prefix operator.
+strict-prefix: forall d s (n1: Nullity) a r. String -> U8 -> Expr d s n1 a -> Expr d s n1 r
+strict-prefix op prec a1 = Expr { node = OpNode (PrefixOp op prec) [a1.node] }
+
+-- | Register a unary postfix operator returning `NotNull` (e.g. `IS NULL`, `IS NOT NULL`).
+strict-postfix: forall d s (n1: Nullity) a r. String -> U8 -> Expr d s n1 a -> Expr d s NotNull r
+strict-postfix op prec a1 = Expr { node = OpNode (PostfixOp op prec) [a1.node] }
+
+-- | Composable SQL aggregate expression (`COUNT`, `SUM`, `ARRAY_AGG`, `ST_Extent`, `ST_Collect`).
+data Agg d s (n: Nullity) (a: Type) = {
+  fn-name: String,
+  distinct: Bool,
+  args: List ExprNode,
+  ordering: List OrderItem,
+  filter-pred: Option ExprNode,
+}
+
+-- | Convert an `Agg` into its underlying `ExprNode` for `GROUP BY` projections.
+agg-node: forall d s (n: Nullity) a. Agg d s n a -> ExprNode
+agg-node ag = AggNode ag.fn-name ag.distinct ag.args ag.ordering ag.filter-pred None
+
+-- | `COUNT(*)` aggregate (always `NotNull I64`).
+count-star: forall d s. Agg d s NotNull I64
+count-star = Agg {
+  fn-name = "count",
+  distinct = False,
+  args = [RawLitNode "*"],
+  ordering = Nil,
+  filter-pred = None,
+}
+
+-- | Register a 1-argument aggregate function (e.g. `sum`, `ST_Extent`, `ST_Union`, `jsonb_agg`).
+agg1: forall (out_n: Nullity) r d s (in_n: Nullity) a. String -> Expr d s in_n a -> Agg d s out_n r
+agg1 name a1 = Agg {
+  fn-name = name,
+  distinct = False,
+  args = [a1.node],
+  ordering = Nil,
+  filter-pred = None,
+}
+
+-- | Register a 2-argument aggregate function (e.g. `string_agg`, `jsonb_object_agg`, `corr`).
+agg2:
+  forall (out_n: Nullity) r d s (n1: Nullity) (n2: Nullity) a b.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Agg d s out_n r
+agg2 name a1 a2 = Agg {
+  fn-name = name,
+  distinct = False,
+  args = [a1.node, a2.node],
+  ordering = Nil,
+  filter-pred = None,
+}
+
+-- | Mark an aggregate `DISTINCT` (e.g. `count(DISTINCT u.id)`).
+distinct-agg: forall d s (n: Nullity) a. Agg d s n a -> Agg d s n a
+distinct-agg ag = Agg { ..ag, distinct = True }
+
+-- | Attach a `FILTER (WHERE pred)` clause to an aggregate.
+filter-where: forall d s (n: Nullity) (pn: Nullity) a. Expr d s pn Bool -> Agg d s n a -> Agg d s n a
+filter-where pred ag = Agg { ..ag, filter-pred = Some pred.node }
+
+-- | Attach an intra-aggregate `ORDER BY` list (e.g. `array_agg(x ORDER BY y DESC)`).
+order-agg-by: forall d s (n: Nullity) a. List OrderItem -> Agg d s n a -> Agg d s n a
+order-agg-by ord ag = Agg { ..ag, ordering = ord }
+
+-- | Promote any `Agg` to a window `Expr` via `OVER (spec)`.
+over-window: forall d s (n: Nullity) a. WindowSpec -> Agg d s n a -> Expr d s n a
+over-window win ag = Expr {
+  node = AggNode ag.fn-name ag.distinct ag.args ag.ordering ag.filter-pred (Some win),
+}
+
+-- | Set-returning / table-valued SQL function usable in `FROM` and `LATERAL` (`unnest`, `generate_series`, `ST_Dump`).
+data TableFn d s (row: Type) = {
+  fn-name: String,
+  args: List ExprNode,
+}
+
+-- | Register a 0-argument set-returning function.
+table-fn0: forall row d s. String -> TableFn d s row
+table-fn0 name = TableFn { fn-name = name, args = Nil }
+
+-- | Register a 1-argument set-returning function (e.g. `unnest`, `ST_Dump`).
+table-fn1: forall row d s (n1: Nullity) a. String -> Expr d s n1 a -> TableFn d s row
+table-fn1 name a1 = TableFn { fn-name = name, args = [a1.node] }
+
+-- | Register a 2-argument set-returning function (e.g. `generate_series(lo, hi)`).
+table-fn2:
+  forall row d s (n1: Nullity) (n2: Nullity) a b.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  TableFn d s row
+table-fn2 name a1 a2 = TableFn { fn-name = name, args = [a1.node, a2.node] }
+
+-- | Register a 3-argument set-returning function (e.g. `generate_series(lo, hi, step)`).
+table-fn3:
+  forall row d s (n1: Nullity) (n2: Nullity) (n3: Nullity) a b c.
+  String ->
+  Expr d s n1 a ->
+  Expr d s n2 b ->
+  Expr d s n3 c ->
+  TableFn d s row
+table-fn3 name a1 a2 a3 = TableFn { fn-name = name, args = [a1.node, a2.node, a3.node] }

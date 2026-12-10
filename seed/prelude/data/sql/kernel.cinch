@@ -1,0 +1,770 @@
+-- | Single-source-of-truth executable SQL transaction, savepoint, XA, and
+-- connection-pool checkin hygiene kernels shared by `effect/sql/backend`,
+-- `packages/postgres`, future dialect drivers (such as MySQL), and the
+-- compile-time TLA+ model checker (`SqlTxMachine`, `SqlPoolHygieneMachine`).
+--
+-- The public API exposes algebraic domain types (`TxPhase`, `TxEvent`, `TxState`,
+-- `CheckinInput`, `CheckinAction`) with `Eq` and `Show` instances, backed 1-to-1
+-- by packed POD transition kernels proved across all machine states via `by bv_decide`.
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/machine
+import data/nat
+import data/option
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export TxPhase, Idle, Active, Aborted, XaActive, XaIdle, XaPrepared
+export phase-to-code, phase-from-code
+export TxEvent, BeginRw, BeginRo, QueryRo, QueryRw, StmtFail
+export Savepoint, RollbackTo, ReleaseSavepoint, Commit, Rollback
+export XaStart, XaEnd, XaPrepare, XaCommit, XaRollback
+export event-to-code
+export TxKernelPod, pod-init, pod-phase, pod-ok, pod-sp-depth, pod-read-only, pod-step
+export TxState, tx-init, step-tx
+export CheckinAction, KeepClean, RollbackThenKeep, ResetThenKeep, RollbackAndReset, CloseConn
+export action-from-code
+export CheckinInput, decide-checkin, pod-checkin-action
+export AbsTxModelState, abs-tx-init, abs-tx-begin, abs-tx-commit, abs-tx-abort
+export SqlTxSpecState, sql-tx-spec-init, sql-tx-view
+export module pool-spec
+
+-- =========================================================================
+-- 1. Algebraic Domain Types & Instances
+-- =========================================================================
+
+-- | Logical transaction and XA lifecycle phase of a database connection.
+data TxPhase
+  -- | Autocommit / idle outside any transaction block (`'I'`).
+  | Idle
+  -- | Healthy open transaction block (`'T'`).
+  | Active
+  -- | Poisoned / aborted transaction block (`'E'`, SQLSTATE `25P02`); only rollback or savepoint recovery is legal.
+  | Aborted
+  -- | Attached to an active XA branch (`XA START`).
+  | XaActive
+  -- | Detached from XA branch (`XA END`) awaiting `XA PREPARE` or `XA ROLLBACK`.
+  | XaIdle
+  -- | Two-phase commit branch prepared (`XA PREPARE` / `PREPARE TRANSACTION`).
+  | XaPrepared
+
+-- | Structural equality for `TxPhase`.
+instance Eq TxPhase
+  (==) a b = phase-to-code a == phase-to-code b
+  (/=) a b = phase-to-code a /= phase-to-code b
+
+-- | Diagnostic rendering for `TxPhase`.
+instance Show TxPhase
+  show p = case p of
+    Idle -> "Idle"
+    Active -> "Active"
+    Aborted -> "Aborted"
+    XaActive -> "XaActive"
+    XaIdle -> "XaIdle"
+    XaPrepared -> "XaPrepared"
+
+-- | Transaction, savepoint, and XA transition events.
+data TxEvent
+  -- | Begin a read-write local transaction.
+  | BeginRw
+  -- | Begin a read-only local transaction.
+  | BeginRo
+  -- | Execute a read-only query.
+  | QueryRo
+  -- | Execute a mutating statement.
+  | QueryRw
+  -- | Backend reported a statement failure inside the current transaction block.
+  | StmtFail
+  -- | Push a nested `SAVEPOINT`.
+  | Savepoint
+  -- | `ROLLBACK TO SAVEPOINT` (recovers `Aborted` back to `Active` while keeping savepoint defined).
+  | RollbackTo
+  -- | `RELEASE SAVEPOINT` (pops innermost savepoint).
+  | ReleaseSavepoint
+  -- | `COMMIT` active transaction.
+  | Commit
+  -- | `ROLLBACK` active or aborted transaction.
+  | Rollback
+  -- | `XA START`.
+  | XaStart
+  -- | `XA END`.
+  | XaEnd
+  -- | `XA PREPARE`.
+  | XaPrepare
+  -- | `XA COMMIT`.
+  | XaCommit
+  -- | `XA ROLLBACK`.
+  | XaRollback
+
+-- | Structural equality for `TxEvent`.
+instance Eq TxEvent
+  (==) a b = event-to-code a == event-to-code b
+  (/=) a b = event-to-code a /= event-to-code b
+
+-- | Mandatory hygiene action required before a checked-out connection returns to the idle pool.
+data CheckinAction
+  -- | Connection is completely clean and within `max-idle`; push directly to idle stack.
+  | KeepClean
+  -- | Execute `ROLLBACK` to clear open/aborted transaction, then retain if healthy.
+  | RollbackThenKeep
+  -- | Execute `DISCARD ALL` / `COM_RESET_CONNECTION` to clear session state, then retain if healthy.
+  | ResetThenKeep
+  -- | Execute `ROLLBACK` followed by session reset, then retain if healthy.
+  | RollbackAndReset
+  -- | Close the physical connection and release its pool capacity slot.
+  | CloseConn
+
+-- | Map `CheckinAction` to its dense 3-bit kernel code.
+action-to-code: CheckinAction -> U8
+action-to-code a = case a of
+  KeepClean -> 0
+  RollbackThenKeep -> 1
+  ResetThenKeep -> 2
+  RollbackAndReset -> 3
+  CloseConn -> 4
+
+-- | Decode a dense kernel verdict code into `CheckinAction`.
+action-from-code: U8 -> CheckinAction
+action-from-code code = case code of
+  0 -> KeepClean
+  1 -> RollbackThenKeep
+  2 -> ResetThenKeep
+  3 -> RollbackAndReset
+  _ -> CloseConn
+
+-- | Structural equality for `CheckinAction`.
+instance Eq CheckinAction
+  (==) a b = action-to-code a == action-to-code b
+  (/=) a b = action-to-code a /= action-to-code b
+
+-- | Diagnostic rendering for `CheckinAction`.
+instance Show CheckinAction
+  show a = case a of
+    KeepClean -> "KeepClean"
+    RollbackThenKeep -> "RollbackThenKeep"
+    ResetThenKeep -> "ResetThenKeep"
+    RollbackAndReset -> "RollbackAndReset"
+    CloseConn -> "CloseConn"
+
+-- | Encode `TxPhase` to its dense `U8` kernel tag.
+#[inline(always)]
+#[no-alloc]
+phase-to-code: TxPhase -> U8
+phase-to-code p = case p of
+  Idle -> 0
+  Active -> 1
+  Aborted -> 2
+  XaActive -> 3
+  XaIdle -> 4
+  XaPrepared -> 5
+
+-- | Decode a dense `U8` kernel tag to `TxPhase`.
+#[inline(always)]
+#[no-alloc]
+phase-from-code: U8 -> TxPhase
+phase-from-code c = case c of
+  0 -> Idle
+  1 -> Active
+  2 -> Aborted
+  3 -> XaActive
+  4 -> XaIdle
+  _ -> XaPrepared
+
+-- | Encode `TxEvent` to its dense `U8` kernel tag.
+#[inline(always)]
+#[no-alloc]
+event-to-code: TxEvent -> U8
+event-to-code e = case e of
+  BeginRw -> 1
+  BeginRo -> 2
+  QueryRo -> 3
+  QueryRw -> 4
+  StmtFail -> 5
+  Savepoint -> 6
+  RollbackTo -> 7
+  ReleaseSavepoint -> 8
+  Commit -> 9
+  Rollback -> 10
+  XaStart -> 11
+  XaEnd -> 12
+  XaPrepare -> 13
+  XaCommit -> 14
+  XaRollback -> 15
+
+-- =========================================================================
+-- 2. Verified 4-Byte POD Kernel & High-Level Typed Wrapper
+-- =========================================================================
+
+-- | Packed 32-bit register word (`phase | (ok << 8) | (sp_depth << 16) | (read_only << 24)`)
+-- verified by `by bv_decide` across all `2^32` states and executable in compile-time TLA+ models.
+type TxKernelPod = U32
+
+-- | Pack `(phase, ok, sp-depth, read-only)` into a 32-bit `TxKernelPod` word.
+#[inline(always)]
+#[no-alloc]
+pod-pack: U8 -> U8 -> U8 -> U8 -> TxKernelPod
+pod-pack ph ok sp ro =
+  bit-or-u32
+    (bit-or-u32 (u8-to-u32 ph) (wrapping-shl-u32 (u8-to-u32 ok) 8))
+    (bit-or-u32 (wrapping-shl-u32 (u8-to-u32 sp) 16) (wrapping-shl-u32 (u8-to-u32 ro) 24))
+
+-- | Initial POD transaction state (`phase = 0`, `ok = 1`, `sp = 0`, `ro = 0`).
+#[inline(always)]
+#[no-alloc]
+pod-init: TxKernelPod
+pod-init = pod-pack 0 1 0 0
+
+-- | Project `phase` (bits `0..7`) from `TxKernelPod`.
+#[inline(always)]
+#[no-alloc]
+pod-phase: TxKernelPod -> U8
+pod-phase st = wrapping-u32-to-u8 st
+
+-- | Project `ok` (bits `8..15`) from `TxKernelPod`.
+#[inline(always)]
+#[no-alloc]
+pod-ok: TxKernelPod -> U8
+pod-ok st = wrapping-u32-to-u8 (wrapping-shr-u32 st 8)
+
+-- | Project `sp-depth` (bits `16..23`) from `TxKernelPod`.
+#[inline(always)]
+#[no-alloc]
+pod-sp-depth: TxKernelPod -> U8
+pod-sp-depth st = wrapping-u32-to-u8 (wrapping-shr-u32 st 16)
+
+-- | Project `read-only` (bits `24..31`) from `TxKernelPod`.
+#[inline(always)]
+#[no-alloc]
+pod-read-only: TxKernelPod -> U8
+pod-read-only st = wrapping-u32-to-u8 (wrapping-shr-u32 st 24)
+
+-- | Reject helper preserving POD fields with `ok = 0`.
+#[inline(always)]
+#[no-alloc]
+pod-reject: U8 -> U8 -> U8 -> TxKernelPod
+pod-reject ph sp ro = pod-pack ph 0 sp ro
+
+-- | Accept helper producing next POD state with `ok = 1`.
+#[inline(always)]
+#[no-alloc]
+pod-accept: U8 -> U8 -> U8 -> TxKernelPod
+pod-accept ph sp ro = pod-pack ph 1 sp ro
+
+-- | Pure bitvector transition kernel proved directly by `by bv_decide` below.
+#[inline(always)]
+#[no-alloc]
+pod-step: TxKernelPod -> U8 -> TxKernelPod
+pod-step st evt =
+  let
+    ph = pod-phase st
+    sp = pod-sp-depth st
+    ro = pod-read-only st
+  in case ph of
+    0 -> case evt of
+      1 -> pod-accept 1 0 0
+      2 -> pod-accept 1 0 1
+      3 -> pod-accept 0 0 0
+      4 -> if eq-u8 ro 0 then pod-accept 0 0 0 else pod-reject ph sp ro
+      11 -> pod-accept 3 0 0
+      _ -> pod-reject ph sp ro
+    1 -> case evt of
+      3 -> pod-accept 1 sp ro
+      4 -> if eq-u8 ro 0 then pod-accept 1 sp ro else pod-reject ph sp ro
+      5 -> pod-accept 2 sp ro
+      6 -> if lt-u8 sp 255 then pod-accept 1 (wrapping-add-u8 sp 1) ro else pod-reject ph sp ro
+      7 -> if gt-u8 sp 0 then pod-accept 1 sp ro else pod-reject ph sp ro
+      8 -> if gt-u8 sp 0 then pod-accept 1 (wrapping-sub-u8 sp 1) ro else pod-reject ph sp ro
+      9 -> pod-accept 0 0 0
+      10 -> pod-accept 0 0 0
+      _ -> pod-reject ph sp ro
+    2 -> case evt of
+      10 -> pod-accept 0 0 0
+      7 -> if gt-u8 sp 0 then pod-accept 1 sp ro else pod-reject ph sp ro
+      _ -> pod-reject ph sp ro
+    3 -> case evt of
+      3 -> pod-accept 3 0 ro
+      4 -> if eq-u8 ro 0 then pod-accept 3 0 ro else pod-reject ph sp ro
+      12 -> pod-accept 4 0 ro
+      _ -> pod-reject ph sp ro
+    4 -> case evt of
+      13 -> pod-accept 5 0 ro
+      15 -> pod-accept 0 0 0
+      _ -> pod-reject ph sp ro
+    5 -> case evt of
+      14 -> pod-accept 0 0 0
+      15 -> pod-accept 0 0 0
+      _ -> pod-reject ph sp ro
+    _ -> pod-reject ph sp ro
+
+-- | Ergonomic domain transaction state wrapping the verified kernel.
+data TxState = {
+  phase: TxPhase,
+  sp-depth: U8,
+  read-only: Bool,
+}
+
+-- | Structural equality for `TxState`.
+instance Eq TxState
+  (==) a b =
+    a.phase == b.phase
+    && a.sp-depth == b.sp-depth
+    && a.read-only == b.read-only
+  (/=) a b = not (a == b)
+
+-- | Initial idle `TxState`.
+tx-init: TxState
+tx-init = TxState { phase = Idle, sp-depth = 0, read-only = False }
+
+-- | Step `TxState` on `TxEvent` directly through `pod-step`, returning `None` when forbidden.
+step-tx: TxState -> TxEvent -> Option TxState
+step-tx st evt =
+  let
+    ro-u8 = (if st.read-only then 1 else 0: U8)
+    pod = pod-pack (phase-to-code st.phase) 1 st.sp-depth ro-u8
+    next = pod-step pod (event-to-code evt)
+  in if pod-ok next == 1 then
+    Some (TxState {
+      phase = phase-from-code (pod-phase next),
+      sp-depth = pod-sp-depth next,
+      read-only = pod-read-only next /= 0,
+    })
+  else None
+
+-- | Pure POD checkin hygiene kernel proved by `by bv_decide`.
+#[inline(always)]
+#[no-alloc]
+pod-checkin-action: U8 -> U8 -> U8 -> U8 -> U64 -> U64 -> U8
+pod-checkin-action pool-closed conn-broken tx-ph session-dirty idle-count max-idle =
+  if ne-u8 pool-closed 0 || ne-u8 conn-broken 0 || eq-u64 max-idle 0 || ge-u64 idle-count max-idle || ge-u8 tx-ph 3 then 4
+  else if ne-u8 tx-ph 0 then
+    if ne-u8 session-dirty 0 then 3 else 1
+  else
+    if ne-u8 session-dirty 0 then 2 else 0
+
+-- | Ergonomic domain input for `decide-checkin`.
+data CheckinInput = {
+  pool-closed: Bool,
+  conn-broken: Bool,
+  tx-phase: TxPhase,
+  session-dirty: Bool,
+  idle-count: U64,
+  max-idle: U64,
+}
+
+-- | Compute the required pool checkin hygiene action via `pod-checkin-action`.
+decide-checkin: CheckinInput -> CheckinAction
+decide-checkin inp =
+  action-from-code $ pod-checkin-action
+    (if inp.pool-closed then 1 else 0)
+    (if inp.conn-broken then 1 else 0)
+    (phase-to-code inp.tx-phase)
+    (if inp.session-dirty then 1 else 0)
+    inp.idle-count
+    inp.max-idle
+
+-- =========================================================================
+-- 3. Machine-Checked `by bv_decide` LRAT Proofs Over Live POD Kernels
+-- =========================================================================
+
+-- | In an aborted transaction block (`'E'`), queries, savepoint creation, release,
+-- and commit are strictly rejected across all `2^32` states.
+proof aborted-blocks-queries-and-commit:
+  (st: TxKernelPod) ->
+  (h: Eq (pod-phase st) 2) ->
+  Eq (pod-ok (pod-step st 3)) 0
+  && Eq (pod-ok (pod-step st 4)) 0
+  && Eq (pod-ok (pod-step st 6)) 0
+  && Eq (pod-ok (pod-step st 8)) 0
+  && Eq (pod-ok (pod-step st 9)) 0
+  && Eq (pod-phase (pod-step st 9)) 2
+aborted-blocks-queries-and-commit st h = by bv_decide
+
+-- | `ROLLBACK TO SAVEPOINT` recovers an aborted `'E'` block iff `sp-depth > 0`,
+-- preserving savepoint depth and read-only status.
+proof rollback-to-recovers-aborted:
+  (st: TxKernelPod) ->
+  (h1: Eq (pod-phase st) 2) ->
+  (h2: Eq (gt-u8 (pod-sp-depth st) 0) True) ->
+  Eq (pod-ok (pod-step st 7)) 1
+  && Eq (pod-phase (pod-step st 7)) 1
+  && Eq (pod-sp-depth (pod-step st 7)) (pod-sp-depth st)
+  && Eq (pod-read-only (pod-step st 7)) (pod-read-only st)
+rollback-to-recovers-aborted st h1 h2 = by bv_decide
+
+-- | Read-only transactions never authorize `QueryRw` (`4`) in any phase.
+proof read-only-rejects-writes:
+  (st: TxKernelPod) ->
+  (h: Eq (pod-read-only st) 1) ->
+  Eq (pod-ok (pod-step st 4)) 0
+  && Eq (pod-phase (pod-step st 4)) (pod-phase st)
+read-only-rejects-writes st h = by bv_decide
+
+-- | Pushing a savepoint at depth `255` fails closed without wrapping to `0`.
+proof savepoint-max-never-wraps:
+  (st: TxKernelPod) ->
+  (h: Eq (pod-sp-depth st) 255) ->
+  Eq (pod-ok (pod-step st 6)) 0
+  && Eq (pod-sp-depth (pod-step st 6)) 255
+savepoint-max-never-wraps st h = by bv_decide
+
+-- | Releasing a savepoint at depth `0` fails closed without underflowing to `255`.
+proof release-zero-never-underflows:
+  (st: TxKernelPod) ->
+  (h: Eq (pod-sp-depth st) 0) ->
+  Eq (pod-ok (pod-step st 8)) 0
+  && Eq (pod-sp-depth (pod-step st 8)) 0
+release-zero-never-underflows st h = by bv_decide
+
+-- | A dirty transaction (`tx-ph != 0`) never skips rollback or close on checkin.
+proof checkin-dirty-tx-never-skips-rollback:
+  (closed: U8) -> (broken: U8) -> (tx-ph: U8) -> (dirty: U8) -> (idle: U64) -> (max-i: U64) ->
+  (h: Eq (ne-u8 tx-ph 0) True) ->
+  Eq (ne-u8 (pod-checkin-action closed broken tx-ph dirty idle max-i) 0) True
+  && Eq (ne-u8 (pod-checkin-action closed broken tx-ph dirty idle max-i) 2) True
+checkin-dirty-tx-never-skips-rollback closed broken tx-ph dirty idle max-i h = by bv_decide
+
+-- | Dirty session state (`dirty != 0`) never skips session reset or close on checkin.
+proof checkin-dirty-session-never-skips-reset:
+  (closed: U8) -> (broken: U8) -> (tx-ph: U8) -> (dirty: U8) -> (idle: U64) -> (max-i: U64) ->
+  (h: Eq (ne-u8 dirty 0) True) ->
+  Eq (ne-u8 (pod-checkin-action closed broken tx-ph dirty idle max-i) 0) True
+  && Eq (ne-u8 (pod-checkin-action closed broken tx-ph dirty idle max-i) 1) True
+checkin-dirty-session-never-skips-reset closed broken tx-ph dirty idle max-i h = by bv_decide
+
+-- | Exceeding `max-idle` always closes the connection rather than over-filling idle capacity.
+proof checkin-capacity-enforced:
+  (closed: U8) -> (broken: U8) -> (tx-ph: U8) -> (dirty: U8) -> (idle: U64) -> (max-i: U64) ->
+  (h: Eq (ge-u64 idle max-i) True) ->
+  Eq (pod-checkin-action closed broken tx-ph dirty idle max-i) 4
+checkin-capacity-enforced closed broken tx-ph dirty idle max-i h = by bv_decide
+
+-- =========================================================================
+-- 4. Uncapped TLA+-Style State Machines & Stuttering Refinements
+-- =========================================================================
+
+-- | Abstract atomic transaction specification refined by `SqlTxMachine`.
+data AbsTxModelState = {
+  in-tx: Bool,
+  committed: Nat,
+  aborted: Nat,
+}
+
+-- | Initial abstract transaction state.
+abs-tx-init: AbsTxModelState
+abs-tx-init = AbsTxModelState { in-tx = False, committed = 0, aborted = 0 }
+
+-- | Abstract begin transition (bounded to 2 completed transactions for finite uncapped exploration).
+abs-tx-begin: AbsTxModelState -> Option AbsTxModelState
+abs-tx-begin s =
+  if not s.in-tx && s.committed + s.aborted < 2 then
+    Some (AbsTxModelState { ..s, in-tx = True })
+  else None
+
+-- | Abstract commit transition.
+abs-tx-commit: AbsTxModelState -> Option AbsTxModelState
+abs-tx-commit s =
+  if s.in-tx && s.committed + s.aborted < 2 then
+    Some (AbsTxModelState { ..s, in-tx = False, committed = s.committed + 1 })
+  else None
+
+-- | Abstract abort transition.
+abs-tx-abort: AbsTxModelState -> Option AbsTxModelState
+abs-tx-abort s =
+  if s.in-tx && s.committed + s.aborted < 2 then
+    Some (AbsTxModelState { ..s, in-tx = False, aborted = s.aborted + 1 })
+  else None
+
+-- | Terminal stuttering self-loop once the 2-transaction horizon completes.
+abs-tx-done-idle: AbsTxModelState -> Option AbsTxModelState
+abs-tx-done-idle s =
+  if not s.in-tx && s.committed + s.aborted >= 2 then Some s else None
+
+-- | Abstract atomic transaction TLA+ machine refined by `SqlTxMachine`.
+machine AbstractAtomicTx
+  state = AbsTxModelState
+  init = abs-tx-init
+  actions = [abs-tx-begin, abs-tx-commit, abs-tx-abort, abs-tx-done-idle]
+  max_states = 64
+
+-- | Concrete transaction + nested savepoint + `'E'` error-recovery model state driven by `step-tx`.
+data SqlTxSpecState = {
+  tx: TxState,
+  committed: Nat,
+  aborted: Nat,
+  faults-left: Nat,
+  ops-in-tx: Nat,
+  poisoned-commit-bug: Bool,
+}
+
+-- | Initial concrete transaction specification state.
+sql-tx-spec-init: SqlTxSpecState
+sql-tx-spec-init = SqlTxSpecState {
+  tx = tx-init,
+  committed = 0,
+  aborted = 0,
+  faults-left = 2,
+  ops-in-tx = 0,
+  poisoned-commit-bug = False,
+}
+
+-- | Abstraction projection onto `AbstractAtomicTx`.
+#[refines(AbstractAtomicTx)]
+sql-tx-view: SqlTxSpecState -> AbsTxModelState
+sql-tx-view s = AbsTxModelState {
+  in-tx = s.tx.phase /= Idle,
+  committed = s.committed,
+  aborted = s.aborted,
+}
+
+-- | Step: begin read-write transaction via `step-tx`.
+tx-step-begin: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-begin s =
+  if s.committed + s.aborted >= 2 then None
+  else case step-tx s.tx BeginRw of
+    Some next -> Some (SqlTxSpecState { ..s, tx = next, ops-in-tx = 0 })
+    None -> None
+
+-- | Step: push nested savepoint (`sp-depth < 2`) via `step-tx`.
+tx-step-savepoint: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-savepoint s =
+  if s.tx.sp-depth >= 2 || s.ops-in-tx >= 4 then None
+  else case step-tx s.tx Savepoint of
+    Some next -> Some (SqlTxSpecState { ..s, tx = next, ops-in-tx = s.ops-in-tx + 1 })
+    None -> None
+
+-- | Step: release savepoint via `step-tx`.
+tx-step-release-sp: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-release-sp s =
+  if s.ops-in-tx >= 4 then None
+  else case step-tx s.tx ReleaseSavepoint of
+    Some next -> Some (SqlTxSpecState { ..s, tx = next, ops-in-tx = s.ops-in-tx + 1 })
+    None -> None
+
+-- | Step: statement failure poisoning the block to `Aborted` (`'E'`).
+tx-step-fail: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-fail s =
+  let q = s.faults-left in
+  if q == 0 then None
+  else case step-tx s.tx StmtFail of
+    Some next -> Some (SqlTxSpecState { ..s, tx = next, faults-left = q - 1 })
+    None -> None
+
+-- | Step: recover from `Aborted` via `RollbackTo` when `sp-depth > 0`.
+tx-step-rollback-to: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-rollback-to s =
+  if s.tx.phase /= Aborted then None
+  else case step-tx s.tx RollbackTo of
+    Some next -> Some (SqlTxSpecState { ..s, tx = next })
+    None -> None
+
+-- | Step: commit active transaction via `step-tx`.
+tx-step-commit: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-commit s =
+  let was-aborted = s.tx.phase == Aborted in
+  case step-tx s.tx Commit of
+    Some next -> Some (SqlTxSpecState {
+      ..s,
+      tx = next,
+      committed = s.committed + 1,
+      ops-in-tx = 0,
+      poisoned-commit-bug = s.poisoned-commit-bug || was-aborted,
+    })
+    None -> None
+
+-- | Step: rollback transaction via `step-tx`.
+tx-step-rollback: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-rollback s = case step-tx s.tx Rollback of
+  Some next -> Some (SqlTxSpecState {
+    ..s,
+    tx = next,
+    aborted = s.aborted + 1,
+    ops-in-tx = 0,
+  })
+  None -> None
+
+-- | Terminal idle loop once horizon completes.
+tx-step-done-idle: SqlTxSpecState -> Option SqlTxSpecState
+tx-step-done-idle s =
+  if s.tx.phase == Idle && s.committed + s.aborted >= 2 then Some s else None
+
+-- | Concrete transaction + nested savepoint + `'E'` recovery TLA+ machine over `step-tx`.
+machine SqlTxMachine
+  state = SqlTxSpecState
+  init = sql-tx-spec-init
+  actions = [
+    tx-step-begin,
+    tx-step-savepoint,
+    tx-step-release-sp,
+    tx-step-fail,
+    tx-step-rollback-to,
+    tx-step-commit,
+    tx-step-rollback,
+    tx-step-done-idle
+  ]
+  fair = [tx-step-rollback-to, tx-step-commit, tx-step-rollback]
+  max_states = 4096
+
+-- | Safety invariant: never commits from a poisoned `'E'` state and `Idle` always clears savepoint stack.
+#[invariant(SqlTxMachine)]
+sqlTxSafety: SqlTxSpecState -> Bool
+sqlTxSafety s =
+  not s.poisoned-commit-bug
+  && s.tx.sp-depth <= 2
+  && (s.tx.phase /= Idle || s.tx.sp-depth == 0)
+
+-- | Liveness (`GF Idle`): under fair commit/rollback/recovery, every execution settles to `Idle`.
+#[liveness(SqlTxMachine)]
+sqlTxAlwaysSettles: SqlTxSpecState -> Bool
+sqlTxAlwaysSettles s = s.tx.phase == Idle
+
+-- | Nested specification module for `SqlPoolHygieneMachine` refining `AbstractCleanPool`.
+module pool-spec
+  export AbsPoolModelState, abs-pool-init, abs-pool-checkout, abs-pool-return
+  export SqlPoolSpecState, sql-pool-spec-init, sql-pool-view
+  export pool-step-checkout, pool-step-dirty-tx, pool-step-dirty-sess, pool-step-checkin
+  export sqlPoolHygieneSafety, sqlPoolCheckoutsDrain
+
+  -- | Abstract pool isolation model: every checked-out slot sees clean state (`in-use <= 2`).
+  data AbsPoolModelState = {
+    in-use: Nat,
+    completed: Nat,
+  }
+
+  -- | Initial abstract pool state.
+  abs-pool-init: AbsPoolModelState
+  abs-pool-init = AbsPoolModelState { in-use = 0, completed = 0 }
+
+  -- | Abstract checkout (`max_open = 2`, bounded 3-request workload).
+  abs-pool-checkout: AbsPoolModelState -> Option AbsPoolModelState
+  abs-pool-checkout s =
+    if s.in-use < 2 && s.in-use + s.completed < 3 then
+      Some (AbsPoolModelState { ..s, in-use = s.in-use + 1 })
+    else None
+
+  -- | Abstract return.
+  abs-pool-return: AbsPoolModelState -> Option AbsPoolModelState
+  abs-pool-return s =
+    let u = s.in-use in
+    if u > 0 && s.completed < 3 then
+      Some (AbsPoolModelState { in-use = u - 1, completed = s.completed + 1 })
+    else None
+
+  -- | Terminal idle loop after workload completes.
+  abs-pool-done: AbsPoolModelState -> Option AbsPoolModelState
+  abs-pool-done s =
+    if s.in-use == 0 && s.completed >= 3 then Some s else None
+
+  -- | Abstract clean-checkout pool TLA+ machine refined by `SqlPoolHygieneMachine`.
+  machine AbstractCleanPool
+    state = AbsPoolModelState
+    init = abs-pool-init
+    actions = [abs-pool-checkout, abs-pool-return, abs-pool-done]
+    max_states = 32
+
+  -- | Concrete pool hygiene model verifying `decide-checkin` never inserts dirty idle connections.
+  data SqlPoolSpecState = {
+    in-use: Nat,
+    idle-clean: Nat,
+    completed: Nat,
+    dirty-tx-in-use: Bool,
+    dirty-sess-in-use: Bool,
+    dirty-leaked-to-idle: Bool,
+  }
+
+  -- | Initial concrete pool hygiene state (`max_open = 2`, `max_idle = 1`).
+  sql-pool-spec-init: SqlPoolSpecState
+  sql-pool-spec-init = SqlPoolSpecState {
+    in-use = 0,
+    idle-clean = 0,
+    completed = 0,
+    dirty-tx-in-use = False,
+    dirty-sess-in-use = False,
+    dirty-leaked-to-idle = False,
+  }
+
+  -- | Abstraction projection onto `AbstractCleanPool`.
+  #[refines(AbstractCleanPool)]
+  sql-pool-view: SqlPoolSpecState -> AbsPoolModelState
+  sql-pool-view s = AbsPoolModelState { in-use = s.in-use, completed = s.completed }
+
+  -- | Checkout reusing clean idle or opening new up to `max_open = 2` across a 3-request workload.
+  pool-step-checkout: SqlPoolSpecState -> Option SqlPoolSpecState
+  pool-step-checkout s =
+    if s.in-use >= 2 || s.in-use + s.completed >= 3 then None
+    else
+      let ic = s.idle-clean in
+      if ic > 0 then
+        Some (SqlPoolSpecState { ..s, in-use = s.in-use + 1, idle-clean = ic - 1 })
+      else if s.in-use + s.idle-clean < 2 then
+        Some (SqlPoolSpecState { ..s, in-use = s.in-use + 1 })
+      else None
+
+  -- | Checked-out caller leaves an uncommitted/aborted transaction open.
+  pool-step-dirty-tx: SqlPoolSpecState -> Option SqlPoolSpecState
+  pool-step-dirty-tx s =
+    if s.in-use > 0 && not s.dirty-tx-in-use then
+      Some (SqlPoolSpecState { ..s, dirty-tx-in-use = True })
+    else None
+
+  -- | Checked-out caller mutates session state (`LISTEN`, temp table, user var).
+  pool-step-dirty-sess: SqlPoolSpecState -> Option SqlPoolSpecState
+  pool-step-dirty-sess s =
+    if s.in-use > 0 && not s.dirty-sess-in-use then
+      Some (SqlPoolSpecState { ..s, dirty-sess-in-use = True })
+    else None
+
+  -- | Return connection to pool strictly following `decide-checkin` (`max_idle = 1`).
+  pool-step-checkin: SqlPoolSpecState -> Option SqlPoolSpecState
+  pool-step-checkin s =
+    let u = s.in-use in
+    if u == 0 then None
+    else
+      let
+        act = decide-checkin (CheckinInput {
+          pool-closed = False,
+          conn-broken = False,
+          tx-phase = if s.dirty-tx-in-use then Aborted else Idle,
+          session-dirty = s.dirty-sess-in-use,
+          idle-count = if s.idle-clean == 0 then 0 else 1,
+          max-idle = 1,
+        })
+        leaked-tx = s.dirty-tx-in-use && (act == KeepClean || act == ResetThenKeep)
+        leaked-sess = s.dirty-sess-in-use && (act == KeepClean || act == RollbackThenKeep)
+        next-idle = if act == CloseConn then s.idle-clean else s.idle-clean + 1
+      in Some (SqlPoolSpecState {
+        in-use = u - 1,
+        idle-clean = next-idle,
+        completed = s.completed + 1,
+        dirty-tx-in-use = False,
+        dirty-sess-in-use = False,
+        dirty-leaked-to-idle = s.dirty-leaked-to-idle || leaked-tx || leaked-sess,
+      })
+
+  -- | Terminal drained loop once the 3-request workload finishes.
+  pool-step-done: SqlPoolSpecState -> Option SqlPoolSpecState
+  pool-step-done s =
+    if s.in-use == 0 && s.completed >= 3 then Some s else None
+
+  -- | Concrete pool checkin hygiene TLA+ machine over `decide-checkin`.
+  machine SqlPoolHygieneMachine
+    state = SqlPoolSpecState
+    init = sql-pool-spec-init
+    actions = [pool-step-checkout, pool-step-dirty-tx, pool-step-dirty-sess, pool-step-checkin, pool-step-done]
+    fair = [pool-step-checkin]
+    max_states = 256
+
+  -- | Safety invariant: zero dirty transaction or session state ever reaches the idle pool,
+  -- and `in-use + idle-clean <= 2` (`max_open`) with `idle-clean <= 1` (`max_idle`).
+  #[invariant(SqlPoolHygieneMachine)]
+  sqlPoolHygieneSafety: SqlPoolSpecState -> Bool
+  sqlPoolHygieneSafety s =
+    not s.dirty-leaked-to-idle
+    && s.in-use + s.idle-clean <= 2
+    && s.idle-clean <= 1
+
+  -- | Liveness (`GF (in-use == 0)`): under fair checkin, every active checkout drains back to `0`.
+  #[liveness(SqlPoolHygieneMachine)]
+  sqlPoolCheckoutsDrain: SqlPoolSpecState -> Bool
+  sqlPoolCheckoutsDrain s = s.in-use == 0
