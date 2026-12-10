@@ -1,0 +1,19 @@
+{
+  "schema": 2,
+  "name": "cinch/webaudio",
+  "version": "0.1.0",
+  "modules": [
+    {
+      "path": "src/webaudio.cinch"
+    },
+    {
+      "path": "src/webaudio/raw.cinch"
+    },
+    {
+      "path": "src/webaudio/synth.cinch"
+    },
+    {
+      "path": "src/webaudio/types.cinch"
+    }
+  ]
+}

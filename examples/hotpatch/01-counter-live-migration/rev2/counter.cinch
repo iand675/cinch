@@ -13,7 +13,7 @@ migrate-state s = StateV2 { base = s.value, delta = 0 }
 rollback-state: StateV2 %1 -> StateV1
 rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.delta }
 
-upgrade StateV1 to StateV2 where
+instance Upgrade_StateV1_StateV2: Upgrade StateV1 StateV2
   migrate = migrate-state
   rollback = rollback-state
   strategy = "drain"

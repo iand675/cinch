@@ -28,9 +28,13 @@ import terminal-ui/border
 import terminal-ui/color
 import terminal-ui/event
 import terminal-ui/terminfo
+#[when(target/os == Linux)]
 import terminal-ui/term/linux (LinuxRawState as OsRawState, linux-isatty as os-isatty, linux-getenv as os-getenv, linux-winsize as os-winsize, linux-enter-raw as os-enter-raw, linux-exit-raw as os-exit-raw, linux-write-bytes as os-write-bytes, linux-read-stdin as os-read-stdin, linux-winch-open as os-winch-open, linux-winch-drain as os-winch-drain, linux-winch-close as os-winch-close, linux-poll-fds as os-poll-fds, linux-exec-foreground as os-exec-foreground, linux-suspend-self as os-suspend-self)
+#[when(target/os == Darwin)]
 import terminal-ui/term/darwin (DarwinRawState as OsRawState, darwin-isatty as os-isatty, darwin-getenv as os-getenv, darwin-winsize as os-winsize, darwin-enter-raw as os-enter-raw, darwin-exit-raw as os-exit-raw, darwin-write-bytes as os-write-bytes, darwin-read-stdin as os-read-stdin, darwin-winch-open as os-winch-open, darwin-winch-drain as os-winch-drain, darwin-winch-close as os-winch-close, darwin-poll-fds as os-poll-fds, darwin-exec-foreground as os-exec-foreground, darwin-suspend-self as os-suspend-self)
+#[when(target/os == Windows)]
 import terminal-ui/term/windows (WinRawState as OsRawState, win-isatty as os-isatty, win-getenv as os-getenv, win-winsize as os-winsize, win-enter-raw as os-enter-raw, win-exit-raw as os-exit-raw, win-write-bytes as os-write-bytes, win-read-stdin as os-read-stdin, win-winch-open as os-winch-open, win-winch-drain as os-winch-drain, win-winch-close as os-winch-close, win-poll-fds as os-poll-fds, win-exec-foreground as os-exec-foreground, win-suspend-self as os-suspend-self)
+#[when(!(target/os == Linux) && !(target/os == Darwin) && !(target/os == Windows))]
 import terminal-ui/term/portable (PortableRawState as OsRawState, portable-isatty as os-isatty, portable-getenv as os-getenv, portable-winsize as os-winsize, portable-enter-raw as os-enter-raw, portable-exit-raw as os-exit-raw, portable-write-bytes as os-write-bytes, portable-read-stdin as os-read-stdin, portable-winch-open as os-winch-open, portable-winch-drain as os-winch-drain, portable-winch-close as os-winch-close, portable-poll-fds as os-poll-fds, portable-exec-foreground as os-exec-foreground, portable-suspend-self as os-suspend-self)
 
 export TermSize, term-size-default

@@ -12,7 +12,7 @@ migrate-pricing old = PricingConfigV2 { tax-bps = old.tax-bps, loyalty-bps = 500
 rollback-pricing: PricingConfigV2 %1 -> PricingConfigV1
 rollback-pricing cur = PricingConfigV1 { tax-bps = cur.tax-bps }
 
-upgrade PricingConfigV1 to PricingConfigV2 where
+instance Upgrade_PricingConfigV1_PricingConfigV2: Upgrade PricingConfigV1 PricingConfigV2
   migrate = migrate-pricing
   rollback = rollback-pricing
   strategy = "drain"
