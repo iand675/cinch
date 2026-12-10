@@ -34321,6 +34321,22 @@ fn finish_prepared_source(
 thread_local! {
     static RECORD_INSTANCE_SEARCHES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static COMPACT_NATIVE_TABLES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static RETAIN_MUTATION_EQUATIONS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Run `f` with the checked program's source equations kept after
+/// checking, for `cinch mutate`, whose plugins re-check the selected
+/// functions on the prepared checker after the check returns.
+pub(crate) fn with_retained_mutation_equations<T>(f: impl FnOnce() -> T) -> T {
+    struct Guard(bool);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            RETAIN_MUTATION_EQUATIONS.with(|c| c.set(self.0));
+        }
+    }
+    let prev = RETAIN_MUTATION_EQUATIONS.with(|c| c.replace(true));
+    let _guard = Guard(prev);
+    f()
 }
 
 pub(crate) fn with_compact_native_tables<T>(f: impl FnOnce() -> T) -> T {
@@ -34805,7 +34821,12 @@ fn check_program_multi_full_prepared_core(
         c.allow_world_root_scope = scx.is_root_target;
         c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
-        c.retain_all_user_erasure_bodies = retain_source_context || user_needs_erasure_bodies;
+        // Mutation re-checks (`#[check_mutations]`, `cinch mutate`) need the
+        // user equations after their bodies are checked.
+        c.retain_all_user_erasure_bodies = retain_source_context
+            || user_needs_erasure_bodies
+            || !mutation_targets.is_empty()
+            || RETAIN_MUTATION_EQUATIONS.with(|retain| retain.get());
         if editor_enabled {
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
@@ -35529,10 +35550,14 @@ fn check_program_multi_full_prepared_core(
         c.ev_poly_defs.shrink_to_fit();
         c.poly_repr_templates.clear();
         c.poly_repr_templates.shrink_to_fit();
-        c.top_eqs.clear();
-        c.top_eqs.shrink_to_fit();
-        c.top_eqs_by_module.clear();
-        c.top_eqs_by_module.shrink_to_fit();
+        // `#[check_mutations]` targets and `cinch mutate` re-check their
+        // functions' source equations on this checker afterwards.
+        if mutation_targets.is_empty() && !RETAIN_MUTATION_EQUATIONS.with(|c| c.get()) {
+            c.top_eqs.clear();
+            c.top_eqs.shrink_to_fit();
+            c.top_eqs_by_module.clear();
+            c.top_eqs_by_module.shrink_to_fit();
+        }
         c.local_origin.clear();
         c.local_origin.shrink_to_fit();
         c.value_aliases.clear();

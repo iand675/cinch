@@ -1383,7 +1383,7 @@ fn run_mutate_cli(
     let profile = crate::core::TargetProfile::native();
     let empty_hashes: HashMap<String, String> = HashMap::new();
     // Baseline check: original program must pass before mutating.
-    let (mut prepared, _, _, _, _) = crate::check::check_program_multi_full_prepared(
+    let (mut prepared, _, _, _, _) = crate::check::with_retained_mutation_equations(|| crate::check::check_program_multi_full_prepared(
         &prelude.modules,
         &modules,
         &empty_hashes,
@@ -1392,7 +1392,7 @@ fn run_mutate_cli(
         &profile,
         None,
         &mut Vec::new(),
-    )
+    ))
     .map_err(|e| format!("baseline program failed verification: {e}"))?;
 
     // Collect functions to mutate: either filtered by `--fn`, explicitly marked
