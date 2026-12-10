@@ -56,41 +56,35 @@ fn project(tag: &str, main_src: &str) -> PathBuf {
     }
 
     // Minimal Cinch.Host stub for Cinch.Target
+    std::fs::create_dir_all(dir.join("cinch")).expect("create cinch module directory");
     std::fs::write(
         dir.join("cinch/host.cinch"),
         "export host-triple, host-os, host-arch, host-libc, compiler-epoch\nhost-triple: String\nhost-triple = \"x86_64-unknown-linux-gnu\"\nhost-os: String\nhost-os = \"linux\"\nhost-arch: String\nhost-arch = \"x86_64\"\nhost-libc: String\nhost-libc = \"glibc\"\ncompiler-epoch: String\ncompiler-epoch = \"test-epoch\"\n",
     )
     .expect("write Cinch.Host.cinch");
 
-    for file in [
-        "cinch/ast.cinch",
-        "cinch/ast/codec.cinch",
-        "cinch/report.cinch",
-        "cinch/document.cinch",
-        "cinch/packed-body.cinch",
-        "cinch/interface.cinch",
-        "cinch/target.cinch",
-        "cinch/lowering-scope.cinch",
-        "cinch/parallel.cinch",
-        "cinch/parse/type.cinch",
-        "cinch/parse/token.cinch",
-        "cinch/parse/pattern.cinch",
-        "cinch/parse/expr.cinch",
-        "cinch/parse/pragma.cinch",
-        "cinch/parse/decl.cinch",
-        "cinch/parse.cinch",
-        "cinch/query/types.cinch",
-        "cinch/query/item-tree.cinch",
-        "cinch/query/db.cinch",
-        "cinch/query/compiler.cinch",
-        "cinch/query/persist.cinch",
-    ] {
-        std::fs::copy(compiler_dir.join(file), dir.join(file))
-            .unwrap_or_else(|e| panic!("copy {file}: {e}"));
-    }
+    copy_tree(&compiler_dir.join("cinch"), &dir.join("cinch"));
 
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
     dir
+}
+
+/// Copy a compiler module tree into the fixture, so every module the copied
+/// sources import (including modules added since this test was written) is
+/// present under its path-derived name.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap_or_else(|e| panic!("create {}: {e}", to.display()));
+    for entry in std::fs::read_dir(from).unwrap_or_else(|e| panic!("read {}: {e}", from.display())) {
+        let entry = entry.expect("directory entry");
+        let source = entry.path();
+        let destination = to.join(entry.file_name());
+        if source.is_dir() {
+            copy_tree(&source, &destination);
+        } else {
+            std::fs::copy(&source, &destination)
+                .unwrap_or_else(|e| panic!("copy {}: {e}", source.display()));
+        }
+    }
 }
 
 fn build_and_run(tag: &str, main_src: &str, threads: usize) -> Output {
@@ -163,8 +157,8 @@ main =
   let emits-b-local = atomic-new (0: U64) in
   let emits-b-whole = atomic-new (0: U64) in
 
-  let src-a0 = "module A where\n  helper :: Int -> Int\n  helper x = x + 1\n  spec magic :: Int\n  spec magic = 7\n" in
-  let src-b0 = "module B where\n  import A\n  main-b :: Int\n  main-b = helper 10\n" in
+  let src-a0 = "helper: Int -> Int\nhelper x = x + 1\nspec magic: Int\nspec magic = 7\n" in
+  let src-b0 = "import A\nmain-b: Int\nmain-b = helper 10\n" in
 
   -- 1. Cold build of A and B
   let _ = compiler-db-set-file db "A" src-a0 DurLow in
@@ -178,7 +172,7 @@ main =
   if atomic-load emits-b-local SeqCst /= (1: U64) || atomic-load emits-b-whole SeqCst /= (1: U64) then 12 else
 
   -- 2. Whitespace + comment-only edit in A -> ItemTree(A) AND BodyMap(A) cut off!
-  let src-a1 = "-- leading comment\\n\\nmodule A where\\n\\n  -- another comment\\n  helper :: Int -> Int\\n  helper x = x + 1\\n\\n  spec magic :: Int\\n  spec magic = 7\\n" in
+  let src-a1 = "-- leading comment\\n\\n-- another comment\\nhelper: Int -> Int\\nhelper x = x + 1\\nspec magic: Int\\nspec magic = 7\\n" in
   let _ = compiler-db-set-file db "A" src-a1 DurLow in
   let r-ca1 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
   let r-cb1 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
@@ -192,7 +186,7 @@ main =
   --    A re-checks (checks-a == 2), while ItemTree(A) cuts off early so
   --    B stays GREEN with ZERO re-checks (checks-b == 1) and ZERO re-emissions
   --    under LoweringLocal (emits-b-local == 1), while LoweringWhole DOES re-emit (emits-b-whole == 2)!
-  let src-a2 = "module A where\n  helper :: Int -> Int\n  helper x = x + 99\n  spec magic :: Int\n  spec magic = 7\n" in
+  let src-a2 = "helper: Int -> Int\nhelper x = x + 99\nspec magic: Int\nspec magic = 7\n\n" in
   let _ = compiler-db-set-file db "A" src-a2 DurLow in
   let r-ca2 = compiler-db-check-module db "A" [] (\s _ -> let _ = atomic-fetch-add checks-a (1: U64) SeqCst in Ok ("checked-a:" <> s)) in
   let r-cb2 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
@@ -206,7 +200,7 @@ main =
 
   -- 4. VisTransparent edit in A (`spec magic = 7` -> `spec magic = 42`):
   --    ItemTree(A) MUST change -> B MUST re-check (checks-b == 2) and re-emit (emits-b-local == 2)!
-  let src-a3 = "module A where\n  helper :: Int -> Int\n  helper x = x + 99\n  spec magic :: Int\n  spec magic = 42\n" in
+  let src-a3 = "helper: Int -> Int\nhelper x = x + 99\nspec magic: Int\nspec magic = 42\n\n" in
   let _ = compiler-db-set-file db "A" src-a3 DurLow in
   let r-cb3 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
   let r-eb3 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
@@ -216,7 +210,7 @@ main =
 
   -- 5. Signature edit in A (`helper :: Int -> Int` -> `helper :: Nat -> Nat`):
   --    ItemTree(A) MUST change -> B MUST re-check (checks-b == 3) and re-emit (emits-b-local == 3)!
-  let src-a4 = "module A where\n  helper :: Nat -> Nat\n  helper x = x + 99\n  spec magic :: Int\n  spec magic = 42\n" in
+  let src-a4 = "helper: Nat -> Nat\nhelper x = x + 99\nspec magic: Int\nspec magic = 42\n\n" in
   let _ = compiler-db-set-file db "A" src-a4 DurLow in
   let r-cb4 = compiler-db-check-module db "B" ["A"] (\s _ -> let _ = atomic-fetch-add checks-b (1: U64) SeqCst in Ok ("checked-b:" <> s)) in
   let r-eb4 = compiler-db-emit-ir db "B" ["A"] LoweringLocal (\sc s -> let _ = atomic-fetch-add emits-b-local (1: U64) SeqCst in Ok (lowering-scope-name sc <> ":" <> s)) in
@@ -415,16 +409,16 @@ run-all: forall r. [Async r, Cancel r, MVar] Int
 run-all =
   let db = compiler-db-new 256 in
   let deps = ["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7"] in
-  let _ = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 1\n" DurLow in
-  let _ = compiler-db-set-file db "D1" "module D1 where\n  fn1 :: Int -> Int\n  fn1 x = x + 1\n" DurLow in
-  let _ = compiler-db-set-file db "D2" "module D2 where\n  fn2 :: Int -> Int\n  fn2 x = x + 2\n" DurLow in
-  let _ = compiler-db-set-file db "D3" "module D3 where\n  fn3 :: Int -> Int\n  fn3 x = x + 3\n" DurLow in
-  let _ = compiler-db-set-file db "D4" "module D4 where\n  fn4 :: Int -> Int\n  fn4 x = x + 4\n" DurLow in
-  let _ = compiler-db-set-file db "D5" "module D5 where\n  fn5 :: Int -> Int\n  fn5 x = x + 5\n" DurLow in
-  let _ = compiler-db-set-file db "D6" "module D6 where\n  fn6 :: Int -> Int\n  fn6 x = x + 6\n" DurLow in
-  let _ = compiler-db-set-file db "D7" "module D7 where\n  fn7 :: Int -> Int\n  fn7 x = x + 7\n" DurLow in
-  let _ = compiler-db-set-file db "Entry" "module Entry where\n  main-e :: Int\n  main-e = 0\n" DurLow in
-  let _ = compiler-db-set-file db "Shared" "module Shared where\n  sh :: Int -> Int\n  sh x = x + 1\n" DurLow in
+  let _ = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 1\n\n" DurLow in
+  let _ = compiler-db-set-file db "D1" "fn1: Int -> Int\nfn1 x = x + 1\n\n" DurLow in
+  let _ = compiler-db-set-file db "D2" "fn2: Int -> Int\nfn2 x = x + 2\n\n" DurLow in
+  let _ = compiler-db-set-file db "D3" "fn3: Int -> Int\nfn3 x = x + 3\n\n" DurLow in
+  let _ = compiler-db-set-file db "D4" "fn4: Int -> Int\nfn4 x = x + 4\n\n" DurLow in
+  let _ = compiler-db-set-file db "D5" "fn5: Int -> Int\nfn5 x = x + 5\n\n" DurLow in
+  let _ = compiler-db-set-file db "D6" "fn6: Int -> Int\nfn6 x = x + 6\n\n" DurLow in
+  let _ = compiler-db-set-file db "D7" "fn7: Int -> Int\nfn7 x = x + 7\n\n" DurLow in
+  let _ = compiler-db-set-file db "Entry" "main-e: Int\nmain-e = 0\n\n" DurLow in
+  let _ = compiler-db-set-file db "Shared" "sh: Int -> Int\nsh x = x + 1\n\n" DurLow in
 
   -- 1. Cold check with 8 parallel deps (exercises parMap dep parsing)
   let checks = atomic-new (0: U64) in
@@ -437,11 +431,11 @@ run-all =
   -- 2. No-op set-file must NOT bump revision or dirty flag
   let _ = compiler-db-clear-dirty db in
   let rev-before = compiler-db-revision db in
-  let noop = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 1\n" DurLow in
+  let noop = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 1\n\n" DurLow in
   if noop || compiler-db-revision db /= rev-before || compiler-db-is-dirty db then 20 else
 
   -- 3. Opaque body edit in D0 ONLY -> ONLY D0 re-parses (+1), D1..D7 untouched, Entry stays GREEN!
-  let _ = compiler-db-set-file db "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 999\n" DurLow in
+  let _ = compiler-db-set-file db "D0" "fn0: Int -> Int\nfn0 x = x + 999\n\n" DurLow in
   let r1 = compiler-db-check-module db "Entry" deps (\s _ -> let _ = atomic-fetch-add checks (1: U64) SeqCst in Ok ("ok:" <> s)) in
   if not (outcome-ok r1) then 30 else
   let st1 = compiler-db-stats db in
@@ -471,7 +465,7 @@ run-all =
       -- 5. Snapshot + restore: projs starts empty, compiler-db-body-hash must re-project on demand!
       let snap = compiler-db-snapshot db in
       let db2 = compiler-db-restore 256 snap in
-      let _ = compiler-db-set-file db2 "D0" "module D0 where\n  fn0 :: Int -> Int\n  fn0 x = x + 999\n" DurLow in
+      let _ = compiler-db-set-file db2 "D0" "fn0: Int -> Int\nfn0 x = x + 999\n\n" DurLow in
       if compiler-db-is-dirty db2 then 50 else
       case compiler-db-body-hash db2 "D0" "fn0" of
         QueryHitFast (Some _) -> 0
@@ -729,7 +723,7 @@ run-test =
     Ok _ ->
       if atomic-load checks SeqCst /= (1: U64) || atomic-load emits SeqCst /= (1: U64) then 11 else
       -- 2. Edit source + failing check-fn must NOT call emit-fn and must NOT pollute cache
-      case fs-write (path-from-string entry) (string-to-bytes "module Entry where\n  answer :: Int\n  answer = 999\n") of
+      case fs-write (path-from-string entry) (string-to-bytes "answer: Int\nanswer = 999\n\n") of
         Err _ -> 12
         Ok _ ->
           let bad-check: String -> List String -> [MVar, Diverge] Result String String
@@ -742,7 +736,7 @@ run-test =
               if msg /= "type error boom" then 21 else
               if atomic-load emits SeqCst /= (1: U64) then 22 else
               -- 3. Revert source -> still hits clean persisted cache from step 1!
-              case fs-write (path-from-string entry) (string-to-bytes "module Entry where\n  answer :: Int\n  answer = 42\n") of
+              case fs-write (path-from-string entry) (string-to-bytes "answer: Int\nanswer = 42\n\n") of
                 Err _ -> 23
                 Ok _ ->
                   case query-cache-build-module-for-epoch "e1" cache entry [] LoweringModule ok-check ok-emit of
