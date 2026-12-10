@@ -70,6 +70,59 @@ impl MetaInspection {
         self.tables.get(name)?.get(row_id as usize)
     }
 
+    /// The per-step row counts of `rule_name`'s `do` body, with up to three
+    /// sample rows per step.
+    ///
+    /// Each statement's count is its prefix plan evaluated against the
+    /// converged tables: that is exactly the set of rows flowing into the
+    /// statement's own `insert`/`guard`. Evaluating a prefix re-reads the
+    /// final tables, so a recursive rule's later iterations are not
+    /// replayed; the count is the fixed point's, which is what an editor
+    /// hover wants.
+    pub fn rule_steps(&self, rule_name: &str) -> Vec<crate::meta_lsp::RuleStep> {
+        let Some(rule) = self
+            .rules
+            .iter()
+            .find(|r| r.name == rule_name || format!("{}.{}", r.module, r.name) == rule_name)
+        else {
+            return Vec::new();
+        };
+        if rule.steps.is_empty() {
+            return Vec::new();
+        }
+        let mut engine = self.query_engine();
+        let mut evaluator = crate::meta_eval::NoopMetaFnEvaluator;
+        let mut out = Vec::new();
+        for (index, (span, prefix)) in rule.steps.iter().enumerate() {
+            // A statement's own output is the next statement's input; the
+            // last statement's is the rule's final plan.
+            let plan = match rule.steps.get(index + 1) {
+                Some((_, next)) => next,
+                None => &rule.plan,
+            };
+            let _ = prefix;
+            let Some(rows) = engine.plan_row_count(plan, &mut evaluator) else {
+                continue;
+            };
+            let samples = engine
+                .plan_sample_rows(plan, 3, &mut evaluator)
+                .into_iter()
+                .map(|row| {
+                    row.iter()
+                        .map(render_value)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                })
+                .collect();
+            out.push(crate::meta_lsp::RuleStep {
+                line: span.line(),
+                rows,
+                samples,
+            });
+        }
+        out
+    }
+
     /// A throwaway engine holding the converged rows, for one query.
     ///
     /// Rows are inserted in snapshot order, so row ids and lattice key ids in
@@ -1348,7 +1401,7 @@ fn render_plan_lines(
 /// Terminal rendering of one cell, in the surface literal syntax a `fact`
 /// would accept where that syntax exists.
 #[crate::grows_stack]
-fn render_value(value: &MetaValue) -> String {
+pub(crate) fn render_value(value: &MetaValue) -> String {
     match value {
         MetaValue::Unit => "()".into(),
         MetaValue::Bool(true) => "True".into(),

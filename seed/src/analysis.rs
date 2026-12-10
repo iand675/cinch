@@ -45,6 +45,46 @@ pub struct Diag {
     pub line: u32,
     pub col: u32,
     pub message: String,
+    /// The checker's or meta rule's code, when the diagnostic has one.
+    pub code: Option<String>,
+    /// The source-to-sink path a meta rule recorded in
+    /// `compiler/Diagnostic.code_flow`: each step is a location and the
+    /// note that explains it. The language server publishes these as
+    /// `DiagnosticRelatedInformation`.
+    pub related: Vec<Related>,
+}
+
+/// One step of a diagnostic's source path, in workspace coordinates.
+#[derive(Clone, Debug)]
+pub struct Related {
+    pub file: String,
+    pub line: u32,
+    pub col: u32,
+    pub message: String,
+}
+
+/// Collect every `meta attr` name a declaration list declares, recursing
+/// into nested modules.
+#[crate::grows_stack]
+fn collect_attr_names(decls: &[ast::Decl], out: &mut std::collections::BTreeSet<String>) {
+    for decl in decls {
+        match decl {
+            ast::Decl::Meta(ast::MetaDecl::Attr { name, .. }) => {
+                out.insert(name.text.clone());
+            }
+            ast::Decl::Module(m) => collect_attr_names(&m.decls, out),
+            ast::Decl::Attributed { inner, .. } => {
+                collect_attr_names(std::slice::from_ref(inner.as_ref()), out)
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether a diagnostic is the checker's untyped copy of a
+/// `compiler/Diagnostic` row (the record replaces it).
+fn is_meta_lint(d: &Diag) -> bool {
+    d.code.as_deref() == Some("meta-lint")
 }
 
 /// What kind of symbol a name defines.
@@ -219,6 +259,11 @@ pub struct Analysis {
     machines: BTreeMap<(String, String), check::MachineReport>,
     /// Meta diagnostics with unbanded workspace file coordinates and optional verified `SuggestEdit`s.
     meta_diagnostics: Vec<(String, crate::meta_driver::MetaDiagnosticRecord)>,
+    /// The fixed point the last successful check computed, retained for the
+    /// editor surfaces that read converged tables (inlay badges, code
+    /// lenses, rule-step hovers, call hierarchies). `None` before the first
+    /// check and after one that failed.
+    meta_inspection: Option<crate::meta_cli::MetaInspection>,
 }
 
 fn byte_offset_to_line_col(text: &str, offset: usize) -> (u32, u32) {
@@ -278,6 +323,7 @@ impl Analysis {
             prepared: None,
             machines: BTreeMap::new(),
             meta_diagnostics: Vec::new(),
+            meta_inspection: None,
         }
     }
 
@@ -327,13 +373,26 @@ impl Analysis {
             if el < start_line || sl > end_line {
                 continue;
             }
-            if !crate::meta_driver::verify_suggested_edit(
+            // The re-check parses the edited source, so it needs the
+            // module's own operator fixities: without them `==` in a `guard`
+            // is an undeclared operator and every fix is refused for a
+            // reason that has nothing to do with the fix.
+            let fixities: HashMap<String, crate::parser::FixityTable> = self
+                .modules
+                .iter()
+                .map(|(name, st)| (name.clone(), st.fixities.clone()))
+                .collect();
+            if !crate::meta_driver::verify_suggested_edit_with_ctx(
                 &fstate.text,
                 module_name,
                 &extra_modules,
                 prelude_mods,
                 &edit,
-            ) {
+                &fixities,
+                &HashMap::new(),
+            )
+            .is_ok()
+            {
                 continue;
             }
             edit.verified = Some(true);
@@ -870,7 +929,12 @@ impl Analysis {
             files.insert(name.clone(), file);
         }
         let captured_meta_diags = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-        let scx = check::StagingCx {
+        // The editor asks about the converged tables (inlay badges, code
+        // lenses, rule-step hovers, call hierarchies), so the checker
+        // retains them; `meta/calls` is demanded because the call hierarchy
+        // reads it and Step 3 otherwise skips the core walk that fills it.
+        let meta_inspection = std::sync::Arc::new(std::sync::Mutex::new(None));
+        let mut scx = check::StagingCx {
             fixities: tables.clone(),
             files,
             prior_inputs: Vec::new(),
@@ -881,8 +945,10 @@ impl Analysis {
             machine_inspect_only: false,
             machine_trace_query: None,
             captured_meta_diagnostics: Some(captured_meta_diags.clone()),
+            meta_inspection: Some(meta_inspection.clone()),
             ..Default::default()
         };
+        scx.demand_core_tables.insert("meta/calls".to_string());
         let adapters = driver::wit_for_source(&self.root.join("_.cinch")).unwrap_or_default();
         // The probe expression, parsed in its module's fixity context.
         let had_probe = probe.is_some();
@@ -982,6 +1048,8 @@ impl Analysis {
                         line,
                         col,
                         message: msg,
+                        code: Some(d.code.to_string()),
+                        related: Vec::new(),
                     });
                 }
                 for m in &slice {
@@ -1016,6 +1084,25 @@ impl Analysis {
                 if let Some(p) = probe_out {
                     outcome = outcome_from_probe(p);
                 }
+                let mut captured = meta_inspection
+                    .lock()
+                    .ok()
+                    .and_then(|mut g| g.take())
+                    .or_else(|| self.meta_inspection.take());
+                // The checker records rule and step positions in the banded
+                // coordinates its spans use; the editor asks in file
+                // coordinates, so translate once, here.
+                if let Some(inspection) = &mut captured {
+                    for rule in &mut inspection.rules {
+                        let (_, line, col) = self.unband(rule.span);
+                        rule.span = Span::new(line, col);
+                        for (span, _) in &mut rule.steps {
+                            let (_, line, col) = self.unband(*span);
+                            *span = Span::new(line, col);
+                        }
+                    }
+                }
+                self.meta_inspection = captured;
                 self.prepared = prepared;
             }
             Err(e) => {
@@ -1034,6 +1121,9 @@ impl Analysis {
                     None
                 };
                 self.prepared = None;
+                // A check that failed has no converged fixed point to show;
+                // keeping the previous one would publish stale badges.
+                self.meta_inspection = None;
                 for m in &slice {
                     self.ifaces.remove(m);
                     self.machines.retain(|(owner, _), _| owner != m);
@@ -1061,6 +1151,8 @@ impl Analysis {
                         line,
                         col,
                         message: e.message.clone(),
+                        code: None,
+                        related: Vec::new(),
                     }],
                 );
                 self.meta_diagnostics
@@ -1156,12 +1248,99 @@ impl Analysis {
         true
     }
 
+    /// The converged fixed point the last successful check produced, for the
+    /// editor surfaces that read tables (badges, lenses, rule steps, call
+    /// hierarchies).
+    pub fn meta_inspection(&self) -> Option<&crate::meta_cli::MetaInspection> {
+        self.meta_inspection.as_ref()
+    }
+
+    /// The document text of one workspace-relative file.
+    pub fn text_of(&self, file: &str) -> Option<&str> {
+        self.files.get(file).map(|f| f.text.as_str())
+    }
+
+    /// The workspace-relative file that declares `module`.
+    pub fn file_of_module(&self, module: &str) -> Option<String> {
+        self.modules.get(module).map(|m| m.file.clone())
+    }
+
+    /// The modules declared in `file`.
+    pub fn modules_in(&self, file: &str) -> Vec<String> {
+        self.modules
+            .iter()
+            .filter(|(_, st)| st.file == file)
+            .map(|(n, _)| n.clone())
+            .collect()
+    }
+
+    /// The `meta attr` names the workspace's parsed modules declare.
+    ///
+    /// This reads the parse rather than the converged fixed point, because
+    /// the question it answers (is this attribute name declared?) is asked
+    /// precisely when the check has failed on an unknown attribute and there
+    /// is no fixed point to read.
+    pub fn declared_attrs(&self) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        for state in self.files.values() {
+            let Some(parsed) = &state.parsed else {
+                continue;
+            };
+            for module in &parsed.modules {
+                collect_attr_names(&module.decls, &mut out);
+            }
+        }
+        out
+    }
+
+    /// The symbols `compiler/HideSymbol` hides in `module`, from the
+    /// converged fixed point.
+    ///
+    /// Completion subtracts these, so a `#![no-alloc]` module never gets a
+    /// forbidden function suggested.
+    pub fn hidden_symbols(&self, module: &str) -> std::collections::BTreeSet<String> {
+        let mut out = std::collections::BTreeSet::new();
+        let Some(inspection) = &self.meta_inspection else {
+            return out;
+        };
+        let Some(rows) = inspection.tables.get("compiler/HideSymbol") else {
+            return out;
+        };
+        for row in rows {
+            let in_module = row.first().and_then(|v| match v {
+                crate::meta_tables::MetaValue::ModulePath(s)
+                | crate::meta_tables::MetaValue::Symbol(s)
+                | crate::meta_tables::MetaValue::String(s) => Some(s.as_str()),
+                _ => None,
+            });
+            if in_module != Some(module) {
+                continue;
+            }
+            if let Some(sym) = row.get(1).and_then(|v| match v {
+                crate::meta_tables::MetaValue::Symbol(s)
+                | crate::meta_tables::MetaValue::String(s)
+                | crate::meta_tables::MetaValue::ModulePath(s) => Some(s.clone()),
+                _ => None,
+            }) {
+                out.insert(sym);
+            }
+        }
+        out
+    }
+
     /// Every diagnostic, sorted by file and position.
+    ///
+    /// The checker reports each `compiler/Diagnostic` row twice: once as a
+    /// plain `meta-lint` warning and once as the retained record with its
+    /// code and flow. Only the record survives here, so the published set
+    /// has one entry per row and that entry carries everything the row
+    /// said.
     pub fn diagnostics(&self) -> Vec<Diag> {
         let mut out: Vec<Diag> = Vec::new();
         for ds in self.diags.values() {
-            out.extend(ds.iter().cloned());
+            out.extend(ds.iter().filter(|d| !is_meta_lint(d)).cloned());
         }
+        out.extend(self.meta_diag_records());
         out.sort_by(|a, b| {
             (&a.file, a.line, a.col).cmp(&(&b.file, b.line, b.col))
         });
@@ -1170,7 +1349,67 @@ impl Analysis {
 
     /// The diagnostics of one file.
     pub fn file_diagnostics(&self, file: &str) -> Vec<Diag> {
-        self.diags.get(file).cloned().unwrap_or_default()
+        let mut out: Vec<Diag> = self
+            .diags
+            .get(file)
+            .map(|ds| {
+                ds.iter()
+                    .filter(|d| !is_meta_lint(d))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.extend(
+            self.meta_diag_records()
+                .into_iter()
+                .filter(|d| d.file == file),
+        );
+        out.sort_by_key(|d| (d.line, d.col));
+        out
+    }
+
+    /// The `compiler/Diagnostic` rows as diagnostics, in workspace
+    /// coordinates.
+    ///
+    /// The checker already reports each row as a `meta-lint` warning; this
+    /// is the same row with the parts the checker's `Diagnostic` type drops:
+    /// the rule's own code and the `code_flow` path, which the language
+    /// server publishes as related information.
+    fn meta_diag_records(&self) -> Vec<Diag> {
+        let mut out = Vec::new();
+        for (file, rec) in &self.meta_diagnostics {
+            let severity = match rec.severity.as_str() {
+                "Error" => Severity::Error,
+                "Info" | "Hint" => Severity::Information,
+                _ => Severity::Warning,
+            };
+            // A `code_flow` step carries a position in its own right; a
+            // span with no line belongs to the diagnostic's own site.
+            let related = rec
+                .code_flow
+                .iter()
+                .filter(|(span, _)| span.line() != 0)
+                .map(|(span, note)| {
+                    let (rfile, rline, rcol) = self.unband(*span);
+                    Related {
+                        file: if rfile.is_empty() { file.clone() } else { rfile },
+                        line: rline,
+                        col: rcol,
+                        message: note.clone(),
+                    }
+                })
+                .collect();
+            out.push(Diag {
+                severity,
+                file: file.clone(),
+                line: rec.span.line(),
+                col: rec.span.col(),
+                message: format!("[{}] {}", rec.code, rec.message),
+                code: Some(rec.code.clone()),
+                related,
+            });
+        }
+        out
     }
 
     fn error_diag(&self, file: &str, e: &Error) -> Diag {
@@ -1185,6 +1424,8 @@ impl Analysis {
             line,
             col,
             message: e.message.clone(),
+            code: None,
+            related: Vec::new(),
         }
     }
 
@@ -1492,6 +1733,24 @@ impl Analysis {
             }
         }
         None
+    }
+
+    /// The name at a position: the definition or reference token there.
+    pub fn name_at(&self, file: &str, line: u32, col: u32) -> Option<String> {
+        let (_, site) = self.site_at(file, line, col)?;
+        Some(match &site {
+            Site::Def(name, _) | Site::Ref(_, _, name) | Site::BoundRef(_, _, name) => name.clone(),
+        })
+    }
+
+    /// The definition site of `name` in `module`, in workspace coordinates.
+    pub fn def_position(&self, module: &str, name: &str) -> Option<(u32, u32)> {
+        let st = self
+            .modules
+            .get(module)
+            .or_else(|| self.prelude_module_state(module))?;
+        let d = st.defs.iter().find(|d| d.name == name)?;
+        Some((d.line, d.col))
     }
 
     /// Go to a name's definition: `(file, line, col)` in workspace

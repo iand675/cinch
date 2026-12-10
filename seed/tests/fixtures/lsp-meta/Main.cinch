@@ -1,0 +1,70 @@
+-- Fixture for the relational-metaprogramming editor surface: a
+-- `#[lsp-badge]` lattice, a table and rule for lenses and rule-step hovers,
+-- an `open data` type, a `meta attr` for typed completion, a lint that
+-- publishes a `code_flow` and a `suggest_edit`, and a call graph for the
+-- call hierarchy.
+
+#[lsp-badge("Hits")]
+meta lattice Touches (fn: Symbol): Max Nat
+fact Touches 'alpha = 3
+fact Touches 'alpha = 9
+
+#[key(name)]
+meta table Route = { name: String, handler: Symbol }
+fact Route { name = "/a", handler = 'alpha }
+fact Route { name = "/b", handler = 'beta }
+
+meta table Seen = { fn: Symbol }
+
+-- `'beta`'s cell is derived, not asserted: only a rule leaves the witness
+-- the badge's hover unpacks.
+fact Touches 'beta = 1
+
+meta rule seen-from-route = do
+  r <- Route
+  guard (r.name == "/a")
+  insert (Seen { fn = r.handler })
+
+open data AppError (scope = world)
+  | NotFound String
+
+-- Two diagnostics over the same declaration, differing only in whether the
+-- fix typechecks. `meta/source-decls` carries each declaration's real span,
+-- which is what makes both the flow step and the fix land on source. The
+-- positive fix inserts a new definition (a real change that still checks);
+-- the negative one renames `alpha`'s body out from under its signature (a
+-- change that does not), so the server must offer only the first.
+meta rule warn-alpha-body = do
+  d <- meta/source-decls { name = "alpha", decl_kind = 'Value }
+  insert compiler/Diagnostic (
+    diag/warning "alpha-body" d.span
+      "`alpha`'s body could name a helper"
+      |> diag/path (d.span, "the body is defined here")
+      |> diag/fix (d.span, "gamma: Int\ngamma = 2\n\nalpha", "add a gamma helper")
+  )
+
+meta rule warn-alpha-unverified = do
+  d <- meta/source-decls { name = "alpha", decl_kind = 'Value }
+  insert compiler/Diagnostic (
+    diag/warning "alpha-unverified" d.span
+      "this fix is expected to fail its re-check"
+      |> diag/path (d.span, "the body is defined here")
+      |> diag/fix (d.span, "gamma", "rename the body without its signature")
+  )
+
+meta attr route (method: String, path: String) on Function
+
+alpha: Int
+alpha = 1
+
+beta: Int
+beta = alpha + 1
+
+double: Int -> Int
+double n = n + n
+
+quad: Int -> Int
+quad x = double x
+
+main: Int
+main = quad 2

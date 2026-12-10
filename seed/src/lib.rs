@@ -46,6 +46,7 @@ pub mod loopmeta;
 pub mod lsp;
 pub mod meta_cli;
 pub mod meta_dataflow;
+pub mod meta_lsp;
 pub mod meta_driver;
 pub mod model_cli;
 pub mod hotpatch_cli;

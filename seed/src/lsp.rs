@@ -540,7 +540,15 @@ impl LspServer {
                     }
                 } else {
                     let key = self.key_of(&uri);
-                    match self.analysis.hover(&key, line + 1, col + 1) {
+                    // A rule-step hover answers before the name hover: the
+                    // cursor is on a bind or `guard` line inside a `meta
+                    // rule` body, where the interesting fact is how many
+                    // rows are flowing past, not what the line binds.
+                    let value = self
+                        .rule_step_hover(&key, line + 1, col + 1)
+                        .or_else(|| self.badge_hover(&key, line + 1))
+                        .or_else(|| self.analysis.hover(&key, line + 1, col + 1));
+                    match value {
                         Some(v) => Json::obj(vec![(
                             "contents",
                             Json::obj(vec![
@@ -581,12 +589,27 @@ impl LspServer {
             "textDocument/completion" => {
                 let (uri, line, col) = doc_pos(&params);
                 let key = self.key_of(&uri);
-                let items: Vec<Json> = self
-                    .analysis
-                    .completions(&key, line, col)
-                    .iter()
-                    .map(completion_json)
-                    .collect();
+                let items: Vec<Json> = match self.attribute_prefix(&key, line, col) {
+                    // Inside `#[...]` the candidates are the declared `meta
+                    // attr` names, with their typed fields.
+                    Some(prefix) => self.attribute_completions(&prefix),
+                    None => {
+                        // A `#![no-alloc]` module never gets a hidden
+                        // function suggested.
+                        let hidden: std::collections::BTreeSet<String> = self
+                            .analysis
+                            .modules_in(&key)
+                            .into_iter()
+                            .flat_map(|m| self.analysis.hidden_symbols(&m))
+                            .collect();
+                        self.analysis
+                            .completions(&key, line, col)
+                            .iter()
+                            .filter(|c| !hidden.contains(&c.label))
+                            .map(completion_json)
+                            .collect()
+                    }
+                };
                 out.push(result_response(
                     &id,
                     Json::obj(vec![
@@ -726,6 +749,35 @@ impl LspServer {
                 };
                 out.push(result_response(&id, Json::Arr(actions)));
             }
+            "textDocument/inlayHint" => {
+                let uri = params
+                    .get("textDocument")
+                    .and_then(|t| t.get("uri"))
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("");
+                let key = self.key_of(uri);
+                out.push(result_response(&id, Json::Arr(self.inlay_hints(&key))));
+            }
+            "textDocument/codeLens" => {
+                let uri = params
+                    .get("textDocument")
+                    .and_then(|t| t.get("uri"))
+                    .and_then(|u| u.as_str())
+                    .unwrap_or("");
+                let key = self.key_of(uri);
+                out.push(result_response(&id, Json::Arr(self.code_lenses(&key))));
+            }
+            "textDocument/prepareCallHierarchy" => {
+                let (uri, line, col) = doc_pos(&params);
+                let key = self.key_of(&uri);
+                out.push(result_response(&id, Json::Arr(self.prepare_call_hierarchy(&key, line, col))));
+            }
+            "callHierarchy/incomingCalls" => {
+                out.push(result_response(&id, Json::Arr(self.call_neighbours(&params, true))));
+            }
+            "callHierarchy/outgoingCalls" => {
+                out.push(result_response(&id, Json::Arr(self.call_neighbours(&params, false))));
+            }
             "" if id.is_some() => {
                 out.push(error_response(&id.unwrap_or(Json::Null), -32600, "invalid request"));
             }
@@ -784,15 +836,371 @@ impl LspServer {
         core_diagnostics_notification(uri, text)
     }
 
+    /// Hover on a `#[lsp-badge]` lattice's definition line: the badge's
+    /// converged cells, and the first derivation of the cell under the
+    /// cursor's line.
+    ///
+    /// The badge is a one-line rendering of the whole lattice; the proof
+    /// tree is what makes the number trustworthy, so the hover unpacks it.
+    fn badge_hover(&self, key: &str, line: u32) -> Option<String> {
+        let inspection = self.analysis.meta_inspection()?;
+        let text = self.analysis.text_of(key)?;
+        let badge = badge_lines(text)
+            .into_iter()
+            .find(|b| b.line == line || b.line + 1 == line)?;
+        let cells = crate::meta_lsp::badge_cells(inspection, &badge.lattice);
+        if cells.is_empty() {
+            return None;
+        }
+        let mut lines = vec![format!(
+            "**{}** converged cells of `{}`",
+            badge.label, badge.lattice
+        )];
+        for cell in &cells {
+            lines.push(format!("- `{}` = {}", cell.key, cell.value));
+        }
+        // The first cell's derivation is the badge's witness: the same proof
+        // `cinch meta explain` prints for that row.
+        if let Some(first) = cells.first() {
+            if let Some(trace) = crate::meta_lsp::badge_trace(inspection, &badge.lattice, &first.key) {
+                lines.push(String::new());
+                lines.push("```text".to_string());
+                lines.push(trace);
+                lines.push("```".to_string());
+            }
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// Hover on a bind or `guard` line inside a `meta rule` `do` body: the
+    /// intermediate row count and up to three sample rows.
+    fn rule_step_hover(&self, key: &str, line: u32, _col: u32) -> Option<String> {
+        let inspection = self.analysis.meta_inspection()?;
+        let rule = crate::meta_lsp::rule_at(inspection, line)?;
+        let steps = crate::meta_lsp::rule_steps(inspection, &rule);
+        let step = steps.get(&line)?;
+        let mut lines = vec![format!(
+            "`{}` line {}: **{} rows** flowing past this step",
+            rule, step.line, step.rows
+        )];
+        if step.samples.is_empty() {
+            lines.push("_no sample rows_".to_string());
+        } else {
+            lines.push(String::new());
+            lines.push("```text".to_string());
+            for sample in &step.samples {
+                lines.push(sample.clone());
+            }
+            lines.push("```".to_string());
+        }
+        Some(lines.join("\n"))
+    }
+
+    /// The attribute-name prefix the cursor sits inside, when it is inside
+    /// a `#[...]` list.
+    ///
+    /// The text from the line's start to the cursor is the only context an
+    /// attribute needs: `#[` opens the list, `]` closes it, and the name is
+    /// the run of identifier characters after the last `#[`.
+    fn attribute_prefix(&self, key: &str, line: u32, col: u32) -> Option<String> {
+        let text = self.analysis.text_of(key)?;
+        let src = text.lines().nth(line.saturating_sub(1) as usize)?;
+        let chars: Vec<char> = src.chars().collect();
+        let upto: String = chars[..(col.saturating_sub(1) as usize).min(chars.len())]
+            .iter()
+            .collect();
+        // The innermost `#[` after the last `]` opens the list.
+        let open = upto.rfind("#[")?;
+        if upto[open..].contains(']') {
+            return None;
+        }
+        crate::meta_lsp::attr_prefix(&upto[open..]).map(str::to_string)
+    }
+
+    /// Completion items for the declared `meta attr` names, filtered by the
+    /// prefix being typed.
+    fn attribute_completions(&self, prefix: &str) -> Vec<Json> {
+        let Some(inspection) = self.analysis.meta_inspection() else {
+            return Vec::new();
+        };
+        let mut attrs = crate::meta_lsp::attr_completions(inspection);
+        // An attribute the parse knows but the fixed point did not reach
+        // still completes, with no fields to show.
+        let known: std::collections::BTreeSet<String> =
+            attrs.iter().map(|a| a.name.clone()).collect();
+        for name in self.analysis.declared_attrs() {
+            if !known.contains(name.as_str()) {
+                attrs.push(crate::meta_lsp::AttrCompletion {
+                    name,
+                    targets: String::new(),
+                    fields: String::new(),
+                });
+            }
+        }
+        attrs.sort_by(|a, b| a.name.cmp(&b.name));
+        attrs
+            .into_iter()
+            .filter(|attr| attr.name.starts_with(prefix))
+            .map(|attr| {
+                let detail = if attr.fields.is_empty() {
+                    format!("meta attr; targets: {}", attr.targets)
+                } else {
+                    format!("meta attr({})", attr.fields)
+                };
+                Json::obj(vec![
+                    ("label", Json::Str(attr.name)),
+                    ("kind", Json::Num(14.0)),
+                    ("detail", Json::Str(detail)),
+                ])
+            })
+            .collect()
+    }
+
+    /// `textDocument/inlayHint`: the converged cells of a `#[lsp-badge]`
+    /// lattice, shown at the end of its definition line.
+    fn inlay_hints(&self, key: &str) -> Vec<Json> {
+        let Some(inspection) = self.analysis.meta_inspection() else {
+            return Vec::new();
+        };
+        let Some(text) = self.analysis.text_of(key) else {
+            return Vec::new();
+        };
+        let badges = badge_lines(text);
+        let mut out = Vec::new();
+        for badge in badges {
+            let cells = crate::meta_lsp::badge_cells(inspection, &badge.lattice);
+            if cells.is_empty() {
+                continue;
+            }
+            let rendered = cells
+                .iter()
+                .map(|c| format!("[{}: {}]", badge.label, c.value))
+                .collect::<Vec<_>>()
+                .join(" ");
+            // A hint sits at the line's end, one past its last character.
+            let line_len = text
+                .lines()
+                .nth(badge.line as usize - 1)
+                .map(|l| l.chars().count())
+                .unwrap_or(0);
+            out.push(Json::obj(vec![
+                (
+                    "position",
+                    Json::obj(vec![
+                        ("line", Json::Num(badge.line as f64 - 1.0)),
+                        ("character", Json::Num(line_len as f64)),
+                    ]),
+                ),
+                ("label", Json::Str(rendered)),
+                ("kind", Json::Num(1.0)),
+                ("paddingLeft", Json::Bool(true)),
+            ]));
+        }
+        out
+    }
+
+    /// `textDocument/codeLens`: the fixed point's row counts, variant counts
+    /// and machine summaries above their declarations.
+    fn code_lenses(&self, key: &str) -> Vec<Json> {
+        let Some(inspection) = self.analysis.meta_inspection() else {
+            return Vec::new();
+        };
+        let Some(text) = self.analysis.text_of(key) else {
+            return Vec::new();
+        };
+        let uri = self.uri_of(key);
+        crate::meta_lsp::code_lenses(inspection, key, text)
+            .into_iter()
+            .map(|lens| {
+                Json::obj(vec![
+                    (
+                        "range",
+                        Json::obj(vec![
+                            (
+                                "start",
+                                Json::obj(vec![
+                                    ("line", Json::Num(lens.line as f64 - 1.0)),
+                                    ("character", Json::Num(0.0)),
+                                ]),
+                            ),
+                            (
+                                "end",
+                                Json::obj(vec![
+                                    ("line", Json::Num(lens.line as f64 - 1.0)),
+                                    ("character", Json::Num(0.0)),
+                                ]),
+                            ),
+                        ]),
+                    ),
+                    (
+                        "command",
+                        Json::obj(vec![
+                            ("title", Json::Str(lens.title)),
+                            ("command", Json::Str("cinch.inspect".to_string())),
+                            (
+                                "arguments",
+                                Json::Arr(vec![Json::Str(uri.clone())]),
+                            ),
+                        ]),
+                    ),
+                ])
+            })
+            .collect()
+    }
+
+    /// `textDocument/prepareCallHierarchy`: the function under the cursor,
+    /// as a `meta/calls` node.
+    fn prepare_call_hierarchy(&self, key: &str, line: u32, col: u32) -> Vec<Json> {
+        let Some(inspection) = self.analysis.meta_inspection() else {
+            return Vec::new();
+        };
+        let Some(symbol) = self.symbol_at(key, line, col) else {
+            return Vec::new();
+        };
+        let graph = crate::meta_lsp::call_graph(inspection);
+        if !graph.contains_key(&symbol)
+            && !graph.values().any(|callees| callees.iter().any(|c| c == &symbol))
+        {
+            return Vec::new();
+        }
+        vec![self.call_item_json(key, &symbol, line, col)]
+    }
+
+    /// `callHierarchy/incomingCalls` and `outgoingCalls` over `meta/calls`.
+    fn call_neighbours(&self, params: &Json, incoming: bool) -> Vec<Json> {
+        let Some(inspection) = self.analysis.meta_inspection() else {
+            return Vec::new();
+        };
+        let item = params.get("item").cloned().unwrap_or(Json::Null);
+        let Some(symbol) = item.get("data").and_then(|d| d.get("symbol")).and_then(|s| s.as_str())
+        else {
+            return Vec::new();
+        };
+        let neighbours = if incoming {
+            crate::meta_lsp::incoming_calls(inspection, symbol)
+        } else {
+            crate::meta_lsp::outgoing_calls(inspection, symbol)
+        };
+        let mut out = Vec::new();
+        for neighbour in neighbours {
+            let (file, line, col) = self.symbol_location(&neighbour).unwrap_or_else(|| {
+                (String::new(), 1, 1)
+            });
+            let entry = self.call_item_json(&file, &neighbour, line, col);
+            let field = if incoming { "from" } else { "to" };
+            out.push(Json::obj(vec![
+                (field, entry),
+                (
+                    "fromRanges",
+                    Json::Arr(vec![range_json(line, col, line, col + 1)]),
+                ),
+            ]));
+        }
+        out
+    }
+
+    /// A `CallHierarchyItem` for `symbol`.
+    fn call_item_json(&self, key: &str, symbol: &str, line: u32, col: u32) -> Json {
+        let uri = if key.starts_with("file:") {
+            key.to_string()
+        } else {
+            self.uri_of(key)
+        };
+        Json::obj(vec![
+            ("name", Json::Str(symbol.to_string())),
+            ("kind", Json::Num(12.0)),
+            ("detail", Json::Str("meta/calls".to_string())),
+            ("uri", Json::Str(uri)),
+            ("range", range_json(line, col, line, col + 1)),
+            ("selectionRange", range_json(line, col, line, col + 1)),
+            (
+                "data",
+                Json::obj(vec![("symbol", Json::Str(symbol.to_string()))]),
+            ),
+        ])
+    }
+
+    /// The checked symbol at a position, as `Module.name` when the analysis
+    /// knows its owner.
+    fn symbol_at(&self, key: &str, line: u32, col: u32) -> Option<String> {
+        let modules = self.analysis.modules_in(key);
+        let module = modules.first()?;
+        let name = self.analysis.name_at(key, line, col)?;
+        Some(format!("{module}.{name}"))
+    }
+
+    /// The definition site of `symbol` (`Module.name`) in workspace
+    /// coordinates.
+    fn symbol_location(&self, symbol: &str) -> Option<(String, u32, u32)> {
+        let (module, name) = symbol.rsplit_once('.')?;
+        let file = self.analysis.file_of_module(module)?;
+        let (line, col) = self.analysis.def_position(module, name)?;
+        Some((file, line, col))
+    }
+
     /// Publish diagnostics for every open document.
     fn publish_all(&self) -> Vec<String> {
         let mut out = Vec::new();
+        let uri_of = |file: &str| self.uri_of(file);
         for key in self.analysis.files() {
             if key.starts_with('<') {
                 continue;
             }
-            let diags = self.analysis.file_diagnostics(&key);
-            out.push(diagnostics_notification(&self.uri_of(&key), &diags));
+            let mut diags = self.analysis.file_diagnostics(&key);
+            diags.extend(self.attr_typo_diagnostics(&key));
+            out.push(diagnostics_notification_with(
+                &self.uri_of(&key),
+                &diags,
+                &uri_of,
+            ));
+        }
+        out
+    }
+
+    /// Unknown `#[...]` attribute names in `key`, with an edit-distance
+    /// suggestion from the declared `meta attr` set.
+    ///
+    /// The checker already refuses an unknown attribute, but only for names
+    /// it reaches; this answers for the whole open buffer as the editor
+    /// types, which is what makes `#[rute(...)]` light up immediately.
+    fn attr_typo_diagnostics(&self, key: &str) -> Vec<Diag> {
+        // The declared set comes from the parse, not the fixed point: an
+        // unknown attribute fails the check, so a fixed point would be
+        // exactly what is missing when the typo appears.
+        let declared = self.analysis.declared_attrs();
+        let Some(text) = self.analysis.text_of(key) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line_no = index as u32 + 1;
+            let trimmed = line.trim_start();
+            let Some(rest) = trimmed.strip_prefix("#[") else {
+                continue;
+            };
+            let Some(end) = rest.find([']', '(']) else {
+                continue;
+            };
+            let name = rest[..end].trim();
+            if name.is_empty() || is_builtin_attr(name) {
+                continue;
+            }
+            if declared.contains(name) {
+                continue;
+            }
+            let Some(message) = crate::meta_lsp::attr_typo_in(&declared, name) else {
+                continue;
+            };
+            let col = line.chars().count() as u32 - rest.chars().count() as u32 + 3;
+            out.push(Diag {
+                severity: Severity::Warning,
+                file: key.to_string(),
+                line: line_no,
+                col,
+                message,
+                code: Some("unknown-attribute".to_string()),
+                related: Vec::new(),
+            });
         }
         out
     }
@@ -819,6 +1227,9 @@ fn initialize_result() -> Json {
                 ("foldingRangeProvider", Json::Bool(true)),
                 ("workspaceSymbolProvider", Json::Bool(true)),
                 ("codeActionProvider", Json::Bool(true)),
+                ("inlayHintProvider", Json::Bool(true)),
+                ("codeLensProvider", Json::obj(vec![("resolveProvider", Json::Bool(false))])),
+                ("callHierarchyProvider", Json::Bool(true)),
                 (
                     "completionProvider",
                     Json::obj(vec![
@@ -874,10 +1285,24 @@ fn error_response(id: &Json, code: i64, message: &str) -> String {
 
 /// The `textDocument/publishDiagnostics` notification.
 fn diagnostics_notification(uri: &str, diags: &[Diag]) -> String {
+    diagnostics_notification_with(uri, diags, &|file| format!(
+        "{}/{}",
+        uri.trim_end_matches('/'),
+        file.trim_start_matches('/')
+    ))
+}
+
+/// [`diagnostics_notification`] with the workspace-relative to URI mapping
+/// supplied, so related information can point into other files.
+fn diagnostics_notification_with(
+    uri: &str,
+    diags: &[Diag],
+    uri_of: &dyn Fn(&str) -> String,
+) -> String {
     let items: Vec<Json> = diags
         .iter()
         .map(|d| {
-            Json::obj(vec![
+            let mut fields = vec![
                 (
                     "range",
                     range_json(d.line, d.col, d.line, d.col + 1),
@@ -894,7 +1319,32 @@ fn diagnostics_notification(uri: &str, diags: &[Diag]) -> String {
                 ),
                 ("message", Json::Str(d.message.clone())),
                 ("source", Json::Str("cinch".to_string())),
-            ])
+            ];
+            if let Some(code) = &d.code {
+                fields.push(("code", Json::Str(code.clone())));
+            }
+            // `compiler/Diagnostic.code_flow` is a source-to-sink path; LSP
+            // related information is exactly the clickable form of it.
+            if !d.related.is_empty() {
+                let related: Vec<Json> = d
+                    .related
+                    .iter()
+                    .map(|r| {
+                        Json::obj(vec![
+                            (
+                                "location",
+                                Json::obj(vec![
+                                    ("uri", Json::Str(uri_of(&r.file))),
+                                    ("range", range_json(r.line, r.col, r.line, r.col + 1)),
+                                ]),
+                            ),
+                            ("message", Json::Str(r.message.clone())),
+                        ])
+                    })
+                    .collect();
+                fields.push(("relatedInformation", Json::Arr(related)));
+            }
+            Json::obj(fields)
         })
         .collect();
     Json::obj(vec![
@@ -1005,6 +1455,121 @@ fn semantic_data(tokens: &[SemToken]) -> Vec<Json> {
         prev_col = col;
     }
     data
+}
+
+/// Whether `name` is one of the language's built-in attributes (the set
+/// `check_decls` accepts without a `meta attr` declaration).
+fn is_builtin_attr(name: &str) -> bool {
+    matches!(
+        name,
+        "key"
+            | "check"
+            | "foreign-key"
+            | "private"
+            | "lsp-badge"
+            | "widen-after"
+            | "check-conflicts"
+            | "unchecked-lattice"
+            | "allow"
+            | "deny"
+            | "materialize"
+            | "meta-limit"
+            | "safe"
+            | "noalloc"
+            | "zero-assumptions"
+            | "test"
+            | "route"
+            | "codec"
+            | "critical"
+            | "reads-pii"
+            | "rewrite"
+            | "invariant"
+            | "deadlock-free"
+            | "stable"
+            | "liveness"
+            | "refines"
+            | "measure"
+            | "inline"
+            | "diverges"
+            | "unsafe"
+            | "trustworthy"
+            | "json"
+            | "json-flatten"
+            | "direct"
+            | "derive"
+            | "static_mut"
+            | "thread_local"
+            | "profile"
+            | "total"
+            | "unroll"
+            | "no-stack-alloc"
+            | "wout"
+            | "effect"
+            | "decreases"
+            | "pure"
+            | "const"
+            | "macro"
+            | "deprecated"
+            | "cfg"
+    )
+}
+
+/// One `#[lsp-badge]` lattice definition site in a document.
+struct BadgeSite {
+    /// The source line the hint attaches to (the `meta lattice` line).
+    line: u32,
+    /// The canonical lattice name the fixed point registered.
+    lattice: String,
+    /// The badge's label (`#[lsp-badge("PII")]`'s `PII`).
+    label: String,
+}
+
+/// Every `#[lsp-badge("...")]`-tagged `meta lattice` in `text`.
+///
+/// The attribute is a line of its own immediately above the declaration, so
+/// the scan carries the last badge seen forward to the next `meta lattice`.
+fn badge_lines(text: &str) -> Vec<BadgeSite> {
+    let mut out = Vec::new();
+    let mut pending: Option<String> = None;
+    for (index, line) in text.lines().enumerate() {
+        let line_no = index as u32 + 1;
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("#[lsp-badge(") {
+            let label = rest
+                .split(')')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches('"')
+                .to_string();
+            pending = Some(label);
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("meta lattice ") {
+            if let Some(label) = pending.take() {
+                let name = rest
+                    .split(|c: char| c == ' ' || c == '(' || c == ':')
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                if !name.is_empty() {
+                    out.push(BadgeSite {
+                        line: line_no,
+                        lattice: name,
+                        label,
+                    });
+                }
+            }
+            continue;
+        }
+        if !trimmed.is_empty() && !trimmed.starts_with("--") {
+            // Another declaration intervenes: the badge did not attach.
+            if !trimmed.starts_with("#[") {
+                pending = None;
+            }
+        }
+    }
+    out
 }
 
 /// The path part of a `file:` URI (percent decoding included).

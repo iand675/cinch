@@ -2573,6 +2573,46 @@ impl<'a> MetaEngine<'a> {
         }
     }
 
+    /// How many rows `plan` produces against the converged rows.
+    ///
+    /// The editor's rule-step hover asks this of each `do` statement's
+    /// prefix plan; the count is the number of environments the prefix
+    /// binds, which is what the statement would emit before its own
+    /// `insert`/`guard`. A plan that cannot be evaluated here reports
+    /// `None` rather than a guessed number.
+    pub fn plan_row_count(
+        &mut self,
+        plan: &RelPlan,
+        evaluator: &mut dyn MetaFnEvaluator,
+    ) -> Option<usize> {
+        self.eval_subquery_rows(plan, &HashMap::new(), None, evaluator)
+            .ok()
+            .map(|rows| rows.len())
+    }
+
+    /// The first `limit` rows `plan` produces, as decoded values, in the
+    /// order the plan yields them.
+    pub fn plan_sample_rows(
+        &mut self,
+        plan: &RelPlan,
+        limit: usize,
+        evaluator: &mut dyn MetaFnEvaluator,
+    ) -> Vec<Vec<MetaValue>> {
+        let Ok(rows) = self.eval_subquery_rows(plan, &HashMap::new(), None, evaluator) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (_, env) in rows.into_iter().take(limit) {
+            let mut vals: Vec<(u32, MetaValue)> = env
+                .iter()
+                .map(|(v, b)| (v.0, self.bindval_to_meta(b)))
+                .collect();
+            vals.sort_by_key(|(v, _)| *v);
+            out.push(vals.into_iter().map(|(_, v)| v).collect());
+        }
+        out
+    }
+
     /// Evaluate a standalone read-only query plan (`cinch meta query`) against
     /// the converged rows, returning one row of cells per result.
     ///
