@@ -37,7 +37,7 @@ import effect/sql/backend (BackendError, ProtocolError, RowDecoder, decode-col)
 import effect/stm
 import postgres/conn (
   PgConn, PgReadable, PgWritable,
-  conn-exec, conn-query, pg-param
+  conn-exec, conn-simple-exec, conn-query, pg-param
 )
 import postgres/parser/ast
 import postgres/parser/lower (parse-sql-with)
@@ -194,24 +194,24 @@ apply-one-migration conn m =
       pg-param empty-oid-registry m.checksum
     ]
   in if m.transactional then
-    case conn-exec conn "BEGIN" Nil of
+    case conn-simple-exec conn "BEGIN" of
       Err e -> Err e
       Ok _ ->
-        case conn-exec conn m.up-sql Nil of
+        case conn-simple-exec conn m.up-sql of
           Err e ->
-            let _ = case conn-exec conn "ROLLBACK" Nil of { _ -> () } in
+            let _ = case conn-simple-exec conn "ROLLBACK" of { _ -> () } in
             Err e
           Ok _ ->
             case conn-exec conn ins-sql ins-params of
               Err e ->
-                let _ = case conn-exec conn "ROLLBACK" Nil of { _ -> () } in
+                let _ = case conn-simple-exec conn "ROLLBACK" of { _ -> () } in
                 Err e
               Ok _ ->
-                case conn-exec conn "COMMIT" Nil of
+                case conn-simple-exec conn "COMMIT" of
                   Err e -> Err e
                   Ok _ -> Ok ()
   else
-    case conn-exec conn m.up-sql Nil of
+    case conn-simple-exec conn m.up-sql of
       Err e -> Err e
       Ok _ ->
         case conn-exec conn ins-sql ins-params of
@@ -261,12 +261,13 @@ run-pg-migrations namespace conn specs =
         <$> decode-col 0
         <*> decode-col 1
         <*> decode-col 2: RowDecoder Postgres AppliedMigration)
-  in case conn-query conn "SELECT pg_advisory_lock($1)" key-param (decode-col 0: RowDecoder Postgres String) of
+    void-dec = RowDecoder { decode = \_ _ -> Ok () }
+  in case conn-query conn "SELECT pg_advisory_lock($1)" key-param void-dec of
     Err e -> Err e
     Ok _ ->
       let
         outcome =
-          case conn-exec conn boot-sql Nil of
+          case conn-simple-exec conn boot-sql of
             Err e -> Err e
             Ok _ ->
               case conn-query conn read-sql Nil app-dec of

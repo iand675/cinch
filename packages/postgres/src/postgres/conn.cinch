@@ -70,7 +70,7 @@ export close-pg, refresh-oid-registry, alloc-stmt-name
 export conn-query-prepared, conn-exec-prepared
 export conn-query, conn-query-opt, conn-query-one
 export conn-query-versioned, conn-query-opt-versioned, conn-query-one-versioned
-export conn-exec, conn-exec-versioned
+export conn-exec, conn-simple-exec, conn-exec-versioned
 export conn-copy-in, conn-copy-out
 export conn-listen, conn-notify, conn-drain-notifications
 export conn-uuidv7, conn-current-wal-lsn, conn-last-replay-lsn, conn-wait-for-lsn, conn-repack
@@ -622,6 +622,17 @@ conn-exec:
 conn-exec conn sql params =
   conn-exec-prepared conn "" sql True params
 
+
+-- | Execute a mutating or multi-statement Simple Query (`'Q'`, e.g. `BEGIN`, `COMMIT`, multi-statement DDL) on a `PgWritable` connection.
+#[diverges]
+conn-simple-exec:
+  forall (r: Region) (ver: Nat) access.
+  PgWritable access =>
+  PgConn r ver access ->
+  String ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+conn-simple-exec conn sql =
+  raw-simple-exec (conn-raw conn) sql
 -- | Version-gated mutating statement (`PgWritable access =>`, `(req-ver <= ver) =>`) for `MERGE` (>= 150000),
 -- `RETURNING WITH (OLD AS ..., NEW AS ...)` (>= 180000), `WITHOUT OVERLAPS` (>= 180000), etc.!
 #[diverges]

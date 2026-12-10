@@ -636,7 +636,9 @@ decode-array-elems v pos elem-oid rem col rev-acc =
 
 -- | Binary `SqlCodec Postgres (PgArray a)` for any `SqlCodec Postgres a`.
 instance SqlCodec Postgres a => SqlCodec Postgres (PgArray a)
-  codec-type-ident _ arr = StaticType 0 ("array_of_" <> (if arr.elem-oid == 23 then "int4" else "elem"))
+  codec-type-ident _ arr =
+    let arr-oid = (if arr.elem-oid == 23 then 1007 else if arr.elem-oid == 20 then 1016 else if arr.elem-oid == 25 then 1009 else if arr.elem-oid == 16 then 1000 else if arr.elem-oid == 701 then 1022 else if arr.elem-oid == 2950 then 2951 else 0: U32) in
+    StaticType arr-oid "pg_array"
   codec-wire-format _ _ = BinaryFormat
   codec-encode _ arr bb =
     let

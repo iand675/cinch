@@ -23,7 +23,7 @@ export pg-v14, pg-v15, pg-v16, pg-v17, pg-v18, pg-v19
 export PgReadWrite, PgReadOnly, PgReplica, PgReadable, PgWritable, PgStandby
 export PgConn, connect-pg-rw, connect-pg-ro, connect-pg-replica, connect-pg-any-rw
 export require-pg-version, as-readonly-conn, close-pg
-export conn-query, conn-query-opt, conn-query-one, conn-exec
+export conn-query, conn-query-opt, conn-query-one, conn-exec, conn-simple-exec
 export conn-uuidv7, conn-current-wal-lsn, conn-last-replay-lsn, conn-wait-for-lsn, conn-repack
 export PgPool, open-pg-pool-rw, open-pg-pool-ro, open-pg-pool-replica, close-pg-pool, pg-with-ro-tx, pg-with-rw-tx, pg-replica-read-after
 export Postgres, OidRegistry, empty-oid-registry, Uuid, PgDate, PgTime, PgTimestamp, PgTimestamptz
