@@ -1138,7 +1138,7 @@ extend-row sp labels tail required rest st =
     Some matched ->
       let extra = residual-labels (normalize matched required) (normalize matched labels) in
       unify sp tail (union-effects (URow extra) rest) matched
-    None -> mismatch sp (union-effects (URow labels) tail) (union-effects (URow required) rest) st
+    None -> mismatch sp (normalize st (union-effects (URow labels) tail)) (normalize st (union-effects (URow required) rest)) st
 unify-open-rows: Span -> UType -> UType -> Store -> Store
 unify-open-rows sp a b st = case a of
   URowJoin (URow labels) tail -> case b of
@@ -1272,8 +1272,13 @@ same-uquals: UQuals -> UQuals -> Bool
 same-uquals xs ys = case xs of
   UQEnd -> case ys of UQEnd -> True; other -> False
   UQCons n1 t1 r1 -> case ys of UQCons n2 t2 r2 -> same-shape t1 t2 && same-uquals r1 r2; other -> False
+same-saturated-effect: UType -> UType -> Bool
+same-saturated-effect first second =
+  valid-type first && valid-type second
+  && kind-equal (type-kind first) KEffect && kind-equal (type-kind second) KEffect
+  && (same-shape first second || (case store-errors (unify (Span 0 0 1 1) (opaque-carrier first) (opaque-carrier second) (empty-store "effect conversion")) of [] -> True; other -> False))
 has-effect: UType -> UType -> Bool
-has-effect label labels = case labels of UArg first rest -> same-shape label first || has-effect label rest; other -> False
+has-effect label labels = case labels of UArg first rest -> same-saturated-effect label first || has-effect label rest; other -> False
 unique-effects: UType -> UType
 unique-effects labels = case labels of
   UArg label rest -> let more = unique-effects rest in if has-effect label more then more else UArg label more

@@ -498,7 +498,13 @@ impl EffRow {
     }
 
     pub fn closed(labels: Vec<EffLabel>) -> EffRow {
-        EffRow { labels, tail: RowTail::Closed }
+        let mut deduped = Vec::with_capacity(labels.len());
+        for l in labels {
+            if !deduped.contains(&l) {
+                deduped.push(l);
+            }
+        }
+        EffRow { labels: deduped, tail: RowTail::Closed }
     }
 
     #[crate::grows_stack]
@@ -7770,6 +7776,8 @@ impl Unifier {
         let ra = self.resolve_row(a);
         let rb = self.resolve_row(b);
         let (mut a_only, mut b_only) = self.split_rows(&ra, &rb);
+        let ra = self.resolve_row(&ra);
+        let rb = self.resolve_row(&rb);
         a_only.sort_by(|x, y| x.to_string().cmp(&y.to_string()));
         b_only.sort_by(|x, y| x.to_string().cmp(&y.to_string()));
         match (&ra.tail, &rb.tail) {
@@ -9585,5 +9593,68 @@ mod fourier_motzkin_tests {
         let two_arrows = Ty::fun(Ty::Nat, two_arrows);
         let formatted_two = format!("{two_arrows}");
         assert!(formatted_two.contains("a1: Nat"));
+    }
+
+    #[test]
+    fn ambient_io_regions_coalesce_without_merging_mut_regions() {
+        let mut u = Unifier::new();
+
+        // 1. Saturated labels that resolve to the exact same type collapse (including after
+        //    type-family reduction `F Int = Bool`).
+        u.register_type_family(TypeFamilyRuleSet {
+            identity: "TestFam".to_string(),
+            arity: 1,
+            closed: true,
+            returns_idx: false,
+            rules: vec![TypeFamilyRule {
+                pat_vars: Vec::new(),
+                lhs_args: vec![Ty::Int],
+                rhs: TypeFamilyRhs::Type(Ty::Bool),
+            }],
+        });
+        let fam_row = EffRow::closed(vec![EffLabel::with_ty(
+            "State",
+            Ty::Adt("TestFam".into(), vec![Ty::Int]),
+        )]);
+        let concrete_row = EffRow::closed(vec![EffLabel::with_ty("State", Ty::Bool)]);
+        let merged_state = u.union_rows(&fam_row, &concrete_row).expect("union_rows State");
+        assert_eq!(
+            merged_state.labels,
+            vec![EffLabel::with_ty("State", Ty::Bool)],
+            "saturated effects resolving to the same type must coalesce"
+        );
+
+        // 2. Distinct flexible region metas (`IO r#2347` vs `IO r#2348`) do NOT merge in `union_rows`
+        //    without a real unifying constraint.
+        u.note_flex_region("r#2347");
+        u.note_flex_region("r#2348");
+        let row_sleep = EffRow::closed(vec![
+            EffLabel::with_arg("IO", "r#2347"),
+            EffLabel::with_arg("Cancel", "r#2347"),
+        ]);
+        let row_write = EffRow::closed(vec![EffLabel::with_arg("IO", "r#2348")]);
+        let merged = u.union_rows(&row_sleep, &row_write).expect("union_rows");
+        let resolved = u.resolve_row(&merged);
+        let io_count = resolved.labels.iter().filter(|l| l.head == "IO").count();
+        assert_eq!(io_count, 2, "distinct flexible IO metas must remain distinct until constrained: {resolved}");
+        assert_ne!(u.resolve_region("r#2347"), u.resolve_region("r#2348"));
+
+        // 3. Once a real constraint unifies them (e.g. checking against declared `[IO r#2346]`),
+        //    both metas bind to `r#2346` and the saturated `IO r#2346` labels coalesce to one.
+        let declared = EffRow::closed(vec![EffLabel::with_arg("IO", "r#2346")]);
+        let err = u.unify_rows(&declared, &merged).expect_err("missing Cancel r#2346");
+        assert_eq!(u.resolve_region("r#2347"), Interned::from("r#2346"));
+        assert_eq!(u.resolve_region("r#2348"), Interned::from("r#2346"));
+        assert_eq!(err, "effect rows do not match: [IO r#2346] vs [Cancel r#2346, IO r#2346]");
+
+        // 4. Distinct local heap regions `[Mut m#1, Mut m#2]` also remain independent.
+        u.note_flex_region("m#1");
+        u.note_flex_region("m#2");
+        let mut1 = EffRow::closed(vec![EffLabel::with_arg("Mut", "m#1")]);
+        let mut2 = EffRow::closed(vec![EffLabel::with_arg("Mut", "m#2")]);
+        let merged_mut = u.union_rows(&mut1, &mut2).expect("union_rows Mut");
+        let resolved_mut = u.resolve_row(&merged_mut);
+        assert_eq!(resolved_mut.labels.len(), 2, "Mut regions must remain independent: {resolved_mut}");
+        assert_ne!(u.resolve_region("m#1"), u.resolve_region("m#2"));
     }
 }
