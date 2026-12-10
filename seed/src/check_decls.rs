@@ -12938,8 +12938,22 @@ impl Checker {
         use crate::omega::omega_entails;
         use crate::types::IdxCmp;
 
+        /// Convert a measure expression to arithmetic.
+        ///
+        /// `steps` selects the reading of a recursive *argument*: with it, a
+        /// truncating subtraction (`saturating-sub-u64 n 1`, the stdlib's
+        /// countdown step) reads as the exact difference `n - 1`, and the
+        /// exactness side condition `1 <= n` is appended to `sides` for the
+        /// caller to prove. Without it the truncating forms are not
+        /// arithmetic at all: `max(a - b, 0)` is not `a - b`, and linear
+        /// reasoning over it would conclude a descent that does not happen
+        /// (`saturating-sub-u64 0 1` is `0`, not `-1`).
+        ///
+        /// Wrapping subtraction is never arithmetic here, in either reading:
+        /// `wrapping-sub-u64 0 1` is `2^64 - 1`, so `n - 1 < n` is false at
+        /// the wrap and the measure relation would be a lie.
         #[crate::grows_stack]
-        fn term_to_iterm(t: &ast::Term) -> Option<ITerm> {
+        fn term_to_iterm_with(t: &ast::Term, sides: &mut Vec<PTerm>, steps: bool) -> Option<ITerm> {
             match t {
                 ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
                 ast::Term::Int(d, _) => Some(ITerm::Num(d.clone().into())),
@@ -12948,11 +12962,11 @@ impl Checker {
                     other => Some(ITerm::Bin(
                         crate::types::IdxOp::Sub,
                         Box::new(ITerm::Num("0".into())),
-                        Box::new(term_to_iterm(other)?),
+                        Box::new(term_to_iterm_with(other, sides, steps)?),
                     )),
                 },
                 ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
-                    let mut acc = term_to_iterm(&terms[0])?;
+                    let mut acc = term_to_iterm_with(&terms[0], sides, steps)?;
                     for (op, rhs) in ops.iter().zip(&terms[1..]) {
                         let bin = match op.text.as_str() {
                             "+" => crate::types::IdxOp::Add,
@@ -12960,7 +12974,7 @@ impl Checker {
                             "*" => crate::types::IdxOp::Mul,
                             _ => return None,
                         };
-                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm(rhs)?));
+                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps)?));
                     }
                     Some(acc)
                 }
@@ -12982,7 +12996,7 @@ impl Checker {
                         {
                             return Some(ITerm::App(
                                 Box::new(ITerm::Fn("<builtin>.length".into())),
-                                vec![term_to_iterm(&args[0])?],
+                                vec![term_to_iterm_with(&args[0], sides, steps)?],
                             ));
                         }
                         if p.quals.is_empty()
@@ -12993,7 +13007,7 @@ impl Checker {
                                     | "int-to-i64" | "i64-to-int" | "u32-to-nat" | "nat-to-u32"
                             )
                         {
-                            return term_to_iterm(&args[0]);
+                            return term_to_iterm_with(&args[0], sides, steps);
                         }
                         if p.quals.is_empty() && args.len() == 2 {
                             // The machine step a bounded loop uses
@@ -13004,27 +13018,63 @@ impl Checker {
                             // stays inside the range, which the loop guard
                             // proves, so the measure relation holds.
                             let name = p.name.text.as_str();
-                            let bin = match name {
-                                "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
-                                "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
-                                "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
-                                _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
-                                _ if name.starts_with("wrapping-sub-") => Some(crate::types::IdxOp::Sub),
-                                _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
-                                // The stdlib's exact-index step names are
-                                // the same arithmetic on a checked
-                                // carrier (`string-count-add at 16`,
-                                // `nat-add n 1`).
-                                _ if name.ends_with("-add") || name == "add" => Some(crate::types::IdxOp::Add),
-                                _ if name.ends_with("-sub") || name == "sub" => Some(crate::types::IdxOp::Sub),
-                                _ => None,
+                            // The fixed-width families are decided by their
+                            // prefix, before any suffix rule can claim them:
+                            // `saturating-sub-u64` and `wrapping-sub-u64` both
+                            // end in `-sub`, and reading either as the exact
+                            // difference unconditionally would be a false
+                            // measure step.
+                            //
+                            // `saturating-sub-*` is `max(a - b, 0)` and
+                            // `wrapping-sub-*` is `a - b` modulo the width.
+                            // Both equal the true difference `a - b` exactly
+                            // under `b <= a`, and outside that range neither
+                            // descends: the clamp stays at `0` (a
+                            // non-decreasing step) and the wrap lands at the
+                            // maximum value. So a recursive argument in either
+                            // family reads as arithmetic only with the guard
+                            // `b <= a` recorded as a side condition the
+                            // measure proof must discharge. An unguarded loop
+                            // in either family has no such fact and stays
+                            // refused.
+                            // `sub-sat-*` is the stdlib's own name for the
+                            // same clamp (`property.cinch`), and it is
+                            // likewise the exact difference under `b <= a`.
+                            let truncated = steps
+                                && (name.starts_with("saturating-sub-")
+                                    || name.starts_with("wrapping-sub-")
+                                    || name.starts_with("sub-sat-"));
+                            let bin = if truncated {
+                                Some(crate::types::IdxOp::Sub)
+                            } else {
+                                match name {
+                                    "+" | "nat-add" | "add" => Some(crate::types::IdxOp::Add),
+                                    "-" | "nat-sub" | "sub" => Some(crate::types::IdxOp::Sub),
+                                    "*" | "nat-mul" | "mul" => Some(crate::types::IdxOp::Mul),
+                                    _ if name.starts_with("wrapping-add-") => Some(crate::types::IdxOp::Add),
+                                    _ if name.starts_with("wrapping-mul-") => Some(crate::types::IdxOp::Mul),
+                                    // The stdlib's exact-index step names are
+                                    // the same arithmetic on a checked
+                                    // carrier (`string-count-add at 16`,
+                                    // `nat-add n 1`).
+                                    _ if name.ends_with("-add") || name == "add" => Some(crate::types::IdxOp::Add),
+                                    _ if name.ends_with("-sub") || name == "sub" => Some(crate::types::IdxOp::Sub),
+                                    _ => None,
+                                }
                             };
                             if let Some(op) = bin {
-                                return Some(ITerm::Bin(
-                                    op,
-                                    Box::new(term_to_iterm(&args[0])?),
-                                    Box::new(term_to_iterm(&args[1])?),
-                                ));
+                                let lhs = term_to_iterm_with(&args[0], sides, steps)?;
+                                let rhs = term_to_iterm_with(&args[1], sides, steps)?;
+                                if truncated {
+                                    // `max(a - b, 0) == a - b` exactly when
+                                    // `b <= a`.
+                                    sides.push(PTerm::Cmp(
+                                        crate::types::IdxCmp::Le,
+                                        Box::new(rhs.clone()),
+                                        Box::new(lhs.clone()),
+                                    ));
+                                }
+                                return Some(ITerm::Bin(op, Box::new(lhs), Box::new(rhs)));
                             }
                         }
                     }
@@ -13032,6 +13082,22 @@ impl Checker {
                 }
                 _ => None,
             }
+        }
+
+        /// The measure reading: a measure expression is arithmetic, and a
+        /// truncating step inside it is not (`max(a - b, 0)` is not `a - b`
+        /// for a measure that must be compared with its own earlier value).
+        #[crate::grows_stack]
+        fn term_to_iterm(t: &ast::Term) -> Option<ITerm> {
+            let mut sides = Vec::new();
+            term_to_iterm_with(t, &mut sides, false)
+        }
+
+        /// A recursive argument's reading: the step forms a countdown uses
+        /// are arithmetic under the guards `sides` collects.
+        #[crate::grows_stack]
+        fn arg_to_iterm(t: &ast::Term, sides: &mut Vec<PTerm>) -> Option<ITerm> {
+            term_to_iterm_with(t, sides, true)
         }
 
         #[crate::grows_stack]
@@ -13306,6 +13372,21 @@ impl Checker {
                     || self.sorts.vars.iter().any(|(v, _)| v == name)
             }
 
+            /// Record `name`'s integer sort from the term it is bound to.
+            /// `let m = n - 1` makes `m` a `Nat` when `n` is, so the
+            /// non-negativity of a measure that reads `m` follows from the
+            /// binding rather than needing an extra hypothesis. A sort the
+            /// environment already knows wins: it came from the declared
+            /// domain, which is the authority.
+            fn record_sort_from(&mut self, name: &str, rhs: &ITerm) {
+                if self.sorts.vars.iter().any(|(v, _)| v == name) {
+                    return;
+                }
+                if let Some(sort) = self.sorts.term(rhs) {
+                    self.sorts.vars.push((name.to_string(), sort));
+                }
+            }
+
             fn shadow_var(&mut self, name: &str, shadow_seq: &mut usize) -> String {
                 let seq = *shadow_seq;
                 *shadow_seq += 1;
@@ -13386,6 +13467,10 @@ impl Checker {
                             Box::new(ITerm::Var(v.text.clone().into())),
                             Box::new(ITerm::Var(rv.to_string().into())),
                         ));
+                        // The arm's binder has its scrutinee's sort: `case n
+                        // of k ->` binds a `Nat` when `n` is one, so a measure
+                        // or step over `k` reads the same non-negativity.
+                        env.record_sort_from(&v.text, &ITerm::Var(rv.to_string().into()));
                         if let Some(anc) = env.subterms.get(rv).cloned() {
                             env.subterms.insert(v.text.clone(), anc);
                         }
@@ -13502,6 +13587,12 @@ impl Checker {
                         collect_pat_bound_vars(pat, &mut bound);
                         if let ast::Pat::Var(vn, _) = pat {
                             let mut rhs_it = term_to_iterm(rhs);
+                            // The binding's own arithmetic value carries its
+                            // sort (`let m = n - 1` over a `Nat` binds a
+                            // `Nat`), and a measure over the alias reads it.
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&vn.text, it);
+                            }
                             let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
                                 if vp.quals.is_empty() {
                                     Some(vp.name.text.clone())
@@ -13578,7 +13669,31 @@ impl Checker {
                             shadow_seq,
                             dec_span,
                         )?;
-                        env.shadow_var(&name.text, shadow_seq);
+                        // A nullary local equation is a value binding in the
+                        // other surface shape (`let m = n - 1 in ...`), so it
+                        // records the same alias, sort, and equation a `Bind`
+                        // does. Without this a measure over `m` sees an
+                        // opaque name.
+                        if pats.is_empty() {
+                            let mut rhs_it = term_to_iterm(rhs);
+                            if let Some(it) = &rhs_it {
+                                env.record_sort_from(&name.text, it);
+                            }
+                            let fresh = env.shadow_var(&name.text, shadow_seq);
+                            let fresh_it = ITerm::Var(fresh.clone().into());
+                            if let Some(ref mut it) = rhs_it {
+                                *it = it.subst(&name.text, &fresh_it);
+                            }
+                            if let Some(it) = rhs_it {
+                                env.local_eqs.push((name.text.clone(), it.clone()));
+                                env.hyps.push(PTerm::Eq(
+                                    Box::new(ITerm::Var(name.text.clone().into())),
+                                    Box::new(it),
+                                ));
+                            }
+                        } else {
+                            env.shadow_var(&name.text, shadow_seq);
+                        }
                     }
                     ast::LocalDecl::Lazy { pat, body: rhs, .. } => {
                         walk_decreases(
@@ -13715,10 +13830,16 @@ impl Checker {
                     // Build callee formal -> actual ITerm substitution map (for simultaneous substitution).
                     let mut subst_map: HashMap<String, ITerm> = HashMap::new();
                     let mut arg_by_param: HashMap<String, &ast::Term> = HashMap::new();
+                    // Exactness side conditions the argument readings assume
+                    // (`saturating-sub-u64 n 1` reads as `n - 1` only under
+                    // `1 <= n`). They join the hypotheses the measure proof
+                    // runs under, so an argument whose guard the branch does
+                    // not supply stays unreadable and the proof is refused.
+                    let mut step_sides: Vec<PTerm> = Vec::new();
                     for (idx, pname_opt) in callee_param_names.iter().enumerate() {
                         if let Some(pname) = pname_opt {
                             arg_by_param.insert(pname.clone(), call_args[idx]);
-                            if let Some(mut arg_it) = term_to_iterm(call_args[idx]) {
+                            if let Some(mut arg_it) = arg_to_iterm(call_args[idx], &mut step_sides) {
                                 // A recursive argument may be a `let` alias
                                 // for an arithmetic step (`let next =
                                 // wrapping-add-u64 idx 16 in ... f next`).
@@ -13793,22 +13914,54 @@ impl Checker {
                             }
                             if !replaced { break; }
                         }
+                        // Every exactness side condition must hold in this
+                        // branch, from the branch's own facts. It is checked
+                        // against `env.hyps` alone: a side condition proved
+                        // from itself would admit every truncating loop. An
+                        // unguarded step fails here, which is what keeps
+                        // `f n = f (saturating-sub-u64 n 0)` and its
+                        // guard-mutated variants refused.
+                        let mut sides_ok = true;
+                        for side in &step_sides {
+                            if omega_entails(&env.hyps, side, &env.sorts).is_none() {
+                                sides_ok = false;
+                                break;
+                            }
+                        }
+                        if !sides_ok {
+                            last_reason = format!("the recursive argument at `{callee_name}` is a truncating step whose exactness (`{}`) is not proved in this branch, so it is not arithmetic on the measure", step_sides.first().map(|p| format!("{p:?}")).unwrap_or_default());
+                            break;
+                        }
+                        // The measure goals run under the branch's facts and
+                        // the exactness guards just established.
+                        let hyps: Vec<PTerm> = env
+                            .hyps
+                            .iter()
+                            .cloned()
+                            .chain(step_sides.iter().cloned())
+                            .collect();
                         // Check non-negativity of BOTH current and next measure (well-founded >= 0).
+                        // A measure whose type already says it is non-negative
+                        // (`Nat`, an unsigned scalar) needs no obligation: the
+                        // sort is the proof. `Int` and signed scalars keep it,
+                        // because their domain is unbounded below.
                         let nonneg_cur = PTerm::Cmp(IdxCmp::Ge, Box::new(m_cur.clone()), Box::new(ITerm::Num("0".into())));
                         let nonneg_next = PTerm::Cmp(IdxCmp::Ge, Box::new(m_next.clone()), Box::new(ITerm::Num("0".into())));
-                        if omega_entails(&env.hyps, &nonneg_cur, &env.sorts).is_none()
-                            || omega_entails(&env.hyps, &nonneg_next, &env.sorts).is_none()
-                        {
+                        let cur_ok = nonneg_by_sort(&m_cur, &env.sorts)
+                            || omega_entails(&hyps, &nonneg_cur, &env.sorts).is_some();
+                        let next_ok = nonneg_by_sort(&m_next, &env.sorts)
+                            || omega_entails(&hyps, &nonneg_next, &env.sorts).is_some();
+                        if !cur_ok || !next_ok {
                             last_reason = format!("measure `{m_cur}` is not provably non-negative (`>= 0`) at recursive call to `{callee_name}` (`{m_next} >= 0` could not be proved)");
                             break;
                         }
                         let strict_lt = PTerm::Cmp(IdxCmp::Lt, Box::new(m_next.clone()), Box::new(m_cur.clone()));
-                        if omega_entails(&env.hyps, &strict_lt, &env.sorts).is_some() {
+                        if omega_entails(&hyps, &strict_lt, &env.sorts).is_some() {
                             decreased = true;
                             break;
                         }
                         let non_inc = PTerm::Cmp(IdxCmp::Le, Box::new(m_next.clone()), Box::new(m_cur.clone()));
-                        if omega_entails(&env.hyps, &non_inc, &env.sorts).is_some() {
+                        if omega_entails(&hyps, &non_inc, &env.sorts).is_some() {
                             // Weakly decreasing: check next component in lexicographic tuple.
                             last_reason = format!("measure `{m_cur}` did not strictly decrease (`{m_next} < {m_cur}` could not be proved)");
                             continue;
@@ -13914,10 +14067,31 @@ impl Checker {
                     // `case c of True -> .. ; False -> ..` on a comparison
                     // carries `c` (or its negation) into the arm, as `if` does.
                     let scrut_prop = term_to_pterm(scrut);
+                    // An arm's pattern excludes the earlier arms' patterns
+                    // (matching is first-match). A catch-all after a literal
+                    // is the literal's negation, which is the branch fact a
+                    // countdown written `case n of 0 -> ...; k -> ...` states
+                    // for its `k` arm: `k /= 0`, and with `k == n` that is
+                    // `n /= 0`. Without it the `n - 1` step in that arm has
+                    // no guard and the measure cannot be proved.
+                    let mut excluded: Vec<PTerm> = Vec::new();
                     for a in alts {
                         if let ast::Alt::Arm(arm) = a {
                             let mut alt_env = env.clone();
+                            for fact in &excluded {
+                                alt_env.hyps.push(fact.clone());
+                            }
                             record_pat_constraints(&arm.pat, scrut_name, &mut alt_env, shadow_seq, true);
+                            if let Some(sn) = scrut_name {
+                                if let ast::Pat::Int(k, _) = &arm.pat {
+                                    if let Ok(v) = k.parse::<i128>() {
+                                        excluded.push(PTerm::Not(Box::new(PTerm::Eq(
+                                            Box::new(ITerm::Var(sn.to_string().into())),
+                                            Box::new(ITerm::num(v)),
+                                        ))));
+                                    }
+                                }
+                            }
                             if let (Some(p), ast::Pat::Con(c, args, _)) = (&scrut_prop, &arm.pat) {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
@@ -27539,6 +27713,43 @@ fn bounded_proof(rec: &SafetyRecord) -> Result<(String, Established)> {
             rec.display
         ),
     ))
+}
+
+/// Does this arithmetic term contain a subtraction anywhere?
+#[crate::grows_stack]
+fn iterm_has_sub(t: &ITerm) -> bool {
+    match t {
+        ITerm::Bin(crate::types::IdxOp::Sub, _, _) => true,
+        ITerm::Bin(_, a, b) => iterm_has_sub(a) || iterm_has_sub(b),
+        ITerm::App(f, args) => iterm_has_sub(f) || args.iter().any(iterm_has_sub),
+        ITerm::Lam(_, body) | ITerm::Proj(body, _) | ITerm::Force(body) | ITerm::Delay(body) => {
+            iterm_has_sub(body)
+        }
+        _ => false,
+    }
+}
+
+/// Is this arithmetic term non-negative by its own sort, with no proof
+/// obligation?
+///
+/// `Nat` is exact arithmetic: the surface `-` on `Nat` is the true
+/// difference, and the type checker demands `b <= a` evidence at the use,
+/// so the value really is `a - b` and cannot be negative. That is what lets
+/// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof.
+///
+/// A fixed-width carrier (`U64` and friends) is different: its `-` is
+/// wrapping (`WrappingSubU64`), so `n - 1` at `n = 0` is `2^64 - 1`. A
+/// `Sub`-free term is still non-negative by the carrier's range, but a
+/// subtraction over it earns non-negativity only from the branch guard
+/// that makes the subtraction exact, which arrives as a hypothesis.
+/// `Int` is unbounded below and keeps the obligation.
+fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
+    match sorts.term(t) {
+        Some(crate::types::IntSort::Nat) => true,
+        Some(crate::types::IntSort::WideUnsigned) => !iterm_has_sub(t),
+        Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0 && !iterm_has_sub(t),
+        _ => false,
+    }
 }
 
 #[crate::grows_stack]
