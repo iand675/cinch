@@ -5,7 +5,7 @@ Memory leaks, double-frees, use-after-free bugs, and data races share a common r
 1. **Static usage and region checking (type checking).** Before code runs, the compiler verifies that every binding obeys its multiplicity (erased, linear, affine, or unrestricted), that borrows stay within their region, that exclusive borrows never alias, and that writes invalidate stale facts.
 2. **Automatic reference-counted reclamation (code generation).** After type checking and optimization, the compiler inserts retain and release operations (Perceus-style reuse) to free heap storage deterministically when its last reference drops.
 
-Keeping these layers separate ensures reference counting never weakens static linearity—a `%1` value cannot be duplicated just because its heap block carries a reference count—and a program that passes ownership checking remains valid even when built with `--no-reclaim` for benchmarking.
+Keeping these layers separate ensures reference counting never weakens static linearity: a `%1` value cannot be duplicated just because its heap block carries a reference count, and a program that passes ownership checking remains valid even when built with `--no-reclaim` for benchmarking.
 
 # Multiplicities
 
@@ -40,7 +40,7 @@ main =
   then 0 else 1
 ```
 
-Violating any multiplicity—directly or through `let` aliases—fails checking immediately:
+Violating any multiplicity, directly or through `let` aliases, fails checking immediately:
 
 - **Duplicating a `%1` parameter directly:**
 
@@ -378,8 +378,8 @@ main = 0
 
 Borrows carry a static region parameter `r`:
 
-- **`Ref r a`** — shared, read-only borrow of `a` in region `r`, introduced by `borrow`.
-- **`Mut r a`** — exclusive, mutable borrow in region `r`, introduced by `mutBorrow` and updated via `refSet`.
+- **`Ref r a`**: shared, read-only borrow of `a` in region `r`, introduced by `borrow`.
+- **`Mut r a`**: exclusive, mutable borrow in region `r`, introduced by `mutBorrow` and updated via `refSet`.
 
 `copyOut` reads a `Copy` value out of either borrow form, and matching a borrowed aggregate binds borrows of its fields in the same region:
 
@@ -523,8 +523,8 @@ Perceus reference counting lets pure value-semantic sequences mutate backing sto
 | `append` (`<>`) | `O(n)` | `O(n + m)` | `O(m)` amort. / `O(n + m)` | `O(log_32 min(n, m))` |
 | `foldl` / `foldr` | `O(n)` | `O(n)` | `O(n)` contiguous | `O(n)` 32-elem chunks |
 | `map-in-place` / `reverse` | `O(n)` | `O(n)` | `O(n)`, `O(1)` extra / `O(n)` | `O(n)`, `O(1)` extra / `O(n)` |
-| `sort` | `O(n log n)` | — | `O(n log n)` in-place / `O(n)` copy | — |
-| `with-mut` | — | — | `O(1)` thaw+freeze / `O(n)` entry | — |
+| `sort` | `O(n log n)` | not applicable | `O(n log n)` in-place / `O(n)` copy | not applicable |
+| `with-mut` | not applicable | not applicable | `O(1)` thaw+freeze / `O(n)` entry | not applicable |
 
 Inside `#[alloc("in-place")]` functions, consuming container updates (`array-set`, `arraylist-set`, `vector-set`) verify statically that their container argument is unaliased so updates cannot fall back to copying.
 

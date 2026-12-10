@@ -1,6 +1,6 @@
 # 4. Model data and handle every case
 
-A `data` declaration introduces a new type—either a sum of distinct variants or a record with named fields. `case` inspects a value and forces you to handle every variant. This chapter builds a small pricing program with records, variants, nested patterns, functional updates, and exhaustive checks:
+A `data` declaration introduces a new type: either a sum of distinct variants or a record with named fields. `case` inspects a value and forces you to handle every variant. This chapter builds a small pricing program with records, variants, nested patterns, functional updates, and exhaustive checks:
 
 ```sh
 cinch check main.cinch

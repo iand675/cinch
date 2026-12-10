@@ -1,6 +1,6 @@
 # Foreign code, representation attributes, and inline primitives
 
-A `foreign` declaration or inline `prim` body crosses Cinch's trust boundary. The compiler enforces everything visible at that boundary—calling convention, C-compatible layouts, effect rows, ownership roles, and inline IR containment—while recording LLVM codegen and the runtime under `lowering.trusted` in `build/<entry>.manifest.json` rather than claiming a proof over external code.
+A `foreign` declaration or inline `prim` body crosses Cinch's trust boundary. The compiler enforces everything visible at that boundary (calling convention, C-compatible layouts, effect rows, ownership roles, and inline IR containment) while recording LLVM codegen and the runtime under `lowering.trusted` in `build/<entry>.manifest.json` rather than claiming a proof over external code.
 
 # Foreign declarations
 
@@ -41,7 +41,7 @@ Only types with a defined C ABI layout may cross a `ccall` boundary:
 
 | Status | Types |
 | --- | --- |
-| **Admitted** | Fixed-width integers and floats (`I8`–`I64`, `U8`–`U64`, `Isize`, `Usize`, `F32`, `F64`), `Unit` (`()`), `Bytes`, `RawPtr t`, `opaque type`, and `#[repr(C)]` / `#[repr(packed)]` / `#[repr(transparent)]` aggregates. |
+| **Admitted** | Fixed-width integers and floats (`I8` to `I64`, `U8` to `U64`, `Isize`, `Usize`, `F32`, `F64`), `Unit` (`()`), `Bytes`, `RawPtr t`, `opaque type`, and `#[repr(C)]` / `#[repr(packed)]` / `#[repr(transparent)]` aggregates. |
 | **Rejected** | Arbitrary-precision `Int` and `Nat`, closures, dictionaries, vectors, dependent pairs, erased proofs, and unannotated `data` records or sums. |
 
 ## Preconditions and trusted postconditions (`#[trust-contract]`)
@@ -224,7 +224,7 @@ Cinch lowers `#[byval]` and `#[sret]` directly for the active target's C ABI:
 | Target ABI | `#[byval]` parameter | `#[sret]` result |
 | --- | --- | --- |
 | **System V x86-64** (Linux, macOS) | Up to 16 bytes in registers (`i64` / `double` / `<2 x float>` / `float`); larger or misaligned structs via `byval` stack copy. | Up to 16 bytes in registers; larger via `sret` buffer (`void` return). |
-| **AAPCS64** (ARM64 Linux, macOS) | HFA of 1–4 `float`/`double` as array; up to 16 bytes as `i64` / `[2 x i64]`; larger as `ptr nonnull align N`. | Same register rules; larger via `sret` buffer. |
+| **AAPCS64** (ARM64 Linux, macOS) | HFA of 1 to 4 `float`/`double` as array; up to 16 bytes as `i64` / `[2 x i64]`; larger as `ptr nonnull align N`. | Same register rules; larger via `sret` buffer. |
 | **Microsoft x64** | 1, 2, 4, or 8-byte struct as integer; otherwise caller-copy pointer. | Same integer rule; larger via `sret` buffer. |
 | **wasm32** | Single-scalar struct as scalar; otherwise `byval`. | Same scalar rule; larger via `sret` buffer. |
 
@@ -282,11 +282,11 @@ Today `llvm`, `wasm`, and admitted `asm` bodies lower to target code, while rese
 
 `prim` bodies accept trailing clauses:
 
-- `when <atom>` — target-profile predicate selecting when the body applies.
-- `justify <term>` — soundness evidence for a representation choice.
-- `uses (name: type), ...` — external callee vocabulary the body may call.
-- `immarg 0, 1` — marks parameters that must lower as immediate constants.
-- Leading `unsafe` — opts out of containment checking for that body while trusting its effect row.
+- `when <atom>`: target-profile predicate selecting when the body applies.
+- `justify <term>`: soundness evidence for a representation choice.
+- `uses (name: type), ...`: external callee vocabulary the body may call.
+- `immarg 0, 1`: marks parameters that must lower as immediate constants.
+- Leading `unsafe`: opts out of containment checking for that body while trusting its effect row.
 
 ## Target conditions
 

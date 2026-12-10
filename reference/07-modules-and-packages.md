@@ -229,7 +229,7 @@ word = 3
 
 ## Disjoint conditional definitions
 
-A module may define the same name more than once only when their `#[when(...)]` conditions are provably disjoint—meaning no target profile can satisfy both (`os = "darwin"` vs. `os = "linux"`, or `os = "windows"` vs. `not(os = "windows")`).
+A module may define the same name more than once only when their `#[when(...)]` conditions are provably disjoint, meaning no target profile can satisfy both (`os = "darwin"` vs. `os = "linux"`, or `os = "windows"` vs. `not(os = "windows")`).
 
 Overlap checking is purely syntactic and rejects overlapping conditions (or mixing conditional and unconditional definitions) on every target:
 
@@ -323,7 +323,7 @@ main: Int
 main = if greet "x" == farewell "x" then 0 else 1
 ```
 
-- **Ambiguous unqualified import.** Importing the same unqualified name from two modules is always an error—import order never shadows an earlier import:
+- **Ambiguous unqualified import.** Importing the same unqualified name from two modules is always an error: import order never shadows an earlier import:
 
 <!-- cinch:reject contains="is imported from both a and b" -->
 ```cinch

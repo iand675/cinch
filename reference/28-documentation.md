@@ -91,10 +91,10 @@ cinch doc html src/ --out-dir docs/ --title "My Package" && \
 
 The generated site contains:
 
-- `index.html` — Module directory grouped by path namespace with a live client-side Hoogle search bar (press `/` to focus).
-- `<module>.html` — Module page with a collapsible **Synopsis**, grouped **Types**, **Signatures**, **Values**, **Operator fixities**, and **Instances**, hyperlinked type constructors, nested constructors/fields/methods, and cross-module **Instances** drawers.
-- `source/<module>.html` — Line-numbered, tree-sitter highlighted source viewer (`#L<line>` anchors with target highlighting).
-- `search-index.json`, `style.css`, and `search.js` — Themeable light/dark palette and offline search index.
+- `index.html`: module directory grouped by path namespace with a live client-side Hoogle search bar (press `/` to focus).
+- `<module>.html`: module page with a collapsible **Synopsis**, grouped **Types**, **Signatures**, **Values**, **Operator fixities**, and **Instances**, hyperlinked type constructors, nested constructors/fields/methods, and cross-module **Instances** drawers.
+- `source/<module>.html`: line-numbered, tree-sitter highlighted source viewer (`#L<line>` anchors with target highlighting).
+- `search-index.json`, `style.css`, and `search.js`: themeable light/dark palette and offline search index.
 
 ## Markdown and syntax highlighting
 

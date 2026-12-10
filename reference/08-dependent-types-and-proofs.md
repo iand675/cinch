@@ -119,7 +119,7 @@ data Dec (p: Prop)
   | No: (h: Not p) -> Dec p
 ```
 
-User programs declare indexed families with the same `data` and `|` constructor signatures—each constructor specifies the exact index it constructs (as in `Tagged` above and `Signal` below).
+User programs declare indexed families with the same `data` and `|` constructor signatures: each constructor specifies the exact index it constructs (as in `Tagged` above and `Signal` below).
 
 Constructors carrying proposition fields cannot be fabricated without valid evidence. `Fin i bound` requires proof of `i < n`; supplying a false static bound fails immediately:
 
@@ -178,7 +178,7 @@ main: Int
 main = 0
 ```
 
-User-defined indexed families follow the same rule at concrete indices—`Signal 1` is covered completely by `Mono`:
+User-defined indexed families follow the same rule at concrete indices: `Signal 1` is covered completely by `Mono`:
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -267,10 +267,10 @@ Summary of what survives to runtime:
 
 The proof kernel admits four direct proof forms:
 
-- **`refl`** — proves `Eq x x` for any index `x`.
-- **`congr f e`** (or `congr e` when the lifting function is inferred) — lifts an equality `e: Eq a b` through a total function `f` to `Eq (f a) (f b)`.
-- **Structural induction via `case`** — branches on an inductive value, proving each case with recursive calls on structurally smaller constructor fields.
-- **Named evidence** — references to in-scope `proof` declarations, `Yes` bindings from `decide`, or `Prop` parameters.
+- **`refl`**: proves `Eq x x` for any index `x`.
+- **`congr f e`** (or `congr e` when the lifting function is inferred): lifts an equality `e: Eq a b` through a total function `f` to `Eq (f a) (f b)`.
+- **Structural induction via `case`**: branches on an inductive value, proving each case with recursive calls on structurally smaller constructor fields.
+- **Named evidence**: references to in-scope `proof` declarations, `Yes` bindings from `decide`, or `Prop` parameters.
 
 Proving reflexivity over an inductive unary counter by structural induction and congruence:
 
@@ -406,7 +406,7 @@ In any proposition position (`proof` declarations, `Fin` bounds, refinement witn
 | Quantifiers & products | `forall`, `exists`, `*` | `∀`, `∃`, `×` |
 | Arrows, rewrite direction, divisibility | `->`, `==>`, `<->`, `<-`, `d %\| n` | `→`, `⇒`, `↔`, `←`, `∣` |
 | Logic & comparisons | `&&`, `\|\|`, `not`, `<=`, `>=`, `/=` | `∧`, `∨`, `¬`, `≤`, `≥`, `≠` |
-| Exponents & named specs | `x^k` (constant `k >= 0`), `prop Name ...`, `axiom name: Prop` | — |
+| Exponents & named specs | `x^k` (constant `k >= 0`), `prop Name ...`, `axiom name: Prop` | none |
 
 - **Structured proof forms:** `calc { a rel b by t1; _ rel c by t2 }` chains equalities or inequalities; `have h: P by t; rest` introduces a local lemma; `assert P by t; rest` checks an erased proposition inline inside executable code.
 - **Interactive proof inspection:** `cinch proof-state <file.cinch> [--line N] [--json]` prints live proof goals, active hypotheses, and tactic outcomes, and editor infoviews read the same goal state on demand.

@@ -14,7 +14,7 @@ joinAllOrCancel: Scope r s -> Task s x v %1 -> Task s x w %1 -> [Async r, Cancel
 
 `Scope r s` binds the runtime identity and a fresh scope region, while `Task s x a` tracks the owning scope, failure type, and result type.
 
-Every task body uses a `[eb] Result x a` computation type—so `spawn` auto-thunks the body without `(\() -> ...)` boilerplate—and requires `Concurrent eb` so captured handler evidence is safe to share across threads.
+Every task body uses a `[eb] Result x a` computation type, so `spawn` auto-thunks the body without `(\() -> ...)` boilerplate, and requires `Concurrent eb` so captured handler evidence is safe to share across threads.
 
 `withScope` supplies a scope token, `spawn` launches a child task and returns its linear handle, and `joinAllOrCancel` consumes one or more handles in order:
 
@@ -36,8 +36,8 @@ main = case work of
 
 Effect rows track concurrency obligations explicitly:
 
-- `Async r` — introduced by `spawn` and `joinAllOrCancel`; permits concurrent interleaving without assuming multi-core fairness or latency bounds.
-- `Cancel r` — introduced by `joinAllOrCancel` and cancellation checkpoints (`poll-cancel`, `sleep-or-cancel`, `recv-or-cancel`).
+- `Async r`: introduced by `spawn` and `joinAllOrCancel`; permits concurrent interleaving without assuming multi-core fairness or latency bounds.
+- `Cancel r`: introduced by `joinAllOrCancel` and cancellation checkpoints (`poll-cancel`, `sleep-or-cancel`, `recv-or-cancel`).
 
 ## Scope and linearity rules
 
@@ -49,7 +49,7 @@ Effect rows track concurrency obligations explicitly:
 | No scope escape | The return type of `withScope` cannot mention scope region `s`. | ``region escape: a task handle or scope of region ... leaves its `withScope` `` |
 | Rigid scope regions | Distinct `withScope` calls create distinct regions; outer handles cannot join inside an inner scope. | `regions do not match` |
 | One-shot task frames | `%1` and `%aff` captures transfer into a task once, even under early cancellation. | `used 2 time(s)` / `must be used exactly once` |
-| Scope-exit cleanup | As runtime defense in depth, any unjoined children are cancelled and awaited before scope exit. | — |
+| Scope-exit cleanup | As runtime defense in depth, any unjoined children are cancelled and awaited before scope exit. | not applicable |
 
 # Cancellation and non-terminating tasks
 

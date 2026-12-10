@@ -61,7 +61,7 @@ Conversions between `Nat`, `Int`, and machine widths either require precondition
 | `int-from-i64` | `(x: I64) -> { r: Int \| r == x }` | always succeeds |
 | `checked-nat-to-i64`, `checked-nat-from-i64`, `checked-int-to-i64` | `Option` result | `None` outside the range |
 
-Between machine widths, widening conversions preserve value and range—for example `u8-to-i64: (x: U8) -> { r: I64 | InRange 0 255 r && r == x }`. Narrowing conversions offer `checked-`, `saturating-`, and `wrapping-` variants, such as `checked-i64-to-u8: I64 -> Option U8`.
+Between machine widths, widening conversions preserve value and range. For example `u8-to-i64: (x: U8) -> { r: I64 | InRange 0 255 r && r == x }`. Narrowing conversions offer `checked-`, `saturating-`, and `wrapping-` variants, such as `checked-i64-to-u8: I64 -> Option U8`.
 
 A type annotation is not a conversion: `(x: U8)` asserts that `x` already has type `U8`, whereas `checked-i64-to-u8 x` tests whether an `I64` fits.
 

@@ -131,10 +131,10 @@ Commands start with `:` at the beginning of a line:
 | `:browse` | `:b` | List names and schemes in scope across the session and loaded modules. |
 | `:browse MODULE` | `:b MODULE` | List names and schemes exported by `MODULE`. |
 | `:machines` | `:m` | List loaded `machine` declarations with state, edge, deadlock, and invariant counts. |
-| `:machine NAME` | — | Print a machine's actions, parameter domains, reductions, and contract verdicts. |
-| `:explore NAME [ID]` | — | Inspect state `#ID` (default `0`) and its outgoing transitions with field diffs. |
-| `:trace NAME ID\|deadlock` | — | Print the shortest BFS trace from `init` to state `#ID` or the first reachable deadlock. |
-| `:dot NAME` | — | Print the explored transition graph of `NAME` in Graphviz DOT format. |
+| `:machine NAME` | none | Print a machine's actions, parameter domains, reductions, and contract verdicts. |
+| `:explore NAME [ID]` | none | Inspect state `#ID` (default `0`) and its outgoing transitions with field diffs. |
+| `:trace NAME ID\|deadlock` | none | Print the shortest BFS trace from `init` to state `#ID` or the first reachable deadlock. |
+| `:dot NAME` | none | Print the explored transition graph of `NAME` in Graphviz DOT format. |
 | `:load FILE` | `:l FILE` | Load a source entry file and its local module closure. |
 | `:reload` | `:r` | Re-read and recheck all loaded source files. |
 | `:history` | `:hist` | Print numbered session inputs, including commands and errors. |

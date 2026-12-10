@@ -1,6 +1,6 @@
 # Type layout and runtime representation
 
-A source type, a native value word, an aggregate's byte layout, and a C calling convention are four separate layers. This chapter specifies explicit C/FFI byte layouts, alignment, packing, transparent wrappers, `open data` layout rules, and foreign boundary marshaling. For the full native memory model—including automatic niche fusion, bit-packing, pointer tagging, and register-level return optimizations—see [How memory layout works](31-memory-layout.md). For attribute attachment grammar and the complete `#[repr(...)]` index, see [attributes and pragmas](23-attributes-and-pragmas.md#syntax-and-attachment) and [every `repr` variant](23-attributes-and-pragmas.md#repr-every-current-variant).
+A source type, a native value word, an aggregate's byte layout, and a C calling convention are four separate layers. This chapter specifies explicit C/FFI byte layouts, alignment, packing, transparent wrappers, `open data` layout rules, and foreign boundary marshaling. For the full native memory model, including automatic niche fusion, bit-packing, pointer tagging, and register-level return optimizations, see [How memory layout works](31-memory-layout.md). For attribute attachment grammar and the complete `#[repr(...)]` index, see [attributes and pragmas](23-attributes-and-pragmas.md#syntax-and-attachment) and [every `repr` variant](23-attributes-and-pragmas.md#repr-every-current-variant).
 
 # Mental model: four separate layers
 

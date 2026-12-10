@@ -69,7 +69,7 @@ main = 0
 
 Writing `Unit -> [E] T` and wrapping arguments in `(\() -> ...)` adds noise wherever a function accepts a delayed or effectful action. In Cinch, a computation type `[E] T` suspends and forces automatically based on context:
 
-- **In a `[E] T`-expecting position** (such as passing an argument to `catch` or `handle`), Cinch automatically wraps the expression—including a multi-line `do` block—into a suspended computation without double-thunking an existing computation value.
+- **In a `[E] T`-expecting position** (such as passing an argument to `catch` or `handle`), Cinch automatically wraps the expression (including a multi-line `do` block) into a suspended computation without double-thunking an existing computation value.
 - **In a value-expecting position**, referencing a binding or nullary operation of type `[E] T` forces it immediately and adds `E` to the enclosing row.
 - **Explicit pure thunks** use an empty row (`[] T`), carrying zero runtime overhead beyond a suspended closure.
 
@@ -115,7 +115,7 @@ loop-forever: a -> b
 loop-forever x = loop-forever x
 ```
 
-`#[diverges]` is non-viral on callers, stays opaque to the type and proof kernel, and records transitively in compiled `.cpk` interfaces. Its return type must be provably inhabited (`Nonempty`—a type with at least one value, such as `Int`, never an empty type) so a diverging function cannot forge impossible evidence.
+`#[diverges]` is non-viral on callers, stays opaque to the type and proof kernel, and records transitively in compiled `.cpk` interfaces. Its return type must be provably inhabited (`Nonempty`, a type with at least one value such as `Int`, never an empty type) so a diverging function cannot forge impossible evidence.
 
 Under `#![profile("jpl")]`, `#[diverges]` is rejected outside bounded run-loop patterns. Inside structured concurrency, diverging tasks must pass through explicit `Cancel r` checkpoints (see [Chapter 13](13-concurrency-and-runtime.md)).
 
@@ -633,7 +633,7 @@ Imported library modules may accept signature or value parameters in their modul
 
 # Entry points and boundaries
 
-Executable entry points admit two signatures—`main: Int` (pure) and `main: [E] Int` (effectful)—where the declared row sets the program's root effect envelope and grants root I/O, async, and cancellation authority automatically. See [entry points and exit statuses](01-using-the-compiler.md#entry-points-and-exit-statuses) and [entry points, exit statuses, and runtime diagnostics](13-concurrency-and-runtime.md#entry-points-exit-statuses-and-runtime-diagnostics) for runtime exit codes.
+Executable entry points admit two signatures, `main: Int` (pure) and `main: [E] Int` (effectful), where the declared row sets the program's root effect envelope and grants root I/O, async, and cancellation authority automatically. See [entry points and exit statuses](01-using-the-compiler.md#entry-points-and-exit-statuses) and [entry points, exit statuses, and runtime diagnostics](13-concurrency-and-runtime.md#entry-points-exit-statuses-and-runtime-diagnostics) for runtime exit codes.
 
 Compile-time metaprogramming runs in a pure sandbox without runtime I/O (see [relational metaprogramming, macros, and wrapping](14-staging-and-macros.md)).
 

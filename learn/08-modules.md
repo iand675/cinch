@@ -102,7 +102,7 @@ Alias one module (`import beta as b`) or rename the colliding item (`import beta
 
 The compiler skips `.git`, `target`, `build`, and `node_modules` when scanning source directories.
 
-Modules inside the *same* package may import each other mutually—two sibling modules can refer to each other's types and functions without separate interface stub files. Cycles *across different packages* are rejected because each package builds against sealed dependencies.
+Modules inside the *same* package may import each other mutually: two sibling modules can refer to each other's types and functions without separate interface stub files. Cycles *across different packages* are rejected because each package builds against sealed dependencies.
 
 # One file, several modules
 
@@ -128,7 +128,7 @@ Without `import helper`, `helper/doubled` still works directly while bare `doubl
 
 Every module sees `prelude` automatically, which is why `Nat`, `List`, `main`, and `string-to-bytes` work without imports. Other standard modules stay explicit so names stay predictable: `category/foldable`, `data/non-zero`, `data/non-empty`, and `text/show` all require an `import` when you use their signatures or constructors.
 
-Standard library modules ship in the toolchain's `cinch/stdlib` package and resolve offline on demand—for example `import data/rational`, `import text/json`, or `import crypto/aes`—checked against their compiled `.cpk` interface archives. Browse all modules in the [stdlib reference](../library/00-index.md).
+Standard library modules ship in the toolchain's `cinch/stdlib` package and resolve offline on demand (for example `import data/rational`, `import text/json`, or `import crypto/aes`), checked against their compiled `.cpk` interface archives. Browse all modules in the [stdlib reference](../library/00-index.md).
 
 # What the compiler enforces
 
