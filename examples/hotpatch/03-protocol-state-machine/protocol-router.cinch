@@ -46,7 +46,7 @@ machine RouterMachine
   max_states = 64
 
 #[invariant(RouterMachine)]
-window-never-exceeded: RouterMachine -> Bool
+window-never-exceeded: RouterV2 -> Bool
 window-never-exceeded = (\s -> s.in-flight <= s.window)
 
 apply-or-keep: (RouterV2 -> Option RouterV2) -> RouterV2 -> RouterV2

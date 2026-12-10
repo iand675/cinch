@@ -102,13 +102,13 @@ machine KafkaStreamsTaskAssignmentMachine
   max_states = 256
 
 #[invariant(KafkaStreamsTaskAssignmentMachine)]
-streamsTaskSafety: KafkaStreamsTaskAssignmentMachine -> Bool
+streamsTaskSafety: TaskOwnership -> Bool
 streamsTaskSafety = (\s -> task-safety s)
 
 #[invariant(KafkaStreamsTaskAssignmentMachine)]
-streamsTaskDeadlockFree: KafkaStreamsTaskAssignmentMachine -> Bool
+streamsTaskDeadlockFree: TaskOwnership -> Bool
 streamsTaskDeadlockFree = (\s -> True)
 
-#[liveness(KafkaStreamsTaskAssignmentMachine, from = (\s -> s.c1-joined), to = (\s -> task-balanced s))]
-streamsTaskBalances: KafkaStreamsTaskAssignmentMachine -> Bool
+#[liveness(KafkaStreamsTaskAssignmentMachine, to = (\s -> task-balanced s))]
+streamsTaskBalances: TaskOwnership -> Bool
 streamsTaskBalances = (\s -> s.c1-joined)

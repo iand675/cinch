@@ -159,23 +159,23 @@ machine KafkaStreamsEosMachine
   fair = [model-start-restore, model-caught-up, model-restore-done, model-output-ack, model-changelog-ack, model-offset-ack, model-request-commit, model-commit-ack]
 
 #[invariant(KafkaStreamsEosMachine)]
-streamsEosSafety: KafkaStreamsEosMachine -> Bool
+streamsEosSafety: EosModel -> Bool
 streamsEosSafety = (\s -> model-safety s)
 
 #[invariant(KafkaStreamsEosMachine)]
-streamsEosTerminalAbsorbing: KafkaStreamsEosMachine -> Bool
+streamsEosTerminalAbsorbing: EosModel -> Bool
 streamsEosTerminalAbsorbing = (\s -> not s.terminal-escaped)
 
 #[invariant(KafkaStreamsEosMachine)]
-streamsEosDeadlockFree: KafkaStreamsEosMachine -> Bool
+streamsEosDeadlockFree: EosModel -> Bool
 streamsEosDeadlockFree = (\s -> True)
 
-#[liveness(KafkaStreamsEosMachine, from = (\s -> model-waiting-restore s), to = (\s -> model-restored-or-terminal s))]
-streamsEosEventuallyRestores: KafkaStreamsEosMachine -> Bool
+#[liveness(KafkaStreamsEosMachine, to = (\s -> model-restored-or-terminal s))]
+streamsEosEventuallyRestores: EosModel -> Bool
 streamsEosEventuallyRestores = (\s -> model-waiting-restore s)
 
-#[liveness(KafkaStreamsEosMachine, from = (\s -> model-active-transaction s), to = (\s -> model-resolution-complete s))]
-streamsEosTransactionResolves: KafkaStreamsEosMachine -> Bool
+#[liveness(KafkaStreamsEosMachine, to = (\s -> model-resolution-complete s))]
+streamsEosTransactionResolves: EosModel -> Bool
 streamsEosTransactionResolves = (\s -> model-active-transaction s)
 
 #[refines(AbstractEosPublication)]

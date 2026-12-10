@@ -460,19 +460,19 @@ machine KafkaTxnMachine
   max_states = 4096
 
 #[invariant(KafkaTxnMachine)]
-ktxnSafety: KafkaTxnMachine -> Bool
+ktxnSafety: KafkaTxnState -> Bool
 ktxnSafety = (\s -> ktxn-safety-ok s)
 
-#[invariant(KafkaTxnMachine)]
-ktxnTerminalAbsorbing: KafkaTxnMachine -> Bool
+#[stable(KafkaTxnMachine)]
+ktxnTerminalAbsorbing: KafkaTxnState -> Bool
 ktxnTerminalAbsorbing = (\s -> txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed)
 
 #[invariant(KafkaTxnMachine)]
-ktxnDeadlockFree: KafkaTxnMachine -> Bool
+ktxnDeadlockFree: KafkaTxnState -> Bool
 ktxnDeadlockFree = (\s -> True)
 
-#[liveness(KafkaTxnMachine, from = (\s -> txn-phase-eq s.phase TSInTxn), to = (\s -> txn-phase-eq s.phase TSReady || txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed))]
-ktxnEventuallyResolves: KafkaTxnMachine -> Bool
+#[liveness(KafkaTxnMachine, to = (\s -> txn-phase-eq s.phase TSReady || txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed))]
+ktxnEventuallyResolves: KafkaTxnState -> Bool
 ktxnEventuallyResolves = (\s -> txn-phase-eq s.phase TSInTxn)
 
 #[refines(AbstractAtomicTxn)]
@@ -687,15 +687,15 @@ machine KafkaRebalanceMachine
   max_states = 1024
 
 #[invariant(KafkaRebalanceMachine)]
-rebalZeroSplitBrain: KafkaRebalanceMachine -> Bool
+rebalZeroSplitBrain: RebalState -> Bool
 rebalZeroSplitBrain = (\s -> rebal-safety-ok s)
 
 #[invariant(KafkaRebalanceMachine)]
-rebalDeadlockFree: KafkaRebalanceMachine -> Bool
+rebalDeadlockFree: RebalState -> Bool
 rebalDeadlockFree = (\s -> True)
 
-#[liveness(KafkaRebalanceMachine, from = (\s -> member-phase-eq s.c0 CMRevoking || member-phase-eq s.c0 CMJoining || member-phase-eq s.c1 CMJoining), to = (\s -> member-phase-eq s.c0 CMStable && (member-phase-eq s.c1 CMStable || member-phase-eq s.c1 CMDown) && not (owner-eq s.p1 OwnerNone)))]
-rebalConverges: KafkaRebalanceMachine -> Bool
+#[liveness(KafkaRebalanceMachine, to = (\s -> member-phase-eq s.c0 CMStable && (member-phase-eq s.c1 CMStable || member-phase-eq s.c1 CMDown) && not (owner-eq s.p1 OwnerNone)))]
+rebalConverges: RebalState -> Bool
 rebalConverges = (\s -> member-phase-eq s.c0 CMRevoking || member-phase-eq s.c0 CMJoining || member-phase-eq s.c1 CMJoining)
 
 #[refines(AbstractPartitionOwnership)]
@@ -1004,19 +1004,19 @@ machine KafkaIdempotentRecoveryMachine
   max_states = 4096
 
 #[invariant(KafkaIdempotentRecoveryMachine)]
-ipExactlyOnceSafety: KafkaIdempotentRecoveryMachine -> Bool
+ipExactlyOnceSafety: IdemState -> Bool
 ipExactlyOnceSafety = (\s -> ip-safety-ok s)
 
-#[invariant(KafkaIdempotentRecoveryMachine)]
-ipClosedAbsorbing: KafkaIdempotentRecoveryMachine -> Bool
+#[stable(KafkaIdempotentRecoveryMachine)]
+ipClosedAbsorbing: IdemState -> Bool
 ipClosedAbsorbing = (\s -> idem-phase-eq s.phase IPClosed)
 
 #[invariant(KafkaIdempotentRecoveryMachine)]
-ipDeadlockFree: KafkaIdempotentRecoveryMachine -> Bool
+ipDeadlockFree: IdemState -> Bool
 ipDeadlockFree = (\s -> True)
 
-#[liveness(KafkaIdempotentRecoveryMachine, from = (\s -> idem-phase-eq s.phase IPActive && s.in-flight), to = (\s -> idem-phase-eq s.phase IPClosed || (not s.in-flight && s.client-seq == s.broker-seq)))]
-ipInFlightResolves: KafkaIdempotentRecoveryMachine -> Bool
+#[liveness(KafkaIdempotentRecoveryMachine, to = (\s -> idem-phase-eq s.phase IPClosed || (not s.in-flight && s.client-seq == s.broker-seq)))]
+ipInFlightResolves: IdemState -> Bool
 ipInFlightResolves = (\s -> idem-phase-eq s.phase IPActive && s.in-flight)
 
 #[refines(AbstractExactlyOnceQueue)]
@@ -1189,19 +1189,19 @@ machine KafkaStreamsRecoveryMachine
   max_states = 4096
 
 #[invariant(KafkaStreamsRecoveryMachine)]
-stRecoverySafety: KafkaStreamsRecoveryMachine -> Bool
+stRecoverySafety: StreamsRecState -> Bool
 stRecoverySafety = (\s -> st-safety-ok s)
 
-#[invariant(KafkaStreamsRecoveryMachine)]
-stClosedAbsorbing: KafkaStreamsRecoveryMachine -> Bool
+#[stable(KafkaStreamsRecoveryMachine)]
+stClosedAbsorbing: StreamsRecState -> Bool
 stClosedAbsorbing = (\s -> st-phase-eq s.phase STClosed)
 
 #[invariant(KafkaStreamsRecoveryMachine)]
-stDeadlockFree: KafkaStreamsRecoveryMachine -> Bool
+stDeadlockFree: StreamsRecState -> Bool
 stDeadlockFree = (\s -> True)
 
-#[liveness(KafkaStreamsRecoveryMachine, from = (\s -> st-phase-eq s.phase STCreated || st-phase-eq s.phase STRestoring), to = (\s -> st-phase-eq s.phase STRunning && s.store-offset == s.changelog-end))]
-stEventuallyRestores: KafkaStreamsRecoveryMachine -> Bool
+#[liveness(KafkaStreamsRecoveryMachine, to = (\s -> st-phase-eq s.phase STRunning && s.store-offset == s.changelog-end))]
+stEventuallyRestores: StreamsRecState -> Bool
 stEventuallyRestores = (\s -> st-phase-eq s.phase STCreated || st-phase-eq s.phase STRestoring)
 
 #[refines(AbstractStatefulStream)]
