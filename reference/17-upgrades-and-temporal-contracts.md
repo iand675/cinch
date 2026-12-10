@@ -13,21 +13,26 @@ Instead of introducing a dedicated upgrade syntax, Cinch models state migrations
 
 ## Declaring linear migrations (`instance Upgrade`)
 
-An `Upgrade` instance defines how to consume an old state value once (`%1`) and produce the new state, plus an optional reverse migration for live rollback:
+An `Upgrade` instance defines how to consume an old state value once (`%1`) and produce the new state, plus an optional reverse migration for live rollback. The instance names symbols rather than defining methods inline: `migrate = f` with `f: Old %1 -> New`, `rollback = Some g` with `g: New %1 -> Old` (or `rollback = None`), and `strategy` picking how in-flight calls meet the switch. `Drain` lets them finish on the old code, `Coexist` runs both revisions side by side until the old frames retire, and `Checkpoint` switches at the next checkpoint the program declares. There is no migration-free record view: an `Upgrade` with no `migrate` is rejected.
 
 <!-- cinch:run exit=0 -->
 ```cinch
-signature Upgrade old new
-  migrate: old %1 -> new
-  rollback: new %1 -> old
+import data/upgrade
 
 data StateV1 = { value: Nat }
 
 data StateV2 = { base: Nat, delta: Nat }
 
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }
+
+rollback-v1: StateV2 %1 -> StateV1
+rollback-v1 s = StateV1 { value = s.base + s.delta }
+
 instance Upgrade StateV1 StateV2
-  migrate s = StateV2 { base = s.value, delta = 0 }
-  rollback s = StateV1 { value = s.base + s.delta }
+  migrate = migrate-v1
+  rollback = Some rollback-v1
+  strategy = Drain
 
 #[inline(never)]
 view-v2: StateV2 -> Nat
@@ -43,26 +48,29 @@ Marking live entry points `#[inline(never)]` (or `#[wrappable]`) stops callers f
 
 Every `Upgrade` migration obeys strict ownership and structural checks:
 
-- **Linear forward migration (`Old %1 -> New`):** `migrate` must consume the old state exactly once and return the new state. Any mismatched signature fails typechecking:
+- **Linear forward migration (`Old %1 -> New`):** the function named by `migrate` must consume the old state exactly once and return the new state. Any mismatched signature fails typechecking:
 
 <!-- cinch:reject contains="type mismatch" -->
 ```cinch
-signature Upgrade old new
-  migrate: old %1 -> new
+import data/upgrade
 
 data StateV1 = { value: Nat }
 
 data StateV2 = { base: Nat }
 
+unchanged: StateV1 %1 -> StateV1
+unchanged s = s
+
 instance Upgrade StateV1 StateV2
-  migrate s = s
+  migrate = unchanged
+  strategy = Drain
 
 main: Int
 main = 0
 ```
 
-- **Linear rollback (`New %1 -> Old`):** `rollback` must consume the new state once and return the old state, authorizing live rollback across a state representation change.
-- **Additive compatibility checks (`meta rule`):** When you evolve a state type without writing a custom migration, a `meta rule` over `meta/fields` verifies that no field was removed or retyped and emits a `compiler/Diagnostic` error otherwise:
+- **Linear rollback (`New %1 -> Old`):** `rollback = Some g` names a function that consumes the new state once and returns the old state, authorizing live rollback across a state representation change; `rollback = None` declares that no rollback is authorized, which the interface evidence records so `cinch hotpatch verify` can tell the two cases apart.
+- **Additive compatibility checks (`meta rule`):** For a purely additive evolution you still write the `migrate` function, and a `meta rule` over `meta/fields` additionally verifies that no field was removed or retyped, emitting a `compiler/Diagnostic` error otherwise:
 
 <!-- cinch:reject contains="incompatible field change" -->
 ```cinch
@@ -90,7 +98,7 @@ main: Int
 main = 0
 ```
 
-- **Additive changes and layout drift:** Purely additive field changes pass compatibility checks without a manual migration. Changing a type's `#[repr(...)]` alters its ABI layout and `.cpk` interface hash, marking downstream dependents stale until recompiled.
+- **Additive changes and layout drift:** A purely additive field change still needs a `migrate` function; what it does not need is a `meta rule` proving the old fields survive, because the added fields are the only difference. Changing a type's `#[repr(...)]` alters its ABI layout and `.cpk` interface hash, marking downstream dependents stale until recompiled.
 
 ## Live instrumentation and slot wrapping (`compiler/WrapFn`)
 
@@ -200,89 +208,135 @@ Active frames retain their code version (`cinch_evo_frame_enter`, `cinch_evo_ver
 
 # Temporal contract declarations
 
-Checking temporal invariants on a function or state machine does not require a separate specification sublanguage. Cinch attaches temporal checks directly to ordinary typed functions using attributes:
+Checking temporal invariants does not require a separate specification sublanguage. Cinch attaches temporal checks directly to ordinary typed functions, and the annotated function's own body is the predicate, so there is no second copy to keep in sync:
 
-- **`#[invariant(target, assume = ...)]`** checks safety (`always`) or stability (`stable`) on a mutable-state function or `machine`.
-- **`#[liveness(target, kind = ..., assume = ...)]`** checks `eventually`, `leads_to`, `recur`, or `fair_handoff`.
-- **`#[refines(Concrete, Abstract, measure = ...)]`** checks stuttering simulation from a concrete `machine` to an abstract specification `machine`.
+| Attribute | Formula | Attaches to |
+| --- | --- | --- |
+| `#[invariant(M)] f` | `always f` | a predicate over the machine's state type |
+| `#[deadlock-free(M)] f` | every reachable state where `f` holds has an enabled action | a predicate over the machine's state type |
+| `#[stable(M)] f` | `<>[] f` | a predicate over the machine's state type |
+| `#[liveness(M)] f` | `eventually f` | a predicate over the machine's state type |
+| `#[liveness(M, to = Q)] f` | `f ~> Q` under the machine's fairness | a predicate over the machine's state type |
+| `#[refines(A)]` + `#[measure(g)]` | stuttering simulation of `A`, silent steps decreasing `g` | the view function `ConcreteState -> AbstractState` |
+
+`#[liveness]` additionally accepts `assume = P` (restrict the check to runs whose every state satisfies `P`; an `assume` no reachable state satisfies is refused as vacuous) and `fair = [a, ...]`, `strong_fair = [a, ...]`, `fair_each = [a, ...]`, `strong_fair_each = [a, ...]` to add fairness obligations beyond the machine's own. Every clause the checker does not understand is an error naming that clause, so a misspelled `assums = ...` cannot silently verify a weaker contract.
 
 Because temporal predicates are ordinary Cinch functions, they receive full typechecking, LSP hover, and go-to-definition.
 
 <!-- cinch:run exit=0 -->
 ```cinch
-countdown: Mut region Nat -> Int -> Nat
-countdown m n =
-  if n == 0
-  then copyOut m
-  else
-    let _ = refSet m 3
-    in countdown m (n - 1)
+data Pool =
+  { queued: Nat
+  , running: Nat
+  }
 
-#[invariant(countdown, assume = copyOut m < 5)]
-loop-inv: Mut region Nat -> Bool
-loop-inv m = copyOut m < 5
+accept: Pool -> Option Pool
+accept s =
+  if s.queued + s.running < 2
+  then Some (Pool { ..s, queued = s.queued + 1 })
+  else None
+
+start: Pool -> Option Pool
+start s =
+  let q = s.queued
+  in if q > 0 && s.running < 1
+     then Some (Pool { ..s, queued = q - 1, running = s.running + 1 })
+     else None
+
+finish: Pool -> Option Pool
+finish s =
+  let r = s.running
+  in if r > 0
+     then Some (Pool { ..s, running = r - 1 })
+     else None
+
+machine WorkerPool
+  state = Pool
+  init = Pool { queued = 0, running = 0 }
+  actions = [accept, start, finish]
+
+#[invariant(WorkerPool)]
+capacity: Pool -> Bool
+capacity s = s.queued + s.running <= 2 && s.running <= 1
 
 main: Int
 main = 0
 ```
 
-The checker walks the state transitions over borrowed mutable state (`Mut`) and verifies the invariant at every step. Discharged contracts appear in `build/<entry>.manifest.json` under `temporal.contracts`:
+The checker explores the reachable graph and verifies the invariant in every state. Discharged contracts appear in `build/<entry>.manifest.json` under `temporal.contracts`:
 
 ```json
 {
   "temporal": {
     "contracts": [
       {
-        "assumptions": ["assume (copyOut m < 5)"],
-        "contract": "loop-inv",
-        "definition": "countdown",
-        "formula": "always (copyOut m < 5)",
-        "kind": "safety",
-        "result": "verified (the invariant holds at every step: 2 transition(s) of the state, 1 discharged by the inductive step)"
+        "assumptions": [],
+        "contract": "capacity",
+        "definition": "main.capacity",
+        "formula": "always (capacity)",
+        "kind": "Invariant",
+        "result": "verified across 3 states"
       }
     ]
   }
 }
 ```
 
-Any write transition that breaks the invariant fails checking with the offending line, written value, and violated formula:
+A reachable state that breaks the invariant fails checking with the shortest trace and the offending state:
 
-<!-- cinch:reject contains="is falsified by the step" -->
+<!-- cinch:reject contains="temporal safety violation" -->
 ```cinch
-countdown: Mut region Nat -> Int -> Nat
-countdown m n =
-  if n == 0
-  then copyOut m
-  else
-    let _ = refSet m 9
-    in countdown m (n - 1)
+data Pool =
+  { queued: Nat
+  , running: Nat
+  }
 
-#[invariant(countdown, assume = copyOut m < 5)]
-loop-inv: Mut region Nat -> Bool
-loop-inv m = copyOut m < 5
+accept: Pool -> Option Pool
+accept s =
+  if s.queued < 2
+  then Some (Pool { ..s, queued = s.queued + 1 })
+  else None
+
+start: Pool -> Option Pool
+start s =
+  let q = s.queued
+  in if q > 0 && s.running < 1
+     then Some (Pool { ..s, queued = q - 1, running = s.running + 1 })
+     else None
+
+machine BuggyPool
+  state = Pool
+  init = Pool { queued = 0, running = 0 }
+  actions = [accept, start]
+
+#[invariant(BuggyPool)]
+capacity: Pool -> Bool
+capacity s = s.queued + s.running <= 2
 
 main: Int
 main = 0
 ```
 
 ```text
-cinch: 6:13: temporal safety: the contract `loop-inv` on `countdown` is falsified by the step at 6:13: the write leaves the state `9 < 5` false, so `always (copyOut m < 5)` fails at this transition (in main.cinch)
+cinch: 20:1: temporal safety violation in `main.BuggyPool` (invariant `capacity`): `always (capacity)` is falsified at State 3:
+  State 0 (init): Pool { queued = 0, running = 0 } ->   --[accept]-->  (changed: queued: 0 -> 1) ->   State 1: Pool { queued = 1, running = 0 } ->   --[start]-->  (changed: queued: 1 -> 0, running: 0 -> 1) ->   State 2: Pool { queued = 0, running = 1 } ->   --[accept]-->  (changed: queued: 0 -> 1) ->   State 3: Pool { queued = 1, running = 1 }
 ```
 
 # The checked temporal fragment
 
-Cinch checks temporal properties across three surfaces: borrowed mutable-state functions, explicit-state `machine` declarations (including `#[refines]` simulations), and concurrency primitives (`withScope`, fair `MVar`, and `effect/stm`).
+Cinch checks temporal properties over explicit-state `machine` declarations, including `#[refines]` simulations, and connects the results to the runtime's synchronization guarantees.
 
-| Kind | Operator | Checked today |
+| Attribute | Formula | Checked today |
 | --- | --- | --- |
-| `safety` | `always` | On `Mut` functions: inductive invariant at entry and across every write transition. On `machine` declarations: exhaustive bounded BFS over every reachable state, reporting a shortest counterexample trace on failure. |
-| `safety` | `deadlock_free` | On `machine` declarations: verifies every reachable state has at least one enabled outgoing transition, or prints a shortest path to a deadlocked state. |
-| `stability` | `stable` | On `Mut` functions: verifies footprint invariance across untouched transitions. On `machine` declarations: verifies that once `P` holds, no reachable transition makes `P` false. |
-| `liveness` | `eventually` | On `withScope` functions: discharges finite structured-scope obligations (`joined`, `cleanup`). On `effect/concurrent/mvar` functions: discharges `fair_handoff` automatically from FIFO mutex and queue fairness (`effect/stm` requires an explicit `assume`). On `machine` declarations: checks absence of fair cycles avoiding `Q` via Tarjan SCC and Emerson-Lei fairness checking. |
-| `liveness` | `leads_to` | On `machine` declarations (`(P) ~> (Q)`): verifies that from every reachable `P`-state, every fair infinite run reaches a `Q`-state, or prints a fair-cycle lasso counterexample. |
-| `recurrence` | `recur` | On recursive functions: structural recursion at every cycle. On `machine` declarations: verifies `Q` holds infinitely often on every fair run. |
+| `#[invariant(M)]` | `always P` | Exhaustive bounded BFS over every reachable state of `M`, reporting a shortest counterexample trace on failure. |
+| `#[deadlock-free(M)]` | `deadlock_free P` | Every reachable state where `P` holds has at least one enabled outgoing transition, or a shortest path to a deadlocked state is printed. |
+| `#[stable(M)]` | `<>[] P` | Once `P` holds, no fair execution makes it false again; a fair lasso reaching `!P` is the counterexample. |
+| `#[liveness(M)]` | `eventually P` | No fair cycle or fair deadlock avoids `P`, found with Tarjan SCCs and Emerson-Lei fairness checking. |
+| `#[liveness(M, to = Q)]` | `P ~> Q` | From every reachable `P`-state, every fair infinite run reaches a `Q`-state, or a fair-cycle lasso is printed. |
+| `#[liveness(M, to = Q)]` with a constantly-true `P` | `[]<> Q` | `Q` holds infinitely often on every fair run. |
+| `#[refines(A)]` + `#[measure(g)]` | stuttering simulation | Initial states agree under the view, every concrete step stutters or matches an abstract edge, and every stuttering step strictly decreases `g`. |
 
-Claims outside these fragments receive a named check-time refusal. Because `liveness` cannot prove that external I/O or network calls eventually succeed, external guarantees require an explicit `assume` clause.
+Claims outside these fragments receive a named check-time refusal. Because `liveness` cannot prove that external I/O or network calls eventually succeed, an external guarantee needs an explicit `assume` clause, and a vacuous `assume` is refused rather than passed.
 
 # Explicit-state machines (`machine`)
 
@@ -370,11 +424,11 @@ main = 0
 
 - **Weak fairness (`fair`)** discards any cycle where a listed action stays continuously enabled without firing.
 - **Strong fairness (`strong_fair`)** discards any cycle where a listed action is enabled in at least one state without firing.
-- **Environment assumptions (`assume = ...`)** restrict exploration to states reachable while the assumption holds, recording the predicate in `build/<entry>.manifest.json` and `cinch model inspect`.
+- **Environment assumptions (`assume = (\s -> ...)`)** on `#[liveness]` restrict the check to runs whose every state satisfies the predicate, recording it in `build/<entry>.manifest.json` and `cinch model inspect`; an `assume` no reachable state satisfies is refused as vacuous.
 - **Per-field counterexample diffs:** Failing traces annotate each step with the exact modified fields (`(changed: field: old -> new)`).
-- **Stuttering invariance (`next` forbidden):** Temporal contracts reject a raw `next` operator so properties proved on an abstract machine remain valid under any stuttering refinement:
+- **Stuttering invariance:** every contract operator is stuttering-invariant, so a property proved on an abstract machine remains valid under any stuttering refinement. A one-step operator is outside the fragment and has no spelling: the checker reads the annotated function's body, and a body naming one fails as an unknown name:
 
-<!-- cinch:reject contains="stuttering-invariant" -->
+<!-- cinch:reject contains="unknown name" -->
 ```cinch
 data S = { x: Nat }
 
@@ -386,9 +440,9 @@ machine M
   init = S { x = 0 }
   actions = [step]
 
-#[invariant(M, kind = next)]
+#[invariant(M)]
 bad-next: S -> Bool
-bad-next s = s.x == 0
+bad-next s = next (s.x == 0)
 
 main: Int
 main = 0
@@ -449,13 +503,13 @@ main = 0
 
 # Checked stuttering refinement (`#[refines]`)
 
-Attach `#[refines(ConcreteMachine, AbstractMachine, measure = rankFn)]` to a projection function `ConcreteState -> AbstractState` to prove a stuttering simulation between an implementation machine and an abstract specification:
+Attach `#[refines(AbstractMachine)]` to a projection function `ConcreteState -> AbstractState` to prove a stuttering simulation between an implementation machine and an abstract specification, and add `#[measure(rankFn)]` beside it when you also want livelock freedom. The concrete machine is the one whose `state` type is the view's domain, so nothing has to be named twice: a module with exactly one machine of that state type refines from it, and a module with several is ambiguous rather than guessed.
 
-The checker explores every reachable state and edge of `ConcreteMachine` and verifies three conditions:
+The checker explores every reachable state and edge of the concrete machine and verifies three conditions:
 
-1. `project concreteInit == abstractInit`.
-2. Every concrete transition `c1 --[act]--> c2` either stutters (`project c1 == project c2`) or matches an existing transition `project c1 -> project c2` in `AbstractMachine`.
-3. When `measure` is present, every stuttering step strictly decreases the rank (`rank c2 < rank c1`), ruling out silent livelocks.
+1. `view concreteInit == abstractInit`.
+2. Every concrete transition `c1 --[act]--> c2` either stutters (`view c1 == view c2`) or matches an existing transition `view c1 -> view c2` in `AbstractMachine`.
+3. When `#[measure]` is present, every stuttering step strictly decreases the rank (`rank c2 < rank c1`), ruling out silent livelocks; without it, no fair concrete cycle may stutter forever while the abstract machine has an enabled action.
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -485,7 +539,8 @@ machine ConcImpl
 stutter-rank: ConcState -> Nat
 stutter-rank s = if s.phase == 0 then 2 else (if s.phase == 1 then 1 else 0)
 
-#[refines(ConcImpl, AbsSpec, measure = stutter-rank)]
+#[refines(AbsSpec)]
+#[measure(stutter-rank)]
 project: ConcState -> AbsState
 project s = AbsState { done = s.phase == 2 }
 
@@ -495,13 +550,13 @@ main = 0
 
 Discharged refinements appear in `build/<entry>.manifest.json` under `temporal.contracts` with `"kind": "refinement"`. Every checked machine, action kernel, and refinement also populates `meta/machines` and `meta/machine-actions` so project lints can enforce that model actions call real shipped code.
 
-# Concurrency fairness contracts (`fair_handoff`)
+# Concurrency fairness contracts
 
-`#[liveness(..., kind = fair_handoff)]` connects liveness verification directly to the runtime's synchronization guarantees (see [Chapter 13](13-concurrency-and-runtime.md#fair-mvar-and-temporal-handoff-guarantees)):
+Fairness in a model should match the runtime's synchronization guarantees (see [Chapter 13](13-concurrency-and-runtime.md#fair-mvar-and-temporal-handoff-guarantees)):
 
-- Functions using `effect/concurrent/mvar` (`MVar`) or `effect/channel` (`Channel`) discharge `fair_handoff` automatically because both primitives use strict-FIFO ticketed locks and FIFO waiter queues.
-- Functions using `effect/stm` (`STM`) require an explicit `assume` clause because optimistic transactions can retry indefinitely under contention.
+- `effect/concurrent/mvar` (`MVar`) and `effect/channel` (`Channel`) use strict-FIFO ticketed locks and FIFO waiter queues, so a `fair = [a]` clause over such an action is justified and a handoff that is continuously enabled really does fire.
+- `effect/stm` (`STM`) is optimistic and can retry indefinitely under contention, so a fairness claim over it needs an explicit `assume = (\s -> ...)` that bounds the workload, and that assumption is recorded beside the verdict.
 
-<span class="support-tag support-tag--planned">Coming soon</span> **Unbounded inductive proofs over arbitrary state spaces and process trees.** Bounded explicit-state model checking, weak and strong fairness, symmetry reduction, POR, stuttering refinement, clocked `Later k`, and fair `MVar`/`Channel` discharge work today; unbounded symbolic proofs beyond `max_states` and proofs over dynamically spawned process trees remain planned.
+<span class="support-tag support-tag--planned">Coming soon</span> **Unbounded inductive proofs over arbitrary state spaces and process trees.** Bounded explicit-state model checking, weak and strong fairness, symmetry reduction, POR, stuttering refinement, and clocked `Later k` work today; unbounded symbolic proofs beyond `max_states` and proofs over dynamically spawned process trees remain planned.
 
 For guided walkthroughs, see [state evolution and temporal contracts](../learn/21-upgrades-and-contracts.md), [state machines, fairness, and model checking](../learn/23-state-machines-and-model-checking.md), [composing state machines and debugging models](../learn/24-composing-state-machines.md), and the [guide for TLA+ users and checkable value domains](30-tla-plus-guide-and-value-domains.md).
