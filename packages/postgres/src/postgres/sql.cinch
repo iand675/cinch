@@ -1,0 +1,1274 @@
+-- | Compile-time & runtime `sql!{ ... ${expr} ... }` syntax-island semantic
+-- analyzer (`postgres/sql`) backed by our pure-Cinch PostgreSQL 19 parser
+-- (`postgres/parser`).
+--
+-- Given a `PgSchemaCatalog` and raw `sql!{ ... ${expr} ... }` literal chunks:
+--   1. Parses the query + `${hole}` splices with the zero-FFI PG19 LR parser.
+--   2. Infers `RowCardinality` (`ZeroRows`, `ExactlyOne`, `AtMostOne`, `ManyRows`),
+--      mapping `LIMIT 1` and single-table `PRIMARY KEY` / `UNIQUE NOT NULL`
+--      point lookups to `AtMostOne` (`Option row`) and ungrouped aggregates
+--      (`SELECT COUNT(*) ...`) to `ExactlyOne` (`row`).
+--   3. Performs outer-join (`LEFT` / `RIGHT` / `FULL JOIN`) nullability promotion
+--      AND flow-sensitive `WHERE` nullability refinement (`WHERE p.bio IS NOT NULL`
+--      or `WHERE p.id = ${x}` refines `Null` back to `NotNull`).
+--   4. Synthesizes required PostgreSQL `server_version_num` (`140000` .. `190000`)
+--      from PG19/PG18/PG17/PG16/PG15 AST features (`WAIT FOR LSN`, `REPACK`,
+--      `IGNORE NULLS`, `[NOT] ENFORCED`, `RETURNING WITH (OLD, NEW)`, `VIRTUAL`
+--      generated columns, `WITHOUT OVERLAPS`, `uuidv7()`, `JSON_TABLE`, `MERGE`).
+--   5. Synthesizes required `RequiredAccess` (`RequiresReadable`, `RequiresWritable`,
+--      `RequiresStandby`), detecting data-modifying CTEs (`WITH d AS (DELETE ...) SELECT ...`)
+--      so write-in-read queries cannot execute on `PgReadOnly` or `PgReplica`!
+--   6. Infers bidirectional `${hole}` parameter SQL types and nullability.
+
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/list
+import data/machine
+import data/nat (saturating-sub)
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (Nullity, NotNull, Null)
+import data/string
+import effect/io
+import effect/sql/backend (BackendError, RowDecoder)
+import effect/stm
+import postgres/conn (
+  PgConn, PgParam, PgReadable, PgStandby, PgWritable,
+  conn-exec-versioned, conn-query-one-versioned,
+  conn-query-opt-versioned, conn-query-versioned,
+  pg-v14, pg-v15, pg-v16, pg-v17, pg-v18, pg-v19
+)
+import postgres/io (PgExecMeta)
+import postgres/parser/ast
+import postgres/parser/driver (PgCst, CstRule, CstToken)
+import postgres/parser/lexer (KeywordPayload, IdentPayload)
+import postgres/parser/lower (parse-island, parse-island-with, parse-sql-with)
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/types (Postgres)
+import postgres/wire (PgServerError)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (show)
+
+export RowCardinality, ZeroRows, ExactlyOne, AtMostOne, ManyRows
+export RequiredAccess, RequiresReadable, RequiresWritable, RequiresStandby
+export CatalogColumn, CatalogTable, PgSchemaCatalog, empty-schema-catalog
+export AnalyzedColumn, AnalyzedHole, SqlAnalysis
+export analyze-sql-stmt, analyze-sql-island, analyze-sql-island-with, analyze-sql-text-with
+export PgSqlFragment, sql, render-island-placeholder-sql
+export exec-sql-fragment, query-sql-many, query-sql-opt, query-sql-one
+
+-- =========================================================================
+-- 1. Analysis Output Contracts & Schema Catalog
+-- =========================================================================
+
+-- | Inferred result-set cardinality of a `sql!{ ... }` statement.
+data RowCardinality
+  -- | Statement yields no rows (`INSERT`/`UPDATE`/`DELETE` without `RETURNING`, DDL, `WAIT FOR LSN`).
+  | ZeroRows
+  -- | Statement is guaranteed to yield 1 row (`SELECT COUNT(*) FROM ...` without `GROUP BY`/`HAVING`).
+  | ExactlyOne
+  -- | Statement yields 0 or 1 row (`LIMIT 1`, `LIMIT 0`, or unique primary-key equality lookup).
+  | AtMostOne
+  -- | Statement yields 0..N rows.
+  | ManyRows
+  deriving (Eq)
+
+-- | Required connection capability synthesized from a SQL statement (including CTEs).
+data RequiredAccess
+  -- | Pure read (`PgReadWrite`, `PgReadOnly`, or `PgReplica`).
+  | RequiresReadable
+  -- | Mutating statement or `SELECT` containing a data-modifying CTE (`PgReadWrite` only).
+  | RequiresWritable
+  -- | Hot-standby replay inspection (`pg_last_wal_replay_lsn()` -> `PgReplica` only).
+  | RequiresStandby
+  deriving (Eq)
+
+-- | Schema catalog metadata for one column.
+data CatalogColumn = {
+  name: String,
+  sql-type: String,
+  not-null: Bool,
+  has-default: Bool,
+  is-virtual-generated: Bool,
+} deriving (Eq)
+
+-- | Schema catalog metadata for one table or view.
+data CatalogTable = {
+  schema-name: String,
+  table-name: String,
+  columns: List CatalogColumn,
+  primary-key: List String,
+  unique-keys: List (List String),
+} deriving (Eq)
+
+-- | Schema snapshot consumed by `sql!{}` analysis, drift checks, and DDL reflection.
+data PgSchemaCatalog = {
+  tables: List CatalogTable,
+  extensions: List String,
+} deriving (Eq)
+
+empty-schema-catalog: PgSchemaCatalog
+empty-schema-catalog = PgSchemaCatalog { tables = Nil, extensions = Nil }
+
+-- | Inferred output column of a `SELECT` or `RETURNING` query.
+data AnalyzedColumn = {
+  name: String,
+  sql-type: String,
+  nullity: Nullity,
+} deriving (Eq)
+
+-- | Bidirectionally inferred type and nullability for one `${expr}` hole (`0`-based `hole-index`).
+data AnalyzedHole = {
+  hole-index: Nat,
+  sql-type: String,
+  nullity: Nullity,
+} deriving (Eq)
+
+-- | Complete static analysis of a `sql!{ ... ${expr} ... }` syntax island.
+data SqlAnalysis = {
+  parameterized-sql: String,
+  cardinality: RowCardinality,
+  required-access: RequiredAccess,
+  min-pg-version: Nat,
+  columns: List AnalyzedColumn,
+  holes: List AnalyzedHole,
+} deriving (Eq)
+
+-- =========================================================================
+-- 2. String Case-Folding & Identifier Lookup Helpers
+-- =========================================================================
+
+#[diverges]
+ascii-lower-loop: Bytes -> Nat -> List U8 -> List U8
+ascii-lower-loop bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      lo = if b >= 65 && b <= 90 then wrapping-add-u8 b 32 else b
+    in ascii-lower-loop bs (idx + 1) (lo : rev-acc)
+
+ascii-lower: String -> String
+ascii-lower s =
+  case string-from-bytes (bytes-from-u8s (reverse (ascii-lower-loop (string-to-bytes s) 0 Nil))) of
+    Some out -> out
+    None -> s
+
+#[diverges]
+str-list-mem: String -> List String -> Bool
+str-list-mem wanted xs = case xs of
+  Nil -> False
+  x : rest -> x == wanted || str-list-mem wanted rest
+
+#[diverges]
+all-in-list: List String -> List String -> Bool
+all-in-list needles hay = case needles of
+  Nil -> True
+  n : rest -> str-list-mem n hay && all-in-list rest hay
+
+#[diverges]
+lookup-catalog-table: PgSchemaCatalog -> PgQualName -> Option CatalogTable
+lookup-catalog-table cat qn =
+  let
+    target-name = ascii-lower qn.name
+    target-sch = ascii-lower <$> qn.schema
+  in find-table-loop cat.tables target-sch target-name
+
+#[diverges]
+find-table-loop: List CatalogTable -> Option String -> String -> Option CatalogTable
+find-table-loop ts sch-opt tname = case ts of
+  Nil -> None
+  t : rest ->
+    let
+      name-ok = ascii-lower t.table-name == tname
+      sch-ok = case sch-opt of
+        None -> True
+        Some s -> ascii-lower t.schema-name == s
+    in if name-ok && sch-ok then Some t else find-table-loop rest sch-opt tname
+
+#[diverges]
+find-col-in-list: List CatalogColumn -> String -> Option CatalogColumn
+find-col-in-list cols wanted = case cols of
+  Nil -> None
+  c : rest ->
+    if ascii-lower c.name == wanted then Some c
+    else find-col-in-list rest wanted
+
+format-type-ref: PgTypeRef -> String
+format-type-ref tr =
+  let base = ascii-lower tr.qual-name.name in
+  if tr.array-dims > 0 then base <> "[]" else base
+
+-- =========================================================================
+-- 3. Scoped Relation Environment, Outer-Join Promotion & Flow-Sensitive `WHERE`
+-- =========================================================================
+
+data ScopeBinding = {
+  alias: String,
+  table: CatalogTable,
+  force-nullable: Bool,
+}
+
+#[diverges]
+mark-all-nullable: List ScopeBinding -> List ScopeBinding
+mark-all-nullable bs = case bs of
+  Nil -> Nil
+  b : rest -> ScopeBinding { ..b, force-nullable = True } : mark-all-nullable rest
+
+#[diverges]
+collect-from-scope: PgSchemaCatalog -> List PgCteItem -> PgFromItem -> List ScopeBinding
+collect-from-scope cat ctes item = case item of
+  FromTable qn alias-opt _ ->
+    let eff-alias = ascii-lower (case alias-opt of { Some a -> a; None -> qn.name }) in
+    case lookup-catalog-table cat qn of
+      Some tbl -> [ScopeBinding { alias = eff-alias, table = tbl, force-nullable = False }]
+      None ->
+        case synthesize-cte-table cat ctes (ascii-lower qn.name) of
+          Some cte-tbl -> [ScopeBinding { alias = eff-alias, table = cte-tbl, force-nullable = False }]
+          None -> Nil
+  FromJoin kind lhs rhs _ _ ->
+    let
+      l-raw = collect-from-scope cat ctes lhs
+      r-raw = collect-from-scope cat ctes rhs
+    in case kind of
+      InnerJoin -> l-raw <> r-raw
+      CrossJoin -> l-raw <> r-raw
+      LeftJoin -> l-raw <> mark-all-nullable r-raw
+      RightJoin -> mark-all-nullable l-raw <> r-raw
+      FullJoin -> mark-all-nullable l-raw <> mark-all-nullable r-raw
+  FromSubquery _ sub-sel alias _ ->
+    let
+      sub-cols = analyze-select-columns cat sub-sel
+      synth-cols = (\ac0 ->
+        let ac = (ac0: AnalyzedColumn) in
+        CatalogColumn {
+          name = ac.name,
+          sql-type = ac.sql-type,
+          not-null = ac.nullity == NotNull,
+          has-default = False,
+          is-virtual-generated = False,
+        }) <$> sub-cols
+      synth-tbl = CatalogTable {
+        schema-name = "",
+        table-name = alias,
+        columns = synth-cols,
+        primary-key = Nil,
+        unique-keys = Nil,
+      }
+    in [ScopeBinding { alias = ascii-lower alias, table = synth-tbl, force-nullable = False }]
+  _ -> Nil
+
+#[diverges]
+collect-from-list-scope: PgSchemaCatalog -> List PgCteItem -> List PgFromItem -> List ScopeBinding
+collect-from-list-scope cat ctes items = case items of
+  Nil -> Nil
+  x : rest -> collect-from-scope cat ctes x <> collect-from-list-scope cat ctes rest
+
+#[diverges]
+synthesize-cte-table: PgSchemaCatalog -> List PgCteItem -> String -> Option CatalogTable
+synthesize-cte-table cat ctes wanted = case ctes of
+  Nil -> None
+  c : rest ->
+    if ascii-lower c.name == wanted then
+      let
+        acols = case c.query of
+          StmtSelect sel -> analyze-select-columns cat sel
+          StmtInsert ins -> analyze-dml-returning cat ins.table ins.returning
+          StmtUpdate upd -> analyze-dml-returning cat upd.table upd.returning
+          StmtDelete del -> analyze-dml-returning cat del.table del.returning
+          _ -> Nil
+        ccols = (\ac0 ->
+          let ac = (ac0: AnalyzedColumn) in
+          CatalogColumn {
+            name = ac.name,
+            sql-type = ac.sql-type,
+            not-null = ac.nullity == NotNull,
+            has-default = False,
+            is-virtual-generated = False,
+          }) <$> acols
+      in Some (CatalogTable {
+        schema-name = "",
+        table-name = c.name,
+        columns = ccols,
+        primary-key = Nil,
+        unique-keys = Nil,
+      })
+    else synthesize-cte-table cat rest wanted
+
+-- | Extract `(qualifier_opt, col_name)` references refined to `NotNull` by a conjunctive `WHERE` predicate:
+--   * `col IS NOT NULL`
+--   * `col = rhs` / `col <> rhs` / `col < rhs` / `col <= rhs` / `col > rhs` / `col >= rhs`
+--     (SQL strict comparison predicates filter out `NULL` rows when top-level in `WHERE`!).
+#[diverges]
+extract-where-nonnull-refs: PgExpr -> List (Option String, String)
+extract-where-nonnull-refs e = case e of
+  ExprIsNull inner True _ ->
+    case inner of
+      ExprColumn q c _ -> [(ascii-lower <$> q, ascii-lower c)]
+      _ -> Nil
+  ExprBinaryOp op lhs rhs _ ->
+    let up = ascii-lower op in
+    if up == "and" then
+      extract-where-nonnull-refs lhs <> extract-where-nonnull-refs rhs
+    else if up == "=" || up == "<>" || up == "!=" || up == "<" || up == "<=" || up == ">" || up == ">=" then
+      col-ref-list lhs <> col-ref-list rhs
+    else Nil
+  ExprInList lhs _ _ _ -> col-ref-list lhs
+  _ -> Nil
+
+col-ref-list: PgExpr -> List (Option String, String)
+col-ref-list e = case e of
+  ExprColumn q c _ -> [(ascii-lower <$> q, ascii-lower c)]
+  ExprCast inner _ _ -> col-ref-list inner
+  _ -> Nil
+
+#[diverges]
+is-refined-not-null: Option String -> String -> List (Option String, String) -> Bool
+is-refined-not-null q-opt cname refs = case refs of
+  Nil -> False
+  (rq, rc) : rest ->
+    let
+      col-match = rc == cname
+      qual-match = case (q-opt, rq) of
+        (Some a, Some b) -> a == b
+        (None, _) -> True
+        (_, None) -> True
+    in (col-match && qual-match) || is-refined-not-null q-opt cname rest
+
+#[diverges]
+resolve-scoped-column:
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Option String ->
+  String ->
+  (String, Nullity)
+resolve-scoped-column scope nonnull-refs q-opt raw-col =
+  let
+    cname = ascii-lower raw-col
+    qlow = ascii-lower <$> q-opt
+  in case find-in-scope scope qlow cname of
+    None -> ("unknown", Null)
+    Some (col-meta, outer-null) ->
+      let
+        base-nn = col-meta.not-null && not outer-null
+        refined-nn = base-nn || is-refined-not-null qlow cname nonnull-refs
+      in (ascii-lower col-meta.sql-type, if refined-nn then NotNull else Null)
+
+#[diverges]
+find-in-scope: List ScopeBinding -> Option String -> String -> Option (CatalogColumn, Bool)
+find-in-scope scope qlow cname = case scope of
+  Nil -> None
+  b : rest ->
+    let alias-ok = case qlow of { None -> True; Some q -> b.alias == q || ascii-lower b.table.table-name == q } in
+    if not alias-ok then find-in-scope rest qlow cname
+    else
+      case find-col-in-list b.table.columns cname of
+        Some c -> Some (c, b.force-nullable)
+        None -> find-in-scope rest qlow cname
+
+-- =========================================================================
+-- 4. Expression Type + 3-Valued `Nullity` Inference
+-- =========================================================================
+
+join-nullity: Nullity -> Nullity -> Nullity
+join-nullity a b = case (a, b) of
+  (NotNull, NotNull) -> NotNull
+  _ -> Null
+
+#[diverges]
+infer-pg-expr:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Bool ->
+  PgExpr ->
+  (String, Nullity)
+infer-pg-expr cat scope nonnull-refs has-group-by expr = case expr of
+  ExprColumn q c _ -> resolve-scoped-column scope nonnull-refs q c
+  ExprInt _ _ -> ("int4", NotNull)
+  ExprFloat _ _ -> ("numeric", NotNull)
+  ExprStr _ _ -> ("text", NotNull)
+  ExprBool _ _ -> ("bool", NotNull)
+  ExprNull _ -> ("unknown", Null)
+  ExprParam _ _ -> ("unknown", Null)
+  ExprHole _ _ -> ("unknown", NotNull)
+  ExprCast inner tr _ ->
+    let (_, n) = infer-pg-expr cat scope nonnull-refs has-group-by inner in
+    (format-type-ref tr, n)
+  ExprIsNull _ _ _ -> ("bool", NotNull)
+  ExprExists _ _ -> ("bool", NotNull)
+  ExprUnaryOp op inner _ ->
+    let
+      (t, n) = infer-pg-expr cat scope nonnull-refs has-group-by inner
+      low = ascii-lower op
+    in if low == "not" then ("bool", n) else (t, n)
+  ExprBinaryOp op lhs rhs _ ->
+    let
+      (lt, ln) = infer-pg-expr cat scope nonnull-refs has-group-by lhs
+      (_, rn) = infer-pg-expr cat scope nonnull-refs has-group-by rhs
+      jn = join-nullity ln rn
+      low = ascii-lower op
+    in if low == "=" || low == "<>" || low == "!=" || low == "<" || low == "<=" || low == ">" || low == ">="
+        || low == "and" || low == "or" || low == "like" || low == "ilike" || low == "~" then
+      ("bool", jn)
+    else if low == "||" then ("text", jn)
+    else if low == "<->" || low == "<=>" || low == "<#>" then ("float8", jn)
+    else (lt, jn)
+  ExprCoalesce args _ -> infer-coalesce-list cat scope nonnull-refs has-group-by args
+  ExprCase branches else-opt _ ->
+    case else-opt of
+      None ->
+        let t0 = case branches of
+              (_, res) : _ -> let (bt, _) = infer-pg-expr cat scope nonnull-refs has-group-by res in bt
+              Nil -> "unknown"
+        in (t0, Null)
+      Some fallback ->
+        let (ft, fn-null) = infer-pg-expr cat scope nonnull-refs has-group-by fallback in
+        (ft, infer-case-nullity cat scope nonnull-refs has-group-by branches fn-null)
+  ExprCall qn _ is-star args has-over _ _ ->
+    let fname = ascii-lower qn.name in
+    if fname == "count" then ("int8", NotNull)
+    else if fname == "uuidv7" || fname == "gen_random_uuid" then ("uuid", NotNull)
+    else if fname == "now" || fname == "clock_timestamp" || fname == "statement_timestamp" then ("timestamptz", NotNull)
+    else if fname == "current_date" then ("date", NotNull)
+    else if fname == "pg_current_wal_lsn" || fname == "pg_last_wal_replay_lsn" then ("pg_lsn", NotNull)
+    else if fname == "row_number" || fname == "rank" || fname == "dense_rank" then ("int8", NotNull)
+    else if fname == "lag" || fname == "lead" || fname == "first_value" || fname == "last_value" || fname == "nth_value" then
+      let arg-t = case args of
+            a0 : _ -> let (t, _) = infer-pg-expr cat scope nonnull-refs has-group-by a0 in t
+            Nil -> "unknown"
+      in (arg-t, Null)
+    else if fname == "sum" || fname == "avg" || fname == "min" || fname == "max" then
+      let
+        arg-t = case args of
+          a0 : _ -> let (t, _) = infer-pg-expr cat scope nonnull-refs has-group-by a0 in t
+          Nil -> "numeric"
+        out-t = if fname == "avg" then "numeric" else arg-t
+      in (out-t, Null)
+    else if fname == "array_agg" then
+      let elem-t = case args of
+            a0 : _ -> let (t, _) = infer-pg-expr cat scope nonnull-refs has-group-by a0 in t
+            Nil -> "text"
+      in (elem-t <> "[]", if has-group-by then NotNull else Null)
+    else if fname == "coalesce" then infer-coalesce-list cat scope nonnull-refs has-group-by args
+    else if fname == "nullif" then
+      let t0 = case args of
+            a0 : _ -> let (t, _) = infer-pg-expr cat scope nonnull-refs has-group-by a0 in t
+            Nil -> "unknown"
+      in (t0, Null)
+    else if fname == "lower" || fname == "upper" || fname == "trim" || fname == "btrim" then
+      let n0 = infer-strict-args-nullity cat scope nonnull-refs has-group-by args in
+      ("text", n0)
+    else if fname == "length" || fname == "char_length" || fname == "octet_length" then
+      let n0 = infer-strict-args-nullity cat scope nonnull-refs has-group-by args in
+      ("int4", n0)
+    else if fname == "st_distance" || fname == "st_area" || fname == "st_length" then
+      let n0 = infer-strict-args-nullity cat scope nonnull-refs has-group-by args in
+      ("float8", n0)
+    else if fname == "st_intersects" || fname == "st_dwithin" || fname == "st_contains" then
+      let n0 = infer-strict-args-nullity cat scope nonnull-refs has-group-by args in
+      ("bool", n0)
+    else if is-star then ("int8", NotNull)
+    else
+      let n0 = if has-over then Null else infer-strict-args-nullity cat scope nonnull-refs has-group-by args in
+      ("unknown", n0)
+  ExprArray elems _ ->
+    let elem-t = case elems of
+          e0 : _ -> let (t, _) = infer-pg-expr cat scope nonnull-refs has-group-by e0 in t
+          Nil -> "unknown"
+    in (elem-t <> "[]", NotNull)
+  ExprAnyAll _ _ _ _ _ -> ("bool", Null)
+  ExprInList lhs _ _ _ ->
+    let (_, ln) = infer-pg-expr cat scope nonnull-refs has-group-by lhs in
+    ("bool", ln)
+  ExprSubquery sub _ ->
+    case analyze-select-columns cat sub of
+      c0 : _ -> (c0.sql-type, Null)
+      Nil -> ("unknown", Null)
+  ExprRawCst _ -> ("unknown", Null)
+
+#[diverges]
+infer-strict-args-nullity:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Bool ->
+  List PgExpr ->
+  Nullity
+infer-strict-args-nullity cat scope refs has-gb args = case args of
+  Nil -> NotNull
+  a : rest ->
+    let (_, na) = infer-pg-expr cat scope refs has-gb a in
+    join-nullity na (infer-strict-args-nullity cat scope refs has-gb rest)
+
+#[diverges]
+infer-coalesce-list:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Bool ->
+  List PgExpr ->
+  (String, Nullity)
+infer-coalesce-list cat scope refs has-gb args = case args of
+  Nil -> ("unknown", Null)
+  a : Nil -> infer-pg-expr cat scope refs has-gb a
+  a : rest ->
+    let
+      (ta, na) = infer-pg-expr cat scope refs has-gb a
+      (tr, nr) = infer-coalesce-list cat scope refs has-gb rest
+      best-t = if ta == "unknown" then tr else ta
+      best-n = if na == NotNull || nr == NotNull then NotNull else Null
+    in (best-t, best-n)
+
+#[diverges]
+infer-case-nullity:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Bool ->
+  List (PgExpr, PgExpr) ->
+  Nullity ->
+  Nullity
+infer-case-nullity cat scope refs has-gb branches acc = case branches of
+  Nil -> acc
+  (_, res) : rest ->
+    let (_, nr) = infer-pg-expr cat scope refs has-gb res in
+    infer-case-nullity cat scope refs has-gb rest (join-nullity acc nr)
+
+-- =========================================================================
+-- 5. Target Expansion, Row Cardinality Prover, Version & Access Synthesis
+-- =========================================================================
+
+infer-target-name: Nat -> PgTargetItem -> String
+infer-target-name idx item = case item.alias of
+  Some a -> a
+  None -> case item.expr of
+    ExprColumn _ c _ -> c
+    ExprCall qn _ _ _ _ _ _ -> ascii-lower qn.name
+    ExprCast (ExprColumn _ c _) _ _ -> c
+    _ -> "col" <> show idx
+
+#[diverges]
+expand-scope-star: List ScopeBinding -> List (Option String, String) -> Option String -> List AnalyzedColumn
+expand-scope-star scope refs qual-opt = case scope of
+  Nil -> Nil
+  b : rest ->
+    let match-q = case qual-opt of { None -> True; Some q -> b.alias == ascii-lower q || ascii-lower b.table.table-name == ascii-lower q } in
+    let here =
+          if not match-q then Nil
+          else (\c0 ->
+            let
+              c = (c0: CatalogColumn)
+              nn = (c.not-null && not b.force-nullable) || is-refined-not-null (Some b.alias) (ascii-lower c.name) refs
+            in AnalyzedColumn {
+              name = c.name,
+              sql-type = ascii-lower c.sql-type,
+              nullity = if nn then NotNull else Null,
+            }) <$> b.table.columns
+    in here <> expand-scope-star rest refs qual-opt
+
+#[diverges]
+analyze-targets-loop:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  List (Option String, String) ->
+  Bool ->
+  Nat ->
+  List PgTargetItem ->
+  List AnalyzedColumn
+analyze-targets-loop cat scope refs has-gb idx items = case items of
+  Nil -> Nil
+  t : rest ->
+    let here = case t.expr of
+          ExprColumn q "*" _ -> expand-scope-star scope refs q
+          _ ->
+            let (ty, nul) = infer-pg-expr cat scope refs has-gb t.expr in
+            [AnalyzedColumn { name = infer-target-name idx t, sql-type = ty, nullity = nul }]
+    in here <> analyze-targets-loop cat scope refs has-gb (idx + 1) rest
+
+#[diverges]
+analyze-select-columns: PgSchemaCatalog -> PgSelectAst -> List AnalyzedColumn
+analyze-select-columns cat sel =
+  case sel.set-op of
+    Some (_, lhs, _) -> analyze-select-columns cat lhs
+    None ->
+      let
+        scope = collect-from-list-scope cat sel.ctes sel.from-items
+        refs = case sel.where-clause of { None -> Nil; Some w -> extract-where-nonnull-refs w }
+        has-gb = list-length sel.group-by > 0
+      in analyze-targets-loop cat scope refs has-gb 0 sel.targets
+
+#[diverges]
+analyze-dml-returning: PgSchemaCatalog -> PgQualName -> List PgTargetItem -> List AnalyzedColumn
+analyze-dml-returning cat tbl-name ret-items =
+  case ret-items of
+    Nil -> Nil
+    _ ->
+      let
+        scope = collect-from-scope cat Nil (FromTable tbl-name None False)
+      in analyze-targets-loop cat scope Nil False 0 ret-items
+
+#[diverges]
+expr-has-top-agg: PgExpr -> Bool
+expr-has-top-agg e = case e of
+  ExprCall qn _ is-star args has-over _ _ ->
+    if has-over then False
+    else
+      let fn-low = ascii-lower qn.name in
+      is-star || fn-low == "count" || fn-low == "sum" || fn-low == "avg"
+        || fn-low == "min" || fn-low == "max" || fn-low == "array_agg"
+        || fn-low == "jsonb_agg" || fn-low == "string_agg" || fn-low == "bool_and" || fn-low == "bool_or"
+        || any-expr-has-agg args
+  ExprCast inner _ _ -> expr-has-top-agg inner
+  ExprCoalesce args _ -> any-expr-has-agg args
+  ExprBinaryOp _ a b _ -> expr-has-top-agg a || expr-has-top-agg b
+  _ -> False
+
+#[diverges]
+any-expr-has-agg: List PgExpr -> Bool
+any-expr-has-agg es = case es of
+  Nil -> False
+  e : rest -> expr-has-top-agg e || any-expr-has-agg rest
+
+#[diverges]
+targets-have-ungrouped-agg: List PgTargetItem -> Bool
+targets-have-ungrouped-agg ts = case ts of
+  Nil -> False
+  t : rest -> expr-has-top-agg t.expr || targets-have-ungrouped-agg rest
+
+-- | Extract column names equated to a scalar/parameter in a conjunctive `WHERE` clause (`col = expr`).
+#[diverges]
+extract-where-eq-cols: PgExpr -> List String
+extract-where-eq-cols e = case e of
+  ExprBinaryOp op lhs rhs _ ->
+    let low = ascii-lower op in
+    if low == "and" then extract-where-eq-cols lhs <> extract-where-eq-cols rhs
+    else if low == "=" then
+      case (lhs, rhs) of
+        (ExprColumn _ c _, _) -> [ascii-lower c]
+        (_, ExprColumn _ c _) -> [ascii-lower c]
+        _ -> Nil
+    else Nil
+  _ -> Nil
+
+#[diverges]
+matches-any-unique-key: CatalogTable -> List String -> List (List String) -> Bool
+matches-any-unique-key tbl eq-cols ukeys = case ukeys of
+  Nil -> False
+  uk : rest ->
+    let
+      uk-low = ascii-lower <$> uk
+      all-not-null = all-cols-not-null tbl uk-low
+    in (list-length uk-low > 0 && all-not-null && all-in-list uk-low eq-cols)
+      || matches-any-unique-key tbl eq-cols rest
+
+#[diverges]
+all-cols-not-null: CatalogTable -> List String -> Bool
+all-cols-not-null tbl cnames = case cnames of
+  Nil -> True
+  cn : rest ->
+    let is-nn = case find-col-in-list tbl.columns cn of { Some c -> c.not-null; None -> False } in
+    is-nn && all-cols-not-null tbl rest
+
+is-unique-point-lookup: PgSchemaCatalog -> PgSelectAst -> Bool
+is-unique-point-lookup cat sel =
+  case (sel.from-items, sel.where-clause, sel.set-op) of
+    (FromTable qn _ _ : Nil, Some wh, None) ->
+      case lookup-catalog-table cat qn of
+        None -> False
+        Some tbl ->
+          let
+            eq-cols = extract-where-eq-cols wh
+            pk-low = ascii-lower <$> tbl.primary-key
+            pk-hit = list-length pk-low > 0 && all-in-list pk-low eq-cols
+          in pk-hit || matches-any-unique-key tbl eq-cols tbl.unique-keys
+    _ -> False
+
+infer-select-cardinality: PgSchemaCatalog -> PgSelectAst -> RowCardinality
+infer-select-cardinality cat sel =
+  case sel.limit-count of
+    Some (ExprInt 0 _) -> AtMostOne
+    Some (ExprInt 1 _) -> AtMostOne
+    _ ->
+      if is-none sel.set-op
+        && list-length sel.group-by == 0
+        && is-none sel.having-clause
+        && targets-have-ungrouped-agg sel.targets then
+        ExactlyOne
+      else if is-unique-point-lookup cat sel then
+        AtMostOne
+      else if list-length sel.from-items == 0 && list-length sel.values-rows == 0 && is-none sel.set-op then
+        ExactlyOne
+      else ManyRows
+
+-- =========================================================================
+-- 6. Required Access Mode (`PgWritable` on Data-Modifying CTEs!) & Version Floor
+-- =========================================================================
+
+merge-access: RequiredAccess -> RequiredAccess -> RequiredAccess
+merge-access a b =
+  if a == RequiresWritable || b == RequiresWritable then RequiresWritable
+  else if a == RequiresStandby || b == RequiresStandby then RequiresStandby
+  else RequiresReadable
+
+#[diverges]
+ctes-required-access: List PgCteItem -> RequiredAccess
+ctes-required-access ctes = case ctes of
+  Nil -> RequiresReadable
+  c : rest -> merge-access (stmt-required-access c.query) (ctes-required-access rest)
+
+#[diverges]
+expr-required-access: PgExpr -> RequiredAccess
+expr-required-access e = case e of
+  ExprCall qn _ _ args _ _ _ ->
+    let
+      fn-low = ascii-lower qn.name
+      self-acc =
+        if fn-low == "pg_last_wal_replay_lsn" || fn-low == "pg_last_xact_replay_timestamp" then RequiresStandby
+        else if fn-low == "pg_current_wal_lsn" || fn-low == "nextval" || fn-low == "setval" then RequiresWritable
+        else RequiresReadable
+    in merge-access self-acc (exprs-required-access args)
+  ExprBinaryOp _ a b _ -> merge-access (expr-required-access a) (expr-required-access b)
+  ExprUnaryOp _ a _ -> expr-required-access a
+  ExprCast a _ _ -> expr-required-access a
+  ExprCoalesce args _ -> exprs-required-access args
+  ExprSubquery sel _ -> select-required-access sel
+  ExprExists sel _ -> select-required-access sel
+  _ -> RequiresReadable
+
+#[diverges]
+exprs-required-access: List PgExpr -> RequiredAccess
+exprs-required-access es = case es of
+  Nil -> RequiresReadable
+  e : rest -> merge-access (expr-required-access e) (exprs-required-access rest)
+
+#[diverges]
+targets-required-access: List PgTargetItem -> RequiredAccess
+targets-required-access ts = case ts of
+  Nil -> RequiresReadable
+  t : rest -> merge-access (expr-required-access t.expr) (targets-required-access rest)
+
+#[diverges]
+select-required-access: PgSelectAst -> RequiredAccess
+select-required-access sel =
+  let
+    a0 = ctes-required-access sel.ctes
+    a1 = if sel.for-locking then RequiresWritable else RequiresReadable
+    a2 = targets-required-access sel.targets
+    a3 = case sel.where-clause of { None -> RequiresReadable; Some w -> expr-required-access w }
+    a4 = case sel.set-op of
+      None -> RequiresReadable
+      Some (_, l, r) -> merge-access (select-required-access l) (select-required-access r)
+  in merge-access a0 (merge-access a1 (merge-access a2 (merge-access a3 a4)))
+
+#[diverges]
+stmt-required-access: PgStmt -> RequiredAccess
+stmt-required-access stmt = case stmt of
+  StmtSelect sel -> select-required-access sel
+  StmtWaitForLsn _ _ -> RequiresReadable
+  _ -> RequiresWritable
+
+max-nat: Nat -> Nat -> Nat
+max-nat a b = if a >= b then a else b
+
+has-returning-aliases: PgReturningAlias -> Bool
+has-returning-aliases ra = is-some ra.old-alias || is-some ra.new-alias
+
+#[diverges]
+cst-contains-kw: String -> PgCst -> Bool
+cst-contains-kw kw node = case node of
+  CstToken tok -> case tok.payload of
+    KeywordPayload w _ -> w == kw
+    IdentPayload w _ -> ascii-lower w == kw
+    _ -> False
+  CstRule _ _ nm _ children ->
+    ascii-lower nm == kw || cst-list-contains-kw kw children
+
+#[diverges]
+cst-list-contains-kw: String -> List PgCst -> Bool
+cst-list-contains-kw kw xs = case xs of
+  Nil -> False
+  x : rest -> cst-contains-kw kw x || cst-list-contains-kw kw rest
+
+#[diverges]
+expr-min-version: PgExpr -> Nat
+expr-min-version e = case e of
+  ExprCall qn _ _ args _ ignore-nulls _ ->
+    let
+      fn-low = ascii-lower qn.name
+      v-fn =
+        if ignore-nulls then pg-v19
+        else if fn-low == "uuidv7" then pg-v18
+        else if fn-low == "json_table" then pg-v17
+        else if fn-low == "json_object" || fn-low == "json_array" || fn-low == "json_scalar" || fn-low == "json_serialize" then pg-v16
+        else pg-v14
+    in max-nat v-fn (exprs-min-version args)
+  ExprBinaryOp _ a b _ -> max-nat (expr-min-version a) (expr-min-version b)
+  ExprUnaryOp _ a _ -> expr-min-version a
+  ExprCast a _ _ -> expr-min-version a
+  ExprCoalesce args _ -> exprs-min-version args
+  ExprSubquery sel _ -> select-min-version sel
+  ExprExists sel _ -> select-min-version sel
+  ExprRawCst cst ->
+    if cst-contains-kw "json_table" cst then pg-v17
+    else if cst-contains-kw "json_object" cst || cst-contains-kw "json_array" cst then pg-v16
+    else pg-v14
+  _ -> pg-v14
+
+#[diverges]
+exprs-min-version: List PgExpr -> Nat
+exprs-min-version es = case es of
+  Nil -> pg-v14
+  e : rest -> max-nat (expr-min-version e) (exprs-min-version rest)
+
+#[diverges]
+from-min-version: PgFromItem -> Nat
+from-min-version fi = case fi of
+  FromJoin _ l r on-opt _ ->
+    let vo = case on-opt of { None -> pg-v14; Some c -> expr-min-version c } in
+    max-nat vo (max-nat (from-min-version l) (from-min-version r))
+  FromSubquery _ sub _ _ -> select-min-version sub
+  FromFunction _ fn-e _ _ -> expr-min-version fn-e
+  FromRawCst cst ->
+    if cst-contains-kw "json_table" cst then pg-v17 else pg-v14
+  _ -> pg-v14
+
+#[diverges]
+from-list-min-version: List PgFromItem -> Nat
+from-list-min-version fs = case fs of
+  Nil -> pg-v14
+  f : rest -> max-nat (from-min-version f) (from-list-min-version rest)
+
+#[diverges]
+ctes-min-version: List PgCteItem -> Nat
+ctes-min-version cs = case cs of
+  Nil -> pg-v14
+  c : rest -> max-nat (stmt-min-version c.query) (ctes-min-version rest)
+
+#[diverges]
+targets-min-version: List PgTargetItem -> Nat
+targets-min-version ts = case ts of
+  Nil -> pg-v14
+  t : rest -> max-nat (expr-min-version t.expr) (targets-min-version rest)
+
+#[diverges]
+select-min-version: PgSelectAst -> Nat
+select-min-version sel =
+  let
+    v0 = ctes-min-version sel.ctes
+    v1 = targets-min-version sel.targets
+    v2 = from-list-min-version sel.from-items
+    v3 = case sel.where-clause of { None -> pg-v14; Some w -> expr-min-version w }
+    v4 = case sel.set-op of
+      None -> pg-v14
+      Some (_, l, r) -> max-nat (select-min-version l) (select-min-version r)
+  in max-nat v0 (max-nat v1 (max-nat v2 (max-nat v3 v4)))
+
+#[diverges]
+col-constraints-min-version: List PgColConstraint -> Nat
+col-constraints-min-version cs = case cs of
+  Nil -> pg-v14
+  c : rest ->
+    let vc = case c of
+          ColGenerated (GenVirtual _) -> pg-v18
+          ColCheck _ e enforced -> max-nat (if not enforced then pg-v19 else pg-v14) (expr-min-version e)
+          ColDefault e -> expr-min-version e
+          _ -> pg-v14
+    in max-nat vc (col-constraints-min-version rest)
+
+#[diverges]
+col-specs-min-version: List PgColumnSpec -> Nat
+col-specs-min-version cols = case cols of
+  Nil -> pg-v14
+  c : rest -> max-nat (col-constraints-min-version c.constraints) (col-specs-min-version rest)
+
+#[diverges]
+tbl-constraints-min-version: List PgTableConstraintSpec -> Nat
+tbl-constraints-min-version cs = case cs of
+  Nil -> pg-v14
+  c : rest ->
+    let vc = case c of
+          TblPrimaryKey _ _ (Some _) -> pg-v18
+          TblUnique _ _ (Some _) -> pg-v18
+          TblCheck _ e enforced -> max-nat (if not enforced then pg-v19 else pg-v14) (expr-min-version e)
+          _ -> pg-v14
+    in max-nat vc (tbl-constraints-min-version rest)
+
+#[diverges]
+stmt-min-version: PgStmt -> Nat
+stmt-min-version stmt = case stmt of
+  StmtSelect sel -> select-min-version sel
+  StmtInsert ins ->
+    let
+      v0 = ctes-min-version ins.ctes
+      v1 = if has-returning-aliases ins.returning-with then pg-v18 else pg-v14
+      v2 = targets-min-version ins.returning
+    in max-nat v0 (max-nat v1 v2)
+  StmtUpdate upd ->
+    let
+      v0 = ctes-min-version upd.ctes
+      v1 = if has-returning-aliases upd.returning-with then pg-v18 else pg-v14
+      v2 = targets-min-version upd.returning
+      v3 = case upd.where-clause of { None -> pg-v14; Some w -> expr-min-version w }
+    in max-nat v0 (max-nat v1 (max-nat v2 v3))
+  StmtDelete del ->
+    let
+      v0 = ctes-min-version del.ctes
+      v1 = if has-returning-aliases del.returning-with then pg-v18 else pg-v14
+      v2 = targets-min-version del.returning
+      v3 = case del.where-clause of { None -> pg-v14; Some w -> expr-min-version w }
+    in max-nat v0 (max-nat v1 (max-nat v2 v3))
+  StmtCreateTable ct ->
+    max-nat (col-specs-min-version ct.columns) (tbl-constraints-min-version ct.constraints)
+  StmtWaitForLsn _ _ -> pg-v19
+  StmtRepack _ _ -> pg-v19
+  StmtOther nm cst ->
+    let low = ascii-lower nm in
+    if low == "mergestmt" then
+      if cst-contains-kw "returning" cst then pg-v17 else pg-v15
+    else pg-v14
+  _ -> pg-v14
+
+-- =========================================================================
+-- 7. Bidirectional `${hole}` Parameter Type Inference
+-- =========================================================================
+
+#[diverges]
+upsert-hole: AnalyzedHole -> List AnalyzedHole -> List AnalyzedHole
+upsert-hole h hs = case hs of
+  Nil -> [h]
+  cur : rest ->
+    if cur.hole-index == h.hole-index then
+      let
+        best-t = if cur.sql-type == "unknown" then h.sql-type else cur.sql-type
+        best-n = if cur.nullity == Null || h.nullity == Null then Null else NotNull
+      in AnalyzedHole { hole-index = cur.hole-index, sql-type = best-t, nullity = best-n } : rest
+    else if h.hole-index < cur.hole-index then h : cur : rest
+    else cur : upsert-hole h rest
+
+#[diverges]
+merge-holes: List AnalyzedHole -> List AnalyzedHole -> List AnalyzedHole
+merge-holes src dst = case src of
+  Nil -> dst
+  h : rest -> merge-holes rest (upsert-hole h dst)
+
+#[diverges]
+infer-holes-in-expr:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  Option (String, Nullity) ->
+  PgExpr ->
+  List AnalyzedHole
+infer-holes-in-expr cat scope expected expr = case expr of
+  ExprHole idx _ ->
+    let (ty, nul) = case expected of { Some pair -> pair; None -> ("unknown", NotNull) } in
+    [AnalyzedHole { hole-index = idx, sql-type = ty, nullity = nul }]
+  ExprCast inner tr _ ->
+    infer-holes-in-expr cat scope (Some (format-type-ref tr, NotNull)) inner
+  ExprBinaryOp op lhs rhs _ ->
+    let
+      low = ascii-lower op
+      lhs-info = infer-pg-expr cat scope Nil False lhs
+      rhs-info = infer-pg-expr cat scope Nil False rhs
+      expect-for-rhs =
+        if low == "=" || low == "<>" || low == "!=" || low == "<" || low == "<=" || low == ">" || low == ">=" then
+          let (lt, _) = lhs-info in
+          if lt == "unknown" then None else Some (lt, NotNull)
+        else if low == "<->" || low == "<=>" || low == "<#>" then
+          let (lt, _) = lhs-info in
+          if lt == "unknown" then Some ("vector", NotNull) else Some (lt, NotNull)
+        else None
+      expect-for-lhs =
+        if low == "=" || low == "<>" || low == "!=" || low == "<" || low == "<=" || low == ">" || low == ">=" then
+          let (rt, _) = rhs-info in
+          if rt == "unknown" then None else Some (rt, NotNull)
+        else None
+    in merge-holes
+      (infer-holes-in-expr cat scope expect-for-lhs lhs)
+      (infer-holes-in-expr cat scope expect-for-rhs rhs)
+  ExprInList lhs _ items _ ->
+    let
+      (lt, _) = infer-pg-expr cat scope Nil False lhs
+      exp = if lt == "unknown" then None else Some (lt, NotNull)
+    in merge-holes (infer-holes-in-expr cat scope None lhs) (infer-holes-in-expr-list cat scope exp items)
+  ExprCoalesce args _ -> infer-holes-in-expr-list cat scope expected args
+  ExprCall _ _ _ args _ _ _ -> infer-holes-in-expr-list cat scope None args
+  ExprArray elems _ -> infer-holes-in-expr-list cat scope None elems
+  ExprUnaryOp _ inner _ -> infer-holes-in-expr cat scope expected inner
+  ExprSubquery sub _ -> infer-holes-in-select cat sub
+  ExprExists sub _ -> infer-holes-in-select cat sub
+  _ -> Nil
+
+#[diverges]
+infer-holes-in-expr-list:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  Option (String, Nullity) ->
+  List PgExpr ->
+  List AnalyzedHole
+infer-holes-in-expr-list cat scope exp es = case es of
+  Nil -> Nil
+  e : rest ->
+    merge-holes
+      (infer-holes-in-expr cat scope exp e)
+      (infer-holes-in-expr-list cat scope exp rest)
+
+#[diverges]
+infer-holes-in-targets: PgSchemaCatalog -> List ScopeBinding -> List PgTargetItem -> List AnalyzedHole
+infer-holes-in-targets cat scope ts = case ts of
+  Nil -> Nil
+  t : rest ->
+    merge-holes (infer-holes-in-expr cat scope None t.expr) (infer-holes-in-targets cat scope rest)
+
+#[diverges]
+infer-holes-in-from: PgSchemaCatalog -> List ScopeBinding -> List PgFromItem -> List AnalyzedHole
+infer-holes-in-from cat scope fs = case fs of
+  Nil -> Nil
+  f : rest ->
+    let here = case f of
+          FromJoin _ l r on-opt _ ->
+            let oh = case on-opt of { None -> Nil; Some c -> infer-holes-in-expr cat scope (Some ("bool", NotNull)) c } in
+            merge-holes oh (infer-holes-in-from cat scope [l, r])
+          FromSubquery _ sub _ _ -> infer-holes-in-select cat sub
+          FromFunction _ fn-e _ _ -> infer-holes-in-expr cat scope None fn-e
+          _ -> Nil
+    in merge-holes here (infer-holes-in-from cat scope rest)
+
+#[diverges]
+infer-holes-in-ctes: PgSchemaCatalog -> List PgCteItem -> List AnalyzedHole
+infer-holes-in-ctes cat cs = case cs of
+  Nil -> Nil
+  c : rest -> merge-holes (infer-holes-in-stmt cat c.query) (infer-holes-in-ctes cat rest)
+
+#[diverges]
+infer-holes-in-select: PgSchemaCatalog -> PgSelectAst -> List AnalyzedHole
+infer-holes-in-select cat sel =
+  let
+    scope = collect-from-list-scope cat sel.ctes sel.from-items
+    h0 = infer-holes-in-ctes cat sel.ctes
+    h1 = infer-holes-in-targets cat scope sel.targets
+    h2 = infer-holes-in-from cat scope sel.from-items
+    h3 = case sel.where-clause of { None -> Nil; Some w -> infer-holes-in-expr cat scope (Some ("bool", NotNull)) w }
+    h4 = case sel.limit-count of { None -> Nil; Some l -> infer-holes-in-expr cat scope (Some ("int8", NotNull)) l }
+    h5 = case sel.offset-count of { None -> Nil; Some o -> infer-holes-in-expr cat scope (Some ("int8", NotNull)) o }
+  in merge-holes h0 (merge-holes h1 (merge-holes h2 (merge-holes h3 (merge-holes h4 h5))))
+
+#[diverges]
+lookup-table-col-expect: Option CatalogTable -> String -> Option (String, Nullity)
+lookup-table-col-expect tbl-opt col-name = case tbl-opt of
+  None -> None
+  Some tbl ->
+    case find-col-in-list tbl.columns (ascii-lower col-name) of
+      None -> None
+      Some c -> Some (ascii-lower c.sql-type, if c.not-null then NotNull else Null)
+
+#[diverges]
+infer-holes-in-insert-row:
+  PgSchemaCatalog ->
+  Option CatalogTable ->
+  List String ->
+  List PgExpr ->
+  List AnalyzedHole
+infer-holes-in-insert-row cat tbl-opt cols vals = case (cols, vals) of
+  (c : more-c, v : more-v) ->
+    let exp = lookup-table-col-expect tbl-opt c in
+    merge-holes (infer-holes-in-expr cat Nil exp v) (infer-holes-in-insert-row cat tbl-opt more-c more-v)
+  (Nil, v : more-v) ->
+    merge-holes (infer-holes-in-expr cat Nil None v) (infer-holes-in-insert-row cat tbl-opt Nil more-v)
+  _ -> Nil
+
+#[diverges]
+infer-holes-in-insert-rows:
+  PgSchemaCatalog ->
+  Option CatalogTable ->
+  List String ->
+  List (List PgExpr) ->
+  List AnalyzedHole
+infer-holes-in-insert-rows cat tbl-opt cols rows = case rows of
+  Nil -> Nil
+  r : rest ->
+    merge-holes (infer-holes-in-insert-row cat tbl-opt cols r) (infer-holes-in-insert-rows cat tbl-opt cols rest)
+
+#[diverges]
+infer-holes-in-assignments:
+  PgSchemaCatalog ->
+  List ScopeBinding ->
+  Option CatalogTable ->
+  List (String, PgExpr) ->
+  List AnalyzedHole
+infer-holes-in-assignments cat scope tbl-opt pairs = case pairs of
+  Nil -> Nil
+  (c, e) : rest ->
+    let exp = lookup-table-col-expect tbl-opt c in
+    merge-holes (infer-holes-in-expr cat scope exp e) (infer-holes-in-assignments cat scope tbl-opt rest)
+
+#[diverges]
+infer-holes-in-stmt: PgSchemaCatalog -> PgStmt -> List AnalyzedHole
+infer-holes-in-stmt cat stmt = case stmt of
+  StmtSelect sel -> infer-holes-in-select cat sel
+  StmtInsert ins ->
+    let
+      tbl-opt = lookup-catalog-table cat ins.table
+      eff-cols = case (ins.columns, tbl-opt) of
+        (Nil, Some t) -> (\c -> (c: CatalogColumn).name) <$> t.columns
+        (cs, _) -> cs
+      h0 = infer-holes-in-ctes cat ins.ctes
+      h1 = infer-holes-in-insert-rows cat tbl-opt eff-cols ins.values-rows
+      h2 = case ins.source-select of { None -> Nil; Some s -> infer-holes-in-select cat s }
+    in merge-holes h0 (merge-holes h1 h2)
+  StmtUpdate upd ->
+    let
+      tbl-opt = lookup-catalog-table cat upd.table
+      scope = collect-from-scope cat upd.ctes (FromTable upd.table upd.alias False) <> collect-from-list-scope cat upd.ctes upd.from-items
+      h0 = infer-holes-in-ctes cat upd.ctes
+      h1 = infer-holes-in-assignments cat scope tbl-opt upd.assignments
+      h2 = case upd.where-clause of { None -> Nil; Some w -> infer-holes-in-expr cat scope (Some ("bool", NotNull)) w }
+    in merge-holes h0 (merge-holes h1 h2)
+  StmtDelete del ->
+    let
+      scope = collect-from-scope cat del.ctes (FromTable del.table del.alias False) <> collect-from-list-scope cat del.ctes del.using-items
+      h0 = infer-holes-in-ctes cat del.ctes
+      h1 = case del.where-clause of { None -> Nil; Some w -> infer-holes-in-expr cat scope (Some ("bool", NotNull)) w }
+    in merge-holes h0 h1
+  _ -> Nil
+
+-- =========================================================================
+-- 8. Top-Level `sql!{}` Analyzer & Runtime `PgSqlFragment` Execution
+-- =========================================================================
+
+-- | Splice `parts: List String` (`N + 1` literal pieces around `N` `${expr}` holes)
+-- into PostgreSQL `$1, $2, ...` parameterized SQL.
+#[diverges]
+render-island-placeholder-sql: List String -> Nat -> String
+render-island-placeholder-sql parts idx1 = case parts of
+  Nil -> ""
+  last-part : Nil -> last-part
+  p : rest -> p <> "$" <> show idx1 <> render-island-placeholder-sql rest (idx1 + 1)
+
+-- | Analyze one parsed `PgStmt` against `PgSchemaCatalog`.
+#[diverges]
+analyze-sql-stmt: PgSchemaCatalog -> String -> PgStmt -> SqlAnalysis
+analyze-sql-stmt cat param-sql stmt =
+  let
+    (cols, card) = case stmt of
+      StmtSelect sel -> (analyze-select-columns cat sel, infer-select-cardinality cat sel)
+      StmtInsert ins ->
+        let rcols = analyze-dml-returning cat ins.table ins.returning in
+        (rcols, if list-length rcols == 0 then ZeroRows else if list-length ins.values-rows == 1 then AtMostOne else ManyRows)
+      StmtUpdate upd ->
+        let rcols = analyze-dml-returning cat upd.table upd.returning in
+        (rcols, if list-length rcols == 0 then ZeroRows else ManyRows)
+      StmtDelete del ->
+        let rcols = analyze-dml-returning cat del.table del.returning in
+        (rcols, if list-length rcols == 0 then ZeroRows else ManyRows)
+      _ -> (Nil, ZeroRows)
+  in SqlAnalysis {
+    parameterized-sql = param-sql,
+    cardinality = card,
+    required-access = stmt-required-access stmt,
+    min-pg-version = stmt-min-version stmt,
+    columns = cols,
+    holes = infer-holes-in-stmt cat stmt,
+  }
+
+-- | Parse and statically analyze `sql!{ ... ${expr} ... }` literal chunks using pre-built `PgParserTables`.
+#[diverges]
+analyze-sql-island-with: PgParserTables -> PgSchemaCatalog -> List String -> Result String SqlAnalysis
+analyze-sql-island-with tbl cat parts =
+  case parse-island-with tbl parts of
+    Err pe -> Err ("pg19 sql!{} syntax error: " <> pe.message)
+    Ok (stmts, _) ->
+      case stmts of
+        Nil -> Err "pg19 sql!{} syntax island must contain a SQL statement"
+        stmt : Nil -> Ok (analyze-sql-stmt cat (render-island-placeholder-sql parts 1) stmt)
+        _ -> Err "pg19 sql!{} syntax island must contain a single SQL statement (use extended query pipelining for batches)"
+
+-- | Parse and statically analyze `sql!{ ... ${expr} ... }` literal chunks.
+#[diverges]
+analyze-sql-island: PgSchemaCatalog -> List String -> Result String SqlAnalysis
+analyze-sql-island cat parts =
+  analyze-sql-island-with (build-parser-tables ()) cat parts
+
+-- | Parse and statically analyze a standalone SQL string using pre-built `PgParserTables`.
+#[diverges]
+analyze-sql-text-with: PgParserTables -> PgSchemaCatalog -> String -> Result String SqlAnalysis
+analyze-sql-text-with tbl cat raw-sql =
+  case parse-sql-with tbl raw-sql of
+    Err pe -> Err ("pg19 SQL syntax error: " <> pe.message)
+    Ok (stmt : Nil) -> Ok (analyze-sql-stmt cat raw-sql stmt)
+    Ok Nil -> Err "empty SQL statement"
+    Ok _ -> Err "expected single SQL statement"
+
+-- | Parameterized SQL fragment constructed by the `sql!{ ... ${param} ... }` syntax island.
+data PgSqlFragment = {
+  sql: String,
+  params: List PgParam,
+}
+
+-- | Default `sql!{ ... ${pg-param reg val} ... }` syntax-island handler turning literal
+-- chunks and interpolated `PgParam`s into a binary-bound `PgSqlFragment`.
+#[diverges]
+sql: List String -> List PgParam -> PgSqlFragment
+sql parts params = PgSqlFragment {
+  sql = render-island-placeholder-sql parts 1,
+  params = params,
+}
+
+-- | Execute a mutating `PgSqlFragment` (`ZeroRows`) with compile-time version and `PgWritable` checks.
+#[diverges]
+exec-sql-fragment:
+  forall (r: Region) (ver: Nat) access.
+  PgWritable access =>
+  (min-v <= ver) =>
+  (min-v: Nat) ->
+  PgConn r ver access ->
+  PgSqlFragment ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+exec-sql-fragment min-v conn frag =
+  conn-exec-versioned min-v conn frag.sql frag.params
+
+-- | Execute a `ManyRows` `PgSqlFragment` on any `PgReadable` connection with `min-v <= ver`.
+#[diverges]
+query-sql-many:
+  forall (r: Region) (ver: Nat) access a.
+  PgReadable access =>
+  (min-v <= ver) =>
+  (min-v: Nat) ->
+  PgConn r ver access ->
+  PgSqlFragment ->
+  RowDecoder Postgres a ->
+  [IO r, STM] Result (BackendError PgServerError) (List a)
+query-sql-many min-v conn frag dec =
+  conn-query-versioned min-v conn frag.sql frag.params dec
+
+-- | Execute an `AtMostOne` (`LIMIT 1` / PK lookup) `PgSqlFragment` yielding `Option a`.
+#[diverges]
+query-sql-opt:
+  forall (r: Region) (ver: Nat) access a.
+  PgReadable access =>
+  (min-v <= ver) =>
+  (min-v: Nat) ->
+  PgConn r ver access ->
+  PgSqlFragment ->
+  RowDecoder Postgres a ->
+  [IO r, STM] Result (BackendError PgServerError) (Option a)
+query-sql-opt min-v conn frag dec =
+  conn-query-opt-versioned min-v conn frag.sql frag.params dec
+
+-- | Execute an `ExactlyOne` (`SELECT COUNT(*) ...`) `PgSqlFragment` yielding `a`.
+#[diverges]
+query-sql-one:
+  forall (r: Region) (ver: Nat) access a.
+  PgReadable access =>
+  (min-v <= ver) =>
+  (min-v: Nat) ->
+  PgConn r ver access ->
+  PgSqlFragment ->
+  RowDecoder Postgres a ->
+  [IO r, STM] Result (BackendError PgServerError) a
+query-sql-one min-v conn frag dec =
+  conn-query-one-versioned min-v conn frag.sql frag.params dec

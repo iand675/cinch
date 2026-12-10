@@ -1,0 +1,1566 @@
+-- | Opaleye / Rel8-inspired Higher-Kinded-Data (`Col ctx spec`) relational query
+-- algebra for PostgreSQL 19 (`postgres/query`), featuring:
+--   1. Four column contexts (`ResultCtx`, `ExprCtx s`, `NullExprCtx s`, `WriteCtx s`)
+--      over `ColSpec (n: Nullity) (w: WritePolicy) a`, automatically promoting
+--      `LEFT JOIN` / `FULL JOIN` tables to `Null` (`Option a` on decode) and
+--      forbidding writes to `GENERATED ALWAYS AS (...) VIRTUAL/STORED` columns.
+--   2. Composable `Functor` + `Applicative` `PgProjection s a` and `Aggregator s a`
+--      performing automatic dead-column pruning (unreferenced table columns are
+--      omitted from both the rendered `SELECT` list and wire `RowDecoder`).
+--   3. Binary parameter binding (`pg-bind`, `pg-bind-null`) inside `Expr Postgres s n a`,
+--      rendering deterministic `$1, $2, ...` placeholders + `List PgParam` payloads.
+--   4. Joins (`INNER`, `LEFT`, `FULL`, `CROSS`, `LATERAL`), CTEs (`WITH [RECURSIVE]`),
+--      set-returning `TableFn`s, `DISTINCT ON`, `GROUP BY` / `HAVING`, window
+--      functions (including PostgreSQL 19 `IGNORE NULLS` / `RESPECT NULLS`),
+--      row locking (`FOR UPDATE SKIP LOCKED`), and DML (`INSERT ... ON CONFLICT`,
+--      `UPDATE`, `DELETE`, PG18/19 `RETURNING WITH (OLD AS ..., NEW AS ...)`).
+--   5. Dependent `min_ver: Nat` version gating and `PgReadable` / `PgWritable`
+--      connection capability enforcement on query execution.
+
+import algebra/semigroup ((<>))
+import category/applicative (Applicative, pure, (<*>), lift-a2)
+import category/functor (Functor, (<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/bytes-builder (bb-finish, bb-new)
+import data/int
+import data/list
+import data/machine (checked-u64-to-i64, wrapping-add-u64)
+import data/nat (checked-nat-to-i64, nat-from-i64, saturating-sub)
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect
+import data/string
+import effect/io
+import effect/sql/backend (
+  BackendError, BinaryFormat, RowDecoder, SqlCodec, TextFormat,
+  WireFormat, codec-encode, codec-type-ident, codec-wire-format,
+  decode-col, decode-nullable-col
+)
+import effect/stm
+import postgres/conn (
+  PgConn, PgParam, PgReadable, PgWritable,
+  conn-exec, conn-query, conn-query-one, conn-query-opt,
+  pg-v14, pg-v18, pg-v19
+)
+import postgres/io (PgExecMeta)
+import postgres/types (OidRegistry, Postgres, resolve-type-oid)
+import postgres/wire (PgServerError)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (nat-to-string, show)
+
+export WritePolicy, RequiredWrite, DefaultWrite, GeneratedNeverWrite
+export ColSpec, ResultCtx, ExprCtx, NullExprCtx, WriteCtx, Col
+export PgColumnMeta, PgTable
+export col-expr, col-null-expr, pg-bind, pg-bind-opt
+export pg-eq, pg-neq, pg-lt, pg-le, pg-gt, pg-ge
+export pg-and, pg-or, pg-not, pg-is-null, pg-is-not-null
+export pg-add, pg-sub, pg-mul, pg-concat, pg-like, pg-ilike
+export NullTreatment, RespectNulls, IgnoreNulls, over-window-nulls
+export PgProjection, proj-col, proj-nullable, proj-const
+export Aggregator, group-key, group-nullable-key, agg-col, agg-nullable
+export PgLockStrength, LockForUpdate, LockForNoKeyUpdate, LockForShare, LockForKeyShare
+export PgLockWait, LockWaitBlock, LockWaitNowait, LockWaitSkipLocked
+export PgLockClause
+export PgCte, PgFromSource, PgJoinStep
+export PgQueryState, empty-query-state, PgSelect
+export from-table, from-table-fn, with-cte
+export inner-join, left-join, full-join, lateral-join
+export where-clause, having-clause, distinct-rows, distinct-on
+export order-by, limit-rows, offset-rows, lock-rows
+export select-project, aggregate-select
+export CompiledQuery, CompiledWrite
+export compile-select, compile-select-v19
+export ConflictTarget, OnColumns, OnConstraint
+export OnConflictSpec, do-nothing, do-update-set
+export ReturningOldNew, no-returning-aliases, returning-old-new
+export compile-insert, compile-insert-returning, compile-insert-returning-v18
+export compile-update, compile-update-returning, compile-update-returning-v18
+export compile-delete, compile-delete-returning
+export run-query, run-query-opt, run-query-one
+export run-write, run-write-returning
+
+-- =========================================================================
+-- 1. Higher-Kinded-Data (`Col ctx spec`) Column Type Family
+-- =========================================================================
+
+-- | Write-time column policy distinguishing required columns, `DEFAULT` columns,
+-- and PostgreSQL 18/19 `GENERATED ALWAYS AS (...) VIRTUAL/STORED` columns.
+data WritePolicy
+  | RequiredWrite
+  | DefaultWrite
+  | GeneratedNeverWrite
+  deriving (Eq)
+
+-- | Phantom specification of one PostgreSQL table column (`Nullity`, `WritePolicy`, host `Type`).
+data ColSpec (n: Nullity) (w: WritePolicy) (a: Type)
+  | MkColSpec
+
+-- | Materialized decoded Cinch row context (`NotNull a -> a`, `Null a -> Option a`).
+data ResultCtx | ResultCtx
+
+-- | Scoped non-outer-joined query expression context (`Expr Postgres s n a`).
+data ExprCtx s | ExprCtx
+
+-- | Outer-joined (`LEFT JOIN` / `FULL JOIN`) nullable query expression context (`Expr Postgres s Null a`).
+data NullExprCtx s | NullExprCtx
+
+-- | `INSERT` write context (`RequiredWrite -> Expr`, `DefaultWrite -> Option Expr`, `GeneratedNeverWrite -> Unit`).
+data WriteCtx s | WriteCtx
+
+-- | Map `(ctx, ColSpec n w a)` to its context-specific field type in an HKD table record `MyTable ctx`.
+type family Col (ctx: Type) (cs: Type): Type {
+  Col ResultCtx (ColSpec NotNull w a) = a;
+  Col ResultCtx (ColSpec Null w a) = Option a;
+  Col (ExprCtx s) (ColSpec n w a) = Expr Postgres s n a;
+  Col (NullExprCtx s) (ColSpec n w a) = Expr Postgres s Null a;
+  Col (WriteCtx s) (ColSpec n RequiredWrite a) = Expr Postgres s n a;
+  Col (WriteCtx s) (ColSpec n DefaultWrite a) = Option (Expr Postgres s n a);
+  Col (WriteCtx s) (ColSpec n GeneratedNeverWrite a) = Unit
+}
+
+-- | Physical metadata for one table column.
+data PgColumnMeta = {
+  name: String,
+  sql-type: String,
+  not-null: Bool,
+  has-default: Bool,
+  is-virtual-generated: Bool,
+} deriving (Eq)
+
+-- | First-class PostgreSQL table descriptor parameterized over scope `s` and
+-- row record constructor `expr-row` / `null-row` / `result-row`.
+data PgTable s expr-row null-row result-row = {
+  schema-name: Option String,
+  table-name: String,
+  columns: Array PgColumnMeta,
+  mk-expr-row: String -> expr-row,
+  mk-null-row: String -> null-row,
+  full-projection: expr-row -> PgProjection s result-row,
+}
+
+-- | Build a scoped column reference `Expr Postgres s n a` for `(table_alias, column_name)`.
+col-expr: forall (n: Nullity) a s. String -> String -> Expr Postgres s n a
+col-expr alias col-name = Expr { node = ColNode alias col-name }
+
+-- | Build an outer-joined (`Null`) column reference `Expr Postgres s Null a`.
+col-null-expr: forall a s. String -> String -> Expr Postgres s Null a
+col-null-expr alias col-name = Expr { node = ColNode alias col-name }
+
+-- =========================================================================
+-- 2. Binary Parameter Binding & 3-Valued-`Nullity` Operators
+-- =========================================================================
+
+format-tag-of: WireFormat -> String
+format-tag-of fmt = case fmt of
+  BinaryFormat -> "b"
+  TextFormat -> "t"
+
+resolve-oid-or-static: OidRegistry -> TypeIdent -> U32
+resolve-oid-or-static reg ti = case resolve-type-oid reg ti of
+  Some oid -> oid
+  None -> case ti of
+    StaticType oid _ -> oid
+    _ -> 0
+
+-- | Bind a non-null Cinch value `val` as a binary Extended-Query parameter `$k` inside `Expr`.
+pg-bind: forall a s. SqlCodec Postgres a => OidRegistry -> a -> Expr Postgres s NotNull a
+pg-bind reg val =
+  let
+    ti = codec-type-ident Postgres val
+    oid = resolve-oid-or-static reg ti
+    fmt = codec-wire-format Postgres val
+    raw = bb-finish (codec-encode Postgres val (bb-new ()))
+  in Expr {
+    node = ParamNode (StaticType oid (format-tag-of fmt)) (DynBytes raw)
+  }
+
+-- | Bind an optional Cinch value `Option a` as a nullable binary Extended-Query parameter `$k`.
+pg-bind-opt: forall a s. SqlCodec Postgres a => OidRegistry -> Option a -> Expr Postgres s Null a
+pg-bind-opt reg opt = case opt of
+  None ->
+    let
+      -- Preserve static OID if available via typed `NULL` parameter node.
+      oid = (0: U32)
+    in Expr { node = ParamNode (StaticType oid "b") DynNull }
+  Some val ->
+    let e = pg-bind reg val in
+    Expr { node = e.node }
+
+-- | SQL `=` propagating 3-valued `JoinNull n1 n2` (`NULL = x` yields `UNKNOWN` / `Null Bool`).
+pg-eq:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-eq a b = strict-infix "=" 40 a b
+
+-- | SQL `<>` propagating 3-valued `JoinNull n1 n2`.
+pg-neq:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-neq a b = strict-infix "<>" 40 a b
+
+-- | SQL `<` propagating `JoinNull n1 n2`.
+pg-lt:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-lt a b = strict-infix "<" 45 a b
+
+-- | SQL `<=` propagating `JoinNull n1 n2`.
+pg-le:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-le a b = strict-infix "<=" 45 a b
+
+-- | SQL `>` propagating `JoinNull n1 n2`.
+pg-gt:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-gt a b = strict-infix ">" 45 a b
+
+-- | SQL `>=` propagating `JoinNull n1 n2`.
+pg-ge:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-ge a b = strict-infix ">=" 45 a b
+
+-- | SQL `AND` over 3-valued `Bool` expressions.
+pg-and:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Bool ->
+  Expr Postgres s n2 Bool ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-and a b = strict-infix "AND" 20 a b
+
+-- | SQL `OR` over 3-valued `Bool` expressions.
+pg-or:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Bool ->
+  Expr Postgres s n2 Bool ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-or a b = strict-infix "OR" 10 a b
+
+-- | SQL `NOT` preserving nullability `n`.
+pg-not: forall s (n: Nullity). Expr Postgres s n Bool -> Expr Postgres s n Bool
+pg-not a = strict-prefix "NOT " 30 a
+
+-- | SQL `IS NULL` (always returns `NotNull Bool`).
+pg-is-null: forall s (n: Nullity) a. Expr Postgres s n a -> Expr Postgres s NotNull Bool
+pg-is-null a = strict-postfix " IS NULL" 50 a
+
+-- | SQL `IS NOT NULL` (always returns `NotNull Bool`).
+pg-is-not-null: forall s (n: Nullity) a. Expr Postgres s n a -> Expr Postgres s NotNull Bool
+pg-is-not-null a = strict-postfix " IS NOT NULL" 50 a
+
+-- | SQL `+` propagating `JoinNull n1 n2`.
+pg-add:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) a
+pg-add a b = strict-infix "+" 60 a b
+
+-- | SQL `-` propagating `JoinNull n1 n2`.
+pg-sub:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) a
+pg-sub a b = strict-infix "-" 60 a b
+
+-- | SQL `*` propagating `JoinNull n1 n2`.
+pg-mul:
+  forall s (n1: Nullity) (n2: Nullity) a.
+  Expr Postgres s n1 a ->
+  Expr Postgres s n2 a ->
+  Expr Postgres s (JoinNull n1 n2) a
+pg-mul a b = strict-infix "*" 70 a b
+
+-- | SQL `||` text concatenation propagating `JoinNull n1 n2`.
+pg-concat:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 String ->
+  Expr Postgres s n2 String ->
+  Expr Postgres s (JoinNull n1 n2) String
+pg-concat a b = strict-infix "||" 55 a b
+
+-- | SQL `LIKE` pattern match propagating `JoinNull n1 n2`.
+pg-like:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 String ->
+  Expr Postgres s n2 String ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-like a b = strict-infix "LIKE" 42 a b
+
+-- | PostgreSQL case-insensitive `ILIKE` propagating `JoinNull n1 n2`.
+pg-ilike:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 String ->
+  Expr Postgres s n2 String ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+pg-ilike a b = strict-infix "ILIKE" 42 a b
+
+-- | PostgreSQL 19 window `RESPECT NULLS` / `IGNORE NULLS` modifier.
+data NullTreatment
+  | RespectNulls
+  | IgnoreNulls
+  deriving (Eq)
+
+-- | Promote an `Agg` to a window function with PostgreSQL 19 `[IGNORE | RESPECT] NULLS OVER (...)`.
+over-window-nulls:
+  forall s (n: Nullity) a.
+  NullTreatment ->
+  WindowSpec ->
+  Agg Postgres s n a ->
+  Expr Postgres s n a
+over-window-nulls treatment win ag =
+  let
+    tagged-name = case treatment of
+      RespectNulls -> ag.fn-name <> "#respect_nulls"
+      IgnoreNulls -> ag.fn-name <> "#ignore_nulls"
+  in Expr {
+    node = AggNode tagged-name ag.distinct ag.args ag.ordering ag.filter-pred (Some win)
+  }
+
+-- =========================================================================
+-- 3. Composable Field-Subset Projection (`PgProjection`) & `Aggregator`
+--    with Automatic Dead-Column Pruning
+-- =========================================================================
+
+-- | Composable field-subset projection paired with its exact positional `RowDecoder`.
+-- Only `ExprNode`s registered in `targets` are emitted into `SELECT`, automatically
+-- pruning every unreferenced column of wide tables.
+data PgProjection s a = {
+  targets: List (Option String, ExprNode),
+  build-decoder: U64 -> (U64, RowDecoder Postgres a),
+}
+
+instance Functor (PgProjection s)
+  map f p = PgProjection {
+    targets = p.targets,
+    build-decoder = \col-idx ->
+      let (next-idx, dec) = p.build-decoder col-idx in
+      (next-idx, f <$> dec),
+  }
+  (<$>) f p = PgProjection {
+    targets = p.targets,
+    build-decoder = \col-idx ->
+      let (next-idx, dec) = p.build-decoder col-idx in
+      (next-idx, f <$> dec),
+  }
+
+instance Applicative (PgProjection s)
+  pure x = PgProjection {
+    targets = Nil,
+    build-decoder = \col-idx -> (col-idx, pure x),
+  }
+  (<*>) pf px = PgProjection {
+    targets = pf.targets <> px.targets,
+    build-decoder = \col-idx ->
+      let
+        (mid-idx, df) = pf.build-decoder col-idx
+        (end-idx, dx) = px.build-decoder mid-idx
+      in (end-idx, df <*> dx),
+  }
+  lift-a2 f px py = PgProjection {
+    targets = px.targets <> py.targets,
+    build-decoder = \col-idx ->
+      let
+        (mid-idx, dx) = px.build-decoder col-idx
+        (end-idx, dy) = py.build-decoder mid-idx
+      in (end-idx, lift-a2 f dx dy),
+  }
+
+-- | Project one guaranteed `NotNull` expression into a `PgProjection s a`.
+proj-col: forall a s. SqlCodec Postgres a => Expr Postgres s NotNull a -> PgProjection s a
+proj-col e = PgProjection {
+  targets = [(None, e.node)],
+  build-decoder = \col-idx -> (wrapping-add-u64 col-idx 1, decode-col col-idx),
+}
+
+-- | Project one `Null` expression into a `PgProjection s (Option a)`.
+proj-nullable: forall a s. SqlCodec Postgres a => Expr Postgres s Null a -> PgProjection s (Option a)
+proj-nullable e = PgProjection {
+  targets = [(None, e.node)],
+  build-decoder = \col-idx -> (wrapping-add-u64 col-idx 1, decode-nullable-col col-idx),
+}
+
+-- | Embed a pure Cinch constant into a `PgProjection s a` without emitting any SQL column.
+proj-const: forall a s. a -> PgProjection s a
+proj-const x = pure x
+
+-- | Composable `GROUP BY` + aggregate projection (`Aggregator s a`), guaranteeing
+-- at the type level that post-aggregation projections cannot reference ungrouped columns.
+data Aggregator s a = {
+  group-keys: List ExprNode,
+  projection: PgProjection s a,
+}
+
+instance Functor (Aggregator s)
+  map f ag = Aggregator {
+    group-keys = ag.group-keys,
+    projection = f <$> ag.projection,
+  }
+  (<$>) f ag = Aggregator {
+    group-keys = ag.group-keys,
+    projection = f <$> ag.projection,
+  }
+
+instance Applicative (Aggregator s)
+  pure x = Aggregator {
+    group-keys = Nil,
+    projection = pure x,
+  }
+  (<*>) af ax = Aggregator {
+    group-keys = af.group-keys <> ax.group-keys,
+    projection = af.projection <*> ax.projection,
+  }
+  lift-a2 f ax ay = Aggregator {
+    group-keys = ax.group-keys <> ay.group-keys,
+    projection = lift-a2 f ax.projection ay.projection,
+  }
+
+-- | Group by a `NotNull` expression and include it in the projected output.
+group-key: forall a s. SqlCodec Postgres a => Expr Postgres s NotNull a -> Aggregator s a
+group-key e = Aggregator {
+  group-keys = [e.node],
+  projection = proj-col e,
+}
+
+-- | Group by a `Null` expression and include it as `Option a` in the projected output.
+group-nullable-key: forall a s. SqlCodec Postgres a => Expr Postgres s Null a -> Aggregator s (Option a)
+group-nullable-key e = Aggregator {
+  group-keys = [e.node],
+  projection = proj-nullable e,
+}
+
+-- | Project a `NotNull` SQL aggregate (e.g. `count-star`).
+agg-col: forall a s. SqlCodec Postgres a => Agg Postgres s NotNull a -> Aggregator s a
+agg-col ag = Aggregator {
+  group-keys = Nil,
+  projection = proj-col (Expr { node = agg-node ag }),
+}
+
+-- | Project a `Null` SQL aggregate (e.g. `agg1 "sum" o.amount` -> `Option I64`).
+agg-nullable: forall a s. SqlCodec Postgres a => Agg Postgres s Null a -> Aggregator s (Option a)
+agg-nullable ag = Aggregator {
+  group-keys = Nil,
+  projection = proj-nullable (Expr { node = agg-node ag }),
+}
+
+-- =========================================================================
+-- 4. Relational Query Plan (`PgSelect s row`)
+-- =========================================================================
+
+data PgLockStrength
+  | LockForUpdate
+  | LockForNoKeyUpdate
+  | LockForShare
+  | LockForKeyShare
+  deriving (Eq)
+
+data PgLockWait
+  | LockWaitBlock
+  | LockWaitNowait
+  | LockWaitSkipLocked
+  deriving (Eq)
+
+data PgLockClause = {
+  strength: PgLockStrength,
+  wait-policy: PgLockWait,
+} deriving (Eq)
+
+data PgCte = {
+  cte-name: String,
+  is-recursive: Bool,
+  cte-sql: String,
+  cte-params: List PgParam,
+}
+
+data PgFromSource
+  | SourceTable (Option String) String String
+  | SourceTableFn Bool String (List ExprNode) String
+  | SourceSubquery Bool String (List PgParam) String
+
+data PgJoinStep = {
+  join-sql-kw: String,
+  source: PgFromSource,
+  on-cond: Option ExprNode,
+}
+
+data PgQueryState = {
+  next-alias-idx: Nat,
+  ctes: List PgCte,
+  base-from: Option PgFromSource,
+  joins: List PgJoinStep,
+  where-preds: List ExprNode,
+  group-by-exprs: List ExprNode,
+  having-preds: List ExprNode,
+  is-distinct: Bool,
+  distinct-on-exprs: List ExprNode,
+  order-items: List OrderItem,
+  limit-n: Option U64,
+  offset-n: Option U64,
+  locking: Option PgLockClause,
+}
+
+empty-query-state: PgQueryState
+empty-query-state = PgQueryState {
+  next-alias-idx = 0,
+  ctes = Nil,
+  base-from = None,
+  joins = Nil,
+  where-preds = Nil,
+  group-by-exprs = Nil,
+  having-preds = Nil,
+  is-distinct = False,
+  distinct-on-exprs = Nil,
+  order-items = Nil,
+  limit-n = None,
+  offset-n = None,
+  locking = None,
+}
+
+-- | Composable relational query builder in scope `s` yielding `a` (either scoped
+-- `Expr` row record(s) before projection, or a `PgProjection s out` after `select-project`).
+data PgSelect s a = {
+  run-plan: PgQueryState -> (PgQueryState, a),
+}
+
+instance Functor (PgSelect s)
+  map f q = PgSelect {
+    run-plan = \st ->
+      let (st1, x) = q.run-plan st in
+      (st1, f x),
+  }
+  (<$>) f q = PgSelect {
+    run-plan = \st ->
+      let (st1, x) = q.run-plan st in
+      (st1, f x),
+  }
+
+fresh-table-alias: PgQueryState -> (PgQueryState, String)
+fresh-table-alias st =
+  let
+    idx = st.next-alias-idx
+    alias = "t" <> show idx
+  in (PgQueryState { ..st, next-alias-idx = idx + 1 }, alias)
+
+-- | Scan a base table `tbl`, introducing a fresh scoped alias `t0`, `t1`, ...
+from-table: forall s er nr rr. PgTable s er nr rr -> PgSelect s er
+from-table tbl = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, alias) = fresh-table-alias st
+      src = SourceTable tbl.schema-name tbl.table-name alias
+      st2 = case st1.base-from of
+        None -> PgQueryState { ..st1, base-from = Some src }
+        Some _ ->
+          let step = PgJoinStep { join-sql-kw = "CROSS JOIN", source = src, on-cond = None } in
+          PgQueryState { ..st1, joins = st1.joins <> [step] }
+    in (st2, tbl.mk-expr-row alias),
+}
+
+-- | Scan a set-returning table function (e.g. `generate_series`, `unnest`) in `FROM`.
+from-table-fn: forall s row. TableFn Postgres s row -> (String -> row) -> PgSelect s row
+from-table-fn tfn mk-row = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, alias) = fresh-table-alias st
+      src = SourceTableFn False tfn.fn-name tfn.args alias
+      st2 = case st1.base-from of
+        None -> PgQueryState { ..st1, base-from = Some src }
+        Some _ ->
+          let step = PgJoinStep { join-sql-kw = "CROSS JOIN", source = src, on-cond = None } in
+          PgQueryState { ..st1, joins = st1.joins <> [step] }
+    in (st2, mk-row alias),
+}
+
+-- | Attach a `WITH` (or `WITH RECURSIVE`) Common Table Expression to a query.
+with-cte: forall s c a (ver: Nat). String -> Bool -> CompiledQuery ver c -> PgSelect s a -> PgSelect s a
+with-cte name is-rec cte-q body-q = PgSelect {
+  run-plan = \st ->
+    let
+      item = PgCte {
+        cte-name = name,
+        is-recursive = is-rec,
+        cte-sql = cte-q.sql,
+        cte-params = cte-q.params,
+      }
+    in body-q.run-plan (PgQueryState { ..st, ctes = st.ctes <> [item] }),
+}
+
+-- | `INNER JOIN` `rhs-tbl` onto `lhs-q` using predicate `on-fn lhs rhs`.
+inner-join:
+  forall s a er nr rr (pn: Nullity).
+  PgTable s er nr rr ->
+  (a -> er -> Expr Postgres s pn Bool) ->
+  PgSelect s a ->
+  PgSelect s (a, er)
+inner-join rhs-tbl on-fn lhs-q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, lhs-row) = lhs-q.run-plan st
+      (st2, alias) = fresh-table-alias st1
+      rhs-row = rhs-tbl.mk-expr-row alias
+      cond = on-fn lhs-row rhs-row
+      step = PgJoinStep {
+        join-sql-kw = "INNER JOIN",
+        source = SourceTable rhs-tbl.schema-name rhs-tbl.table-name alias,
+        on-cond = Some cond.node,
+      }
+    in (PgQueryState { ..st2, joins = st2.joins <> [step] }, (lhs-row, rhs-row)),
+}
+
+-- | `LEFT OUTER JOIN` `rhs-tbl` onto `lhs-q`, automatically promoting every column
+-- of `rhs-tbl` to `NullExprCtx s` (`Null` -> `Option` on decode!).
+left-join:
+  forall s a er nr rr (pn: Nullity).
+  PgTable s er nr rr ->
+  (a -> nr -> Expr Postgres s pn Bool) ->
+  PgSelect s a ->
+  PgSelect s (a, nr)
+left-join rhs-tbl on-fn lhs-q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, lhs-row) = lhs-q.run-plan st
+      (st2, alias) = fresh-table-alias st1
+      rhs-null-row = rhs-tbl.mk-null-row alias
+      cond = on-fn lhs-row rhs-null-row
+      step = PgJoinStep {
+        join-sql-kw = "LEFT JOIN",
+        source = SourceTable rhs-tbl.schema-name rhs-tbl.table-name alias,
+        on-cond = Some cond.node,
+      }
+    in (PgQueryState { ..st2, joins = st2.joins <> [step] }, (lhs-row, rhs-null-row)),
+}
+
+-- | `FULL OUTER JOIN` promoting the joined right-hand table to `NullExprCtx s`.
+full-join:
+  forall s a er nr rr (pn: Nullity).
+  PgTable s er nr rr ->
+  (a -> nr -> Expr Postgres s pn Bool) ->
+  PgSelect s a ->
+  PgSelect s (a, nr)
+full-join rhs-tbl on-fn lhs-q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, lhs-row) = lhs-q.run-plan st
+      (st2, alias) = fresh-table-alias st1
+      rhs-null-row = rhs-tbl.mk-null-row alias
+      cond = on-fn lhs-row rhs-null-row
+      step = PgJoinStep {
+        join-sql-kw = "FULL JOIN",
+        source = SourceTable rhs-tbl.schema-name rhs-tbl.table-name alias,
+        on-cond = Some cond.node,
+      }
+    in (PgQueryState { ..st2, joins = st2.joins <> [step] }, (lhs-row, rhs-null-row)),
+}
+
+-- | PostgreSQL `CROSS JOIN LATERAL` correlated table-function join.
+lateral-join:
+  forall s a row.
+  (a -> TableFn Postgres s row) ->
+  (String -> row) ->
+  PgSelect s a ->
+  PgSelect s (a, row)
+lateral-join mk-tfn mk-row lhs-q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, lhs-row) = lhs-q.run-plan st
+      (st2, alias) = fresh-table-alias st1
+      tfn = mk-tfn lhs-row
+      rhs-row = mk-row alias
+      step = PgJoinStep {
+        join-sql-kw = "CROSS JOIN LATERAL",
+        source = SourceTableFn True tfn.fn-name tfn.args alias,
+        on-cond = None,
+      }
+    in (PgQueryState { ..st2, joins = st2.joins <> [step] }, (lhs-row, rhs-row)),
+}
+
+-- | Add a conjunctive `WHERE` filter predicate (`NotNull Bool` or 3-valued `Null Bool`).
+where-clause: forall s a (pn: Nullity). (a -> Expr Postgres s pn Bool) -> PgSelect s a -> PgSelect s a
+where-clause pred-fn q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, row) = q.run-plan st
+      p = pred-fn row
+    in (PgQueryState { ..st1, where-preds = st1.where-preds <> [p.node] }, row),
+}
+
+-- | Add a post-aggregation conjunctive `HAVING` filter predicate.
+having-clause: forall s a (pn: Nullity). Expr Postgres s pn Bool -> PgSelect s a -> PgSelect s a
+having-clause pred q = PgSelect {
+  run-plan = \st ->
+    let (st1, x) = q.run-plan st in
+    (PgQueryState { ..st1, having-preds = st1.having-preds <> [pred.node] }, x),
+}
+
+-- | Enable `SELECT DISTINCT`.
+distinct-rows: forall s a. PgSelect s a -> PgSelect s a
+distinct-rows q = PgSelect {
+  run-plan = \st ->
+    let (st1, x) = q.run-plan st in
+    (PgQueryState { ..st1, is-distinct = True }, x),
+}
+
+-- | Enable PostgreSQL `SELECT DISTINCT ON (k1, k2, ...)`.
+distinct-on: forall s a. (a -> List ExprNode) -> PgSelect s a -> PgSelect s a
+distinct-on keys-fn q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, row) = q.run-plan st
+      ks = keys-fn row
+    in (PgQueryState { ..st1, distinct-on-exprs = ks }, row),
+}
+
+-- | Append `ORDER BY` sort items.
+order-by: forall s a. (a -> List OrderItem) -> PgSelect s a -> PgSelect s a
+order-by ord-fn q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, row) = q.run-plan st
+      items = ord-fn row
+    in (PgQueryState { ..st1, order-items = st1.order-items <> items }, row),
+}
+
+-- | Set `LIMIT n`.
+limit-rows: forall s a. U64 -> PgSelect s a -> PgSelect s a
+limit-rows n q = PgSelect {
+  run-plan = \st ->
+    let (st1, row) = q.run-plan st in
+    (PgQueryState { ..st1, limit-n = Some n }, row),
+}
+
+-- | Set `OFFSET n`.
+offset-rows: forall s a. U64 -> PgSelect s a -> PgSelect s a
+offset-rows n q = PgSelect {
+  run-plan = \st ->
+    let (st1, row) = q.run-plan st in
+    (PgQueryState { ..st1, offset-n = Some n }, row),
+}
+
+-- | Attach row-level locking (`FOR UPDATE`, `FOR UPDATE SKIP LOCKED`, `FOR SHARE NOWAIT`, ...).
+lock-rows: forall s a. PgLockStrength -> PgLockWait -> PgSelect s a -> PgSelect s a
+lock-rows strength wait-pol q = PgSelect {
+  run-plan = \st ->
+    let (st1, row) = q.run-plan st in
+    (PgQueryState { ..st1, locking = Some (PgLockClause { strength = strength, wait-policy = wait-pol }) }, row),
+}
+
+-- | Apply a field-subset `PgProjection s out` (pruning all unreferenced columns!).
+select-project: forall s a out. (a -> PgProjection s out) -> PgSelect s a -> PgSelect s (PgProjection s out)
+select-project proj-fn q = proj-fn <$> q
+
+-- | Apply a `GROUP BY` + aggregate `Aggregator s out`.
+aggregate-select: forall s a out. (a -> Aggregator s out) -> PgSelect s a -> PgSelect s (PgProjection s out)
+aggregate-select agg-fn q = PgSelect {
+  run-plan = \st ->
+    let
+      (st1, row) = q.run-plan st
+      ag = agg-fn row
+    in (PgQueryState { ..st1, group-by-exprs = st1.group-by-exprs <> ag.group-keys }, ag.projection),
+}
+
+-- =========================================================================
+-- 5. Deterministic Parameterized SQL Renderer & Version Synthesis
+-- =========================================================================
+
+-- | Compiled read query indexed by required minimum PostgreSQL `server_version_num` (`min_ver: Nat`).
+data CompiledQuery (min_ver: Nat) a = {
+  sql: String,
+  params: List PgParam,
+  required-version: Nat,
+  decoder: RowDecoder Postgres a,
+}
+
+-- | Compiled write (`INSERT` / `UPDATE` / `DELETE`) statement indexed by `min_ver: Nat`.
+data CompiledWrite (min_ver: Nat) a = {
+  sql: String,
+  params: List PgParam,
+  required-version: Nat,
+  returning-decoder: Option (RowDecoder Postgres a),
+}
+
+data RenderAcc = {
+  next-param: Nat,
+  rev-params: List PgParam,
+  uses-pg19: Bool,
+}
+
+empty-render-acc: RenderAcc
+empty-render-acc = RenderAcc { next-param = 1, rev-params = Nil, uses-pg19 = False }
+
+pg-quote: String -> String
+pg-quote ident = quote-ident DoubleQuoteIdent ident
+
+pg-qual-table: Option String -> String -> String
+pg-qual-table sch tbl = case sch of
+  None -> pg-quote tbl
+  Some s -> pg-quote s <> "." <> pg-quote tbl
+
+param-from-node: TypeIdent -> DynamicValue -> PgParam
+param-from-node ti dv =
+  let
+    (oid, fmt) = case ti of
+      StaticType o tag -> (o, if tag == "t" then TextFormat else BinaryFormat)
+      _ -> (0, BinaryFormat)
+    payload = case dv of
+      DynNull -> None
+      DynCustom _ _ bs -> Some bs
+      DynText s -> Some (string-to-bytes s)
+      DynBytes bs -> Some bs
+      _ -> None
+  in PgParam { oid = oid, format = fmt, payload = payload }
+
+split-window-null-tag: String -> (String, Option String, Bool)
+split-window-null-tag fn-name =
+  if ends-with-ascii fn-name "#ignore_nulls" then
+    (strip-suffix-ascii fn-name 13, Some " IGNORE NULLS", True)
+  else if ends-with-ascii fn-name "#respect_nulls" then
+    (strip-suffix-ascii fn-name 14, Some " RESPECT NULLS", True)
+  else (fn-name, None, False)
+
+#[diverges]
+bytes-slice-prefix: Bytes -> Nat -> Nat -> List U8 -> String
+bytes-slice-prefix bs idx lim rev-acc =
+  if idx >= lim || idx >= bytes-len bs then
+    case string-from-bytes (bytes-from-u8s (reverse rev-acc)) of
+      Some s -> s
+      None -> ""
+  else bytes-slice-prefix bs (idx + 1) lim (bytes-get-u8 bs idx : rev-acc)
+
+#[diverges]
+bytes-tail-eq: Bytes -> Bytes -> Nat -> Nat -> Bool
+bytes-tail-eq hay suf hi si =
+  if si >= bytes-len suf then True
+  else if hi >= bytes-len hay then False
+  else bytes-get-u8 hay hi == bytes-get-u8 suf si && bytes-tail-eq hay suf (hi + 1) (si + 1)
+
+ends-with-ascii: String -> String -> Bool
+ends-with-ascii s suffix =
+  let
+    hb = string-to-bytes s
+    sb = string-to-bytes suffix
+  in if bytes-len hb < bytes-len sb then False
+  else bytes-tail-eq hb sb (saturating-sub (bytes-len hb) (bytes-len sb)) 0
+
+strip-suffix-ascii: String -> Nat -> String
+strip-suffix-ascii s drop-n =
+  let hb = string-to-bytes s in
+  bytes-slice-prefix hb 0 (saturating-sub (bytes-len hb) drop-n) Nil
+
+u64-str: U64 -> String
+u64-str u = case checked-u64-to-i64 u of
+  Some i -> if 0 <= i then nat-to-string (nat-from-i64 i) else "0"
+  None -> "0"
+
+render-frame-bound: FrameBound -> String
+render-frame-bound fb = case fb of
+  UnboundedPreceding -> "UNBOUNDED PRECEDING"
+  Preceding n -> u64-str n <> " PRECEDING"
+  CurrentRow -> "CURRENT ROW"
+  Following n -> u64-str n <> " FOLLOWING"
+  UnboundedFollowing -> "UNBOUNDED FOLLOWING"
+
+#[diverges]
+render-expr: ExprNode -> RenderAcc -> (String, RenderAcc)
+render-expr node acc = case node of
+  ColNode alias col-name ->
+    let txt = if alias == "" then pg-quote col-name else alias <> "." <> pg-quote col-name in
+    (txt, acc)
+  ParamNode ti dv ->
+    let
+      idx = acc.next-param
+      p = param-from-node ti dv
+      acc1 = RenderAcc {
+        ..acc,
+        next-param = idx + 1,
+        rev-params = p : acc.rev-params,
+      }
+    in ("$" <> show idx, acc1)
+  RawLitNode lit -> (lit, acc)
+  NullLitNode None -> ("NULL", acc)
+  NullLitNode (Some ty) -> ("CAST(NULL AS " <> ty <> ")", acc)
+  CastNode inner ty ->
+    let (s1, acc1) = render-expr inner acc in
+    ("CAST(" <> s1 <> " AS " <> ty <> ")", acc1)
+  CoalesceNode es ->
+    let (args-sql, acc1) = render-expr-csv es acc in
+    ("COALESCE(" <> args-sql <> ")", acc1)
+  CallNode sch-opt fn-name args ->
+    let
+      head = case sch-opt of
+        None -> fn-name
+        Some s -> pg-quote s <> "." <> fn-name
+      (args-sql, acc1) = render-expr-csv args acc
+    in (head <> "(" <> args-sql <> ")", acc1)
+  OpNode fixity args ->
+    case (fixity, args) of
+      (PrefixOp op _, a1 : Nil) ->
+        let (s1, acc1) = render-expr a1 acc in
+        ("(" <> op <> s1 <> ")", acc1)
+      (PostfixOp op _, a1 : Nil) ->
+        let (s1, acc1) = render-expr a1 acc in
+        ("(" <> s1 <> op <> ")", acc1)
+      (InfixOp op _, a1 : a2 : Nil) ->
+        let
+          (s1, acc1) = render-expr a1 acc
+          (s2, acc2) = render-expr a2 acc1
+        in ("(" <> s1 <> " " <> op <> " " <> s2 <> ")", acc2)
+      _ -> ("NULL", acc)
+  AggNode raw-fn is-dist args ord-items filt-opt win-opt ->
+    let
+      (clean-fn, null-mod-opt, is-v19) = split-window-null-tag raw-fn
+      acc0 = if is-v19 then RenderAcc { ..acc, uses-pg19 = True } else acc
+      dist-prefix = if is-dist then "DISTINCT " else ""
+      (args-sql, acc1) = render-expr-csv args acc0
+      (ord-sql, acc2) = case ord-items of
+        Nil -> ("", acc1)
+        _ ->
+          let (os, a2) = render-order-csv ord-items acc1 in
+          (" ORDER BY " <> os, a2)
+      null-mod = case null-mod-opt of { Some m -> m; None -> "" }
+      (filt-sql, acc3) = case filt-opt of
+        None -> ("", acc2)
+        Some fe ->
+          let (fs, a3) = render-expr fe acc2 in
+          (" FILTER (WHERE " <> fs <> ")", a3)
+      (win-sql, acc4) = case win-opt of
+        None -> ("", acc3)
+        Some w ->
+          let (ws, a4) = render-window-spec w acc3 in
+          (" OVER (" <> ws <> ")", a4)
+    in (clean-fn <> "(" <> dist-prefix <> args-sql <> ord-sql <> ")" <> null-mod <> filt-sql <> win-sql, acc4)
+
+#[diverges]
+render-expr-csv: List ExprNode -> RenderAcc -> (String, RenderAcc)
+render-expr-csv es acc = case es of
+  Nil -> ("", acc)
+  e : Nil -> render-expr e acc
+  e : rest ->
+    let
+      (s1, acc1) = render-expr e acc
+      (sr, acc2) = render-expr-csv rest acc1
+    in (s1 <> ", " <> sr, acc2)
+
+#[diverges]
+render-conjuncts: List ExprNode -> RenderAcc -> (String, RenderAcc)
+render-conjuncts es acc = case es of
+  Nil -> ("TRUE", acc)
+  e : Nil -> render-expr e acc
+  e : rest ->
+    let
+      (s1, acc1) = render-expr e acc
+      (sr, acc2) = render-conjuncts rest acc1
+    in (s1 <> " AND " <> sr, acc2)
+
+#[diverges]
+render-order-item: OrderItem -> RenderAcc -> (String, RenderAcc)
+render-order-item item acc =
+  let
+    (es, acc1) = render-expr item.expr acc
+    dir-s = case item.dir of { Asc -> " ASC"; Desc -> " DESC" }
+    nulls-s = case item.nulls of
+      NullsDefault -> ""
+      NullsFirst -> " NULLS FIRST"
+      NullsLast -> " NULLS LAST"
+  in (es <> dir-s <> nulls-s, acc1)
+
+#[diverges]
+render-order-csv: List OrderItem -> RenderAcc -> (String, RenderAcc)
+render-order-csv items acc = case items of
+  Nil -> ("", acc)
+  x : Nil -> render-order-item x acc
+  x : rest ->
+    let
+      (s1, acc1) = render-order-item x acc
+      (sr, acc2) = render-order-csv rest acc1
+    in (s1 <> ", " <> sr, acc2)
+
+#[diverges]
+render-window-spec: WindowSpec -> RenderAcc -> (String, RenderAcc)
+render-window-spec w acc =
+  let
+    (part-s, acc1) = case w.partitions of
+      Nil -> ("", acc)
+      ps ->
+        let (s, a1) = render-expr-csv ps acc in
+        ("PARTITION BY " <> s, a1)
+    (ord-s, acc2) = case w.ordering of
+      Nil -> ("", acc1)
+      os ->
+        let
+          (s, a2) = render-order-csv os acc1
+          sep = if part-s == "" then "" else " "
+        in (sep <> "ORDER BY " <> s, a2)
+    frame-s = case w.frame of
+      None -> ""
+      Some (lo, hi) ->
+        let sep = if part-s == "" && ord-s == "" then "" else " " in
+        sep <> "ROWS BETWEEN " <> render-frame-bound lo <> " AND " <> render-frame-bound hi
+  in (part-s <> ord-s <> frame-s, acc2)
+
+#[diverges]
+render-targets: List (Option String, ExprNode) -> RenderAcc -> (String, RenderAcc)
+render-targets ts acc = case ts of
+  Nil -> ("1", acc)
+  (alias-opt, node) : Nil ->
+    let
+      (s1, acc1) = render-expr node acc
+      as-s = case alias-opt of { None -> ""; Some a -> " AS " <> pg-quote a }
+    in (s1 <> as-s, acc1)
+  (alias-opt, node) : rest ->
+    let
+      (s1, acc1) = render-expr node acc
+      as-s = case alias-opt of { None -> ""; Some a -> " AS " <> pg-quote a }
+      (sr, acc2) = render-targets rest acc1
+    in (s1 <> as-s <> ", " <> sr, acc2)
+
+#[diverges]
+push-raw-params: List PgParam -> RenderAcc -> RenderAcc
+push-raw-params ps acc = case ps of
+  Nil -> acc
+  p : rest ->
+    push-raw-params rest (RenderAcc {
+      ..acc,
+      next-param = acc.next-param + 1,
+      rev-params = p : acc.rev-params,
+    })
+
+#[diverges]
+render-from-source: PgFromSource -> RenderAcc -> (String, RenderAcc)
+render-from-source src acc = case src of
+  SourceTable sch tbl alias ->
+    (pg-qual-table sch tbl <> " AS " <> alias, acc)
+  SourceTableFn _ fn-name args alias ->
+    let (args-s, acc1) = render-expr-csv args acc in
+    (fn-name <> "(" <> args-s <> ") AS " <> alias, acc1)
+  SourceSubquery is-lat sub-sql sub-ps alias ->
+    let
+      lat = if is-lat then "LATERAL " else ""
+      acc1 = push-raw-params sub-ps acc
+    in (lat <> "(" <> sub-sql <> ") AS " <> alias, acc1)
+
+#[diverges]
+render-joins: List PgJoinStep -> RenderAcc -> (String, RenderAcc)
+render-joins steps acc = case steps of
+  Nil -> ("", acc)
+  step : rest ->
+    let
+      (src-s, acc1) = render-from-source step.source acc
+      (on-s, acc2) = case step.on-cond of
+        None -> ("", acc1)
+        Some c ->
+          let (cs, a2) = render-expr c acc1 in
+          (" ON " <> cs, a2)
+      (tail-s, acc3) = render-joins rest acc2
+    in (" " <> step.join-sql-kw <> " " <> src-s <> on-s <> tail-s, acc3)
+
+#[diverges]
+any-cte-recursive: List PgCte -> Bool
+any-cte-recursive cs = case cs of
+  Nil -> False
+  c : rest -> c.is-recursive || any-cte-recursive rest
+
+#[diverges]
+render-cte-list: List PgCte -> RenderAcc -> (String, RenderAcc)
+render-cte-list cs acc = case cs of
+  Nil -> ("", acc)
+  c : Nil ->
+    let acc1 = push-raw-params c.cte-params acc in
+    (pg-quote c.cte-name <> " AS (" <> c.cte-sql <> ")", acc1)
+  c : rest ->
+    let
+      acc1 = push-raw-params c.cte-params acc
+      (sr, acc2) = render-cte-list rest acc1
+    in (pg-quote c.cte-name <> " AS (" <> c.cte-sql <> "), " <> sr, acc2)
+
+render-lock-clause: PgLockClause -> String
+render-lock-clause lc =
+  let
+    s = case lc.strength of
+      LockForUpdate -> " FOR UPDATE"
+      LockForNoKeyUpdate -> " FOR NO KEY UPDATE"
+      LockForShare -> " FOR SHARE"
+      LockForKeyShare -> " FOR KEY SHARE"
+    w = case lc.wait-policy of
+      LockWaitBlock -> ""
+      LockWaitNowait -> " NOWAIT"
+      LockWaitSkipLocked -> " SKIP LOCKED"
+  in s <> w
+
+#[diverges]
+render-select-state: PgQueryState -> List (Option String, ExprNode) -> (String, List PgParam, Bool)
+render-select-state st targets =
+  let
+    (cte-sql, acc0) = case st.ctes of
+      Nil -> ("", empty-render-acc)
+      cs ->
+        let
+          kw = if any-cte-recursive cs then "WITH RECURSIVE " else "WITH "
+          (body, a0) = render-cte-list cs empty-render-acc
+        in (kw <> body <> " ", a0)
+    (dist-sql, acc1) = case st.distinct-on-exprs of
+      Nil -> (if st.is-distinct then "DISTINCT " else "", acc0)
+      ds ->
+        let (ds-s, a1) = render-expr-csv ds acc0 in
+        ("DISTINCT ON (" <> ds-s <> ") ", a1)
+    (proj-sql, acc2) = render-targets targets acc1
+    (from-sql, acc3) = case st.base-from of
+      None -> ("", acc2)
+      Some base ->
+        let
+          (bs, a2) = render-from-source base acc2
+          (js, a3) = render-joins st.joins a2
+        in (" FROM " <> bs <> js, a3)
+    (where-sql, acc4) = case st.where-preds of
+      Nil -> ("", acc3)
+      ws ->
+        let (ws-s, a4) = render-conjuncts ws acc3 in
+        (" WHERE " <> ws-s, a4)
+    (group-sql, acc5) = case st.group-by-exprs of
+      Nil -> ("", acc4)
+      gs ->
+        let (gs-s, a5) = render-expr-csv gs acc4 in
+        (" GROUP BY " <> gs-s, a5)
+    (having-sql, acc6) = case st.having-preds of
+      Nil -> ("", acc5)
+      hs ->
+        let (hs-s, a6) = render-conjuncts hs acc5 in
+        (" HAVING " <> hs-s, a6)
+    (order-sql, acc7) = case st.order-items of
+      Nil -> ("", acc6)
+      os ->
+        let (os-s, a7) = render-order-csv os acc6 in
+        (" ORDER BY " <> os-s, a7)
+    limit-sql = case st.limit-n of
+      None -> ""
+      Some n -> " LIMIT " <> u64-str n
+    offset-sql = case st.offset-n of
+      None -> ""
+      Some n -> " OFFSET " <> u64-str n
+    lock-sql = case st.locking of
+      None -> ""
+      Some lc -> render-lock-clause lc
+    full-sql =
+      cte-sql <> "SELECT " <> dist-sql <> proj-sql <> from-sql
+        <> where-sql <> group-sql <> having-sql <> order-sql
+        <> limit-sql <> offset-sql <> lock-sql
+  in (full-sql, reverse acc7.rev-params, acc7.uses-pg19)
+
+-- | Compile a standard SQL query (baseline PostgreSQL 14+ `140000`) with dead-column pruning.
+#[diverges]
+compile-select: forall s a. PgSelect s (PgProjection s a) -> CompiledQuery 140000 a
+compile-select q =
+  let
+    (st, proj) = q.run-plan empty-query-state
+    (sql-text, params, uses-v19) = render-select-state st proj.targets
+    (_, dec) = proj.build-decoder 0
+    req-v = if uses-v19 then pg-v19 else pg-v14
+  in CompiledQuery {
+    sql = sql-text,
+    params = params,
+    required-version = req-v,
+    decoder = dec,
+  }
+
+-- | Compile a query using PostgreSQL 19 features (e.g. `IGNORE NULLS` windowing),
+-- indexing the resulting `CompiledQuery 190000 a` so it requires a `190000 <= ver` connection.
+#[diverges]
+compile-select-v19: forall s a. PgSelect s (PgProjection s a) -> CompiledQuery 190000 a
+compile-select-v19 q =
+  let
+    (st, proj) = q.run-plan empty-query-state
+    (sql-text, params, _) = render-select-state st proj.targets
+    (_, dec) = proj.build-decoder 0
+  in CompiledQuery {
+    sql = sql-text,
+    params = params,
+    required-version = pg-v19,
+    decoder = dec,
+  }
+
+-- =========================================================================
+-- 6. DML (`INSERT ... ON CONFLICT`, `UPDATE`, `DELETE`, PG18/19 `RETURNING`)
+-- =========================================================================
+
+data ConflictTarget
+  | OnColumns (List String)
+  | OnConstraint String
+
+data OnConflictSpec = {
+  target: Option ConflictTarget,
+  set-clauses: List (String, ExprNode),
+  where-pred: Option ExprNode,
+}
+
+-- | `ON CONFLICT ... DO NOTHING`.
+do-nothing: Option ConflictTarget -> OnConflictSpec
+do-nothing tgt = OnConflictSpec { target = tgt, set-clauses = Nil, where-pred = None }
+
+-- | `ON CONFLICT ... DO UPDATE SET col = expr, ... [WHERE pred]`.
+do-update-set: ConflictTarget -> List (String, ExprNode) -> Option ExprNode -> OnConflictSpec
+do-update-set tgt sets pred = OnConflictSpec {
+  target = Some tgt,
+  set-clauses = sets,
+  where-pred = pred,
+}
+
+-- | PostgreSQL 18/19 `RETURNING WITH (OLD AS old_alias, NEW AS new_alias)` configuration.
+data ReturningOldNew = {
+  old-alias: Option String,
+  new-alias: Option String,
+} deriving (Eq)
+
+no-returning-aliases: ReturningOldNew
+no-returning-aliases = ReturningOldNew { old-alias = None, new-alias = None }
+
+returning-old-new: String -> String -> ReturningOldNew
+returning-old-new old-a new-a = ReturningOldNew {
+  old-alias = Some old-a,
+  new-alias = Some new-a,
+}
+
+#[diverges]
+join-quoted-cols: List String -> String
+join-quoted-cols cols = case cols of
+  Nil -> ""
+  c : Nil -> pg-quote c
+  c : rest -> pg-quote c <> ", " <> join-quoted-cols rest
+
+#[diverges]
+render-assignments: List (String, ExprNode) -> RenderAcc -> (String, RenderAcc)
+render-assignments pairs acc = case pairs of
+  Nil -> ("", acc)
+  (col-n, node) : Nil ->
+    let (es, acc1) = render-expr node acc in
+    (pg-quote col-n <> " = " <> es, acc1)
+  (col-n, node) : rest ->
+    let
+      (es, acc1) = render-expr node acc
+      (sr, acc2) = render-assignments rest acc1
+    in (pg-quote col-n <> " = " <> es <> ", " <> sr, acc2)
+
+#[diverges]
+render-on-conflict: Option OnConflictSpec -> RenderAcc -> (String, RenderAcc)
+render-on-conflict spec-opt acc = case spec-opt of
+  None -> ("", acc)
+  Some oc ->
+    let
+      tgt-s = case oc.target of
+        None -> ""
+        Some (OnColumns cols) -> " (" <> join-quoted-cols cols <> ")"
+        Some (OnConstraint cname) -> " ON CONSTRAINT " <> pg-quote cname
+    in case oc.set-clauses of
+      Nil -> (" ON CONFLICT" <> tgt-s <> " DO NOTHING", acc)
+      sets ->
+        let
+          (sets-s, acc1) = render-assignments sets acc
+          (wh-s, acc2) = case oc.where-pred of
+            None -> ("", acc1)
+            Some wp ->
+              let (ws, a2) = render-expr wp acc1 in
+              (" WHERE " <> ws, a2)
+        in (" ON CONFLICT" <> tgt-s <> " DO UPDATE SET " <> sets-s <> wh-s, acc2)
+
+render-returning-with-prefix: ReturningOldNew -> String
+render-returning-with-prefix aliases =
+  case (aliases.old-alias, aliases.new-alias) of
+    (None, None) -> " RETURNING "
+    (Some o, None) -> " RETURNING WITH (OLD AS " <> pg-quote o <> ") "
+    (None, Some n) -> " RETURNING WITH (NEW AS " <> pg-quote n <> ") "
+    (Some o, Some n) -> " RETURNING WITH (OLD AS " <> pg-quote o <> ", NEW AS " <> pg-quote n <> ") "
+
+#[diverges]
+build-insert-base:
+  forall s er nr rr.
+  PgTable s er nr rr ->
+  List (String, ExprNode) ->
+  Option OnConflictSpec ->
+  (String, RenderAcc)
+build-insert-base tbl col-vals conflict-opt =
+  let
+    col-names = (\pair -> case pair of (c, _) -> c) <$> col-vals
+    val-nodes = (\pair -> case pair of (_, v) -> v) <$> col-vals
+    (vals-s, acc1) = render-expr-csv val-nodes empty-render-acc
+    (conf-s, acc2) = render-on-conflict conflict-opt acc1
+    head = "INSERT INTO " <> pg-qual-table tbl.schema-name tbl.table-name
+    body =
+      if list-length col-names == 0 then " DEFAULT VALUES"
+      else " (" <> join-quoted-cols col-names <> ") VALUES (" <> vals-s <> ")"
+  in (head <> body <> conf-s, acc2)
+
+-- | Compile `INSERT INTO tbl (...) VALUES (...) [ON CONFLICT ...]`.
+#[diverges]
+compile-insert:
+  forall s er nr rr.
+  PgTable s er nr rr ->
+  List (String, ExprNode) ->
+  Option OnConflictSpec ->
+  CompiledWrite 140000 Unit
+compile-insert tbl col-vals conflict-opt =
+  let (sql-s, acc) = build-insert-base tbl col-vals conflict-opt in
+  CompiledWrite {
+    sql = sql-s,
+    params = reverse acc.rev-params,
+    required-version = pg-v14,
+    returning-decoder = None,
+  }
+
+-- | Compile `INSERT INTO tbl ... RETURNING proj`.
+#[diverges]
+compile-insert-returning:
+  forall s er nr rr out.
+  PgTable s er nr rr ->
+  List (String, ExprNode) ->
+  Option OnConflictSpec ->
+  (er -> PgProjection s out) ->
+  CompiledWrite 140000 out
+compile-insert-returning tbl col-vals conflict-opt ret-fn =
+  let
+    (base-s, acc1) = build-insert-base tbl col-vals conflict-opt
+    proj = ret-fn (tbl.mk-expr-row "")
+    (ret-s, acc2) = render-targets proj.targets acc1
+    (_, dec) = proj.build-decoder 0
+  in CompiledWrite {
+    sql = base-s <> " RETURNING " <> ret-s,
+    params = reverse acc2.rev-params,
+    required-version = pg-v14,
+    returning-decoder = Some dec,
+  }
+
+-- | Compile PostgreSQL 18/19 `INSERT ... ON CONFLICT ... RETURNING WITH (OLD AS o, NEW AS n) ...`
+-- gated at compile time on `180000 <= ver`!
+#[diverges]
+compile-insert-returning-v18:
+  forall s er nr rr out.
+  PgTable s er nr rr ->
+  List (String, ExprNode) ->
+  Option OnConflictSpec ->
+  String ->
+  String ->
+  (nr -> er -> PgProjection s out) ->
+  CompiledWrite 180000 out
+compile-insert-returning-v18 tbl col-vals conflict-opt old-alias new-alias ret-fn =
+  let
+    (base-s, acc1) = build-insert-base tbl col-vals conflict-opt
+    old-row = tbl.mk-null-row old-alias
+    new-row = tbl.mk-expr-row new-alias
+    proj = ret-fn old-row new-row
+    (ret-s, acc2) = render-targets proj.targets acc1
+    (_, dec) = proj.build-decoder 0
+    prefix = render-returning-with-prefix (returning-old-new old-alias new-alias)
+  in CompiledWrite {
+    sql = base-s <> prefix <> ret-s,
+    params = reverse acc2.rev-params,
+    required-version = pg-v18,
+    returning-decoder = Some dec,
+  }
+
+-- | Compile `UPDATE tbl AS t0 SET ... WHERE ...`.
+#[diverges]
+compile-update:
+  forall s er nr rr (pn: Nullity).
+  PgTable s er nr rr ->
+  (er -> List (String, ExprNode)) ->
+  (er -> Expr Postgres s pn Bool) ->
+  CompiledWrite 140000 Unit
+compile-update tbl sets-fn where-fn =
+  let
+    row = tbl.mk-expr-row "t0"
+    (sets-s, acc1) = render-assignments (sets-fn row) empty-render-acc
+    (wh-s, acc2) = render-expr (where-fn row).node acc1
+    sql-s = "UPDATE " <> pg-qual-table tbl.schema-name tbl.table-name <> " AS t0 SET " <> sets-s <> " WHERE " <> wh-s
+  in CompiledWrite {
+    sql = sql-s,
+    params = reverse acc2.rev-params,
+    required-version = pg-v14,
+    returning-decoder = None,
+  }
+
+-- | Compile `UPDATE tbl AS t0 SET ... WHERE ... RETURNING ...`.
+#[diverges]
+compile-update-returning:
+  forall s er nr rr (pn: Nullity) out.
+  PgTable s er nr rr ->
+  (er -> List (String, ExprNode)) ->
+  (er -> Expr Postgres s pn Bool) ->
+  (er -> PgProjection s out) ->
+  CompiledWrite 140000 out
+compile-update-returning tbl sets-fn where-fn ret-fn =
+  let
+    row = tbl.mk-expr-row "t0"
+    (sets-s, acc1) = render-assignments (sets-fn row) empty-render-acc
+    (wh-s, acc2) = render-expr (where-fn row).node acc1
+    proj = ret-fn row
+    (ret-s, acc3) = render-targets proj.targets acc2
+    (_, dec) = proj.build-decoder 0
+    sql-s =
+      "UPDATE " <> pg-qual-table tbl.schema-name tbl.table-name
+        <> " AS t0 SET " <> sets-s <> " WHERE " <> wh-s <> " RETURNING " <> ret-s
+  in CompiledWrite {
+    sql = sql-s,
+    params = reverse acc3.rev-params,
+    required-version = pg-v14,
+    returning-decoder = Some dec,
+  }
+
+-- | Compile PostgreSQL 18/19 `UPDATE ... RETURNING WITH (OLD AS o, NEW AS n) ...`
+-- gated at compile time on `180000 <= ver`!
+#[diverges]
+compile-update-returning-v18:
+  forall s er nr rr (pn: Nullity) out.
+  PgTable s er nr rr ->
+  (er -> List (String, ExprNode)) ->
+  (er -> Expr Postgres s pn Bool) ->
+  String ->
+  String ->
+  (er -> er -> PgProjection s out) ->
+  CompiledWrite 180000 out
+compile-update-returning-v18 tbl sets-fn where-fn old-alias new-alias ret-fn =
+  let
+    row = tbl.mk-expr-row "t0"
+    (sets-s, acc1) = render-assignments (sets-fn row) empty-render-acc
+    (wh-s, acc2) = render-expr (where-fn row).node acc1
+    proj = ret-fn (tbl.mk-expr-row old-alias) (tbl.mk-expr-row new-alias)
+    (ret-s, acc3) = render-targets proj.targets acc2
+    (_, dec) = proj.build-decoder 0
+    prefix = render-returning-with-prefix (returning-old-new old-alias new-alias)
+    sql-s =
+      "UPDATE " <> pg-qual-table tbl.schema-name tbl.table-name
+        <> " AS t0 SET " <> sets-s <> " WHERE " <> wh-s <> prefix <> ret-s
+  in CompiledWrite {
+    sql = sql-s,
+    params = reverse acc3.rev-params,
+    required-version = pg-v18,
+    returning-decoder = Some dec,
+  }
+
+-- | Compile `DELETE FROM tbl AS t0 WHERE ...`.
+#[diverges]
+compile-delete:
+  forall s er nr rr (pn: Nullity).
+  PgTable s er nr rr ->
+  (er -> Expr Postgres s pn Bool) ->
+  CompiledWrite 140000 Unit
+compile-delete tbl where-fn =
+  let
+    row = tbl.mk-expr-row "t0"
+    (wh-s, acc1) = render-expr (where-fn row).node empty-render-acc
+    sql-s = "DELETE FROM " <> pg-qual-table tbl.schema-name tbl.table-name <> " AS t0 WHERE " <> wh-s
+  in CompiledWrite {
+    sql = sql-s,
+    params = reverse acc1.rev-params,
+    required-version = pg-v14,
+    returning-decoder = None,
+  }
+
+-- | Compile `DELETE FROM tbl AS t0 WHERE ... RETURNING ...`.
+#[diverges]
+compile-delete-returning:
+  forall s er nr rr (pn: Nullity) out.
+  PgTable s er nr rr ->
+  (er -> Expr Postgres s pn Bool) ->
+  (er -> PgProjection s out) ->
+  CompiledWrite 140000 out
+compile-delete-returning tbl where-fn ret-fn =
+  let
+    row = tbl.mk-expr-row "t0"
+    (wh-s, acc1) = render-expr (where-fn row).node empty-render-acc
+    proj = ret-fn row
+    (ret-s, acc2) = render-targets proj.targets acc1
+    (_, dec) = proj.build-decoder 0
+    sql-s =
+      "DELETE FROM " <> pg-qual-table tbl.schema-name tbl.table-name
+        <> " AS t0 WHERE " <> wh-s <> " RETURNING " <> ret-s
+  in CompiledWrite {
+    sql = sql-s,
+    params = reverse acc2.rev-params,
+    required-version = pg-v14,
+    returning-decoder = Some dec,
+  }
+
+-- =========================================================================
+-- 7. Version-Proved & Access-Mode-Gated Execution over `PgConn`
+-- =========================================================================
+
+-- | Execute a `CompiledQuery min_ver a` yielding `List a` on any `PgReadable` connection
+-- (`PgReadWrite`, `PgReadOnly`, or `PgReplica`) whose proven `ver >= min_ver`.
+#[diverges]
+run-query:
+  forall (r: Region) (min_ver: Nat) (ver: Nat) access a.
+  PgReadable access =>
+  (min_ver <= ver) =>
+  PgConn r ver access ->
+  CompiledQuery min_ver a ->
+  [IO r, STM] Result (BackendError PgServerError) (List a)
+run-query conn cq =
+  conn-query conn cq.sql cq.params cq.decoder
+
+-- | Execute a `CompiledQuery min_ver a` yielding `Option a` (`0` or `1` row).
+#[diverges]
+run-query-opt:
+  forall (r: Region) (min_ver: Nat) (ver: Nat) access a.
+  PgReadable access =>
+  (min_ver <= ver) =>
+  PgConn r ver access ->
+  CompiledQuery min_ver a ->
+  [IO r, STM] Result (BackendError PgServerError) (Option a)
+run-query-opt conn cq =
+  conn-query-opt conn cq.sql cq.params cq.decoder
+
+-- | Execute a `CompiledQuery min_ver a` requiring at least 1 row (`ExactlyOne`).
+#[diverges]
+run-query-one:
+  forall (r: Region) (min_ver: Nat) (ver: Nat) access a.
+  PgReadable access =>
+  (min_ver <= ver) =>
+  PgConn r ver access ->
+  CompiledQuery min_ver a ->
+  [IO r, STM] Result (BackendError PgServerError) a
+run-query-one conn cq =
+  conn-query-one conn cq.sql cq.params cq.decoder
+
+-- | Execute a `CompiledWrite min_ver Unit` on a `PgWritable` primary connection
+-- (compile-time error on `PgReadOnly` or `PgReplica`, and when `ver < min_ver`!).
+#[diverges]
+run-write:
+  forall (r: Region) (min_ver: Nat) (ver: Nat) access.
+  PgWritable access =>
+  (min_ver <= ver) =>
+  PgConn r ver access ->
+  CompiledWrite min_ver Unit ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+run-write conn cw =
+  conn-exec conn cw.sql cw.params
+
+-- | Execute a `CompiledWrite min_ver a` with `RETURNING` rows on a `PgReadable + PgWritable`
+-- primary connection (`180000 <= ver` automatically enforced for `RETURNING WITH (OLD, NEW)`!).
+#[diverges]
+run-write-returning:
+  forall (r: Region) (min_ver: Nat) (ver: Nat) access a.
+  PgReadable access =>
+  PgWritable access =>
+  (min_ver <= ver) =>
+  PgConn r ver access ->
+  CompiledWrite min_ver a ->
+  [IO r, STM] Result (BackendError PgServerError) (List a)
+run-write-returning conn cw =
+  case cw.returning-decoder of
+    None -> Ok Nil
+    Some dec -> conn-query conn cw.sql cw.params dec

@@ -1,0 +1,413 @@
+-- | End-to-end native test suite for Slice 4 (`postgres/query` HKD relational
+-- query algebra with dead-column pruning + `postgres/sql` compile-time PG19
+-- `sql!{ ... ${expr} ... }` semantic analyzer).
+
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/bytes-builder (bb-finish, bb-new, bb-push-bytes, bb-push-u8, bb-push-u16-be, bb-push-u32-be)
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect
+import data/string
+import effect/io
+import effect/sql/backend (
+  RowDecoder, decode-col, decode-nullable-col
+)
+import effect/stm
+import function/combinators ((|>))
+import postgres/conn
+import postgres/io (default-pg-config, memory-pipe-stream, new-memory-pipe)
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/query
+import postgres/sql
+import postgres/types (Postgres, empty-oid-registry)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export main
+
+-- =========================================================================
+-- 1. HKD Table Definitions (`UserRow ctx` with 5 columns, `ProfileRow ctx`)
+-- =========================================================================
+
+data UserRow ctx = {
+  id: Col ctx (ColSpec NotNull DefaultWrite I32),
+  email: Col ctx (ColSpec NotNull RequiredWrite String),
+  display-name: Col ctx (ColSpec NotNull RequiredWrite String),
+  heavy-bio: Col ctx (ColSpec Null DefaultWrite String),
+  heavy-avatar: Col ctx (ColSpec Null DefaultWrite Bytes),
+}
+
+data UserSummary = {
+  user-id: I32,
+  user-email: String,
+} deriving (Eq)
+
+users-table: forall s. PgTable s (UserRow (ExprCtx s)) (UserRow (NullExprCtx s)) (UserRow ResultCtx)
+users-table = PgTable {
+  schema-name = Some "public",
+  table-name = "users",
+  columns = array-from-list [
+    PgColumnMeta { name = "id", sql-type = "int4", not-null = True, has-default = True, is-virtual-generated = False },
+    PgColumnMeta { name = "email", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "display_name", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "heavy_bio", sql-type = "text", not-null = False, has-default = True, is-virtual-generated = False },
+    PgColumnMeta { name = "heavy_avatar", sql-type = "bytea", not-null = False, has-default = True, is-virtual-generated = False }
+  ],
+  mk-expr-row = \a -> UserRow {
+    id = col-expr a "id",
+    email = col-expr a "email",
+    display-name = col-expr a "display_name",
+    heavy-bio = col-expr a "heavy_bio",
+    heavy-avatar = col-expr a "heavy_avatar",
+  },
+  mk-null-row = \a -> UserRow {
+    id = col-null-expr a "id",
+    email = col-null-expr a "email",
+    display-name = col-null-expr a "display_name",
+    heavy-bio = col-null-expr a "heavy_bio",
+    heavy-avatar = col-null-expr a "heavy_avatar",
+  },
+  full-projection = \u ->
+    (\i e dn hb ha -> UserRow { id = i, email = e, display-name = dn, heavy-bio = hb, heavy-avatar = ha })
+      <$> proj-col u.id
+      <*> proj-col u.email
+      <*> proj-col u.display-name
+      <*> proj-nullable u.heavy-bio
+      <*> proj-nullable u.heavy-avatar,
+}
+
+data ProfileRow ctx = {
+  user-id: Col ctx (ColSpec NotNull RequiredWrite I32),
+  nickname: Col ctx (ColSpec NotNull RequiredWrite String),
+  tagline: Col ctx (ColSpec Null DefaultWrite String),
+}
+
+profiles-table: forall s. PgTable s (ProfileRow (ExprCtx s)) (ProfileRow (NullExprCtx s)) (ProfileRow ResultCtx)
+profiles-table = PgTable {
+  schema-name = Some "public",
+  table-name = "profiles",
+  columns = array-from-list [
+    PgColumnMeta { name = "user_id", sql-type = "int4", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "nickname", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "tagline", sql-type = "text", not-null = False, has-default = True, is-virtual-generated = False }
+  ],
+  mk-expr-row = \a -> ProfileRow {
+    user-id = col-expr a "user_id",
+    nickname = col-expr a "nickname",
+    tagline = col-expr a "tagline",
+  },
+  mk-null-row = \a -> ProfileRow {
+    user-id = col-null-expr a "user_id",
+    nickname = col-null-expr a "nickname",
+    tagline = col-null-expr a "tagline",
+  },
+  full-projection = \p ->
+    (\uid nn tl -> ProfileRow { user-id = uid, nickname = nn, tagline = tl })
+      <$> proj-col p.user-id
+      <*> proj-col p.nickname
+      <*> proj-nullable p.tagline,
+}
+
+-- =========================================================================
+-- 2. Test HKD Dead-Column Pruning, Outer-Join Null Promotion, PG19 Windows & DML
+-- =========================================================================
+
+#[diverges]
+contains-substr: String -> String -> Bool
+contains-substr hay needle =
+  let
+    hb = string-to-bytes hay
+    nb = string-to-bytes needle
+  in if bytes-len nb == 0 then True
+  else find-sub-at hb nb 0
+
+#[diverges]
+find-sub-at: Bytes -> Bytes -> Nat -> Bool
+find-sub-at hb nb pos =
+  if pos + bytes-len nb > bytes-len hb then False
+  else if match-sub-bytes hb nb pos 0 then True
+  else find-sub-at hb nb (pos + 1)
+
+#[diverges]
+match-sub-bytes: Bytes -> Bytes -> Nat -> Nat -> Bool
+match-sub-bytes hb nb hp np =
+  if np >= bytes-len nb then True
+  else if hp + np >= bytes-len hb then False
+  else bytes-get-u8 hb (hp + np) == bytes-get-u8 nb np && match-sub-bytes hb nb hp (np + 1)
+
+#[diverges]
+check-relational-algebra: Unit -> Int
+check-relational-algebra _ =
+  let
+    -- 1. Dead-column pruning: 5-column `users` projected to 2-field `UserSummary`!
+    summary-q =
+      compile-select
+        (from-table users-table
+          |> where-clause (\u -> pg-eq u.id (pg-bind empty-oid-registry (42: I32)))
+          |> order-by (\u -> [asc u.email])
+          |> limit-rows 1
+          |> select-project (\u ->
+               (\i e -> UserSummary { user-id = i, user-email = e })
+                 <$> proj-col u.id
+                 <*> proj-col u.email))
+  in if not (contains-substr summary-q.sql "t0.\"id\", t0.\"email\"") then 10
+  else if contains-substr summary-q.sql "heavy_bio" || contains-substr summary-q.sql "heavy_avatar" || contains-substr summary-q.sql "display_name" then 11
+  else if list-length summary-q.params /= 1 then 12
+  else
+    let
+      -- 2. `LEFT JOIN` promotes `ProfileRow.nickname` (`NotNull` in base table!) to `Null` (`Option String`)!
+      left-join-q =
+        compile-select
+          (from-table users-table
+            |> left-join profiles-table (\u p -> pg-eq u.id p.user-id)
+            |> select-project (\pair ->
+                 let (u, p) = pair in
+                 (\e nick-opt -> (e, nick-opt))
+                   <$> proj-col u.email
+                   <*> proj-nullable p.nickname))
+    in if not (contains-substr left-join-q.sql "LEFT JOIN \"public\".\"profiles\" AS t1") then 13
+    else
+      let
+        -- 3. `GROUP BY` + `COUNT(*)` aggregator
+        agg-q =
+          compile-select
+            (from-table users-table
+              |> aggregate-select (\u ->
+                   (\e cnt -> (e, cnt))
+                     <$> group-key u.email
+                     <*> agg-col count-star))
+      in if not (contains-substr agg-q.sql "GROUP BY t0.\"email\"") || not (contains-substr agg-q.sql "count(*)") then 14
+      else
+        let
+          -- 4. PostgreSQL 19 `IGNORE NULLS` window query (`CompiledQuery 190000`)
+          win-q =
+            compile-select-v19
+              (from-table users-table
+                |> select-project (\u ->
+                     let
+                       w = order-window-by [asc u.id] empty-window
+                       first-bio = over-window-nulls IgnoreNulls w (agg1 "first_value" u.heavy-bio)
+                     in (\i fb -> (i, (fb: Option String))) <$> proj-col u.id <*> proj-nullable first-bio))
+        in if not (contains-substr win-q.sql "first_value(t0.\"heavy_bio\") IGNORE NULLS OVER (ORDER BY t0.\"id\" ASC)") then 15
+        else if win-q.required-version /= 190000 then 16
+        else
+          let
+            -- 5. PostgreSQL 18/19 `INSERT ... ON CONFLICT ... RETURNING WITH (OLD AS old_u, NEW AS new_u)`
+            upsert-v18 =
+              compile-insert-returning-v18
+                users-table
+                [
+                  ("email", (pg-bind empty-oid-registry "ada@cinch.dev").node),
+                  ("display_name", (pg-bind empty-oid-registry "Ada").node)
+                ]
+                (Some (do-update-set (OnColumns ["email"]) [("display_name", (pg-bind empty-oid-registry "Ada Lovelace").node)] None))
+                "old_u"
+                "new_u"
+                (\old-u new-u ->
+                  (\old-dn new-dn -> (old-dn, new-dn))
+                    <$> proj-nullable old-u.display-name
+                    <*> proj-col new-u.display-name)
+          in if upsert-v18.required-version /= 180000 then 17
+          else if not (contains-substr upsert-v18.sql "RETURNING WITH (OLD AS \"old_u\", NEW AS \"new_u\")") then 18
+          else if list-length upsert-v18.params /= 3 then 19
+          else 0
+
+-- =========================================================================
+-- 3. Test `sql!{ ... ${expr} ... }` Live Raw Syntax Islands & PG19 Static Analyzer
+-- =========================================================================
+
+sample-catalog: PgSchemaCatalog
+sample-catalog = PgSchemaCatalog {
+  tables = [
+    CatalogTable {
+      schema-name = "public",
+      table-name = "users",
+      columns = [
+        CatalogColumn { name = "id", sql-type = "int4", not-null = True, has-default = True, is-virtual-generated = False },
+        CatalogColumn { name = "email", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+        CatalogColumn { name = "bio", sql-type = "text", not-null = False, has-default = True, is-virtual-generated = False }
+      ],
+      primary-key = ["id"],
+      unique-keys = [["email"]],
+    },
+    CatalogTable {
+      schema-name = "public",
+      table-name = "profiles",
+      columns = [
+        CatalogColumn { name = "user_id", sql-type = "int4", not-null = True, has-default = False, is-virtual-generated = False },
+        CatalogColumn { name = "nickname", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+        CatalogColumn { name = "tagline", sql-type = "text", not-null = False, has-default = True, is-virtual-generated = False }
+      ],
+      primary-key = ["user_id"],
+      unique-keys = Nil,
+    }
+  ],
+  extensions = ["vector", "postgis"],
+}
+
+#[diverges]
+check-sql-islands-and-analyzer: PgParserTables -> Int
+check-sql-islands-and-analyzer tbl =
+  let
+    uid-param = pg-param empty-oid-registry (42: I32)
+    -- 1. REAL `sql!{ ... ${expr} ... }` raw syntax island with SQL single quotes `'Ada'`,
+    --    PostgreSQL `::text` cast, `$$dollar } quote$$`, and `/* } comment */`!
+    frag = sql!{
+      SELECT id, 'Ada'::text AS tag, $$brace } inside dollar$$ AS note /* } inside comment */
+      FROM users
+      WHERE id = ${uid-param}
+      LIMIT 1
+    }
+  in if list-length frag.params /= 1 || not (contains-substr frag.sql "$1") then 30
+  else
+    -- 2. `LIMIT 1` + outer `LEFT JOIN` nullability promotion + bidirectional `${hole}` type (`int4`, `NotNull`)
+    case analyze-sql-island-with tbl sample-catalog [
+      "SELECT u.email, p.nickname FROM users u LEFT JOIN profiles p ON u.id = p.user_id WHERE u.id > ",
+      " LIMIT 1"
+    ] of
+      Err _ -> 31
+      Ok a1 ->
+        if a1.cardinality /= AtMostOne || a1.required-access /= RequiresReadable || a1.min-pg-version /= 140000 then 32
+        else
+          let
+            cols-ok = case a1.columns of
+              c1 : c2 : Nil ->
+                c1.sql-type == "text" && c1.nullity == NotNull
+                  && c2.sql-type == "text" && c2.nullity == Null
+              _ -> False
+            holes-ok = case a1.holes of
+              h0 : Nil -> h0.hole-index == 0 && h0.sql-type == "int4" && h0.nullity == NotNull
+              _ -> False
+          in if not cols-ok || not holes-ok then 33
+          else
+            -- 3. Flow-sensitive `WHERE p.nickname IS NOT NULL` + unique `u.email = ${...}` point-lookup cardinality!
+            case analyze-sql-island-with tbl sample-catalog [
+              "SELECT u.id, p.nickname FROM users u LEFT JOIN profiles p ON u.id = p.user_id WHERE p.nickname IS NOT NULL AND u.email = ",
+              ""
+            ] of
+              Err _ -> 34
+              Ok a2 ->
+                let
+                  refined-ok = case a2.columns of
+                    _ : c2 : Nil -> c2.nullity == NotNull
+                    _ -> False
+                in if not refined-ok then 35
+                else
+                  -- 4. Single-table `PRIMARY KEY` lookup (`WHERE id = ${...}`) -> `AtMostOne` (`Option`) WITHOUT `LIMIT 1`!
+                  case analyze-sql-island-with tbl sample-catalog ["SELECT id, email FROM users WHERE id = ", ""] of
+                    Err _ -> 36
+                    Ok a3 ->
+                      if a3.cardinality /= AtMostOne then 37
+                      else
+                        -- 5. Ungrouped aggregate `SELECT COUNT(*), SUM(id) FROM users` -> `ExactlyOne`,
+                        --    with `COUNT(*)` = `NotNull int8` and `SUM(id)` = `Null int4`!
+                        case analyze-sql-text-with tbl sample-catalog "SELECT COUNT(*), SUM(id) FROM users" of
+                          Err _ -> 38
+                          Ok a4 ->
+                            let
+                              agg-cols-ok = case a4.columns of
+                                c1 : c2 : Nil -> c1.nullity == NotNull && c2.nullity == Null
+                                _ -> False
+                            in if a4.cardinality /= ExactlyOne || not agg-cols-ok then 39
+                            else
+                              -- 6. Data-modifying CTE inside `SELECT` MUST synthesize `RequiresWritable`!
+                              case analyze-sql-text-with tbl sample-catalog "WITH purged AS (DELETE FROM users WHERE id = 7 RETURNING id) SELECT id FROM purged" of
+                                Err _ -> 40
+                                Ok a5 ->
+                                  if a5.required-access /= RequiresWritable then 41
+                                  else
+                                    -- 7. PostgreSQL 19 `WAIT FOR LSN` (`190000`, `RequiresReadable`) & `REPACK` (`190000`, `RequiresWritable`)
+                                    --    & `IGNORE NULLS` (`190000`) & PG18 `RETURNING WITH (OLD AS o, NEW AS n)` (`180000`)!
+                                    case (
+                                      analyze-sql-text-with tbl sample-catalog "WAIT FOR LSN '0/16B3748'",
+                                      analyze-sql-text-with tbl sample-catalog "REPACK users",
+                                      analyze-sql-text-with tbl sample-catalog "SELECT first_value(bio) IGNORE NULLS OVER (ORDER BY id) FROM users",
+                                      analyze-sql-text-with tbl sample-catalog "UPDATE users SET bio = 'hi' WHERE id = 1 RETURNING WITH (OLD AS o, NEW AS n) o.bio, n.bio"
+                                    ) of
+                                      (Ok w-an, Ok r-an, Ok ign-an, Ok ret-an) ->
+                                        if w-an.min-pg-version /= 190000 || w-an.required-access /= RequiresReadable || w-an.cardinality /= ZeroRows then 42
+                                        else if r-an.min-pg-version /= 190000 || r-an.required-access /= RequiresWritable then 43
+                                        else if ign-an.min-pg-version /= 190000 then 44
+                                        else if ret-an.min-pg-version /= 180000 || ret-an.required-access /= RequiresWritable then 45
+                                        else 0
+                                      _ -> 46
+
+-- =========================================================================
+-- 4. Wire Execution of Dead-Column-Pruned `CompiledQuery` over `MemoryPipe`
+-- =========================================================================
+
+srv-startup-and-one-summary-row: I32 -> String -> Bytes
+srv-startup-and-one-summary-row uid email-s =
+  let
+    -- AuthOk ('R', 8, 0) + server_version=19.1 + in_hot_standby=off + KeyData + RFQ('I')
+    sv-k = string-to-bytes "server_version"
+    sv-v = string-to-bytes "19.1"
+    hs-k = string-to-bytes "in_hot_standby"
+    hs-v = string-to-bytes "off"
+    b0 = bb-push-u32-be (bb-push-u32-be (bb-push-u8 (bb-new ()) 82) 8) 0
+    b1 = bb-push-u8 (bb-push-bytes (bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b0 83) 24) sv-k) 0) sv-v) 0
+    b2 = bb-push-u8 (bb-push-bytes (bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b1 83) 23) hs-k) 0) hs-v) 0
+    b3 = bb-push-u32-be (bb-push-u32-be (bb-push-u32-be (bb-push-u8 b2 75) 12) 4242) 9999
+    b4 = bb-push-u8 (bb-push-u32-be (bb-push-u8 b3 90) 5) 73
+    -- ParseComplete('1', 4) + BindComplete('2', 4)
+    b5 = bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 b4 49) 4) 50) 4
+    -- RowDescription('T') for 2 pruned columns `(id int4, email text)`
+    c1 = string-to-bytes "id"
+    c2 = string-to-bytes "email"
+    b6 = bb-push-u16-be (bb-push-u32-be (bb-push-u8 b5 84) 51) 2
+    b7 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes b6 c1) 0) 0) 1) 23) 4) 0xFFFFFFFF) 1
+    b8 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes b7 c2) 0) 0) 2) 25) 0xFFFF) 0xFFFFFFFF) 1
+    -- DataRow('D') + CommandComplete('C', "SELECT 1\0") + RFQ('I')
+    eb = string-to-bytes email-s
+    dlen = wrapping-add-i64 (bytes-len-i64 eb) 18
+    b9 = bb-push-bytes (bb-push-u32-be (bb-push-u32-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b8 68) (wrapping-i64-to-u32 dlen)) 2) 4) (wrapping-i32-to-u32 uid)) (wrapping-i64-to-u32 (bytes-len-i64 eb))) eb
+    cc = string-to-bytes "SELECT 1"
+    b10 = bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b9 67) 13) cc) 0
+    b11 = bb-push-u8 (bb-push-u32-be (bb-push-u8 b10 90) 5) 73
+  in bb-finish b11
+
+#[diverges]
+check-compiled-query-execution: forall (r: Region). Unit -> [IO r, STM] Int
+check-compiled-query-execution _ =
+  let
+    q =
+      compile-select
+        (from-table users-table
+          |> where-clause (\u -> pg-eq u.id (pg-bind empty-oid-registry (42: I32)))
+          |> limit-rows 1
+          |> select-project (\u ->
+               (\i e -> UserSummary { user-id = i, user-email = e })
+                 <$> proj-col u.id
+                 <*> proj-col u.email))
+    pipe = new-memory-pipe (srv-startup-and-one-summary-row 42 "ada@cinch.dev") None
+    cfg = default-pg-config "cinch" "" "app_db"
+  in case connect-pg-rw pg-v19 cfg (Some (memory-pipe-stream pipe)) of
+    Err _ -> 60
+    Ok (conn, _) ->
+      case run-query-opt conn q of
+        Err _ -> 61
+        Ok (Some row) ->
+          let _ = case close-pg conn of { _ -> () } in
+          if row == UserSummary { user-id = 42, user-email = "ada@cinch.dev" } then 0 else 62
+        Ok None -> 63
+
+#[diverges]
+main: [IO r, STM] Int
+main =
+  let r1 = check-relational-algebra () in
+  if r1 /= 0 then r1
+  else
+    let
+      tbl = build-parser-tables ()
+      r2 = check-sql-islands-and-analyzer tbl
+    in if r2 /= 0 then r2
+    else check-compiled-query-execution ()
