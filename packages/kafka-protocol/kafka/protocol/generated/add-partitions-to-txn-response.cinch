@@ -1,0 +1,170 @@
+-- | Auto-generated Kafka wire protocol module: AddPartitionsToTxnResponse.
+-- API key: 24 | Valid versions: 0-5 | Flexible versions: 3+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export AddPartitionsToTxnTopicResult, default-add-partitions-to-txn-topic-result, put-add-partitions-to-txn-topic-result, get-add-partitions-to-txn-topic-result, AddPartitionsToTxnPartitionResult, default-add-partitions-to-txn-partition-result
+export put-add-partitions-to-txn-partition-result, get-add-partitions-to-txn-partition-result, AddPartitionsToTxnResult, default-add-partitions-to-txn-result, put-add-partitions-to-txn-result, get-add-partitions-to-txn-result
+export AddPartitionsToTxnResponse, default-add-partitions-to-txn-response, put-add-partitions-to-txn-response, get-add-partitions-to-txn-response, encode-add-partitions-to-txn-response, decode-add-partitions-to-txn-response
+export add-partitions-to-txn-response-meta, add-partitions-to-txn-response-min-version, add-partitions-to-txn-response-max-version
+
+data AddPartitionsToTxnTopicResult = {
+  name: KafkaString,
+  results-by-partition: KafkaArray AddPartitionsToTxnPartitionResult,
+
+}
+default-add-partitions-to-txn-topic-result: AddPartitionsToTxnTopicResult
+default-add-partitions-to-txn-topic-result = AddPartitionsToTxnTopicResult { name = mk-kafka-string "", results-by-partition = empty-kafka-array }
+
+put-add-partitions-to-txn-topic-result: I16 -> BytesBuilder %1 -> AddPartitionsToTxnTopicResult -> BytesBuilder
+put-add-partitions-to-txn-topic-result ver bb0 msg =
+  let bb1 = (put-versioned-string ver 3) bb0 msg.name in
+  let bb2 = (put-versioned-array ver 3 (put-add-partitions-to-txn-partition-result ver)) bb1 msg.results-by-partition in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb2 else bb2
+
+get-add-partitions-to-txn-topic-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (AddPartitionsToTxnTopicResult, I64)
+get-add-partitions-to-txn-topic-result ver buf p0 end =
+  case get-versioned-string ver 3 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 3 (get-add-partitions-to-txn-partition-result ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AddPartitionsToTxnTopicResult { name = v0, results-by-partition = v1 }, p-tags)
+
+data AddPartitionsToTxnPartitionResult = {
+  partition-index: I32,
+  partition-error-code: I16,
+
+}
+default-add-partitions-to-txn-partition-result: AddPartitionsToTxnPartitionResult
+default-add-partitions-to-txn-partition-result = AddPartitionsToTxnPartitionResult { partition-index = 0, partition-error-code = 0 }
+
+put-add-partitions-to-txn-partition-result: I16 -> BytesBuilder %1 -> AddPartitionsToTxnPartitionResult -> BytesBuilder
+put-add-partitions-to-txn-partition-result ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i16-be bb1 msg.partition-error-code in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb2 else bb2
+
+get-add-partitions-to-txn-partition-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (AddPartitionsToTxnPartitionResult, I64)
+get-add-partitions-to-txn-partition-result ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AddPartitionsToTxnPartitionResult { partition-index = v0, partition-error-code = v1 }, p-tags)
+
+data AddPartitionsToTxnResult = {
+  transactional-id: KafkaString,
+  topic-results: KafkaArray AddPartitionsToTxnTopicResult,
+
+}
+default-add-partitions-to-txn-result: AddPartitionsToTxnResult
+default-add-partitions-to-txn-result = AddPartitionsToTxnResult { transactional-id = mk-kafka-string "", topic-results = empty-kafka-array }
+
+put-add-partitions-to-txn-result: I16 -> BytesBuilder %1 -> AddPartitionsToTxnResult -> BytesBuilder
+put-add-partitions-to-txn-result ver bb0 msg =
+  let bb1 = if ge-i16 ver 4 then (put-versioned-string ver 3) bb0 msg.transactional-id else bb0 in
+  let bb2 = if ge-i16 ver 4 then (put-versioned-array ver 3 (put-add-partitions-to-txn-topic-result ver)) bb1 msg.topic-results else bb1 in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb2 else bb2
+
+get-add-partitions-to-txn-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (AddPartitionsToTxnResult, I64)
+get-add-partitions-to-txn-result ver buf p0 end =
+  case (if ge-i16 ver 4 then get-versioned-string ver 3 buf p0 end else Ok (mk-kafka-string "", p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 4 then get-versioned-array ver 3 (get-add-partitions-to-txn-topic-result ver) buf p1 end else Ok (empty-kafka-array, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AddPartitionsToTxnResult { transactional-id = v0, topic-results = v1 }, p-tags)
+
+data AddPartitionsToTxnResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  results-by-transaction: KafkaArray AddPartitionsToTxnResult,
+  results-by-topic-v3-and-below: KafkaArray AddPartitionsToTxnTopicResult,
+
+}
+default-add-partitions-to-txn-response: AddPartitionsToTxnResponse
+default-add-partitions-to-txn-response = AddPartitionsToTxnResponse { throttle-time-ms = 0, error-code = 0, results-by-transaction = empty-kafka-array, results-by-topic-v3-and-below = empty-kafka-array }
+
+put-add-partitions-to-txn-response: I16 -> BytesBuilder %1 -> AddPartitionsToTxnResponse -> BytesBuilder
+put-add-partitions-to-txn-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = if ge-i16 ver 4 then put-i16-be bb1 msg.error-code else bb1 in
+  let bb3 = if ge-i16 ver 4 then (put-versioned-array ver 3 (put-add-partitions-to-txn-result ver)) bb2 msg.results-by-transaction else bb2 in
+  let bb4 = if le-i16 ver 3 then (put-versioned-array ver 3 (put-add-partitions-to-txn-topic-result ver)) bb3 msg.results-by-topic-v3-and-below else bb3 in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb4 else bb4
+
+get-add-partitions-to-txn-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (AddPartitionsToTxnResponse, I64)
+get-add-partitions-to-txn-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 4 then get-i16-be buf p1 end else Ok (0, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 4 then get-versioned-array ver 3 (get-add-partitions-to-txn-result ver) buf p2 end else Ok (empty-kafka-array, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if le-i16 ver 3 then get-versioned-array ver 3 (get-add-partitions-to-txn-topic-result ver) buf p3 end else Ok (empty-kafka-array, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 3 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (AddPartitionsToTxnResponse { throttle-time-ms = v0, error-code = v1, results-by-transaction = v2, results-by-topic-v3-and-below = v3 }, p-tags)
+
+add-partitions-to-txn-response-min-version: I16
+add-partitions-to-txn-response-min-version = 0
+
+add-partitions-to-txn-response-max-version: I16
+add-partitions-to-txn-response-max-version = 5
+
+add-partitions-to-txn-response-meta: MessageMeta
+add-partitions-to-txn-response-meta = MessageMeta { api-key = 24, min-version = 0, max-version = 5, flexible-version = Some 3 }
+
+encode-add-partitions-to-txn-response: I16 -> AddPartitionsToTxnResponse -> Result WireError Bytes
+encode-add-partitions-to-txn-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    Ok (run-wire-put-with (put-add-partitions-to-txn-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "AddPartitionsToTxnResponse" ver)
+
+decode-add-partitions-to-txn-response: I16 -> Bytes -> Result WireError AddPartitionsToTxnResponse
+decode-add-partitions-to-txn-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    run-wire-get (get-add-partitions-to-txn-response ver) buf
+  else
+    Err (WireUnsupportedVersion "AddPartitionsToTxnResponse" ver)
+
+instance KafkaMessage_AddPartitionsToTxnResponse: KafkaMessage AddPartitionsToTxnResponse
+  message-meta _ = add-partitions-to-txn-response-meta
+
+instance WireCodec_AddPartitionsToTxnResponse: WireCodec AddPartitionsToTxnResponse
+  wire-encode ver msg = encode-add-partitions-to-txn-response ver msg
+  wire-decode ver buf = decode-add-partitions-to-txn-response ver buf

@@ -1,0 +1,162 @@
+-- | Auto-generated Kafka wire protocol module: DescribeAclsResponse.
+-- API key: 29 | Valid versions: 1-3 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export AclDescription, default-acl-description, put-acl-description, get-acl-description, DescribeAclsResource, default-describe-acls-resource
+export put-describe-acls-resource, get-describe-acls-resource, DescribeAclsResponse, default-describe-acls-response, put-describe-acls-response, get-describe-acls-response
+export encode-describe-acls-response, decode-describe-acls-response, describe-acls-response-meta, describe-acls-response-min-version, describe-acls-response-max-version
+
+data AclDescription = {
+  principal: KafkaString,
+  host: KafkaString,
+  operation: I8,
+  permission-type: I8,
+
+}
+default-acl-description: AclDescription
+default-acl-description = AclDescription { principal = mk-kafka-string "", host = mk-kafka-string "", operation = 0, permission-type = 0 }
+
+put-acl-description: I16 -> BytesBuilder %1 -> AclDescription -> BytesBuilder
+put-acl-description ver bb0 msg =
+  let bb1 = (put-versioned-string ver 2) bb0 msg.principal in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.host in
+  let bb3 = put-i8 bb2 msg.operation in
+  let bb4 = put-i8 bb3 msg.permission-type in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+get-acl-description: I16 -> Bytes -> I64 -> I64 -> Result WireError (AclDescription, I64)
+get-acl-description ver buf p0 end =
+  case get-versioned-string ver 2 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i8 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i8 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (AclDescription { principal = v0, host = v1, operation = v2, permission-type = v3 }, p-tags)
+
+data DescribeAclsResource = {
+  resource-type: I8,
+  resource-name: KafkaString,
+  pattern-type: I8,
+  acls: KafkaArray AclDescription,
+
+}
+default-describe-acls-resource: DescribeAclsResource
+default-describe-acls-resource = DescribeAclsResource { resource-type = 0, resource-name = mk-kafka-string "", pattern-type = 3, acls = empty-kafka-array }
+
+put-describe-acls-resource: I16 -> BytesBuilder %1 -> DescribeAclsResource -> BytesBuilder
+put-describe-acls-resource ver bb0 msg =
+  let bb1 = put-i8 bb0 msg.resource-type in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.resource-name in
+  let bb3 = if ge-i16 ver 1 then put-i8 bb2 msg.pattern-type else bb2 in
+  let bb4 = (put-versioned-array ver 2 (put-acl-description ver)) bb3 msg.acls in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+get-describe-acls-resource: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeAclsResource, I64)
+get-describe-acls-resource ver buf p0 end =
+  case get-i8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-i8 buf p2 end else Ok (3, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-array ver 2 (get-acl-description ver) buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (DescribeAclsResource { resource-type = v0, resource-name = v1, pattern-type = v2, acls = v3 }, p-tags)
+
+data DescribeAclsResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  error-message: KafkaString,
+  resources: KafkaArray DescribeAclsResource,
+
+}
+default-describe-acls-response: DescribeAclsResponse
+default-describe-acls-response = DescribeAclsResponse { throttle-time-ms = 0, error-code = 0, error-message = null-kafka-string, resources = empty-kafka-array }
+
+put-describe-acls-response: I16 -> BytesBuilder %1 -> DescribeAclsResponse -> BytesBuilder
+put-describe-acls-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = (put-versioned-string ver 2) bb2 msg.error-message in
+  let bb4 = (put-versioned-array ver 2 (put-describe-acls-resource ver)) bb3 msg.resources in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+get-describe-acls-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeAclsResponse, I64)
+get-describe-acls-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-string ver 2 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-array ver 2 (get-describe-acls-resource ver) buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (DescribeAclsResponse { throttle-time-ms = v0, error-code = v1, error-message = v2, resources = v3 }, p-tags)
+
+describe-acls-response-min-version: I16
+describe-acls-response-min-version = 1
+
+describe-acls-response-max-version: I16
+describe-acls-response-max-version = 3
+
+describe-acls-response-meta: MessageMeta
+describe-acls-response-meta = MessageMeta { api-key = 29, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+encode-describe-acls-response: I16 -> DescribeAclsResponse -> Result WireError Bytes
+encode-describe-acls-response ver msg =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-describe-acls-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeAclsResponse" ver)
+
+decode-describe-acls-response: I16 -> Bytes -> Result WireError DescribeAclsResponse
+decode-describe-acls-response ver buf =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    run-wire-get (get-describe-acls-response ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeAclsResponse" ver)
+
+instance KafkaMessage_DescribeAclsResponse: KafkaMessage DescribeAclsResponse
+  message-meta _ = describe-acls-response-meta
+
+instance WireCodec_DescribeAclsResponse: WireCodec DescribeAclsResponse
+  wire-encode ver msg = encode-describe-acls-response ver msg
+  wire-decode ver buf = decode-describe-acls-response ver buf

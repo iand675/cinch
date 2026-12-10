@@ -1,0 +1,114 @@
+-- | Auto-generated Kafka wire protocol module: ConsumerProtocolSubscription.
+-- Valid versions: 0-3 | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ConsumerProtocolSubscriptionTopicPartition, default-consumer-protocol-subscription-topic-partition, put-consumer-protocol-subscription-topic-partition, get-consumer-protocol-subscription-topic-partition, ConsumerProtocolSubscription, default-consumer-protocol-subscription
+export put-consumer-protocol-subscription, get-consumer-protocol-subscription, encode-consumer-protocol-subscription, decode-consumer-protocol-subscription, consumer-protocol-subscription-meta, consumer-protocol-subscription-min-version
+export consumer-protocol-subscription-max-version
+
+data ConsumerProtocolSubscriptionTopicPartition = {
+  topic: KafkaString,
+  partitions: KafkaArray I32,
+
+}
+default-consumer-protocol-subscription-topic-partition: ConsumerProtocolSubscriptionTopicPartition
+default-consumer-protocol-subscription-topic-partition = ConsumerProtocolSubscriptionTopicPartition { topic = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-consumer-protocol-subscription-topic-partition: I16 -> BytesBuilder %1 -> ConsumerProtocolSubscriptionTopicPartition -> BytesBuilder
+put-consumer-protocol-subscription-topic-partition ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-kafka-string bb0 msg.topic else bb0 in
+  let bb2 = if ge-i16 ver 1 then (put-kafka-array put-i32-be) bb1 msg.partitions else bb1 in
+  bb2
+
+get-consumer-protocol-subscription-topic-partition: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerProtocolSubscriptionTopicPartition, I64)
+get-consumer-protocol-subscription-topic-partition ver buf p0 end =
+  case (if ge-i16 ver 1 then get-kafka-string buf p0 end else Ok (mk-kafka-string "", p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-kafka-array get-i32-be buf p1 end else Ok (empty-kafka-array, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          Ok (ConsumerProtocolSubscriptionTopicPartition { topic = v0, partitions = v1 }, p2)
+
+data ConsumerProtocolSubscription = {
+  topics: KafkaArray KafkaString,
+  user-data: KafkaBytes,
+  owned-partitions: KafkaArray ConsumerProtocolSubscriptionTopicPartition,
+  generation-id: I32,
+  rack-id: KafkaString,
+
+}
+default-consumer-protocol-subscription: ConsumerProtocolSubscription
+default-consumer-protocol-subscription = ConsumerProtocolSubscription { topics = empty-kafka-array, user-data = null-kafka-bytes, owned-partitions = empty-kafka-array, generation-id = -1, rack-id = null-kafka-string }
+
+put-consumer-protocol-subscription: I16 -> BytesBuilder %1 -> ConsumerProtocolSubscription -> BytesBuilder
+put-consumer-protocol-subscription ver bb0 msg =
+  let bb1 = (put-kafka-array put-kafka-string) bb0 msg.topics in
+  let bb2 = put-kafka-bytes bb1 msg.user-data in
+  let bb3 = if ge-i16 ver 1 then (put-kafka-array (put-consumer-protocol-subscription-topic-partition ver)) bb2 msg.owned-partitions else bb2 in
+  let bb4 = if ge-i16 ver 2 then put-i32-be bb3 msg.generation-id else bb3 in
+  let bb5 = if ge-i16 ver 3 then put-kafka-string bb4 msg.rack-id else bb4 in
+  bb5
+
+get-consumer-protocol-subscription: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerProtocolSubscription, I64)
+get-consumer-protocol-subscription ver buf p0 end =
+  case get-kafka-array get-kafka-string buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-kafka-bytes buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-kafka-array (get-consumer-protocol-subscription-topic-partition ver) buf p2 end else Ok (empty-kafka-array, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then get-i32-be buf p3 end else Ok (-1, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 3 then get-kafka-string buf p4 end else Ok (null-kafka-string, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      Ok (ConsumerProtocolSubscription { topics = v0, user-data = v1, owned-partitions = v2, generation-id = v3, rack-id = v4 }, p5)
+
+consumer-protocol-subscription-min-version: I16
+consumer-protocol-subscription-min-version = 0
+
+consumer-protocol-subscription-max-version: I16
+consumer-protocol-subscription-max-version = 3
+
+consumer-protocol-subscription-meta: MessageMeta
+consumer-protocol-subscription-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 3, flexible-version = None }
+
+encode-consumer-protocol-subscription: I16 -> ConsumerProtocolSubscription -> Result WireError Bytes
+encode-consumer-protocol-subscription ver msg =
+  if ge-i16 ver 0 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-consumer-protocol-subscription ver) msg)
+  else
+    Err (WireUnsupportedVersion "ConsumerProtocolSubscription" ver)
+
+decode-consumer-protocol-subscription: I16 -> Bytes -> Result WireError ConsumerProtocolSubscription
+decode-consumer-protocol-subscription ver buf =
+  if ge-i16 ver 0 && le-i16 ver 3 then
+    run-wire-get (get-consumer-protocol-subscription ver) buf
+  else
+    Err (WireUnsupportedVersion "ConsumerProtocolSubscription" ver)
+
+instance KafkaMessage_ConsumerProtocolSubscription: KafkaMessage ConsumerProtocolSubscription
+  message-meta _ = consumer-protocol-subscription-meta
+
+instance WireCodec_ConsumerProtocolSubscription: WireCodec ConsumerProtocolSubscription
+  wire-encode ver msg = encode-consumer-protocol-subscription ver msg
+  wire-decode ver buf = decode-consumer-protocol-subscription ver buf

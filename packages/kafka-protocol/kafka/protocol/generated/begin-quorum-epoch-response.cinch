@@ -1,0 +1,181 @@
+-- | Auto-generated Kafka wire protocol module: BeginQuorumEpochResponse.
+-- API key: 53 | Valid versions: 0-1 | Flexible versions: 1+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export BeginQuorumEpochResponsePartitionData, default-begin-quorum-epoch-response-partition-data, put-begin-quorum-epoch-response-partition-data, get-begin-quorum-epoch-response-partition-data, BeginQuorumEpochResponseTopicData, default-begin-quorum-epoch-response-topic-data
+export put-begin-quorum-epoch-response-topic-data, get-begin-quorum-epoch-response-topic-data, BeginQuorumEpochResponseNodeEndpoint, default-begin-quorum-epoch-response-node-endpoint, put-begin-quorum-epoch-response-node-endpoint, get-begin-quorum-epoch-response-node-endpoint
+export BeginQuorumEpochResponse, default-begin-quorum-epoch-response, put-begin-quorum-epoch-response, get-begin-quorum-epoch-response, encode-begin-quorum-epoch-response, decode-begin-quorum-epoch-response
+export begin-quorum-epoch-response-meta, begin-quorum-epoch-response-min-version, begin-quorum-epoch-response-max-version
+
+data BeginQuorumEpochResponsePartitionData = {
+  partition-index: I32,
+  error-code: I16,
+  leader-id: I32,
+  leader-epoch: I32,
+
+}
+default-begin-quorum-epoch-response-partition-data: BeginQuorumEpochResponsePartitionData
+default-begin-quorum-epoch-response-partition-data = BeginQuorumEpochResponsePartitionData { partition-index = 0, error-code = 0, leader-id = 0, leader-epoch = 0 }
+
+put-begin-quorum-epoch-response-partition-data: I16 -> BytesBuilder %1 -> BeginQuorumEpochResponsePartitionData -> BytesBuilder
+put-begin-quorum-epoch-response-partition-data ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = put-i32-be bb2 msg.leader-id in
+  let bb4 = put-i32-be bb3 msg.leader-epoch in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb4 else bb4
+
+get-begin-quorum-epoch-response-partition-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (BeginQuorumEpochResponsePartitionData, I64)
+get-begin-quorum-epoch-response-partition-data ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i32-be buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 1 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (BeginQuorumEpochResponsePartitionData { partition-index = v0, error-code = v1, leader-id = v2, leader-epoch = v3 }, p-tags)
+
+data BeginQuorumEpochResponseTopicData = {
+  topic-name: KafkaString,
+  partitions: KafkaArray BeginQuorumEpochResponsePartitionData,
+
+}
+default-begin-quorum-epoch-response-topic-data: BeginQuorumEpochResponseTopicData
+default-begin-quorum-epoch-response-topic-data = BeginQuorumEpochResponseTopicData { topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-begin-quorum-epoch-response-topic-data: I16 -> BytesBuilder %1 -> BeginQuorumEpochResponseTopicData -> BytesBuilder
+put-begin-quorum-epoch-response-topic-data ver bb0 msg =
+  let bb1 = (put-versioned-string ver 1) bb0 msg.topic-name in
+  let bb2 = (put-versioned-array ver 1 (put-begin-quorum-epoch-response-partition-data ver)) bb1 msg.partitions in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+get-begin-quorum-epoch-response-topic-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (BeginQuorumEpochResponseTopicData, I64)
+get-begin-quorum-epoch-response-topic-data ver buf p0 end =
+  case get-versioned-string ver 1 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 1 (get-begin-quorum-epoch-response-partition-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (BeginQuorumEpochResponseTopicData { topic-name = v0, partitions = v1 }, p-tags)
+
+data BeginQuorumEpochResponseNodeEndpoint = {
+  node-id: I32,
+  host: KafkaString,
+  port: U16,
+
+}
+default-begin-quorum-epoch-response-node-endpoint: BeginQuorumEpochResponseNodeEndpoint
+default-begin-quorum-epoch-response-node-endpoint = BeginQuorumEpochResponseNodeEndpoint { node-id = 0, host = mk-kafka-string "", port = 0 }
+
+put-begin-quorum-epoch-response-node-endpoint: I16 -> BytesBuilder %1 -> BeginQuorumEpochResponseNodeEndpoint -> BytesBuilder
+put-begin-quorum-epoch-response-node-endpoint ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.node-id else bb0 in
+  let bb2 = if ge-i16 ver 1 then (put-versioned-string ver 1) bb1 msg.host else bb1 in
+  let bb3 = if ge-i16 ver 1 then put-u16-be bb2 msg.port else bb2 in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb3 else bb3
+
+get-begin-quorum-epoch-response-node-endpoint: I16 -> Bytes -> I64 -> I64 -> Result WireError (BeginQuorumEpochResponseNodeEndpoint, I64)
+get-begin-quorum-epoch-response-node-endpoint ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-versioned-string ver 1 buf p1 end else Ok (mk-kafka-string "", p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-u16-be buf p2 end else Ok (0, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (BeginQuorumEpochResponseNodeEndpoint { node-id = v0, host = v1, port = v2 }, p-tags)
+
+data BeginQuorumEpochResponse = {
+  error-code: I16,
+  topics: KafkaArray BeginQuorumEpochResponseTopicData,
+  node-endpoints: KafkaArray BeginQuorumEpochResponseNodeEndpoint,
+
+}
+default-begin-quorum-epoch-response: BeginQuorumEpochResponse
+default-begin-quorum-epoch-response = BeginQuorumEpochResponse { error-code = 0, topics = empty-kafka-array, node-endpoints = empty-kafka-array }
+
+put-begin-quorum-epoch-response: I16 -> BytesBuilder %1 -> BeginQuorumEpochResponse -> BytesBuilder
+put-begin-quorum-epoch-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-array ver 1 (put-begin-quorum-epoch-response-topic-data ver)) bb1 msg.topics in
+  if ge-i16 ver 1 then
+    let tf0 = empty-tagged-fields in
+    let tf1 = if ge-i16 ver 1 then insert-tagged-field 0 (run-wire-put-with (put-compact-array (put-begin-quorum-epoch-response-node-endpoint ver)) msg.node-endpoints) tf0 else tf0 in
+    put-tagged-fields bb2 tf1
+  else bb2
+
+get-begin-quorum-epoch-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (BeginQuorumEpochResponse, I64)
+get-begin-quorum-epoch-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 1 (get-begin-quorum-epoch-response-topic-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-tagged-fields buf p2 end else Ok (empty-tagged-fields, p2)) of
+            Err e -> Err e
+            Ok (tmap, p-tags) ->
+              let tv0 = if ge-i16 ver 1 then (case lookup-tagged-field 0 tmap of None -> empty-kafka-array; Some tb -> case run-wire-get (\buf _p end -> get-compact-array (get-begin-quorum-epoch-response-node-endpoint ver) buf 0 end) tb of Ok x -> x; Err _ -> empty-kafka-array) else empty-kafka-array in
+              Ok (BeginQuorumEpochResponse { error-code = v0, topics = v1, node-endpoints = tv0 }, p-tags)
+
+begin-quorum-epoch-response-min-version: I16
+begin-quorum-epoch-response-min-version = 0
+
+begin-quorum-epoch-response-max-version: I16
+begin-quorum-epoch-response-max-version = 1
+
+begin-quorum-epoch-response-meta: MessageMeta
+begin-quorum-epoch-response-meta = MessageMeta { api-key = 53, min-version = 0, max-version = 1, flexible-version = Some 1 }
+
+encode-begin-quorum-epoch-response: I16 -> BeginQuorumEpochResponse -> Result WireError Bytes
+encode-begin-quorum-epoch-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-begin-quorum-epoch-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "BeginQuorumEpochResponse" ver)
+
+decode-begin-quorum-epoch-response: I16 -> Bytes -> Result WireError BeginQuorumEpochResponse
+decode-begin-quorum-epoch-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-begin-quorum-epoch-response ver) buf
+  else
+    Err (WireUnsupportedVersion "BeginQuorumEpochResponse" ver)
+
+instance KafkaMessage_BeginQuorumEpochResponse: KafkaMessage BeginQuorumEpochResponse
+  message-meta _ = begin-quorum-epoch-response-meta
+
+instance WireCodec_BeginQuorumEpochResponse: WireCodec BeginQuorumEpochResponse
+  wire-encode ver msg = encode-begin-quorum-epoch-response ver msg
+  wire-decode ver buf = decode-begin-quorum-epoch-response ver buf

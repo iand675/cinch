@@ -1,0 +1,56 @@
+-- | Auto-generated Kafka wire protocol module: LeaderAndIsrResponse.
+-- API key: 4 | Valid versions: none | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export LeaderAndIsrResponse, default-leader-and-isr-response, put-leader-and-isr-response, get-leader-and-isr-response, encode-leader-and-isr-response, decode-leader-and-isr-response
+export leader-and-isr-response-meta, leader-and-isr-response-min-version, leader-and-isr-response-max-version
+
+data LeaderAndIsrResponse
+  | LeaderAndIsrResponse: LeaderAndIsrResponse
+
+default-leader-and-isr-response: LeaderAndIsrResponse
+default-leader-and-isr-response = LeaderAndIsrResponse
+
+put-leader-and-isr-response: I16 -> BytesBuilder %1 -> LeaderAndIsrResponse -> BytesBuilder
+put-leader-and-isr-response ver bb0 msg =
+  bb0
+
+get-leader-and-isr-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (LeaderAndIsrResponse, I64)
+get-leader-and-isr-response ver buf p0 end =
+  Ok (LeaderAndIsrResponse, p0)
+
+leader-and-isr-response-min-version: I16
+leader-and-isr-response-min-version = -1
+
+leader-and-isr-response-max-version: I16
+leader-and-isr-response-max-version = -1
+
+leader-and-isr-response-meta: MessageMeta
+leader-and-isr-response-meta = MessageMeta { api-key = 4, min-version = -1, max-version = -1, flexible-version = None }
+
+encode-leader-and-isr-response: I16 -> LeaderAndIsrResponse -> Result WireError Bytes
+encode-leader-and-isr-response ver _ = Err (WireUnsupportedVersion "LeaderAndIsrResponse" ver)
+
+decode-leader-and-isr-response: I16 -> Bytes -> Result WireError LeaderAndIsrResponse
+decode-leader-and-isr-response ver _ = Err (WireUnsupportedVersion "LeaderAndIsrResponse" ver)
+
+instance KafkaMessage_LeaderAndIsrResponse: KafkaMessage LeaderAndIsrResponse
+  message-meta _ = leader-and-isr-response-meta
+
+instance WireCodec_LeaderAndIsrResponse: WireCodec LeaderAndIsrResponse
+  wire-encode ver msg = encode-leader-and-isr-response ver msg
+  wire-decode ver buf = decode-leader-and-isr-response ver buf

@@ -1,0 +1,56 @@
+-- | Auto-generated Kafka wire protocol module: UpdateMetadataRequest.
+-- API key: 6 | Valid versions: none | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export UpdateMetadataRequest, default-update-metadata-request, put-update-metadata-request, get-update-metadata-request, encode-update-metadata-request, decode-update-metadata-request
+export update-metadata-request-meta, update-metadata-request-min-version, update-metadata-request-max-version
+
+data UpdateMetadataRequest
+  | UpdateMetadataRequest: UpdateMetadataRequest
+
+default-update-metadata-request: UpdateMetadataRequest
+default-update-metadata-request = UpdateMetadataRequest
+
+put-update-metadata-request: I16 -> BytesBuilder %1 -> UpdateMetadataRequest -> BytesBuilder
+put-update-metadata-request ver bb0 msg =
+  bb0
+
+get-update-metadata-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateMetadataRequest, I64)
+get-update-metadata-request ver buf p0 end =
+  Ok (UpdateMetadataRequest, p0)
+
+update-metadata-request-min-version: I16
+update-metadata-request-min-version = -1
+
+update-metadata-request-max-version: I16
+update-metadata-request-max-version = -1
+
+update-metadata-request-meta: MessageMeta
+update-metadata-request-meta = MessageMeta { api-key = 6, min-version = -1, max-version = -1, flexible-version = None }
+
+encode-update-metadata-request: I16 -> UpdateMetadataRequest -> Result WireError Bytes
+encode-update-metadata-request ver _ = Err (WireUnsupportedVersion "UpdateMetadataRequest" ver)
+
+decode-update-metadata-request: I16 -> Bytes -> Result WireError UpdateMetadataRequest
+decode-update-metadata-request ver _ = Err (WireUnsupportedVersion "UpdateMetadataRequest" ver)
+
+instance KafkaMessage_UpdateMetadataRequest: KafkaMessage UpdateMetadataRequest
+  message-meta _ = update-metadata-request-meta
+
+instance WireCodec_UpdateMetadataRequest: WireCodec UpdateMetadataRequest
+  wire-encode ver msg = encode-update-metadata-request ver msg
+  wire-decode ver buf = decode-update-metadata-request ver buf

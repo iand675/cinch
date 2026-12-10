@@ -1,0 +1,172 @@
+-- | Auto-generated Kafka wire protocol module: DeleteAclsResponse.
+-- API key: 31 | Valid versions: 1-3 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export DeleteAclsMatchingAcl, default-delete-acls-matching-acl, put-delete-acls-matching-acl, get-delete-acls-matching-acl, DeleteAclsFilterResult, default-delete-acls-filter-result
+export put-delete-acls-filter-result, get-delete-acls-filter-result, DeleteAclsResponse, default-delete-acls-response, put-delete-acls-response, get-delete-acls-response
+export encode-delete-acls-response, decode-delete-acls-response, delete-acls-response-meta, delete-acls-response-min-version, delete-acls-response-max-version
+
+data DeleteAclsMatchingAcl = {
+  error-code: I16,
+  error-message: KafkaString,
+  resource-type: I8,
+  resource-name: KafkaString,
+  pattern-type: I8,
+  principal: KafkaString,
+  host: KafkaString,
+  operation: I8,
+  permission-type: I8,
+
+}
+default-delete-acls-matching-acl: DeleteAclsMatchingAcl
+default-delete-acls-matching-acl = DeleteAclsMatchingAcl { error-code = 0, error-message = null-kafka-string, resource-type = 0, resource-name = mk-kafka-string "", pattern-type = 3, principal = mk-kafka-string "", host = mk-kafka-string "", operation = 0, permission-type = 0 }
+
+put-delete-acls-matching-acl: I16 -> BytesBuilder %1 -> DeleteAclsMatchingAcl -> BytesBuilder
+put-delete-acls-matching-acl ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.error-message in
+  let bb3 = put-i8 bb2 msg.resource-type in
+  let bb4 = (put-versioned-string ver 2) bb3 msg.resource-name in
+  let bb5 = if ge-i16 ver 1 then put-i8 bb4 msg.pattern-type else bb4 in
+  let bb6 = (put-versioned-string ver 2) bb5 msg.principal in
+  let bb7 = (put-versioned-string ver 2) bb6 msg.host in
+  let bb8 = put-i8 bb7 msg.operation in
+  let bb9 = put-i8 bb8 msg.permission-type in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb9 else bb9
+
+get-delete-acls-matching-acl: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteAclsMatchingAcl, I64)
+get-delete-acls-matching-acl ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i8 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 2 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 1 then get-i8 buf p4 end else Ok (3, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-versioned-string ver 2 buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case get-versioned-string ver 2 buf p6 end of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case get-i8 buf p7 end of
+                                Err e -> Err e
+                                Ok (v7, p8) ->
+                                  case get-i8 buf p8 end of
+                                    Err e -> Err e
+                                    Ok (v8, p9) ->
+                                      case (if ge-i16 ver 2 then skip-tagged-fields buf p9 end else Ok p9) of
+                                        Err e -> Err e
+                                        Ok p-tags ->
+                                          Ok (DeleteAclsMatchingAcl { error-code = v0, error-message = v1, resource-type = v2, resource-name = v3, pattern-type = v4, principal = v5, host = v6, operation = v7, permission-type = v8 }, p-tags)
+
+data DeleteAclsFilterResult = {
+  error-code: I16,
+  error-message: KafkaString,
+  matching-acls: KafkaArray DeleteAclsMatchingAcl,
+
+}
+default-delete-acls-filter-result: DeleteAclsFilterResult
+default-delete-acls-filter-result = DeleteAclsFilterResult { error-code = 0, error-message = null-kafka-string, matching-acls = empty-kafka-array }
+
+put-delete-acls-filter-result: I16 -> BytesBuilder %1 -> DeleteAclsFilterResult -> BytesBuilder
+put-delete-acls-filter-result ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.error-message in
+  let bb3 = (put-versioned-array ver 2 (put-delete-acls-matching-acl ver)) bb2 msg.matching-acls in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+get-delete-acls-filter-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteAclsFilterResult, I64)
+get-delete-acls-filter-result ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 2 (get-delete-acls-matching-acl ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (DeleteAclsFilterResult { error-code = v0, error-message = v1, matching-acls = v2 }, p-tags)
+
+data DeleteAclsResponse = {
+  throttle-time-ms: I32,
+  filter-results: KafkaArray DeleteAclsFilterResult,
+
+}
+default-delete-acls-response: DeleteAclsResponse
+default-delete-acls-response = DeleteAclsResponse { throttle-time-ms = 0, filter-results = empty-kafka-array }
+
+put-delete-acls-response: I16 -> BytesBuilder %1 -> DeleteAclsResponse -> BytesBuilder
+put-delete-acls-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = (put-versioned-array ver 2 (put-delete-acls-filter-result ver)) bb1 msg.filter-results in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-delete-acls-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (DeleteAclsResponse, I64)
+get-delete-acls-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 2 (get-delete-acls-filter-result ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (DeleteAclsResponse { throttle-time-ms = v0, filter-results = v1 }, p-tags)
+
+delete-acls-response-min-version: I16
+delete-acls-response-min-version = 1
+
+delete-acls-response-max-version: I16
+delete-acls-response-max-version = 3
+
+delete-acls-response-meta: MessageMeta
+delete-acls-response-meta = MessageMeta { api-key = 31, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+encode-delete-acls-response: I16 -> DeleteAclsResponse -> Result WireError Bytes
+encode-delete-acls-response ver msg =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-delete-acls-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "DeleteAclsResponse" ver)
+
+decode-delete-acls-response: I16 -> Bytes -> Result WireError DeleteAclsResponse
+decode-delete-acls-response ver buf =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    run-wire-get (get-delete-acls-response ver) buf
+  else
+    Err (WireUnsupportedVersion "DeleteAclsResponse" ver)
+
+instance KafkaMessage_DeleteAclsResponse: KafkaMessage DeleteAclsResponse
+  message-meta _ = delete-acls-response-meta
+
+instance WireCodec_DeleteAclsResponse: WireCodec DeleteAclsResponse
+  wire-encode ver msg = encode-delete-acls-response ver msg
+  wire-decode ver buf = decode-delete-acls-response ver buf

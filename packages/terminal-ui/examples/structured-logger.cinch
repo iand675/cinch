@@ -1,0 +1,60 @@
+-- | StructuredLogger: showcases `TerminalUi.Log` (charmbracelet/log) with
+-- colored level badges, timestamps, component prefixes, bound structured
+-- key-value fields, level filtering, and JSON log output mode.
+
+import data/bool
+import data/list
+import data/option
+import data/string
+import terminal-ui
+
+banner: String -> String
+banner label =
+  style-new
+    |> style-bold True
+    |> style-fg (color-hex-or "#1E1E2E")
+    |> style-bg (color-hex-or "#89B4FA")
+    |> style-padding-xy 2 0
+    |> (\s -> style-render s label)
+
+main: [IO r] Int
+main u = with (io = newIO ()) in
+  -- 1. Human-readable styled text logger (Debug threshold)
+  let _h1 = term-write-str (string-concat (banner "1. Styled Text Logger (level=DEBUG)") "\n") in
+  let dev-log = logger-new
+        |> logger-level LogDebug
+        |> logger-prefix "gateway"
+        |> logger-timestamp (Some "14:08:01")
+        |> logger-with-fields [("env", "dev"), ("node", "us-west-2a")]
+  in
+  let _l1 = log-debug dev-log "Loaded TLS certificates" [("cipher", "TLS_AES_256_GCM")] in
+  let _l2 = log-info dev-log "HTTP/2 listener ready" [("addr", "0.0.0.0:8443"), ("workers", "8")] in
+  let _l3 = log-warn dev-log "Upstream latency elevated" [("service", "billing"), ("p99_ms", "412")] in
+  let _l4 = log-error dev-log "Database pool exhausted" [("active", "64"), ("wait_ms", "1500")] in
+  let _l5 = log-write dev-log LogFatal "Unrecoverable config drift" [("revision", "rev-991")] in
+
+  -- 2. Level-filtered production logger (Warn threshold suppresses Debug/Info)
+  let _h2 = term-write-str (string-concat "\n" (string-concat (banner "2. Filtered Logger (level=WARN — Debug/Info suppressed)") "\n")) in
+  let prod-log = logger-new
+        |> logger-level LogWarn
+        |> logger-prefix "worker"
+        |> logger-timestamp (Some "14:08:02")
+  in
+  let _p1 = log-debug prod-log "Suppressed debug trace" [] in
+  let _p2 = log-info prod-log "Suppressed info heartbeat" [] in
+  let _p3 = log-warn prod-log "Retry queue nearing watermark" [("depth", "920"), ("limit", "1000")] in
+  let _p4 = log-error prod-log "Job failed after max attempts" [("job_id", "job_4821"), ("attempts", "5")] in
+
+  -- 3. Machine-readable JSON format (for log aggregators)
+  let _h3 = term-write-str (string-concat "\n" (string-concat (banner "3. JSON Structured Output (LogFormatJson)") "\n")) in
+  let json-log = logger-new
+        |> logger-level LogInfo
+        |> logger-prefix "billing"
+        |> logger-format LogFormatJson
+        |> logger-timestamp (Some "2026-11-29T14:08:03Z")
+        |> logger-with-fields [("region", "eu-central-1")]
+  in
+  let _j1 = log-info json-log "Invoice settled" [("invoice", "inv_772"), ("amount_cents", "4900")] in
+  let _j2 = log-warn json-log "Webhook retry scheduled" [("endpoint", "hooks.acme.dev"), ("backoff_s", "30")] in
+  let _j3 = log-error json-log "Card declined" [("code", "insufficient_funds")] in
+  0

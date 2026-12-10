@@ -1,0 +1,257 @@
+-- | Static registry of all Apache Kafka protocol API keys and supported version ranges.
+-- Auto-generated from data/kafka-protocol-schemas/*.json.
+
+import data/bool
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/string
+import kafka/protocol/message
+
+export ApiKeyInfo, all-api-keys, lookup-api-key, api-key-name
+export api-key-produce, api-key-fetch, api-key-list-offsets, api-key-metadata
+export api-key-offset-commit, api-key-offset-fetch, api-key-find-coordinator
+export api-key-join-group, api-key-heartbeat, api-key-leave-group, api-key-sync-group
+export api-key-describe-groups, api-key-list-groups, api-key-sasl-handshake
+export api-key-api-versions, api-key-create-topics, api-key-delete-topics
+export api-key-delete-records, api-key-init-producer-id, api-key-add-partitions-to-txn
+export api-key-add-offsets-to-txn, api-key-end-txn, api-key-txn-offset-commit
+export api-key-describe-acls, api-key-create-acls, api-key-delete-acls
+export api-key-describe-configs, api-key-alter-configs, api-key-sasl-authenticate
+export api-key-create-partitions, api-key-delete-groups, api-key-incremental-alter-configs
+export api-key-describe-cluster, api-key-describe-producers
+export api-key-consumer-group-heartbeat, api-key-consumer-group-describe
+export api-key-share-group-heartbeat, api-key-share-group-describe
+export api-key-share-fetch, api-key-share-acknowledge
+
+data ApiKeyInfo = {
+  api-key: I16,
+  name: String,
+  meta: MessageMeta,
+
+}
+api-key-produce: I16
+api-key-produce = 0
+
+api-key-fetch: I16
+api-key-fetch = 1
+
+api-key-list-offsets: I16
+api-key-list-offsets = 2
+
+api-key-metadata: I16
+api-key-metadata = 3
+
+api-key-offset-commit: I16
+api-key-offset-commit = 8
+
+api-key-offset-fetch: I16
+api-key-offset-fetch = 9
+
+api-key-find-coordinator: I16
+api-key-find-coordinator = 10
+
+api-key-join-group: I16
+api-key-join-group = 11
+
+api-key-heartbeat: I16
+api-key-heartbeat = 12
+
+api-key-leave-group: I16
+api-key-leave-group = 13
+
+api-key-sync-group: I16
+api-key-sync-group = 14
+
+api-key-describe-groups: I16
+api-key-describe-groups = 15
+
+api-key-list-groups: I16
+api-key-list-groups = 16
+
+api-key-sasl-handshake: I16
+api-key-sasl-handshake = 17
+
+api-key-api-versions: I16
+api-key-api-versions = 18
+
+api-key-create-topics: I16
+api-key-create-topics = 19
+
+api-key-delete-topics: I16
+api-key-delete-topics = 20
+
+api-key-delete-records: I16
+api-key-delete-records = 21
+
+api-key-init-producer-id: I16
+api-key-init-producer-id = 22
+
+api-key-add-partitions-to-txn: I16
+api-key-add-partitions-to-txn = 24
+
+api-key-add-offsets-to-txn: I16
+api-key-add-offsets-to-txn = 25
+
+api-key-end-txn: I16
+api-key-end-txn = 26
+
+api-key-txn-offset-commit: I16
+api-key-txn-offset-commit = 28
+
+api-key-describe-acls: I16
+api-key-describe-acls = 29
+
+api-key-create-acls: I16
+api-key-create-acls = 30
+
+api-key-delete-acls: I16
+api-key-delete-acls = 31
+
+api-key-describe-configs: I16
+api-key-describe-configs = 32
+
+api-key-alter-configs: I16
+api-key-alter-configs = 33
+
+api-key-sasl-authenticate: I16
+api-key-sasl-authenticate = 36
+
+api-key-create-partitions: I16
+api-key-create-partitions = 37
+
+api-key-delete-groups: I16
+api-key-delete-groups = 42
+
+api-key-incremental-alter-configs: I16
+api-key-incremental-alter-configs = 44
+
+api-key-describe-cluster: I16
+api-key-describe-cluster = 60
+
+api-key-describe-producers: I16
+api-key-describe-producers = 61
+
+api-key-consumer-group-heartbeat: I16
+api-key-consumer-group-heartbeat = 68
+
+api-key-consumer-group-describe: I16
+api-key-consumer-group-describe = 69
+
+api-key-share-group-heartbeat: I16
+api-key-share-group-heartbeat = 76
+
+api-key-share-group-describe: I16
+api-key-share-group-describe = 77
+
+api-key-share-fetch: I16
+api-key-share-fetch = 78
+
+api-key-share-acknowledge: I16
+api-key-share-acknowledge = 79
+
+all-api-keys: List ApiKeyInfo
+all-api-keys = [
+  ApiKeyInfo { api-key = 0, name = "Produce", meta = MessageMeta { api-key = 0, min-version = 3, max-version = 14, flexible-version = Some 9 } },
+  ApiKeyInfo { api-key = 1, name = "Fetch", meta = MessageMeta { api-key = 1, min-version = 4, max-version = 19, flexible-version = Some 12 } },
+  ApiKeyInfo { api-key = 2, name = "ListOffsets", meta = MessageMeta { api-key = 2, min-version = 1, max-version = 10, flexible-version = Some 6 } },
+  ApiKeyInfo { api-key = 3, name = "Metadata", meta = MessageMeta { api-key = 3, min-version = 0, max-version = 13, flexible-version = Some 9 } },
+  ApiKeyInfo { api-key = 4, name = "LeaderAndIsr", meta = MessageMeta { api-key = 4, min-version = -1, max-version = -1, flexible-version = None } },
+  ApiKeyInfo { api-key = 5, name = "StopReplica", meta = MessageMeta { api-key = 5, min-version = -1, max-version = -1, flexible-version = None } },
+  ApiKeyInfo { api-key = 6, name = "UpdateMetadata", meta = MessageMeta { api-key = 6, min-version = -1, max-version = -1, flexible-version = None } },
+  ApiKeyInfo { api-key = 7, name = "ControlledShutdown", meta = MessageMeta { api-key = 7, min-version = -1, max-version = -1, flexible-version = None } },
+  ApiKeyInfo { api-key = 8, name = "OffsetCommit", meta = MessageMeta { api-key = 8, min-version = 2, max-version = 9, flexible-version = Some 8 } },
+  ApiKeyInfo { api-key = 9, name = "OffsetFetch", meta = MessageMeta { api-key = 9, min-version = 1, max-version = 9, flexible-version = Some 6 } },
+  ApiKeyInfo { api-key = 10, name = "FindCoordinator", meta = MessageMeta { api-key = 10, min-version = 0, max-version = 6, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 11, name = "JoinGroup", meta = MessageMeta { api-key = 11, min-version = 2, max-version = 9, flexible-version = Some 6 } },
+  ApiKeyInfo { api-key = 12, name = "Heartbeat", meta = MessageMeta { api-key = 12, min-version = 0, max-version = 4, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 13, name = "LeaveGroup", meta = MessageMeta { api-key = 13, min-version = 0, max-version = 5, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 14, name = "SyncGroup", meta = MessageMeta { api-key = 14, min-version = 0, max-version = 5, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 15, name = "DescribeGroups", meta = MessageMeta { api-key = 15, min-version = 0, max-version = 6, flexible-version = Some 5 } },
+  ApiKeyInfo { api-key = 16, name = "ListGroups", meta = MessageMeta { api-key = 16, min-version = 0, max-version = 5, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 17, name = "SaslHandshake", meta = MessageMeta { api-key = 17, min-version = 0, max-version = 1, flexible-version = None } },
+  ApiKeyInfo { api-key = 18, name = "ApiVersions", meta = MessageMeta { api-key = 18, min-version = 0, max-version = 6, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 19, name = "CreateTopics", meta = MessageMeta { api-key = 19, min-version = 2, max-version = 7, flexible-version = Some 5 } },
+  ApiKeyInfo { api-key = 20, name = "DeleteTopics", meta = MessageMeta { api-key = 20, min-version = 1, max-version = 6, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 21, name = "DeleteRecords", meta = MessageMeta { api-key = 21, min-version = 0, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 22, name = "InitProducerId", meta = MessageMeta { api-key = 22, min-version = 0, max-version = 5, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 23, name = "OffsetForLeaderEpoch", meta = MessageMeta { api-key = 23, min-version = 2, max-version = 4, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 24, name = "AddPartitionsToTxn", meta = MessageMeta { api-key = 24, min-version = 0, max-version = 5, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 25, name = "AddOffsetsToTxn", meta = MessageMeta { api-key = 25, min-version = 0, max-version = 4, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 26, name = "EndTxn", meta = MessageMeta { api-key = 26, min-version = 0, max-version = 5, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 27, name = "WriteTxnMarkers", meta = MessageMeta { api-key = 27, min-version = 1, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 28, name = "TxnOffsetCommit", meta = MessageMeta { api-key = 28, min-version = 0, max-version = 5, flexible-version = Some 3 } },
+  ApiKeyInfo { api-key = 29, name = "DescribeAcls", meta = MessageMeta { api-key = 29, min-version = 1, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 30, name = "CreateAcls", meta = MessageMeta { api-key = 30, min-version = 1, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 31, name = "DeleteAcls", meta = MessageMeta { api-key = 31, min-version = 1, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 32, name = "DescribeConfigs", meta = MessageMeta { api-key = 32, min-version = 1, max-version = 4, flexible-version = Some 4 } },
+  ApiKeyInfo { api-key = 33, name = "AlterConfigs", meta = MessageMeta { api-key = 33, min-version = 0, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 34, name = "AlterReplicaLogDirs", meta = MessageMeta { api-key = 34, min-version = 1, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 35, name = "DescribeLogDirs", meta = MessageMeta { api-key = 35, min-version = 1, max-version = 4, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 36, name = "SaslAuthenticate", meta = MessageMeta { api-key = 36, min-version = 0, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 37, name = "CreatePartitions", meta = MessageMeta { api-key = 37, min-version = 0, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 38, name = "CreateDelegationToken", meta = MessageMeta { api-key = 38, min-version = 1, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 39, name = "RenewDelegationToken", meta = MessageMeta { api-key = 39, min-version = 1, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 40, name = "ExpireDelegationToken", meta = MessageMeta { api-key = 40, min-version = 1, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 41, name = "DescribeDelegationToken", meta = MessageMeta { api-key = 41, min-version = 1, max-version = 3, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 42, name = "DeleteGroups", meta = MessageMeta { api-key = 42, min-version = 0, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 43, name = "ElectLeaders", meta = MessageMeta { api-key = 43, min-version = 0, max-version = 2, flexible-version = Some 2 } },
+  ApiKeyInfo { api-key = 44, name = "IncrementalAlterConfigs", meta = MessageMeta { api-key = 44, min-version = 0, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 45, name = "AlterPartitionReassignments", meta = MessageMeta { api-key = 45, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 46, name = "ListPartitionReassignments", meta = MessageMeta { api-key = 46, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 47, name = "OffsetDelete", meta = MessageMeta { api-key = 47, min-version = 0, max-version = 0, flexible-version = None } },
+  ApiKeyInfo { api-key = 48, name = "DescribeClientQuotas", meta = MessageMeta { api-key = 48, min-version = 0, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 49, name = "AlterClientQuotas", meta = MessageMeta { api-key = 49, min-version = 0, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 50, name = "DescribeUserScramCredentials", meta = MessageMeta { api-key = 50, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 51, name = "AlterUserScramCredentials", meta = MessageMeta { api-key = 51, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 52, name = "Vote", meta = MessageMeta { api-key = 52, min-version = 0, max-version = 2, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 53, name = "BeginQuorumEpoch", meta = MessageMeta { api-key = 53, min-version = 0, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 54, name = "EndQuorumEpoch", meta = MessageMeta { api-key = 54, min-version = 0, max-version = 1, flexible-version = Some 1 } },
+  ApiKeyInfo { api-key = 55, name = "DescribeQuorum", meta = MessageMeta { api-key = 55, min-version = 0, max-version = 2, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 56, name = "AlterPartition", meta = MessageMeta { api-key = 56, min-version = 2, max-version = 3, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 57, name = "UpdateFeatures", meta = MessageMeta { api-key = 57, min-version = 0, max-version = 2, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 58, name = "Envelope", meta = MessageMeta { api-key = 58, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 59, name = "FetchSnapshot", meta = MessageMeta { api-key = 59, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 60, name = "DescribeCluster", meta = MessageMeta { api-key = 60, min-version = 0, max-version = 2, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 61, name = "DescribeProducers", meta = MessageMeta { api-key = 61, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 62, name = "BrokerRegistration", meta = MessageMeta { api-key = 62, min-version = 0, max-version = 4, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 63, name = "BrokerHeartbeat", meta = MessageMeta { api-key = 63, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 64, name = "UnregisterBroker", meta = MessageMeta { api-key = 64, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 65, name = "DescribeTransactions", meta = MessageMeta { api-key = 65, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 66, name = "ListTransactions", meta = MessageMeta { api-key = 66, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 67, name = "AllocateProducerIds", meta = MessageMeta { api-key = 67, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 68, name = "ConsumerGroupHeartbeat", meta = MessageMeta { api-key = 68, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 69, name = "ConsumerGroupDescribe", meta = MessageMeta { api-key = 69, min-version = 0, max-version = 1, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 70, name = "ControllerRegistration", meta = MessageMeta { api-key = 70, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 71, name = "GetTelemetrySubscriptions", meta = MessageMeta { api-key = 71, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 72, name = "PushTelemetry", meta = MessageMeta { api-key = 72, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 73, name = "AssignReplicasToDirs", meta = MessageMeta { api-key = 73, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 74, name = "ListClientMetricsResources", meta = MessageMeta { api-key = 74, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 75, name = "DescribeTopicPartitions", meta = MessageMeta { api-key = 75, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 76, name = "ShareGroupHeartbeat", meta = MessageMeta { api-key = 76, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 77, name = "ShareGroupDescribe", meta = MessageMeta { api-key = 77, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 78, name = "ShareFetch", meta = MessageMeta { api-key = 78, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 79, name = "ShareAcknowledge", meta = MessageMeta { api-key = 79, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 80, name = "AddRaftVoter", meta = MessageMeta { api-key = 80, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 81, name = "RemoveRaftVoter", meta = MessageMeta { api-key = 81, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 82, name = "UpdateRaftVoter", meta = MessageMeta { api-key = 82, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 83, name = "InitializeShareGroupState", meta = MessageMeta { api-key = 83, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 84, name = "ReadShareGroupState", meta = MessageMeta { api-key = 84, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 85, name = "WriteShareGroupState", meta = MessageMeta { api-key = 85, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 86, name = "DeleteShareGroupState", meta = MessageMeta { api-key = 86, min-version = 0, max-version = 0, flexible-version = Some 0 } },
+  ApiKeyInfo { api-key = 87, name = "ReadShareGroupStateSummary", meta = MessageMeta { api-key = 87, min-version = 0, max-version = 0, flexible-version = Some 0 } }
+]
+
+lookup-api-key-in: I16 -> List ApiKeyInfo -> Option ApiKeyInfo
+lookup-api-key-in key xs = case xs of
+  Nil -> None
+  Cons info rest -> if eq-i16 info.api-key key then Some info else lookup-api-key-in key rest
+
+lookup-api-key: I16 -> Option ApiKeyInfo
+lookup-api-key key = lookup-api-key-in key all-api-keys
+
+api-key-name: I16 -> String
+api-key-name key = case lookup-api-key key of
+  None -> "Unknown"
+  Some info -> info.name

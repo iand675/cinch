@@ -1,0 +1,454 @@
+-- | Consumer group partition assignment strategies (Range, RoundRobin, Sticky,
+-- CooperativeSticky) and ConsumerProtocolSubscription / Assignment wire codecs.
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import kafka/common
+import kafka/client/kernel
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/generated/consumer-protocol-subscription as SubProto
+import kafka/protocol/generated/consumer-protocol-assignment as AsgnProto
+
+export AssignorStrategy, RangeAssignor, RoundRobinAssignor, StickyAssignor, CooperativeStickyAssignor
+export assignor-name
+export MemberSubscription, MemberAssignment
+export assign-partitions
+export encode-subscription, decode-subscription
+export encode-assignment, decode-assignment
+
+data AssignorStrategy
+  | RangeAssignor: AssignorStrategy
+  | RoundRobinAssignor: AssignorStrategy
+  | StickyAssignor: AssignorStrategy
+  | CooperativeStickyAssignor: AssignorStrategy
+
+assignor-name: AssignorStrategy -> String
+assignor-name s = case s of
+  RangeAssignor -> "range"
+  RoundRobinAssignor -> "roundrobin"
+  StickyAssignor -> "sticky"
+  CooperativeStickyAssignor -> "cooperative-sticky"
+
+data MemberSubscription = {
+  member-id: String,
+  topics: List String,
+  owned-partitions: List TopicPartition,
+
+}
+data MemberAssignment = {
+  member-id: String,
+  partitions: List TopicPartition,
+
+}
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+
+str-in-list: String -> List String -> Bool
+str-in-list s xs = case xs of
+  Nil -> False
+  Cons x rest -> if eq-i64 (string-compare s x) 0 then True else str-in-list s rest
+
+tp-in-list: TopicPartition -> List TopicPartition -> Bool
+tp-in-list tp xs = case xs of
+  Nil -> False
+  Cons x rest -> if topic-partition-eq tp x then True else tp-in-list tp rest
+
+list-len-nat: forall a. List a -> Nat -> Nat
+list-len-nat xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> list-len-nat rest (acc + 1)
+
+nth-elem: forall a. List a -> Nat -> Option a
+nth-elem xs idx = case xs of
+  Nil -> None
+  Cons x rest -> if idx == 0 then Some x else nth-elem rest (idx - 1)
+
+add-tp-for-member: String -> TopicPartition -> List MemberAssignment -> List MemberAssignment
+add-tp-for-member mid tp xs = case xs of
+  Nil -> [MemberAssignment { member-id = mid, partitions = [tp] }]
+  Cons ma rest ->
+    if eq-i64 (string-compare ma.member-id mid) 0 then
+      Cons (MemberAssignment { member-id = mid, partitions = list-append ma.partitions [tp] }) rest
+    else
+      Cons ma (add-tp-for-member mid tp rest)
+
+init-assignments: List MemberSubscription -> List MemberAssignment
+init-assignments subs = case subs of
+  Nil -> Nil
+  Cons s rest ->
+    Cons (MemberAssignment { member-id = s.member-id, partitions = Nil }) (init-assignments rest)
+
+subscribers-for-topic: String -> List MemberSubscription -> List String
+subscribers-for-topic topic subs = case subs of
+  Nil -> Nil
+  Cons s rest ->
+    if str-in-list topic s.topics then Cons s.member-id (subscribers-for-topic topic rest)
+    else subscribers-for-topic topic rest
+
+make-partition-range: String -> I32 -> I32 -> List TopicPartition
+make-partition-range topic start count =
+  if le-i32 count 0 then Nil
+  else
+    Cons (TopicPartition { topic = topic, partition = start })
+      (make-partition-range topic (wrapping-add-i32 start 1) (wrapping-sub-i32 count 1))
+
+-- ---------------------------------------------------------------------------
+-- Range assignor: contiguous partition slices per topic
+-- ---------------------------------------------------------------------------
+
+range-assign-members: String -> I32 -> List String -> I32 -> I32 -> I32 -> List MemberAssignment -> List MemberAssignment
+range-assign-members topic start-p members per-member extra idx acc = case members of
+  Nil -> acc
+  Cons mid rest ->
+    let take-n = if lt-i32 idx extra then wrapping-add-i32 per-member 1 else per-member in
+    let tps = make-partition-range topic start-p take-n in
+    let acc1 = fold-add-tps mid tps acc in
+    range-assign-members topic (wrapping-add-i32 start-p take-n) rest per-member extra (wrapping-add-i32 idx 1) acc1
+
+fold-add-tps: String -> List TopicPartition -> List MemberAssignment -> List MemberAssignment
+fold-add-tps mid tps acc = case tps of
+  Nil -> acc
+  Cons tp rest -> fold-add-tps mid rest (add-tp-for-member mid tp acc)
+
+assign-range-topics: List (String, I32) -> List MemberSubscription -> List MemberAssignment -> List MemberAssignment
+assign-range-topics topic-counts subs acc = case topic-counts of
+  Nil -> acc
+  Cons (topic, pcount) rest ->
+    let members = subscribers-for-topic topic subs in
+    let mcount = list-len-nat members 0 in
+    if mcount == 0 || le-i32 pcount 0 then
+      assign-range-topics rest subs acc
+    else
+      let p-i64 = i32-to-i64 pcount in
+      let p-nat = if 0 <= p-i64 then (nat-from-i64 p-i64: Nat) else 0 in
+      let per = (
+        case decide (mcount /= 0) of
+          Yes _ ->
+            case checked-nat-to-i64 (nat-div p-nat mcount) of
+              Some v -> wrapping-i64-to-i32 v
+              None -> 0
+          No _ -> 0
+      ) in
+      let extra = (
+        case decide (mcount /= 0) of
+          Yes _ ->
+            case checked-nat-to-i64 (nat-rem p-nat mcount) of
+              Some v -> wrapping-i64-to-i32 v
+              None -> 0
+          No _ -> 0
+      ) in
+      let acc1 = range-assign-members topic 0 members per extra 0 acc in
+      assign-range-topics rest subs acc1
+
+-- ---------------------------------------------------------------------------
+-- Round-Robin assignor: stripes all topic-partitions evenly across subscribers
+-- ---------------------------------------------------------------------------
+
+expand-all-tps: List (String, I32) -> List TopicPartition
+expand-all-tps tcs = case tcs of
+  Nil -> Nil
+  Cons (t, n) rest -> list-append (make-partition-range t 0 n) (expand-all-tps rest)
+
+rr-assign-loop: List TopicPartition -> List MemberSubscription -> Nat -> List MemberAssignment -> List MemberAssignment
+rr-assign-loop tps subs cursor acc = case tps of
+  Nil -> acc
+  Cons tp rest ->
+    let mcount = list-len-nat subs 0 in
+    if mcount == 0 then acc
+    else
+      case find-subscribed-from tp.topic subs cursor mcount 0 of
+        None -> rr-assign-loop rest subs cursor acc
+        Some (mid, next-cursor) ->
+          rr-assign-loop rest subs next-cursor (add-tp-for-member mid tp acc)
+
+find-subscribed-from: String -> List MemberSubscription -> Nat -> Nat -> Nat -> Option (String, Nat)
+find-subscribed-from topic subs cursor mcount tried =
+  if tried >= mcount then None
+  else
+    let idx = (
+      case decide (mcount /= 0) of
+        Yes _ -> nat-rem (cursor + tried) mcount
+        No _ -> 0
+    ) in
+    case nth-elem subs idx of
+      None -> None
+      Some sub ->
+        if str-in-list topic sub.topics then
+          let next = (
+            case decide (mcount /= 0) of
+              Yes _ -> nat-rem (idx + 1) mcount
+              No _ -> 0
+          ) in
+          Some (sub.member-id, next)
+        else
+          find-subscribed-from topic subs cursor mcount (tried + 1)
+
+-- ---------------------------------------------------------------------------
+-- Sticky assignor: preserve previously owned valid partitions first, then
+-- balance remaining partitions onto least-loaded subscribed members
+-- ---------------------------------------------------------------------------
+
+sticky-preserve: List MemberSubscription -> List TopicPartition -> List MemberAssignment -> (List MemberAssignment, List TopicPartition)
+sticky-preserve subs all-tps acc = case subs of
+  Nil -> (acc, all-tps)
+  Cons sub rest ->
+    let kept = keep-valid-owned sub.topics sub.owned-partitions all-tps in
+    let acc1 = fold-add-tps sub.member-id kept acc in
+    let rem-tps = remove-tps kept all-tps in
+    sticky-preserve rest rem-tps acc1
+
+keep-valid-owned: List String -> List TopicPartition -> List TopicPartition -> List TopicPartition
+keep-valid-owned topics owned avail = case owned of
+  Nil -> Nil
+  Cons tp rest ->
+    if str-in-list tp.topic topics && tp-in-list tp avail then
+      Cons tp (keep-valid-owned topics rest avail)
+    else
+      keep-valid-owned topics rest avail
+
+remove-tps: List TopicPartition -> List TopicPartition -> List TopicPartition
+remove-tps drop-list xs = case xs of
+  Nil -> Nil
+  Cons tp rest ->
+    if tp-in-list tp drop-list then remove-tps drop-list rest
+    else Cons tp (remove-tps drop-list rest)
+
+member-load: String -> List MemberAssignment -> Nat
+member-load mid xs = case xs of
+  Nil -> 0
+  Cons ma rest ->
+    if eq-i64 (string-compare ma.member-id mid) 0 then list-len-nat ma.partitions 0
+    else member-load mid rest
+
+pick-least-loaded: String -> List MemberSubscription -> List MemberAssignment -> Option (String, Nat) -> Option String
+pick-least-loaded topic subs acc best = case subs of
+  Nil -> case best of None -> None; Some (mid, _) -> Some mid
+  Cons sub rest ->
+    if str-in-list topic sub.topics then
+      let load = member-load sub.member-id acc in
+      let next-best = (case best of
+        None -> Some (sub.member-id, load)
+        Some (bmid, bload) -> if load < bload then Some (sub.member-id, load) else Some (bmid, bload)) in
+      pick-least-loaded topic rest acc next-best
+    else
+      pick-least-loaded topic rest acc best
+
+sticky-fill-remaining: List TopicPartition -> List MemberSubscription -> List MemberAssignment -> List MemberAssignment
+sticky-fill-remaining tps subs acc = case tps of
+  Nil -> acc
+  Cons tp rest ->
+    case pick-least-loaded tp.topic subs acc None of
+      None -> sticky-fill-remaining rest subs acc
+      Some mid -> sticky-fill-remaining rest subs (add-tp-for-member mid tp acc)
+
+-- Preserving every old assignment without this balancing pass permanently
+-- starves a joining member. Move only when it decreases the load imbalance;
+-- the cooperative filter below still withholds moved partitions until revoke.
+sticky-move-from: Nat -> List TopicPartition -> List MemberSubscription -> List MemberAssignment -> Option (String, TopicPartition)
+sticky-move-from load parts subs assignments = case parts of
+  Nil -> None
+  Cons tp rest ->
+    case pick-least-loaded tp.topic subs assignments None of
+      None -> sticky-move-from load rest subs assignments
+      Some recipient ->
+        if member-load recipient assignments + 1 < load then Some (recipient, tp)
+        else sticky-move-from load rest subs assignments
+
+sticky-find-move: List MemberAssignment -> List MemberSubscription -> List MemberAssignment -> Option (String, String, TopicPartition)
+sticky-find-move donors subs assignments = case donors of
+  Nil -> None
+  Cons donor rest ->
+    case sticky-move-from (list-len-nat donor.partitions 0) donor.partitions subs assignments of
+      None -> sticky-find-move rest subs assignments
+      Some (recipient, tp) -> Some (donor.member-id, recipient, tp)
+
+without-partition: TopicPartition -> List TopicPartition -> List TopicPartition
+without-partition tp parts = case parts of
+  Nil -> Nil
+  Cons p rest ->
+    if topic-partition-eq p tp then rest else Cons p (without-partition tp rest)
+
+remove-member-partition: String -> TopicPartition -> List MemberAssignment -> List MemberAssignment
+remove-member-partition mid tp assignments = case assignments of
+  Nil -> Nil
+  Cons assignment rest ->
+    if eq-i64 (string-compare mid assignment.member-id) 0 then
+      Cons (MemberAssignment {
+        member-id = mid, partitions = without-partition tp assignment.partitions
+      }) rest
+    else Cons assignment (remove-member-partition mid tp rest)
+
+sticky-rebalance: List MemberSubscription -> List MemberAssignment -> List MemberAssignment
+sticky-rebalance subs assignments =
+  case sticky-find-move assignments subs assignments of
+    None -> assignments
+    Some (donor, recipient, tp) ->
+      sticky-rebalance subs (add-tp-for-member recipient tp (remove-member-partition donor tp assignments))
+
+-- A target may retain its own partition, but a cooperative reassignment
+-- must wait until every previous owner advertises revocation.
+cooperative-owner: TopicPartition -> String -> List MemberSubscription -> U8 -> U8
+cooperative-owner tp member-target subs owner = case subs of
+  Nil -> owner
+  Cons sub rest ->
+    if tp-in-list tp sub.owned-partitions then
+      let claimed = if eq-i64 (string-compare sub.member-id member-target) 0 then owner-c0 else owner-c1 in
+      let next = if eq-u8 owner owner-none || eq-u8 owner claimed then claimed else owner-both in
+      cooperative-owner tp member-target rest next
+    else cooperative-owner tp member-target rest owner
+
+cooperative-parts: String -> List TopicPartition -> List MemberSubscription -> List TopicPartition
+cooperative-parts member-target parts subs = case parts of
+  Nil -> Nil
+  Cons tp rest ->
+    let owner = cooperative-owner tp member-target subs owner-none in
+    let allowed = eq-u8 owner owner-c0 || eq-u8 (kernel-ok (rebal-kernel-transfer owner owner-c0)) 1 in
+    if allowed then Cons tp (cooperative-parts member-target rest subs)
+    else cooperative-parts member-target rest subs
+
+cooperative-assignments: List MemberAssignment -> List MemberSubscription -> List MemberAssignment
+cooperative-assignments assignments subs = case assignments of
+  Nil -> Nil
+  Cons assignment rest ->
+    Cons (MemberAssignment {
+      member-id = assignment.member-id,
+      partitions = cooperative-parts assignment.member-id assignment.partitions subs
+    }) (cooperative-assignments rest subs)
+
+-- | Run the requested partition assignment strategy.
+assign-partitions: AssignorStrategy -> List (String, I32) -> List MemberSubscription -> List MemberAssignment
+assign-partitions strat topic-counts subs =
+  let base = init-assignments subs in
+  case strat of
+    RangeAssignor -> assign-range-topics topic-counts subs base
+    RoundRobinAssignor -> rr-assign-loop (expand-all-tps topic-counts) subs 0 base
+    StickyAssignor ->
+      case sticky-preserve subs (expand-all-tps topic-counts) base of
+        (acc1, rem) -> sticky-rebalance subs (sticky-fill-remaining rem subs acc1)
+    CooperativeStickyAssignor ->
+      case sticky-preserve subs (expand-all-tps topic-counts) base of
+        (acc1, rem) -> cooperative-assignments (sticky-rebalance subs (sticky-fill-remaining rem subs acc1)) subs
+
+-- ---------------------------------------------------------------------------
+-- ConsumerProtocolSubscription & ConsumerProtocolAssignment wire encoding
+-- ---------------------------------------------------------------------------
+
+group-tps-by-topic: List TopicPartition -> List (String, List I32) -> List (String, List I32)
+group-tps-by-topic tps acc = case tps of
+  Nil -> acc
+  Cons tp rest -> group-tps-by-topic rest (insert-tp-group tp.topic tp.partition acc)
+
+insert-tp-group: String -> I32 -> List (String, List I32) -> List (String, List I32)
+insert-tp-group t p acc = case acc of
+  Nil -> [(t, [p])]
+  Cons (t0, ps) rest ->
+    if eq-i64 (string-compare t t0) 0 then Cons (t0, list-append ps [p]) rest
+    else Cons (t0, ps) (insert-tp-group t p rest)
+
+to-sub-owned: List (String, List I32) -> List SubProto/ConsumerProtocolSubscriptionTopicPartition
+to-sub-owned gs = case gs of
+  Nil -> Nil
+  Cons (t, ps) rest ->
+    Cons (SubProto/ConsumerProtocolSubscriptionTopicPartition { topic = mk-kafka-string t, partitions = mk-kafka-array ps }) (to-sub-owned rest)
+
+to-asgn-tps: List (String, List I32) -> List AsgnProto/ConsumerProtocolAssignmentTopicPartition
+to-asgn-tps gs = case gs of
+  Nil -> Nil
+  Cons (t, ps) rest ->
+    Cons (AsgnProto/ConsumerProtocolAssignmentTopicPartition { topic = mk-kafka-string t, partitions = mk-kafka-array ps }) (to-asgn-tps rest)
+
+strs-to-kstrs: List String -> List KafkaString
+strs-to-kstrs xs = case xs of
+  Nil -> Nil
+  Cons s rest -> Cons (mk-kafka-string s) (strs-to-kstrs rest)
+
+kstrs-to-strs: List KafkaString -> List String
+kstrs-to-strs xs = case xs of
+  Nil -> Nil
+  Cons ks rest -> Cons (kafka-string-or "" ks) (kstrs-to-strs rest)
+
+put-versioned-body: BytesBuilder %1 -> (I16, Bytes) -> BytesBuilder
+put-versioned-body bb0 pair = case pair of
+  (ver, body) -> put-raw-bytes (put-i16-be bb0 ver) body
+
+-- | Encode a consumer subscription as ConsumerProtocolSubscription (v0/v1 with 2-byte version prefix).
+encode-subscription: List String -> List TopicPartition -> Result WireError Bytes
+encode-subscription topics owned =
+  let sub = SubProto/ConsumerProtocolSubscription {
+    topics = mk-kafka-array (strs-to-kstrs topics),
+    user-data = null-kafka-bytes,
+    owned-partitions = mk-kafka-array (to-sub-owned (group-tps-by-topic owned Nil)),
+    generation-id = -1,
+    rack-id = null-kafka-string
+  } in
+  case SubProto/encode-consumer-protocol-subscription 1 sub of
+    Err e -> Err e
+    Ok body -> Ok (run-wire-put-with put-versioned-body (1, body))
+
+flatten-sub-tps: List SubProto/ConsumerProtocolSubscriptionTopicPartition -> List TopicPartition
+flatten-sub-tps xs = case xs of
+  Nil -> Nil
+  Cons tp rest ->
+    let t = kafka-string-or "" tp.topic in
+    list-append (make-tps-from-list t (kafka-array-items tp.partitions)) (flatten-sub-tps rest)
+
+make-tps-from-list: String -> List I32 -> List TopicPartition
+make-tps-from-list t ps = case ps of
+  Nil -> Nil
+  Cons p rest -> Cons (TopicPartition { topic = t, partition = p }) (make-tps-from-list t rest)
+
+decode-subscription: Bytes -> Result WireError (List String, List TopicPartition)
+decode-subscription buf =
+  let n = bytes-len-i64 buf in
+  case get-i16-be buf 0 n of
+    Err e -> Err e
+    Ok (ver, p1) ->
+      case get-raw-bytes buf p1 n (wrapping-sub-i64 n p1) of
+        Err e -> Err e
+        Ok (body, _) ->
+          case SubProto/decode-consumer-protocol-subscription ver body of
+            Err e -> Err e
+            Ok sub ->
+              Ok (kstrs-to-strs (kafka-array-items sub.topics), flatten-sub-tps (kafka-array-items sub.owned-partitions))
+
+encode-assignment: List TopicPartition -> Result WireError Bytes
+encode-assignment tps =
+  let asgn = AsgnProto/ConsumerProtocolAssignment {
+    assigned-partitions = mk-kafka-array (to-asgn-tps (group-tps-by-topic tps Nil)),
+    user-data = null-kafka-bytes
+  } in
+  case AsgnProto/encode-consumer-protocol-assignment 0 asgn of
+    Err e -> Err e
+    Ok body -> Ok (run-wire-put-with put-versioned-body (0, body))
+
+flatten-asgn-tps: List AsgnProto/ConsumerProtocolAssignmentTopicPartition -> List TopicPartition
+flatten-asgn-tps xs = case xs of
+  Nil -> Nil
+  Cons tp rest ->
+    let t = kafka-string-or "" tp.topic in
+    list-append (make-tps-from-list t (kafka-array-items tp.partitions)) (flatten-asgn-tps rest)
+
+decode-assignment: Bytes -> Result WireError (List TopicPartition)
+decode-assignment buf =
+  let n = bytes-len-i64 buf in
+  if eq-i64 n 0 then Ok Nil
+  else
+    case get-i16-be buf 0 n of
+      Err e -> Err e
+      Ok (ver, p1) ->
+        case get-raw-bytes buf p1 n (wrapping-sub-i64 n p1) of
+          Err e -> Err e
+          Ok (body, _) ->
+            case AsgnProto/decode-consumer-protocol-assignment ver body of
+              Err e -> Err e
+              Ok asgn -> Ok (flatten-asgn-tps (kafka-array-items asgn.assigned-partitions))

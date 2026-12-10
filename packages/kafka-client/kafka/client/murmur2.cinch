@@ -1,0 +1,49 @@
+-- | Apache Kafka compatible Murmur2 32-bit partitioner delegating to stdlib `Text.Murmur`.
+--
+-- Mirrors `org.apache.kafka.common.utils.Utils.murmur2(byte[])` byte-for-byte
+-- (seed = 0x9747b28c) so keys partition identically alongside JVM, librdkafka,
+-- and Go Kafka clients.
+
+import data/bytes
+import data/machine
+import text/murmur
+
+export murmur2, to-positive, partition-for-hash, partition-for-key
+
+kafka-murmur2-seed: U32
+kafka-murmur2-seed = 0x9747b28c
+
+-- | Compute the 32-bit Kafka Murmur2 hash (signed I32 to match Java's `int`).
+murmur2: Bytes -> I32
+murmur2 bs = murmur2-signed kafka-murmur2-seed bs
+
+-- | Clear the sign bit (`h & 0x7FFFFFFF`), matching `Utils.toPositive`.
+#[inline(always)]
+to-positive: I32 -> I32
+to-positive h = bit-and-i32 h 0x7FFFFFFF
+
+-- | Pure hash-to-partition mapper (verified by `bv_decide` for non-negativity & idempotence).
+#[inline(always)]
+partition-for-hash: I32 -> I32 -> I32
+partition-for-hash h num-partitions =
+  if le-i32 num-partitions 0 then 0
+  else
+    let pos = to-positive h in
+    let u = wrapping-i32-to-u32 pos in
+    let d = wrapping-i32-to-u32 num-partitions in
+    case decide (d /= 0) of
+      Yes _ -> wrapping-u32-to-i32 (rem-u32 u d)
+      No _ -> 0
+
+-- | Universally proved by `bv_decide` (LRAT KernelCert) across all 2^32 I32 hashes:
+-- `to-positive` is ALWAYS non-negative (`0 <= to-positive h <= 0x7FFFFFFF`) and idempotent.
+proof to-positive-nonneg-and-idempotent:
+  (h: I32) ->
+  Eq (ge-i32 (to-positive h) 0) True
+  && Eq (to-positive (to-positive h)) (to-positive h)
+to-positive-nonneg-and-idempotent h = by bv_decide
+
+-- | Compute Kafka's default partition index `(toPositive(murmur2(key)) % numPartitions)`.
+partition-for-key: Bytes -> I32 -> I32
+partition-for-key key num-partitions =
+  partition-for-hash (murmur2 key) num-partitions

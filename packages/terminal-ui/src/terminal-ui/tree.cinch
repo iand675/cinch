@@ -1,0 +1,263 @@
+-- | TerminalUi.Tree: Charm `lipgloss/list` (styled bulleted, numbered, Roman,
+-- alphabetical, and nested lists) and `lipgloss/tree` (styled hierarchical
+-- trees with box-drawing and rounded branch enumerators).
+
+import algebra/arithmetic
+import data/bool
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/show
+import terminal-ui/ansi
+import terminal-ui/color
+import terminal-ui/style
+
+export ListItem, list-text, list-sub
+export BulletList, list-view-new, list-view-items, list-view-enumerator
+export list-view-enum-style, list-view-item-style, list-view-render
+export enum-bullet, enum-dash, enum-asterisk, enum-arabic, enum-roman, enum-alphabet
+export TreeNode, tree-root, tree-leaf, tree-child, tree-children
+export tree-enum-default, tree-enum-rounded, tree-enum-ascii
+export TreeStyle, tree-style-default, tree-render, tree-render-with
+
+-- ------------------------------------------------------------------
+-- Lipgloss List (lipgloss/list) — strictly positive LCRS representation
+-- ------------------------------------------------------------------
+
+-- | Directly recursive left-child/right-sibling list item tree.
+data ListItem
+  | ListItemEmpty: ListItem
+  | ListItemNode: String -> ListItem -> ListItem -> ListItem
+
+-- | Construct a leaf list item.
+list-text: String -> ListItem
+list-text s = ListItemNode s ListItemEmpty ListItemEmpty
+
+link-items: List ListItem -> ListItem
+link-items xs = case xs of
+  Nil -> ListItemEmpty
+  Cons x rest -> append-item-sibling x (link-items rest)
+
+append-item-sibling: ListItem -> ListItem -> ListItem
+append-item-sibling head-item tail-item = case head-item of
+  ListItemEmpty -> tail-item
+  ListItemNode txt children sib ->
+    ListItemNode txt children (append-item-sibling sib tail-item)
+
+-- | Construct a parent list item with nested child items.
+list-sub: String -> List ListItem -> ListItem
+list-sub title children = ListItemNode title (link-items children) ListItemEmpty
+
+data BulletList = {
+  bl-items: List ListItem,
+  bl-enum: Nat -> String,
+  bl-enum-style: Style,
+  bl-item-style: Style,
+  bl-indent: Nat,
+
+}
+enum-bullet: Nat -> String
+enum-bullet i = "• "
+
+enum-dash: Nat -> String
+enum-dash i = "- "
+
+enum-asterisk: Nat -> String
+enum-asterisk i = "* "
+
+enum-arabic: Nat -> String
+enum-arabic i = string-concat (nat-to-string (i + 1)) ". "
+
+roman-numeral: Nat -> String
+roman-numeral n =
+  if n >= 1000 then string-concat "M" (roman-numeral (n - 1000))
+  else if n >= 900 then string-concat "CM" (roman-numeral (n - 900))
+  else if n >= 500 then string-concat "D" (roman-numeral (n - 500))
+  else if n >= 400 then string-concat "CD" (roman-numeral (n - 400))
+  else if n >= 100 then string-concat "C" (roman-numeral (n - 100))
+  else if n >= 90 then string-concat "XC" (roman-numeral (n - 90))
+  else if n >= 50 then string-concat "L" (roman-numeral (n - 50))
+  else if n >= 40 then string-concat "XL" (roman-numeral (n - 40))
+  else if n >= 10 then string-concat "X" (roman-numeral (n - 10))
+  else if n >= 9 then string-concat "IX" (roman-numeral (n - 9))
+  else if n >= 5 then string-concat "V" (roman-numeral (n - 5))
+  else if n >= 4 then string-concat "IV" (roman-numeral (n - 4))
+  else if n >= 1 then string-concat "I" (roman-numeral (n - 1))
+  else ""
+
+enum-roman: Nat -> String
+enum-roman i = string-concat (roman-numeral (i + 1)) ". "
+
+enum-alphabet: Nat -> String
+enum-alphabet i =
+  let idx = i % 26 in
+  let ch = case char-from-code (65 + idx) of Some c -> char-string c; None -> "A" in
+  string-concat ch ". "
+
+list-view-new: List ListItem -> BulletList
+list-view-new items = BulletList
+  { bl-items = items
+  , bl-enum = enum-bullet
+  , bl-enum-style = style-new |> style-fg (color-ansi256 99)
+  , bl-item-style = style-new
+  , bl-indent = 2
+  }
+
+list-view-items: List ListItem -> BulletList -> BulletList
+list-view-items items bl = BulletList
+  { bl-items = items, bl-enum = bl.bl-enum, bl-enum-style = bl.bl-enum-style
+  , bl-item-style = bl.bl-item-style, bl-indent = bl.bl-indent
+  }
+
+list-view-enumerator: (Nat -> String) -> BulletList -> BulletList
+list-view-enumerator e bl = BulletList
+  { bl-items = bl.bl-items, bl-enum = e, bl-enum-style = bl.bl-enum-style
+  , bl-item-style = bl.bl-item-style, bl-indent = bl.bl-indent
+  }
+
+list-view-enum-style: Style -> BulletList -> BulletList
+list-view-enum-style st bl = BulletList
+  { bl-items = bl.bl-items, bl-enum = bl.bl-enum, bl-enum-style = st
+  , bl-item-style = bl.bl-item-style, bl-indent = bl.bl-indent
+  }
+
+list-view-item-style: Style -> BulletList -> BulletList
+list-view-item-style st bl = BulletList
+  { bl-items = bl.bl-items, bl-enum = bl.bl-enum, bl-enum-style = bl.bl-enum-style
+  , bl-item-style = st, bl-indent = bl.bl-indent
+  }
+
+append-strs: List String -> List String -> List String
+append-strs a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append-strs xs b)
+
+render-item-chain: BulletList -> Nat -> Nat -> ListItem -> List String
+render-item-chain bl depth idx node = case node of
+  ListItemEmpty -> Nil
+  ListItemNode txt children sib ->
+    let pad = string-repeat (depth * bl.bl-indent) " " in
+    let prefix = style-apply-inline bl.bl-enum-style (bl.bl-enum idx) in
+    let head-line = string-concat-all [pad, prefix, style-apply-inline bl.bl-item-style txt] in
+    let sub-lines = render-item-chain bl (depth + 1) 0 children in
+    let rest-lines = render-item-chain bl depth (idx + 1) sib in
+    Cons head-line (append-strs sub-lines rest-lines)
+
+list-view-render: BulletList -> String
+list-view-render bl = join-lines (render-item-chain bl 0 0 (link-items bl.bl-items))
+
+-- ------------------------------------------------------------------
+-- Lipgloss Tree (lipgloss/tree) — strictly positive LCRS tree
+-- ------------------------------------------------------------------
+
+data TreeNode
+  | TreeEmpty: TreeNode
+  | TreeBranch: String -> TreeNode -> TreeNode -> TreeNode
+
+append-tree-sibling: TreeNode -> TreeNode -> TreeNode
+append-tree-sibling head-node tail-node = case head-node of
+  TreeEmpty -> tail-node
+  TreeBranch lbl children sib ->
+    TreeBranch lbl children (append-tree-sibling sib tail-node)
+
+link-trees: List TreeNode -> TreeNode
+link-trees xs = case xs of
+  Nil -> TreeEmpty
+  Cons t rest -> append-tree-sibling t (link-trees rest)
+
+tree-root: String -> List TreeNode -> TreeNode
+tree-root label children = TreeBranch label (link-trees children) TreeEmpty
+
+tree-leaf: String -> TreeNode
+tree-leaf label = TreeBranch label TreeEmpty TreeEmpty
+
+tree-child: TreeNode -> TreeNode -> TreeNode
+tree-child child parent = case parent of
+  TreeEmpty -> child
+  TreeBranch lbl cs sib -> TreeBranch lbl (append-tree-sibling cs child) sib
+
+tree-children: List TreeNode -> TreeNode -> TreeNode
+tree-children extra parent = case parent of
+  TreeEmpty -> link-trees extra
+  TreeBranch lbl cs sib -> TreeBranch lbl (append-tree-sibling cs (link-trees extra)) sib
+
+data TreeStyle = {
+  ts-branch: String,
+  ts-last-branch: String,
+  ts-trunk: String,
+  ts-space: String,
+  ts-root-style: Style,
+  ts-item-style: Style,
+  ts-enum-style: Style,
+
+}
+tree-enum-default: TreeStyle
+tree-enum-default = TreeStyle
+  { ts-branch = "├── "
+  , ts-last-branch = "└── "
+  , ts-trunk = "│   "
+  , ts-space = "    "
+  , ts-root-style = style-new |> style-bold True |> style-fg (color-ansi256 99)
+  , ts-item-style = style-new
+  , ts-enum-style = style-new |> style-fg (color-ansi256 240)
+  }
+
+tree-enum-rounded: TreeStyle
+tree-enum-rounded = TreeStyle
+  { ts-branch = "├── "
+  , ts-last-branch = "╰── "
+  , ts-trunk = "│   "
+  , ts-space = "    "
+  , ts-root-style = style-new |> style-bold True |> style-fg (color-ansi256 99)
+  , ts-item-style = style-new
+  , ts-enum-style = style-new |> style-fg (color-ansi256 240)
+  }
+
+tree-enum-ascii: TreeStyle
+tree-enum-ascii = TreeStyle
+  { ts-branch = "|-- "
+  , ts-last-branch = "`-- "
+  , ts-trunk = "|   "
+  , ts-space = "    "
+  , ts-root-style = style-new |> style-bold True
+  , ts-item-style = style-new
+  , ts-enum-style = style-new
+  }
+
+tree-style-default: TreeStyle
+tree-style-default = tree-enum-default
+
+tree-is-empty: TreeNode -> Bool
+tree-is-empty n = case n of
+  TreeEmpty -> True
+  TreeBranch _ _ _ -> False
+
+render-tree-chain: TreeStyle -> String -> TreeNode -> List String
+render-tree-chain st prefix node = case node of
+  TreeEmpty -> Nil
+  TreeBranch lbl subs sib ->
+    let is-last = tree-is-empty sib in
+    let conn = if is-last then st.ts-last-branch else st.ts-branch in
+    let next-pref = string-concat prefix (if is-last then st.ts-space else st.ts-trunk) in
+    let line = string-concat-all
+          [ style-apply-inline st.ts-enum-style (string-concat prefix conn)
+          , style-apply-inline st.ts-item-style lbl
+          ]
+    in
+    let sub-lines = render-tree-chain st next-pref subs in
+    let sib-lines = render-tree-chain st prefix sib in
+    Cons line (append-strs sub-lines sib-lines)
+
+tree-render-with: TreeStyle -> TreeNode -> String
+tree-render-with st root = case root of
+  TreeEmpty -> ""
+  TreeBranch lbl children _ ->
+    let head-line = style-apply-inline st.ts-root-style lbl in
+    join-lines (Cons head-line (render-tree-chain st "" children))
+
+tree-render: TreeNode -> String
+tree-render root = tree-render-with tree-style-default root

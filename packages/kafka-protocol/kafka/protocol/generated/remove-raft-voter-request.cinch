@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: RemoveRaftVoterRequest.
+-- API key: 81 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export RemoveRaftVoterRequest, default-remove-raft-voter-request, put-remove-raft-voter-request, get-remove-raft-voter-request, encode-remove-raft-voter-request, decode-remove-raft-voter-request
+export remove-raft-voter-request-meta, remove-raft-voter-request-min-version, remove-raft-voter-request-max-version
+
+data RemoveRaftVoterRequest = {
+  cluster-id: KafkaString,
+  voter-id: I32,
+  voter-directory-id: KafkaUuid,
+
+}
+default-remove-raft-voter-request: RemoveRaftVoterRequest
+default-remove-raft-voter-request = RemoveRaftVoterRequest { cluster-id = null-kafka-string, voter-id = 0, voter-directory-id = null-uuid }
+
+put-remove-raft-voter-request: I16 -> BytesBuilder %1 -> RemoveRaftVoterRequest -> BytesBuilder
+put-remove-raft-voter-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.cluster-id in
+  let bb2 = put-i32-be bb1 msg.voter-id in
+  let bb3 = put-kafka-uuid bb2 msg.voter-directory-id in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-remove-raft-voter-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (RemoveRaftVoterRequest, I64)
+get-remove-raft-voter-request ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-kafka-uuid buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (RemoveRaftVoterRequest { cluster-id = v0, voter-id = v1, voter-directory-id = v2 }, p-tags)
+
+remove-raft-voter-request-min-version: I16
+remove-raft-voter-request-min-version = 0
+
+remove-raft-voter-request-max-version: I16
+remove-raft-voter-request-max-version = 0
+
+remove-raft-voter-request-meta: MessageMeta
+remove-raft-voter-request-meta = MessageMeta { api-key = 81, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-remove-raft-voter-request: I16 -> RemoveRaftVoterRequest -> Result WireError Bytes
+encode-remove-raft-voter-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-remove-raft-voter-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "RemoveRaftVoterRequest" ver)
+
+decode-remove-raft-voter-request: I16 -> Bytes -> Result WireError RemoveRaftVoterRequest
+decode-remove-raft-voter-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-remove-raft-voter-request ver) buf
+  else
+    Err (WireUnsupportedVersion "RemoveRaftVoterRequest" ver)
+
+instance KafkaMessage_RemoveRaftVoterRequest: KafkaMessage RemoveRaftVoterRequest
+  message-meta _ = remove-raft-voter-request-meta
+
+instance WireCodec_RemoveRaftVoterRequest: WireCodec RemoveRaftVoterRequest
+  wire-encode ver msg = encode-remove-raft-voter-request ver msg
+  wire-decode ver buf = decode-remove-raft-voter-request ver buf

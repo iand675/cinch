@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: ListTransactionsRequest.
+-- API key: 66 | Valid versions: 0-1 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ListTransactionsRequest, default-list-transactions-request, put-list-transactions-request, get-list-transactions-request, encode-list-transactions-request, decode-list-transactions-request
+export list-transactions-request-meta, list-transactions-request-min-version, list-transactions-request-max-version
+
+data ListTransactionsRequest = {
+  state-filters: KafkaArray KafkaString,
+  producer-id-filters: KafkaArray I64,
+  duration-filter: I64,
+
+}
+default-list-transactions-request: ListTransactionsRequest
+default-list-transactions-request = ListTransactionsRequest { state-filters = empty-kafka-array, producer-id-filters = empty-kafka-array, duration-filter = -1 }
+
+put-list-transactions-request: I16 -> BytesBuilder %1 -> ListTransactionsRequest -> BytesBuilder
+put-list-transactions-request ver bb0 msg =
+  let bb1 = (put-versioned-array ver 0 (put-versioned-string ver 0)) bb0 msg.state-filters in
+  let bb2 = (put-versioned-array ver 0 put-i64-be) bb1 msg.producer-id-filters in
+  let bb3 = if ge-i16 ver 1 then put-i64-be bb2 msg.duration-filter else bb2 in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-list-transactions-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListTransactionsRequest, I64)
+get-list-transactions-request ver buf p0 end =
+  case get-versioned-array ver 0 (get-versioned-string ver 0) buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 get-i64-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-i64-be buf p2 end else Ok (-1, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (ListTransactionsRequest { state-filters = v0, producer-id-filters = v1, duration-filter = v2 }, p-tags)
+
+list-transactions-request-min-version: I16
+list-transactions-request-min-version = 0
+
+list-transactions-request-max-version: I16
+list-transactions-request-max-version = 1
+
+list-transactions-request-meta: MessageMeta
+list-transactions-request-meta = MessageMeta { api-key = 66, min-version = 0, max-version = 1, flexible-version = Some 0 }
+
+encode-list-transactions-request: I16 -> ListTransactionsRequest -> Result WireError Bytes
+encode-list-transactions-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-list-transactions-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "ListTransactionsRequest" ver)
+
+decode-list-transactions-request: I16 -> Bytes -> Result WireError ListTransactionsRequest
+decode-list-transactions-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-list-transactions-request ver) buf
+  else
+    Err (WireUnsupportedVersion "ListTransactionsRequest" ver)
+
+instance KafkaMessage_ListTransactionsRequest: KafkaMessage ListTransactionsRequest
+  message-meta _ = list-transactions-request-meta
+
+instance WireCodec_ListTransactionsRequest: WireCodec ListTransactionsRequest
+  wire-encode ver msg = encode-list-transactions-request ver msg
+  wire-decode ver buf = decode-list-transactions-request ver buf

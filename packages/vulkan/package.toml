@@ -3,26 +3,26 @@ name = "cinch/vulkan"
 version = "1.3.0"
 
 modules = [
-  { name = "Vulkan.Types", path = "src/Vulkan/Types.cinch" },
-  { name = "Vulkan.Result", path = "src/Vulkan/Result.cinch" },
-  { name = "Vulkan.StructureType", path = "src/Vulkan/StructureType.cinch" },
-  { name = "Vulkan.Flags", path = "src/Vulkan/Flags.cinch" },
-  { name = "Vulkan.Handles", path = "src/Vulkan/Handles.cinch" },
-  { name = "Vulkan.Structs", path = "src/Vulkan/Structs.cinch" },
-  { name = "Vulkan.Extends", path = "src/Vulkan/Extends.cinch" },
-  { name = "Vulkan.Raw", path = "src/Vulkan/Raw.cinch" },
-  { name = "Vulkan.Scoped", path = "src/Vulkan/Scoped.cinch" },
-  { name = "Vulkan", path = "src/Vulkan.cinch", facade = true },
+  { name = "vulkan/types", path = "src/vulkan/types.cinch" },
+  { name = "vulkan/result", path = "src/vulkan/result.cinch" },
+  { name = "vulkan/structure-type", path = "src/vulkan/structure-type.cinch" },
+  { name = "vulkan/flags", path = "src/vulkan/flags.cinch" },
+  { name = "vulkan/handles", path = "src/vulkan/handles.cinch" },
+  { name = "vulkan/structs", path = "src/vulkan/structs.cinch" },
+  { name = "vulkan/extends", path = "src/vulkan/extends.cinch" },
+  { name = "vulkan/raw", path = "src/vulkan/raw.cinch" },
+  { name = "vulkan/scoped", path = "src/vulkan/scoped.cinch" },
+  { name = "vulkan", path = "src/vulkan.cinch", facade = true },
 ]
 
 [[select]]
 when = { os = "linux" }
-link = { libs = ["vulkan"] }
+link = { libs = [ "vulkan" ] }
 
 [[select]]
 when = { os = "darwin" }
-link = { libs = ["vulkan"] }
+link = { libs = [ "vulkan" ] }
 
 [[select]]
 when = { os = "windows" }
-link = { libs = ["vulkan-1"] }
+link = { libs = [ "vulkan-1" ] }

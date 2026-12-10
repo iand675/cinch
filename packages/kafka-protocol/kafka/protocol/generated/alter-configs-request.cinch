@@ -1,0 +1,137 @@
+-- | Auto-generated Kafka wire protocol module: AlterConfigsRequest.
+-- API key: 33 | Valid versions: 0-2 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export AlterConfigsRequestAlterableConfig, default-alter-configs-request-alterable-config, put-alter-configs-request-alterable-config, get-alter-configs-request-alterable-config, AlterConfigsRequestAlterConfigsResource, default-alter-configs-request-alter-configs-resource
+export put-alter-configs-request-alter-configs-resource, get-alter-configs-request-alter-configs-resource, AlterConfigsRequest, default-alter-configs-request, put-alter-configs-request, get-alter-configs-request
+export encode-alter-configs-request, decode-alter-configs-request, alter-configs-request-meta, alter-configs-request-min-version, alter-configs-request-max-version
+
+data AlterConfigsRequestAlterableConfig = {
+  name: KafkaString,
+  value: KafkaString,
+
+}
+default-alter-configs-request-alterable-config: AlterConfigsRequestAlterableConfig
+default-alter-configs-request-alterable-config = AlterConfigsRequestAlterableConfig { name = mk-kafka-string "", value = null-kafka-string }
+
+put-alter-configs-request-alterable-config: I16 -> BytesBuilder %1 -> AlterConfigsRequestAlterableConfig -> BytesBuilder
+put-alter-configs-request-alterable-config ver bb0 msg =
+  let bb1 = (put-versioned-string ver 2) bb0 msg.name in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.value in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-alter-configs-request-alterable-config: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterConfigsRequestAlterableConfig, I64)
+get-alter-configs-request-alterable-config ver buf p0 end =
+  case get-versioned-string ver 2 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AlterConfigsRequestAlterableConfig { name = v0, value = v1 }, p-tags)
+
+data AlterConfigsRequestAlterConfigsResource = {
+  resource-type: I8,
+  resource-name: KafkaString,
+  configs: KafkaArray AlterConfigsRequestAlterableConfig,
+
+}
+default-alter-configs-request-alter-configs-resource: AlterConfigsRequestAlterConfigsResource
+default-alter-configs-request-alter-configs-resource = AlterConfigsRequestAlterConfigsResource { resource-type = 0, resource-name = mk-kafka-string "", configs = empty-kafka-array }
+
+put-alter-configs-request-alter-configs-resource: I16 -> BytesBuilder %1 -> AlterConfigsRequestAlterConfigsResource -> BytesBuilder
+put-alter-configs-request-alter-configs-resource ver bb0 msg =
+  let bb1 = put-i8 bb0 msg.resource-type in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.resource-name in
+  let bb3 = (put-versioned-array ver 2 (put-alter-configs-request-alterable-config ver)) bb2 msg.configs in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+get-alter-configs-request-alter-configs-resource: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterConfigsRequestAlterConfigsResource, I64)
+get-alter-configs-request-alter-configs-resource ver buf p0 end =
+  case get-i8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 2 (get-alter-configs-request-alterable-config ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (AlterConfigsRequestAlterConfigsResource { resource-type = v0, resource-name = v1, configs = v2 }, p-tags)
+
+data AlterConfigsRequest = {
+  resources: KafkaArray AlterConfigsRequestAlterConfigsResource,
+  validate-only: Bool,
+
+}
+default-alter-configs-request: AlterConfigsRequest
+default-alter-configs-request = AlterConfigsRequest { resources = empty-kafka-array, validate-only = False }
+
+put-alter-configs-request: I16 -> BytesBuilder %1 -> AlterConfigsRequest -> BytesBuilder
+put-alter-configs-request ver bb0 msg =
+  let bb1 = (put-versioned-array ver 2 (put-alter-configs-request-alter-configs-resource ver)) bb0 msg.resources in
+  let bb2 = put-bool bb1 msg.validate-only in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-alter-configs-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (AlterConfigsRequest, I64)
+get-alter-configs-request ver buf p0 end =
+  case get-versioned-array ver 2 (get-alter-configs-request-alter-configs-resource ver) buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-bool buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AlterConfigsRequest { resources = v0, validate-only = v1 }, p-tags)
+
+alter-configs-request-min-version: I16
+alter-configs-request-min-version = 0
+
+alter-configs-request-max-version: I16
+alter-configs-request-max-version = 2
+
+alter-configs-request-meta: MessageMeta
+alter-configs-request-meta = MessageMeta { api-key = 33, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+encode-alter-configs-request: I16 -> AlterConfigsRequest -> Result WireError Bytes
+encode-alter-configs-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-alter-configs-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "AlterConfigsRequest" ver)
+
+decode-alter-configs-request: I16 -> Bytes -> Result WireError AlterConfigsRequest
+decode-alter-configs-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-alter-configs-request ver) buf
+  else
+    Err (WireUnsupportedVersion "AlterConfigsRequest" ver)
+
+instance KafkaMessage_AlterConfigsRequest: KafkaMessage AlterConfigsRequest
+  message-meta _ = alter-configs-request-meta
+
+instance WireCodec_AlterConfigsRequest: WireCodec AlterConfigsRequest
+  wire-encode ver msg = encode-alter-configs-request ver msg
+  wire-decode ver buf = decode-alter-configs-request ver buf

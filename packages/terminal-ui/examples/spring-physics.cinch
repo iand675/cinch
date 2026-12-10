@@ -1,0 +1,166 @@
+-- | SpringPhysics: interactive Charm Harmonica (`TerminalUi.Spring`) playground
+-- comparing all three analytical regimes of a damped harmonic oscillator live:
+--   1. Underdamped  (zeta = 0.25) — bouncy overshoot
+--   2. Critically   (zeta = 1.00) — fastest settle with zero overshoot
+--   3. Overdamped   (zeta = 1.80) — smooth, heavily damped glide
+--
+-- Controls:
+--   Space     : flip target between 0% and 100%
+--   1 / 2 / 3 : jump target to 20% / 50% / 90%
+--   + / -     : adjust angular frequency (Hz)
+--   q         : quit
+
+import algebra/arithmetic
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import text/show
+import terminal-ui
+
+data Msg
+  | OnEvent: Event -> Msg
+  | OnTick: Nat -> Msg
+  | Quit: Msg
+
+data SpringTrack = {
+  tr-pos: F64,
+  tr-vel: F64,
+
+}
+data Model = {
+  sp-freq-tenths: Nat,
+  sp-target: F64,
+  sp-target-pct: Nat,
+  sp-under: SpringTrack,
+  sp-crit: SpringTrack,
+  sp-over: SpringTrack,
+
+}
+nat-to-f64: Nat -> F64
+nat-to-f64 n = case checked-nat-to-i64 n of
+  None -> i64-to-f64 0
+  Some i -> i64-to-f64 i
+
+f-from-tenths: Nat -> F64
+f-from-tenths n = div-f64 (nat-to-f64 n) (i64-to-f64 10)
+
+f-from-hundredths: Nat -> F64
+f-from-hundredths n = div-f64 (nat-to-f64 n) (i64-to-f64 100)
+
+init-model: Model
+init-model =
+  let z = i64-to-f64 0 in
+  let one = i64-to-f64 1 in
+  Model 60 one 100 (SpringTrack z z) (SpringTrack z z) (SpringTrack z z)
+
+step-track: F64 -> F64 -> F64 -> SpringTrack -> SpringTrack
+step-track freq zeta goal tr =
+  let sp = spring-new (fps-delta 60) freq zeta in
+  case spring-update sp tr.tr-pos tr.tr-vel goal of
+    (p, v) -> SpringTrack p v
+
+clamp-nat: Nat -> Nat -> Nat -> Nat
+clamp-nat lo hi x =
+  if x < lo then lo else if x > hi then hi else x
+
+i64-to-nat-clamped: I64 -> Nat
+i64-to-nat-clamped x = case checked-nat-from-i64 x of
+  None -> 0
+  Some n -> n
+
+pos-to-col: Nat -> F64 -> Nat
+pos-to-col track-width pos =
+  let scaled = saturating-f64-to-i64 (mul-f64 pos (nat-to-f64 track-width)) in
+  let n = i64-to-nat-clamped scaled in
+  if n > track-width then track-width else n
+
+repeat-str: Nat -> String -> String
+repeat-str n s =
+  if n == 0 then ""
+  else string-concat s (repeat-str (saturating-sub n 1) s)
+
+render-track: String -> String -> String -> Nat -> F64 -> SpringTrack -> String
+render-track label desc hex track-w goal tr =
+  let col = pos-to-col track-w tr.tr-pos in
+  let tcol = pos-to-col track-w goal in
+  let left-fill = style-new |> style-fg (color-hex-or hex) |> (\s -> style-apply-inline s (repeat-str col "━")) in
+  let knob = style-new |> style-bold True |> style-fg (color-hex-or "#FAFAFA") |> style-bg (color-hex-or hex) |> (\s -> style-apply-inline s "●") in
+  let rem = saturating-sub track-w col in
+  let right-rail = style-new |> style-fg (color-hex-or "#45475A") |> (\s -> style-apply-inline s (repeat-str rem "─")) in
+  let pct-i = saturating-f64-to-i64 (mul-f64 tr.tr-pos (i64-to-f64 100)) in
+  let pct-str = string-concat (nat-to-string (i64-to-nat-clamped pct-i)) "%" in
+  let settled = spring-is-settled tr.tr-pos tr.tr-vel goal (f-from-hundredths 1) in
+  let state-lbl = if settled then "settled" else "moving " in
+  let target-row = string-concat (repeat-str tcol " ") (style-new |> style-fg (color-hex-or "#F9E2AF") |> (\s -> style-apply-inline s "▼ target")) in
+  style-new
+    |> style-border border-rounded
+    |> style-border-fg (color-hex-or hex)
+    |> style-border-title (string-concat label (string-concat " — " desc))
+    |> style-padding-xy 2 0
+    |> style-width 74
+    |> (\s -> style-render s (join-lines
+      [ target-row
+      , string-concat left-fill (string-concat knob (string-concat right-rail (string-concat "  " (string-concat pct-str (string-concat " (" (string-concat state-lbl ")"))))))
+      ]))
+
+update-model: Msg -> Model -> (Model, Cmd Msg)
+update-model msg m = case msg of
+  Quit -> (m, cmd-quit)
+  OnTick _ms ->
+    let freq = f-from-tenths m.sp-freq-tenths in
+    let u2 = step-track freq (f-from-hundredths 25) m.sp-target m.sp-under in
+    let c2 = step-track freq (i64-to-f64 1) m.sp-target m.sp-crit in
+    let o2 = step-track freq (f-from-hundredths 180) m.sp-target m.sp-over in
+    (Model m.sp-freq-tenths m.sp-target m.sp-target-pct u2 c2 o2, cmd-tick 16 (\t -> OnTick t))
+  OnEvent ev -> case ev of
+    EventKey ke ->
+      let k = key-event-to-string ke in
+      if k == "q" || k == "ctrl+c" || k == "esc" then (m, cmd-quit)
+      else if k == " " then
+        let next-pct = if m.sp-target-pct >= 50 then 0 else 100 in
+        (Model m.sp-freq-tenths (f-from-hundredths next-pct) next-pct m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else if k == "1" then
+        (Model m.sp-freq-tenths (f-from-hundredths 20) 20 m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else if k == "2" then
+        (Model m.sp-freq-tenths (f-from-hundredths 50) 50 m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else if k == "3" then
+        (Model m.sp-freq-tenths (f-from-hundredths 90) 90 m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else if k == "+" || k == "up" then
+        (Model (clamp-nat 10 150 (m.sp-freq-tenths + 10)) m.sp-target m.sp-target-pct m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else if k == "-" || k == "down" then
+        (Model (clamp-nat 10 150 (saturating-sub m.sp-freq-tenths 10)) m.sp-target m.sp-target-pct m.sp-under m.sp-crit m.sp-over, cmd-none)
+      else (m, cmd-none)
+    _ -> (m, cmd-none)
+
+view-model: Model -> View
+view-model m =
+  let freq-whole = m.sp-freq-tenths / 10 in
+  let freq-frac = m.sp-freq-tenths % 10 in
+  let header = style-new
+        |> style-bold True
+        |> style-fg (color-hex-or "#CBA6F7")
+        |> (\s -> style-apply-inline s (string-concat "Harmonica Spring Physics  •  ω = " (string-concat (nat-to-string freq-whole) (string-concat "." (string-concat (nat-to-string freq-frac) (string-concat " rad/s  •  target = " (string-concat (nat-to-string m.sp-target-pct) "%")))))))
+  in
+  let t1 = render-track "Underdamped" "zeta = 0.25 (bouncy overshoot)" "#F38BA8" 48 m.sp-target m.sp-under in
+  let t2 = render-track "Critically Damped" "zeta = 1.00 (fastest, no overshoot)" "#A6E3A1" 48 m.sp-target m.sp-crit in
+  let t3 = render-track "Overdamped" "zeta = 1.80 (smooth heavy glide)" "#89B4FA" 48 m.sp-target m.sp-over in
+  let help = style-new
+        |> style-faint True
+        |> (\s -> style-apply-inline s "Space: flip 0% ↔ 100%  •  1/2/3: jump to 20%/50%/90%  •  +/-: adjust frequency  •  q: quit")
+  in
+  view-text (join-lines [header, "", t1, "", t2, "", t3, "", help])
+
+main: [IO r, Diverge] Int
+main u = with (io = newIO ()) in
+  let app = app-new
+        (init-model, cmd-batch [cmd-set-title "Harmonica Spring Physics", cmd-tick 16 (\t -> OnTick t)])
+        update-model
+        (\ev -> Some (OnEvent ev))
+        view-model
+  in
+  let _final = run-program-with config-fullscreen app in
+  0

@@ -1,0 +1,69 @@
+-- | Auto-generated Kafka wire protocol module: SaslHandshakeRequest.
+-- API key: 17 | Valid versions: 0-1 | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export SaslHandshakeRequest, default-sasl-handshake-request, put-sasl-handshake-request, get-sasl-handshake-request, encode-sasl-handshake-request, decode-sasl-handshake-request
+export sasl-handshake-request-meta, sasl-handshake-request-min-version, sasl-handshake-request-max-version
+
+data SaslHandshakeRequest = {
+  mechanism: KafkaString,
+
+}
+default-sasl-handshake-request: SaslHandshakeRequest
+default-sasl-handshake-request = SaslHandshakeRequest { mechanism = mk-kafka-string "" }
+
+put-sasl-handshake-request: I16 -> BytesBuilder %1 -> SaslHandshakeRequest -> BytesBuilder
+put-sasl-handshake-request ver bb0 msg =
+  let bb1 = put-kafka-string bb0 msg.mechanism in
+  bb1
+
+get-sasl-handshake-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (SaslHandshakeRequest, I64)
+get-sasl-handshake-request ver buf p0 end =
+  case get-kafka-string buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      Ok (SaslHandshakeRequest { mechanism = v0 }, p1)
+
+sasl-handshake-request-min-version: I16
+sasl-handshake-request-min-version = 0
+
+sasl-handshake-request-max-version: I16
+sasl-handshake-request-max-version = 1
+
+sasl-handshake-request-meta: MessageMeta
+sasl-handshake-request-meta = MessageMeta { api-key = 17, min-version = 0, max-version = 1, flexible-version = None }
+
+encode-sasl-handshake-request: I16 -> SaslHandshakeRequest -> Result WireError Bytes
+encode-sasl-handshake-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-sasl-handshake-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "SaslHandshakeRequest" ver)
+
+decode-sasl-handshake-request: I16 -> Bytes -> Result WireError SaslHandshakeRequest
+decode-sasl-handshake-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-sasl-handshake-request ver) buf
+  else
+    Err (WireUnsupportedVersion "SaslHandshakeRequest" ver)
+
+instance KafkaMessage_SaslHandshakeRequest: KafkaMessage SaslHandshakeRequest
+  message-meta _ = sasl-handshake-request-meta
+
+instance WireCodec_SaslHandshakeRequest: WireCodec SaslHandshakeRequest
+  wire-encode ver msg = encode-sasl-handshake-request ver msg
+  wire-decode ver buf = decode-sasl-handshake-request ver buf

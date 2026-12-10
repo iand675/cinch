@@ -1,0 +1,31 @@
+-- | Unified pure-Cinch compression facade for Kafka RecordBatch v2.
+--
+-- Dispatches across all five Kafka compression codecs (None, Gzip, Snappy,
+-- LZ4 Frame, Zstd) with zero external C library dependencies.
+
+import data/bytes
+import data/result
+import kafka/protocol/compression/types
+import kafka/protocol/compression/gzip
+import kafka/protocol/compression/snappy
+import kafka/protocol/compression/lz4
+import kafka/protocol/compression/zstd
+
+export module kafka/protocol/compression/types
+export compress, decompress
+
+compress: CompressionCodec -> Bytes -> Result CompressionError Bytes
+compress codec payload = case codec of
+  NoCompression -> Ok payload
+  Gzip -> compress-gzip payload
+  Snappy -> compress-snappy payload
+  Lz4 -> compress-lz4 payload
+  Zstd -> compress-zstd payload
+
+decompress: CompressionCodec -> Bytes -> Result CompressionError Bytes
+decompress codec payload = case codec of
+  NoCompression -> Ok payload
+  Gzip -> decompress-gzip payload
+  Snappy -> decompress-snappy payload
+  Lz4 -> decompress-lz4 payload
+  Zstd -> decompress-zstd payload

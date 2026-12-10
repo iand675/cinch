@@ -1,0 +1,169 @@
+-- | Example: AsyncCommander — Non-blocking concurrent `CmdShell`, `CmdReadFile`,
+-- and foreground TTY `CmdExec` powered by `run-program-async` (structured
+-- concurrency + STM `TQueue` worker pool).
+--
+-- The spinner keeps animating smoothly at 60 FPS while background shell
+-- commands and file reads execute on worker threads. Press `e` to suspend the
+-- TUI and run an interactive foreground command via `CmdExec`, then return.
+
+import algebra/arithmetic
+import data/bool
+import data/char
+import data/int
+import data/list
+import data/nat
+import data/option
+import data/result
+import data/string
+import relation/eq
+import relation/ord
+import text/show
+import terminal-ui
+
+data Model = {
+  m-spin: SpinnerModel,
+  m-in-flight: Nat,
+  m-logs: List String,
+  m-last-exec: String,
+
+}
+data Msg
+  | MsgTick: Nat -> Msg
+  | MsgRunUname: Msg
+  | MsgRunSlow: Msg
+  | MsgReadHostname: Msg
+  | MsgRunForeground: Msg
+  | MsgShellDone: String -> Result String (Int, String) -> Msg
+  | MsgReadDone: String -> Result String String -> Msg
+  | MsgExecDone: Int -> Msg
+  | MsgQuit: Msg
+
+init-state: (Model, Cmd Msg)
+init-state =
+  let m0 = Model
+        { m-spin = spinner-new spinner-mini-dot
+        , m-in-flight = 1
+        , m-logs = ["Launched startup background probe: uname -sr"]
+        , m-last-exec = "not run yet"
+        }
+  in
+  let cmds = cmd-batch
+        [ cmd-set-title "Async Commander"
+        , cmd-tick 80 MsgTick
+        , cmd-shell "/usr/bin/uname" ["-sr"] (MsgShellDone "uname -sr")
+        ]
+  in (m0, cmds)
+
+first-line: String -> String
+first-line s = case split-lines s of
+  Nil -> ""
+  Cons l _ -> l
+
+push-log: String -> List String -> List String
+push-log entry xs = take 8 (Cons entry xs)
+
+update: Msg -> Model -> (Model, Cmd Msg)
+update msg m = case msg of
+  MsgQuit -> (m, cmd-quit)
+  MsgTick _now ->
+    (Model
+      { m-spin = spinner-tick m.m-spin
+      , m-in-flight = m.m-in-flight
+      , m-logs = m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-tick 80 MsgTick)
+  MsgRunUname ->
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = m.m-in-flight + 1
+      , m-logs = push-log "Dispatched async shell: uname -a" m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-shell "/usr/bin/uname" ["-a"] (MsgShellDone "uname -a"))
+  MsgRunSlow ->
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = m.m-in-flight + 1
+      , m-logs = push-log "Dispatched async slow job (200ms)..." m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-shell "/bin/sh" ["-c", "sleep 0.2 && echo background-job-complete"] (MsgShellDone "slow-job"))
+  MsgReadHostname ->
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = m.m-in-flight + 1
+      , m-logs = push-log "Dispatched async file read: /etc/hostname" m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-read-file "/etc/hostname" (MsgReadDone "/etc/hostname"))
+  MsgRunForeground ->
+    (m, cmd-exec "/bin/sh" ["-c", "echo 'Foreground TTY handoff active!' && true"] MsgExecDone)
+  MsgShellDone lbl res ->
+    let line = case res of
+          Err e -> string-concat-all ["[ERR] ", lbl, ": ", e]
+          Ok (code, out) -> string-concat-all ["[OK ", int-to-string code, "] ", lbl, " => ", first-line out]
+    in
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = saturating-sub m.m-in-flight 1
+      , m-logs = push-log line m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-none)
+  MsgReadDone path res ->
+    let line = case res of
+          Err e -> string-concat-all ["[FS ERR] ", path, ": ", e]
+          Ok body -> string-concat-all ["[FS OK] ", path, " => ", first-line body]
+    in
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = saturating-sub m.m-in-flight 1
+      , m-logs = push-log line m.m-logs
+      , m-last-exec = m.m-last-exec
+      }, cmd-none)
+  MsgExecDone code ->
+    let summary = string-concat "exit code " (int-to-string code) in
+    (Model
+      { m-spin = m.m-spin
+      , m-in-flight = m.m-in-flight
+      , m-logs = push-log (string-concat "[EXEC] foreground command finished: " summary) m.m-logs
+      , m-last-exec = summary
+      }, cmd-none)
+
+on-event: Event -> Option Msg
+on-event ev = case ev of
+  EventKey ke ->
+    if ke.ke-mods.mod-ctrl && (case ke.ke-code of KeyChar c -> eq-char c 'c'; _ -> False) then Some MsgQuit
+    else case ke.ke-code of
+      KeyEsc -> Some MsgQuit
+      KeyChar c ->
+        if eq-char c 'q' then Some MsgQuit
+        else if eq-char c '1' then Some MsgRunUname
+        else if eq-char c '2' then Some MsgRunSlow
+        else if eq-char c '3' then Some MsgReadHostname
+        else if eq-char c 'e' then Some MsgRunForeground
+        else None
+      _ -> None
+  _ -> None
+
+view: Model -> View
+view m =
+  let title = style-apply-inline (style-new |> style-bold True |> style-fg (color-hex-or "#8BE9FD"))
+                "TerminalUi Async Commander (4-Worker STM Pool + CmdExec)" in
+  let status = string-concat-all
+        [ spinner-view m.m-spin
+        , " In-flight background jobs: ", nat-to-string m.m-in-flight
+        , "  •  Last foreground exec: ", m.m-last-exec
+        ]
+  in
+  let log-box = style-new
+        |> style-border border-rounded
+        |> style-border-fg (color-hex-or "#7D56F4")
+        |> style-padding-xy 1 0
+  in
+  let log-body = join-lines (reverse m.m-logs) in
+  let help = style-apply-inline (style-new |> style-fg (color-ansi256 244))
+               "[1] async uname  [2] async 200ms job  [3] async read /etc/hostname  [e] foreground CmdExec  [q] quit" in
+  view-text (join-lines [title, "", status, "", style-render log-box log-body, "", help])
+
+main: forall r. [Async r, Cancel r, IO r, STM, Diverge] Int
+main _u = with (io = newIO ()) in
+  let app = app-new init-state update on-event view in
+  let _final = run-program-async config-fullscreen app in
+  0

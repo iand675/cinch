@@ -1,0 +1,115 @@
+-- | Auto-generated Kafka wire protocol module: LeaveGroupRequest.
+-- API key: 13 | Valid versions: 0-5 | Flexible versions: 4+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export MemberIdentity, default-member-identity, put-member-identity, get-member-identity, LeaveGroupRequest, default-leave-group-request
+export put-leave-group-request, get-leave-group-request, encode-leave-group-request, decode-leave-group-request, leave-group-request-meta, leave-group-request-min-version
+export leave-group-request-max-version
+
+data MemberIdentity = {
+  member-id: KafkaString,
+  group-instance-id: KafkaString,
+  reason: KafkaString,
+
+}
+default-member-identity: MemberIdentity
+default-member-identity = MemberIdentity { member-id = mk-kafka-string "", group-instance-id = null-kafka-string, reason = null-kafka-string }
+
+put-member-identity: I16 -> BytesBuilder %1 -> MemberIdentity -> BytesBuilder
+put-member-identity ver bb0 msg =
+  let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 4) bb0 msg.member-id else bb0 in
+  let bb2 = if ge-i16 ver 3 then (put-versioned-string ver 4) bb1 msg.group-instance-id else bb1 in
+  let bb3 = if ge-i16 ver 5 then (put-versioned-string ver 4) bb2 msg.reason else bb2 in
+  if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+get-member-identity: I16 -> Bytes -> I64 -> I64 -> Result WireError (MemberIdentity, I64)
+get-member-identity ver buf p0 end =
+  case (if ge-i16 ver 3 then get-versioned-string ver 4 buf p0 end else Ok (mk-kafka-string "", p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 3 then get-versioned-string ver 4 buf p1 end else Ok (null-kafka-string, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 5 then get-versioned-string ver 4 buf p2 end else Ok (null-kafka-string, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (MemberIdentity { member-id = v0, group-instance-id = v1, reason = v2 }, p-tags)
+
+data LeaveGroupRequest = {
+  group-id: KafkaString,
+  member-id: KafkaString,
+  members: KafkaArray MemberIdentity,
+
+}
+default-leave-group-request: LeaveGroupRequest
+default-leave-group-request = LeaveGroupRequest { group-id = mk-kafka-string "", member-id = mk-kafka-string "", members = empty-kafka-array }
+
+put-leave-group-request: I16 -> BytesBuilder %1 -> LeaveGroupRequest -> BytesBuilder
+put-leave-group-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 4) bb0 msg.group-id in
+  let bb2 = if le-i16 ver 2 then (put-versioned-string ver 4) bb1 msg.member-id else bb1 in
+  let bb3 = if ge-i16 ver 3 then (put-versioned-array ver 4 (put-member-identity ver)) bb2 msg.members else bb2 in
+  if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+get-leave-group-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (LeaveGroupRequest, I64)
+get-leave-group-request ver buf p0 end =
+  case get-versioned-string ver 4 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if le-i16 ver 2 then get-versioned-string ver 4 buf p1 end else Ok (mk-kafka-string "", p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then get-versioned-array ver 4 (get-member-identity ver) buf p2 end else Ok (empty-kafka-array, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (LeaveGroupRequest { group-id = v0, member-id = v1, members = v2 }, p-tags)
+
+leave-group-request-min-version: I16
+leave-group-request-min-version = 0
+
+leave-group-request-max-version: I16
+leave-group-request-max-version = 5
+
+leave-group-request-meta: MessageMeta
+leave-group-request-meta = MessageMeta { api-key = 13, min-version = 0, max-version = 5, flexible-version = Some 4 }
+
+encode-leave-group-request: I16 -> LeaveGroupRequest -> Result WireError Bytes
+encode-leave-group-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    Ok (run-wire-put-with (put-leave-group-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "LeaveGroupRequest" ver)
+
+decode-leave-group-request: I16 -> Bytes -> Result WireError LeaveGroupRequest
+decode-leave-group-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    run-wire-get (get-leave-group-request ver) buf
+  else
+    Err (WireUnsupportedVersion "LeaveGroupRequest" ver)
+
+instance KafkaMessage_LeaveGroupRequest: KafkaMessage LeaveGroupRequest
+  message-meta _ = leave-group-request-meta
+
+instance WireCodec_LeaveGroupRequest: WireCodec LeaveGroupRequest
+  wire-encode ver msg = encode-leave-group-request ver msg
+  wire-decode ver buf = decode-leave-group-request ver buf

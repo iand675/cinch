@@ -1,0 +1,87 @@
+-- | Auto-generated Kafka wire protocol module: SaslAuthenticateResponse.
+-- API key: 36 | Valid versions: 0-2 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export SaslAuthenticateResponse, default-sasl-authenticate-response, put-sasl-authenticate-response, get-sasl-authenticate-response, encode-sasl-authenticate-response, decode-sasl-authenticate-response
+export sasl-authenticate-response-meta, sasl-authenticate-response-min-version, sasl-authenticate-response-max-version
+
+data SaslAuthenticateResponse = {
+  error-code: I16,
+  error-message: KafkaString,
+  auth-bytes: KafkaBytes,
+  session-lifetime-ms: I64,
+
+}
+default-sasl-authenticate-response: SaslAuthenticateResponse
+default-sasl-authenticate-response = SaslAuthenticateResponse { error-code = 0, error-message = null-kafka-string, auth-bytes = mk-kafka-bytes (bytes-new 0), session-lifetime-ms = 0 }
+
+put-sasl-authenticate-response: I16 -> BytesBuilder %1 -> SaslAuthenticateResponse -> BytesBuilder
+put-sasl-authenticate-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.error-message in
+  let bb3 = (put-versioned-bytes ver 2) bb2 msg.auth-bytes in
+  let bb4 = if ge-i16 ver 1 then put-i64-be bb3 msg.session-lifetime-ms else bb3 in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+get-sasl-authenticate-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (SaslAuthenticateResponse, I64)
+get-sasl-authenticate-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-bytes ver 2 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then get-i64-be buf p3 end else Ok (0, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (SaslAuthenticateResponse { error-code = v0, error-message = v1, auth-bytes = v2, session-lifetime-ms = v3 }, p-tags)
+
+sasl-authenticate-response-min-version: I16
+sasl-authenticate-response-min-version = 0
+
+sasl-authenticate-response-max-version: I16
+sasl-authenticate-response-max-version = 2
+
+sasl-authenticate-response-meta: MessageMeta
+sasl-authenticate-response-meta = MessageMeta { api-key = 36, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+encode-sasl-authenticate-response: I16 -> SaslAuthenticateResponse -> Result WireError Bytes
+encode-sasl-authenticate-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-sasl-authenticate-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "SaslAuthenticateResponse" ver)
+
+decode-sasl-authenticate-response: I16 -> Bytes -> Result WireError SaslAuthenticateResponse
+decode-sasl-authenticate-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-sasl-authenticate-response ver) buf
+  else
+    Err (WireUnsupportedVersion "SaslAuthenticateResponse" ver)
+
+instance KafkaMessage_SaslAuthenticateResponse: KafkaMessage SaslAuthenticateResponse
+  message-meta _ = sasl-authenticate-response-meta
+
+instance WireCodec_SaslAuthenticateResponse: WireCodec SaslAuthenticateResponse
+  wire-encode ver msg = encode-sasl-authenticate-response ver msg
+  wire-decode ver buf = decode-sasl-authenticate-response ver buf

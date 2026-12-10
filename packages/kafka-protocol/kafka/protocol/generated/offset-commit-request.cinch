@@ -1,0 +1,162 @@
+-- | Auto-generated Kafka wire protocol module: OffsetCommitRequest.
+-- API key: 8 | Valid versions: 2-9 | Flexible versions: 8+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export OffsetCommitRequestPartition, default-offset-commit-request-partition, put-offset-commit-request-partition, get-offset-commit-request-partition, OffsetCommitRequestTopic, default-offset-commit-request-topic
+export put-offset-commit-request-topic, get-offset-commit-request-topic, OffsetCommitRequest, default-offset-commit-request, put-offset-commit-request, get-offset-commit-request
+export encode-offset-commit-request, decode-offset-commit-request, offset-commit-request-meta, offset-commit-request-min-version, offset-commit-request-max-version
+
+data OffsetCommitRequestPartition = {
+  partition-index: I32,
+  committed-offset: I64,
+  committed-leader-epoch: I32,
+  committed-metadata: KafkaString,
+
+}
+default-offset-commit-request-partition: OffsetCommitRequestPartition
+default-offset-commit-request-partition = OffsetCommitRequestPartition { partition-index = 0, committed-offset = 0, committed-leader-epoch = -1, committed-metadata = null-kafka-string }
+
+put-offset-commit-request-partition: I16 -> BytesBuilder %1 -> OffsetCommitRequestPartition -> BytesBuilder
+put-offset-commit-request-partition ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i64-be bb1 msg.committed-offset in
+  let bb3 = if ge-i16 ver 6 then put-i32-be bb2 msg.committed-leader-epoch else bb2 in
+  let bb4 = (put-versioned-string ver 8) bb3 msg.committed-metadata in
+  if ge-i16 ver 8 then put-empty-tagged-fields bb4 else bb4
+
+get-offset-commit-request-partition: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetCommitRequestPartition, I64)
+get-offset-commit-request-partition ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i64-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 6 then get-i32-be buf p2 end else Ok (-1, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 8 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 8 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (OffsetCommitRequestPartition { partition-index = v0, committed-offset = v1, committed-leader-epoch = v2, committed-metadata = v3 }, p-tags)
+
+data OffsetCommitRequestTopic = {
+  name: KafkaString,
+  partitions: KafkaArray OffsetCommitRequestPartition,
+
+}
+default-offset-commit-request-topic: OffsetCommitRequestTopic
+default-offset-commit-request-topic = OffsetCommitRequestTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-offset-commit-request-topic: I16 -> BytesBuilder %1 -> OffsetCommitRequestTopic -> BytesBuilder
+put-offset-commit-request-topic ver bb0 msg =
+  let bb1 = (put-versioned-string ver 8) bb0 msg.name in
+  let bb2 = (put-versioned-array ver 8 (put-offset-commit-request-partition ver)) bb1 msg.partitions in
+  if ge-i16 ver 8 then put-empty-tagged-fields bb2 else bb2
+
+get-offset-commit-request-topic: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetCommitRequestTopic, I64)
+get-offset-commit-request-topic ver buf p0 end =
+  case get-versioned-string ver 8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 8 (get-offset-commit-request-partition ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 8 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (OffsetCommitRequestTopic { name = v0, partitions = v1 }, p-tags)
+
+data OffsetCommitRequest = {
+  group-id: KafkaString,
+  generation-id-or-member-epoch: I32,
+  member-id: KafkaString,
+  group-instance-id: KafkaString,
+  retention-time-ms: I64,
+  topics: KafkaArray OffsetCommitRequestTopic,
+
+}
+default-offset-commit-request: OffsetCommitRequest
+default-offset-commit-request = OffsetCommitRequest { group-id = mk-kafka-string "", generation-id-or-member-epoch = -1, member-id = mk-kafka-string "", group-instance-id = null-kafka-string, retention-time-ms = -1, topics = empty-kafka-array }
+
+put-offset-commit-request: I16 -> BytesBuilder %1 -> OffsetCommitRequest -> BytesBuilder
+put-offset-commit-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 8) bb0 msg.group-id in
+  let bb2 = if ge-i16 ver 1 then put-i32-be bb1 msg.generation-id-or-member-epoch else bb1 in
+  let bb3 = if ge-i16 ver 1 then (put-versioned-string ver 8) bb2 msg.member-id else bb2 in
+  let bb4 = if ge-i16 ver 7 then (put-versioned-string ver 8) bb3 msg.group-instance-id else bb3 in
+  let bb5 = if (ge-i16 ver 2 && le-i16 ver 4) then put-i64-be bb4 msg.retention-time-ms else bb4 in
+  let bb6 = (put-versioned-array ver 8 (put-offset-commit-request-topic ver)) bb5 msg.topics in
+  if ge-i16 ver 8 then put-empty-tagged-fields bb6 else bb6
+
+get-offset-commit-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (OffsetCommitRequest, I64)
+get-offset-commit-request ver buf p0 end =
+  case get-versioned-string ver 8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-i32-be buf p1 end else Ok (-1, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-versioned-string ver 8 buf p2 end else Ok (mk-kafka-string "", p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 7 then get-versioned-string ver 8 buf p3 end else Ok (null-kafka-string, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if (ge-i16 ver 2 && le-i16 ver 4) then get-i64-be buf p4 end else Ok (-1, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-versioned-array ver 8 (get-offset-commit-request-topic ver) buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 8 then skip-tagged-fields buf p6 end else Ok p6) of
+                            Err e -> Err e
+                            Ok p-tags ->
+                              Ok (OffsetCommitRequest { group-id = v0, generation-id-or-member-epoch = v1, member-id = v2, group-instance-id = v3, retention-time-ms = v4, topics = v5 }, p-tags)
+
+offset-commit-request-min-version: I16
+offset-commit-request-min-version = 2
+
+offset-commit-request-max-version: I16
+offset-commit-request-max-version = 9
+
+offset-commit-request-meta: MessageMeta
+offset-commit-request-meta = MessageMeta { api-key = 8, min-version = 2, max-version = 9, flexible-version = Some 8 }
+
+encode-offset-commit-request: I16 -> OffsetCommitRequest -> Result WireError Bytes
+encode-offset-commit-request ver msg =
+  if ge-i16 ver 2 && le-i16 ver 9 then
+    Ok (run-wire-put-with (put-offset-commit-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "OffsetCommitRequest" ver)
+
+decode-offset-commit-request: I16 -> Bytes -> Result WireError OffsetCommitRequest
+decode-offset-commit-request ver buf =
+  if ge-i16 ver 2 && le-i16 ver 9 then
+    run-wire-get (get-offset-commit-request ver) buf
+  else
+    Err (WireUnsupportedVersion "OffsetCommitRequest" ver)
+
+instance KafkaMessage_OffsetCommitRequest: KafkaMessage OffsetCommitRequest
+  message-meta _ = offset-commit-request-meta
+
+instance WireCodec_OffsetCommitRequest: WireCodec OffsetCommitRequest
+  wire-encode ver msg = encode-offset-commit-request ver msg
+  wire-decode ver buf = decode-offset-commit-request ver buf

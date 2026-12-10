@@ -1,0 +1,122 @@
+-- | Auto-generated Kafka wire protocol module: CreateDelegationTokenResponse.
+-- API key: 38 | Valid versions: 1-3 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export CreateDelegationTokenResponse, default-create-delegation-token-response, put-create-delegation-token-response, get-create-delegation-token-response, encode-create-delegation-token-response, decode-create-delegation-token-response
+export create-delegation-token-response-meta, create-delegation-token-response-min-version, create-delegation-token-response-max-version
+
+data CreateDelegationTokenResponse = {
+  error-code: I16,
+  principal-type: KafkaString,
+  principal-name: KafkaString,
+  token-requester-principal-type: KafkaString,
+  token-requester-principal-name: KafkaString,
+  issue-timestamp-ms: I64,
+  expiry-timestamp-ms: I64,
+  max-timestamp-ms: I64,
+  token-id: KafkaString,
+  hmac: KafkaBytes,
+  throttle-time-ms: I32,
+
+}
+default-create-delegation-token-response: CreateDelegationTokenResponse
+default-create-delegation-token-response = CreateDelegationTokenResponse { error-code = 0, principal-type = mk-kafka-string "", principal-name = mk-kafka-string "", token-requester-principal-type = mk-kafka-string "", token-requester-principal-name = mk-kafka-string "", issue-timestamp-ms = 0, expiry-timestamp-ms = 0, max-timestamp-ms = 0, token-id = mk-kafka-string "", hmac = mk-kafka-bytes (bytes-new 0), throttle-time-ms = 0 }
+
+put-create-delegation-token-response: I16 -> BytesBuilder %1 -> CreateDelegationTokenResponse -> BytesBuilder
+put-create-delegation-token-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.principal-type in
+  let bb3 = (put-versioned-string ver 2) bb2 msg.principal-name in
+  let bb4 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb3 msg.token-requester-principal-type else bb3 in
+  let bb5 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb4 msg.token-requester-principal-name else bb4 in
+  let bb6 = put-i64-be bb5 msg.issue-timestamp-ms in
+  let bb7 = put-i64-be bb6 msg.expiry-timestamp-ms in
+  let bb8 = put-i64-be bb7 msg.max-timestamp-ms in
+  let bb9 = (put-versioned-string ver 2) bb8 msg.token-id in
+  let bb10 = (put-versioned-bytes ver 2) bb9 msg.hmac in
+  let bb11 = put-i32-be bb10 msg.throttle-time-ms in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb11 else bb11
+
+get-create-delegation-token-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreateDelegationTokenResponse, I64)
+get-create-delegation-token-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-string ver 2 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p3 end else Ok (mk-kafka-string "", p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p4 end else Ok (mk-kafka-string "", p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-i64-be buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case get-i64-be buf p6 end of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case get-i64-be buf p7 end of
+                                Err e -> Err e
+                                Ok (v7, p8) ->
+                                  case get-versioned-string ver 2 buf p8 end of
+                                    Err e -> Err e
+                                    Ok (v8, p9) ->
+                                      case get-versioned-bytes ver 2 buf p9 end of
+                                        Err e -> Err e
+                                        Ok (v9, p10) ->
+                                          case get-i32-be buf p10 end of
+                                            Err e -> Err e
+                                            Ok (v10, p11) ->
+                                              case (if ge-i16 ver 2 then skip-tagged-fields buf p11 end else Ok p11) of
+                                                Err e -> Err e
+                                                Ok p-tags ->
+                                                  Ok (CreateDelegationTokenResponse { error-code = v0, principal-type = v1, principal-name = v2, token-requester-principal-type = v3, token-requester-principal-name = v4, issue-timestamp-ms = v5, expiry-timestamp-ms = v6, max-timestamp-ms = v7, token-id = v8, hmac = v9, throttle-time-ms = v10 }, p-tags)
+
+create-delegation-token-response-min-version: I16
+create-delegation-token-response-min-version = 1
+
+create-delegation-token-response-max-version: I16
+create-delegation-token-response-max-version = 3
+
+create-delegation-token-response-meta: MessageMeta
+create-delegation-token-response-meta = MessageMeta { api-key = 38, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+encode-create-delegation-token-response: I16 -> CreateDelegationTokenResponse -> Result WireError Bytes
+encode-create-delegation-token-response ver msg =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-create-delegation-token-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "CreateDelegationTokenResponse" ver)
+
+decode-create-delegation-token-response: I16 -> Bytes -> Result WireError CreateDelegationTokenResponse
+decode-create-delegation-token-response ver buf =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    run-wire-get (get-create-delegation-token-response ver) buf
+  else
+    Err (WireUnsupportedVersion "CreateDelegationTokenResponse" ver)
+
+instance KafkaMessage_CreateDelegationTokenResponse: KafkaMessage CreateDelegationTokenResponse
+  message-meta _ = create-delegation-token-response-meta
+
+instance WireCodec_CreateDelegationTokenResponse: WireCodec CreateDelegationTokenResponse
+  wire-encode ver msg = encode-create-delegation-token-response ver msg
+  wire-decode ver buf = decode-create-delegation-token-response ver buf

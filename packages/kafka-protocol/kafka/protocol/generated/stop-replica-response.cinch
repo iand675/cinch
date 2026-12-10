@@ -1,0 +1,56 @@
+-- | Auto-generated Kafka wire protocol module: StopReplicaResponse.
+-- API key: 5 | Valid versions: none | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export StopReplicaResponse, default-stop-replica-response, put-stop-replica-response, get-stop-replica-response, encode-stop-replica-response, decode-stop-replica-response
+export stop-replica-response-meta, stop-replica-response-min-version, stop-replica-response-max-version
+
+data StopReplicaResponse
+  | StopReplicaResponse: StopReplicaResponse
+
+default-stop-replica-response: StopReplicaResponse
+default-stop-replica-response = StopReplicaResponse
+
+put-stop-replica-response: I16 -> BytesBuilder %1 -> StopReplicaResponse -> BytesBuilder
+put-stop-replica-response ver bb0 msg =
+  bb0
+
+get-stop-replica-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (StopReplicaResponse, I64)
+get-stop-replica-response ver buf p0 end =
+  Ok (StopReplicaResponse, p0)
+
+stop-replica-response-min-version: I16
+stop-replica-response-min-version = -1
+
+stop-replica-response-max-version: I16
+stop-replica-response-max-version = -1
+
+stop-replica-response-meta: MessageMeta
+stop-replica-response-meta = MessageMeta { api-key = 5, min-version = -1, max-version = -1, flexible-version = None }
+
+encode-stop-replica-response: I16 -> StopReplicaResponse -> Result WireError Bytes
+encode-stop-replica-response ver _ = Err (WireUnsupportedVersion "StopReplicaResponse" ver)
+
+decode-stop-replica-response: I16 -> Bytes -> Result WireError StopReplicaResponse
+decode-stop-replica-response ver _ = Err (WireUnsupportedVersion "StopReplicaResponse" ver)
+
+instance KafkaMessage_StopReplicaResponse: KafkaMessage StopReplicaResponse
+  message-meta _ = stop-replica-response-meta
+
+instance WireCodec_StopReplicaResponse: WireCodec StopReplicaResponse
+  wire-encode ver msg = encode-stop-replica-response ver msg
+  wire-decode ver buf = decode-stop-replica-response ver buf

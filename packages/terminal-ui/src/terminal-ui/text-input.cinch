@@ -1,0 +1,543 @@
+-- | TerminalUi.TextInput: Charm `bubbles/textinput` single-line text field
+-- with UAX #29 grapheme-atomic editing, cursor & word motion (Alt+Left/Right,
+-- Alt+b/f/d/Backspace, Ctrl+W/U/K), undo/redo (Ctrl+Z/Ctrl+Y), password masking,
+-- char limits, horizontal scrolling, autocomplete suggestions, and validation.
+
+import algebra/arithmetic
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import terminal-ui/ansi
+import terminal-ui/color
+import terminal-ui/event
+import terminal-ui/style
+import terminal-ui/width
+
+export EchoMode, EchoNormal, EchoPassword, EchoNone
+export TextInputModel, textinput-new, textinput-prompt, textinput-placeholder
+export textinput-width, textinput-char-limit, textinput-echo-mode, textinput-echo-char
+export textinput-focus, textinput-blur, textinput-focused
+export textinput-value, textinput-set-value, textinput-cursor, textinput-set-cursor
+export textinput-cursor-display-col, textinput-undo, textinput-redo
+export textinput-suggestions, textinput-current-suggestion
+export textinput-validator, textinput-error
+export textinput-update, textinput-view
+
+data EchoMode
+  | EchoNormal: EchoMode
+  | EchoPassword: EchoMode
+  | EchoNone: EchoMode
+
+data TextInputModel = {
+  ti-value: String,
+  ti-cursor: Nat,
+  ti-offset: Nat,
+  ti-prompt: String,
+  ti-placeholder: String,
+  ti-width: Nat,
+  ti-char-limit: Nat,
+  ti-echo-mode: EchoMode,
+  ti-echo-char: Char,
+  ti-focused: Bool,
+  ti-suggestions: List String,
+  ti-validator: Option (String -> Option String),
+  ti-prompt-style: Style,
+  ti-text-style: Style,
+  ti-placeholder-style: Style,
+  ti-cursor-style: Style,
+  ti-suggestion-style: Style,
+  ti-undo: List (String, Nat),
+  ti-redo: List (String, Nat),
+
+}
+textinput-new: TextInputModel
+textinput-new = TextInputModel
+  { ti-value = ""
+  , ti-cursor = 0
+  , ti-offset = 0
+  , ti-prompt = "> "
+  , ti-placeholder = ""
+  , ti-width = 40
+  , ti-char-limit = 0
+  , ti-echo-mode = EchoNormal
+  , ti-echo-char = '*'
+  , ti-focused = True
+  , ti-suggestions = Nil
+  , ti-validator = None
+  , ti-prompt-style = style-new |> style-fg (color-ansi256 205) |> style-bold True
+  , ti-text-style = style-new
+  , ti-placeholder-style = style-new |> style-fg (color-ansi256 240)
+  , ti-cursor-style = style-new |> style-reverse True
+  , ti-suggestion-style = style-new |> style-fg (color-ansi256 240) |> style-italic True
+  , ti-undo = Nil
+  , ti-redo = Nil
+  }
+
+clamp-ti-offset: Nat -> Nat -> Nat -> Nat
+clamp-ti-offset cur off w =
+  if w == 0 then 0
+  else if cur < off then cur
+  else if cur >= off + w then (cur + 1) - w
+  else off
+
+with-ti: String -> Nat -> TextInputModel -> TextInputModel
+with-ti val cur ti =
+  let capped-val =
+        if ti.ti-char-limit > 0 && grapheme-count val > ti.ti-char-limit then
+          grapheme-take ti.ti-char-limit val
+        else val
+  in
+  let vlen = grapheme-count capped-val in
+  let c = if cur > vlen then vlen else cur in
+  let off = clamp-ti-offset c ti.ti-offset ti.ti-width in
+  TextInputModel
+    { ti-value = capped-val, ti-cursor = c, ti-offset = off
+    , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+    , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+    , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+    , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+    , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+    , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+    , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+    , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+    }
+
+with-ti-history: List (String, Nat) -> List (String, Nat) -> TextInputModel -> TextInputModel
+with-ti-history u r ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = u, ti-redo = r
+  }
+
+push-ti-undo: TextInputModel -> TextInputModel
+push-ti-undo ti =
+  let next-u = take 64 (Cons (ti.ti-value, ti.ti-cursor) ti.ti-undo) in
+  with-ti-history next-u Nil ti
+
+-- | Undo the last editing operation (`Ctrl+Z`).
+textinput-undo: TextInputModel -> TextInputModel
+textinput-undo ti = case ti.ti-undo of
+  Nil -> ti
+  Cons (prev-val, prev-cur) rest ->
+    let next-r = take 64 (Cons (ti.ti-value, ti.ti-cursor) ti.ti-redo) in
+    with-ti prev-val prev-cur (with-ti-history rest next-r ti)
+
+-- | Redo the last undone editing operation (`Ctrl+Y`).
+textinput-redo: TextInputModel -> TextInputModel
+textinput-redo ti = case ti.ti-redo of
+  Nil -> ti
+  Cons (next-val, next-cur) rest ->
+    let next-u = take 64 (Cons (ti.ti-value, ti.ti-cursor) ti.ti-undo) in
+    with-ti next-val next-cur (with-ti-history next-u rest ti)
+
+textinput-prompt: String -> TextInputModel -> TextInputModel
+textinput-prompt p ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = p, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-placeholder: String -> TextInputModel -> TextInputModel
+textinput-placeholder ph ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ph
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-width: Nat -> TextInputModel -> TextInputModel
+textinput-width w ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = clamp-ti-offset ti.ti-cursor ti.ti-offset w
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = w, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-char-limit: Nat -> TextInputModel -> TextInputModel
+textinput-char-limit lim ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = lim
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-echo-mode: EchoMode -> TextInputModel -> TextInputModel
+textinput-echo-mode m ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = m, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-echo-char: Char -> TextInputModel -> TextInputModel
+textinput-echo-char ch ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ch
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-focus: TextInputModel -> TextInputModel
+textinput-focus ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = True, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-blur: TextInputModel -> TextInputModel
+textinput-blur ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = False, ti-suggestions = ti.ti-suggestions
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-focused: TextInputModel -> Bool
+textinput-focused ti = ti.ti-focused
+
+textinput-value: TextInputModel -> String
+textinput-value ti = ti.ti-value
+
+textinput-set-value: String -> TextInputModel -> TextInputModel
+textinput-set-value v ti = with-ti v (grapheme-count v) ti
+
+textinput-cursor: TextInputModel -> Nat
+textinput-cursor ti = ti.ti-cursor
+
+textinput-set-cursor: Nat -> TextInputModel -> TextInputModel
+textinput-set-cursor c ti = with-ti ti.ti-value c ti
+
+-- | Display column of the cursor (including prompt width and CJK/emoji widths),
+-- suitable for placing a real hardware cursor via `view-with-cursor`.
+textinput-cursor-display-col: TextInputModel -> Nat
+textinput-cursor-display-col ti =
+  let prompt-w = visible-width ti.ti-prompt in
+  let shown = display-value ti in
+  let before = grapheme-sub ti.ti-offset ti.ti-cursor shown in
+  prompt-w + string-width before
+
+textinput-suggestions: List String -> TextInputModel -> TextInputModel
+textinput-suggestions ss ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ss
+  , ti-validator = ti.ti-validator, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-validator: (String -> Option String) -> TextInputModel -> TextInputModel
+textinput-validator f ti = TextInputModel
+  { ti-value = ti.ti-value, ti-cursor = ti.ti-cursor, ti-offset = ti.ti-offset
+  , ti-prompt = ti.ti-prompt, ti-placeholder = ti.ti-placeholder
+  , ti-width = ti.ti-width, ti-char-limit = ti.ti-char-limit
+  , ti-echo-mode = ti.ti-echo-mode, ti-echo-char = ti.ti-echo-char
+  , ti-focused = ti.ti-focused, ti-suggestions = ti.ti-suggestions
+  , ti-validator = Some f, ti-prompt-style = ti.ti-prompt-style
+  , ti-text-style = ti.ti-text-style, ti-placeholder-style = ti.ti-placeholder-style
+  , ti-cursor-style = ti.ti-cursor-style, ti-suggestion-style = ti.ti-suggestion-style
+  , ti-undo = ti.ti-undo, ti-redo = ti.ti-redo
+  }
+
+textinput-error: TextInputModel -> Option String
+textinput-error ti = case ti.ti-validator of
+  None -> None
+  Some f -> f ti.ti-value
+
+starts-with-ci: String -> String -> Bool
+starts-with-ci prefix full =
+  let pb = string-to-bytes prefix in
+  let fb = string-to-bytes full in
+  let plen = bytes-len pb in
+  let flen = bytes-len fb in
+  if plen == 0 || plen > flen then False
+  else ci-prefix-loop pb fb 0 0 plen flen
+
+ci-prefix-loop: Bytes -> Bytes -> Nat -> Nat -> Nat -> Nat -> Bool
+ci-prefix-loop pb fb pi fi plen flen =
+  if pi >= plen then True
+  else if fi >= flen then False
+  else case utf8-at pb pi of
+    None -> True
+    Some (pc, pw) -> case utf8-at fb fi of
+      None -> False
+      Some (fc, fw) ->
+        if eq-char (to-lower-ascii pc) (to-lower-ascii fc) then
+          let pstep = if pw == 0 then 1 else pw in
+          let fstep = if fw == 0 then 1 else fw in
+          ci-prefix-loop pb fb (pi + pstep) (fi + fstep) plen flen
+        else False
+
+find-suggestion: String -> List String -> Option String
+find-suggestion val ss = case ss of
+  Nil -> None
+  Cons s rest ->
+    if starts-with-ci val s && grapheme-count s > grapheme-count val then Some s
+    else find-suggestion val rest
+
+textinput-current-suggestion: TextInputModel -> Option String
+textinput-current-suggestion ti = find-suggestion ti.ti-value ti.ti-suggestions
+
+is-space-grapheme: String -> Bool
+is-space-grapheme g = g == " " || g == "\t" || g == "\n" || g == "\u{d}"
+
+-- Grapheme-aware word boundary helpers (left & right)
+word-left-pos: String -> Nat -> Nat
+word-left-pos s pos =
+  let p1 = skip-spaces-left s pos in
+  skip-word-left s p1
+
+skip-spaces-left: String -> Nat -> Nat
+skip-spaces-left s pos =
+  if pos == 0 then 0
+  else case grapheme-at (pos - 1) s of
+    Some g -> if is-space-grapheme g then skip-spaces-left s (pos - 1) else pos
+    None -> pos
+
+skip-word-left: String -> Nat -> Nat
+skip-word-left s pos =
+  if pos == 0 then 0
+  else case grapheme-at (pos - 1) s of
+    Some g -> if is-space-grapheme g then pos else skip-word-left s (pos - 1)
+    None -> pos
+
+word-right-pos: String -> Nat -> Nat
+word-right-pos s pos =
+  let len = grapheme-count s in
+  let p1 = skip-spaces-right s pos len in
+  skip-word-right s p1 len
+
+skip-spaces-right: String -> Nat -> Nat -> Nat
+skip-spaces-right s pos len =
+  if pos >= len then len
+  else case grapheme-at pos s of
+    Some g -> if is-space-grapheme g then skip-spaces-right s (pos + 1) len else pos
+    None -> len
+
+skip-word-right: String -> Nat -> Nat -> Nat
+skip-word-right s pos len =
+  if pos >= len then len
+  else case grapheme-at pos s of
+    Some g -> if is-space-grapheme g then pos else skip-word-right s (pos + 1) len
+    None -> len
+
+insert-text: String -> TextInputModel -> TextInputModel
+insert-text txt ti =
+  let ti0 = push-ti-undo ti in
+  let left = grapheme-take ti0.ti-cursor ti0.ti-value in
+  let right = grapheme-drop ti0.ti-cursor ti0.ti-value in
+  let next-val = string-concat-all [left, txt, right] in
+  let next-cur = grapheme-count (string-concat left txt) in
+  with-ti next-val next-cur ti0
+
+backspace-one: TextInputModel -> TextInputModel
+backspace-one ti =
+  if ti.ti-cursor == 0 then ti
+  else
+    let ti0 = push-ti-undo ti in
+    let prev-pos = saturating-sub ti0.ti-cursor 1 in
+    let left = grapheme-take prev-pos ti0.ti-value in
+    let right = grapheme-drop ti0.ti-cursor ti0.ti-value in
+    with-ti (string-concat left right) prev-pos ti0
+
+delete-one: TextInputModel -> TextInputModel
+delete-one ti =
+  let vlen = grapheme-count ti.ti-value in
+  if ti.ti-cursor >= vlen then ti
+  else
+    let ti0 = push-ti-undo ti in
+    let left = grapheme-take ti0.ti-cursor ti0.ti-value in
+    let right = grapheme-drop (ti0.ti-cursor + 1) ti0.ti-value in
+    with-ti (string-concat left right) ti0.ti-cursor ti0
+
+kill-word-back: TextInputModel -> TextInputModel
+kill-word-back ti =
+  let prev-word = word-left-pos ti.ti-value ti.ti-cursor in
+  if prev-word == ti.ti-cursor then ti
+  else
+    let ti0 = push-ti-undo ti in
+    let left = grapheme-take prev-word ti0.ti-value in
+    let right = grapheme-drop ti0.ti-cursor ti0.ti-value in
+    with-ti (string-concat left right) prev-word ti0
+
+kill-word-forward: TextInputModel -> TextInputModel
+kill-word-forward ti =
+  let next-word = word-right-pos ti.ti-value ti.ti-cursor in
+  if next-word <= ti.ti-cursor then ti
+  else
+    let ti0 = push-ti-undo ti in
+    let left = grapheme-take ti0.ti-cursor ti0.ti-value in
+    let right = grapheme-drop next-word ti0.ti-value in
+    with-ti (string-concat left right) ti0.ti-cursor ti0
+
+textinput-update: Event -> TextInputModel -> TextInputModel
+textinput-update ev ti =
+  if not ti.ti-focused then ti
+  else case ev of
+    EventPaste pasted ->
+      let clean = string-join (split-lines pasted) " " in
+      insert-text clean ti
+    EventKey ke ->
+      if key-is-release ke then ti
+      else
+        let m = ke.ke-mods in
+        if m.mod-ctrl then
+          case ke.ke-code of
+            KeyChar ch ->
+              if eq-char ch 'a' then with-ti ti.ti-value 0 ti
+              else if eq-char ch 'e' then with-ti ti.ti-value (grapheme-count ti.ti-value) ti
+              else if eq-char ch 'u' then
+                let ti0 = push-ti-undo ti in
+                let right = grapheme-drop ti0.ti-cursor ti0.ti-value in
+                with-ti right 0 ti0
+              else if eq-char ch 'k' then
+                let ti0 = push-ti-undo ti in
+                let left = grapheme-take ti0.ti-cursor ti0.ti-value in
+                with-ti left ti0.ti-cursor ti0
+              else if eq-char ch 'w' then kill-word-back ti
+              else if eq-char ch 'z' then textinput-undo ti
+              else if eq-char ch 'y' then textinput-redo ti
+              else if eq-char ch 'b' then with-ti ti.ti-value (saturating-sub ti.ti-cursor 1) ti
+              else if eq-char ch 'f' then with-ti ti.ti-value (ti.ti-cursor + 1) ti
+              else ti
+            _ -> ti
+        else case ke.ke-code of
+          KeyLeft ->
+            if m.mod-alt then with-ti ti.ti-value (word-left-pos ti.ti-value ti.ti-cursor) ti
+            else with-ti ti.ti-value (saturating-sub ti.ti-cursor 1) ti
+          KeyRight ->
+            if m.mod-alt then with-ti ti.ti-value (word-right-pos ti.ti-value ti.ti-cursor) ti
+            else with-ti ti.ti-value (ti.ti-cursor + 1) ti
+          KeyHome -> with-ti ti.ti-value 0 ti
+          KeyEnd -> with-ti ti.ti-value (grapheme-count ti.ti-value) ti
+          KeyBackspace ->
+            if m.mod-alt then kill-word-back ti else backspace-one ti
+          KeyDelete -> delete-one ti
+          KeySpace -> insert-text " " ti
+          KeyTab ->
+            case textinput-current-suggestion ti of
+              Some sug -> textinput-set-value sug (push-ti-undo ti)
+              None -> ti
+          KeyChar ch ->
+            if m.mod-alt then
+              if eq-char ch 'b' then with-ti ti.ti-value (word-left-pos ti.ti-value ti.ti-cursor) ti
+              else if eq-char ch 'f' then with-ti ti.ti-value (word-right-pos ti.ti-value ti.ti-cursor) ti
+              else if eq-char ch 'd' then kill-word-forward ti
+              else ti
+            else insert-text (char-string ch) ti
+          _ -> ti
+    _ -> ti
+
+display-value: TextInputModel -> String
+display-value ti = case ti.ti-echo-mode of
+  EchoNormal -> ti.ti-value
+  EchoPassword -> string-repeat (grapheme-count ti.ti-value) (char-string ti.ti-echo-char)
+  EchoNone -> ""
+
+textinput-view: TextInputModel -> String
+textinput-view ti =
+  let prompt-s = style-apply-inline ti.ti-prompt-style ti.ti-prompt in
+  let shown = display-value ti in
+  let slen = grapheme-count shown in
+  if slen == 0 then
+    if ti.ti-focused then
+      let ph = ti.ti-placeholder in
+      if grapheme-count ph > 0 then
+        let first = grapheme-take 1 ph in
+        let rest = grapheme-drop 1 ph in
+        string-concat-all
+          [ prompt-s
+          , style-apply-inline ti.ti-cursor-style first
+          , style-apply-inline ti.ti-placeholder-style rest
+          ]
+      else
+        string-concat prompt-s (style-apply-inline ti.ti-cursor-style " ")
+    else
+      string-concat prompt-s (style-apply-inline ti.ti-placeholder-style ti.ti-placeholder)
+  else
+    let start = ti.ti-offset in
+    let end-vis = if ti.ti-width > 0 then start + ti.ti-width else slen in
+    let vis-end = if end-vis > slen then slen else end-vis in
+    if not ti.ti-focused then
+      let visible = grapheme-sub start vis-end shown in
+      string-concat prompt-s (style-apply-inline ti.ti-text-style visible)
+    else
+      let rel-cur = saturating-sub ti.ti-cursor start in
+      let visible = grapheme-sub start vis-end shown in
+      let vlen = grapheme-count visible in
+      let before = grapheme-take rel-cur visible in
+      let at-cur = case grapheme-at rel-cur visible of Some g -> g; None -> " " in
+      let after = if rel-cur + 1 < vlen then grapheme-drop (rel-cur + 1) visible else "" in
+      let ghost =
+            if ti.ti-cursor == slen then
+              case textinput-current-suggestion ti of
+                Some sug ->
+                  let tail-sug = grapheme-drop slen sug in
+                  style-apply-inline ti.ti-suggestion-style tail-sug
+                None -> ""
+            else ""
+      in
+      string-concat-all
+        [ prompt-s
+        , style-apply-inline ti.ti-text-style before
+        , style-apply-inline ti.ti-cursor-style at-cur
+        , style-apply-inline ti.ti-text-style after
+        , ghost
+        ]

@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: DescribeClusterRequest.
+-- API key: 60 | Valid versions: 0-2 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export DescribeClusterRequest, default-describe-cluster-request, put-describe-cluster-request, get-describe-cluster-request, encode-describe-cluster-request, decode-describe-cluster-request
+export describe-cluster-request-meta, describe-cluster-request-min-version, describe-cluster-request-max-version
+
+data DescribeClusterRequest = {
+  include-cluster-authorized-operations: Bool,
+  endpoint-type: I8,
+  include-fenced-brokers: Bool,
+
+}
+default-describe-cluster-request: DescribeClusterRequest
+default-describe-cluster-request = DescribeClusterRequest { include-cluster-authorized-operations = False, endpoint-type = 1, include-fenced-brokers = False }
+
+put-describe-cluster-request: I16 -> BytesBuilder %1 -> DescribeClusterRequest -> BytesBuilder
+put-describe-cluster-request ver bb0 msg =
+  let bb1 = put-bool bb0 msg.include-cluster-authorized-operations in
+  let bb2 = if ge-i16 ver 1 then put-i8 bb1 msg.endpoint-type else bb1 in
+  let bb3 = if ge-i16 ver 2 then put-bool bb2 msg.include-fenced-brokers else bb2 in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-describe-cluster-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeClusterRequest, I64)
+get-describe-cluster-request ver buf p0 end =
+  case get-bool buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-i8 buf p1 end else Ok (1, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then get-bool buf p2 end else Ok (False, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (DescribeClusterRequest { include-cluster-authorized-operations = v0, endpoint-type = v1, include-fenced-brokers = v2 }, p-tags)
+
+describe-cluster-request-min-version: I16
+describe-cluster-request-min-version = 0
+
+describe-cluster-request-max-version: I16
+describe-cluster-request-max-version = 2
+
+describe-cluster-request-meta: MessageMeta
+describe-cluster-request-meta = MessageMeta { api-key = 60, min-version = 0, max-version = 2, flexible-version = Some 0 }
+
+encode-describe-cluster-request: I16 -> DescribeClusterRequest -> Result WireError Bytes
+encode-describe-cluster-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-describe-cluster-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeClusterRequest" ver)
+
+decode-describe-cluster-request: I16 -> Bytes -> Result WireError DescribeClusterRequest
+decode-describe-cluster-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-describe-cluster-request ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeClusterRequest" ver)
+
+instance KafkaMessage_DescribeClusterRequest: KafkaMessage DescribeClusterRequest
+  message-meta _ = describe-cluster-request-meta
+
+instance WireCodec_DescribeClusterRequest: WireCodec DescribeClusterRequest
+  wire-encode ver msg = encode-describe-cluster-request ver msg
+  wire-decode ver buf = decode-describe-cluster-request ver buf

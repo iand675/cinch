@@ -1,0 +1,370 @@
+-- | TerminalUi.Table: unified Lipgloss static styled tables (`StaticTable`)
+-- AND Bubbles/Ratatui interactive scrollable selectable tables (`TableModel`).
+
+import algebra/arithmetic
+import data/bool
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import terminal-ui/ansi
+import terminal-ui/border
+import terminal-ui/buffer
+import terminal-ui/color
+import terminal-ui/event
+import terminal-ui/layout
+import terminal-ui/style
+
+export StaticTable, static-table-new, static-table-headers, static-table-rows
+export static-table-border, static-table-border-style, static-table-header-style
+export static-table-row-style, static-table-even-style, static-table-odd-style
+export static-table-render
+export TableColumn, table-col
+export TableModel, table-new, table-height, table-focused, table-rows
+export table-cursor, table-selected-row, table-set-cursor
+export table-move-up, table-move-down, table-goto-top, table-goto-bottom
+export table-update, table-view, table-draw
+
+-- ------------------------------------------------------------------
+-- Lipgloss Static Styled Table (lipgloss/table)
+-- ------------------------------------------------------------------
+
+data StaticTable = {
+  st-headers: List String,
+  st-rows: List (List String),
+  st-border: BorderStyle,
+  st-border-style: Style,
+  st-header-style: Style,
+  st-even-style: Style,
+  st-odd-style: Style,
+  st-pad-x: Nat,
+
+}
+static-table-new: List String -> List (List String) -> StaticTable
+static-table-new headers rows = StaticTable
+  { st-headers = headers
+  , st-rows = rows
+  , st-border = border-rounded
+  , st-border-style = style-new |> style-fg (color-ansi256 240)
+  , st-header-style = style-new |> style-bold True |> style-fg (color-ansi256 99)
+  , st-even-style = style-new
+  , st-odd-style = style-new |> style-fg (color-ansi256 250)
+  , st-pad-x = 1
+  }
+
+static-table-headers: List String -> StaticTable -> StaticTable
+static-table-headers hs t = StaticTable
+  { st-headers = hs, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = t.st-even-style, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-rows: List (List String) -> StaticTable -> StaticTable
+static-table-rows rs t = StaticTable
+  { st-headers = t.st-headers, st-rows = rs, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = t.st-even-style, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-border: BorderStyle -> StaticTable -> StaticTable
+static-table-border b t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = b
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = t.st-even-style, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-border-style: Style -> StaticTable -> StaticTable
+static-table-border-style s t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = s, st-header-style = t.st-header-style
+  , st-even-style = t.st-even-style, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-header-style: Style -> StaticTable -> StaticTable
+static-table-header-style s t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = s
+  , st-even-style = t.st-even-style, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-row-style: Style -> StaticTable -> StaticTable
+static-table-row-style s t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = s, st-odd-style = s, st-pad-x = t.st-pad-x
+  }
+
+static-table-even-style: Style -> StaticTable -> StaticTable
+static-table-even-style s t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = s, st-odd-style = t.st-odd-style, st-pad-x = t.st-pad-x
+  }
+
+static-table-odd-style: Style -> StaticTable -> StaticTable
+static-table-odd-style s t = StaticTable
+  { st-headers = t.st-headers, st-rows = t.st-rows, st-border = t.st-border
+  , st-border-style = t.st-border-style, st-header-style = t.st-header-style
+  , st-even-style = t.st-even-style, st-odd-style = s, st-pad-x = t.st-pad-x
+  }
+
+max-n: Nat -> Nat -> Nat
+max-n a b = if a >= b then a else b
+
+merge-widths: List Nat -> List String -> List Nat
+merge-widths ws cells = case ws of
+  Nil -> map visible-width cells
+  Cons w wrest -> case cells of
+    Nil -> Cons w wrest
+    Cons c crest -> Cons (max-n w (visible-width c)) (merge-widths wrest crest)
+
+compute-col-widths: List String -> List (List String) -> List Nat
+compute-col-widths hs rs =
+  let base = map visible-width hs in
+  fold-widths base rs
+
+fold-widths: List Nat -> List (List String) -> List Nat
+fold-widths ws rs = case rs of
+  Nil -> ws
+  Cons r rest -> fold-widths (merge-widths ws r) rest
+
+render-rule: Style -> String -> String -> String -> String -> Nat -> List Nat -> String
+render-rule bstyle left-c mid-c cross-c right-c pad-x widths =
+  let segs = map (\w -> string-repeat (w + pad-x * 2) mid-c) widths in
+  let raw = string-concat-all [left-c, string-join segs cross-c, right-c] in
+  style-apply-inline bstyle raw
+
+render-data-row: BorderStyle -> Style -> Style -> Nat -> List Nat -> List String -> String
+render-data-row b bstyle cstyle pad-x widths cells =
+  let edge = style-apply-inline bstyle b.b-left in
+  let pad = string-repeat pad-x " " in
+  let rendered-cells = render-row-cells cstyle pad widths cells in
+  let sep = style-apply-inline bstyle b.b-left in
+  let r-edge = style-apply-inline bstyle b.b-right in
+  string-concat-all [edge, string-join rendered-cells sep, r-edge]
+
+render-row-cells: Style -> String -> List Nat -> List String -> List String
+render-row-cells cstyle pad widths cells = case widths of
+  Nil -> Nil
+  Cons w wrest ->
+    let txt = case cells of Nil -> ""; Cons c _ -> c in
+    let crest = case cells of Nil -> Nil; Cons _ r -> r in
+    let padded = string-concat-all [pad, ansi-pad-right w (ansi-truncate w "…" txt), pad] in
+    Cons (style-apply-inline cstyle padded) (render-row-cells cstyle pad wrest crest)
+
+render-static-rows: StaticTable -> List Nat -> Nat -> List (List String) -> List String
+render-static-rows t widths idx rows = case rows of
+  Nil -> Nil
+  Cons r rest ->
+    let row-st = if (idx % 2) == 0 then t.st-even-style else t.st-odd-style in
+    Cons (render-data-row t.st-border t.st-border-style row-st t.st-pad-x widths r)
+         (render-static-rows t widths (idx + 1) rest)
+
+append-lines: List String -> List String -> List String
+append-lines a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append-lines xs b)
+
+static-table-render: StaticTable -> String
+static-table-render t =
+  let widths = compute-col-widths t.st-headers t.st-rows in
+  let b = t.st-border in
+  let bs = t.st-border-style in
+  let top-line = render-rule bs b.b-top-left b.b-top b.b-middle-top b.b-top-right t.st-pad-x widths in
+  let head-line = render-data-row b bs t.st-header-style t.st-pad-x widths t.st-headers in
+  let sep-line = render-rule bs b.b-middle-left b.b-top b.b-middle b.b-middle-right t.st-pad-x widths in
+  let body-lines = render-static-rows t widths 0 t.st-rows in
+  let bot-line = render-rule bs b.b-bottom-left b.b-bottom b.b-middle-bottom b.b-bottom-right t.st-pad-x widths in
+  let has-headers = not (is-empty t.st-headers) in
+  let has-border = not (border-is-none b) in
+  let middle =
+        if has-headers then
+          if has-border then Cons head-line (Cons sep-line body-lines)
+          else Cons head-line body-lines
+        else body-lines
+  in
+  let all-lines =
+        if has-border then Cons top-line (append-lines middle [bot-line])
+        else middle
+  in
+  join-lines all-lines
+
+-- ------------------------------------------------------------------
+-- Interactive Scrollable Table (bubbles/table + ratatui::Table)
+-- ------------------------------------------------------------------
+
+data TableColumn = {
+  tc-title: String,
+  tc-width: Nat,
+
+}
+table-col: String -> Nat -> TableColumn
+table-col title w = TableColumn { tc-title = title, tc-width = w }
+
+data TableModel = {
+  tm-cols: List TableColumn,
+  tm-rows: List (List String),
+  tm-cursor: Nat,
+  tm-offset: Nat,
+  tm-height: Nat,
+  tm-focused: Bool,
+  tm-header-style: Style,
+  tm-cell-style: Style,
+  tm-selected-style: Style,
+
+}
+table-new: List TableColumn -> List (List String) -> TableModel
+table-new cols rows = TableModel
+  { tm-cols = cols
+  , tm-rows = rows
+  , tm-cursor = 0
+  , tm-offset = 0
+  , tm-height = 10
+  , tm-focused = True
+  , tm-header-style = style-new |> style-bold True |> style-fg (color-ansi256 99)
+  , tm-cell-style = style-new
+  , tm-selected-style = style-new |> style-fg (color-hex-or "#FAFAFA") |> style-bg (color-hex-or "#7D56F4") |> style-bold True
+  }
+
+clamp-cursor: Nat -> Nat -> Nat
+clamp-cursor c total =
+  if total == 0 then 0
+  else if c >= total then total - 1
+  else c
+
+clamp-offset: Nat -> Nat -> Nat -> Nat
+clamp-offset cursor off height =
+  let h = if height == 0 then 1 else height in
+  if cursor < off then cursor
+  else if cursor >= off + h then (cursor + 1) - h
+  else off
+
+table-height: Nat -> TableModel -> TableModel
+table-height h tm =
+  let next-off = clamp-offset tm.tm-cursor tm.tm-offset h in
+  TableModel
+    { tm-cols = tm.tm-cols, tm-rows = tm.tm-rows, tm-cursor = tm.tm-cursor
+    , tm-offset = next-off, tm-height = h, tm-focused = tm.tm-focused
+    , tm-header-style = tm.tm-header-style, tm-cell-style = tm.tm-cell-style
+    , tm-selected-style = tm.tm-selected-style
+    }
+
+table-focused: Bool -> TableModel -> TableModel
+table-focused f tm = TableModel
+  { tm-cols = tm.tm-cols, tm-rows = tm.tm-rows, tm-cursor = tm.tm-cursor
+  , tm-offset = tm.tm-offset, tm-height = tm.tm-height, tm-focused = f
+  , tm-header-style = tm.tm-header-style, tm-cell-style = tm.tm-cell-style
+  , tm-selected-style = tm.tm-selected-style
+  }
+
+table-rows: List (List String) -> TableModel -> TableModel
+table-rows rs tm =
+  let n = list-length rs in
+  let c = clamp-cursor tm.tm-cursor n in
+  let o = clamp-offset c tm.tm-offset tm.tm-height in
+  TableModel
+    { tm-cols = tm.tm-cols, tm-rows = rs, tm-cursor = c
+    , tm-offset = o, tm-height = tm.tm-height, tm-focused = tm.tm-focused
+    , tm-header-style = tm.tm-header-style, tm-cell-style = tm.tm-cell-style
+    , tm-selected-style = tm.tm-selected-style
+    }
+
+table-cursor: TableModel -> Nat
+table-cursor tm = tm.tm-cursor
+
+table-selected-row: TableModel -> Option (List String)
+table-selected-row tm = nth tm.tm-cursor tm.tm-rows
+
+table-set-cursor: Nat -> TableModel -> TableModel
+table-set-cursor idx tm =
+  let c = clamp-cursor idx (list-length tm.tm-rows) in
+  let o = clamp-offset c tm.tm-offset tm.tm-height in
+  TableModel
+    { tm-cols = tm.tm-cols, tm-rows = tm.tm-rows, tm-cursor = c
+    , tm-offset = o, tm-height = tm.tm-height, tm-focused = tm.tm-focused
+    , tm-header-style = tm.tm-header-style, tm-cell-style = tm.tm-cell-style
+    , tm-selected-style = tm.tm-selected-style
+    }
+
+table-move-up: Nat -> TableModel -> TableModel
+table-move-up n tm = table-set-cursor (saturating-sub tm.tm-cursor n) tm
+
+table-move-down: Nat -> TableModel -> TableModel
+table-move-down n tm = table-set-cursor (tm.tm-cursor + n) tm
+
+table-goto-top: TableModel -> TableModel
+table-goto-top tm = table-set-cursor 0 tm
+
+table-goto-bottom: TableModel -> TableModel
+table-goto-bottom tm =
+  let n = list-length tm.tm-rows in
+  table-set-cursor (saturating-sub n 1) tm
+
+table-update: Event -> TableModel -> TableModel
+table-update ev tm =
+  if not tm.tm-focused then tm
+  else case ev of
+    EventKey ke -> case ke.ke-code of
+      KeyUp -> table-move-up 1 tm
+      KeyDown -> table-move-down 1 tm
+      KeyPageUp -> table-move-up tm.tm-height tm
+      KeyPageDown -> table-move-down tm.tm-height tm
+      KeyHome -> table-goto-top tm
+      KeyEnd -> table-goto-bottom tm
+      KeyChar ch ->
+        if eq-char ch 'k' then table-move-up 1 tm
+        else if eq-char ch 'j' then table-move-down 1 tm
+        else if eq-char ch 'g' then table-goto-top tm
+        else if eq-char ch 'G' then table-goto-bottom tm
+        else tm
+      _ -> tm
+    EventMouse me -> case me.me-button of
+      MouseWheelUp -> table-move-up 1 tm
+      MouseWheelDown -> table-move-down 1 tm
+      _ -> tm
+    _ -> tm
+
+render-fixed-row: List TableColumn -> List String -> Style -> String
+render-fixed-row cols cells st =
+  let parts = render-fixed-cells cols cells in
+  style-apply-inline st (string-join parts " ")
+
+render-fixed-cells: List TableColumn -> List String -> List String
+render-fixed-cells cols cells = case cols of
+  Nil -> Nil
+  Cons col crest ->
+    let v = case cells of Nil -> ""; Cons c _ -> c in
+    let r = case cells of Nil -> Nil; Cons _ rest -> rest in
+    Cons (ansi-pad-right col.tc-width (ansi-truncate col.tc-width "…" v))
+         (render-fixed-cells crest r)
+
+render-visible-table-rows: TableModel -> Nat -> List (List String) -> List String
+render-visible-table-rows tm row-idx rows = case rows of
+  Nil -> Nil
+  Cons r rest ->
+    let st = if row-idx == tm.tm-cursor && tm.tm-focused then tm.tm-selected-style else tm.tm-cell-style in
+    Cons (render-fixed-row tm.tm-cols r st)
+         (render-visible-table-rows tm (row-idx + 1) rest)
+
+total-cols-width: List TableColumn -> Nat
+total-cols-width cols = case cols of
+  Nil -> 0
+  Cons c Nil -> c.tc-width
+  Cons c rest -> c.tc-width + 1 + total-cols-width rest
+
+table-view: TableModel -> String
+table-view tm =
+  let header-line = render-fixed-row tm.tm-cols (map (\c -> c.tc-title) tm.tm-cols) tm.tm-header-style in
+  let rule = style-apply-inline (style-new |> style-fg (color-ansi256 240)) (string-repeat (total-cols-width tm.tm-cols) "─") in
+  let vis = take tm.tm-height (drop tm.tm-offset tm.tm-rows) in
+  let body = render-visible-table-rows tm tm.tm-offset vis in
+  join-lines (Cons header-line (Cons rule body))
+
+-- | Render an interactive `TableModel` directly into a Ratatui `Buffer` rect.
+table-draw: Rect -> TableModel -> Buffer -> Buffer
+table-draw area tm b =
+  let h = saturating-sub area.height 2 in
+  let sized = table-height (if h == 0 then 1 else h) tm in
+  buf-draw-ansi area (table-view sized) b

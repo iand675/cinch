@@ -1,0 +1,92 @@
+-- | Auto-generated Kafka wire protocol module: SyncGroupResponse.
+-- API key: 14 | Valid versions: 0-5 | Flexible versions: 4+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export SyncGroupResponse, default-sync-group-response, put-sync-group-response, get-sync-group-response, encode-sync-group-response, decode-sync-group-response
+export sync-group-response-meta, sync-group-response-min-version, sync-group-response-max-version
+
+data SyncGroupResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  protocol-type: KafkaString,
+  protocol-name: KafkaString,
+  assignment: KafkaBytes,
+
+}
+default-sync-group-response: SyncGroupResponse
+default-sync-group-response = SyncGroupResponse { throttle-time-ms = 0, error-code = 0, protocol-type = null-kafka-string, protocol-name = null-kafka-string, assignment = mk-kafka-bytes (bytes-new 0) }
+
+put-sync-group-response: I16 -> BytesBuilder %1 -> SyncGroupResponse -> BytesBuilder
+put-sync-group-response ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = if ge-i16 ver 5 then (put-versioned-string ver 4) bb2 msg.protocol-type else bb2 in
+  let bb4 = if ge-i16 ver 5 then (put-versioned-string ver 4) bb3 msg.protocol-name else bb3 in
+  let bb5 = (put-versioned-bytes ver 4) bb4 msg.assignment in
+  if ge-i16 ver 4 then put-empty-tagged-fields bb5 else bb5
+
+get-sync-group-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (SyncGroupResponse, I64)
+get-sync-group-response ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 5 then get-versioned-string ver 4 buf p2 end else Ok (null-kafka-string, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 5 then get-versioned-string ver 4 buf p3 end else Ok (null-kafka-string, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-bytes ver 4 buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 4 then skip-tagged-fields buf p5 end else Ok p5) of
+                        Err e -> Err e
+                        Ok p-tags ->
+                          Ok (SyncGroupResponse { throttle-time-ms = v0, error-code = v1, protocol-type = v2, protocol-name = v3, assignment = v4 }, p-tags)
+
+sync-group-response-min-version: I16
+sync-group-response-min-version = 0
+
+sync-group-response-max-version: I16
+sync-group-response-max-version = 5
+
+sync-group-response-meta: MessageMeta
+sync-group-response-meta = MessageMeta { api-key = 14, min-version = 0, max-version = 5, flexible-version = Some 4 }
+
+encode-sync-group-response: I16 -> SyncGroupResponse -> Result WireError Bytes
+encode-sync-group-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    Ok (run-wire-put-with (put-sync-group-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "SyncGroupResponse" ver)
+
+decode-sync-group-response: I16 -> Bytes -> Result WireError SyncGroupResponse
+decode-sync-group-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    run-wire-get (get-sync-group-response ver) buf
+  else
+    Err (WireUnsupportedVersion "SyncGroupResponse" ver)
+
+instance KafkaMessage_SyncGroupResponse: KafkaMessage SyncGroupResponse
+  message-meta _ = sync-group-response-meta
+
+instance WireCodec_SyncGroupResponse: WireCodec SyncGroupResponse
+  wire-encode ver msg = encode-sync-group-response ver msg
+  wire-decode ver buf = decode-sync-group-response ver buf

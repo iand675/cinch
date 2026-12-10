@@ -1,0 +1,99 @@
+-- | Auto-generated Kafka wire protocol module: ConsumerProtocolAssignment.
+-- Valid versions: 0-3 | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ConsumerProtocolAssignmentTopicPartition, default-consumer-protocol-assignment-topic-partition, put-consumer-protocol-assignment-topic-partition, get-consumer-protocol-assignment-topic-partition, ConsumerProtocolAssignment, default-consumer-protocol-assignment
+export put-consumer-protocol-assignment, get-consumer-protocol-assignment, encode-consumer-protocol-assignment, decode-consumer-protocol-assignment, consumer-protocol-assignment-meta, consumer-protocol-assignment-min-version
+export consumer-protocol-assignment-max-version
+
+data ConsumerProtocolAssignmentTopicPartition = {
+  topic: KafkaString,
+  partitions: KafkaArray I32,
+
+}
+default-consumer-protocol-assignment-topic-partition: ConsumerProtocolAssignmentTopicPartition
+default-consumer-protocol-assignment-topic-partition = ConsumerProtocolAssignmentTopicPartition { topic = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-consumer-protocol-assignment-topic-partition: I16 -> BytesBuilder %1 -> ConsumerProtocolAssignmentTopicPartition -> BytesBuilder
+put-consumer-protocol-assignment-topic-partition ver bb0 msg =
+  let bb1 = put-kafka-string bb0 msg.topic in
+  let bb2 = (put-kafka-array put-i32-be) bb1 msg.partitions in
+  bb2
+
+get-consumer-protocol-assignment-topic-partition: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerProtocolAssignmentTopicPartition, I64)
+get-consumer-protocol-assignment-topic-partition ver buf p0 end =
+  case get-kafka-string buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-kafka-array get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          Ok (ConsumerProtocolAssignmentTopicPartition { topic = v0, partitions = v1 }, p2)
+
+data ConsumerProtocolAssignment = {
+  assigned-partitions: KafkaArray ConsumerProtocolAssignmentTopicPartition,
+  user-data: KafkaBytes,
+
+}
+default-consumer-protocol-assignment: ConsumerProtocolAssignment
+default-consumer-protocol-assignment = ConsumerProtocolAssignment { assigned-partitions = empty-kafka-array, user-data = null-kafka-bytes }
+
+put-consumer-protocol-assignment: I16 -> BytesBuilder %1 -> ConsumerProtocolAssignment -> BytesBuilder
+put-consumer-protocol-assignment ver bb0 msg =
+  let bb1 = (put-kafka-array (put-consumer-protocol-assignment-topic-partition ver)) bb0 msg.assigned-partitions in
+  let bb2 = put-kafka-bytes bb1 msg.user-data in
+  bb2
+
+get-consumer-protocol-assignment: I16 -> Bytes -> I64 -> I64 -> Result WireError (ConsumerProtocolAssignment, I64)
+get-consumer-protocol-assignment ver buf p0 end =
+  case get-kafka-array (get-consumer-protocol-assignment-topic-partition ver) buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-kafka-bytes buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          Ok (ConsumerProtocolAssignment { assigned-partitions = v0, user-data = v1 }, p2)
+
+consumer-protocol-assignment-min-version: I16
+consumer-protocol-assignment-min-version = 0
+
+consumer-protocol-assignment-max-version: I16
+consumer-protocol-assignment-max-version = 3
+
+consumer-protocol-assignment-meta: MessageMeta
+consumer-protocol-assignment-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 3, flexible-version = None }
+
+encode-consumer-protocol-assignment: I16 -> ConsumerProtocolAssignment -> Result WireError Bytes
+encode-consumer-protocol-assignment ver msg =
+  if ge-i16 ver 0 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-consumer-protocol-assignment ver) msg)
+  else
+    Err (WireUnsupportedVersion "ConsumerProtocolAssignment" ver)
+
+decode-consumer-protocol-assignment: I16 -> Bytes -> Result WireError ConsumerProtocolAssignment
+decode-consumer-protocol-assignment ver buf =
+  if ge-i16 ver 0 && le-i16 ver 3 then
+    run-wire-get (get-consumer-protocol-assignment ver) buf
+  else
+    Err (WireUnsupportedVersion "ConsumerProtocolAssignment" ver)
+
+instance KafkaMessage_ConsumerProtocolAssignment: KafkaMessage ConsumerProtocolAssignment
+  message-meta _ = consumer-protocol-assignment-meta
+
+instance WireCodec_ConsumerProtocolAssignment: WireCodec ConsumerProtocolAssignment
+  wire-encode ver msg = encode-consumer-protocol-assignment ver msg
+  wire-decode ver buf = decode-consumer-protocol-assignment ver buf

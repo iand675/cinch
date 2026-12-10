@@ -1,0 +1,115 @@
+-- | Auto-generated Kafka wire protocol module: CreateDelegationTokenRequest.
+-- API key: 38 | Valid versions: 1-3 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export CreatableRenewers, default-creatable-renewers, put-creatable-renewers, get-creatable-renewers, CreateDelegationTokenRequest, default-create-delegation-token-request
+export put-create-delegation-token-request, get-create-delegation-token-request, encode-create-delegation-token-request, decode-create-delegation-token-request, create-delegation-token-request-meta, create-delegation-token-request-min-version
+export create-delegation-token-request-max-version
+
+data CreatableRenewers = {
+  principal-type: KafkaString,
+  principal-name: KafkaString,
+
+}
+default-creatable-renewers: CreatableRenewers
+default-creatable-renewers = CreatableRenewers { principal-type = mk-kafka-string "", principal-name = mk-kafka-string "" }
+
+put-creatable-renewers: I16 -> BytesBuilder %1 -> CreatableRenewers -> BytesBuilder
+put-creatable-renewers ver bb0 msg =
+  let bb1 = (put-versioned-string ver 2) bb0 msg.principal-type in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.principal-name in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-creatable-renewers: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreatableRenewers, I64)
+get-creatable-renewers ver buf p0 end =
+  case get-versioned-string ver 2 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (CreatableRenewers { principal-type = v0, principal-name = v1 }, p-tags)
+
+data CreateDelegationTokenRequest = {
+  owner-principal-type: KafkaString,
+  owner-principal-name: KafkaString,
+  renewers: KafkaArray CreatableRenewers,
+  max-lifetime-ms: I64,
+
+}
+default-create-delegation-token-request: CreateDelegationTokenRequest
+default-create-delegation-token-request = CreateDelegationTokenRequest { owner-principal-type = null-kafka-string, owner-principal-name = null-kafka-string, renewers = empty-kafka-array, max-lifetime-ms = 0 }
+
+put-create-delegation-token-request: I16 -> BytesBuilder %1 -> CreateDelegationTokenRequest -> BytesBuilder
+put-create-delegation-token-request ver bb0 msg =
+  let bb1 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb0 msg.owner-principal-type else bb0 in
+  let bb2 = if ge-i16 ver 3 then (put-versioned-string ver 2) bb1 msg.owner-principal-name else bb1 in
+  let bb3 = (put-versioned-array ver 2 (put-creatable-renewers ver)) bb2 msg.renewers in
+  let bb4 = put-i64-be bb3 msg.max-lifetime-ms in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb4 else bb4
+
+get-create-delegation-token-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (CreateDelegationTokenRequest, I64)
+get-create-delegation-token-request ver buf p0 end =
+  case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p0 end else Ok (null-kafka-string, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 3 then get-versioned-string ver 2 buf p1 end else Ok (null-kafka-string, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 2 (get-creatable-renewers ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i64-be buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 2 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (CreateDelegationTokenRequest { owner-principal-type = v0, owner-principal-name = v1, renewers = v2, max-lifetime-ms = v3 }, p-tags)
+
+create-delegation-token-request-min-version: I16
+create-delegation-token-request-min-version = 1
+
+create-delegation-token-request-max-version: I16
+create-delegation-token-request-max-version = 3
+
+create-delegation-token-request-meta: MessageMeta
+create-delegation-token-request-meta = MessageMeta { api-key = 38, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+encode-create-delegation-token-request: I16 -> CreateDelegationTokenRequest -> Result WireError Bytes
+encode-create-delegation-token-request ver msg =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-create-delegation-token-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "CreateDelegationTokenRequest" ver)
+
+decode-create-delegation-token-request: I16 -> Bytes -> Result WireError CreateDelegationTokenRequest
+decode-create-delegation-token-request ver buf =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    run-wire-get (get-create-delegation-token-request ver) buf
+  else
+    Err (WireUnsupportedVersion "CreateDelegationTokenRequest" ver)
+
+instance KafkaMessage_CreateDelegationTokenRequest: KafkaMessage CreateDelegationTokenRequest
+  message-meta _ = create-delegation-token-request-meta
+
+instance WireCodec_CreateDelegationTokenRequest: WireCodec CreateDelegationTokenRequest
+  wire-encode ver msg = encode-create-delegation-token-request ver msg
+  wire-decode ver buf = decode-create-delegation-token-request ver buf

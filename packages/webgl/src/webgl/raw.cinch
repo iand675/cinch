@@ -1,0 +1,33 @@
+-- Raw `wasm32-unknown-unknown` host imports implemented by `cinch-webgl-bridge.mjs`.
+
+export raw-gl-viewport, raw-gl-clear-color, raw-gl-clear
+export raw-gl-enable, raw-gl-disable, raw-gl-blend-func
+export raw-gl-create-program, raw-gl-use-program, raw-gl-get-uniform-location
+export raw-gl-uniform1f, raw-gl-uniform2f, raw-gl-uniform3f, raw-gl-uniform4f
+export raw-gl-uniform1i, raw-gl-uniform1fv
+export raw-gl-create-buffer, raw-gl-upload-f32-buffer
+export raw-gl-draw-vertex-buffer, raw-gl-draw-fullscreen-quad, raw-gl-draw-arrays
+export raw-gl-canvas-width, raw-gl-canvas-height
+
+foreign import ccall "cinch_webgl_viewport" raw-gl-viewport: I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_clear_color" raw-gl-clear-color: F32 -> F32 -> F32 -> F32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_clear" raw-gl-clear: U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_enable" raw-gl-enable: U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_disable" raw-gl-disable: U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_blend_func" raw-gl-blend-func: U32 -> U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_create_program" raw-gl-create-program: U32 -> U32 -> U32 -> U32 -> [Foreign, IO] U32
+foreign import ccall "cinch_webgl_use_program" raw-gl-use-program: U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_get_uniform_location" raw-gl-get-uniform-location: U32 -> U32 -> U32 -> [Foreign, IO] I32
+foreign import ccall "cinch_webgl_uniform1f" raw-gl-uniform1f: I32 -> F32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_uniform2f" raw-gl-uniform2f: I32 -> F32 -> F32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_uniform3f" raw-gl-uniform3f: I32 -> F32 -> F32 -> F32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_uniform4f" raw-gl-uniform4f: I32 -> F32 -> F32 -> F32 -> F32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_uniform1i" raw-gl-uniform1i: I32 -> I32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_uniform1fv" raw-gl-uniform1fv: I32 -> U32 -> U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_create_buffer" raw-gl-create-buffer: [Foreign, IO] U32
+foreign import ccall "cinch_webgl_upload_f32_buffer" raw-gl-upload-f32-buffer: U32 -> U32 -> U32 -> U32 -> U32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_draw_vertex_buffer" raw-gl-draw-vertex-buffer: U32 -> U32 -> I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_draw_fullscreen_quad" raw-gl-draw-fullscreen-quad: [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_draw_arrays" raw-gl-draw-arrays: U32 -> I32 -> I32 -> [Foreign, IO] Unit
+foreign import ccall "cinch_webgl_canvas_width" raw-gl-canvas-width: [Foreign, IO] I32
+foreign import ccall "cinch_webgl_canvas_height" raw-gl-canvas-height: [Foreign, IO] I32

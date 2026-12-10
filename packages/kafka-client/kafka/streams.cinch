@@ -1,0 +1,17 @@
+-- | Facade module for Kafka Streams.
+
+import kafka/streams/types
+import kafka/streams/state/store
+import kafka/streams/topology
+import kafka/streams/dsl
+import kafka/streams/driver
+import kafka/streams/runtime
+import kafka/streams/assignor
+
+export module kafka/streams/types
+export module kafka/streams/state/store
+export module kafka/streams/topology
+export module kafka/streams/dsl
+export module kafka/streams/driver
+export module kafka/streams/runtime
+export module kafka/streams/assignor

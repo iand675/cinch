@@ -1,0 +1,147 @@
+-- | Cluster metadata model: brokers, topics, partition leaders, replicas, and ISRs.
+
+import data/bool
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/string
+import kafka/common
+import kafka/protocol/primitives
+import kafka/protocol/generated/metadata-response as MResp
+
+export PartitionInfo, TopicMetadata, ClusterMetadata
+export empty-cluster-metadata, metadata-from-response
+export metadata-find-topic, metadata-partition-count, metadata-leader-for
+export metadata-broker-by-id, metadata-topic-partitions
+
+data PartitionInfo = {
+  partition-id: I32,
+  leader-id: I32,
+  leader-epoch: I32,
+  replica-nodes: List I32,
+  isr-nodes: List I32,
+
+}
+data TopicMetadata = {
+  name: String,
+  topic-id: KafkaUuid,
+  is-internal: Bool,
+  error-code: I16,
+  partitions: List PartitionInfo,
+
+}
+data ClusterMetadata = {
+  cluster-id: Option String,
+  controller-id: I32,
+  brokers: List BrokerNode,
+  topics: List TopicMetadata,
+
+}
+empty-cluster-metadata: ClusterMetadata
+empty-cluster-metadata = ClusterMetadata {
+  cluster-id = None,
+  controller-id = -1,
+  brokers = Nil,
+  topics = Nil
+}
+
+convert-brokers: List MResp/MetadataResponseBroker -> List BrokerNode
+convert-brokers xs = case xs of
+  Nil -> Nil
+  Cons b rest ->
+    let node = BrokerNode {
+      node-id = b.node-id,
+      host = kafka-string-or "" b.host,
+      port = b.port,
+      rack = from-nullable (un-kafka-string b.rack)
+    } in
+    Cons node (convert-brokers rest)
+
+convert-partitions: List MResp/MetadataResponsePartition -> List PartitionInfo
+convert-partitions xs = case xs of
+  Nil -> Nil
+  Cons p rest ->
+    let pi = PartitionInfo {
+      partition-id = p.partition-index,
+      leader-id = p.leader-id,
+      leader-epoch = p.leader-epoch,
+      replica-nodes = kafka-array-items p.replica-nodes,
+      isr-nodes = kafka-array-items p.isr-nodes
+    } in
+    Cons pi (convert-partitions rest)
+
+convert-topics: List MResp/MetadataResponseTopic -> List TopicMetadata
+convert-topics xs = case xs of
+  Nil -> Nil
+  Cons t rest ->
+    let tm = TopicMetadata {
+      name = kafka-string-or "" t.name,
+      topic-id = t.topic-id,
+      is-internal = t.is-internal,
+      error-code = t.error-code,
+      partitions = convert-partitions (kafka-array-items t.partitions)
+    } in
+    Cons tm (convert-topics rest)
+
+metadata-from-response: MResp/MetadataResponse -> ClusterMetadata
+metadata-from-response resp =
+  ClusterMetadata {
+    cluster-id = from-nullable (un-kafka-string resp.cluster-id),
+    controller-id = resp.controller-id,
+    brokers = convert-brokers (kafka-array-items resp.brokers),
+    topics = convert-topics (kafka-array-items resp.topics)
+  }
+
+find-topic-in: String -> List TopicMetadata -> Option TopicMetadata
+find-topic-in name xs = case xs of
+  Nil -> None
+  Cons tm rest ->
+    if eq-i64 (string-compare tm.name name) 0 then Some tm
+    else find-topic-in name rest
+
+metadata-find-topic: ClusterMetadata -> String -> Option TopicMetadata
+metadata-find-topic meta name = find-topic-in name meta.topics
+
+count-parts: List PartitionInfo -> I32 -> I32
+count-parts xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> count-parts rest (wrapping-add-i32 acc 1)
+
+metadata-partition-count: ClusterMetadata -> String -> I32
+metadata-partition-count meta topic = case metadata-find-topic meta topic of
+  None -> 0
+  Some tm -> count-parts tm.partitions 0
+
+find-part-leader: I32 -> List PartitionInfo -> Option I32
+find-part-leader pid xs = case xs of
+  Nil -> None
+  Cons pi rest ->
+    if eq-i32 pi.partition-id pid then Some pi.leader-id
+    else find-part-leader pid rest
+
+metadata-leader-for: ClusterMetadata -> TopicPartition -> Option I32
+metadata-leader-for meta tp = case metadata-find-topic meta tp.topic of
+  None -> None
+  Some tm -> find-part-leader tp.partition tm.partitions
+
+find-broker: I32 -> List BrokerNode -> Option BrokerNode
+find-broker nid xs = case xs of
+  Nil -> None
+  Cons b rest ->
+    if eq-i32 b.node-id nid then Some b
+    else find-broker nid rest
+
+metadata-broker-by-id: ClusterMetadata -> I32 -> Option BrokerNode
+metadata-broker-by-id meta nid = find-broker nid meta.brokers
+
+parts-to-tps: String -> List PartitionInfo -> List TopicPartition
+parts-to-tps topic xs = case xs of
+  Nil -> Nil
+  Cons pi rest ->
+    Cons (TopicPartition { topic = topic, partition = pi.partition-id }) (parts-to-tps topic rest)
+
+metadata-topic-partitions: ClusterMetadata -> String -> List TopicPartition
+metadata-topic-partitions meta topic = case metadata-find-topic meta topic of
+  None -> Nil
+  Some tm -> parts-to-tps topic tm.partitions

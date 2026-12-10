@@ -1,0 +1,110 @@
+-- High-level ergonomic WebGL2 helpers for Cinch Wasm modules.
+
+import prim/machine
+import data/machine
+import data/bytes
+import webgl/types
+import webgl/enums
+import webgl/handles
+import webgl/raw
+
+export gl-clear-frame, gl-set-viewport, gl-enable-alpha-blend, gl-enable-additive-blend
+export gl-compile-program, gl-bind-program
+export gl-uniform-loc, gl-set-uniform-f32, gl-set-uniform-vec2, gl-set-uniform-vec3, gl-set-uniform-vec4
+export gl-set-uniform-i32, gl-set-uniform-f32-array
+export gl-new-array-buffer, gl-upload-f32-bytes, gl-draw-interleaved-vbo, gl-write-f32
+export gl-draw-quad, gl-viewport-width, gl-viewport-height
+
+#[inline(never)]
+hold-bytes: forall a. Bytes -> a -> a
+hold-bytes _ x = x
+
+#[inline(never)]
+hold-two-bytes: forall a. Bytes -> Bytes -> a -> a
+hold-two-bytes _ _ x = x
+
+bytes-addr: Bytes -> U32
+bytes-addr b = wrapping-i64-to-u32 (bytes-data b)
+
+bytes-size: Bytes -> U32
+bytes-size b = wrapping-i64-to-u32 (int-to-i64 (nat-to-int (bytes-len b)))
+
+gl-clear-frame: GlColor4 -> [Foreign, IO] Unit
+gl-clear-frame c =
+  let _ = raw-gl-clear-color c.cr c.cg c.cb c.ca in
+  raw-gl-clear gl-color-buffer-bit
+
+gl-set-viewport: GlViewport -> [Foreign, IO] Unit
+gl-set-viewport vp = raw-gl-viewport vp.vx vp.vy vp.vw vp.vh
+
+gl-enable-alpha-blend: [Foreign, IO] Unit
+gl-enable-alpha-blend _ =
+  let _ = raw-gl-enable gl-blend in
+  raw-gl-blend-func gl-src-alpha gl-one-minus-src-alpha
+
+gl-enable-additive-blend: [Foreign, IO] Unit
+gl-enable-additive-blend _ =
+  let _ = raw-gl-enable gl-blend in
+  raw-gl-blend-func gl-src-alpha gl-one
+
+gl-compile-program: forall (r: Region). String -> String -> [Foreign, IO] WebGlProgram r
+gl-compile-program vert-src frag-src =
+  let vb = string-to-bytes vert-src in
+  let fb = string-to-bytes frag-src in
+  let h = hold-two-bytes vb fb (raw-gl-create-program (bytes-addr vb) (bytes-size vb) (bytes-addr fb) (bytes-size fb)) in
+  mk-webgl-program h
+
+gl-bind-program: forall (r: Region). WebGlProgram r -> [Foreign, IO] Unit
+gl-bind-program p = raw-gl-use-program (webgl-program-id p)
+
+gl-uniform-loc: forall (r: Region) ty. WebGlProgram r -> String -> [Foreign, IO] WebGlUniform ty
+gl-uniform-loc p name =
+  let nb = string-to-bytes name in
+  let loc = hold-bytes nb (raw-gl-get-uniform-location (webgl-program-id p) (bytes-addr nb) (bytes-size nb)) in
+  mk-webgl-uniform loc
+
+gl-set-uniform-f32: WebGlUniform F32 -> F32 -> [Foreign, IO] Unit
+gl-set-uniform-f32 u v = raw-gl-uniform1f (webgl-uniform-loc u) v
+
+gl-set-uniform-vec2: WebGlUniform GlVec2 -> GlVec2 -> [Foreign, IO] Unit
+gl-set-uniform-vec2 u v = raw-gl-uniform2f (webgl-uniform-loc u) v.x v.y
+
+gl-set-uniform-vec3: WebGlUniform GlVec3 -> GlVec3 -> [Foreign, IO] Unit
+gl-set-uniform-vec3 u v = raw-gl-uniform3f (webgl-uniform-loc u) v.x v.y v.z
+
+gl-set-uniform-vec4: WebGlUniform GlVec4 -> GlVec4 -> [Foreign, IO] Unit
+gl-set-uniform-vec4 u v = raw-gl-uniform4f (webgl-uniform-loc u) v.x v.y v.z v.w
+
+gl-set-uniform-i32: WebGlUniform I32 -> I32 -> [Foreign, IO] Unit
+gl-set-uniform-i32 u v = raw-gl-uniform1i (webgl-uniform-loc u) v
+
+gl-set-uniform-f32-array: WebGlUniform F32 -> Bytes -> U32 -> [Foreign, IO] Unit
+gl-set-uniform-f32-array u buf count =
+  hold-bytes buf (raw-gl-uniform1fv (webgl-uniform-loc u) (bytes-addr buf) count)
+
+gl-new-array-buffer: forall (r: Region). [Foreign, IO] WebGlBuffer r ArrayBuffer
+gl-new-array-buffer _ = mk-webgl-buffer (raw-gl-create-buffer ())
+
+gl-upload-f32-bytes: forall (r: Region). WebGlBuffer r ArrayBuffer -> Bytes -> U32 -> U32 -> [Foreign, IO] Unit
+gl-upload-f32-bytes buf buf-bytes count usage =
+  hold-bytes buf-bytes (raw-gl-upload-f32-buffer (webgl-buffer-id buf) gl-array-buffer (bytes-addr buf-bytes) count usage)
+
+gl-draw-interleaved-vbo: forall (r: Region). WebGlBuffer r ArrayBuffer -> U32 -> I32 -> I32 -> I32 -> I32 -> [Foreign, IO] Unit
+gl-draw-interleaved-vbo buf mode stride-floats a0-size a1-size vert-count =
+  raw-gl-draw-vertex-buffer (webgl-buffer-id buf) mode stride-floats a0-size a1-size vert-count
+
+gl-draw-quad: [Foreign, IO] Unit
+gl-draw-quad _ = raw-gl-draw-fullscreen-quad ()
+
+gl-viewport-width: [Foreign, IO] I32
+gl-viewport-width _ = raw-gl-canvas-width ()
+
+gl-viewport-height: [Foreign, IO] I32
+gl-viewport-height _ = raw-gl-canvas-height ()
+
+gl-write-f32: Bytes -> Nat -> F32 -> Unit
+gl-write-f32 buf idx val =
+  let off = idx * 4 in
+  if off + 4 <= bytes-len buf then
+    bytes-store-le32 buf off (f32-bits val)
+  else ()

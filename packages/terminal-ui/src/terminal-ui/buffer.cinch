@@ -1,0 +1,700 @@
+-- | TerminalUi.Buffer: Ratatui / Ultraviolet 2D cell buffer with full and
+-- minimal-ANSI diff rendering, synchronized output (DEC 2026), wide-char
+-- handling, Lipgloss ANSI block blitting, and plain-text snapshot export.
+
+import algebra/arithmetic
+import data/array
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/builder
+import terminal-ui/ansi
+import terminal-ui/border
+import terminal-ui/color
+import terminal-ui/layout
+import terminal-ui/style
+import terminal-ui/width
+
+export Cell, cell-empty, cell-new, cell-continuation, cell-eq
+export Buffer, buf-new, buf-empty, buf-width, buf-height, buf-area
+export buf-get, buf-set-cell, buf-set-string, buf-set-stringn
+export buf-set-line, buf-set-rich-text, buf-set-style
+export buf-fill, buf-clear-rect, buf-draw-box, buf-draw-ansi, buf-blit
+export buf-to-plain, buf-to-ansi, buf-to-ansi-with
+export buf-diff-ansi, buf-diff-ansi-with, buf-diff-ansi-caps
+
+-- ------------------------------------------------------------------
+-- Cell
+-- ------------------------------------------------------------------
+
+-- | One terminal grid cell. `c-skip = True` marks the trailing half of a
+-- double-width CJK/emoji character so the renderer does not overwrite it.
+data Cell = {
+  c-symbol: String,
+  c-style: Style,
+  c-skip: Bool,
+
+}
+cell-empty: Cell
+cell-empty = Cell { c-symbol = " ", c-style = style-new, c-skip = False }
+
+cell-new: String -> Style -> Cell
+cell-new sym st = Cell { c-symbol = sym, c-style = st, c-skip = False }
+
+cell-continuation: Style -> Cell
+cell-continuation st = Cell { c-symbol = "", c-style = st, c-skip = True }
+
+cell-eq: Cell -> Cell -> Bool
+cell-eq a b =
+  a.c-symbol == b.c-symbol && a.c-skip == b.c-skip && style-eq a.c-style b.c-style
+
+-- ------------------------------------------------------------------
+-- Buffer (3-level radix-16 persistent grid: root -> mid(16) -> leaf(16))
+-- O(1) creation (3 tiny arrays), ~45-word persistent updates vs O(W*H)
+-- ------------------------------------------------------------------
+
+cell-grid-new: Nat -> Array (Array (Array Cell))
+cell-grid-new total =
+  let leaf = array-replicate 16 cell-empty in
+  let mid = array-replicate 16 leaf in
+  let n-roots = if total == 0 then 0 else ((total + 255) / 256) in
+  array-replicate n-roots mid
+
+cell-grid-get: Nat -> Array (Array (Array Cell)) -> Cell
+cell-grid-get idx root =
+  case array-get root (idx / 256) of
+    None -> cell-empty
+    Some mid -> case array-get mid ((idx / 16) % 16) of
+      None -> cell-empty
+      Some leaf -> case array-get leaf (idx % 16) of
+        None -> cell-empty
+        Some c -> c
+
+cell-grid-set: Nat -> Cell -> Array (Array (Array Cell)) -> Array (Array (Array Cell))
+cell-grid-set idx c root =
+  let ri = idx / 256 in
+  let mi = (idx / 16) % 16 in
+  let li = idx % 16 in
+  case array-get root ri of
+    None -> root
+    Some mid -> case array-get mid mi of
+      None -> root
+      Some leaf -> case array-set leaf li c of
+        None -> root
+        Some leaf2 -> case array-set mid mi leaf2 of
+          None -> root
+          Some mid2 -> case array-set root ri mid2 of
+            None -> root
+            Some root2 -> root2
+
+data Buffer = {
+  b-area: Rect,
+  b-cells: Array (Array (Array Cell)),
+
+}
+buf-new: Nat -> Nat -> Buffer
+buf-new w h =
+  Buffer
+    { b-area = rect-new 0 0 w h
+    , b-cells = cell-grid-new (w * h)
+    }
+
+buf-empty: Rect -> Buffer
+buf-empty r =
+  Buffer
+    { b-area = r
+    , b-cells = cell-grid-new (r.width * r.height)
+    }
+
+buf-area: Buffer -> Rect
+buf-area b = b.b-area
+
+buf-width: Buffer -> Nat
+buf-width b = b.b-area.width
+
+buf-height: Buffer -> Nat
+buf-height b = b.b-area.height
+
+buf-index: Buffer -> Nat -> Nat -> Option Nat
+buf-index b px py =
+  let a = b.b-area in
+  if rect-contains a px py then
+    let lx = saturating-sub px a.x in
+    let ly = saturating-sub py a.y in
+    Some (ly * a.width + lx)
+  else None
+
+buf-get: Nat -> Nat -> Buffer -> Cell
+buf-get px py b = case buf-index b px py of
+  None -> cell-empty
+  Some idx -> cell-grid-get idx b.b-cells
+
+buf-set-cell: Nat -> Nat -> Cell -> Buffer -> Buffer
+buf-set-cell px py c b = case b of
+  Buffer area cells ->
+    if rect-contains area px py then
+      let lx = saturating-sub px area.x in
+      let ly = saturating-sub py area.y in
+      let idx = ly * area.width + lx in
+      Buffer { b-area = area, b-cells = cell-grid-set idx c cells }
+    else
+      Buffer { b-area = area, b-cells = cells }
+
+-- | Write a plain string starting at `(px, py)` with `st`, clipped to `max-w` columns.
+buf-set-stringn: Nat -> Nat -> Nat -> String -> Style -> Buffer -> Buffer
+buf-set-stringn px py max-w text st b =
+  let bs = string-to-bytes text in
+  set-str-loop px py 0 max-w bs 0 (bytes-len bs) st b
+
+set-str-loop: Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Nat -> Style -> Buffer -> Buffer
+set-str-loop px py col max-w bs i len st b =
+  if i >= len || col >= max-w then b
+  else case next-grapheme-span bs i len of
+    None -> b
+    Some (next-i, cw) ->
+      if next-i <= i then b
+      else if cw == 0 then
+        set-str-loop px py col max-w bs next-i len st b
+      else if col + cw > max-w then b
+      else
+        let g = grapheme-slice bs i next-i in
+        let b1 = buf-set-cell (px + col) py (cell-new g st) b in
+        let b2 =
+              if cw == 2 then buf-set-cell (px + col + 1) py (cell-continuation st) b1
+              else b1
+        in
+        set-str-loop px py (col + cw) max-w bs next-i len st b2
+
+buf-set-string: Nat -> Nat -> String -> Style -> Buffer -> Buffer
+buf-set-string px py text st b =
+  let rem-w = saturating-sub (rect-right b.b-area) px in
+  buf-set-stringn px py rem-w text st b
+
+-- | Render a Ratatui `Line` at `(px, py)` within `max-w` columns.
+buf-set-line: Nat -> Nat -> Nat -> Line -> Buffer -> Buffer
+buf-set-line px py max-w ln b =
+  let lw = line-width ln in
+  let start-x = case ln.line-alignment of
+        AlignStart -> px
+        AlignCenter -> px + (saturating-sub max-w lw) / 2
+        AlignEnd -> px + saturating-sub max-w lw
+  in
+  set-spans-loop start-x py (px + max-w) ln.line-spans b
+
+set-spans-loop: Nat -> Nat -> Nat -> List Span -> Buffer -> Buffer
+set-spans-loop cx py limit-x sps b = case sps of
+  Nil -> b
+  Cons sp rest ->
+    if cx >= limit-x then b
+    else
+      let rem-w = limit-x - cx in
+      let b1 = buf-set-stringn cx py rem-w sp.span-text sp.span-style b in
+      set-spans-loop (cx + span-width sp) py limit-x rest b1
+
+-- | Render a `RichText` inside `area`.
+buf-set-rich-text: Rect -> RichText -> Buffer -> Buffer
+buf-set-rich-text area rt b = set-rt-loop area.x area.y area.width (rect-bottom area) rt.rt-lines b
+
+set-rt-loop: Nat -> Nat -> Nat -> Nat -> List Line -> Buffer -> Buffer
+set-rt-loop rx ry rw max-y ls b = case ls of
+  Nil -> b
+  Cons ln rest ->
+    if ry >= max-y then b
+    else
+      let b1 = buf-set-line rx ry rw ln b in
+      set-rt-loop rx (ry + 1) rw max-y rest b1
+
+-- | Apply `st` to every cell inside `area` without changing symbols.
+buf-set-style: Rect -> Style -> Buffer -> Buffer
+buf-set-style area st b =
+  let clipped = rect-intersect b.b-area area in
+  if rect-is-empty clipped then b
+  else set-style-rows clipped.x clipped.y (rect-right clipped) (rect-bottom clipped) st b
+
+set-style-rows: Nat -> Nat -> Nat -> Nat -> Style -> Buffer -> Buffer
+set-style-rows x0 cy x1 y1 st b =
+  if cy >= y1 then b
+  else
+    let b1 = set-style-cols x0 cy x1 st b in
+    set-style-rows x0 (cy + 1) x1 y1 st b1
+
+set-style-cols: Nat -> Nat -> Nat -> Style -> Buffer -> Buffer
+set-style-cols cx cy x1 st b =
+  if cx >= x1 then b
+  else
+    let old = buf-get cx cy b in
+    let next = Cell { c-symbol = old.c-symbol, c-style = style-inherit old.c-style st, c-skip = old.c-skip } in
+    set-style-cols (cx + 1) cy x1 st (buf-set-cell cx cy next b)
+
+-- | Fill every cell in `area` with `sym` and `st`.
+buf-fill: Rect -> String -> Style -> Buffer -> Buffer
+buf-fill area sym st b =
+  let clipped = rect-intersect b.b-area area in
+  if rect-is-empty clipped then b
+  else fill-rows clipped.x clipped.y (rect-right clipped) (rect-bottom clipped) (cell-new sym st) b
+
+fill-rows: Nat -> Nat -> Nat -> Nat -> Cell -> Buffer -> Buffer
+fill-rows x0 cy x1 y1 c b =
+  if cy >= y1 then b
+  else fill-rows x0 (cy + 1) x1 y1 c (fill-cols x0 cy x1 c b)
+
+fill-cols: Nat -> Nat -> Nat -> Cell -> Buffer -> Buffer
+fill-cols cx cy x1 c b =
+  if cx >= x1 then b
+  else fill-cols (cx + 1) cy x1 c (buf-set-cell cx cy c b)
+
+-- | Clear `area` to blank cells (Ratatui `Clear` widget primitive).
+buf-clear-rect: Rect -> Buffer -> Buffer
+buf-clear-rect area b = buf-fill area " " style-new b
+
+-- | Draw a bordered box with optional title into `area`.
+buf-draw-box: Rect -> BorderStyle -> BorderSides -> Style -> String -> Buffer -> Buffer
+buf-draw-box area border sides st title b =
+  if area.width == 0 || area.height == 0 || border-is-none border then b
+  else
+    let x0 = area.x in
+    let y0 = area.y in
+    let x1 = saturating-sub (rect-right area) 1 in
+    let y1 = saturating-sub (rect-bottom area) 1 in
+    let b1 =
+          if sides.side-top then
+            let bt = draw-hline (x0 + (if sides.side-left then 1 else 0)) y0 (if sides.side-right then x1 else rect-right area) border.b-top st b in
+            let bt2 =
+                  if string-byte-length title > 0 && area.width >= 4 then
+                    let max-t = saturating-sub area.width 4 in
+                    let t-str = string-concat-all [" ", ansi-truncate max-t "…" title, " "] in
+                    buf-set-stringn (x0 + 1) y0 (saturating-sub area.width 2) t-str st bt
+                  else bt
+            in bt2
+          else b
+    in
+    let b2 =
+          if sides.side-bottom && area.height > 1 then
+            draw-hline (x0 + (if sides.side-left then 1 else 0)) y1 (if sides.side-right then x1 else rect-right area) border.b-bottom st b1
+          else b1
+    in
+    let b3 =
+          if sides.side-left then
+            draw-vline x0 (y0 + (if sides.side-top then 1 else 0)) (if sides.side-bottom && area.height > 1 then y1 else rect-bottom area) border.b-left st b2
+          else b2
+    in
+    let b4 =
+          if sides.side-right && area.width > 1 then
+            draw-vline x1 (y0 + (if sides.side-top then 1 else 0)) (if sides.side-bottom && area.height > 1 then y1 else rect-bottom area) border.b-right st b3
+          else b3
+    in
+    let b5 = if sides.side-top && sides.side-left then buf-set-cell x0 y0 (cell-new border.b-top-left st) b4 else b4 in
+    let b6 = if sides.side-top && sides.side-right && area.width > 1 then buf-set-cell x1 y0 (cell-new border.b-top-right st) b5 else b5 in
+    let b7 = if sides.side-bottom && sides.side-left && area.height > 1 then buf-set-cell x0 y1 (cell-new border.b-bottom-left st) b6 else b6 in
+    if sides.side-bottom && sides.side-right && area.width > 1 && area.height > 1 then
+      buf-set-cell x1 y1 (cell-new border.b-bottom-right st) b7
+    else b7
+
+draw-hline: Nat -> Nat -> Nat -> String -> Style -> Buffer -> Buffer
+draw-hline cx cy end-x glyph st b =
+  if cx >= end-x then b
+  else draw-hline (cx + 1) cy end-x glyph st (buf-set-cell cx cy (cell-new glyph st) b)
+
+draw-vline: Nat -> Nat -> Nat -> String -> Style -> Buffer -> Buffer
+draw-vline cx cy end-y glyph st b =
+  if cy >= end-y then b
+  else draw-vline cx (cy + 1) end-y glyph st (buf-set-cell cx cy (cell-new glyph st) b)
+
+-- ------------------------------------------------------------------
+-- Lipgloss -> Ratatui bridge: render an ANSI-styled string into a Rect!
+-- ------------------------------------------------------------------
+
+buf-byte-at: Bytes -> Nat -> Option Nat
+buf-byte-at bs i =
+  if i < bytes-len bs then Some (bytes-get bs i) else None
+
+parse-sgr-bytes: Bytes -> Nat -> Nat -> Nat -> Bool -> List Nat -> List Nat
+parse-sgr-bytes bs i end cur has-d acc =
+  if i >= end then
+    reverse (if has-d then Cons cur acc else acc)
+  else case buf-byte-at bs i of
+    None -> reverse (if has-d then Cons cur acc else acc)
+    Some code ->
+      if code >= 48 && code <= 57 then
+        parse-sgr-bytes bs (i + 1) end (cur * 10 + (code - 48)) True acc
+      else if code == 58 && has-d && cur == 4 && i + 1 < end then
+        -- Sub-parameter `4:k` (underline style 0..5) encoded as `400 + k`
+        case buf-byte-at bs (i + 1) of
+          Some d ->
+            if d >= 48 && d <= 53 then
+              parse-sgr-bytes bs (i + 2) end (400 + (d - 48)) True acc
+            else parse-sgr-bytes bs (i + 1) end 0 False (Cons cur acc)
+          None -> parse-sgr-bytes bs (i + 1) end 0 False (Cons cur acc)
+      else if code == 59 || code == 58 then
+        parse-sgr-bytes bs (i + 1) end 0 False (Cons (if has-d then cur else 0) acc)
+      else
+        parse-sgr-bytes bs (i + 1) end cur has-d acc
+
+apply-sgr-params: List Nat -> Style -> Style
+apply-sgr-params ps st = case ps of
+  Nil -> st
+  Cons p rest ->
+    if p == 0 then apply-sgr-params rest (style-hyperlink st.s-hyperlink style-new)
+    else if p == 1 then apply-sgr-params rest (style-bold True st)
+    else if p == 2 then apply-sgr-params rest (style-faint True st)
+    else if p == 3 then apply-sgr-params rest (style-italic True st)
+    else if p == 4 || p == 401 then apply-sgr-params rest (style-underline-style UnderlineSingle st)
+    else if p == 400 then apply-sgr-params rest (style-underline-style UnderlineNone st)
+    else if p == 402 then apply-sgr-params rest (style-underline-style UnderlineDouble st)
+    else if p == 403 then apply-sgr-params rest (style-underline-style UnderlineCurly st)
+    else if p == 404 then apply-sgr-params rest (style-underline-style UnderlineDotted st)
+    else if p == 405 then apply-sgr-params rest (style-underline-style UnderlineDashed st)
+    else if p == 5 then apply-sgr-params rest (style-blink True st)
+    else if p == 7 then apply-sgr-params rest (style-reverse True st)
+    else if p == 9 then apply-sgr-params rest (style-strikethrough True st)
+    else if p == 22 then apply-sgr-params rest (style-bold False (style-faint False st))
+    else if p == 23 then apply-sgr-params rest (style-italic False st)
+    else if p == 24 then apply-sgr-params rest (style-underline-style UnderlineNone st)
+    else if p == 27 then apply-sgr-params rest (style-reverse False st)
+    else if p == 29 then apply-sgr-params rest (style-strikethrough False st)
+    else if p >= 30 && p <= 37 then apply-sgr-params rest (style-fg (AnsiColor (p - 30)) st)
+    else if p == 39 then apply-sgr-params rest (style-fg NoColor st)
+    else if p >= 40 && p <= 47 then apply-sgr-params rest (style-bg (AnsiColor (p - 40)) st)
+    else if p == 49 then apply-sgr-params rest (style-bg NoColor st)
+    else if p == 59 then apply-sgr-params rest (style-underline-color NoColor st)
+    else if p >= 90 && p <= 97 then apply-sgr-params rest (style-fg (AnsiColor (p - 82)) st)
+    else if p >= 100 && p <= 107 then apply-sgr-params rest (style-bg (AnsiColor (p - 92)) st)
+    else if p == 38 then
+      case rest of
+        Cons 5 (Cons n tail-ps) -> apply-sgr-params tail-ps (style-fg (Ansi256Color n) st)
+        Cons 2 (Cons r (Cons g (Cons bv tail-ps))) -> apply-sgr-params tail-ps (style-fg (RgbColor r g bv) st)
+        _ -> st
+    else if p == 48 then
+      case rest of
+        Cons 5 (Cons n tail-ps) -> apply-sgr-params tail-ps (style-bg (Ansi256Color n) st)
+        Cons 2 (Cons r (Cons g (Cons bv tail-ps))) -> apply-sgr-params tail-ps (style-bg (RgbColor r g bv) st)
+        _ -> st
+    else if p == 58 then
+      case rest of
+        Cons 5 (Cons n tail-ps) -> apply-sgr-params tail-ps (style-underline-color (Ansi256Color n) st)
+        Cons 2 (Cons r (Cons g (Cons bv tail-ps))) -> apply-sgr-params tail-ps (style-underline-color (RgbColor r g bv) st)
+        _ -> st
+    else apply-sgr-params rest st
+
+find-csi-end: Bytes -> Nat -> Nat -> Nat
+find-csi-end bs i len =
+  if i >= len then len
+  else case buf-byte-at bs i of
+    None -> len
+    Some code ->
+      if code >= 64 && code <= 126 then i + 1
+      else find-csi-end bs (i + 1) len
+
+-- Find OSC terminator (`BEL` or `ESC \`), returning `(payload-end, after-osc)`.
+find-osc-end: Bytes -> Nat -> Nat -> (Nat, Nat)
+find-osc-end bs i len =
+  if i >= len then (len, len)
+  else case buf-byte-at bs i of
+    None -> (len, len)
+    Some b ->
+      if b == 7 then (i, i + 1)
+      else if b == 27 && i + 1 < len then
+        case buf-byte-at bs (i + 1) of
+          Some b2 -> if b2 == 92 then (i, i + 2) else find-osc-end bs (i + 1) len
+          None -> (len, len)
+      else find-osc-end bs (i + 1) len
+
+find-semi-in: Bytes -> Nat -> Nat -> Option Nat
+find-semi-in bs i end =
+  if i >= end then None
+  else case buf-byte-at bs i of
+    None -> None
+    Some b -> if b == 59 then Some i else find-semi-in bs (i + 1) end
+
+buf-bytes-str: Bytes -> Nat -> Nat -> String
+buf-bytes-str bs lo hi =
+  if lo >= hi || hi > bytes-len bs then ""
+  else
+    let n = hi - lo in
+    let out = bytes-new n in
+    let _c = bytes-copy-range out bs 0 lo n in
+    case string-from-bytes out of
+      Some s -> s
+      None -> ""
+
+-- Parse OSC payload starting at `i` (`ESC ]` already matched); handle OSC 8 hyperlinks.
+parse-osc-style: Bytes -> Nat -> Nat -> Style -> (Style, Nat)
+parse-osc-style bs i len cur-st =
+  case find-osc-end bs i len of
+    (pay-end, next-i) ->
+      if i + 2 <= pay-end then
+        case buf-byte-at bs i of
+          Some b0 -> case buf-byte-at bs (i + 1) of
+            Some b1 ->
+              if b0 == 56 && b1 == 59 then
+                -- OSC `8;params;url`
+                case find-semi-in bs (i + 2) pay-end of
+                  Some url-semi ->
+                    let url = buf-bytes-str bs (url-semi + 1) pay-end in
+                    (style-hyperlink url cur-st, next-i)
+                  None -> (cur-st, next-i)
+              else (cur-st, next-i)
+            None -> (cur-st, next-i)
+          None -> (cur-st, next-i)
+      else (cur-st, next-i)
+
+draw-ansi-line-loop: Nat -> Nat -> Nat -> Nat -> Bytes -> Nat -> Nat -> Style -> Buffer -> Buffer
+draw-ansi-line-loop rx ry col max-w bs i len cur-st b =
+  if i >= len || col >= max-w then b
+  else case buf-byte-at bs i of
+    None -> b
+    Some b0 ->
+      if b0 == 27 && i + 1 < len then
+        case buf-byte-at bs (i + 1) of
+          Some b1 ->
+            if b1 == 91 then
+              let end = find-csi-end bs (i + 2) len in
+              let final-b = if end > 0 then buf-byte-at bs (end - 1) else None in
+              let next-st = case final-b of
+                    Some fc ->
+                      if fc == 109 then
+                        let nums = parse-sgr-bytes bs (i + 2) (saturating-sub end 1) 0 False Nil in
+                        case nums of
+                          Nil -> style-hyperlink cur-st.s-hyperlink style-new
+                          _ -> apply-sgr-params nums cur-st
+                      else cur-st
+                    None -> cur-st
+              in
+              draw-ansi-line-loop rx ry col max-w bs end len next-st b
+            else if b1 == 93 then
+              case parse-osc-style bs (i + 2) len cur-st of
+                (next-st, next-i) -> draw-ansi-line-loop rx ry col max-w bs next-i len next-st b
+            else if b1 == 80 || b1 == 94 || b1 == 95 then
+              case find-osc-end bs (i + 2) len of
+                (_, next-i) -> draw-ansi-line-loop rx ry col max-w bs next-i len cur-st b
+            else
+              draw-ansi-line-loop rx ry col max-w bs (i + 2) len cur-st b
+          None -> b
+      else case next-grapheme-span bs i len of
+        None -> b
+        Some (next-i, cw) ->
+          if next-i <= i then b
+          else if cw == 0 then
+            draw-ansi-line-loop rx ry col max-w bs next-i len cur-st b
+          else if col + cw > max-w then b
+          else
+            let g = grapheme-slice bs i next-i in
+            let b1 = buf-set-cell (rx + col) ry (cell-new g cur-st) b in
+            let b2 =
+                  if cw == 2 then buf-set-cell (rx + col + 1) ry (cell-continuation cur-st) b1
+                  else b1
+            in
+            draw-ansi-line-loop rx ry (col + cw) max-w bs next-i len cur-st b2
+
+-- | Render any Lipgloss / ANSI-styled multi-line string directly into `area`
+-- of a Ratatui `Buffer`, decoding SGR colors, underline styles, and OSC 8 hyperlinks.
+buf-draw-ansi: Rect -> String -> Buffer -> Buffer
+buf-draw-ansi area ansi-str b =
+  draw-ansi-rows area.x area.y area.width (rect-bottom area) (split-lines ansi-str) b
+
+draw-ansi-rows: Nat -> Nat -> Nat -> Nat -> List String -> Buffer -> Buffer
+draw-ansi-rows rx ry rw max-y lines b = case lines of
+  Nil -> b
+  Cons l rest ->
+    if ry >= max-y then b
+    else
+      let bs = string-to-bytes l in
+      let b1 = draw-ansi-line-loop rx ry 0 rw bs 0 (bytes-len bs) style-new b in
+      draw-ansi-rows rx (ry + 1) rw max-y rest b1
+
+-- | Composite `src` onto `dst` at offset `(dx, dy)` (for popups/modals/layers).
+buf-blit: Nat -> Nat -> Buffer -> Buffer -> Buffer
+buf-blit dx dy src dst =
+  blit-rows dx dy 0 src.b-area.height src.b-area.width src dst
+
+blit-rows: Nat -> Nat -> Nat -> Nat -> Nat -> Buffer -> Buffer -> Buffer
+blit-rows dx dy row h w src dst =
+  if row >= h then dst
+  else blit-rows dx dy (row + 1) h w src (blit-cols dx dy row 0 w src dst)
+
+blit-cols: Nat -> Nat -> Nat -> Nat -> Nat -> Buffer -> Buffer -> Buffer
+blit-cols dx dy row col w src dst =
+  if col >= w then dst
+  else
+    let c = buf-get (src.b-area.x + col) (src.b-area.y + row) src in
+    blit-cols dx dy row (col + 1) w src (buf-set-cell (dx + col) (dy + row) c dst)
+
+-- ------------------------------------------------------------------
+-- Export: plain text (snapshots), full ANSI, and minimal diff ANSI
+-- ------------------------------------------------------------------
+
+buf-to-plain: Buffer -> String
+buf-to-plain b =
+  let a = b.b-area in
+  join-lines (plain-rows a.x a.y a.width a.height 0 b Nil)
+
+plain-rows: Nat -> Nat -> Nat -> Nat -> Nat -> Buffer -> List String -> List String
+plain-rows x0 y0 w h row b acc =
+  if row >= h then reverse acc
+  else
+    let line = builder-run (plain-cols x0 (y0 + row) w 0 b builder-new) in
+    plain-rows x0 y0 w h (row + 1) b (Cons line acc)
+
+plain-cols: Nat -> Nat -> Nat -> Nat -> Buffer -> Builder -> Builder
+plain-cols x0 py w col b acc =
+  if col >= w then acc
+  else
+    let c = buf-get (x0 + col) py b in
+    let next = if c.c-skip then acc else builder-add-string c.c-symbol acc in
+    plain-cols x0 py w (col + 1) b next
+
+-- | Emit style & OSC 8 hyperlink transition from `prev-st` to `next-st`.
+emit-style-change: ColorProfile -> ColorTheme -> Style -> Style -> Builder -> Builder
+emit-style-change prof theme prev-st next-st acc =
+  if style-eq prev-st next-st then acc
+  else
+    let link-changed = prev-st.s-hyperlink /= next-st.s-hyperlink in
+    let acc1 =
+          if link-changed && string-byte-length prev-st.s-hyperlink > 0 then
+            builder-add-string osc8-close acc
+          else acc
+    in
+    let open = style-sgr-open prof theme next-st in
+    let acc2 =
+          if string-byte-length open == 0 then
+            if string-byte-length (style-sgr-open prof theme prev-st) == 0 then acc1
+            else builder-add-string sgr-reset acc1
+          else acc1 |> builder-add-string sgr-reset |> builder-add-string open
+    in
+    if link-changed && string-byte-length next-st.s-hyperlink > 0 then
+      builder-add-string (osc8-open next-st.s-hyperlink) acc2
+    else acc2
+
+finalize-style-end: Style -> Builder -> Builder
+finalize-style-end last-st acc =
+  let a1 = if string-byte-length last-st.s-hyperlink > 0 then builder-add-string osc8-close acc else acc in
+  if style-is-plain last-st then a1 else builder-add-string sgr-reset a1
+
+-- | Render the entire buffer as a multi-line ANSI string (great for inline views
+-- or embedding a Ratatui widget inside a Lipgloss layout!).
+buf-to-ansi-with: ColorProfile -> ColorTheme -> Buffer -> String
+buf-to-ansi-with prof theme b =
+  let a = b.b-area in
+  join-lines (ansi-rows prof theme a.x a.y a.width a.height 0 b Nil)
+
+ansi-rows: ColorProfile -> ColorTheme -> Nat -> Nat -> Nat -> Nat -> Nat -> Buffer -> List String -> List String
+ansi-rows prof theme x0 y0 w h row b acc =
+  if row >= h then reverse acc
+  else
+    case ansi-cols prof theme x0 (y0 + row) w 0 style-new b builder-new of
+      (line-b, last-st) ->
+        let finalized = finalize-style-end last-st line-b in
+        ansi-rows prof theme x0 y0 w h (row + 1) b (Cons (builder-run finalized) acc)
+
+ansi-cols: ColorProfile -> ColorTheme -> Nat -> Nat -> Nat -> Nat -> Style -> Buffer -> Builder -> (Builder, Style)
+ansi-cols prof theme x0 py w col cur-st b acc =
+  if col >= w then (acc, cur-st)
+  else
+    let c = buf-get (x0 + col) py b in
+    if c.c-skip then ansi-cols prof theme x0 py w (col + 1) cur-st b acc
+    else
+      let acc1 = emit-style-change prof theme cur-st c.c-style acc in
+      let acc2 = builder-add-string c.c-symbol acc1 in
+      ansi-cols prof theme x0 py w (col + 1) c.c-style b acc2
+
+buf-to-ansi: Buffer -> String
+buf-to-ansi b = buf-to-ansi-with ProfileTrueColor theme-dark-bg b
+
+degrade-cell-style: Bool -> Bool -> Style -> Style
+degrade-cell-style allow-links allow-styled-ul st =
+  if allow-links && allow-styled-ul then st
+  else
+    let has-styled-ul = not (underline-style-eq st.s-underline-style UnderlineNone) in
+    let ul = if not allow-styled-ul && has-styled-ul then True else st.s-underline in
+    let ul-st = if allow-styled-ul then st.s-underline-style else UnderlineNone in
+    let ul-col = if allow-styled-ul then st.s-underline-color else NoColor in
+    let link = if allow-links then st.s-hyperlink else "" in
+    Style
+      { s-fg = st.s-fg, s-bg = st.s-bg, s-bold = st.s-bold, s-faint = st.s-faint
+      , s-italic = st.s-italic, s-underline = ul, s-blink = st.s-blink
+      , s-reverse = st.s-reverse, s-strikethrough = st.s-strikethrough
+      , s-width = st.s-width, s-height = st.s-height, s-max-width = st.s-max-width
+      , s-max-height = st.s-max-height, s-inline = st.s-inline
+      , s-padding = st.s-padding, s-margin = st.s-margin
+      , s-align-h = st.s-align-h, s-align-v = st.s-align-v
+      , s-border = st.s-border, s-border-sides = st.s-border-sides
+      , s-border-fg = st.s-border-fg, s-border-bg = st.s-border-bg
+      , s-title-top = st.s-title-top, s-title-bottom = st.s-title-bottom
+      , s-underline-style = ul-st, s-underline-color = ul-col, s-hyperlink = link
+      }
+
+-- | Capability-gated minimal cursor-addressed ANSI diff from `prev` to `next`.
+-- Controls DEC 2026 synchronized output (`use-sync`), OSC 8 hyperlinks
+-- (`allow-links`), and curly/colored SGR underlines (`allow-styled-ul`).
+buf-diff-ansi-caps: ColorProfile -> ColorTheme -> Bool -> Bool -> Bool -> Option Buffer -> Buffer -> String
+buf-diff-ansi-caps prof theme use-sync allow-links allow-styled-ul maybe-prev next =
+  let a = next.b-area in
+  let force-all = case maybe-prev of
+        None -> True
+        Some p -> p.b-area.width /= a.width || p.b-area.height /= a.height
+  in
+  let start-b =
+        builder-new
+        |> (\b -> if use-sync then builder-add-string sync-output-begin b else b)
+        |> (\b -> if force-all then b |> builder-add-string cursor-home |> builder-add-string clear-screen else b)
+  in
+  case diff-rows prof theme allow-links allow-styled-ul force-all maybe-prev next a.x a.y a.width a.height 0 None style-new start-b of
+    (out-b, last-st) ->
+      let b1 = finalize-style-end last-st out-b in
+      let b2 = if use-sync then builder-add-string sync-output-end b1 else b1 in
+      builder-run b2
+
+-- | Compute minimal cursor-addressed ANSI diff from `prev` to `next`, wrapped
+-- in DEC 2026 synchronized output for tear-free terminal updates.
+buf-diff-ansi-with: ColorProfile -> ColorTheme -> Option Buffer -> Buffer -> String
+buf-diff-ansi-with prof theme maybe-prev next =
+  buf-diff-ansi-caps prof theme True True True maybe-prev next
+
+diff-rows: ColorProfile -> ColorTheme -> Bool -> Bool -> Bool -> Option Buffer -> Buffer -> Nat -> Nat -> Nat -> Nat -> Nat -> Option (Nat, Nat) -> Style -> Builder -> (Builder, Style)
+diff-rows prof theme allow-links allow-styled-ul force-all maybe-prev next x0 y0 w h row last-pos cur-st acc =
+  if row >= h then (acc, cur-st)
+  else
+    case diff-cols prof theme allow-links allow-styled-ul force-all maybe-prev next x0 (y0 + row) w 0 last-pos cur-st acc of
+      (acc1, pos1, st1) -> diff-rows prof theme allow-links allow-styled-ul force-all maybe-prev next x0 y0 w h (row + 1) pos1 st1 acc1
+
+cell-advance: String -> Nat
+cell-advance sym =
+  if string-byte-length sym == 1 then 1
+  else
+    let w = string-width sym in
+    if w == 0 then 1 else w
+
+diff-cols: ColorProfile -> ColorTheme -> Bool -> Bool -> Bool -> Option Buffer -> Buffer -> Nat -> Nat -> Nat -> Nat -> Option (Nat, Nat) -> Style -> Builder -> (Builder, Option (Nat, Nat), Style)
+diff-cols prof theme allow-links allow-styled-ul force-all maybe-prev next x0 py w col last-pos cur-st acc =
+  if col >= w then (acc, last-pos, cur-st)
+  else
+    let px = x0 + col in
+    let nc = buf-get px py next in
+    let changed =
+          if force-all then not (cell-eq nc cell-empty)
+          else case maybe-prev of
+            None -> not (cell-eq nc cell-empty)
+            Some p -> not (cell-eq (buf-get px py p) nc)
+    in
+    if not changed || nc.c-skip then
+      diff-cols prof theme allow-links allow-styled-ul force-all maybe-prev next x0 py w (col + 1) last-pos cur-st acc
+    else
+      let need-move = case last-pos of
+            None -> True
+            Some (lx, ly) -> not (lx == px && ly == py)
+      in
+      let eff-st = degrade-cell-style allow-links allow-styled-ul nc.c-style in
+      let acc1 = if need-move then builder-add-string (cursor-to px py) acc else acc in
+      let acc2 = emit-style-change prof theme cur-st eff-st acc1 in
+      let acc3 = builder-add-string nc.c-symbol acc2 in
+      let next-x = px + cell-advance nc.c-symbol in
+      diff-cols prof theme allow-links allow-styled-ul force-all maybe-prev next x0 py w (col + 1) (Some (next-x, py)) eff-st acc3
+
+buf-diff-ansi: Option Buffer -> Buffer -> String
+buf-diff-ansi maybe-prev next = buf-diff-ansi-with ProfileTrueColor theme-dark-bg maybe-prev next

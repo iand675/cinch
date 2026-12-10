@@ -1,0 +1,172 @@
+-- | Auto-generated Kafka wire protocol module: TxnOffsetCommitRequest.
+-- API key: 28 | Valid versions: 0-5 | Flexible versions: 3+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export TxnOffsetCommitRequestPartition, default-txn-offset-commit-request-partition, put-txn-offset-commit-request-partition, get-txn-offset-commit-request-partition, TxnOffsetCommitRequestTopic, default-txn-offset-commit-request-topic
+export put-txn-offset-commit-request-topic, get-txn-offset-commit-request-topic, TxnOffsetCommitRequest, default-txn-offset-commit-request, put-txn-offset-commit-request, get-txn-offset-commit-request
+export encode-txn-offset-commit-request, decode-txn-offset-commit-request, txn-offset-commit-request-meta, txn-offset-commit-request-min-version, txn-offset-commit-request-max-version
+
+data TxnOffsetCommitRequestPartition = {
+  partition-index: I32,
+  committed-offset: I64,
+  committed-leader-epoch: I32,
+  committed-metadata: KafkaString,
+
+}
+default-txn-offset-commit-request-partition: TxnOffsetCommitRequestPartition
+default-txn-offset-commit-request-partition = TxnOffsetCommitRequestPartition { partition-index = 0, committed-offset = 0, committed-leader-epoch = -1, committed-metadata = null-kafka-string }
+
+put-txn-offset-commit-request-partition: I16 -> BytesBuilder %1 -> TxnOffsetCommitRequestPartition -> BytesBuilder
+put-txn-offset-commit-request-partition ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i64-be bb1 msg.committed-offset in
+  let bb3 = if ge-i16 ver 2 then put-i32-be bb2 msg.committed-leader-epoch else bb2 in
+  let bb4 = (put-versioned-string ver 3) bb3 msg.committed-metadata in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb4 else bb4
+
+get-txn-offset-commit-request-partition: I16 -> Bytes -> I64 -> I64 -> Result WireError (TxnOffsetCommitRequestPartition, I64)
+get-txn-offset-commit-request-partition ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i64-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then get-i32-be buf p2 end else Ok (-1, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 3 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 3 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (TxnOffsetCommitRequestPartition { partition-index = v0, committed-offset = v1, committed-leader-epoch = v2, committed-metadata = v3 }, p-tags)
+
+data TxnOffsetCommitRequestTopic = {
+  name: KafkaString,
+  partitions: KafkaArray TxnOffsetCommitRequestPartition,
+
+}
+default-txn-offset-commit-request-topic: TxnOffsetCommitRequestTopic
+default-txn-offset-commit-request-topic = TxnOffsetCommitRequestTopic { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-txn-offset-commit-request-topic: I16 -> BytesBuilder %1 -> TxnOffsetCommitRequestTopic -> BytesBuilder
+put-txn-offset-commit-request-topic ver bb0 msg =
+  let bb1 = (put-versioned-string ver 3) bb0 msg.name in
+  let bb2 = (put-versioned-array ver 3 (put-txn-offset-commit-request-partition ver)) bb1 msg.partitions in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb2 else bb2
+
+get-txn-offset-commit-request-topic: I16 -> Bytes -> I64 -> I64 -> Result WireError (TxnOffsetCommitRequestTopic, I64)
+get-txn-offset-commit-request-topic ver buf p0 end =
+  case get-versioned-string ver 3 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 3 (get-txn-offset-commit-request-partition ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (TxnOffsetCommitRequestTopic { name = v0, partitions = v1 }, p-tags)
+
+data TxnOffsetCommitRequest = {
+  transactional-id: KafkaString,
+  group-id: KafkaString,
+  producer-id: I64,
+  producer-epoch: I16,
+  generation-id: I32,
+  member-id: KafkaString,
+  group-instance-id: KafkaString,
+  topics: KafkaArray TxnOffsetCommitRequestTopic,
+
+}
+default-txn-offset-commit-request: TxnOffsetCommitRequest
+default-txn-offset-commit-request = TxnOffsetCommitRequest { transactional-id = mk-kafka-string "", group-id = mk-kafka-string "", producer-id = 0, producer-epoch = 0, generation-id = -1, member-id = mk-kafka-string "", group-instance-id = null-kafka-string, topics = empty-kafka-array }
+
+put-txn-offset-commit-request: I16 -> BytesBuilder %1 -> TxnOffsetCommitRequest -> BytesBuilder
+put-txn-offset-commit-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 3) bb0 msg.transactional-id in
+  let bb2 = (put-versioned-string ver 3) bb1 msg.group-id in
+  let bb3 = put-i64-be bb2 msg.producer-id in
+  let bb4 = put-i16-be bb3 msg.producer-epoch in
+  let bb5 = if ge-i16 ver 3 then put-i32-be bb4 msg.generation-id else bb4 in
+  let bb6 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb5 msg.member-id else bb5 in
+  let bb7 = if ge-i16 ver 3 then (put-versioned-string ver 3) bb6 msg.group-instance-id else bb6 in
+  let bb8 = (put-versioned-array ver 3 (put-txn-offset-commit-request-topic ver)) bb7 msg.topics in
+  if ge-i16 ver 3 then put-empty-tagged-fields bb8 else bb8
+
+get-txn-offset-commit-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (TxnOffsetCommitRequest, I64)
+get-txn-offset-commit-request ver buf p0 end =
+  case get-versioned-string ver 3 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 3 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i64-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i16-be buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 3 then get-i32-be buf p4 end else Ok (-1, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p5 end else Ok (mk-kafka-string "", p5)) of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 3 then get-versioned-string ver 3 buf p6 end else Ok (null-kafka-string, p6)) of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case get-versioned-array ver 3 (get-txn-offset-commit-request-topic ver) buf p7 end of
+                                Err e -> Err e
+                                Ok (v7, p8) ->
+                                  case (if ge-i16 ver 3 then skip-tagged-fields buf p8 end else Ok p8) of
+                                    Err e -> Err e
+                                    Ok p-tags ->
+                                      Ok (TxnOffsetCommitRequest { transactional-id = v0, group-id = v1, producer-id = v2, producer-epoch = v3, generation-id = v4, member-id = v5, group-instance-id = v6, topics = v7 }, p-tags)
+
+txn-offset-commit-request-min-version: I16
+txn-offset-commit-request-min-version = 0
+
+txn-offset-commit-request-max-version: I16
+txn-offset-commit-request-max-version = 5
+
+txn-offset-commit-request-meta: MessageMeta
+txn-offset-commit-request-meta = MessageMeta { api-key = 28, min-version = 0, max-version = 5, flexible-version = Some 3 }
+
+encode-txn-offset-commit-request: I16 -> TxnOffsetCommitRequest -> Result WireError Bytes
+encode-txn-offset-commit-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    Ok (run-wire-put-with (put-txn-offset-commit-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "TxnOffsetCommitRequest" ver)
+
+decode-txn-offset-commit-request: I16 -> Bytes -> Result WireError TxnOffsetCommitRequest
+decode-txn-offset-commit-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 5 then
+    run-wire-get (get-txn-offset-commit-request ver) buf
+  else
+    Err (WireUnsupportedVersion "TxnOffsetCommitRequest" ver)
+
+instance KafkaMessage_TxnOffsetCommitRequest: KafkaMessage TxnOffsetCommitRequest
+  message-meta _ = txn-offset-commit-request-meta
+
+instance WireCodec_TxnOffsetCommitRequest: WireCodec TxnOffsetCommitRequest
+  wire-encode ver msg = encode-txn-offset-commit-request ver msg
+  wire-decode ver buf = decode-txn-offset-commit-request ver buf

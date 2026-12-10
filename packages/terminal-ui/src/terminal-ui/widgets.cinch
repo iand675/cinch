@@ -1,0 +1,463 @@
+-- | TerminalUi.Widgets: Ratatui core widgets — `Block`, `Paragraph`, `Tabs`,
+-- `Sparkline`, `BarChart`, and `Modal`/popup overlays — all rendering both to
+-- Ratatui `Buffer`s and to Lipgloss ANSI strings.
+
+import algebra/arithmetic
+import data/bool
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/show
+import terminal-ui/ansi
+import terminal-ui/border
+import terminal-ui/buffer
+import terminal-ui/color
+import terminal-ui/event
+import terminal-ui/layout
+import terminal-ui/style
+
+export Block, block-new, block-title, block-border, block-border-sides
+export block-border-style, block-style, block-padding, block-inner, block-draw
+export Paragraph, paragraph-new, paragraph-wrap, paragraph-align, paragraph-scroll
+export paragraph-style, paragraph-block, paragraph-draw, paragraph-render
+export TabsModel, tabs-new, tabs-selected, tabs-select, tabs-next, tabs-prev
+export tabs-divider, tabs-style, tabs-highlight-style, tabs-update, tabs-view, tabs-draw
+export Sparkline, sparkline-new, sparkline-max, sparkline-style, sparkline-view, sparkline-draw
+export BarItem, bar-item, BarChart, barchart-new, barchart-bar-width, barchart-bar-gap
+export barchart-max, barchart-view, barchart-draw
+export modal-draw
+
+-- ------------------------------------------------------------------
+-- Block (ratatui::widgets::Block)
+-- ------------------------------------------------------------------
+
+data Block = {
+  blk-title: String,
+  blk-border: BorderStyle,
+  blk-sides: BorderSides,
+  blk-border-style: Style,
+  blk-style: Style,
+  blk-padding: Margin,
+
+}
+block-new: Block
+block-new = Block
+  { blk-title = ""
+  , blk-border = border-rounded
+  , blk-sides = sides-all
+  , blk-border-style = style-new |> style-fg (color-ansi256 240)
+  , blk-style = style-new
+  , blk-padding = margin-zero
+  }
+
+block-title: String -> Block -> Block
+block-title t bl = Block
+  { blk-title = t, blk-border = bl.blk-border, blk-sides = bl.blk-sides
+  , blk-border-style = bl.blk-border-style, blk-style = bl.blk-style, blk-padding = bl.blk-padding
+  }
+
+block-border: BorderStyle -> Block -> Block
+block-border b bl = Block
+  { blk-title = bl.blk-title, blk-border = b
+  , blk-sides = if border-is-none b then sides-none else sides-all
+  , blk-border-style = bl.blk-border-style, blk-style = bl.blk-style, blk-padding = bl.blk-padding
+  }
+
+block-border-sides: BorderSides -> Block -> Block
+block-border-sides s bl = Block
+  { blk-title = bl.blk-title, blk-border = bl.blk-border, blk-sides = s
+  , blk-border-style = bl.blk-border-style, blk-style = bl.blk-style, blk-padding = bl.blk-padding
+  }
+
+block-border-style: Style -> Block -> Block
+block-border-style st bl = Block
+  { blk-title = bl.blk-title, blk-border = bl.blk-border, blk-sides = bl.blk-sides
+  , blk-border-style = st, blk-style = bl.blk-style, blk-padding = bl.blk-padding
+  }
+
+block-style: Style -> Block -> Block
+block-style st bl = Block
+  { blk-title = bl.blk-title, blk-border = bl.blk-border, blk-sides = bl.blk-sides
+  , blk-border-style = bl.blk-border-style, blk-style = st, blk-padding = bl.blk-padding
+  }
+
+block-padding: Margin -> Block -> Block
+block-padding p bl = Block
+  { blk-title = bl.blk-title, blk-border = bl.blk-border, blk-sides = bl.blk-sides
+  , blk-border-style = bl.blk-border-style, blk-style = bl.blk-style, blk-padding = p
+  }
+
+-- | Compute the interior `Rect` inside a `Block`'s borders and padding.
+block-inner: Block -> Rect -> Rect
+block-inner bl area =
+  let has-b = not (border-is-none bl.blk-border) in
+  let bm = Margin
+        { m-top = (if has-b && bl.blk-sides.side-top then 1 else 0) + bl.blk-padding.m-top
+        , m-right = (if has-b && bl.blk-sides.side-right then 1 else 0) + bl.blk-padding.m-right
+        , m-bottom = (if has-b && bl.blk-sides.side-bottom then 1 else 0) + bl.blk-padding.m-bottom
+        , m-left = (if has-b && bl.blk-sides.side-left then 1 else 0) + bl.blk-padding.m-left
+        }
+  in
+  rect-pad bm area
+
+block-draw: Rect -> Block -> Buffer -> Buffer
+block-draw area bl b =
+  let b1 = if style-is-plain bl.blk-style then b else buf-fill area " " bl.blk-style b in
+  buf-draw-box area bl.blk-border bl.blk-sides bl.blk-border-style bl.blk-title b1
+
+-- ------------------------------------------------------------------
+-- Paragraph (ratatui::widgets::Paragraph)
+-- ------------------------------------------------------------------
+
+data Paragraph = {
+  pg-text: String,
+  pg-wrap: Bool,
+  pg-align: Alignment,
+  pg-scroll-y: Nat,
+  pg-style: Style,
+  pg-block: Option Block,
+
+}
+paragraph-new: String -> Paragraph
+paragraph-new text = Paragraph
+  { pg-text = text
+  , pg-wrap = True
+  , pg-align = AlignStart
+  , pg-scroll-y = 0
+  , pg-style = style-new
+  , pg-block = None
+  }
+
+paragraph-wrap: Bool -> Paragraph -> Paragraph
+paragraph-wrap v p = Paragraph
+  { pg-text = p.pg-text, pg-wrap = v, pg-align = p.pg-align
+  , pg-scroll-y = p.pg-scroll-y, pg-style = p.pg-style, pg-block = p.pg-block
+  }
+
+paragraph-align: Alignment -> Paragraph -> Paragraph
+paragraph-align al p = Paragraph
+  { pg-text = p.pg-text, pg-wrap = p.pg-wrap, pg-align = al
+  , pg-scroll-y = p.pg-scroll-y, pg-style = p.pg-style, pg-block = p.pg-block
+  }
+
+paragraph-scroll: Nat -> Paragraph -> Paragraph
+paragraph-scroll sy p = Paragraph
+  { pg-text = p.pg-text, pg-wrap = p.pg-wrap, pg-align = p.pg-align
+  , pg-scroll-y = sy, pg-style = p.pg-style, pg-block = p.pg-block
+  }
+
+paragraph-style: Style -> Paragraph -> Paragraph
+paragraph-style st p = Paragraph
+  { pg-text = p.pg-text, pg-wrap = p.pg-wrap, pg-align = p.pg-align
+  , pg-scroll-y = p.pg-scroll-y, pg-style = st, pg-block = p.pg-block
+  }
+
+paragraph-block: Block -> Paragraph -> Paragraph
+paragraph-block bl p = Paragraph
+  { pg-text = p.pg-text, pg-wrap = p.pg-wrap, pg-align = p.pg-align
+  , pg-scroll-y = p.pg-scroll-y, pg-style = p.pg-style, pg-block = Some bl
+  }
+
+align-str: Alignment -> Nat -> String -> String
+align-str al w s = case al of
+  AlignStart -> ansi-pad-right w s
+  AlignCenter -> ansi-pad-center w s
+  AlignEnd -> ansi-pad-left w s
+
+paragraph-draw: Rect -> Paragraph -> Buffer -> Buffer
+paragraph-draw area p b =
+  let (inner, b1) = case p.pg-block of
+        None -> (area, b)
+        Some bl -> (block-inner bl area, block-draw area bl b)
+  in
+  if rect-is-empty inner then b1
+  else
+    let body = if p.pg-wrap then ansi-word-wrap inner.width p.pg-text else p.pg-text in
+    let lines = take inner.height (drop p.pg-scroll-y (split-lines body)) in
+    let styled = map (\l -> style-apply-inline p.pg-style (align-str p.pg-align inner.width (ansi-truncate inner.width "" l))) lines in
+    buf-draw-ansi inner (join-lines styled) b1
+
+paragraph-render: Nat -> Nat -> Paragraph -> String
+paragraph-render w h p =
+  buf-to-ansi (paragraph-draw (rect-new 0 0 w h) p (buf-new w h))
+
+-- ------------------------------------------------------------------
+-- Tabs (ratatui::widgets::Tabs)
+-- ------------------------------------------------------------------
+
+data TabsModel = {
+  tb-titles: List String,
+  tb-selected: Nat,
+  tb-divider: String,
+  tb-style: Style,
+  tb-highlight-style: Style,
+  tb-divider-style: Style,
+
+}
+tabs-new: List String -> TabsModel
+tabs-new titles = TabsModel
+  { tb-titles = titles
+  , tb-selected = 0
+  , tb-divider = " │ "
+  , tb-style = style-new |> style-fg (color-ansi256 245)
+  , tb-highlight-style = style-new |> style-fg (color-hex-or "#FAFAFA") |> style-bg (color-hex-or "#7D56F4") |> style-bold True
+  , tb-divider-style = style-new |> style-fg (color-ansi256 238)
+  }
+
+tabs-selected: TabsModel -> Nat
+tabs-selected tb = tb.tb-selected
+
+tabs-select: Nat -> TabsModel -> TabsModel
+tabs-select idx tb =
+  let n = list-length tb.tb-titles in
+  let c = if n == 0 then 0 else if idx >= n then saturating-sub n 1 else idx in
+  TabsModel
+    { tb-titles = tb.tb-titles, tb-selected = c, tb-divider = tb.tb-divider
+    , tb-style = tb.tb-style, tb-highlight-style = tb.tb-highlight-style
+    , tb-divider-style = tb.tb-divider-style
+    }
+
+tabs-next: TabsModel -> TabsModel
+tabs-next tb =
+  let n = list-length tb.tb-titles in
+  if n == 0 then tb
+  else
+    let next = case checked-rem (tb.tb-selected + 1) n of Some v -> v; None -> 0 in
+    tabs-select next tb
+
+tabs-prev: TabsModel -> TabsModel
+tabs-prev tb =
+  let n = list-length tb.tb-titles in
+  if n == 0 then tb
+  else if tb.tb-selected == 0 then tabs-select (saturating-sub n 1) tb
+  else tabs-select (saturating-sub tb.tb-selected 1) tb
+
+tabs-divider: String -> TabsModel -> TabsModel
+tabs-divider d tb = TabsModel
+  { tb-titles = tb.tb-titles, tb-selected = tb.tb-selected, tb-divider = d
+  , tb-style = tb.tb-style, tb-highlight-style = tb.tb-highlight-style
+  , tb-divider-style = tb.tb-divider-style
+  }
+
+tabs-style: Style -> TabsModel -> TabsModel
+tabs-style st tb = TabsModel
+  { tb-titles = tb.tb-titles, tb-selected = tb.tb-selected, tb-divider = tb.tb-divider
+  , tb-style = st, tb-highlight-style = tb.tb-highlight-style
+  , tb-divider-style = tb.tb-divider-style
+  }
+
+tabs-highlight-style: Style -> TabsModel -> TabsModel
+tabs-highlight-style st tb = TabsModel
+  { tb-titles = tb.tb-titles, tb-selected = tb.tb-selected, tb-divider = tb.tb-divider
+  , tb-style = tb.tb-style, tb-highlight-style = st
+  , tb-divider-style = tb.tb-divider-style
+  }
+
+tabs-update: Event -> TabsModel -> TabsModel
+tabs-update ev tb = case ev of
+  EventKey ke -> case ke.ke-code of
+    KeyRight -> tabs-next tb
+    KeyLeft -> tabs-prev tb
+    KeyTab -> tabs-next tb
+    KeyBackTab -> tabs-prev tb
+    KeyChar ch ->
+      if eq-char ch 'l' then tabs-next tb
+      else if eq-char ch 'h' then tabs-prev tb
+      else tb
+    _ -> tb
+  _ -> tb
+
+render-tab-list: TabsModel -> Nat -> List String -> List String
+render-tab-list tb idx ts = case ts of
+  Nil -> Nil
+  Cons t rest ->
+    let label = string-concat-all [" ", t, " "] in
+    let st = if idx == tb.tb-selected then tb.tb-highlight-style else tb.tb-style in
+    Cons (style-apply-inline st label) (render-tab-list tb (idx + 1) rest)
+
+tabs-view: TabsModel -> String
+tabs-view tb =
+  let div-s = style-apply-inline tb.tb-divider-style tb.tb-divider in
+  string-join (render-tab-list tb 0 tb.tb-titles) div-s
+
+tabs-draw: Rect -> TabsModel -> Buffer -> Buffer
+tabs-draw area tb b = buf-draw-ansi area (tabs-view tb) b
+
+-- ------------------------------------------------------------------
+-- Sparkline (ratatui::widgets::Sparkline)
+-- ------------------------------------------------------------------
+
+data Sparkline = {
+  sp-data: List Nat,
+  sp-max: Option Nat,
+  sp-style: Style,
+
+}
+sparkline-new: List Nat -> Sparkline
+sparkline-new xs = Sparkline
+  { sp-data = xs
+  , sp-max = None
+  , sp-style = style-new |> style-fg (color-hex-or "#50FA7B")
+  }
+
+sparkline-max: Nat -> Sparkline -> Sparkline
+sparkline-max m s = Sparkline { sp-data = s.sp-data, sp-max = Some m, sp-style = s.sp-style }
+
+sparkline-style: Style -> Sparkline -> Sparkline
+sparkline-style st s = Sparkline { sp-data = s.sp-data, sp-max = s.sp-max, sp-style = st }
+
+list-max-nat: List Nat -> Nat -> Nat
+list-max-nat xs best = case xs of
+  Nil -> best
+  Cons x rest -> list-max-nat rest (if x > best then x else best)
+
+spark-bar-glyph: Nat -> String
+spark-bar-glyph lvl = case lvl of
+  0 -> " "
+  1 -> "▁"
+  2 -> "▂"
+  3 -> "▃"
+  4 -> "▄"
+  5 -> "▅"
+  6 -> "▆"
+  7 -> "▇"
+  _ -> "█"
+
+sparkline-view: Sparkline -> String
+sparkline-view sp =
+  let max-v = case sp.sp-max of
+        Some m -> m
+        None -> list-max-nat sp.sp-data 0
+  in
+  let bars = map (\v ->
+        let lvl =
+              if max-v == 0 || v == 0 then 0
+              else
+                let raw = case checked-div (v * 8) max-v of Some q -> q; None -> 0 in
+                if raw == 0 then 1 else if raw > 8 then 8 else raw
+        in spark-bar-glyph lvl) sp.sp-data
+  in
+  style-apply-inline sp.sp-style (string-concat-all bars)
+
+sparkline-draw: Rect -> Sparkline -> Buffer -> Buffer
+sparkline-draw area sp b =
+  if rect-is-empty area then b
+  else
+    let sliced = Sparkline { sp-data = take area.width sp.sp-data, sp-max = sp.sp-max, sp-style = sp.sp-style } in
+    buf-draw-ansi area (sparkline-view sliced) b
+
+-- ------------------------------------------------------------------
+-- BarChart (ratatui::widgets::BarChart)
+-- ------------------------------------------------------------------
+
+data BarItem = {
+  bi-label: String,
+  bi-value: Nat,
+  bi-style: Style,
+
+}
+bar-item: String -> Nat -> Color -> BarItem
+bar-item lbl val col = BarItem
+  { bi-label = lbl
+  , bi-value = val
+  , bi-style = style-new |> style-fg col
+  }
+
+data BarChart = {
+  bc-bars: List BarItem,
+  bc-bar-width: Nat,
+  bc-bar-gap: Nat,
+  bc-max: Option Nat,
+  bc-label-style: Style,
+
+}
+barchart-new: List BarItem -> BarChart
+barchart-new bars = BarChart
+  { bc-bars = bars
+  , bc-bar-width = 5
+  , bc-bar-gap = 2
+  , bc-max = None
+  , bc-label-style = style-new |> style-fg (color-ansi256 245)
+  }
+
+barchart-bar-width: Nat -> BarChart -> BarChart
+barchart-bar-width w bc = BarChart
+  { bc-bars = bc.bc-bars, bc-bar-width = if w == 0 then 1 else w, bc-bar-gap = bc.bc-bar-gap
+  , bc-max = bc.bc-max, bc-label-style = bc.bc-label-style
+  }
+
+barchart-bar-gap: Nat -> BarChart -> BarChart
+barchart-bar-gap g bc = BarChart
+  { bc-bars = bc.bc-bars, bc-bar-width = bc.bc-bar-width, bc-bar-gap = g
+  , bc-max = bc.bc-max, bc-label-style = bc.bc-label-style
+  }
+
+barchart-max: Nat -> BarChart -> BarChart
+barchart-max m bc = BarChart
+  { bc-bars = bc.bc-bars, bc-bar-width = bc.bc-bar-width, bc-bar-gap = bc.bc-bar-gap
+  , bc-max = Some m, bc-label-style = bc.bc-label-style
+  }
+
+barchart-view: Nat -> BarChart -> String
+barchart-view chart-h bc =
+  let h = if chart-h < 2 then 2 else chart-h in
+  let bar-h = saturating-sub h 2 in
+  let max-v = case bc.bc-max of
+        Some m -> m
+        None -> list-max-nat (map (\bi -> bi.bi-value) bc.bc-bars) 0
+  in
+  let gap-s = string-repeat bc.bc-bar-gap " " in
+  let val-row = string-join (map (\bi ->
+        ansi-pad-center bc.bc-bar-width (nat-to-string bi.bi-value)) bc.bc-bars) gap-s
+  in
+  let rows = render-bar-rows 0 bar-h max-v bc.bc-bar-width gap-s bc.bc-bars in
+  let lbl-row = string-join (map (\bi ->
+        style-apply-inline bc.bc-label-style (ansi-pad-center bc.bc-bar-width (ansi-truncate bc.bc-bar-width "" bi.bi-label))) bc.bc-bars) gap-s
+  in
+  join-lines (Cons val-row (append-w-strs rows [lbl-row]))
+
+append-w-strs: List String -> List String -> List String
+append-w-strs a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append-w-strs xs b)
+
+render-bar-rows: Nat -> Nat -> Nat -> Nat -> String -> List BarItem -> List String
+render-bar-rows row bar-h max-v bw gap-s bars =
+  if row >= bar-h then Nil
+  else
+    let level-from-bottom = saturating-sub bar-h row in
+    let cols = map (\bi ->
+          let filled-h =
+                if max-v == 0 then 0
+                else case checked-div (bi.bi-value * bar-h + max-v / 2) max-v of
+                  Some v -> v
+                  None -> 0
+          in
+          if level-from-bottom <= filled-h then
+            style-apply-inline bi.bi-style (string-repeat bw "█")
+          else string-repeat bw " ") bars
+    in
+    Cons (string-join cols gap-s) (render-bar-rows (row + 1) bar-h max-v bw gap-s bars)
+
+barchart-draw: Rect -> BarChart -> Buffer -> Buffer
+barchart-draw area bc b =
+  if rect-is-empty area then b
+  else buf-draw-ansi area (barchart-view area.height bc) b
+
+-- ------------------------------------------------------------------
+-- Modal / Popup overlay (Ratatui Clear + centered Block + content)
+-- ------------------------------------------------------------------
+
+-- | Draw a centered modal popup of size `w x h` over an existing `Buffer`,
+-- clearing the background underneath and rendering `title` + `body`.
+modal-draw: Nat -> Nat -> String -> String -> Style -> Buffer -> Buffer
+modal-draw w h title body border-st b =
+  let pop = rect-centered w h (buf-area b) in
+  let b1 = buf-clear-rect pop b in
+  let blk = block-new |> block-title title |> block-border border-rounded |> block-border-style border-st |> block-padding (margin-xy 1 0) in
+  let p = paragraph-new body |> paragraph-block blk in
+  paragraph-draw pop p b1

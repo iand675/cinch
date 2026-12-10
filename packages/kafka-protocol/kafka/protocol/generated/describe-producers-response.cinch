@@ -1,0 +1,190 @@
+-- | Auto-generated Kafka wire protocol module: DescribeProducersResponse.
+-- API key: 61 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ProducerState, default-producer-state, put-producer-state, get-producer-state, PartitionResponse, default-partition-response
+export put-partition-response, get-partition-response, TopicResponse, default-topic-response, put-topic-response, get-topic-response
+export DescribeProducersResponse, default-describe-producers-response, put-describe-producers-response, get-describe-producers-response, encode-describe-producers-response, decode-describe-producers-response
+export describe-producers-response-meta, describe-producers-response-min-version, describe-producers-response-max-version
+
+data ProducerState = {
+  producer-id: I64,
+  producer-epoch: I32,
+  last-sequence: I32,
+  last-timestamp: I64,
+  coordinator-epoch: I32,
+  current-txn-start-offset: I64,
+
+}
+default-producer-state: ProducerState
+default-producer-state = ProducerState { producer-id = 0, producer-epoch = 0, last-sequence = -1, last-timestamp = -1, coordinator-epoch = 0, current-txn-start-offset = -1 }
+
+put-producer-state: I16 -> BytesBuilder %1 -> ProducerState -> BytesBuilder
+put-producer-state ver bb0 msg =
+  let bb1 = put-i64-be bb0 msg.producer-id in
+  let bb2 = put-i32-be bb1 msg.producer-epoch in
+  let bb3 = put-i32-be bb2 msg.last-sequence in
+  let bb4 = put-i64-be bb3 msg.last-timestamp in
+  let bb5 = put-i32-be bb4 msg.coordinator-epoch in
+  let bb6 = put-i64-be bb5 msg.current-txn-start-offset in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb6 else bb6
+
+get-producer-state: I16 -> Bytes -> I64 -> I64 -> Result WireError (ProducerState, I64)
+get-producer-state ver buf p0 end =
+  case get-i64-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i64-be buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-i32-be buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-i64-be buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 0 then skip-tagged-fields buf p6 end else Ok p6) of
+                            Err e -> Err e
+                            Ok p-tags ->
+                              Ok (ProducerState { producer-id = v0, producer-epoch = v1, last-sequence = v2, last-timestamp = v3, coordinator-epoch = v4, current-txn-start-offset = v5 }, p-tags)
+
+data PartitionResponse = {
+  partition-index: I32,
+  error-code: I16,
+  error-message: KafkaString,
+  active-producers: KafkaArray ProducerState,
+
+}
+default-partition-response: PartitionResponse
+default-partition-response = PartitionResponse { partition-index = 0, error-code = 0, error-message = null-kafka-string, active-producers = empty-kafka-array }
+
+put-partition-response: I16 -> BytesBuilder %1 -> PartitionResponse -> BytesBuilder
+put-partition-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = (put-versioned-string ver 0) bb2 msg.error-message in
+  let bb4 = (put-versioned-array ver 0 (put-producer-state ver)) bb3 msg.active-producers in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb4 else bb4
+
+get-partition-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (PartitionResponse, I64)
+get-partition-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-string ver 0 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-array ver 0 (get-producer-state ver) buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 0 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (PartitionResponse { partition-index = v0, error-code = v1, error-message = v2, active-producers = v3 }, p-tags)
+
+data TopicResponse = {
+  name: KafkaString,
+  partitions: KafkaArray PartitionResponse,
+
+}
+default-topic-response: TopicResponse
+default-topic-response = TopicResponse { name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-topic-response: I16 -> BytesBuilder %1 -> TopicResponse -> BytesBuilder
+put-topic-response ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+  let bb2 = (put-versioned-array ver 0 (put-partition-response ver)) bb1 msg.partitions in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-topic-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (TopicResponse, I64)
+get-topic-response ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-partition-response ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (TopicResponse { name = v0, partitions = v1 }, p-tags)
+
+data DescribeProducersResponse = {
+  throttle-time-ms: I32,
+  topics: KafkaArray TopicResponse,
+
+}
+default-describe-producers-response: DescribeProducersResponse
+default-describe-producers-response = DescribeProducersResponse { throttle-time-ms = 0, topics = empty-kafka-array }
+
+put-describe-producers-response: I16 -> BytesBuilder %1 -> DescribeProducersResponse -> BytesBuilder
+put-describe-producers-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = (put-versioned-array ver 0 (put-topic-response ver)) bb1 msg.topics in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-describe-producers-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeProducersResponse, I64)
+get-describe-producers-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-topic-response ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (DescribeProducersResponse { throttle-time-ms = v0, topics = v1 }, p-tags)
+
+describe-producers-response-min-version: I16
+describe-producers-response-min-version = 0
+
+describe-producers-response-max-version: I16
+describe-producers-response-max-version = 0
+
+describe-producers-response-meta: MessageMeta
+describe-producers-response-meta = MessageMeta { api-key = 61, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-describe-producers-response: I16 -> DescribeProducersResponse -> Result WireError Bytes
+encode-describe-producers-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-describe-producers-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeProducersResponse" ver)
+
+decode-describe-producers-response: I16 -> Bytes -> Result WireError DescribeProducersResponse
+decode-describe-producers-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-describe-producers-response ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeProducersResponse" ver)
+
+instance KafkaMessage_DescribeProducersResponse: KafkaMessage DescribeProducersResponse
+  message-meta _ = describe-producers-response-meta
+
+instance WireCodec_DescribeProducersResponse: WireCodec DescribeProducersResponse
+  wire-encode ver msg = encode-describe-producers-response ver msg
+  wire-decode ver buf = decode-describe-producers-response ver buf

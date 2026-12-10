@@ -1,0 +1,61 @@
+-- | Top-level facade for the `kafka/client` package: Producer, Consumer,
+-- Consumer Group, AdminClient, Transactions, SASL/TLS networking, Mock Cluster,
+-- and Kafka Streams.
+
+import kafka/errors
+import kafka/common
+import kafka/headers
+import kafka/serde
+import kafka/topic
+import kafka/client/murmur2
+import kafka/client/config
+import kafka/client/retry-classifier
+import kafka/client/metadata
+import kafka/client/assignor
+import kafka/client/batch-accumulator
+import kafka/network/frame-parser
+import kafka/network/auth/plain
+import kafka/network/auth/scram
+import kafka/network/auth/oauth-bearer
+import kafka/network/auth/aws-msk-iam
+import kafka/network/auth/sasl
+import kafka/network/transport
+import kafka/network/connection
+import kafka/network/cluster
+import kafka/client/mock/cluster
+import kafka/client/producer
+import kafka/client/consumer
+import kafka/client/group
+import kafka/client/group/runtime
+import kafka/client/transaction
+import kafka/client/admin-client
+import kafka/streams
+
+export module kafka/errors
+export module kafka/common
+export module kafka/headers
+export module kafka/serde
+export module kafka/topic
+export module kafka/client/murmur2
+export module kafka/client/config
+export module kafka/client/retry-classifier
+export module kafka/client/metadata
+export module kafka/client/assignor
+export module kafka/client/batch-accumulator
+export module kafka/network/frame-parser
+export module kafka/network/auth/plain
+export module kafka/network/auth/scram
+export module kafka/network/auth/oauth-bearer
+export module kafka/network/auth/aws-msk-iam
+export module kafka/network/auth/sasl
+export module kafka/network/transport
+export module kafka/network/connection
+export module kafka/network/cluster
+export module kafka/client/mock/cluster
+export module kafka/client/producer
+export module kafka/client/consumer
+export module kafka/client/group
+export module kafka/client/group/runtime
+export module kafka/client/transaction
+export module kafka/client/admin-client
+export module kafka/streams

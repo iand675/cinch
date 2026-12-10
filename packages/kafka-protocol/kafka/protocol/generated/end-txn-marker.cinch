@@ -1,0 +1,69 @@
+-- | Auto-generated Kafka wire protocol module: EndTxnMarker.
+-- Valid versions: 0 | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export EndTxnMarker, default-end-txn-marker, put-end-txn-marker, get-end-txn-marker, encode-end-txn-marker, decode-end-txn-marker
+export end-txn-marker-meta, end-txn-marker-min-version, end-txn-marker-max-version
+
+data EndTxnMarker = {
+  coordinator-epoch: I32,
+
+}
+default-end-txn-marker: EndTxnMarker
+default-end-txn-marker = EndTxnMarker { coordinator-epoch = 0 }
+
+put-end-txn-marker: I16 -> BytesBuilder %1 -> EndTxnMarker -> BytesBuilder
+put-end-txn-marker ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.coordinator-epoch in
+  bb1
+
+get-end-txn-marker: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndTxnMarker, I64)
+get-end-txn-marker ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      Ok (EndTxnMarker { coordinator-epoch = v0 }, p1)
+
+end-txn-marker-min-version: I16
+end-txn-marker-min-version = 0
+
+end-txn-marker-max-version: I16
+end-txn-marker-max-version = 0
+
+end-txn-marker-meta: MessageMeta
+end-txn-marker-meta = MessageMeta { api-key = -1, min-version = 0, max-version = 0, flexible-version = None }
+
+encode-end-txn-marker: I16 -> EndTxnMarker -> Result WireError Bytes
+encode-end-txn-marker ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-end-txn-marker ver) msg)
+  else
+    Err (WireUnsupportedVersion "EndTxnMarker" ver)
+
+decode-end-txn-marker: I16 -> Bytes -> Result WireError EndTxnMarker
+decode-end-txn-marker ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-end-txn-marker ver) buf
+  else
+    Err (WireUnsupportedVersion "EndTxnMarker" ver)
+
+instance KafkaMessage_EndTxnMarker: KafkaMessage EndTxnMarker
+  message-meta _ = end-txn-marker-meta
+
+instance WireCodec_EndTxnMarker: WireCodec EndTxnMarker
+  wire-encode ver msg = encode-end-txn-marker ver msg
+  wire-decode ver buf = decode-end-txn-marker ver buf

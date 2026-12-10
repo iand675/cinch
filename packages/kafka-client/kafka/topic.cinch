@@ -1,0 +1,22 @@
+-- | Type-safe Kafka topics binding a topic name to key and value serdes.
+
+import data/bytes
+import data/string
+import kafka/serde
+
+export Topic, typed-topic, string-topic, bytes-topic
+
+data Topic k v = {
+  name: String,
+  key-serde: Serde k,
+  val-serde: Serde v,
+
+}
+typed-topic: forall k v. String -> Serde k -> Serde v -> Topic k v
+typed-topic n ks vs = Topic { name = n, key-serde = ks, val-serde = vs }
+
+string-topic: String -> Topic String String
+string-topic n = typed-topic n string-serde string-serde
+
+bytes-topic: String -> Topic Bytes Bytes
+bytes-topic n = typed-topic n bytes-serde bytes-serde

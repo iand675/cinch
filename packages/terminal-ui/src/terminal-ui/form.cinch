@@ -1,0 +1,735 @@
+-- | TerminalUi.Form: Charm `huh` declarative interactive forms & prompts.
+--
+-- Supports multi-group forms with Input, Text, Select, MultiSelect, Confirm,
+-- and Note fields, per-field validation, conditional group skipping
+-- (`form-group-when`), dynamic field titles (`field-with-title-from`),
+-- accessible plain-text mode (`form-accessible`), keyboard navigation,
+-- completion/abort states, and built-in themes (Charm, Dracula, Catppuccin, Base16).
+
+import algebra/arithmetic
+import data/bool
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/show
+import terminal-ui/ansi
+import terminal-ui/border
+import terminal-ui/color
+import terminal-ui/event
+import terminal-ui/style
+import terminal-ui/text-area
+import terminal-ui/text-input
+
+export FormOption, form-option
+export FormTheme, form-theme-charm, form-theme-dracula, form-theme-catppuccin, form-theme-base16
+export Field, field-input, field-text, field-select, field-multi-select, field-confirm, field-note
+export field-with-description, field-with-placeholder, field-with-validator, field-with-title-from
+export field-key, field-error
+export FormGroup, form-group, form-group-when
+export FormState, FormRunning, FormCompleted, FormAborted
+export FormModel, form-new, form-theme, form-width, form-accessible
+export form-state, form-is-complete, form-is-aborted
+export form-answers, form-answer-get, form-get-string, form-get-bool, form-get-multi
+export form-update, form-view
+
+-- ------------------------------------------------------------------
+-- Options & Themes
+-- ------------------------------------------------------------------
+
+data FormOption = {
+  fo-label: String,
+  fo-value: String,
+
+}
+form-option: String -> String -> FormOption
+form-option lbl val = FormOption { fo-label = lbl, fo-value = val }
+
+data FormTheme = {
+  ft-title: Style,
+  ft-desc: Style,
+  ft-focused-bar: Style,
+  ft-blurred-bar: Style,
+  ft-selected: Style,
+  ft-unselected: Style,
+  ft-button-active: Style,
+  ft-button-inactive: Style,
+  ft-error: Style,
+  ft-help: Style,
+
+}
+form-theme-charm: FormTheme
+form-theme-charm = FormTheme
+  { ft-title = style-new |> style-bold True |> style-fg (color-hex-or "#7D56F4")
+  , ft-desc = style-new |> style-fg (color-ansi256 243)
+  , ft-focused-bar = style-new |> style-fg (color-hex-or "#FF79C6")
+  , ft-blurred-bar = style-new |> style-fg (color-ansi256 238)
+  , ft-selected = style-new |> style-fg (color-hex-or "#50FA7B") |> style-bold True
+  , ft-unselected = style-new |> style-fg (color-ansi256 250)
+  , ft-button-active = style-new |> style-fg (color-hex-or "#FAFAFA") |> style-bg (color-hex-or "#7D56F4") |> style-bold True
+  , ft-button-inactive = style-new |> style-fg (color-ansi256 245) |> style-bg (color-ansi256 236)
+  , ft-error = style-new |> style-fg (color-hex-or "#FF5555") |> style-bold True
+  , ft-help = style-new |> style-fg (color-ansi256 241)
+  }
+
+form-theme-dracula: FormTheme
+form-theme-dracula = FormTheme
+  { ft-title = style-new |> style-bold True |> style-fg (color-hex-or "#BD93F9")
+  , ft-desc = style-new |> style-fg (color-hex-or "#6272A4")
+  , ft-focused-bar = style-new |> style-fg (color-hex-or "#FF79C6")
+  , ft-blurred-bar = style-new |> style-fg (color-hex-or "#44475A")
+  , ft-selected = style-new |> style-fg (color-hex-or "#50FA7B") |> style-bold True
+  , ft-unselected = style-new |> style-fg (color-hex-or "#F8F8F2")
+  , ft-button-active = style-new |> style-fg (color-hex-or "#282A36") |> style-bg (color-hex-or "#BD93F9") |> style-bold True
+  , ft-button-inactive = style-new |> style-fg (color-hex-or "#F8F8F2") |> style-bg (color-hex-or "#44475A")
+  , ft-error = style-new |> style-fg (color-hex-or "#FF5555") |> style-bold True
+  , ft-help = style-new |> style-fg (color-hex-or "#6272A4")
+  }
+
+form-theme-catppuccin: FormTheme
+form-theme-catppuccin = FormTheme
+  { ft-title = style-new |> style-bold True |> style-fg (color-hex-or "#CBA6F7")
+  , ft-desc = style-new |> style-fg (color-hex-or "#A6ADC8")
+  , ft-focused-bar = style-new |> style-fg (color-hex-or "#F5C2E7")
+  , ft-blurred-bar = style-new |> style-fg (color-hex-or "#45475A")
+  , ft-selected = style-new |> style-fg (color-hex-or "#A6E3A1") |> style-bold True
+  , ft-unselected = style-new |> style-fg (color-hex-or "#CDD6F4")
+  , ft-button-active = style-new |> style-fg (color-hex-or "#1E1E2E") |> style-bg (color-hex-or "#CBA6F7") |> style-bold True
+  , ft-button-inactive = style-new |> style-fg (color-hex-or "#CDD6F4") |> style-bg (color-hex-or "#313244")
+  , ft-error = style-new |> style-fg (color-hex-or "#F38BA8") |> style-bold True
+  , ft-help = style-new |> style-fg (color-hex-or "#6C7086")
+  }
+
+form-theme-base16: FormTheme
+form-theme-base16 = FormTheme
+  { ft-title = style-new |> style-bold True |> style-fg color-cyan
+  , ft-desc = style-new |> style-faint True
+  , ft-focused-bar = style-new |> style-fg color-magenta
+  , ft-blurred-bar = style-new |> style-faint True
+  , ft-selected = style-new |> style-fg color-green |> style-bold True
+  , ft-unselected = style-new
+  , ft-button-active = style-new |> style-reverse True |> style-bold True
+  , ft-button-inactive = style-new |> style-faint True
+  , ft-error = style-new |> style-fg color-red |> style-bold True
+  , ft-help = style-new |> style-faint True
+  }
+
+-- ------------------------------------------------------------------
+-- Fields
+-- ------------------------------------------------------------------
+
+data FieldKind
+  | FkInput: TextInputModel -> Option (String -> Option String) -> FieldKind
+  | FkText: TextAreaModel -> FieldKind
+  | FkSelect: List FormOption -> Nat -> FieldKind
+  | FkMultiSelect: List FormOption -> Nat -> List Nat -> Nat -> FieldKind
+  | FkConfirm: String -> String -> Bool -> FieldKind
+  | FkNote: String -> FieldKind
+
+data Field = {
+  fl-key: String,
+  fl-title: String,
+  fl-title-fn: Option (List (String, String) -> String),
+  fl-desc: String,
+  fl-kind: FieldKind,
+
+}
+field-input: String -> String -> Field
+field-input key title = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkInput textinput-new None
+  }
+
+field-text: String -> String -> Field
+field-text key title = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkText (textarea-new |> textarea-size 44 4 |> textarea-show-line-numbers False)
+  }
+
+field-select: String -> String -> List FormOption -> Field
+field-select key title opts = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkSelect opts 0
+  }
+
+field-multi-select: String -> String -> List FormOption -> Nat -> Field
+field-multi-select key title opts limit = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkMultiSelect opts 0 Nil limit
+  }
+
+field-confirm: String -> String -> String -> String -> Bool -> Field
+field-confirm key title yes-lbl no-lbl initial = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkConfirm yes-lbl no-lbl initial
+  }
+
+field-note: String -> String -> String -> Field
+field-note key title body = Field
+  { fl-key = key
+  , fl-title = title
+  , fl-title-fn = None
+  , fl-desc = ""
+  , fl-kind = FkNote body
+  }
+
+field-with-description: String -> Field -> Field
+field-with-description d f = Field
+  { fl-key = f.fl-key, fl-title = f.fl-title, fl-title-fn = f.fl-title-fn, fl-desc = d, fl-kind = f.fl-kind }
+
+-- | Compute a field's title dynamically from the form's current `(key, value)` answers.
+field-with-title-from: (List (String, String) -> String) -> Field -> Field
+field-with-title-from fn f = Field
+  { fl-key = f.fl-key, fl-title = f.fl-title, fl-title-fn = Some fn, fl-desc = f.fl-desc, fl-kind = f.fl-kind }
+
+field-with-placeholder: String -> Field -> Field
+field-with-placeholder ph f =
+  let nk = case f.fl-kind of
+        FkInput ti v -> FkInput (textinput-placeholder ph ti) v
+        FkText ta -> FkText (textarea-placeholder ph ta)
+        other -> other
+  in Field { fl-key = f.fl-key, fl-title = f.fl-title, fl-title-fn = f.fl-title-fn, fl-desc = f.fl-desc, fl-kind = nk }
+
+field-with-validator: (String -> Option String) -> Field -> Field
+field-with-validator v f =
+  let nk = case f.fl-kind of
+        FkInput ti _ -> FkInput ti (Some v)
+        other -> other
+  in Field { fl-key = f.fl-key, fl-title = f.fl-title, fl-title-fn = f.fl-title-fn, fl-desc = f.fl-desc, fl-kind = nk }
+
+field-key: Field -> String
+field-key f = f.fl-key
+
+field-error: Field -> Option String
+field-error f = case f.fl-kind of
+  FkInput ti (Some v) -> v (textinput-value ti)
+  _ -> None
+
+-- ------------------------------------------------------------------
+-- Groups & FormModel
+-- ------------------------------------------------------------------
+
+data FormGroup = {
+  fg-title: String,
+  fg-fields: List Field,
+  fg-when: Option (List (String, String) -> Bool),
+
+}
+form-group: String -> List Field -> FormGroup
+form-group title fs = FormGroup { fg-title = title, fg-fields = fs, fg-when = None }
+
+-- | Attach a visibility predicate to a `FormGroup`. When `pred answers` returns
+-- `False`, navigation automatically skips over the group (forward and backward).
+form-group-when: (List (String, String) -> Bool) -> FormGroup -> FormGroup
+form-group-when pred g = FormGroup { fg-title = g.fg-title, fg-fields = g.fg-fields, fg-when = Some pred }
+
+data FormState
+  | FormRunning: FormState
+  | FormCompleted: FormState
+  | FormAborted: FormState
+
+data FormModel = {
+  fm-groups: List FormGroup,
+  fm-group-idx: Nat,
+  fm-field-idx: Nat,
+  fm-state: FormState,
+  fm-theme: FormTheme,
+  fm-width: Nat,
+  fm-accessible: Bool,
+
+}
+-- ------------------------------------------------------------------
+-- Value extraction across all groups
+-- ------------------------------------------------------------------
+
+all-fields: List FormGroup -> List Field
+all-fields gs = case gs of
+  Nil -> Nil
+  Cons g rest -> append-fs g.fg-fields (all-fields rest)
+
+append-fs: List Field -> List Field -> List Field
+append-fs a b = case a of Nil -> b; Cons x xs -> Cons x (append-fs xs b)
+
+find-field: String -> List Field -> Option Field
+find-field key fs = case fs of
+  Nil -> None
+  Cons f rest -> if f.fl-key == key then Some f else find-field key rest
+
+field-value-str: Field -> Option String
+field-value-str f = case f.fl-kind of
+  FkInput ti _ -> Some (textinput-value ti)
+  FkText ta -> Some (textarea-value ta)
+  FkSelect opts cur -> case nth cur opts of Some o -> Some o.fo-value; None -> None
+  FkConfirm y n b -> Some (if b then y else n)
+  FkNote body -> Some body
+  FkMultiSelect opts _ chosen _ -> Some (string-join (collect-selected-opts opts chosen 0) ",")
+
+collect-answers: List Field -> List (String, String)
+collect-answers fs = case fs of
+  Nil -> Nil
+  Cons f rest -> case field-value-str f of
+    Some v -> Cons (f.fl-key, v) (collect-answers rest)
+    None -> collect-answers rest
+
+-- | Snapshot all current field answers as `(key, value)` pairs (for `form-group-when`
+-- predicates and `field-with-title-from`).
+form-answers: FormModel -> List (String, String)
+form-answers fm = collect-answers (all-fields fm.fm-groups)
+
+-- | Look up a field's answer inside an answer snapshot.
+form-answer-get: String -> List (String, String) -> Option String
+form-answer-get key kvs = case kvs of
+  Nil -> None
+  Cons (k, v) rest -> if k == key then Some v else form-answer-get key rest
+
+group-visible: List (String, String) -> FormGroup -> Bool
+group-visible ans g =
+  if is-empty g.fg-fields then False
+  else case g.fg-when of
+    None -> True
+    Some pred -> pred ans
+
+find-next-visible-group: List (String, String) -> List FormGroup -> Nat -> Option Nat
+find-next-visible-group ans gs idx =
+  case nth idx gs of
+    None -> None
+    Some g ->
+      if group-visible ans g then Some idx
+      else find-next-visible-group ans gs (idx + 1)
+
+find-prev-visible-group: List (String, String) -> List FormGroup -> Nat -> Option Nat
+find-prev-visible-group ans gs idx =
+  case nth idx gs of
+    None -> None
+    Some g ->
+      if group-visible ans g then Some idx
+      else if idx == 0 then None
+      else find-prev-visible-group ans gs (saturating-sub idx 1)
+
+form-new: List FormGroup -> FormModel
+form-new groups =
+  let ans = collect-answers (all-fields groups) in
+  case find-next-visible-group ans groups 0 of
+    Some first-g -> FormModel
+      { fm-groups = groups
+      , fm-group-idx = first-g
+      , fm-field-idx = 0
+      , fm-state = FormRunning
+      , fm-theme = form-theme-charm
+      , fm-width = 60
+      , fm-accessible = False
+      }
+    None -> FormModel
+      { fm-groups = groups
+      , fm-group-idx = 0
+      , fm-field-idx = 0
+      , fm-state = FormCompleted
+      , fm-theme = form-theme-charm
+      , fm-width = 60
+      , fm-accessible = False
+      }
+
+form-theme: FormTheme -> FormModel -> FormModel
+form-theme th fm = FormModel
+  { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+  , fm-state = fm.fm-state, fm-theme = th, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+  }
+
+form-width: Nat -> FormModel -> FormModel
+form-width w fm = FormModel
+  { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+  , fm-state = fm.fm-state, fm-theme = fm.fm-theme, fm-width = w, fm-accessible = fm.fm-accessible
+  }
+
+-- | Enable/disable screen-reader-friendly accessible plain-text rendering
+-- (no ANSI escape sequences or decorative box bars).
+form-accessible: Bool -> FormModel -> FormModel
+form-accessible acc fm = FormModel
+  { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+  , fm-state = fm.fm-state, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = acc
+  }
+
+form-state: FormModel -> FormState
+form-state fm = fm.fm-state
+
+form-is-complete: FormModel -> Bool
+form-is-complete fm = case fm.fm-state of FormCompleted -> True; _ -> False
+
+form-is-aborted: FormModel -> Bool
+form-is-aborted fm = case fm.fm-state of FormAborted -> True; _ -> False
+
+form-get-string: String -> FormModel -> Option String
+form-get-string key fm = case find-field key (all-fields fm.fm-groups) of
+  None -> None
+  Some f -> case f.fl-kind of
+    FkInput ti _ -> Some (textinput-value ti)
+    FkText ta -> Some (textarea-value ta)
+    FkSelect opts cur -> case nth cur opts of Some o -> Some o.fo-value; None -> None
+    FkConfirm y n b -> Some (if b then y else n)
+    FkNote body -> Some body
+    FkMultiSelect _ _ _ _ -> None
+
+form-get-bool: String -> FormModel -> Option Bool
+form-get-bool key fm = case find-field key (all-fields fm.fm-groups) of
+  None -> None
+  Some f -> case f.fl-kind of
+    FkConfirm _ _ b -> Some b
+    _ -> None
+
+collect-selected-opts: List FormOption -> List Nat -> Nat -> List String
+collect-selected-opts opts chosen idx = case opts of
+  Nil -> Nil
+  Cons o rest ->
+    if nat-elem idx chosen then Cons o.fo-value (collect-selected-opts rest chosen (idx + 1))
+    else collect-selected-opts rest chosen (idx + 1)
+
+nat-elem: Nat -> List Nat -> Bool
+nat-elem n xs = case xs of
+  Nil -> False
+  Cons x rest -> if x == n then True else nat-elem n rest
+
+nat-remove: Nat -> List Nat -> List Nat
+nat-remove n xs = case xs of
+  Nil -> Nil
+  Cons x rest -> if x == n then nat-remove n rest else Cons x (nat-remove n rest)
+
+form-get-multi: String -> FormModel -> List String
+form-get-multi key fm = case find-field key (all-fields fm.fm-groups) of
+  None -> Nil
+  Some f -> case f.fl-kind of
+    FkMultiSelect opts _ chosen _ -> collect-selected-opts opts chosen 0
+    _ -> Nil
+
+-- ------------------------------------------------------------------
+-- Update & Navigation
+-- ------------------------------------------------------------------
+
+update-field-event: Event -> Field -> Field
+update-field-event ev f =
+  let nk = case f.fl-kind of
+        FkInput ti v -> FkInput (textinput-update ev (textinput-focus ti)) v
+        FkText ta -> FkText (textarea-update ev (textarea-focus ta))
+        FkSelect opts cur ->
+          let n = list-length opts in
+          let next-cur = case ev of
+                EventKey ke -> case ke.ke-code of
+                  KeyUp -> saturating-sub cur 1
+                  KeyDown -> if cur + 1 < n then cur + 1 else cur
+                  KeyChar ch ->
+                    if eq-char ch 'k' then saturating-sub cur 1
+                    else if eq-char ch 'j' then (if cur + 1 < n then cur + 1 else cur)
+                    else cur
+                  _ -> cur
+                _ -> cur
+          in FkSelect opts next-cur
+        FkMultiSelect opts cur chosen lim ->
+          let n = list-length opts in
+          case ev of
+            EventKey ke -> case ke.ke-code of
+              KeyUp -> FkMultiSelect opts (saturating-sub cur 1) chosen lim
+              KeyDown -> FkMultiSelect opts (if cur + 1 < n then cur + 1 else cur) chosen lim
+              KeySpace ->
+                let next-chosen =
+                      if nat-elem cur chosen then nat-remove cur chosen
+                      else if lim > 0 && list-length chosen >= lim then chosen
+                      else Cons cur chosen
+                in FkMultiSelect opts cur next-chosen lim
+              KeyChar ch ->
+                if eq-char ch 'k' then FkMultiSelect opts (saturating-sub cur 1) chosen lim
+                else if eq-char ch 'j' then FkMultiSelect opts (if cur + 1 < n then cur + 1 else cur) chosen lim
+                else if eq-char ch 'x' then
+                  let next-chosen =
+                        if nat-elem cur chosen then nat-remove cur chosen
+                        else if lim > 0 && list-length chosen >= lim then chosen
+                        else Cons cur chosen
+                  in FkMultiSelect opts cur next-chosen lim
+                else FkMultiSelect opts cur chosen lim
+              _ -> FkMultiSelect opts cur chosen lim
+            _ -> FkMultiSelect opts cur chosen lim
+        FkConfirm y n b ->
+          let nb = case ev of
+                EventKey ke -> case ke.ke-code of
+                  KeyLeft -> True
+                  KeyRight -> False
+                  KeySpace -> not b
+                  KeyChar ch ->
+                    if eq-char ch 'y' || eq-char ch 'Y' || eq-char ch 'h' then True
+                    else if eq-char ch 'n' || eq-char ch 'N' || eq-char ch 'l' then False
+                    else b
+                  _ -> b
+                _ -> b
+          in FkConfirm y n nb
+        FkNote body -> FkNote body
+  in Field { fl-key = f.fl-key, fl-title = f.fl-title, fl-title-fn = f.fl-title-fn, fl-desc = f.fl-desc, fl-kind = nk }
+
+replace-field-at: Nat -> Field -> List Field -> List Field
+replace-field-at idx nf fs = case fs of
+  Nil -> Nil
+  Cons f rest ->
+    if idx == 0 then Cons nf rest
+    else Cons f (replace-field-at (saturating-sub idx 1) nf rest)
+
+replace-group-at: Nat -> FormGroup -> List FormGroup -> List FormGroup
+replace-group-at idx ng gs = case gs of
+  Nil -> Nil
+  Cons g rest ->
+    if idx == 0 then Cons ng rest
+    else Cons g (replace-group-at (saturating-sub idx 1) ng rest)
+
+current-group: FormModel -> Option FormGroup
+current-group fm = nth fm.fm-group-idx fm.fm-groups
+
+current-field: FormModel -> Option Field
+current-field fm = case current-group fm of
+  None -> None
+  Some g -> nth fm.fm-field-idx g.fg-fields
+
+advance-form: FormModel -> FormModel
+advance-form fm =
+  case current-field fm of
+    Some f ->
+      case field-error f of
+        Some _ -> fm -- Block advance when validation fails
+        None ->
+          case current-group fm of
+            None -> FormModel
+              { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+              , fm-state = FormCompleted, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+              }
+            Some g ->
+              if fm.fm-field-idx + 1 < list-length g.fg-fields then
+                FormModel
+                  { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx
+                  , fm-field-idx = fm.fm-field-idx + 1
+                  , fm-state = FormRunning, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+                  }
+              else
+                let ans = form-answers fm in
+                case find-next-visible-group ans fm.fm-groups (fm.fm-group-idx + 1) of
+                  Some next-g ->
+                    FormModel
+                      { fm-groups = fm.fm-groups, fm-group-idx = next-g
+                      , fm-field-idx = 0
+                      , fm-state = FormRunning, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+                      }
+                  None ->
+                    FormModel
+                      { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+                      , fm-state = FormCompleted, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+                      }
+    None -> FormModel
+      { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+      , fm-state = FormCompleted, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+      }
+
+retreat-form: FormModel -> FormModel
+retreat-form fm =
+  if fm.fm-field-idx > 0 then
+    FormModel
+      { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx
+      , fm-field-idx = saturating-sub fm.fm-field-idx 1
+      , fm-state = fm.fm-state, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+      }
+  else if fm.fm-group-idx > 0 then
+    let ans = form-answers fm in
+    case find-prev-visible-group ans fm.fm-groups (saturating-sub fm.fm-group-idx 1) of
+      None -> fm
+      Some prev-g ->
+        let last-f = case nth prev-g fm.fm-groups of
+              Some g -> saturating-sub (list-length g.fg-fields) 1
+              None -> 0
+        in
+        FormModel
+          { fm-groups = fm.fm-groups, fm-group-idx = prev-g, fm-field-idx = last-f
+          , fm-state = fm.fm-state, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+          }
+  else fm
+
+is-textarea-field: Option Field -> Bool
+is-textarea-field ofld = case ofld of
+  Some f -> case f.fl-kind of FkText _ -> True; _ -> False
+  None -> False
+
+form-update: Event -> FormModel -> FormModel
+form-update ev fm = case fm.fm-state of
+  FormCompleted -> fm
+  FormAborted -> fm
+  FormRunning ->
+    case ev of
+      EventKey ke ->
+        if ke.ke-mods.mod-ctrl && (case ke.ke-code of KeyChar c -> eq-char c 'c'; _ -> False) then
+          FormModel
+            { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+            , fm-state = FormAborted, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+            }
+        else case ke.ke-code of
+          KeyEsc ->
+            FormModel
+              { fm-groups = fm.fm-groups, fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+              , fm-state = FormAborted, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+              }
+          KeyTab -> advance-form fm
+          KeyBackTab -> retreat-form fm
+          KeyEnter ->
+            if is-textarea-field (current-field fm) then
+              apply-to-cur-field ev fm
+            else advance-form fm
+          _ -> apply-to-cur-field ev fm
+      _ -> apply-to-cur-field ev fm
+
+apply-to-cur-field: Event -> FormModel -> FormModel
+apply-to-cur-field ev fm = case current-group fm of
+  None -> fm
+  Some g -> case nth fm.fm-field-idx g.fg-fields of
+    None -> fm
+    Some f ->
+      let nf = update-field-event ev f in
+      let ng = FormGroup { fg-title = g.fg-title, fg-fields = replace-field-at fm.fm-field-idx nf g.fg-fields, fg-when = g.fg-when } in
+      FormModel
+        { fm-groups = replace-group-at fm.fm-group-idx ng fm.fm-groups
+        , fm-group-idx = fm.fm-group-idx, fm-field-idx = fm.fm-field-idx
+        , fm-state = fm.fm-state, fm-theme = fm.fm-theme, fm-width = fm.fm-width, fm-accessible = fm.fm-accessible
+        }
+
+-- ------------------------------------------------------------------
+-- View (styled TUI mode & accessible plain-text mode)
+-- ------------------------------------------------------------------
+
+resolve-field-title: List (String, String) -> Field -> String
+resolve-field-title ans f = case f.fl-title-fn of
+  Some fn -> fn ans
+  None -> f.fl-title
+
+render-select-opts: FormTheme -> Nat -> Nat -> List FormOption -> List String
+render-select-opts th cur idx opts = case opts of
+  Nil -> Nil
+  Cons o rest ->
+    let is-cur = cur == idx in
+    let mark = if is-cur then style-apply-inline th.ft-selected "> " else "  " in
+    let lbl = style-apply-inline (if is-cur then th.ft-selected else th.ft-unselected) o.fo-label in
+    Cons (string-concat mark lbl) (render-select-opts th cur (idx + 1) rest)
+
+render-select-opts-plain: Nat -> Nat -> List FormOption -> List String
+render-select-opts-plain cur idx opts = case opts of
+  Nil -> Nil
+  Cons o rest ->
+    let is-cur = cur == idx in
+    let line = string-concat-all
+          [ nat-to-string (idx + 1), ". ", o.fo-label
+          , if is-cur then " (selected)" else ""
+          ]
+    in Cons line (render-select-opts-plain cur (idx + 1) rest)
+
+render-multi-opts: FormTheme -> Nat -> List Nat -> Nat -> List FormOption -> List String
+render-multi-opts th cur chosen idx opts = case opts of
+  Nil -> Nil
+  Cons o rest ->
+    let is-cur = cur == idx in
+    let is-chk = nat-elem idx chosen in
+    let ptr = if is-cur then style-apply-inline th.ft-selected "> " else "  " in
+    let box = if is-chk then style-apply-inline th.ft-selected "[x] " else style-apply-inline th.ft-unselected "[ ] " in
+    let lbl = style-apply-inline (if is-cur || is-chk then th.ft-selected else th.ft-unselected) o.fo-label in
+    Cons (string-concat-all [ptr, box, lbl]) (render-multi-opts th cur chosen (idx + 1) rest)
+
+render-multi-opts-plain: Nat -> List Nat -> Nat -> List FormOption -> List String
+render-multi-opts-plain cur chosen idx opts = case opts of
+  Nil -> Nil
+  Cons o rest ->
+    let is-cur = cur == idx in
+    let is-chk = nat-elem idx chosen in
+    let line = string-concat-all
+          [ if is-cur then "> " else "  "
+          , if is-chk then "[x] " else "[ ] "
+          , o.fo-label
+          ]
+    in Cons line (render-multi-opts-plain cur chosen (idx + 1) rest)
+
+append-s: List String -> List String -> List String
+append-s a b = case a of Nil -> b; Cons x xs -> Cons x (append-s xs b)
+
+render-field: FormTheme -> List (String, String) -> Bool -> Field -> String
+render-field th ans focused f =
+  let bar = style-apply-inline (if focused then th.ft-focused-bar else th.ft-blurred-bar) "┃ " in
+  let title-line = style-apply-inline th.ft-title (resolve-field-title ans f) in
+  let desc-lines = if string-byte-length f.fl-desc > 0 then [style-apply-inline th.ft-desc f.fl-desc] else Nil in
+  let body-lines = case f.fl-kind of
+        FkInput ti _ -> [textinput-view (if focused then textinput-focus ti else textinput-blur ti)]
+        FkText ta -> split-lines (textarea-view (if focused then textarea-focus ta else textarea-blur ta))
+        FkSelect opts cur -> render-select-opts th cur 0 opts
+        FkMultiSelect opts cur chosen _ -> render-multi-opts th cur chosen 0 opts
+        FkConfirm y n b ->
+          let y-st = if b then th.ft-button-active else th.ft-button-inactive in
+          let n-st = if not b then th.ft-button-active else th.ft-button-inactive in
+          let y-btn = style-apply-inline y-st (string-concat-all [" ", y, " "]) in
+          let n-btn = style-apply-inline n-st (string-concat-all [" ", n, " "]) in
+          [string-concat-all [y-btn, "  ", n-btn]]
+        FkNote body -> split-lines body
+  in
+  let err-lines = case field-error f of
+        Some msg -> [style-apply-inline th.ft-error (string-concat "✗ " msg)]
+        None -> Nil
+  in
+  let inner = Cons title-line (append-s desc-lines (append-s body-lines err-lines)) in
+  join-lines (map (\l -> string-concat bar l) inner)
+
+render-field-accessible: List (String, String) -> Bool -> Field -> String
+render-field-accessible ans focused f =
+  let pfx = if focused then "* " else "  " in
+  let title-line = string-concat pfx (resolve-field-title ans f) in
+  let desc-lines = if string-byte-length f.fl-desc > 0 then [string-concat "  " f.fl-desc] else Nil in
+  let body-lines = case f.fl-kind of
+        FkInput ti _ -> [string-concat "  Value: " (textinput-value ti)]
+        FkText ta -> [string-concat "  Text: " (textarea-value ta)]
+        FkSelect opts cur -> render-select-opts-plain cur 0 opts
+        FkMultiSelect opts cur chosen _ -> render-multi-opts-plain cur chosen 0 opts
+        FkConfirm y n b ->
+          [string-concat-all ["  Choice: ", if b then y else n, " (", y, "/", n, ")"]]
+        FkNote body -> split-lines body
+  in
+  let err-lines = case field-error f of
+        Some msg -> [string-concat "  Error: " msg]
+        None -> Nil
+  in
+  join-lines (Cons title-line (append-s desc-lines (append-s body-lines err-lines)))
+
+render-group-fields: FormTheme -> List (String, String) -> Bool -> Nat -> Nat -> List Field -> List String
+render-group-fields th ans acc cur-idx idx fs = case fs of
+  Nil -> Nil
+  Cons f rest ->
+    let blk = if acc then render-field-accessible ans (cur-idx == idx) f
+              else render-field th ans (cur-idx == idx) f
+    in Cons blk (render-group-fields th ans acc cur-idx (idx + 1) rest)
+
+form-view: FormModel -> String
+form-view fm = case current-group fm of
+  None -> ""
+  Some g ->
+    let ans = form-answers fm in
+    let head-part =
+          if string-byte-length g.fg-title > 0 then
+            if fm.fm-accessible then [g.fg-title, ""]
+            else [style-apply-inline fm.fm-theme.ft-title g.fg-title, ""]
+          else Nil
+    in
+    let field-blocks = render-group-fields fm.fm-theme ans fm.fm-accessible fm.fm-field-idx 0 g.fg-fields in
+    let help-txt = "enter/tab: next • shift+tab: back • space: toggle • esc: cancel" in
+    let help-line = if fm.fm-accessible then help-txt else style-apply-inline fm.fm-theme.ft-help help-txt in
+    join-lines (append-s head-part (append-s [string-join field-blocks "\n\n"] ["", help-line]))

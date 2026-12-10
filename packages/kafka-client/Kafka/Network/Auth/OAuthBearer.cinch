@@ -1,6 +1,0 @@
--- | Kafka SASL/OAUTHBEARER wrapper delegating to stdlib `Crypto.Sasl.OAuthBearer`.
-module Kafka.Network.Auth.OAuthBearer where
-
-  import Crypto.Sasl.OAuthBearer
-
-  export module Crypto.Sasl.OAuthBearer

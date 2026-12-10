@@ -1,0 +1,21 @@
+-- | Top-level facade for the `kafka/protocol` package.
+
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+import kafka/protocol/crc32c
+import kafka/protocol/compression
+import kafka/protocol/record-batch
+import kafka/protocol/api-versions
+import kafka/protocol/version-negotiation
+
+export module kafka/protocol/primitives
+export module kafka/protocol/wire
+export module kafka/protocol/wire/primitives
+export module kafka/protocol/message
+export module kafka/protocol/crc32c
+export module kafka/protocol/compression
+export module kafka/protocol/record-batch
+export module kafka/protocol/api-versions
+export module kafka/protocol/version-negotiation

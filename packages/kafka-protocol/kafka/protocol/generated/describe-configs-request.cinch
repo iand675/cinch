@@ -1,0 +1,115 @@
+-- | Auto-generated Kafka wire protocol module: DescribeConfigsRequest.
+-- API key: 32 | Valid versions: 1-4 | Flexible versions: 4+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export DescribeConfigsResource, default-describe-configs-resource, put-describe-configs-resource, get-describe-configs-resource, DescribeConfigsRequest, default-describe-configs-request
+export put-describe-configs-request, get-describe-configs-request, encode-describe-configs-request, decode-describe-configs-request, describe-configs-request-meta, describe-configs-request-min-version
+export describe-configs-request-max-version
+
+data DescribeConfigsResource = {
+  resource-type: I8,
+  resource-name: KafkaString,
+  configuration-keys: KafkaArray KafkaString,
+
+}
+default-describe-configs-resource: DescribeConfigsResource
+default-describe-configs-resource = DescribeConfigsResource { resource-type = 0, resource-name = mk-kafka-string "", configuration-keys = null-kafka-array }
+
+put-describe-configs-resource: I16 -> BytesBuilder %1 -> DescribeConfigsResource -> BytesBuilder
+put-describe-configs-resource ver bb0 msg =
+  let bb1 = put-i8 bb0 msg.resource-type in
+  let bb2 = (put-versioned-string ver 4) bb1 msg.resource-name in
+  let bb3 = (put-versioned-array ver 4 (put-versioned-string ver 4)) bb2 msg.configuration-keys in
+  if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+get-describe-configs-resource: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsResource, I64)
+get-describe-configs-resource ver buf p0 end =
+  case get-i8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 4 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 4 (get-versioned-string ver 4) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (DescribeConfigsResource { resource-type = v0, resource-name = v1, configuration-keys = v2 }, p-tags)
+
+data DescribeConfigsRequest = {
+  resources: KafkaArray DescribeConfigsResource,
+  include-synonyms: Bool,
+  include-documentation: Bool,
+
+}
+default-describe-configs-request: DescribeConfigsRequest
+default-describe-configs-request = DescribeConfigsRequest { resources = empty-kafka-array, include-synonyms = False, include-documentation = False }
+
+put-describe-configs-request: I16 -> BytesBuilder %1 -> DescribeConfigsRequest -> BytesBuilder
+put-describe-configs-request ver bb0 msg =
+  let bb1 = (put-versioned-array ver 4 (put-describe-configs-resource ver)) bb0 msg.resources in
+  let bb2 = if ge-i16 ver 1 then put-bool bb1 msg.include-synonyms else bb1 in
+  let bb3 = if ge-i16 ver 3 then put-bool bb2 msg.include-documentation else bb2 in
+  if ge-i16 ver 4 then put-empty-tagged-fields bb3 else bb3
+
+get-describe-configs-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeConfigsRequest, I64)
+get-describe-configs-request ver buf p0 end =
+  case get-versioned-array ver 4 (get-describe-configs-resource ver) buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-bool buf p1 end else Ok (False, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 3 then get-bool buf p2 end else Ok (False, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 4 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (DescribeConfigsRequest { resources = v0, include-synonyms = v1, include-documentation = v2 }, p-tags)
+
+describe-configs-request-min-version: I16
+describe-configs-request-min-version = 1
+
+describe-configs-request-max-version: I16
+describe-configs-request-max-version = 4
+
+describe-configs-request-meta: MessageMeta
+describe-configs-request-meta = MessageMeta { api-key = 32, min-version = 1, max-version = 4, flexible-version = Some 4 }
+
+encode-describe-configs-request: I16 -> DescribeConfigsRequest -> Result WireError Bytes
+encode-describe-configs-request ver msg =
+  if ge-i16 ver 1 && le-i16 ver 4 then
+    Ok (run-wire-put-with (put-describe-configs-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeConfigsRequest" ver)
+
+decode-describe-configs-request: I16 -> Bytes -> Result WireError DescribeConfigsRequest
+decode-describe-configs-request ver buf =
+  if ge-i16 ver 1 && le-i16 ver 4 then
+    run-wire-get (get-describe-configs-request ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeConfigsRequest" ver)
+
+instance KafkaMessage_DescribeConfigsRequest: KafkaMessage DescribeConfigsRequest
+  message-meta _ = describe-configs-request-meta
+
+instance WireCodec_DescribeConfigsRequest: WireCodec DescribeConfigsRequest
+  wire-encode ver msg = encode-describe-configs-request ver msg
+  wire-decode ver buf = decode-describe-configs-request ver buf

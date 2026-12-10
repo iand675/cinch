@@ -1,0 +1,105 @@
+-- | Auto-generated Kafka wire protocol module: ListClientMetricsResourcesResponse.
+-- API key: 74 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ClientMetricsResource, default-client-metrics-resource, put-client-metrics-resource, get-client-metrics-resource, ListClientMetricsResourcesResponse, default-list-client-metrics-resources-response
+export put-list-client-metrics-resources-response, get-list-client-metrics-resources-response, encode-list-client-metrics-resources-response, decode-list-client-metrics-resources-response, list-client-metrics-resources-response-meta, list-client-metrics-resources-response-min-version
+export list-client-metrics-resources-response-max-version
+
+data ClientMetricsResource = {
+  name: KafkaString,
+
+}
+default-client-metrics-resource: ClientMetricsResource
+default-client-metrics-resource = ClientMetricsResource { name = mk-kafka-string "" }
+
+put-client-metrics-resource: I16 -> BytesBuilder %1 -> ClientMetricsResource -> BytesBuilder
+put-client-metrics-resource ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+get-client-metrics-resource: I16 -> Bytes -> I64 -> I64 -> Result WireError (ClientMetricsResource, I64)
+get-client-metrics-resource ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+        Err e -> Err e
+        Ok p-tags ->
+          Ok (ClientMetricsResource { name = v0 }, p-tags)
+
+data ListClientMetricsResourcesResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  client-metrics-resources: KafkaArray ClientMetricsResource,
+
+}
+default-list-client-metrics-resources-response: ListClientMetricsResourcesResponse
+default-list-client-metrics-resources-response = ListClientMetricsResourcesResponse { throttle-time-ms = 0, error-code = 0, client-metrics-resources = empty-kafka-array }
+
+put-list-client-metrics-resources-response: I16 -> BytesBuilder %1 -> ListClientMetricsResourcesResponse -> BytesBuilder
+put-list-client-metrics-resources-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = (put-versioned-array ver 0 (put-client-metrics-resource ver)) bb2 msg.client-metrics-resources in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-list-client-metrics-resources-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (ListClientMetricsResourcesResponse, I64)
+get-list-client-metrics-resources-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 0 (get-client-metrics-resource ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (ListClientMetricsResourcesResponse { throttle-time-ms = v0, error-code = v1, client-metrics-resources = v2 }, p-tags)
+
+list-client-metrics-resources-response-min-version: I16
+list-client-metrics-resources-response-min-version = 0
+
+list-client-metrics-resources-response-max-version: I16
+list-client-metrics-resources-response-max-version = 0
+
+list-client-metrics-resources-response-meta: MessageMeta
+list-client-metrics-resources-response-meta = MessageMeta { api-key = 74, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-list-client-metrics-resources-response: I16 -> ListClientMetricsResourcesResponse -> Result WireError Bytes
+encode-list-client-metrics-resources-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-list-client-metrics-resources-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "ListClientMetricsResourcesResponse" ver)
+
+decode-list-client-metrics-resources-response: I16 -> Bytes -> Result WireError ListClientMetricsResourcesResponse
+decode-list-client-metrics-resources-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-list-client-metrics-resources-response ver) buf
+  else
+    Err (WireUnsupportedVersion "ListClientMetricsResourcesResponse" ver)
+
+instance KafkaMessage_ListClientMetricsResourcesResponse: KafkaMessage ListClientMetricsResourcesResponse
+  message-meta _ = list-client-metrics-resources-response-meta
+
+instance WireCodec_ListClientMetricsResourcesResponse: WireCodec ListClientMetricsResourcesResponse
+  wire-encode ver msg = encode-list-client-metrics-resources-response ver msg
+  wire-decode ver buf = decode-list-client-metrics-resources-response ver buf

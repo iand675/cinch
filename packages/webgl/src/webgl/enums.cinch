@@ -1,0 +1,101 @@
+-- Standard WebGL2 / OpenGL ES 3.0 enumerants.
+
+export gl-depth-buffer-bit, gl-stencil-buffer-bit, gl-color-buffer-bit
+export gl-points, gl-lines, gl-line-loop, gl-line-strip
+export gl-triangles, gl-triangle-strip, gl-triangle-fan
+export gl-blend, gl-depth-test, gl-cull-face, gl-scissor-test
+export gl-zero, gl-one, gl-src-alpha, gl-one-minus-src-alpha
+export gl-array-buffer, gl-element-array-buffer, gl-uniform-buffer
+export gl-static-draw, gl-dynamic-draw, gl-stream-draw
+export gl-vertex-shader, gl-fragment-shader
+export gl-float, gl-unsigned-byte, gl-unsigned-short, gl-unsigned-int
+
+gl-depth-buffer-bit: U32
+gl-depth-buffer-bit = 256
+
+gl-stencil-buffer-bit: U32
+gl-stencil-buffer-bit = 1024
+
+gl-color-buffer-bit: U32
+gl-color-buffer-bit = 16384
+
+gl-points: U32
+gl-points = 0
+
+gl-lines: U32
+gl-lines = 1
+
+gl-line-loop: U32
+gl-line-loop = 2
+
+gl-line-strip: U32
+gl-line-strip = 3
+
+gl-triangles: U32
+gl-triangles = 4
+
+gl-triangle-strip: U32
+gl-triangle-strip = 5
+
+gl-triangle-fan: U32
+gl-triangle-fan = 6
+
+gl-zero: U32
+gl-zero = 0
+
+gl-one: U32
+gl-one = 1
+
+gl-src-alpha: U32
+gl-src-alpha = 770
+
+gl-one-minus-src-alpha: U32
+gl-one-minus-src-alpha = 771
+
+gl-blend: U32
+gl-blend = 3042
+
+gl-depth-test: U32
+gl-depth-test = 2929
+
+gl-cull-face: U32
+gl-cull-face = 2884
+
+gl-scissor-test: U32
+gl-scissor-test = 3089
+
+gl-array-buffer: U32
+gl-array-buffer = 34962
+
+gl-element-array-buffer: U32
+gl-element-array-buffer = 34963
+
+gl-uniform-buffer: U32
+gl-uniform-buffer = 35345
+
+gl-stream-draw: U32
+gl-stream-draw = 35040
+
+gl-static-draw: U32
+gl-static-draw = 35044
+
+gl-dynamic-draw: U32
+gl-dynamic-draw = 35048
+
+gl-fragment-shader: U32
+gl-fragment-shader = 35632
+
+gl-vertex-shader: U32
+gl-vertex-shader = 35633
+
+gl-unsigned-byte: U32
+gl-unsigned-byte = 5121
+
+gl-unsigned-short: U32
+gl-unsigned-short = 5123
+
+gl-unsigned-int: U32
+gl-unsigned-int = 5125
+
+gl-float: U32
+gl-float = 5126

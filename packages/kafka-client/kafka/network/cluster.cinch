@@ -1,0 +1,575 @@
+-- | Shared broker connection cache, partition-leader routing, coordinator
+-- discovery and bounded transport/protocol recovery. All clients use this path;
+-- a connector can supply real TCP/TLS connections or deterministic transports.
+
+import algebra/arithmetic
+import data/bool
+import data/bytes
+import data/core
+import data/ip-addr
+import data/list
+import data/machine
+import data/mutable/var
+import data/nat
+import data/option
+import data/result
+import data/string
+import kafka/common
+import kafka/errors
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/message
+import kafka/protocol/version-negotiation
+import kafka/protocol/generated/metadata-request as MReq
+import kafka/protocol/generated/metadata-response as MResp
+import kafka/protocol/generated/find-coordinator-request as FcReq
+import kafka/protocol/generated/find-coordinator-response as FcResp
+import kafka/network/connection
+import kafka/client/metadata
+import kafka/client/retry-classifier
+
+export BrokerPool, pool-from-connection, pool-with-connector, pool-bootstrap
+export pool-metadata, pool-refresh-metadata, pool-connection, pool-close
+export pool-rpc-controller, pool-rpc-any
+export pool-find-coordinator, pool-rpc-leader, pool-rpc-coordinator, pool-send-at
+export pool-rpc-at
+export PreparedBrokerPool, prepare-group-pools, pool-open-prepared, pool-validate-prepared
+export prepare-group-pools-for
+export pool-is-prepared, pool-with-deadline, pool-close-until
+
+data CoordinatorRoute = {
+  key: String,
+  key-type: I8,
+  address: BrokerAddress,
+
+}
+data PreparedRoute = {
+  original: BrokerAddress,
+  numeric: List BrokerAddress,
+
+}
+-- | Only immutable configuration, logical identities and numeric routes cross
+-- the task boundary. No caller-owned cache, closure or socket is captured.
+data PreparedBrokerPool
+  | MkPreparedBrokerPool: BrokerAddress -> List PreparedRoute -> ConnectionConfig -> String -> PreparedBrokerPool
+
+data PoolPolicy = {
+  ceiling: I64,
+  honor-cancel: Bool,
+  request-timeout-ms: I32,
+  prepared-routes: Option (List PreparedRoute),
+  expected-cluster-id: Option String,
+  owns-connections: Bool,
+
+}
+default-pool-policy: ConnectionConfig -> PoolPolicy
+default-pool-policy cfg = PoolPolicy {
+  ceiling = 9223372036854775807, honor-cancel = True,
+  request-timeout-ms = cfg.request-timeout-ms,
+  prepared-routes = None, expected-cluster-id = None, owns-connections = True
+}
+
+data BrokerPool (r: Region)
+  | MkBrokerPool: BrokerConnection r -> Var r (List (BrokerConnection r)) -> Var r ClusterMetadata -> Var r (List CoordinatorRoute) -> (BrokerAddress -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)) -> PoolPolicy -> BrokerPool r
+
+pool-with-connector: forall (r: Region). BrokerConnection r -> (BrokerAddress -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)) -> [Mut r] BrokerPool r
+pool-with-connector conn connect = MkBrokerPool conn (var-new [conn]) (var-new empty-cluster-metadata) (var-new Nil) connect (default-pool-policy (conn-config conn))
+
+pool-from-connection: forall (r: Region). (io: Io r) => ConnectionConfig -> BrokerConnection r -> [Mut r] BrokerPool r
+pool-from-connection cfg conn = pool-with-connector conn (\addr deadline honor-cancel -> conn-connect-until addr cfg deadline honor-cancel)
+
+pool-bootstrap: forall (r: Region). BrokerPool r -> BrokerConnection r
+pool-bootstrap pool = case pool of MkBrokerPool conn _ _ _ _ _ -> conn
+
+pool-metadata: forall (r: Region). BrokerPool r -> [Mut r] ClusterMetadata
+pool-metadata pool = case pool of MkBrokerPool _ _ meta _ _ _ -> var-read meta
+
+pool-policy: forall (r: Region). BrokerPool r -> PoolPolicy
+pool-policy pool = case pool of MkBrokerPool _ _ _ _ _ policy -> policy
+
+-- | A same-task view: caches retain their original ownership, while every
+-- nested operation can only shorten (never reset) the enclosing deadline.
+pool-with-deadline: forall (r: Region). BrokerPool r -> I64 -> Bool -> BrokerPool r
+pool-with-deadline pool ceiling honor-cancel = case pool of
+  MkBrokerPool bootstrap cache meta routes connect policy ->
+    MkBrokerPool bootstrap cache meta routes connect (PoolPolicy {
+      ceiling = if lt-i64 ceiling policy.ceiling then ceiling else policy.ceiling,
+      honor-cancel = honor-cancel, prepared-routes = policy.prepared-routes,
+      request-timeout-ms = policy.request-timeout-ms,
+      expected-cluster-id = policy.expected-cluster-id, owns-connections = policy.owns-connections
+    })
+
+request-view: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r] BrokerPool r
+request-view pool =
+  let policy = pool-policy pool in
+  pool-with-deadline pool (conn-deadline-after-ms policy.request-timeout-ms) policy.honor-cancel
+
+check-pool-deadline: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r, Cancel r] Result KafkaError Unit
+check-pool-deadline pool =
+  let policy = pool-policy pool in conn-check-deadline policy.ceiling policy.honor-cancel
+
+pool-is-prepared: forall (r: Region). BrokerPool r -> Bool
+pool-is-prepared pool = case (pool-policy pool).prepared-routes of None -> False; Some _ -> True
+
+address-eq: BrokerAddress -> BrokerAddress -> Bool
+address-eq a b = eq-i32 a.port b.port && eq-i64 (string-compare a.host b.host) 0
+
+prepared-route: BrokerAddress -> List PreparedRoute -> Option (List BrokerAddress)
+prepared-route addr routes = case routes of
+  Nil -> None
+  Cons route rest -> if address-eq addr route.original then Some route.numeric else prepared-route addr rest
+
+prepared-targets: BrokerAddress -> List PreparedRoute -> Result KafkaError (List BrokerAddress)
+prepared-targets addr routes = case prepared-route addr routes of
+  Some numeric -> Ok numeric
+  None -> case ip-parse addr.host of
+    Some ip -> Ok [BrokerAddress { host = ip-to-string ip, port = addr.port }]
+    None -> Err (mk-kafka-error (ResolutionRequired [(addr.host, addr.port)] None) "Kafka advertised a hostname that requires foreground resolution")
+
+connect-prepared-route: forall (r: Region). (io: Io r) => List PreparedRoute -> ConnectionConfig -> BrokerAddress -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+connect-prepared-route routes cfg addr deadline honor-cancel =
+  case prepared-targets addr routes of
+    Err e -> Err e
+    Ok numeric -> conn-connect-prepared addr numeric cfg deadline honor-cancel
+
+resolve-routes: forall (r: Region). (io: Io r) => List BrokerAddress -> List PreparedRoute -> [IO r, Cancel r] Result KafkaError (List PreparedRoute)
+resolve-routes addresses acc = case addresses of
+  Nil -> Ok acc
+  Cons addr rest -> case prepared-route addr acc of
+    Some _ -> resolve-routes rest acc
+    None -> case conn-resolve-address addr of
+      Err e -> Err e
+      Ok numeric -> resolve-routes rest (Cons (PreparedRoute { original = addr, numeric = numeric }) acc)
+
+require-cluster-id: ClusterMetadata -> Result KafkaError String
+require-cluster-id meta = case meta.cluster-id of
+  None -> Err (mk-kafka-error (ConfigurationError ["broker Metadata must provide a cluster ID"]) "cannot prepare Kafka pool without an actual cluster ID")
+  Some cid ->
+    if eq-i64 (string-compare cid "") 0 then Err (mk-kafka-error (ConfigurationError ["broker Metadata returned an empty cluster ID"]) "cannot prepare Kafka pool without an actual cluster ID")
+    else Ok cid
+
+check-cluster-id: String -> ClusterMetadata -> Result KafkaError Unit
+check-cluster-id expected meta = case require-cluster-id meta of
+  Err e -> Err e
+  Ok actual ->
+    if eq-i64 (string-compare actual expected) 0 then Ok ()
+    else Err (kafka-error-from-code 104 "prepared Kafka pool cluster identity mismatch")
+
+unresolved-addresses: List BrokerAddress -> List PreparedRoute -> List (String, I32)
+unresolved-addresses addresses routes = case addresses of
+  Nil -> Nil
+  Cons addr rest -> case prepared-targets addr routes of
+    Ok _ -> unresolved-addresses rest routes
+    Err _ -> Cons (addr.host, addr.port) (unresolved-addresses rest routes)
+
+admit-metadata: PoolPolicy -> ClusterMetadata -> Result KafkaError Unit
+admit-metadata policy meta =
+  let identity = (case policy.expected-cluster-id of None -> Ok (); Some expected -> check-cluster-id expected meta) in
+  case identity of
+    Err e -> Err e
+    Ok _ -> case policy.prepared-routes of
+      None -> Ok ()
+      Some routes -> case unresolved-addresses (broker-addresses meta.brokers) routes of
+        Nil -> Ok ()
+        missing -> Err (mk-kafka-error (ResolutionRequired missing None) "Kafka Metadata requires foreground address resolution")
+
+-- | The returned foreground view borrows all original resources. Its
+-- connector is replaced, not wrapped around the DNS-capable raw connector.
+prepare-group-pools: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerPool r, PreparedBrokerPool)
+prepare-group-pools pool cfg = prepare-group-pools-for pool cfg Nil
+
+extra-addresses: List (String, I32) -> Result KafkaError (List BrokerAddress)
+extra-addresses hosts = case hosts of
+  Nil -> Ok Nil
+  Cons (host, port) rest ->
+    if eq-i64 (string-compare host "") 0 || le-i32 port 0 || gt-i32 port 65535 then
+      Err (mk-kafka-error (ConfigurationError ["invalid reprepare broker host or port"]) "Kafka reprepare requires nonempty hosts and ports in 1..65535")
+    else case extra-addresses rest of
+      Err e -> Err e
+      Ok addresses -> Ok (Cons (BrokerAddress { host = host, port = port }) addresses)
+
+-- | FindCoordinator may advertise hosts absent from Metadata. Reprepare can
+-- resolve that diagnostic's genuine hostports outside the old service scope.
+prepare-group-pools-for: forall (r: Region). (io: Io r) => BrokerPool r -> ConnectionConfig -> List (String, I32) -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerPool r, PreparedBrokerPool)
+prepare-group-pools-for pool cfg hosts =
+  if le-i32 cfg.request-timeout-ms 0 then Err (mk-kafka-error (ConfigurationError ["request-timeout-ms must be positive"]) "cannot prepare Kafka pool with a nonpositive request timeout")
+  else case extra-addresses hosts of
+    Err e -> Err e
+    Ok extra -> case pool-refresh-metadata (pool-with-deadline pool (conn-request-deadline cfg) True) Nil of
+      Err e -> Err e
+      Ok meta -> case require-cluster-id meta of
+        Err e -> Err e
+        Ok cid ->
+          let bootstrap = conn-address (pool-bootstrap pool) in
+          case resolve-routes (Cons bootstrap (list-append (broker-addresses meta.brokers) extra)) Nil of
+            Err e -> Err e
+            Ok numeric-routes -> case pool of
+              MkBrokerPool conn cache metadata routes _ policy ->
+                let view = MkBrokerPool conn cache metadata routes (connect-prepared-route numeric-routes cfg) (PoolPolicy {
+                  ceiling = policy.ceiling, honor-cancel = policy.honor-cancel,
+                  request-timeout-ms = cfg.request-timeout-ms,
+                  prepared-routes = Some numeric-routes, expected-cluster-id = Some cid,
+                  owns-connections = False
+                }) in
+                Ok (view, MkPreparedBrokerPool bootstrap numeric-routes cfg cid)
+
+pool-open-prepared: forall (r: Region). (io: Io r) => PreparedBrokerPool %aff -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerPool r)
+pool-open-prepared prepared = case prepared of
+  MkPreparedBrokerPool bootstrap numeric-routes cfg expected ->
+    if le-i32 cfg.request-timeout-ms 0 then Err (mk-kafka-error (ConfigurationError ["request-timeout-ms must be positive"]) "cannot open prepared Kafka pool with a nonpositive request timeout")
+    else
+      let deadline = conn-request-deadline cfg in
+      case connect-prepared-route numeric-routes cfg bootstrap deadline True of
+        Err e -> Err e
+        Ok conn ->
+          let pool = MkBrokerPool conn (var-new [conn]) (var-new empty-cluster-metadata) (var-new Nil) (connect-prepared-route numeric-routes cfg) (PoolPolicy {
+            ceiling = 9223372036854775807, honor-cancel = True,
+            request-timeout-ms = cfg.request-timeout-ms,
+            prepared-routes = Some numeric-routes, expected-cluster-id = Some expected,
+            owns-connections = True
+          }) in
+          case pool-refresh-metadata (pool-with-deadline pool deadline True) Nil of
+            Ok _ -> Ok pool
+            Err e ->
+              let _ = abort-pool pool in
+              Err e
+
+pool-validate-prepared: forall (r: Region). (io: Io r) => BrokerPool r -> PreparedBrokerPool %aff -> [IO r, Mut r, Cancel r] Result KafkaError PreparedBrokerPool
+pool-validate-prepared pool prepared = case prepared of
+  MkPreparedBrokerPool bootstrap numeric-routes cfg expected ->
+    if not (pool-is-prepared pool) then Err (mk-kafka-error (ConfigurationError ["foreground pool is not prepared"]) "group service requires a prepared foreground pool")
+    else case pool-refresh-metadata pool Nil of
+      Err e -> Err e
+      Ok meta -> case check-cluster-id expected meta of
+        Err e -> Err e
+        Ok _ -> Ok (MkPreparedBrokerPool bootstrap numeric-routes cfg expected)
+
+find-connection: forall (r: Region). BrokerAddress -> List (BrokerConnection r) -> Option (BrokerConnection r)
+find-connection addr conns = case conns of
+  Nil -> None
+  Cons conn rest -> if address-eq addr (conn-address conn) then Some conn else find-connection addr rest
+
+pool-connection: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+pool-connection pool addr = connection-bounded (request-view pool) addr
+
+connection-bounded: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+connection-bounded pool addr = case check-pool-deadline pool of
+  Err e -> Err e
+  Ok _ -> case pool of
+    MkBrokerPool _ cache _ _ connect policy ->
+      case find-connection addr (var-read cache) of
+        Some conn -> Ok conn
+        None -> case connect addr policy.ceiling policy.honor-cancel of
+          Err e -> Err e
+          Ok conn ->
+            let _ = var-write cache (Cons conn (var-read cache)) in
+            Ok conn
+
+without-connection: forall (r: Region). BrokerAddress -> List (BrokerConnection r) -> List (BrokerConnection r)
+without-connection addr conns = case conns of
+  Nil -> Nil
+  Cons conn rest -> if address-eq addr (conn-address conn) then rest else Cons conn (without-connection addr rest)
+
+without-address-routes: BrokerAddress -> List CoordinatorRoute -> List CoordinatorRoute
+without-address-routes addr routes = case routes of
+  Nil -> Nil
+  Cons route rest ->
+    if address-eq addr route.address then without-address-routes addr rest
+    else Cons route (without-address-routes addr rest)
+
+invalidate-connection: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerConnection r -> [IO r, Mut r, Cancel r] Unit
+invalidate-connection pool conn = case pool of
+  MkBrokerPool _ cache _ routes _ _ ->
+    let addr = conn-address conn in
+    let _ = conn-abort conn in
+    let _ = var-write cache (without-connection addr (var-read cache)) in
+    var-write routes (without-address-routes addr (var-read routes))
+
+pool-send-at: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> MessageMeta -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+pool-send-at pool addr meta ver body = send-at-bounded (request-view pool) addr meta ver body
+
+send-at-bounded: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> MessageMeta -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
+send-at-bounded pool addr meta ver body =
+  let policy = pool-policy pool in
+  case pool-connection pool addr of
+    Err e -> Err e
+    Ok conn -> case conn-send-rpc-until conn meta ver body policy.ceiling policy.honor-cancel of
+      Ok raw -> Ok raw
+      Err e ->
+        let _ = (case e.kind of
+          NetworkError -> invalidate-connection pool conn
+          TimeoutError -> invalidate-connection pool conn
+          CancelledError -> invalidate-connection pool conn
+          _ -> ()) in
+        Err e
+
+metadata-topics: List String -> List MReq/MetadataRequestTopic
+metadata-topics topics = case topics of
+  Nil -> Nil
+  Cons topic rest -> Cons (MReq/MetadataRequestTopic { topic-id = null-uuid, name = mk-kafka-string topic }) (metadata-topics rest)
+
+fetch-metadata-at: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> List String -> [IO r, Mut r, Cancel r] Result KafkaError ClusterMetadata
+fetch-metadata-at pool addr topics =
+  case pool-connection pool addr of
+    Err e -> Err e
+    Ok conn ->
+      let ver = (case negotiate-for-meta (conn-api-versions conn) MReq/metadata-request-meta 9 of Ok v -> if gt-i16 v 9 then 9 else v; Err _ -> 9) in
+      let req = MReq/MetadataRequest {
+        topics = (case topics of Nil -> null-kafka-array; _ -> mk-kafka-array (metadata-topics topics)),
+        allow-auto-topic-creation = False, include-cluster-authorized-operations = False,
+        include-topic-authorized-operations = False
+      } in
+      case MReq/encode-metadata-request ver req of
+        Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
+        Ok body -> case pool-send-at pool addr MReq/metadata-request-meta ver body of
+          Err e -> Err e
+          Ok raw -> case MResp/decode-metadata-response ver raw of
+            Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
+            Ok resp -> Ok (metadata-from-response resp)
+
+broker-addresses: List BrokerNode -> List BrokerAddress
+broker-addresses nodes = case nodes of
+  Nil -> Nil
+  Cons node rest -> Cons (BrokerAddress { host = node.host, port = node.port }) (broker-addresses rest)
+
+try-metadata: forall (r: Region). (io: Io r) => BrokerPool r -> List String -> List BrokerAddress -> KafkaError -> [IO r, Mut r, Cancel r] Result KafkaError ClusterMetadata
+try-metadata pool topics addresses last-error = case addresses of
+  Nil -> Err last-error
+  Cons addr rest -> case fetch-metadata-at pool addr topics of
+    Ok meta -> Ok meta
+    Err e -> if terminal-error e then Err e else try-metadata pool topics rest e
+
+pool-refresh-metadata: forall (r: Region). (io: Io r) => BrokerPool r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError ClusterMetadata
+pool-refresh-metadata pool topics = refresh-metadata-bounded (request-view pool) topics
+
+refresh-metadata-bounded: forall (r: Region). (io: Io r) => BrokerPool r -> List String -> [IO r, Mut r, Cancel r] Result KafkaError ClusterMetadata
+refresh-metadata-bounded pool topics = case pool of
+  MkBrokerPool bootstrap _ meta-var _ _ policy ->
+    let previous = var-read meta-var in
+    let known = broker-addresses previous.brokers in
+    let addresses = list-append known [conn-address bootstrap] in
+    case try-metadata pool topics addresses (mk-kafka-error NetworkError "no reachable Kafka metadata broker") of
+      Err e -> Err e
+      Ok meta -> case admit-metadata policy meta of
+        Err e -> Err e
+        Ok _ -> let _ = var-write meta-var meta in Ok meta
+
+leader-address: forall (r: Region). BrokerPool r -> TopicPartition -> [Mut r] Result KafkaError BrokerAddress
+leader-address pool tp =
+  let meta = pool-metadata pool in
+  case metadata-leader-for meta tp of
+    None -> Err (kafka-error-from-code 3 "partition leader is unknown")
+    Some leader -> case metadata-broker-by-id meta leader of
+      None -> Err (kafka-error-from-code 5 "partition leader broker is unavailable")
+      Some broker -> Ok (BrokerAddress { host = broker.host, port = broker.port })
+
+route-matches: String -> I8 -> CoordinatorRoute -> Bool
+route-matches key key-type route = eq-i8 key-type route.key-type && eq-i64 (string-compare key route.key) 0
+
+find-route: String -> I8 -> List CoordinatorRoute -> Option BrokerAddress
+find-route key key-type routes = case routes of
+  Nil -> None
+  Cons route rest -> if route-matches key key-type route then Some route.address else find-route key key-type rest
+
+remove-route: String -> I8 -> List CoordinatorRoute -> List CoordinatorRoute
+remove-route key key-type routes = case routes of
+  Nil -> Nil
+  Cons route rest -> if route-matches key key-type route then rest else Cons route (remove-route key key-type rest)
+
+discover-coordinator-at: forall (r: Region). (io: Io r) => BrokerPool r -> BrokerAddress -> String -> I8 -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+discover-coordinator-at pool addr key key-type =
+  case pool-connection pool addr of
+    Err e -> Err e
+    Ok conn ->
+      let ver = (case negotiate-for-meta (conn-api-versions conn) FcReq/find-coordinator-request-meta 3 of Ok v -> if gt-i16 v 3 then 3 else v; Err _ -> 3) in
+      let req = FcReq/FindCoordinatorRequest { key = mk-kafka-string key, key-type = key-type, coordinator-keys = mk-kafka-array [mk-kafka-string key] } in
+      case FcReq/encode-find-coordinator-request ver req of
+        Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
+        Ok body -> case pool-send-at pool addr FcReq/find-coordinator-request-meta ver body of
+          Err e -> Err e
+          Ok raw -> case FcResp/decode-find-coordinator-response ver raw of
+            Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
+            Ok resp ->
+              if ne-i16 resp.error-code 0 then Err (kafka-error-from-code resp.error-code "FindCoordinator")
+              else if le-i32 resp.port 0 then Err (mk-kafka-error NetworkError "FindCoordinator returned an invalid broker port")
+              else Ok (BrokerAddress { host = kafka-string-or "" resp.host, port = resp.port })
+
+discover-coordinator-via: forall (r: Region). (io: Io r) => BrokerPool r -> String -> I8 -> List BrokerAddress -> KafkaError -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+discover-coordinator-via pool key key-type addresses last-error = case addresses of
+  Nil -> Err last-error
+  Cons addr rest -> case discover-coordinator-at pool addr key key-type of
+    Ok coordinator -> Ok coordinator
+    Err e -> if terminal-error e then Err e else discover-coordinator-via pool key key-type rest e
+
+discover-coordinator: forall (r: Region). (io: Io r) => BrokerPool r -> String -> I8 -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+discover-coordinator pool key key-type =
+  let meta = pool-metadata pool in
+  let addresses = list-append (broker-addresses meta.brokers) [conn-address (pool-bootstrap pool)] in
+  discover-coordinator-via pool key key-type addresses (mk-kafka-error NetworkError "no reachable coordinator discovery broker")
+
+pool-find-coordinator: forall (r: Region). (io: Io r) => BrokerPool r -> String -> I8 -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+pool-find-coordinator pool key key-type = find-coordinator-bounded (request-view pool) key key-type
+
+find-coordinator-bounded: forall (r: Region). (io: Io r) => BrokerPool r -> String -> I8 -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+find-coordinator-bounded pool key key-type = case check-pool-deadline pool of
+  Err e -> Err e
+  Ok _ -> find-coordinator-checked pool key key-type
+
+find-coordinator-checked: forall (r: Region). (io: Io r) => BrokerPool r -> String -> I8 -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+find-coordinator-checked pool key key-type = case pool of
+  MkBrokerPool _ _ _ routes _ _ ->
+    case find-route key key-type (var-read routes) of
+      Some addr -> Ok addr
+      None -> case discover-coordinator pool key key-type of
+        Err e -> Err e
+        Ok addr ->
+          let _ = var-write routes (Cons (CoordinatorRoute { key = key, key-type = key-type, address = addr }) (var-read routes)) in
+          Ok addr
+
+refresh-leader: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+refresh-leader pool = case pool-refresh-metadata pool Nil of Err e -> Err e; Ok _ -> Ok ()
+
+refresh-coordinator: forall (r: Region). BrokerPool r -> String -> I8 -> [Mut r] Result KafkaError Unit
+refresh-coordinator pool key key-type = case pool of
+  MkBrokerPool _ _ _ routes _ _ -> let _ = var-write routes (remove-route key key-type (var-read routes)) in Ok ()
+
+-- Membership transitions require a controller action. Repeating an opaque
+-- request with the same generation can swallow the only rebalance signal.
+terminal-error: KafkaError -> Bool
+terminal-error e = case e.kind of
+  CancelledError -> True
+  ResolutionRequired _ _ -> True
+  AuthenticationError -> True
+  AuthorizationError -> True
+  ConfigurationError _ -> True
+  BrokerProtocolError code -> eq-i16 code 22 || eq-i16 code 25 || eq-i16 code 27 || eq-i16 code 82 || eq-i16 code 104
+  _ -> False
+
+retry-pause: forall (r: Region). (io: Io r) => BrokerPool r -> I64 -> [IO r, Cancel r] Result KafkaError Unit
+retry-pause pool delay = case check-pool-deadline pool of
+  Err e -> Err e
+  Ok _ ->
+    let policy = pool-policy pool in
+    let remaining = wrapping-sub-i64 policy.ceiling (conn-monotonic-ns ()) in
+    if remaining <= 0 then Err (mk-kafka-error TimeoutError "Kafka retry deadline expired")
+    else if le-i64 delay 0 || not policy.honor-cancel then Ok ()
+    else case checked-div-i64 remaining 1000000 of
+      None -> Err (mk-kafka-error UnknownError "Kafka retry duration cannot be represented")
+      Some remaining-ms ->
+        let pause-ms = if lt-i64 delay remaining-ms then delay else remaining-ms in
+        let _ = if 0 < pause-ms then ioSleep (nat-from-i64 pause-ms) else () in
+        check-pool-deadline pool
+
+request-routed: forall (r: Region) a. (io: Io r) => BrokerPool r -> ( [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress) -> ( [IO r, Mut r, Cancel r] Result KafkaError Unit) -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I64 -> I32 -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError a
+request-routed pool resolve refresh meta ver body decode base-ms attempt retries =
+  case check-pool-deadline pool of
+    Err e -> Err e
+    Ok _ ->
+      let result = (case resolve () of
+        Err e -> Err e
+        Ok addr -> case pool-send-at pool addr meta ver body of Err e -> Err e; Ok raw -> decode raw) in
+      case result of
+        Ok value -> Ok value
+        Err e ->
+          if terminal-error e then Err e
+          else case classify-error e base-ms 5000 attempt retries of
+            FailFatal -> Err e
+            RetryRefreshMetadata delay ->
+              case retry-pause pool delay of
+                Err pause-error -> Err pause-error
+                Ok _ -> case refresh () of
+                  Err refresh-error -> Err refresh-error
+                  Ok _ -> request-routed pool resolve refresh meta ver body decode base-ms (wrapping-add-i32 attempt 1) retries
+            RetryWithBackoff delay ->
+              case retry-pause pool delay of
+                Err pause-error -> Err pause-error
+                Ok _ -> request-routed pool resolve refresh meta ver body decode base-ms (wrapping-add-i32 attempt 1) retries
+            RetryImmediate -> request-routed pool resolve refresh meta ver body decode base-ms (wrapping-add-i32 attempt 1) retries
+
+pool-rpc-leader: forall (r: Region) a. (io: Io r) => BrokerPool r -> TopicPartition -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
+pool-rpc-leader pool tp meta ver body decode retries backoff-ms =
+  let bounded = request-view pool in
+  request-routed bounded (\_ -> leader-address bounded tp) (\_ -> refresh-leader bounded) meta ver body decode backoff-ms 0 retries
+
+pool-rpc-coordinator: forall (r: Region) a. (io: Io r) => BrokerPool r -> String -> I8 -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
+pool-rpc-coordinator pool key key-type meta ver body decode retries backoff-ms =
+  let bounded = request-view pool in
+  request-routed bounded (\_ -> pool-find-coordinator bounded key key-type) (\_ -> refresh-coordinator bounded key key-type) meta ver body decode backoff-ms 0 retries
+
+controller-address: forall (r: Region). BrokerPool r -> [Mut r] Result KafkaError BrokerAddress
+controller-address pool =
+  let meta = pool-metadata pool in
+  case metadata-broker-by-id meta meta.controller-id of
+    None -> Err (kafka-error-from-code 41 "Kafka controller is unknown")
+    Some controller -> Ok (BrokerAddress { host = controller.host, port = controller.port })
+
+first-reachable: forall (r: Region). (io: Io r) => BrokerPool r -> List BrokerAddress -> KafkaError -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+first-reachable pool addresses last-error = case addresses of
+  Nil -> Err last-error
+  Cons addr rest -> case pool-connection pool addr of
+    Err e -> if terminal-error e then Err e else first-reachable pool rest e
+    Ok _ -> Ok addr
+
+any-address: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress
+any-address pool = case pool of
+  MkBrokerPool bootstrap cache _ _ _ _ ->
+    case var-read cache of
+      Cons conn _ -> Ok (conn-address conn)
+      Nil ->
+        let meta = pool-metadata pool in
+        first-reachable pool (list-append (broker-addresses meta.brokers) [conn-address bootstrap]) (mk-kafka-error NetworkError "no reachable Kafka broker")
+
+pool-rpc-controller: forall (r: Region) a. (io: Io r) => BrokerPool r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
+pool-rpc-controller pool meta ver body decode retries backoff-ms =
+  let bounded = request-view pool in
+  request-routed bounded (\_ -> controller-address bounded) (\_ -> refresh-leader bounded) meta ver body decode backoff-ms 0 retries
+
+pool-rpc-any: forall (r: Region) a. (io: Io r) => BrokerPool r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
+pool-rpc-any pool meta ver body decode retries backoff-ms =
+  let bounded = request-view pool in
+  request-routed bounded (\_ -> any-address bounded) (\_ -> refresh-leader bounded) meta ver body decode backoff-ms 0 retries
+
+pool-rpc-at: forall (r: Region) a. (io: Io r) => BrokerPool r -> BrokerAddress -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
+pool-rpc-at pool addr meta ver body decode retries backoff-ms =
+  let bounded = request-view pool in
+  request-routed bounded (\_ -> Ok addr) (\_ -> refresh-leader bounded) meta ver body decode backoff-ms 0 retries
+
+abort-connections: forall (r: Region). (io: Io r) => List (BrokerConnection r) -> [IO r, Mut r] Unit
+abort-connections conns = case conns of
+  Nil -> ()
+  Cons conn rest -> let _ = conn-abort conn in abort-connections rest
+
+abort-pool: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r, Mut r] Unit
+abort-pool pool = case pool of
+  MkBrokerPool _ cache _ routes _ policy ->
+    if not policy.owns-connections then ()
+    else
+      let _ = abort-connections (var-read cache) in
+      let _ = var-write cache Nil in var-write routes Nil
+
+close-connections-until: forall (r: Region). (io: Io r) => List (BrokerConnection r) -> I64 -> Result KafkaError [IO r, Mut r, Cancel r] Result KafkaError Unit
+close-connections-until conns deadline first-error = case conns of
+  Nil -> first-error
+  Cons conn rest ->
+    let result = conn-close-until conn deadline in
+    let accumulated = (case first-error of Err e -> Err e; Ok _ -> result) in
+    close-connections-until rest deadline accumulated
+
+-- | Borrowed foreground views cannot close or clear caller-owned resources.
+-- Worker pools close every connection under ONE finite cleanup budget,
+-- retaining the first failure while still hard-closing later connections.
+pool-close-until: forall (r: Region). (io: Io r) => BrokerPool r -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+pool-close-until pool deadline = case pool of
+  MkBrokerPool _ cache _ routes _ policy ->
+    if not policy.owns-connections then Ok ()
+    else
+      let ceiling = if lt-i64 deadline policy.ceiling then deadline else policy.ceiling in
+      let result = close-connections-until (var-read cache) ceiling (Ok ()) in
+      let _ = var-write cache Nil in
+      let _ = var-write routes Nil in result
+
+pool-close: forall (r: Region). (io: Io r) => BrokerPool r -> [IO r, Mut r, Cancel r] Unit
+pool-close pool =
+  case pool-close-until pool (conn-deadline-after-ms (pool-policy pool).request-timeout-ms) of
+    Ok _ -> ()
+    Err _ -> ()

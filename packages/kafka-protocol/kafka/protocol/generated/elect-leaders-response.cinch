@@ -1,0 +1,142 @@
+-- | Auto-generated Kafka wire protocol module: ElectLeadersResponse.
+-- API key: 43 | Valid versions: 0-2 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ElectLeadersResponsePartitionResult, default-elect-leaders-response-partition-result, put-elect-leaders-response-partition-result, get-elect-leaders-response-partition-result, ReplicaElectionResult, default-replica-election-result
+export put-replica-election-result, get-replica-election-result, ElectLeadersResponse, default-elect-leaders-response, put-elect-leaders-response, get-elect-leaders-response
+export encode-elect-leaders-response, decode-elect-leaders-response, elect-leaders-response-meta, elect-leaders-response-min-version, elect-leaders-response-max-version
+
+data ElectLeadersResponsePartitionResult = {
+  partition-id: I32,
+  error-code: I16,
+  error-message: KafkaString,
+
+}
+default-elect-leaders-response-partition-result: ElectLeadersResponsePartitionResult
+default-elect-leaders-response-partition-result = ElectLeadersResponsePartitionResult { partition-id = 0, error-code = 0, error-message = null-kafka-string }
+
+put-elect-leaders-response-partition-result: I16 -> BytesBuilder %1 -> ElectLeadersResponsePartitionResult -> BytesBuilder
+put-elect-leaders-response-partition-result ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-id in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = (put-versioned-string ver 2) bb2 msg.error-message in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+get-elect-leaders-response-partition-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (ElectLeadersResponsePartitionResult, I64)
+get-elect-leaders-response-partition-result ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-string ver 2 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (ElectLeadersResponsePartitionResult { partition-id = v0, error-code = v1, error-message = v2 }, p-tags)
+
+data ReplicaElectionResult = {
+  topic: KafkaString,
+  partition-result: KafkaArray ElectLeadersResponsePartitionResult,
+
+}
+default-replica-election-result: ReplicaElectionResult
+default-replica-election-result = ReplicaElectionResult { topic = mk-kafka-string "", partition-result = empty-kafka-array }
+
+put-replica-election-result: I16 -> BytesBuilder %1 -> ReplicaElectionResult -> BytesBuilder
+put-replica-election-result ver bb0 msg =
+  let bb1 = (put-versioned-string ver 2) bb0 msg.topic in
+  let bb2 = (put-versioned-array ver 2 (put-elect-leaders-response-partition-result ver)) bb1 msg.partition-result in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-replica-election-result: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReplicaElectionResult, I64)
+get-replica-election-result ver buf p0 end =
+  case get-versioned-string ver 2 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 2 (get-elect-leaders-response-partition-result ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (ReplicaElectionResult { topic = v0, partition-result = v1 }, p-tags)
+
+data ElectLeadersResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  replica-election-results: KafkaArray ReplicaElectionResult,
+
+}
+default-elect-leaders-response: ElectLeadersResponse
+default-elect-leaders-response = ElectLeadersResponse { throttle-time-ms = 0, error-code = 0, replica-election-results = empty-kafka-array }
+
+put-elect-leaders-response: I16 -> BytesBuilder %1 -> ElectLeadersResponse -> BytesBuilder
+put-elect-leaders-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = if ge-i16 ver 1 then put-i16-be bb1 msg.error-code else bb1 in
+  let bb3 = (put-versioned-array ver 2 (put-replica-election-result ver)) bb2 msg.replica-election-results in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+get-elect-leaders-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (ElectLeadersResponse, I64)
+get-elect-leaders-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-i16-be buf p1 end else Ok (0, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 2 (get-replica-election-result ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (ElectLeadersResponse { throttle-time-ms = v0, error-code = v1, replica-election-results = v2 }, p-tags)
+
+elect-leaders-response-min-version: I16
+elect-leaders-response-min-version = 0
+
+elect-leaders-response-max-version: I16
+elect-leaders-response-max-version = 2
+
+elect-leaders-response-meta: MessageMeta
+elect-leaders-response-meta = MessageMeta { api-key = 43, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+encode-elect-leaders-response: I16 -> ElectLeadersResponse -> Result WireError Bytes
+encode-elect-leaders-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-elect-leaders-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "ElectLeadersResponse" ver)
+
+decode-elect-leaders-response: I16 -> Bytes -> Result WireError ElectLeadersResponse
+decode-elect-leaders-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-elect-leaders-response ver) buf
+  else
+    Err (WireUnsupportedVersion "ElectLeadersResponse" ver)
+
+instance KafkaMessage_ElectLeadersResponse: KafkaMessage ElectLeadersResponse
+  message-meta _ = elect-leaders-response-meta
+
+instance WireCodec_ElectLeadersResponse: WireCodec ElectLeadersResponse
+  wire-encode ver msg = encode-elect-leaders-response ver msg
+  wire-decode ver buf = decode-elect-leaders-response ver buf

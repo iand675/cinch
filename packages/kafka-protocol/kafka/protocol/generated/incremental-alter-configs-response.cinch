@@ -1,0 +1,115 @@
+-- | Auto-generated Kafka wire protocol module: IncrementalAlterConfigsResponse.
+-- API key: 44 | Valid versions: 0-1 | Flexible versions: 1+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export IncrementalAlterConfigsResponseAlterConfigsResourceResponse, default-incremental-alter-configs-response-alter-configs-resource-response, put-incremental-alter-configs-response-alter-configs-resource-response, get-incremental-alter-configs-response-alter-configs-resource-response, IncrementalAlterConfigsResponse, default-incremental-alter-configs-response
+export put-incremental-alter-configs-response, get-incremental-alter-configs-response, encode-incremental-alter-configs-response, decode-incremental-alter-configs-response, incremental-alter-configs-response-meta, incremental-alter-configs-response-min-version
+export incremental-alter-configs-response-max-version
+
+data IncrementalAlterConfigsResponseAlterConfigsResourceResponse = {
+  error-code: I16,
+  error-message: KafkaString,
+  resource-type: I8,
+  resource-name: KafkaString,
+
+}
+default-incremental-alter-configs-response-alter-configs-resource-response: IncrementalAlterConfigsResponseAlterConfigsResourceResponse
+default-incremental-alter-configs-response-alter-configs-resource-response = IncrementalAlterConfigsResponseAlterConfigsResourceResponse { error-code = 0, error-message = null-kafka-string, resource-type = 0, resource-name = mk-kafka-string "" }
+
+put-incremental-alter-configs-response-alter-configs-resource-response: I16 -> BytesBuilder %1 -> IncrementalAlterConfigsResponseAlterConfigsResourceResponse -> BytesBuilder
+put-incremental-alter-configs-response-alter-configs-resource-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 1) bb1 msg.error-message in
+  let bb3 = put-i8 bb2 msg.resource-type in
+  let bb4 = (put-versioned-string ver 1) bb3 msg.resource-name in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb4 else bb4
+
+get-incremental-alter-configs-response-alter-configs-resource-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (IncrementalAlterConfigsResponseAlterConfigsResourceResponse, I64)
+get-incremental-alter-configs-response-alter-configs-resource-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 1 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i8 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 1 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 1 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (IncrementalAlterConfigsResponseAlterConfigsResourceResponse { error-code = v0, error-message = v1, resource-type = v2, resource-name = v3 }, p-tags)
+
+data IncrementalAlterConfigsResponse = {
+  throttle-time-ms: I32,
+  responses: KafkaArray IncrementalAlterConfigsResponseAlterConfigsResourceResponse,
+
+}
+default-incremental-alter-configs-response: IncrementalAlterConfigsResponse
+default-incremental-alter-configs-response = IncrementalAlterConfigsResponse { throttle-time-ms = 0, responses = empty-kafka-array }
+
+put-incremental-alter-configs-response: I16 -> BytesBuilder %1 -> IncrementalAlterConfigsResponse -> BytesBuilder
+put-incremental-alter-configs-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = (put-versioned-array ver 1 (put-incremental-alter-configs-response-alter-configs-resource-response ver)) bb1 msg.responses in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+get-incremental-alter-configs-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (IncrementalAlterConfigsResponse, I64)
+get-incremental-alter-configs-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 1 (get-incremental-alter-configs-response-alter-configs-resource-response ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (IncrementalAlterConfigsResponse { throttle-time-ms = v0, responses = v1 }, p-tags)
+
+incremental-alter-configs-response-min-version: I16
+incremental-alter-configs-response-min-version = 0
+
+incremental-alter-configs-response-max-version: I16
+incremental-alter-configs-response-max-version = 1
+
+incremental-alter-configs-response-meta: MessageMeta
+incremental-alter-configs-response-meta = MessageMeta { api-key = 44, min-version = 0, max-version = 1, flexible-version = Some 1 }
+
+encode-incremental-alter-configs-response: I16 -> IncrementalAlterConfigsResponse -> Result WireError Bytes
+encode-incremental-alter-configs-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-incremental-alter-configs-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "IncrementalAlterConfigsResponse" ver)
+
+decode-incremental-alter-configs-response: I16 -> Bytes -> Result WireError IncrementalAlterConfigsResponse
+decode-incremental-alter-configs-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-incremental-alter-configs-response ver) buf
+  else
+    Err (WireUnsupportedVersion "IncrementalAlterConfigsResponse" ver)
+
+instance KafkaMessage_IncrementalAlterConfigsResponse: KafkaMessage IncrementalAlterConfigsResponse
+  message-meta _ = incremental-alter-configs-response-meta
+
+instance WireCodec_IncrementalAlterConfigsResponse: WireCodec IncrementalAlterConfigsResponse
+  wire-encode ver msg = encode-incremental-alter-configs-response ver msg
+  wire-decode ver buf = decode-incremental-alter-configs-response ver buf

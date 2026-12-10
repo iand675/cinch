@@ -1,0 +1,780 @@
+-- | TerminalUi.Markdown: Charm `glamour` terminal Markdown renderer.
+--
+-- Parses CommonMark + GFM subsets (ATX headings, paragraphs, bold, italic,
+-- strikethrough, inline code, links, fenced code blocks with syntax coloring,
+-- blockquotes, bulleted/numbered/task lists, horizontal rules, and GFM pipe
+-- tables) and renders them with built-in color themes (`md-theme-dark`,
+-- `md-theme-light`, `md-theme-dracula`, `md-theme-pink`, `md-theme-ascii`).
+
+import algebra/arithmetic
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/builder
+import text/show
+import terminal-ui/ansi
+import terminal-ui/border
+import terminal-ui/color
+import terminal-ui/style
+import terminal-ui/table
+
+export MarkdownTheme, md-theme-dark, md-theme-light, md-theme-dracula, md-theme-pink, md-theme-ascii
+export markdown-render, markdown-render-with
+
+-- ------------------------------------------------------------------
+-- Themes (glamour built-in styles)
+-- ------------------------------------------------------------------
+
+data MarkdownTheme = {
+  mt-h1: Style,
+  mt-h2: Style,
+  mt-h3: Style,
+  mt-body: Style,
+  mt-bold: Style,
+  mt-italic: Style,
+  mt-strike: Style,
+  mt-code-inline: Style,
+  mt-code-block: Style,
+  mt-code-kw: Style,
+  mt-code-str: Style,
+  mt-code-comment: Style,
+  mt-quote-bar: Style,
+  mt-quote-text: Style,
+  mt-bullet: Style,
+  mt-link-text: Style,
+  mt-link-url: Style,
+  mt-hr: Style,
+  mt-table-border: BorderStyle,
+  mt-table-header: Style,
+
+}
+md-theme-dark: MarkdownTheme
+md-theme-dark = MarkdownTheme
+  { mt-h1 = style-new |> style-bold True |> style-fg (color-hex-or "#FAFAFA") |> style-bg (color-hex-or "#5A56E0") |> style-padding-xy 1 0
+  , mt-h2 = style-new |> style-bold True |> style-fg (color-hex-or "#8BE9FD")
+  , mt-h3 = style-new |> style-bold True |> style-fg (color-hex-or "#50FA7B")
+  , mt-body = style-new |> style-fg (color-ansi256 252)
+  , mt-bold = style-new |> style-bold True |> style-fg (color-ansi256 255)
+  , mt-italic = style-new |> style-italic True |> style-fg (color-ansi256 252)
+  , mt-strike = style-new |> style-strikethrough True |> style-fg (color-ansi256 244)
+  , mt-code-inline = style-new |> style-fg (color-hex-or "#FFB86C") |> style-bg (color-ansi256 236)
+  , mt-code-block = style-new |> style-fg (color-ansi256 252) |> style-bg (color-ansi256 235)
+  , mt-code-kw = style-new |> style-fg (color-hex-or "#FF79C6") |> style-bold True
+  , mt-code-str = style-new |> style-fg (color-hex-or "#F1FA8C")
+  , mt-code-comment = style-new |> style-fg (color-ansi256 243) |> style-italic True
+  , mt-quote-bar = style-new |> style-fg (color-hex-or "#7D56F4")
+  , mt-quote-text = style-new |> style-italic True |> style-fg (color-ansi256 246)
+  , mt-bullet = style-new |> style-fg (color-hex-or "#FF79C6")
+  , mt-link-text = style-new |> style-fg (color-hex-or "#8BE9FD") |> style-underline True
+  , mt-link-url = style-new |> style-fg (color-ansi256 242)
+  , mt-hr = style-new |> style-fg (color-ansi256 240)
+  , mt-table-border = border-rounded
+  , mt-table-header = style-new |> style-bold True |> style-fg (color-hex-or "#8BE9FD")
+  }
+
+md-theme-dracula: MarkdownTheme
+md-theme-dracula = MarkdownTheme
+  { mt-h1 = style-new |> style-bold True |> style-fg (color-hex-or "#F8F8F2") |> style-bg (color-hex-or "#BD93F9") |> style-padding-xy 1 0
+  , mt-h2 = style-new |> style-bold True |> style-fg (color-hex-or "#FF79C6")
+  , mt-h3 = style-new |> style-bold True |> style-fg (color-hex-or "#8BE9FD")
+  , mt-body = style-new |> style-fg (color-hex-or "#F8F8F2")
+  , mt-bold = style-new |> style-bold True |> style-fg (color-hex-or "#FFB86C")
+  , mt-italic = style-new |> style-italic True |> style-fg (color-hex-or "#F1FA8C")
+  , mt-strike = style-new |> style-strikethrough True |> style-fg (color-hex-or "#6272A4")
+  , mt-code-inline = style-new |> style-fg (color-hex-or "#50FA7B") |> style-bg (color-hex-or "#44475A")
+  , mt-code-block = style-new |> style-fg (color-hex-or "#F8F8F2") |> style-bg (color-hex-or "#282A36")
+  , mt-code-kw = style-new |> style-fg (color-hex-or "#FF79C6") |> style-bold True
+  , mt-code-str = style-new |> style-fg (color-hex-or "#F1FA8C")
+  , mt-code-comment = style-new |> style-fg (color-hex-or "#6272A4") |> style-italic True
+  , mt-quote-bar = style-new |> style-fg (color-hex-or "#BD93F9")
+  , mt-quote-text = style-new |> style-italic True |> style-fg (color-hex-or "#6272A4")
+  , mt-bullet = style-new |> style-fg (color-hex-or "#50FA7B")
+  , mt-link-text = style-new |> style-fg (color-hex-or "#8BE9FD") |> style-underline True
+  , mt-link-url = style-new |> style-fg (color-hex-or "#6272A4")
+  , mt-hr = style-new |> style-fg (color-hex-or "#44475A")
+  , mt-table-border = border-rounded
+  , mt-table-header = style-new |> style-bold True |> style-fg (color-hex-or "#BD93F9")
+  }
+
+md-theme-pink: MarkdownTheme
+md-theme-pink = MarkdownTheme
+  { mt-h1 = style-new |> style-bold True |> style-fg (color-hex-or "#FFFDF5") |> style-bg (color-hex-or "#FF5F87") |> style-padding-xy 1 0
+  , mt-h2 = style-new |> style-bold True |> style-fg (color-hex-or "#FF79C6")
+  , mt-h3 = style-new |> style-bold True |> style-fg (color-hex-or "#FFB3D9")
+  , mt-body = style-new |> style-fg (color-ansi256 253)
+  , mt-bold = style-new |> style-bold True |> style-fg (color-hex-or "#FF5F87")
+  , mt-italic = style-new |> style-italic True
+  , mt-strike = style-new |> style-strikethrough True |> style-fg (color-ansi256 243)
+  , mt-code-inline = style-new |> style-fg (color-hex-or "#FF79C6") |> style-bg (color-ansi256 236)
+  , mt-code-block = style-new |> style-fg (color-ansi256 253) |> style-bg (color-ansi256 235)
+  , mt-code-kw = style-new |> style-fg (color-hex-or "#FF5F87") |> style-bold True
+  , mt-code-str = style-new |> style-fg (color-hex-or "#F1FA8C")
+  , mt-code-comment = style-new |> style-fg (color-ansi256 243) |> style-italic True
+  , mt-quote-bar = style-new |> style-fg (color-hex-or "#FF5F87")
+  , mt-quote-text = style-new |> style-italic True |> style-fg (color-ansi256 247)
+  , mt-bullet = style-new |> style-fg (color-hex-or "#FF5F87")
+  , mt-link-text = style-new |> style-fg (color-hex-or "#FF79C6") |> style-underline True
+  , mt-link-url = style-new |> style-fg (color-ansi256 243)
+  , mt-hr = style-new |> style-fg (color-hex-or "#FF5F87")
+  , mt-table-border = border-rounded
+  , mt-table-header = style-new |> style-bold True |> style-fg (color-hex-or "#FF5F87")
+  }
+
+md-theme-light: MarkdownTheme
+md-theme-light = MarkdownTheme
+  { mt-h1 = style-new |> style-bold True |> style-fg (color-hex-or "#FFFFFF") |> style-bg (color-hex-or "#4B3F72") |> style-padding-xy 1 0
+  , mt-h2 = style-new |> style-bold True |> style-fg (color-hex-or "#1F5673")
+  , mt-h3 = style-new |> style-bold True |> style-fg (color-hex-or "#2E7D32")
+  , mt-body = style-new |> style-fg (color-hex-or "#222222")
+  , mt-bold = style-new |> style-bold True |> style-fg (color-hex-or "#000000")
+  , mt-italic = style-new |> style-italic True
+  , mt-strike = style-new |> style-strikethrough True |> style-fg (color-ansi256 244)
+  , mt-code-inline = style-new |> style-fg (color-hex-or "#C7254E") |> style-bg (color-ansi256 254)
+  , mt-code-block = style-new |> style-fg (color-hex-or "#222222") |> style-bg (color-ansi256 254)
+  , mt-code-kw = style-new |> style-fg (color-hex-or "#7D56F4") |> style-bold True
+  , mt-code-str = style-new |> style-fg (color-hex-or "#2E7D32")
+  , mt-code-comment = style-new |> style-fg (color-ansi256 244) |> style-italic True
+  , mt-quote-bar = style-new |> style-fg (color-hex-or "#4B3F72")
+  , mt-quote-text = style-new |> style-italic True |> style-fg (color-ansi256 242)
+  , mt-bullet = style-new |> style-fg (color-hex-or "#4B3F72")
+  , mt-link-text = style-new |> style-fg (color-hex-or "#1565C0") |> style-underline True
+  , mt-link-url = style-new |> style-fg (color-ansi256 244)
+  , mt-hr = style-new |> style-fg (color-ansi256 248)
+  , mt-table-border = border-normal
+  , mt-table-header = style-new |> style-bold True |> style-fg (color-hex-or "#1F5673")
+  }
+
+md-theme-ascii: MarkdownTheme
+md-theme-ascii = MarkdownTheme
+  { mt-h1 = style-new
+  , mt-h2 = style-new
+  , mt-h3 = style-new
+  , mt-body = style-new
+  , mt-bold = style-new
+  , mt-italic = style-new
+  , mt-strike = style-new
+  , mt-code-inline = style-new
+  , mt-code-block = style-new
+  , mt-code-kw = style-new
+  , mt-code-str = style-new
+  , mt-code-comment = style-new
+  , mt-quote-bar = style-new
+  , mt-quote-text = style-new
+  , mt-bullet = style-new
+  , mt-link-text = style-new
+  , mt-link-url = style-new
+  , mt-hr = style-new
+  , mt-table-border = border-ascii
+  , mt-table-header = style-new
+  }
+
+-- ------------------------------------------------------------------
+-- O(1) byte helpers & O(N) string scanning
+-- ------------------------------------------------------------------
+
+md-byte-at: Bytes -> Nat -> Option Nat
+md-byte-at bs i =
+  if i < bytes-len bs then Some (bytes-get bs i) else None
+
+md-bytes-slice: Bytes -> Nat -> Nat -> String
+md-bytes-slice bs start end =
+  let blen = bytes-len bs in
+  let s = if start > blen then blen else start in
+  let e = if end > blen then blen else end in
+  if e <= s then ""
+  else
+    let n = e - s in
+    if s + n <= bytes-len bs then
+      let out = bytes-new n in
+      if n <= bytes-len out then
+        let _u = copy-bytes-into out bs 0 s n in
+        case string-from-bytes out of
+          Some str -> str
+          None -> ""
+      else ""
+    else ""
+
+md-find-byte: Bytes -> Nat -> Nat -> Nat -> Option Nat
+md-find-byte bs target-b i len =
+  if i >= len then None
+  else case md-byte-at bs i of
+    None -> None
+    Some b -> if b == target-b then Some i else md-find-byte bs target-b (i + 1) len
+
+md-find-pair: Bytes -> Nat -> Nat -> Nat -> Nat -> Option Nat
+md-find-pair bs b1 b2 i len =
+  if i + 2 > len then None
+  else case md-byte-at bs i of
+    None -> None
+    Some x ->
+      if x == b1 then
+        case md-byte-at bs (i + 1) of
+          Some y -> if y == b2 then Some i else md-find-pair bs b1 b2 (i + 1) len
+          None -> None
+      else md-find-pair bs b1 b2 (i + 1) len
+
+md-has-byte-at: Bytes -> Nat -> Nat -> Bool
+md-has-byte-at bs i target-b = case md-byte-at bs i of
+  Some b -> b == target-b
+  None -> False
+
+is-space-byte: Nat -> Bool
+is-space-byte b = b == 32 || b == 9 || b == 10 || b == 13
+
+str-starts-with: String -> String -> Bool
+str-starts-with prefix s =
+  let pb = string-to-bytes prefix in
+  let sb = string-to-bytes s in
+  let plen = bytes-len pb in
+  if plen > bytes-len sb then False
+  else bytes-prefix-eq pb sb 0 plen
+
+bytes-prefix-eq: Bytes -> Bytes -> Nat -> Nat -> Bool
+bytes-prefix-eq pb sb i plen =
+  if i >= plen then True
+  else case md-byte-at pb i of
+    None -> True
+    Some b1 -> case md-byte-at sb i of
+      None -> False
+      Some b2 -> if b1 == b2 then bytes-prefix-eq pb sb (i + 1) plen else False
+
+trim-left-spaces: String -> String
+trim-left-spaces s =
+  let bs = string-to-bytes s in
+  let len = bytes-len bs in
+  let start = trim-l-idx bs 0 len in
+  if start == 0 then s else md-bytes-slice bs start len
+
+trim-l-idx: Bytes -> Nat -> Nat -> Nat
+trim-l-idx bs i len =
+  if i >= len then len
+  else case md-byte-at bs i of
+    None -> len
+    Some b -> if is-space-byte b then trim-l-idx bs (i + 1) len else i
+
+trim-r-idx: Bytes -> Nat -> Nat
+trim-r-idx bs end =
+  if end == 0 then 0
+  else case md-byte-at bs (saturating-sub end 1) of
+    None -> end
+    Some b -> if is-space-byte b then trim-r-idx bs (saturating-sub end 1) else end
+
+trim-str: String -> String
+trim-str s =
+  let bs = string-to-bytes s in
+  let len = bytes-len bs in
+  let start = trim-l-idx bs 0 len in
+  let end = trim-r-idx bs len in
+  if start == 0 && end == len then s
+  else md-bytes-slice bs start end
+
+-- ------------------------------------------------------------------
+-- Reference-style link table (`[ref]: url`) & ASCII lowercase helper
+-- ------------------------------------------------------------------
+
+ascii-lower-str: String -> String
+ascii-lower-str s =
+  let bs = string-to-bytes s in
+  let n = bytes-len bs in
+  let out = bytes-new n in
+  let _f = lower-bytes-loop bs out 0 n in
+  case string-from-bytes out of
+    Some r -> r
+    None -> s
+
+lower-bytes-loop: Bytes -> Bytes -> Nat -> Nat -> Unit
+lower-bytes-loop src dst i n =
+  if i >= n || i >= bytes-len src || i >= bytes-len dst then ()
+  else
+    let b = bytes-get src i in
+    let lb = if b >= 65 && b <= 90 then b + 32 else b in
+    let _w = if lb <= 255 then bytes-set dst i lb else () in
+    lower-bytes-loop src dst (i + 1) n
+
+parse-ref-def: String -> Option (String, String)
+parse-ref-def line =
+  let t = trim-str line in
+  let bs = string-to-bytes t in
+  let len = bytes-len bs in
+  if len < 5 || not (md-has-byte-at bs 0 91) then None
+  else case md-find-pair bs 93 58 1 len of -- "]:"
+    None -> None
+    Some mid ->
+      let key = ascii-lower-str (trim-str (md-bytes-slice bs 1 mid)) in
+      let url = trim-str (md-bytes-slice bs (mid + 2) len) in
+      if string-byte-length key > 0 && string-byte-length url > 0 then Some (key, url)
+      else None
+
+collect-ref-defs: List String -> List (String, String) -> List String -> (List (String, String), List String)
+collect-ref-defs ls refs kept = case ls of
+  Nil -> (reverse refs, reverse kept)
+  Cons l rest ->
+    case parse-ref-def l of
+      Some kv -> collect-ref-defs rest (Cons kv refs) kept
+      None -> collect-ref-defs rest refs (Cons l kept)
+
+lookup-ref: String -> List (String, String) -> Option String
+lookup-ref key refs = case refs of
+  Nil -> None
+  Cons (k, v) rest -> if k == key then Some v else lookup-ref key rest
+
+-- ------------------------------------------------------------------
+-- Inline Markdown parser (O(N): bold, italic, strike, code, links, ref-links)
+-- ------------------------------------------------------------------
+
+render-inline-refs: MarkdownTheme -> List (String, String) -> String -> String
+render-inline-refs th refs s =
+  let bs = string-to-bytes s in
+  builder-run (inline-loop th refs bs 0 (bytes-len bs) builder-new)
+
+render-inline: MarkdownTheme -> String -> String
+render-inline th s = render-inline-refs th Nil s
+
+inline-loop: MarkdownTheme -> List (String, String) -> Bytes -> Nat -> Nat -> Builder -> Builder
+inline-loop th refs bs i len acc =
+  if i >= len then acc
+  else case md-byte-at bs i of
+    None -> acc
+    Some b0 ->
+      if b0 == 42 && md-has-byte-at bs (i + 1) 42 then
+        -- "**" bold
+        case md-find-pair bs 42 42 (i + 2) len of
+          Some end ->
+            let inner = md-bytes-slice bs (i + 2) end in
+            inline-loop th refs bs (end + 2) len (builder-add-string (style-apply-inline th.mt-bold inner) acc)
+          None ->
+            inline-loop th refs bs (i + 2) len (builder-add-string "**" acc)
+      else if b0 == 126 && md-has-byte-at bs (i + 1) 126 then
+        -- "~~" strikethrough
+        case md-find-pair bs 126 126 (i + 2) len of
+          Some end ->
+            let inner = md-bytes-slice bs (i + 2) end in
+            inline-loop th refs bs (end + 2) len (builder-add-string (style-apply-inline th.mt-strike inner) acc)
+          None ->
+            inline-loop th refs bs (i + 2) len (builder-add-string "~~" acc)
+      else if b0 == 96 then
+        -- "`" inline code
+        case md-find-byte bs 96 (i + 1) len of
+          Some end ->
+            let inner = md-bytes-slice bs (i + 1) end in
+            let rendered = style-apply-inline th.mt-code-inline (string-concat-all [" ", inner, " "]) in
+            inline-loop th refs bs (end + 1) len (builder-add-string rendered acc)
+          None ->
+            inline-loop th refs bs (i + 1) len (builder-add-string "`" acc)
+      else if b0 == 91 then
+        -- "[" inline link `[lbl](url)` or reference link `[lbl][ref]`
+        case md-find-byte bs 93 (i + 1) len of
+          Some close-br ->
+            if md-has-byte-at bs (close-br + 1) 40 then
+              case md-find-byte bs 41 (close-br + 2) len of
+                Some end ->
+                  let lbl = md-bytes-slice bs (i + 1) close-br in
+                  let url = md-bytes-slice bs (close-br + 2) end in
+                  let rendered = string-concat-all
+                        [ style-apply-inline th.mt-link-text lbl
+                        , " "
+                        , style-apply-inline th.mt-link-url (string-concat-all ["(", url, ")"])
+                        ]
+                  in
+                  inline-loop th refs bs (end + 1) len (builder-add-string rendered acc)
+                None -> inline-loop th refs bs (i + 1) len (builder-add-string "[" acc)
+            else if md-has-byte-at bs (close-br + 1) 91 then
+              case md-find-byte bs 93 (close-br + 2) len of
+                Some end ->
+                  let lbl = md-bytes-slice bs (i + 1) close-br in
+                  let ref-raw = md-bytes-slice bs (close-br + 2) end in
+                  let ref-key = ascii-lower-str (if string-byte-length ref-raw == 0 then lbl else ref-raw) in
+                  case lookup-ref ref-key refs of
+                    Some url ->
+                      let rendered = string-concat-all
+                            [ style-apply-inline th.mt-link-text lbl
+                            , " "
+                            , style-apply-inline th.mt-link-url (string-concat-all ["(", url, ")"])
+                            ]
+                      in
+                      inline-loop th refs bs (end + 1) len (builder-add-string rendered acc)
+                    None -> inline-loop th refs bs (i + 1) len (builder-add-string "[" acc)
+                None -> inline-loop th refs bs (i + 1) len (builder-add-string "[" acc)
+            else inline-loop th refs bs (i + 1) len (builder-add-string "[" acc)
+          None -> inline-loop th refs bs (i + 1) len (builder-add-string "[" acc)
+      else if b0 == 42 || b0 == 95 then
+        -- "*" or "_" italic
+        case md-find-byte bs b0 (i + 1) len of
+          Some end ->
+            if end > i + 1 then
+              let inner = md-bytes-slice bs (i + 1) end in
+              inline-loop th refs bs (end + 1) len (builder-add-string (style-apply-inline th.mt-italic inner) acc)
+            else
+              inline-loop th refs bs (i + 1) len (builder-add-string (if b0 == 42 then "*" else "_") acc)
+          None ->
+            inline-loop th refs bs (i + 1) len (builder-add-string (if b0 == 42 then "*" else "_") acc)
+      else
+        let run-end = scan-plain-inline bs (i + 1) len in
+        inline-loop th refs bs run-end len (builder-add-string (md-bytes-slice bs i run-end) acc)
+
+is-inline-delim: Nat -> Bool
+is-inline-delim b = b == 42 || b == 126 || b == 96 || b == 91 || b == 95
+
+scan-plain-inline: Bytes -> Nat -> Nat -> Nat
+scan-plain-inline bs i len =
+  if i >= len then len
+  else case md-byte-at bs i of
+    None -> len
+    Some b -> if is-inline-delim b then i else scan-plain-inline bs (i + 1) len
+
+-- ------------------------------------------------------------------
+-- Multi-language syntax highlighter for fenced code blocks (O(N))
+-- ------------------------------------------------------------------
+
+is-cinch-kw: String -> Bool
+is-cinch-kw w =
+  w == "module" || w == "where" || w == "import" || w == "export" || w == "data"
+  || w == "record" || w == "let" || w == "in" || w == "case" || w == "of"
+  || w == "if" || w == "then" || w == "else" || w == "forall" || w == "using"
+  || w == "do" || w == "with" || w == "class" || w == "instance" || w == "implicit"
+  || w == "foreign" || w == "when" || w == "prim" || w == "True" || w == "False"
+
+is-rust-kw: String -> Bool
+is-rust-kw w =
+  w == "fn" || w == "let" || w == "mut" || w == "pub" || w == "struct" || w == "enum"
+  || w == "impl" || w == "trait" || w == "match" || w == "if" || w == "else"
+  || w == "for" || w == "while" || w == "loop" || w == "return" || w == "use"
+  || w == "mod" || w == "async" || w == "await" || w == "const" || w == "static"
+  || w == "where" || w == "type" || w == "unsafe" || w == "true" || w == "false"
+
+is-go-kw: String -> Bool
+is-go-kw w =
+  w == "package" || w == "import" || w == "func" || w == "type" || w == "struct"
+  || w == "interface" || w == "var" || w == "const" || w == "if" || w == "else"
+  || w == "for" || w == "range" || w == "switch" || w == "case" || w == "default"
+  || w == "return" || w == "go" || w == "defer" || w == "chan" || w == "select"
+  || w == "map" || w == "true" || w == "false" || w == "nil"
+
+is-py-kw: String -> Bool
+is-py-kw w =
+  w == "def" || w == "class" || w == "import" || w == "from" || w == "as"
+  || w == "if" || w == "elif" || w == "else" || w == "for" || w == "while"
+  || w == "return" || w == "yield" || w == "with" || w == "try" || w == "except"
+  || w == "finally" || w == "raise" || w == "async" || w == "await" || w == "lambda"
+  || w == "and" || w == "or" || w == "not" || w == "in" || w == "is"
+  || w == "True" || w == "False" || w == "None"
+
+is-js-kw: String -> Bool
+is-js-kw w =
+  w == "function" || w == "const" || w == "let" || w == "var" || w == "return"
+  || w == "if" || w == "else" || w == "for" || w == "while" || w == "switch"
+  || w == "case" || w == "class" || w == "extends" || w == "new" || w == "import"
+  || w == "export" || w == "from" || w == "async" || w == "await" || w == "type"
+  || w == "interface" || w == "true" || w == "false" || w == "null" || w == "undefined"
+
+is-sh-kw: String -> Bool
+is-sh-kw w =
+  w == "if" || w == "then" || w == "else" || w == "elif" || w == "fi"
+  || w == "for" || w == "in" || w == "do" || w == "done" || w == "while"
+  || w == "case" || w == "esac" || w == "function" || w == "export" || w == "local"
+  || w == "return" || w == "exit" || w == "echo" || w == "set"
+
+is-sql-kw: String -> Bool
+is-sql-kw w =
+  let lw = ascii-lower-str w in
+  lw == "select" || lw == "from" || lw == "where" || lw == "join" || lw == "left"
+  || lw == "inner" || lw == "on" || lw == "group" || lw == "by" || lw == "order"
+  || lw == "limit" || lw == "insert" || lw == "into" || lw == "values" || lw == "update"
+  || lw == "set" || lw == "delete" || lw == "create" || lw == "table" || lw == "and"
+  || lw == "or" || lw == "not" || lw == "as" || lw == "null" || lw == "distinct"
+
+is-json-kw: String -> Bool
+is-json-kw w = w == "true" || w == "false" || w == "null"
+
+is-lang-keyword: String -> String -> Bool
+is-lang-keyword lang w =
+  if lang == "cinch" || lang == "haskell" || lang == "hs" then is-cinch-kw w
+  else if lang == "rust" || lang == "rs" then is-rust-kw w
+  else if lang == "go" || lang == "golang" then is-go-kw w
+  else if lang == "python" || lang == "py" then is-py-kw w
+  else if lang == "js" || lang == "ts" || lang == "javascript" || lang == "typescript" then is-js-kw w
+  else if lang == "bash" || lang == "sh" || lang == "shell" || lang == "zsh" then is-sh-kw w
+  else if lang == "sql" then is-sql-kw w
+  else if lang == "json" then is-json-kw w
+  else is-cinch-kw w || is-rust-kw w || is-go-kw w || is-py-kw w
+
+is-comment-at: String -> Bytes -> Nat -> Nat -> Bool
+is-comment-at lang bs i len =
+  if lang == "json" then False
+  else if lang == "python" || lang == "py" || lang == "bash" || lang == "sh" || lang == "shell" || lang == "zsh" then
+    md-has-byte-at bs i 35 -- '#'
+  else if lang == "cinch" || lang == "haskell" || lang == "hs" || lang == "sql" then
+    md-has-byte-at bs i 45 && md-has-byte-at bs (i + 1) 45 -- '--'
+  else if lang == "rust" || lang == "rs" || lang == "go" || lang == "golang"
+          || lang == "js" || lang == "ts" || lang == "javascript" || lang == "typescript" then
+    md-has-byte-at bs i 47 && md-has-byte-at bs (i + 1) 47 -- '//'
+  else
+    (md-has-byte-at bs i 45 && md-has-byte-at bs (i + 1) 45)
+    || (md-has-byte-at bs i 47 && md-has-byte-at bs (i + 1) 47)
+    || md-has-byte-at bs i 35
+
+is-alpha-byte: Nat -> Bool
+is-alpha-byte b = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+
+is-digit-byte: Nat -> Bool
+is-digit-byte b = b >= 48 && b <= 57
+
+is-ident-byte: Nat -> Bool
+is-ident-byte b = is-alpha-byte b || is-digit-byte b || b == 95 || b == 45
+
+take-ident-end: Bytes -> Nat -> Nat -> Nat
+take-ident-end bs i len =
+  if i >= len then len
+  else case md-byte-at bs i of
+    None -> len
+    Some b -> if is-ident-byte b then take-ident-end bs (i + 1) len else i
+
+take-num-end: Bytes -> Nat -> Nat -> Nat
+take-num-end bs i len =
+  if i >= len then len
+  else case md-byte-at bs i of
+    None -> len
+    Some b -> if is-digit-byte b || b == 46 || b == 95 then take-num-end bs (i + 1) len else i
+
+highlight-code-line: MarkdownTheme -> String -> String -> String
+highlight-code-line th lang line =
+  let bs = string-to-bytes line in
+  builder-run (hl-code-loop th lang bs 0 (bytes-len bs) builder-new)
+
+hl-code-loop: MarkdownTheme -> String -> Bytes -> Nat -> Nat -> Builder -> Builder
+hl-code-loop th lang bs i len acc =
+  if i >= len then acc
+  else if is-comment-at lang bs i len then
+    builder-add-string (style-apply-inline th.mt-code-comment (md-bytes-slice bs i len)) acc
+  else case md-byte-at bs i of
+    None -> acc
+    Some b0 ->
+      if b0 == 34 || b0 == 39 then
+        -- String literal (`"..."` or `'...'`)
+        case md-find-byte bs b0 (i + 1) len of
+          Some end ->
+            let lit = md-bytes-slice bs i (end + 1) in
+            -- In JSON, highlight object keys differently from values
+            let is-json-key = lang == "json" && b0 == 34 && md-has-byte-at bs (end + 1) 58 in
+            let st = if is-json-key then th.mt-code-kw else th.mt-code-str in
+            hl-code-loop th lang bs (end + 1) len (builder-add-string (style-apply-inline st lit) acc)
+          None ->
+            hl-code-loop th lang bs len len (builder-add-string (style-apply-inline th.mt-code-str (md-bytes-slice bs i len)) acc)
+      else if is-alpha-byte b0 then
+        let end = take-ident-end bs (i + 1) len in
+        let word = md-bytes-slice bs i end in
+        let piece = if is-lang-keyword lang word then style-apply-inline th.mt-code-kw word else word in
+        hl-code-loop th lang bs end len (builder-add-string piece acc)
+      else if is-digit-byte b0 then
+        let end = take-num-end bs (i + 1) len in
+        let num = md-bytes-slice bs i end in
+        hl-code-loop th lang bs end len (builder-add-string (style-apply-inline th.mt-bold num) acc)
+      else case utf8-at bs i of
+        None -> acc
+        Some (c, w) ->
+          let step = if w == 0 then 1 else w in
+          hl-code-loop th lang bs (i + step) len (builder-add-string (char-string c) acc)
+
+-- ------------------------------------------------------------------
+-- Block-level parser & renderer (headings H1-H4, multi-lang code,
+-- nested blockquotes, bullet/ordered/task lists, tables, hr)
+-- ------------------------------------------------------------------
+
+is-hr-line: String -> Bool
+is-hr-line t =
+  t == "---" || t == "***" || t == "___" || str-starts-with "----" t || str-starts-with "****" t
+
+is-pipe-row: String -> Bool
+is-pipe-row t = str-starts-with "|" t && string-byte-length t >= 3
+
+split-pipe-cells: String -> List String
+split-pipe-cells line =
+  let t = trim-str line in
+  let bs = string-to-bytes t in
+  let blen = bytes-len bs in
+  let inner-start = if md-has-byte-at bs 0 124 then 1 else 0 in
+  let inner-end =
+        if blen > inner-start && md-has-byte-at bs (saturating-sub blen 1) 124 then
+          saturating-sub blen 1
+        else blen
+  in
+  split-on-pipe bs inner-start inner-start inner-end Nil
+
+split-on-pipe: Bytes -> Nat -> Nat -> Nat -> List String -> List String
+split-on-pipe bs start i len acc =
+  if i >= len then reverse (Cons (trim-str (md-bytes-slice bs start len)) acc)
+  else case md-byte-at bs i of
+    None -> reverse (Cons (trim-str (md-bytes-slice bs start len)) acc)
+    Some b ->
+      if b == 124 then
+        split-on-pipe bs (i + 1) (i + 1) len (Cons (trim-str (md-bytes-slice bs start i)) acc)
+      else
+        split-on-pipe bs start (i + 1) len acc
+
+is-table-sep: String -> Bool
+is-table-sep line =
+  let t = trim-str line in
+  if not (is-pipe-row t) then False
+  else
+    let bs = string-to-bytes t in
+    case md-find-byte bs 45 0 (bytes-len bs) of
+      Some _ -> True
+      None -> False
+
+collect-code-block: List String -> List String -> (List String, List String)
+collect-code-block ls acc = case ls of
+  Nil -> (reverse acc, Nil)
+  Cons l rest ->
+    if str-starts-with "```" (trim-left-spaces l) then (reverse acc, rest)
+    else collect-code-block rest (Cons l acc)
+
+collect-table-rows: List String -> List (List String) -> (List (List String), List String)
+collect-table-rows ls acc = case ls of
+  Nil -> (reverse acc, Nil)
+  Cons l rest ->
+    let t = trim-str l in
+    if is-pipe-row t then
+      if is-table-sep t then collect-table-rows rest acc
+      else collect-table-rows rest (Cons (split-pipe-cells t) acc)
+    else (reverse acc, Cons l rest)
+
+-- Parse nested blockquotes (`> `, `>> `, `> > `), returning `(depth, body)`.
+parse-blockquote: String -> Option (Nat, String)
+parse-blockquote s =
+  let bs = string-to-bytes s in
+  parse-bq-loop bs 0 (bytes-len bs) 0
+
+parse-bq-loop: Bytes -> Nat -> Nat -> Nat -> Option (Nat, String)
+parse-bq-loop bs i len depth =
+  if i < len && md-has-byte-at bs i 62 then -- '>'
+    let next-i = if i + 1 < len && md-has-byte-at bs (i + 1) 32 then i + 2 else i + 1 in
+    parse-bq-loop bs next-i len (depth + 1)
+  else if depth > 0 then
+    Some (depth, md-bytes-slice bs i len)
+  else None
+
+-- Parse an ordered list item (`1. text`, `12. text`), returning `(number-prefix, body)`.
+parse-ordered-item: String -> Option (String, String)
+parse-ordered-item s =
+  let bs = string-to-bytes s in
+  let len = bytes-len bs in
+  parse-ord-digits bs 0 len
+
+parse-ord-digits: Bytes -> Nat -> Nat -> Option (String, String)
+parse-ord-digits bs i len =
+  if i >= len then None
+  else case md-byte-at bs i of
+    None -> None
+    Some b ->
+      if is-digit-byte b then parse-ord-digits bs (i + 1) len
+      else if i > 0 && b == 46 && i + 1 < len && md-has-byte-at bs (i + 1) 32 then
+        Some (md-bytes-slice bs 0 (i + 1), md-bytes-slice bs (i + 2) len)
+      else None
+
+-- Extract language tag from a code fence opening line (` ```rust` -> `"rust"`).
+extract-fence-lang: String -> String
+extract-fence-lang trimmed =
+  let bs = string-to-bytes trimmed in
+  let len = bytes-len bs in
+  if len <= 3 then ""
+  else
+    let raw = trim-str (md-bytes-slice bs 3 len) in
+    let rbs = string-to-bytes raw in
+    let end = case md-find-byte rbs 32 0 (bytes-len rbs) of Some p -> p; None -> bytes-len rbs in
+    ascii-lower-str (md-bytes-slice rbs 0 end)
+
+render-blocks: MarkdownTheme -> List (String, String) -> Nat -> List String -> List String -> List String
+render-blocks th refs width ls acc = case ls of
+  Nil -> reverse acc
+  Cons l rest ->
+    let trimmed = trim-str l in
+    if string-byte-length trimmed == 0 then
+      render-blocks th refs width rest (Cons "" acc)
+    else if str-starts-with "```" trimmed then
+      let lang = extract-fence-lang trimmed in
+      case collect-code-block rest Nil of
+        (code-lines, after) ->
+          let hl = map (\cl -> string-concat "  " (highlight-code-line th lang cl)) code-lines in
+          let body-lines =
+                if string-byte-length lang > 0 then
+                  Cons (style-apply-inline th.mt-code-comment (string-concat "  // " lang)) hl
+                else hl
+          in
+          let code-box = style-new
+                |> style-bg th.mt-code-block.s-bg
+                |> style-padding-xy 1 0
+                |> style-border border-rounded
+                |> style-border-fg (color-ansi256 238)
+          in
+          let rendered = style-render code-box (join-lines body-lines) in
+          render-blocks th refs width after (Cons rendered acc)
+    else if is-hr-line trimmed then
+      let hr-line = style-apply-inline th.mt-hr (string-repeat (if width > 4 then saturating-sub width 2 else 20) "─") in
+      render-blocks th refs width rest (Cons hr-line acc)
+    else if str-starts-with "#### " trimmed then
+      let txt = string-slice trimmed 5 (string-length trimmed) in
+      render-blocks th refs width rest (Cons (style-apply-inline th.mt-h3 (string-concat "#### " txt)) acc)
+    else if str-starts-with "### " trimmed then
+      let txt = string-slice trimmed 4 (string-length trimmed) in
+      render-blocks th refs width rest (Cons (style-apply-inline th.mt-h3 (string-concat "### " txt)) acc)
+    else if str-starts-with "## " trimmed then
+      let txt = string-slice trimmed 3 (string-length trimmed) in
+      render-blocks th refs width rest (Cons (style-apply-inline th.mt-h2 (string-concat "## " txt)) acc)
+    else if str-starts-with "# " trimmed then
+      let txt = string-slice trimmed 2 (string-length trimmed) in
+      render-blocks th refs width rest (Cons (style-render th.mt-h1 txt) acc)
+    else case parse-blockquote trimmed of
+      Some (depth, txt) ->
+        let bars = style-apply-inline th.mt-quote-bar (string-repeat depth "│ ") in
+        let body = style-apply-inline th.mt-quote-text (render-inline-refs th refs txt) in
+        render-blocks th refs width rest (Cons (string-concat bars body) acc)
+      None ->
+        if str-starts-with "- [x] " trimmed || str-starts-with "- [X] " trimmed then
+          let txt = string-slice trimmed 6 (string-length trimmed) in
+          let mark = style-apply-inline th.mt-bullet "☑ " in
+          render-blocks th refs width rest (Cons (string-concat-all ["  ", mark, render-inline-refs th refs txt]) acc)
+        else if str-starts-with "- [ ] " trimmed then
+          let txt = string-slice trimmed 6 (string-length trimmed) in
+          let mark = style-apply-inline th.mt-hr "☐ " in
+          render-blocks th refs width rest (Cons (string-concat-all ["  ", mark, render-inline-refs th refs txt]) acc)
+        else if str-starts-with "- " trimmed || str-starts-with "* " trimmed then
+          let txt = string-slice trimmed 2 (string-length trimmed) in
+          let bul = style-apply-inline th.mt-bullet "• " in
+          render-blocks th refs width rest (Cons (string-concat-all ["  ", bul, render-inline-refs th refs txt]) acc)
+        else case parse-ordered-item trimmed of
+          Some (num-pfx, txt) ->
+            let num-st = style-apply-inline th.mt-bullet (string-concat num-pfx " ") in
+            render-blocks th refs width rest (Cons (string-concat-all ["  ", num-st, render-inline-refs th refs txt]) acc)
+          None ->
+            if is-pipe-row trimmed then
+              case collect-table-rows (Cons l rest) Nil of
+                (rows, after) ->
+                  let tbl-str = case rows of
+                        Nil -> ""
+                        Cons hdr body ->
+                          static-table-new hdr body
+                          |> static-table-border th.mt-table-border
+                          |> static-table-header-style th.mt-table-header
+                          |> static-table-render
+                  in
+                  render-blocks th refs width after (Cons tbl-str acc)
+            else
+              let inlined = render-inline-refs th refs trimmed in
+              let wrapped = if width > 0 then ansi-word-wrap width inlined else inlined in
+              render-blocks th refs width rest (Cons wrapped acc)
+
+-- | Render Markdown with `theme` wrapped to `width` columns.
+markdown-render-with: MarkdownTheme -> Nat -> String -> String
+markdown-render-with theme width md =
+  case collect-ref-defs (split-lines md) Nil Nil of
+    (refs, lines) -> join-lines (render-blocks theme refs width lines Nil)
+
+-- | Render Markdown with the default dark Glamour theme at 80 columns.
+markdown-render: String -> String
+markdown-render md = markdown-render-with md-theme-dark 80 md

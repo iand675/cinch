@@ -1,0 +1,120 @@
+-- | Auto-generated Kafka wire protocol module: UpdateFeaturesRequest.
+-- API key: 57 | Valid versions: 0-2 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export FeatureUpdateKey, default-feature-update-key, put-feature-update-key, get-feature-update-key, UpdateFeaturesRequest, default-update-features-request
+export put-update-features-request, get-update-features-request, encode-update-features-request, decode-update-features-request, update-features-request-meta, update-features-request-min-version
+export update-features-request-max-version
+
+data FeatureUpdateKey = {
+  feature: KafkaString,
+  max-version-level: I16,
+  allow-downgrade: Bool,
+  upgrade-type: I8,
+
+}
+default-feature-update-key: FeatureUpdateKey
+default-feature-update-key = FeatureUpdateKey { feature = mk-kafka-string "", max-version-level = 0, allow-downgrade = False, upgrade-type = 1 }
+
+put-feature-update-key: I16 -> BytesBuilder %1 -> FeatureUpdateKey -> BytesBuilder
+put-feature-update-key ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.feature in
+  let bb2 = put-i16-be bb1 msg.max-version-level in
+  let bb3 = if eq-i16 ver 0 then put-bool bb2 msg.allow-downgrade else bb2 in
+  let bb4 = if ge-i16 ver 1 then put-i8 bb3 msg.upgrade-type else bb3 in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb4 else bb4
+
+get-feature-update-key: I16 -> Bytes -> I64 -> I64 -> Result WireError (FeatureUpdateKey, I64)
+get-feature-update-key ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if eq-i16 ver 0 then get-bool buf p2 end else Ok (False, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then get-i8 buf p3 end else Ok (1, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 0 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (FeatureUpdateKey { feature = v0, max-version-level = v1, allow-downgrade = v2, upgrade-type = v3 }, p-tags)
+
+data UpdateFeaturesRequest = {
+  timeout-ms: I32,
+  feature-updates: KafkaArray FeatureUpdateKey,
+  validate-only: Bool,
+
+}
+default-update-features-request: UpdateFeaturesRequest
+default-update-features-request = UpdateFeaturesRequest { timeout-ms = 60000, feature-updates = empty-kafka-array, validate-only = False }
+
+put-update-features-request: I16 -> BytesBuilder %1 -> UpdateFeaturesRequest -> BytesBuilder
+put-update-features-request ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.timeout-ms in
+  let bb2 = (put-versioned-array ver 0 (put-feature-update-key ver)) bb1 msg.feature-updates in
+  let bb3 = if ge-i16 ver 1 then put-bool bb2 msg.validate-only else bb2 in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-update-features-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateFeaturesRequest, I64)
+get-update-features-request ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-feature-update-key ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-bool buf p2 end else Ok (False, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (UpdateFeaturesRequest { timeout-ms = v0, feature-updates = v1, validate-only = v2 }, p-tags)
+
+update-features-request-min-version: I16
+update-features-request-min-version = 0
+
+update-features-request-max-version: I16
+update-features-request-max-version = 2
+
+update-features-request-meta: MessageMeta
+update-features-request-meta = MessageMeta { api-key = 57, min-version = 0, max-version = 2, flexible-version = Some 0 }
+
+encode-update-features-request: I16 -> UpdateFeaturesRequest -> Result WireError Bytes
+encode-update-features-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-update-features-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "UpdateFeaturesRequest" ver)
+
+decode-update-features-request: I16 -> Bytes -> Result WireError UpdateFeaturesRequest
+decode-update-features-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-update-features-request ver) buf
+  else
+    Err (WireUnsupportedVersion "UpdateFeaturesRequest" ver)
+
+instance KafkaMessage_UpdateFeaturesRequest: KafkaMessage UpdateFeaturesRequest
+  message-meta _ = update-features-request-meta
+
+instance WireCodec_UpdateFeaturesRequest: WireCodec UpdateFeaturesRequest
+  wire-encode ver msg = encode-update-features-request ver msg
+  wire-decode ver buf = decode-update-features-request ver buf

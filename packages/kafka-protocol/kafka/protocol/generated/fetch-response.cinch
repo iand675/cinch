@@ -1,0 +1,344 @@
+-- | Auto-generated Kafka wire protocol module: FetchResponse.
+-- API key: 1 | Valid versions: 4-19 | Flexible versions: 12+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export FetchResponseEpochEndOffset, default-fetch-response-epoch-end-offset, put-fetch-response-epoch-end-offset, get-fetch-response-epoch-end-offset, FetchResponseLeaderIdAndEpoch, default-fetch-response-leader-id-and-epoch
+export put-fetch-response-leader-id-and-epoch, get-fetch-response-leader-id-and-epoch, FetchResponseSnapshotId, default-fetch-response-snapshot-id, put-fetch-response-snapshot-id, get-fetch-response-snapshot-id
+export AbortedTransaction, default-aborted-transaction, put-aborted-transaction, get-aborted-transaction, FetchResponsePartitionData, default-fetch-response-partition-data
+export put-fetch-response-partition-data, get-fetch-response-partition-data, FetchableTopicResponse, default-fetchable-topic-response, put-fetchable-topic-response, get-fetchable-topic-response
+export FetchResponseNodeEndpoint, default-fetch-response-node-endpoint, put-fetch-response-node-endpoint, get-fetch-response-node-endpoint, FetchResponse, default-fetch-response
+export put-fetch-response, get-fetch-response, encode-fetch-response, decode-fetch-response, fetch-response-meta, fetch-response-min-version
+export fetch-response-max-version
+
+data FetchResponseEpochEndOffset = {
+  epoch: I32,
+  end-offset: I64,
+
+}
+default-fetch-response-epoch-end-offset: FetchResponseEpochEndOffset
+default-fetch-response-epoch-end-offset = FetchResponseEpochEndOffset { epoch = -1, end-offset = -1 }
+
+put-fetch-response-epoch-end-offset: I16 -> BytesBuilder %1 -> FetchResponseEpochEndOffset -> BytesBuilder
+put-fetch-response-epoch-end-offset ver bb0 msg =
+  let bb1 = if ge-i16 ver 12 then put-i32-be bb0 msg.epoch else bb0 in
+  let bb2 = if ge-i16 ver 12 then put-i64-be bb1 msg.end-offset else bb1 in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb2 else bb2
+
+get-fetch-response-epoch-end-offset: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponseEpochEndOffset, I64)
+get-fetch-response-epoch-end-offset ver buf p0 end =
+  case (if ge-i16 ver 12 then get-i32-be buf p0 end else Ok (-1, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 12 then get-i64-be buf p1 end else Ok (-1, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 12 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (FetchResponseEpochEndOffset { epoch = v0, end-offset = v1 }, p-tags)
+
+data FetchResponseLeaderIdAndEpoch = {
+  leader-id: I32,
+  leader-epoch: I32,
+
+}
+default-fetch-response-leader-id-and-epoch: FetchResponseLeaderIdAndEpoch
+default-fetch-response-leader-id-and-epoch = FetchResponseLeaderIdAndEpoch { leader-id = -1, leader-epoch = -1 }
+
+put-fetch-response-leader-id-and-epoch: I16 -> BytesBuilder %1 -> FetchResponseLeaderIdAndEpoch -> BytesBuilder
+put-fetch-response-leader-id-and-epoch ver bb0 msg =
+  let bb1 = if ge-i16 ver 12 then put-i32-be bb0 msg.leader-id else bb0 in
+  let bb2 = if ge-i16 ver 12 then put-i32-be bb1 msg.leader-epoch else bb1 in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb2 else bb2
+
+get-fetch-response-leader-id-and-epoch: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponseLeaderIdAndEpoch, I64)
+get-fetch-response-leader-id-and-epoch ver buf p0 end =
+  case (if ge-i16 ver 12 then get-i32-be buf p0 end else Ok (-1, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 12 then get-i32-be buf p1 end else Ok (-1, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 12 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (FetchResponseLeaderIdAndEpoch { leader-id = v0, leader-epoch = v1 }, p-tags)
+
+data FetchResponseSnapshotId = {
+  end-offset: I64,
+  epoch: I32,
+
+}
+default-fetch-response-snapshot-id: FetchResponseSnapshotId
+default-fetch-response-snapshot-id = FetchResponseSnapshotId { end-offset = -1, epoch = -1 }
+
+put-fetch-response-snapshot-id: I16 -> BytesBuilder %1 -> FetchResponseSnapshotId -> BytesBuilder
+put-fetch-response-snapshot-id ver bb0 msg =
+  let bb1 = put-i64-be bb0 msg.end-offset in
+  let bb2 = put-i32-be bb1 msg.epoch in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb2 else bb2
+
+get-fetch-response-snapshot-id: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponseSnapshotId, I64)
+get-fetch-response-snapshot-id ver buf p0 end =
+  case get-i64-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 12 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (FetchResponseSnapshotId { end-offset = v0, epoch = v1 }, p-tags)
+
+data AbortedTransaction = {
+  producer-id: I64,
+  first-offset: I64,
+
+}
+default-aborted-transaction: AbortedTransaction
+default-aborted-transaction = AbortedTransaction { producer-id = 0, first-offset = 0 }
+
+put-aborted-transaction: I16 -> BytesBuilder %1 -> AbortedTransaction -> BytesBuilder
+put-aborted-transaction ver bb0 msg =
+  let bb1 = if ge-i16 ver 4 then put-i64-be bb0 msg.producer-id else bb0 in
+  let bb2 = if ge-i16 ver 4 then put-i64-be bb1 msg.first-offset else bb1 in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb2 else bb2
+
+get-aborted-transaction: I16 -> Bytes -> I64 -> I64 -> Result WireError (AbortedTransaction, I64)
+get-aborted-transaction ver buf p0 end =
+  case (if ge-i16 ver 4 then get-i64-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 4 then get-i64-be buf p1 end else Ok (0, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 12 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AbortedTransaction { producer-id = v0, first-offset = v1 }, p-tags)
+
+data FetchResponsePartitionData = {
+  partition-index: I32,
+  error-code: I16,
+  high-watermark: I64,
+  last-stable-offset: I64,
+  log-start-offset: I64,
+  diverging-epoch: FetchResponseEpochEndOffset,
+  current-leader: FetchResponseLeaderIdAndEpoch,
+  snapshot-id: FetchResponseSnapshotId,
+  aborted-transactions: KafkaArray AbortedTransaction,
+  preferred-read-replica: I32,
+  records: KafkaBytes,
+
+}
+default-fetch-response-partition-data: FetchResponsePartitionData
+default-fetch-response-partition-data = FetchResponsePartitionData { partition-index = 0, error-code = 0, high-watermark = 0, last-stable-offset = -1, log-start-offset = -1, diverging-epoch = default-fetch-response-epoch-end-offset, current-leader = default-fetch-response-leader-id-and-epoch, snapshot-id = default-fetch-response-snapshot-id, aborted-transactions = null-kafka-array, preferred-read-replica = -1, records = null-kafka-bytes }
+
+put-fetch-response-partition-data: I16 -> BytesBuilder %1 -> FetchResponsePartitionData -> BytesBuilder
+put-fetch-response-partition-data ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = put-i64-be bb2 msg.high-watermark in
+  let bb4 = if ge-i16 ver 4 then put-i64-be bb3 msg.last-stable-offset else bb3 in
+  let bb5 = if ge-i16 ver 5 then put-i64-be bb4 msg.log-start-offset else bb4 in
+  let bb6 = if ge-i16 ver 4 then (put-versioned-array ver 12 (put-aborted-transaction ver)) bb5 msg.aborted-transactions else bb5 in
+  let bb7 = if ge-i16 ver 11 then put-i32-be bb6 msg.preferred-read-replica else bb6 in
+  let bb8 = (put-versioned-bytes ver 12) bb7 msg.records in
+  if ge-i16 ver 12 then
+    let tf0 = empty-tagged-fields in
+    let tf1 = if ge-i16 ver 12 then insert-tagged-field 0 (run-wire-put-with (put-fetch-response-epoch-end-offset ver) msg.diverging-epoch) tf0 else tf0 in
+    let tf2 = if ge-i16 ver 12 then insert-tagged-field 1 (run-wire-put-with (put-fetch-response-leader-id-and-epoch ver) msg.current-leader) tf1 else tf1 in
+    let tf3 = if ge-i16 ver 12 then insert-tagged-field 2 (run-wire-put-with (put-fetch-response-snapshot-id ver) msg.snapshot-id) tf2 else tf2 in
+    put-tagged-fields bb8 tf3
+  else bb8
+
+get-fetch-response-partition-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponsePartitionData, I64)
+get-fetch-response-partition-data ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i64-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 4 then get-i64-be buf p3 end else Ok (-1, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 5 then get-i64-be buf p4 end else Ok (-1, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 4 then get-versioned-array ver 12 (get-aborted-transaction ver) buf p5 end else Ok (null-kafka-array, p5)) of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 11 then get-i32-be buf p6 end else Ok (-1, p6)) of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case get-versioned-bytes ver 12 buf p7 end of
+                                Err e -> Err e
+                                Ok (v7, p8) ->
+                                  case (if ge-i16 ver 12 then get-tagged-fields buf p8 end else Ok (empty-tagged-fields, p8)) of
+                                    Err e -> Err e
+                                    Ok (tmap, p-tags) ->
+                                      let tv0 = if ge-i16 ver 12 then (case lookup-tagged-field 0 tmap of None -> default-fetch-response-epoch-end-offset; Some tb -> case run-wire-get (\buf _p end -> get-fetch-response-epoch-end-offset ver buf 0 end) tb of Ok x -> x; Err _ -> default-fetch-response-epoch-end-offset) else default-fetch-response-epoch-end-offset in
+                                      let tv1 = if ge-i16 ver 12 then (case lookup-tagged-field 1 tmap of None -> default-fetch-response-leader-id-and-epoch; Some tb -> case run-wire-get (\buf _p end -> get-fetch-response-leader-id-and-epoch ver buf 0 end) tb of Ok x -> x; Err _ -> default-fetch-response-leader-id-and-epoch) else default-fetch-response-leader-id-and-epoch in
+                                      let tv2 = if ge-i16 ver 12 then (case lookup-tagged-field 2 tmap of None -> default-fetch-response-snapshot-id; Some tb -> case run-wire-get (\buf _p end -> get-fetch-response-snapshot-id ver buf 0 end) tb of Ok x -> x; Err _ -> default-fetch-response-snapshot-id) else default-fetch-response-snapshot-id in
+                                      Ok (FetchResponsePartitionData { partition-index = v0, error-code = v1, high-watermark = v2, last-stable-offset = v3, log-start-offset = v4, diverging-epoch = tv0, current-leader = tv1, snapshot-id = tv2, aborted-transactions = v5, preferred-read-replica = v6, records = v7 }, p-tags)
+
+data FetchableTopicResponse = {
+  topic: KafkaString,
+  topic-id: KafkaUuid,
+  partitions: KafkaArray FetchResponsePartitionData,
+
+}
+default-fetchable-topic-response: FetchableTopicResponse
+default-fetchable-topic-response = FetchableTopicResponse { topic = mk-kafka-string "", topic-id = null-uuid, partitions = empty-kafka-array }
+
+put-fetchable-topic-response: I16 -> BytesBuilder %1 -> FetchableTopicResponse -> BytesBuilder
+put-fetchable-topic-response ver bb0 msg =
+  let bb1 = if le-i16 ver 12 then (put-versioned-string ver 12) bb0 msg.topic else bb0 in
+  let bb2 = if ge-i16 ver 13 then put-kafka-uuid bb1 msg.topic-id else bb1 in
+  let bb3 = (put-versioned-array ver 12 (put-fetch-response-partition-data ver)) bb2 msg.partitions in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb3 else bb3
+
+get-fetchable-topic-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchableTopicResponse, I64)
+get-fetchable-topic-response ver buf p0 end =
+  case (if le-i16 ver 12 then get-versioned-string ver 12 buf p0 end else Ok (mk-kafka-string "", p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 13 then get-kafka-uuid buf p1 end else Ok (null-uuid, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 12 (get-fetch-response-partition-data ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 12 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (FetchableTopicResponse { topic = v0, topic-id = v1, partitions = v2 }, p-tags)
+
+data FetchResponseNodeEndpoint = {
+  node-id: I32,
+  host: KafkaString,
+  port: I32,
+  rack: KafkaString,
+
+}
+default-fetch-response-node-endpoint: FetchResponseNodeEndpoint
+default-fetch-response-node-endpoint = FetchResponseNodeEndpoint { node-id = 0, host = mk-kafka-string "", port = 0, rack = null-kafka-string }
+
+put-fetch-response-node-endpoint: I16 -> BytesBuilder %1 -> FetchResponseNodeEndpoint -> BytesBuilder
+put-fetch-response-node-endpoint ver bb0 msg =
+  let bb1 = if ge-i16 ver 16 then put-i32-be bb0 msg.node-id else bb0 in
+  let bb2 = if ge-i16 ver 16 then (put-versioned-string ver 12) bb1 msg.host else bb1 in
+  let bb3 = if ge-i16 ver 16 then put-i32-be bb2 msg.port else bb2 in
+  let bb4 = if ge-i16 ver 16 then (put-versioned-string ver 12) bb3 msg.rack else bb3 in
+  if ge-i16 ver 12 then put-empty-tagged-fields bb4 else bb4
+
+get-fetch-response-node-endpoint: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponseNodeEndpoint, I64)
+get-fetch-response-node-endpoint ver buf p0 end =
+  case (if ge-i16 ver 16 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 16 then get-versioned-string ver 12 buf p1 end else Ok (mk-kafka-string "", p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 16 then get-i32-be buf p2 end else Ok (0, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 16 then get-versioned-string ver 12 buf p3 end else Ok (null-kafka-string, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 12 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (FetchResponseNodeEndpoint { node-id = v0, host = v1, port = v2, rack = v3 }, p-tags)
+
+data FetchResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  session-id: I32,
+  responses: KafkaArray FetchableTopicResponse,
+  node-endpoints: KafkaArray FetchResponseNodeEndpoint,
+
+}
+default-fetch-response: FetchResponse
+default-fetch-response = FetchResponse { throttle-time-ms = 0, error-code = 0, session-id = 0, responses = empty-kafka-array, node-endpoints = empty-kafka-array }
+
+put-fetch-response: I16 -> BytesBuilder %1 -> FetchResponse -> BytesBuilder
+put-fetch-response ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+  let bb2 = if ge-i16 ver 7 then put-i16-be bb1 msg.error-code else bb1 in
+  let bb3 = if ge-i16 ver 7 then put-i32-be bb2 msg.session-id else bb2 in
+  let bb4 = (put-versioned-array ver 12 (put-fetchable-topic-response ver)) bb3 msg.responses in
+  if ge-i16 ver 12 then
+    let tf0 = empty-tagged-fields in
+    let tf1 = if ge-i16 ver 16 then insert-tagged-field 0 (run-wire-put-with (put-compact-array (put-fetch-response-node-endpoint ver)) msg.node-endpoints) tf0 else tf0 in
+    put-tagged-fields bb4 tf1
+  else bb4
+
+get-fetch-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (FetchResponse, I64)
+get-fetch-response ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 7 then get-i16-be buf p1 end else Ok (0, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 7 then get-i32-be buf p2 end else Ok (0, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-array ver 12 (get-fetchable-topic-response ver) buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 12 then get-tagged-fields buf p4 end else Ok (empty-tagged-fields, p4)) of
+                    Err e -> Err e
+                    Ok (tmap, p-tags) ->
+                      let tv0 = if ge-i16 ver 16 then (case lookup-tagged-field 0 tmap of None -> empty-kafka-array; Some tb -> case run-wire-get (\buf _p end -> get-compact-array (get-fetch-response-node-endpoint ver) buf 0 end) tb of Ok x -> x; Err _ -> empty-kafka-array) else empty-kafka-array in
+                      Ok (FetchResponse { throttle-time-ms = v0, error-code = v1, session-id = v2, responses = v3, node-endpoints = tv0 }, p-tags)
+
+fetch-response-min-version: I16
+fetch-response-min-version = 4
+
+fetch-response-max-version: I16
+fetch-response-max-version = 19
+
+fetch-response-meta: MessageMeta
+fetch-response-meta = MessageMeta { api-key = 1, min-version = 4, max-version = 19, flexible-version = Some 12 }
+
+encode-fetch-response: I16 -> FetchResponse -> Result WireError Bytes
+encode-fetch-response ver msg =
+  if ge-i16 ver 4 && le-i16 ver 19 then
+    Ok (run-wire-put-with (put-fetch-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "FetchResponse" ver)
+
+decode-fetch-response: I16 -> Bytes -> Result WireError FetchResponse
+decode-fetch-response ver buf =
+  if ge-i16 ver 4 && le-i16 ver 19 then
+    run-wire-get (get-fetch-response ver) buf
+  else
+    Err (WireUnsupportedVersion "FetchResponse" ver)
+
+instance KafkaMessage_FetchResponse: KafkaMessage FetchResponse
+  message-meta _ = fetch-response-meta
+
+instance WireCodec_FetchResponse: WireCodec FetchResponse
+  wire-encode ver msg = encode-fetch-response ver msg
+  wire-decode ver buf = decode-fetch-response ver buf

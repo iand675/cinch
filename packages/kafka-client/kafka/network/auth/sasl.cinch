@@ -1,0 +1,26 @@
+-- | Unified SASL configuration and mechanism dispatch.
+
+import data/option
+import data/string
+import kafka/network/auth/plain
+import kafka/network/auth/scram
+import kafka/network/auth/oauth-bearer
+import kafka/network/auth/aws-msk-iam
+
+export SaslConfig, SaslNone, SaslPlain, SaslScram, SaslOAuthBearer, SaslAwsMskIam
+export sasl-mechanism-name
+
+data SaslConfig
+  | SaslNone: SaslConfig
+  | SaslPlain: String -> String -> SaslConfig
+  | SaslScram: ScramAlgo -> String -> String -> SaslConfig
+  | SaslOAuthBearer: OAuthBearerConfig -> SaslConfig
+  | SaslAwsMskIam: AwsMskIamConfig -> SaslConfig
+
+sasl-mechanism-name: SaslConfig -> Option String
+sasl-mechanism-name cfg = case cfg of
+  SaslNone -> None
+  SaslPlain _ _ -> Some plain-mechanism-name
+  SaslScram algo _ _ -> Some (scram-mechanism-name algo)
+  SaslOAuthBearer _ -> Some oauthbearer-mechanism-name
+  SaslAwsMskIam _ -> Some aws-msk-iam-mechanism-name

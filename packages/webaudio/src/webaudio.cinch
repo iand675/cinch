@@ -1,0 +1,10 @@
+-- Top-level facade for `cinch/webaudio`.
+-- Supports both Web Audio node graphs and sample-accurate Cinch Wasm DSP streams.
+
+import webaudio/types
+import webaudio/raw
+import webaudio/synth
+
+export module webaudio/types
+export module webaudio/raw
+export module webaudio/synth

@@ -1,0 +1,126 @@
+-- | Kafka TCP wire framing: 4-byte big-endian length prefix + RequestHeader /
+-- ResponseHeader encoding and incremental stream frame assembly.
+
+import data/bool
+import data/bytes
+import data/bytes/build
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/message
+import kafka/protocol/generated/request-header as ReqHdr
+import kafka/protocol/generated/response-header as RespHdr
+
+export encode-frame, decode-frame-length
+export encode-request-frame, decode-response-frame, decode-request-frame
+export FrameBuffer, frame-buffer-empty, frame-buffer-push, frame-buffer-next
+
+-- | Prefix a payload with its 4-byte big-endian byte length.
+encode-frame: Bytes -> Bytes
+encode-frame payload =
+  let n = wrapping-i64-to-i32 (bytes-len-i64 payload) in
+  run-wire-put (\bb -> put-raw-bytes (put-i32-be bb n) payload)
+
+-- | Read the 4-byte big-endian frame length prefix from the start of a buffer.
+decode-frame-length: Bytes -> Result WireError I32
+decode-frame-length buf = case get-i32-be buf 0 (bytes-len-i64 buf) of
+  Err e -> Err e
+  Ok (len, _) -> Ok len
+
+-- | Encode a complete length-prefixed Kafka request frame (length + header + body).
+encode-request-frame: I16 -> I16 -> I16 -> I32 -> Option String -> Bytes -> Result WireError Bytes
+encode-request-frame hdr-ver api-key api-ver corr-id client-id body =
+  let hdr = ReqHdr/RequestHeader {
+    request-api-key = api-key,
+    request-api-version = api-ver,
+    correlation-id = corr-id,
+    client-id = to-nullable-kstr client-id,
+    client-instance-id = null-uuid
+  } in
+  case ReqHdr/encode-request-header hdr-ver hdr of
+    Err e -> Err e
+    Ok hdr-bytes ->
+      let payload = bytes-concat [hdr-bytes, body] in
+      Ok (encode-frame payload)
+
+to-nullable-kstr: Option String -> KafkaString
+to-nullable-kstr opt = case opt of
+  None -> null-kafka-string
+  Some s -> mk-kafka-string s
+
+-- | Decode a response frame payload (without the 4-byte outer length prefix) into
+-- `(correlation-id, body-bytes)` for the given ResponseHeader version (0 or 1).
+decode-response-frame: I16 -> Bytes -> Result WireError (I32, Bytes)
+decode-response-frame hdr-ver payload =
+  let end = bytes-len-i64 payload in
+  case RespHdr/get-response-header hdr-ver payload 0 end of
+    Err e -> Err e
+    Ok (hdr, body-start) ->
+      let body-len = wrapping-sub-i64 end body-start in
+      case get-raw-bytes payload body-start end body-len of
+        Err e -> Err e
+        Ok (body, _) -> Ok (hdr.correlation-id, body)
+
+-- | Decode an incoming request frame payload (without 4-byte outer length prefix)
+-- into `(RequestHeader, body-bytes)` using the specified header version.
+decode-request-frame: I16 -> Bytes -> Result WireError (ReqHdr/RequestHeader, Bytes)
+decode-request-frame hdr-ver payload =
+  let end = bytes-len-i64 payload in
+  case ReqHdr/get-request-header hdr-ver payload 0 end of
+    Err e -> Err e
+    Ok (hdr, body-start) ->
+      let body-len = wrapping-sub-i64 end body-start in
+      case get-raw-bytes payload body-start end body-len of
+        Err e -> Err e
+        Ok (body, _) -> Ok (hdr, body)
+
+-- ---------------------------------------------------------------------------
+-- Incremental stream frame buffer
+-- ---------------------------------------------------------------------------
+
+data FrameBuffer
+  | MkFrameBuffer: Bytes -> FrameBuffer
+
+frame-buffer-empty: FrameBuffer
+frame-buffer-empty = MkFrameBuffer (bytes-new 0)
+
+frame-buffer-push: FrameBuffer -> Bytes -> FrameBuffer
+frame-buffer-push fb chunk = case fb of
+  MkFrameBuffer buf ->
+    if bytes-len chunk == 0 then fb
+    else if bytes-len buf == 0 then MkFrameBuffer chunk
+    else MkFrameBuffer (bytes-concat [buf, chunk])
+
+-- | Extract the next complete length-prefixed frame if available.
+-- Returns `Ok (None, fb)` when more bytes are needed, `Ok (Some frame, rest)`
+-- when a complete frame is ready, or `Err` on invalid/negative frame size.
+frame-buffer-next: FrameBuffer -> Result WireError (Option Bytes, FrameBuffer)
+frame-buffer-next fb = case fb of
+  MkFrameBuffer buf ->
+    let n = bytes-len-i64 buf in
+    if lt-i64 n 4 then Ok (None, fb)
+    else
+      case get-i32-be buf 0 n of
+        Err e -> Err e
+        Ok (flen32, _) ->
+          let flen = i32-to-i64 flen32 in
+          if lt-i64 flen 0 || gt-i64 flen 268435456 then
+            Err (WireInvalidLength "invalid kafka frame length")
+          else
+            let total = wrapping-add-i64 4 flen in
+            if lt-i64 n total then Ok (None, fb)
+            else
+              case get-raw-bytes buf 4 n flen of
+                Err e -> Err e
+                Ok (frame, next-pos) ->
+                  let rem-len = wrapping-sub-i64 n next-pos in
+                  case get-raw-bytes buf next-pos n rem-len of
+                    Err e -> Err e
+                    Ok (rest, _) -> Ok (Some frame, MkFrameBuffer rest)

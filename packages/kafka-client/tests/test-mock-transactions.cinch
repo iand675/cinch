@@ -1,0 +1,783 @@
+-- Real encoded Kafka requests and decoded response/batch assertions.
+import data/bool
+import data/bytes
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import effect/sequencing (ResultSequencing)
+import kafka/common
+import kafka/errors
+import kafka/client/mock/cluster
+import kafka/network/frame-parser
+import kafka/protocol/api-versions
+import kafka/protocol/message
+import kafka/protocol/primitives
+import kafka/protocol/record-batch
+import kafka/protocol/wire
+import kafka/protocol/generated/init-producer-id-request as InitReq
+import kafka/protocol/generated/init-producer-id-response as InitResp
+import kafka/protocol/generated/add-partitions-to-txn-request as AddReq
+import kafka/protocol/generated/add-partitions-to-txn-response as AddResp
+import kafka/protocol/generated/add-offsets-to-txn-request as OffReq
+import kafka/protocol/generated/add-offsets-to-txn-response as OffResp
+import kafka/protocol/generated/txn-offset-commit-request as TxReq
+import kafka/protocol/generated/txn-offset-commit-response as TxResp
+import kafka/protocol/generated/end-txn-request as EndReq
+import kafka/protocol/generated/end-txn-response as EndResp
+import kafka/protocol/generated/produce-request as ProduceReq
+import kafka/protocol/generated/produce-response as ProduceResp
+import kafka/protocol/generated/fetch-request as FetchReq
+import kafka/protocol/generated/fetch-response as FetchResp
+import kafka/protocol/generated/list-offsets-request as ListReq
+import kafka/protocol/generated/list-offsets-response as ListResp
+import kafka/protocol/generated/offset-fetch-request as ReadReq
+import kafka/protocol/generated/offset-fetch-response as ReadResp
+import kafka/protocol/generated/offset-commit-request as CommitReq
+import kafka/protocol/generated/offset-commit-response as CommitResp
+import kafka/protocol/generated/join-group-request as JoinReq
+import kafka/protocol/generated/join-group-response as JoinResp
+import kafka/protocol/generated/leave-group-request as LeaveReq
+import kafka/protocol/generated/leave-group-response as LeaveResp
+import kafka/protocol/generated/heartbeat-request as HeartReq
+import kafka/protocol/generated/heartbeat-response as HeartResp
+import kafka/protocol/generated/create-topics-request as CreateReq
+import kafka/protocol/generated/create-topics-response as CreateResp
+import kafka/protocol/generated/describe-configs-request as ConfigReq
+import kafka/protocol/generated/describe-configs-response as ConfigResp
+
+check: String -> Bool -> Result String Unit
+check label passed = if passed then Ok () else Err label
+
+first: forall a. String -> List a -> Result String a
+first label xs = case xs of Nil -> Err label; Cons x _ -> Ok x
+
+length64: forall a. List a -> I64
+length64 xs = case xs of Nil -> 0; Cons _ rest -> wrapping-add-i64 1 (length64 rest)
+
+wire: forall a. Result WireError a -> Result String a
+wire result = case result of Err e -> Err (wire-error-message e); Ok x -> Ok x
+
+request-frame: (seq: ResultSequencing String) => I16 -> I16 -> Result WireError Bytes -> Result String Bytes
+request-frame key version encoded = do
+  body <- wire encoded
+  info <- case lookup-api-key key of None -> Err "missing API metadata"; Some x -> Ok x
+  wire (encode-request-frame (request-header-version info.meta version) key version 91 (Some "mock-txn-test") body)
+
+rpc: forall a. (seq: ResultSequencing String) => I16 -> I16 -> (Bytes -> Result WireError a) -> Result WireError Bytes -> MockClusterState -> Result String (MockClusterState, a)
+rpc key version decode encoded st = do
+  frame <- request-frame key version encoded
+  let (next, reply) = mock-handle-frame st frame
+  response <- case reply of Err e -> Err (kafka-error-message e); Ok bytes -> Ok bytes
+  size <- wire (decode-frame-length response)
+  _ <- check "response framing length" (eq-i64 (wrapping-i32-to-i64 size) (wrapping-sub-i64 (bytes-len-i64 response) 4))
+  payload-pair <- wire (get-raw-bytes response 4 (bytes-len-i64 response) (wrapping-i32-to-i64 size))
+  let (payload, _) = payload-pair
+  info <- case lookup-api-key key of None -> Err "missing response metadata"; Some x -> Ok x
+  decoded-pair <- wire (decode-response-frame (response-header-version info.meta version) payload)
+  let (correlation, body) = decoded-pair
+  _ <- check "response correlation" (eq-i32 correlation 91)
+  result <- wire (decode body)
+  Ok (next, result)
+
+fresh-state: MockClusterState
+fresh-state = mock-cluster-add-topic "input" 1 (mock-cluster-add-topic "output" 2 (mock-cluster-state-new "txn-wire"))
+
+initialize: String -> I64 -> I16 -> MockClusterState -> Result String (MockClusterState, InitResp/InitProducerIdResponse)
+initialize tid pid epoch st = rpc 22 4 (InitResp/decode-init-producer-id-response 4)
+  (InitReq/encode-init-producer-id-request 4 (InitReq/InitProducerIdRequest {
+    transactional-id = mk-kafka-string tid, transaction-timeout-ms = 30000, producer-id = pid, producer-epoch = epoch
+  })) st
+
+register: (seq: ResultSequencing String) => String -> I64 -> I16 -> I32 -> MockClusterState -> Result String (MockClusterState, I16)
+register tid pid epoch partition st = do
+  response-pair <- rpc 24 3 (AddResp/decode-add-partitions-to-txn-response 3)
+    (AddReq/encode-add-partitions-to-txn-request 3 (AddReq/AddPartitionsToTxnRequest {
+      transactions = empty-kafka-array, v3-and-below-transactional-id = mk-kafka-string tid,
+      v3-and-below-producer-id = pid, v3-and-below-producer-epoch = epoch,
+      v3-and-below-topics = mk-kafka-array [AddReq/AddPartitionsToTxnTopic { name = mk-kafka-string "output", partitions = mk-kafka-array [partition] }]
+    })) st
+  let (next, reply) = response-pair
+  topic <- first "AddPartitions omitted topic" (kafka-array-items reply.results-by-topic-v3-and-below)
+  part <- first "AddPartitions omitted partition" (kafka-array-items topic.results-by-partition)
+  _ <- check "AddPartitions exact partition" (eq-i32 part.partition-index partition)
+  Ok (next, part.partition-error-code)
+
+batch: Bool -> I64 -> I16 -> I32 -> RecordBatch
+batch transactional pid epoch sequence =
+  let attrs = Attributes { compression = default-attributes.compression, timestamp-type = default-attributes.timestamp-type,
+    is-transactional = transactional, is-control = False, has-delete-horizon = False } in
+  mk-record-batch 0 0 attrs 0 pid epoch sequence [mk-record 0 0 None (Some (string-to-bytes "value")) Nil]
+
+produce-body: KafkaString -> I32 -> RecordBatch -> Result WireError Bytes
+produce-body tid partition value = case encode-record-batch value of
+  Err e -> Err (WireInvalidData (batch-error-message e))
+  Ok raw -> ProduceReq/encode-produce-request 9 (ProduceReq/ProduceRequest {
+    transactional-id = tid, acks = -1, timeout-ms = 1000,
+    topic-data = mk-kafka-array [ProduceReq/TopicProduceData {
+      name = mk-kafka-string "output", topic-id = null-uuid,
+      partition-data = mk-kafka-array [ProduceReq/PartitionProduceData { index = partition, records = mk-kafka-bytes raw }]
+    }]
+  })
+
+produce: (seq: ResultSequencing String) => KafkaString -> I32 -> RecordBatch -> MockClusterState -> Result String (MockClusterState, ProduceResp/PartitionProduceResponse)
+produce tid partition value st = do
+  response-pair <- rpc 0 9 (ProduceResp/decode-produce-response 9) (produce-body tid partition value) st
+  let (next, reply) = response-pair
+  topic <- first "Produce omitted topic" (kafka-array-items reply.responses)
+  part <- first "Produce omitted partition" (kafka-array-items topic.partition-responses)
+  Ok (next, part)
+
+finish-body: String -> I64 -> I16 -> Bool -> Result WireError Bytes
+finish-body tid pid epoch commit = EndReq/encode-end-txn-request 3 (EndReq/EndTxnRequest {
+  transactional-id = mk-kafka-string tid, producer-id = pid, producer-epoch = epoch, committed = commit
+})
+
+finish: (seq: ResultSequencing String) => String -> I64 -> I16 -> Bool -> MockClusterState -> Result String (MockClusterState, I16)
+finish tid pid epoch commit st = do
+  response-pair <- rpc 26 3 (EndResp/decode-end-txn-response 3) (finish-body tid pid epoch commit) st
+  let (next, reply) = response-pair
+  Ok (next, reply.error-code)
+
+add-group: (seq: ResultSequencing String) => String -> I64 -> I16 -> MockClusterState -> Result String (MockClusterState, I16)
+add-group tid pid epoch st = do
+  response-pair <- rpc 25 3 (OffResp/decode-add-offsets-to-txn-response 3)
+    (OffReq/encode-add-offsets-to-txn-request 3 (OffReq/AddOffsetsToTxnRequest {
+      transactional-id = mk-kafka-string tid, producer-id = pid, producer-epoch = epoch, group-id = mk-kafka-string "group"
+    })) st
+  let (next, reply) = response-pair
+  Ok (next, reply.error-code)
+
+stage-offset: (seq: ResultSequencing String) => String -> I64 -> I16 -> I64 -> I32 -> String -> KafkaString -> MockClusterState -> Result String (MockClusterState, I16)
+stage-offset tid pid epoch offset generation member instance-id st = do
+  response-pair <- rpc 28 3 (TxResp/decode-txn-offset-commit-response 3)
+    (TxReq/encode-txn-offset-commit-request 3 (TxReq/TxnOffsetCommitRequest {
+      transactional-id = mk-kafka-string tid, group-id = mk-kafka-string "group", producer-id = pid, producer-epoch = epoch,
+      generation-id = generation, member-id = mk-kafka-string member, group-instance-id = instance-id,
+      topics = mk-kafka-array [TxReq/TxnOffsetCommitRequestTopic { name = mk-kafka-string "input",
+        partitions = mk-kafka-array [TxReq/TxnOffsetCommitRequestPartition {
+          partition-index = 0, committed-offset = offset, committed-leader-epoch = -1, committed-metadata = null-kafka-string
+        }] }]
+    })) st
+  let (next, reply) = response-pair
+  topic <- first "TxnOffsetCommit omitted topic" (kafka-array-items reply.topics)
+  part <- first "TxnOffsetCommit omitted partition" (kafka-array-items topic.partitions)
+  _ <- check "TxnOffsetCommit exact partition" (eq-i32 part.partition-index 0)
+  Ok (next, part.error-code)
+
+read-offset: (seq: ResultSequencing String) => Bool -> MockClusterState -> Result String ReadResp/OffsetFetchResponsePartition
+read-offset stable st = do
+  response-pair <- rpc 9 7 (ReadResp/decode-offset-fetch-response 7)
+    (ReadReq/encode-offset-fetch-request 7 (ReadReq/OffsetFetchRequest {
+      group-id = mk-kafka-string "group", groups = empty-kafka-array, require-stable = stable,
+      topics = mk-kafka-array [ReadReq/OffsetFetchRequestTopic { name = mk-kafka-string "input", partition-indexes = mk-kafka-array [0] }]
+    })) st
+  let (_, reply) = response-pair
+  topic <- first "OffsetFetch omitted topic" (kafka-array-items reply.topics)
+  first "OffsetFetch omitted partition" (kafka-array-items topic.partitions)
+
+fetch: (seq: ResultSequencing String) => I8 -> I64 -> MockClusterState -> Result String FetchResp/FetchResponsePartitionData
+fetch isolation offset st = do
+  response-pair <- rpc 1 11 (FetchResp/decode-fetch-response 11)
+    (FetchReq/encode-fetch-request 11 (FetchReq/FetchRequest {
+      cluster-id = null-kafka-string, replica-id = -1, replica-state = FetchReq/default-fetch-request-replica-state,
+      max-wait-ms = 0, min-bytes = 0, max-bytes = 100000, isolation-level = isolation, session-id = 0, session-epoch = -1,
+      topics = mk-kafka-array [FetchReq/FetchRequestFetchTopic { topic = mk-kafka-string "output", topic-id = null-uuid,
+        partitions = mk-kafka-array [FetchReq/FetchRequestFetchPartition {
+          partition = 0, current-leader-epoch = -1, fetch-offset = offset, last-fetched-epoch = -1,
+          log-start-offset = -1, partition-max-bytes = 100000, replica-directory-id = null-uuid, high-watermark = 9223372036854775807
+        }] }], forgotten-topics-data = empty-kafka-array, rack-id = mk-kafka-string ""
+    })) st
+  let (_, reply) = response-pair
+  topic <- first "Fetch omitted topic" (kafka-array-items reply.responses)
+  first "Fetch omitted partition" (kafka-array-items topic.partitions)
+
+fetched-batches: FetchResp/FetchResponsePartitionData -> Result String (List RecordBatch)
+fetched-batches response = case decode-record-batches (kafka-bytes-or (bytes-new 0) response.records) of
+  Err e -> Err (batch-error-message e)
+  Ok batches -> Ok batches
+
+latest: (seq: ResultSequencing String) => I8 -> MockClusterState -> Result String I64
+latest isolation st = do
+  response-pair <- rpc 2 5 (ListResp/decode-list-offsets-response 5)
+    (ListReq/encode-list-offsets-request 5 (ListReq/ListOffsetsRequest {
+      replica-id = -1, isolation-level = isolation, timeout-ms = 1000,
+      topics = mk-kafka-array [ListReq/ListOffsetsTopic { name = mk-kafka-string "output",
+        partitions = mk-kafka-array [ListReq/ListOffsetsPartition { partition-index = 0, current-leader-epoch = -1, timestamp = -1 }] }]
+    })) st
+  let (_, reply) = response-pair
+  topic <- first "ListOffsets omitted topic" (kafka-array-items reply.topics)
+  part <- first "ListOffsets omitted partition" (kafka-array-items topic.partitions)
+  Ok part.offset
+
+marker-is: Bool -> RecordBatch -> Bool
+marker-is commit b = if not b.attributes.is-control || not b.attributes.is-transactional then False else
+  case b.records of
+    Cons entry Nil -> case entry.key of
+      None -> False
+      Some key -> case decode-control-record-type key of
+        Ok ControlCommit -> commit
+        Ok ControlAbort -> not commit
+        _ -> False
+    _ -> False
+
+lose-end-acks: (seq: ResultSequencing String) => I32 -> String -> I64 -> I16 -> MockClusterState -> Result String MockClusterState
+lose-end-acks count tid pid epoch st = if eq-i32 count 0 then Ok st else do
+  frame <- request-frame 26 3 (finish-body tid pid epoch True)
+  let (next, reply) = mock-handle-frame st frame
+  _ <- check "successful EndTxn must lose its ACK" (case reply of Err _ -> True; Ok _ -> False)
+  lose-end-acks (wrapping-sub-i32 count 1) tid pid epoch next
+
+test-commit-and-ack-loss: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-commit-and-ack-loss _ = do
+  s1-pair <- initialize "tx" -1 -1 fresh-state
+  let (s1, identity) = s1-pair
+  _ <- check "InitProducerId success" (eq-i16 identity.error-code 0)
+  let pid = identity.producer-id
+  let epoch = identity.producer-epoch
+  s2-pair <- register "tx" pid epoch 0 s1
+  let (s2, registered) = s2-pair
+  _ <- check "registered partition succeeds" (eq-i16 registered 0)
+  frame <- request-frame 0 9 (produce-body (mk-kafka-string "tx") 0 (batch True pid epoch 0))
+  let (s3, lost) = mock-handle-frame (mock-cluster-drop-produce-acks 1 s2) frame
+  _ <- check "Produce committed before losing ACK" (case lost of Err _ -> True; Ok _ -> False)
+  s4-pair <- produce (mk-kafka-string "tx") 0 (batch True pid epoch 0) s3
+  let (s4, duplicate) = s4-pair
+  _ <- check "Produce retry deduplicates" (eq-i16 duplicate.error-code 0 && eq-i64 duplicate.base-offset 0)
+  s4a-pair <- produce null-kafka-string 0 (batch False -1 -1 -1) s4
+  let (s4a, ordinary) = s4a-pair
+  _ <- check "nontransactional Produce remains accepted" (eq-i16 ordinary.error-code 0 && eq-i64 ordinary.base-offset 1)
+  uncommitted <- fetch 0 0 s4a
+  raw <- fetched-batches uncommitted
+  _ <- check "read_uncommitted sees each staged and ordinary batch once" (eq-i64 (length64 raw) 2 && eq-i64 uncommitted.high-watermark 2)
+  committed <- fetch 1 0 s4a
+  hidden <- fetched-batches committed
+  _ <- check "open transaction holds LSO and data" (eq-i64 committed.last-stable-offset 0 && eq-i64 (length64 hidden) 0)
+  stable-end <- latest 1 s4a
+  dirty-end <- latest 0 s4a
+  _ <- check "ListOffsets respects isolation" (eq-i64 stable-end 0 && eq-i64 dirty-end 2)
+  s5-pair <- add-group "tx" pid epoch s4a
+  let (s5, added) = s5-pair
+  _ <- check "AddOffsets succeeds" (eq-i16 added 0)
+  s6-pair <- stage-offset "tx" pid epoch 5 -1 "" null-kafka-string s5
+  let (s6, staged) = s6-pair
+  _ <- check "offset staged" (eq-i16 staged 0)
+  unstable <- read-offset True s6
+  old <- read-offset False s6
+  _ <- check "uncommitted offset never published" (eq-i16 unstable.error-code 88 && eq-i64 old.committed-offset -1)
+  s7 <- lose-end-acks 6 "tx" pid epoch (mock-cluster-drop-end-txn-acks 6 s6)
+  published <- read-offset True s7
+  _ <- check "commit publishes stable group offset despite lost ACK" (eq-i16 published.error-code 0 && eq-i64 published.committed-offset 5)
+  visible <- fetch 1 0 s7
+  batches <- fetched-batches visible
+  _ <- check "commit and retries append exactly one marker" (eq-i64 visible.last-stable-offset 3 && eq-i64 (length64 batches) 3)
+  _ <- check "native commit marker" (case batches of Cons _ (Cons _ (Cons marker Nil)) -> marker-is True marker; _ -> False)
+  s8-pair <- finish "tx" pid epoch True s7
+  let (s8, acknowledged) = s8-pair
+  _ <- check "same EndTxn outcome is idempotent" (eq-i16 acknowledged 0)
+  contradictory-pair <- finish "tx" pid epoch False s8
+  let (_, contradictory) = contradictory-pair
+  check "contradictory EndTxn rejected" (eq-i16 contradictory 48)
+
+test-abort-fencing-and-new-transaction: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-abort-fencing-and-new-transaction _ = do
+  s1-pair <- initialize "abort" -1 -1 fresh-state
+  let (s1, identity) = s1-pair
+  let pid = identity.producer-id
+  let epoch = identity.producer-epoch
+  s2-pair <- register "abort" pid epoch 0 s1
+  let (s2, _) = s2-pair
+  s3-pair <- produce (mk-kafka-string "abort") 0 (batch True pid epoch 0) s2
+  let (s3, _) = s3-pair
+  s4-pair <- add-group "abort" pid epoch s3
+  let (s4, _) = s4-pair
+  s5-pair <- stage-offset "abort" pid epoch 7 -1 "" null-kafka-string s4
+  let (s5, _) = s5-pair
+  s6-pair <- finish "abort" pid epoch False s5
+  let (s6, aborted) = s6-pair
+  _ <- check "abort succeeds" (eq-i16 aborted 0)
+  offset <- read-offset True s6
+  _ <- check "abort never commits offsets" (eq-i64 offset.committed-offset -1 && eq-i16 offset.error-code 0)
+  response <- fetch 1 0 s6
+  ranges <- first "abort metadata missing" (kafka-array-items response.aborted-transactions)
+  batches <- fetched-batches response
+  _ <- check "abort range covers original PID and offset" (eq-i64 ranges.producer-id pid && eq-i64 ranges.first-offset 0)
+  _ <- check "real abort marker is present" (case batches of Cons _ (Cons marker Nil) -> marker-is False marker; _ -> False)
+  s7-pair <- register "abort" pid epoch 0 s6
+  let (s7, _) = s7-pair
+  s7a-pair <- produce (mk-kafka-string "abort") 0 (batch True pid epoch 0) s7
+  let (s7a, old-duplicate) = s7a-pair
+  _ <- check "old duplicate remains deduplicated across transaction boundary" (eq-i16 old-duplicate.error-code 0 && eq-i64 old-duplicate.base-offset 0)
+  empty-end <- latest 1 s7a
+  _ <- check "old duplicate cannot reopen aborted transaction range" (eq-i64 empty-end 2)
+  s8-pair <- produce (mk-kafka-string "abort") 0 (batch True pid epoch 1) s7a
+  let (s8, produced) = s8-pair
+  _ <- check "control marker does not reset producer sequence" (eq-i16 produced.error-code 0 && eq-i64 produced.base-offset 2)
+  s9-pair <- initialize "abort" pid epoch s8
+  let (s9, barrier) = s9-pair
+  _ <- check "epoch barrier bumps epoch and aborts open transaction" (eq-i16 barrier.error-code 0 && eq-i64 barrier.producer-id pid && ne-i16 barrier.producer-epoch epoch)
+  stale-send-pair <- produce (mk-kafka-string "abort") 0 (batch True pid epoch 1) s9
+  let (_, stale-send) = stale-send-pair
+  _ <- check "old producer fenced on Produce" (eq-i16 stale-send.error-code 47)
+  stale-end-pair <- finish "abort" pid epoch True s9
+  let (_, stale-end) = stale-end-pair
+  _ <- check "old producer fenced on EndTxn" (eq-i16 stale-end 47)
+  stale-offsets-pair <- add-group "abort" pid epoch s9
+  let (_, stale-offsets) = stale-offsets-pair
+  _ <- check "old producer fenced on AddOffsets" (eq-i16 stale-offsets 47)
+  s10-pair <- register "abort" pid barrier.producer-epoch 0 s9
+  let (s10, _) = s10-pair
+  s11-pair <- produce (mk-kafka-string "abort") 0 (batch True pid barrier.producer-epoch 0) s10
+  let (s11, fresh) = s11-pair
+  _ <- check "restart producer new epoch starts clean sequence" (eq-i16 fresh.error-code 0 && eq-i64 fresh.base-offset 4)
+  s12-pair <- finish "abort" pid barrier.producer-epoch True s11
+  let (s12, _) = s12-pair
+  response2 <- fetch 1 2 s12
+  batches2 <- fetched-batches response2
+  _ <- check "restart retains two old abort ranges and one fresh commit" (eq-i64 response2.last-stable-offset 6 && eq-i64 (length64 batches2) 4)
+  second <- first "second aborted range lost" (kafka-array-items response2.aborted-transactions)
+  check "fetch past first marker only reports live overlapping abort range" (eq-i64 second.first-offset 2)
+
+test-membership-and-group-validation: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-membership-and-group-validation _ = do
+  s1-pair <- initialize "checks" -1 -1 fresh-state
+  let (s1, identity) = s1-pair
+  let pid = identity.producer-id
+  let epoch = identity.producer-epoch
+  unregistered-pair <- produce (mk-kafka-string "checks") 0 (batch True pid epoch 0) s1
+  let (_, unregistered) = unregistered-pair
+  _ <- check "unregistered transaction partition rejected" (eq-i16 unregistered.error-code 48)
+  wrong-id-pair <- register "checks" (wrapping-add-i64 pid 1) epoch 0 s1
+  let (_, wrong-id) = wrong-id-pair
+  _ <- check "wrong producer mapping rejected" (eq-i16 wrong-id 49)
+  wrong-part-pair <- register "checks" pid epoch 99 s1
+  let (_, wrong-part) = wrong-part-pair
+  _ <- check "missing partition rejected" (eq-i16 wrong-part 3)
+  s2-pair <- register "checks" pid epoch 0 s1
+  let (s2, _) = s2-pair
+  no-group-pair <- stage-offset "checks" pid epoch 3 -1 "" null-kafka-string s2
+  let (_, no-group) = no-group-pair
+  _ <- check "TxnOffsetCommit requires AddOffsets membership" (eq-i16 no-group 48)
+  s3-pair <- join-test-group s2
+  let (s3, joined) = s3-pair
+  let joined-member = kafka-string-or "" joined.member-id
+  s4-pair <- add-group "checks" pid epoch s3
+  let (s4, _) = s4-pair
+  wrong-generation-pair <- stage-offset "checks" pid epoch 3 999 joined-member (mk-kafka-string "instance") s4
+  let (_, wrong-generation) = wrong-generation-pair
+  _ <- check "generation fenced" (eq-i16 wrong-generation 22)
+  wrong-member-pair <- stage-offset "checks" pid epoch 3 joined.generation-id "other" (mk-kafka-string "instance") s4
+  let (_, wrong-member) = wrong-member-pair
+  _ <- check "member fenced" (eq-i16 wrong-member 25)
+  wrong-instance-pair <- stage-offset "checks" pid epoch 3 joined.generation-id joined-member (mk-kafka-string "other") s4
+  let (_, wrong-instance) = wrong-instance-pair
+  _ <- check "static instance fenced" (eq-i16 wrong-instance 82)
+  s5-pair <- stage-offset "checks" pid epoch 3 joined.generation-id joined-member (mk-kafka-string "instance") s4
+  let (s5, staged) = s5-pair
+  _ <- check "valid exact group metadata accepted" (eq-i16 staged 0)
+  s6-pair <- finish "checks" pid epoch True s5
+  let (s6, _) = s6-pair
+  committed <- read-offset True s6
+  check "valid metadata publishes exact offset" (eq-i64 committed.committed-offset 3)
+
+describe-policy: (seq: ResultSequencing String) => MockClusterState -> Result String String
+describe-policy st = do
+  response-pair <- rpc 32 4 (ConfigResp/decode-describe-configs-response 4)
+    (ConfigReq/encode-describe-configs-request 4 (ConfigReq/DescribeConfigsRequest {
+      resources = mk-kafka-array [ConfigReq/DescribeConfigsResource { resource-type = 2, resource-name = mk-kafka-string "compact",
+        configuration-keys = mk-kafka-array [mk-kafka-string "cleanup.policy"] }], include-synonyms = False, include-documentation = False
+    })) st
+  let (_, response) = response-pair
+  resource <- first "DescribeConfigs resource missing" (kafka-array-items response.results)
+  _ <- check "DescribeConfigs succeeds" (eq-i16 resource.error-code 0)
+  config <- first "DescribeConfigs config missing" (kafka-array-items resource.configs)
+  Ok (kafka-string-or "" config.value)
+
+test-topic-configs: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-topic-configs _ = do
+  s1-pair <- rpc 19 7 (CreateResp/decode-create-topics-response 7)
+    (CreateReq/encode-create-topics-request 7 (CreateReq/CreateTopicsRequest {
+      topics = mk-kafka-array [CreateReq/CreatableTopic { name = mk-kafka-string "compact", num-partitions = 1, replication-factor = 1,
+        assignments = empty-kafka-array, configs = mk-kafka-array [CreateReq/CreatableTopicConfig { name = mk-kafka-string "cleanup.policy", value = mk-kafka-string "compact" }] }],
+      timeout-ms = 1000, validate-only = False
+    })) fresh-state
+  let (s1, response) = s1-pair
+  topic <- first "CreateTopics omitted topic" (kafka-array-items response.topics)
+  _ <- check "CreateTopics succeeds" (eq-i16 topic.error-code 0)
+  policy <- describe-policy s1
+  _ <- check "CreateTopics retains actual compact config" (eq-i64 (string-compare policy "compact") 0)
+  changed <- describe-policy (mock-cluster-set-topic-config "compact" "cleanup.policy" "delete" s1)
+  _ <- check "DescribeConfigs reflects deterministic override" (eq-i64 (string-compare changed "delete") 0)
+  let moved = mock-cluster-relocate-broker "broker-two" 9093 s1
+  _ <- check "relocation preserves topics and offsets" (eq-i64 (length64 moved.topics) 3 && eq-i32 moved.broker-port 9093)
+  Ok ()
+
+test-concurrent-aborts: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-concurrent-aborts _ = do
+  s1-pair <- initialize "one" -1 -1 fresh-state
+  let (s1, one) = s1-pair
+  s2-pair <- initialize "two" -1 -1 s1
+  let (s2, two) = s2-pair
+  s3-pair <- register "one" one.producer-id one.producer-epoch 0 s2
+  let (s3, _) = s3-pair
+  s4-pair <- register "two" two.producer-id two.producer-epoch 0 s3
+  let (s4, _) = s4-pair
+  s5-pair <- produce (mk-kafka-string "one") 0 (batch True one.producer-id one.producer-epoch 0) s4
+  let (s5, _) = s5-pair
+  s6-pair <- produce (mk-kafka-string "two") 0 (batch True two.producer-id two.producer-epoch 0) s5
+  let (s6, _) = s6-pair
+  s7-pair <- produce null-kafka-string 0 (batch False -1 -1 -1) s6
+  let (s7, _) = s7-pair
+  s8-pair <- finish "two" two.producer-id two.producer-epoch False s7
+  let (s8, _) = s8-pair
+  blocked <- fetch 1 0 s8
+  batches <- fetched-batches blocked
+  _ <- check "another open transaction holds every later batch below LSO" (eq-i64 blocked.last-stable-offset 0 && eq-i64 (length64 batches) 0)
+  s9-pair <- finish "one" one.producer-id one.producer-epoch False s8
+  let (s9, _) = s9-pair
+  resolved <- fetch 1 0 s9
+  records <- fetched-batches resolved
+  _ <- check "resolving both transactions releases ordinary data and markers" (eq-i64 resolved.last-stable-offset 5 && eq-i64 (length64 records) 5)
+  check "aborted ranges sorted by first offset, not completion order"
+    (case kafka-array-items resolved.aborted-transactions of
+      Cons first-range (Cons second-range Nil) -> eq-i64 first-range.first-offset 0 && eq-i64 second-range.first-offset 1
+      _ -> False)
+
+join-test-group-as: (seq: ResultSequencing String) => String -> MockClusterState -> Result String (MockClusterState, JoinResp/JoinGroupResponse)
+join-test-group-as requested-member st = rpc 11 6 (JoinResp/decode-join-group-response 6)
+  (JoinReq/encode-join-group-request 6 (JoinReq/JoinGroupRequest {
+    group-id = mk-kafka-string "group", session-timeout-ms = 1000, rebalance-timeout-ms = 1000,
+    member-id = mk-kafka-string requested-member, group-instance-id = mk-kafka-string "instance",
+    protocol-type = mk-kafka-string "consumer", protocols = empty-kafka-array, reason = null-kafka-string
+  })) st
+
+join-test-group: (seq: ResultSequencing String) => MockClusterState -> Result String (MockClusterState, JoinResp/JoinGroupResponse)
+join-test-group st = join-test-group-as "" st
+
+leave-body: I16 -> String -> KafkaString -> Result WireError Bytes
+leave-body version member instance-id = LeaveReq/encode-leave-group-request version (LeaveReq/LeaveGroupRequest {
+  group-id = mk-kafka-string "group", member-id = mk-kafka-string member,
+  members = mk-kafka-array [LeaveReq/MemberIdentity {
+    member-id = mk-kafka-string member, group-instance-id = instance-id, reason = null-kafka-string
+  }]
+})
+
+leave-test-group: (seq: ResultSequencing String) => I16 -> String -> KafkaString -> MockClusterState -> Result String (MockClusterState, I16)
+leave-test-group version member instance-id st = do
+  response-pair <- rpc 13 version (LeaveResp/decode-leave-group-response version) (leave-body version member instance-id) st
+  let (next, response) = response-pair
+  if le-i16 version 2 || ne-i16 response.error-code 0 then Ok (next, response.error-code) else
+    case kafka-array-items response.members of
+      Nil -> Err "LeaveGroup omitted requested member"
+      Cons result Nil -> Ok (next, result.error-code)
+      _ -> Err "LeaveGroup returned extra members"
+
+
+commit-offset: (seq: ResultSequencing String) => I32 -> String -> KafkaString -> I64 -> MockClusterState -> Result String (MockClusterState, I16)
+commit-offset generation member instance-id offset st = do
+  response-pair <- rpc 8 8 (CommitResp/decode-offset-commit-response 8)
+    (CommitReq/encode-offset-commit-request 8 (CommitReq/OffsetCommitRequest {
+      group-id = mk-kafka-string "group", generation-id-or-member-epoch = generation,
+      member-id = mk-kafka-string member, group-instance-id = instance-id, retention-time-ms = -1,
+      topics = mk-kafka-array [CommitReq/OffsetCommitRequestTopic { name = mk-kafka-string "input",
+        partitions = mk-kafka-array [CommitReq/OffsetCommitRequestPartition {
+          partition-index = 0, committed-offset = offset, committed-leader-epoch = -1, committed-metadata = null-kafka-string
+        }] }]
+    })) st
+  let (next, response) = response-pair
+  topic <- first "OffsetCommit omitted topic" (kafka-array-items response.topics)
+  partition <- first "OffsetCommit omitted partition" (kafka-array-items topic.partitions)
+  _ <- check "OffsetCommit exact partition" (eq-i32 partition.partition-index 0)
+  Ok (next, partition.error-code)
+
+test-managed-offset-commit: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-managed-offset-commit _ = do
+  manual-pair <- commit-offset -1 "" null-kafka-string 2 fresh-state
+  let (manual, manual-code) = manual-pair
+  _ <- check "manual OffsetCommit works without group membership" (eq-i16 manual-code 0)
+  absent-pair <- commit-offset 1 "member" (mk-kafka-string "instance") 99 manual
+  let (absent, absent-code) = absent-pair
+  _ <- check "managed OffsetCommit requires joined membership" (eq-i16 absent-code 25)
+  absent-offset <- read-offset True absent
+  _ <- check "missing membership leaves committed offset unchanged" (eq-i64 absent-offset.committed-offset 2)
+  joined-pair <- join-test-group absent
+  let (joined-state, joined) = joined-pair
+  let joined-member = kafka-string-or "" joined.member-id
+  generation-pair <- commit-offset 999 joined-member (mk-kafka-string "instance") 99 joined-state
+  let (generation-state, generation-code) = generation-pair
+  _ <- check "managed OffsetCommit fences stale generation" (eq-i16 generation-code 22)
+  member-pair <- commit-offset joined.generation-id "other" (mk-kafka-string "instance") 99 generation-state
+  let (member-state, member-code) = member-pair
+  _ <- check "managed OffsetCommit fences unknown member" (eq-i16 member-code 25)
+  instance-pair <- commit-offset joined.generation-id joined-member (mk-kafka-string "other") 99 member-state
+  let (instance-state, instance-code) = instance-pair
+  _ <- check "managed OffsetCommit fences mismatched static instance" (eq-i16 instance-code 82)
+  rejected-offset <- read-offset True instance-state
+  _ <- check "all rejected managed commits preserve the prior offset" (eq-i64 rejected-offset.committed-offset 2)
+  valid-pair <- commit-offset joined.generation-id joined-member (mk-kafka-string "instance") 5 instance-state
+  let (valid, valid-code) = valid-pair
+  _ <- check "managed OffsetCommit accepts exact joined metadata" (eq-i16 valid-code 0)
+  valid-offset <- read-offset True valid
+  _ <- check "managed OffsetCommit publishes the requested offset" (eq-i64 valid-offset.committed-offset 5)
+  rejoined-pair <- join-test-group-as joined-member valid
+  let (rejoined, rejoined-identity) = rejoined-pair
+  stale-pair <- commit-offset joined.generation-id joined-member (mk-kafka-string "instance") 99 rejoined
+  let (stale, stale-code) = stale-pair
+  _ <- check "rejoin fences previous managed generation" (eq-i16 stale-code 22)
+  stale-offset <- read-offset True stale
+  _ <- check "rebalance rejection cannot advance offsets" (eq-i64 stale-offset.committed-offset 5)
+  manual-again-pair <- commit-offset -1 "" null-kafka-string 6 stale
+  let (manual-again, manual-again-code) = manual-again-pair
+  _ <- check "explicit manual commit keeps legacy semantics" (eq-i16 manual-again-code 0)
+  manual-offset <- read-offset True manual-again
+  _ <- check "manual commit after managed use publishes exact offset" (eq-i64 manual-offset.committed-offset 6)
+  leave-frame <- request-frame 13 3 (leave-body 3 joined-member (mk-kafka-string "instance"))
+  let (failed-leave, failure) = mock-handle-frame (mock-cluster-inject-fault 13 27 1 manual-again) leave-frame
+  _ <- check "LeaveGroup fault is deterministic" (case failure of Err error -> eq-i16 error.error-code 27; Ok _ -> False)
+  still-member-pair <- commit-offset rejoined-identity.generation-id joined-member (mk-kafka-string "instance") 6 failed-leave
+  let (still-member, still-member-code) = still-member-pair
+  _ <- check "failed LeaveGroup preserves actual membership" (eq-i16 still-member-code 0)
+  fenced-leave-pair <- leave-test-group 3 joined-member (mk-kafka-string "other") still-member
+  let (fenced-leave, fenced-leave-code) = fenced-leave-pair
+  _ <- check "LeaveGroup fences mismatched static instance" (eq-i16 fenced-leave-code 82)
+  left-pair <- leave-test-group 3 joined-member (mk-kafka-string "instance") fenced-leave
+  let (left, left-code) = left-pair
+  _ <- check "LeaveGroup removes actual joined membership" (eq-i16 left-code 0)
+  departed-pair <- commit-offset rejoined-identity.generation-id joined-member (mk-kafka-string "instance") 99 left
+  let (departed, departed-code) = departed-pair
+  _ <- check "departed managed member cannot commit" (eq-i16 departed-code 25)
+  departed-offset <- read-offset True departed
+  _ <- check "departed member cannot advance offset" (eq-i64 departed-offset.committed-offset 6)
+  twice-pair <- leave-test-group 3 joined-member (mk-kafka-string "instance") departed
+  let (twice, twice-code) = twice-pair
+  _ <- check "LeaveGroup rejects missing member" (eq-i16 twice-code 25)
+  legacy-join-pair <- join-test-group twice
+  let (legacy-join, legacy-identity) = legacy-join-pair
+  let legacy-member = kafka-string-or "" legacy-identity.member-id
+  legacy-leave-pair <- leave-test-group 2 legacy-member null-kafka-string legacy-join
+  let (legacy-left, legacy-code) = legacy-leave-pair
+  _ <- check "legacy LeaveGroup also removes actual member" (eq-i16 legacy-code 0)
+  legacy-departed-pair <- commit-offset legacy-identity.generation-id legacy-member (mk-kafka-string "instance") 99 legacy-left
+  let (_, legacy-departed-code) = legacy-departed-pair
+  check "legacy departed managed member cannot commit" (eq-i16 legacy-departed-code 25)
+
+heartbeat-body: I32 -> String -> KafkaString -> Result WireError Bytes
+heartbeat-body generation member instance-id = HeartReq/encode-heartbeat-request 4 (HeartReq/HeartbeatRequest {
+  group-id = mk-kafka-string "group", generation-id = generation,
+  member-id = mk-kafka-string member, group-instance-id = instance-id
+})
+
+heartbeat-test-group: (seq: ResultSequencing String) => I32 -> String -> KafkaString -> MockClusterState -> Result String I16
+heartbeat-test-group generation member instance-id st = do
+  response-pair <- rpc 12 4 (HeartResp/decode-heartbeat-response 4) (heartbeat-body generation member instance-id) st
+  let (_, response) = response-pair
+  Ok response.error-code
+
+test-heartbeat-membership: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-heartbeat-membership _ = do
+  absent <- heartbeat-test-group 1 "member" (mk-kafka-string "instance") fresh-state
+  _ <- check "Heartbeat requires actual joined membership" (eq-i16 absent 25)
+  joined-pair <- join-test-group fresh-state
+  let (joined-state, joined) = joined-pair
+  let joined-member = kafka-string-or "" joined.member-id
+  valid <- heartbeat-test-group joined.generation-id joined-member (mk-kafka-string "instance") joined-state
+  _ <- check "Heartbeat accepts actual joined metadata" (eq-i16 valid 0)
+  generation <- heartbeat-test-group 999 joined-member (mk-kafka-string "instance") joined-state
+  _ <- check "Heartbeat fences stale generation" (eq-i16 generation 22)
+  member <- heartbeat-test-group joined.generation-id "other" (mk-kafka-string "instance") joined-state
+  _ <- check "Heartbeat fences unknown member" (eq-i16 member 25)
+  static-instance-code <- heartbeat-test-group joined.generation-id joined-member (mk-kafka-string "other") joined-state
+  _ <- check "Heartbeat fences mismatched static instance" (eq-i16 static-instance-code 82)
+  frame <- request-frame 12 4 (heartbeat-body joined.generation-id joined-member (mk-kafka-string "instance"))
+  let (failed, failure) = mock-handle-frame (mock-cluster-inject-fault 12 27 1 joined-state) frame
+  _ <- check "Heartbeat rebalance fault is deterministic" (case failure of Err error -> eq-i16 error.error-code 27; Ok _ -> False)
+  retry <- heartbeat-test-group joined.generation-id joined-member (mk-kafka-string "instance") failed
+  _ <- check "Heartbeat fault preserves actual membership" (eq-i16 retry 0)
+  rejoined-pair <- join-test-group-as joined-member failed
+  let (rejoined-state, rejoined) = rejoined-pair
+  stale <- heartbeat-test-group joined.generation-id joined-member (mk-kafka-string "instance") rejoined-state
+  _ <- check "actual rejoin fences old heartbeat generation" (eq-i16 stale 22)
+  current <- heartbeat-test-group rejoined.generation-id joined-member (mk-kafka-string "instance") rejoined-state
+  _ <- check "new heartbeat generation succeeds" (eq-i16 current 0)
+  left-pair <- leave-test-group 3 joined-member (mk-kafka-string "instance") rejoined-state
+  let (left, left-code) = left-pair
+  _ <- check "heartbeat fixture leaves actual group" (eq-i16 left-code 0)
+  departed <- heartbeat-test-group rejoined.generation-id joined-member (mk-kafka-string "instance") left
+  check "departed membership cannot heartbeat" (eq-i16 departed 25)
+
+txn-offset-part: I32 -> I64 -> TxReq/TxnOffsetCommitRequestPartition
+txn-offset-part partition offset = TxReq/TxnOffsetCommitRequestPartition {
+  partition-index = partition, committed-offset = offset, committed-leader-epoch = -1, committed-metadata = null-kafka-string
+}
+
+txn-offset-topic: String -> List TxReq/TxnOffsetCommitRequestPartition -> TxReq/TxnOffsetCommitRequestTopic
+txn-offset-topic name partitions = TxReq/TxnOffsetCommitRequestTopic {
+  name = mk-kafka-string name, partitions = mk-kafka-array partitions
+}
+
+stage-offset-topics: (seq: ResultSequencing String) => String -> I64 -> I16 -> List TxReq/TxnOffsetCommitRequestTopic -> MockClusterState
+  -> Result String (MockClusterState, TxResp/TxnOffsetCommitResponse)
+stage-offset-topics tid pid epoch topics st = rpc 28 3 (TxResp/decode-txn-offset-commit-response 3)
+  (TxReq/encode-txn-offset-commit-request 3 (TxReq/TxnOffsetCommitRequest {
+    transactional-id = mk-kafka-string tid, group-id = mk-kafka-string "group", producer-id = pid, producer-epoch = epoch,
+    generation-id = -1, member-id = mk-kafka-string "", group-instance-id = null-kafka-string, topics = mk-kafka-array topics
+  })) st
+
+txn-parts-match: List I32 -> List TxResp/TxnOffsetCommitResponsePartition -> Bool
+txn-parts-match expected actual = case (expected, actual) of
+  (Nil, Nil) -> True
+  (Cons partition rest, Cons result more) ->
+    eq-i32 partition result.partition-index && eq-i16 result.error-code 0 && txn-parts-match rest more
+  _ -> False
+
+txn-topics-match: List (String, List I32) -> List TxResp/TxnOffsetCommitResponseTopic -> Bool
+txn-topics-match expected actual = case (expected, actual) of
+  (Nil, Nil) -> True
+  (Cons (name, partitions) rest, Cons result more) ->
+    eq-i64 (string-compare name (kafka-string-or "" result.name)) 0 &&
+    txn-parts-match partitions (kafka-array-items result.partitions) && txn-topics-match rest more
+  _ -> False
+
+offset-parts-match: List (I32, I64, I16) -> List ReadResp/OffsetFetchResponsePartition -> Bool
+offset-parts-match expected actual = case (expected, actual) of
+  (Nil, Nil) -> True
+  (Cons (partition, offset, code) rest, Cons result more) ->
+    eq-i32 partition result.partition-index && eq-i64 offset result.committed-offset &&
+    eq-i16 code result.error-code && offset-parts-match rest more
+  _ -> False
+
+offset-topics-match: List (String, List (I32, I64, I16)) -> List ReadResp/OffsetFetchResponseTopic -> Bool
+offset-topics-match expected actual = case (expected, actual) of
+  (Nil, Nil) -> True
+  (Cons (name, partitions) rest, Cons result more) ->
+    eq-i64 (string-compare name (kafka-string-or "" result.name)) 0 &&
+    offset-parts-match partitions (kafka-array-items result.partitions) && offset-topics-match rest more
+  _ -> False
+
+read-two-topic-offsets: (seq: ResultSequencing String) => MockClusterState -> Result String ReadResp/OffsetFetchResponse
+read-two-topic-offsets st = do
+  response-pair <- rpc 9 7 (ReadResp/decode-offset-fetch-response 7)
+    (ReadReq/encode-offset-fetch-request 7 (ReadReq/OffsetFetchRequest {
+      group-id = mk-kafka-string "group", groups = empty-kafka-array, require-stable = True,
+      topics = mk-kafka-array [
+        ReadReq/OffsetFetchRequestTopic { name = mk-kafka-string "input", partition-indexes = mk-kafka-array [0, 1] },
+        ReadReq/OffsetFetchRequestTopic { name = mk-kafka-string "other", partition-indexes = mk-kafka-array [0, 1] }
+      ]
+    })) st
+  let (_, response) = response-pair
+  Ok response
+
+test-multiple-topic-offset-codecs: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-multiple-topic-offset-codecs _ = do
+  let initial = mock-cluster-add-topic "other" 2 (mock-cluster-add-topic "input" 2 (mock-cluster-state-new "multi-topic-wire"))
+  identity-pair <- initialize "multi" -1 -1 initial
+  let (identified, identity) = identity-pair
+  group-pair <- add-group "multi" identity.producer-id identity.producer-epoch identified
+  let (registered, group-code) = group-pair
+  _ <- check "multi-topic group registration succeeds" (eq-i16 group-code 0)
+  staged-pair <- stage-offset-topics "multi" identity.producer-id identity.producer-epoch [
+    txn-offset-topic "input" [txn-offset-part 1 11, txn-offset-part 0 10],
+    txn-offset-topic "other" [txn-offset-part 0 20, txn-offset-part 1 21]
+  ] registered
+  let (staged, response) = staged-pair
+  _ <- check "grouped TxnOffsetCommit returns every topic and partition in request order"
+    (txn-topics-match [("input", [1, 0]), ("other", [0, 1])] (kafka-array-items response.topics))
+  pending <- read-two-topic-offsets staged
+  _ <- check "all four pending offsets remain unpublished and unstable"
+    (offset-topics-match [("input", [(0, -1, 88), (1, -1, 88)]), ("other", [(0, -1, 88), (1, -1, 88)])] (kafka-array-items pending.topics))
+  committed-pair <- finish "multi" identity.producer-id identity.producer-epoch True staged
+  let (committed, commit-code) = committed-pair
+  _ <- check "multi-topic EndTxn succeeds" (eq-i16 commit-code 0)
+  published <- read-two-topic-offsets committed
+  _ <- check "multi-topic commit publishes each exact partition offset"
+    (offset-topics-match [("input", [(0, 10, 0), (1, 11, 0)]), ("other", [(0, 20, 0), (1, 21, 0)])] (kafka-array-items published.topics))
+  duplicate-identity-pair <- initialize "duplicates" -1 -1 committed
+  let (duplicate-identified, duplicate-identity) = duplicate-identity-pair
+  duplicate-group-pair <- add-group "duplicates" duplicate-identity.producer-id duplicate-identity.producer-epoch duplicate-identified
+  let (duplicate-registered, duplicate-group-code) = duplicate-group-pair
+  _ <- check "duplicate-topic fixture registers a real transaction" (eq-i16 duplicate-group-code 0)
+  duplicate-pair <- stage-offset-topics "duplicates" duplicate-identity.producer-id duplicate-identity.producer-epoch [
+    txn-offset-topic "input" [txn-offset-part 0 30],
+    txn-offset-topic "other" [txn-offset-part 1 41],
+    txn-offset-topic "input" [txn-offset-part 1 31]
+  ] duplicate-registered
+  let (duplicate-staged, duplicate-response) = duplicate-pair
+  _ <- check "Mock preserves all decoded duplicate-topic entries rather than omitting later partitions"
+    (txn-topics-match [("input", [0]), ("other", [1]), ("input", [1])] (kafka-array-items duplicate-response.topics))
+  aborted-pair <- finish "duplicates" duplicate-identity.producer-id duplicate-identity.producer-epoch False duplicate-staged
+  let (aborted, abort-code) = aborted-pair
+  _ <- check "multi-topic offset abort succeeds" (eq-i16 abort-code 0)
+  retained <- read-two-topic-offsets aborted
+  check "multi-topic abort preserves all previously committed offsets"
+    (offset-topics-match [("input", [(0, 10, 0), (1, 11, 0)]), ("other", [(0, 20, 0), (1, 21, 0)])] (kafka-array-items retained.topics))
+
+test-join-member-authority: (seq: ResultSequencing String) => Unit -> Result String Unit
+test-join-member-authority _ = do
+  manual-pair <- commit-offset -1 "" null-kafka-string 42 fresh-state
+  let (initial, manual-code) = manual-pair
+  _ <- check "join authority fixture commits actual offset" (eq-i16 manual-code 0)
+  unknown-pair <- join-test-group-as "unissued" initial
+  let (unknown-state, unknown) = unknown-pair
+  _ <- check "unknown nonempty JoinGroup member gets real UNKNOWN_MEMBER_ID" (eq-i16 unknown.error-code 25)
+  _ <- check "unknown initial JoinGroup does not allocate membership or identities"
+    (eq-i64 (length64 unknown-state.groups) 0 && eq-i32 unknown-state.next-member-seq initial.next-member-seq &&
+     eq-i64 unknown-state.next-producer-id initial.next-producer-id)
+  untouched <- read-offset True unknown-state
+  _ <- check "unknown initial JoinGroup preserves committed offsets" (eq-i64 untouched.committed-offset 42)
+  joined-pair <- join-test-group unknown-state
+  let (joined-state, joined) = joined-pair
+  let issued-member = kafka-string-or "" joined.member-id
+  _ <- check "empty JoinGroup allocates a real member identity"
+    (eq-i16 joined.error-code 0 && gt-i64 (string-byte-length-i64 issued-member) 0 && eq-i32 joined.generation-id 1)
+  rejected-pair <- join-test-group-as "unissued" joined-state
+  let (rejected-state, rejected) = rejected-pair
+  _ <- check "unknown live-group JoinGroup does not advance member sequence"
+    (eq-i16 rejected.error-code 25 && eq-i32 rejected-state.next-member-seq joined-state.next-member-seq)
+  retained-group <- first "unknown JoinGroup erased live group" rejected-state.groups
+  _ <- check "unknown live-group JoinGroup preserves generation" (eq-i32 retained-group.generation-id joined.generation-id)
+  retained-heartbeat <- heartbeat-test-group joined.generation-id issued-member (mk-kafka-string "instance") rejected-state
+  _ <- check "unknown JoinGroup preserves actual live membership" (eq-i16 retained-heartbeat 0)
+  rejoined-pair <- join-test-group-as issued-member rejected-state
+  let (rejoined-state, rejoined) = rejoined-pair
+  _ <- check "known member may rejoin without changing identity"
+    (eq-i16 rejoined.error-code 0 && eq-i64 (string-compare issued-member (kafka-string-or "" rejoined.member-id)) 0 &&
+     eq-i32 rejoined.generation-id (wrapping-add-i32 joined.generation-id 1))
+  left-pair <- leave-test-group 3 issued-member (mk-kafka-string "instance") rejoined-state
+  let (left-state, left-code) = left-pair
+  _ <- check "join authority fixture performs real LeaveGroup" (eq-i16 left-code 0)
+  lost-pair <- join-test-group-as issued-member left-state
+  let (lost-state, lost) = lost-pair
+  _ <- check "departed member cannot resurrect its old identity"
+    (eq-i16 lost.error-code 25 && eq-i32 lost-state.next-member-seq left-state.next-member-seq)
+  empty-group <- first "lost JoinGroup erased group generation" lost-state.groups
+  _ <- check "rejected departed JoinGroup preserves previous generation" (eq-i32 empty-group.generation-id rejoined.generation-id)
+  fresh-pair <- join-test-group lost-state
+  let (fresh-state2, fresh) = fresh-pair
+  let fresh-member = kafka-string-or "" fresh.member-id
+  _ <- check "empty retry after membership loss obtains a fresh real identity"
+    (eq-i16 fresh.error-code 0 && ne-i64 (string-compare issued-member fresh-member) 0 &&
+     eq-i32 fresh.generation-id (wrapping-add-i32 rejoined.generation-id 1))
+  fresh-heartbeat <- heartbeat-test-group fresh.generation-id fresh-member (mk-kafka-string "instance") fresh-state2
+  _ <- check "fresh replacement identity is actually registered" (eq-i16 fresh-heartbeat 0)
+  final-offset <- read-offset True fresh-state2
+  check "join rejection and recovery never mutate committed offsets" (eq-i64 final-offset.committed-offset 42)
+
+run-all: (seq: ResultSequencing String) => Unit -> Result String Unit
+run-all _ = do
+  _ <- test-commit-and-ack-loss ()
+  _ <- test-abort-fencing-and-new-transaction ()
+  _ <- test-concurrent-aborts ()
+  _ <- test-membership-and-group-validation ()
+  _ <- test-managed-offset-commit ()
+  _ <- test-heartbeat-membership ()
+  _ <- test-multiple-topic-offset-codecs ()
+  _ <- test-join-member-authority ()
+  test-topic-configs ()
+
+main: forall (r: Region). [IO r] Int
+main _ = with (io = newIO ()) in
+  case run-all () of
+    Ok _ -> 0
+    Err message -> let _ = ioWrite (string-to-bytes (string-concat message "\n")) in 1

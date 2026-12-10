@@ -1,0 +1,51 @@
+-- Core value types for `cinch/webgl`.
+
+export GlColor4, GlViewport, GlVec2, GlVec3, GlVec4
+export gl-rgba, gl-viewport-rect, gl-vec2, gl-vec3, gl-vec4
+
+data GlColor4 = {
+  cr: F32,
+  cg: F32,
+  cb: F32,
+  ca: F32,
+
+}
+data GlViewport = {
+  vx: I32,
+  vy: I32,
+  vw: I32,
+  vh: I32,
+
+}
+data GlVec2 = {
+  x: F32,
+  y: F32,
+
+}
+data GlVec3 = {
+  x: F32,
+  y: F32,
+  z: F32,
+
+}
+data GlVec4 = {
+  x: F32,
+  y: F32,
+  z: F32,
+  w: F32,
+
+}
+gl-rgba: F32 -> F32 -> F32 -> F32 -> GlColor4
+gl-rgba r g b a = GlColor4 { cr = r, cg = g, cb = b, ca = a }
+
+gl-viewport-rect: I32 -> I32 -> I32 -> I32 -> GlViewport
+gl-viewport-rect x y w h = GlViewport { vx = x, vy = y, vw = w, vh = h }
+
+gl-vec2: F32 -> F32 -> GlVec2
+gl-vec2 a b = GlVec2 { x = a, y = b }
+
+gl-vec3: F32 -> F32 -> F32 -> GlVec3
+gl-vec3 a b c = GlVec3 { x = a, y = b, z = c }
+
+gl-vec4: F32 -> F32 -> F32 -> F32 -> GlVec4
+gl-vec4 a b c d = GlVec4 { x = a, y = b, z = c, w = d }

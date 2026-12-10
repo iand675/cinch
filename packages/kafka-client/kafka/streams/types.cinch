@@ -1,0 +1,140 @@
+-- | Core types for Kafka Streams: records, windows, emit policies, and configs.
+
+import data/bool
+import data/bytes
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/string
+import relation/eq
+import kafka/protocol/record-batch
+
+export StreamRecord, RawStreamRecord, KeyValue
+export Window, Windowed, window-eq, window-contains, windows-for-timestamp
+export WindowSpec, TumblingWindow, HoppingWindow, SlidingWindow, SessionWindow
+export EmitPolicy, EmitOnUpdate, EmitOnWindowClose
+export JoinType, InnerJoin, LeftJoin, OuterJoin
+export StreamsConfig, default-streams-config
+export ProcessingGuarantee, AtLeastOnce, ExactlyOnceV2, eos-streams-config
+
+data StreamRecord k v = {
+  key: Option k,
+  val: v,
+  timestamp: I64,
+  headers: List RecordHeader,
+
+}
+data RawStreamRecord = {
+  topic: String,
+  partition: I32,
+  offset: I64,
+  timestamp: I64,
+  key: Option Bytes,
+  val: Option Bytes,
+  headers: List RecordHeader,
+
+}
+data KeyValue k v = {
+  key: k,
+  val: v,
+
+}
+data Window = {
+  start-ms: I64,
+  end-ms: I64,
+
+}
+window-eq: Window -> Window -> Bool
+window-eq a b = eq-i64 a.start-ms b.start-ms && eq-i64 a.end-ms b.end-ms
+
+instance Eq_Window: Eq Window
+  (==) a b = window-eq a b
+  (/=) a b = not (window-eq a b)
+
+window-contains: Window -> I64 -> Bool
+window-contains w ts = ge-i64 ts w.start-ms && lt-i64 ts w.end-ms
+
+data Windowed k = {
+  key: k,
+  window: Window,
+
+}
+data WindowSpec
+  | TumblingWindow: I64 -> WindowSpec
+  | HoppingWindow: I64 -> I64 -> WindowSpec
+  | SlidingWindow: I64 -> WindowSpec
+  | SessionWindow: I64 -> WindowSpec
+
+data EmitPolicy
+  | EmitOnUpdate: EmitPolicy
+  | EmitOnWindowClose: EmitPolicy
+
+data JoinType
+  | InnerJoin: JoinType
+  | LeftJoin: JoinType
+  | OuterJoin: JoinType
+
+data ProcessingGuarantee
+  | AtLeastOnce: ProcessingGuarantee
+  | ExactlyOnceV2: ProcessingGuarantee
+
+data StreamsConfig = {
+  application-id: String,
+  commit-interval-ms: I64,
+  grace-period-ms: I64,
+  processing-guarantee: ProcessingGuarantee,
+  close-timeout-ms: I32,
+
+}
+default-streams-config: String -> StreamsConfig
+default-streams-config app-id = StreamsConfig {
+  application-id = app-id,
+  commit-interval-ms = 1000,
+  grace-period-ms = 0,
+  processing-guarantee = AtLeastOnce, close-timeout-ms = 30000
+}
+
+eos-streams-config: String -> StreamsConfig
+eos-streams-config app-id = StreamsConfig {
+  application-id = app-id, commit-interval-ms = 100,
+  grace-period-ms = 0, processing-guarantee = ExactlyOnceV2, close-timeout-ms = 30000
+}
+
+-- | Compute the non-negative floor division of `ts` by positive `step`.
+floor-align: I64 -> I64 -> I64
+floor-align ts step =
+  if le-i64 step 0 then ts
+  else
+    let q = case checked-div-i64 ts step of Some v -> v; None -> 0 in
+    let aligned = wrapping-mul-i64 q step in
+    if lt-i64 ts aligned then wrapping-sub-i64 aligned step else aligned
+
+hopping-loop: I64 -> I64 -> I64 -> I64 -> List Window
+hopping-loop ts size-ms advance-ms start =
+  let w-end = wrapping-add-i64 start size-ms in
+  if gt-i64 start ts then Nil
+  else if gt-i64 w-end ts then
+    Cons (Window { start-ms = start, end-ms = w-end })
+      (hopping-loop ts size-ms advance-ms (wrapping-add-i64 start advance-ms))
+  else
+    hopping-loop ts size-ms advance-ms (wrapping-add-i64 start advance-ms)
+
+-- | Compute all windows containing `ts` for a `WindowSpec`.
+windows-for-timestamp: WindowSpec -> I64 -> List Window
+windows-for-timestamp wspec ts = case wspec of
+  TumblingWindow size-ms ->
+    if le-i64 size-ms 0 then Nil
+    else
+      let s = floor-align ts size-ms in
+      [Window { start-ms = s, end-ms = wrapping-add-i64 s size-ms }]
+  HoppingWindow size-ms advance-ms ->
+    if le-i64 size-ms 0 || le-i64 advance-ms 0 then Nil
+    else
+      let earliest = floor-align (wrapping-sub-i64 (wrapping-add-i64 ts 1) size-ms) advance-ms in
+      hopping-loop ts size-ms advance-ms earliest
+  SlidingWindow diff-ms ->
+    let s = wrapping-sub-i64 ts diff-ms in
+    [Window { start-ms = s, end-ms = wrapping-add-i64 ts 1 }]
+  SessionWindow gap-ms ->
+    [Window { start-ms = ts, end-ms = wrapping-add-i64 ts gap-ms }]

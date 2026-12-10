@@ -1,0 +1,102 @@
+-- | Auto-generated Kafka wire protocol module: DescribeAclsRequest.
+-- API key: 29 | Valid versions: 1-3 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export DescribeAclsRequest, default-describe-acls-request, put-describe-acls-request, get-describe-acls-request, encode-describe-acls-request, decode-describe-acls-request
+export describe-acls-request-meta, describe-acls-request-min-version, describe-acls-request-max-version
+
+data DescribeAclsRequest = {
+  resource-type-filter: I8,
+  resource-name-filter: KafkaString,
+  pattern-type-filter: I8,
+  principal-filter: KafkaString,
+  host-filter: KafkaString,
+  operation: I8,
+  permission-type: I8,
+
+}
+default-describe-acls-request: DescribeAclsRequest
+default-describe-acls-request = DescribeAclsRequest { resource-type-filter = 0, resource-name-filter = null-kafka-string, pattern-type-filter = 3, principal-filter = null-kafka-string, host-filter = null-kafka-string, operation = 0, permission-type = 0 }
+
+put-describe-acls-request: I16 -> BytesBuilder %1 -> DescribeAclsRequest -> BytesBuilder
+put-describe-acls-request ver bb0 msg =
+  let bb1 = put-i8 bb0 msg.resource-type-filter in
+  let bb2 = (put-versioned-string ver 2) bb1 msg.resource-name-filter in
+  let bb3 = if ge-i16 ver 1 then put-i8 bb2 msg.pattern-type-filter else bb2 in
+  let bb4 = (put-versioned-string ver 2) bb3 msg.principal-filter in
+  let bb5 = (put-versioned-string ver 2) bb4 msg.host-filter in
+  let bb6 = put-i8 bb5 msg.operation in
+  let bb7 = put-i8 bb6 msg.permission-type in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb7 else bb7
+
+get-describe-acls-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeAclsRequest, I64)
+get-describe-acls-request ver buf p0 end =
+  case get-i8 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 2 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-i8 buf p2 end else Ok (3, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 2 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-string ver 2 buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-i8 buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case get-i8 buf p6 end of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case (if ge-i16 ver 2 then skip-tagged-fields buf p7 end else Ok p7) of
+                                Err e -> Err e
+                                Ok p-tags ->
+                                  Ok (DescribeAclsRequest { resource-type-filter = v0, resource-name-filter = v1, pattern-type-filter = v2, principal-filter = v3, host-filter = v4, operation = v5, permission-type = v6 }, p-tags)
+
+describe-acls-request-min-version: I16
+describe-acls-request-min-version = 1
+
+describe-acls-request-max-version: I16
+describe-acls-request-max-version = 3
+
+describe-acls-request-meta: MessageMeta
+describe-acls-request-meta = MessageMeta { api-key = 29, min-version = 1, max-version = 3, flexible-version = Some 2 }
+
+encode-describe-acls-request: I16 -> DescribeAclsRequest -> Result WireError Bytes
+encode-describe-acls-request ver msg =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    Ok (run-wire-put-with (put-describe-acls-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeAclsRequest" ver)
+
+decode-describe-acls-request: I16 -> Bytes -> Result WireError DescribeAclsRequest
+decode-describe-acls-request ver buf =
+  if ge-i16 ver 1 && le-i16 ver 3 then
+    run-wire-get (get-describe-acls-request ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeAclsRequest" ver)
+
+instance KafkaMessage_DescribeAclsRequest: KafkaMessage DescribeAclsRequest
+  message-meta _ = describe-acls-request-meta
+
+instance WireCodec_DescribeAclsRequest: WireCodec DescribeAclsRequest
+  wire-encode ver msg = encode-describe-acls-request ver msg
+  wire-decode ver buf = decode-describe-acls-request ver buf

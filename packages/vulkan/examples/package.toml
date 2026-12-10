@@ -3,7 +3,7 @@ name = "cinch/vulkan-examples"
 version = "0.1.0"
 
 modules = [
-  { name = "Main", path = "LavapipeProbe.cinch" },
+  { name = "main", path = "lavapipe-probe.cinch" },
 ]
 
 [[dependencies]]

@@ -1,0 +1,74 @@
+-- | Auto-generated Kafka wire protocol module: SaslHandshakeResponse.
+-- API key: 17 | Valid versions: 0-1 | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export SaslHandshakeResponse, default-sasl-handshake-response, put-sasl-handshake-response, get-sasl-handshake-response, encode-sasl-handshake-response, decode-sasl-handshake-response
+export sasl-handshake-response-meta, sasl-handshake-response-min-version, sasl-handshake-response-max-version
+
+data SaslHandshakeResponse = {
+  error-code: I16,
+  mechanisms: KafkaArray KafkaString,
+
+}
+default-sasl-handshake-response: SaslHandshakeResponse
+default-sasl-handshake-response = SaslHandshakeResponse { error-code = 0, mechanisms = empty-kafka-array }
+
+put-sasl-handshake-response: I16 -> BytesBuilder %1 -> SaslHandshakeResponse -> BytesBuilder
+put-sasl-handshake-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-kafka-array put-kafka-string) bb1 msg.mechanisms in
+  bb2
+
+get-sasl-handshake-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (SaslHandshakeResponse, I64)
+get-sasl-handshake-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-kafka-array get-kafka-string buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          Ok (SaslHandshakeResponse { error-code = v0, mechanisms = v1 }, p2)
+
+sasl-handshake-response-min-version: I16
+sasl-handshake-response-min-version = 0
+
+sasl-handshake-response-max-version: I16
+sasl-handshake-response-max-version = 1
+
+sasl-handshake-response-meta: MessageMeta
+sasl-handshake-response-meta = MessageMeta { api-key = 17, min-version = 0, max-version = 1, flexible-version = None }
+
+encode-sasl-handshake-response: I16 -> SaslHandshakeResponse -> Result WireError Bytes
+encode-sasl-handshake-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-sasl-handshake-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "SaslHandshakeResponse" ver)
+
+decode-sasl-handshake-response: I16 -> Bytes -> Result WireError SaslHandshakeResponse
+decode-sasl-handshake-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-sasl-handshake-response ver) buf
+  else
+    Err (WireUnsupportedVersion "SaslHandshakeResponse" ver)
+
+instance KafkaMessage_SaslHandshakeResponse: KafkaMessage SaslHandshakeResponse
+  message-meta _ = sasl-handshake-response-meta
+
+instance WireCodec_SaslHandshakeResponse: WireCodec SaslHandshakeResponse
+  wire-encode ver msg = encode-sasl-handshake-response ver msg
+  wire-decode ver buf = decode-sasl-handshake-response ver buf

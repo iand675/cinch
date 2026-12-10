@@ -1,0 +1,890 @@
+-- | High-level Kafka Streams DSL (`StreamsBuilder`, `KStream`, `KTable`,
+-- `KGroupedStream`, `TimeWindowedKStream`) compiling to an executable topology DAG
+-- with stateless transforms, stateful aggregations, tumbling/hopping windowing,
+-- stream-table joins, and stream-stream windowed joins.
+
+import data/bool
+import data/bytes
+import data/core
+import data/list
+import data/machine
+import data/mutable/var
+import data/option
+import data/result
+import data/string
+import kafka/common
+import kafka/serde
+import kafka/topic
+import kafka/protocol/record-batch
+import kafka/streams/types
+import kafka/streams/state/store
+import kafka/streams/topology
+
+export StreamsBuilder, KStream, KTable, KGroupedStream, TimeWindowedKStream
+export RuntimeState, NamedKvStore, NamedWindowStore, TopicBuffer
+export runtime-state-empty, runtime-lookup-kv, runtime-put-kv
+export runtime-lookup-window, runtime-put-window, runtime-append-output, runtime-read-output
+export NodeAction, StreamGraph, builder-graph, builder-topology
+export streams-builder-new, stream-from-topic, table-from-topic
+export kstream-filter, kstream-filter-not, kstream-map, kstream-map-values
+export kstream-flat-map, kstream-flat-map-values, kstream-select-key
+export kstream-branch, kstream-merge, kstream-to-topic
+export kstream-group-by-key, kstream-group-by
+export kgrouped-count, kgrouped-reduce, kgrouped-aggregate, kgrouped-windowed-by
+export windowed-count, windowed-aggregate
+export kstream-join-table, kstream-left-join-table, kstream-join-windowed
+export ktable-filter, ktable-map-values, ktable-to-stream, ktable-to-topic, ktable-store-name
+
+-- ---------------------------------------------------------------------------
+-- Runtime execution state (stores + output topic buffers)
+-- ---------------------------------------------------------------------------
+
+data NamedKvStore = {
+  name: String,
+  store: KeyValueStore,
+
+}
+data NamedWindowStore = {
+  name: String,
+  store: WindowStore,
+
+}
+data TopicBuffer = {
+  topic: String,
+  records: List RawStreamRecord,
+
+}
+data RuntimeState = {
+  kv-stores: List NamedKvStore,
+  window-stores: List NamedWindowStore,
+  outputs: List TopicBuffer,
+  wall-clock-ms: I64,
+
+}
+runtime-state-empty: RuntimeState
+runtime-state-empty = RuntimeState {
+  kv-stores = Nil,
+  window-stores = Nil,
+  outputs = Nil,
+  wall-clock-ms = 0
+}
+
+find-kv-store: String -> List NamedKvStore -> KeyValueStore
+find-kv-store name xs = case xs of
+  Nil -> kv-empty
+  Cons s rest -> if eq-i64 (string-compare s.name name) 0 then s.store else find-kv-store name rest
+
+upsert-kv-store: String -> KeyValueStore -> List NamedKvStore -> List NamedKvStore
+upsert-kv-store name st xs = case xs of
+  Nil -> [NamedKvStore { name = name, store = st }]
+  Cons s rest ->
+    if eq-i64 (string-compare s.name name) 0 then Cons (NamedKvStore { name = name, store = st }) rest
+    else Cons s (upsert-kv-store name st rest)
+
+runtime-lookup-kv: RuntimeState -> String -> Bytes -> Option Bytes
+runtime-lookup-kv rt sname k = kv-get k (find-kv-store sname rt.kv-stores)
+
+runtime-put-kv: String -> Bytes -> Option Bytes -> RuntimeState -> RuntimeState
+runtime-put-kv sname k v-opt rt =
+  let cur = find-kv-store sname rt.kv-stores in
+  let next = (case v-opt of
+    None -> kv-delete k cur
+    Some v -> kv-put k v cur) in
+  RuntimeState {
+    kv-stores = upsert-kv-store sname next rt.kv-stores,
+    window-stores = rt.window-stores,
+    outputs = rt.outputs,
+    wall-clock-ms = rt.wall-clock-ms
+  }
+
+find-win-store: String -> List NamedWindowStore -> WindowStore
+find-win-store name xs = case xs of
+  Nil -> ws-empty
+  Cons s rest -> if eq-i64 (string-compare s.name name) 0 then s.store else find-win-store name rest
+
+upsert-win-store: String -> WindowStore -> List NamedWindowStore -> List NamedWindowStore
+upsert-win-store name st xs = case xs of
+  Nil -> [NamedWindowStore { name = name, store = st }]
+  Cons s rest ->
+    if eq-i64 (string-compare s.name name) 0 then Cons (NamedWindowStore { name = name, store = st }) rest
+    else Cons s (upsert-win-store name st rest)
+
+runtime-lookup-window: RuntimeState -> String -> Bytes -> I64 -> I64 -> List (Window, Bytes)
+runtime-lookup-window rt sname k from-ms to-ms = ws-fetch k from-ms to-ms (find-win-store sname rt.window-stores)
+
+runtime-lookup-exact-window: RuntimeState -> String -> Bytes -> Window -> Option Bytes
+runtime-lookup-exact-window rt sname k w = ws-fetch-window k w (find-win-store sname rt.window-stores)
+
+runtime-put-window: String -> Bytes -> Window -> Bytes -> RuntimeState -> RuntimeState
+runtime-put-window sname k w v rt =
+  let cur = find-win-store sname rt.window-stores in
+  let next = ws-put k w v cur in
+  RuntimeState {
+    kv-stores = rt.kv-stores,
+    window-stores = upsert-win-store sname next rt.window-stores,
+    outputs = rt.outputs,
+    wall-clock-ms = rt.wall-clock-ms
+  }
+
+append-topic-buf: String -> RawStreamRecord -> List TopicBuffer -> List TopicBuffer
+append-topic-buf topic rec xs = case xs of
+  Nil -> [TopicBuffer { topic = topic, records = [rec] }]
+  Cons tb rest ->
+    if eq-i64 (string-compare tb.topic topic) 0 then
+      Cons (TopicBuffer { topic = tb.topic, records = list-append tb.records [rec] }) rest
+    else Cons tb (append-topic-buf topic rec rest)
+
+runtime-append-output: String -> RawStreamRecord -> RuntimeState -> RuntimeState
+runtime-append-output topic rec rt =
+  RuntimeState {
+    kv-stores = rt.kv-stores,
+    window-stores = rt.window-stores,
+    outputs = append-topic-buf topic rec rt.outputs,
+    wall-clock-ms = rt.wall-clock-ms
+  }
+
+find-topic-buf: String -> List TopicBuffer -> List RawStreamRecord
+find-topic-buf topic xs = case xs of
+  Nil -> Nil
+  Cons tb rest -> if eq-i64 (string-compare tb.topic topic) 0 then tb.records else find-topic-buf topic rest
+
+runtime-read-output: RuntimeState -> String -> List RawStreamRecord
+runtime-read-output rt topic = find-topic-buf topic rt.outputs
+
+-- ---------------------------------------------------------------------------
+-- Executable node graph
+-- ---------------------------------------------------------------------------
+
+-- | Each node takes `(RawStreamRecord, RuntimeState)` and yields
+-- `(List RawStreamRecord, RuntimeState)` forwarded to every child node.
+data NodeAction = {
+  node-id: String,
+  source-topic: Option String,
+  parents: List String,
+  step: RawStreamRecord -> RuntimeState -> Result String (List RawStreamRecord, RuntimeState),
+
+}
+data StreamGraph = {
+  topology: Topology,
+  actions: List NodeAction,
+  next-id: I32,
+
+}
+data StreamsBuilder (r: Region)
+  | MkStreamsBuilder: Var r StreamGraph -> StreamsBuilder r
+
+streams-builder-new: forall (r: Region). [Mut r] StreamsBuilder r
+streams-builder-new _ =
+  let g = StreamGraph { topology = topology-empty, actions = Nil, next-id = 1 } in
+  MkStreamsBuilder (var-new g)
+
+builder-graph: forall (r: Region). StreamsBuilder r -> [Mut r] StreamGraph
+builder-graph b = case b of MkStreamsBuilder v -> var-read v
+
+builder-topology: forall (r: Region). StreamsBuilder r -> [Mut r] Topology
+builder-topology b =
+  let g = builder-graph b in
+  g.topology
+
+alloc-node-id: forall (r: Region). StreamsBuilder r -> String -> [Mut r] String
+alloc-node-id b prefix = case b of
+  MkStreamsBuilder v ->
+    let g = var-read v in
+    let nid = string-concat prefix (string-concat "-" (string-from-i64 (i32-to-i64 g.next-id))) in
+    let _ = var-write v (StreamGraph {
+      topology = g.topology,
+      actions = g.actions,
+      next-id = wrapping-add-i32 g.next-id 1
+    }) in
+    nid
+
+add-graph-node: forall (r: Region). StreamsBuilder r -> (Topology -> Topology) -> NodeAction -> [Mut r] Unit
+add-graph-node b topo-fn act = case b of
+  MkStreamsBuilder v ->
+    let g = var-read v in
+    var-write v (StreamGraph {
+      topology = topo-fn g.topology,
+      actions = list-append g.actions [act],
+      next-id = g.next-id
+    })
+
+-- ---------------------------------------------------------------------------
+-- Typed DSL handles
+-- ---------------------------------------------------------------------------
+
+data KStream (r: Region) k v = {
+  builder: StreamsBuilder r,
+  node-id: String,
+  key-serde: Serde k,
+  val-serde: Serde v,
+
+}
+data KTable (r: Region) k v = {
+  builder: StreamsBuilder r,
+  node-id: String,
+  store-name: String,
+  key-serde: Serde k,
+  val-serde: Serde v,
+
+}
+data KGroupedStream (r: Region) k v = {
+  builder: StreamsBuilder r,
+  node-id: String,
+  key-serde: Serde k,
+  val-serde: Serde v,
+
+}
+data TimeWindowedKStream (r: Region) k v = {
+  builder: StreamsBuilder r,
+  node-id: String,
+  window-spec: WindowSpec,
+  key-serde: Serde k,
+  val-serde: Serde v,
+
+}
+ktable-store-name: forall (r: Region) k v. KTable r k v -> String
+ktable-store-name tbl = tbl.store-name
+
+-- ---------------------------------------------------------------------------
+-- Sources
+-- ---------------------------------------------------------------------------
+
+stream-from-topic: forall (r: Region) k v. StreamsBuilder r -> Topic k v -> [Mut r] KStream r k v
+stream-from-topic b top =
+  let nid = alloc-node-id b "KSTREAM-SOURCE" in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = Some top.name,
+    parents = Nil,
+    step = (\rec rt -> Ok ([rec], rt))
+  } in
+  let _ = add-graph-node b (topology-add-source nid top.name) act in
+  KStream { builder = b, node-id = nid, key-serde = top.key-serde, val-serde = top.val-serde }
+
+table-from-topic: forall (r: Region) k v. StreamsBuilder r -> Topic k v -> String -> [Mut r] KTable r k v
+table-from-topic b top store-name =
+  let src = stream-from-topic b top in
+  let nid = alloc-node-id b "KTABLE-MATERIALIZE" in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [src.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          let rt1 = runtime-put-kv store-name kb rec.val rt in
+          Ok ([rec], rt1)
+    )
+  } in
+  let _ = (add-graph-node b
+    (\t -> topology-add-store store-name "kv" (Some top.name) (topology-add-processor nid "table-materialize" [src.node-id] [store-name] t))
+    act) in
+  KTable { builder = b, node-id = nid, store-name = store-name, key-serde = top.key-serde, val-serde = top.val-serde }
+
+-- ---------------------------------------------------------------------------
+-- Helpers for deserializing / serializing RawStreamRecord
+-- ---------------------------------------------------------------------------
+
+decode-opt: forall a. Serde a -> Option Bytes -> Result String (Option a)
+decode-opt serde opt = case opt of
+  None -> Ok None
+  Some bs -> case serde-deserialize serde bs of
+    Err e -> Err e
+    Ok x -> Ok (Some x)
+
+-- ---------------------------------------------------------------------------
+-- Stateless KStream transformations
+-- ---------------------------------------------------------------------------
+
+kstream-filter: forall (r: Region) k v. (Option k -> v -> Bool) -> KStream r k v -> [Mut r] KStream r k v
+kstream-filter pred ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-FILTER" in
+  let kserde = ks.key-serde in
+  let vserde = ks.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.val of
+        None -> Ok (Nil, rt)
+        Some vb ->
+          case decode-opt kserde rec.key of
+            Err e -> Err e
+            Ok k-opt ->
+              case serde-deserialize vserde vb of
+                Err e -> Err e
+                Ok v -> if pred k-opt v then Ok ([rec], rt) else Ok (Nil, rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "filter" [ks.node-id] Nil) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = kserde, val-serde = vserde }
+
+kstream-filter-not: forall (r: Region) k v. (Option k -> v -> Bool) -> KStream r k v -> [Mut r] KStream r k v
+kstream-filter-not pred ks = kstream-filter (\k v -> not (pred k v)) ks
+
+kstream-map-values: forall (r: Region) k v v2. Serde v2 -> (v -> v2) -> KStream r k v -> [Mut r] KStream r k v2
+kstream-map-values v2serde f ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-MAPVALUES" in
+  let vserde = ks.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.val of
+        None -> Ok ([rec], rt)
+        Some vb ->
+          case serde-deserialize vserde vb of
+            Err e -> Err e
+            Ok v ->
+              let out-rec = RawStreamRecord {
+                topic = rec.topic,
+                partition = rec.partition,
+                offset = rec.offset,
+                timestamp = rec.timestamp,
+                key = rec.key,
+                val = Some (serde-serialize v2serde (f v)),
+                headers = rec.headers
+              } in
+              Ok ([out-rec], rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "map-values" [ks.node-id] Nil) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = ks.key-serde, val-serde = v2serde }
+
+kstream-map: forall (r: Region) k v k2 v2. Serde k2 -> Serde v2 -> (Option k -> v -> (Option k2, v2)) -> KStream r k v -> [Mut r] KStream r k2 v2
+kstream-map k2serde v2serde f ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-MAP" in
+  let kserde = ks.key-serde in
+  let vserde = ks.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.val of
+        None -> Ok (Nil, rt)
+        Some vb ->
+          case decode-opt kserde rec.key of
+            Err e -> Err e
+            Ok k-opt ->
+              case serde-deserialize vserde vb of
+                Err e -> Err e
+                Ok v ->
+                  case f k-opt v of
+                    (k2-opt, v2) ->
+                      let kb2 = case k2-opt of None -> None; Some k2 -> Some (serde-serialize k2serde k2) in
+                      let out-rec = RawStreamRecord {
+                        topic = rec.topic,
+                        partition = rec.partition,
+                        offset = rec.offset,
+                        timestamp = rec.timestamp,
+                        key = kb2,
+                        val = Some (serde-serialize v2serde v2),
+                        headers = rec.headers
+                      } in
+                      Ok ([out-rec], rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "map" [ks.node-id] Nil) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = k2serde, val-serde = v2serde }
+
+kstream-select-key: forall (r: Region) k v k2. Serde k2 -> (Option k -> v -> k2) -> KStream r k v -> [Mut r] KStream r k2 v
+kstream-select-key k2serde f ks =
+  kstream-map k2serde ks.val-serde (\k v -> (Some (f k v), v)) ks
+
+map-flat-vals: forall v2. RawStreamRecord -> Serde v2 -> List v2 -> List RawStreamRecord
+map-flat-vals base v2serde xs = case xs of
+  Nil -> Nil
+  Cons x rest ->
+    let r = RawStreamRecord {
+      topic = base.topic,
+      partition = base.partition,
+      offset = base.offset,
+      timestamp = base.timestamp,
+      key = base.key,
+      val = Some (serde-serialize v2serde x),
+      headers = base.headers
+    } in
+    Cons r (map-flat-vals base v2serde rest)
+
+kstream-flat-map-values: forall (r: Region) k v v2. Serde v2 -> (v -> List v2) -> KStream r k v -> [Mut r] KStream r k v2
+kstream-flat-map-values v2serde f ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-FLATMAPVALUES" in
+  let vserde = ks.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.val of
+        None -> Ok (Nil, rt)
+        Some vb ->
+          case serde-deserialize vserde vb of
+            Err e -> Err e
+            Ok v -> Ok (map-flat-vals rec v2serde (f v), rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "flat-map-values" [ks.node-id] Nil) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = ks.key-serde, val-serde = v2serde }
+
+map-flat-kvs: forall k2 v2. RawStreamRecord -> Serde k2 -> Serde v2 -> List (Option k2, v2) -> List RawStreamRecord
+map-flat-kvs base k2serde v2serde xs = case xs of
+  Nil -> Nil
+  Cons (k2-opt, v2) rest ->
+    let kb = case k2-opt of None -> None; Some k2 -> Some (serde-serialize k2serde k2) in
+    let r = RawStreamRecord {
+      topic = base.topic,
+      partition = base.partition,
+      offset = base.offset,
+      timestamp = base.timestamp,
+      key = kb,
+      val = Some (serde-serialize v2serde v2),
+      headers = base.headers
+    } in
+    Cons r (map-flat-kvs base k2serde v2serde rest)
+
+kstream-flat-map: forall (r: Region) k v k2 v2. Serde k2 -> Serde v2 -> (Option k -> v -> List (Option k2, v2)) -> KStream r k v -> [Mut r] KStream r k2 v2
+kstream-flat-map k2serde v2serde f ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-FLATMAP" in
+  let kserde = ks.key-serde in
+  let vserde = ks.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.val of
+        None -> Ok (Nil, rt)
+        Some vb ->
+          case decode-opt kserde rec.key of
+            Err e -> Err e
+            Ok k-opt ->
+              case serde-deserialize vserde vb of
+                Err e -> Err e
+                Ok v -> Ok (map-flat-kvs rec k2serde v2serde (f k-opt v), rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "flat-map" [ks.node-id] Nil) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = k2serde, val-serde = v2serde }
+
+-- | Split a stream into `(matching, non-matching)` branches.
+kstream-branch: forall (r: Region) k v. (Option k -> v -> Bool) -> KStream r k v -> [Mut r] (KStream r k v, KStream r k v)
+kstream-branch pred ks =
+  let left = kstream-filter pred ks in
+  let right = kstream-filter-not pred ks in
+  (left, right)
+
+-- | Merge two streams with identical key/value types.
+kstream-merge: forall (r: Region) k v. KStream r k v -> KStream r k v -> [Mut r] KStream r k v
+kstream-merge a b =
+  let nid = alloc-node-id a.builder "KSTREAM-MERGE" in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [a.node-id, b.node-id],
+    step = (\rec rt -> Ok ([rec], rt))
+  } in
+  let _ = add-graph-node a.builder (topology-add-processor nid "merge" [a.node-id, b.node-id] Nil) act in
+  KStream { builder = a.builder, node-id = nid, key-serde = a.key-serde, val-serde = a.val-serde }
+
+-- | Sink a `KStream` to an output topic.
+kstream-to-topic: forall (r: Region) k v. String -> KStream r k v -> [Mut r] Unit
+kstream-to-topic out-topic ks =
+  let nid = alloc-node-id ks.builder "KSTREAM-SINK" in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      let out-rec = RawStreamRecord {
+        topic = out-topic,
+        partition = rec.partition,
+        offset = rec.offset,
+        timestamp = rec.timestamp,
+        key = rec.key,
+        val = rec.val,
+        headers = rec.headers
+      } in
+      Ok (Nil, runtime-append-output out-topic out-rec rt)
+    )
+  } in
+  add-graph-node ks.builder (topology-add-sink nid out-topic [ks.node-id]) act
+
+-- ---------------------------------------------------------------------------
+-- Grouping & Stateful Aggregations
+-- ---------------------------------------------------------------------------
+
+kstream-group-by-key: forall (r: Region) k v. KStream r k v -> KGroupedStream r k v
+kstream-group-by-key ks =
+  KGroupedStream { builder = ks.builder, node-id = ks.node-id, key-serde = ks.key-serde, val-serde = ks.val-serde }
+
+kstream-group-by: forall (r: Region) k v k2. Serde k2 -> (Option k -> v -> k2) -> KStream r k v -> [Mut r] KGroupedStream r k2 v
+kstream-group-by k2serde key-fn ks =
+  let rekeyed = kstream-select-key k2serde key-fn ks in
+  kstream-group-by-key rekeyed
+
+kgrouped-aggregate: forall (r: Region) k v agg. String -> Serde agg -> agg -> (k -> v -> agg -> agg) -> KGroupedStream r k v -> [Mut r] KTable r k agg
+kgrouped-aggregate store-name agg-serde init-val folder gs =
+  let nid = alloc-node-id gs.builder "KSTREAM-AGGREGATE" in
+  let kserde = gs.key-serde in
+  let vserde = gs.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [gs.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some vb ->
+              case serde-deserialize kserde kb of
+                Err e -> Err e
+                Ok k ->
+                  case serde-deserialize vserde vb of
+                    Err e -> Err e
+                    Ok v ->
+                      let cur-res = (case runtime-lookup-kv rt store-name kb of
+                        None -> Ok init-val
+                        Some prev-bs -> serde-deserialize agg-serde prev-bs) in
+                      case cur-res of
+                        Err e -> Err e
+                        Ok prev-agg ->
+                          let next-agg = folder k v prev-agg in
+                          let next-bs = serde-serialize agg-serde next-agg in
+                          let rt1 = runtime-put-kv store-name kb (Some next-bs) rt in
+                          let out-rec = RawStreamRecord {
+                            topic = rec.topic,
+                            partition = rec.partition,
+                            offset = rec.offset,
+                            timestamp = rec.timestamp,
+                            key = Some kb,
+                            val = Some next-bs,
+                            headers = rec.headers
+                          } in
+                          Ok ([out-rec], rt1)
+    )
+  } in
+  let _ = (add-graph-node gs.builder
+    (\t -> topology-add-store store-name "kv" None (topology-add-processor nid "aggregate" [gs.node-id] [store-name] t))
+    act) in
+  KTable { builder = gs.builder, node-id = nid, store-name = store-name, key-serde = kserde, val-serde = agg-serde }
+
+kgrouped-count: forall (r: Region) k v. String -> KGroupedStream r k v -> [Mut r] KTable r k I64
+kgrouped-count store-name gs =
+  kgrouped-aggregate store-name i64-serde 0 (\_ _ n -> wrapping-add-i64 n 1) gs
+
+kgrouped-reduce: forall (r: Region) k v. String -> (v -> v -> v) -> KGroupedStream r k v -> [Mut r] KTable r k v
+kgrouped-reduce store-name reducer gs =
+  let nid = alloc-node-id gs.builder "KSTREAM-REDUCE" in
+  let vserde = gs.val-serde in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [gs.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some vb ->
+              case serde-deserialize vserde vb of
+                Err e -> Err e
+                Ok v ->
+                  let next-res = (case runtime-lookup-kv rt store-name kb of
+                    None -> Ok v
+                    Some prev-bs -> case serde-deserialize vserde prev-bs of
+                      Err e -> Err e
+                      Ok pv -> Ok (reducer pv v)) in
+                  case next-res of
+                    Err e -> Err e
+                    Ok nv ->
+                      let nbs = serde-serialize vserde nv in
+                      let rt1 = runtime-put-kv store-name kb (Some nbs) rt in
+                      let out-rec = RawStreamRecord {
+                        topic = rec.topic,
+                        partition = rec.partition,
+                        offset = rec.offset,
+                        timestamp = rec.timestamp,
+                        key = Some kb,
+                        val = Some nbs,
+                        headers = rec.headers
+                      } in
+                      Ok ([out-rec], rt1)
+    )
+  } in
+  let _ = (add-graph-node gs.builder
+    (\t -> topology-add-store store-name "kv" None (topology-add-processor nid "reduce" [gs.node-id] [store-name] t))
+    act) in
+  KTable { builder = gs.builder, node-id = nid, store-name = store-name, key-serde = gs.key-serde, val-serde = vserde }
+
+-- ---------------------------------------------------------------------------
+-- Windowed Aggregations (Tumbling & Hopping)
+-- ---------------------------------------------------------------------------
+
+kgrouped-windowed-by: forall (r: Region) k v. WindowSpec -> KGroupedStream r k v -> TimeWindowedKStream r k v
+kgrouped-windowed-by wspec gs =
+  TimeWindowedKStream {
+    builder = gs.builder,
+    node-id = gs.node-id,
+    window-spec = wspec,
+    key-serde = gs.key-serde,
+    val-serde = gs.val-serde
+  }
+
+apply-windows: forall k v agg. String -> Serde agg -> agg -> (k -> v -> agg -> agg) -> k -> v -> Bytes -> RawStreamRecord -> List Window -> RuntimeState -> Result String (List RawStreamRecord, RuntimeState)
+apply-windows store-name agg-serde init-val folder k v kb rec wins rt = case wins of
+  Nil -> Ok (Nil, rt)
+  Cons w rest ->
+    let cur-res = (case runtime-lookup-exact-window rt store-name kb w of
+      None -> Ok init-val
+      Some prev-bs -> serde-deserialize agg-serde prev-bs) in
+    case cur-res of
+      Err e -> Err e
+      Ok prev ->
+        let next-agg = folder k v prev in
+        let next-bs = serde-serialize agg-serde next-agg in
+        let rt1 = runtime-put-window store-name kb w next-bs rt in
+        let out-rec = RawStreamRecord {
+          topic = rec.topic,
+          partition = rec.partition,
+          offset = rec.offset,
+          timestamp = w.start-ms,
+          key = Some kb,
+          val = Some next-bs,
+          headers = rec.headers
+        } in
+        case apply-windows store-name agg-serde init-val folder k v kb rec rest rt1 of
+          Err e -> Err e
+          Ok (more, rt2) -> Ok (Cons out-rec more, rt2)
+
+windowed-aggregate: forall (r: Region) k v agg. String -> Serde agg -> agg -> (k -> v -> agg -> agg) -> TimeWindowedKStream r k v -> [Mut r] KStream r k agg
+windowed-aggregate store-name agg-serde init-val folder wks =
+  let nid = alloc-node-id wks.builder "KSTREAM-WINDOWED-AGG" in
+  let kserde = wks.key-serde in
+  let vserde = wks.val-serde in
+  let wspec = wks.window-spec in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [wks.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some vb ->
+              case serde-deserialize kserde kb of
+                Err e -> Err e
+                Ok k ->
+                  case serde-deserialize vserde vb of
+                    Err e -> Err e
+                    Ok v ->
+                      let wins = windows-for-timestamp wspec rec.timestamp in
+                      apply-windows store-name agg-serde init-val folder k v kb rec wins rt
+    )
+  } in
+  let _ = (add-graph-node wks.builder
+    (\t -> topology-add-store store-name "window" None (topology-add-processor nid "windowed-aggregate" [wks.node-id] [store-name] t))
+    act) in
+  KStream { builder = wks.builder, node-id = nid, key-serde = kserde, val-serde = agg-serde }
+
+windowed-count: forall (r: Region) k v. String -> TimeWindowedKStream r k v -> [Mut r] KStream r k I64
+windowed-count store-name wks =
+  windowed-aggregate store-name i64-serde 0 (\_ _ n -> wrapping-add-i64 n 1) wks
+
+-- ---------------------------------------------------------------------------
+-- Stream-Table Joins & Stream-Stream Windowed Joins
+-- ---------------------------------------------------------------------------
+
+kstream-join-table: forall (r: Region) k v1 v2 vr. Serde vr -> (v1 -> v2 -> vr) -> KStream r k v1 -> KTable r k v2 -> [Mut r] KStream r k vr
+kstream-join-table vr-serde joiner ks tbl =
+  let nid = alloc-node-id ks.builder "KSTREAM-JOIN-TABLE" in
+  let v1s = ks.val-serde in
+  let v2s = tbl.val-serde in
+  let sname = tbl.store-name in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some v1b ->
+              case runtime-lookup-kv rt sname kb of
+                None -> Ok (Nil, rt)
+                Some v2b ->
+                  case serde-deserialize v1s v1b of
+                    Err e -> Err e
+                    Ok v1 ->
+                      case serde-deserialize v2s v2b of
+                        Err e -> Err e
+                        Ok v2 ->
+                          let out-rec = RawStreamRecord {
+                            topic = rec.topic,
+                            partition = rec.partition,
+                            offset = rec.offset,
+                            timestamp = rec.timestamp,
+                            key = Some kb,
+                            val = Some (serde-serialize vr-serde (joiner v1 v2)),
+                            headers = rec.headers
+                          } in
+                          Ok ([out-rec], rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "stream-table-join" [ks.node-id] [sname]) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = ks.key-serde, val-serde = vr-serde }
+
+kstream-left-join-table: forall (r: Region) k v1 v2 vr. Serde vr -> (v1 -> Option v2 -> vr) -> KStream r k v1 -> KTable r k v2 -> [Mut r] KStream r k vr
+kstream-left-join-table vr-serde joiner ks tbl =
+  let nid = alloc-node-id ks.builder "KSTREAM-LEFTJOIN-TABLE" in
+  let v1s = ks.val-serde in
+  let v2s = tbl.val-serde in
+  let sname = tbl.store-name in
+  let act = NodeAction {
+    node-id = nid,
+    source-topic = None,
+    parents = [ks.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some v1b ->
+              case serde-deserialize v1s v1b of
+                Err e -> Err e
+                Ok v1 ->
+                  let v2-res = (case runtime-lookup-kv rt sname kb of
+                    None -> Ok None
+                    Some v2b -> case serde-deserialize v2s v2b of
+                      Err e -> Err e
+                      Ok v2 -> Ok (Some v2)) in
+                  case v2-res of
+                    Err e -> Err e
+                    Ok v2-opt ->
+                      let out-rec = RawStreamRecord {
+                        topic = rec.topic,
+                        partition = rec.partition,
+                        offset = rec.offset,
+                        timestamp = rec.timestamp,
+                        key = Some kb,
+                        val = Some (serde-serialize vr-serde (joiner v1 v2-opt)),
+                        headers = rec.headers
+                      } in
+                      Ok ([out-rec], rt)
+    )
+  } in
+  let _ = add-graph-node ks.builder (topology-add-processor nid "stream-table-left-join" [ks.node-id] [sname]) act in
+  KStream { builder = ks.builder, node-id = nid, key-serde = ks.key-serde, val-serde = vr-serde }
+
+emit-win-joins: forall v1 v2 vr. RawStreamRecord -> Serde v2 -> Serde vr -> (v1 -> v2 -> vr) -> v1 -> List (Window, Bytes) -> Result String (List RawStreamRecord)
+emit-win-joins base v2s vrs joiner v1 matches = case matches of
+  Nil -> Ok Nil
+  Cons (_, v2b) rest ->
+    case serde-deserialize v2s v2b of
+      Err e -> Err e
+      Ok v2 ->
+        let r = RawStreamRecord {
+          topic = base.topic,
+          partition = base.partition,
+          offset = base.offset,
+          timestamp = base.timestamp,
+          key = base.key,
+          val = Some (serde-serialize vrs (joiner v1 v2)),
+          headers = base.headers
+        } in
+        case emit-win-joins base v2s vrs joiner v1 rest of
+          Err e -> Err e
+          Ok more -> Ok (Cons r more)
+
+-- | Symmetric windowed Stream-Stream inner join within `+/- window-ms`.
+kstream-join-windowed: forall (r: Region) k v1 v2 vr. String -> I64 -> Serde vr -> (v1 -> v2 -> vr) -> KStream r k v1 -> KStream r k v2 -> [Mut r] KStream r k vr
+kstream-join-windowed store-prefix window-ms vr-serde joiner left right =
+  let left-store = string-concat store-prefix "-left" in
+  let right-store = string-concat store-prefix "-right" in
+  let lnid = alloc-node-id left.builder "KSTREAM-JOIN-THIS" in
+  let rnid = alloc-node-id left.builder "KSTREAM-JOIN-OTHER" in
+  let v1s = left.val-serde in
+  let v2s = right.val-serde in
+  let lact = NodeAction {
+    node-id = lnid,
+    source-topic = None,
+    parents = [left.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some v1b ->
+              let w = Window { start-ms = rec.timestamp, end-ms = rec.timestamp } in
+              let rt1 = runtime-put-window left-store kb w v1b rt in
+              let matches = runtime-lookup-window rt1 right-store kb (wrapping-sub-i64 rec.timestamp window-ms) (wrapping-add-i64 rec.timestamp window-ms) in
+              case serde-deserialize v1s v1b of
+                Err e -> Err e
+                Ok v1 ->
+                  case emit-win-joins rec v2s vr-serde joiner v1 matches of
+                    Err e -> Err e
+                    Ok outs -> Ok (outs, rt1)
+    )
+  } in
+  let ract = NodeAction {
+    node-id = rnid,
+    source-topic = None,
+    parents = [right.node-id],
+    step = (\rec rt ->
+      case rec.key of
+        None -> Ok (Nil, rt)
+        Some kb ->
+          case rec.val of
+            None -> Ok (Nil, rt)
+            Some v2b ->
+              let w = Window { start-ms = rec.timestamp, end-ms = rec.timestamp } in
+              let rt1 = runtime-put-window right-store kb w v2b rt in
+              let matches = runtime-lookup-window rt1 left-store kb (wrapping-sub-i64 rec.timestamp window-ms) (wrapping-add-i64 rec.timestamp window-ms) in
+              case serde-deserialize v2s v2b of
+                Err e -> Err e
+                Ok v2 ->
+                  case emit-win-joins rec v1s vr-serde (\x y -> joiner y x) v2 matches of
+                    Err e -> Err e
+                    Ok outs -> Ok (outs, rt1)
+    )
+  } in
+  let _ = (add-graph-node left.builder
+    (\t -> topology-add-store left-store "window" None
+      (topology-add-store right-store "window" None
+        (topology-add-processor lnid "stream-join-left" [left.node-id] [left-store, right-store] t)))
+    lact) in
+  let _ = (add-graph-node left.builder
+    (topology-add-processor rnid "stream-join-right" [right.node-id] [right-store, left-store])
+    ract) in
+  let lstream = KStream { builder = left.builder, node-id = lnid, key-serde = left.key-serde, val-serde = vr-serde } in
+  let rstream = KStream { builder = left.builder, node-id = rnid, key-serde = left.key-serde, val-serde = vr-serde } in
+  kstream-merge lstream rstream
+
+-- ---------------------------------------------------------------------------
+-- KTable operations
+-- ---------------------------------------------------------------------------
+
+ktable-to-stream: forall (r: Region) k v. KTable r k v -> KStream r k v
+ktable-to-stream tbl =
+  KStream { builder = tbl.builder, node-id = tbl.node-id, key-serde = tbl.key-serde, val-serde = tbl.val-serde }
+
+ktable-filter: forall (r: Region) k v. (Option k -> v -> Bool) -> KTable r k v -> [Mut r] KStream r k v
+ktable-filter pred tbl = kstream-filter pred (ktable-to-stream tbl)
+
+ktable-map-values: forall (r: Region) k v v2. Serde v2 -> (v -> v2) -> KTable r k v -> [Mut r] KStream r k v2
+ktable-map-values v2s f tbl = kstream-map-values v2s f (ktable-to-stream tbl)
+
+ktable-to-topic: forall (r: Region) k v. String -> KTable r k v -> [Mut r] Unit
+ktable-to-topic out-topic tbl = kstream-to-topic out-topic (ktable-to-stream tbl)

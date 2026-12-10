@@ -1,0 +1,73 @@
+-- | Kafka RecordBatch v2 Snappy compression delegating to stdlib `Text.Snappy`.
+
+import data/bool
+import data/bytes
+import data/machine
+import data/nat
+import data/result
+import text/snappy
+import kafka/protocol/compression/types
+
+export compress-snappy, compress-snappy-xerial, decompress-snappy
+export compress-snappy-block, decompress-snappy-block
+
+map-snappy-err: SnappyError -> CompressionError
+map-snappy-err e = case e of
+  SnappyTruncated -> CompressionTruncated (snappy-error-message e)
+  SnappyOutputLimitExceeded -> CompressionOverflow (snappy-error-message e)
+  SnappyChecksumMismatch -> CompressionChecksumMismatch (snappy-error-message e)
+  _ -> CompressionCorruptData (snappy-error-message e)
+
+compress-snappy-block: Bytes -> Bytes
+compress-snappy-block src = snappy-compress src
+
+decompress-snappy-block: Bytes -> Result CompressionError Bytes
+decompress-snappy-block src =
+  case snappy-decompress src of
+    Ok out -> Ok out
+    Err e -> Err (map-snappy-err e)
+
+compress-snappy: Bytes -> Result CompressionError Bytes
+compress-snappy src =
+  if bytes-len src == 0 then Ok (bytes-new 0)
+  else Ok (snappy-compress src)
+
+compress-snappy-xerial: Bytes -> Result CompressionError Bytes
+compress-snappy-xerial src =
+  if bytes-len src == 0 then Ok (bytes-new 0)
+  else Ok (snappy-xerial-compress src)
+
+is-xerial-magic: Bytes -> Bool
+is-xerial-magic b =
+  16 <= bytes-len-i64 b
+    && eq-u8 (bytes-get-u8-at b 0) 0x82
+    && eq-u8 (bytes-get-u8-at b 1) 0x53
+    && eq-u8 (bytes-get-u8-at b 2) 0x4E
+    && eq-u8 (bytes-get-u8-at b 3) 0x41
+    && eq-u8 (bytes-get-u8-at b 4) 0x50
+    && eq-u8 (bytes-get-u8-at b 5) 0x50
+    && eq-u8 (bytes-get-u8-at b 6) 0x59
+    && eq-u8 (bytes-get-u8-at b 7) 0x00
+
+is-framed-magic: Bytes -> Bool
+is-framed-magic b =
+  10 <= bytes-len-i64 b
+    && eq-u8 (bytes-get-u8-at b 0) 0xFF
+    && eq-u8 (bytes-get-u8-at b 1) 0x06
+    && eq-u8 (bytes-get-u8-at b 2) 0x00
+    && eq-u8 (bytes-get-u8-at b 3) 0x00
+    && eq-u8 (bytes-get-u8-at b 4) 0x73
+
+decompress-snappy: Bytes -> Result CompressionError Bytes
+decompress-snappy src =
+  if bytes-len src == 0 then Ok (bytes-new 0)
+  else if is-xerial-magic src then
+    case snappy-xerial-decompress src of
+      Ok out -> Ok out
+      Err e -> Err (map-snappy-err e)
+  else if is-framed-magic src then
+    case snappy-frame-decompress src of
+      Ok out -> Ok out
+      Err e -> Err (map-snappy-err e)
+  else
+    decompress-snappy-block src

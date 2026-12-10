@@ -3,7 +3,7 @@ name = "cinch/opengl-examples"
 version = "0.1.0"
 
 modules = [
-  { name = "Main", path = "HeadlessClear.cinch" },
+  { name = "main", path = "headless-clear.cinch" },
 ]
 
 [[dependencies]]

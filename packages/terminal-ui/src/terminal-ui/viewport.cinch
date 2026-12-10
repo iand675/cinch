@@ -1,0 +1,300 @@
+-- | TerminalUi.Viewport: Charm `bubbles/viewport` scrollable content pane
+-- combined with Ratatui's `Scrollbar` widget.
+
+import algebra/arithmetic
+import data/bool
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import terminal-ui/ansi
+import terminal-ui/buffer
+import terminal-ui/color
+import terminal-ui/event
+import terminal-ui/layout
+import terminal-ui/style
+
+export ScrollbarOrientation, ScrollVertical, ScrollHorizontal
+export ScrollbarStyle, scrollbar-style-default, scrollbar-draw
+export ViewportModel, viewport-new, viewport-set-content, viewport-set-size
+export viewport-show-scrollbar, viewport-offset, viewport-set-offset
+export viewport-line-up, viewport-line-down, viewport-half-page-up, viewport-half-page-down
+export viewport-page-up, viewport-page-down, viewport-goto-top, viewport-goto-bottom
+export viewport-at-top, viewport-at-bottom, viewport-scroll-percent
+export viewport-total-lines, viewport-update, viewport-view, viewport-draw
+
+-- ------------------------------------------------------------------
+-- Ratatui Scrollbar
+-- ------------------------------------------------------------------
+
+data ScrollbarOrientation
+  | ScrollVertical: ScrollbarOrientation
+  | ScrollHorizontal: ScrollbarOrientation
+
+data ScrollbarStyle = {
+  sb-track: String,
+  sb-thumb: String,
+  sb-begin: String,
+  sb-end: String,
+  sb-track-style: Style,
+  sb-thumb-style: Style,
+
+}
+scrollbar-style-default: ScrollbarStyle
+scrollbar-style-default = ScrollbarStyle
+  { sb-track = "│"
+  , sb-thumb = "█"
+  , sb-begin = "▲"
+  , sb-end = "▼"
+  , sb-track-style = style-new |> style-fg (color-ansi256 238)
+  , sb-thumb-style = style-new |> style-fg (color-ansi256 99)
+  }
+
+-- | Draw a vertical or horizontal scrollbar into `area` given `total`, `visible`, and `pos`.
+scrollbar-draw: Rect -> ScrollbarOrientation -> ScrollbarStyle -> Nat -> Nat -> Nat -> Buffer -> Buffer
+scrollbar-draw area orient st total vis pos b =
+  if rect-is-empty area then b
+  else case orient of
+    ScrollVertical ->
+      let track-h = area.height in
+      let thumb-h =
+            if total == 0 || vis >= total then track-h
+            else
+              let raw = case checked-div (track-h * vis) total of Some v -> v; None -> 1 in
+              if raw == 0 then 1 else if raw > track-h then track-h else raw
+      in
+      let max-pos = saturating-sub total vis in
+      let max-thumb-y = saturating-sub track-h thumb-h in
+      let thumb-y =
+            if max-pos == 0 then 0
+            else case checked-div (pos * max-thumb-y) max-pos of
+              Some v -> if v > max-thumb-y then max-thumb-y else v
+              None -> 0
+      in
+      draw-v-scroll area.x area.y 0 track-h thumb-y (thumb-y + thumb-h) st b
+    ScrollHorizontal ->
+      let track-w = area.width in
+      let thumb-w =
+            if total == 0 || vis >= total then track-w
+            else
+              let raw = case checked-div (track-w * vis) total of Some v -> v; None -> 1 in
+              if raw == 0 then 1 else if raw > track-w then track-w else raw
+      in
+      let max-pos = saturating-sub total vis in
+      let max-thumb-x = saturating-sub track-w thumb-w in
+      let thumb-x =
+            if max-pos == 0 then 0
+            else case checked-div (pos * max-thumb-x) max-pos of
+              Some v -> if v > max-thumb-x then max-thumb-x else v
+              None -> 0
+      in
+      draw-h-scroll area.x area.y 0 track-w thumb-x (thumb-x + thumb-w) st b
+
+draw-v-scroll: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> ScrollbarStyle -> Buffer -> Buffer
+draw-v-scroll px py row h t0 t1 st b =
+  if row >= h then b
+  else
+    let is-thumb = row >= t0 && row < t1 in
+    let glyph = if is-thumb then st.sb-thumb else st.sb-track in
+    let cst = if is-thumb then st.sb-thumb-style else st.sb-track-style in
+    draw-v-scroll px py (row + 1) h t0 t1 st (buf-set-cell px (py + row) (cell-new glyph cst) b)
+
+draw-h-scroll: Nat -> Nat -> Nat -> Nat -> Nat -> Nat -> ScrollbarStyle -> Buffer -> Buffer
+draw-h-scroll px py col w t0 t1 st b =
+  if col >= w then b
+  else
+    let is-thumb = col >= t0 && col < t1 in
+    let glyph = if is-thumb then "━" else "─" in
+    let cst = if is-thumb then st.sb-thumb-style else st.sb-track-style in
+    draw-h-scroll px py (col + 1) w t0 t1 st (buf-set-cell (px + col) py (cell-new glyph cst) b)
+
+-- ------------------------------------------------------------------
+-- Viewport (bubbles/viewport)
+-- ------------------------------------------------------------------
+
+data ViewportModel = {
+  vp-width: Nat,
+  vp-height: Nat,
+  vp-lines: List String,
+  vp-y-offset: Nat,
+  vp-x-offset: Nat,
+  vp-mouse-delta: Nat,
+  vp-show-bar: Bool,
+  vp-bar-style: ScrollbarStyle,
+
+}
+viewport-new: Nat -> Nat -> ViewportModel
+viewport-new w h = ViewportModel
+  { vp-width = w
+  , vp-height = h
+  , vp-lines = Nil
+  , vp-y-offset = 0
+  , vp-x-offset = 0
+  , vp-mouse-delta = 3
+  , vp-show-bar = True
+  , vp-bar-style = scrollbar-style-default
+  }
+
+vp-max-offset: Nat -> Nat -> Nat
+vp-max-offset total h = saturating-sub total h
+
+viewport-set-content: String -> ViewportModel -> ViewportModel
+viewport-set-content text vp =
+  let ls = split-lines text in
+  let max-off = vp-max-offset (list-length ls) vp.vp-height in
+  let off = if vp.vp-y-offset > max-off then max-off else vp.vp-y-offset in
+  ViewportModel
+    { vp-width = vp.vp-width, vp-height = vp.vp-height, vp-lines = ls
+    , vp-y-offset = off, vp-x-offset = vp.vp-x-offset
+    , vp-mouse-delta = vp.vp-mouse-delta, vp-show-bar = vp.vp-show-bar
+    , vp-bar-style = vp.vp-bar-style
+    }
+
+viewport-set-size: Nat -> Nat -> ViewportModel -> ViewportModel
+viewport-set-size w h vp =
+  let max-off = vp-max-offset (list-length vp.vp-lines) h in
+  let off = if vp.vp-y-offset > max-off then max-off else vp.vp-y-offset in
+  ViewportModel
+    { vp-width = w, vp-height = h, vp-lines = vp.vp-lines
+    , vp-y-offset = off, vp-x-offset = vp.vp-x-offset
+    , vp-mouse-delta = vp.vp-mouse-delta, vp-show-bar = vp.vp-show-bar
+    , vp-bar-style = vp.vp-bar-style
+    }
+
+viewport-show-scrollbar: Bool -> ViewportModel -> ViewportModel
+viewport-show-scrollbar v vp = ViewportModel
+  { vp-width = vp.vp-width, vp-height = vp.vp-height, vp-lines = vp.vp-lines
+  , vp-y-offset = vp.vp-y-offset, vp-x-offset = vp.vp-x-offset
+  , vp-mouse-delta = vp.vp-mouse-delta, vp-show-bar = v
+  , vp-bar-style = vp.vp-bar-style
+  }
+
+viewport-offset: ViewportModel -> Nat
+viewport-offset vp = vp.vp-y-offset
+
+viewport-total-lines: ViewportModel -> Nat
+viewport-total-lines vp = list-length vp.vp-lines
+
+viewport-set-offset: Nat -> ViewportModel -> ViewportModel
+viewport-set-offset n vp =
+  let max-off = vp-max-offset (list-length vp.vp-lines) vp.vp-height in
+  let clamped = if n > max-off then max-off else n in
+  ViewportModel
+    { vp-width = vp.vp-width, vp-height = vp.vp-height, vp-lines = vp.vp-lines
+    , vp-y-offset = clamped, vp-x-offset = vp.vp-x-offset
+    , vp-mouse-delta = vp.vp-mouse-delta, vp-show-bar = vp.vp-show-bar
+    , vp-bar-style = vp.vp-bar-style
+    }
+
+viewport-line-up: Nat -> ViewportModel -> ViewportModel
+viewport-line-up n vp = viewport-set-offset (saturating-sub vp.vp-y-offset n) vp
+
+viewport-line-down: Nat -> ViewportModel -> ViewportModel
+viewport-line-down n vp = viewport-set-offset (vp.vp-y-offset + n) vp
+
+viewport-half-page-up: ViewportModel -> ViewportModel
+viewport-half-page-up vp =
+  let step = if vp.vp-height / 2 == 0 then 1 else vp.vp-height / 2 in
+  viewport-line-up step vp
+
+viewport-half-page-down: ViewportModel -> ViewportModel
+viewport-half-page-down vp =
+  let step = if vp.vp-height / 2 == 0 then 1 else vp.vp-height / 2 in
+  viewport-line-down step vp
+
+viewport-page-up: ViewportModel -> ViewportModel
+viewport-page-up vp = viewport-line-up (if vp.vp-height == 0 then 1 else vp.vp-height) vp
+
+viewport-page-down: ViewportModel -> ViewportModel
+viewport-page-down vp = viewport-line-down (if vp.vp-height == 0 then 1 else vp.vp-height) vp
+
+viewport-goto-top: ViewportModel -> ViewportModel
+viewport-goto-top vp = viewport-set-offset 0 vp
+
+viewport-goto-bottom: ViewportModel -> ViewportModel
+viewport-goto-bottom vp = viewport-set-offset (list-length vp.vp-lines) vp
+
+viewport-at-top: ViewportModel -> Bool
+viewport-at-top vp = vp.vp-y-offset == 0
+
+viewport-at-bottom: ViewportModel -> Bool
+viewport-at-bottom vp = vp.vp-y-offset >= vp-max-offset (list-length vp.vp-lines) vp.vp-height
+
+-- | Scroll progress as integer percentage `0..100`.
+viewport-scroll-percent: ViewportModel -> Nat
+viewport-scroll-percent vp =
+  let max-off = vp-max-offset (list-length vp.vp-lines) vp.vp-height in
+  if max-off == 0 then 100
+  else case checked-div (vp.vp-y-offset * 100) max-off of
+    Some v -> if v > 100 then 100 else v
+    None -> 100
+
+viewport-update: Event -> ViewportModel -> ViewportModel
+viewport-update ev vp = case ev of
+  EventKey ke -> case ke.ke-code of
+    KeyUp -> viewport-line-up 1 vp
+    KeyDown -> viewport-line-down 1 vp
+    KeyPageUp -> viewport-page-up vp
+    KeyPageDown -> viewport-page-down vp
+    KeyHome -> viewport-goto-top vp
+    KeyEnd -> viewport-goto-bottom vp
+    KeyChar ch ->
+      if eq-char ch 'k' then viewport-line-up 1 vp
+      else if eq-char ch 'j' then viewport-line-down 1 vp
+      else if eq-char ch 'u' then viewport-half-page-up vp
+      else if eq-char ch 'd' then viewport-half-page-down vp
+      else if eq-char ch 'g' then viewport-goto-top vp
+      else if eq-char ch 'G' then viewport-goto-bottom vp
+      else vp
+    _ -> vp
+  EventMouse me -> case me.me-button of
+    MouseWheelUp -> viewport-line-up vp.vp-mouse-delta vp
+    MouseWheelDown -> viewport-line-down vp.vp-mouse-delta vp
+    _ -> vp
+  _ -> vp
+
+append-s: List String -> List String -> List String
+append-s a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append-s xs b)
+
+viewport-view: ViewportModel -> String
+viewport-view vp =
+  let total = list-length vp.vp-lines in
+  let show-bar = vp.vp-show-bar && total > vp.vp-height && vp.vp-width > 1 in
+  let content-w = if show-bar then saturating-sub vp.vp-width 1 else vp.vp-width in
+  let visible = take vp.vp-height (drop vp.vp-y-offset vp.vp-lines) in
+  let clipped = map (\l -> ansi-pad-right content-w (ansi-slice-cols vp.vp-x-offset content-w l)) visible in
+  let pad-count = saturating-sub vp.vp-height (list-length clipped) in
+  let blank = string-repeat content-w " " in
+  let padded = append-s clipped (replicate pad-count blank) in
+  if not show-bar then join-lines padded
+  else
+    let track-h = vp.vp-height in
+    let thumb-h =
+          let raw = case checked-div (track-h * vp.vp-height) total of Some v -> v; None -> 1 in
+          if raw == 0 then 1 else if raw > track-h then track-h else raw
+    in
+    let max-pos = saturating-sub total vp.vp-height in
+    let max-ty = saturating-sub track-h thumb-h in
+    let ty = if max-pos == 0 then 0 else case checked-div (vp.vp-y-offset * max-ty) max-pos of Some v -> v; None -> 0 in
+    let bar-lines = build-bar-col 0 track-h ty (ty + thumb-h) vp.vp-bar-style in
+    join-lines (zip-with string-concat padded bar-lines)
+
+build-bar-col: Nat -> Nat -> Nat -> Nat -> ScrollbarStyle -> List String
+build-bar-col row h t0 t1 st =
+  if row >= h then Nil
+  else
+    let cell =
+          if row >= t0 && row < t1 then style-apply-inline st.sb-thumb-style st.sb-thumb
+          else style-apply-inline st.sb-track-style st.sb-track
+    in
+    Cons cell (build-bar-col (row + 1) h t0 t1 st)
+
+viewport-draw: Rect -> ViewportModel -> Buffer -> Buffer
+viewport-draw area vp b =
+  let sized = viewport-set-size area.width area.height vp in
+  buf-draw-ansi area (viewport-view sized) b

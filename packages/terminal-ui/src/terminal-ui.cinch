@@ -1,0 +1,79 @@
+-- | TerminalUi: cohesive top-level facade for the `cinch/terminal-ui` package.
+--
+-- Unifies the Charm ecosystem (Lipgloss, Bubble Tea, Bubbles, BubbleZone, Huh,
+-- Glamour, Harmonica, Log, Termenv, x/ansi, teatest) and Ratatui (Constraint
+-- Layout, 2D Cell Buffer & minimal ANSI diffing, Block, Paragraph, Tabs,
+-- Sparkline, BarChart, Gauge, Scrollbar, Braille Canvas, Modal, Pixel Graphics)
+-- across Linux, macOS/Darwin, Windows, and Wasm/Portable into one importable
+-- surface.
+--
+-- Import `TerminalUi` for the complete curated API, or import any individual
+-- `TerminalUi.*` submodule directly.
+
+import terminal-ui/color
+import terminal-ui/width
+import terminal-ui/border
+import terminal-ui/spring
+import terminal-ui/ansi
+import terminal-ui/layout
+import terminal-ui/style
+import terminal-ui/buffer
+import terminal-ui/event
+import terminal-ui/terminfo
+import terminal-ui/term
+import terminal-ui/zone
+import terminal-ui/image
+import terminal-ui/app
+import terminal-ui/test
+import terminal-ui/key
+import terminal-ui/tree
+import terminal-ui/table
+import terminal-ui/spinner
+import terminal-ui/paginator
+import terminal-ui/timer
+import terminal-ui/progress
+import terminal-ui/viewport
+import terminal-ui/text-input
+import terminal-ui/text-area
+import terminal-ui/list
+import terminal-ui/canvas
+import terminal-ui/widgets
+import terminal-ui/file-picker
+import terminal-ui/markdown
+import terminal-ui/form
+import terminal-ui/log
+import terminal-ui/kit
+
+export module terminal-ui/color
+export module terminal-ui/width
+export module terminal-ui/border
+export module terminal-ui/spring
+export module terminal-ui/ansi
+export module terminal-ui/layout
+export module terminal-ui/style
+export module terminal-ui/buffer
+export module terminal-ui/event
+export module terminal-ui/terminfo
+export module terminal-ui/term
+export module terminal-ui/zone
+export module terminal-ui/image
+export module terminal-ui/app
+export module terminal-ui/test
+export module terminal-ui/key
+export module terminal-ui/tree
+export module terminal-ui/table
+export module terminal-ui/spinner
+export module terminal-ui/paginator
+export module terminal-ui/timer
+export module terminal-ui/progress
+export module terminal-ui/viewport
+export module terminal-ui/text-input
+export module terminal-ui/text-area
+export module terminal-ui/list
+export module terminal-ui/canvas
+export module terminal-ui/widgets
+export module terminal-ui/file-picker
+export module terminal-ui/markdown
+export module terminal-ui/form
+export module terminal-ui/log
+export module terminal-ui/kit

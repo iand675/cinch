@@ -1,0 +1,183 @@
+-- | Configuration records and pre-flight validators for Kafka Producer,
+-- Consumer, Consumer Group, Transaction, and Admin clients.
+
+import data/bool
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import kafka/common
+import kafka/errors
+import kafka/protocol/compression/types
+import kafka/network/connection
+
+export ProducerConfig, default-producer-config, validate-producer-config
+export ConsumerConfig, default-consumer-config, validate-consumer-config
+export GroupConfig, default-group-config
+export CommitMode, CommitSync, CommitAsync, CommitManual
+export ErrorPolicy, LogAndRaise, SkipRecord, StopLoop
+export AdminConfig, default-admin-config
+export TransactionConfig, default-transaction-config
+
+data ProducerConfig = {
+  connection: ConnectionConfig,
+  acks: Acks,
+  compression: CompressionCodec,
+  batch-size: I32,
+  linger-ms: I32,
+  max-request-size: I32,
+  retries: I32,
+  retry-backoff-ms: I64,
+  request-timeout-ms: I32,
+  idempotent: Bool,
+
+}
+default-producer-config: ProducerConfig
+default-producer-config = ProducerConfig {
+  connection = default-connection-config,
+  acks = AcksAll,
+  compression = NoCompression,
+  batch-size = 16384,
+  linger-ms = 0,
+  max-request-size = 1048576,
+  retries = 3,
+  retry-backoff-ms = 100,
+  request-timeout-ms = 30000,
+  idempotent = False
+}
+
+validate-producer-config: ProducerConfig -> Result KafkaError Unit
+validate-producer-config cfg =
+  let errs0 = if lt-i64 cfg.retry-backoff-ms 0 then Cons "retry-backoff-ms must be >= 0" Nil else Nil in
+  let errs1 = if le-i32 cfg.batch-size 0 then Cons "batch-size must be > 0" errs0 else errs0 in
+  let errs2 = if lt-i32 cfg.linger-ms 0 then Cons "linger-ms must be >= 0" errs1 else errs1 in
+  let errs3 = if le-i32 cfg.max-request-size 0 then Cons "max-request-size must be > 0" errs2 else errs2 in
+  let errs4 = if lt-i32 cfg.retries 0 then Cons "retries must be >= 0" errs3 else errs3 in
+  let errs5 = if le-i32 cfg.request-timeout-ms 0 then Cons "request-timeout-ms must be > 0" errs4 else errs4 in
+  let errs6 = (
+    if cfg.idempotent then
+      case cfg.acks of
+        AcksAll -> errs5
+        _ -> Cons "idempotent producer requires AcksAll" errs5
+    else errs5
+  ) in
+  case errs6 of
+    Nil -> Ok ()
+    _ -> Err (mk-kafka-error (ConfigurationError (reverse errs6)) "invalid producer configuration")
+
+data ConsumerConfig = {
+  connection: ConnectionConfig,
+  group-id: String,
+  auto-offset-reset: OffsetReset,
+  enable-auto-commit: Bool,
+  auto-commit-interval-ms: I32,
+  isolation-level: IsolationLevel,
+  max-poll-records: I32,
+  fetch-min-bytes: I32,
+  fetch-max-bytes: I32,
+  max-partition-fetch-bytes: I32,
+  fetch-max-wait-ms: I32,
+  session-timeout-ms: I32,
+  rebalance-timeout-ms: I32,
+  heartbeat-interval-ms: I32,
+
+}
+default-consumer-config: String -> ConsumerConfig
+default-consumer-config gid = ConsumerConfig {
+  connection = default-connection-config,
+  group-id = gid,
+  auto-offset-reset = OffsetEarliest,
+  enable-auto-commit = False,
+  auto-commit-interval-ms = 5000,
+  isolation-level = ReadUncommitted,
+  max-poll-records = 500,
+  fetch-min-bytes = 1,
+  fetch-max-bytes = 52428800,
+  max-partition-fetch-bytes = 1048576,
+  fetch-max-wait-ms = 500,
+  session-timeout-ms = 45000,
+  rebalance-timeout-ms = 60000,
+  heartbeat-interval-ms = 3000
+}
+
+validate-consumer-config: ConsumerConfig -> Result KafkaError Unit
+validate-consumer-config cfg =
+  let errs0 = if le-i32 cfg.auto-commit-interval-ms 0 then Cons "auto-commit-interval-ms must be > 0" Nil else Nil in
+  let errs1 = if le-i32 cfg.max-poll-records 0 then Cons "max-poll-records must be > 0" errs0 else errs0 in
+  let errs2 = if le-i32 cfg.fetch-max-bytes 0 then Cons "fetch-max-bytes must be > 0" errs1 else errs1 in
+  let errs3 = if le-i32 cfg.session-timeout-ms 0 then Cons "session-timeout-ms must be > 0" errs2 else errs2 in
+  let errs4 = if ge-i32 cfg.heartbeat-interval-ms cfg.session-timeout-ms then Cons "heartbeat-interval-ms must be < session-timeout-ms" errs3 else errs3 in
+  let errs5 = if le-i32 cfg.heartbeat-interval-ms 0 then Cons "heartbeat-interval-ms must be > 0" errs4 else errs4 in
+  case errs5 of
+    Nil -> Ok ()
+    _ -> Err (mk-kafka-error (ConfigurationError (reverse errs5)) "invalid consumer configuration")
+
+-- Managed loops acknowledge only successful handlers, never fetched positions.
+-- Manual mode uses that same acknowledgement set when auto-commit is enabled.
+data CommitMode
+  | CommitSync: CommitMode
+  | CommitAsync: CommitMode
+  | CommitManual: CommitMode
+
+data ErrorPolicy
+  | LogAndRaise: ErrorPolicy
+  | SkipRecord: ErrorPolicy
+  | StopLoop: ErrorPolicy
+
+data GroupConfig = {
+  consumer: ConsumerConfig,
+  topics: List String,
+  assignor-name: String,
+  commit-mode: CommitMode,
+  on-error: ErrorPolicy,
+  poll-timeout-ms: I32,
+  close-timeout-ms: I32,
+
+}
+default-group-config: String -> List String -> GroupConfig
+default-group-config gid ts = GroupConfig {
+  consumer = default-consumer-config gid,
+  topics = ts,
+  assignor-name = "range",
+  commit-mode = CommitSync,
+  on-error = LogAndRaise,
+  poll-timeout-ms = 1000,
+  close-timeout-ms = 30000
+}
+
+data AdminConfig = {
+  connection: ConnectionConfig,
+  default-timeout-ms: I32,
+
+}
+default-admin-config: AdminConfig
+default-admin-config = AdminConfig {
+  connection = default-connection-config,
+  default-timeout-ms = 30000
+}
+
+data TransactionConfig = {
+  producer: ProducerConfig,
+  transactional-id: String,
+  transaction-timeout-ms: I32,
+
+}
+default-transaction-config: String -> TransactionConfig
+default-transaction-config txid = TransactionConfig {
+  producer = ProducerConfig {
+    connection = default-connection-config,
+    acks = AcksAll,
+    compression = NoCompression,
+    batch-size = 16384,
+    linger-ms = 0,
+    max-request-size = 1048576,
+    retries = 5,
+    retry-backoff-ms = 100,
+    request-timeout-ms = 30000,
+    idempotent = True
+  },
+  transactional-id = txid,
+  transaction-timeout-ms = 60000
+}

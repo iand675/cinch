@@ -1,0 +1,157 @@
+-- | Auto-generated Kafka wire protocol module: UpdateRaftVoterRequest.
+-- API key: 82 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export UpdateRaftVoterRequestListener, default-update-raft-voter-request-listener, put-update-raft-voter-request-listener, get-update-raft-voter-request-listener, UpdateRaftVoterRequestKRaftVersionFeature, default-update-raft-voter-request-k-raft-version-feature
+export put-update-raft-voter-request-k-raft-version-feature, get-update-raft-voter-request-k-raft-version-feature, UpdateRaftVoterRequest, default-update-raft-voter-request, put-update-raft-voter-request, get-update-raft-voter-request
+export encode-update-raft-voter-request, decode-update-raft-voter-request, update-raft-voter-request-meta, update-raft-voter-request-min-version, update-raft-voter-request-max-version
+
+data UpdateRaftVoterRequestListener = {
+  name: KafkaString,
+  host: KafkaString,
+  port: U16,
+
+}
+default-update-raft-voter-request-listener: UpdateRaftVoterRequestListener
+default-update-raft-voter-request-listener = UpdateRaftVoterRequestListener { name = mk-kafka-string "", host = mk-kafka-string "", port = 0 }
+
+put-update-raft-voter-request-listener: I16 -> BytesBuilder %1 -> UpdateRaftVoterRequestListener -> BytesBuilder
+put-update-raft-voter-request-listener ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+  let bb2 = (put-versioned-string ver 0) bb1 msg.host in
+  let bb3 = put-u16-be bb2 msg.port in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-update-raft-voter-request-listener: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateRaftVoterRequestListener, I64)
+get-update-raft-voter-request-listener ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 0 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-u16-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (UpdateRaftVoterRequestListener { name = v0, host = v1, port = v2 }, p-tags)
+
+data UpdateRaftVoterRequestKRaftVersionFeature = {
+  min-supported-version: I16,
+  max-supported-version: I16,
+
+}
+default-update-raft-voter-request-k-raft-version-feature: UpdateRaftVoterRequestKRaftVersionFeature
+default-update-raft-voter-request-k-raft-version-feature = UpdateRaftVoterRequestKRaftVersionFeature { min-supported-version = 0, max-supported-version = 0 }
+
+put-update-raft-voter-request-k-raft-version-feature: I16 -> BytesBuilder %1 -> UpdateRaftVoterRequestKRaftVersionFeature -> BytesBuilder
+put-update-raft-voter-request-k-raft-version-feature ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.min-supported-version in
+  let bb2 = put-i16-be bb1 msg.max-supported-version in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-update-raft-voter-request-k-raft-version-feature: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateRaftVoterRequestKRaftVersionFeature, I64)
+get-update-raft-voter-request-k-raft-version-feature ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (UpdateRaftVoterRequestKRaftVersionFeature { min-supported-version = v0, max-supported-version = v1 }, p-tags)
+
+data UpdateRaftVoterRequest = {
+  cluster-id: KafkaString,
+  current-leader-epoch: I32,
+  voter-id: I32,
+  voter-directory-id: KafkaUuid,
+  listeners: KafkaArray UpdateRaftVoterRequestListener,
+  k-raft-version-feature: UpdateRaftVoterRequestKRaftVersionFeature,
+
+}
+default-update-raft-voter-request: UpdateRaftVoterRequest
+default-update-raft-voter-request = UpdateRaftVoterRequest { cluster-id = null-kafka-string, current-leader-epoch = 0, voter-id = 0, voter-directory-id = null-uuid, listeners = empty-kafka-array, k-raft-version-feature = default-update-raft-voter-request-k-raft-version-feature }
+
+put-update-raft-voter-request: I16 -> BytesBuilder %1 -> UpdateRaftVoterRequest -> BytesBuilder
+put-update-raft-voter-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.cluster-id in
+  let bb2 = put-i32-be bb1 msg.current-leader-epoch in
+  let bb3 = put-i32-be bb2 msg.voter-id in
+  let bb4 = put-kafka-uuid bb3 msg.voter-directory-id in
+  let bb5 = (put-versioned-array ver 0 (put-update-raft-voter-request-listener ver)) bb4 msg.listeners in
+  let bb6 = (put-update-raft-voter-request-k-raft-version-feature ver) bb5 msg.k-raft-version-feature in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb6 else bb6
+
+get-update-raft-voter-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (UpdateRaftVoterRequest, I64)
+get-update-raft-voter-request ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-kafka-uuid buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-array ver 0 (get-update-raft-voter-request-listener ver) buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-update-raft-voter-request-k-raft-version-feature ver buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 0 then skip-tagged-fields buf p6 end else Ok p6) of
+                            Err e -> Err e
+                            Ok p-tags ->
+                              Ok (UpdateRaftVoterRequest { cluster-id = v0, current-leader-epoch = v1, voter-id = v2, voter-directory-id = v3, listeners = v4, k-raft-version-feature = v5 }, p-tags)
+
+update-raft-voter-request-min-version: I16
+update-raft-voter-request-min-version = 0
+
+update-raft-voter-request-max-version: I16
+update-raft-voter-request-max-version = 0
+
+update-raft-voter-request-meta: MessageMeta
+update-raft-voter-request-meta = MessageMeta { api-key = 82, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-update-raft-voter-request: I16 -> UpdateRaftVoterRequest -> Result WireError Bytes
+encode-update-raft-voter-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-update-raft-voter-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "UpdateRaftVoterRequest" ver)
+
+decode-update-raft-voter-request: I16 -> Bytes -> Result WireError UpdateRaftVoterRequest
+decode-update-raft-voter-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-update-raft-voter-request ver) buf
+  else
+    Err (WireUnsupportedVersion "UpdateRaftVoterRequest" ver)
+
+instance KafkaMessage_UpdateRaftVoterRequest: KafkaMessage UpdateRaftVoterRequest
+  message-meta _ = update-raft-voter-request-meta
+
+instance WireCodec_UpdateRaftVoterRequest: WireCodec UpdateRaftVoterRequest
+  wire-encode ver msg = encode-update-raft-voter-request ver msg
+  wire-decode ver buf = decode-update-raft-voter-request ver buf

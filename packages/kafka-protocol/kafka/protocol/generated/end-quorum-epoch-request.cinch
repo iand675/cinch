@@ -1,0 +1,213 @@
+-- | Auto-generated Kafka wire protocol module: EndQuorumEpochRequest.
+-- API key: 54 | Valid versions: 0-1 | Flexible versions: 1+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ReplicaInfo, default-replica-info, put-replica-info, get-replica-info, EndQuorumEpochRequestPartitionData, default-end-quorum-epoch-request-partition-data
+export put-end-quorum-epoch-request-partition-data, get-end-quorum-epoch-request-partition-data, EndQuorumEpochRequestTopicData, default-end-quorum-epoch-request-topic-data, put-end-quorum-epoch-request-topic-data, get-end-quorum-epoch-request-topic-data
+export EndQuorumEpochRequestLeaderEndpoint, default-end-quorum-epoch-request-leader-endpoint, put-end-quorum-epoch-request-leader-endpoint, get-end-quorum-epoch-request-leader-endpoint, EndQuorumEpochRequest, default-end-quorum-epoch-request
+export put-end-quorum-epoch-request, get-end-quorum-epoch-request, encode-end-quorum-epoch-request, decode-end-quorum-epoch-request, end-quorum-epoch-request-meta, end-quorum-epoch-request-min-version
+export end-quorum-epoch-request-max-version
+
+data ReplicaInfo = {
+  candidate-id: I32,
+  candidate-directory-id: KafkaUuid,
+
+}
+default-replica-info: ReplicaInfo
+default-replica-info = ReplicaInfo { candidate-id = 0, candidate-directory-id = null-uuid }
+
+put-replica-info: I16 -> BytesBuilder %1 -> ReplicaInfo -> BytesBuilder
+put-replica-info ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.candidate-id else bb0 in
+  let bb2 = if ge-i16 ver 1 then put-kafka-uuid bb1 msg.candidate-directory-id else bb1 in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+get-replica-info: I16 -> Bytes -> I64 -> I64 -> Result WireError (ReplicaInfo, I64)
+get-replica-info ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-kafka-uuid buf p1 end else Ok (null-uuid, p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (ReplicaInfo { candidate-id = v0, candidate-directory-id = v1 }, p-tags)
+
+data EndQuorumEpochRequestPartitionData = {
+  partition-index: I32,
+  leader-id: I32,
+  leader-epoch: I32,
+  preferred-successors: KafkaArray I32,
+  preferred-candidates: KafkaArray ReplicaInfo,
+
+}
+default-end-quorum-epoch-request-partition-data: EndQuorumEpochRequestPartitionData
+default-end-quorum-epoch-request-partition-data = EndQuorumEpochRequestPartitionData { partition-index = 0, leader-id = 0, leader-epoch = 0, preferred-successors = empty-kafka-array, preferred-candidates = empty-kafka-array }
+
+put-end-quorum-epoch-request-partition-data: I16 -> BytesBuilder %1 -> EndQuorumEpochRequestPartitionData -> BytesBuilder
+put-end-quorum-epoch-request-partition-data ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i32-be bb1 msg.leader-id in
+  let bb3 = put-i32-be bb2 msg.leader-epoch in
+  let bb4 = if eq-i16 ver 0 then (put-versioned-array ver 1 put-i32-be) bb3 msg.preferred-successors else bb3 in
+  let bb5 = if ge-i16 ver 1 then (put-versioned-array ver 1 (put-replica-info ver)) bb4 msg.preferred-candidates else bb4 in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb5 else bb5
+
+get-end-quorum-epoch-request-partition-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndQuorumEpochRequestPartitionData, I64)
+get-end-quorum-epoch-request-partition-data ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if eq-i16 ver 0 then get-versioned-array ver 1 get-i32-be buf p3 end else Ok (empty-kafka-array, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 1 then get-versioned-array ver 1 (get-replica-info ver) buf p4 end else Ok (empty-kafka-array, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 1 then skip-tagged-fields buf p5 end else Ok p5) of
+                        Err e -> Err e
+                        Ok p-tags ->
+                          Ok (EndQuorumEpochRequestPartitionData { partition-index = v0, leader-id = v1, leader-epoch = v2, preferred-successors = v3, preferred-candidates = v4 }, p-tags)
+
+data EndQuorumEpochRequestTopicData = {
+  topic-name: KafkaString,
+  partitions: KafkaArray EndQuorumEpochRequestPartitionData,
+
+}
+default-end-quorum-epoch-request-topic-data: EndQuorumEpochRequestTopicData
+default-end-quorum-epoch-request-topic-data = EndQuorumEpochRequestTopicData { topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-end-quorum-epoch-request-topic-data: I16 -> BytesBuilder %1 -> EndQuorumEpochRequestTopicData -> BytesBuilder
+put-end-quorum-epoch-request-topic-data ver bb0 msg =
+  let bb1 = (put-versioned-string ver 1) bb0 msg.topic-name in
+  let bb2 = (put-versioned-array ver 1 (put-end-quorum-epoch-request-partition-data ver)) bb1 msg.partitions in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb2 else bb2
+
+get-end-quorum-epoch-request-topic-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndQuorumEpochRequestTopicData, I64)
+get-end-quorum-epoch-request-topic-data ver buf p0 end =
+  case get-versioned-string ver 1 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 1 (get-end-quorum-epoch-request-partition-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (EndQuorumEpochRequestTopicData { topic-name = v0, partitions = v1 }, p-tags)
+
+data EndQuorumEpochRequestLeaderEndpoint = {
+  name: KafkaString,
+  host: KafkaString,
+  port: U16,
+
+}
+default-end-quorum-epoch-request-leader-endpoint: EndQuorumEpochRequestLeaderEndpoint
+default-end-quorum-epoch-request-leader-endpoint = EndQuorumEpochRequestLeaderEndpoint { name = mk-kafka-string "", host = mk-kafka-string "", port = 0 }
+
+put-end-quorum-epoch-request-leader-endpoint: I16 -> BytesBuilder %1 -> EndQuorumEpochRequestLeaderEndpoint -> BytesBuilder
+put-end-quorum-epoch-request-leader-endpoint ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then (put-versioned-string ver 1) bb0 msg.name else bb0 in
+  let bb2 = if ge-i16 ver 1 then (put-versioned-string ver 1) bb1 msg.host else bb1 in
+  let bb3 = if ge-i16 ver 1 then put-u16-be bb2 msg.port else bb2 in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb3 else bb3
+
+get-end-quorum-epoch-request-leader-endpoint: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndQuorumEpochRequestLeaderEndpoint, I64)
+get-end-quorum-epoch-request-leader-endpoint ver buf p0 end =
+  case (if ge-i16 ver 1 then get-versioned-string ver 1 buf p0 end else Ok (mk-kafka-string "", p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-versioned-string ver 1 buf p1 end else Ok (mk-kafka-string "", p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-u16-be buf p2 end else Ok (0, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (EndQuorumEpochRequestLeaderEndpoint { name = v0, host = v1, port = v2 }, p-tags)
+
+data EndQuorumEpochRequest = {
+  cluster-id: KafkaString,
+  topics: KafkaArray EndQuorumEpochRequestTopicData,
+  leader-endpoints: KafkaArray EndQuorumEpochRequestLeaderEndpoint,
+
+}
+default-end-quorum-epoch-request: EndQuorumEpochRequest
+default-end-quorum-epoch-request = EndQuorumEpochRequest { cluster-id = null-kafka-string, topics = empty-kafka-array, leader-endpoints = empty-kafka-array }
+
+put-end-quorum-epoch-request: I16 -> BytesBuilder %1 -> EndQuorumEpochRequest -> BytesBuilder
+put-end-quorum-epoch-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 1) bb0 msg.cluster-id in
+  let bb2 = (put-versioned-array ver 1 (put-end-quorum-epoch-request-topic-data ver)) bb1 msg.topics in
+  let bb3 = if ge-i16 ver 1 then (put-versioned-array ver 1 (put-end-quorum-epoch-request-leader-endpoint ver)) bb2 msg.leader-endpoints else bb2 in
+  if ge-i16 ver 1 then put-empty-tagged-fields bb3 else bb3
+
+get-end-quorum-epoch-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (EndQuorumEpochRequest, I64)
+get-end-quorum-epoch-request ver buf p0 end =
+  case get-versioned-string ver 1 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 1 (get-end-quorum-epoch-request-topic-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-versioned-array ver 1 (get-end-quorum-epoch-request-leader-endpoint ver) buf p2 end else Ok (empty-kafka-array, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (EndQuorumEpochRequest { cluster-id = v0, topics = v1, leader-endpoints = v2 }, p-tags)
+
+end-quorum-epoch-request-min-version: I16
+end-quorum-epoch-request-min-version = 0
+
+end-quorum-epoch-request-max-version: I16
+end-quorum-epoch-request-max-version = 1
+
+end-quorum-epoch-request-meta: MessageMeta
+end-quorum-epoch-request-meta = MessageMeta { api-key = 54, min-version = 0, max-version = 1, flexible-version = Some 1 }
+
+encode-end-quorum-epoch-request: I16 -> EndQuorumEpochRequest -> Result WireError Bytes
+encode-end-quorum-epoch-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    Ok (run-wire-put-with (put-end-quorum-epoch-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "EndQuorumEpochRequest" ver)
+
+decode-end-quorum-epoch-request: I16 -> Bytes -> Result WireError EndQuorumEpochRequest
+decode-end-quorum-epoch-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 1 then
+    run-wire-get (get-end-quorum-epoch-request ver) buf
+  else
+    Err (WireUnsupportedVersion "EndQuorumEpochRequest" ver)
+
+instance KafkaMessage_EndQuorumEpochRequest: KafkaMessage EndQuorumEpochRequest
+  message-meta _ = end-quorum-epoch-request-meta
+
+instance WireCodec_EndQuorumEpochRequest: WireCodec EndQuorumEpochRequest
+  wire-encode ver msg = encode-end-quorum-epoch-request ver msg
+  wire-decode ver buf = decode-end-quorum-epoch-request ver buf

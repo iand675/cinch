@@ -1,0 +1,240 @@
+-- | Auto-generated Kafka wire protocol module: MetadataResponse.
+-- API key: 3 | Valid versions: 0-13 | Flexible versions: 9+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export MetadataResponseBroker, default-metadata-response-broker, put-metadata-response-broker, get-metadata-response-broker, MetadataResponsePartition, default-metadata-response-partition
+export put-metadata-response-partition, get-metadata-response-partition, MetadataResponseTopic, default-metadata-response-topic, put-metadata-response-topic, get-metadata-response-topic
+export MetadataResponse, default-metadata-response, put-metadata-response, get-metadata-response, encode-metadata-response, decode-metadata-response
+export metadata-response-meta, metadata-response-min-version, metadata-response-max-version
+
+data MetadataResponseBroker = {
+  node-id: I32,
+  host: KafkaString,
+  port: I32,
+  rack: KafkaString,
+
+}
+default-metadata-response-broker: MetadataResponseBroker
+default-metadata-response-broker = MetadataResponseBroker { node-id = 0, host = mk-kafka-string "", port = 0, rack = null-kafka-string }
+
+put-metadata-response-broker: I16 -> BytesBuilder %1 -> MetadataResponseBroker -> BytesBuilder
+put-metadata-response-broker ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.node-id in
+  let bb2 = (put-versioned-string ver 9) bb1 msg.host in
+  let bb3 = put-i32-be bb2 msg.port in
+  let bb4 = if ge-i16 ver 1 then (put-versioned-string ver 9) bb3 msg.rack else bb3 in
+  if ge-i16 ver 9 then put-empty-tagged-fields bb4 else bb4
+
+get-metadata-response-broker: I16 -> Bytes -> I64 -> I64 -> Result WireError (MetadataResponseBroker, I64)
+get-metadata-response-broker ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 9 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then get-versioned-string ver 9 buf p3 end else Ok (null-kafka-string, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 9 then skip-tagged-fields buf p4 end else Ok p4) of
+                    Err e -> Err e
+                    Ok p-tags ->
+                      Ok (MetadataResponseBroker { node-id = v0, host = v1, port = v2, rack = v3 }, p-tags)
+
+data MetadataResponsePartition = {
+  error-code: I16,
+  partition-index: I32,
+  leader-id: I32,
+  leader-epoch: I32,
+  replica-nodes: KafkaArray I32,
+  isr-nodes: KafkaArray I32,
+  offline-replicas: KafkaArray I32,
+
+}
+default-metadata-response-partition: MetadataResponsePartition
+default-metadata-response-partition = MetadataResponsePartition { error-code = 0, partition-index = 0, leader-id = 0, leader-epoch = -1, replica-nodes = empty-kafka-array, isr-nodes = empty-kafka-array, offline-replicas = empty-kafka-array }
+
+put-metadata-response-partition: I16 -> BytesBuilder %1 -> MetadataResponsePartition -> BytesBuilder
+put-metadata-response-partition ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = put-i32-be bb1 msg.partition-index in
+  let bb3 = put-i32-be bb2 msg.leader-id in
+  let bb4 = if ge-i16 ver 7 then put-i32-be bb3 msg.leader-epoch else bb3 in
+  let bb5 = (put-versioned-array ver 9 put-i32-be) bb4 msg.replica-nodes in
+  let bb6 = (put-versioned-array ver 9 put-i32-be) bb5 msg.isr-nodes in
+  let bb7 = if ge-i16 ver 5 then (put-versioned-array ver 9 put-i32-be) bb6 msg.offline-replicas else bb6 in
+  if ge-i16 ver 9 then put-empty-tagged-fields bb7 else bb7
+
+get-metadata-response-partition: I16 -> Bytes -> I64 -> I64 -> Result WireError (MetadataResponsePartition, I64)
+get-metadata-response-partition ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 7 then get-i32-be buf p3 end else Ok (-1, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-array ver 9 get-i32-be buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-versioned-array ver 9 get-i32-be buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 5 then get-versioned-array ver 9 get-i32-be buf p6 end else Ok (empty-kafka-array, p6)) of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case (if ge-i16 ver 9 then skip-tagged-fields buf p7 end else Ok p7) of
+                                Err e -> Err e
+                                Ok p-tags ->
+                                  Ok (MetadataResponsePartition { error-code = v0, partition-index = v1, leader-id = v2, leader-epoch = v3, replica-nodes = v4, isr-nodes = v5, offline-replicas = v6 }, p-tags)
+
+data MetadataResponseTopic = {
+  error-code: I16,
+  name: KafkaString,
+  topic-id: KafkaUuid,
+  is-internal: Bool,
+  partitions: KafkaArray MetadataResponsePartition,
+  topic-authorized-operations: I32,
+
+}
+default-metadata-response-topic: MetadataResponseTopic
+default-metadata-response-topic = MetadataResponseTopic { error-code = 0, name = null-kafka-string, topic-id = null-uuid, is-internal = False, partitions = empty-kafka-array, topic-authorized-operations = -2147483648 }
+
+put-metadata-response-topic: I16 -> BytesBuilder %1 -> MetadataResponseTopic -> BytesBuilder
+put-metadata-response-topic ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-string ver 9) bb1 msg.name in
+  let bb3 = if ge-i16 ver 10 then put-kafka-uuid bb2 msg.topic-id else bb2 in
+  let bb4 = if ge-i16 ver 1 then put-bool bb3 msg.is-internal else bb3 in
+  let bb5 = (put-versioned-array ver 9 (put-metadata-response-partition ver)) bb4 msg.partitions in
+  let bb6 = if ge-i16 ver 8 then put-i32-be bb5 msg.topic-authorized-operations else bb5 in
+  if ge-i16 ver 9 then put-empty-tagged-fields bb6 else bb6
+
+get-metadata-response-topic: I16 -> Bytes -> I64 -> I64 -> Result WireError (MetadataResponseTopic, I64)
+get-metadata-response-topic ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-string ver 9 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 10 then get-kafka-uuid buf p2 end else Ok (null-uuid, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then get-bool buf p3 end else Ok (False, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-array ver 9 (get-metadata-response-partition ver) buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 8 then get-i32-be buf p5 end else Ok (-2147483648, p5)) of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 9 then skip-tagged-fields buf p6 end else Ok p6) of
+                            Err e -> Err e
+                            Ok p-tags ->
+                              Ok (MetadataResponseTopic { error-code = v0, name = v1, topic-id = v2, is-internal = v3, partitions = v4, topic-authorized-operations = v5 }, p-tags)
+
+data MetadataResponse = {
+  throttle-time-ms: I32,
+  brokers: KafkaArray MetadataResponseBroker,
+  cluster-id: KafkaString,
+  controller-id: I32,
+  topics: KafkaArray MetadataResponseTopic,
+  cluster-authorized-operations: I32,
+  error-code: I16,
+
+}
+default-metadata-response: MetadataResponse
+default-metadata-response = MetadataResponse { throttle-time-ms = 0, brokers = empty-kafka-array, cluster-id = null-kafka-string, controller-id = -1, topics = empty-kafka-array, cluster-authorized-operations = -2147483648, error-code = 0 }
+
+put-metadata-response: I16 -> BytesBuilder %1 -> MetadataResponse -> BytesBuilder
+put-metadata-response ver bb0 msg =
+  let bb1 = if ge-i16 ver 3 then put-i32-be bb0 msg.throttle-time-ms else bb0 in
+  let bb2 = (put-versioned-array ver 9 (put-metadata-response-broker ver)) bb1 msg.brokers in
+  let bb3 = if ge-i16 ver 2 then (put-versioned-string ver 9) bb2 msg.cluster-id else bb2 in
+  let bb4 = if ge-i16 ver 1 then put-i32-be bb3 msg.controller-id else bb3 in
+  let bb5 = (put-versioned-array ver 9 (put-metadata-response-topic ver)) bb4 msg.topics in
+  let bb6 = if (ge-i16 ver 8 && le-i16 ver 10) then put-i32-be bb5 msg.cluster-authorized-operations else bb5 in
+  let bb7 = if ge-i16 ver 13 then put-i16-be bb6 msg.error-code else bb6 in
+  if ge-i16 ver 9 then put-empty-tagged-fields bb7 else bb7
+
+get-metadata-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (MetadataResponse, I64)
+get-metadata-response ver buf p0 end =
+  case (if ge-i16 ver 3 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 9 (get-metadata-response-broker ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then get-versioned-string ver 9 buf p2 end else Ok (null-kafka-string, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 1 then get-i32-be buf p3 end else Ok (-1, p3)) of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-versioned-array ver 9 (get-metadata-response-topic ver) buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if (ge-i16 ver 8 && le-i16 ver 10) then get-i32-be buf p5 end else Ok (-2147483648, p5)) of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case (if ge-i16 ver 13 then get-i16-be buf p6 end else Ok (0, p6)) of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case (if ge-i16 ver 9 then skip-tagged-fields buf p7 end else Ok p7) of
+                                Err e -> Err e
+                                Ok p-tags ->
+                                  Ok (MetadataResponse { throttle-time-ms = v0, brokers = v1, cluster-id = v2, controller-id = v3, topics = v4, cluster-authorized-operations = v5, error-code = v6 }, p-tags)
+
+metadata-response-min-version: I16
+metadata-response-min-version = 0
+
+metadata-response-max-version: I16
+metadata-response-max-version = 13
+
+metadata-response-meta: MessageMeta
+metadata-response-meta = MessageMeta { api-key = 3, min-version = 0, max-version = 13, flexible-version = Some 9 }
+
+encode-metadata-response: I16 -> MetadataResponse -> Result WireError Bytes
+encode-metadata-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 13 then
+    Ok (run-wire-put-with (put-metadata-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "MetadataResponse" ver)
+
+decode-metadata-response: I16 -> Bytes -> Result WireError MetadataResponse
+decode-metadata-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 13 then
+    run-wire-get (get-metadata-response ver) buf
+  else
+    Err (WireUnsupportedVersion "MetadataResponse" ver)
+
+instance KafkaMessage_MetadataResponse: KafkaMessage MetadataResponse
+  message-meta _ = metadata-response-meta
+
+instance WireCodec_MetadataResponse: WireCodec MetadataResponse
+  wire-encode ver msg = encode-metadata-response ver msg
+  wire-decode ver buf = decode-metadata-response ver buf

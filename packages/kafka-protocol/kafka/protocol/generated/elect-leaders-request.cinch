@@ -1,0 +1,110 @@
+-- | Auto-generated Kafka wire protocol module: ElectLeadersRequest.
+-- API key: 43 | Valid versions: 0-2 | Flexible versions: 2+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ElectLeadersRequestTopicPartitions, default-elect-leaders-request-topic-partitions, put-elect-leaders-request-topic-partitions, get-elect-leaders-request-topic-partitions, ElectLeadersRequest, default-elect-leaders-request
+export put-elect-leaders-request, get-elect-leaders-request, encode-elect-leaders-request, decode-elect-leaders-request, elect-leaders-request-meta, elect-leaders-request-min-version
+export elect-leaders-request-max-version
+
+data ElectLeadersRequestTopicPartitions = {
+  topic: KafkaString,
+  partitions: KafkaArray I32,
+
+}
+default-elect-leaders-request-topic-partitions: ElectLeadersRequestTopicPartitions
+default-elect-leaders-request-topic-partitions = ElectLeadersRequestTopicPartitions { topic = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-elect-leaders-request-topic-partitions: I16 -> BytesBuilder %1 -> ElectLeadersRequestTopicPartitions -> BytesBuilder
+put-elect-leaders-request-topic-partitions ver bb0 msg =
+  let bb1 = (put-versioned-string ver 2) bb0 msg.topic in
+  let bb2 = (put-versioned-array ver 2 put-i32-be) bb1 msg.partitions in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb2 else bb2
+
+get-elect-leaders-request-topic-partitions: I16 -> Bytes -> I64 -> I64 -> Result WireError (ElectLeadersRequestTopicPartitions, I64)
+get-elect-leaders-request-topic-partitions ver buf p0 end =
+  case get-versioned-string ver 2 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 2 get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 2 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (ElectLeadersRequestTopicPartitions { topic = v0, partitions = v1 }, p-tags)
+
+data ElectLeadersRequest = {
+  election-type: I8,
+  topic-partitions: KafkaArray ElectLeadersRequestTopicPartitions,
+  timeout-ms: I32,
+
+}
+default-elect-leaders-request: ElectLeadersRequest
+default-elect-leaders-request = ElectLeadersRequest { election-type = 0, topic-partitions = null-kafka-array, timeout-ms = 60000 }
+
+put-elect-leaders-request: I16 -> BytesBuilder %1 -> ElectLeadersRequest -> BytesBuilder
+put-elect-leaders-request ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i8 bb0 msg.election-type else bb0 in
+  let bb2 = (put-versioned-array ver 2 (put-elect-leaders-request-topic-partitions ver)) bb1 msg.topic-partitions in
+  let bb3 = put-i32-be bb2 msg.timeout-ms in
+  if ge-i16 ver 2 then put-empty-tagged-fields bb3 else bb3
+
+get-elect-leaders-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (ElectLeadersRequest, I64)
+get-elect-leaders-request ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i8 buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 2 (get-elect-leaders-request-topic-partitions ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 2 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (ElectLeadersRequest { election-type = v0, topic-partitions = v1, timeout-ms = v2 }, p-tags)
+
+elect-leaders-request-min-version: I16
+elect-leaders-request-min-version = 0
+
+elect-leaders-request-max-version: I16
+elect-leaders-request-max-version = 2
+
+elect-leaders-request-meta: MessageMeta
+elect-leaders-request-meta = MessageMeta { api-key = 43, min-version = 0, max-version = 2, flexible-version = Some 2 }
+
+encode-elect-leaders-request: I16 -> ElectLeadersRequest -> Result WireError Bytes
+encode-elect-leaders-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-elect-leaders-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "ElectLeadersRequest" ver)
+
+decode-elect-leaders-request: I16 -> Bytes -> Result WireError ElectLeadersRequest
+decode-elect-leaders-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-elect-leaders-request ver) buf
+  else
+    Err (WireUnsupportedVersion "ElectLeadersRequest" ver)
+
+instance KafkaMessage_ElectLeadersRequest: KafkaMessage ElectLeadersRequest
+  message-meta _ = elect-leaders-request-meta
+
+instance WireCodec_ElectLeadersRequest: WireCodec ElectLeadersRequest
+  wire-encode ver msg = encode-elect-leaders-request ver msg
+  wire-decode ver buf = decode-elect-leaders-request ver buf

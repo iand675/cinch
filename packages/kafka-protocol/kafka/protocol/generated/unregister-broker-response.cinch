@@ -1,0 +1,82 @@
+-- | Auto-generated Kafka wire protocol module: UnregisterBrokerResponse.
+-- API key: 64 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export UnregisterBrokerResponse, default-unregister-broker-response, put-unregister-broker-response, get-unregister-broker-response, encode-unregister-broker-response, decode-unregister-broker-response
+export unregister-broker-response-meta, unregister-broker-response-min-version, unregister-broker-response-max-version
+
+data UnregisterBrokerResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+  error-message: KafkaString,
+
+}
+default-unregister-broker-response: UnregisterBrokerResponse
+default-unregister-broker-response = UnregisterBrokerResponse { throttle-time-ms = 0, error-code = 0, error-message = null-kafka-string }
+
+put-unregister-broker-response: I16 -> BytesBuilder %1 -> UnregisterBrokerResponse -> BytesBuilder
+put-unregister-broker-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = (put-versioned-string ver 0) bb2 msg.error-message in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-unregister-broker-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (UnregisterBrokerResponse, I64)
+get-unregister-broker-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-string ver 0 buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (UnregisterBrokerResponse { throttle-time-ms = v0, error-code = v1, error-message = v2 }, p-tags)
+
+unregister-broker-response-min-version: I16
+unregister-broker-response-min-version = 0
+
+unregister-broker-response-max-version: I16
+unregister-broker-response-max-version = 0
+
+unregister-broker-response-meta: MessageMeta
+unregister-broker-response-meta = MessageMeta { api-key = 64, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-unregister-broker-response: I16 -> UnregisterBrokerResponse -> Result WireError Bytes
+encode-unregister-broker-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-unregister-broker-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "UnregisterBrokerResponse" ver)
+
+decode-unregister-broker-response: I16 -> Bytes -> Result WireError UnregisterBrokerResponse
+decode-unregister-broker-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-unregister-broker-response ver) buf
+  else
+    Err (WireUnsupportedVersion "UnregisterBrokerResponse" ver)
+
+instance KafkaMessage_UnregisterBrokerResponse: KafkaMessage UnregisterBrokerResponse
+  message-meta _ = unregister-broker-response-meta
+
+instance WireCodec_UnregisterBrokerResponse: WireCodec UnregisterBrokerResponse
+  wire-encode ver msg = encode-unregister-broker-response ver msg
+  wire-decode ver buf = decode-unregister-broker-response ver buf

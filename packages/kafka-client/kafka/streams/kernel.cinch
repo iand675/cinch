@@ -1,0 +1,101 @@
+-- | The shipped EOS controller. Network acknowledgements enter this reducer only
+-- after the corresponding RPC succeeds; broker atomicity is an environment contract.
+import data/bool
+import data/machine
+import data/option
+
+export EosControl, eos-empty, eos-step, eos-commit-allowed
+export eos-created, eos-restoring, eos-running, eos-open, eos-committing
+export eos-recovering, eos-fenced, eos-closed
+export eos-restore-start, eos-restore-done, eos-begin, eos-process
+export eos-outputs-ack, eos-changelog-ack, eos-offsets-ack
+export eos-request-commit, eos-commit-ack, eos-recover, eos-fence, eos-close
+
+eos-created: U8
+eos-created = 0
+eos-restoring: U8
+eos-restoring = 1
+eos-running: U8
+eos-running = 2
+eos-open: U8
+eos-open = 3
+eos-committing: U8
+eos-committing = 4
+eos-recovering: U8
+eos-recovering = 5
+eos-fenced: U8
+eos-fenced = 6
+eos-closed: U8
+eos-closed = 7
+
+eos-restore-start: U8
+eos-restore-start = 0
+eos-restore-done: U8
+eos-restore-done = 1
+eos-begin: U8
+eos-begin = 2
+eos-process: U8
+eos-process = 3
+eos-outputs-ack: U8
+eos-outputs-ack = 4
+eos-changelog-ack: U8
+eos-changelog-ack = 5
+eos-offsets-ack: U8
+eos-offsets-ack = 6
+eos-request-commit: U8
+eos-request-commit = 7
+eos-commit-ack: U8
+eos-commit-ack = 8
+eos-recover: U8
+eos-recover = 9
+eos-fence: U8
+eos-fence = 10
+eos-close: U8
+eos-close = 11
+
+data EosControl = {
+  phase: U8,
+  ack-mask: U8,
+  dirty: Bool,
+
+}
+eos-empty: EosControl
+eos-empty = EosControl { phase = eos-created, ack-mask = 0, dirty = False }
+
+eos-commit-allowed: U8 -> U8 -> Bool
+eos-commit-allowed phase mask = eq-u8 phase eos-open && eq-u8 mask 7
+
+eos-step: EosControl -> U8 -> Bool -> Option EosControl
+eos-step s event restored =
+  if eq-u8 s.phase eos-closed then None
+  else if eq-u8 s.phase eos-fenced then
+    if eq-u8 event eos-close then Some (EosControl { phase = eos-closed, ack-mask = 0, dirty = False })
+    else None
+  else if eq-u8 event eos-fence then
+    Some (EosControl { phase = eos-fenced, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-restore-start && (eq-u8 s.phase eos-created || eq-u8 s.phase eos-recovering) then
+    Some (EosControl { phase = eos-restoring, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-restore-done && eq-u8 s.phase eos-restoring && restored then
+    Some (EosControl { phase = eos-running, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-begin && eq-u8 s.phase eos-running && restored then
+    Some (EosControl { phase = eos-open, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-process && eq-u8 s.phase eos-open && restored then
+    Some (EosControl { phase = eos-open, ack-mask = 0, dirty = True })
+  else if eq-u8 s.phase eos-open && (eq-u8 event eos-outputs-ack || eq-u8 event eos-changelog-ack || eq-u8 event eos-offsets-ack) then
+    let bit = if eq-u8 event eos-outputs-ack then (1: U8) else if eq-u8 event eos-changelog-ack then 2 else 4 in
+    Some (EosControl { phase = s.phase, ack-mask = bit-or-u8 s.ack-mask bit, dirty = s.dirty })
+  else if eq-u8 event eos-request-commit && eos-commit-allowed s.phase s.ack-mask then
+    Some (EosControl { phase = eos-committing, ack-mask = s.ack-mask, dirty = s.dirty })
+  else if eq-u8 event eos-commit-ack && eq-u8 s.phase eos-committing then
+    Some (EosControl { phase = eos-running, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-recover && not (eq-u8 s.phase eos-created) then
+    Some (EosControl { phase = eos-recovering, ack-mask = 0, dirty = False })
+  else if eq-u8 event eos-close && not (eq-u8 s.phase eos-open || eq-u8 s.phase eos-committing) then
+    Some (EosControl { phase = eos-closed, ack-mask = 0, dirty = False })
+  else None
+
+proof eos-request-needs-all-three-acks:
+  (phase: U8) -> (mask: U8) ->
+  (h: Eq (eos-commit-allowed phase mask) True) ->
+  Eq phase eos-open && Eq mask 7
+eos-request-needs-all-three-acks phase mask h = by bv_decide

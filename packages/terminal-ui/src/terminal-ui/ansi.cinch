@@ -1,0 +1,619 @@
+-- | TerminalUi.Ansi: ANSI/VT100/xterm/OSC/DEC escape sequence builders and
+-- ANSI-aware string measurement, stripping, truncation, padding, and wrapping
+-- (Charm `x/ansi` + `termenv` + `crossterm` escape vocabulary).
+
+import algebra/arithmetic
+import data/bool
+import data/bytes
+import data/char
+import data/list
+import data/nat
+import data/option
+import data/string
+import relation/eq
+import relation/ord
+import text/base64 (base64-encode)
+import text/builder
+import text/show
+import terminal-ui/width
+
+export esc, csi, osc, bel, st, bell
+export sgr, sgr-reset
+export UnderlineStyle, UnderlineNone, UnderlineSingle, UnderlineDouble, UnderlineCurly, UnderlineDotted, UnderlineDashed
+export underline-style-eq, underline-style-sgr
+export cursor-home, cursor-to, cursor-up, cursor-down, cursor-forward, cursor-back
+export cursor-save, cursor-restore, cursor-hide, cursor-show
+export CursorShape, CursorBlock, CursorBlockBlink, CursorUnderline, CursorUnderlineBlink, CursorBar, CursorBarBlink
+export cursor-shape
+export clear-screen, clear-screen-below, clear-screen-above, clear-line, clear-line-right, clear-line-left
+export alt-screen-enter, alt-screen-exit
+export sync-output-begin, sync-output-end
+export mouse-enable-cell, mouse-enable-all, mouse-disable
+export bracketed-paste-enable, bracketed-paste-disable
+export focus-reporting-enable, focus-reporting-disable
+export kitty-keyboard-push, kitty-keyboard-pop
+export set-window-title, hyperlink, osc8-open, osc8-close, osc52-clipboard, osc52-copy
+export tmux-passthrough, screen-passthrough
+export strip-ansi, visible-width, max-line-width
+export split-lines, join-lines
+export ansi-truncate, ansi-pad-right, ansi-pad-left, ansi-pad-center
+export ansi-hard-wrap, ansi-word-wrap, ansi-slice-cols
+
+-- ------------------------------------------------------------------
+-- Control introducers
+-- ------------------------------------------------------------------
+
+esc: String
+esc = "\u{1b}"
+
+csi: String
+csi = "\u{1b}["
+
+osc: String
+osc = "\u{1b}]"
+
+bel: String
+bel = "\u{7}"
+
+bell: String
+bell = "\u{7}"
+
+st: String
+st = "\u{1b}\\"
+
+-- ------------------------------------------------------------------
+-- SGR (Select Graphic Rendition) & modern underline styles (4:x)
+-- ------------------------------------------------------------------
+
+sgr: String -> String
+sgr params = string-concat-all [csi, params, "m"]
+
+sgr-reset: String
+sgr-reset = "\u{1b}[0m"
+
+data UnderlineStyle
+  | UnderlineNone: UnderlineStyle
+  | UnderlineSingle: UnderlineStyle
+  | UnderlineDouble: UnderlineStyle
+  | UnderlineCurly: UnderlineStyle
+  | UnderlineDotted: UnderlineStyle
+  | UnderlineDashed: UnderlineStyle
+
+underline-style-eq: UnderlineStyle -> UnderlineStyle -> Bool
+underline-style-eq a b = case a of
+  UnderlineNone -> case b of UnderlineNone -> True; _ -> False
+  UnderlineSingle -> case b of UnderlineSingle -> True; _ -> False
+  UnderlineDouble -> case b of UnderlineDouble -> True; _ -> False
+  UnderlineCurly -> case b of UnderlineCurly -> True; _ -> False
+  UnderlineDotted -> case b of UnderlineDotted -> True; _ -> False
+  UnderlineDashed -> case b of UnderlineDashed -> True; _ -> False
+
+underline-style-sgr: UnderlineStyle -> String
+underline-style-sgr u = case u of
+  UnderlineNone -> ""
+  UnderlineSingle -> "4"
+  UnderlineDouble -> "4:2"
+  UnderlineCurly -> "4:3"
+  UnderlineDotted -> "4:4"
+  UnderlineDashed -> "4:5"
+
+-- ------------------------------------------------------------------
+-- Cursor & screen control
+-- ------------------------------------------------------------------
+
+cursor-home: String
+cursor-home = "\u{1b}[H"
+
+-- | Move cursor to 0-based `(col, row)` (emits 1-based `CSI row;col H`).
+cursor-to: Nat -> Nat -> String
+cursor-to col row =
+  string-concat-all [csi, nat-to-string (row + 1), ";", nat-to-string (col + 1), "H"]
+
+cursor-up: Nat -> String
+cursor-up n = if n == 0 then "" else string-concat-all [csi, nat-to-string n, "A"]
+
+cursor-down: Nat -> String
+cursor-down n = if n == 0 then "" else string-concat-all [csi, nat-to-string n, "B"]
+
+cursor-forward: Nat -> String
+cursor-forward n = if n == 0 then "" else string-concat-all [csi, nat-to-string n, "C"]
+
+cursor-back: Nat -> String
+cursor-back n = if n == 0 then "" else string-concat-all [csi, nat-to-string n, "D"]
+
+cursor-save: String
+cursor-save = "\u{1b}7"
+
+cursor-restore: String
+cursor-restore = "\u{1b}8"
+
+cursor-hide: String
+cursor-hide = "\u{1b}[?25l"
+
+cursor-show: String
+cursor-show = "\u{1b}[?25h"
+
+data CursorShape
+  | CursorBlock: CursorShape
+  | CursorBlockBlink: CursorShape
+  | CursorUnderline: CursorShape
+  | CursorUnderlineBlink: CursorShape
+  | CursorBar: CursorShape
+  | CursorBarBlink: CursorShape
+
+cursor-shape: CursorShape -> String
+cursor-shape shape = case shape of
+  CursorBlockBlink -> "\u{1b}[1 q"
+  CursorBlock -> "\u{1b}[2 q"
+  CursorUnderlineBlink -> "\u{1b}[3 q"
+  CursorUnderline -> "\u{1b}[4 q"
+  CursorBarBlink -> "\u{1b}[5 q"
+  CursorBar -> "\u{1b}[6 q"
+
+clear-screen: String
+clear-screen = "\u{1b}[2J"
+
+clear-screen-below: String
+clear-screen-below = "\u{1b}[0J"
+
+clear-screen-above: String
+clear-screen-above = "\u{1b}[1J"
+
+clear-line: String
+clear-line = "\u{1b}[2K"
+
+clear-line-right: String
+clear-line-right = "\u{1b}[0K"
+
+clear-line-left: String
+clear-line-left = "\u{1b}[1K"
+
+alt-screen-enter: String
+alt-screen-enter = "\u{1b}[?1049h"
+
+alt-screen-exit: String
+alt-screen-exit = "\u{1b}[?1049l"
+
+-- | DEC Mode 2026 synchronized output (flicker-free frame commits).
+sync-output-begin: String
+sync-output-begin = "\u{1b}[?2026h"
+
+sync-output-end: String
+sync-output-end = "\u{1b}[?2026l"
+
+-- | Enable button + cell-motion mouse tracking with SGR 1006 extended coords.
+mouse-enable-cell: String
+mouse-enable-cell = "\u{1b}[?1000h\u{1b}[?1002h\u{1b}[?1006h"
+
+-- | Enable all-motion mouse tracking with SGR 1006 extended coords.
+mouse-enable-all: String
+mouse-enable-all = "\u{1b}[?1000h\u{1b}[?1003h\u{1b}[?1006h"
+
+mouse-disable: String
+mouse-disable = "\u{1b}[?1006l\u{1b}[?1003l\u{1b}[?1002l\u{1b}[?1000l"
+
+bracketed-paste-enable: String
+bracketed-paste-enable = "\u{1b}[?2004h"
+
+bracketed-paste-disable: String
+bracketed-paste-disable = "\u{1b}[?2004l"
+
+focus-reporting-enable: String
+focus-reporting-enable = "\u{1b}[?1004h"
+
+focus-reporting-disable: String
+focus-reporting-disable = "\u{1b}[?1004l"
+
+kitty-keyboard-push: Nat -> String
+kitty-keyboard-push flags = string-concat-all [csi, ">", nat-to-string flags, "u"]
+
+kitty-keyboard-pop: String
+kitty-keyboard-pop = "\u{1b}[<u"
+
+-- | OSC 2 terminal window title.
+set-window-title: String -> String
+set-window-title title = string-concat-all [osc, "2;", title, bel]
+
+-- | OSC 8 hyperlink open/close sequences.
+osc8-open: String -> String
+osc8-open url = string-concat-all [osc, "8;;", url, st]
+
+osc8-close: String
+osc8-close = string-concat-all [osc, "8;;", st]
+
+-- | OSC 8 clickable terminal hyperlink.
+hyperlink: String -> String -> String
+hyperlink url label = string-concat-all [osc8-open url, label, osc8-close]
+
+-- | OSC 52 clipboard write (expects already base64-encoded payload).
+osc52-clipboard: String -> String
+osc52-clipboard b64 = string-concat-all [osc, "52;c;", b64, bel]
+
+-- | OSC 52 clipboard write encoding plain UTF-8 `text` via SIMD Base64.
+osc52-copy: String -> String
+osc52-copy text = osc52-clipboard (base64-encode (string-to-bytes text))
+
+-- Double every ESC (0x1b) byte for `tmux` DCS passthrough.
+double-esc-loop: Bytes -> Nat -> Nat -> Nat -> Builder -> Builder
+double-esc-loop bs seg i len acc =
+  if i >= len then
+    if seg < len then builder-add-string (bytes-slice-str bs seg len) acc else acc
+  else case byte-at bs i of
+    None -> acc
+    Some b ->
+      if b == 27 then
+        let acc1 = if seg < i then builder-add-string (bytes-slice-str bs seg i) acc else acc in
+        double-esc-loop bs (i + 1) (i + 1) len (builder-add-string "\u{1b}\u{1b}" acc1)
+      else double-esc-loop bs seg (i + 1) len acc
+
+-- | Wrap an escape sequence (OSC 11/52, Kitty APC, Sixel DCS) in a `tmux`
+-- DCS passthrough envelope (`\x1bPtmux;...\x1b\\`), doubling embedded ESCs.
+tmux-passthrough: String -> String
+tmux-passthrough seq =
+  let bs = string-to-bytes seq in
+  let escaped = builder-run (double-esc-loop bs 0 0 (bytes-len bs) builder-new) in
+  string-concat-all ["\u{1b}Ptmux;", escaped, st]
+
+-- | Wrap an escape sequence in a GNU `screen` DCS passthrough envelope.
+screen-passthrough: String -> String
+screen-passthrough seq = string-concat-all ["\u{1b}P", seq, st]
+
+-- ------------------------------------------------------------------
+-- O(1) byte & UTF-8 helpers + O(N) escape sequence scanner
+-- ------------------------------------------------------------------
+
+byte-at: Bytes -> Nat -> Option Nat
+byte-at bs i =
+  if i < bytes-len bs then Some (bytes-get bs i) else None
+
+bytes-slice-str: Bytes -> Nat -> Nat -> String
+bytes-slice-str bs start end =
+  let blen = bytes-len bs in
+  let s = if start > blen then blen else start in
+  let e = if end > blen then blen else end in
+  if e <= s then ""
+  else
+    let n = e - s in
+    if s + n <= bytes-len bs then
+      let out = bytes-new n in
+      if n <= bytes-len out then
+        let _u = copy-bytes-into out bs 0 s n in
+        case string-from-bytes out of
+          Some str -> str
+          None -> ""
+      else ""
+    else ""
+
+-- | If `bs` starts an ANSI escape at byte index `i` (where byte is ESC=27),
+-- return the byte index immediately after the escape sequence.
+skip-escape-at: Bytes -> Nat -> Nat
+skip-escape-at bs i =
+  case byte-at bs (i + 1) of
+    None -> bytes-len bs
+    Some code ->
+      if code == 91 then skip-csi bs (i + 2)        -- '[' CSI
+      else if code == 93 then skip-osc bs (i + 2)   -- ']' OSC
+      else if code == 80 || code == 94 || code == 95 then skip-osc bs (i + 2) -- DCS/PM/APC
+      else if code >= 32 && code <= 47 then skip-esc-intermediate bs (i + 2)
+      else i + 2
+
+skip-csi: Bytes -> Nat -> Nat
+skip-csi bs i =
+  case byte-at bs i of
+    None -> bytes-len bs
+    Some code ->
+      if code >= 64 && code <= 126 then i + 1
+      else skip-csi bs (i + 1)
+
+skip-osc: Bytes -> Nat -> Nat
+skip-osc bs i =
+  case byte-at bs i of
+    None -> bytes-len bs
+    Some code ->
+      if code == 7 then i + 1
+      else if code == 27 then
+        case byte-at bs (i + 1) of
+          Some c2 -> if c2 == 92 then i + 2 else skip-osc bs (i + 1)
+          None -> bytes-len bs
+      else skip-osc bs (i + 1)
+
+skip-esc-intermediate: Bytes -> Nat -> Nat
+skip-esc-intermediate bs i =
+  case byte-at bs i of
+    None -> bytes-len bs
+    Some code ->
+      if code >= 48 && code <= 126 then i + 1
+      else skip-esc-intermediate bs (i + 1)
+
+-- ------------------------------------------------------------------
+-- Stripping & ANSI-aware visible width
+-- ------------------------------------------------------------------
+
+strip-ansi-loop: Bytes -> Nat -> Nat -> Builder -> Builder
+strip-ansi-loop bs i len acc =
+  if i >= len then acc
+  else case byte-at bs i of
+    None -> acc
+    Some b0 ->
+      if b0 == 27 then
+        strip-ansi-loop bs (skip-escape-at bs i) len acc
+      else case utf8-at bs i of
+        None -> acc
+        Some (c, w) ->
+          let step = if w == 0 then 1 else w in
+          strip-ansi-loop bs (i + step) len (builder-add-string (char-string c) acc)
+
+-- | Remove all ANSI CSI/OSC/ESC sequences from `s`.
+strip-ansi: String -> String
+strip-ansi s =
+  let bs = string-to-bytes s in
+  builder-run (strip-ansi-loop bs 0 (bytes-len bs) builder-new)
+
+visible-width-loop: Bytes -> Nat -> Nat -> Nat -> Nat
+visible-width-loop bs i len acc =
+  if i >= len then acc
+  else case byte-at bs i of
+    None -> acc
+    Some b0 ->
+      if b0 == 27 then
+        visible-width-loop bs (skip-escape-at bs i) len acc
+      else case next-grapheme-span bs i len of
+        None -> acc
+        Some (next-i, gw) ->
+          if next-i <= i then acc
+          else visible-width-loop bs next-i len (acc + gw)
+
+-- | Visible terminal column width of a single line (ignores ANSI escapes,
+-- accounts for UAX #29 grapheme clusters, CJK wide chars, emoji, and marks).
+visible-width: String -> Nat
+visible-width s =
+  let bs = string-to-bytes s in
+  visible-width-loop bs 0 (bytes-len bs) 0
+
+-- ------------------------------------------------------------------
+-- Line splitting / joining
+-- ------------------------------------------------------------------
+
+split-lines-loop: Bytes -> Nat -> Nat -> Nat -> List String -> List String
+split-lines-loop bs start i len acc =
+  if i >= len then
+    reverse (Cons (bytes-slice-str bs start len) acc)
+  else case byte-at bs i of
+    None -> reverse (Cons (bytes-slice-str bs start len) acc)
+    Some code ->
+      if code == 10 then
+        -- Strip optional preceding CR
+        let line-end =
+              if i > start then
+                case byte-at bs (i - 1) of
+                  Some prev -> if prev == 13 then i - 1 else i
+                  None -> i
+              else i
+        in
+        split-lines-loop bs (i + 1) (i + 1) len (Cons (bytes-slice-str bs start line-end) acc)
+      else
+        split-lines-loop bs start (i + 1) len acc
+
+-- | Split text into lines on `\n` (stripping trailing `\r`). Always returns at least one line.
+split-lines: String -> List String
+split-lines s =
+  let bs = string-to-bytes s in
+  split-lines-loop bs 0 0 (bytes-len bs) Nil
+
+join-lines: List String -> String
+join-lines xs = string-join xs "\n"
+
+max-line-width-loop: List String -> Nat -> Nat
+max-line-width-loop xs best = case xs of
+  Nil -> best
+  Cons l rest ->
+    let w = visible-width l in
+    max-line-width-loop rest (if w > best then w else best)
+
+-- | Maximum visible width across all lines of `s`.
+max-line-width: String -> Nat
+max-line-width s = max-line-width-loop (split-lines s) 0
+
+-- ------------------------------------------------------------------
+-- ANSI-aware truncation, slicing, padding, and wrapping
+-- ------------------------------------------------------------------
+
+trunc-loop: Bytes -> Nat -> Nat -> Nat -> Nat -> Bool -> Builder -> (Builder, Bool)
+trunc-loop bs i len cols limit had-ansi acc =
+  if i >= len then (acc, had-ansi)
+  else case byte-at bs i of
+    None -> (acc, had-ansi)
+    Some b0 ->
+      if b0 == 27 then
+        let end = skip-escape-at bs i in
+        let seq = bytes-slice-str bs i end in
+        trunc-loop bs end len cols limit True (builder-add-string seq acc)
+      else case next-grapheme-span bs i len of
+        None -> (acc, had-ansi)
+        Some (next-i, cw) ->
+          if next-i <= i then (acc, had-ansi)
+          else if cols + cw > limit then (acc, had-ansi)
+          else trunc-loop bs next-i len (cols + cw) limit had-ansi (builder-add-string (grapheme-slice bs i next-i) acc)
+
+-- | Truncate a string to at most `max-cols` visible columns, appending `tail`
+-- (e.g. `"…"`) if truncation occurred and closing any open ANSI style.
+ansi-truncate: Nat -> String -> String -> String
+ansi-truncate max-cols tail-str s =
+  let w = visible-width s in
+  if w <= max-cols then s
+  else
+    let tw = visible-width tail-str in
+    if max-cols <= tw then
+      let tbs = string-to-bytes tail-str in
+      case trunc-loop tbs 0 (bytes-len tbs) 0 max-cols False builder-new of
+        (b, _) -> builder-run b
+    else
+      let keep = max-cols - tw in
+      let bs = string-to-bytes s in
+      case trunc-loop bs 0 (bytes-len bs) 0 keep False builder-new of
+        (b, had-ansi) ->
+          let with-tail = builder-add-string tail-str b in
+          let closed = if had-ansi then builder-add-string sgr-reset with-tail else with-tail in
+          builder-run closed
+
+-- | Slice visible columns `[start-col, start-col + width-cols)` while preserving
+-- leading ANSI state and appending a reset when ANSI sequences were seen.
+ansi-slice-cols: Nat -> Nat -> String -> String
+ansi-slice-cols start-col width-cols s =
+  let bs = string-to-bytes s in
+  slice-cols-loop bs 0 (bytes-len bs) 0 start-col (start-col + width-cols) False builder-new
+
+slice-cols-loop: Bytes -> Nat -> Nat -> Nat -> Nat -> Nat -> Bool -> Builder -> String
+slice-cols-loop bs i len col start-c end-c had-ansi acc =
+  if i >= len then
+    builder-run (if had-ansi then builder-add-string sgr-reset acc else acc)
+  else case byte-at bs i of
+    None -> builder-run (if had-ansi then builder-add-string sgr-reset acc else acc)
+    Some b0 ->
+      if b0 == 27 then
+        let end = skip-escape-at bs i in
+        let seq = bytes-slice-str bs i end in
+        if col < end-c then
+          slice-cols-loop bs end len col start-c end-c True (builder-add-string seq acc)
+        else
+          slice-cols-loop bs end len col start-c end-c had-ansi acc
+      else case next-grapheme-span bs i len of
+        None -> builder-run (if had-ansi then builder-add-string sgr-reset acc else acc)
+        Some (next-i, cw) ->
+          if next-i <= i then
+            builder-run (if had-ansi then builder-add-string sgr-reset acc else acc)
+          else if col >= end-c then
+            builder-run (if had-ansi then builder-add-string sgr-reset acc else acc)
+          else if col + cw <= start-c then
+            slice-cols-loop bs next-i len (col + cw) start-c end-c had-ansi acc
+          else if col >= start-c && col + cw <= end-c then
+            slice-cols-loop bs next-i len (col + cw) start-c end-c had-ansi (builder-add-string (grapheme-slice bs i next-i) acc)
+          else
+            -- Wide grapheme straddling boundary: replace with space
+            slice-cols-loop bs next-i len (col + cw) start-c end-c had-ansi (builder-add-string " " acc)
+
+ansi-pad-right: Nat -> String -> String
+ansi-pad-right target-w s =
+  let w = visible-width s in
+  if w >= target-w then s
+  else string-concat s (string-repeat (target-w - w) " ")
+
+ansi-pad-left: Nat -> String -> String
+ansi-pad-left target-w s =
+  let w = visible-width s in
+  if w >= target-w then s
+  else string-concat (string-repeat (target-w - w) " ") s
+
+ansi-pad-center: Nat -> String -> String
+ansi-pad-center target-w s =
+  let w = visible-width s in
+  if w >= target-w then s
+  else
+    let diff = target-w - w in
+    let left = diff / 2 in
+    let right = saturating-sub diff left in
+    string-concat-all [string-repeat left " ", s, string-repeat right " "]
+
+-- | Hard-wrap a single line at `max-cols` visible columns, preserving ANSI sequences.
+ansi-hard-wrap-line: Nat -> String -> List String
+ansi-hard-wrap-line max-cols line =
+  if max-cols == 0 then [line]
+  else if visible-width line <= max-cols then [line]
+  else
+    let bs = string-to-bytes line in
+    hard-wrap-loop bs 0 (bytes-len bs) 0 max-cols builder-new Nil
+
+hard-wrap-loop: Bytes -> Nat -> Nat -> Nat -> Nat -> Builder -> List String -> List String
+hard-wrap-loop bs i len col max-cols cur lines =
+  if i >= len then reverse (Cons (builder-run cur) lines)
+  else case byte-at bs i of
+    None -> reverse (Cons (builder-run cur) lines)
+    Some b0 ->
+      if b0 == 27 then
+        let end = skip-escape-at bs i in
+        let seq = bytes-slice-str bs i end in
+        hard-wrap-loop bs end len col max-cols (builder-add-string seq cur) lines
+      else case next-grapheme-span bs i len of
+        None -> reverse (Cons (builder-run cur) lines)
+        Some (next-i, cw) ->
+          if next-i <= i then reverse (Cons (builder-run cur) lines)
+          else
+            let g = grapheme-slice bs i next-i in
+            if col > 0 && col + cw > max-cols then
+              hard-wrap-loop bs next-i len cw max-cols (builder-add-string g builder-new) (Cons (builder-run cur) lines)
+            else
+              hard-wrap-loop bs next-i len (col + cw) max-cols (builder-add-string g cur) lines
+
+concat-map-lines: (String -> List String) -> List String -> List String
+concat-map-lines f xs = case xs of
+  Nil -> Nil
+  Cons l rest -> append-all (f l) (concat-map-lines f rest)
+
+append-all: List String -> List String -> List String
+append-all a b = case a of
+  Nil -> b
+  Cons x xs -> Cons x (append-all xs b)
+
+-- | Hard-wrap multi-line text to `max-cols` visible columns.
+ansi-hard-wrap: Nat -> String -> String
+ansi-hard-wrap max-cols text =
+  join-lines (concat-map-lines (ansi-hard-wrap-line max-cols) (split-lines text))
+
+-- | Split a single line on ASCII spaces into words (preserving non-space runs with ANSI).
+split-words: String -> List String
+split-words s =
+  let bs = string-to-bytes s in
+  split-words-loop bs 0 0 (bytes-len bs) Nil
+
+split-words-loop: Bytes -> Nat -> Nat -> Nat -> List String -> List String
+split-words-loop bs start i len acc =
+  if i >= len then
+    if i > start then reverse (Cons (bytes-slice-str bs start len) acc)
+    else reverse acc
+  else case byte-at bs i of
+    None ->
+      if i > start then reverse (Cons (bytes-slice-str bs start len) acc)
+      else reverse acc
+    Some b0 ->
+      if b0 == 27 then
+        let end = skip-escape-at bs i in
+        split-words-loop bs start end len acc
+      else if b0 == 32 then
+        let next-acc = if i > start then Cons (bytes-slice-str bs start i) acc else acc in
+        split-words-loop bs (i + 1) (i + 1) len next-acc
+      else
+        split-words-loop bs start (i + 1) len acc
+
+pack-words: Nat -> List String -> String -> Nat -> List String -> List String
+pack-words max-cols words cur cur-w acc = case words of
+  Nil ->
+    if string-byte-length cur == 0 && is-empty acc then [""]
+    else reverse (Cons cur acc)
+  Cons w rest ->
+    let ww = visible-width w in
+    if cur-w == 0 then
+      if ww > max-cols then
+        let broken = ansi-hard-wrap-line max-cols w in
+        case reverse broken of
+          Nil -> pack-words max-cols rest "" 0 acc
+          Cons last-piece rev-prefix ->
+            let new-acc = append-all rev-prefix acc in
+            pack-words max-cols rest last-piece (visible-width last-piece) new-acc
+      else
+        pack-words max-cols rest w ww acc
+    else if cur-w + 1 + ww <= max-cols then
+      pack-words max-cols rest (string-concat-all [cur, " ", w]) (cur-w + 1 + ww) acc
+    else
+      pack-words max-cols (Cons w rest) "" 0 (Cons cur acc)
+
+ansi-word-wrap-line: Nat -> String -> List String
+ansi-word-wrap-line max-cols line =
+  if max-cols == 0 then [line]
+  else if visible-width line <= max-cols then [line]
+  else pack-words max-cols (split-words line) "" 0 Nil
+
+-- | Word-wrap multi-line text to `max-cols` visible columns, falling back to
+-- hard-wrap for words wider than `max-cols`.
+ansi-word-wrap: Nat -> String -> String
+ansi-word-wrap max-cols text =
+  join-lines (concat-map-lines (ansi-word-wrap-line max-cols) (split-lines text))

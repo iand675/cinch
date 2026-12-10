@@ -3,23 +3,23 @@ name = "cinch/opengl"
 version = "4.6.0"
 
 modules = [
-  { name = "OpenGL.Types", path = "src/OpenGL/Types.cinch" },
-  { name = "OpenGL.Enums", path = "src/OpenGL/Enums.cinch" },
-  { name = "OpenGL.Handles", path = "src/OpenGL/Handles.cinch" },
-  { name = "OpenGL.Raw", path = "src/OpenGL/Raw.cinch" },
-  { name = "OpenGL.StateVar", path = "src/OpenGL/StateVar.cinch" },
-  { name = "OpenGL.Draw", path = "src/OpenGL/Draw.cinch" },
-  { name = "OpenGL", path = "src/OpenGL.cinch", facade = true },
+  { name = "opengl/types", path = "src/opengl/types.cinch" },
+  { name = "opengl/enums", path = "src/opengl/enums.cinch" },
+  { name = "opengl/handles", path = "src/opengl/handles.cinch" },
+  { name = "opengl/raw", path = "src/opengl/raw.cinch" },
+  { name = "opengl/state-var", path = "src/opengl/state-var.cinch" },
+  { name = "opengl/draw", path = "src/opengl/draw.cinch" },
+  { name = "opengl", path = "src/opengl.cinch", facade = true },
 ]
 
 [[select]]
 when = { os = "linux" }
-link = { libs = ["GL", "EGL"] }
+link = { libs = [ "GL", "EGL" ] }
 
 [[select]]
 when = { os = "darwin" }
-link = { frameworks = ["OpenGL"] }
+link = { frameworks = [ "OpenGL" ] }
 
 [[select]]
 when = { os = "windows" }
-link = { libs = ["opengl32"] }
+link = { libs = [ "opengl32" ] }

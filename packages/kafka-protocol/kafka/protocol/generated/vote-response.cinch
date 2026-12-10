@@ -1,0 +1,186 @@
+-- | Auto-generated Kafka wire protocol module: VoteResponse.
+-- API key: 52 | Valid versions: 0-2 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export VoteResponsePartitionData, default-vote-response-partition-data, put-vote-response-partition-data, get-vote-response-partition-data, VoteResponseTopicData, default-vote-response-topic-data
+export put-vote-response-topic-data, get-vote-response-topic-data, VoteResponseNodeEndpoint, default-vote-response-node-endpoint, put-vote-response-node-endpoint, get-vote-response-node-endpoint
+export VoteResponse, default-vote-response, put-vote-response, get-vote-response, encode-vote-response, decode-vote-response
+export vote-response-meta, vote-response-min-version, vote-response-max-version
+
+data VoteResponsePartitionData = {
+  partition-index: I32,
+  error-code: I16,
+  leader-id: I32,
+  leader-epoch: I32,
+  vote-granted: Bool,
+
+}
+default-vote-response-partition-data: VoteResponsePartitionData
+default-vote-response-partition-data = VoteResponsePartitionData { partition-index = 0, error-code = 0, leader-id = 0, leader-epoch = 0, vote-granted = False }
+
+put-vote-response-partition-data: I16 -> BytesBuilder %1 -> VoteResponsePartitionData -> BytesBuilder
+put-vote-response-partition-data ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  let bb3 = put-i32-be bb2 msg.leader-id in
+  let bb4 = put-i32-be bb3 msg.leader-epoch in
+  let bb5 = put-bool bb4 msg.vote-granted in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb5 else bb5
+
+get-vote-response-partition-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (VoteResponsePartitionData, I64)
+get-vote-response-partition-data ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-i32-be buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-i32-be buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case get-bool buf p4 end of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case (if ge-i16 ver 0 then skip-tagged-fields buf p5 end else Ok p5) of
+                        Err e -> Err e
+                        Ok p-tags ->
+                          Ok (VoteResponsePartitionData { partition-index = v0, error-code = v1, leader-id = v2, leader-epoch = v3, vote-granted = v4 }, p-tags)
+
+data VoteResponseTopicData = {
+  topic-name: KafkaString,
+  partitions: KafkaArray VoteResponsePartitionData,
+
+}
+default-vote-response-topic-data: VoteResponseTopicData
+default-vote-response-topic-data = VoteResponseTopicData { topic-name = mk-kafka-string "", partitions = empty-kafka-array }
+
+put-vote-response-topic-data: I16 -> BytesBuilder %1 -> VoteResponseTopicData -> BytesBuilder
+put-vote-response-topic-data ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.topic-name in
+  let bb2 = (put-versioned-array ver 0 (put-vote-response-partition-data ver)) bb1 msg.partitions in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-vote-response-topic-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (VoteResponseTopicData, I64)
+get-vote-response-topic-data ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-vote-response-partition-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (VoteResponseTopicData { topic-name = v0, partitions = v1 }, p-tags)
+
+data VoteResponseNodeEndpoint = {
+  node-id: I32,
+  host: KafkaString,
+  port: U16,
+
+}
+default-vote-response-node-endpoint: VoteResponseNodeEndpoint
+default-vote-response-node-endpoint = VoteResponseNodeEndpoint { node-id = 0, host = mk-kafka-string "", port = 0 }
+
+put-vote-response-node-endpoint: I16 -> BytesBuilder %1 -> VoteResponseNodeEndpoint -> BytesBuilder
+put-vote-response-node-endpoint ver bb0 msg =
+  let bb1 = if ge-i16 ver 1 then put-i32-be bb0 msg.node-id else bb0 in
+  let bb2 = if ge-i16 ver 1 then (put-versioned-string ver 0) bb1 msg.host else bb1 in
+  let bb3 = if ge-i16 ver 1 then put-u16-be bb2 msg.port else bb2 in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-vote-response-node-endpoint: I16 -> Bytes -> I64 -> I64 -> Result WireError (VoteResponseNodeEndpoint, I64)
+get-vote-response-node-endpoint ver buf p0 end =
+  case (if ge-i16 ver 1 then get-i32-be buf p0 end else Ok (0, p0)) of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 1 then get-versioned-string ver 0 buf p1 end else Ok (mk-kafka-string "", p1)) of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-u16-be buf p2 end else Ok (0, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (VoteResponseNodeEndpoint { node-id = v0, host = v1, port = v2 }, p-tags)
+
+data VoteResponse = {
+  error-code: I16,
+  topics: KafkaArray VoteResponseTopicData,
+  node-endpoints: KafkaArray VoteResponseNodeEndpoint,
+
+}
+default-vote-response: VoteResponse
+default-vote-response = VoteResponse { error-code = 0, topics = empty-kafka-array, node-endpoints = empty-kafka-array }
+
+put-vote-response: I16 -> BytesBuilder %1 -> VoteResponse -> BytesBuilder
+put-vote-response ver bb0 msg =
+  let bb1 = put-i16-be bb0 msg.error-code in
+  let bb2 = (put-versioned-array ver 0 (put-vote-response-topic-data ver)) bb1 msg.topics in
+  if ge-i16 ver 0 then
+    let tf0 = empty-tagged-fields in
+    let tf1 = if ge-i16 ver 1 then insert-tagged-field 0 (run-wire-put-with (put-compact-array (put-vote-response-node-endpoint ver)) msg.node-endpoints) tf0 else tf0 in
+    put-tagged-fields bb2 tf1
+  else bb2
+
+get-vote-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (VoteResponse, I64)
+get-vote-response ver buf p0 end =
+  case get-i16-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-vote-response-topic-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then get-tagged-fields buf p2 end else Ok (empty-tagged-fields, p2)) of
+            Err e -> Err e
+            Ok (tmap, p-tags) ->
+              let tv0 = if ge-i16 ver 1 then (case lookup-tagged-field 0 tmap of None -> empty-kafka-array; Some tb -> case run-wire-get (\buf _p end -> get-compact-array (get-vote-response-node-endpoint ver) buf 0 end) tb of Ok x -> x; Err _ -> empty-kafka-array) else empty-kafka-array in
+              Ok (VoteResponse { error-code = v0, topics = v1, node-endpoints = tv0 }, p-tags)
+
+vote-response-min-version: I16
+vote-response-min-version = 0
+
+vote-response-max-version: I16
+vote-response-max-version = 2
+
+vote-response-meta: MessageMeta
+vote-response-meta = MessageMeta { api-key = 52, min-version = 0, max-version = 2, flexible-version = Some 0 }
+
+encode-vote-response: I16 -> VoteResponse -> Result WireError Bytes
+encode-vote-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    Ok (run-wire-put-with (put-vote-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "VoteResponse" ver)
+
+decode-vote-response: I16 -> Bytes -> Result WireError VoteResponse
+decode-vote-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 2 then
+    run-wire-get (get-vote-response ver) buf
+  else
+    Err (WireUnsupportedVersion "VoteResponse" ver)
+
+instance KafkaMessage_VoteResponse: KafkaMessage VoteResponse
+  message-meta _ = vote-response-meta
+
+instance WireCodec_VoteResponse: WireCodec VoteResponse
+  wire-encode ver msg = encode-vote-response ver msg
+  wire-decode ver buf = decode-vote-response ver buf

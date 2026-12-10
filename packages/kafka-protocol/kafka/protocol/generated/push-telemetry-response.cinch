@@ -1,0 +1,77 @@
+-- | Auto-generated Kafka wire protocol module: PushTelemetryResponse.
+-- API key: 72 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export PushTelemetryResponse, default-push-telemetry-response, put-push-telemetry-response, get-push-telemetry-response, encode-push-telemetry-response, decode-push-telemetry-response
+export push-telemetry-response-meta, push-telemetry-response-min-version, push-telemetry-response-max-version
+
+data PushTelemetryResponse = {
+  throttle-time-ms: I32,
+  error-code: I16,
+
+}
+default-push-telemetry-response: PushTelemetryResponse
+default-push-telemetry-response = PushTelemetryResponse { throttle-time-ms = 0, error-code = 0 }
+
+put-push-telemetry-response: I16 -> BytesBuilder %1 -> PushTelemetryResponse -> BytesBuilder
+put-push-telemetry-response ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.throttle-time-ms in
+  let bb2 = put-i16-be bb1 msg.error-code in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-push-telemetry-response: I16 -> Bytes -> I64 -> I64 -> Result WireError (PushTelemetryResponse, I64)
+get-push-telemetry-response ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i16-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (PushTelemetryResponse { throttle-time-ms = v0, error-code = v1 }, p-tags)
+
+push-telemetry-response-min-version: I16
+push-telemetry-response-min-version = 0
+
+push-telemetry-response-max-version: I16
+push-telemetry-response-max-version = 0
+
+push-telemetry-response-meta: MessageMeta
+push-telemetry-response-meta = MessageMeta { api-key = 72, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-push-telemetry-response: I16 -> PushTelemetryResponse -> Result WireError Bytes
+encode-push-telemetry-response ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-push-telemetry-response ver) msg)
+  else
+    Err (WireUnsupportedVersion "PushTelemetryResponse" ver)
+
+decode-push-telemetry-response: I16 -> Bytes -> Result WireError PushTelemetryResponse
+decode-push-telemetry-response ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-push-telemetry-response ver) buf
+  else
+    Err (WireUnsupportedVersion "PushTelemetryResponse" ver)
+
+instance KafkaMessage_PushTelemetryResponse: KafkaMessage PushTelemetryResponse
+  message-meta _ = push-telemetry-response-meta
+
+instance WireCodec_PushTelemetryResponse: WireCodec PushTelemetryResponse
+  wire-encode ver msg = encode-push-telemetry-response ver msg
+  wire-decode ver buf = decode-push-telemetry-response ver buf

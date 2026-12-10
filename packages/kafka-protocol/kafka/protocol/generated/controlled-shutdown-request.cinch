@@ -1,0 +1,56 @@
+-- | Auto-generated Kafka wire protocol module: ControlledShutdownRequest.
+-- API key: 7 | Valid versions: none | Flexible versions: none
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export ControlledShutdownRequest, default-controlled-shutdown-request, put-controlled-shutdown-request, get-controlled-shutdown-request, encode-controlled-shutdown-request, decode-controlled-shutdown-request
+export controlled-shutdown-request-meta, controlled-shutdown-request-min-version, controlled-shutdown-request-max-version
+
+data ControlledShutdownRequest
+  | ControlledShutdownRequest: ControlledShutdownRequest
+
+default-controlled-shutdown-request: ControlledShutdownRequest
+default-controlled-shutdown-request = ControlledShutdownRequest
+
+put-controlled-shutdown-request: I16 -> BytesBuilder %1 -> ControlledShutdownRequest -> BytesBuilder
+put-controlled-shutdown-request ver bb0 msg =
+  bb0
+
+get-controlled-shutdown-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (ControlledShutdownRequest, I64)
+get-controlled-shutdown-request ver buf p0 end =
+  Ok (ControlledShutdownRequest, p0)
+
+controlled-shutdown-request-min-version: I16
+controlled-shutdown-request-min-version = -1
+
+controlled-shutdown-request-max-version: I16
+controlled-shutdown-request-max-version = -1
+
+controlled-shutdown-request-meta: MessageMeta
+controlled-shutdown-request-meta = MessageMeta { api-key = 7, min-version = -1, max-version = -1, flexible-version = None }
+
+encode-controlled-shutdown-request: I16 -> ControlledShutdownRequest -> Result WireError Bytes
+encode-controlled-shutdown-request ver _ = Err (WireUnsupportedVersion "ControlledShutdownRequest" ver)
+
+decode-controlled-shutdown-request: I16 -> Bytes -> Result WireError ControlledShutdownRequest
+decode-controlled-shutdown-request ver _ = Err (WireUnsupportedVersion "ControlledShutdownRequest" ver)
+
+instance KafkaMessage_ControlledShutdownRequest: KafkaMessage ControlledShutdownRequest
+  message-meta _ = controlled-shutdown-request-meta
+
+instance WireCodec_ControlledShutdownRequest: WireCodec ControlledShutdownRequest
+  wire-encode ver msg = encode-controlled-shutdown-request ver msg
+  wire-decode ver buf = decode-controlled-shutdown-request ver buf

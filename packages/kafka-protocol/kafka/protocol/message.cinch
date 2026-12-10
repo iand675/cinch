@@ -1,0 +1,61 @@
+-- | Type classes and metadata helpers for Kafka wire protocol messages.
+
+import data/bool
+import data/bytes
+import data/core
+import data/machine
+import data/option
+import data/result
+import kafka/protocol/wire
+
+export MessageMeta, KafkaMessage, message-meta
+export WireCodec, wire-encode, wire-decode
+export is-flexible-version, is-version-supported
+export request-header-version, response-header-version
+
+-- | Protocol version and API key metadata for a Kafka message type.
+data MessageMeta = {
+  api-key: I16,
+  min-version: I16,
+  max-version: I16,
+  flexible-version: Option I16,
+
+}
+-- | Associates a Kafka request/response message type with its protocol metadata.
+signature KafkaMessage a
+  message-meta: a -> MessageMeta
+
+-- | Versioned binary codec for Kafka protocol messages.
+signature WireCodec a
+  wire-encode: I16 -> a -> Result WireError Bytes
+  wire-decode: I16 -> Bytes -> Result WireError a
+
+-- | Whether a given API version uses KIP-482 flexible encoding.
+is-flexible-version: MessageMeta -> I16 -> Bool
+is-flexible-version meta ver = case meta.flexible-version of
+  None -> False
+  Some flex -> ge-i16 ver flex
+
+-- | Whether a given API version lies in [min-version, max-version].
+is-version-supported: MessageMeta -> I16 -> Bool
+is-version-supported meta ver =
+  ge-i16 ver meta.min-version && le-i16 ver meta.max-version
+
+-- | RequestHeader version required for a message at the given API version.
+-- Flexible versions use RequestHeader v2; non-flexible versions use v1
+-- (except ControlledShutdown v0 which uses v0).
+request-header-version: MessageMeta -> I16 -> I16
+request-header-version meta ver =
+  if is-flexible-version meta ver then 2
+  else if eq-i16 meta.api-key 7 && eq-i16 ver 0 then 0
+  else 1
+
+-- | ResponseHeader version required for a message at the given API version.
+-- ApiVersionsResponse (API key 18) ALWAYS uses ResponseHeader v0 (KIP-511)
+-- even on flexible versions so clients can parse error responses before
+-- version negotiation completes.
+response-header-version: MessageMeta -> I16 -> I16
+response-header-version meta ver =
+  if eq-i16 meta.api-key 18 then 0
+  else if is-flexible-version meta ver then 1
+  else 0

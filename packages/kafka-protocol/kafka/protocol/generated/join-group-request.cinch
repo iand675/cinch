@@ -1,0 +1,135 @@
+-- | Auto-generated Kafka wire protocol module: JoinGroupRequest.
+-- API key: 11 | Valid versions: 2-9 | Flexible versions: 6+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export JoinGroupRequestProtocol, default-join-group-request-protocol, put-join-group-request-protocol, get-join-group-request-protocol, JoinGroupRequest, default-join-group-request
+export put-join-group-request, get-join-group-request, encode-join-group-request, decode-join-group-request, join-group-request-meta, join-group-request-min-version
+export join-group-request-max-version
+
+data JoinGroupRequestProtocol = {
+  name: KafkaString,
+  metadata: KafkaBytes,
+
+}
+default-join-group-request-protocol: JoinGroupRequestProtocol
+default-join-group-request-protocol = JoinGroupRequestProtocol { name = mk-kafka-string "", metadata = mk-kafka-bytes (bytes-new 0) }
+
+put-join-group-request-protocol: I16 -> BytesBuilder %1 -> JoinGroupRequestProtocol -> BytesBuilder
+put-join-group-request-protocol ver bb0 msg =
+  let bb1 = (put-versioned-string ver 6) bb0 msg.name in
+  let bb2 = (put-versioned-bytes ver 6) bb1 msg.metadata in
+  if ge-i16 ver 6 then put-empty-tagged-fields bb2 else bb2
+
+get-join-group-request-protocol: I16 -> Bytes -> I64 -> I64 -> Result WireError (JoinGroupRequestProtocol, I64)
+get-join-group-request-protocol ver buf p0 end =
+  case get-versioned-string ver 6 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-bytes ver 6 buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 6 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (JoinGroupRequestProtocol { name = v0, metadata = v1 }, p-tags)
+
+data JoinGroupRequest = {
+  group-id: KafkaString,
+  session-timeout-ms: I32,
+  rebalance-timeout-ms: I32,
+  member-id: KafkaString,
+  group-instance-id: KafkaString,
+  protocol-type: KafkaString,
+  protocols: KafkaArray JoinGroupRequestProtocol,
+  reason: KafkaString,
+
+}
+default-join-group-request: JoinGroupRequest
+default-join-group-request = JoinGroupRequest { group-id = mk-kafka-string "", session-timeout-ms = 0, rebalance-timeout-ms = -1, member-id = mk-kafka-string "", group-instance-id = null-kafka-string, protocol-type = mk-kafka-string "", protocols = empty-kafka-array, reason = null-kafka-string }
+
+put-join-group-request: I16 -> BytesBuilder %1 -> JoinGroupRequest -> BytesBuilder
+put-join-group-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 6) bb0 msg.group-id in
+  let bb2 = put-i32-be bb1 msg.session-timeout-ms in
+  let bb3 = if ge-i16 ver 1 then put-i32-be bb2 msg.rebalance-timeout-ms else bb2 in
+  let bb4 = (put-versioned-string ver 6) bb3 msg.member-id in
+  let bb5 = if ge-i16 ver 5 then (put-versioned-string ver 6) bb4 msg.group-instance-id else bb4 in
+  let bb6 = (put-versioned-string ver 6) bb5 msg.protocol-type in
+  let bb7 = (put-versioned-array ver 6 (put-join-group-request-protocol ver)) bb6 msg.protocols in
+  let bb8 = if ge-i16 ver 8 then (put-versioned-string ver 6) bb7 msg.reason else bb7 in
+  if ge-i16 ver 6 then put-empty-tagged-fields bb8 else bb8
+
+get-join-group-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (JoinGroupRequest, I64)
+get-join-group-request ver buf p0 end =
+  case get-versioned-string ver 6 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 1 then get-i32-be buf p2 end else Ok (-1, p2)) of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case get-versioned-string ver 6 buf p3 end of
+                Err e -> Err e
+                Ok (v3, p4) ->
+                  case (if ge-i16 ver 5 then get-versioned-string ver 6 buf p4 end else Ok (null-kafka-string, p4)) of
+                    Err e -> Err e
+                    Ok (v4, p5) ->
+                      case get-versioned-string ver 6 buf p5 end of
+                        Err e -> Err e
+                        Ok (v5, p6) ->
+                          case get-versioned-array ver 6 (get-join-group-request-protocol ver) buf p6 end of
+                            Err e -> Err e
+                            Ok (v6, p7) ->
+                              case (if ge-i16 ver 8 then get-versioned-string ver 6 buf p7 end else Ok (null-kafka-string, p7)) of
+                                Err e -> Err e
+                                Ok (v7, p8) ->
+                                  case (if ge-i16 ver 6 then skip-tagged-fields buf p8 end else Ok p8) of
+                                    Err e -> Err e
+                                    Ok p-tags ->
+                                      Ok (JoinGroupRequest { group-id = v0, session-timeout-ms = v1, rebalance-timeout-ms = v2, member-id = v3, group-instance-id = v4, protocol-type = v5, protocols = v6, reason = v7 }, p-tags)
+
+join-group-request-min-version: I16
+join-group-request-min-version = 2
+
+join-group-request-max-version: I16
+join-group-request-max-version = 9
+
+join-group-request-meta: MessageMeta
+join-group-request-meta = MessageMeta { api-key = 11, min-version = 2, max-version = 9, flexible-version = Some 6 }
+
+encode-join-group-request: I16 -> JoinGroupRequest -> Result WireError Bytes
+encode-join-group-request ver msg =
+  if ge-i16 ver 2 && le-i16 ver 9 then
+    Ok (run-wire-put-with (put-join-group-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "JoinGroupRequest" ver)
+
+decode-join-group-request: I16 -> Bytes -> Result WireError JoinGroupRequest
+decode-join-group-request ver buf =
+  if ge-i16 ver 2 && le-i16 ver 9 then
+    run-wire-get (get-join-group-request ver) buf
+  else
+    Err (WireUnsupportedVersion "JoinGroupRequest" ver)
+
+instance KafkaMessage_JoinGroupRequest: KafkaMessage JoinGroupRequest
+  message-meta _ = join-group-request-meta
+
+instance WireCodec_JoinGroupRequest: WireCodec JoinGroupRequest
+  wire-encode ver msg = encode-join-group-request ver msg
+  wire-decode ver buf = decode-join-group-request ver buf

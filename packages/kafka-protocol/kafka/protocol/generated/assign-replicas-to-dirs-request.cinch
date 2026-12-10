@@ -1,0 +1,160 @@
+-- | Auto-generated Kafka wire protocol module: AssignReplicasToDirsRequest.
+-- API key: 73 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export AssignReplicasToDirsRequestPartitionData, default-assign-replicas-to-dirs-request-partition-data, put-assign-replicas-to-dirs-request-partition-data, get-assign-replicas-to-dirs-request-partition-data, AssignReplicasToDirsRequestTopicData, default-assign-replicas-to-dirs-request-topic-data
+export put-assign-replicas-to-dirs-request-topic-data, get-assign-replicas-to-dirs-request-topic-data, AssignReplicasToDirsRequestDirectoryData, default-assign-replicas-to-dirs-request-directory-data, put-assign-replicas-to-dirs-request-directory-data, get-assign-replicas-to-dirs-request-directory-data
+export AssignReplicasToDirsRequest, default-assign-replicas-to-dirs-request, put-assign-replicas-to-dirs-request, get-assign-replicas-to-dirs-request, encode-assign-replicas-to-dirs-request, decode-assign-replicas-to-dirs-request
+export assign-replicas-to-dirs-request-meta, assign-replicas-to-dirs-request-min-version, assign-replicas-to-dirs-request-max-version
+
+data AssignReplicasToDirsRequestPartitionData = {
+  partition-index: I32,
+
+}
+default-assign-replicas-to-dirs-request-partition-data: AssignReplicasToDirsRequestPartitionData
+default-assign-replicas-to-dirs-request-partition-data = AssignReplicasToDirsRequestPartitionData { partition-index = 0 }
+
+put-assign-replicas-to-dirs-request-partition-data: I16 -> BytesBuilder %1 -> AssignReplicasToDirsRequestPartitionData -> BytesBuilder
+put-assign-replicas-to-dirs-request-partition-data ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.partition-index in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+get-assign-replicas-to-dirs-request-partition-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (AssignReplicasToDirsRequestPartitionData, I64)
+get-assign-replicas-to-dirs-request-partition-data ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+        Err e -> Err e
+        Ok p-tags ->
+          Ok (AssignReplicasToDirsRequestPartitionData { partition-index = v0 }, p-tags)
+
+data AssignReplicasToDirsRequestTopicData = {
+  topic-id: KafkaUuid,
+  partitions: KafkaArray AssignReplicasToDirsRequestPartitionData,
+
+}
+default-assign-replicas-to-dirs-request-topic-data: AssignReplicasToDirsRequestTopicData
+default-assign-replicas-to-dirs-request-topic-data = AssignReplicasToDirsRequestTopicData { topic-id = null-uuid, partitions = empty-kafka-array }
+
+put-assign-replicas-to-dirs-request-topic-data: I16 -> BytesBuilder %1 -> AssignReplicasToDirsRequestTopicData -> BytesBuilder
+put-assign-replicas-to-dirs-request-topic-data ver bb0 msg =
+  let bb1 = put-kafka-uuid bb0 msg.topic-id in
+  let bb2 = (put-versioned-array ver 0 (put-assign-replicas-to-dirs-request-partition-data ver)) bb1 msg.partitions in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-assign-replicas-to-dirs-request-topic-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (AssignReplicasToDirsRequestTopicData, I64)
+get-assign-replicas-to-dirs-request-topic-data ver buf p0 end =
+  case get-kafka-uuid buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-assign-replicas-to-dirs-request-partition-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AssignReplicasToDirsRequestTopicData { topic-id = v0, partitions = v1 }, p-tags)
+
+data AssignReplicasToDirsRequestDirectoryData = {
+  id: KafkaUuid,
+  topics: KafkaArray AssignReplicasToDirsRequestTopicData,
+
+}
+default-assign-replicas-to-dirs-request-directory-data: AssignReplicasToDirsRequestDirectoryData
+default-assign-replicas-to-dirs-request-directory-data = AssignReplicasToDirsRequestDirectoryData { id = null-uuid, topics = empty-kafka-array }
+
+put-assign-replicas-to-dirs-request-directory-data: I16 -> BytesBuilder %1 -> AssignReplicasToDirsRequestDirectoryData -> BytesBuilder
+put-assign-replicas-to-dirs-request-directory-data ver bb0 msg =
+  let bb1 = put-kafka-uuid bb0 msg.id in
+  let bb2 = (put-versioned-array ver 0 (put-assign-replicas-to-dirs-request-topic-data ver)) bb1 msg.topics in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-assign-replicas-to-dirs-request-directory-data: I16 -> Bytes -> I64 -> I64 -> Result WireError (AssignReplicasToDirsRequestDirectoryData, I64)
+get-assign-replicas-to-dirs-request-directory-data ver buf p0 end =
+  case get-kafka-uuid buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-versioned-array ver 0 (get-assign-replicas-to-dirs-request-topic-data ver) buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (AssignReplicasToDirsRequestDirectoryData { id = v0, topics = v1 }, p-tags)
+
+data AssignReplicasToDirsRequest = {
+  broker-id: I32,
+  broker-epoch: I64,
+  directories: KafkaArray AssignReplicasToDirsRequestDirectoryData,
+
+}
+default-assign-replicas-to-dirs-request: AssignReplicasToDirsRequest
+default-assign-replicas-to-dirs-request = AssignReplicasToDirsRequest { broker-id = 0, broker-epoch = -1, directories = empty-kafka-array }
+
+put-assign-replicas-to-dirs-request: I16 -> BytesBuilder %1 -> AssignReplicasToDirsRequest -> BytesBuilder
+put-assign-replicas-to-dirs-request ver bb0 msg =
+  let bb1 = put-i32-be bb0 msg.broker-id in
+  let bb2 = put-i64-be bb1 msg.broker-epoch in
+  let bb3 = (put-versioned-array ver 0 (put-assign-replicas-to-dirs-request-directory-data ver)) bb2 msg.directories in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-assign-replicas-to-dirs-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (AssignReplicasToDirsRequest, I64)
+get-assign-replicas-to-dirs-request ver buf p0 end =
+  case get-i32-be buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i64-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-versioned-array ver 0 (get-assign-replicas-to-dirs-request-directory-data ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (AssignReplicasToDirsRequest { broker-id = v0, broker-epoch = v1, directories = v2 }, p-tags)
+
+assign-replicas-to-dirs-request-min-version: I16
+assign-replicas-to-dirs-request-min-version = 0
+
+assign-replicas-to-dirs-request-max-version: I16
+assign-replicas-to-dirs-request-max-version = 0
+
+assign-replicas-to-dirs-request-meta: MessageMeta
+assign-replicas-to-dirs-request-meta = MessageMeta { api-key = 73, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-assign-replicas-to-dirs-request: I16 -> AssignReplicasToDirsRequest -> Result WireError Bytes
+encode-assign-replicas-to-dirs-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-assign-replicas-to-dirs-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "AssignReplicasToDirsRequest" ver)
+
+decode-assign-replicas-to-dirs-request: I16 -> Bytes -> Result WireError AssignReplicasToDirsRequest
+decode-assign-replicas-to-dirs-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-assign-replicas-to-dirs-request ver) buf
+  else
+    Err (WireUnsupportedVersion "AssignReplicasToDirsRequest" ver)
+
+instance KafkaMessage_AssignReplicasToDirsRequest: KafkaMessage AssignReplicasToDirsRequest
+  message-meta _ = assign-replicas-to-dirs-request-meta
+
+instance WireCodec_AssignReplicasToDirsRequest: WireCodec AssignReplicasToDirsRequest
+  wire-encode ver msg = encode-assign-replicas-to-dirs-request ver msg
+  wire-decode ver buf = decode-assign-replicas-to-dirs-request ver buf

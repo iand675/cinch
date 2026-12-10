@@ -1,0 +1,132 @@
+-- | Auto-generated Kafka wire protocol module: DescribeTopicPartitionsRequest.
+-- API key: 75 | Valid versions: 0 | Flexible versions: 0+
+
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/core
+import data/list
+import data/machine
+import data/option
+import data/result
+import data/string
+import data/uuid
+import kafka/protocol/primitives
+import kafka/protocol/wire
+import kafka/protocol/wire/primitives
+import kafka/protocol/message
+
+export DescribeTopicPartitionsRequestTopicRequest, default-describe-topic-partitions-request-topic-request, put-describe-topic-partitions-request-topic-request, get-describe-topic-partitions-request-topic-request, DescribeTopicPartitionsRequestCursor, default-describe-topic-partitions-request-cursor
+export put-describe-topic-partitions-request-cursor, get-describe-topic-partitions-request-cursor, DescribeTopicPartitionsRequest, default-describe-topic-partitions-request, put-describe-topic-partitions-request, get-describe-topic-partitions-request
+export encode-describe-topic-partitions-request, decode-describe-topic-partitions-request, describe-topic-partitions-request-meta, describe-topic-partitions-request-min-version, describe-topic-partitions-request-max-version
+
+data DescribeTopicPartitionsRequestTopicRequest = {
+  name: KafkaString,
+
+}
+default-describe-topic-partitions-request-topic-request: DescribeTopicPartitionsRequestTopicRequest
+default-describe-topic-partitions-request-topic-request = DescribeTopicPartitionsRequestTopicRequest { name = mk-kafka-string "" }
+
+put-describe-topic-partitions-request-topic-request: I16 -> BytesBuilder %1 -> DescribeTopicPartitionsRequestTopicRequest -> BytesBuilder
+put-describe-topic-partitions-request-topic-request ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.name in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb1 else bb1
+
+get-describe-topic-partitions-request-topic-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTopicPartitionsRequestTopicRequest, I64)
+get-describe-topic-partitions-request-topic-request ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case (if ge-i16 ver 0 then skip-tagged-fields buf p1 end else Ok p1) of
+        Err e -> Err e
+        Ok p-tags ->
+          Ok (DescribeTopicPartitionsRequestTopicRequest { name = v0 }, p-tags)
+
+data DescribeTopicPartitionsRequestCursor = {
+  topic-name: KafkaString,
+  partition-index: I32,
+
+}
+default-describe-topic-partitions-request-cursor: DescribeTopicPartitionsRequestCursor
+default-describe-topic-partitions-request-cursor = DescribeTopicPartitionsRequestCursor { topic-name = mk-kafka-string "", partition-index = 0 }
+
+put-describe-topic-partitions-request-cursor: I16 -> BytesBuilder %1 -> DescribeTopicPartitionsRequestCursor -> BytesBuilder
+put-describe-topic-partitions-request-cursor ver bb0 msg =
+  let bb1 = (put-versioned-string ver 0) bb0 msg.topic-name in
+  let bb2 = put-i32-be bb1 msg.partition-index in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb2 else bb2
+
+get-describe-topic-partitions-request-cursor: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTopicPartitionsRequestCursor, I64)
+get-describe-topic-partitions-request-cursor ver buf p0 end =
+  case get-versioned-string ver 0 buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case (if ge-i16 ver 0 then skip-tagged-fields buf p2 end else Ok p2) of
+            Err e -> Err e
+            Ok p-tags ->
+              Ok (DescribeTopicPartitionsRequestCursor { topic-name = v0, partition-index = v1 }, p-tags)
+
+data DescribeTopicPartitionsRequest = {
+  topics: KafkaArray DescribeTopicPartitionsRequestTopicRequest,
+  response-partition-limit: I32,
+  cursor: Nullable DescribeTopicPartitionsRequestCursor,
+
+}
+default-describe-topic-partitions-request: DescribeTopicPartitionsRequest
+default-describe-topic-partitions-request = DescribeTopicPartitionsRequest { topics = empty-kafka-array, response-partition-limit = 2000, cursor = Null }
+
+put-describe-topic-partitions-request: I16 -> BytesBuilder %1 -> DescribeTopicPartitionsRequest -> BytesBuilder
+put-describe-topic-partitions-request ver bb0 msg =
+  let bb1 = (put-versioned-array ver 0 (put-describe-topic-partitions-request-topic-request ver)) bb0 msg.topics in
+  let bb2 = put-i32-be bb1 msg.response-partition-limit in
+  let bb3 = (put-nullable-struct (put-describe-topic-partitions-request-cursor ver)) bb2 msg.cursor in
+  if ge-i16 ver 0 then put-empty-tagged-fields bb3 else bb3
+
+get-describe-topic-partitions-request: I16 -> Bytes -> I64 -> I64 -> Result WireError (DescribeTopicPartitionsRequest, I64)
+get-describe-topic-partitions-request ver buf p0 end =
+  case get-versioned-array ver 0 (get-describe-topic-partitions-request-topic-request ver) buf p0 end of
+    Err e -> Err e
+    Ok (v0, p1) ->
+      case get-i32-be buf p1 end of
+        Err e -> Err e
+        Ok (v1, p2) ->
+          case get-nullable-struct (get-describe-topic-partitions-request-cursor ver) buf p2 end of
+            Err e -> Err e
+            Ok (v2, p3) ->
+              case (if ge-i16 ver 0 then skip-tagged-fields buf p3 end else Ok p3) of
+                Err e -> Err e
+                Ok p-tags ->
+                  Ok (DescribeTopicPartitionsRequest { topics = v0, response-partition-limit = v1, cursor = v2 }, p-tags)
+
+describe-topic-partitions-request-min-version: I16
+describe-topic-partitions-request-min-version = 0
+
+describe-topic-partitions-request-max-version: I16
+describe-topic-partitions-request-max-version = 0
+
+describe-topic-partitions-request-meta: MessageMeta
+describe-topic-partitions-request-meta = MessageMeta { api-key = 75, min-version = 0, max-version = 0, flexible-version = Some 0 }
+
+encode-describe-topic-partitions-request: I16 -> DescribeTopicPartitionsRequest -> Result WireError Bytes
+encode-describe-topic-partitions-request ver msg =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    Ok (run-wire-put-with (put-describe-topic-partitions-request ver) msg)
+  else
+    Err (WireUnsupportedVersion "DescribeTopicPartitionsRequest" ver)
+
+decode-describe-topic-partitions-request: I16 -> Bytes -> Result WireError DescribeTopicPartitionsRequest
+decode-describe-topic-partitions-request ver buf =
+  if ge-i16 ver 0 && le-i16 ver 0 then
+    run-wire-get (get-describe-topic-partitions-request ver) buf
+  else
+    Err (WireUnsupportedVersion "DescribeTopicPartitionsRequest" ver)
+
+instance KafkaMessage_DescribeTopicPartitionsRequest: KafkaMessage DescribeTopicPartitionsRequest
+  message-meta _ = describe-topic-partitions-request-meta
+
+instance WireCodec_DescribeTopicPartitionsRequest: WireCodec DescribeTopicPartitionsRequest
+  wire-encode ver msg = encode-describe-topic-partitions-request ver msg
+  wire-decode ver buf = decode-describe-topic-partitions-request ver buf
