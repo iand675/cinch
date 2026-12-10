@@ -1164,88 +1164,14 @@ pub fn cli(args: &[String]) -> i32 {
     }
 }
 
-fn load_mutate_sources(
-    entry: &Path,
-) -> Result<(
-    crate::driver::PreludeSources,
-    Vec<ast::Module>,
-    crate::check::StagingCx,
-)> {
-    let mut prelude = crate::driver::parse_prelude(&[])?;
-    let root = entry.parent().unwrap_or_else(|| Path::new("."));
-    let pkg_root = crate::manifest::find_project_root(root);
-    let mut visited: HashSet<std::path::PathBuf> = HashSet::new();
-    let mut ordered_files: Vec<(std::path::PathBuf, String)> = Vec::new();
-    let mut queue: Vec<std::path::PathBuf> = vec![entry.to_path_buf()];
-    let mut module_files = HashMap::new();
-    let mut dependencies = std::collections::BTreeMap::new();
-    let mut entry_modules = Vec::new();
-
-    while let Some(path) = queue.pop() {
-        let canon = std::fs::canonicalize(&path).unwrap_or_else(|_| path.clone());
-        if !visited.insert(canon) {
-            continue;
-        }
-        let text = std::fs::read_to_string(&path)
-            .map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
-        let scanned = crate::driver::scan_file(&text, &path.display().to_string())?;
-        let index = ordered_files.len();
-        for (module, imports) in scanned.modules {
-            if index == 0 { entry_modules.push(module.clone()); }
-            if module_files.insert(module.clone(), index).is_some() {
-                return Err(Error::plain(format!("module {module} is declared by more than one source")));
-            }
-            for (import, _) in &imports {
-                let rel_slash = import.replace('.', "/") + ".cinch";
-                let rel_dot = format!("{import}.cinch");
-                let mut candidates = vec![root.join(&rel_dot), root.join(&rel_slash)];
-                if let Some(package_root) = &pkg_root { candidates.push(package_root.join(&rel_slash)); }
-                if let Some(candidate) = candidates.into_iter().find(|candidate| candidate.is_file()) {
-                    queue.push(candidate);
-                }
-            }
-            dependencies.insert(module, imports.into_iter().map(|(module, _)| crate::interface::IfaceRef {
-                module, in_scc: false, iface_hash: String::new(),
-            }).collect::<Vec<_>>());
-        }
-        ordered_files.push((path, text));
-    }
-    for (module, imports) in &mut dependencies {
-        imports.retain(|import| import.module != *module && module_files.contains_key(&import.module));
-    }
-    let order = crate::interface::topo_order(&dependencies).map_err(|error| Error::plain(error.to_string()))?;
-
-    let mut modules = Vec::new();
-    let mut files = HashMap::new();
-    let mut fixity_map = prelude.fixities.clone();
-    let mut import_tables = prelude.exported_fixities.clone();
-    let mut parsed_files = HashSet::new();
-    let mut parsed_modules = HashMap::new();
-    for name in order {
-        let index = module_files[&name];
-        let (path, text) = &ordered_files[index];
-        let label = path.display().to_string();
-        if parsed_files.insert(index) {
-            let parsed = crate::driver::parse_source(text, &label, &prelude.base, &import_tables)?;
-            fixity_map.extend(parsed.fixities);
-            import_tables.extend(parsed.exported_fixities);
-            for module in parsed.modules {
-                files.insert(module.name.text.clone(), label.clone());
-                parsed_modules.insert(module.name.text.clone(), module);
-            }
-        }
-        modules.push(parsed_modules.remove(&name).ok_or_else(||
-            Error::plain(format!("{label}: missing scanned module {name}")))?);
-    }
-    // As in the ordinary driver, explicit source shadows the embedded family.
-    let source_names: HashSet<&str> = modules.iter().map(|module| module.name.text.as_str()).collect();
-    prelude.modules.retain(|module| !source_names.contains(module.name.text.as_str()));
-    let mut scx = crate::check::StagingCx::default();
-    scx.mode = crate::check::StageMode::Refresh;
-    scx.fixities = fixity_map;
-    scx.files = files;
-    scx.entry_modules = entry_modules;
-    Ok((prelude, modules, scx))
+/// The entry file's project, resolved and parsed by the ordinary driver's
+/// loader: the base package family, the toolchain's `cinch/stdlib` modules
+/// the entry imports (transitively), the project's own sources beside it,
+/// and the staging context the checks run in. `cinch mutate` must see the
+/// same program `cinch check` sees, so it resolves imports through the same
+/// loader instead of a second rule that only walks files beside the entry.
+fn load_mutate_sources(entry: &Path) -> Result<crate::driver::LoadedProjectSources> {
+    crate::driver::load_project_sources(entry, &crate::core::TargetProfile::native())
 }
 
 // A CLI run owns the mutation gate; recursively invoking the source attribute
@@ -1370,7 +1296,15 @@ fn run_mutate_cli(
     cli_mutators: &[String],
     json_out: bool,
 ) -> std::result::Result<usize, String> {
-    let (prelude, raw_modules, scx) = load_mutate_sources(entry).map_err(|e| e.to_string())?;
+    let crate::driver::LoadedProjectSources {
+        prelude, modules: raw_modules, hashes, adapters, scx, module_preludes, profile,
+        project_modules,
+    } = load_mutate_sources(entry).map_err(|e| e.to_string())?;
+    // The loaded closure includes the toolchain's `cinch/stdlib` modules the
+    // entry imports. They are checked with the program, but they are not the
+    // project's code: `cinch mutate` mutates what the project declares, not
+    // the standard library it happens to import.
+    let project_scope: HashSet<&str> = project_modules.iter().map(String::as_str).collect();
     let (mut modules, _cf_cases) =
         extract_compile_fail_cases(&raw_modules).map_err(|e| e.to_string())?;
     let (explicit_targets, skip_fns, mutator_fns) =
@@ -1379,19 +1313,20 @@ fn run_mutate_cli(
         module.decls = module.decls.iter().map(strip_mutation_gates).collect();
     }
 
-
-    let profile = crate::core::TargetProfile::native();
-    let empty_hashes: HashMap<String, String> = HashMap::new();
-    // Baseline check: original program must pass before mutating.
-    let (mut prepared, _, _, _, _) = crate::check::with_retained_mutation_equations(|| crate::check::check_program_multi_full_prepared(
+    // Baseline check: original program must pass before mutating. Every
+    // re-check below (mutants, equivalence probes, schemata) uses this same
+    // source-hash map, adapter set, prelude map and profile, so a mutant is
+    // checked under exactly the facts the baseline passed under.
+    let (mut prepared, _, _, _, _) = crate::check::with_retained_mutation_equations(|| crate::check::check_program_multi_full_prepared_with_preludes(
         &prelude.modules,
         &modules,
-        &empty_hashes,
+        &hashes,
         &scx,
-        &[],
+        &adapters,
         &profile,
         None,
         &mut Vec::new(),
+        &module_preludes,
     ))
     .map_err(|e| format!("baseline program failed verification: {e}"))?;
 
@@ -1400,6 +1335,9 @@ fn run_mutate_cli(
     let mut fn_list: Vec<(String, String, Vec<String>)> = Vec::new();
     let mut seen_fns: HashSet<(String, String)> = HashSet::new();
     for t in &explicit_targets {
+        if !project_scope.contains(t.module.as_str()) {
+            continue;
+        }
         if let Some(f) = filter_fn {
             if t.fn_name != f && format!("{}.{}", t.module, t.fn_name) != f {
                 continue;
@@ -1413,6 +1351,9 @@ fn run_mutate_cli(
     }
     if fn_list.is_empty() {
         for m in &modules {
+            if !project_scope.contains(m.name.text.as_str()) {
+                continue;
+            }
             for d in &m.decls {
                 if let Some(eq) = unwrap_decl_equation(d) {
                     let qname = format!("{}.{}", m.name.text, eq.name.text);
@@ -1457,13 +1398,14 @@ fn run_mutate_cli(
         let mut outcome = MutantOutcome::Survived;
         let mut detail = String::new();
         if mode_verify {
-            match crate::check::check_program_multi_full(
+            match crate::check::check_program_multi_full_with_preludes(
                 &prelude.modules,
                 &m.mutated_modules,
-                &empty_hashes,
+                &hashes,
                 &scx,
-                &[],
+                &adapters,
                 &profile,
+                &module_preludes,
             ) {
                 Err(e) => {
                     if !mutation_failure_is_observation(&e.message) {
@@ -1479,13 +1421,14 @@ fn run_mutate_cli(
                         &m.module,
                         &m.fn_name,
                     ) {
-                        if crate::check::check_program_multi_full(
+                        if crate::check::check_program_multi_full_with_preludes(
                             &prelude.modules,
                             &eq_mods,
-                            &empty_hashes,
+                            &hashes,
                             &scx,
-                            &[],
+                            &adapters,
                             &profile,
+                            &module_preludes,
                         )
                         .is_ok()
                         {
@@ -1520,13 +1463,14 @@ fn run_mutate_cli(
         let mut test_scx = scx.clone();
         test_scx.entry_modules = vec![harness.entry_module.clone()];
         let schemata_mods = build_schemata_modules(&harness.modules, &test_mutants);
-        let (program, _, _, _) = crate::check::check_program_multi_full(
+        let (program, _, _, _) = crate::check::check_program_multi_full_with_preludes(
             &prelude.modules,
             &schemata_mods,
-            &empty_hashes,
+            &hashes,
             &test_scx,
-            &[],
+            &adapters,
             &profile,
+            &module_preludes,
         )
         .map_err(|e| format!("failed to build mutant schemata: {e}"))?;
         let (mut program, _) = crate::specialize::optimize(&program, &profile)
