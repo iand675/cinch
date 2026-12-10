@@ -1,0 +1,337 @@
+-- | Deterministic `MemoryPipe` end-to-end verification suite for Slice 3:
+--   1. Zero-copy binary `SqlCodec` round-trips across all 20 core PostgreSQL types (`Bool`, `I16`,
+--      `I32`, `I64`, `String`, `Bytes`, stdlib `Uuid`, `PgDate`, `PgTimestamptz`, `PgInterval`,
+--      `PgInet` IPv4/IPv6, `PgNumeric` `Array U16` base-10000 + `NaN`, `PgJsonb` v1,
+--      `PgArray` `Array (Option I32)` with `NULL`, `PgRange` bounded + empty), `OidRegistry`
+--      relocatable lookup over `Array OidEntry`, `pgvector` `Vector` (`Array F32`), and
+--      PostGIS EWKB `Geometry` (`Array Coord2D` / `Array (Array Coord2D)` SRID 4326)!
+--   2. RFC 5802/7677 `SCRAM-SHA-256` mutual authentication state machine (over stdlib
+--      `crypto/kdf`, `crypto/constant-time`, and `text/digest`) & forged signature rejection!
+--   3. Dependent `server_version_num` (`PgConn r ver access`) handshake verification,
+--      fail-closed version mismatch rejection, and `require-pg-version` dynamic proof upgrade!
+--   4. Compile-time & handshake separation of `PgReadWrite` (primary), `PgReadOnly` (read-only),
+--      and `PgReplica` (hot standby `in_hot_standby = on`), Extended Query binary `RowDecoder`,
+--      `INSERT` rows-affected decoding, Wire v3.2 16-byte `CancelRequest` token, and PG19 `WAIT FOR LSN`!
+
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/bytes-builder
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (StaticType, DomainType, ExtensionType)
+import data/string
+import effect/sql/backend (
+  BinaryFormat, bytes-view, WireCell, data-cell, WireRow, RowDecoder,
+  decode-col, decode-nullable-col,
+  BackendError, ProtocolError, CausalToken,
+  SqlCodec, codec-wire-format, codec-encode, codec-decode
+)
+import effect/stm
+import postgres/auth/scram
+import postgres/conn
+import postgres/ext/pgvector
+import postgres/ext/postgis
+import postgres/io
+import postgres/kernel
+import postgres/pool
+import postgres/types
+import postgres/wire
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export main
+
+-- | Round-trip any `SqlCodec Postgres a` value through binary/text encoding + `ByteView` decoding.
+roundtrip-ok: forall a. SqlCodec Postgres a => Eq a => a -> Bool
+roundtrip-ok val =
+  let
+    fmt = codec-wire-format Postgres val
+    raw = bb-finish (codec-encode Postgres val (bb-new ()))
+    cell = data-cell (bytes-view raw) 0 -1 fmt
+  in case codec-decode Postgres 0 cell of
+    Err _ -> False
+    Ok decoded -> decoded == val
+
+-- | Build a backend frame `'R'` (`AuthenticationOk` = `0`).
+srv-auth-ok: BytesBuilder %1 -> BytesBuilder
+srv-auth-ok bb =
+  bb-push-u32-be (bb-push-u32-be (bb-push-u8 bb 82) 8) 0
+
+-- | Build a backend frame `'S'` (`ParameterStatus(k, v)`).
+srv-param-status: String -> String -> BytesBuilder %1 -> BytesBuilder
+srv-param-status k v bb =
+  let
+    kb = string-to-bytes k
+    vb = string-to-bytes v
+    plen = wrapping-add-i64 (wrapping-add-i64 (bytes-len-i64 kb) (bytes-len-i64 vb)) 6
+    bb1 = bb-push-u8 bb 83
+    bb2 = bb-push-u32-be bb1 (wrapping-i64-to-u32 plen)
+    bb3 = bb-push-bytes bb2 kb
+    bb4 = bb-push-u8 bb3 0
+    bb5 = bb-push-bytes bb4 vb
+  in bb-push-u8 bb5 0
+
+-- | Build a Wire v3.2 16-byte secret `'K'` (`BackendKeyData`).
+srv-backend-key-v32: I32 -> BytesBuilder %1 -> BytesBuilder
+srv-backend-key-v32 pid bb =
+  let
+    secret = bytes-from-list [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    bb1 = bb-push-u8 bb 75
+    bb2 = bb-push-u32-be bb1 24
+    bb3 = bb-push-u32-be bb2 (wrapping-i32-to-u32 pid)
+  in bb-push-bytes bb3 secret
+
+-- | Build `'Z'` (`ReadyForQuery` `'I'` / `'T'` / `'E'`).
+srv-rfq: U8 -> BytesBuilder %1 -> BytesBuilder
+srv-rfq status-b bb =
+  bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 90) 5) status-b
+
+-- | Build `'1'` (`ParseComplete`) + `'2'` (`BindComplete`).
+srv-parse-bind-ok: BytesBuilder %1 -> BytesBuilder
+srv-parse-bind-ok bb =
+  bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 49) 4) 50) 4
+
+-- | Build `'C'` (`CommandComplete` with C-string tag).
+srv-cmd-complete: String -> BytesBuilder %1 -> BytesBuilder
+srv-cmd-complete tag bb =
+  let
+    tb = string-to-bytes tag
+    bb1 = bb-push-u8 bb 67
+    bb2 = bb-push-u32-be bb1 (wrapping-i64-to-u32 (wrapping-add-i64 (bytes-len-i64 tb) 5))
+    bb3 = bb-push-bytes bb2 tb
+  in bb-push-u8 bb3 0
+
+-- | Build a 2-column binary `'T'` (`RowDescription`: `(id int4, name text)`) + 1 `'D'` (`DataRow`: `(uid, uname)`).
+srv-one-user-row: I32 -> String -> BytesBuilder %1 -> BytesBuilder
+srv-one-user-row uid uname bb =
+  let
+    f1-name = string-to-bytes "id"
+    f2-name = string-to-bytes "name"
+    t-body-len =
+      wrapping-add-i64
+        (wrapping-add-i64 (bytes-len-i64 f1-name) (bytes-len-i64 f2-name))
+        44
+    bb1 = bb-push-u8 bb 84
+    bb2 = bb-push-u32-be bb1 (wrapping-i64-to-u32 t-body-len)
+    bb3 = bb-push-u16-be bb2 2
+    bb4 = bb-push-bytes bb3 f1-name
+    bb5 = bb-push-u8 bb4 0
+    bb6 = bb-push-u32-be bb5 0
+    bb7 = bb-push-u16-be bb6 1
+    bb8 = bb-push-u32-be bb7 23
+    bb9 = bb-push-u16-be bb8 4
+    bb10 = bb-push-u32-be bb9 0xFFFFFFFF
+    bb11 = bb-push-u16-be bb10 1
+    bb12 = bb-push-bytes bb11 f2-name
+    bb13 = bb-push-u8 bb12 0
+    bb14 = bb-push-u32-be bb13 0
+    bb15 = bb-push-u16-be bb14 2
+    bb16 = bb-push-u32-be bb15 25
+    bb17 = bb-push-u16-be bb16 0xFFFF
+    bb18 = bb-push-u32-be bb17 0xFFFFFFFF
+    bb19 = bb-push-u16-be bb18 1
+    ub = string-to-bytes uname
+    d-len = wrapping-add-i64 (bytes-len-i64 ub) 18
+    bb20 = bb-push-u8 bb19 68
+    bb21 = bb-push-u32-be bb20 (wrapping-i64-to-u32 d-len)
+    bb22 = bb-push-u16-be bb21 2
+    bb23 = bb-push-u32-be bb22 4
+    bb24 = bb-push-u32-be bb23 (wrapping-i32-to-u32 uid)
+    bb25 = bb-push-u32-be bb24 (wrapping-i64-to-u32 (bytes-len-i64 ub))
+  in bb-push-bytes bb25 ub
+
+-- | Build a complete mock server startup response (`AuthOk` + `server_version` + `in_hot_standby` + `KeyData` + `RFQ`).
+mock-startup-bytes: String -> String -> String -> BytesBuilder %1 -> BytesBuilder
+mock-startup-bytes ver-str hot-standby ro-tx bb =
+  let
+    bb1 = srv-auth-ok bb
+    bb2 = srv-param-status "server_version" ver-str bb1
+    bb3 = srv-param-status "in_hot_standby" hot-standby bb2
+    bb4 = srv-param-status "default_transaction_read_only" ro-tx bb3
+    bb5 = srv-backend-key-v32 9001 bb4
+  in srv-rfq 73 bb5
+
+-- | Verify all 20 binary `SqlCodec Postgres` implementations + `OidRegistry` + `pgvector` + PostGIS EWKB.
+#[diverges]
+check-all-binary-codecs: Unit -> Bool
+check-all-binary-codecs _ =
+  let
+    uuid1 = uuid-from-words 0x01933B7E8C4A7123 0x9ABC001122334455
+    ip4 = PgInet { family = InetV4, prefix-bits = 24, is-cidr = False, octets = bytes-from-list [10, 24, 0, 5] }
+    ip6 = PgInet {
+      family = InetV6,
+      prefix-bits = 64,
+      is-cidr = True,
+      octets = bytes-from-list [32, 1, 13, 184, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1],
+    }
+    num1 = PgNumeric { weight = 1, sign = NumPos, dscale = 4, base10000-digits = array-from-list [12, 3456, 7890] }
+    num-nan = PgNumeric { weight = 0, sign = NumNan, dscale = 0, base10000-digits = array-empty }
+    jb = PgJsonb { raw-json = "{\"engine\":\"cinch\",\"pg\":19}" }
+    arr = PgArray { elem-oid = oid-int4, elements = array-from-list [Some (10: I32), None, Some (-42: I32), Some (999: I32)] }
+    rng1 = (BoundedRange (Inclusive 10) (Exclusive 20): PgRange I32)
+    rng2 = (EmptyRange: PgRange I32)
+    emb = make-vector (array-from-list [0.25, -0.5, 1.75])
+    pt2 = point-srid 4326 (-122.4194) 37.7749
+    pt3 = GeomPoint3D (Some 4326) (Coord3D { x = 1.5, y = 2.5, z = 100.0 })
+    poly = GeomPolygon (Some 4326) (array-from-list [array-from-list [
+      Coord2D { x = 0.0, y = 0.0 },
+      Coord2D { x = 10.0, y = 0.0 },
+      Coord2D { x = 10.0, y = 10.0 },
+      Coord2D { x = 0.0, y = 0.0 }
+    ]])
+    reg = OidRegistry {
+      entries = array-from-list [
+        OidEntry { oid = 41001, array-oid = 41002, base-oid = 0, schema-name = "addons", type-name = "vector", extension-name = Some "vector" },
+        OidEntry { oid = 52001, array-oid = 52002, base-oid = 0, schema-name = "gis", type-name = "geometry", extension-name = Some "postgis" },
+        OidEntry { oid = 63001, array-oid = 63002, base-oid = 25, schema-name = "app", type-name = "email_domain", extension-name = None }
+      ]
+    }
+  in roundtrip-ok True
+    && roundtrip-ok False
+    && roundtrip-ok (12345: I16)
+    && roundtrip-ok (-987654321: I32)
+    && roundtrip-ok (9223372036854775000: I64)
+    && roundtrip-ok "PostgreSQL 19 pure-Cinch binary wire!"
+    && roundtrip-ok (bytes-from-list [0, 255, 16, 32, 64])
+    && roundtrip-ok uuid1
+    && (uuid-v7-timestamp-ms uuid1 == Some 0x01933B7E8C4A)
+    && roundtrip-ok (PgDate { days-since-pg-epoch = 9842 })
+    && roundtrip-ok (PgTimestamptz { pg-utc-micros = 850000123456 })
+    && roundtrip-ok (PgInterval { micros = 3600000000, days = 7, months = 2 })
+    && roundtrip-ok ip4
+    && roundtrip-ok ip6
+    && roundtrip-ok num1
+    && roundtrip-ok num-nan
+    && roundtrip-ok jb
+    && roundtrip-ok arr
+    && roundtrip-ok rng1
+    && roundtrip-ok rng2
+    && roundtrip-ok emb
+    && roundtrip-ok pt2
+    && roundtrip-ok pt3
+    && roundtrip-ok poly
+    && (resolve-type-oid reg (ExtensionType "vector" "vector") == Some 41001)
+    && (resolve-type-oid reg (ExtensionType "postgis" "geometry") == Some 52001)
+    && (resolve-type-oid reg (DomainType "app" "email_domain" 0) == Some 63001)
+
+-- | Verify RFC 5802/7677 `SCRAM-SHA-256` client state machine, exact server signature acceptance, and forged rejection.
+#[diverges]
+check-scram-sha256: Unit -> Bool
+check-scram-sha256 _ =
+  let
+    password = "correct-horse-battery-staple"
+    nonce-c = "rOprNGfwEbeRWgbNEkqO"
+    nonce-full = "rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
+    srv-first = "r=" <> nonce-full <> ",s=MDEyMzQ1Njc4OWFiY2RlZg==,i=4096"
+    (sess, init-bytes) = scram-client-begin "ada" password nonce-c PgCbNone
+  in case scram-client-step sess (string-to-bytes srv-first) of
+    Err _ -> False
+    Ok (client-final-bytes, expected-srv-sig) ->
+      let
+        valid-accepted = case scram-verify-server-final (string-to-bytes ("v=" <> encode-b64 expected-srv-sig)) expected-srv-sig of
+          Ok _ -> True
+          Err _ -> False
+        forged-rejected = case scram-verify-server-final (string-to-bytes "v=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=") expected-srv-sig of
+          Ok _ -> False
+          Err _ -> True
+        err-rejected = case scram-verify-server-final (string-to-bytes "e=invalid-proof") expected-srv-sig of
+          Ok _ -> False
+          Err _ -> True
+      in valid-accepted && forged-rejected && err-rejected && bytes-len-i64 init-bytes > 10 && bytes-len-i64 client-final-bytes > 20
+
+-- | Verify dependent `server_version_num` handshake checks, `PgReadWrite` vs `PgReadOnly` vs `PgReplica`
+-- handshake enforcement, Extended Query binary decoding, `INSERT`, and PG19 `WAIT FOR LSN` over `MemoryPipe`.
+#[diverges]
+check-dependent-versions-and-access: forall (r: Region). Unit -> [IO r, STM] Int
+check-dependent-versions-and-access _ =
+  if parse-pg-server-version "19.2" /= 190002 then 10
+  else if parse-pg-server-version "18.0 (Ubuntu 18.0-1)" /= 180000 then 11
+  else if parse-pg-server-version "16.4" /= 160004 then 12
+  else
+    let
+      cfg = default-pg-config "cinch" "" "app_db"
+      -- 1. Fail-closed version mismatch: `pg-v19` (190000) vs 16.4 server
+      pipe-old = new-memory-pipe (bb-finish (mock-startup-bytes "16.4" "off" "off" (bb-new ()))) None
+      old-rejected = case connect-pg-rw pg-v19 cfg (Some (memory-pipe-stream pipe-old)) of
+        Err (ProtocolError _) -> True
+        _ -> False
+      -- 2. Fail-closed hot-standby safety: `connect-pg-rw` vs `in_hot_standby=on`
+      pipe-rep-bad = new-memory-pipe (bb-finish (mock-startup-bytes "19.1" "on" "on" (bb-new ()))) None
+      rep-rejected = case connect-pg-rw pg-v19 cfg (Some (memory-pipe-stream pipe-rep-bad)) of
+        Err (ProtocolError _) -> True
+        _ -> False
+      -- 3. Fail-closed standby verification: `connect-pg-replica` vs `in_hot_standby=off`
+      pipe-prim-bad = new-memory-pipe (bb-finish (mock-startup-bytes "19.1" "off" "off" (bb-new ()))) None
+      prim-rejected = case connect-pg-replica pg-v19 cfg (Some (memory-pipe-stream pipe-prim-bad)) of
+        Err (ProtocolError _) -> True
+        _ -> False
+    in if not old-rejected then 13
+    else if not rep-rejected then 14
+    else if not prim-rejected then 15
+    else
+      let
+        -- 4. Primary PG 19.1 read-write session: binary query `(42, "Ada")` + `INSERT` + dynamic version upgrade!
+        srv-rw-script =
+          let
+            b0 = mock-startup-bytes "19.1" "off" "off" (bb-new ())
+            b1 = srv-rfq 73 (srv-cmd-complete "SELECT 1" (srv-one-user-row 42 "Ada" (srv-parse-bind-ok b0)))
+            b2 = bb-push-u32-be (bb-push-u8 (srv-parse-bind-ok b1) 110) 4
+            b3 = srv-rfq 73 (srv-cmd-complete "INSERT 0 1" b2)
+          in bb-finish b3
+        pipe-rw = new-memory-pipe srv-rw-script None
+      in case connect-pg-rw pg-v16 cfg (Some (memory-pipe-stream pipe-rw)) of
+        Err _ -> 16
+        Ok (conn16, ctok) ->
+          if conn-actual-version conn16 /= 190001 then 17
+          else if ctok.backend-pid /= 9001 || bytes-len-i64 ctok.secret-key /= 16 then 18
+          else
+            let
+              user-dec =
+                ((\i s -> (i, s)) <$> decode-col 0 <*> decode-col 1: RowDecoder Postgres (I32, String))
+            in case conn-query-one conn16 "SELECT id, name FROM users WHERE id = $1" [pg-param empty-oid-registry (42: I32)] user-dec of
+              Err _ -> 19
+              Ok (uid, uname) ->
+                if uid /= 42 || uname /= "Ada" then 20
+                else
+                  case conn-exec conn16 "INSERT INTO users (name) VALUES ($1)" [pg-param empty-oid-registry "Grace"] of
+                    Err _ -> 21
+                    Ok emeta ->
+                      if emeta.rows-affected /= 1 then 22
+                      else
+                        let
+                          up19-ok = case require-pg-version pg-v19 conn16 of { Some _ -> True; None -> False }
+                          up20-none = case require-pg-version 200000 conn16 of { None -> True; Some _ -> False }
+                          _ = ignore (close-pg conn16)
+                        in if not up19-ok || not up20-none then 23
+                        else
+                          -- 5. Hot-standby PG 19.0 replica connection: `WAIT FOR LSN '0/16B3748'`!
+                          let
+                            srv-rep-script =
+                              bb-finish (srv-rfq 73 (srv-cmd-complete "WAIT" (mock-startup-bytes "19.0" "on" "on" (bb-new ()))))
+                            pipe-rep = new-memory-pipe srv-rep-script None
+                          in case connect-pg-replica pg-v19 cfg (Some (memory-pipe-stream pipe-rep)) of
+                            Err _ -> 24
+                            Ok (rep-conn, _) ->
+                              let causal = CausalToken { lsn = 0x16B3748, gtid = "0/16B3748" } in
+                              case conn-wait-for-lsn rep-conn causal of
+                                Err _ -> 25
+                                Ok _ ->
+                                  let
+                                    tx-bytes = memory-pipe-outbound pipe-rep
+                                    _ = ignore (close-pg rep-conn)
+                                  in if bytes-len-i64 tx-bytes > 20 then 0 else 26
+
+#[diverges]
+main: [IO r, STM] Int
+main =
+  if not (check-all-binary-codecs ()) then 1
+  else if not (check-scram-sha256 ()) then 2
+  else check-dependent-versions-and-access ()

@@ -1,0 +1,942 @@
+-- | Pure sans-I/O PostgreSQL 19 Wire Protocol v3.2 (`0x00030002`) and v3.0
+-- (`0x00030000`) frame encoders, zero-copy `ByteView` backend packet decoder,
+-- rich 14-field `PgServerError` parser, and binary `COPY` tuple codec.
+--
+-- Performance invariants:
+--   * Outbound frames serialize directly into a single `%1`-linear
+--     `BytesBuilder` with pre-patched 4-byte big-endian lengths, so pipelined
+--     `Parse` + `Bind` + `Describe` + `Execute` + `Sync` sequences coalesce
+--     into one contiguous packet buffer and one `write` syscall.
+--   * Inbound `DataRow` (`'D'`) and `CopyData` (`'d'`) cells borrow zero-copy
+--     `ByteView` windows straight out of the receive buffer (`WireRow`),
+--     performing zero per-cell heap copies.
+--   * `BackendKeyData` (`'K'`) and `CancelRequest` handle both legacy v3.0
+--     4-byte keys and PostgreSQL 18/19 v3.2 variable-length (`4..256` byte)
+--     cryptographic cancel keys.
+
+import algebra/bits ((|), (<<))
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/bool
+import data/bytes
+import data/bytes-builder (
+  BytesBuilder, bb-new, bb-push-u8, bb-push-u16-be, bb-push-u32-be,
+  bb-push-bytes, bb-finish, format-i64-dec-bytes
+)
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/string
+import effect/sql/backend (
+  WireFormat, BinaryFormat, TextFormat, ByteView, byte-view-slice, byte-view-u8,
+  byte-view-to-bytes, WireCell, null-cell, data-cell, WireRow
+)
+import postgres/kernel (PgTxStatus, tx-status-from-byte)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export pg-protocol-v30, pg-protocol-v32, pg-ssl-request-code, pg-cancel-request-code
+export PgFieldDesc, PgServerError, is-serialization-failure, is-unique-violation, is-undefined-table
+export PgNotification, PgAuthChallenge
+export AuthChallengeOk, AuthChallengeCleartext, AuthChallengeMd5, AuthChallengeSasl, AuthChallengeSaslContinue, AuthChallengeSaslFinal
+export PgBackendMsg
+export MsgAuth, MsgNegotiateVersion, MsgParamStatus, MsgBackendKey, MsgReadyForQuery
+export MsgParseComplete, MsgBindComplete, MsgCloseComplete, MsgNoData, MsgPortalSuspended, MsgEmptyQuery
+export MsgParamDesc, MsgRowDesc, MsgDataRow, MsgCommandComplete
+export MsgErrorResponse, MsgNoticeResponse, MsgNotification
+export MsgCopyInResponse, MsgCopyOutResponse, MsgCopyData, MsgCopyDone
+export encode-ssl-request, encode-startup-v32, encode-startup-v30, encode-cancel-request
+export encode-sasl-initial, encode-sasl-response, encode-password-cleartext, encode-terminate
+export encode-simple-query
+export encode-parse, encode-bind, encode-describe-stmt, encode-describe-portal
+export encode-execute, encode-close-stmt, encode-close-portal, encode-flush, encode-sync
+export encode-copy-data, encode-copy-done, encode-copy-fail
+export encode-copy-binary-header, encode-copy-binary-tuple, encode-copy-binary-trailer
+export decode-copy-binary-rows
+export decode-backend-frame, data-row-to-wire-row, parse-command-tag-rows
+
+-- | PostgreSQL Wire Protocol v3.0 version word (`196608` = `0x00030000`).
+pg-protocol-v30: U32
+pg-protocol-v30 = 196608
+
+-- | PostgreSQL 18/19 Wire Protocol v3.2 version word (`196610` = `0x00030002`).
+pg-protocol-v32: U32
+pg-protocol-v32 = 196610
+
+-- | PostgreSQL `SSLRequest` magic code (`80877103`).
+pg-ssl-request-code: U32
+pg-ssl-request-code = 80877103
+
+-- | PostgreSQL `CancelRequest` magic code (`80877102`).
+pg-cancel-request-code: U32
+pg-cancel-request-code = 80877102
+
+-- | Column descriptor parsed from a `RowDescription` (`'T'`) frame.
+data PgFieldDesc = {
+  name: String,
+  table-oid: U32,
+  attr-num: I16,
+  type-oid: U32,
+  type-size: I16,
+  typmod: I32,
+  format: WireFormat,
+}
+
+-- | Structured 11-field PostgreSQL `ErrorResponse` (`'E'`) / `NoticeResponse` (`'N'`) diagnostic.
+data PgServerError = {
+  severity: String,
+  sqlstate: String,
+  message: String,
+  detail: Option String,
+  hint: Option String,
+  position: Option I32,
+  schema-name: Option String,
+  table-name: Option String,
+  column-name: Option String,
+  datatype-name: Option String,
+  constraint-name: Option String,
+}
+
+-- | Check SQLSTATE `40001` (`serialization_failure` / SSI retryable conflict) or `40P01` (`deadlock_detected`).
+is-serialization-failure: PgServerError -> Bool
+is-serialization-failure e = e.sqlstate == "40001" || e.sqlstate == "40P01"
+
+-- | Check SQLSTATE `23505` (`unique_violation`).
+is-unique-violation: PgServerError -> Bool
+is-unique-violation e = e.sqlstate == "23505"
+
+-- | Check SQLSTATE `42P01` (`undefined_table`).
+is-undefined-table: PgServerError -> Bool
+is-undefined-table e = e.sqlstate == "42P01"
+
+-- | Human-readable `Show` instance for `PgServerError`.
+instance Show PgServerError
+  show e =
+    let
+      con-part = case e.constraint-name of { Some c -> " [constraint " <> c <> "]"; None -> "" }
+      det-part = case e.detail of { Some d -> " (" <> d <> ")"; None -> "" }
+    in e.severity <> " " <> e.sqlstate <> ": " <> e.message <> con-part <> det-part
+
+-- | Asynchronous `NotificationResponse` (`'A'`) delivered on a `LISTEN` channel.
+data PgNotification = {
+  backend-pid: I32,
+  channel: String,
+  payload: String,
+} deriving (Eq)
+-- | Authentication sub-payload carried inside `'R'` (`Authentication*`) frames.
+data PgAuthChallenge
+  -- | `'R'` code `0`: `AuthenticationOk`.
+  | AuthChallengeOk
+  -- | `'R'` code `3`: `AuthenticationCleartextPassword`.
+  | AuthChallengeCleartext
+  -- | `'R'` code `5`: `AuthenticationMD5Password` (4-byte salt).
+  | AuthChallengeMd5 Bytes
+  -- | `'R'` code `10`: `AuthenticationSASL` (advertised SASL mechanism names, e.g. `["SCRAM-SHA-256-PLUS", "SCRAM-SHA-256"]`).
+  | AuthChallengeSasl (List String)
+  -- | `'R'` code `11`: `AuthenticationSASLContinue` (server-first-message bytes).
+  | AuthChallengeSaslContinue Bytes
+  -- | `'R'` code `12`: `AuthenticationSASLFinal` (server-final-message bytes carrying `v=<ServerSignature>`).
+  | AuthChallengeSaslFinal Bytes
+
+-- | Decoded PostgreSQL backend wire message.
+data PgBackendMsg
+  -- | `'R'` authentication step.
+  | MsgAuth PgAuthChallenge
+  -- | `'v'` `NegotiateProtocolVersion` (`newest_minor`, `unsupported_options`).
+  | MsgNegotiateVersion I32 (List String)
+  -- | `'S'` `ParameterStatus` (`name`, `value`).
+  | MsgParamStatus String String
+  -- | `'K'` `BackendKeyData` (`pid`, variable-length `secret_key`: 4 bytes on v3.0, up to 256 bytes on PG18/19 v3.2).
+  | MsgBackendKey I32 Bytes
+  -- | `'Z'` `ReadyForQuery` (`PgTxStatus`).
+  | MsgReadyForQuery PgTxStatus
+  -- | `'1'` `ParseComplete`.
+  | MsgParseComplete
+  -- | `'2'` `BindComplete`.
+  | MsgBindComplete
+  -- | `'3'` `CloseComplete`.
+  | MsgCloseComplete
+  -- | `'n'` `NoData`.
+  | MsgNoData
+  -- | `'s'` `PortalSuspended`.
+  | MsgPortalSuspended
+  -- | `'I'` `EmptyQueryResponse`.
+  | MsgEmptyQuery
+  -- | `'t'` `ParameterDescription` (parameter type OIDs).
+  | MsgParamDesc (List U32)
+  -- | `'T'` `RowDescription` (result column descriptors).
+  | MsgRowDesc (List PgFieldDesc)
+  -- | `'D'` `DataRow` (zero-copy cell slices into packet buffer; `None` = SQL `NULL`).
+  | MsgDataRow (List (Option ByteView))
+  -- | `'C'` `CommandComplete` (`tag`, e.g. `"INSERT 0 3"` or `"SELECT 1"`).
+  | MsgCommandComplete String
+  -- | `'E'` `ErrorResponse`.
+  | MsgErrorResponse PgServerError
+  -- | `'N'` `NoticeResponse`.
+  | MsgNoticeResponse PgServerError
+  -- | `'A'` `NotificationResponse`.
+  | MsgNotification PgNotification
+  -- | `'G'` `CopyInResponse` (`is_binary`, per-column formats).
+  | MsgCopyInResponse Bool (List WireFormat)
+  -- | `'H'` `CopyOutResponse` (`is_binary`, per-column formats).
+  | MsgCopyOutResponse Bool (List WireFormat)
+  -- | `'d'` `CopyData` (zero-copy `ByteView`).
+  | MsgCopyData ByteView
+  -- | `'c'` `CopyDone`.
+  | MsgCopyDone
+
+-- | Total byte lookup helper.
+u8-at: Bytes -> I64 -> U8
+u8-at b idx =
+  let n = bytes-len-i64 b in
+  if 0 <= idx && idx < n then bytes-get-u8-at b idx else 0
+
+-- | Read big-endian `U16` at `b[off..off+2)`.
+be-u16: Bytes -> I64 -> U16
+be-u16 b off =
+  (u8-to-u16 (u8-at b off) << 8)
+    | u8-to-u16 (u8-at b (wrapping-add-i64 off 1))
+
+-- | Read big-endian `I16` at `b[off..off+2)`.
+be-i16: Bytes -> I64 -> I16
+be-i16 b off = wrapping-u16-to-i16 (be-u16 b off)
+
+-- | Read big-endian `U32` at `b[off..off+4)`.
+be-u32: Bytes -> I64 -> U32
+be-u32 b off =
+  (u8-to-u32 (u8-at b off) << 24)
+    | (u8-to-u32 (u8-at b (wrapping-add-i64 off 1)) << 16)
+    | (u8-to-u32 (u8-at b (wrapping-add-i64 off 2)) << 8)
+    | u8-to-u32 (u8-at b (wrapping-add-i64 off 3))
+
+-- | Read big-endian `I32` at `b[off..off+4)`.
+be-i32: Bytes -> I64 -> I32
+be-i32 b off = wrapping-u32-to-i32 (be-u32 b off)
+
+-- | Append a NUL-terminated UTF-8 C string to `bb`.
+push-cstr: BytesBuilder %1 -> String -> BytesBuilder
+push-cstr bb s =
+  let bb1 = bb-push-bytes bb (string-to-bytes s) in
+  bb-push-u8 bb1 0
+
+-- | Compute byte length of a NUL-terminated UTF-8 string (`bytes-len + 1`).
+cstr-len-u32: String -> U32
+cstr-len-u32 s =
+  wrapping-i64-to-u32 (wrapping-add-i64 (bytes-len-i64 (string-to-bytes s)) 1)
+
+-- | Encode 8-byte `SSLRequest` packet (`[0,0,0,8, 0x04,0xd2,0x16,0x2f]`).
+encode-ssl-request: BytesBuilder %1 -> BytesBuilder
+encode-ssl-request bb =
+  let bb1 = bb-push-u32-be bb 8 in
+  bb-push-u32-be bb1 pg-ssl-request-code
+
+-- | Compute total `(key\0val\0)...\0` byte length for startup parameters.
+startup-params-len: List (String, String) -> U32 -> U32
+startup-params-len kvs acc = case kvs of
+  Nil -> wrapping-add-u32 acc 1
+  Cons (k, v) rest ->
+    startup-params-len rest (wrapping-add-u32 acc (wrapping-add-u32 (cstr-len-u32 k) (cstr-len-u32 v)))
+
+-- | Write `(key\0val\0)...\0` pairs into `bb`.
+push-startup-params: BytesBuilder %1 -> List (String, String) -> BytesBuilder
+push-startup-params bb kvs = case kvs of
+  Nil -> bb-push-u8 bb 0
+  Cons (k, v) rest ->
+    let
+      bb1 = push-cstr bb k
+      bb2 = push-cstr bb1 v
+    in push-startup-params bb2 rest
+
+-- | Encode a `StartupMessage` with explicit protocol version (`pg-protocol-v32` or `pg-protocol-v30`).
+encode-startup-version: U32 -> List (String, String) -> BytesBuilder %1 -> BytesBuilder
+encode-startup-version proto-ver params bb =
+  let
+    total-len = wrapping-add-u32 8 (startup-params-len params 0)
+    bb1 = bb-push-u32-be bb total-len
+    bb2 = bb-push-u32-be bb1 proto-ver
+  in push-startup-params bb2 params
+
+-- | Encode a PostgreSQL 19 Wire v3.2 `StartupMessage` (`0x00030002`).
+encode-startup-v32: List (String, String) -> BytesBuilder %1 -> BytesBuilder
+encode-startup-v32 params bb = encode-startup-version pg-protocol-v32 params bb
+
+-- | Encode a PostgreSQL Wire v3.0 `StartupMessage` (`0x00030000`).
+encode-startup-v30: List (String, String) -> BytesBuilder %1 -> BytesBuilder
+encode-startup-v30 params bb = encode-startup-version pg-protocol-v30 params bb
+
+-- | Encode an out-of-band `CancelRequest` packet supporting both v3.0 (4-byte) and PG19 v3.2 (up to 256-byte) secret keys.
+encode-cancel-request: I32 -> Bytes -> BytesBuilder %1 -> BytesBuilder
+encode-cancel-request pid secret-key bb =
+  let
+    klen = wrapping-i64-to-u32 (bytes-len-i64 secret-key)
+    total-len = wrapping-add-u32 12 klen
+    bb1 = bb-push-u32-be bb total-len
+    bb2 = bb-push-u32-be bb1 pg-cancel-request-code
+    bb3 = bb-push-u32-be bb2 (wrapping-i32-to-u32 pid)
+  in bb-push-bytes bb3 secret-key
+
+-- | Encode `'p'` `SASLInitialResponse` (`mechanism\0`, `i32` initial-response length, payload bytes).
+encode-sasl-initial: String -> Bytes -> BytesBuilder %1 -> BytesBuilder
+encode-sasl-initial mechanism client-first bb =
+  let
+    plen = wrapping-i64-to-u32 (bytes-len-i64 client-first)
+    body-len = wrapping-add-u32 4 (wrapping-add-u32 (cstr-len-u32 mechanism) (wrapping-add-u32 4 plen))
+    bb1 = bb-push-u8 bb 112
+    bb2 = bb-push-u32-be bb1 body-len
+    bb3 = push-cstr bb2 mechanism
+    bb4 = bb-push-u32-be bb3 (if plen == 0 then 4294967295 else plen)
+  in bb-push-bytes bb4 client-first
+
+-- | Encode `'p'` `SASLResponse` (client-final-message bytes).
+encode-sasl-response: Bytes -> BytesBuilder %1 -> BytesBuilder
+encode-sasl-response client-final bb =
+  let
+    plen = wrapping-i64-to-u32 (bytes-len-i64 client-final)
+    bb1 = bb-push-u8 bb 112
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 4 plen)
+  in bb-push-bytes bb2 client-final
+
+-- | Encode `'p'` `PasswordMessage` (NUL-terminated cleartext or MD5 password).
+encode-password-cleartext: String -> BytesBuilder %1 -> BytesBuilder
+encode-password-cleartext pw bb =
+  let
+    bb1 = bb-push-u8 bb 112
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 4 (cstr-len-u32 pw))
+  in push-cstr bb2 pw
+
+-- | Encode `'X'` `Terminate` (`['X', 0, 0, 0, 4]`).
+encode-terminate: BytesBuilder %1 -> BytesBuilder
+encode-terminate bb =
+  let bb1 = bb-push-u8 bb 88 in
+  bb-push-u32-be bb1 4
+
+-- | Encode `'Q'` Simple Query (`sql\0`).
+encode-simple-query: String -> BytesBuilder %1 -> BytesBuilder
+encode-simple-query sql bb =
+  let
+    bb1 = bb-push-u8 bb 81
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 4 (cstr-len-u32 sql))
+  in push-cstr bb2 sql
+
+-- | Count `U32` OIDs in a list.
+u32-list-count: List U32 -> U32 -> U32
+u32-list-count xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> u32-list-count rest (wrapping-add-u32 acc 1)
+
+-- | Write big-endian `U32` OIDs into `bb`.
+push-u32-list: BytesBuilder %1 -> List U32 -> BytesBuilder
+push-u32-list bb xs = case xs of
+  Nil -> bb
+  Cons oid rest -> push-u32-list (bb-push-u32-be bb oid) rest
+
+-- | Encode Extended Query `'P'` `Parse` (`stmt_name\0`, `query\0`, `u16 num_oids`, `oids...`).
+encode-parse: String -> String -> List U32 -> BytesBuilder %1 -> BytesBuilder
+encode-parse stmt-name query param-oids bb =
+  let
+    n-oids = u32-list-count param-oids 0
+    body-len =
+      wrapping-add-u32 4
+        (wrapping-add-u32 (cstr-len-u32 stmt-name)
+          (wrapping-add-u32 (cstr-len-u32 query)
+            (wrapping-add-u32 2 (wrapping-mul-u32 n-oids 4))))
+    bb1 = bb-push-u8 bb 80
+    bb2 = bb-push-u32-be bb1 body-len
+    bb3 = push-cstr bb2 stmt-name
+    bb4 = push-cstr bb3 query
+    bb5 = bb-push-u16-be bb4 (wrapping-u32-to-u16 n-oids)
+  in push-u32-list bb5 param-oids
+
+-- | Compute parameter formats + values byte size for `'B'` `Bind`.
+bind-params-stats: List (WireFormat, Option Bytes) -> U32 -> U32 -> (U32, U32)
+bind-params-stats ps cnt bytes-sum = case ps of
+  Nil -> (cnt, bytes-sum)
+  Cons (_, val-opt) rest ->
+    let
+      cell-sz = case val-opt of
+        None -> 4
+        Some b -> wrapping-add-u32 4 (wrapping-i64-to-u32 (bytes-len-i64 b))
+    in bind-params-stats rest (wrapping-add-u32 cnt 1) (wrapping-add-u32 bytes-sum cell-sz)
+
+-- | Write parameter format codes (`0` = text, `1` = binary) into `bb`.
+push-param-formats: BytesBuilder %1 -> List (WireFormat, Option Bytes) -> BytesBuilder
+push-param-formats bb ps = case ps of
+  Nil -> bb
+  Cons (fmt, _) rest ->
+    let code = (case fmt of { BinaryFormat -> 1; TextFormat -> 0 }: U16) in
+    push-param-formats (bb-push-u16-be bb code) rest
+
+-- | Write parameter value lengths (`-1` for `NULL`) and payloads into `bb`.
+push-param-values: BytesBuilder %1 -> List (WireFormat, Option Bytes) -> BytesBuilder
+push-param-values bb ps = case ps of
+  Nil -> bb
+  Cons (_, None) rest ->
+    push-param-values (bb-push-u32-be bb 4294967295) rest
+  Cons (_, Some b) rest ->
+    let
+      blen = wrapping-i64-to-u32 (bytes-len-i64 b)
+      bb1 = bb-push-u32-be bb blen
+      bb2 = bb-push-bytes bb1 b
+    in push-param-values bb2 rest
+
+-- | Encode Extended Query `'B'` `Bind` requesting binary result columns (`result_format_codes = [1]`) when `binary-results` is `True`.
+encode-bind:
+  String ->
+  String ->
+  List (WireFormat, Option Bytes) ->
+  Bool ->
+  BytesBuilder %1 ->
+  BytesBuilder
+encode-bind portal-name stmt-name params binary-results bb =
+  let
+    (n-params, vals-len) = bind-params-stats params 0 0
+    fmts-len = wrapping-mul-u32 n-params 2
+    res-fmt-code = (if binary-results then 1 else 0: U16)
+    -- 4 (len) + portal\0 + stmt\0 + 2 (n_fmts) + fmts + 2 (n_params) + vals + 2 (1 res fmt) + 2 (res_fmt_code)
+    body-len =
+      wrapping-add-u32 12
+        (wrapping-add-u32 (cstr-len-u32 portal-name)
+          (wrapping-add-u32 (cstr-len-u32 stmt-name)
+            (wrapping-add-u32 fmts-len vals-len)))
+    bb1 = bb-push-u8 bb 66
+    bb2 = bb-push-u32-be bb1 body-len
+    bb3 = push-cstr bb2 portal-name
+    bb4 = push-cstr bb3 stmt-name
+    bb5 = bb-push-u16-be bb4 (wrapping-u32-to-u16 n-params)
+    bb6 = push-param-formats bb5 params
+    bb7 = bb-push-u16-be bb6 (wrapping-u32-to-u16 n-params)
+    bb8 = push-param-values bb7 params
+    bb9 = bb-push-u16-be bb8 1
+  in bb-push-u16-be bb9 res-fmt-code
+
+-- | Encode `'D'` `Describe` (`'S'` = prepared statement, `'P'` = portal).
+encode-describe-kind: U8 -> String -> BytesBuilder %1 -> BytesBuilder
+encode-describe-kind kind target-name bb =
+  let
+    bb1 = bb-push-u8 bb 68
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 5 (cstr-len-u32 target-name))
+    bb3 = bb-push-u8 bb2 kind
+  in push-cstr bb3 target-name
+
+-- | Encode `'D'` `Describe Statement`.
+encode-describe-stmt: String -> BytesBuilder %1 -> BytesBuilder
+encode-describe-stmt stmt-name bb = encode-describe-kind 83 stmt-name bb
+
+-- | Encode `'D'` `Describe Portal`.
+encode-describe-portal: String -> BytesBuilder %1 -> BytesBuilder
+encode-describe-portal portal-name bb = encode-describe-kind 80 portal-name bb
+
+-- | Encode `'E'` `Execute` (`portal_name\0`, `max_rows: I32`, `0` = unlimited).
+encode-execute: String -> I32 -> BytesBuilder %1 -> BytesBuilder
+encode-execute portal-name max-rows bb =
+  let
+    bb1 = bb-push-u8 bb 69
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 8 (cstr-len-u32 portal-name))
+    bb3 = push-cstr bb2 portal-name
+  in bb-push-u32-be bb3 (wrapping-i32-to-u32 max-rows)
+
+-- | Encode `'C'` `Close` (`'S'` = prepared statement, `'P'` = portal).
+encode-close-kind: U8 -> String -> BytesBuilder %1 -> BytesBuilder
+encode-close-kind kind target-name bb =
+  let
+    bb1 = bb-push-u8 bb 67
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 5 (cstr-len-u32 target-name))
+    bb3 = bb-push-u8 bb2 kind
+  in push-cstr bb3 target-name
+
+-- | Encode `'C'` `Close Statement`.
+encode-close-stmt: String -> BytesBuilder %1 -> BytesBuilder
+encode-close-stmt stmt-name bb = encode-close-kind 83 stmt-name bb
+
+-- | Encode `'C'` `Close Portal`.
+encode-close-portal: String -> BytesBuilder %1 -> BytesBuilder
+encode-close-portal portal-name bb = encode-close-kind 80 portal-name bb
+
+-- | Encode `'H'` `Flush` (`['H', 0, 0, 0, 4]`).
+encode-flush: BytesBuilder %1 -> BytesBuilder
+encode-flush bb = bb-push-u32-be (bb-push-u8 bb 72) 4
+
+-- | Encode `'S'` `Sync` (`['S', 0, 0, 0, 4]`).
+encode-sync: BytesBuilder %1 -> BytesBuilder
+encode-sync bb = bb-push-u32-be (bb-push-u8 bb 83) 4
+
+-- | Encode `'d'` `CopyData`.
+encode-copy-data: Bytes -> BytesBuilder %1 -> BytesBuilder
+encode-copy-data chunk bb =
+  let
+    clen = wrapping-i64-to-u32 (bytes-len-i64 chunk)
+    bb1 = bb-push-u8 bb 100
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 4 clen)
+  in bb-push-bytes bb2 chunk
+
+-- | Encode `'c'` `CopyDone` (`['c', 0, 0, 0, 4]`).
+encode-copy-done: BytesBuilder %1 -> BytesBuilder
+encode-copy-done bb = bb-push-u32-be (bb-push-u8 bb 99) 4
+
+-- | Encode `'f'` `CopyFail` (`reason\0`).
+encode-copy-fail: String -> BytesBuilder %1 -> BytesBuilder
+encode-copy-fail reason bb =
+  let
+    bb1 = bb-push-u8 bb 102
+    bb2 = bb-push-u32-be bb1 (wrapping-add-u32 4 (cstr-len-u32 reason))
+  in push-cstr bb2 reason
+
+-- | Encode the 19-byte PostgreSQL `PGCOPY` binary stream header (`"PGCOPY\n\xff\r\n\0"` + `flags=0` + `ext_len=0`).
+encode-copy-binary-header: BytesBuilder %1 -> BytesBuilder
+encode-copy-binary-header bb =
+  let
+    sig = bytes-from-u8s [80, 71, 67, 79, 80, 89, 10, 255, 13, 10, 0]
+    bb1 = bb-push-bytes bb sig
+    bb2 = bb-push-u32-be bb1 0
+  in bb-push-u32-be bb2 0
+
+-- | Count fields in a binary `COPY` tuple.
+count-copy-fields: List (Option Bytes) -> U16 -> U16
+count-copy-fields xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> count-copy-fields rest (wrapping-add-u16 acc 1)
+
+-- | Write binary `COPY` tuple fields (`-1` for `NULL`, or `(len: I32, raw)`).
+push-copy-fields: BytesBuilder %1 -> List (Option Bytes) -> BytesBuilder
+push-copy-fields bb xs = case xs of
+  Nil -> bb
+  Cons None rest -> push-copy-fields (bb-push-u32-be bb 4294967295) rest
+  Cons (Some b) rest ->
+    let
+      blen = wrapping-i64-to-u32 (bytes-len-i64 b)
+      bb1 = bb-push-u32-be bb blen
+      bb2 = bb-push-bytes bb1 b
+    in push-copy-fields bb2 rest
+
+-- | Encode one binary `COPY` row tuple (`u16 field_count`, followed by length-prefixed binary fields).
+encode-copy-binary-tuple: List (Option Bytes) -> BytesBuilder %1 -> BytesBuilder
+encode-copy-binary-tuple fields bb =
+  let
+    nf = count-copy-fields fields 0
+    bb1 = bb-push-u16-be bb nf
+  in push-copy-fields bb1 fields
+
+-- | Encode the 2-byte binary `COPY` EOF trailer (`-1: I16` = `0xFFFF`).
+encode-copy-binary-trailer: BytesBuilder %1 -> BytesBuilder
+encode-copy-binary-trailer bb = bb-push-u16-be bb 65535
+
+-- | Copy `[start .. end)` out of `src` into a fresh `Bytes`.
+#[diverges]
+copy-range-new: Bytes -> I64 -> I64 -> Bytes
+copy-range-new src start end =
+  byte-view-to-bytes (byte-view-slice src start (wrapping-sub-i64 end start))
+
+-- | Scan for NUL terminator `0` inside `src[pos .. limit)`.
+#[diverges]
+find-nul: Bytes -> I64 -> I64 -> Option I64
+find-nul src pos limit =
+  if pos >= limit then None
+  else if u8-at src pos == 0 then Some pos
+  else find-nul src (wrapping-add-i64 pos 1) limit
+
+-- | Read a NUL-terminated UTF-8 string from `src[pos .. limit)`, returning `(str, pos_after_nul)`.
+#[diverges]
+read-cstr: Bytes -> I64 -> I64 -> Result String (String, I64)
+read-cstr src pos limit =
+  case find-nul src pos limit of
+    None -> Err "pg wire: missing NUL string terminator"
+    Some nul-pos ->
+      let raw = copy-range-new src pos nul-pos in
+      case string-from-bytes raw of
+        Some s -> Ok (s, wrapping-add-i64 nul-pos 1)
+        None -> Err "pg wire: invalid UTF-8 in C string"
+
+-- | Read NUL-separated string list terminated by an empty NUL (`str1\0str2\0\0`).
+#[diverges]
+read-cstr-list: Bytes -> I64 -> I64 -> List String -> Result String (List String)
+read-cstr-list src pos limit rev-acc =
+  if pos >= limit then Ok (reverse rev-acc)
+  else if u8-at src pos == 0 then Ok (reverse rev-acc)
+  else
+    case read-cstr src pos limit of
+      Err e -> Err e
+      Ok (s, next-p) -> read-cstr-list src next-p limit (s : rev-acc)
+
+-- | Parse decimal `I32` from ASCII digits (used for `ErrorResponse` `'P'` error position).
+#[diverges]
+parse-pos-i32-loop: Bytes -> I64 -> I32 -> Option I32
+parse-pos-i32-loop b idx acc =
+  let n = bytes-len-i64 b in
+  if idx >= n then Some acc
+  else
+    let c = u8-at b idx in
+    if c >= 48 && c <= 57 then
+      let next = wrapping-add-i32 (wrapping-mul-i32 acc 10) (u8-to-i32 (wrapping-sub-u8 c 48)) in
+      parse-pos-i32-loop b (wrapping-add-i64 idx 1) next
+    else None
+
+-- | Parse `'E'` / `'N'` tagged diagnostic fields (`tag_byte + cstr`, terminated by `0`).
+#[diverges]
+decode-error-fields: Bytes -> I64 -> I64 -> PgServerError -> Result String PgServerError
+decode-error-fields src pos limit cur =
+  if pos >= limit || u8-at src pos == 0 then Ok cur
+  else
+    let tag = u8-at src pos in
+    case read-cstr src (wrapping-add-i64 pos 1) limit of
+      Err e -> Err e
+      Ok (val, next-p) ->
+        let
+          updated =
+            if tag == 83 && cur.severity == "ERROR" then PgServerError { ..cur, severity = val }
+            else if tag == 86 then PgServerError { ..cur, severity = val }
+            else if tag == 67 then PgServerError { ..cur, sqlstate = val }
+            else if tag == 77 then PgServerError { ..cur, message = val }
+            else if tag == 68 then PgServerError { ..cur, detail = Some val }
+            else if tag == 72 then PgServerError { ..cur, hint = Some val }
+            else if tag == 80 then PgServerError { ..cur, position = parse-pos-i32-loop (string-to-bytes val) 0 0 }
+            else if tag == 115 then PgServerError { ..cur, schema-name = Some val }
+            else if tag == 116 then PgServerError { ..cur, table-name = Some val }
+            else if tag == 99 then PgServerError { ..cur, column-name = Some val }
+            else if tag == 100 then PgServerError { ..cur, datatype-name = Some val }
+            else if tag == 110 then PgServerError { ..cur, constraint-name = Some val }
+            else cur
+        in decode-error-fields src next-p limit updated
+
+-- | Decode `'t'` `ParameterDescription` OID list.
+#[diverges]
+decode-oid-list: Bytes -> I64 -> I64 -> U16 -> List U32 -> Result String (List U32)
+decode-oid-list src pos limit rem rev-acc =
+  if rem == 0 then Ok (reverse rev-acc)
+  else if wrapping-add-i64 pos 4 > limit then Err "pg wire: truncated ParameterDescription"
+  else
+    decode-oid-list src (wrapping-add-i64 pos 4) limit (wrapping-sub-u16 rem 1) (be-u32 src pos : rev-acc)
+
+-- | Decode `'T'` `RowDescription` column descriptors.
+#[diverges]
+decode-row-desc-fields: Bytes -> I64 -> I64 -> U16 -> List PgFieldDesc -> Result String (List PgFieldDesc)
+decode-row-desc-fields src pos limit rem rev-acc =
+  if rem == 0 then Ok (reverse rev-acc)
+  else
+    case read-cstr src pos limit of
+      Err e -> Err e
+      Ok (col-name, p1) ->
+        if wrapping-add-i64 p1 18 > limit then Err "pg wire: truncated RowDescription field"
+        else
+          let
+            tbl-oid = be-u32 src p1
+            attr-no = be-i16 src (wrapping-add-i64 p1 4)
+            ty-oid = be-u32 src (wrapping-add-i64 p1 6)
+            ty-sz = be-i16 src (wrapping-add-i64 p1 10)
+            tmod = be-i32 src (wrapping-add-i64 p1 12)
+            fmt-code = be-u16 src (wrapping-add-i64 p1 16)
+            fmt = if fmt-code == 1 then BinaryFormat else TextFormat
+            fd = PgFieldDesc {
+              name = col-name,
+              table-oid = tbl-oid,
+              attr-num = attr-no,
+              type-oid = ty-oid,
+              type-size = ty-sz,
+              typmod = tmod,
+              format = fmt,
+            }
+          in decode-row-desc-fields src (wrapping-add-i64 p1 18) limit (wrapping-sub-u16 rem 1) (fd : rev-acc)
+
+-- | Decode `'D'` `DataRow` cells as zero-copy `Option ByteView` windows into `src`!
+#[diverges]
+decode-data-row-cells: Bytes -> I64 -> I64 -> U16 -> List (Option ByteView) -> Result String (List (Option ByteView))
+decode-data-row-cells src pos limit rem rev-acc =
+  if rem == 0 then Ok (reverse rev-acc)
+  else if wrapping-add-i64 pos 4 > limit then Err "pg wire: truncated DataRow cell length"
+  else
+    let
+      clen-i32 = be-i32 src pos
+      p1 = wrapping-add-i64 pos 4
+    in if clen-i32 == -1 then
+      decode-data-row-cells src p1 limit (wrapping-sub-u16 rem 1) (None : rev-acc)
+    else if clen-i32 < 0 then
+      Err "pg wire: invalid negative DataRow cell length"
+    else
+      let
+        clen = i32-to-i64 clen-i32
+        next-p = wrapping-add-i64 p1 clen
+      in if next-p > limit then Err "pg wire: truncated DataRow cell payload"
+      else
+        let view = byte-view-slice src p1 clen in
+        decode-data-row-cells src next-p limit (wrapping-sub-u16 rem 1) (Some view : rev-acc)
+
+-- | Decode `'G'` / `'H'` `CopyInResponse` / `CopyOutResponse` format codes.
+#[diverges]
+decode-copy-formats: Bytes -> I64 -> I64 -> U16 -> List WireFormat -> Result String (List WireFormat)
+decode-copy-formats src pos limit rem rev-acc =
+  if rem == 0 then Ok (reverse rev-acc)
+  else if wrapping-add-i64 pos 2 > limit then Err "pg wire: truncated CopyResponse format codes"
+  else
+    let fmt = if be-u16 src pos == 1 then BinaryFormat else TextFormat in
+    decode-copy-formats src (wrapping-add-i64 pos 2) limit (wrapping-sub-u16 rem 1) (fmt : rev-acc)
+
+-- | Decode `'v'` `NegotiateProtocolVersion` unrecognized option names (`count` C-strings).
+#[diverges]
+decode-neg-opts: Bytes -> I64 -> I64 -> I32 -> List String -> Result String (List String)
+decode-neg-opts src pos limit rem rev-acc =
+  if rem <= 0 || pos >= limit then Ok (reverse rev-acc)
+  else
+    case read-cstr src pos limit of
+      Err e -> Err e
+      Ok (opt-nm, next-p) -> decode-neg-opts src next-p limit (wrapping-sub-i32 rem 1) (opt-nm : rev-acc)
+
+-- | Decode one complete backend wire message starting at `src[offset..]`:
+-- returns `Ok None` if fewer than `5` header bytes or `1 + len` frame bytes are buffered (streaming short read!).
+#[diverges]
+decode-backend-frame: Bytes -> I64 -> Result String (Option (PgBackendMsg, I64))
+decode-backend-frame src offset =
+  let total = bytes-len-i64 src in
+  if wrapping-add-i64 offset 5 > total then Ok None
+  else
+    let
+      tag = u8-at src offset
+      frame-len = i32-to-i64 (be-i32 src (wrapping-add-i64 offset 1))
+    in if frame-len < 4 then Err "pg wire: corrupt backend frame length < 4"
+    else
+      let
+        body-start = wrapping-add-i64 offset 5
+        frame-end = wrapping-add-i64 (wrapping-add-i64 offset 1) frame-len
+      in if frame-end > total then Ok None
+      else
+        let msg-res = decode-frame-body tag src body-start frame-end in
+        (\m -> Some (m, frame-end)) <$> msg-res
+
+-- | Dispatch backend message `tag` over `src[body-start .. frame-end)`.
+#[diverges]
+decode-frame-body: U8 -> Bytes -> I64 -> I64 -> Result String PgBackendMsg
+decode-frame-body tag src body-start frame-end =
+  let body-len = wrapping-sub-i64 frame-end body-start in
+  if tag == 82 then
+    -- 'R' Authentication*
+    if body-len < 4 then Err "pg wire: truncated Authentication frame"
+    else
+      let auth-code = be-i32 src body-start in
+      if auth-code == 0 then Ok (MsgAuth AuthChallengeOk)
+      else if auth-code == 3 then Ok (MsgAuth AuthChallengeCleartext)
+      else if auth-code == 5 then
+        if body-len < 8 then Err "pg wire: truncated MD5 salt"
+        else Ok (MsgAuth (AuthChallengeMd5 (copy-range-new src (wrapping-add-i64 body-start 4) (wrapping-add-i64 body-start 8))))
+      else if auth-code == 10 then
+        (\mechs -> MsgAuth (AuthChallengeSasl mechs))
+          <$> read-cstr-list src (wrapping-add-i64 body-start 4) frame-end Nil
+      else if auth-code == 11 then
+        Ok (MsgAuth (AuthChallengeSaslContinue (copy-range-new src (wrapping-add-i64 body-start 4) frame-end)))
+      else if auth-code == 12 then
+        Ok (MsgAuth (AuthChallengeSaslFinal (copy-range-new src (wrapping-add-i64 body-start 4) frame-end)))
+      else Err "pg wire: unsupported authentication method code"
+  else if tag == 118 then
+    -- 'v' NegotiateProtocolVersion (PG19 v3.2 -> v3.0 negotiation)
+    if body-len < 8 then Err "pg wire: truncated NegotiateProtocolVersion"
+    else
+      let
+        newest-minor = be-i32 src body-start
+        n-opts = be-i32 src (wrapping-add-i64 body-start 4)
+      in (\opts -> MsgNegotiateVersion newest-minor opts)
+           <$> decode-neg-opts src (wrapping-add-i64 body-start 8) frame-end n-opts Nil
+  else if tag == 83 then
+    -- 'S' ParameterStatus
+    case read-cstr src body-start frame-end of
+      Err e -> Err e
+      Ok (k, p1) ->
+        (\(v, _) -> MsgParamStatus k v) <$> read-cstr src p1 frame-end
+  else if tag == 75 then
+    -- 'K' BackendKeyData (`pid: I32`, variable-length `4..256` byte `secret_key` for v3.0 and PG18/19 v3.2!)
+    if body-len < 8 then Err "pg wire: truncated BackendKeyData"
+    else
+      let
+        pid = be-i32 src body-start
+        secret = copy-range-new src (wrapping-add-i64 body-start 4) frame-end
+      in Ok (MsgBackendKey pid secret)
+  else if tag == 90 then
+    -- 'Z' ReadyForQuery
+    if body-len /= 1 then Err "pg wire: invalid ReadyForQuery length"
+    else case tx-status-from-byte (u8-at src body-start) of
+      Some st -> Ok (MsgReadyForQuery st)
+      None -> Err "pg wire: unknown ReadyForQuery status byte"
+  else if tag == 49 then Ok MsgParseComplete
+  else if tag == 50 then Ok MsgBindComplete
+  else if tag == 51 then Ok MsgCloseComplete
+  else if tag == 110 then Ok MsgNoData
+  else if tag == 115 then Ok MsgPortalSuspended
+  else if tag == 73 then Ok MsgEmptyQuery
+  else if tag == 116 then
+    -- 't' ParameterDescription
+    if body-len < 2 then Err "pg wire: truncated ParameterDescription"
+    else
+      let cnt = be-u16 src body-start in
+      MsgParamDesc <$> decode-oid-list src (wrapping-add-i64 body-start 2) frame-end cnt Nil
+  else if tag == 84 then
+    -- 'T' RowDescription
+    if body-len < 2 then Err "pg wire: truncated RowDescription"
+    else
+      let cnt = be-u16 src body-start in
+      MsgRowDesc <$> decode-row-desc-fields src (wrapping-add-i64 body-start 2) frame-end cnt Nil
+  else if tag == 68 then
+    -- 'D' DataRow (zero-copy ByteView slices!)
+    if body-len < 2 then Err "pg wire: truncated DataRow"
+    else
+      let cnt = be-u16 src body-start in
+      MsgDataRow <$> decode-data-row-cells src (wrapping-add-i64 body-start 2) frame-end cnt Nil
+  else if tag == 67 then
+    -- 'C' CommandComplete
+    (\(cmd-tag, _) -> MsgCommandComplete cmd-tag) <$> read-cstr src body-start frame-end
+  else if tag == 69 || tag == 78 then
+    -- 'E' ErrorResponse / 'N' NoticeResponse
+    let
+      init-err = PgServerError {
+        severity = if tag == 69 then "ERROR" else "NOTICE",
+        sqlstate = "XX000",
+        message = "",
+        detail = None,
+        hint = None,
+        position = None,
+        schema-name = None,
+        table-name = None,
+        column-name = None,
+        datatype-name = None,
+        constraint-name = None,
+      }
+    in (\pe -> if tag == 69 then MsgErrorResponse pe else MsgNoticeResponse pe)
+         <$> decode-error-fields src body-start frame-end init-err
+  else if tag == 65 then
+    -- 'A' NotificationResponse (`pid: I32`, `channel\0`, `payload\0`)
+    if body-len < 6 then Err "pg wire: truncated NotificationResponse"
+    else
+      let pid = be-i32 src body-start in
+      case read-cstr src (wrapping-add-i64 body-start 4) frame-end of
+        Err e -> Err e
+        Ok (chan, p1) ->
+          (\(pay, _) -> MsgNotification (PgNotification { backend-pid = pid, channel = chan, payload = pay }))
+            <$> read-cstr src p1 frame-end
+  else if tag == 71 || tag == 72 then
+    -- 'G' CopyInResponse / 'H' CopyOutResponse
+    if body-len < 3 then Err "pg wire: truncated CopyResponse"
+    else
+      let
+        is-bin = u8-at src body-start == 1
+        nf = be-u16 src (wrapping-add-i64 body-start 1)
+      in (\fmts -> if tag == 71 then MsgCopyInResponse is-bin fmts else MsgCopyOutResponse is-bin fmts)
+           <$> decode-copy-formats src (wrapping-add-i64 body-start 3) frame-end nf Nil
+  else if tag == 100 then
+    -- 'd' CopyData (zero-copy ByteView)
+    Ok (MsgCopyData (byte-view-slice src body-start body-len))
+  else if tag == 99 then
+    -- 'c' CopyDone
+    Ok MsgCopyDone
+  else
+    Err ("pg wire: unrecognized backend message tag byte " <> (case string-from-bytes (format-i64-dec-bytes (u8-to-i64 tag)) of { Some s -> s; None -> "?" }))
+
+-- | Look up `idx`-th element in a list (`0`-based).
+nth-item: forall a. List a -> U64 -> Option a
+nth-item xs idx = case xs of
+  Nil -> None
+  Cons h rest -> if idx == 0 then Some h else nth-item rest (wrapping-sub-u64 idx 1)
+
+-- | Count elements in a list as `U64`.
+u64-len: forall a. List a -> U64 -> U64
+u64-len xs acc = case xs of
+  Nil -> acc
+  Cons _ rest -> u64-len rest (wrapping-add-u64 acc 1)
+
+-- | Project a decoded `DataRow` (`List (Option ByteView)`) and `RowDescription` (`List PgFieldDesc`)
+-- into an `effect/sql/backend.WireRow` for zero-copy `RowDecoder` execution!
+data-row-to-wire-row: List PgFieldDesc -> List (Option ByteView) -> WireRow
+data-row-to-wire-row fields cells =
+  WireRow {
+    width = u64-len cells 0,
+    cell-at = \col ->
+      let
+        (oid, tmod, fmt) =
+          case nth-item fields col of
+            Some fd -> (fd.type-oid, fd.typmod, fd.format)
+            None -> (0, -1, BinaryFormat)
+      in (case nth-item cells col of
+        None -> None
+        Some None -> Some (null-cell oid tmod fmt)
+        Some (Some view) -> Some (data-cell view oid tmod fmt))
+  }
+
+-- | Parse trailing affected-row count from a PostgreSQL `CommandComplete` tag
+-- (e.g. `"INSERT 0 42"` -> `42`, `"UPDATE 7"` -> `7`, `"DELETE 0"` -> `0`, `"CREATE TABLE"` -> `0`).
+#[diverges]
+parse-trailing-u64-rev: Bytes -> I64 -> U64 -> U64 -> Bool -> U64
+parse-trailing-u64-rev b idx mult acc saw-digit =
+  if idx < 0 then (if saw-digit then acc else 0)
+  else
+    let c = u8-at b idx in
+    if c >= 48 && c <= 57 then
+      let
+        d = u8-to-u64 (wrapping-sub-u8 c 48)
+        next-acc = wrapping-add-u64 acc (wrapping-mul-u64 d mult)
+      in parse-trailing-u64-rev b (wrapping-sub-i64 idx 1) (wrapping-mul-u64 mult 10) next-acc True
+    else if c == 32 && saw-digit then acc
+    else 0
+
+-- | Extract affected row count from a `CommandComplete` tag string.
+#[diverges]
+parse-command-tag-rows: String -> U64
+parse-command-tag-rows tag =
+  let b = string-to-bytes tag in
+  parse-trailing-u64-rev b (wrapping-sub-i64 (bytes-len-i64 b) 1) 1 0 False
+
+-- | Decode a binary `COPY ... TO STDOUT` payload buffer (`19`-byte `PGCOPY` header + tuples + `0xFFFF` trailer)
+-- into zero-copy `List (Option ByteView)` rows!
+#[diverges]
+decode-copy-binary-rows: Bytes -> Result String (List (List (Option ByteView)))
+decode-copy-binary-rows buf =
+  let n = bytes-len-i64 buf in
+  if n < 21 then Err "pg wire: binary COPY stream shorter than PGCOPY header + trailer"
+  else if u8-at buf 0 /= 80 || u8-at buf 1 /= 71 || u8-at buf 2 /= 67 || u8-at buf 3 /= 79
+       || u8-at buf 4 /= 80 || u8-at buf 5 /= 89 || u8-at buf 6 /= 10 || u8-at buf 7 /= 255
+  then Err "pg wire: invalid PGCOPY binary header signature"
+  else
+    let
+      ext-len = i32-to-i64 (be-i32 buf 15)
+      tuple-start = wrapping-add-i64 19 ext-len
+    in if ext-len < 0 || tuple-start > n then Err "pg wire: invalid PGCOPY header extension length"
+    else decode-copy-tuples-loop buf tuple-start n Nil
+
+-- | Loop over binary `COPY` tuples until `field_count == -1` (`0xFFFF`).
+#[diverges]
+decode-copy-tuples-loop:
+  Bytes ->
+  I64 ->
+  I64 ->
+  List (List (Option ByteView)) ->
+  Result String (List (List (Option ByteView)))
+decode-copy-tuples-loop buf pos limit rev-rows =
+  if wrapping-add-i64 pos 2 > limit then Err "pg wire: truncated binary COPY tuple count"
+  else
+    let fc-u16 = be-u16 buf pos in
+    if fc-u16 == 65535 then Ok (reverse rev-rows)
+    else
+      case decode-copy-one-tuple buf (wrapping-add-i64 pos 2) limit fc-u16 Nil of
+        Err e -> Err e
+        Ok (cells, next-p) -> decode-copy-tuples-loop buf next-p limit (cells : rev-rows)
+
+-- | Decode `rem` fields of one binary `COPY` tuple.
+#[diverges]
+decode-copy-one-tuple:
+  Bytes ->
+  I64 ->
+  I64 ->
+  U16 ->
+  List (Option ByteView) ->
+  Result String (List (Option ByteView), I64)
+decode-copy-one-tuple buf pos limit rem rev-cells =
+  if rem == 0 then Ok (reverse rev-cells, pos)
+  else if wrapping-add-i64 pos 4 > limit then Err "pg wire: truncated binary COPY field length"
+  else
+    let
+      flen = be-i32 buf pos
+      p1 = wrapping-add-i64 pos 4
+    in if flen == -1 then
+      decode-copy-one-tuple buf p1 limit (wrapping-sub-u16 rem 1) (None : rev-cells)
+    else if flen < 0 then Err "pg wire: invalid negative binary COPY field length"
+    else
+      let end-p = wrapping-add-i64 p1 (i32-to-i64 flen) in
+      if end-p > limit then Err "pg wire: truncated binary COPY field payload"
+      else
+        decode-copy-one-tuple buf end-p limit (wrapping-sub-u16 rem 1) (Some (byte-view-slice buf p1 (i32-to-i64 flen)) : rev-cells)

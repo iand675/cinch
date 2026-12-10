@@ -1,0 +1,143 @@
+-- | Zero-FFI `pgvector` PostgreSQL extension support (`ExtensionType "vector" "vector"`).
+--
+-- Resolves `vector` OIDs dynamically via `OidRegistry` (`pg_extension.extname = 'vector'`),
+-- so `CREATE EXTENSION vector` works transparently regardless of target schema
+-- (`public`, `extensions`, `ai`, etc.).
+--
+-- Stores coordinates in a contiguous `Array F32` (with `FromList` literal syntax `[0.1, 0.2]`,
+-- `Functor` `<$>`, `Foldable` `array-foldl`, and `Eq` via IEEE-754 bit patterns), and
+-- implements `pgvector`'s native binary wire protocol (`dim: U16, unused: U16 = 0, [F32; dim]`)
+-- plus typed 3-valued-`Nullity` SQL distance operators and functions.
+
+import algebra/arithmetic ((+))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes-builder (BytesBuilder, bb-push-u16-be, bb-push-u32-be)
+import data/list (List, Nil, (:), reverse)
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (
+  Nullity, JoinNull, JoinNull3, TypeIdent, ExtensionType,
+  Expr, strict-fn1, strict-fn3, strict-infix
+)
+import effect/sql/backend (
+  WireFormat, BinaryFormat, WireCell,
+  DecodeError, MalformedPayload, SqlCodec
+)
+import postgres/types (Postgres, view-u16-be, view-u32-be)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export Vector, make-vector, vector-from-list, vector-dim
+export l2-distance, neg-inner-product, cosine-distance, l1-distance
+export vector-dims-expr, vector-norm-expr, l2-normalize-expr, subvector-expr
+
+-- | Dense contiguous `Array F32` embedding vector for `pgvector` (`vector(N)`).
+data Vector = {
+  coords: Array F32,
+}
+
+-- | Construct a `Vector` directly from a contiguous `Array F32` (supports `[0.1, -0.2, ...]` literals via `FromList`).
+make-vector: Array F32 -> Vector
+make-vector cs = Vector { coords = cs }
+
+-- | Construct a `Vector` from a `List F32`.
+vector-from-list: List F32 -> Vector
+vector-from-list xs = Vector { coords = array-from-list xs }
+
+-- | O(1) dimensionality of `v` (`pgvector` supports up to `16000` dimensions).
+vector-dim: Vector -> U16
+vector-dim v = wrapping-i64-to-u16 (case checked-nat-to-i64 (array-length v.coords) of { Some i -> i; None -> 0 })
+
+-- | Pointwise IEEE-754 bit equality via `Functor Array` + `Eq (Array U32)`.
+instance Eq Vector
+  (==) a b = (f32-bits <$> a.coords) == (f32-bits <$> b.coords)
+  (/=) a b = (f32-bits <$> a.coords) /= (f32-bits <$> b.coords)
+
+-- | Read `rem` IEEE-754 big-endian `F32` elements from `cell` starting at byte `off`.
+#[diverges]
+read-vec-f32s: WireCell -> I64 -> U16 -> U64 -> List F32 -> Result DecodeError (Array F32)
+read-vec-f32s cell off rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc))
+  else
+    case view-u32-be cell.view off of
+      None -> Err (MalformedPayload col "truncated pgvector float32 coordinate")
+      Some bits ->
+        read-vec-f32s cell (wrapping-add-i64 off 4) (wrapping-sub-u16 rem 1) col (f32-from-bits bits : rev-acc)
+
+-- | Native binary `SqlCodec Postgres Vector` (`vector_send` / `vector_recv`: `u16 dim, u16 unused=0, [f32_be; dim]`).
+instance SqlCodec Postgres Vector
+  codec-type-ident _ _ = ExtensionType "vector" "vector"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ v bb =
+    let
+      bb1 = bb-push-u16-be bb (vector-dim v)
+      bb2 = bb-push-u16-be bb1 0
+    in array-foldl (\acc x -> bb-push-u32-be acc (f32-bits x)) bb2 v.coords
+  codec-decode _ col cell =
+    if cell.view.len < 4 then Err (MalformedPayload col "pgvector binary header < 4 bytes")
+    else
+      case (view-u16-be cell.view 0, view-u16-be cell.view 2) of
+        (Some dim, Some 0) ->
+          let expected = wrapping-add-i64 4 (wrapping-mul-i64 (u16-to-i64 dim) 4) in
+          if cell.view.len /= expected then
+            Err (MalformedPayload col "pgvector binary payload length mismatch")
+          else
+            make-vector <$> read-vec-f32s cell 4 dim col Nil
+        _ -> Err (MalformedPayload col "pgvector binary header nonzero reserved field")
+
+-- | Typed `pgvector` Euclidean L2 distance operator `a <-> b` (HNSW `vector_l2_ops`, `JoinNull n1 n2`).
+l2-distance:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Vector ->
+  Expr Postgres s n2 Vector ->
+  Expr Postgres s (JoinNull n1 n2) F64
+l2-distance a b = strict-infix "<->" 50 a b
+
+-- | Typed `pgvector` negative inner-product operator `a <#> b` (HNSW `vector_ip_ops`).
+neg-inner-product:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Vector ->
+  Expr Postgres s n2 Vector ->
+  Expr Postgres s (JoinNull n1 n2) F64
+neg-inner-product a b = strict-infix "<#>" 50 a b
+
+-- | Typed `pgvector` cosine distance operator `a <=> b` (HNSW `vector_cosine_ops`).
+cosine-distance:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Vector ->
+  Expr Postgres s n2 Vector ->
+  Expr Postgres s (JoinNull n1 n2) F64
+cosine-distance a b = strict-infix "<=>" 50 a b
+
+-- | Typed `pgvector` L1 Manhattan distance operator `a <+> b` (HNSW `vector_l1_ops`).
+l1-distance:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Vector ->
+  Expr Postgres s n2 Vector ->
+  Expr Postgres s (JoinNull n1 n2) F64
+l1-distance a b = strict-infix "<+>" 50 a b
+
+-- | `vector_dims(v)` SQL function (`STRICT`).
+vector-dims-expr: forall s (n: Nullity). Expr Postgres s n Vector -> Expr Postgres s n I32
+vector-dims-expr v = strict-fn1 "vector_dims" v
+
+-- | `vector_norm(v)` SQL function (`STRICT`).
+vector-norm-expr: forall s (n: Nullity). Expr Postgres s n Vector -> Expr Postgres s n F64
+vector-norm-expr v = strict-fn1 "vector_norm" v
+
+-- | `l2_normalize(v)` SQL function (`STRICT`, `pgvector` 0.7+).
+l2-normalize-expr: forall s (n: Nullity). Expr Postgres s n Vector -> Expr Postgres s n Vector
+l2-normalize-expr v = strict-fn1 "l2_normalize" v
+
+-- | `subvector(v, start, count)` SQL function (`STRICT`, `pgvector` 0.7+).
+subvector-expr:
+  forall s (n1: Nullity) (n2: Nullity) (n3: Nullity).
+  Expr Postgres s n1 Vector ->
+  Expr Postgres s n2 I32 ->
+  Expr Postgres s n3 I32 ->
+  Expr Postgres s (JoinNull3 n1 n2 n3) Vector
+subvector-expr v start cnt = strict-fn3 "subvector" v start cnt

@@ -1,0 +1,733 @@
+-- | Sans-I/O PostgreSQL 19 v3.0/v3.2 wire-protocol, SCRAM mutual-auth,
+-- Extended Query pipelining, `COPY` streaming, `LISTEN`/GUC pool-hygiene,
+-- and advisory-lock migration transition kernel.
+--
+-- Single source of truth:
+--   1. The shipped PostgreSQL wire driver (`postgres/wire`, `postgres/io`,
+--      `postgres/conn`, `postgres/pool`, `postgres/migrate`) executes every
+--      frame and lifecycle transition through `step-wire`, `decide-pg-checkin`,
+--      and `step-migrator`.
+--   2. The bit-blasted LRAT proofs below (`by bv_decide`) verify the packed
+--      64-bit transition functions across all `2^64` machine states.
+--   3. The uncapped TLA+-style state machines in `postgres/spec` verify
+--      safety, stuttering refinement, and fairness liveness directly over
+--      these exact functions under `CINCH_MODEL_FAIL_ON_CAPPED=1`.
+
+import data/bool
+import data/machine
+import data/nat
+import data/option
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (Show, show)
+
+export PgWirePhase
+export WireConnecting, WireAuthSaslInit, WireAuthSaslFinal, WireAuthVerified, WireStartupParams
+export WireReady, WirePipelineBusy, WireCopyIn, WireCopyOut, WireBroken
+export PgTxStatus, PgTxIdle, PgTxInBlock, PgTxFailed, tx-status-from-byte, tx-status-to-byte
+export PgWireEvent
+export EvSendStartup, EvRecvAuthOkPlain, EvRecvAuthSasl, EvSendSaslInitial
+export EvRecvAuthSaslContinue, EvSendSaslResponse, EvRecvAuthSaslFinalVerified, EvRecvAuthOkAfterSasl
+export EvRecvReadyIdle, EvRecvReadyTx, EvRecvReadyFailed
+export EvSendPipelineStep, EvSendSync, EvSendSimpleQuery
+export EvRecvErrorResponse, EvRecvCopyInStart, EvSendCopyData, EvSendCopyDone, EvSendCopyFail
+export EvRecvCopyOutStart, EvRecvCopyData, EvRecvCopyDone
+export EvExecListen, EvExecSetGuc, EvExecDiscardAll, EvFatalTransport
+export PgConnState, pg-conn-init, step-wire
+export PgCheckinVerdict
+export PgKeepClean, PgUnlistenAndKeep, PgResetGucAndKeep, PgDiscardAllAndKeep, PgRollbackAndDiscard, PgDestroyConn
+export decide-pg-checkin
+export PgWirePod, wire-pod-pack, wire-pod-init
+export wire-pod-phase, wire-pod-tx, wire-pod-syncs, wire-pod-aborted, wire-pod-listen, wire-pod-guc, wire-pod-ok
+export wire-pod-step, pg-pod-checkin
+export sasl-mutual-auth-no-bypass, ready-never-has-pending-syncs, sync-counter-never-overflows
+export copy-mode-isolates-queries, pipeline-abort-clears-on-rfq, pg-checkin-never-leaks-listen-or-tx
+export MigratorNodePhase, MigIdle, MigLockHeld, MigApplyingDdl, MigDone
+export MigrationClusterState, migration-cluster-init, step-migrator-acquire, step-migrator-begin-ddl
+export step-migrator-commit-ddl, step-migrator-fail-ddl, step-migrator-release
+
+-- | PostgreSQL v3.0/v3.2 frontend/backend wire protocol state.
+data PgWirePhase
+  -- | Socket open; sending `SSLRequest` / `StartupMessage` (v3.2 or v3.0).
+  | WireConnecting
+  -- | Received `AuthenticationSASL` (`'R'` type 10); must send `SASLInitialResponse` (`'p'`).
+  | WireAuthSaslInit
+  -- | Received `AuthenticationSASLContinue` (`'R'` type 11); sent `SASLResponse`, awaiting `AuthenticationSASLFinal` (`'R'` type 12).
+  | WireAuthSaslFinal
+  -- | Server `v=` signature verified (`AuthenticationSASLFinal` type 12); awaiting `AuthenticationOk` (`'R'` type 0).
+  | WireAuthVerified
+  -- | `AuthenticationOk` received; reading `ParameterStatus` (`'S'`) and `BackendKeyData` (`'K'`) until `ReadyForQuery` (`'Z'`).
+  | WireStartupParams
+  -- | Synchronized idle/ready state (`pending-syncs == 0`); ready for queries, pipelines, or `COPY`.
+  | WireReady
+  -- | Extended Query pipeline or Simple Query in flight (`pending-syncs > 0` or unsynced `'P'`/`'B'`/`'D'`/`'E'` buffered).
+  | WirePipelineBusy
+  -- | Active `COPY ... FROM STDIN` subprotocol (`CopyInResponse` `'G'` received).
+  | WireCopyIn
+  -- | Active `COPY ... TO STDOUT` subprotocol (`CopyOutResponse` `'H'` received).
+  | WireCopyOut
+  -- | Irrecoverable framing, authentication, or socket fault.
+  | WireBroken
+
+-- | Encode `PgWirePhase` as `0..9`.
+phase-code: PgWirePhase -> U8
+phase-code p = case p of
+  WireConnecting -> 0
+  WireAuthSaslInit -> 1
+  WireAuthSaslFinal -> 2
+  WireAuthVerified -> 3
+  WireStartupParams -> 4
+  WireReady -> 5
+  WirePipelineBusy -> 6
+  WireCopyIn -> 7
+  WireCopyOut -> 8
+  WireBroken -> 9
+
+-- | Decode `0..9` into `PgWirePhase`.
+phase-from-u8: U8 -> PgWirePhase
+phase-from-u8 c = case c of
+  0 -> WireConnecting
+  1 -> WireAuthSaslInit
+  2 -> WireAuthSaslFinal
+  3 -> WireAuthVerified
+  4 -> WireStartupParams
+  5 -> WireReady
+  6 -> WirePipelineBusy
+  7 -> WireCopyIn
+  8 -> WireCopyOut
+  _ -> WireBroken
+
+-- | Structural equality for `PgWirePhase`.
+instance Eq PgWirePhase
+  (==) a b = phase-code a == phase-code b
+  (/=) a b = phase-code a /= phase-code b
+
+-- | Human-readable `Show` instance for `PgWirePhase`.
+instance Show PgWirePhase
+  show p = case p of
+    WireConnecting -> "WireConnecting"
+    WireAuthSaslInit -> "WireAuthSaslInit"
+    WireAuthSaslFinal -> "WireAuthSaslFinal"
+    WireAuthVerified -> "WireAuthVerified"
+    WireStartupParams -> "WireStartupParams"
+    WireReady -> "WireReady"
+    WirePipelineBusy -> "WirePipelineBusy"
+    WireCopyIn -> "WireCopyIn"
+    WireCopyOut -> "WireCopyOut"
+    WireBroken -> "WireBroken"
+
+-- | PostgreSQL backend transaction indicator reported in `ReadyForQuery` (`'Z'`).
+data PgTxStatus
+  -- | `'I'` (`0x49`): idle (not in a transaction block).
+  | PgTxIdle
+  -- | `'T'` (`0x54`): inside a valid transaction block.
+  | PgTxInBlock
+  -- | `'E'` (`0x45`): inside a failed transaction block (queries rejected until `ROLLBACK` / `ROLLBACK TO`).
+  | PgTxFailed
+
+-- | Encode `PgTxStatus` as `0..2`.
+tx-code: PgTxStatus -> U8
+tx-code t = case t of
+  PgTxIdle -> 0
+  PgTxInBlock -> 1
+  PgTxFailed -> 2
+
+-- | Decode `0..2` into `PgTxStatus`.
+tx-from-u8: U8 -> PgTxStatus
+tx-from-u8 c = case c of
+  0 -> PgTxIdle
+  1 -> PgTxInBlock
+  _ -> PgTxFailed
+
+-- | Parse the 1-byte PostgreSQL `ReadyForQuery` (`'Z'`) transaction status indicator (`'I'`, `'T'`, `'E'`).
+tx-status-from-byte: U8 -> Option PgTxStatus
+tx-status-from-byte b =
+  if b == 73 then Some PgTxIdle
+  else if b == 84 then Some PgTxInBlock
+  else if b == 69 then Some PgTxFailed
+  else None
+
+-- | Encode `PgTxStatus` to its wire `ReadyForQuery` (`'Z'`) ASCII indicator byte.
+tx-status-to-byte: PgTxStatus -> U8
+tx-status-to-byte t = case t of
+  PgTxIdle -> 73
+  PgTxInBlock -> 84
+  PgTxFailed -> 69
+
+-- | Structural equality for `PgTxStatus`.
+instance Eq PgTxStatus
+  (==) a b = tx-code a == tx-code b
+  (/=) a b = tx-code a /= tx-code b
+
+-- | Sans-I/O wire protocol events driving `step-wire`.
+data PgWireEvent
+  -- | Frontend sent `StartupMessage` (v3.2 `196610` or v3.0 `196608`).
+  | EvSendStartup
+  -- | Backend sent `AuthenticationOk` (`'R'` code 0) on trust/cert/password auth (no SASL active).
+  | EvRecvAuthOkPlain
+  -- | Backend sent `AuthenticationSASL` (`'R'` code 10) advertising `SCRAM-SHA-256` / `-PLUS`.
+  | EvRecvAuthSasl
+  -- | Frontend sent `SASLInitialResponse` (`'p'`) carrying client-first-message.
+  | EvSendSaslInitial
+  -- | Backend sent `AuthenticationSASLContinue` (`'R'` code 11) +Frontend sent `SASLResponse` (`'p'`).
+  | EvRecvAuthSaslContinue
+  -- | Frontend sent `SASLResponse` (`'p'`) carrying client-final-message.
+  | EvSendSaslResponse
+  -- | Backend sent `AuthenticationSASLFinal` (`'R'` code 12) AND `ServerSignature` verified constant-time.
+  | EvRecvAuthSaslFinalVerified
+  -- | Backend sent `AuthenticationOk` (`'R'` code 0) following verified SASL final.
+  | EvRecvAuthOkAfterSasl
+  -- | Backend sent `ReadyForQuery` (`'Z'`) with `'I'` (`PgTxIdle`).
+  | EvRecvReadyIdle
+  -- | Backend sent `ReadyForQuery` (`'Z'`) with `'T'` (`PgTxInBlock`).
+  | EvRecvReadyTx
+  -- | Backend sent `ReadyForQuery` (`'Z'`) with `'E'` (`PgTxFailed`).
+  | EvRecvReadyFailed
+  -- | Frontend buffered an Extended Query step (`Parse` `'P'`, `Bind` `'B'`, `Describe` `'D'`, `Execute` `'E'`, `Close` `'C'`).
+  | EvSendPipelineStep
+  -- | Frontend sent `Sync` (`'S'`), incrementing `pending-syncs` barrier count.
+  | EvSendSync
+  -- | Frontend sent Simple Query (`'Q'`), which implicitly acts as a single synchronization barrier (`pending-syncs = 1`).
+  | EvSendSimpleQuery
+  -- | Backend sent `ErrorResponse` (`'E'`), marking an active pipeline aborted until the matching `ReadyForQuery` (`'Z'`).
+  | EvRecvErrorResponse
+  -- | Backend sent `CopyInResponse` (`'G'`), entering `COPY ... FROM STDIN` streaming mode.
+  | EvRecvCopyInStart
+  -- | Frontend sent `CopyData` (`'d'`) inside `WireCopyIn`.
+  | EvSendCopyData
+  -- | Frontend sent `CopyDone` (`'c'`) finishing `WireCopyIn` and awaiting `CommandComplete` + `ReadyForQuery`.
+  | EvSendCopyDone
+  -- | Frontend sent `CopyFail` (`'f'`) aborting `WireCopyIn` and awaiting `ErrorResponse` + `ReadyForQuery`.
+  | EvSendCopyFail
+  -- | Backend sent `CopyOutResponse` (`'H'`), entering `COPY ... TO STDOUT` streaming mode.
+  | EvRecvCopyOutStart
+  -- | Backend sent `CopyData` (`'d'`) inside `WireCopyOut`.
+  | EvRecvCopyData
+  -- | Backend sent `CopyDone` (`'c'`) finishing `WireCopyOut` and awaiting `CommandComplete` + `ReadyForQuery`.
+  | EvRecvCopyDone
+  -- | Session executed `LISTEN <channel>`, marking subscription state dirty for pool checkin.
+  | EvExecListen
+  -- | Session mutated session-scoped GUC / prepared / temp state (`SET`, `PREPARE`, `CREATE TEMP`).
+  | EvExecSetGuc
+  -- | Session executed `DISCARD ALL` (or `UNLISTEN *` + `RESET ALL`), clearing session dirtiness.
+  | EvExecDiscardAll
+  -- | Fatal socket EOF or framing error.
+  | EvFatalTransport
+
+-- | Map `PgWireEvent` to its compact `U8` opcode (`1..26`) for `wire-pod-step`.
+event-code: PgWireEvent -> U8
+event-code e = case e of
+  EvSendStartup -> 1
+  EvRecvAuthOkPlain -> 2
+  EvRecvAuthSasl -> 3
+  EvSendSaslInitial -> 4
+  EvRecvAuthSaslContinue -> 5
+  EvSendSaslResponse -> 6
+  EvRecvAuthSaslFinalVerified -> 7
+  EvRecvAuthOkAfterSasl -> 8
+  EvRecvReadyIdle -> 9
+  EvRecvReadyTx -> 10
+  EvRecvReadyFailed -> 11
+  EvSendPipelineStep -> 12
+  EvSendSync -> 13
+  EvSendSimpleQuery -> 14
+  EvRecvErrorResponse -> 15
+  EvRecvCopyInStart -> 16
+  EvSendCopyData -> 17
+  EvSendCopyDone -> 18
+  EvSendCopyFail -> 19
+  EvRecvCopyOutStart -> 20
+  EvRecvCopyData -> 21
+  EvRecvCopyDone -> 22
+  EvExecListen -> 23
+  EvExecSetGuc -> 24
+  EvExecDiscardAll -> 25
+  EvFatalTransport -> 26
+
+-- | Packed 64-bit POD register encoding `PgConnState` + transition acceptance bit:
+--   bits  0..7 : `phase` (`0..9`)
+--   bits  8..15: `tx` (`0..2`)
+--   bits 16..23: `syncs` (`0..255` outstanding `ReadyForQuery` barriers)
+--   bits 24..31: `aborted` (`0` or `1`, pipeline error skip flag)
+--   bits 32..39: `listen` (`0` or `1`, active `LISTEN` channels)
+--   bits 40..47: `guc` (`0` or `1`, dirty session GUC/temp state)
+--   bits 48..55: `ok` (`0` rejected, `1` accepted)
+type PgWirePod = U64
+
+-- | Pack 7 bytes into a 64-bit `PgWirePod` word.
+#[inline(always)]
+#[no-alloc]
+wire-pod-pack: U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> PgWirePod
+wire-pod-pack ph tx sy ab li gu ok =
+  bit-or-u64
+    (bit-or-u64
+      (bit-or-u64 (u8-to-u64 ph) (wrapping-shl-u64 (u8-to-u64 tx) 8))
+      (bit-or-u64 (wrapping-shl-u64 (u8-to-u64 sy) 16) (wrapping-shl-u64 (u8-to-u64 ab) 24)))
+    (bit-or-u64
+      (bit-or-u64 (wrapping-shl-u64 (u8-to-u64 li) 32) (wrapping-shl-u64 (u8-to-u64 gu) 40))
+      (wrapping-shl-u64 (u8-to-u64 ok) 48))
+
+-- | Initial `PgWirePod` (`WireConnecting`, `PgTxIdle`, `0` syncs, clean, `ok = 1`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-init: PgWirePod
+wire-pod-init = wire-pod-pack 0 0 0 0 0 0 1
+
+-- | Extract `phase` (`bits 0..7`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-phase: PgWirePod -> U8
+wire-pod-phase w = wrapping-u64-to-u8 w
+
+-- | Extract `tx` (`bits 8..15`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-tx: PgWirePod -> U8
+wire-pod-tx w = wrapping-u64-to-u8 (wrapping-shr-u64 w 8)
+
+-- | Extract `pending-syncs` (`bits 16..23`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-syncs: PgWirePod -> U8
+wire-pod-syncs w = wrapping-u64-to-u8 (wrapping-shr-u64 w 16)
+
+-- | Extract `pipeline-aborted` (`bits 24..31`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-aborted: PgWirePod -> U8
+wire-pod-aborted w = wrapping-u64-to-u8 (wrapping-shr-u64 w 24)
+
+-- | Extract `dirty-listen` (`bits 32..39`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-listen: PgWirePod -> U8
+wire-pod-listen w = wrapping-u64-to-u8 (wrapping-shr-u64 w 32)
+
+-- | Extract `dirty-guc` (`bits 40..47`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-guc: PgWirePod -> U8
+wire-pod-guc w = wrapping-u64-to-u8 (wrapping-shr-u64 w 40)
+
+-- | Extract transition `ok` (`bits 48..55`).
+#[inline(always)]
+#[no-alloc]
+wire-pod-ok: PgWirePod -> U8
+wire-pod-ok w = wrapping-u64-to-u8 (wrapping-shr-u64 w 48)
+
+-- | Reject helper preserving all state fields with `ok = 0`.
+#[inline(always)]
+#[no-alloc]
+pod-deny: U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> PgWirePod
+pod-deny ph tx sy ab li gu = wire-pod-pack ph tx sy ab li gu 0
+
+-- | Accept helper producing next `PgWirePod` with `ok = 1`.
+#[inline(always)]
+#[no-alloc]
+pod-allow: U8 -> U8 -> U8 -> U8 -> U8 -> U8 -> PgWirePod
+pod-allow ph tx sy ab li gu = wire-pod-pack ph tx sy ab li gu 1
+
+-- | Handle `ReadyForQuery` (`'Z'`) arrival with new `new-tx` (`0..2`) when `sy` barriers are pending.
+#[inline(always)]
+#[no-alloc]
+pod-on-rfq: U8 -> U8 -> U8 -> U8 -> PgWirePod
+pod-on-rfq new-tx sy li gu =
+  if le-u8 sy 1 then pod-allow 5 new-tx 0 0 li gu
+  else pod-allow 6 new-tx (wrapping-sub-u8 sy 1) 0 li gu
+
+-- | Pure bitvector transition kernel proved across all `2^64` states by `by bv_decide`.
+#[inline(always)]
+#[no-alloc]
+wire-pod-step: PgWirePod -> U8 -> PgWirePod
+wire-pod-step w evt =
+  let
+    ph = wire-pod-phase w
+    tx = wire-pod-tx w
+    sy = wire-pod-syncs w
+    ab = wire-pod-aborted w
+    li = wire-pod-listen w
+    gu = wire-pod-guc w
+  in
+  if eq-u8 evt 26 then pod-allow 9 tx sy ab li gu
+  else case ph of
+    0 -> case evt of
+      1 -> pod-allow 0 0 0 0 0 0
+      2 -> pod-allow 4 0 0 0 0 0
+      3 -> pod-allow 1 0 0 0 0 0
+      _ -> pod-deny ph tx sy ab li gu
+    1 -> case evt of
+      4 -> pod-allow 1 0 0 0 0 0
+      5 -> pod-allow 2 0 0 0 0 0
+      _ -> pod-deny ph tx sy ab li gu
+    2 -> case evt of
+      6 -> pod-allow 2 0 0 0 0 0
+      7 -> pod-allow 3 0 0 0 0 0
+      _ -> pod-deny ph tx sy ab li gu
+    3 -> case evt of
+      8 -> pod-allow 4 0 0 0 0 0
+      _ -> pod-deny ph tx sy ab li gu
+    4 -> case evt of
+      9 -> pod-allow 5 0 0 0 li gu
+      10 -> pod-allow 5 1 0 0 li gu
+      11 -> pod-allow 5 2 0 0 li gu
+      _ -> pod-deny ph tx sy ab li gu
+    5 -> case evt of
+      12 -> pod-allow 6 tx 0 0 li gu
+      13 -> pod-allow 6 tx 1 0 li gu
+      14 -> pod-allow 6 tx 1 0 li gu
+      23 -> pod-allow 5 tx 0 0 1 gu
+      24 -> pod-allow 5 tx 0 0 li 1
+      25 ->
+        if eq-u8 tx 0 then pod-allow 5 0 0 0 0 0
+        else pod-deny ph tx sy ab li gu
+      _ -> pod-deny ph tx sy ab li gu
+    6 -> case evt of
+      12 ->
+        if lt-u8 sy 255 then pod-allow 6 tx sy ab li gu
+        else pod-deny ph tx sy ab li gu
+      13 ->
+        if lt-u8 sy 255 then pod-allow 6 tx (wrapping-add-u8 sy 1) ab li gu
+        else pod-deny ph tx sy ab li gu
+      15 -> pod-allow 6 tx sy 1 li gu
+      16 ->
+        if gt-u8 sy 0 then pod-allow 7 tx sy ab li gu
+        else pod-deny ph tx sy ab li gu
+      20 ->
+        if gt-u8 sy 0 then pod-allow 8 tx sy ab li gu
+        else pod-deny ph tx sy ab li gu
+      9 ->
+        if gt-u8 sy 0 then pod-on-rfq 0 sy li gu
+        else pod-deny ph tx sy ab li gu
+      10 ->
+        if gt-u8 sy 0 then pod-on-rfq 1 sy li gu
+        else pod-deny ph tx sy ab li gu
+      11 ->
+        if gt-u8 sy 0 then pod-on-rfq 2 sy li gu
+        else pod-deny ph tx sy ab li gu
+      _ -> pod-deny ph tx sy ab li gu
+    7 -> case evt of
+      17 -> pod-allow 7 tx sy ab li gu
+      18 -> pod-allow 6 tx sy ab li gu
+      19 -> pod-allow 6 tx sy 1 li gu
+      _ -> pod-deny ph tx sy ab li gu
+    8 -> case evt of
+      21 -> pod-allow 8 tx sy ab li gu
+      22 -> pod-allow 6 tx sy ab li gu
+      15 -> pod-allow 6 tx sy 1 li gu
+      _ -> pod-deny ph tx sy ab li gu
+    _ -> pod-deny ph tx sy ab li gu
+
+-- | Ergonomic domain representation of a PostgreSQL connection's protocol state.
+data PgConnState = {
+  wire-phase: PgWirePhase,
+  tx-status: PgTxStatus,
+  pending-syncs: U8,
+  pipeline-aborted: Bool,
+  dirty-listen: Bool,
+  dirty-guc: Bool,
+}
+
+-- | Structural equality for `PgConnState`.
+instance Eq PgConnState
+  (==) a b =
+    a.wire-phase == b.wire-phase
+    && a.tx-status == b.tx-status
+    && a.pending-syncs == b.pending-syncs
+    && a.pipeline-aborted == b.pipeline-aborted
+    && a.dirty-listen == b.dirty-listen
+    && a.dirty-guc == b.dirty-guc
+  (/=) a b = not (a == b)
+
+-- | Initial `PgConnState` upon opening a fresh socket.
+pg-conn-init: PgConnState
+pg-conn-init = PgConnState {
+  wire-phase = WireConnecting,
+  tx-status = PgTxIdle,
+  pending-syncs = 0,
+  pipeline-aborted = False,
+  dirty-listen = False,
+  dirty-guc = False,
+}
+
+-- | Step `PgConnState` on `PgWireEvent` directly through `wire-pod-step`, returning `None` if illegal.
+step-wire: PgConnState -> PgWireEvent -> Option PgConnState
+step-wire st evt =
+  let
+    ab = (if st.pipeline-aborted then 1 else 0: U8)
+    li = (if st.dirty-listen then 1 else 0: U8)
+    gu = (if st.dirty-guc then 1 else 0: U8)
+    pod = wire-pod-pack (phase-code st.wire-phase) (tx-code st.tx-status) st.pending-syncs ab li gu 1
+    next = wire-pod-step pod (event-code evt)
+  in if wire-pod-ok next == 1 then
+    Some (PgConnState {
+      wire-phase = phase-from-u8 (wire-pod-phase next),
+      tx-status = tx-from-u8 (wire-pod-tx next),
+      pending-syncs = wire-pod-syncs next,
+      pipeline-aborted = wire-pod-aborted next /= 0,
+      dirty-listen = wire-pod-listen next /= 0,
+      dirty-guc = wire-pod-guc next /= 0,
+    })
+  else None
+
+-- | PostgreSQL-specific connection pool checkin cleanup verdict.
+data PgCheckinVerdict
+  -- | Connection is `WireReady`, `PgTxIdle`, `pending-syncs == 0`, no `LISTEN`, no dirty GUC -> return directly to idle pool.
+  | PgKeepClean
+  -- | Connection has active `LISTEN` channels -> execute `UNLISTEN *` before returning to idle pool.
+  | PgUnlistenAndKeep
+  -- | Connection has dirty GUC/session state -> execute `RESET ALL` before returning to idle pool.
+  | PgResetGucAndKeep
+  -- | Connection has both `LISTEN` and dirty GUC state -> execute `DISCARD ALL` before returning to idle pool.
+  | PgDiscardAllAndKeep
+  -- | Connection was left in `'T'` or `'E'` transaction block -> execute `ROLLBACK` (and `DISCARD ALL` if dirty) before returning.
+  | PgRollbackAndDiscard
+  -- | Connection is not `WireReady`, has `pending-syncs > 0`, or pool is closed -> destroy physical socket!
+  | PgDestroyConn
+
+-- | Structural equality for `PgCheckinVerdict`.
+instance Eq PgCheckinVerdict
+  (==) a b = case (a, b) of
+    (PgKeepClean, PgKeepClean) -> True
+    (PgUnlistenAndKeep, PgUnlistenAndKeep) -> True
+    (PgResetGucAndKeep, PgResetGucAndKeep) -> True
+    (PgDiscardAllAndKeep, PgDiscardAllAndKeep) -> True
+    (PgRollbackAndDiscard, PgRollbackAndDiscard) -> True
+    (PgDestroyConn, PgDestroyConn) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Pure bitvector PostgreSQL checkin hygiene decision proved by `by bv_decide`.
+#[inline(always)]
+#[no-alloc]
+pg-pod-checkin: U8 -> PgWirePod -> U8
+pg-pod-checkin pool-closed w =
+  let
+    ph = wire-pod-phase w
+    tx = wire-pod-tx w
+    sy = wire-pod-syncs w
+    ab = wire-pod-aborted w
+    li = wire-pod-listen w
+    gu = wire-pod-guc w
+  in
+  if ne-u8 pool-closed 0 || ne-u8 ph 5 || ne-u8 sy 0 || ne-u8 ab 0 then 5
+  else if ne-u8 tx 0 then 4
+  else if ne-u8 li 0 && ne-u8 gu 0 then 3
+  else if ne-u8 li 0 then 1
+  else if ne-u8 gu 0 then 2
+  else 0
+
+-- | Compute the verified PostgreSQL pool checkin cleanup verdict for `st`.
+decide-pg-checkin: Bool -> PgConnState -> PgCheckinVerdict
+decide-pg-checkin pool-closed st =
+  let
+    pc = (if pool-closed then 1 else 0: U8)
+    ab = (if st.pipeline-aborted then 1 else 0: U8)
+    li = (if st.dirty-listen then 1 else 0: U8)
+    gu = (if st.dirty-guc then 1 else 0: U8)
+    pod = wire-pod-pack (phase-code st.wire-phase) (tx-code st.tx-status) st.pending-syncs ab li gu 1
+  in case pg-pod-checkin pc pod of
+    0 -> PgKeepClean
+    1 -> PgUnlistenAndKeep
+    2 -> PgResetGucAndKeep
+    3 -> PgDiscardAllAndKeep
+    4 -> PgRollbackAndDiscard
+    _ -> PgDestroyConn
+
+-- | Bitvector predicate: `1` iff `w` is in `WireAuthSaslInit` (`1`) or `WireAuthSaslFinal` (`2`).
+#[inline(always)]
+#[no-alloc]
+pod-in-sasl: PgWirePod -> U8
+pod-in-sasl w =
+  let ph = wire-pod-phase w in
+  if eq-u8 ph 1 || eq-u8 ph 2 then 1 else 0
+
+-- | Bitvector predicate: `1` iff `w` is in `WireCopyIn` (`7`) or `WireCopyOut` (`8`).
+#[inline(always)]
+#[no-alloc]
+pod-in-copy: PgWirePod -> U8
+pod-in-copy w =
+  let ph = wire-pod-phase w in
+  if eq-u8 ph 7 || eq-u8 ph 8 then 1 else 0
+
+-- | Bitvector predicate: `1` iff `w` is non-ready, has pending syncs, is in `'T'`/`'E'`, or has dirty `LISTEN`/GUC state.
+#[inline(always)]
+#[no-alloc]
+pod-needs-cleanup: PgWirePod -> U8
+pod-needs-cleanup w =
+  if ne-u8 (wire-pod-phase w) 5
+     || ne-u8 (wire-pod-syncs w) 0
+     || ne-u8 (wire-pod-tx w) 0
+     || ne-u8 (wire-pod-listen w) 0
+     || ne-u8 (wire-pod-guc w) 0
+  then 1 else 0
+
+-- | Bit-blasted LRAT proof 1: Once SASL SCRAM begins (`WireAuthSaslInit` `1` or `WireAuthSaslFinal` `2`),
+-- premature `AuthOk` (`2` or `8`) without `EvRecvAuthSaslFinalVerified` (`7`, server signature verified)
+-- is universally rejected across all `2^64` states.
+proof sasl-mutual-auth-no-bypass:
+  (w: PgWirePod) ->
+  (h: Eq (pod-in-sasl w) 1) ->
+  Eq (wire-pod-ok (wire-pod-step w 2)) 0
+  && Eq (wire-pod-ok (wire-pod-step w 8)) 0
+  && Eq (ne-u8 (wire-pod-phase (wire-pod-step w 2)) 5) True
+  && Eq (ne-u8 (wire-pod-phase (wire-pod-step w 8)) 5) True
+sasl-mutual-auth-no-bypass w h = by bv_decide
+
+-- | Bit-blasted LRAT proof 2: Any accepted transition reaching `WireReady` (`5`) from an active
+-- pipeline/startup/copy state (`ph != 5`) establishes `pending-syncs == 0` and `pipeline-aborted == 0`.
+proof ready-never-has-pending-syncs:
+  (w: PgWirePod) ->
+  (evt: U8) ->
+  (h1: Eq (ne-u8 (wire-pod-phase w) 5) True) ->
+  (h2: Eq (wire-pod-ok (wire-pod-step w evt)) 1) ->
+  (h3: Eq (wire-pod-phase (wire-pod-step w evt)) 5) ->
+  Eq (wire-pod-syncs (wire-pod-step w evt)) 0
+  && Eq (wire-pod-aborted (wire-pod-step w evt)) 0
+ready-never-has-pending-syncs w evt h1 h2 h3 = by bv_decide
+
+-- | Bit-blasted LRAT proof 3: Sending `EvSendSync` (`13`) at `pending-syncs == 255` fails closed
+-- without wrapping `pending-syncs` to `0`.
+proof sync-counter-never-overflows:
+  (w: PgWirePod) ->
+  (h1: Eq (wire-pod-phase w) 6) ->
+  (h2: Eq (wire-pod-syncs w) 255) ->
+  Eq (wire-pod-ok (wire-pod-step w 13)) 0
+  && Eq (wire-pod-syncs (wire-pod-step w 13)) 255
+sync-counter-never-overflows w h1 h2 = by bv_decide
+
+-- | Bit-blasted LRAT proof 4: While inside `WireCopyIn` (`7`) or `WireCopyOut` (`8`),
+-- Extended Query (`12`), `Sync` (`13`), and Simple Query (`14`) frames are universally rejected.
+proof copy-mode-isolates-queries:
+  (w: PgWirePod) ->
+  (h: Eq (pod-in-copy w) 1) ->
+  Eq (wire-pod-ok (wire-pod-step w 12)) 0
+  && Eq (wire-pod-ok (wire-pod-step w 13)) 0
+  && Eq (wire-pod-ok (wire-pod-step w 14)) 0
+copy-mode-isolates-queries w h = by bv_decide
+
+-- | Bit-blasted LRAT proof 5: Receiving `ReadyForQuery` (`9`, `10`, or `11`) when `pending-syncs > 0`
+-- in `WirePipelineBusy` (`6`) always clears `pipeline-aborted` back to `0` and decrements `pending-syncs`.
+proof pipeline-abort-clears-on-rfq:
+  (w: PgWirePod) ->
+  (h1: Eq (wire-pod-phase w) 6) ->
+  (h2: Eq (gt-u8 (wire-pod-syncs w) 0) True) ->
+  Eq (wire-pod-ok (wire-pod-step w 11)) 1
+  && Eq (wire-pod-aborted (wire-pod-step w 11)) 0
+pipeline-abort-clears-on-rfq w h1 h2 = by bv_decide
+
+-- | Bit-blasted LRAT proof 6: `pg-pod-checkin` NEVER returns `PgKeepClean` (`0`) when `pod-needs-cleanup w == 1`.
+proof pg-checkin-never-leaks-listen-or-tx:
+  (closed: U8) ->
+  (w: PgWirePod) ->
+  (h: Eq (pod-needs-cleanup w) 1) ->
+  Eq (ne-u8 (pg-pod-checkin closed w) 0) True
+pg-checkin-never-leaks-listen-or-tx closed w h = by bv_decide
+
+-- | Per-node state in the PostgreSQL advisory-lock migration runner (`postgres/migrate`).
+data MigratorNodePhase
+  -- | Node has not yet acquired `pg_try_advisory_lock(migration_lock_id)`.
+  | MigIdle
+  -- | Node holds session advisory lock and inspected `schema_migrations`.
+  | MigLockHeld
+  -- | Node opened `BEGIN` transaction and is executing migration DDL + ledger insert.
+  | MigApplyingDdl
+  -- | Node observed `db_version == target_version` and released its advisory lock.
+  | MigDone
+
+-- | Structural equality for `MigratorNodePhase`.
+instance Eq MigratorNodePhase
+  (==) a b = case (a, b) of
+    (MigIdle, MigIdle) -> True
+    (MigLockHeld, MigLockHeld) -> True
+    (MigApplyingDdl, MigApplyingDdl) -> True
+    (MigDone, MigDone) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Executable 2-node cluster state shared by `postgres/migrate` and Model P4 (`PgAdvisoryMigrationMachine`).
+data MigrationClusterState = {
+  db-version: Nat,
+  target-version: Nat,
+  lock-holder: Nat,
+  applied-count: Nat,
+  fault-budget: Nat,
+  node1: MigratorNodePhase,
+  node2: MigratorNodePhase,
+}
+
+-- | Initial cluster state with `db-version = 1`, `target-version = 2`, `lock-holder = 0` (unlocked).
+migration-cluster-init: MigrationClusterState
+migration-cluster-init = MigrationClusterState {
+  db-version = 1,
+  target-version = 2,
+  lock-holder = 0,
+  applied-count = 0,
+  fault-budget = 1,
+  node1 = MigIdle,
+  node2 = MigIdle,
+}
+
+-- | Node `nid` (`1` or `2`) attempts `pg_try_advisory_lock`: succeeds iff `lock-holder == 0`.
+step-migrator-acquire: Nat -> MigrationClusterState -> Option MigrationClusterState
+step-migrator-acquire nid s =
+  if s.lock-holder /= 0 then None
+  else if nid == 1 && s.node1 == MigIdle then
+    Some (MigrationClusterState { ..s, lock-holder = 1, node1 = MigLockHeld })
+  else if nid == 2 && s.node2 == MigIdle then
+    Some (MigrationClusterState { ..s, lock-holder = 2, node2 = MigLockHeld })
+  else None
+
+-- | Lock-holding node checks `db-version`: if `< target-version`, enters `MigApplyingDdl`;
+-- if already `== target-version`, skips idempotently and releases lock (`MigDone`).
+step-migrator-begin-ddl: Nat -> MigrationClusterState -> Option MigrationClusterState
+step-migrator-begin-ddl nid s =
+  if nid == 1 && s.lock-holder == 1 && s.node1 == MigLockHeld then
+    if s.db-version < s.target-version then
+      Some (MigrationClusterState { ..s, node1 = MigApplyingDdl })
+    else
+      Some (MigrationClusterState { ..s, lock-holder = 0, node1 = MigDone })
+  else if nid == 2 && s.lock-holder == 2 && s.node2 == MigLockHeld then
+    if s.db-version < s.target-version then
+      Some (MigrationClusterState { ..s, node2 = MigApplyingDdl })
+    else
+      Some (MigrationClusterState { ..s, lock-holder = 0, node2 = MigDone })
+  else None
+
+-- | Lock-holding node commits transactional DDL + `INSERT INTO schema_migrations`, advancing `db-version`.
+step-migrator-commit-ddl: Nat -> MigrationClusterState -> Option MigrationClusterState
+step-migrator-commit-ddl nid s =
+  if nid == 1 && s.lock-holder == 1 && s.node1 == MigApplyingDdl then
+    Some (MigrationClusterState {
+      ..s,
+      db-version = s.target-version,
+      applied-count = s.applied-count + 1,
+      node1 = MigLockHeld,
+    })
+  else if nid == 2 && s.lock-holder == 2 && s.node2 == MigApplyingDdl then
+    Some (MigrationClusterState {
+      ..s,
+      db-version = s.target-version,
+      applied-count = s.applied-count + 1,
+      node2 = MigLockHeld,
+    })
+  else None
+
+-- | Transient DDL/network failure rolls back the migration transaction AND releases session advisory lock on disconnect.
+step-migrator-fail-ddl: Nat -> MigrationClusterState -> Option MigrationClusterState
+step-migrator-fail-ddl nid s =
+  let fb = s.fault-budget in
+  if fb == 0 then None
+  else if nid == 1 && s.lock-holder == 1 && s.node1 == MigApplyingDdl then
+    Some (MigrationClusterState { ..s, lock-holder = 0, fault-budget = fb - 1, node1 = MigIdle })
+  else if nid == 2 && s.lock-holder == 2 && s.node2 == MigApplyingDdl then
+    Some (MigrationClusterState { ..s, lock-holder = 0, fault-budget = fb - 1, node2 = MigIdle })
+  else None
+
+-- | Lock-holding node that finished applying `target-version` releases `pg_advisory_unlock` and transitions to `MigDone`.
+step-migrator-release: Nat -> MigrationClusterState -> Option MigrationClusterState
+step-migrator-release nid s =
+  if nid == 1 && s.lock-holder == 1 && s.node1 == MigLockHeld && s.db-version == s.target-version then
+    Some (MigrationClusterState { ..s, lock-holder = 0, node1 = MigDone })
+  else if nid == 2 && s.lock-holder == 2 && s.node2 == MigLockHeld && s.db-version == s.target-version then
+    Some (MigrationClusterState { ..s, lock-holder = 0, node2 = MigDone })
+  else None

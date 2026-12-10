@@ -1,0 +1,337 @@
+-- | Zero-FFI PostGIS spatial extension support (`ExtensionType "postgis" "geometry"`).
+--
+-- Resolves `geometry` and `geography` OIDs dynamically through `OidRegistry`
+-- (`pg_extension.extname = 'postgis'`), working seamlessly across `public`,
+-- `gis`, or custom extension schemas.
+--
+-- Coordinates and polygon rings are stored in contiguous `Array Coord2D` /
+-- `Array (Array Coord2D)` buffers with derived structural `Eq` (`deriving (Eq)`)
+-- and `algebra/bits` (`&`, `|`, `<<`) EWKB XDR/NDR binary serialization.
+
+import algebra/bits ((&), (|), (<<))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes-builder (BytesBuilder, bb-push-u8, bb-push-u32-be, bb-push-u64-be)
+import data/list (List, Nil, (:), reverse)
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (
+  Nullity, JoinNull, JoinNull3, TypeIdent, ExtensionType,
+  Expr, strict-fn1, strict-fn2, strict-fn3, strict-infix
+)
+import effect/sql/backend (
+  WireFormat, BinaryFormat, ByteView, byte-view-u8, WireCell,
+  DecodeError, MalformedPayload, SqlCodec
+)
+import postgres/types (Postgres)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export Coord2D, Coord3D, Geometry
+export GeomPoint2D, GeomPoint3D, GeomLineString, GeomPolygon
+export point-srid, geom-srid, with-srid
+export st-makepoint, st-setsrid, st-transform
+export st-distance, st-dwithin, st-intersects, st-contains, st-within
+export st-area, st-asgeojson, bbox-overlaps, spatial-knn
+
+-- | 2D planar/geographic coordinate `(x, y)` (e.g. `(lon, lat)` in EPSG:4326).
+data Coord2D = {
+  x: F64,
+  y: F64,
+}
+
+-- | Exact IEEE-754 bit equality via structural tuple `Eq (U64, U64)`.
+instance Eq Coord2D
+  (==) a b = (f64-bits a.x, f64-bits a.y) == (f64-bits b.x, f64-bits b.y)
+  (/=) a b = (f64-bits a.x, f64-bits a.y) /= (f64-bits b.x, f64-bits b.y)
+
+-- | 3D coordinate `(x, y, z)`.
+data Coord3D = {
+  x: F64,
+  y: F64,
+  z: F64,
+}
+
+-- | Exact IEEE-754 bit equality via structural tuple `Eq (U64, U64, U64)`.
+instance Eq Coord3D
+  (==) a b = (f64-bits a.x, f64-bits a.y, f64-bits a.z) == (f64-bits b.x, f64-bits b.y, f64-bits b.z)
+  (/=) a b = (f64-bits a.x, f64-bits a.y, f64-bits a.z) /= (f64-bits b.x, f64-bits b.y, f64-bits b.z)
+
+-- | PostGIS `geometry` ADT backed by contiguous `Array` coordinate buffers and `deriving (Eq)`.
+data Geometry
+  -- | EWKB `Point` (`type = 1`).
+  | GeomPoint2D (Option I32) Coord2D
+  -- | EWKB `PointZ` (`type = 1 | 0x80000000`).
+  | GeomPoint3D (Option I32) Coord3D
+  -- | EWKB 2D `LineString` (`type = 2`).
+  | GeomLineString (Option I32) (Array Coord2D)
+  -- | EWKB 2D `Polygon` (`type = 3`, exterior + interior linear rings).
+  | GeomPolygon (Option I32) (Array (Array Coord2D))
+  deriving (Eq)
+
+-- | Convenience constructor for an SRID-tagged 2D `Point` (e.g. `point-srid 4326 lon lat`).
+point-srid: I32 -> F64 -> F64 -> Geometry
+point-srid srid x y = GeomPoint2D (Some srid) (Coord2D { x = x, y = y })
+
+-- | Extract the optional SRID (`e.g. Some 4326`) of a `Geometry`.
+geom-srid: Geometry -> Option I32
+geom-srid g = case g of
+  GeomPoint2D s _ -> s
+  GeomPoint3D s _ -> s
+  GeomLineString s _ -> s
+  GeomPolygon s _ -> s
+
+-- | Attach or replace the SRID on a `Geometry`.
+with-srid: I32 -> Geometry -> Geometry
+with-srid srid g = case g of
+  GeomPoint2D _ c -> GeomPoint2D (Some srid) c
+  GeomPoint3D _ c -> GeomPoint3D (Some srid) c
+  GeomLineString _ cs -> GeomLineString (Some srid) cs
+  GeomPolygon _ rs -> GeomPolygon (Some srid) rs
+
+-- | EWKB flag constants (`EWKB_SRID = 0x20000000`, `EWKB_Z = 0x80000000`).
+ewkb-srid-flag: U32
+ewkb-srid-flag = 0x20000000
+
+-- | `EWKB_Z` (`0x80000000`).
+ewkb-z-flag: U32
+ewkb-z-flag = 0x80000000
+
+-- | O(1) `Array` element count as `U32`.
+array-len-u32: forall a. Array a -> U32
+array-len-u32 arr = wrapping-i64-to-u32 (case checked-nat-to-i64 (array-length arr) of { Some i -> i; None -> 0 })
+
+-- | Write EWKB big-endian (`0x00` XDR) header (`byte_order = 0`, `type_word`, optional `srid`).
+push-ewkb-header: BytesBuilder %1 -> U32 -> Option I32 -> Bool -> BytesBuilder
+push-ewkb-header bb base-type srid-opt has-z =
+  let
+    w1 = if is-some srid-opt then base-type | ewkb-srid-flag else base-type
+    w2 = if has-z then w1 | ewkb-z-flag else w1
+    bb1 = bb-push-u8 bb 0
+    bb2 = bb-push-u32-be bb1 w2
+  in case srid-opt of
+    None -> bb2
+    Some srid -> bb-push-u32-be bb2 (wrapping-i32-to-u32 srid)
+
+-- | Write one 2D coordinate `(x, y)` in IEEE-754 big-endian.
+push-coord2d: BytesBuilder -> Coord2D -> BytesBuilder
+push-coord2d bb c =
+  bb-push-u64-be (bb-push-u64-be bb (f64-bits c.x)) (f64-bits c.y)
+
+-- | Write a contiguous coordinate ring `(u32 count, Coord2D...)` via `array-foldl`.
+push-coord2d-ring: BytesBuilder -> Array Coord2D -> BytesBuilder
+push-coord2d-ring bb cs =
+  array-foldl push-coord2d (bb-push-u32-be bb (array-len-u32 cs)) cs
+
+-- | Endian-aware `U32` reader from `ByteView` (`is-le == True` for NDR `0x01`, `False` for XDR `0x00`).
+ewkb-read-u32: ByteView -> Bool -> I64 -> Option U32
+ewkb-read-u32 v is-le off =
+  case (
+    byte-view-u8 v off,
+    byte-view-u8 v (wrapping-add-i64 off 1),
+    byte-view-u8 v (wrapping-add-i64 off 2),
+    byte-view-u8 v (wrapping-add-i64 off 3)
+  ) of
+    (Some b0, Some b1, Some b2, Some b3) ->
+      if is-le then
+        Some (u8-to-u32 b0 | (u8-to-u32 b1 << 8) | (u8-to-u32 b2 << 16) | (u8-to-u32 b3 << 24))
+      else
+        Some ((u8-to-u32 b0 << 24) | (u8-to-u32 b1 << 16) | (u8-to-u32 b2 << 8) | u8-to-u32 b3)
+    _ -> None
+
+-- | Endian-aware IEEE-754 `F64` reader from `ByteView`.
+ewkb-read-f64: ByteView -> Bool -> I64 -> Option F64
+ewkb-read-f64 v is-le off =
+  case (ewkb-read-u32 v is-le off, ewkb-read-u32 v is-le (wrapping-add-i64 off 4)) of
+    (Some w0, Some w1) ->
+      let
+        bits =
+          if is-le then u32-to-u64 w0 | (u32-to-u64 w1 << 32)
+          else (u32-to-u64 w0 << 32) | u32-to-u64 w1
+      in Some (f64-from-bits bits)
+    _ -> None
+
+-- | Read `rem` `Coord2D` points starting at `off` into a contiguous `Array Coord2D`.
+#[diverges]
+read-coords2d: ByteView -> Bool -> I64 -> U32 -> U64 -> List Coord2D -> Result DecodeError (Array Coord2D, I64)
+read-coords2d v is-le off rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc), off)
+  else
+    case (ewkb-read-f64 v is-le off, ewkb-read-f64 v is-le (wrapping-add-i64 off 8)) of
+      (Some x, Some y) ->
+        read-coords2d v is-le (wrapping-add-i64 off 16) (wrapping-sub-u32 rem 1) col (Coord2D { x = x, y = y } : rev-acc)
+      _ -> Err (MalformedPayload col "truncated EWKB 2D coordinate")
+
+-- | Read `rem` polygon rings starting at `off` into `Array (Array Coord2D)`.
+#[diverges]
+read-poly-rings: ByteView -> Bool -> I64 -> U32 -> U64 -> List (Array Coord2D) -> Result DecodeError (Array (Array Coord2D), I64)
+read-poly-rings v is-le off rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc), off)
+  else
+    case ewkb-read-u32 v is-le off of
+      None -> Err (MalformedPayload col "truncated EWKB polygon ring length")
+      Some npts ->
+        case read-coords2d v is-le (wrapping-add-i64 off 4) npts col Nil of
+          Err e -> Err e
+          Ok (ring, next-off) ->
+            read-poly-rings v is-le next-off (wrapping-sub-u32 rem 1) col (ring : rev-acc)
+
+-- | Native EWKB binary `SqlCodec Postgres Geometry` (`ExtensionType "postgis" "geometry"`).
+instance SqlCodec Postgres Geometry
+  codec-type-ident _ _ = ExtensionType "postgis" "geometry"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ geom bb = case geom of
+    GeomPoint2D srid c ->
+      push-coord2d (push-ewkb-header bb 1 srid False) c
+    GeomPoint3D srid c ->
+      let
+        bb1 = push-ewkb-header bb 1 srid True
+        bb2 = bb-push-u64-be bb1 (f64-bits c.x)
+        bb3 = bb-push-u64-be bb2 (f64-bits c.y)
+      in bb-push-u64-be bb3 (f64-bits c.z)
+    GeomLineString srid cs ->
+      push-coord2d-ring (push-ewkb-header bb 2 srid False) cs
+    GeomPolygon srid rings ->
+      array-foldl push-coord2d-ring (bb-push-u32-be (push-ewkb-header bb 3 srid False) (array-len-u32 rings)) rings
+  codec-decode _ col cell =
+    case byte-view-u8 cell.view 0 of
+      None -> Err (MalformedPayload col "empty PostGIS EWKB payload")
+      Some endian-b ->
+        if endian-b /= 0 && endian-b /= 1 then
+          Err (MalformedPayload col "invalid EWKB byte-order marker")
+        else
+          let is-le = endian-b == 1 in
+          case ewkb-read-u32 cell.view is-le 1 of
+            None -> Err (MalformedPayload col "truncated EWKB type word")
+            Some type-word ->
+              let
+                has-srid = (type-word & ewkb-srid-flag) /= 0
+                has-z = (type-word & ewkb-z-flag) /= 0
+                geom-code = type-word & 255
+                srid-res =
+                  if not has-srid then Ok (None, 5)
+                  else
+                    case ewkb-read-u32 cell.view is-le 5 of
+                      Some sw -> Ok (Some (wrapping-u32-to-i32 sw), 9)
+                      None -> Err (MalformedPayload col "truncated EWKB SRID")
+              in case srid-res of
+                Err e -> Err e
+                Ok (srid-opt, body-off) ->
+                  if geom-code == 1 && not has-z then
+                    case (ewkb-read-f64 cell.view is-le body-off, ewkb-read-f64 cell.view is-le (wrapping-add-i64 body-off 8)) of
+                      (Some x, Some y) -> Ok (GeomPoint2D srid-opt (Coord2D { x = x, y = y }))
+                      _ -> Err (MalformedPayload col "truncated EWKB Point2D")
+                  else if geom-code == 1 && has-z then
+                    case (
+                      ewkb-read-f64 cell.view is-le body-off,
+                      ewkb-read-f64 cell.view is-le (wrapping-add-i64 body-off 8),
+                      ewkb-read-f64 cell.view is-le (wrapping-add-i64 body-off 16)
+                    ) of
+                      (Some x, Some y, Some z) -> Ok (GeomPoint3D srid-opt (Coord3D { x = x, y = y, z = z }))
+                      _ -> Err (MalformedPayload col "truncated EWKB Point3D")
+                  else if geom-code == 2 && not has-z then
+                    case ewkb-read-u32 cell.view is-le body-off of
+                      None -> Err (MalformedPayload col "truncated EWKB LineString count")
+                      Some npts ->
+                        (\(pts, _) -> GeomLineString srid-opt pts)
+                          <$> read-coords2d cell.view is-le (wrapping-add-i64 body-off 4) npts col Nil
+                  else if geom-code == 3 && not has-z then
+                    case ewkb-read-u32 cell.view is-le body-off of
+                      None -> Err (MalformedPayload col "truncated EWKB Polygon ring count")
+                      Some nrings ->
+                        (\(rs, _) -> GeomPolygon srid-opt rs)
+                          <$> read-poly-rings cell.view is-le (wrapping-add-i64 body-off 4) nrings col Nil
+                  else
+                    Err (MalformedPayload col "unsupported EWKB geometry subtype")
+
+-- | `ST_MakePoint(x, y)` (`STRICT`).
+st-makepoint:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 F64 ->
+  Expr Postgres s n2 F64 ->
+  Expr Postgres s (JoinNull n1 n2) Geometry
+st-makepoint x y = strict-fn2 "ST_MakePoint" x y
+
+-- | `ST_SetSRID(geom, srid)` (`STRICT`).
+st-setsrid:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 I32 ->
+  Expr Postgres s (JoinNull n1 n2) Geometry
+st-setsrid g srid = strict-fn2 "ST_SetSRID" g srid
+
+-- | `ST_Transform(geom, target_srid)` (`STRICT`).
+st-transform:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 I32 ->
+  Expr Postgres s (JoinNull n1 n2) Geometry
+st-transform g srid = strict-fn2 "ST_Transform" g srid
+
+-- | `ST_Distance(g1, g2)` (`STRICT`).
+st-distance:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) F64
+st-distance g1 g2 = strict-fn2 "ST_Distance" g1 g2
+
+-- | `ST_DWithin(g1, g2, radius)` (`STRICT`, GiST index-accelerated).
+st-dwithin:
+  forall s (n1: Nullity) (n2: Nullity) (n3: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s n3 F64 ->
+  Expr Postgres s (JoinNull3 n1 n2 n3) Bool
+st-dwithin g1 g2 radius = strict-fn3 "ST_DWithin" g1 g2 radius
+
+-- | `ST_Intersects(g1, g2)` (`STRICT`, GiST index-accelerated).
+st-intersects:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+st-intersects g1 g2 = strict-fn2 "ST_Intersects" g1 g2
+
+-- | `ST_Contains(g1, g2)` (`STRICT`).
+st-contains:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+st-contains g1 g2 = strict-fn2 "ST_Contains" g1 g2
+
+-- | `ST_Within(g1, g2)` (`STRICT`).
+st-within:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+st-within g1 g2 = strict-fn2 "ST_Within" g1 g2
+
+-- | `ST_Area(geom)` (`STRICT`).
+st-area: forall s (n: Nullity). Expr Postgres s n Geometry -> Expr Postgres s n F64
+st-area g = strict-fn1 "ST_Area" g
+
+-- | `ST_AsGeoJSON(geom)` (`STRICT`).
+st-asgeojson: forall s (n: Nullity). Expr Postgres s n Geometry -> Expr Postgres s n String
+st-asgeojson g = strict-fn1 "ST_AsGeoJSON" g
+
+-- | PostGIS 2D bounding-box overlap GiST index operator `g1 && g2`.
+bbox-overlaps:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) Bool
+bbox-overlaps g1 g2 = strict-infix "&&" 50 g1 g2
+
+-- | PostGIS GiST KNN 2D distance operator `g1 <-> g2` (`ORDER BY geom <-> $1 LIMIT k`).
+spatial-knn:
+  forall s (n1: Nullity) (n2: Nullity).
+  Expr Postgres s n1 Geometry ->
+  Expr Postgres s n2 Geometry ->
+  Expr Postgres s (JoinNull n1 n2) F64
+spatial-knn g1 g2 = strict-infix "<->" 50 g1 g2

@@ -1,0 +1,1058 @@
+-- | Effectful PostgreSQL 19 v3.2/v3.0 transport, TLS `SSLRequest` upgrade,
+-- `SCRAM-SHA-256` / `SCRAM-SHA-256-PLUS` startup handshake, out-of-band
+-- `CancelRequest` (4-byte v3.0 & variable-length PG19 v3.2 cancel keys),
+-- pipelined Extended Query execution, binary `COPY IN`/`OUT`, and
+-- `LISTEN`/`NOTIFY` delivery.
+--
+-- Every protocol transition is gated through `postgres/kernel.step-wire`
+-- (the exact kernel proved by `by bv_decide` and Models P1-P3 in
+-- `postgres/spec`).
+
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/bool
+import data/bytes
+import data/bytes-builder (
+  BytesBuilder, bb-new, bb-push-bytes, bb-finish, format-u64-dec-bytes
+)
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err, is-ok)
+import data/string
+import data/sql/dialect (DoubleQuoteIdent, quote-ident)
+import data/sql/kernel as sql-kernel
+import effect/sql/backend (
+  WireFormat, BinaryFormat, TextFormat, ByteView, byte-view-to-bytes,
+  WireRow, RowDecoder, run-decoder, BackendError,
+  NoRows, TxAborted, TxDone, PoolClosed, Cancelled, BadConn,
+  DecodeFailed, ProtocolError, ServerError
+)
+import effect/stm
+import function/combinators (($))
+import postgres/auth/scram
+import postgres/kernel
+import postgres/wire
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export PgEndpoint, TcpEndpoint, UnixEndpoint, MemoryEndpoint
+export PgSslMode, SslDisable, SslPrefer, SslRequire
+export PgByteStream, PgTlsUpgrader, MemoryPipe
+export new-memory-pipe, memory-pipe-stream, memory-pipe-outbound
+export open-tcp-stream, open-unix-stream, open-endpoint-stream
+export PgCancelToken, cancel-pg-query
+export PgConnectConfig, default-pg-config
+export PgExecMeta, PgPipelineOp, PgRawConn
+export connect-pg-raw, raw-close-conn
+export raw-conn-tx-phase, raw-conn-is-broken, raw-conn-is-dirty
+export parse-pg-server-version, raw-server-param, raw-server-version-num, raw-is-hot-standby, raw-is-default-read-only
+export raw-simple-exec, raw-extended-query, raw-extended-exec, raw-pipeline-batch
+export raw-copy-in-binary, raw-copy-out-binary
+export raw-listen, raw-notify, raw-drain-notifications
+
+-- | Runtime TCP / Unix socket intrinsics (`seed/runtime/src/net.rs`, zero external C dependencies).
+foreign import ccall "cinch.runtime.netTcpConnect" rt-tcp-connect: Bytes -> I64 -> Result I64 I64
+-- | Connect to a POSIX Unix-domain stream socket (`e.g. /tmp/.s.PGSQL.5432`).
+foreign import ccall "cinch.runtime.netUnixConnect" rt-unix-connect: Bytes -> Result I64 I64
+-- | Read up to `max_bytes` from runtime socket handle `fd`.
+foreign import ccall "cinch.runtime.netRead" rt-net-read: I64 -> Nat -> Result I64 Bytes
+-- | Write bytes from `buf` to runtime socket handle `fd`, returning bytes written.
+foreign import ccall "cinch.runtime.netWrite" rt-net-write: I64 -> Bytes -> Result I64 Nat
+-- | Close runtime socket handle `fd`.
+foreign import ccall "cinch.runtime.netClose" rt-net-close: I64 -> Result I64 Unit
+
+-- | Target PostgreSQL server address (TCP host:port, Unix domain socket, or deterministic in-memory test pipe).
+data PgEndpoint
+  -- | TCP endpoint (`host`, `port`).
+  | TcpEndpoint String I64
+  -- | Local Unix-domain socket path (e.g. `"/tmp/.s.PGSQL.5432"`).
+  | UnixEndpoint String
+  -- | Deterministic in-memory test endpoint.
+  | MemoryEndpoint
+
+-- | TLS negotiation policy (`SSLRequest`).
+data PgSslMode
+  -- | Plaintext TCP / Unix socket (no `SSLRequest`).
+  | SslDisable
+  -- | Attempt `SSLRequest`; fall back to plaintext if server replies `'N'`.
+  | SslPrefer
+  -- | Require TLS (`SSLRequest` `'S'`); fail closed if server replies `'N'` or no `PgTlsUpgrader` is configured.
+  | SslRequire
+
+-- | Structural equality for `PgSslMode`.
+instance Eq PgSslMode
+  (==) a b = case (a, b) of
+    (SslDisable, SslDisable) -> True
+    (SslPrefer, SslPrefer) -> True
+    (SslRequire, SslRequire) -> True
+    _ -> False
+  (/=) a b = not (a == b)
+
+-- | Abstract full-duplex byte transport (TCP socket, Unix socket, TLS stream, or deterministic test pipe).
+data PgByteStream (r: Region) = {
+  read-chunk: Nat -> [IO r, STM] Result (BackendError PgServerError) Bytes,
+  write-all: Bytes -> [IO r, STM] Result (BackendError PgServerError) Unit,
+  close-raw: Unit -> [IO r, STM] Unit,
+  tls-channel-binding: Option (String, Bytes),
+}
+
+-- | Callback upgrading a plaintext `PgByteStream r` after `'S'` (`SSLRequest` accepted) to a TLS-encrypted `PgByteStream r`.
+type PgTlsUpgrader (r: Region) =
+  String -> PgByteStream r -> [IO r, STM] Result (BackendError PgServerError) (PgByteStream r)
+
+-- | Deterministic in-memory full-duplex byte pipe for unit and fault-injection protocol tests.
+data MemoryPipe = {
+  inbound: TVar Bytes,
+  in-pos: TVar I64,
+  outbound: TVar Bytes,
+  closed: TVar Bool,
+  cb-info: Option (String, Bytes),
+}
+
+-- | Construct a deterministic `MemoryPipe` pre-loaded with scripted backend `inbound-bytes`.
+new-memory-pipe: Bytes -> Option (String, Bytes) -> [STM] MemoryPipe
+new-memory-pipe inbound-bytes cb = MemoryPipe {
+  inbound = tvar-new-io inbound-bytes,
+  in-pos = tvar-new-io 0,
+  outbound = tvar-new-io (bytes-new 0),
+  closed = tvar-new-io False,
+  cb-info = cb,
+}
+
+-- | Inspect all bytes written by the PostgreSQL client onto a `MemoryPipe`.
+memory-pipe-outbound: MemoryPipe -> [STM] Bytes
+memory-pipe-outbound mp = tvar-read-io mp.outbound
+
+-- | Append two `Bytes` buffers.
+append-bytes: Bytes -> Bytes -> Bytes
+append-bytes a b =
+  if bytes-len-i64 a == 0 then b
+  else if bytes-len-i64 b == 0 then a
+  else bb-finish (bb-push-bytes (bb-push-bytes (bb-new ()) a) b)
+
+-- | Slice `[start .. start + len)` out of `b`.
+#[diverges]
+slice-bytes: Bytes -> I64 -> I64 -> Bytes
+slice-bytes b start len =
+  byte-view-to-bytes (ByteView { buf = b, offset = start, len = len })
+
+-- | Project a `MemoryPipe` as a `PgByteStream r`.
+#[diverges]
+memory-pipe-stream: forall (r: Region). MemoryPipe -> PgByteStream r
+memory-pipe-stream mp = PgByteStream {
+  read-chunk = \max-n ->
+    if tvar-read-io mp.closed then Err (BadConn "memory stream closed")
+    else
+      let
+        src = tvar-read-io mp.inbound
+        pos = tvar-read-io mp.in-pos
+        avail = wrapping-sub-i64 (bytes-len-i64 src) pos
+        req = case checked-nat-to-i64 max-n of { Some i -> i; None -> avail }
+        take-n = if avail <= 0 then 0 else if req < avail then req else avail
+        _ = atomically (tvar-write mp.in-pos (wrapping-add-i64 pos take-n))
+      in Ok (slice-bytes src pos take-n),
+  write-all = \chunk ->
+    if tvar-read-io mp.closed then Err (BadConn "memory stream closed")
+    else
+      let _ = atomically (tvar-modify mp.outbound (\prev -> append-bytes prev chunk)) in
+      Ok (),
+  close-raw = \_ ->
+    let _ = atomically (tvar-write mp.closed True) in (),
+  tls-channel-binding = mp.cb-info,
+}
+
+-- | Loop `rt-net-write` until all bytes in `buf[off..]` are flushed to `fd`.
+#[diverges]
+write-fd-all: I64 -> Bytes -> I64 -> Result (BackendError PgServerError) Unit
+write-fd-all fd buf off =
+  let total = bytes-len-i64 buf in
+  if off >= total then Ok ()
+  else
+    let sub = if off == 0 then buf else slice-bytes buf off (wrapping-sub-i64 total off) in
+    case rt-net-write fd sub of
+      Err _ -> Err (BadConn "pg io: socket write failed")
+      Ok wrote-nat ->
+        let wrote = case checked-nat-to-i64 wrote-nat of { Some i -> i; None -> 0 } in
+        if wrote <= 0 then Err (BadConn "pg io: socket write returned 0 bytes")
+        else write-fd-all fd buf (wrapping-add-i64 off wrote)
+
+-- | Wrap an OS socket handle `fd` into a `PgByteStream r`.
+#[diverges]
+fd-to-byte-stream: forall (r: Region). I64 -> PgByteStream r
+fd-to-byte-stream fd = PgByteStream {
+  read-chunk = \max-n ->
+    (case rt-net-read fd max-n of
+      Ok chunk -> Ok chunk
+      Err 9 -> Err Cancelled
+      Err _ -> Err (BadConn "pg io: socket read failed")),
+  write-all = \buf -> write-fd-all fd buf 0,
+  close-raw = \_ -> ignore (rt-net-close fd),
+  tls-channel-binding = None,
+}
+
+-- | Open a TCP `PgByteStream r` to `(host, port)`.
+#[diverges]
+open-tcp-stream: forall (r: Region). String -> I64 -> [IO r, STM] Result (BackendError PgServerError) (PgByteStream r)
+open-tcp-stream host port =
+  case rt-tcp-connect (string-to-bytes host) port of
+    Ok fd -> Ok (fd-to-byte-stream fd)
+    Err _ -> Err (BadConn ("pg io: failed to connect TCP " <> host))
+
+-- | Open a Unix-domain socket `PgByteStream r` to `sock-path` (e.g. `"/tmp/.s.PGSQL.5432"`).
+#[diverges]
+open-unix-stream: forall (r: Region). String -> [IO r, STM] Result (BackendError PgServerError) (PgByteStream r)
+open-unix-stream sock-path =
+  case rt-unix-connect (string-to-bytes sock-path) of
+    Ok fd -> Ok (fd-to-byte-stream fd)
+    Err _ -> Err (BadConn ("pg io: failed to connect Unix socket " <> sock-path))
+
+-- | Open a `PgByteStream r` for `endpoint`.
+#[diverges]
+open-endpoint-stream: forall (r: Region). PgEndpoint -> [IO r, STM] Result (BackendError PgServerError) (PgByteStream r)
+open-endpoint-stream ep = case ep of
+  TcpEndpoint host port -> open-tcp-stream host port
+  UnixEndpoint path -> open-unix-stream path
+  MemoryEndpoint -> Err (ProtocolError "pg io: MemoryEndpoint requires connect-pg-on-stream")
+
+-- | Out-of-band query cancellation token storing endpoint, backend PID, and v3.0 (4B) or PG19 v3.2 (variable-length) key.
+data PgCancelToken = {
+  endpoint: PgEndpoint,
+  backend-pid: I32,
+  secret-key: Bytes,
+}
+
+-- | Issue an out-of-band PostgreSQL `CancelRequest` packet over a dedicated ephemeral connection.
+#[diverges]
+cancel-pg-query: forall (r: Region). PgCancelToken -> [IO r, STM] Result (BackendError PgServerError) Unit
+cancel-pg-query tok =
+  if bytes-len-i64 tok.secret-key == 0 then Ok ()
+  else
+    case open-endpoint-stream tok.endpoint of
+      Err e -> Err e
+      Ok s ->
+        let
+          pkt = bb-finish (encode-cancel-request tok.backend-pid tok.secret-key (bb-new ()))
+          res = s.write-all pkt
+          _ = s.close-raw ()
+        in res
+
+-- | Connection parameters for `connect-pg-raw` and `open-pg-pool`.
+data PgConnectConfig (r: Region) = {
+  endpoint: PgEndpoint,
+  user: String,
+  password: String,
+  database: String,
+  application-name: String,
+  client-nonce: String,
+  ssl-mode: PgSslMode,
+  tls-upgrader: Option (PgTlsUpgrader r),
+  prefer-v32: Bool,
+}
+
+-- | Construct ergonomic default `PgConnectConfig` targeting `127.0.0.1:5432` with PostgreSQL 19 v3.2 enabled.
+default-pg-config: forall (r: Region). String -> String -> String -> PgConnectConfig r
+default-pg-config user password database = PgConnectConfig {
+  endpoint = TcpEndpoint "127.0.0.1" 5432,
+  user = user,
+  password = password,
+  database = database,
+  application-name = "cinch-postgres",
+  client-nonce = "cinchPg19NonceRfc7677x9A",
+  ssl-mode = SslDisable,
+  tls-upgrader = None,
+  prefer-v32 = True,
+}
+
+-- | Statement execution summary (`command_tag`, `rows_affected`).
+data PgExecMeta = {
+  command-tag: String,
+  rows-affected: U64,
+}
+
+-- | One pipelined Extended Query operation inside `raw-pipeline-batch`.
+data PgPipelineOp = {
+  stmt-name: String,
+  sql: String,
+  needs-parse: Bool,
+  param-oids: List U32,
+  params: List (WireFormat, Option Bytes),
+}
+
+-- | Live single-connection PostgreSQL handle governed by `postgres/kernel.PgConnState`.
+data PgRawConn (r: Region) = {
+  stream: PgByteStream r,
+  rx-buf: TVar Bytes,
+  rx-off: TVar I64,
+  kstate: TVar PgConnState,
+  negotiated-minor: TVar I32,
+  server-params: TVar (List (String, String)),
+  notices: TVar (List PgServerError),
+  notifications: TVar (List PgNotification),
+  cancel-tok: TVar PgCancelToken,
+}
+
+-- | Map `PgTxStatus` (`'I'`, `'T'`, `'E'`) onto `data/sql/kernel.TxPhase` for `effect/sql/backend.Pool`.
+raw-conn-tx-phase: forall (r: Region). PgRawConn r -> [STM] sql-kernel/TxPhase
+raw-conn-tx-phase conn =
+  let st = tvar-read-io conn.kstate in
+  case st.tx-status of
+    PgTxIdle -> sql-kernel/Idle
+    PgTxInBlock -> sql-kernel/Active
+    PgTxFailed -> sql-kernel/Aborted
+
+-- | Check whether `conn` is broken or has unsynchronized wire frames.
+raw-conn-is-broken: forall (r: Region). PgRawConn r -> [STM] Bool
+raw-conn-is-broken conn =
+  let st = tvar-read-io conn.kstate in
+  st.wire-phase /= WireReady || st.pending-syncs /= 0
+
+-- | Check whether `conn` has dirty `LISTEN` subscriptions or session GUC mutations requiring checkin reset.
+raw-conn-is-dirty: forall (r: Region). PgRawConn r -> [STM] Bool
+raw-conn-is-dirty conn =
+  let st = tvar-read-io conn.kstate in
+  st.dirty-listen || st.dirty-guc
+
+-- | Read the latest `ParameterStatus` value reported by the PostgreSQL server for `key` via `data/list.lookup`.
+raw-server-param: forall (r: Region). PgRawConn r -> String -> [STM] Option String
+raw-server-param conn key =
+  lookup key (tvar-read-io conn.server-params)
+
+-- | Parse leading decimal digits from `b[pos..]` returning `(value, next_pos)`.
+#[diverges]
+scan-ver-num: Bytes -> I64 -> Nat -> (Nat, I64)
+scan-ver-num b pos acc =
+  let n = bytes-len-i64 b in
+  if pos >= n then (acc, pos)
+  else
+    let c = if 0 <= pos && pos < n then bytes-get-u8-at b pos else 0 in
+    if c >= 48 && c <= 57 then
+      let d = u8-to-nat (wrapping-sub-u8 c 48) in
+      scan-ver-num b (wrapping-add-i64 pos 1) (acc * 10 + d)
+    else (acc, pos)
+
+-- | Parse PostgreSQL `"server_version"` text (e.g. `"19.0"`, `"18.2 (Debian)"`, `"17.10"`, `"14.12"`)
+-- into canonical `server_version_num` (`major * 10000 + minor`, e.g. `190000`, `180002`, `170010`).
+#[diverges]
+parse-pg-server-version: String -> Nat
+parse-pg-server-version s =
+  let
+    b = string-to-bytes s
+    n = bytes-len-i64 b
+    (maj, p1) = scan-ver-num b 0 0
+    dot = if 0 <= p1 && p1 < n then bytes-get-u8-at b p1 else 0
+    (min-v, _) = if dot == 46 then scan-ver-num b (wrapping-add-i64 p1 1) 0 else (0, p1)
+  in maj * 10000 + min-v
+
+-- | Read the connected PostgreSQL server's `server_version_num` (`0` if server omitted `"server_version"`).
+#[diverges]
+raw-server-version-num: forall (r: Region). PgRawConn r -> [STM] Nat
+raw-server-version-num conn =
+  case raw-server-param conn "server_version" of
+    Some v -> parse-pg-server-version v
+    None -> 0
+
+-- | Check whether the server reported `"in_hot_standby" = "on"` (streaming replica / hot standby).
+raw-is-hot-standby: forall (r: Region). PgRawConn r -> [STM] Bool
+raw-is-hot-standby conn =
+  case raw-server-param conn "in_hot_standby" of
+    Some "on" -> True
+    Some "true" -> True
+    _ -> False
+
+-- | Check whether the server reported `"default_transaction_read_only" = "on"`.
+raw-is-default-read-only: forall (r: Region). PgRawConn r -> [STM] Bool
+raw-is-default-read-only conn =
+  case raw-server-param conn "default_transaction_read_only" of
+    Some "on" -> True
+    Some "true" -> True
+    _ -> False
+
+-- | Advance `conn.kstate` through `postgres/kernel.step-wire`, failing closed on protocol state violations.
+apply-kernel-event: forall (r: Region). PgRawConn r -> PgWireEvent -> [STM] Result (BackendError PgServerError) Unit
+apply-kernel-event conn evt =
+  let cur = tvar-read-io conn.kstate in
+  case step-wire cur evt of
+    Some next ->
+      let _ = atomically (tvar-write conn.kstate next) in
+      Ok ()
+    None ->
+      let
+        broken = PgConnState { ..cur, wire-phase = WireBroken }
+        _ = atomically (tvar-write conn.kstate broken)
+      in Err (ProtocolError "pg kernel: illegal wire protocol state transition")
+
+-- | Compact consumed prefix of `conn.rx-buf` once `rx-off` exceeds 16 KiB or drains completely.
+#[diverges]
+compact-rx-if-needed: forall (r: Region). PgRawConn r -> [STM] Unit
+compact-rx-if-needed conn =
+  let
+    buf = tvar-read-io conn.rx-buf
+    off = tvar-read-io conn.rx-off
+    total = bytes-len-i64 buf
+  in if off >= total then
+    let
+      _ = atomically (tvar-write conn.rx-buf (bytes-new 0))
+      _ = atomically (tvar-write conn.rx-off 0)
+    in ()
+  else if off >= 16384 then
+    let
+      rem = slice-bytes buf off (wrapping-sub-i64 total off)
+      _ = atomically (tvar-write conn.rx-buf rem)
+      _ = atomically (tvar-write conn.rx-off 0)
+    in ()
+  else ()
+
+-- | Read and decode the next complete `PgBackendMsg`, automatically capturing async
+-- `ParameterStatus` (`'S'`), `NoticeResponse` (`'N'`), and `NotificationResponse` (`'A'`) frames!
+#[diverges]
+recv-next-msg: forall (r: Region). PgRawConn r -> [IO r, STM] Result (BackendError PgServerError) PgBackendMsg
+recv-next-msg conn =
+  let
+    buf = tvar-read-io conn.rx-buf
+    off = tvar-read-io conn.rx-off
+  in case decode-backend-frame buf off of
+    Err msg ->
+      let _ = ignore (apply-kernel-event conn EvFatalTransport) in
+      Err (ProtocolError msg)
+    Ok (Some (frame, next-off)) ->
+      let _ = atomically (tvar-write conn.rx-off next-off) in
+      case frame of
+        MsgNoticeResponse notice ->
+          let _ = atomically (tvar-modify conn.notices (\ns -> ns <> [notice])) in
+          recv-next-msg conn
+        MsgNotification note ->
+          let _ = atomically (tvar-modify conn.notifications (\ns -> ns <> [note])) in
+          recv-next-msg conn
+        MsgParamStatus k v ->
+          let _ = atomically (tvar-modify conn.server-params (\ps -> (k, v) : ps)) in
+          recv-next-msg conn
+        other -> Ok other
+    Ok None ->
+      let _ = compact-rx-if-needed conn in
+      case conn.stream.read-chunk 16384 of
+        Err e ->
+          let _ = ignore (apply-kernel-event conn EvFatalTransport) in
+          Err e
+        Ok chunk ->
+          if bytes-len-i64 chunk == 0 then
+            let _ = ignore (apply-kernel-event conn EvFatalTransport) in
+            Err (BadConn "pg io: unexpected EOF from PostgreSQL server")
+          else
+            let _ = atomically (tvar-modify conn.rx-buf (\prev -> append-bytes prev chunk)) in
+            recv-next-msg conn
+
+-- | Perform `SSLRequest` handshake when `ssl-mode /= SslDisable`.
+#[diverges]
+negotiate-ssl:
+  forall (r: Region).
+  PgConnectConfig r ->
+  PgByteStream r ->
+  [IO r, STM] Result (BackendError PgServerError) (PgByteStream r)
+negotiate-ssl cfg base-stream =
+  if cfg.ssl-mode == SslDisable then Ok base-stream
+  else
+    let ssl-pkt = bb-finish (encode-ssl-request (bb-new ())) in
+    case base-stream.write-all ssl-pkt of
+      Err e -> Err e
+      Ok _ ->
+        case base-stream.read-chunk 1 of
+          Err e -> Err e
+          Ok resp ->
+            if bytes-len-i64 resp < 1 then Err (BadConn "pg ssl: EOF waiting for SSLRequest response")
+            else
+              let b = if 0 < bytes-len-i64 resp then bytes-get-u8-at resp 0 else 0 in
+              if b == 83 then
+                -- 'S': server accepted TLS upgrade
+                let host-name = case cfg.endpoint of { TcpEndpoint h _ -> h; _ -> "localhost" } in
+                case cfg.tls-upgrader of
+                  Some upgrader -> upgrader host-name base-stream
+                  None -> Err (ProtocolError "pg ssl: server accepted TLS ('S') but no PgTlsUpgrader configured")
+              else if b == 78 then
+                -- 'N': server declined TLS
+                if cfg.ssl-mode == SslPrefer then Ok base-stream
+                else Err (ProtocolError "pg ssl: server does not support TLS (SslRequire)")
+              else
+                Err (ProtocolError "pg ssl: unexpected byte response to SSLRequest")
+
+-- | Check whether `mechs` advertises `wanted`.
+has-mech: String -> List String -> Bool
+has-mech wanted xs = case xs of
+  Nil -> False
+  Cons m rest -> m == wanted || has-mech wanted rest
+
+-- | Map `PgTxStatus` to its `ReadyForQuery` kernel event.
+rfq-event: PgTxStatus -> PgWireEvent
+rfq-event st = case st of
+  PgTxIdle -> EvRecvReadyIdle
+  PgTxInBlock -> EvRecvReadyTx
+  PgTxFailed -> EvRecvReadyFailed
+
+-- | Drive SASL `SCRAM-SHA-256` / `-PLUS` handshake to verified completion through `step-wire`.
+#[diverges]
+drive-sasl-handshake:
+  forall (r: Region).
+  PgRawConn r ->
+  PgConnectConfig r ->
+  List String ->
+  [IO r, STM] Result (BackendError PgServerError) Unit
+drive-sasl-handshake conn cfg mechs =
+  let
+    cb = case conn.stream.tls-channel-binding of
+      Some (cb-type, cb-bytes) ->
+        if has-mech "SCRAM-SHA-256-PLUS" mechs then PgCbRequired cb-type cb-bytes
+        else PgCbClientUnsupported
+      None -> PgCbNone
+    mech = scram-mechanism cb
+  in if not (has-mech mech mechs) then
+    Err (ProtocolError ("pg auth: server did not offer " <> mech))
+  else
+    let
+      (sess, client-first) = scram-client-begin cfg.user cfg.password cfg.client-nonce cb
+      init-pkt = bb-finish (encode-sasl-initial mech client-first (bb-new ()))
+    in case apply-kernel-event conn EvSendSaslInitial of
+      Err e -> Err e
+      Ok _ ->
+        case conn.stream.write-all init-pkt of
+          Err e -> Err e
+          Ok _ ->
+            case recv-next-msg conn of
+              Err e -> Err e
+              Ok (MsgErrorResponse srv-e) -> Err (ServerError srv-e)
+              Ok (MsgAuth (AuthChallengeSaslContinue srv-first)) ->
+                case apply-kernel-event conn EvRecvAuthSaslContinue of
+                  Err e -> Err e
+                  Ok _ ->
+                    case scram-client-step sess srv-first of
+                      Err scram-err -> Err (ProtocolError scram-err)
+                      Ok (client-final, expected-srv-sig) ->
+                        let resp-pkt = bb-finish (encode-sasl-response client-final (bb-new ())) in
+                        case apply-kernel-event conn EvSendSaslResponse of
+                          Err e -> Err e
+                          Ok _ ->
+                            case conn.stream.write-all resp-pkt of
+                              Err e -> Err e
+                              Ok _ ->
+                                case recv-next-msg conn of
+                                  Err e -> Err e
+                                  Ok (MsgErrorResponse srv-e) -> Err (ServerError srv-e)
+                                  Ok (MsgAuth (AuthChallengeSaslFinal srv-final)) ->
+                                    case scram-verify-server-final srv-final expected-srv-sig of
+                                      Err sig-err -> Err (ProtocolError sig-err)
+                                      Ok _ ->
+                                        case apply-kernel-event conn EvRecvAuthSaslFinalVerified of
+                                          Err e -> Err e
+                                          Ok _ ->
+                                            case recv-next-msg conn of
+                                              Err e -> Err e
+                                              Ok (MsgErrorResponse srv-e) -> Err (ServerError srv-e)
+                                              Ok (MsgAuth AuthChallengeOk) ->
+                                                apply-kernel-event conn EvRecvAuthOkAfterSasl
+                                              Ok _ -> Err (ProtocolError "pg auth: expected AuthenticationOk after SASLFinal")
+                                  Ok _ -> Err (ProtocolError "pg auth: expected AuthenticationSASLFinal (mutual auth required)")
+              Ok _ -> Err (ProtocolError "pg auth: expected AuthenticationSASLContinue")
+
+-- | Drain post-auth startup frames (`NegotiateProtocolVersion`, `BackendKeyData`, `ReadyForQuery`).
+#[diverges]
+await-startup-ready: forall (r: Region). PgRawConn r -> [IO r, STM] Result (BackendError PgServerError) Unit
+await-startup-ready conn =
+  case recv-next-msg conn of
+    Err e -> Err e
+    Ok (MsgErrorResponse srv-e) -> Err (ServerError srv-e)
+    Ok (MsgNegotiateVersion minor _) ->
+      let _ = atomically (tvar-write conn.negotiated-minor minor) in
+      await-startup-ready conn
+    Ok (MsgBackendKey pid secret) ->
+      let
+        cur-tok = tvar-read-io conn.cancel-tok
+        _ = atomically (tvar-write conn.cancel-tok (PgCancelToken { ..cur-tok, backend-pid = pid, secret-key = secret }))
+      in await-startup-ready conn
+    Ok (MsgReadyForQuery tx-st) ->
+      let
+        _ = compact-rx-if-needed conn
+      in apply-kernel-event conn (rfq-event tx-st)
+    Ok _ -> await-startup-ready conn
+
+-- | Perform PostgreSQL v3.2 / v3.0 startup and authentication over an already-opened `PgByteStream r`.
+#[diverges]
+startup-on-stream:
+  forall (r: Region).
+  PgConnectConfig r ->
+  PgByteStream r ->
+  [IO r, STM] Result (BackendError PgServerError) (PgRawConn r)
+startup-on-stream cfg base-stream =
+  case negotiate-ssl cfg base-stream of
+    Err e ->
+      let _ = base-stream.close-raw () in Err e
+    Ok stream ->
+      let
+        conn = PgRawConn {
+          stream = stream,
+          rx-buf = tvar-new-io (bytes-new 0),
+          rx-off = tvar-new-io 0,
+          kstate = tvar-new-io pg-conn-init,
+          negotiated-minor = tvar-new-io (if cfg.prefer-v32 then 2 else 0),
+          server-params = tvar-new-io Nil,
+          notices = tvar-new-io Nil,
+          notifications = tvar-new-io Nil,
+          cancel-tok = tvar-new-io (PgCancelToken {
+            endpoint = cfg.endpoint,
+            backend-pid = 0,
+            secret-key = bytes-new 0,
+          }),
+        }
+        params = [
+          ("user", cfg.user),
+          ("database", cfg.database),
+          ("application_name", cfg.application-name),
+          ("client_encoding", "UTF8")
+        ]
+        startup-pkt = bb-finish (
+          if cfg.prefer-v32 then encode-startup-v32 params (bb-new ())
+          else encode-startup-v30 params (bb-new ()))
+      in case apply-kernel-event conn EvSendStartup of
+        Err e -> Err e
+        Ok _ ->
+          case stream.write-all startup-pkt of
+            Err e ->
+              let _ = stream.close-raw () in Err e
+            Ok _ -> complete-auth-phase conn cfg
+
+-- | Handle first authentication challenge (`AuthOk`, `AuthCleartext`, `AuthSasl`, or `NegotiateProtocolVersion` before `Auth`).
+#[diverges]
+complete-auth-phase:
+  forall (r: Region).
+  PgRawConn r ->
+  PgConnectConfig r ->
+  [IO r, STM] Result (BackendError PgServerError) (PgRawConn r)
+complete-auth-phase conn cfg =
+  case recv-next-msg conn of
+    Err e ->
+      let _ = conn.stream.close-raw () in Err e
+    Ok (MsgNegotiateVersion minor _) ->
+      let _ = atomically (tvar-write conn.negotiated-minor minor) in
+      complete-auth-phase conn cfg
+    Ok (MsgErrorResponse srv-e) ->
+      let _ = conn.stream.close-raw () in Err (ServerError srv-e)
+    Ok (MsgAuth AuthChallengeOk) ->
+      case apply-kernel-event conn EvRecvAuthOkPlain of
+        Err e -> let _ = conn.stream.close-raw () in Err e
+        Ok _ ->
+          case await-startup-ready conn of
+            Err e -> let _ = conn.stream.close-raw () in Err e
+            Ok _ -> Ok conn
+    Ok (MsgAuth AuthChallengeCleartext) ->
+      let pw-pkt = bb-finish (encode-password-cleartext cfg.password (bb-new ())) in
+      case conn.stream.write-all pw-pkt of
+        Err e -> let _ = conn.stream.close-raw () in Err e
+        Ok _ -> complete-auth-phase conn cfg
+    Ok (MsgAuth (AuthChallengeSasl mechs)) ->
+      case apply-kernel-event conn EvRecvAuthSasl of
+        Err e -> let _ = conn.stream.close-raw () in Err e
+        Ok _ ->
+          case drive-sasl-handshake conn cfg mechs of
+            Err e -> let _ = conn.stream.close-raw () in Err e
+            Ok _ ->
+              case await-startup-ready conn of
+                Err e -> let _ = conn.stream.close-raw () in Err e
+                Ok _ -> Ok conn
+    Ok _ ->
+      let _ = conn.stream.close-raw () in
+      Err (ProtocolError "pg auth: unexpected backend frame during authentication")
+
+-- | Connect and authenticate a new `PgRawConn r` (or run over a provided `Option (PgByteStream r)` for deterministic tests).
+#[diverges]
+connect-pg-raw:
+  forall (r: Region).
+  PgConnectConfig r ->
+  Option (PgByteStream r) ->
+  [IO r, STM] Result (BackendError PgServerError) (PgRawConn r)
+connect-pg-raw cfg custom-stream =
+  case custom-stream of
+    Some s -> startup-on-stream cfg s
+    None ->
+      case open-endpoint-stream cfg.endpoint of
+        Err e -> Err e
+        Ok s -> startup-on-stream cfg s
+
+-- | Gracefully send `'X'` `Terminate` (when `WireReady`) and close underlying stream.
+#[diverges]
+raw-close-conn: forall (r: Region). PgRawConn r -> [IO r, STM] Result (BackendError PgServerError) Unit
+raw-close-conn conn =
+  let
+    st = tvar-read-io conn.kstate
+    _ =
+      if st.wire-phase == WireReady then
+        ignore (conn.stream.write-all (bb-finish (encode-terminate (bb-new ()))))
+      else ()
+    _ = atomically (tvar-write conn.kstate (PgConnState { ..st, wire-phase = WireBroken }))
+    _ = conn.stream.close-raw ()
+  in Ok ()
+
+-- | Drain frames of a Simple Query (`'Q'`) until `ReadyForQuery` (`'Z'`), returning the last `PgExecMeta`.
+#[diverges]
+collect-simple-loop:
+  forall (r: Region).
+  PgRawConn r ->
+  PgExecMeta ->
+  Option (BackendError PgServerError) ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+collect-simple-loop conn last-meta first-err =
+  case recv-next-msg conn of
+    Err e -> Err e
+    Ok (MsgCommandComplete tag) ->
+      collect-simple-loop conn (PgExecMeta { command-tag = tag, rows-affected = parse-command-tag-rows tag }) first-err
+    Ok (MsgErrorResponse srv-e) ->
+      let
+        _ = ignore (apply-kernel-event conn EvRecvErrorResponse)
+        next-err = case first-err of { Some prev -> Some prev; None -> Some (ServerError srv-e) }
+      in collect-simple-loop conn last-meta next-err
+    Ok (MsgReadyForQuery tx-st) ->
+      let _ = compact-rx-if-needed conn in
+      case apply-kernel-event conn (rfq-event tx-st) of
+        Err ke -> Err ke
+        Ok _ ->
+          case first-err of
+            Some err -> Err err
+            None -> Ok last-meta
+    Ok _ -> collect-simple-loop conn last-meta first-err
+
+-- | Execute a Simple Query (`'Q'`, e.g. `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`, `DISCARD ALL`, multi-statement DDL).
+#[diverges]
+raw-simple-exec:
+  forall (r: Region).
+  PgRawConn r ->
+  String ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+raw-simple-exec conn sql =
+  case apply-kernel-event conn EvSendSimpleQuery of
+    Err e -> Err e
+    Ok _ ->
+      let pkt = bb-finish (encode-simple-query sql (bb-new ())) in
+      case conn.stream.write-all pkt of
+        Err e -> Err e
+        Ok _ -> collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) None
+
+-- | Collect Extended Query response frames up to `ReadyForQuery` (`'Z'`), decoding each `DataRow`
+-- zero-copy through `RowDecoder` without intermediate `List SqlValue` allocation!
+#[diverges]
+collect-extended-rows:
+  forall a d (r: Region).
+  d ->
+  PgRawConn r ->
+  RowDecoder d a ->
+  List PgFieldDesc ->
+  List a ->
+  PgExecMeta ->
+  Option (BackendError PgServerError) ->
+  [IO r, STM] Result (BackendError PgServerError) (List a, PgExecMeta)
+collect-extended-rows dialect conn decoder col-descs rev-rows emeta first-err =
+  case recv-next-msg conn of
+    Err e -> Err e
+    Ok (MsgRowDesc fields) ->
+      collect-extended-rows dialect conn decoder fields rev-rows emeta first-err
+    Ok (MsgDataRow cells) ->
+      case first-err of
+        Some _ -> collect-extended-rows dialect conn decoder col-descs rev-rows emeta first-err
+        None ->
+          let wrow = data-row-to-wire-row col-descs cells in
+          case run-decoder decoder dialect wrow of
+            Ok val -> collect-extended-rows dialect conn decoder col-descs (val : rev-rows) emeta None
+            Err dec-e -> collect-extended-rows dialect conn decoder col-descs rev-rows emeta (Some (DecodeFailed dec-e))
+    Ok (MsgCommandComplete tag) ->
+      let next-m = PgExecMeta { command-tag = tag, rows-affected = parse-command-tag-rows tag } in
+      collect-extended-rows dialect conn decoder col-descs rev-rows next-m first-err
+    Ok (MsgErrorResponse srv-e) ->
+      let
+        _ = ignore (apply-kernel-event conn EvRecvErrorResponse)
+        next-e = case first-err of { Some prev -> Some prev; None -> Some (ServerError srv-e) }
+      in collect-extended-rows dialect conn decoder col-descs rev-rows emeta next-e
+    Ok (MsgReadyForQuery tx-st) ->
+      let _ = compact-rx-if-needed conn in
+      case apply-kernel-event conn (rfq-event tx-st) of
+        Err ke -> Err ke
+        Ok _ ->
+          case first-err of
+            Some err -> Err err
+            None -> Ok (reverse rev-rows, emeta)
+    Ok _ ->
+      collect-extended-rows dialect conn decoder col-descs rev-rows emeta first-err
+
+-- | Execute a binary Extended Query (`[Parse +] Bind + DescribePortal + Execute + Sync` coalesced into ONE packet!)
+-- and decode all returned rows zero-copy via `RowDecoder`.
+#[diverges]
+raw-extended-query:
+  forall a d (r: Region).
+  d ->
+  PgRawConn r ->
+  String ->
+  String ->
+  Bool ->
+  List U32 ->
+  List (WireFormat, Option Bytes) ->
+  RowDecoder d a ->
+  [IO r, STM] Result (BackendError PgServerError) (List a, PgExecMeta)
+raw-extended-query dialect conn stmt-name sql needs-parse param-oids params decoder =
+  case apply-kernel-event conn EvSendPipelineStep of
+    Err e -> Err e
+    Ok _ ->
+      case apply-kernel-event conn EvSendSync of
+        Err e -> Err e
+        Ok _ ->
+          let
+            bb0 = bb-new ()
+            bb1 = if needs-parse then encode-parse stmt-name sql param-oids bb0 else bb0
+            bb2 = encode-bind "" stmt-name params True bb1
+            bb3 = encode-describe-portal "" bb2
+            bb4 = encode-execute "" 0 bb3
+            pkt = bb-finish (encode-sync bb4)
+          in case conn.stream.write-all pkt of
+            Err e -> Err e
+            Ok _ ->
+              collect-extended-rows dialect conn decoder Nil Nil (PgExecMeta { command-tag = "", rows-affected = 0 }) None
+
+-- | Execute a non-row-returning Extended Query (`INSERT`/`UPDATE`/`DELETE`) in one pipelined packet.
+#[diverges]
+raw-extended-exec:
+  forall d (r: Region).
+  d ->
+  PgRawConn r ->
+  String ->
+  String ->
+  Bool ->
+  List U32 ->
+  List (WireFormat, Option Bytes) ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+raw-extended-exec dialect conn stmt-name sql needs-parse param-oids params =
+  let unit-dec = RowDecoder { decode = \_ _ -> Ok () } in
+  (\(_, emeta) -> emeta)
+    <$> raw-extended-query dialect conn stmt-name sql needs-parse param-oids params unit-dec
+
+-- | Serialize a batch of `PgPipelineOp` commands into one `%1`-linear `BytesBuilder`.
+encode-pipeline-ops: List PgPipelineOp -> BytesBuilder %1 -> BytesBuilder
+encode-pipeline-ops ops bb = case ops of
+  Nil -> encode-sync bb
+  Cons op rest ->
+    let
+      bb1 = if op.needs-parse then encode-parse op.stmt-name op.sql op.param-oids bb else bb
+      bb2 = encode-bind "" op.stmt-name op.params True bb1
+      bb3 = encode-execute "" 0 bb2
+    in encode-pipeline-ops rest bb3
+
+-- | Collect `CommandComplete` summaries across a pipelined batch until `ReadyForQuery` (`'Z'`).
+#[diverges]
+collect-pipeline-metas:
+  forall (r: Region).
+  PgRawConn r ->
+  List PgExecMeta ->
+  Option (BackendError PgServerError) ->
+  [IO r, STM] Result (BackendError PgServerError) (List PgExecMeta)
+collect-pipeline-metas conn rev-metas first-err =
+  case recv-next-msg conn of
+    Err e -> Err e
+    Ok (MsgCommandComplete tag) ->
+      let m = PgExecMeta { command-tag = tag, rows-affected = parse-command-tag-rows tag } in
+      collect-pipeline-metas conn (m : rev-metas) first-err
+    Ok (MsgErrorResponse srv-e) ->
+      let
+        _ = ignore (apply-kernel-event conn EvRecvErrorResponse)
+        next-e = case first-err of { Some p -> Some p; None -> Some (ServerError srv-e) }
+      in collect-pipeline-metas conn rev-metas next-e
+    Ok (MsgReadyForQuery tx-st) ->
+      let _ = compact-rx-if-needed conn in
+      case apply-kernel-event conn (rfq-event tx-st) of
+        Err ke -> Err ke
+        Ok _ ->
+          case first-err of
+            Some err -> Err err
+            None -> Ok (reverse rev-metas)
+    Ok _ -> collect-pipeline-metas conn rev-metas first-err
+
+-- | Execute multiple parameterized commands in ONE single network round-trip (`Parse/Bind/Execute ... + Sync`).
+#[diverges]
+raw-pipeline-batch:
+  forall (r: Region).
+  PgRawConn r ->
+  List PgPipelineOp ->
+  [IO r, STM] Result (BackendError PgServerError) (List PgExecMeta)
+raw-pipeline-batch conn ops =
+  if is-empty ops then Ok Nil
+  else
+    case apply-kernel-event conn EvSendPipelineStep of
+      Err e -> Err e
+      Ok _ ->
+        case apply-kernel-event conn EvSendSync of
+          Err e -> Err e
+          Ok _ ->
+            let pkt = bb-finish (encode-pipeline-ops ops (bb-new ())) in
+            case conn.stream.write-all pkt of
+              Err e -> Err e
+              Ok _ -> collect-pipeline-metas conn Nil None
+
+-- | Encode all rows into a binary `PGCOPY` stream (`header + tuples + 0xFFFF trailer`).
+encode-all-copy-tuples: List (List (Option Bytes)) -> BytesBuilder %1 -> BytesBuilder
+encode-all-copy-tuples rows bb = case rows of
+  Nil -> encode-copy-binary-trailer bb
+  Cons r rest -> encode-all-copy-tuples rest (encode-copy-binary-tuple r bb)
+
+-- | Stream a high-throughput binary `COPY <table_and_cols> FROM STDIN (FORMAT binary)` batch,
+-- validating `CopyInResponse` (`'G'`), `CopyData` (`'d'`), and `CopyDone` (`'c'`) through `step-wire`!
+#[diverges]
+raw-copy-in-binary:
+  forall (r: Region).
+  PgRawConn r ->
+  String ->
+  List (List (Option Bytes)) ->
+  [IO r, STM] Result (BackendError PgServerError) PgExecMeta
+raw-copy-in-binary conn copy-in-sql binary-rows =
+  case apply-kernel-event conn EvSendSimpleQuery of
+    Err e -> Err e
+    Ok _ ->
+      let qpkt = bb-finish (encode-simple-query copy-in-sql (bb-new ())) in
+      case conn.stream.write-all qpkt of
+        Err e -> Err e
+        Ok _ ->
+          case recv-next-msg conn of
+            Err e -> Err e
+            Ok (MsgErrorResponse srv-e) ->
+              let _ = ignore (apply-kernel-event conn EvRecvErrorResponse) in
+              collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) (Some (ServerError srv-e))
+            Ok (MsgCopyInResponse _ _) ->
+              case apply-kernel-event conn EvRecvCopyInStart of
+                Err e -> Err e
+                Ok _ ->
+                  let
+                    payload = bb-finish (encode-all-copy-tuples binary-rows (encode-copy-binary-header (bb-new ())))
+                    stream-pkt = bb-finish (encode-copy-done (encode-copy-data payload (bb-new ())))
+                  in case apply-kernel-event conn EvSendCopyData of
+                    Err e -> Err e
+                    Ok _ ->
+                      case apply-kernel-event conn EvSendCopyDone of
+                        Err e -> Err e
+                        Ok _ ->
+                          case conn.stream.write-all stream-pkt of
+                            Err e -> Err e
+                            Ok _ -> collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) None
+            Ok _ -> Err (ProtocolError "pg copy: expected CopyInResponse ('G')")
+
+-- | Accumulate `'d'` `CopyData` chunks during `WireCopyOut` until `'c'` `CopyDone`.
+#[diverges]
+collect-copy-out-chunks:
+  forall (r: Region).
+  PgRawConn r ->
+  BytesBuilder %1 ->
+  [IO r, STM] Result (BackendError PgServerError) Bytes
+collect-copy-out-chunks conn bb =
+  case recv-next-msg conn of
+    Err e ->
+      let _ = bb-finish bb in Err e
+    Ok (MsgCopyData view) ->
+      case apply-kernel-event conn EvRecvCopyData of
+        Err e -> let _ = bb-finish bb in Err e
+        Ok _ -> collect-copy-out-chunks conn (bb-push-bytes bb (byte-view-to-bytes view))
+    Ok MsgCopyDone ->
+      case apply-kernel-event conn EvRecvCopyDone of
+        Err e -> let _ = bb-finish bb in Err e
+        Ok _ -> Ok (bb-finish bb)
+    Ok (MsgErrorResponse srv-e) ->
+      let
+        _ = bb-finish bb
+        _ = ignore (apply-kernel-event conn EvRecvErrorResponse)
+        _ = ignore (collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) (Some (ServerError srv-e)))
+      in Err (ServerError srv-e)
+    Ok _ ->
+      let _ = bb-finish bb in
+      Err (ProtocolError "pg copy: unexpected frame inside CopyOut stream")
+
+-- | Stream a binary `COPY <table_or_query> TO STDOUT (FORMAT binary)` response and decode every row via `RowDecoder`.
+#[diverges]
+raw-copy-out-binary:
+  forall a d (r: Region).
+  d ->
+  PgRawConn r ->
+  String ->
+  List PgFieldDesc ->
+  RowDecoder d a ->
+  [IO r, STM] Result (BackendError PgServerError) (List a)
+raw-copy-out-binary dialect conn copy-out-sql field-descs decoder =
+  case apply-kernel-event conn EvSendSimpleQuery of
+    Err e -> Err e
+    Ok _ ->
+      let qpkt = bb-finish (encode-simple-query copy-out-sql (bb-new ())) in
+      case conn.stream.write-all qpkt of
+        Err e -> Err e
+        Ok _ ->
+          case recv-next-msg conn of
+            Err e -> Err e
+            Ok (MsgErrorResponse srv-e) ->
+              let _ = ignore (apply-kernel-event conn EvRecvErrorResponse) in
+              case collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) (Some (ServerError srv-e)) of
+                Err err -> Err err
+                Ok _ -> Err (ServerError srv-e)
+            Ok (MsgCopyOutResponse _ _) ->
+              case apply-kernel-event conn EvRecvCopyOutStart of
+                Err e -> Err e
+                Ok _ ->
+                  case collect-copy-out-chunks conn (bb-new ()) of
+                    Err e -> Err e
+                    Ok copy-buf ->
+                      case collect-simple-loop conn (PgExecMeta { command-tag = "", rows-affected = 0 }) None of
+                        Err e -> Err e
+                        Ok _ ->
+                          case decode-copy-binary-rows copy-buf of
+                            Err pe -> Err (ProtocolError pe)
+                            Ok cell-rows -> decode-copied-rows-loop dialect decoder field-descs cell-rows Nil
+            Ok _ -> Err (ProtocolError "pg copy: expected CopyOutResponse ('H')")
+
+-- | Decode binary `COPY OUT` cell lists through `RowDecoder`.
+decode-copied-rows-loop:
+  forall a d.
+  d ->
+  RowDecoder d a ->
+  List PgFieldDesc ->
+  List (List (Option ByteView)) ->
+  List a ->
+  Result (BackendError PgServerError) (List a)
+decode-copied-rows-loop dialect dec fields rows rev-acc = case rows of
+  Nil -> Ok (reverse rev-acc)
+  Cons cells rest ->
+    case run-decoder dec dialect (data-row-to-wire-row fields cells) of
+      Err de -> Err (DecodeFailed de)
+      Ok v -> decode-copied-rows-loop dialect dec fields rest (v : rev-acc)
+
+-- | Subscribe to a PostgreSQL pub/sub channel (`LISTEN "<channel>"`), marking `dirty-listen` in `PgConnState`
+-- so `decide-pg-checkin` guarantees `UNLISTEN *` / `DISCARD ALL` before returning to a pool!
+#[diverges]
+raw-listen:
+  forall (r: Region).
+  PgRawConn r ->
+  String ->
+  [IO r, STM] Result (BackendError PgServerError) Unit
+raw-listen conn channel =
+  let quoted = quote-ident DoubleQuoteIdent channel in
+  case raw-simple-exec conn ("LISTEN " <> quoted) of
+    Err e -> Err e
+    Ok _ -> apply-kernel-event conn EvExecListen
+
+-- | Publish a payload on a PostgreSQL pub/sub channel via parameterized `pg_notify($1, $2)`.
+#[diverges]
+raw-notify:
+  forall (r: Region).
+  PgRawConn r ->
+  String ->
+  String ->
+  [IO r, STM] Result (BackendError PgServerError) Unit
+raw-notify conn channel payload =
+  let
+    params = [
+      (BinaryFormat, Some (string-to-bytes channel)),
+      (BinaryFormat, Some (string-to-bytes payload))
+    ]
+  in (\_ -> ()) <$> raw-extended-exec () conn "" "SELECT pg_notify($1, $2)" True [25, 25] params
+
+-- | Atomically drain all buffered asynchronous `PgNotification` events delivered on `conn`.
+raw-drain-notifications: forall (r: Region). PgRawConn r -> [STM] List PgNotification
+raw-drain-notifications conn =
+  atomically $ stm-bind (tvar-read conn.notifications) (\ns ->
+    stm-then (tvar-write conn.notifications Nil) (stm-pure ns))

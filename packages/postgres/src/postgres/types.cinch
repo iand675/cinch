@@ -1,0 +1,977 @@
+-- | PostgreSQL 19 `Postgres` dialect capability instances, zero-copy binary
+-- wire codecs (`SqlCodec Postgres a`), dynamic `OidRegistry` for relocatable
+-- extensions and user-defined catalog types, and frictionless signatures/codecs
+-- for SQL Domains (`PgDomain`), Enums (`PgEnum`), Composites (`PgComposite`),
+-- Ranges (`PgRange`), and 1-D Arrays (`PgArray`).
+--
+-- Idiomatic base-library design:
+--   * Reuses stdlib `data/uuid.Uuid` (`UuidBits hi lo`) directly as the canonical
+--     UUID carrier (`SqlCodec Postgres Uuid`).
+--   * Uses `deriving (Eq)` across all scalar, array, range, composite, and OID
+--     records/ADTs with zero hand-rolled list-equality loops.
+--   * Uses contiguous `Array` (`data/array`) for `PgNumeric` base-10000 digits,
+--     `PgArray` elements, `PgComposite` field cells, and `OidRegistry` entries.
+--   * Uses `algebra/bits` (`&`, `|`, `<<`, `>>`, `test-bit`) for endianness and
+--     binary range flag decoding.
+
+import algebra/bits ((&), (|), (<<), (>>), test-bit)
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/bytes-builder (
+  BytesBuilder, bb-new, bb-push-u8, bb-push-u16-be, bb-push-u32-be,
+  bb-push-u64-be, bb-push-bytes, bb-finish
+)
+import data/list (List, Nil, (:), reverse)
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect
+import data/string
+import data/uuid (Uuid, uuid-from-words, uuid-from-bytes, uuid-to-bytes, uuid-parse, uuid-format)
+import effect/sql/backend (
+  WireFormat, BinaryFormat, TextFormat, ByteView, bytes-view, byte-view-slice,
+  byte-view-u8, byte-view-to-bytes, WireCell, null-cell, data-cell,
+  DecodeError, MalformedPayload, RefinementFailed,
+  SqlCodec, codec-type-ident, codec-wire-format, codec-encode, codec-decode
+)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export Postgres
+export oid-bool, oid-bytea, oid-int8, oid-int2, oid-int4, oid-text, oid-json, oid-float4, oid-float8
+export oid-varchar, oid-date, oid-time, oid-timestamp, oid-timestamptz, oid-interval
+export oid-numeric, oid-uuid, oid-jsonb, oid-inet, oid-cidr
+export oid-int4range, oid-numrange, oid-tsrange, oid-tstzrange, oid-daterange, oid-int8range
+export view-u16-be, view-u32-be, view-u64-be, view-i16-be, view-i32-be, view-i64-be
+export Uuid, uuid-from-words, uuid-from-bytes, uuid-to-bytes, uuid-parse, uuid-format, uuid-v7-timestamp-ms
+export PgDate, PgTime, PgTimestamp, PgTimestamptz, pg-epoch-unix-micros, timestamptz-to-unix-micros, timestamptz-from-unix-micros
+export PgInterval, PgJson, PgJsonb, PgNumericSign, NumPos, NumNeg, NumNan, NumPosInf, NumNegInf, PgNumeric
+export PgInetFamily, InetV4, InetV6, PgInet
+export PgArray
+export RangeBound, Unbounded, Inclusive, Exclusive, PgRange, EmptyRange, BoundedRange
+export encode-pg-range, decode-pg-range
+export PgDomain, domain-schema, domain-name, domain-to-base, domain-from-base, encode-pg-domain, decode-pg-domain
+export PgEnum, enum-schema, enum-name, enum-to-label, enum-from-label, encode-pg-enum, decode-pg-enum
+export CompositeField, PgComposite, composite-schema, composite-name, composite-encode-fields, composite-decode-fields
+export encode-pg-composite, decode-pg-composite
+export OidEntry, OidRegistry, empty-oid-registry, register-oid-entry, resolve-type-oid, oid-introspection-sql
+export encode-typed-param
+
+-- | Canonical PostgreSQL 19 SQL dialect marker.
+data Postgres
+  -- | Witness value for the PostgreSQL 19 dialect.
+  | Postgres
+  deriving (Eq)
+
+-- | Core `SqlDialect` metadata for PostgreSQL (`$1` placeholders, `"ident"` quoting).
+instance SqlDialect Postgres
+  dialect-name _ = "postgres"
+  dialect-placeholder-style _ = DollarIndexed
+  dialect-quote-style _ = DoubleQuoteIdent
+
+-- | PostgreSQL supports `INSERT/UPDATE/DELETE ... RETURNING` (including PG19 `WITH (OLD AS ..., NEW AS ...)`).
+instance SupportsReturning Postgres
+  supports-returning-tag _ = True
+
+-- | PostgreSQL supports `INSERT ... ON CONFLICT (...) DO NOTHING / DO UPDATE`.
+instance SupportsOnConflict Postgres
+  supports-on-conflict-tag _ = True
+
+-- | PostgreSQL supports `SELECT DISTINCT ON (...)`.
+instance SupportsDistinctOn Postgres
+  supports-distinct-on-tag _ = True
+
+-- | PostgreSQL supports `LATERAL` subqueries and set-returning functions.
+instance SupportsLateral Postgres
+  supports-lateral-tag _ = True
+
+-- | PostgreSQL supports `FOR UPDATE / FOR NO KEY UPDATE / FOR SHARE ... NOWAIT / SKIP LOCKED`.
+instance SupportsLockSkipLocked Postgres
+  supports-skip-locked-tag _ = True
+
+-- | PostgreSQL supports binary `COPY ... (FORMAT binary)`.
+instance SupportsCopyBinary Postgres
+  supports-copy-binary-tag _ = True
+
+-- | PostgreSQL supports multi-resultset Simple Query batches.
+instance SupportsMultiResult Postgres
+  supports-multi-result-tag _ = True
+
+-- | PostgreSQL supports 2-phase commit (`PREPARE TRANSACTION` / `COMMIT PREPARED`).
+instance SupportsXa Postgres
+  supports-xa-tag _ = True
+
+-- | PostgreSQL 19 supports causal LSN consistency (`pg_current_wal_lsn()` + `WAIT FOR LSN`).
+instance SupportsCausalConsistency Postgres
+  supports-causal-tag _ = True
+
+-- | Builtin `pg_catalog` OIDs for PostgreSQL 19 core scalar types.
+oid-bool: U32
+oid-bool = 16
+
+oid-bytea: U32
+oid-bytea = 17
+
+oid-int8: U32
+oid-int8 = 20
+
+oid-int2: U32
+oid-int2 = 21
+
+oid-int4: U32
+oid-int4 = 23
+
+oid-text: U32
+oid-text = 25
+
+oid-json: U32
+oid-json = 114
+
+oid-float4: U32
+oid-float4 = 700
+
+oid-float8: U32
+oid-float8 = 701
+
+oid-varchar: U32
+oid-varchar = 1043
+
+oid-date: U32
+oid-date = 1082
+
+oid-time: U32
+oid-time = 1083
+
+oid-timestamp: U32
+oid-timestamp = 1114
+
+oid-timestamptz: U32
+oid-timestamptz = 1184
+
+oid-interval: U32
+oid-interval = 1186
+
+oid-numeric: U32
+oid-numeric = 1700
+
+oid-uuid: U32
+oid-uuid = 2950
+
+oid-jsonb: U32
+oid-jsonb = 3802
+
+oid-inet: U32
+oid-inet = 869
+
+oid-cidr: U32
+oid-cidr = 650
+
+oid-int4range: U32
+oid-int4range = 3904
+
+oid-numrange: U32
+oid-numrange = 3906
+
+oid-tsrange: U32
+oid-tsrange = 3908
+
+oid-tstzrange: U32
+oid-tstzrange = 3910
+
+oid-daterange: U32
+oid-daterange = 3912
+
+oid-int8range: U32
+oid-int8range = 3926
+
+-- | Zero-copy big-endian `U16` read from a `ByteView` at relative byte offset `off`.
+view-u16-be: ByteView -> I64 -> Option U16
+view-u16-be v off =
+  case (byte-view-u8 v off, byte-view-u8 v (wrapping-add-i64 off 1)) of
+    (Some b0, Some b1) -> Some ((u8-to-u16 b0 << 8) | u8-to-u16 b1)
+    _ -> None
+
+-- | Zero-copy big-endian `I16` read from a `ByteView`.
+view-i16-be: ByteView -> I64 -> Option I16
+view-i16-be v off = wrapping-u16-to-i16 <$> view-u16-be v off
+
+-- | Zero-copy big-endian `U32` read from a `ByteView` at relative byte offset `off`.
+view-u32-be: ByteView -> I64 -> Option U32
+view-u32-be v off =
+  case (view-u16-be v off, view-u16-be v (wrapping-add-i64 off 2)) of
+    (Some hi, Some lo) -> Some ((u16-to-u32 hi << 16) | u16-to-u32 lo)
+    _ -> None
+
+-- | Zero-copy big-endian `I32` read from a `ByteView`.
+view-i32-be: ByteView -> I64 -> Option I32
+view-i32-be v off = wrapping-u32-to-i32 <$> view-u32-be v off
+
+-- | Zero-copy big-endian `U64` read from a `ByteView` at relative byte offset `off`.
+view-u64-be: ByteView -> I64 -> Option U64
+view-u64-be v off =
+  case (view-u32-be v off, view-u32-be v (wrapping-add-i64 off 4)) of
+    (Some hi, Some lo) -> Some ((u32-to-u64 hi << 32) | u32-to-u64 lo)
+    _ -> None
+
+-- | Zero-copy big-endian `I64` read from a `ByteView`.
+view-i64-be: ByteView -> I64 -> Option I64
+view-i64-be v off = wrapping-u64-to-i64 <$> view-u64-be v off
+
+-- | Binary `SqlCodec Postgres Bool` (`OID 16`, 1 byte `0x00`/`0x01`).
+instance SqlCodec Postgres Bool
+  codec-type-ident _ _ = StaticType oid-bool "bool"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ b bb = bb-push-u8 bb (if b then 1 else 0)
+  codec-decode _ col cell =
+    if cell.format == TextFormat then
+      case byte-view-u8 cell.view 0 of
+        Some 116 -> Ok True
+        Some 84 -> Ok True
+        Some 49 -> Ok True
+        Some 102 -> Ok False
+        Some 70 -> Ok False
+        Some 48 -> Ok False
+        _ -> Err (MalformedPayload col "invalid text bool")
+    else if cell.view.len /= 1 then
+      Err (MalformedPayload col "pg bool binary payload must be 1 byte")
+    else
+      case byte-view-u8 cell.view 0 of
+        Some b -> Ok (b /= 0)
+        None -> Err (MalformedPayload col "empty bool view")
+
+-- | Binary `SqlCodec Postgres I16` (`int2` `OID 21`, 2-byte big-endian).
+instance SqlCodec Postgres I16
+  codec-type-ident _ _ = StaticType oid-int2 "int2"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ n bb = bb-push-u16-be bb (wrapping-i16-to-u16 n)
+  codec-decode _ col cell =
+    if cell.view.len /= 2 then Err (MalformedPayload col "pg int2 binary payload must be 2 bytes")
+    else case view-i16-be cell.view 0 of
+      Some v -> Ok v
+      None -> Err (MalformedPayload col "truncated int2 view")
+
+-- | Binary `SqlCodec Postgres I32` (`int4` `OID 23`, 4-byte big-endian).
+instance SqlCodec Postgres I32
+  codec-type-ident _ _ = StaticType oid-int4 "int4"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ n bb = bb-push-u32-be bb (wrapping-i32-to-u32 n)
+  codec-decode _ col cell =
+    if cell.view.len /= 4 then Err (MalformedPayload col "pg int4 binary payload must be 4 bytes")
+    else case view-i32-be cell.view 0 of
+      Some v -> Ok v
+      None -> Err (MalformedPayload col "truncated int4 view")
+
+-- | Binary `SqlCodec Postgres I64` (`int8` `OID 20`, 8-byte big-endian).
+instance SqlCodec Postgres I64
+  codec-type-ident _ _ = StaticType oid-int8 "int8"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ n bb = bb-push-u64-be bb (wrapping-i64-to-u64 n)
+  codec-decode _ col cell =
+    if cell.view.len /= 8 then Err (MalformedPayload col "pg int8 binary payload must be 8 bytes")
+    else case view-i64-be cell.view 0 of
+      Some v -> Ok v
+      None -> Err (MalformedPayload col "truncated int8 view")
+
+-- | Binary `SqlCodec Postgres F32` (`float4` `OID 700`, 4-byte IEEE-754 big-endian).
+instance SqlCodec Postgres F32
+  codec-type-ident _ _ = StaticType oid-float4 "float4"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ x bb = bb-push-u32-be bb (f32-bits x)
+  codec-decode _ col cell =
+    if cell.view.len /= 4 then Err (MalformedPayload col "pg float4 binary payload must be 4 bytes")
+    else case view-u32-be cell.view 0 of
+      Some bits -> Ok (f32-from-bits bits)
+      None -> Err (MalformedPayload col "truncated float4 view")
+
+-- | Binary `SqlCodec Postgres F64` (`float8` `OID 701`, 8-byte IEEE-754 big-endian).
+instance SqlCodec Postgres F64
+  codec-type-ident _ _ = StaticType oid-float8 "float8"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ x bb = bb-push-u64-be bb (f64-bits x)
+  codec-decode _ col cell =
+    if cell.view.len /= 8 then Err (MalformedPayload col "pg float8 binary payload must be 8 bytes")
+    else case view-u64-be cell.view 0 of
+      Some bits -> Ok (f64-from-bits bits)
+      None -> Err (MalformedPayload col "truncated float8 view")
+
+-- | Binary `SqlCodec Postgres String` (`text` `OID 25`, compatible with `varchar`, `bpchar`, `name`, `xml`).
+instance SqlCodec Postgres String
+  codec-type-ident _ _ = StaticType oid-text "text"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ s bb = bb-push-bytes bb (string-to-bytes s)
+  codec-decode _ col cell =
+    case string-from-bytes (byte-view-to-bytes cell.view) of
+      Some s -> Ok s
+      None -> Err (MalformedPayload col "pg text payload is not valid UTF-8")
+
+-- | Binary `SqlCodec Postgres Bytes` (`bytea` `OID 17`, raw unescaped binary payload).
+instance SqlCodec Postgres Bytes
+  codec-type-ident _ _ = StaticType oid-bytea "bytea"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ b bb = bb-push-bytes bb b
+  codec-decode _ _ cell = Ok (byte-view-to-bytes cell.view)
+
+-- | Extract Unix epoch milliseconds from an RFC 9562 / PostgreSQL 18+ `uuidv7` (`Some ms` when version nibble == `7`).
+uuid-v7-timestamp-ms: Uuid -> Option I64
+uuid-v7-timestamp-ms u =
+  case view-u64-be (bytes-view (uuid-to-bytes u)) 0 of
+    None -> None
+    Some hi ->
+      if ((hi >> 12) & 15) /= 7 then None
+      else Some (wrapping-u64-to-i64 (hi >> 16))
+
+-- | Binary `SqlCodec Postgres Uuid` directly over stdlib `data/uuid.Uuid` (`OID 2950`, 16-byte network order).
+instance SqlCodec Postgres Uuid
+  codec-type-ident _ _ = StaticType oid-uuid "uuid"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ u bb = bb-push-bytes bb (uuid-to-bytes u)
+  codec-decode _ col cell =
+    case uuid-from-bytes (byte-view-to-bytes cell.view) of
+      Ok u -> Ok u
+      Err _ -> Err (MalformedPayload col "pg uuid binary payload must be 16 bytes")
+
+-- | PostgreSQL epoch (`2000-01-01T00:00:00Z`) offset from Unix epoch (`1970-01-01T00:00:00Z`) in microseconds (`946684800000000`).
+pg-epoch-unix-micros: I64
+pg-epoch-unix-micros = 946684800000000
+
+-- | PostgreSQL `date` (`OID 1082`, signed days since `2000-01-01`).
+data PgDate = {
+  days-since-pg-epoch: I32,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgDate` (`OID 1082`, 4-byte big-endian).
+instance SqlCodec Postgres PgDate
+  codec-type-ident _ _ = StaticType oid-date "date"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ d bb = bb-push-u32-be bb (wrapping-i32-to-u32 d.days-since-pg-epoch)
+  codec-decode _ col cell =
+    if cell.view.len /= 4 then Err (MalformedPayload col "pg date binary payload must be 4 bytes")
+    else (\d -> PgDate { days-since-pg-epoch = d }) <$> (case view-i32-be cell.view 0 of { Some v -> Ok v; None -> Err (MalformedPayload col "truncated date") })
+
+-- | PostgreSQL `time` (`OID 1083`, microseconds since midnight `0..86400000000`).
+data PgTime = {
+  micros-since-midnight: I64,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgTime` (`OID 1083`, 8-byte big-endian).
+instance SqlCodec Postgres PgTime
+  codec-type-ident _ _ = StaticType oid-time "time"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ t bb = bb-push-u64-be bb (wrapping-i64-to-u64 t.micros-since-midnight)
+  codec-decode _ col cell =
+    if cell.view.len /= 8 then Err (MalformedPayload col "pg time binary payload must be 8 bytes")
+    else (\m -> PgTime { micros-since-midnight = m }) <$> (case view-i64-be cell.view 0 of { Some v -> Ok v; None -> Err (MalformedPayload col "truncated time") })
+
+-- | PostgreSQL `timestamp` without time zone (`OID 1114`, microseconds since `2000-01-01 00:00:00`).
+data PgTimestamp = {
+  pg-micros: I64,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgTimestamp` (`OID 1114`).
+instance SqlCodec Postgres PgTimestamp
+  codec-type-ident _ _ = StaticType oid-timestamp "timestamp"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ ts bb = bb-push-u64-be bb (wrapping-i64-to-u64 ts.pg-micros)
+  codec-decode _ col cell =
+    if cell.view.len /= 8 then Err (MalformedPayload col "pg timestamp binary payload must be 8 bytes")
+    else (\m -> PgTimestamp { pg-micros = m }) <$> (case view-i64-be cell.view 0 of { Some v -> Ok v; None -> Err (MalformedPayload col "truncated timestamp") })
+
+-- | PostgreSQL `timestamptz` (`OID 1184`, UTC microseconds since `2000-01-01T00:00:00Z`).
+data PgTimestamptz = {
+  pg-utc-micros: I64,
+} deriving (Eq)
+
+-- | Convert `PgTimestamptz` to Unix epoch microseconds.
+timestamptz-to-unix-micros: PgTimestamptz -> I64
+timestamptz-to-unix-micros ts = wrapping-add-i64 ts.pg-utc-micros pg-epoch-unix-micros
+
+-- | Construct `PgTimestamptz` from Unix epoch microseconds.
+timestamptz-from-unix-micros: I64 -> PgTimestamptz
+timestamptz-from-unix-micros unix-us = PgTimestamptz {
+  pg-utc-micros = wrapping-sub-i64 unix-us pg-epoch-unix-micros,
+}
+
+-- | Binary `SqlCodec Postgres PgTimestamptz` (`OID 1184`, 8-byte big-endian).
+instance SqlCodec Postgres PgTimestamptz
+  codec-type-ident _ _ = StaticType oid-timestamptz "timestamptz"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ ts bb = bb-push-u64-be bb (wrapping-i64-to-u64 ts.pg-utc-micros)
+  codec-decode _ col cell =
+    if cell.view.len /= 8 then Err (MalformedPayload col "pg timestamptz binary payload must be 8 bytes")
+    else (\m -> PgTimestamptz { pg-utc-micros = m }) <$> (case view-i64-be cell.view 0 of { Some v -> Ok v; None -> Err (MalformedPayload col "truncated timestamptz") })
+
+-- | PostgreSQL `interval` (`OID 1186`, 16-byte wire format: `micros: I64`, `days: I32`, `months: I32`).
+data PgInterval = {
+  micros: I64,
+  days: I32,
+  months: I32,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgInterval` (`OID 1186`, 16 bytes).
+instance SqlCodec Postgres PgInterval
+  codec-type-ident _ _ = StaticType oid-interval "interval"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ iv bb =
+    let
+      bb1 = bb-push-u64-be bb (wrapping-i64-to-u64 iv.micros)
+      bb2 = bb-push-u32-be bb1 (wrapping-i32-to-u32 iv.days)
+    in bb-push-u32-be bb2 (wrapping-i32-to-u32 iv.months)
+  codec-decode _ col cell =
+    if cell.view.len /= 16 then Err (MalformedPayload col "pg interval binary payload must be 16 bytes")
+    else case (view-i64-be cell.view 0, view-i32-be cell.view 8, view-i32-be cell.view 12) of
+      (Some us, Some d, Some m) -> Ok (PgInterval { micros = us, days = d, months = m })
+      _ -> Err (MalformedPayload col "truncated interval view")
+
+-- | PostgreSQL `json` (`OID 114`, UTF-8 JSON text).
+data PgJson = {
+  raw-json: String,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgJson` (`OID 114`).
+instance SqlCodec Postgres PgJson
+  codec-type-ident _ _ = StaticType oid-json "json"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ j bb = bb-push-bytes bb (string-to-bytes j.raw-json)
+  codec-decode _ col cell =
+    case string-from-bytes (byte-view-to-bytes cell.view) of
+      Some s -> Ok (PgJson { raw-json = s })
+      None -> Err (MalformedPayload col "invalid UTF-8 in json payload")
+
+-- | PostgreSQL `jsonb` (`OID 3802`, binary wire format: version byte `0x01` + UTF-8 JSON payload).
+data PgJsonb = {
+  raw-json: String,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgJsonb` (`OID 3802`).
+instance SqlCodec Postgres PgJsonb
+  codec-type-ident _ _ = StaticType oid-jsonb "jsonb"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ jb bb =
+    bb-push-bytes (bb-push-u8 bb 1) (string-to-bytes jb.raw-json)
+  codec-decode _ col cell =
+    if cell.format == TextFormat then
+      case string-from-bytes (byte-view-to-bytes cell.view) of
+        Some s -> Ok (PgJsonb { raw-json = s })
+        None -> Err (MalformedPayload col "invalid UTF-8 in text jsonb")
+    else if cell.view.len < 1 then
+      Err (MalformedPayload col "pg jsonb binary payload missing version byte")
+    else
+      case byte-view-u8 cell.view 0 of
+        Some 1 ->
+          let body = byte-view-slice cell.view.buf (wrapping-add-i64 cell.view.offset 1) (wrapping-sub-i64 cell.view.len 1) in
+          case string-from-bytes (byte-view-to-bytes body) of
+            Some s -> Ok (PgJsonb { raw-json = s })
+            None -> Err (MalformedPayload col "invalid UTF-8 in binary jsonb")
+        _ -> Err (MalformedPayload col "unsupported pg jsonb binary format version")
+
+-- | Sign/special tag in PostgreSQL's binary `numeric` (`OID 1700`) header (`0x0000`, `0x4000`, `0xC000`, `0xD000`, `0xF000`).
+data PgNumericSign
+  | NumPos
+  | NumNeg
+  | NumNan
+  | NumPosInf
+  | NumNegInf
+  deriving (Eq)
+
+-- | Exact lossless PostgreSQL binary `numeric` (`OID 1700`, contiguous `Array U16` of base-`10000` `NBASE` digits `0..9999`).
+data PgNumeric = {
+  weight: I16,
+  sign: PgNumericSign,
+  dscale: U16,
+  base10000-digits: Array U16,
+} deriving (Eq)
+
+-- | Decode `rem` base-`10000` digits from `ByteView` into a contiguous `Array U16`.
+#[diverges]
+read-num-digits: ByteView -> I64 -> U16 -> U64 -> List U16 -> Result DecodeError (Array U16)
+read-num-digits v off rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc))
+  else case view-u16-be v off of
+    None -> Err (MalformedPayload col "truncated numeric base-10000 digits")
+    Some d ->
+      if d >= 10000 then Err (MalformedPayload col "pg numeric digit >= 10000")
+      else read-num-digits v (wrapping-add-i64 off 2) (wrapping-sub-u16 rem 1) col (d : rev-acc)
+
+-- | Binary `SqlCodec Postgres PgNumeric` (`OID 1700`, 8-byte header + `2 * ndigits` bytes).
+instance SqlCodec Postgres PgNumeric
+  codec-type-ident _ _ = StaticType oid-numeric "numeric"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ num bb =
+    let
+      nd = wrapping-i64-to-u16 (case checked-nat-to-i64 (array-length num.base10000-digits) of { Some i -> i; None -> 0 })
+      sign-u16 = (case num.sign of
+        NumPos -> 0
+        NumNeg -> 0x4000
+        NumNan -> 0xC000
+        NumPosInf -> 0xD000
+        NumNegInf -> 0xF000: U16)
+      bb1 = bb-push-u16-be bb nd
+      bb2 = bb-push-u16-be bb1 (wrapping-i16-to-u16 num.weight)
+      bb3 = bb-push-u16-be bb2 sign-u16
+      bb4 = bb-push-u16-be bb3 num.dscale
+    in array-foldl (\acc d -> bb-push-u16-be acc d) bb4 num.base10000-digits
+  codec-decode _ col cell =
+    if cell.view.len < 8 then Err (MalformedPayload col "pg numeric binary payload < 8 bytes")
+    else
+      case (view-u16-be cell.view 0, view-i16-be cell.view 2, view-u16-be cell.view 4, view-u16-be cell.view 6) of
+        (Some nd, Some wt, Some sg-code, Some dsc) ->
+          let expected-len = wrapping-add-i64 8 (wrapping-mul-i64 (u16-to-i64 nd) 2) in
+          if cell.view.len /= expected-len then
+            Err (MalformedPayload col "pg numeric payload length mismatch")
+          else
+            let
+              sg-res =
+                if sg-code == 0 then Ok NumPos
+                else if sg-code == 0x4000 then Ok NumNeg
+                else if sg-code == 0xC000 then Ok NumNan
+                else if sg-code == 0xD000 then Ok NumPosInf
+                else if sg-code == 0xF000 then Ok NumNegInf
+                else Err (MalformedPayload col "invalid pg numeric sign flag")
+            in case sg-res of
+              Err e -> Err e
+              Ok sg ->
+                (\ds -> PgNumeric { weight = wt, sign = sg, dscale = dsc, base10000-digits = ds })
+                  <$> read-num-digits cell.view 8 nd col Nil
+        _ -> Err (MalformedPayload col "truncated pg numeric header")
+
+-- | IP address family in PostgreSQL's binary `inet`/`cidr` wire format (`PGSQL_AF_INET = 2`, `PGSQL_AF_INET6 = 3`).
+data PgInetFamily
+  | InetV4
+  | InetV6
+  deriving (Eq)
+
+-- | PostgreSQL `inet` (`OID 869`) / `cidr` (`OID 650`) network address value.
+data PgInet = {
+  family: PgInetFamily,
+  prefix-bits: U8,
+  is-cidr: Bool,
+  octets: Bytes,
+} deriving (Eq)
+
+-- | Binary `SqlCodec Postgres PgInet` (`OID 869` / `650`).
+instance SqlCodec Postgres PgInet
+  codec-type-ident _ v =
+    if v.is-cidr then StaticType oid-cidr "cidr" else StaticType oid-inet "inet"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ v bb =
+    let
+      fam = (case v.family of { InetV4 -> 2; InetV6 -> 3 }: U8)
+      nb = (case v.family of { InetV4 -> 4; InetV6 -> 16 }: U8)
+      bb1 = bb-push-u8 bb fam
+      bb2 = bb-push-u8 bb1 v.prefix-bits
+      bb3 = bb-push-u8 bb2 (if v.is-cidr then 1 else 0)
+      bb4 = bb-push-u8 bb3 nb
+    in bb-push-bytes bb4 v.octets
+  codec-decode _ col cell =
+    if cell.view.len < 4 then Err (MalformedPayload col "pg inet header < 4 bytes")
+    else
+      case (byte-view-u8 cell.view 0, byte-view-u8 cell.view 1, byte-view-u8 cell.view 2, byte-view-u8 cell.view 3) of
+        (Some fam-b, Some bits, Some cidr-b, Some nb) ->
+          let fam-res = if fam-b == 2 && nb == 4 then Ok InetV4 else if fam-b == 3 && nb == 16 then Ok InetV6 else Err (MalformedPayload col "invalid pg inet family/length") in
+          case fam-res of
+            Err e -> Err e
+            Ok fam ->
+              if cell.view.len /= wrapping-add-i64 4 (u8-to-i64 nb) then
+                Err (MalformedPayload col "pg inet payload length mismatch")
+              else
+                let addr = byte-view-to-bytes (byte-view-slice cell.view.buf (wrapping-add-i64 cell.view.offset 4) (u8-to-i64 nb)) in
+                Ok (PgInet { family = fam, prefix-bits = bits, is-cidr = cidr-b /= 0, octets = addr })
+        _ -> Err (MalformedPayload col "truncated pg inet")
+
+-- | Homogeneous 1-D PostgreSQL `ARRAY` wrapper (`PgArray a`) backed by a contiguous `Array (Option a)` with `deriving (Eq)`.
+data PgArray a = {
+  elem-oid: U32,
+  elements: Array (Option a),
+} deriving (Eq)
+
+-- | Serialize one nullable array element (`-1` for `NULL`, or `(len: I32, elem_bytes)`).
+push-one-array-elem: forall a. SqlCodec Postgres a => BytesBuilder -> Option a -> BytesBuilder
+push-one-array-elem bb opt = case opt of
+  None -> bb-push-u32-be bb 0xFFFFFFFF
+  Some v ->
+    let
+      ebytes = bb-finish (codec-encode Postgres v (bb-new ()))
+      elen = wrapping-i64-to-u32 (bytes-len-i64 ebytes)
+    in bb-push-bytes (bb-push-u32-be bb elen) ebytes
+
+-- | Decode `rem` elements from a 1-D PostgreSQL binary `ARRAY` payload into `Array (Option a)`.
+#[diverges]
+decode-array-elems:
+  forall a.
+  SqlCodec Postgres a =>
+  ByteView ->
+  I64 ->
+  U32 ->
+  U32 ->
+  U64 ->
+  List (Option a) ->
+  Result DecodeError (Array (Option a))
+decode-array-elems v pos elem-oid rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc))
+  else
+    case view-i32-be v pos of
+      None -> Err (MalformedPayload col "truncated pg array element length")
+      Some -1 ->
+        decode-array-elems v (wrapping-add-i64 pos 4) elem-oid (wrapping-sub-u32 rem 1) col (None : rev-acc)
+      Some elen ->
+        if elen < 0 then Err (MalformedPayload col "negative pg array element length")
+        else
+          let
+            p1 = wrapping-add-i64 pos 4
+            elen64 = i32-to-i64 elen
+            next-p = wrapping-add-i64 p1 elen64
+          in if next-p > v.len then Err (MalformedPayload col "truncated pg array element payload")
+          else
+            let
+              sub-v = byte-view-slice v.buf (wrapping-add-i64 v.offset p1) elen64
+              sub-cell = data-cell sub-v elem-oid -1 BinaryFormat
+            in case codec-decode Postgres col sub-cell of
+              Err e -> Err e
+              Ok item ->
+                decode-array-elems v next-p elem-oid (wrapping-sub-u32 rem 1) col (Some item : rev-acc)
+
+-- | Binary `SqlCodec Postgres (PgArray a)` for any `SqlCodec Postgres a`.
+instance SqlCodec Postgres a => SqlCodec Postgres (PgArray a)
+  codec-type-ident _ arr = StaticType 0 ("array_of_" <> (if arr.elem-oid == 23 then "int4" else "elem"))
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ arr bb =
+    let
+      cnt = wrapping-i64-to-u32 (case checked-nat-to-i64 (array-length arr.elements) of { Some i -> i; None -> 0 })
+      has-null = array-any is-none arr.elements
+    in if cnt == 0 then
+      bb-push-u32-be (bb-push-u32-be (bb-push-u32-be bb 0) 0) arr.elem-oid
+    else
+      let
+        bb1 = bb-push-u32-be bb 1
+        bb2 = bb-push-u32-be bb1 (if has-null then 1 else 0)
+        bb3 = bb-push-u32-be bb2 arr.elem-oid
+        bb4 = bb-push-u32-be bb3 cnt
+        bb5 = bb-push-u32-be bb4 1
+      in array-foldl push-one-array-elem bb5 arr.elements
+  codec-decode _ col cell =
+    if cell.view.len < 12 then Err (MalformedPayload col "pg array header < 12 bytes")
+    else
+      case (view-i32-be cell.view 0, view-u32-be cell.view 8) of
+        (Some 0, Some eoid) -> Ok (PgArray { elem-oid = eoid, elements = array-empty })
+        (Some 1, Some eoid) ->
+          if cell.view.len < 20 then Err (MalformedPayload col "pg 1-D array header < 20 bytes")
+          else case view-u32-be cell.view 12 of
+            None -> Err (MalformedPayload col "truncated array dim")
+            Some dim-len ->
+              (\elems -> PgArray { elem-oid = eoid, elements = elems })
+                <$> decode-array-elems cell.view 20 eoid dim-len col Nil
+        _ -> Err (MalformedPayload col "unsupported multi-dimensional pg array (use flatten/unnest)")
+
+-- | Endpoint bound of a PostgreSQL range (`int4range`, `tstzrange`, `daterange`, `numrange`, or custom range).
+data RangeBound a
+  | Unbounded
+  | Inclusive a
+  | Exclusive a
+  deriving (Eq)
+
+-- | PostgreSQL range value (`empty` or `(lower, upper)`).
+data PgRange a
+  | EmptyRange
+  | BoundedRange (RangeBound a) (RangeBound a)
+  deriving (Eq)
+
+-- | Append one encoded bound `(len_u32, bytes)` when finite.
+push-range-bound: forall a. SqlCodec Postgres a => BytesBuilder %1 -> RangeBound a -> BytesBuilder
+push-range-bound bb bnd = case bnd of
+  Unbounded -> bb
+  Inclusive v ->
+    let b = bb-finish (codec-encode Postgres v (bb-new ())) in
+    bb-push-bytes (bb-push-u32-be bb (wrapping-i64-to-u32 (bytes-len-i64 b))) b
+  Exclusive v ->
+    let b = bb-finish (codec-encode Postgres v (bb-new ())) in
+    bb-push-bytes (bb-push-u32-be bb (wrapping-i64-to-u32 (bytes-len-i64 b))) b
+
+-- | Encode any `PgRange a` in PostgreSQL's binary range format (`flags_u8 + [lower] + [upper]`).
+encode-pg-range: forall a. SqlCodec Postgres a => PgRange a -> BytesBuilder %1 -> BytesBuilder
+encode-pg-range rng bb = case rng of
+  EmptyRange -> bb-push-u8 bb 1
+  BoundedRange lo hi ->
+    let
+      f-lo = (case lo of { Unbounded -> 8; Inclusive _ -> 2; Exclusive _ -> 0 }: U8)
+      f-hi = (case hi of { Unbounded -> 16; Inclusive _ -> 4; Exclusive _ -> 0 }: U8)
+      bb1 = bb-push-u8 bb (f-lo | f-hi)
+    in push-range-bound (push-range-bound bb1 lo) hi
+
+-- | Decode one range bound (`(bound, next_offset)`).
+decode-one-bound:
+  forall a.
+  SqlCodec Postgres a =>
+  U32 ->
+  Bool ->
+  Bool ->
+  ByteView ->
+  I64 ->
+  U64 ->
+  Result DecodeError (RangeBound a, I64)
+decode-one-bound sub-oid is-inf is-inc v pos col =
+  if is-inf then Ok (Unbounded, pos)
+  else
+    case view-i32-be v pos of
+      None -> Err (MalformedPayload col "truncated pg range bound length")
+      Some blen ->
+        let
+          p1 = wrapping-add-i64 pos 4
+          blen64 = i32-to-i64 blen
+          next-p = wrapping-add-i64 p1 blen64
+        in if blen < 0 || next-p > v.len then Err (MalformedPayload col "invalid pg range bound length")
+        else
+          let sub-cell = data-cell (byte-view-slice v.buf (wrapping-add-i64 v.offset p1) blen64) sub-oid -1 BinaryFormat in
+          case codec-decode Postgres col sub-cell of
+            Err e -> Err e
+            Ok val -> Ok (if is-inc then Inclusive val else Exclusive val, next-p)
+
+-- | Decode any `PgRange a` from PostgreSQL's binary range wire format using `algebra/bits.test-bit`.
+decode-pg-range:
+  forall a.
+  SqlCodec Postgres a =>
+  U32 ->
+  U64 ->
+  WireCell ->
+  Result DecodeError (PgRange a)
+decode-pg-range sub-oid col cell =
+  case byte-view-u8 cell.view 0 of
+    None -> Err (MalformedPayload col "empty pg range payload")
+    Some flags ->
+      if test-bit flags 0 then Ok EmptyRange
+      else
+        let
+          lo-inc = test-bit flags 1
+          hi-inc = test-bit flags 2
+          lo-inf = test-bit flags 3
+          hi-inf = test-bit flags 4
+        in case decode-one-bound sub-oid lo-inf lo-inc cell.view 1 col of
+          Err e -> Err e
+          Ok (lo-b, next-p) ->
+            (\(hi-b, _) -> BoundedRange lo-b hi-b)
+              <$> decode-one-bound sub-oid hi-inf hi-inc cell.view next-p col
+
+-- | Builtin `SqlCodec` for `int4range` (`OID 3904`), `int8range` (`OID 3926`), `daterange` (`OID 3912`), `tstzrange` (`OID 3910`).
+instance SqlCodec Postgres (PgRange I32)
+  codec-type-ident _ _ = StaticType oid-int4range "int4range"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ r bb = encode-pg-range r bb
+  codec-decode _ col cell = decode-pg-range oid-int4 col cell
+
+instance SqlCodec Postgres (PgRange I64)
+  codec-type-ident _ _ = StaticType oid-int8range "int8range"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ r bb = encode-pg-range r bb
+  codec-decode _ col cell = decode-pg-range oid-int8 col cell
+
+instance SqlCodec Postgres (PgRange PgDate)
+  codec-type-ident _ _ = StaticType oid-daterange "daterange"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ r bb = encode-pg-range r bb
+  codec-decode _ col cell = decode-pg-range oid-date col cell
+
+instance SqlCodec Postgres (PgRange PgTimestamptz)
+  codec-type-ident _ _ = StaticType oid-tstzrange "tstzrange"
+  codec-wire-format _ _ = BinaryFormat
+  codec-encode _ r bb = encode-pg-range r bb
+  codec-decode _ col cell = decode-pg-range oid-timestamptz col cell
+
+-- | Frictionless registration signature for PostgreSQL `CREATE DOMAIN` refinement types.
+signature PgDomain dom base
+  domain-schema: dom -> String
+  domain-name: dom -> String
+  domain-to-base: dom -> base
+  domain-from-base: base -> Result String dom
+
+encode-pg-domain:
+  forall dom base.
+  PgDomain dom base =>
+  SqlCodec Postgres base =>
+  dom ->
+  BytesBuilder %1 ->
+  BytesBuilder
+encode-pg-domain d bb = codec-encode Postgres (domain-to-base d) bb
+
+decode-pg-domain:
+  forall dom base.
+  PgDomain dom base =>
+  SqlCodec Postgres base =>
+  U64 ->
+  WireCell ->
+  Result DecodeError dom
+decode-pg-domain col cell =
+  case codec-decode Postgres col cell of
+    Err e -> Err e
+    Ok bval ->
+      case domain-from-base bval of
+        Ok dom-val -> Ok dom-val
+        Err reason -> Err (RefinementFailed col reason)
+
+-- | Frictionless registration signature for PostgreSQL `CREATE TYPE ... AS ENUM (...)`.
+signature PgEnum e
+  enum-schema: e -> String
+  enum-name: e -> String
+  enum-to-label: e -> String
+  enum-from-label: String -> Option e
+
+encode-pg-enum: forall e. PgEnum e => e -> BytesBuilder %1 -> BytesBuilder
+encode-pg-enum v bb = bb-push-bytes bb (string-to-bytes (enum-to-label v))
+
+decode-pg-enum: forall e. PgEnum e => U64 -> WireCell -> Result DecodeError e
+decode-pg-enum col cell =
+  case string-from-bytes (byte-view-to-bytes cell.view) of
+    None -> Err (MalformedPayload col "pg enum label is not valid UTF-8")
+    Some lbl ->
+      case enum-from-label lbl of
+        Some val -> Ok val
+        None -> Err (MalformedPayload col ("unknown pg enum label: " <> lbl))
+
+-- | One encoded attribute `(field_oid, optional_binary_bytes)` inside a PostgreSQL binary composite record.
+data CompositeField = {
+  field-oid: U32,
+  payload: Option Bytes,
+} deriving (Eq)
+
+-- | Frictionless registration signature for PostgreSQL `CREATE TYPE ... AS (...)` composite records,
+-- backed by O(1)-indexed `Array CompositeField` / `Array WireCell` slots.
+signature PgComposite rec
+  composite-schema: rec -> String
+  composite-name: rec -> String
+  composite-encode-fields: rec -> Array CompositeField
+  composite-decode-fields: U64 -> Array WireCell -> Result DecodeError rec
+
+push-one-comp-field: BytesBuilder -> CompositeField -> BytesBuilder
+push-one-comp-field bb f =
+  let bb1 = bb-push-u32-be bb f.field-oid in
+  case f.payload of
+    None -> bb-push-u32-be bb1 0xFFFFFFFF
+    Some b -> bb-push-bytes (bb-push-u32-be bb1 (wrapping-i64-to-u32 (bytes-len-i64 b))) b
+
+-- | Encode a `PgComposite` value in PostgreSQL's binary `record_send` format (`nfields: I32` + `(oid, len, data)...`).
+encode-pg-composite: forall rec. PgComposite rec => rec -> BytesBuilder %1 -> BytesBuilder
+encode-pg-composite rec bb =
+  let
+    fs = composite-encode-fields rec
+    nf = wrapping-i64-to-u32 (case checked-nat-to-i64 (array-length fs) of { Some i -> i; None -> 0 })
+  in array-foldl push-one-comp-field (bb-push-u32-be bb nf) fs
+
+-- | Parse `rem` `(field_oid: U32, len: I32, data)` cells from a PostgreSQL binary `record_send` payload into `Array WireCell`.
+#[diverges]
+read-comp-cells: ByteView -> I64 -> U32 -> U64 -> List WireCell -> Result DecodeError (Array WireCell)
+read-comp-cells v pos rem col rev-acc =
+  if rem == 0 then Ok (array-from-list (reverse rev-acc))
+  else
+    case (view-u32-be v pos, view-i32-be v (wrapping-add-i64 pos 4)) of
+      (Some foid, Some -1) ->
+        let c = null-cell foid -1 BinaryFormat in
+        read-comp-cells v (wrapping-add-i64 pos 8) (wrapping-sub-u32 rem 1) col (c : rev-acc)
+      (Some foid, Some flen) ->
+        let
+          p1 = wrapping-add-i64 pos 8
+          flen64 = i32-to-i64 flen
+          next-p = wrapping-add-i64 p1 flen64
+        in if flen < 0 || next-p > v.len then Err (MalformedPayload col "invalid pg composite field length")
+        else
+          let sub-v = byte-view-slice v.buf (wrapping-add-i64 v.offset p1) flen64 in
+          read-comp-cells v next-p (wrapping-sub-u32 rem 1) col (data-cell sub-v foid -1 BinaryFormat : rev-acc)
+      _ -> Err (MalformedPayload col "truncated pg composite field header")
+
+-- | Decode a `PgComposite` value from PostgreSQL's binary `record_recv` wire payload.
+#[diverges]
+decode-pg-composite: forall rec. PgComposite rec => U64 -> WireCell -> Result DecodeError rec
+decode-pg-composite col cell =
+  if cell.view.len < 4 then Err (MalformedPayload col "pg composite header < 4 bytes")
+  else case view-u32-be cell.view 0 of
+    None -> Err (MalformedPayload col "truncated composite count")
+    Some nf ->
+      case read-comp-cells cell.view 4 nf col Nil of
+        Err e -> Err e
+        Ok cells -> composite-decode-fields col cells
+
+-- | One catalog entry in `OidRegistry` mapping `(schema, typname, optional extension)` to dynamic OIDs.
+data OidEntry = {
+  oid: U32,
+  array-oid: U32,
+  base-oid: U32,
+  schema-name: String,
+  type-name: String,
+  extension-name: Option String,
+} deriving (Eq)
+
+-- | Dynamic per-database OID registry backed by a contiguous `Array OidEntry`.
+data OidRegistry = {
+  entries: Array OidEntry,
+} deriving (Eq)
+
+-- | Empty `OidRegistry` (resolves all `StaticType` builtin OIDs immediately).
+empty-oid-registry: OidRegistry
+empty-oid-registry = OidRegistry { entries = array-empty }
+
+-- | Prepend/override an `OidEntry` in `OidRegistry`.
+register-oid-entry: OidEntry -> OidRegistry -> OidRegistry
+register-oid-entry entry reg =
+  OidRegistry { entries = array-append (array-singleton entry) reg.entries }
+
+-- | Single-round-trip `pg_catalog` query loading all user types, domains, enums, composites, ranges,
+-- and relocatable extension types (`pg_depend` `deptype = 'e'` -> `pg_extension.extname`).
+oid-introspection-sql: String
+oid-introspection-sql =
+  "SELECT t.oid::int4, t.typarray::int4, t.typbasetype::int4, n.nspname, t.typname, e.extname "
+  <> "FROM pg_catalog.pg_type t "
+  <> "JOIN pg_catalog.pg_namespace n ON n.oid = t.typnamespace "
+  <> "LEFT JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_type'::regclass AND d.objid = t.oid AND d.deptype = 'e' "
+  <> "LEFT JOIN pg_catalog.pg_extension e ON e.oid = d.refobjid "
+  <> "WHERE n.nspname NOT IN ('pg_toast', 'information_schema') AND (n.nspname <> 'pg_catalog' OR e.extname IS NOT NULL)"
+
+-- | Search `entries` by `(extension_name, type_name)` via `array-find` + `Eq (Option String)`.
+find-by-ext: String -> String -> Array OidEntry -> Option U32
+find-by-ext ext tname entries =
+  (\e -> (e: OidEntry).oid)
+    <$> array-find (\e -> (e: OidEntry).extension-name == Some ext && (e: OidEntry).type-name == tname) entries
+
+-- | Search `entries` by `(schema_or_empty, type_name)` via `array-find`.
+find-by-schema-name: String -> String -> Array OidEntry -> Option U32
+find-by-schema-name sch tname entries =
+  (\e -> (e: OidEntry).oid)
+    <$> array-find (\e -> (e: OidEntry).type-name == tname && (sch == "" || (e: OidEntry).schema-name == sch)) entries
+
+-- | Resolve any `TypeIdent` to its live PostgreSQL wire `OID`.
+resolve-type-oid: OidRegistry -> TypeIdent -> Option U32
+resolve-type-oid reg ident = case ident of
+  StaticType code _ -> Some code
+  ExtensionType ext nm ->
+    case find-by-ext ext nm reg.entries of
+      Some oid -> Some oid
+      None -> find-by-schema-name "" nm reg.entries
+  DomainType sch nm fallback-base ->
+    case find-by-schema-name sch nm reg.entries of
+      Some oid -> Some oid
+      None -> if fallback-base /= 0 then Some fallback-base else None
+  CompositeType sch nm -> find-by-schema-name sch nm reg.entries
+  EnumType sch nm -> find-by-schema-name sch nm reg.entries
+  RangeType sch nm _ -> find-by-schema-name sch nm reg.entries
+  SchemaType sch-opt nm ->
+    let s = case sch-opt of { Some x -> x; None -> "" } in
+    find-by-schema-name s nm reg.entries
+
+-- | Encode a typed parameter `(Option a)` into `(resolved_oid, (WireFormat, Option Bytes))` ready for `encode-parse` / `encode-bind`.
+encode-typed-param:
+  forall a.
+  SqlCodec Postgres a =>
+  OidRegistry ->
+  a ->
+  Option a ->
+  (U32, (WireFormat, Option Bytes))
+encode-typed-param reg witness opt-val =
+  let
+    tident = codec-type-ident Postgres witness
+    oid = case resolve-type-oid reg tident of { Some c -> c; None -> 0 }
+    fmt = codec-wire-format Postgres witness
+  in case opt-val of
+    None -> (oid, (fmt, None))
+    Some v ->
+      let raw = bb-finish (codec-encode Postgres v (bb-new ())) in
+      (oid, (codec-wire-format Postgres v, Some raw))
