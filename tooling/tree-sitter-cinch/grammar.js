@@ -1742,11 +1742,17 @@ module.exports = grammar({
     // type-level list `[T, U]`. One bracketed form: items are types (an
     // effect label is an application of its constructor) and the last item
     // may be a `..e` row tail.
+    // `[IO r]`, `[IO r, ..e]`, `[..e]` (a bare open row), `[]`.
     effect_row: ($) =>
       seq(
         $.lbracket,
-        sepBy($.comma, $._type),
-        optional(seq($.comma, $.effect_row_tail)),
+        choice(
+          seq(
+            sepBy($.comma, $._type),
+            optional(seq($.comma, $.effect_row_tail)),
+          ),
+          $.effect_row_tail,
+        ),
         $.rbracket,
       ),
 
