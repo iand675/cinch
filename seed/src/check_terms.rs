@@ -1675,11 +1675,15 @@ impl Checker {
                     ),
                 ));
             }
-            if !is_self_or_scc && !self.diverges_has_cancel.contains(callee_id.as_str()) {
+            if !self.in_blocking_discharge
+                && !is_self_or_scc
+                && !self.diverges_has_cancel.contains(callee_id.as_str())
+            {
                 self.cur_reaches_uncancellable_diverges = true;
             }
         }
         if self.cancellable_scope_depth > 0
+            && !self.in_blocking_discharge
             && !is_self_or_scc
             && !self.diverges_has_cancel.contains(callee_id.as_str())
             && !matches!(v.kind, ValueKind::Prim(_) | ValueKind::Ctor { .. } | ValueKind::EffectOp { .. })
@@ -1690,7 +1694,7 @@ impl Checker {
         // checkpoint only when it is unbounded (`#[diverges]`): a total cycle
         // is admitted with no cancellation overhead (surface syntax v2
         // section 7.7), and its termination is checked separately.
-        if is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
+        if !self.in_blocking_discharge && is_self_or_scc && self.is_opaque_diverging_id(callee_id.as_str()) {
             if !self.branch_has_cancel_checkpoint {
                 self.cur_unguarded_cancel_calls.push(full_span);
             }

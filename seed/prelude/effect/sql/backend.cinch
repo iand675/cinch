@@ -181,6 +181,16 @@ data DecodeError
   -- | Domain or refinement predicate rejected the decoded value (`col`, `reason`).
   | RefinementFailed U64 String
 
+-- | Structural equality for `DecodeError`.
+instance Eq DecodeError
+  (==) a b = case (a, b) of
+    (UnexpectedNull x, UnexpectedNull y) -> x == y
+    (ColumnOutOfBounds c1 w1, ColumnOutOfBounds c2 w2) -> c1 == c2 && w1 == w2
+    (TypeCodeMismatch c1 e1 t1, TypeCodeMismatch c2 e2 t2) -> c1 == c2 && e1 == e2 && t1 == t2
+    (MalformedPayload c1 m1, MalformedPayload c2 m2) -> c1 == c2 && m1 == m2
+    (RefinementFailed c1 m1, RefinementFailed c2 m2) -> c1 == c2 && m1 == m2
+    _ -> False
+  (/=) a b = not (a == b)
 -- | Render an unsigned 64-bit integer as a decimal `String`.
 fmt-u64: U64 -> String
 fmt-u64 n = case string-from-bytes (format-u64-dec-bytes n) of
@@ -388,6 +398,20 @@ data BackendError srv_err
   -- | Database server returned an `ErrorResponse` / `ERR_Packet`.
   | ServerError srv_err
 
+-- | Structural equality for `BackendError`.
+instance Eq srv_err => Eq (BackendError srv_err)
+  (==) a b = case (a, b) of
+    (NoRows, NoRows) -> True
+    (TxAborted, TxAborted) -> True
+    (TxDone, TxDone) -> True
+    (PoolClosed, PoolClosed) -> True
+    (Cancelled, Cancelled) -> True
+    (BadConn x, BadConn y) -> x == y
+    (DecodeFailed x, DecodeFailed y) -> x == y
+    (ProtocolError x, ProtocolError y) -> x == y
+    (ServerError x, ServerError y) -> x == y
+    _ -> False
+  (/=) a b = not (a == b)
 -- | Explicit capability record implementing a database engine backend (`Postgres`, `MySql`, `SqlMemory`).
 data BackendOps d (r: Region) conn cfg stmt_key prepared exec_meta srv_err tx_opts cancel_tok = {
   dialect: d,

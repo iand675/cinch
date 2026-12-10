@@ -13,6 +13,8 @@ import data/machine (checked-u64-to-i64, u32-to-nat, wrapping-shr-u64, wrapping-
 import data/nat (nat-div, nat-from-i64, nat-add, nat-mul)
 import data/option (Option, Some, None)
 import data/result
+import data/bool (not)
+import relation/eq (Eq, (==), (/=))
 import relation/ord
 export Request, LoadError, fetch
 export par-both-scope, par-map-scope, par-for-each
@@ -39,6 +41,10 @@ data Request
 data LoadError
   | LoadError: U64 -> LoadError
 
+
+instance Eq LoadError
+  (==) (LoadError a) (LoadError b) = a == b
+  (/=) a b = not (a == b)
 #[diverges]
 fetch: forall r. Request -> [IO r] Result LoadError Bytes
 fetch (Request n) = case ioRead (u64-to-nat n) of

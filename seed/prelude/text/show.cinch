@@ -29,7 +29,11 @@ import data/bytes
 import data/bytes-builder (u64-dec-len, write-u64-dec-padded)
 import data/string
 import data/ordering
-import prim/machine (wrapping-i64-to-u64)
+import prim/machine (
+  i8-to-i64, i16-to-i64, i32-to-i64,
+  u8-to-u64, u16-to-u64, u32-to-u64,
+  wrapping-i64-to-u64
+)
 
 export Show, show, char-string, nat-digits-into, pow10, nat-digit-count, nat-to-string, int-to-string
 
@@ -64,6 +68,37 @@ instance Show_Ordering: Show Ordering
     EQ -> "EQ"
     GT -> "GT"
 
+-- | Decimal `Show` instance for `I8`.
+instance Show_I8: Show I8
+  show x = string-from-i64 (i8-to-i64 x)
+
+-- | Decimal `Show` instance for `I16`.
+instance Show_I16: Show I16
+  show x = string-from-i64 (i16-to-i64 x)
+
+-- | Decimal `Show` instance for `I32`.
+instance Show_I32: Show I32
+  show x = string-from-i64 (i32-to-i64 x)
+
+-- | Decimal `Show` instance for `I64`.
+instance Show_I64: Show I64
+  show x = string-from-i64 x
+
+-- | Decimal `Show` instance for `U8`.
+instance Show_U8: Show U8
+  show x = string-from-u64 (u8-to-u64 x)
+
+-- | Decimal `Show` instance for `U16`.
+instance Show_U16: Show U16
+  show x = string-from-u64 (u16-to-u64 x)
+
+-- | Decimal `Show` instance for `U32`.
+instance Show_U32: Show U32
+  show x = string-from-u64 (u32-to-u64 x)
+
+-- | Decimal `Show` instance for `U64`.
+instance Show_U64: Show U64
+  show x = string-from-u64 x
 
 -- Wrap a freshly built buffer as a `String`: the safe conversion in
 -- copies (the buffer is ASCII by construction, so the `None` case is

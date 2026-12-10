@@ -7141,7 +7141,7 @@ impl Checker {
                     // the registration proper.
 
                     let ordinary = !matches!(modifier.as_ref().map(|m| m.text.as_str()), Some("stage" | "macro"));
-                    if (self.defer_generated_headers && ordinary && !self.header_types_available(ty))
+                    if (self.defer_generated_headers && !self.embedded_modules.contains(&module) && ordinary && !self.header_types_available(ty))
                         || (ordinary && Self::header_mentions_meta_eval(ty))
                     {
                         self.deferred_headers.insert(key, (d.clone(), decl_attrs.to_vec()));
@@ -34831,12 +34831,14 @@ fn check_program_multi_full_prepared_core(
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
         }
-        c.defer_generated_headers = false;
-        let _ = |decl: &ast::Decl| {
+        let decl_has_meta_rule = |decl: &ast::Decl| {
             let mut decl = decl;
             while let ast::Decl::Attributed { inner, .. } = decl { decl = inner; }
-            false
+            matches!(decl, ast::Decl::Meta(ast::MetaDecl::Rule { .. }))
         };
+        c.defer_generated_headers = modules
+            .iter()
+            .any(|m| m.decls.iter().any(decl_has_meta_rule));
         c.install_builtins();
         c.allow_eval = profile.allow_eval;
         c.usize_bits = profile.word_size;
@@ -48760,7 +48762,7 @@ impl Checker {
 
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
         self.populate_meta_step1(scx, &mut engine);
-        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &mut engine)?;
+        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &self.module_files, &mut engine)?;
         crate::meta_driver::insert_declared_facts(
             &eff_meta_state,
             &mut engine,

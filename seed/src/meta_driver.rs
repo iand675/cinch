@@ -1170,19 +1170,224 @@ pub fn eval_meta_const_term(term: &ast::Term) -> MetaValue {
     }
 }
 
+fn resolve_snapshot_file_path(
+    workdir: &Path,
+    module_files: &HashMap<String, String>,
+    snap_module: &str,
+    rel_str: &str,
+) -> Option<std::path::PathBuf> {
+    let p = Path::new(rel_str);
+    if p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return None;
+    }
+    if let Some(mod_file) = module_files.get(snap_module) {
+        if let Some(mod_dir) = Path::new(mod_file).parent() {
+            let direct = mod_dir.join(p);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            let mut anc_opt = Some(mod_dir);
+            for _ in 0..6 {
+                let Some(anc) = anc_opt else { break };
+                if anc.join("package.toml").is_file() || anc.join(".cinchpkg").is_file() {
+                    let pkg_rel = anc.join(p);
+                    if pkg_rel.is_file() {
+                        return Some(pkg_rel);
+                    }
+                    break;
+                }
+                anc_opt = anc.parent();
+            }
+        }
+    }
+    let wd = workdir.join(p);
+    if wd.is_file() {
+        Some(wd)
+    } else {
+        None
+    }
+}
+
+fn resolve_snapshot_target_table(
+    registry: &TableRegistry,
+    snap_module: &str,
+    target_name: &str,
+) -> Option<crate::meta_tables::TableId> {
+    if let Some(tid) = registry.id_of(target_name) {
+        return Some(tid);
+    }
+    let norm = target_name.replace('.', "/");
+    if let Some(tid) = registry.id_of(&norm) {
+        return Some(tid);
+    }
+    let short = norm.rsplit('/').next().unwrap_or(&norm);
+    if let Some(tid) = registry.id_of(&format!("user/{snap_module}/{short}")) {
+        return Some(tid);
+    }
+    registry
+        .all_schemas()
+        .iter()
+        .find(|s| {
+            s.canonical_name.starts_with("user/")
+                && s.canonical_name.rsplit('/').next() == Some(short)
+        })
+        .map(|s| s.id)
+}
+
+#[crate::grows_stack]
+fn serde_json_to_meta_value(v: &serde_json::Value, col_ty: &MetaColType) -> MetaValue {
+    let as_raw_str = |jv: &serde_json::Value| -> String {
+        match jv {
+            serde_json::Value::Null => String::new(),
+            serde_json::Value::Bool(b) => if *b { "true".into() } else { "false".into() },
+            serde_json::Value::Number(n) => n.to_string(),
+            serde_json::Value::String(s) => s.clone(),
+            other => serde_json::to_string(other).unwrap_or_default(),
+        }
+    };
+    match col_ty {
+        MetaColType::Unit => MetaValue::Unit,
+        MetaColType::Bool => match v {
+            serde_json::Value::Bool(b) => MetaValue::Bool(*b),
+            serde_json::Value::String(s) => {
+                MetaValue::Bool(matches!(s.as_str(), "true" | "True" | "1" | "t" | "yes" | "YES"))
+            }
+            serde_json::Value::Number(n) => MetaValue::Bool(n.as_i64().unwrap_or(0) != 0),
+            _ => MetaValue::Bool(false),
+        },
+        MetaColType::Int => {
+            let parsed = match v {
+                serde_json::Value::Number(n) => n
+                    .as_i64()
+                    .map(i128::from)
+                    .or_else(|| n.to_string().parse::<i128>().ok()),
+                serde_json::Value::String(s) => s.trim().parse::<i128>().ok(),
+                serde_json::Value::Bool(b) => Some(i128::from(*b)),
+                _ => None,
+            };
+            MetaValue::Int(parsed.unwrap_or(0))
+        }
+        MetaColType::Nat => {
+            let parsed = match v {
+                serde_json::Value::Number(n) => n
+                    .as_u64()
+                    .map(u128::from)
+                    .or_else(|| n.to_string().parse::<u128>().ok()),
+                serde_json::Value::String(s) => s.trim().parse::<u128>().ok(),
+                serde_json::Value::Bool(b) => Some(u128::from(*b)),
+                _ => None,
+            };
+            MetaValue::Nat(parsed.unwrap_or(0))
+        }
+        MetaColType::Symbol => MetaValue::Symbol(as_raw_str(v)),
+        MetaColType::ModulePath => MetaValue::ModulePath(as_raw_str(v)),
+        MetaColType::Option(inner) => match v {
+            serde_json::Value::Null => MetaValue::Option(None),
+            other => MetaValue::Option(Some(Box::new(serde_json_to_meta_value(other, inner)))),
+        },
+        MetaColType::List(inner) => match v {
+            serde_json::Value::Array(items) => MetaValue::List(
+                items
+                    .iter()
+                    .map(|item| serde_json_to_meta_value(item, inner))
+                    .collect(),
+            ),
+            serde_json::Value::Null => MetaValue::List(Vec::new()),
+            single => MetaValue::List(vec![serde_json_to_meta_value(single, inner)]),
+        },
+        MetaColType::Set(inner) => match v {
+            serde_json::Value::Array(items) => MetaValue::Set(
+                items
+                    .iter()
+                    .map(|item| serde_json_to_meta_value(item, inner))
+                    .collect(),
+            ),
+            _ => MetaValue::Set(Vec::new()),
+        },
+        _ => MetaValue::String(as_raw_str(v)),
+    }
+}
+
+fn insert_typed_json_rows(
+    engine: &mut MetaEngine<'_>,
+    target_tid: crate::meta_tables::TableId,
+    items: &[serde_json::Value],
+) {
+    let Some(cols): Option<Vec<(String, MetaColType)>> = engine
+        .registry
+        .get_by_id(target_tid)
+        .map(|s| s.columns.iter().map(|c| (c.name.clone(), c.col_type.clone())).collect())
+    else {
+        return;
+    };
+    let is_kv_pair = cols.len() == 2 && cols[0].0 == "key" && cols[1].0 == "value";
+    for item in items {
+        let serde_json::Value::Object(obj) = item else {
+            continue;
+        };
+        if is_kv_pair && (obj.contains_key("key") || obj.contains_key("value")) {
+            let k = obj
+                .get("key")
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => other.to_string(),
+                })
+                .unwrap_or_default();
+            let val = obj
+                .get("value")
+                .map(|v| match v {
+                    serde_json::Value::String(s) => s.clone(),
+                    other => serde_json::to_string(other).unwrap_or_default(),
+                })
+                .unwrap_or_else(|| serde_json::to_string(obj).unwrap_or_default());
+            engine.insert_fact(target_tid, &[MetaValue::String(k), MetaValue::String(val)]);
+            continue;
+        }
+        let mut row = Vec::with_capacity(cols.len());
+        for (cname, cty) in &cols {
+            let alt_snake = cname.replace('-', "_");
+            let alt_kebab = cname.replace('_', "-");
+            let cell_json = obj
+                .get(cname)
+                .or_else(|| obj.get(&alt_snake))
+                .or_else(|| obj.get(&alt_kebab))
+                .unwrap_or(&serde_json::Value::Null);
+            row.push(serde_json_to_meta_value(cell_json, cty));
+        }
+        engine.insert_fact(target_tid, &row);
+    }
+}
+
 /// Populate snapshot leaf tables purely from env vars (`CINCH_META_SNAPSHOT_<NAME>`)
-/// or confined file sources under `workdir` (no arbitrary network/shell execution).
+/// or confined file sources under the declaring module/package or `workdir`
+/// (supporting typed `snapshot <name> into <MetaTable> = ...` and multi-table JSON bundles).
 pub fn populate_snapshot_tables(
     state: &MetaState,
     workdir: &Path,
+    module_files: &HashMap<String, String>,
     engine: &mut MetaEngine<'_>,
 ) -> Result<()> {
     for snap in &state.snapshots {
-        let tid = engine
+        let snap_tid = engine
             .registry
             .id_of(&format!("snapshot/{}", snap.name))
             .or_else(|| engine.registry.id_of(&snap.name));
-        let Some(tid) = tid else { continue };
+        let explicit_target_tid = snap.table.as_ref().and_then(|cp| {
+            let joined = cp.parts().join("/");
+            resolve_snapshot_target_table(engine.registry, &snap.module, &joined)
+        });
+        if snap_tid.is_none() && explicit_target_tid.is_none() {
+            continue;
+        }
 
         let env_key_1 = format!(
             "CINCH_META_SNAPSHOT_{}",
@@ -1197,12 +1402,16 @@ pub fn populate_snapshot_tables(
         } else if let Some(src_term) = &snap.source {
             match eval_meta_const_term(src_term) {
                 MetaValue::String(s) => {
-                    let p = Path::new(&s);
-                    if !p.is_absolute() && !s.contains("..") && workdir.join(p).is_file() {
-                        Some(std::fs::read_to_string(workdir.join(p)).map_err(|e| {
+                    if let Some(resolved_file) =
+                        resolve_snapshot_file_path(workdir, module_files, &snap.module, &s)
+                    {
+                        Some(std::fs::read_to_string(&resolved_file).map_err(|e| {
                             Error::at(snap.span, format!("snapshot `{}` read failed: {e}", snap.name))
                         })?)
-                    } else if s.trim_start().starts_with('[') || s.trim_start().starts_with('{') || s.contains('=') {
+                    } else if s.trim_start().starts_with('[')
+                        || s.trim_start().starts_with('{')
+                        || s.contains('=')
+                    {
                         Some(s)
                     } else {
                         None
@@ -1216,48 +1425,75 @@ pub fn populate_snapshot_tables(
 
         let Some(payload) = raw_payload else { continue };
         let trimmed = payload.trim();
-        if trimmed.starts_with('[') {
-            if let Ok(crate::interface::JsonValue::Arr(items)) = crate::interface::parse_json(trimmed) {
-                for item in items {
-                    if let crate::interface::JsonValue::Obj(map) = item {
-                        let k = map
-                            .get("key")
-                            .and_then(|v| v.as_str().ok())
-                            .unwrap_or("")
-                            .to_string();
-                        let val = map
-                            .get("value")
-                            .and_then(|v| v.as_str().ok())
-                            .map(str::to_string)
-                            .unwrap_or_else(|| format!("{map:?}"));
-                        engine.insert_fact(tid, &[MetaValue::String(k), MetaValue::String(val)]);
+        if trimmed.starts_with('[') || trimmed.starts_with('{') {
+            if let Ok(jval) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                match jval {
+                    serde_json::Value::Array(items) => {
+                        if let Some(ttid) = explicit_target_tid {
+                            insert_typed_json_rows(engine, ttid, &items);
+                        } else if let Some(stid) = snap_tid {
+                            insert_typed_json_rows(engine, stid, &items);
+                        }
+                        continue;
                     }
+                    serde_json::Value::Object(map) => {
+                        if let Some(ttid) = explicit_target_tid {
+                            let target_short = snap
+                                .table
+                                .as_ref()
+                                .and_then(|cp| cp.parts().last().copied())
+                                .unwrap_or("");
+                            if let Some(serde_json::Value::Array(items)) = map
+                                .get(target_short)
+                                .or_else(|| map.get("rows"))
+                            {
+                                insert_typed_json_rows(engine, ttid, items);
+                            }
+                        } else {
+                            for (k, v) in &map {
+                                if let serde_json::Value::Array(items) = v {
+                                    if let Some(ttid) = resolve_snapshot_target_table(
+                                        engine.registry,
+                                        &snap.module,
+                                        k,
+                                    ) {
+                                        insert_typed_json_rows(engine, ttid, items);
+                                    }
+                                }
+                                if let Some(stid) = snap_tid {
+                                    let val = match v {
+                                        serde_json::Value::String(s) => s.clone(),
+                                        other => serde_json::to_string(other).unwrap_or_default(),
+                                    };
+                                    engine.insert_fact(
+                                        stid,
+                                        &[MetaValue::String(k.clone()), MetaValue::String(val)],
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
                 }
-                continue;
-            }
-        } else if trimmed.starts_with('{') {
-            if let Ok(crate::interface::JsonValue::Obj(map)) = crate::interface::parse_json(trimmed) {
-                for (k, v) in map {
-                    let val = v.as_str().map(str::to_string).unwrap_or_else(|_| format!("{v:?}"));
-                    engine.insert_fact(tid, &[MetaValue::String(k), MetaValue::String(val)]);
-                }
-                continue;
             }
         }
 
-        for line in trimmed.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') {
-                continue;
-            }
-            if let Some((k, v)) = line.split_once('=') {
-                engine.insert_fact(
-                    tid,
-                    &[
-                        MetaValue::String(k.trim().to_string()),
-                        MetaValue::String(v.trim().to_string()),
-                    ],
-                );
+        if let Some(stid) = snap_tid {
+            for line in trimmed.lines() {
+                let line = line.trim();
+                if line.is_empty() || line.starts_with('#') {
+                    continue;
+                }
+                if let Some((k, v)) = line.split_once('=') {
+                    engine.insert_fact(
+                        stid,
+                        &[
+                            MetaValue::String(k.trim().to_string()),
+                            MetaValue::String(v.trim().to_string()),
+                        ],
+                    );
+                }
             }
         }
     }
@@ -1570,6 +1806,76 @@ pub fn eval_meta_dsl_builtin(
                     _ => 0,
                 };
                 Some(Ok(MetaValue::Nat(n)))
+            }
+            "kebab-case" | "snake-to-kebab" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let mut out = String::new();
+                let mut prev_was_lower_or_digit = false;
+                for ch in s.chars() {
+                    if ch.is_ascii_alphanumeric() {
+                        if ch.is_ascii_uppercase() && prev_was_lower_or_digit && !out.ends_with('-') {
+                            out.push('-');
+                        }
+                        out.push(ch.to_ascii_lowercase());
+                        prev_was_lower_or_digit = ch.is_ascii_lowercase() || ch.is_ascii_digit();
+                    } else {
+                        if !out.is_empty() && !out.ends_with('-') {
+                            out.push('-');
+                        }
+                        prev_was_lower_or_digit = false;
+                    }
+                }
+                while out.ends_with('-') {
+                    out.pop();
+                }
+                Some(Ok(MetaValue::String(out)))
+            }
+            "pascal-case" | "snake-to-pascal" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let mut out = String::new();
+                let mut cap_next = true;
+                for ch in s.chars() {
+                    if ch.is_ascii_alphanumeric() {
+                        if cap_next {
+                            out.push(ch.to_ascii_uppercase());
+                            cap_next = false;
+                        } else {
+                            out.push(ch.to_ascii_lowercase());
+                        }
+                    } else {
+                        cap_next = true;
+                    }
+                }
+                Some(Ok(MetaValue::String(out)))
+            }
+            "str-lower" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::String(s.to_ascii_lowercase())))
+            }
+            "str-upper" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::String(s.to_ascii_uppercase())))
+            }
+            "str-starts-with" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let p = args.get(1).map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::Bool(s.starts_with(&p))))
+            }
+            "str-ends-with" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let p = args.get(1).map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::Bool(s.ends_with(&p))))
+            }
+            "str-contains" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let p = args.get(1).map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::Bool(s.contains(&p))))
+            }
+            "str-replace" => {
+                let s = args.first().map(as_str).unwrap_or_default();
+                let from = args.get(1).map(as_str).unwrap_or_default();
+                let to = args.get(2).map(as_str).unwrap_or_default();
+                Some(Ok(MetaValue::String(s.replace(&from, &to))))
             }
             _ => None,
         },
