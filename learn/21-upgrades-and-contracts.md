@@ -10,15 +10,18 @@ When a service changes its state layout from one field (`value`) to two (`base` 
 
 <!-- cinch:run exit=0 -->
 ```cinch
-signature Upgrade old new
-  migrate: old %1 -> new
+import data/upgrade
 
 data StateV1 = { value: Nat }
 
 data StateV2 = { base: Nat, delta: Nat }
 
+migrate-v1: StateV1 %1 -> StateV2
+migrate-v1 s = StateV2 { base = s.value, delta = 0 }
+
 instance Upgrade StateV1 StateV2
-  migrate s = StateV2 { base = s.value, delta = 0 }
+  migrate = migrate-v1
+  strategy = Drain
 
 view-v2: StateV2 -> Nat
 view-v2 s = s.base + s.delta
@@ -29,21 +32,26 @@ main = if view-v2 (migrate (StateV1 { value = 5 })) == 5 then 0 else 1
 
 `migrate: old %1 -> new` requires the old state at multiplicity `%1`. Consuming the old state once prevents callers from accidentally keeping or double-freeing stale state after the migration runs.
 
+An `Upgrade` instance names the pieces rather than defining them inline. `migrate` is the name of a `New` to `Old` shaped function, `rollback` is either `Some f` (with `f: New %1 -> Old`) or `None`, and `strategy` picks how in-flight calls are treated during the switch: `Drain` finishes them on the old code, `Coexist` runs both revisions side by side, and `Checkpoint` switches at the next checkpoint the program declares. The instance records those symbols and the field mapping as interface evidence, which `cinch hotpatch` reads back.
+
 # The migration must match the declared change
 
 The compiler checks the `Upgrade` instance signature strictly. Returning the old state unchanged when `StateV2` is required fails checking immediately:
 
 <!-- cinch:reject contains="type mismatch" -->
 ```cinch
-signature Upgrade old new
-  migrate: old %1 -> new
+import data/upgrade
 
 data StateV1 = { value: Nat }
 
 data StateV2 = { base: Nat, delta: Nat }
 
+unchanged: StateV1 %1 -> StateV1
+unchanged s = s
+
 instance Upgrade StateV1 StateV2
-  migrate s = s
+  migrate = unchanged
+  strategy = Drain
 
 main: Int
 main = 0
@@ -123,98 +131,137 @@ Sensitive or cryptographic functions opt out of all wrapping with `#[no-instrume
 
 # Temporal contracts
 
-Temporal attributes verify properties over how mutable state or state machines evolve across steps:
+Temporal attributes attach to ordinary typed functions and name the `machine` they contract. Each attribute is one clause of a temporal logic, and the annotated function's own body is the predicate, so there is no second copy to keep in sync:
 
-- **`#[invariant(target, assume = ...)]`** checks safety (`always`) or footprint stability (`stable`) across transitions.
-- **`#[liveness(target, kind = ..., assume = ...)]`** checks finite progress guarantees (`eventually`, `leads_to`, `recur`, `fair_handoff`).
-- **`#[refines(Concrete, Abstract, measure = ...)]`** checks that a detailed `machine` faithfully implements a simpler specification.
+| Attribute | Formula |
+| --- | --- |
+| `#[invariant(M)] f` | `always f`: `f` holds in every reachable state of `M`. |
+| `#[deadlock-free(M)] f` | Every reachable state where `f` holds has an enabled action. |
+| `#[stable(M)] f` | `<>[] f`: once `f` holds it survives every fair step. |
+| `#[liveness(M)] f` | `eventually f`. |
+| `#[liveness(M, to = Q)] f` | `f ~> Q`, under the machine's fairness. |
+| `#[refines(A)]` with `#[measure(g)]` | A checked stuttering simulation of `A`, whose silent steps strictly decrease `g`. |
 
-Here, `loop-inv` verifies inductively that `countdown` never writes a value `>= 5` into its mutable cell:
-
-<!-- cinch:run exit=0 -->
-```cinch
-countdown: Mut region Nat -> Int -> Nat
-countdown m n =
-  if n == 0
-  then copyOut m
-  else
-    let _ = refSet m 3
-    in countdown m (n - 1)
-
-#[invariant(countdown, assume = copyOut m < 5)]
-loop-inv: Mut region Nat -> Bool
-loop-inv m = copyOut m < 5
-
-main: Int
-main = 0
-```
-
-Because `assume = copyOut m < 5` establishes the initial bound and every `refSet` stores `3`, the checker verifies `loop-inv` and records the result in `build/main.manifest.json` under `temporal.contracts`. Changing `refSet m 3` to `refSet m 9` fails compilation with the exact line number and failing state (`9 < 5` is false).
-
-# A liveness claim is finite, or it is refused
-
-A liveness claim (`#[liveness(...)]`) promises that some good outcome eventually happens, and it must name its scheduling assumption (`assume = "scheduler-fair"`). Unbounded liveness claims on arbitrary recursive loops are refused because the compiler will not guess termination bounds:
-
-<!-- cinch:reject contains="an unbounded eventual claim" -->
-```cinch
-countdown: Mut region Nat -> Int -> Nat
-countdown m n =
-  if n == 0
-  then copyOut m
-  else
-    let _ = refSet m 3
-    in countdown m (n - 1)
-
-#[liveness(countdown, kind = eventually, assume = "scheduler-fair")]
-reaches-zero: Mut region Nat -> Bool
-reaches-zero m = copyOut m < 5
-
-main: Int
-main = 0
-```
-
-Structured task scopes already guarantee finite completion: `joined` asserts that every task spawned inside `withScope` finishes before the scope exits, and `cleanup` asserts that scope cleanup handlers run on exit. Attaching `#[liveness(work, ...)]` brings those built-in scope obligations into scope so the compiler verifies them directly within the scope's lifetime:
+Here, `loop-inv` verifies that a bounded writer never stores a value `>= 5` into its state:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-import effect/concurrent
+data Cell = {
+  value: Nat,
+  steps: Nat,
+}
 
-work: [Async r, Cancel r] Result LoadError (Nat, Nat)
-work = withScope (\s -> do
-  h <- spawn s (Ok 20)
-  h2 <- spawn s (Ok 2)
-  joinAllOrCancel s h h2)
+write-three: Cell -> Option Cell
+write-three s =
+  let left = s.steps
+  in if left == 0
+     then None
+     else Some (Cell { value = 3, steps = left - 1 })
 
-#[liveness(work, kind = eventually, assume = "scheduler-fair")]
-joins-run: Bool
-joins-run = joined
+machine Writer
+  state = Cell
+  init = Cell { value = 0, steps = 2 }
+  actions = [write-three]
+
+#[invariant(Writer)]
+loop-inv: Cell -> Bool
+loop-inv s = s.value < 5
 
 main: Int
 main = 0
 ```
 
-The stated assumption (`"scheduler-fair"`) is recorded in `build/main.manifest.json` alongside the verified claim so every liveness promise stays auditable.
+Because every `write-three` step stores `3` and `steps` bounds the loop at two iterations, the checker explores the whole reachable graph and verifies `loop-inv`, recording the result in `build/main.manifest.json` under `temporal.contracts`. Changing `value = 3` to `value = 9` fails compilation with the shortest trace and the offending state (`9 < 5` is false).
+
+# Liveness needs a fair scheduling assumption
+
+A liveness claim promises that some good outcome eventually happens. It is only true relative to a scheduling rule, so a machine states that rule in its `fair` or `strong_fair` list, and the checker looks for a fair cycle that avoids the promised state. Without the rule, the same claim is rightly rejected:
+
+<!-- cinch:reject contains="temporal liveness violation" -->
+```cinch
+data Job = {
+  pending: Bool,
+  ticks: Nat,
+}
+
+tick: Job -> Option Job
+tick s =
+  if s.ticks < 2
+  then Some (Job { ..s, ticks = s.ticks + 1 })
+  else Some (Job { ..s, ticks = 0 })
+
+complete: Job -> Option Job
+complete s = if s.pending then Some (Job { ..s, pending = False }) else None
+
+machine Service
+  state = Job
+  init = Job { pending = True, ticks = 0 }
+  actions = [tick, complete]
+
+#[liveness(Service, to = (\s -> not s.pending))]
+eventually-completes: Job -> Bool
+eventually-completes = (\s -> s.pending)
+
+main: Int
+main = 0
+```
+
+Nothing stops a run from ticking forever, so the fair-cycle search finds that loop and reports it. Declaring `complete` weakly fair rules the loop out, because a continuously enabled action must eventually fire:
+
+<!-- cinch:run exit=0 -->
+```cinch
+data Job = {
+  pending: Bool,
+  ticks: Nat,
+}
+
+tick: Job -> Option Job
+tick s =
+  if s.ticks < 2
+  then Some (Job { ..s, ticks = s.ticks + 1 })
+  else Some (Job { ..s, ticks = 0 })
+
+complete: Job -> Option Job
+complete s = if s.pending then Some (Job { ..s, pending = False }) else None
+
+machine FairService
+  state = Job
+  init = Job { pending = True, ticks = 0 }
+  actions = [tick, complete]
+  fair = [complete]
+
+#[liveness(FairService, to = (\s -> not s.pending))]
+eventually-completes: Job -> Bool
+eventually-completes = (\s -> s.pending)
+
+main: Int
+main = 0
+```
+
+The fairness list, the checked formula, and the verdict all appear in `build/main.manifest.json` under `temporal.contracts`, so every liveness promise stays auditable. A `#[liveness(M, assume = A)]` clause narrows the same check to runs whose every state satisfies `A`, and an `assume` that no reachable state satisfies is refused as vacuous rather than passed.
 
 To check full multi-step protocols, deadlocks, fairness, and `#[refines]` between explicit `machine` models, continue to [chapter 23: state machines, fairness, and model checking](23-state-machines-and-model-checking.md).
 
 # What the compiler enforces
 
-- `Upgrade` requires `migrate: old %1 -> new`, consuming the old state once; `meta rule` checks enforce additive compatibility when migrating without a custom function.
+- `Upgrade` requires `migrate: old %1 -> new`, consuming the old state once; the instance names that function, and there is no implicit record view standing in for it.
+- `rollback` is `None` or `Some f` with `f: new %1 -> old`, and `strategy` is one of `Drain`, `Coexist`, or `Checkpoint`.
 - `compiler/WrapFn` preserves signatures, effect rows, and `%1` linearity for `Around`, keeps `Observe` read-only, and rejects `MockReplace` in production builds (`E-META-MOCK-IN-PROD`).
-- `#[invariant]` on mutable-state functions requires establishment (`assume`) and checks every `refSet` transition.
-- `#[liveness]` requires a finite provable obligation (such as `joined` or a finite `machine` property) plus an explicit fairness assumption.
+- `#[invariant(M)]`, `#[deadlock-free(M)]`, `#[stable(M)]`, `#[liveness(M, ...)]`, and `#[refines(A)]` name the machine they contract, and every clause the checker does not understand is an error naming it.
+- Every reachable state of every checked `machine` is explored up to `max_states` (default `4096`), and a capped exploration is reported rather than passed off as exhaustive.
 - All verified contracts and stated assumptions are recorded in `.cpk` interfaces and `build/<entry>.manifest.json`.
 
 # Diagnostics you will meet
 
 | You wrote | The compiler says |
 | --- | --- |
-| `migrate s = s` in `Upgrade StateV1 StateV2` | `type mismatch` between `StateV1` and `StateV2` |
+| `migrate = unchanged` where `unchanged: StateV1 %1 -> StateV1` | `type mismatch` between `StateV1` and `StateV2` |
+| `rollback s = ...` inside `instance Upgrade` | `an Upgrade rollback is written None or Some f` |
 | Additive view across a retyped field | `incompatible field change` |
 | `MockReplace` wrapper in `cinch build` | `E-META-MOCK-IN-PROD` |
 | `Around` wrapper on verified `machine` or `#[rewrite]` without `#[allow-wrap]` | `E-META-WRAP-VERIFIED` |
-| Unbounded `#[liveness]` claim on `countdown` | `an unbounded eventual claim` |
-| `refSet m 9` under `loop-inv` (`< 5`) | `is falsified by the step` |
+| A `#[liveness]` claim with a starvation loop | `temporal liveness violation` with a fair cycle |
+| `value = 9` under `loop-inv` (`< 5`) | `temporal safety violation` naming the state |
 
 # Exercises
 

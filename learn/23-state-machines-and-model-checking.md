@@ -63,8 +63,9 @@ machine WorkerPool
   init = Pool { queued = 0, running = 0, done = 0 }
   actions = [accept, start, finish]
 
-  #[invariant]
-  pool-capacity = \s -> s.queued + s.running <= 2 && s.running <= 1
+#[invariant(WorkerPool)]
+pool-capacity: Pool -> Bool
+pool-capacity s = s.queued + s.running <= 2 && s.running <= 1
 
 main: Int
 main = 0
@@ -116,8 +117,9 @@ machine BuggyPool
   init = Pool { queued = 0, running = 0 }
   actions = [accept, start, finish]
 
-  #[invariant]
-  pool-capacity = \s -> s.queued + s.running <= 2
+#[invariant(BuggyPool)]
+pool-capacity: Pool -> Bool
+pool-capacity s = s.queued + s.running <= 2
 
 main: Int
 main = 0
@@ -144,7 +146,7 @@ You stated the capacity rule once, and the compiler discovered the minimal 4-ste
 
 A **deadlock** is a reachable state where every action returns `None` (or `Nil`), leaving the machine permanently stuck. Even if every safety invariant holds, a stuck protocol is usually a bug.
 
-Attach `#[invariant] deadlock_free = True` to verify that every reachable state has at least one enabled outgoing action. Here is a bounded limiter that forgets to add a release transition once it hits its cap of `2`:
+Attach `#[deadlock-free(StuckLimiter)] deadlock-free: Limiter -> Bool` with the body `True` to verify that every reachable state has at least one enabled outgoing action. Here is a bounded limiter that forgets to add a release transition once it hits its cap of `2`:
 
 <!-- cinch:reject contains="deadlock" -->
 ```cinch
@@ -161,8 +163,9 @@ machine StuckLimiter
   init = Limiter { in_flight = 0 }
   actions = [acquire]
 
-  #[invariant]
-  deadlock_free = True
+#[deadlock-free(StuckLimiter)]
+deadlock-free: Limiter -> Bool
+deadlock-free _ = True
 
 main: Int
 main = 0
@@ -178,7 +181,7 @@ The compiler prints the shortest path to the deadlocked state:
   State 2: Limiter { in_flight = 2 }   <-- deadlock (no action enabled)
 ```
 
-Adding a `release` action fixes the deadlock, and `deadlock_free` passes:
+Adding a `release` action fixes the deadlock, and the `#[deadlock-free]` contract passes:
 
 <!-- cinch:run exit=0 -->
 ```cinch
@@ -202,27 +205,28 @@ machine LiveLimiter
   init = Limiter { in_flight = 0 }
   actions = [acquire, release]
 
-  #[invariant]
-  deadlock_free = True
+#[deadlock-free(LiveLimiter)]
+deadlock-free: Limiter -> Bool
+deadlock-free _ = True
 
 main: Int
 main = 0
 ```
 
-If a machine intentionally has a terminal "finished" state (such as a one-shot workflow ending in `done = True`), add an explicit `idle` self-loop (`if s.done then Some s else None`) so `deadlock_free` distinguishes intentional completion from accidental stuck states.
+If a machine intentionally has a terminal "finished" state (such as a one-shot workflow ending in `done = True`), add an explicit `idle` self-loop (`if s.done then Some s else None`) so `#[deadlock-free]` distinguishes intentional completion from accidental stuck states.
 
 # Liveness: "something good eventually happens"
 
 Safety ensures a system never enters a bad state, yet a machine that sits idle satisfies every safety invariant trivially. **Liveness** checks the other half: *does the system actually make progress?*
 
-Cinch checks four progress and persistence operators on machines:
+Cinch checks four progress and persistence shapes on machines. Each is a separate attribute, and the annotated function's body is the predicate `P`:
 
-| Attribute | Form | Plain-English meaning |
+| Attribute | Formula | Plain-English meaning |
 | --- | --- | --- |
-| `#[liveness]` | `eventually (\s -> Q)` | Starting from `init`, every valid infinite run reaches a state where `Q` holds. |
-| `#[liveness]` | `(\s -> P) ~> (\s -> Q)` | Whenever the system reaches a state where `P` holds, it eventually reaches a state where `Q` holds. |
-| `#[liveness]` | `recur (\s -> Q)` | `Q` becomes true infinitely often (it never stops happening). |
-| `#[invariant]` | `stable (\s -> Q)` | Once `Q` becomes true, it stays true forever. |
+| `#[liveness(M)]` | `eventually P` | Starting from `init`, every valid infinite run reaches a state where `P` holds. |
+| `#[liveness(M, to = Q)]` | `P ~> Q` | Whenever the system reaches a state where `P` holds, it eventually reaches a state where `Q` holds. |
+| `#[liveness(M, to = Q)]` with a constantly-true `P` | `[]<> Q` | `Q` becomes true infinitely often (it never stops happening). |
+| `#[stable(M)]` | `[]<>` of `P` holding forever | Once `P` becomes true, it stays true forever. |
 
 Unlike safety, you cannot disprove *"this request eventually gets a response"* with a finite prefix, because the response might arrive on the next step. Instead, the model checker looks for an **infinite loop** (called a **lasso** or **fair cycle**): a path from `init` into a repeating cycle that never satisfies `Q`.
 
@@ -278,17 +282,19 @@ machine JobService
   actions = [tick, complete, submit]
   fair = [complete, submit]
 
-  #[liveness]
-  always-completes = (\s -> s.pending) ~> (\s -> not s.pending)
+#[liveness(JobService, to = (\s -> not s.pending))]
+always-completes: Job -> Bool
+always-completes = (\s -> s.pending)
 
-  #[liveness]
-  keeps-serving = recur (\s -> not s.pending)
+#[liveness(JobService, to = (\s -> not s.pending))]
+keeps-serving: Job -> Bool
+keeps-serving _ = True
 
 main: Int
 main = 0
 ```
 
-Because `complete` is weakly fair, any infinite loop staying in `pending = True` violates weak fairness, and because `submit` is weakly fair too, the service cycles cleanly between pending and idle (`recur`).
+Because `complete` is weakly fair, any infinite loop staying in `pending = True` violates weak fairness. The second claim states recurrence: its predicate is constantly `True`, so `to = (\s -> not s.pending)` says every run reaches an idle state again and again, and `submit` being weakly fair is what makes that true.
 
 ## Strong fairness: intermittently ready work (flaky links and contended locks)
 
@@ -327,8 +333,9 @@ machine FlakyLink
   init = Link { link_up = False, sent = False }
   actions = [flap, deliver, idle]
 
-  #[liveness]
-  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
+#[liveness(FlakyLink, to = (\s -> s.sent))]
+eventually-delivered: Link -> Bool
+eventually-delivered = (\s -> not s.sent)
 
 main: Int
 main = 0
@@ -364,8 +371,9 @@ machine WeakLink
   actions = [flap, deliver, idle]
   fair = [deliver]
 
-  #[liveness]
-  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
+#[liveness(WeakLink, to = (\s -> s.sent))]
+eventually-delivered: Link -> Bool
+eventually-delivered = (\s -> not s.sent)
 
 main: Int
 main = 0
@@ -413,14 +421,17 @@ machine StrongLink
   actions = [flap, deliver, idle]
   strong_fair = [deliver]
 
-  #[liveness]
-  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
+#[liveness(StrongLink, to = (\s -> s.sent))]
+eventually-delivered: Link -> Bool
+eventually-delivered = (\s -> not s.sent)
 
-  #[liveness]
-  reaches-sent = eventually (\s -> s.sent)
+#[liveness(StrongLink)]
+reaches-sent: Link -> Bool
+reaches-sent = (\s -> s.sent)
 
-  #[invariant]
-  stays-sent = stable (\s -> s.sent)
+#[stable(StrongLink)]
+stays-sent: Link -> Bool
+stays-sent = (\s -> s.sent)
 
 main: Int
 main = 0
@@ -484,8 +495,9 @@ machine LeaseCluster
   actions = [acquire, release, bump-metrics, bump-audit]
   symmetry = [Node]
 
-  #[invariant]
-  bounded-ticks = \s -> s.metrics_ticks <= 1 && s.audit_ticks <= 1
+#[invariant(LeaseCluster)]
+bounded-ticks: Cluster -> Bool
+bounded-ticks s = s.metrics_ticks <= 1 && s.audit_ticks <= 1
 
 main: Int
 main = 0
@@ -535,11 +547,12 @@ main = 0
 
 An abstract specification stays small (for example, a checkout moving from `paid = False` to `paid = True` in one step), while the real implementation takes internal steps (`Idle -> Authorizing -> Capturing -> Paid`).
 
-Connect the two machines with `#[refines]` and a projection function `project: ConcreteState -> AbstractState`:
+Connect the two machines with `#[refines(AbstractMachine)]` on a projection function `project: ConcreteState -> AbstractState`, adding `#[measure(g)]` when you also want livelock freedom:
 
 ```text
-#[refines]
-spec = { target = AbstractMachine, view = project, measure = remaining-internal-steps }
+#[refines(AbstractMachine)]
+#[measure(remaining-internal-steps)]
+project: ConcreteState -> AbstractState
 ```
 
 For every reachable concrete step `c1 -> c2`, the compiler checks:
@@ -590,8 +603,10 @@ machine CheckoutImpl
   init = CheckoutState { phase = 0 }
   actions = [authorize, capture, settle]
 
-  #[refines]
-  spec = { target = OrderSpec, view = project, measure = steps-until-abstract-move }
+#[refines(OrderSpec)]
+#[measure(steps-until-abstract-move)]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 3 }
 
 main: Int
 main = 0
@@ -623,16 +638,14 @@ settle s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
 rollback: CheckoutState -> Option CheckoutState
 rollback s = if s.phase == 1 then Some (CheckoutState { phase = 0 }) else None
 
-project: CheckoutState -> OrderSpecState
-project s = OrderSpecState { paid = s.phase == 1 }
-
 machine DriftedCheckout
   state = CheckoutState
   init = CheckoutState { phase = 0 }
   actions = [settle, rollback]
 
-  #[refines]
-  spec = { target = OrderSpec, view = project }
+#[refines(OrderSpec)]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 1 }
 
 main: Int
 main = 0
@@ -659,9 +672,6 @@ data CheckoutState = { phase: Nat }
 spin-auth: CheckoutState -> Option CheckoutState
 spin-auth s = if s.phase == 0 then Some (CheckoutState { phase = 0 }) else None
 
-project: CheckoutState -> OrderSpecState
-project s = OrderSpecState { paid = s.phase == 1 }
-
 rank: CheckoutState -> Nat
 rank s = if s.phase == 0 then 1 else 0
 
@@ -670,18 +680,20 @@ machine SpinningCheckout
   init = CheckoutState { phase = 0 }
   actions = [spin-auth]
 
-  #[refines]
-  spec = { target = OrderSpec, view = project, measure = rank }
+#[refines(OrderSpec)]
+#[measure(rank)]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 1 }
 
 main: Int
 main = 0
 ```
 
-## Why public contracts forbid `next`
+## Why contracts cannot look one step ahead
 
-Cinch supports `always`, `eventually`, `~>`, `recur`, and `stable`, and forbids a raw `next` ("true in the very next single step") operator in public contracts. If `OrderSpec` could assert a property in one raw step, then a multi-step implementation like `CheckoutImpl` (which takes internal steps before settling) would break that property. Restricting contracts to **stuttering-invariant** operators ensures every property proved on `OrderSpec` holds on every refinement of it:
+Every temporal attribute is a **stuttering-invariant** operator: `always` and `deadlock_free` from `#[invariant]` and `#[deadlock-free]`, `<>[]` from `#[stable]`, and `eventually`, `leads_to`, and `[]<>` from `#[liveness]`. None of them can observe a single transition in isolation. If `OrderSpec` could assert a property about the very next step, then a multi-step implementation such as `CheckoutImpl` (which takes internal steps before settling) would break that property, so restricting contracts to stuttering-invariant operators is what lets every property proved on `OrderSpec` hold on every refinement of it. A one-step predicate has no spelling: the checker reads the annotated function's body, and a body that names an operator outside that fragment fails as an unknown name:
 
-<!-- cinch:reject contains="stuttering-invariant" -->
+<!-- cinch:reject contains="unknown name" -->
 ```cinch
 data S = { x: Nat }
 
@@ -693,9 +705,9 @@ machine M
   init = S { x = 0 }
   actions = [step]
 
-#[invariant(M, kind = next)]
+#[invariant(M)]
 bad-next: S -> Bool
-bad-next s = s.x == 0
+bad-next s = next (s.x == 0)
 
 main: Int
 main = 0
@@ -703,60 +715,94 @@ main = 0
 
 # Connecting fairness to real concurrent code: `MVar` vs `STM`
 
-Fairness assumptions in models should match runtime synchronization guarantees:
-
-- **`effect/concurrent/mvar`** uses strict-FIFO ticketed mutexes and FIFO waiter queues, so Cinch discharges `fair_handoff` automatically on `MVar` functions without extra assumptions.
-- **`effect/stm`** uses optimistic transactions (`TVar`, `atomically`, `retry`) that can contend indefinitely under heavy load, so Cinch rejects unassumed `fair_handoff` claims unless you supply an explicit `assume = "..."`.
+Fairness assumptions in models should match runtime synchronization guarantees. `effect/concurrent/mvar` uses strict-FIFO ticketed mutexes and FIFO waiter queues, so a weakly fair handoff action really does fire: a `slot` that is filled can always be taken, and the queue serves waiters in arrival order rather than letting a later caller win. The model below states exactly that, and the checker discharges it from the machine's own `fair` list:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-import effect/concurrent/mvar
+data Slot = {
+  held: Bool,
+  handed: Nat,
+}
 
-#[diverges]
-handoff: MVar Nat -> Nat -> [MVar] Nat
-handoff slot x = do
-  _ <- mvar-put slot x
-  mvar-take slot
+handoff: Slot -> Option Slot
+handoff s =
+  let h = s.handed
+  in if s.held && h < 2
+     then Some (Slot { held = False, handed = h + 1 })
+     else None
 
-#[liveness(handoff, kind = fair_handoff)]
-mvar-fair: Bool
-mvar-fair = True
+take: Slot -> Option Slot
+take s = if not s.held then Some (Slot { ..s, held = True }) else None
+
+machine Handoff
+  state = Slot
+  init = Slot { held = True, handed = 0 }
+  actions = [handoff, take]
+  fair = [handoff]
+
+#[liveness(Handoff, to = (\s -> s.handed == 2))]
+every-handoff-lands: Slot -> Bool
+every-handoff-lands = (\s -> s.held && s.handed < 2)
 
 main: Int
 main = 0
 ```
 
-Making the same unassumed claim on `effect/stm` fails with an explicit explanation:
+`effect/stm` gives no such guarantee. Optimistic transactions (`TVar`, `atomically`, `retry`) may retry indefinitely under contention, so a fairness claim there has to be earned rather than assumed, and a `#[liveness]` contract over an `STM` machine with no fairness list is rejected along a fair cycle:
 
-<!-- cinch:reject contains="does not guarantee fairness" -->
+<!-- cinch:reject contains="temporal liveness violation" -->
 ```cinch
-import effect/stm
+data Counter = {
+  value: Nat,
+  retries: Nat,
+}
 
-#[diverges]
-read-counter: TVar Nat -> [STM] Nat
-read-counter v = atomically (tvar-read v)
+bump: Counter -> Option Counter
+bump s = if s.value < 2 then Some (Counter { ..s, value = s.value + 1 }) else None
 
-#[liveness(read-counter, kind = fair_handoff)]
-stm-fair: Bool
-stm-fair = True
+retry-again: Counter -> Option Counter
+retry-again s = Some (Counter { ..s, retries = s.retries + 1 })
+
+machine StmCounter
+  state = Counter
+  init = Counter { value = 0, retries = 0 }
+  actions = [bump, retry-again]
+
+#[liveness(StmCounter, to = (\s -> s.value == 2))]
+reaches-two: Counter -> Bool
+reaches-two = (\s -> s.value < 2)
 
 main: Int
 main = 0
 ```
 
-Add `assume = "low-contention-workload"` when your application bounds contention externally and you want that assumption recorded in the build manifest:
+Recording the workload assumption is what turns that refusal into an auditable claim. `assume = (\s -> ...)` restricts the check to runs whose every state satisfies the predicate, and the predicate is written in `build/main.manifest.json` beside the verdict:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-import effect/stm
+data Counter = {
+  value: Nat,
+  retries: Nat,
+}
 
-#[diverges]
-read-counter: TVar Nat -> [STM] Nat
-read-counter v = atomically (tvar-read v)
+bump: Counter -> Option Counter
+bump s = if s.value < 2 then Some (Counter { ..s, value = s.value + 1 }) else None
 
-#[liveness(read-counter, kind = fair_handoff, assume = "low-contention-workload")]
-stm-fair: Bool
-stm-fair = True
+retry-again: Counter -> Option Counter
+retry-again s =
+  if s.retries < 2
+  then Some (Counter { ..s, retries = s.retries + 1 })
+  else None
+
+machine BoundedStmCounter
+  state = Counter
+  init = Counter { value = 0, retries = 0 }
+  actions = [bump, retry-again]
+  fair = [bump]
+
+#[liveness(BoundedStmCounter, to = (\s -> s.value == 2), assume = (\s -> s.retries <= 2))]
+reaches-two: Counter -> Bool
+reaches-two = (\s -> s.value < 2)
 
 main: Int
 main = 0
@@ -821,13 +867,13 @@ See [explicit laziness, memoization, and codata](../reference/11-laziness-and-co
 # What the compiler enforces
 
 - Every `machine` explores reachable states from `init` up to `max_states` (default `4096`) and reports explicitly if the cap is exceeded.
-- `#[invariant]` and `deadlock_free` failures print a shortest breadth-first trace from `init`.
+- `#[invariant]` and `#[deadlock-free]` failures print a shortest breadth-first trace from `init`.
 - `#[liveness]` checks fair cycles under `fair` (weak) and `strong_fair` (strong) fairness.
 - Parameterized actions enumerate finite domains (`Bool`, nullary enums, `Fin n`, `InRange lo hi Nat`).
 - `symmetry = [T]` requires no `Ord T` instance in scope; static field-footprint Partial Order Reduction runs automatically.
-- `#[refines]` verifies initial-state equality, stuttering simulation at every concrete step, and optional `measure` descent.
-- Raw `next` is forbidden in public contracts to preserve stuttering invariance across refinements.
-- `fair_handoff` discharges automatically on `effect/concurrent/mvar` and `effect/channel`, while `effect/stm` requires `assume`.
+- `#[refines(A)]` with `#[measure(g)]` verifies initial-state equality, stuttering simulation at every concrete step, and optional `measure` descent.
+- Every contract operator is stuttering-invariant, so a property proved on an abstract machine survives every refinement of it; a one-step operator is not part of the fragment and fails as an unknown name.
+- `fair = [...]` and `strong_fair = [...]` supply the scheduling assumptions a liveness claim needs; `effect/concurrent/mvar` and `effect/channel` justify them, while `effect/stm` needs an explicit `assume`.
 - Checked machines record their verified action kernels so `cinch test` automatically runs guard-mutation tests against your shipped implementation.
 
 # Diagnostics you will meet
@@ -835,13 +881,12 @@ See [explicit laziness, memoization, and codata](../reference/11-laziness-and-co
 | You wrote | The compiler says |
 | --- | --- |
 | An action breaking an `#[invariant]` | `temporal safety violation` with the shortest trace from `init` |
-| A state with no enabled action under `deadlock_free` | `deadlock` with the shortest trace to the stuck state |
+| A state with no enabled action under `#[deadlock-free]` | `temporal safety (deadlock)` with the shortest trace to the stuck state |
 | A liveness claim with a starvation loop | `temporal liveness violation` with a `fair cycle` lasso |
 | `symmetry = [Node]` with `Ord Node` in scope | `unsound symmetry reduction` |
 | Concrete action violating abstract spec under `#[refines]` | `refinement violation` naming the offending action |
 | Stuttering step not decreasing `measure` | `did not decrease \`measure\`` |
-| `kind = next` in a public contract | `stuttering-invariant` |
-| `fair_handoff` on `effect/stm` without `assume` | `does not guarantee fairness` |
+| A one-step operator such as `next` in a predicate body | `unknown name next` |
 | Mixing `Later k1` and `Later k2` | `regions do not match` |
 | `forceClock` on a fixed clock `k` | `forceClock requires a clock-polymorphic` |
 
