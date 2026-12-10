@@ -7,13 +7,14 @@
       "path": ".",
       "file-types": [
         "cinch"
-      ]
+      ],
+      "highlights": "queries/highlights.scm"
     }
   ],
   "metadata": {
     "version": "0.1.0",
     "license": "UNLICENSED",
-    "description": "Tree-sitter grammar for the Cinch surface syntax (draft 0.2 plus local amendments)",
+    "description": "Tree-sitter grammar for the Cinch surface syntax",
     "authors": [
       {
         "name": "Cinch design repository"

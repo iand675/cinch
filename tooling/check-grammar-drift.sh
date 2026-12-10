@@ -58,4 +58,11 @@ $TREE_SITTER generate
 echo "check-grammar-drift: running $label corpus tests"
 $TREE_SITTER test
 
+# Corpus trees carry no byte offsets, so a scanner that reports zero-width or
+# shifted tokens still passes. The extent check is the net for that.
+if [ "$label" = "surface" ]; then
+  echo "check-grammar-drift: checking token extents"
+  ./check-extents.sh
+fi
+
 echo "check-grammar-drift: $label OK"

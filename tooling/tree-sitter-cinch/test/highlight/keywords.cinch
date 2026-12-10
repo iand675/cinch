@@ -1,0 +1,9 @@
+data Shape
+^^^^ ^^^^^
+  | Circle Nat
+  ^ ^^^^^^ ^^^
+
+signature Eq a
+^^^^^^^^^ ^^
+  (==): a -> a -> Bool
+  ^^ ^  ^ ^^ ^ ^^ ^^^^

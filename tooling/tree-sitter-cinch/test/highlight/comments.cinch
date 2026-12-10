@@ -1,0 +1,4 @@
+-- a line comment
+x = 1 -- trailing
+{- a block comment -}
+y = 2
