@@ -69,8 +69,8 @@ fn consumer(checks: &[String]) -> String {
         .find("  -- | Compare an optional relative byte offset")
         .unwrap()]
         .replace(
-            "  import Data.String\n",
-            "  import Data.String\n  import Text.Hex\n",
+            "  import data/string\n",
+            "  import data/string\n  import text/hex\n",
         );
     source.push_str(HELPERS);
     let mut batch_names = Vec::new();

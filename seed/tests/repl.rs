@@ -309,8 +309,8 @@ fn runtime_backed_probe_uses_session_imports_and_the_project_directory() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-runtime-cwd-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
-    out(repl.eval("import Effect.Fs"));
-    out(repl.eval("import Data.Path"));
+    out(repl.eval("import effect/fs"));
+    out(repl.eval("import data/path"));
     let output = out(repl.eval(
         "fs-write (path-from-string \"probe-out.txt\") (string-to-bytes \"ok\")",
     ));

@@ -1,51 +1,50 @@
-module Main where
 
-  import Data.Rational
-  import Data.Int
-  import Data.Nat
-  import Data.Result
+import data/rational
+import data/int
+import data/nat
+import data/result
 
-  reduces-to :: Int -> Int -> Int -> Int -> Bool
-  reduces-to n d expected-n expected-d = case rational n d of
-    Ok r -> numerator r == expected-n && denominator r == expected-d
-    Err _ -> False
+reduces-to: Int -> Int -> Int -> Int -> Bool
+reduces-to n d expected-n expected-d = case rational n d of
+  Ok r -> numerator r == expected-n && denominator r == expected-d
+  Err _ -> False
 
-  -- Consecutive integers are coprime. Scaling by each positive factor
-  -- gives an independently known gcd, even when the denominator is negative.
-  scaled-pairs :: Int -> Int -> Bool
-  scaled-pairs i factor =
-    if i == 64 then True
-    else
-      let n = i * factor in
-      let d = (i + 1) * factor in
-      reduces-to n d i (i + 1)
-        && reduces-to n (int-neg d) (int-neg i) (i + 1)
-        && scaled-pairs (i + 1) (factor * 2)
+-- Consecutive integers are coprime. Scaling by each positive factor
+-- gives an independently known gcd, even when the denominator is negative.
+scaled-pairs: Int -> Int -> Bool
+scaled-pairs i factor =
+  if i == 64 then True
+  else
+    let n = i * factor in
+    let d = (i + 1) * factor in
+    reduces-to n d i (i + 1)
+      && reduces-to n (int-neg d) (int-neg i) (i + 1)
+      && scaled-pairs (i + 1) (factor * 2)
 
-  #[inline(never)]
-  signed-remainder :: Int -> Int -> Int -> Bool
-  signed-remainder n d expected = case decide (NonZero d) of
-    No _ -> False
-    Yes w -> int-rem n (NonZero d w) == expected
+#[inline(never)]
+signed-remainder: Int -> Int -> Int -> Bool
+signed-remainder n d expected = case decide (NonZero d) of
+  No _ -> False
+  Yes w -> int-rem n (NonZero d w) == expected
 
-  #[inline(never)]
-  natural-remainder :: Nat -> Nat -> Nat -> Bool
-  natural-remainder n d expected = case decide (NonZero d) of
-    No _ -> False
-    Yes w -> nat-rem n (NonZero d w) == expected
+#[inline(never)]
+natural-remainder: Nat -> Nat -> Nat -> Bool
+natural-remainder n d expected = case decide (NonZero d) of
+  No _ -> False
+  Yes w -> nat-rem n (NonZero d w) == expected
 
-  main :: Int
-  main =
-    if reduces-to 0 (-9223372036854775808) 0 1
-      && reduces-to (-9223372036854775808) (-9223372036854775808) 1 1
-      && reduces-to (-9223372036854775808) (-1) 9223372036854775808 1
-      && reduces-to 9223372036854775807 (-9223372036854775808) (-9223372036854775807) 9223372036854775808
-      && reduces-to 5764607523034234880 8070450532247928832 5 7
-      && reduces-to 4660046610375530309 7540113804746346429 4660046610375530309 7540113804746346429
-      && reduces-to (-18446744073709551616) 9223372036854775808 (-2) 1
-      && reduces-to 9223372036854775808 (-18446744073709551616) (-1) 2
-      && scaled-pairs 1 1
-      && signed-remainder (-36893488147419103323) (-18446744073709551653) (-17)
-      && signed-remainder (-36893488147419103306) 18446744073709551653 0
-      && natural-remainder 36893488147419103323 18446744073709551653 17
-    then 0 else 1
+main: Int
+main =
+  if reduces-to 0 (-9223372036854775808) 0 1
+    && reduces-to (-9223372036854775808) (-9223372036854775808) 1 1
+    && reduces-to (-9223372036854775808) (-1) 9223372036854775808 1
+    && reduces-to 9223372036854775807 (-9223372036854775808) (-9223372036854775807) 9223372036854775808
+    && reduces-to 5764607523034234880 8070450532247928832 5 7
+    && reduces-to 4660046610375530309 7540113804746346429 4660046610375530309 7540113804746346429
+    && reduces-to (-18446744073709551616) 9223372036854775808 (-2) 1
+    && reduces-to 9223372036854775808 (-18446744073709551616) (-1) 2
+    && scaled-pairs 1 1
+    && signed-remainder (-36893488147419103323) (-18446744073709551653) (-17)
+    && signed-remainder (-36893488147419103306) 18446744073709551653 0
+    && natural-remainder 36893488147419103323 18446744073709551653 17
+  then 0 else 1

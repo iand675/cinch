@@ -7,17 +7,17 @@ use cinch::driver::Mode;
 fn run(name: &str, body: &str) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("Effect.Stream.cinch"),
+        directory.path().join("effect/stream.cinch"),
         include_str!("../prelude/effect/stream.cinch"),
     )
     .unwrap();
     std::fs::write(
-        directory.path().join("Effect.Stream.Section.cinch"),
+        directory.path().join("effect/stream/section.cinch"),
         include_str!("../prelude/effect/stream/section.cinch"),
     )
     .unwrap();
     std::fs::write(
-        directory.path().join("Effect.Stream.Offset.cinch"),
+        directory.path().join("effect/stream/offset.cinch"),
         include_str!("../prelude/effect/stream/offset.cinch"),
     )
     .unwrap();
@@ -259,7 +259,7 @@ fn stream_documentation_is_complete_and_well_formed() {
     let parsed = cinch::cinchdoc::parse_source(
         include_str!("../prelude/effect/stream.cinch"),
         Some("Effect.Stream"),
-        "Effect.Stream.cinch",
+        "effect/stream.cinch",
         None,
         false,
     )

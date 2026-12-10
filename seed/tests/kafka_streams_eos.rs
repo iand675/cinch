@@ -196,8 +196,8 @@ fn has_entry(value: &Value, key: &str, expected: &Value) -> bool {
 
 fn model_project(label: &str, kernel: &str) -> std::path::PathBuf {
     common::project(label, &[
-        ("Kafka.Streams.Kernel.cinch", kernel),
-        ("Kafka.Streams.Spec.cinch", SPEC),
+        ("kafka/streams/kernel.cinch", kernel),
+        ("kafka/streams/spec.cinch", SPEC),
         ("Main.cinch", MODEL_MAIN),
     ])
 }
@@ -284,10 +284,10 @@ fn task_assignment_model_is_exhaustive_and_sensitive_to_actual_claim_projection(
         ("streams_task_assignment_tamper", tampered.as_str(), false),
     ] {
         let dir = common::kafka_broker::project(label, &[
-            ("Kafka.Streams.AssignorSpec.cinch", include_str!("../../packages/kafka-client/kafka/streams/assignor-spec.cinch")),
+            ("kafka/streams/assignor-spec.cinch", include_str!("../../packages/kafka-client/kafka/streams/assignor-spec.cinch")),
             ("Main.cinch", "import data/int\nimport kafka/streams/assignor-spec\nmain: Int\nmain = 0\n"),
         ]).unwrap();
-        std::fs::write(dir.join("Kafka.Streams.Assignor.cinch"), source).unwrap();
+        std::fs::write(dir.join("kafka/streams/assignor.cinch"), source).unwrap();
         let result = common::drive_with_profile(
             Mode::Check, StageMode::Refresh, &dir, "Main.cinch", None, &TargetProfile::native(),
         );

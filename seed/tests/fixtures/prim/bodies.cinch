@@ -6,17 +6,16 @@
 -- asm; the `llvm` fragment is the function body verbatim. An `asm`
 -- template is opaque code (section 12): it declares its row under
 -- `unsafe`, and the trust is recorded as an assumption.
-module Main where
 
-  prim add2 :: U32 -> U32 -> U32 where
-    llvm {
-      %s = add i32 %0, %1
-      ret i32 %s
-    } immarg 1
-    unsafe asm {
-      nop
-    } immarg 1
+prim add2: U32 -> U32 -> U32
+  llvm {
+    %s = add i32 %0, %1
+    ret i32 %s
+  } immarg 1
+  unsafe asm {
+    nop
+  } immarg 1
 
-  main :: Int
-  main =
-    if add2 40 2 == 42 then 0 else 1
+main: Int
+main =
+  if add2 40 2 == 42 then 0 else 1

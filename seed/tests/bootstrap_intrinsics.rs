@@ -4,9 +4,9 @@ mod common;
 #[test]
 fn runtime_intrinsics_check_their_contract_and_retain_canonical_symbols() {
     let dir = common::project("source_intrinsics", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Intrinsics.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "intrinsics").expect("build the Cinch intrinsic checker");

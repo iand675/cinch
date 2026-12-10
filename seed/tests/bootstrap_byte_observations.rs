@@ -18,8 +18,8 @@ fn build_observer(dir: &std::path::Path, name: &str, cache_variable: &str) -> st
 #[test]
 fn byte_observations_recheck_typed_input_scope_and_runtime_identity() {
     let dir=common::project("byte_observations", &[
-        ("Cinch.Type.cinch",include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch",include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/type.cinch",include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch",include_str!("../../compiler/cinch/core.cinch")),
         ("Main.cinch",include_str!("../../compiler/programs/Run.ByteObservations.cinch")),
     ]);
     let exe=common::build(&dir,"Main.cinch","byte-observations").expect("build byte observation checker");
@@ -34,11 +34,11 @@ fn byte_observations_recheck_typed_input_scope_and_runtime_identity() {
 #[test]
 fn source_observations_use_declared_primitive_identity_and_actual_buffer() {
     let dir=common::project("source_byte_observations", &[
-        ("Cinch.Check.cinch",include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch",include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Contracts.cinch",include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch",include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch",include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/check.cinch",include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch",include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/contracts.cinch",include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch",include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch",include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch",include_str!("../../compiler/programs/Run.SourceRefinements.cinch")),
     ]);
     let exe=build_observer(&dir,"source-observations","CINCH_TEST_BYTE_SOURCE_EMITTER");
@@ -130,12 +130,12 @@ fn imported_observation_identity_survives_a_renamed_facade() {
     let foreign = bytes.exports.foreign.iter().find(|foreign| foreign.external == "cinch.runtime.bytesLen").unwrap();
     assert_eq!(foreign.ty, value.scheme, "the intrinsic and exported value use the same defining type spelling");
     let dir=common::project("imported_byte_observations",&[
-        ("Cinch.Check.cinch",include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch",include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Contracts.cinch",include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch",include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch",include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Inputs.cinch",include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/check.cinch",include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch",include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/contracts.cinch",include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch",include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch",include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/inputs.cinch",include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch",include_str!("../../compiler/programs/Run.ImportedPreconditions.cinch")),
     ]);
     let mut rows=Vec::new();

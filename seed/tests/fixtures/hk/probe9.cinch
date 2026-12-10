@@ -1,9 +1,9 @@
-module Lib where
-  bump :: Int -> Int
+module lib
+  bump: Int -> Int
   bump x = x + 1
 
-module Main where
-  import Lib
+module main
+  import lib
 
-  main :: Int
+  main: Int
   main = bump 1

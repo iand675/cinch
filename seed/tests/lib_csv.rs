@@ -153,10 +153,10 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (file, src) in [
-        ("Text.Csv.cinch", CSV),
-        ("Text.Scan.cinch", SCAN),
-        ("Text.Parse.cinch", PARSE),
-        ("Text.Lex.cinch", LEX),
+        ("text/csv.cinch", CSV),
+        ("text/scan.cinch", SCAN),
+        ("text/parse.cinch", PARSE),
+        ("text/lex.cinch", LEX),
         ("Main.cinch", main_src),
     ] {
         std::fs::write(dir.join(file), src).expect("write module");
@@ -270,7 +270,7 @@ fn csv_unterminated_quote_is_the_named_error() {
     // arithmetic counts bytes while the column counts scalars.
     expect_ok_with(
         "csv-unterminated",
-        "  import Text.Lex (span-start, span-line, span-col)\n",
+        "  import text/lex (span-start, span-line, span-col)\n",
         r#"
   unterminated-span: String -> (U64, U64, U64)
   unterminated-span src = case csv-parse src of

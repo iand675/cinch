@@ -32,11 +32,11 @@ fn kafka_client_spec_four_machines_refinements_uncapped_zero_violations() {
         "kafka_client_spec_models",
         &[
             (
-                "Kafka.Client.Kernel.cinch",
+                "kafka/client/kernel.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Client/Kernel.cinch"),
             ),
             (
-                "Kafka.Client.Spec.cinch",
+                "kafka/client/spec.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch"),
             ),
             (
@@ -101,19 +101,19 @@ fn kafka_client_bv_decide_backoff_and_murmur2_proofs_verify() {
         "kafka_client_bv_proofs",
         &[
             (
-                "Text.Murmur.cinch",
+                "text/murmur.cinch",
                 include_str!("../prelude/text/murmur.cinch"),
             ),
             (
-                "Kafka.Errors.cinch",
+                "kafka/errors.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Errors.cinch"),
             ),
             (
-                "Kafka.Client.Murmur2.cinch",
+                "kafka/client/murmur2.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Client/Murmur2.cinch"),
             ),
             (
-                "Kafka.Client.RetryClassifier.cinch",
+                "kafka/client/retry-classifier.cinch",
                 include_str!("../../packages/kafka-client/kafka/client/retry-classifier.cinch"),
             ),
             (
@@ -240,9 +240,9 @@ main = 0
     let tamper_dir = common::project(
         "kafka_kernel_tamper",
         &[
-            ("Kafka.Client.Kernel.cinch", &tampered_kernel),
+            ("kafka/client/kernel.cinch", &tampered_kernel),
             (
-                "Kafka.Client.Spec.cinch",
+                "kafka/client/spec.cinch",
                 include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch"),
             ),
             (
@@ -277,8 +277,8 @@ fn streams_checkpoint_model_checks_the_shipped_counter_update() {
     let dir = common::project(
         "kafka_streams_checkpoint_tamper",
         &[
-            ("Kafka.Client.Kernel.cinch", &tampered),
-            ("Kafka.Client.Spec.cinch", include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch")),
+            ("kafka/client/kernel.cinch", &tampered),
+            ("kafka/client/spec.cinch", include_str!("../../packages/kafka-client/Kafka/Client/Spec.cinch")),
             ("Main.cinch", "import data/int\nimport kafka/client/spec\nmain: Int\nmain = 0\n"),
         ],
     );

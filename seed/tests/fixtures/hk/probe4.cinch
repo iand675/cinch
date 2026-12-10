@@ -1,6 +1,5 @@
-module Main where
-  signature ArrowFunctor r where
-    amap :: forall a b. (a -> b) -> (r -> a) -> r -> b
+signature ArrowFunctor r
+  amap: forall a b. (a -> b) -> (r -> a) -> r -> b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0

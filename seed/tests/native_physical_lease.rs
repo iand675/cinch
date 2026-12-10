@@ -279,8 +279,8 @@ fn write_frozen_root(package: &Path) -> PathBuf {
     let root = package.join("NativePhysicalLease.cinch");
     let source = concat!(
         "import data/bool\nimport data/machine\nimport data/result\n",
-        "  import Engine.Types\n  import Prim.Atomic\n",
-        "  import Net.Http.Router\n  import Net.Http.Server\n  import Net.Http.Types\n",
+        "  import engine/types\n  import prim/atomic\n",
+        "  import net/http/router\n  import net/http/server\n  import net/http/types\n",
         "  retiredAlias: [IO, MVar] U32\n  retiredAlias =\n",
         "    case router-freeze (router-builder-new ()) of\n",
         "      Err _ -> 1\n      Ok router ->\n",

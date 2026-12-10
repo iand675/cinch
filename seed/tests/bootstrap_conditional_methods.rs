@@ -10,15 +10,15 @@ fn quote(text: &str) -> String {
 #[test]
 fn compiled_cinch_selects_checked_conditional_methods_with_call_proofs() {
     let dir = common::project("conditional_method_consumer", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ConditionalMethods.cinch")),
     ]);
 

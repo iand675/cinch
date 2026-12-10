@@ -195,12 +195,12 @@ fn path_lit(dir: &Path, name: &str) -> String {
 /// deeper than the prelude baseline.
 fn run_project(name: &str, dir: &Path, main_src: &str) -> i32 {
     write_fixture(dir, "Zlib.cinch", ZLIB.as_bytes());
-    write_fixture(dir, "Text.Flate.cinch", FLATE.as_bytes());
-    write_fixture(dir, "Data.Bytes.Word.cinch", BYTES_WORD.as_bytes());
-    write_fixture(dir, "Text.Checksum.cinch", CHECKSUM.as_bytes());
-    write_fixture(dir, "Text.Adler32.cinch", ADLER32.as_bytes());
-    write_fixture(dir, "Text.Crc64.cinch", CRC64.as_bytes());
-    write_fixture(dir, "Text.Binary.cinch", BINARY.as_bytes());
+    write_fixture(dir, "text/flate.cinch", FLATE.as_bytes());
+    write_fixture(dir, "data/bytes/word.cinch", BYTES_WORD.as_bytes());
+    write_fixture(dir, "text/checksum.cinch", CHECKSUM.as_bytes());
+    write_fixture(dir, "text/adler32.cinch", ADLER32.as_bytes());
+    write_fixture(dir, "text/crc64.cinch", CRC64.as_bytes());
+    write_fixture(dir, "text/binary.cinch", BINARY.as_bytes());
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main.cinch");
     let compiled = common::drive(Mode::Run, dir, "Main.cinch", None);
     match compiled {
@@ -813,7 +813,7 @@ fn gzip_interoperates_with_oracle_in_both_directions() {
     let member = deflate_oracle::gzip_compress(&plain);
     write_fixture(dir, "oracle.gz", &member);
 
-    let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Zlib\n  import Text.Gzip");
+    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
     let source = format!(r#"{preamble}
   main: [IO r] Int
   main = case read-bytes {plain_path} of
@@ -840,7 +840,7 @@ fn gzip_run_encoder_matches_independent_decoder_and_selects_smaller_blocks() {
     gzip_sources(dir);
     let runs: Vec<u8> = (0..=300).flat_map(|n| std::iter::repeat_n(n as u8, n)).collect();
     let varied = boundary_bytes();
-    let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Zlib\n  import Text.Gzip");
+    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/zlib\n  import text/gzip");
     let helper = r#"
   encode-file: forall r. String -> String -> [IO r] Int
   encode-file from dest = case read-bytes from of
@@ -879,7 +879,7 @@ fn deflate_compresses_and_supports_levels_and_stored() {
     write_fixture(&dir, "words.txt", &words);
     write_fixture(&dir, "rep.txt", &rep);
 
-    let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Flate\n  import Text.Zlib");
+    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/flate\n  import text/zlib");
     let body = format!(
         r#"{preamble}
   write-ok: forall r. String -> Bytes -> [IO r] Bool
@@ -1006,7 +1006,7 @@ fn gzip_compresses_and_supports_levels_and_stored() {
     let words = words_text();
     write_fixture(&dir, "words.txt", &words);
 
-    let preamble = PREAMBLE.replace("  import Text.Zlib", "  import Text.Flate\n  import Text.Zlib\n  import Text.Gzip");
+    let preamble = PREAMBLE.replace("  import text/zlib", "  import text/flate\n  import text/zlib\n  import text/gzip");
     let body = format!(
         r#"{preamble}
   write-ok: forall r. String -> Bytes -> [IO r] Bool

@@ -20,7 +20,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    for (file, src) in [("Text.Builder.cinch", BUILDER), ("Main.cinch", main_src)] {
+    for (file, src) in [("text/builder.cinch", BUILDER), ("Main.cinch", main_src)] {
         std::fs::write(dir.join(file), src).expect("write module");
     }
     match common::drive(Mode::Run, &dir, "Main.cinch", None) {
@@ -364,7 +364,7 @@ fn llvm_module_shape_exact_text() {
 fn many_chunks_flatten_on_a_small_stack() {
     let dir = std::env::temp_dir().join(format!("cinch_builder_small_stack_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("Text.Builder.cinch"), BUILDER).unwrap();
+    std::fs::write(dir.join("text/builder.cinch"), BUILDER).unwrap();
     std::fs::write(dir.join("Main.cinch"), r#"import text/builder
 import data/string (string-byte-length)
 make: Nat -> Builder -> Builder

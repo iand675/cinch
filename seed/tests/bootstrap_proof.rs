@@ -7,7 +7,7 @@ fn arithmetic_search_requires_independently_rechecked_evidence() {
         "proof",
         &[
             (
-                "Cinch.Proof.cinch",
+                "cinch/proof.cinch",
                 include_str!("../../compiler/cinch/proof.cinch"),
             ),
             (

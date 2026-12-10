@@ -52,10 +52,10 @@ fn cmplx_matches_reference() {
     let dir = common::project(
         "cmplx",
         &[
-            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-            ("Data.Complex.cinch", include_str!("../prelude/data/complex.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("data/complex.cinch", include_str!("../prelude/data/complex.cinch")),
+            ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
             (
                 "Main.cinch",
                 &format!(

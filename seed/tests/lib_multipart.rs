@@ -513,7 +513,7 @@ fn build_mp_fixture_objects(
             std::fs::copy(&p, probe.join(p.file_name().unwrap())).unwrap();
         }
     }
-    let mp_path = probe.join("Text.Multipart.cinch");
+    let mp_path = probe.join("text/multipart.cinch");
     let mp_src = std::fs::read_to_string(&mp_path).unwrap();
     assert!(mp_src.contains("equal-sixteen-mask:"));
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();

@@ -30,22 +30,22 @@ const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
 
 /// Non-base stdlib source closure needed by `Engine.Sim` & `Engine.Sim.Faults`.
 const SIM_MODULES: &[(&str, &str)] = &[
-    ("Data.Hash.cinch", include_str!("../prelude/data/hash.cinch")),
-    ("Data.Wide.cinch", include_str!("../prelude/data/wide.cinch")),
-    ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-    ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-    ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-    ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
-    ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
-    ("Data.Mutable.Deque.cinch", include_str!("../prelude/data/mutable/deque.cinch")),
-    ("Data.Mutable.HashTable.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
-    ("Data.Mutable.Heap.cinch", include_str!("../prelude/data/mutable/heap.cinch")),
-    ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
-    ("Data.Mutable.Vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
-    ("Engine.Types.cinch", ENGINE_TYPES),
-    ("Engine.Sim.Faults.cinch", ENGINE_SIM_FAULTS),
-    ("Engine.Sim.cinch", ENGINE_SIM),
+    ("data/hash.cinch", include_str!("../prelude/data/hash.cinch")),
+    ("data/wide.cinch", include_str!("../prelude/data/wide.cinch")),
+    ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+    ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+    ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+    ("data/chacha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+    ("data/rand.cinch", include_str!("../prelude/data/rand.cinch")),
+    ("data/mutable/deque.cinch", include_str!("../prelude/data/mutable/deque.cinch")),
+    ("data/mutable/hash-table.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
+    ("data/mutable/heap.cinch", include_str!("../prelude/data/mutable/heap.cinch")),
+    ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+    ("data/mutable/vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
+    ("engine/types.cinch", ENGINE_TYPES),
+    ("engine/sim/faults.cinch", ENGINE_SIM_FAULTS),
+    ("engine/sim.cinch", ENGINE_SIM),
 ];
 
 fn project_with_engine_sim(tag: &str, main_src: &str) -> std::path::PathBuf {

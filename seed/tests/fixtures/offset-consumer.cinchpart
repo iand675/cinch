@@ -1,7 +1,7 @@
-  import Effect.Stream.Offset
+  import effect/stream/offset
 
   -- | Accept one byte per call and check the exact absolute address and value.
-  checking :: forall (r :: Region). using (io :: Io r) => List (U64, Nat) -> ByteWriterAt r
+  checking: forall (r: Region). (io: Io r) => List (U64, Nat) -> ByteWriterAt r
   checking expected = writer-at (\at bytes -> case expected of
     Nil -> (Err (StreamClosed "finished"), checking Nil)
     Cons pair rest -> case pair of
@@ -9,10 +9,10 @@
         then (Ok 1, checking rest) else (Err (StreamClosed "wrong write"), checking Nil))
 
   -- | An invalid count still returns the next callback.
-  invalid :: forall (r :: Region). using (io :: Io r) => U64 -> Bytes ->{IO r} (Result StreamError U64, ByteWriterAt r)
+  invalid: forall (r: Region). (io: Io r) => U64 -> Bytes -> [IO r] (Result StreamError U64, ByteWriterAt r)
   invalid at bytes = (Ok (wrapping-add-u64 (wrapping-i64-to-u64 (bytes-len-i64 bytes)) 1), checking [(5, 99)])
 
-  recover :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  recover: forall r. (io: Io r) => [IO r] Bool
   recover unit = case offset-write (offset-writer (writer-at invalid) 5) (bytes-from-u8s [1]) of
     (Err (StreamInvalidCount 1 2), next) -> case offset-write next (bytes-from-u8s [99]) of
       (Ok 1, end) -> offset-position next == 0 && offset-position end == 1
@@ -20,9 +20,9 @@
     _ -> False
 
   -- | Positions wider than a signed 64-bit word reach the underlying sink intact and overflow returns None/error.
-  wide :: forall r. using (io :: Io r) => Unit ->{IO r} Bool
+  wide: forall r. (io: Io r) => [IO r] Bool
   wide unit =
-    let base = (9223372036854775808 :: U64) in
+    let base = (9223372036854775808: U64) in
     let writer = offset-writer (checking [(wrapping-add-u64 base 2, 9)]) base in
     let seek-overflow = (case offset-seek-current (offset-seek-start writer 18446744073709551610) 10 of None -> True; Some _ -> False) in
     let write-overflow = (case offset-write-at (offset-writer (checking Nil) 18446744073709551610) 10 (bytes-from-u8s [1]) of (Err (StreamInvalidCount _ _), _) -> True; _ -> False) in
@@ -33,7 +33,7 @@
           _ -> False
       _ -> False
 
-  main :: Unit ->{IO r} Int
+  main: [IO r] Int
   main unit = with (io = newIO ()) in
     let writer = offset-writer (checking [(12,7),(10,1),(11,2),(12,3)]) 10 in
     let empty = bytes-new 0 in

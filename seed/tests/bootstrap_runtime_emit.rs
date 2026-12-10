@@ -5,16 +5,16 @@ use std::process::Command;
 #[test]
 fn compiler_emit_mode_uses_the_typed_runtime_backend_and_preserves_refusals() {
     let dir = common::project("runtime_emit", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Expand.cinch", include_str!("../../compiler/cinch/expand.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Ir.cinch", include_str!("../../compiler/cinch/ir.cinch")),
-        ("Cinch.Driver.cinch", include_str!("../../compiler/cinch/driver.cinch")),
-        ("Cinch.Pipeline.cinch", include_str!("../../compiler/cinch/pipeline.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/expand.cinch", include_str!("../../compiler/cinch/expand.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/ir.cinch", include_str!("../../compiler/cinch/ir.cinch")),
+        ("cinch/driver.cinch", include_str!("../../compiler/cinch/driver.cinch")),
+        ("cinch/pipeline.cinch", include_str!("../../compiler/cinch/pipeline.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Pipeline.cinch")),
     ]);
     let compiler = common::build(&dir, "Main.cinch", "compiler").expect("build the actual CLI compiler");

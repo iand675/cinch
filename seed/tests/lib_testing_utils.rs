@@ -146,8 +146,8 @@ fn io_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-io", &[
-        ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
-        ("Effect.Test.Io.cinch", include_str!("../prelude/effect/test/io.cinch")),
+        ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+        ("effect/test/io.cinch", include_str!("../prelude/effect/test/io.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Io check index; 200 = all passed");
@@ -272,10 +272,10 @@ fn fs_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-fs", &[
-        ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
-        ("Text.Path.cinch", include_str!("../prelude/text/path.cinch")),
-        ("Effect.Test.Io.cinch", include_str!("../prelude/effect/test/io.cinch")),
-        ("Effect.Test.Fs.cinch", include_str!("../prelude/effect/test/fs.cinch")),
+        ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+        ("text/path.cinch", include_str!("../prelude/text/path.cinch")),
+        ("effect/test/io.cinch", include_str!("../prelude/effect/test/io.cinch")),
+        ("effect/test/fs.cinch", include_str!("../prelude/effect/test/fs.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Fs check index; 200 = all passed");
@@ -313,12 +313,12 @@ fn quick_test_matches_reference_vectors() {
     );
 
     let dir = common::project("testing-utils-quick", &[
-        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
-        ("Effect.Test.Quick.cinch", include_str!("../prelude/effect/test/quick.cinch")),
+        ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/chacha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("data/rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("effect/test/quick.cinch", include_str!("../prelude/effect/test/quick.cinch")),
         ("Main.cinch", &main_src),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "exit status is first failing Effect.Test.Quick check index; 200 = all passed");

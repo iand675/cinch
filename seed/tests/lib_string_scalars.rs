@@ -80,8 +80,8 @@ fn consumer(checks: &[String]) -> String {
     let mut source = format!(
         "{}\n{EXTRA}\n",
         HELPERS.replace(
-            "  import Data.String\n",
-            "  import Data.String\n  import Data.Char\n  import Effect.Process\n"
+            "  import data/string\n",
+            "  import data/string\n  import data/char\n  import effect/process\n"
         )
     );
     let mut groups = Vec::new();
@@ -120,7 +120,7 @@ fn run(checks: &[String], optimization: u8, overrides: bool, repetitions: usize)
         STRING.to_owned()
     };
     if overrides {
-        std::fs::write(directory.path().join("Data.String.cinch"), &selected).unwrap();
+        std::fs::write(directory.path().join("data/string.cinch"), &selected).unwrap();
     }
     let input = directory.path().join("Main.cinch");
     std::fs::write(&input, consumer(checks)).unwrap();

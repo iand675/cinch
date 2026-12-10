@@ -62,10 +62,10 @@ fn the_emitted_ir_assembles_and_runs_to_the_fragments_meaning() {
     let dir = common::project(
         "ir",
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-            ("Cinch.Ir.cinch", IR_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
+            ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+            ("cinch/ir.cinch", IR_SRC),
         ],
     );
     // The driver's output paths become absolute locations in the project.
@@ -167,10 +167,10 @@ fn a_two_parameter_function_defines_one_symbol_and_its_call_carries_both_argumen
     let dir = common::project(
         "ir_pick",
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-            ("Cinch.Ir.cinch", IR_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
+            ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+            ("cinch/ir.cinch", IR_SRC),
         ],
     );
     let entry = RUN_SRC

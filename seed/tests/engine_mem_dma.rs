@@ -32,8 +32,8 @@ fn project_with_dma_pool(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Engine.Mem.DmaPool.cinch", DMA_POOL),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("engine/mem/dma-pool.cinch", DMA_POOL),
             ("Main.cinch", main_src),
         ],
     )

@@ -4,9 +4,9 @@ mod common;
 #[test]
 fn guarded_nat_subtraction_uses_actual_branch_facts() {
     let dir = common::project("guarded_arithmetic", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedArithmetic.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "guarded-arithmetic").expect("build the Cinch guarded-arithmetic checker");

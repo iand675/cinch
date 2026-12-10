@@ -1,46 +1,45 @@
 -- | Exercise real entropy, real wall time and explicit serialized generator ownership.
-module Main where
-  import Data.Core
-  import Data.Nat
-  import Data.Bytes
-  import Data.Uuid
-  import Data.Ordering
-  import Effect.Uuid
-  import Effect.Clock
+import data/core
+import data/nat
+import data/bytes
+import data/uuid
+import data/ordering
+import effect/uuid
+import effect/clock
 
-  -- | Observe only fixed RFC bits, without predicting the random payload.
-  valid-bits :: Nat -> Uuid -> Bool
-  valid-bits version value =
-    let bytes = uuid-to-bytes value in
-    if bytes-len bytes == 16 then nat-div (bytes-get bytes 6) 16 == version && nat-div (bytes-get bytes 8) 64 == 2 else False
+-- | Observe only fixed RFC bits, without predicting the random payload.
+valid-bits: Nat -> Uuid -> Bool
+valid-bits version value =
+  let bytes = uuid-to-bytes value in
+  if bytes-len bytes == 16 then nat-div (bytes-get bytes 6) 16 == version && nat-div (bytes-get bytes 8) 64 == 2 else False
 
-  -- | Decode only the48-bit network-order millisecond field of a generated value.
-  timestamp-from :: Bytes -> I64 -> U64 -> U64
-  timestamp-from bytes index total =
-    if 0 <= index && index < 6 && index < bytes-len-i64 bytes then
-      timestamp-from bytes (wrapping-add-i64 index 1) (wrapping-add-u64 (wrapping-mul-u64 total 256) (u8-to-u64 (bytes-get-u8-at bytes index)))
-    else total
+-- | Decode only the48-bit network-order millisecond field of a generated value.
+timestamp-from: Bytes -> I64 -> U64 -> U64
+timestamp-from bytes index total =
+  if 0 <= index && index < 6 && index < bytes-len-i64 bytes then
+    timestamp-from bytes (wrapping-add-i64 index 1) (wrapping-add-u64 (wrapping-mul-u64 total 256) (u8-to-u64 (bytes-get-u8-at bytes index)))
+  else total
 
-  -- | Preserve one real IO capability through entropy and locked clock transitions.
-  exercise :: forall (r :: Region). using (io :: Io r) => Unit ->{IO r, MVar, Diverge} Int
-  exercise unit = case uuid-new () of
-    Err error -> 1
-    Ok chosen -> case uuid-new-v4 () of
-      Err error -> 2
-      Ok random ->
-        let generator = uuid-v7-generator () in
-        let before = clock-wall-ns () in
-        case uuid-new-v7 generator () of
-          Err error -> 3
-          Ok first -> case uuid-new-v7 generator () of
-            Err error -> 4
-            Ok second ->
-              let after = clock-wall-ns () in
-              let first-ms = timestamp-from (uuid-to-bytes first) 0 0 in
-              let within-clock = ge-u64 first-ms (div-u64 before 1000000) && le-u64 first-ms (div-u64 after 1000000) in
-              let ordered = if lt-u64 (div-u64 after 1000000000) (div-u64 before 1000000000) then True else case uuid-compare first second of LT -> True; other -> False in
-              if valid-bits 4 chosen && valid-bits 4 random && valid-bits 7 first && valid-bits 7 second && within-clock && ordered then 0 else 5
+-- | Preserve one real IO capability through entropy and locked clock transitions.
+exercise: forall (r: Region). (io: Io r) => [IO r, MVar, Diverge] Int
+exercise unit = case uuid-new () of
+  Err error -> 1
+  Ok chosen -> case uuid-new-v4 () of
+    Err error -> 2
+    Ok random ->
+      let generator = uuid-v7-generator () in
+      let before = clock-wall-ns () in
+      case uuid-new-v7 generator () of
+        Err error -> 3
+        Ok first -> case uuid-new-v7 generator () of
+          Err error -> 4
+          Ok second ->
+            let after = clock-wall-ns () in
+            let first-ms = timestamp-from (uuid-to-bytes first) 0 0 in
+            let within-clock = ge-u64 first-ms (div-u64 before 1000000) && le-u64 first-ms (div-u64 after 1000000) in
+            let ordered = if lt-u64 (div-u64 after 1000000000) (div-u64 before 1000000000) then True else case uuid-compare first second of LT -> True; other -> False in
+            if valid-bits 4 chosen && valid-bits 4 random && valid-bits 7 first && valid-bits 7 second && within-clock && ordered then 0 else 5
 
-  -- | Establish the actual IO capability; no generator, entropy or time operation is replaced by a test stub.
-  main :: forall (r :: Region). Unit ->{IO r, MVar, Diverge} Int
-  main unit = with (io = newIO ()) in exercise unit
+-- | Establish the actual IO capability; no generator, entropy or time operation is replaced by a test stub.
+main: forall (r: Region). [IO r, MVar, Diverge] Int
+main unit = with (io = newIO ()) in exercise unit

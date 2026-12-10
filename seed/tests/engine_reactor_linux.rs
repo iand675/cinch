@@ -125,7 +125,7 @@ main = if rbuf-invariants rbuf-init then 0 else 1
     let dir = common::project(
         "m3-reactor-buf-spec",
         &[
-            ("Engine.Reactor.Spec.cinch", ENGINE_REACTOR_SPEC),
+            ("engine/reactor/spec.cinch", ENGINE_REACTOR_SPEC),
             ("Main.cinch", main_src),
         ],
     );
@@ -304,9 +304,9 @@ main =
     run_leak_checked(
         "m3-prop-1000",
         &[
-            ("Data.Finite.cinch", DATA_FINITE),
-            ("Effect.Test.Property.cinch", EFFECT_TEST_PROPERTY),
-            ("Engine.Reactor.Spec.cinch", ENGINE_REACTOR_SPEC),
+            ("data/finite.cinch", DATA_FINITE),
+            ("effect/test/property.cinch", EFFECT_TEST_PROPERTY),
+            ("engine/reactor/spec.cinch", ENGINE_REACTOR_SPEC),
             ("Main.cinch", main_src),
         ],
         0,
@@ -394,11 +394,11 @@ main =
         let dir = common::project(
             &format!("reactor-linux-emit-{triple}"),
             &[
-                ("Prim.Atomic.cinch", PRIM_ATOMIC),
-                ("Prim.Sys.Io.Linux.cinch", PRIM_SYS_IO_LINUX),
-                ("Engine.Types.cinch", ENGINE_TYPES),
-                ("Engine.Mem.DmaPool.cinch", ENGINE_MEM_DMA),
-                ("Engine.Reactor.Linux.cinch", ENGINE_REACTOR_LINUX),
+                ("prim/atomic.cinch", PRIM_ATOMIC),
+                ("prim/sys/io/linux.cinch", PRIM_SYS_IO_LINUX),
+                ("engine/types.cinch", ENGINE_TYPES),
+                ("engine/mem/dma-pool.cinch", ENGINE_MEM_DMA),
+                ("engine/reactor/linux.cinch", ENGINE_REACTOR_LINUX),
                 ("Main.cinch", linux_main),
             ],
         );
@@ -752,11 +752,11 @@ main =
     run_leak_checked(
         "host-dma-sqe-cqe-bpf",
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Prim.Sys.Io.Linux.cinch", PRIM_SYS_IO_LINUX),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Engine.Mem.DmaPool.cinch", ENGINE_MEM_DMA),
-            ("Engine.Reactor.Linux.cinch", ENGINE_REACTOR_LINUX),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("prim/sys/io/linux.cinch", PRIM_SYS_IO_LINUX),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("engine/mem/dma-pool.cinch", ENGINE_MEM_DMA),
+            ("engine/reactor/linux.cinch", ENGINE_REACTOR_LINUX),
             ("Main.cinch", main_src),
         ],
         0,

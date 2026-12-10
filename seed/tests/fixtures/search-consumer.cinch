@@ -1,29 +1,28 @@
-module Main where
-  import Data.Machine (lt-u64, le-u64, gt-u64, ge-u64, eq-u64, wrapping-add-u64)
-  import Data.Search
-  import Data.Mutable.Var
+import data/machine (lt-u64, le-u64, gt-u64, ge-u64, eq-u64, wrapping-add-u64)
+import data/search
+import data/mutable/var
 
-  matches :: (U64, Bool) -> U64 -> Bool -> Bool
-  matches answer index found = case answer of (i, ok) -> eq-u64 i index && ok == found
+matches: (U64, Bool) -> U64 -> Bool -> Bool
+matches answer index found = case answer of (i, ok) -> eq-u64 i index && ok == found
 
-  -- | Exercise every possible boundary in each half-open range up through 64.
-  partitions :: U64 -> U64 -> Bool
-  partitions size cut = if gt-u64 size 64 then True
-    else if gt-u64 cut size then partitions (wrapping-add-u64 size 1) 0
-    else if eq-u64 (search-first size (\i -> ge-u64 i cut)) cut then partitions size (wrapping-add-u64 cut 1) else False
+-- | Exercise every possible boundary in each half-open range up through 64.
+partitions: U64 -> U64 -> Bool
+partitions size cut = if gt-u64 size 64 then True
+  else if gt-u64 cut size then partitions (wrapping-add-u64 size 1) 0
+  else if eq-u64 (search-first size (\i -> ge-u64 i cut)) cut then partitions size (wrapping-add-u64 cut 1) else False
 
-  main :: Unit ->{Mut r} Int
-  main unit =
-    let probes = var-new (0 :: U64) in
-    let answer = search-find 64 (\i -> let count = var-read probes in
-          let write = var-write probes (if ge-u64 i 64 then 1000 else wrapping-add-u64 count 1) in
-          if lt-u64 i 41 then GT else if eq-u64 i 41 then EQ else LT) in
-    let empty = search-first 0 (\i -> let write = var-write probes 1000 in True) in
-    if matches answer 41 True && eq-u64 empty 0 && gt-u64 (var-read probes) 0 && le-u64 (var-read probes) 8 &&
-    partitions 0 0 && eq-u64 (search-first 0 (\i -> True)) 0 &&
-    eq-u64 (search-first 19 (\i -> False)) 19 && eq-u64 (search-first 19 (\i -> True)) 0 &&
-    eq-u64 (search-first 9223372036854775807 (\i -> ge-u64 i 9223372036854775806)) 9223372036854775806 &&
-    matches (search-find 0 (\i -> EQ)) 0 False &&
-    matches (search-find 9 (\i -> if lt-u64 i 2 then GT else if lt-u64 i 7 then EQ else LT)) 2 True &&
-    matches (search-find 9 (\i -> if lt-u64 i 4 then GT else LT)) 4 False &&
-    matches (search-find 9 (\i -> GT)) 9 False then 0 else 1
+main: [Mut r] Int
+main unit =
+  let probes = var-new (0: U64) in
+  let answer = search-find 64 (\i -> let count = var-read probes in
+        let write = var-write probes (if ge-u64 i 64 then 1000 else wrapping-add-u64 count 1) in
+        if lt-u64 i 41 then GT else if eq-u64 i 41 then EQ else LT) in
+  let empty = search-first 0 (\i -> let write = var-write probes 1000 in True) in
+  if matches answer 41 True && eq-u64 empty 0 && gt-u64 (var-read probes) 0 && le-u64 (var-read probes) 8 &&
+  partitions 0 0 && eq-u64 (search-first 0 (\i -> True)) 0 &&
+  eq-u64 (search-first 19 (\i -> False)) 19 && eq-u64 (search-first 19 (\i -> True)) 0 &&
+  eq-u64 (search-first 9223372036854775807 (\i -> ge-u64 i 9223372036854775806)) 9223372036854775806 &&
+  matches (search-find 0 (\i -> EQ)) 0 False &&
+  matches (search-find 9 (\i -> if lt-u64 i 2 then GT else if lt-u64 i 7 then EQ else LT)) 2 True &&
+  matches (search-find 9 (\i -> if lt-u64 i 4 then GT else LT)) 4 False &&
+  matches (search-find 9 (\i -> GT)) 9 False then 0 else 1

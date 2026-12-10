@@ -61,9 +61,9 @@ fn driver_project(tag: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Driver.cinch", DRIVER_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
+            ("cinch/driver.cinch", DRIVER_SRC),
             ("Main.cinch", RUN_SRC),
         ],
     )

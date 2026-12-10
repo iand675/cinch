@@ -540,7 +540,7 @@ main = check1 + check2 + check3 + check4 + check5 + check6"#,
 /// circuits either way, and the `Result` step pair shows the order in
 /// which the two run (the failure reports the value the first step
 /// produced). The `>=>` uses here are infix, so they also assert that
-/// the operator's fixity travels with `import Category.Monad`.
+/// the operator's fixity travels with `import category/monad`.
 #[test]
 fn monad_kleisli_composition() {
     expect_ok(

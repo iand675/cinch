@@ -11,11 +11,11 @@ use serde_json::Value;
 /// Shared source modules needed alongside the embedded prelude.
 fn maphash_sources() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-        ("Data.MapHash.cinch", include_str!("../prelude/data/map-hash.cinch")),
-        ("Effect.MapHash.cinch", include_str!("../prelude/effect/map-hash.cinch")),
-        ("Effect.Random.cinch", include_str!("../prelude/effect/random.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("data/map-hash.cinch", include_str!("../prelude/data/map-hash.cinch")),
+        ("effect/map-hash.cinch", include_str!("../prelude/effect/map-hash.cinch")),
+        ("effect/random.cinch", include_str!("../prelude/effect/random.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
     ]
 }
 

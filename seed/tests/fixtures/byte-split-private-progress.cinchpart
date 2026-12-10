@@ -2,7 +2,7 @@
   export byte-split-test-progress
 
   -- | Observe monotonic private field roundtrips and untouched status bytes in a test-only source copy.
-  progress-roundtrips :: Bytes -> List U64 -> Bool
+  progress-roundtrips: Bytes -> List U64 -> Bool
   progress-roundtrips progress values = case values of
     Nil -> True
     Cons value rest -> let first = store-count progress 0 value in let second = store-count progress 8 value in
@@ -12,7 +12,7 @@
       eq-u64 left value && eq-u64 right value && status == 173 && last == 0 && progress-roundtrips progress rest
 
   -- | Check exact field-width transitions, the largest offset, length-plus-one sentinel and atomic short-buffer guards.
-  byte-split-test-progress :: Unit -> Bool
+  byte-split-test-progress: Unit -> Bool
   byte-split-test-progress unit = let progress = bytes-new 24 in
     let marked = if 16 < bytes-len progress then bytes-set progress 16 173 else () in
     let exact = progress-roundtrips progress [0,1,254,255,256,257,65534,65535,65536,65537,9223372036854775807,9223372036854775808] in

@@ -12,11 +12,11 @@ fn slog_text_json_groups_levels_and_classic_log_work() {
     let dir = common::project(
         "slog",
         &[
-            ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
-            ("Effect.Log.cinch", include_str!("../prelude/effect/log.cinch")),
-            ("Text.Log.Slog.cinch", include_str!("../prelude/text/log/slog.cinch")),
-            ("Effect.Log.Slog.cinch", include_str!("../prelude/effect/log/slog.cinch")),
+            ("text/builder.cinch", include_str!("../prelude/text/builder.cinch")),
+            ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("effect/log.cinch", include_str!("../prelude/effect/log.cinch")),
+            ("text/log/slog.cinch", include_str!("../prelude/text/log/slog.cinch")),
+            ("effect/log/slog.cinch", include_str!("../prelude/effect/log/slog.cinch")),
             ("Main.cinch", MAIN_SRC),
         ],
     );

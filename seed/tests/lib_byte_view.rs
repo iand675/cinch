@@ -53,8 +53,8 @@ fn consumer(checks: &[String], width: usize) -> String {
         .any(|check| check.starts_with("endpoint-case "))
     {
         source = source.replace(
-            "  import Data.String\n",
-            "  import Data.String\n  import Text.Hex\n",
+            "  import data/string\n",
+            "  import data/string\n  import text/hex\n",
         );
         source.push_str(include_str!(
             "fixtures/byte-view-endpoint-consumer.cinchpart"

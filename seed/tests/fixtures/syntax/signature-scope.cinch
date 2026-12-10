@@ -1,26 +1,26 @@
-module Library where
+module library
   export call, supplied, family
-  signature Private a where
-    mark :: a -> Int
-  instance Word :: Private Int where
+  signature Private a
+    mark: a -> Int
+  named instance Word: Private Int
     mark value = value + 2
-  use :: using (dict :: Private Int) => Int -> Int
+  use: (dict: Private Int) => Int -> Int
   use value = mark value
-  macro call :: Syntax -> Code Int
+  macro call: Syntax -> Code Int
   macro call source = [| with (dict = Word) in use $(Syntax.capture source) |]
-  macro supplied :: Syntax -> Syntax -> Code Int
+  macro supplied: Syntax -> Syntax -> Code Int
   macro supplied source provider = [| with (dict = $(Syntax.capture provider)) in use $(Syntax.capture source) |]
-  stage family :: Declarations
+  stage family: Declarations
   stage family = quoteDecls where {
-    selected :: using (dict :: Private Int) => Int -> Int;
+    selected: (dict: Private Int) => Int -> Int;
     selected value = mark value;
-    answer :: Int;
+    answer: Int;
     answer = with (dict = Word) in selected 40 }
-module Main where
+module main
   import stage Library
-  signature Private a where
-    mark :: a -> Int
-  instance Word :: Private Int where
+  signature Private a
+    mark: a -> Int
+  named instance Word: Private Int
     mark value = 0
-  main :: Int
+  main: Int
   main = call!((40))

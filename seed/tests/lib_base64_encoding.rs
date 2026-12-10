@@ -341,7 +341,7 @@ fn base64_encoding_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
-            project.join("Text.Base64.Encoding.cinch"),
+            project.join("text/base64/encoding.cinch"),
             include_str!("../prelude/text/base64/encoding.cinch"),
         )
         .unwrap();

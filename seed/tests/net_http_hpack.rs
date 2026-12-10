@@ -27,12 +27,12 @@ fn project_with_hpack(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Net.Http.Types.cinch", NET_HTTP_TYPES),
-            ("Net.Http.Hpack.StaticTable.cinch", HPACK_STATIC),
-            ("Net.Http.Hpack.Huffman.cinch", HPACK_HUFFMAN),
-            ("Net.Http.Hpack.Codec.cinch", HPACK_CODEC),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("net/http/types.cinch", NET_HTTP_TYPES),
+            ("net/http/hpack/static-table.cinch", HPACK_STATIC),
+            ("net/http/hpack/huffman.cinch", HPACK_HUFFMAN),
+            ("net/http/hpack/codec.cinch", HPACK_CODEC),
             ("Main.cinch", main_src),
         ],
     )

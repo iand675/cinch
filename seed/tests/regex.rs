@@ -39,8 +39,8 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("cinch_regex_{}_{}_{}", name, std::process::id(), n));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Text.Regex.cinch"), REGEX_SRC).expect("write Text.Regex");
-    std::fs::write(dir.join("Text.Scan.cinch"), SCAN_SRC).expect("write Text.Scan");
+    std::fs::write(dir.join("text/regex.cinch"), REGEX_SRC).expect("write Text.Regex");
+    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
     for (name, src) in files {
         std::fs::write(dir.join(name), src).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }

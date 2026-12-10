@@ -26,12 +26,12 @@ fn project_with_quic_recovery(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Net.Quic.AckMap.cinch", NET_QUIC_ACKMAP),
-            ("Net.Quic.Recovery.cinch", NET_QUIC_RECOVERY),
-            ("Net.Quic.Bbr.cinch", NET_QUIC_BBR),
-            ("Net.Quic.Pacer.cinch", NET_QUIC_PACER),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("net/quic/ack-map.cinch", NET_QUIC_ACKMAP),
+            ("net/quic/recovery.cinch", NET_QUIC_RECOVERY),
+            ("net/quic/bbr.cinch", NET_QUIC_BBR),
+            ("net/quic/pacer.cinch", NET_QUIC_PACER),
             ("Main.cinch", main_src),
         ],
     )

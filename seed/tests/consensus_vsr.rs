@@ -115,8 +115,8 @@ fn consensus_vsr_manifest_abi_no_alloc_and_jpl_cleanliness() {
     let dir = common::project(
         "consensus-vsr-abi-no-alloc",
         &[
-            ("Consensus.Vsr.Protocol.cinch", VSR_PROTOCOL),
-            ("Consensus.Vsr.Replica.cinch", VSR_REPLICA),
+            ("consensus/vsr/protocol.cinch", VSR_PROTOCOL),
+            ("consensus/vsr/replica.cinch", VSR_REPLICA),
             (
                 "Main.cinch",
                 r#"
@@ -324,7 +324,7 @@ main =
     let dir = common::project(
         "vsr-machine-m12-check",
         &[
-            ("Consensus.Vsr.Spec.cinch", VSR_SPEC),
+            ("consensus/vsr/spec.cinch", VSR_SPEC),
             ("Main.cinch", main_src),
         ],
     );
@@ -367,7 +367,7 @@ main =
 
     // 2. CLI `cinch model inspect --json` under `CINCH_MODEL_FAIL_ON_CAPPED=1` (< 5s).
     let bin = env!("CARGO_BIN_EXE_cinch");
-    let spec_path = dir.join("Consensus.Vsr.Spec.cinch");
+    let spec_path = dir.join("consensus/vsr/spec.cinch");
     let spec_str = spec_path.to_string_lossy().to_string();
 
     let t0 = Instant::now();

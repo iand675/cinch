@@ -25,10 +25,10 @@ fn project_with_http_core(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Net.Http.Types.cinch", NET_HTTP_TYPES),
-            ("Net.Http.Priority.cinch", NET_HTTP_PRIORITY),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("net/http/types.cinch", NET_HTTP_TYPES),
+            ("net/http/priority.cinch", NET_HTTP_PRIORITY),
             ("Main.cinch", main_src),
         ],
     )

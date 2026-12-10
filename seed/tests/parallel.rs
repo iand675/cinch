@@ -160,7 +160,7 @@ main = case process-args () of
 fn project(tag: &str, source: &str) -> PathBuf {
     common::project(
         tag,
-        &[("Data.Array.cinch", ARRAY_SOURCE), ("Main.cinch", source)],
+        &[("data/array.cinch", ARRAY_SOURCE), ("Main.cinch", source)],
     )
 }
 
@@ -956,7 +956,7 @@ fn an_imported_adt_field_is_a_shareable_capture() {
     let dir = common::project(
         "parallel-imported-adt-field",
         &[
-            ("Data.Array.cinch", ARRAY_SOURCE),
+            ("data/array.cinch", ARRAY_SOURCE),
             (
                 "Lib.cinch",
                 r#"
@@ -1018,7 +1018,7 @@ fn the_bootstrap_refusal_names_the_unreadable_type() {
     let dir = common::project(
         "parallel-capture-names-type",
         &[
-            ("Data.Array.cinch", ARRAY_SOURCE),
+            ("data/array.cinch", ARRAY_SOURCE),
             (
                 "Lib.cinch",
                 r#"

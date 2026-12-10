@@ -65,10 +65,10 @@ fn run_program(tag: &str) -> (i32, String) {
     let dir = common::project(
         tag,
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Eval.cinch", EVAL_SRC),
-            ("Cinch.Parse.cinch", PARSE_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
+            ("cinch/eval.cinch", EVAL_SRC),
+            ("cinch/parse.cinch", PARSE_SRC),
             ("Main.cinch", RUN_EVAL),
         ],
     );

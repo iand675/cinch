@@ -22,7 +22,7 @@ const BENCHMARK: &str = include_str!("../prelude/effect/benchmark.cinch");
 const SCAN: &str = include_str!("../prelude/text/scan.cinch");
 
 /// A temp project: the module under test and the scan toolkit beside the
-/// entry, so `import Effect.Benchmark` / `import Text.Scan` resolve to
+/// entry, so `import effect/benchmark` / `import text/scan` resolve to
 /// these sources and every other import falls back to the embedded
 /// prelude.
 fn write_project(name: &str, main: &str) -> PathBuf {
@@ -36,8 +36,8 @@ fn write_project(name: &str, main: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Effect.Benchmark.cinch"), BENCHMARK).expect("write Effect.Benchmark");
-    std::fs::write(dir.join("Text.Scan.cinch"), SCAN).expect("write Text.Scan");
+    std::fs::write(dir.join("effect/benchmark.cinch"), BENCHMARK).expect("write Effect.Benchmark");
+    std::fs::write(dir.join("text/scan.cinch"), SCAN).expect("write Text.Scan");
     std::fs::write(dir.join("main.cinch"), main).expect("write main");
     dir
 }

@@ -1,6 +1,5 @@
-module Main where
-  signature Functor F where
-    fmap :: forall a b. (a -> b) -> F a -> F b
+signature Functor F
+  fmap: forall a b. (a -> b) -> F a -> F b
 
-  main :: Int
-  main = 0
+main: Int
+main = 0

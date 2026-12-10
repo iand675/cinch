@@ -55,14 +55,14 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     let modules: [(&str, &str); 8] = [
-        ("Effect.Log.cinch", LOG_SRC),
-        ("Effect.Trace.cinch", TRACE_SRC),
-        ("Text.Otlp.cinch", OTLP_SRC),
-        ("Text.Lex.cinch", LEX_SRC),
-        ("Text.Scan.cinch", SCAN_SRC),
-        ("Text.Parse.cinch", PARSE_SRC),
-        ("Text.Json.cinch", JSON_SRC),
-        ("Text.Builder.cinch", BUILDER_SRC),
+        ("effect/log.cinch", LOG_SRC),
+        ("effect/trace.cinch", TRACE_SRC),
+        ("text/otlp.cinch", OTLP_SRC),
+        ("text/lex.cinch", LEX_SRC),
+        ("text/scan.cinch", SCAN_SRC),
+        ("text/parse.cinch", PARSE_SRC),
+        ("text/json.cinch", JSON_SRC),
+        ("text/builder.cinch", BUILDER_SRC),
     ];
     for (file, src) in modules {
         std::fs::write(dir.join(file), src).unwrap_or_else(|e| panic!("write {file}: {e}"));

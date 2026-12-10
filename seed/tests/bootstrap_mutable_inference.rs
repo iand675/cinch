@@ -8,15 +8,15 @@ fn mutable_regions_and_value_restrictions_preserve_source_authority() {
         "mutable_inference",
         &[
             (
-                "Cinch.Check.cinch",
+                "cinch/check.cinch",
                 include_str!("../../compiler/cinch/check.cinch"),
             ),
             (
-                "Cinch.Resolve.cinch",
+                "cinch/resolve.cinch",
                 include_str!("../../compiler/cinch/resolve.cinch"),
             ),
             (
-                "Cinch.Inputs.cinch",
+                "cinch/inputs.cinch",
                 include_str!("../../compiler/cinch/inputs.cinch"),
             ),
             (

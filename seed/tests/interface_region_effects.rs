@@ -5,7 +5,7 @@ use cinch::interface::{Iface, SCHEMA_VERSION};
 #[test]
 fn resolved_contracts_keep_region_binders_and_closed_kernel_effects() {
     let dir = common::project("region_contracts", &[
-        ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+        ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
         ("A.cinch", r#"import data/mutable/var
 export identity-io, write, implicit-region, callback, row-polymorphic, signal, read-cell, mixed-cell, open-cell
 effect Notice

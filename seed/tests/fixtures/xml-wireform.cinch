@@ -1,199 +1,198 @@
-module Main where
-  import Algebra.Semigroup
-  import Data.Bytes
-  import Data.BytesBuilder
-  import Data.Machine
-  import Data.Result
-  import Data.String
-  import Text.Xml
-  import Text.Xml.DSL
-  import Text.Xml.FastDOM
-  import Text.Xml.Path
-  import Text.Xml.Value
-  import Text.Xml.XSLT
+import algebra/semigroup
+import data/bytes
+import data/bytes-builder
+import data/machine
+import data/result
+import data/string
+import text/xml
+import text/xml/dsl
+import text/xml/fast-dom
+import text/xml/path
+import text/xml/value
+import text/xml/xslt
 
-  source :: Bytes
-  source = string-to-bytes "<?xml version = '1.0' encoding = 'UTF-8' standalone='yes'?><r xmlns='urn:r' xmlns:p='urn:p' p:id='&quot;&apos;'><p:x><![CDATA[<a>&]]>t&amp;&gt;</p:x><!--keep--><?test read?></r>"
+source: Bytes
+source = string-to-bytes "<?xml version = '1.0' encoding = 'UTF-8' standalone='yes'?><r xmlns='urn:r' xmlns:p='urn:p' p:id='&quot;&apos;'><p:x><![CDATA[<a>&]]>t&amp;&gt;</p:x><!--keep--><?test read?></r>"
 
-  sax :: Bool
-  sax = case xml-parse-sax source of
-    Ok [XmlStartDocument (Some (XmlDecl "1.0" (Some "UTF-8") (Some True))),
-        XmlOpen (XmlQualified "r" None (Some "urn:r")) [_, _, XmlSaxAttr (XmlQualified "id" (Some "p") (Some "urn:p")) "\"'"],
-        XmlOpen (XmlQualified "x" (Some "p") (Some "urn:p")) [],
-        XmlCdata cdata, XmlCharacters chars, XmlClose (XmlQualified "x" (Some "p") (Some "urn:p")),
-        XmlSaxComment comment, XmlInstruction "test" instruction, XmlClose (XmlQualified "r" None (Some "urn:r")), XmlEndDocument] ->
-      same cdata "<a>&" && same chars "t&>" && same comment "keep" && same instruction "read"
+sax: Bool
+sax = case xml-parse-sax source of
+  Ok [XmlStartDocument (Some (XmlDecl "1.0" (Some "UTF-8") (Some True))),
+      XmlOpen (XmlQualified "r" None (Some "urn:r")) [_, _, XmlSaxAttr (XmlQualified "id" (Some "p") (Some "urn:p")) "\"'"],
+      XmlOpen (XmlQualified "x" (Some "p") (Some "urn:p")) [],
+      XmlCdata cdata, XmlCharacters chars, XmlClose (XmlQualified "x" (Some "p") (Some "urn:p")),
+      XmlSaxComment comment, XmlInstruction "test" instruction, XmlClose (XmlQualified "r" None (Some "urn:r")), XmlEndDocument] ->
+    same cdata "<a>&" && same chars "t&>" && same comment "keep" && same instruction "read"
+  _ -> False
+
+same: Bytes -> String -> Bool
+same actual expected = bytes-compare actual (string-to-bytes expected) == 0
+
+encode: Bool
+encode = case xml-value-decode source of
+  Ok doc -> same (xml-value-encode doc)
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><r xmlns=\"urn:r\" xmlns:p=\"urn:p\" p:id=\"&quot;&apos;\"><p:x><![CDATA[<a>&]]>t&amp;&gt;</p:x><!--keep--><?test read?></r>"
+  Err _ -> False
+
+rebinding: Bool
+rebinding = case xml-parse-sax (string-to-bytes "<x xmlns:p='outer'><y xmlns:p='inner'><p:z/></y><p:z/></x>") of
+  Ok [XmlStartDocument None, XmlOpen _ _, XmlOpen _ _,
+      XmlOpen (XmlQualified "z" (Some "p") (Some "inner")) [], XmlClose (XmlQualified "z" _ (Some "inner")), XmlClose _,
+      XmlOpen (XmlQualified "z" (Some "p") (Some "outer")) [], XmlClose (XmlQualified "z" _ (Some "outer")),
+      XmlClose _, XmlEndDocument] -> True
+  _ -> False
+
+malformed: Bool
+malformed =
+  case xml-parse-sax (string-to-bytes "<p:r xmlns:p='urn:test'></r>") of
+    Err (XmlSyntaxError _ _) -> True
     _ -> False
 
-  same :: Bytes -> String -> Bool
-  same actual expected = bytes-compare actual (string-to-bytes expected) == 0
+-- Compare the chunked cursor to the whole-input cursor at every single split point.
+incremental: Bool
+incremental = case xml-parse-sax source of
+  Err _ -> False
+  Ok events -> split-at-every-byte 0 (event-codes events)
 
-  encode :: Bool
-  encode = case xml-value-decode source of
-    Ok doc -> same (xml-value-encode doc)
-      "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><r xmlns=\"urn:r\" xmlns:p=\"urn:p\" p:id=\"&quot;&apos;\"><p:x><![CDATA[<a>&]]>t&amp;&gt;</p:x><!--keep--><?test read?></r>"
+split-at-every-byte: I64 -> List Nat -> Bool
+split-at-every-byte offset expected =
+  if offset > bytes-len-i64 source then True
+  else case xml-feed-chunk (xml-incremental ()) (part 0 offset) of
+    Err _ -> False
+    Ok (first, state) -> case xml-feed-chunk state (part offset (bytes-len-i64 source)) of
+      Err _ -> False
+      Ok (second, end) -> case xml-feed-end end of
+        Err _ -> False
+        Ok last -> same-codes (event-codes first <> event-codes second <> event-codes last) expected &&
+          split-at-every-byte (wrapping-add-i64 offset 1) expected
+
+part: I64 -> I64 -> Bytes
+part start end =
+  bb-finish (bb-push-bytes-slice (bb-new ()) source start (wrapping-sub-i64 end start))
+
+event-codes: List XmlSaxEvent -> List Nat
+event-codes events = case events of
+  Nil -> Nil
+  Cons event rest -> Cons (event-code event) (event-codes rest)
+
+event-code: XmlSaxEvent -> Nat
+event-code event = case event of
+  XmlStartDocument _ -> 0
+  XmlEndDocument -> 1
+  XmlOpen _ _ -> 2
+  XmlClose _ -> 3
+  XmlCdata value -> 4 + bytes-len value
+  XmlCharacters value -> 10 + bytes-len value
+  XmlSaxComment value -> 20 + bytes-len value
+  XmlInstruction _ value -> 30 + bytes-len value
+  _ -> 99
+
+same-codes: List Nat -> List Nat -> Bool
+same-codes a b = case (a, b) of
+  (Nil, Nil) -> True
+  (Cons x xs, Cons y ys) -> x == y && same-codes xs ys
+  _ -> False
+
+incremental-error-line: Bool
+incremental-error-line =
+  case xml-feed-chunk (xml-incremental ()) (string-to-bytes "<r>\n<a>\n") of
+    Ok (_, state) -> case xml-feed-chunk state (string-to-bytes "</r>") of
+      Err (XmlSyntaxError _ 3) -> True
+      _ -> False
     Err _ -> False
 
-  rebinding :: Bool
-  rebinding = case xml-parse-sax (string-to-bytes "<x xmlns:p='outer'><y xmlns:p='inner'><p:z/></y><p:z/></x>") of
-    Ok [XmlStartDocument None, XmlOpen _ _, XmlOpen _ _,
-        XmlOpen (XmlQualified "z" (Some "p") (Some "inner")) [], XmlClose (XmlQualified "z" _ (Some "inner")), XmlClose _,
-        XmlOpen (XmlQualified "z" (Some "p") (Some "outer")) [], XmlClose (XmlQualified "z" _ (Some "outer")),
-        XmlClose _, XmlEndDocument] -> True
+entity-source: Bytes
+entity-source = string-to-bytes "<!DOCTYPE r [<!-- ] > --><!ENTITY a 'hello'><!ENTITY a 'wrong'><!ENTITY b '&a; &amp; &#x1F600;'>]><r x='&b;'><![CDATA[&a;]]><!--&a;-->before &b; after</r>"
+
+fast-entities: Bool
+fast-entities = case xml-fast-parse entity-source of
+  Err _ -> False
+  Ok doc -> case xml-fast-root doc of
+    XmlFastElement name [XmlFastAttr key raw] (XmlFastChild (XmlFastCdata _) (XmlFastChild (XmlFastComment _) (XmlFastChild (XmlFastText text) XmlFastEnd))) ->
+      same (xml-span-read doc name) "r" && same (xml-span-read doc key) "x" &&
+        same (xml-span-read doc raw) "&b;" && same (xml-span-read doc text) "before &b; after" &&
+        (case xml-fast-materialize doc of
+          Err _ -> False
+          Ok value -> same (xml-value-encode value) "<r x=\"hello &amp; 😀\"><![CDATA[&a;]]><!--&a;-->before hello &amp; 😀 after</r>")
     _ -> False
 
-  malformed :: Bool
-  malformed =
-    case xml-parse-sax (string-to-bytes "<p:r xmlns:p='urn:test'></r>") of
-      Err (XmlSyntaxError _ _) -> True
+entity-rejections: Bool
+entity-rejections = rejected [
+  "<!DOCTYPE r [<!ENTITY a '&b;'><!ENTITY b '&a;'>]><r/>",
+  "<!DOCTYPE r [<!ENTITY a '&missing;'>]><r/>",
+  "<!DOCTYPE r [<!ENTITY a SYSTEM 'file:///never-fetch'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY % a 'unsupported'>]><r/>",
+  "<!DOCTYPE r [<!ENTITY a '&#60;b/>'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a '&#xD800;'>]><r>&a;</r>",
+  "<!DOCTYPE r [<!ENTITY a '&#0;'>]><r>&a;</r>",
+  "<!DOCTYPE r><!DOCTYPE r [<!ENTITY a 'second'>]><r/>",
+  "<r><!DOCTYPE r [<!ENTITY a 'late'>]>&a;</r>",
+  "<r/><!DOCTYPE r [<!ENTITY a 'late'>]>",
+  string-concat-all ["<!DOCTYPE r [<!ENTITY a '", string-repeat 1024 "x", "'>]><r>", string-repeat 1025 "&a;", "</r>"]]
+
+rejected: List String -> Bool
+rejected docs = case docs of
+  Nil -> True
+  Cons input rest -> case xml-fast-parse (string-to-bytes input) of
+    Err _ -> rejected rest
+    Ok _ -> False
+
+entity-incremental: Bool
+entity-incremental =
+  case xml-feed-chunk (xml-incremental ()) (string-to-bytes "<!DOCTYPE r [<!ENTITY a '&#10;'>]>") of
+    Err _ -> False
+    Ok (_, state) -> case xml-feed-chunk state (string-to-bytes "<r x='&a;'>&a;</r>") of
+      Ok ([XmlOpen _ [XmlSaxAttr _ " "], XmlCharacters value, XmlClose _], _) -> same value "\n"
       _ -> False
 
-  -- Compare the chunked cursor to the whole-input cursor at every single split point.
-  incremental :: Bool
-  incremental = case xml-parse-sax source of
+xpath: Bool
+xpath = case xml-value-decode (string-to-bytes "<r><group><item id='one'>a</item><item id='two'>b</item></group><item id='three'>c</item></r>") of
+  Err _ -> False
+  Ok doc ->
+    let root = xml-value-root doc in
+    case xml-query-path "group/item[@id='one']/../item[2]/@id" root of
+      Ok [node] -> xml-value-text node == "two" &&
+        (case xml-query-run (xml-query-compose (xml-descendant "item") (xml-query-where-attribute "id" "three")) (xml-cursor root) of
+          [cursor] -> xml-value-text (xml-cursor-node cursor) == "c"
+          _ -> False)
+      _ -> False
+
+transform: Bool
+transform =
+  let stylesheet = string-to-bytes "<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><out><xsl:for-each select='item'><entry><xsl:attribute name='id'><xsl:value-of select='@id'/></xsl:attribute><xsl:choose><xsl:when test='name'><xsl:value-of select='name'/></xsl:when><xsl:otherwise><xsl:text>none</xsl:text></xsl:otherwise></xsl:choose></entry></xsl:for-each></out></xsl:template></xsl:stylesheet>" in
+  case xml-value-decode stylesheet of
     Err _ -> False
-    Ok events -> split-at-every-byte 0 (event-codes events)
-
-  split-at-every-byte :: I64 -> List Nat -> Bool
-  split-at-every-byte offset expected =
-    if offset > bytes-len-i64 source then True
-    else case xml-feed-chunk (xml-incremental ()) (part 0 offset) of
+    Ok style -> case xml-parse-stylesheet (xml-value-root style) of
       Err _ -> False
-      Ok (first, state) -> case xml-feed-chunk state (part offset (bytes-len-i64 source)) of
+      Ok parsed -> case xml-value-decode (string-to-bytes "<r><item id='1'><name>A</name></item><item id='2'/></r>") of
         Err _ -> False
-        Ok (second, end) -> case xml-feed-end end of
+        Ok doc -> case xml-transform-bytes parsed doc of
           Err _ -> False
-          Ok last -> same-codes (event-codes first <> event-codes second <> event-codes last) expected &&
-            split-at-every-byte (wrapping-add-i64 offset 1) expected
+          Ok result -> same result "<out><entry id=\"1\">A</entry><entry id=\"2\">none</entry></out>"
 
-  part :: I64 -> I64 -> Bytes
-  part start end =
-    bb-finish (bb-push-bytes-slice (bb-new ()) source start (wrapping-sub-i64 end start))
-
-  event-codes :: List XmlSaxEvent -> List Nat
-  event-codes events = case events of
-    Nil -> Nil
-    Cons event rest -> Cons (event-code event) (event-codes rest)
-
-  event-code :: XmlSaxEvent -> Nat
-  event-code event = case event of
-    XmlStartDocument _ -> 0
-    XmlEndDocument -> 1
-    XmlOpen _ _ -> 2
-    XmlClose _ -> 3
-    XmlCdata value -> 4 + bytes-len value
-    XmlCharacters value -> 10 + bytes-len value
-    XmlSaxComment value -> 20 + bytes-len value
-    XmlInstruction _ value -> 30 + bytes-len value
-    _ -> 99
-
-  same-codes :: List Nat -> List Nat -> Bool
-  same-codes a b = case (a, b) of
-    (Nil, Nil) -> True
-    (Cons x xs, Cons y ys) -> x == y && same-codes xs ys
+transform-output: String -> String -> Bool
+transform-output method expected =
+  let stylesheet = string-concat-all ["<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output method='", method, "'/><xsl:template match='/'><out><br/><script>if (a &lt; b) c()</script></out></xsl:template></xsl:stylesheet>"] in
+  case (xml-value-decode (string-to-bytes stylesheet), xml-value-decode (string-to-bytes "<r/>")) of
+    (Ok style, Ok doc) -> case xml-parse-stylesheet (xml-value-root style) of
+      Err _ -> False
+      Ok parsed -> case xml-transform-bytes parsed doc of
+        Err _ -> False
+        Ok result -> same result expected
     _ -> False
 
-  incremental-error-line :: Bool
-  incremental-error-line =
-    case xml-feed-chunk (xml-incremental ()) (string-to-bytes "<r>\n<a>\n") of
-      Ok (_, state) -> case xml-feed-chunk state (string-to-bytes "</r>") of
-        Err (XmlSyntaxError _ 3) -> True
-        _ -> False
-      Err _ -> False
-
-  entity-source :: Bytes
-  entity-source = string-to-bytes "<!DOCTYPE r [<!-- ] > --><!ENTITY a 'hello'><!ENTITY a 'wrong'><!ENTITY b '&a; &amp; &#x1F600;'>]><r x='&b;'><![CDATA[&a;]]><!--&a;-->before &b; after</r>"
-
-  fast-entities :: Bool
-  fast-entities = case xml-fast-parse entity-source of
-    Err _ -> False
-    Ok doc -> case xml-fast-root doc of
-      XmlFastElement name [XmlFastAttr key raw] (XmlFastChild (XmlFastCdata _) (XmlFastChild (XmlFastComment _) (XmlFastChild (XmlFastText text) XmlFastEnd))) ->
-        same (xml-span-read doc name) "r" && same (xml-span-read doc key) "x" &&
-          same (xml-span-read doc raw) "&b;" && same (xml-span-read doc text) "before &b; after" &&
-          (case xml-fast-materialize doc of
-            Err _ -> False
-            Ok value -> same (xml-value-encode value) "<r x=\"hello &amp; 😀\"><![CDATA[&a;]]><!--&a;-->before hello &amp; 😀 after</r>")
-      _ -> False
-
-  entity-rejections :: Bool
-  entity-rejections = rejected [
-    "<!DOCTYPE r [<!ENTITY a '&b;'><!ENTITY b '&a;'>]><r/>",
-    "<!DOCTYPE r [<!ENTITY a '&missing;'>]><r/>",
-    "<!DOCTYPE r [<!ENTITY a SYSTEM 'file:///never-fetch'>]><r>&a;</r>",
-    "<!DOCTYPE r [<!ENTITY % a 'unsupported'>]><r/>",
-    "<!DOCTYPE r [<!ENTITY a '&#60;b/>'>]><r>&a;</r>",
-    "<!DOCTYPE r [<!ENTITY a '&#xD800;'>]><r>&a;</r>",
-    "<!DOCTYPE r [<!ENTITY a '&#0;'>]><r>&a;</r>",
-    "<!DOCTYPE r><!DOCTYPE r [<!ENTITY a 'second'>]><r/>",
-    "<r><!DOCTYPE r [<!ENTITY a 'late'>]>&a;</r>",
-    "<r/><!DOCTYPE r [<!ENTITY a 'late'>]>",
-    string-concat-all ["<!DOCTYPE r [<!ENTITY a '", string-repeat 1024 "x", "'>]><r>", string-repeat 1025 "&a;", "</r>"]]
-
-  rejected :: List String -> Bool
-  rejected docs = case docs of
-    Nil -> True
-    Cons input rest -> case xml-fast-parse (string-to-bytes input) of
-      Err _ -> rejected rest
-      Ok _ -> False
-
-  entity-incremental :: Bool
-  entity-incremental =
-    case xml-feed-chunk (xml-incremental ()) (string-to-bytes "<!DOCTYPE r [<!ENTITY a '&#10;'>]>") of
-      Err _ -> False
-      Ok (_, state) -> case xml-feed-chunk state (string-to-bytes "<r x='&a;'>&a;</r>") of
-        Ok ([XmlOpen _ [XmlSaxAttr _ " "], XmlCharacters value, XmlClose _], _) -> same value "\n"
-        _ -> False
-
-  xpath :: Bool
-  xpath = case xml-value-decode (string-to-bytes "<r><group><item id='one'>a</item><item id='two'>b</item></group><item id='three'>c</item></r>") of
-    Err _ -> False
-    Ok doc ->
-      let root = xml-value-root doc in
-      case xml-query-path "group/item[@id='one']/../item[2]/@id" root of
-        Ok [node] -> xml-value-text node == "two" &&
-          (case xml-query-run (xml-query-compose (xml-descendant "item") (xml-query-where-attribute "id" "three")) (xml-cursor root) of
-            [cursor] -> xml-value-text (xml-cursor-node cursor) == "c"
-            _ -> False)
-        _ -> False
-
-  transform :: Bool
-  transform =
-    let stylesheet = string-to-bytes "<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:template match='/'><out><xsl:for-each select='item'><entry><xsl:attribute name='id'><xsl:value-of select='@id'/></xsl:attribute><xsl:choose><xsl:when test='name'><xsl:value-of select='name'/></xsl:when><xsl:otherwise><xsl:text>none</xsl:text></xsl:otherwise></xsl:choose></entry></xsl:for-each></out></xsl:template></xsl:stylesheet>" in
-    case xml-value-decode stylesheet of
-      Err _ -> False
-      Ok style -> case xml-parse-stylesheet (xml-value-root style) of
-        Err _ -> False
-        Ok parsed -> case xml-value-decode (string-to-bytes "<r><item id='1'><name>A</name></item><item id='2'/></r>") of
-          Err _ -> False
-          Ok doc -> case xml-transform-bytes parsed doc of
-            Err _ -> False
-            Ok result -> same result "<out><entry id=\"1\">A</entry><entry id=\"2\">none</entry></out>"
-
-  transform-output :: String -> String -> Bool
-  transform-output method expected =
-    let stylesheet = string-concat-all ["<xsl:stylesheet xmlns:xsl='http://www.w3.org/1999/XSL/Transform'><xsl:output method='", method, "'/><xsl:template match='/'><out><br/><script>if (a &lt; b) c()</script></out></xsl:template></xsl:stylesheet>"] in
-    case (xml-value-decode (string-to-bytes stylesheet), xml-value-decode (string-to-bytes "<r/>")) of
-      (Ok style, Ok doc) -> case xml-parse-stylesheet (xml-value-root style) of
-        Err _ -> False
-        Ok parsed -> case xml-transform-bytes parsed doc of
-          Err _ -> False
-          Ok result -> same result expected
-      _ -> False
-
-  main :: Int
-  main =
-    if not sax then 1
-    else if not encode then 2
-    else if not rebinding then 3
-    else if not malformed then 4
-    else if not incremental then 5
-    else if not incremental-error-line then 6
-    else if not fast-entities then 7
-    else if not entity-rejections then 8
-    else if not entity-incremental then 9
-    else if not xpath then 10
-    else if not transform then 11
-    else if not (transform-output "html" "<out><br><script>if (a < b) c()</script></out>") then 12
-    else if not (transform-output "text" "if (a < b) c()") then 13
-    else 0
+main: Int
+main =
+  if not sax then 1
+  else if not encode then 2
+  else if not rebinding then 3
+  else if not malformed then 4
+  else if not incremental then 5
+  else if not incremental-error-line then 6
+  else if not fast-entities then 7
+  else if not entity-rejections then 8
+  else if not entity-incremental then 9
+  else if not xpath then 10
+  else if not transform then 11
+  else if not (transform-output "html" "<out><br><script>if (a < b) c()</script></out>") then 12
+  else if not (transform-output "text" "if (a < b) c()") then 13
+  else 0

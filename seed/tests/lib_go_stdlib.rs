@@ -101,7 +101,7 @@ fn run_with_profile(name: &str, checks: Vec<String>, profile: Option<cinch::core
         std::fs::write(dir.path().join(format!("Text.{module}.cinch")), source).unwrap();
     }
     std::fs::write(
-        dir.path().join("Data.Bytes.Word.cinch"),
+        dir.path().join("data/bytes/word.cinch"),
         include_str!("../prelude/data/bytes/word.cinch"),
     )
     .unwrap();

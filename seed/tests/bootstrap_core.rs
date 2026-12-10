@@ -6,14 +6,14 @@ mod common;
 #[test]
 fn typed_terms_retain_instantiation_patterns_and_polymorphic_scope() {
     let dir = common::project("typed_core", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
-        ("Cinch.Infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
-        ("Cinch.Nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
+        ("cinch/infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
+        ("cinch/nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Core.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "core").expect("build Cinch typed-core reader");

@@ -34,21 +34,21 @@ const MAIN: &str = include_str!("fixtures/mutable_containers.cinch");
 /// The modules a client copies beside its entry file (the non-embedded
 /// source closure: `Data.Mutable.*` and `Data.Array`).
 const MODULES: &[(&str, &str)] = &[
-    ("Data.Mutable.Vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
-    ("Data.Mutable.HashTable.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
-    ("Data.Mutable.HashSet.cinch", include_str!("../prelude/data/mutable/hash-set.cinch")),
-    ("Data.Mutable.Deque.cinch", include_str!("../prelude/data/mutable/deque.cinch")),
-    ("Data.Mutable.Heap.cinch", include_str!("../prelude/data/mutable/heap.cinch")),
-    ("Data.Mutable.Array.cinch", include_str!("../prelude/data/mutable/array.cinch")),
-    ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
-    ("Data.Mutable.BTree.cinch", include_str!("../prelude/data/mutable/btree.cinch")),
-    ("Data.Mutable.BTreeSet.cinch", include_str!("../prelude/data/mutable/btree-set.cinch")),
-    ("Data.Mutable.BitSet.cinch", include_str!("../prelude/data/mutable/bit-set.cinch")),
-    ("Data.Mutable.UnionFind.cinch", include_str!("../prelude/data/mutable/union-find.cinch")),
-    ("Data.Mutable.IndexMap.cinch", include_str!("../prelude/data/mutable/index-map.cinch")),
-    ("Data.Mutable.LruCache.cinch", include_str!("../prelude/data/mutable/lru-cache.cinch")),
-    ("Data.Mutable.cinch", include_str!("../prelude/data/mutable.cinch")),
-    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("data/mutable/vec.cinch", include_str!("../prelude/data/mutable/vec.cinch")),
+    ("data/mutable/hash-table.cinch", include_str!("../prelude/data/mutable/hash-table.cinch")),
+    ("data/mutable/hash-set.cinch", include_str!("../prelude/data/mutable/hash-set.cinch")),
+    ("data/mutable/deque.cinch", include_str!("../prelude/data/mutable/deque.cinch")),
+    ("data/mutable/heap.cinch", include_str!("../prelude/data/mutable/heap.cinch")),
+    ("data/mutable/array.cinch", include_str!("../prelude/data/mutable/array.cinch")),
+    ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+    ("data/mutable/btree.cinch", include_str!("../prelude/data/mutable/btree.cinch")),
+    ("data/mutable/btree-set.cinch", include_str!("../prelude/data/mutable/btree-set.cinch")),
+    ("data/mutable/bit-set.cinch", include_str!("../prelude/data/mutable/bit-set.cinch")),
+    ("data/mutable/union-find.cinch", include_str!("../prelude/data/mutable/union-find.cinch")),
+    ("data/mutable/index-map.cinch", include_str!("../prelude/data/mutable/index-map.cinch")),
+    ("data/mutable/lru-cache.cinch", include_str!("../prelude/data/mutable/lru-cache.cinch")),
+    ("data/mutable.cinch", include_str!("../prelude/data/mutable.cinch")),
+    ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
 ];
 
 /// The checks, in the order `main` runs them (exit code k names check k).

@@ -15,91 +15,91 @@ use std::time::Duration;
 fn expvar_syslog_modules<'a>(main: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         (
-            "Data.Bytes.Build.cinch",
+            "data/bytes/build.cinch",
             include_str!("../prelude/data/bytes/build.cinch"),
         ),
         (
-            "Data.IpAddr.cinch",
+            "data/ip-addr.cinch",
             include_str!("../prelude/data/ip-addr.cinch"),
         ),
         (
-            "Text.Uri.cinch",
+            "text/uri.cinch",
             include_str!("../prelude/text/uri.cinch"),
         ),
         (
-            "Text.Punycode.cinch",
+            "text/punycode.cinch",
             include_str!("../prelude/text/punycode.cinch"),
         ),
         (
-            "Text.Cookie.cinch",
+            "text/cookie.cinch",
             include_str!("../prelude/text/cookie.cinch"),
         ),
         (
-            "Text.TextProto.cinch",
+            "text/text-proto.cinch",
             include_str!("../prelude/text/text-proto.cinch"),
         ),
         (
-            "Text.Url.cinch",
+            "text/url.cinch",
             include_str!("../prelude/text/url.cinch"),
         ),
         (
-            "Text.Url.Codec.cinch",
+            "text/url/codec.cinch",
             include_str!("../prelude/text/url/codec.cinch"),
         ),
         (
-            "Text.Url.Error.cinch",
+            "text/url/error.cinch",
             include_str!("../prelude/text/url/error.cinch"),
         ),
         (
-            "Text.Url.Ip.cinch",
+            "text/url/ip.cinch",
             include_str!("../prelude/text/url/ip.cinch"),
         ),
         (
-            "Text.Url.Model.cinch",
+            "text/url/model.cinch",
             include_str!("../prelude/text/url/model.cinch"),
         ),
         (
-            "Text.Url.Parser.cinch",
+            "text/url/parser.cinch",
             include_str!("../prelude/text/url/parser.cinch"),
         ),
         (
-            "Text.Url.Query.cinch",
+            "text/url/query.cinch",
             include_str!("../prelude/text/url/query.cinch"),
         ),
         (
-            "Text.Url.Resolve.cinch",
+            "text/url/resolve.cinch",
             include_str!("../prelude/text/url/resolve.cinch"),
         ),
         (
-            "Text.Url.Scan.cinch",
+            "text/url/scan.cinch",
             include_str!("../prelude/text/url/scan.cinch"),
         ),
         (
-            "Text.Url.Userinfo.cinch",
+            "text/url/userinfo.cinch",
             include_str!("../prelude/text/url/userinfo.cinch"),
         ),
         (
-            "Text.Http.cinch",
+            "text/http.cinch",
             include_str!("../prelude/text/http.cinch"),
         ),
         (
-            "Data.Mutable.Var.cinch",
+            "data/mutable/var.cinch",
             include_str!("../prelude/data/mutable/var.cinch"),
         ),
         (
-            "Effect.Net.cinch",
+            "effect/net.cinch",
             include_str!("../prelude/effect/net.cinch"),
         ),
         (
-            "Effect.Log.cinch",
+            "effect/log.cinch",
             include_str!("../prelude/effect/log.cinch"),
         ),
         (
-            "Effect.Expvar.cinch",
+            "effect/expvar.cinch",
             include_str!("../prelude/effect/expvar.cinch"),
         ),
         (
-            "Effect.Syslog.cinch",
+            "effect/syslog.cinch",
             include_str!("../prelude/effect/syslog.cinch"),
         ),
         ("Main.cinch", main),

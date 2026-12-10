@@ -243,12 +243,12 @@ fn elf_vectors_match_reference() {
     let dir = common::project(
         "debug_elf",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-            ("Text.Flate.cinch", include_str!("../prelude/text/flate.cinch")),
-            ("Text.Zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
-            ("Data.Elf.cinch", include_str!("../prelude/data/elf.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("text/flate.cinch", include_str!("../prelude/text/flate.cinch")),
+            ("text/zlib.cinch", include_str!("../prelude/text/zlib.cinch")),
+            ("data/elf.cinch", include_str!("../prelude/data/elf.cinch")),
             ("Main.cinch", &main_src),
         ],
     );
@@ -392,9 +392,9 @@ fn macho_vectors_match_reference() {
     let dir = common::project(
         "debug_macho",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-            ("Data.MachO.cinch", include_str!("../prelude/data/mach-o.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("data/mach-o.cinch", include_str!("../prelude/data/mach-o.cinch")),
             ("Main.cinch", &main_src),
         ],
     );
@@ -506,9 +506,9 @@ fn pe_vectors_match_reference() {
     let dir = common::project(
         "debug_pe",
         &[
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-            ("Data.Pe.cinch", include_str!("../prelude/data/pe.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("data/pe.cinch", include_str!("../prelude/data/pe.cinch")),
             ("Main.cinch", &main_src),
         ],
     );

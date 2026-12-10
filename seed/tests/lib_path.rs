@@ -67,12 +67,12 @@ fn run(checks: Vec<String>, extra: &str, optimized_rust: bool) {
 fn run_source(source: &str, optimized_rust: bool) {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("Text.FilePath.cinch"),
+        directory.path().join("text/file-path.cinch"),
         include_str!("../prelude/text/file-path.cinch"),
     )
     .unwrap();
     std::fs::write(
-        directory.path().join("Text.Path.cinch"),
+        directory.path().join("text/path.cinch"),
         include_str!("../prelude/text/path.cinch"),
     )
     .unwrap();
@@ -232,7 +232,7 @@ fn slash_path_scan_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
-            project.join("Text.Path.cinch"),
+            project.join("text/path.cinch"),
             include_str!("../prelude/text/path.cinch"),
         )
         .unwrap();

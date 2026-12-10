@@ -4,15 +4,15 @@ mod common;
 #[test]
 fn source_projection_preserves_carriers_and_kernel_authority() {
     let dir = common::project("source_projection", &[
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
+        ("cinch/builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceProjection.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "source-projection").expect("build source constructor checker");

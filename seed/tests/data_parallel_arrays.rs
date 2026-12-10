@@ -7,12 +7,12 @@ mod common;
 use std::process::Command;
 
 const SOURCES: &[(&str, &str)] = &[
-    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-    ("Data.Array.Packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
-    ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
-    ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
-    ("Data.Array.Compute.cinch", include_str!("../prelude/data/array/compute.cinch")),
-    ("Data.Device.cinch", include_str!("../prelude/data/device.cinch")),
+    ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("data/array/packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
+    ("data/tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+    ("data/columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
+    ("data/array/compute.cinch", include_str!("../prelude/data/array/compute.cinch")),
+    ("data/device.cinch", include_str!("../prelude/data/device.cinch")),
 ];
 
 fn run_cinch(tag: &str, extra_modules: &[(&str, &str)], main_src: &str) {
@@ -408,13 +408,13 @@ main =
 #[test]
 fn self_hosted_compiler_packed_execution_and_cross_module_fusion() {
     let dir = common::project("dpa_self_hosted_fusion", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.RuntimeIr.cinch", include_str!("../../compiler/cinch/runtime-ir.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/runtime-ir.cinch", include_str!("../../compiler/cinch/runtime-ir.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.RuntimeIr.cinch")),
     ]);
     // Produce Data.Core.cinchif and interfaces.json for the self-hosted compiler.
@@ -424,7 +424,7 @@ fn self_hosted_compiler_packed_execution_and_cross_module_fusion() {
     let core_source = include_str!("../prelude/data/core.cinch");
     let dummy_main = "main: Int\nmain = 0\n";
     let prelude = cinch::driver::parse_source(prelude_source, "Prelude.cinch", &fixities, &tables).unwrap();
-    let core = cinch::driver::parse_source(core_source, "Data.Core.cinch", &fixities, &tables).unwrap();
+    let core = cinch::driver::parse_source(core_source, "data/core.cinch", &fixities, &tables).unwrap();
     let entry = cinch::driver::parse_source(dummy_main, "Main.cinch", &fixities, &tables).unwrap();
     let hashes = [
         ("Prelude".into(), cinch::interface::content_hash(prelude_source)),

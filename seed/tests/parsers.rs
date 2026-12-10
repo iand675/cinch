@@ -58,15 +58,15 @@ fn program_header() -> String {
     let mut s = String::new();
     for line in [
         "",
-        "  import Text.Lex",
-        "  import Text.Parse",
-        "  import Data.Bool",
-        "  import Data.Bytes",
-        "  import Data.List",
-        "  import Data.String",
-        "  import Data.Nat",
-        "  import Data.Int",
-        "  import Text.Show",
+        "  import text/lex",
+        "  import text/parse",
+        "  import data/bool",
+        "  import data/bytes",
+        "  import data/list",
+        "  import data/string",
+        "  import data/nat",
+        "  import data/int",
+        "  import text/show",
         "",
         "  cat-bytes: Bytes -> Bytes -> Bytes",
         "  cat-bytes a b =",
@@ -229,9 +229,9 @@ fn write_project(name: &str, main: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Text.Lex.cinch"), LEX_SRC).expect("write Text.Lex");
-    std::fs::write(dir.join("Text.Scan.cinch"), SCAN_SRC).expect("write Text.Scan");
-    std::fs::write(dir.join("Text.Parse.cinch"), PARSE_SRC).expect("write Text.Parse");
+    std::fs::write(dir.join("text/lex.cinch"), LEX_SRC).expect("write Text.Lex");
+    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
+    std::fs::write(dir.join("text/parse.cinch"), PARSE_SRC).expect("write Text.Parse");
     std::fs::write(dir.join("main.cinch"), main).expect("write main");
     dir
 }
@@ -483,7 +483,7 @@ fn indent_block(s: &str, n: usize) -> String {
 
 // The grammar program's imports name `Data.Option`'s three constructors
 // only: `or-else` is `Text.Parse`'s parser combinator here, and a
-// wholesale `import Data.Option` beside a wholesale `import Text.Parse`
+// wholesale `import data/option` beside a wholesale `import text/parse`
 // makes the name arrive from both homes (the checker refuses that by
 // name and suggests a selection).
 const GRAMMAR_SRC: &str = r#"  import text/lex

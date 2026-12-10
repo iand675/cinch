@@ -16,18 +16,18 @@ fn hex(s: &str) -> String {
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("template", &[
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Data.Unicode.Kernel.cinch", include_str!("../prelude/data/unicode/kernel.cinch")),
-        ("Data.Unicode.Tables.cinch", include_str!("../prelude/data/unicode/tables.cinch")),
-        ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
-        ("Text.Json.cinch", include_str!("../prelude/text/json.cinch")),
-        ("Text.Lex.cinch", include_str!("../prelude/text/lex.cinch")),
-        ("Text.Parse.cinch", include_str!("../prelude/text/parse.cinch")),
-        ("Text.Scan.cinch", include_str!("../prelude/text/scan.cinch")),
-        ("Text.Template.cinch", include_str!("../prelude/text/template.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("data/unicode/kernel.cinch", include_str!("../prelude/data/unicode/kernel.cinch")),
+        ("data/unicode/tables.cinch", include_str!("../prelude/data/unicode/tables.cinch")),
+        ("text/builder.cinch", include_str!("../prelude/text/builder.cinch")),
+        ("text/json.cinch", include_str!("../prelude/text/json.cinch")),
+        ("text/lex.cinch", include_str!("../prelude/text/lex.cinch")),
+        ("text/parse.cinch", include_str!("../prelude/text/parse.cinch")),
+        ("text/scan.cinch", include_str!("../prelude/text/scan.cinch")),
+        ("text/template.cinch", include_str!("../prelude/text/template.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");

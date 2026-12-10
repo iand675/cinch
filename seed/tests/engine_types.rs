@@ -21,7 +21,7 @@ fn project_with_engine_types(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Engine.Types.cinch", ENGINE_TYPES),
+            ("engine/types.cinch", ENGINE_TYPES),
             ("Main.cinch", main_src),
         ],
     )

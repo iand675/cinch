@@ -327,7 +327,7 @@ fn or_else_is_the_alternative_choice() {
                 ";
     let code = run_main(
         "or-else-alt",
-        &program("  import Category.Alternative\n", body),
+        &program("  import category/alternative\n", body),
     );
     assert_eq!(code, 0, "or-else-alt: check bitmask {code}");
 }

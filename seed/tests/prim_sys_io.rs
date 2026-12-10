@@ -22,19 +22,19 @@ use std::process::Command;
 
 const PRIM_SYS_IO_FILES: &[(&str, &str)] = &[
     (
-        "Prim.Sys.Io.Darwin.cinch",
+        "prim/sys/io/darwin.cinch",
         include_str!("../prelude/prim/sys/io/darwin.cinch"),
     ),
     (
-        "Prim.Sys.Io.Linux.cinch",
+        "prim/sys/io/linux.cinch",
         include_str!("../prelude/prim/sys/io/linux.cinch"),
     ),
     (
-        "Prim.Sys.Io.Portable.cinch",
+        "prim/sys/io/portable.cinch",
         include_str!("../prelude/prim/sys/io/portable.cinch"),
     ),
     (
-        "Prim.Sys.Io.cinch",
+        "prim/sys/io.cinch",
         include_str!("../prelude/prim/sys/io.cinch"),
     ),
 ];

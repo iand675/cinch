@@ -106,7 +106,7 @@ fn run(checks: &[String], opt_level: u8, override_source: bool) {
     let selected_source = if override_source {
         // A comment discriminator prevents an identical fresh embedded copy from satisfying the override receipt accidentally.
         let selected = format!("-- Explicit constructor source-override receipt v1.\n{STRING}");
-        std::fs::write(directory.path().join("Data.String.cinch"), &selected).unwrap();
+        std::fs::write(directory.path().join("data/string.cinch"), &selected).unwrap();
         selected
     } else {
         STRING.to_owned()

@@ -1,6 +1,5 @@
-module Main where
-  data Ap (f :: Type -> Type) (a :: Type) where
-    MkAp :: f a -> Ap f a
+data Ap (f: Type -> Type) (a: Type)
+  | MkAp: f a -> Ap f a
 
-  main :: Int
-  main = 0
+main: Int
+main = 0

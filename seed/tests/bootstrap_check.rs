@@ -92,9 +92,9 @@ fn the_fragment_checker_accepts_fib_and_names_every_refusal() {
     let dir = common::project(
         "check",
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Check.cinch", CHECK_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
+            ("cinch/check.cinch", CHECK_SRC),
             ("Main.cinch", RUN),
         ],
     );

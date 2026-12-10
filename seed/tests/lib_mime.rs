@@ -306,7 +306,7 @@ fn build_mime_fixture_objects(
             std::fs::copy(&p, probe.join(p.file_name().unwrap())).unwrap();
         }
     }
-    let mime_path = probe.join("Text.Mime.cinch");
+    let mime_path = probe.join("text/mime.cinch");
     let mime_src = std::fs::read_to_string(&mime_path).unwrap();
     assert!(mime_src.contains("classify-sixteen-mask:") && mime_src.contains("lower-sixteen:"));
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();

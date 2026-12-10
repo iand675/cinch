@@ -1,9 +1,9 @@
-module Demo.Bump where
-  bump :: Int -> Int
+module demo/bump
+  bump: Int -> Int
   bump x = x + 1
 
-module Main where
-  import Demo.Bump as F
+module main
+  import demo/bump as F
 
-  main :: Int
-  main = F.bump 1
+  main: Int
+  main = F/bump 1

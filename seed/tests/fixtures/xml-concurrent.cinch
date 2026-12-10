@@ -1,34 +1,33 @@
-module Main where
-  import Data.Result
-  import Data.String
-  import Effect.Stm
-  import Text.Xml
-  import Text.Xml.Stream
+import data/result
+import data/string
+import effect/stm
+import text/xml
+import text/xml/stream
 
-  count-events :: Nat -> XmlSaxEvent -> Nat
-  count-events count _ = count + 1
+count-events: Nat -> XmlSaxEvent -> Nat
+count-events count _ = count + 1
 
-  count-events-io :: forall r. using (io :: Io r) => Nat -> XmlSaxEvent ->{IO r, Cancel r} Nat
-  count-events-io count _ = do
-    _ <- ioSleep 0
-    count + 1
+count-events-io: forall r. (io: Io r) => Nat -> XmlSaxEvent -> [IO r, Cancel r] Nat
+count-events-io count _ = do
+  _ <- ioSleep 0
+  count + 1
 
-  main :: Unit ->{Async r, Cancel r, IO r, STM, Diverge} Int
-  main _ = with (io = newIO ()) in
-    case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r>text<x/></r>") of
-      Ok count ->
-        if count == 7 then
-          case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r></mismatch>") of
-            Err (XmlSyntaxError _ _) ->
-              case xml-stream-fold-concurrent-io 1 count-events-io 0 (string-to-bytes "<x/>") of
-                Ok 4 ->
-                  case xml-stream-fold-concurrent 184467440737095516160 count-events 0 (string-to-bytes "<x/>") of
-                    Ok 4 ->
-                      case xml-stream-fold-concurrent 18446744073709551616 count-events 0 (string-to-bytes "<r>a</r>") of
-                        Ok 5 -> 0
-                        _ -> 6
-                    _ -> 5
-                _ -> 4
-            _ -> 2
-        else 1
-      Err _ -> 3
+main: [Async r, Cancel r, IO r, STM, Diverge] Int
+main _ = with (io = newIO ()) in
+  case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r>text<x/></r>") of
+    Ok count ->
+      if count == 7 then
+        case xml-stream-fold-concurrent 1 count-events 0 (string-to-bytes "<r></mismatch>") of
+          Err (XmlSyntaxError _ _) ->
+            case xml-stream-fold-concurrent-io 1 count-events-io 0 (string-to-bytes "<x/>") of
+              Ok 4 ->
+                case xml-stream-fold-concurrent 184467440737095516160 count-events 0 (string-to-bytes "<x/>") of
+                  Ok 4 ->
+                    case xml-stream-fold-concurrent 18446744073709551616 count-events 0 (string-to-bytes "<r>a</r>") of
+                      Ok 5 -> 0
+                      _ -> 6
+                  _ -> 5
+              _ -> 4
+          _ -> 2
+      else 1
+    Err _ -> 3

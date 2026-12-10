@@ -139,10 +139,10 @@ fn expect_project_exit(name: &str, files: &[(&str, &str)], expected: i32) {
 }
 
 /// A temp project for the `Text.Regex` consumer: the real module source
-/// beside a `Main`, so `import Text.Regex` resolves to it and every
+/// beside a `Main`, so `import text/regex` resolves to it and every
 /// other import falls back to the embedded prelude.
 fn expect_regex_exit(name: &str, main: &str, expected: i32) {
-    expect_project_exit(name, &[("Text.Regex.cinch", REGEX), ("Main.cinch", main)], expected);
+    expect_project_exit(name, &[("text/regex.cinch", REGEX), ("Main.cinch", main)], expected);
 }
 
 // ---------------------------------------------------------------- List
@@ -904,8 +904,8 @@ main =
 #[test]
 fn modules_load_as_a_multi_file_project() {
     // The real `seed/prelude/Algebra/*.cinch` files, consumed the
-    // way a project consumes them: `import Algebra.Semigroup` /
-    // `import Algebra.Monoid` resolved from beside the entry file
+    // way a project consumes them: `import algebra/semigroup` /
+    // `import algebra/monoid` resolved from beside the entry file
     // (decision D42).
     let dir: PathBuf = std::env::temp_dir().join(format!(
         "cinch_algebra_proj_{}",

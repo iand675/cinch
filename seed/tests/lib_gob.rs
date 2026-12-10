@@ -20,12 +20,12 @@ fn gob_project(tag: &str, main: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-            ("Effect.Stream.cinch", include_str!("../prelude/effect/stream.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-            ("Text.Gob.cinch", include_str!("../prelude/text/gob.cinch")),
-            ("Effect.Gob.cinch", include_str!("../prelude/effect/gob.cinch")),
+            ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("effect/stream.cinch", include_str!("../prelude/effect/stream.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("text/gob.cinch", include_str!("../prelude/text/gob.cinch")),
+            ("effect/gob.cinch", include_str!("../prelude/effect/gob.cinch")),
             ("Main.cinch", main),
         ],
     )

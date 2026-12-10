@@ -153,7 +153,7 @@ fn promo_build_fixture_objects(
             std::fs::copy(&p, probe.join(p.file_name().unwrap())).unwrap();
         }
     }
-    let mp_path = probe.join("Text.Multipart.cinch");
+    let mp_path = probe.join("text/multipart.cinch");
     let mp_src = std::fs::read_to_string(&mp_path).unwrap();
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();
     let uses_wide = mp_src.contains("equal-sixteen-mask:");
@@ -368,11 +368,11 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
     let text_path = candidate.join("sources/Text.Multipart.cinch");
     assert_eq!(
         corpus_runner::digest_file(&effect_path),
-        manifest["sources"]["Effect.Multipart.cinch"].as_str().unwrap()
+        manifest["sources"]["effect/multipart.cinch"].as_str().unwrap()
     );
     assert_eq!(
         corpus_runner::digest_file(&text_path),
-        manifest["sources"]["Text.Multipart.cinch"].as_str().unwrap()
+        manifest["sources"]["text/multipart.cinch"].as_str().unwrap()
     );
 
     let project = work.path().join("source");
@@ -383,8 +383,8 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
     let mut consumer = std::fs::read_to_string(repository.join("tooling/data/multipart-consumer.cinchpart"))
         .unwrap()
         .replacen(
-            "  import Data.Bytes\n",
-            "  import Data.Bytes\n  import Data.Mutable.Var\n",
+            "  import data/bytes\n",
+            "  import data/bytes\n  import data/mutable/var\n",
             1,
         );
     for part in [
@@ -472,7 +472,7 @@ fn selected_compiler_executes_isolated_multipart_factories_with_region_metadata(
                 )
                 .unwrap();
             }
-            std::fs::write(observation.join("Effect.Multipart.cinch"), &observed_effect).unwrap();
+            std::fs::write(observation.join("effect/multipart.cinch"), &observed_effect).unwrap();
             std::fs::write(
                 observation.join("Main.cinch"),
                 "-- | Inspect a source-checked carrier observation copy without execution.\n\

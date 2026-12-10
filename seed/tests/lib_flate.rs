@@ -15,13 +15,13 @@ fn flate_project(tag: &str, main_src: &str) -> PathBuf {
     common::project(
         tag,
         &[
-            ("Text.Flate.cinch", TEXT_FLATE),
-            ("Effect.Stream.cinch", EFFECT_STREAM),
-            ("Effect.Flate.cinch", EFFECT_FLATE),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-            ("Text.Sha256.cinch", include_str!("../prelude/text/sha256.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("text/flate.cinch", TEXT_FLATE),
+            ("effect/stream.cinch", EFFECT_STREAM),
+            ("effect/flate.cinch", EFFECT_FLATE),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("text/sha256.cinch", include_str!("../prelude/text/sha256.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
             ("Main.cinch", main_src),
         ],
     )

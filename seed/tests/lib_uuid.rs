@@ -78,7 +78,7 @@ fn uuid_data_source(directory: &QualificationDirectory) -> String {
         "selected_path": selected_path, "actual_source_sha256": sha256,
         "silent_fallback": false,
     });
-    std::fs::write(directory.path().join("Data.Uuid.cinch"), source.as_bytes()).unwrap();
+    std::fs::write(directory.path().join("data/uuid.cinch"), source.as_bytes()).unwrap();
     std::fs::write(
         directory.path().join("uuid-source-selection.json"),
         serde_json::to_vec_pretty(&selection).unwrap(),

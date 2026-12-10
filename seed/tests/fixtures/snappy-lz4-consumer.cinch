@@ -1,161 +1,160 @@
 -- | Comprehensive test suite for `Text.Snappy` and `Text.Lz4`.
-module Main where
 
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Build
-  import Data.Int
-  import Data.Machine
-  import Data.Nat
-  import Data.Result
-  import Data.String
-  import Text.Snappy
-  import Text.Lz4
+import data/bool
+import data/bytes
+import data/bytes/build
+import data/int
+import data/machine
+import data/nat
+import data/result
+import data/string
+import text/snappy
+import text/lz4
 
-  make-prose :: U64 -> Bytes
-  make-prose repeats =
-    let unit = string-to-bytes "{\"event\":\"order.created\",\"region\":\"us-east-1\",\"items\":[{\"sku\":\"ABC-123\",\"qty\":4,\"price\":1999},{\"sku\":\"XYZ-999\",\"qty\":1,\"price\":4950}],\"note\":\"The quick brown fox jumps over the lazy dog!\"}\n" in
-    bytes-repeat repeats unit
+make-prose: U64 -> Bytes
+make-prose repeats =
+  let unit = string-to-bytes "{\"event\":\"order.created\",\"region\":\"us-east-1\",\"items\":[{\"sku\":\"ABC-123\",\"qty\":4,\"price\":1999},{\"sku\":\"XYZ-999\",\"qty\":1,\"price\":4950}],\"note\":\"The quick brown fox jumps over the lazy dog!\"}\n" in
+  bytes-repeat repeats unit
 
-  make-prng :: Nat -> Bytes
-  make-prng n =
-    let b = bytes-new n in
-    let _ = fill-prng b 0 (bytes-len-i64 b) 0x9E3779B97F4A7C15 in
-    b
+make-prng: Nat -> Bytes
+make-prng n =
+  let b = bytes-new n in
+  let _ = fill-prng b 0 (bytes-len-i64 b) 0x9E3779B97F4A7C15 in
+  b
 
-  fill-prng :: Bytes -> I64 -> I64 -> U64 -> Unit
-  fill-prng b i n st =
-    if 0 <= i && i < bytes-len-i64 b && lt-i64 i n then
-      let st1 = wrapping-add-u64 (wrapping-mul-u64 st 6364136223846793005) 1442695040888963407 in
-      let _ = bytes-set-u8-at b i (wrapping-u64-to-u8 (wrapping-shr-u64 st1 56)) in
-      fill-prng b (wrapping-add-i64 i 1) n st1
-    else ()
+fill-prng: Bytes -> I64 -> I64 -> U64 -> Unit
+fill-prng b i n st =
+  if 0 <= i && i < bytes-len-i64 b && lt-i64 i n then
+    let st1 = wrapping-add-u64 (wrapping-mul-u64 st 6364136223846793005) 1442695040888963407 in
+    let _ = bytes-set-u8-at b i (wrapping-u64-to-u8 (wrapping-shr-u64 st1 56)) in
+    fill-prng b (wrapping-add-i64 i 1) n st1
+  else ()
 
-  bytes-eq :: Bytes -> Bytes -> Bool
-  bytes-eq a b = eq-i64 (bytes-compare a b) 0
+bytes-eq: Bytes -> Bytes -> Bool
+bytes-eq a b = eq-i64 (bytes-compare a b) 0
 
-  corrupt-last-byte :: Bytes -> Bytes
-  corrupt-last-byte src =
-    let copy = bytes-clone src in
-    let n = bytes-len-i64 copy in
-    if 1 <= n then
-      let p = wrapping-sub-i64 n 1 in
-      let _ = if 0 <= p && p < bytes-len-i64 copy then bytes-set-u8-at copy p (bit-xor-u8 (bytes-get-u8-at copy p) 0xFF) else () in
-      copy
-    else copy
+corrupt-last-byte: Bytes -> Bytes
+corrupt-last-byte src =
+  let copy = bytes-clone src in
+  let n = bytes-len-i64 copy in
+  if 1 <= n then
+    let p = wrapping-sub-i64 n 1 in
+    let _ = if 0 <= p && p < bytes-len-i64 copy then bytes-set-u8-at copy p (bit-xor-u8 (bytes-get-u8-at copy p) 0xFF) else () in
+    copy
+  else copy
 
-  check-snappy-raw :: Bytes -> Bool
-  check-snappy-raw input =
-    let comp = snappy-compress input in
-    case snappy-uncompressed-len comp of
-      Err _ -> False
-      Ok decl-len ->
-        decl-len == bytes-len input && (
-          case snappy-decompress comp of
-            Err _ -> False
-            Ok dec -> bytes-eq input dec
-        )
+check-snappy-raw: Bytes -> Bool
+check-snappy-raw input =
+  let comp = snappy-compress input in
+  case snappy-uncompressed-len comp of
+    Err _ -> False
+    Ok decl-len ->
+      decl-len == bytes-len input && (
+        case snappy-decompress comp of
+          Err _ -> False
+          Ok dec -> bytes-eq input dec
+      )
 
-  check-snappy-frame :: Bytes -> Bool
-  check-snappy-frame input =
-    let comp = snappy-frame-compress input in
-    case snappy-frame-decompress comp of
-      Err _ -> False
-      Ok dec -> bytes-eq input dec
+check-snappy-frame: Bytes -> Bool
+check-snappy-frame input =
+  let comp = snappy-frame-compress input in
+  case snappy-frame-decompress comp of
+    Err _ -> False
+    Ok dec -> bytes-eq input dec
 
-  check-snappy-xerial :: Bytes -> Bool
-  check-snappy-xerial input =
-    let comp = snappy-xerial-compress input in
-    case snappy-xerial-decompress comp of
-      Err _ -> False
-      Ok dec -> bytes-eq input dec
+check-snappy-xerial: Bytes -> Bool
+check-snappy-xerial input =
+  let comp = snappy-xerial-compress input in
+  case snappy-xerial-decompress comp of
+    Err _ -> False
+    Ok dec -> bytes-eq input dec
 
-  check-lz4-block :: Bytes -> Bool
-  check-lz4-block input =
-    let c1 = lz4-block-compress input in
-    let c2 = lz4-block-compress-accel 4 input in
-    let c3 = lz4-block-compress-hc 9 input in
-    let ok1 = case lz4-block-decompress c1 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
-    let ok2 = case lz4-block-decompress c2 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
-    let ok3 = case lz4-block-decompress c3 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
-    ok1 && ok2 && ok3
+check-lz4-block: Bytes -> Bool
+check-lz4-block input =
+  let c1 = lz4-block-compress input in
+  let c2 = lz4-block-compress-accel 4 input in
+  let c3 = lz4-block-compress-hc 9 input in
+  let ok1 = case lz4-block-decompress c1 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
+  let ok2 = case lz4-block-decompress c2 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
+  let ok3 = case lz4-block-decompress c3 (bytes-len input + 64) of Ok d -> bytes-eq input d; Err _ -> False in
+  ok1 && ok2 && ok3
 
-  check-lz4-frame :: Lz4FrameOptions -> Bytes -> Bool
-  check-lz4-frame opts input =
-    let comp = lz4-frame-compress-with opts input in
-    case lz4-frame-decompress comp of
-      Err _ -> False
-      Ok dec -> bytes-eq input dec
+check-lz4-frame: Lz4FrameOptions -> Bytes -> Bool
+check-lz4-frame opts input =
+  let comp = lz4-frame-compress-with opts input in
+  case lz4-frame-decompress comp of
+    Err _ -> False
+    Ok dec -> bytes-eq input dec
 
-  main :: Int
-  main =
-    let empty = bytes-new 0 in
-    let one = string-to-bytes "Z" in
-    let short = string-to-bytes "hello snappy!" in
-    let rle = bytes-repeat 5000 (string-to-bytes "A") in
-    let pat3 = bytes-repeat 2000 (string-to-bytes "ABC") in
-    let prose-small = make-prose 40 in
-    let prose-big = make-prose 800 in -- ~155 KiB (multi-block!)
-    let rand = make-prng 70000 in -- >64 KiB incompressible!
+main: Int
+main =
+  let empty = bytes-new 0 in
+  let one = string-to-bytes "Z" in
+  let short = string-to-bytes "hello snappy!" in
+  let rle = bytes-repeat 5000 (string-to-bytes "A") in
+  let pat3 = bytes-repeat 2000 (string-to-bytes "ABC") in
+  let prose-small = make-prose 40 in
+  let prose-big = make-prose 800 in -- ~155 KiB (multi-block!)
+  let rand = make-prng 70000 in -- >64 KiB incompressible!
 
-    -- Snappy raw block tests
-    if not (check-snappy-raw empty) then 10
-    else if not (check-snappy-raw one) then 11
-    else if not (check-snappy-raw short) then 12
-    else if not (check-snappy-raw rle) then 13
-    else if not (check-snappy-raw pat3) then 14
-    else if not (check-snappy-raw prose-small) then 15
-    else if not (check-snappy-raw prose-big) then 16
-    else if not (check-snappy-raw rand) then 17
-    -- Snappy ratio check on prose
-    else if not (bytes-len (snappy-compress prose-small) * 4 < bytes-len prose-small) then 18
-    -- Snappy Framing Format (`sNaPpY` + masked CRC-32C)
-    else if not (check-snappy-frame empty) then 20
-    else if not (check-snappy-frame prose-big) then 21
-    else if not (check-snappy-frame rand) then 22
-    -- Snappy frame CRC corruption detection
-    else if not (case snappy-frame-decompress (corrupt-last-byte (snappy-frame-compress prose-small)) of Err SnappyChecksumMismatch -> True; Err _ -> True; Ok _ -> False) then 23
-    -- Snappy output limit protection
-    else if not (case snappy-decompress-limit 100 (snappy-compress rle) of Err SnappyOutputLimitExceeded -> True; _ -> False) then 24
-    -- Snappy Xerial framing
-    else if not (check-snappy-xerial empty) then 25
-    else if not (check-snappy-xerial prose-big) then 26
-    else if not (check-snappy-xerial rand) then 27
+  -- Snappy raw block tests
+  if not (check-snappy-raw empty) then 10
+  else if not (check-snappy-raw one) then 11
+  else if not (check-snappy-raw short) then 12
+  else if not (check-snappy-raw rle) then 13
+  else if not (check-snappy-raw pat3) then 14
+  else if not (check-snappy-raw prose-small) then 15
+  else if not (check-snappy-raw prose-big) then 16
+  else if not (check-snappy-raw rand) then 17
+  -- Snappy ratio check on prose
+  else if not (bytes-len (snappy-compress prose-small) * 4 < bytes-len prose-small) then 18
+  -- Snappy Framing Format (`sNaPpY` + masked CRC-32C)
+  else if not (check-snappy-frame empty) then 20
+  else if not (check-snappy-frame prose-big) then 21
+  else if not (check-snappy-frame rand) then 22
+  -- Snappy frame CRC corruption detection
+  else if not (case snappy-frame-decompress (corrupt-last-byte (snappy-frame-compress prose-small)) of Err SnappyChecksumMismatch -> True; Err _ -> True; Ok _ -> False) then 23
+  -- Snappy output limit protection
+  else if not (case snappy-decompress-limit 100 (snappy-compress rle) of Err SnappyOutputLimitExceeded -> True; _ -> False) then 24
+  -- Snappy Xerial framing
+  else if not (check-snappy-xerial empty) then 25
+  else if not (check-snappy-xerial prose-big) then 26
+  else if not (check-snappy-xerial rand) then 27
 
-    -- LZ4 Raw Block (fast, accelerated, HC)
-    else if not (check-lz4-block empty) then 30
-    else if not (check-lz4-block one) then 31
-    else if not (check-lz4-block short) then 32
-    else if not (check-lz4-block rle) then 33
-    else if not (check-lz4-block pat3) then 34
-    else if not (check-lz4-block prose-small) then 35
-    else if not (check-lz4-block rand) then 36
-    -- LZ4-HC ratio <= fast ratio on prose
-    else if not (bytes-len (lz4-block-compress-hc 9 prose-small) <= bytes-len (lz4-block-compress prose-small)) then 37
+  -- LZ4 Raw Block (fast, accelerated, HC)
+  else if not (check-lz4-block empty) then 30
+  else if not (check-lz4-block one) then 31
+  else if not (check-lz4-block short) then 32
+  else if not (check-lz4-block rle) then 33
+  else if not (check-lz4-block pat3) then 34
+  else if not (check-lz4-block prose-small) then 35
+  else if not (check-lz4-block rand) then 36
+  -- LZ4-HC ratio <= fast ratio on prose
+  else if not (bytes-len (lz4-block-compress-hc 9 prose-small) <= bytes-len (lz4-block-compress prose-small)) then 37
 
-    -- LZ4 Frame v1.6.4 (default, block-checksums, HC, 256KB blocks, concatenated + skippable frames)
-    else if not (check-lz4-frame lz4-default-options empty) then 40
-    else if not (check-lz4-frame lz4-default-options prose-big) then 41
-    else if not (check-lz4-frame lz4-default-options rand) then 42
+  -- LZ4 Frame v1.6.4 (default, block-checksums, HC, 256KB blocks, concatenated + skippable frames)
+  else if not (check-lz4-frame lz4-default-options empty) then 40
+  else if not (check-lz4-frame lz4-default-options prose-big) then 41
+  else if not (check-lz4-frame lz4-default-options rand) then 42
+  else
+    let opts-hc-bck = Lz4FrameOptions {
+      block-max-size = Lz4Block256KB,
+      block-independent = True,
+      block-checksum = True,
+      content-checksum = True,
+      write-content-size = True,
+      hc-level = 9
+    } in
+    if not (check-lz4-frame opts-hc-bck prose-big) then 43
     else
-      let opts-hc-bck = Lz4FrameOptions {
-        block-max-size = Lz4Block256KB,
-        block-independent = True,
-        block-checksum = True,
-        content-checksum = True,
-        write-content-size = True,
-        hc-level = 9
-      } in
-      if not (check-lz4-frame opts-hc-bck prose-big) then 43
-      else
-        -- Concatenated multi-frame + skippable frame
-        let f1 = lz4-frame-compress short in
-        let skippable = bytes-from-u8s [0x50, 0x2A, 0x4D, 0x18, 0x04, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF] in
-        let f2 = lz4-frame-compress rle in
-        let multi = bytes-concat [f1, skippable, f2] in
-        if not (case lz4-frame-decompress multi of Ok d -> bytes-eq d (bytes-concat [short, rle]); Err _ -> False) then 44
-        -- Corrupted content checksum detection
-        else if not (case lz4-frame-decompress (corrupt-last-byte (lz4-frame-compress prose-small)) of Err Lz4ContentChecksumMismatch -> True; _ -> False) then 45
-        -- Output limit protection
-        else if not (case lz4-frame-decompress-limit 100 (lz4-frame-compress rle) of Err Lz4OutputLimitExceeded -> True; _ -> False) then 46
-        else 0
+      -- Concatenated multi-frame + skippable frame
+      let f1 = lz4-frame-compress short in
+      let skippable = bytes-from-u8s [0x50, 0x2A, 0x4D, 0x18, 0x04, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF] in
+      let f2 = lz4-frame-compress rle in
+      let multi = bytes-concat [f1, skippable, f2] in
+      if not (case lz4-frame-decompress multi of Ok d -> bytes-eq d (bytes-concat [short, rle]); Err _ -> False) then 44
+      -- Corrupted content checksum detection
+      else if not (case lz4-frame-decompress (corrupt-last-byte (lz4-frame-compress prose-small)) of Err Lz4ContentChecksumMismatch -> True; _ -> False) then 45
+      -- Output limit protection
+      else if not (case lz4-frame-decompress-limit 100 (lz4-frame-compress rle) of Err Lz4OutputLimitExceeded -> True; _ -> False) then 46
+      else 0

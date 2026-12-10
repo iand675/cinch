@@ -39,7 +39,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Data.Float.cinch"), FLOAT).expect("write Float");
+    std::fs::write(dir.join("data/float.cinch"), FLOAT).expect("write Float");
     std::fs::write(dir.join("Complex.cinch"), COMPLEX).expect("write Complex");
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write Main");
     match common::drive(Mode::Run, &dir, "Main.cinch", None) {

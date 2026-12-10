@@ -24,9 +24,9 @@ fn project_with_router(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Net.Http.Router.cinch", NET_HTTP_ROUTER),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("net/http/router.cinch", NET_HTTP_ROUTER),
             ("Main.cinch", main_src),
         ],
     )
