@@ -142,6 +142,27 @@ Temporal attributes attach to ordinary typed functions and name the `machine` th
 | `#[liveness(M, to = Q)] f` | `f ~> Q`, under the machine's fairness. |
 | `#[refines(A)]` with `#[measure(g)]` | A checked stuttering simulation of `A`, whose silent steps strictly decrease `g`. |
 
+A countdown over mutable state is the loop shape these contracts police. Its counter is a `Nat`, so the termination checker proves `countdown` total from the counter alone (`Nat` is non-negative by type, and the surface `-` on `Nat` is the exact difference), which is what lets the `#[invariant]` below quantify over every reachable step:
+
+<!-- cinch:run exit=0 -->
+```cinch
+data Cell = {
+  value: Nat,
+  steps: Nat,
+}
+
+countdown: Mut region Nat -> Nat -> Option Cell
+countdown m n =
+  if n == 0
+  then Some (Cell { value = copyOut m, steps = 0 })
+  else
+    let _ = refSet m 3
+    in countdown m (n - 1)
+
+main: Int
+main = 0
+```
+
 Here, `loop-inv` verifies that a bounded writer never stores a value `>= 5` into its state:
 
 <!-- cinch:run exit=0 -->
