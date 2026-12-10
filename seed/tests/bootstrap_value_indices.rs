@@ -7,19 +7,19 @@ fn typed_indices_preserve_carriers_scope_and_runtime_witnesses() {
         "value_indices",
         &[
             (
-                "Cinch.Ast.cinch",
+                "cinch/ast.cinch",
                 include_str!("../../compiler/cinch/ast.cinch"),
             ),
             (
-                "Cinch.Report.cinch",
+                "cinch/report.cinch",
                 include_str!("../../compiler/cinch/report.cinch"),
             ),
             (
-                "Cinch.Type.cinch",
+                "cinch/type.cinch",
                 include_str!("../../compiler/cinch/type.cinch"),
             ),
             (
-                "Cinch.Core.cinch",
+                "cinch/core.cinch",
                 include_str!("../../compiler/cinch/core.cinch"),
             ),
             (

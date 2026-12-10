@@ -10,13 +10,13 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("gif", &[
-        ("Image.Gif.cinch", include_str!("../prelude/image/gif.cinch")),
-        ("Image.Raster.cinch", include_str!("../prelude/image/raster.cinch")),
-        ("Text.Lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("image/gif.cinch", include_str!("../prelude/image/gif.cinch")),
+        ("image/raster.cinch", include_str!("../prelude/image/raster.cinch")),
+        ("text/lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");

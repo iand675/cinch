@@ -2,20 +2,19 @@
 -- target IR specification section 5): a concrete carrier whose `<>`
 -- obeys `Semigroup.assoc`, checked sample-wise over the carrier's
 -- samples.
-module LawLib where
 
-  import Algebra.Semigroup
+import algebra/semigroup
 
 
-  data Box where
-    Box :: U32 -> Box
+data Box
+  | Box: U32 -> Box
 
-  implicit instance Semigroup_Box :: Semigroup Box where
-    (<>) x y = case x of
-      Box a -> case y of
-        Box b -> Box (wrapping-add-u32 a b)
+instance Semigroup_Box: Semigroup Box
+  (<>) x y = case x of
+    Box a -> case y of
+      Box b -> Box (wrapping-add-u32 a b)
 
-  main :: Int
-  main =
-    case Box 1 <> Box 2 of
-      Box n -> if n == 3 then 0 else 1
+main: Int
+main =
+  case Box 1 <> Box 2 of
+    Box n -> if n == 3 then 0 else 1

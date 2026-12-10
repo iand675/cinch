@@ -57,33 +57,33 @@ fn project(tag: &str, main_src: &str) -> PathBuf {
 
     // Minimal Cinch.Host stub for Cinch.Target
     std::fs::write(
-        dir.join("Cinch.Host.cinch"),
+        dir.join("cinch/host.cinch"),
         "export host-triple, host-os, host-arch, host-libc, compiler-epoch\nhost-triple: String\nhost-triple = \"x86_64-unknown-linux-gnu\"\nhost-os: String\nhost-os = \"linux\"\nhost-arch: String\nhost-arch = \"x86_64\"\nhost-libc: String\nhost-libc = \"glibc\"\ncompiler-epoch: String\ncompiler-epoch = \"test-epoch\"\n",
     )
     .expect("write Cinch.Host.cinch");
 
     for file in [
-        "Cinch.Ast.cinch",
-        "Cinch.Ast.Codec.cinch",
-        "Cinch.Report.cinch",
-        "Cinch.Document.cinch",
-        "Cinch.PackedBody.cinch",
-        "Cinch.Interface.cinch",
-        "Cinch.Target.cinch",
-        "Cinch.LoweringScope.cinch",
-        "Cinch.Parallel.cinch",
-        "Cinch.Parse.Type.cinch",
-        "Cinch.Parse.Token.cinch",
-        "Cinch.Parse.Pattern.cinch",
-        "Cinch.Parse.Expr.cinch",
-        "Cinch.Parse.Pragma.cinch",
-        "Cinch.Parse.Decl.cinch",
-        "Cinch.Parse.cinch",
-        "Cinch.Query.Types.cinch",
-        "Cinch.Query.ItemTree.cinch",
-        "Cinch.Query.Db.cinch",
-        "Cinch.Query.Compiler.cinch",
-        "Cinch.Query.Persist.cinch",
+        "cinch/ast.cinch",
+        "cinch/ast/codec.cinch",
+        "cinch/report.cinch",
+        "cinch/document.cinch",
+        "cinch/packed-body.cinch",
+        "cinch/interface.cinch",
+        "cinch/target.cinch",
+        "cinch/lowering-scope.cinch",
+        "cinch/parallel.cinch",
+        "cinch/parse/type.cinch",
+        "cinch/parse/token.cinch",
+        "cinch/parse/pattern.cinch",
+        "cinch/parse/expr.cinch",
+        "cinch/parse/pragma.cinch",
+        "cinch/parse/decl.cinch",
+        "cinch/parse.cinch",
+        "cinch/query/types.cinch",
+        "cinch/query/item-tree.cinch",
+        "cinch/query/db.cinch",
+        "cinch/query/compiler.cinch",
+        "cinch/query/persist.cinch",
     ] {
         std::fs::copy(compiler_dir.join(file), dir.join(file))
             .unwrap_or_else(|e| panic!("copy {file}: {e}"));

@@ -1,31 +1,30 @@
 -- | Exhaustive independent numeric, scalar and complete Unicode metadata observations.
-module Main where
-  import Data.Unicode.Kernel
-  import Data.Unicode.Tables
-  import Effect.Process
-  import Data.Bool
-  import Data.Char
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
+  import data/unicode/kernel
+  import data/unicode/tables
+  import effect/process
+  import data/bool
+  import data/char
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string
 
   -- | Parse decimal harness arguments without depending on Unicode numeric classification.
-  decimal :: String -> Nat
+  decimal: String -> Nat
   decimal text = decimal-from (unpack text) 0
 
   -- | Accumulate only the ASCII argument digits of the validated host harness.
-  decimal-from :: List Char -> Nat -> Nat
+  decimal-from: List Char -> Nat -> Nat
   decimal-from chars value = case chars of Nil -> value; Cons cp rest -> case digit-value cp of None -> 0; Some n -> decimal-from rest (value * 10 + n)
 
   -- | Turn one public predicate into its independently specified observation bit.
-  flag :: Bool -> U32 -> U32
+  flag: Bool -> U32 -> U32
   flag value mask = if value then mask else 0
 
   -- | Observe every public code classification predicate, including scalar validity.
-  flags-code :: I32 -> U32
+  flags-code: I32 -> U32
   flags-code cp =
     let value-a = bit-or-u32 0 (flag (unicode-is-control-code cp) 1) in
     let value-b = bit-or-u32 value-a (flag (unicode-is-digit-code cp) 2) in
@@ -43,7 +42,7 @@ module Main where
     bit-or-u32 value-m (flag (unicode-is-scalar-code cp) 8192)
 
   -- | Observe every public char classification predicate, including scalar validity.
-  flags-char :: Char -> U32
+  flags-char: Char -> U32
   flags-char cp =
     let value-a = bit-or-u32 0 (flag (unicode-is-control cp) 1) in
     let value-b = bit-or-u32 value-a (flag (unicode-is-digit cp) 2) in
@@ -61,7 +60,7 @@ module Main where
     bit-or-u32 value-m 8192
 
   -- | Observe every byte of a U32 result in explicit little-endian order.
-  hash-word :: U32 -> U32 -> U64 -> U64
+  hash-word: U32 -> U32 -> U64 -> U64
   hash-word word byte hash = if lt-u32 byte 4 then
     let shift = wrapping-mul-u32 byte 8 in
     let value = u32-to-u64 (bit-and-u32 (wrapping-shr-u32 word shift) 255) in
@@ -69,7 +68,7 @@ module Main where
     else hash
 
   -- | Observe every byte of a complete packed class word independently of host byte order.
-  hash-wide :: U64 -> U32 -> U64 -> U64
+  hash-wide: U64 -> U32 -> U64 -> U64
   hash-wide word byte hash = if lt-u32 byte 8 then
     let shift = wrapping-mul-u32 byte 8 in
     let value = bit-and-u64 (wrapping-shr-u64 word shift) 255 in
@@ -77,7 +76,7 @@ module Main where
     else hash
 
   -- | Hash numeric classification and all simple mappings, retaining wrong code-point behavior.
-  observe-code :: I32 -> U64 -> U64
+  observe-code: I32 -> U64 -> U64
   observe-code cp hash =
     let a = hash-word (flags-code cp) 0 hash in
     let b = hash-word (wrapping-i32-to-u32 (unicode-to-upper-code cp)) 0 a in
@@ -86,7 +85,7 @@ module Main where
     hash-word (wrapping-i32-to-u32 (unicode-simple-fold-code cp)) 0 d
 
   -- | Hash all Char-facing operations through the real scalar accessor and conversion contracts.
-  observe-char :: Char -> U64 -> U64
+  observe-char: Char -> U64 -> U64
   observe-char cp hash =
     let a = hash-word (flags-char cp) 0 hash in
     let b = hash-word (char-to-u32 (unicode-to-upper cp)) 0 a in
@@ -95,25 +94,25 @@ module Main where
     hash-word (char-to-u32 (unicode-simple-fold cp)) 0 d
 
   -- | Visit every numeric code point, including surrogates, with unboxed loop counters.
-  numeric-from :: U32 -> U32 -> U64 -> U64
+  numeric-from: U32 -> U32 -> U64 -> U64
   numeric-from cp end hash = if lt-u32 cp end then
     let raw = wrapping-u32-to-i32 cp in let next = observe-code raw hash in
     numeric-from (wrapping-add-u32 cp 1) end next else hash
 
   -- | Visit every constructible Char; surrogates are observed as rejected scalar construction.
-  chars-from :: U32 -> U32 -> U64 -> U64
+  chars-from: U32 -> U32 -> U64 -> U64
   chars-from cp end hash = if lt-u32 cp end then
     let next = case u32-to-char cp of None -> hash; Some scalar -> observe-char scalar hash in
     chars-from (wrapping-add-u32 cp 1) end next else hash
 
   -- | Validate every script/property/fold/general-category bit against independent public table observations.
-  metadata-from :: U32 -> U32 -> U64 -> U64
+  metadata-from: U32 -> U32 -> U64 -> U64
   metadata-from cp end hash = if lt-u32 cp end then
     let word = unicode-data-class cp in let next = hash-wide word 0 hash in
     metadata-from (wrapping-add-u32 cp 1) end next else hash
 
   -- | Collect immutable standard rule observations in order with bounded traversal stack.
-  standard-rules :: U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
+  standard-rules: U64 -> List UnicodeCaseRange -> List UnicodeCaseRange
   standard-rules count out = if gt-u64 count 0 then
     let index = wrapping-sub-u64 count 1 in case unicode-case-range-at index of
       None -> out
@@ -121,7 +120,7 @@ module Main where
     else out
 
   -- | Hash a constructed private override table through the actual public numeric methods.
-  observe-special :: UnicodeSpecialCase -> I32 -> U64 -> U64
+  observe-special: UnicodeSpecialCase -> I32 -> U64 -> U64
   observe-special special cp hash =
     let a = hash-word (flags-code cp) 0 hash in
     let b = hash-word (wrapping-i32-to-u32 (unicode-special-to-upper-code special cp)) 0 a in
@@ -130,13 +129,13 @@ module Main where
     hash-word (wrapping-i32-to-u32 (unicode-simple-fold-code cp)) 0 d
 
   -- | Exercise every private binary-search path while retaining one immutable custom table.
-  special-from :: UnicodeSpecialCase -> U32 -> U32 -> U64 -> U64
+  special-from: UnicodeSpecialCase -> U32 -> U32 -> U64 -> U64
   special-from special cp end hash = if lt-u32 cp end then
     let raw = wrapping-u32-to-i32 cp in let next = observe-special special raw hash in
     special-from special (wrapping-add-u32 cp 1) end next else hash
 
   -- | Select one bounded complete-domain chunk and retain every observed byte.
-  run-chunk :: U32 -> U32 -> Bool
+  run-chunk: U32 -> U32 -> Bool
   run-chunk mode index = if lt-u32 index __CHUNK_COUNT__ then
     let start = wrapping-mul-u32 index 2048 in let end = wrapping-add-u32 start 2048 in
     if eq-u32 mode 0 then eq-u64 (numeric-from start end 14695981039346656037) (unicode-data-expected-numeric index)
@@ -148,7 +147,7 @@ module Main where
     else False
 
   -- | Complete the normal-memory corpus without constructing a large constant fixture list.
-  all-chunks :: U32 -> Bool
+  all-chunks: U32 -> Bool
   all-chunks index = if lt-u32 index __CHUNK_COUNT__ then
     run-chunk 0 index && run-chunk 1 index && run-chunk 2 index && run-chunk 3 index && all-chunks (wrapping-add-u32 index 1)
     else True
@@ -156,7 +155,7 @@ module Main where
 __EXPECTED__
 
   -- | Run complete ordinary-memory coverage or one bounded poisoned-memory group.
-  main :: Unit ->{IO r} Int
+  main: [IO r] Int
   main unit = with (io = newIO ()) in case process-args () of
     Err error -> 2
     Ok args -> case args of

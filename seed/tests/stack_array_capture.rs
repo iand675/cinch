@@ -69,11 +69,11 @@ fn retained_managed_array_values_outlive_default_and_forwarding_call_frames() {
     let directory = tempfile::tempdir().unwrap();
     for (name, source) in [
         (
-            "Data.Array.cinch",
+            "data/array.cinch",
             include_str!("../prelude/data/array.cinch"),
         ),
         (
-            "Data.Tensor.cinch",
+            "data/tensor.cinch",
             include_str!("../prelude/data/tensor.cinch"),
         ),
     ] {

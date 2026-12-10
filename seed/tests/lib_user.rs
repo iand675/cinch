@@ -25,8 +25,8 @@ fn run_user_program(tag: &str, main_src: &str) -> i32 {
     let dir = common::project(
         tag,
         &[
-            ("Text.User.cinch", TEXT_USER),
-            ("Effect.User.cinch", EFFECT_USER),
+            ("text/user.cinch", TEXT_USER),
+            ("effect/user.cinch", EFFECT_USER),
             ("Main.cinch", main_src),
         ],
     );

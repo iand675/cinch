@@ -25,12 +25,12 @@ fn project_with_timer(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Engine.Timer.cinch", ENGINE_TIMER),
-            ("Engine.Timer.Spec.cinch", ENGINE_TIMER_SPEC),
-            ("Data.Finite.cinch", DATA_FINITE),
-            ("Effect.Test.Property.cinch", EFFECT_TEST_PROPERTY),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("engine/timer.cinch", ENGINE_TIMER),
+            ("engine/timer/spec.cinch", ENGINE_TIMER_SPEC),
+            ("data/finite.cinch", DATA_FINITE),
+            ("effect/test/property.cinch", EFFECT_TEST_PROPERTY),
             ("Main.cinch", main_src),
         ],
     )
@@ -89,7 +89,7 @@ main =
     let dir = common::project(
         "engine-timer-m4-spec",
         &[
-            ("Engine.Timer.Spec.cinch", ENGINE_TIMER_SPEC),
+            ("engine/timer/spec.cinch", ENGINE_TIMER_SPEC),
             ("Main.cinch", main_src),
         ],
     );
@@ -132,7 +132,7 @@ main =
 
     // 2. Also verify via `cinch model inspect --json` with `CINCH_MODEL_FAIL_ON_CAPPED=1`
     // on `Engine.Timer.Spec.cinch` directly and assert `capped: false` & 0 violations.
-    let spec_file = dir.join("Engine.Timer.Spec.cinch");
+    let spec_file = dir.join("engine/timer/spec.cinch");
     let bin = env!("CARGO_BIN_EXE_cinch");
     let inspect = Command::new(bin)
         .args([

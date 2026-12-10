@@ -44,13 +44,13 @@ fn project_with_mem_slab(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Data.Mutable.Array.cinch", MUT_ARRAY),
-            ("Data.Mutable.Var.cinch", MUT_VAR),
-            ("Engine.Mem.Slab.cinch", ENGINE_MEM_SLAB),
-            ("Engine.Mem.Arena.cinch", ENGINE_MEM_ARENA),
-            ("Engine.Mem.Slab.Spec.cinch", ENGINE_MEM_SLAB_SPEC),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("data/mutable/array.cinch", MUT_ARRAY),
+            ("data/mutable/var.cinch", MUT_VAR),
+            ("engine/mem/slab.cinch", ENGINE_MEM_SLAB),
+            ("engine/mem/arena.cinch", ENGINE_MEM_ARENA),
+            ("engine/mem/slab/spec.cinch", ENGINE_MEM_SLAB_SPEC),
             ("Main.cinch", main_src),
         ],
     )
@@ -60,9 +60,9 @@ fn project_with_property_and_spec(tag: &str, main_src: &str) -> std::path::PathB
     common::project(
         tag,
         &[
-            ("Data.Finite.cinch", DATA_FINITE),
-            ("Effect.Test.Property.cinch", EFFECT_PROPERTY),
-            ("Engine.Mem.Slab.Spec.cinch", ENGINE_MEM_SLAB_SPEC),
+            ("data/finite.cinch", DATA_FINITE),
+            ("effect/test/property.cinch", EFFECT_PROPERTY),
+            ("engine/mem/slab/spec.cinch", ENGINE_MEM_SLAB_SPEC),
             ("Main.cinch", main_src),
         ],
     )
@@ -121,7 +121,7 @@ main =
     let dir = common::project(
         "slab-machine-m1-check",
         &[
-            ("Engine.Mem.Slab.Spec.cinch", ENGINE_MEM_SLAB_SPEC),
+            ("engine/mem/slab/spec.cinch", ENGINE_MEM_SLAB_SPEC),
             ("Main.cinch", main_src),
         ],
     );
@@ -172,7 +172,7 @@ main =
     //    JSON report from `cinch model inspect --json --model-fail-on-capped`
     //    to confirm `capped: false`, exact state count, and 0 violations.
     let bin = env!("CARGO_BIN_EXE_cinch");
-    let spec_path = dir.join("Engine.Mem.Slab.Spec.cinch");
+    let spec_path = dir.join("engine/mem/slab/spec.cinch");
     let spec_str = spec_path.to_string_lossy().to_string();
 
     let check_out = Command::new(bin)

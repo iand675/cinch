@@ -71,8 +71,8 @@ fn run(checks: &[String], optimization: u8, override_source: bool, repetitions: 
     let mut source = format!(
         "{}\n{EXTRA}\n",
         HELPERS.replace(
-            "  import Data.String\n",
-            "  import Data.String\n  import Effect.Process\n"
+            "  import data/string\n",
+            "  import data/string\n  import effect/process\n"
         )
     );
     let mut names = Vec::new();
@@ -91,7 +91,7 @@ fn run(checks: &[String], optimization: u8, override_source: bool, repetitions: 
         STRING.to_owned()
     };
     if override_source {
-        std::fs::write(directory.path().join("Data.String.cinch"), &selected).unwrap();
+        std::fs::write(directory.path().join("data/string.cinch"), &selected).unwrap();
     }
     let entry = directory.path().join("Main.cinch");
     std::fs::write(&entry, source).unwrap();

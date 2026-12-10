@@ -194,7 +194,7 @@ fn html_kernels_compile_for_wasm_arm_and_big_endian_targets() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
-            project.join("Text.Html.cinch"),
+            project.join("text/html.cinch"),
             include_str!("../prelude/text/html.cinch"),
         )
         .unwrap();

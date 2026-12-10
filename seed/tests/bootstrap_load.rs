@@ -41,11 +41,11 @@ fn the_loader_checks_emitted_interfaces_and_dependency_identities() {
     ]);
     common::check_library_fixture_native(&source, "Main.cinch").expect("compile the contract fixture");
     let dir = common::project("load", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Load.cinch")),
     ]);
     let mut ifaces = Vec::new();
@@ -353,11 +353,11 @@ main = case fs-read (path-from-string "nonce.txt") of
         1,
     );
     let dir = common::project("owner_prefixes", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Load.cinch", &loader), ("Main.cinch", &program),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/load.cinch", &loader), ("Main.cinch", &program),
     ]);
     let exe = common::build(&dir, "Main.cinch", "owner-prefixes").expect("build owner-prefix checks");
     for size in [0, 1, 17, 129, 257] {
@@ -411,11 +411,11 @@ main: Int
 main = if admits [{stale}] ["Independent", "Root"] && admits [{ordered}] ["Root", "Child", "Independent"] then 0 else 1
 "#);
     let dir = common::project("stale_body_closure", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
         ("Main.cinch", &main),
     ]);
     let exe = common::build(&dir, "Main.cinch", "stale-body-closure").expect("build body closure checks");

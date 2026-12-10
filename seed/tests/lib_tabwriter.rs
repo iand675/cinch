@@ -27,10 +27,10 @@ fn tabwriter_matches_reference_output_and_flush_points() {
         .collect::<Vec<_>>();
     for batch in checks.chunks(44) {
         let dir = common::project("tabwriter", &[
-            ("Text.TabWriter.cinch", include_str!("../prelude/text/tab-writer.cinch")),
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("text/tab-writer.cinch", include_str!("../prelude/text/tab-writer.cinch")),
+            ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
             ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", batch.join(",\n    "))),
         ]);
         assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");

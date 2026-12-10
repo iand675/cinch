@@ -37,9 +37,9 @@ fn project(tag: &str, main_src: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).expect("project directory");
     let compiler_dir = repo_root().join("compiler");
     for file in [
-        "Cinch.LoweringScope.cinch",
-        "Cinch.Query.Types.cinch",
-        "Cinch.Query.Db.cinch",
+        "cinch/lowering-scope.cinch",
+        "cinch/query/types.cinch",
+        "cinch/query/db.cinch",
     ] {
         std::fs::copy(compiler_dir.join(file), dir.join(file))
             .unwrap_or_else(|e| panic!("copy {file}: {e}"));

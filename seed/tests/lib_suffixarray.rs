@@ -248,9 +248,9 @@ fn alpha_tag(mut n: usize) -> String {
 /// Standard source modules needed to compile programs using Data.SuffixArray.
 fn modules_with_main(main: &str) -> Vec<(&str, &str)> {
     vec![
-        ("Text.Regex.cinch", include_str!("../prelude/text/regex.cinch")),
+        ("text/regex.cinch", include_str!("../prelude/text/regex.cinch")),
         (
-            "Data.SuffixArray.cinch",
+            "data/suffix-array.cinch",
             include_str!("../prelude/data/suffix-array.cinch"),
         ),
         ("Main.cinch", main),

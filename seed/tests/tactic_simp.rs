@@ -401,7 +401,7 @@ fn soundness_negative_cases_and_stale_mutable_evidence() {
     // (rejected by both the Rust seed and the Stage 3 self-hosted compiler).
     refuses(
         r#"
-  import Data.Machine
+  import data/machine
   proof bad-wrap :: (x :: U8) -> Eq (wrapping-add-u8 x 1) x
   proof bad-wrap x = by simp
 "#,

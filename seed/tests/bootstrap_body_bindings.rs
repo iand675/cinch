@@ -4,12 +4,12 @@ mod common;
 #[test]
 fn compiled_cinch_rechecks_body_bindings_refinements_and_changed_callees() {
     let dir = common::project("body_bindings", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
-        ("Cinch.Kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
-        ("Cinch.Typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("cinch/kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
+        ("cinch/typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.BodyBindings.cinch")),
     ]);
     for (file, low, high) in [("bodies.json", 1, 4), ("changed.json", 5, 7)] {
@@ -30,10 +30,10 @@ fn compiled_cinch_rechecks_body_bindings_refinements_and_changed_callees() {
 #[test]
 fn compiled_cinch_source_bodies_require_the_actual_root_and_dependency_definitions() {
     let dir = common::project("source_body_bindings", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceBodyBindings.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "source-body-bindings").expect("compile actual source-body association checker");

@@ -19,20 +19,20 @@ fn hex(s: &str) -> String {
 /// compile once; each batch exits 200 if every row passes, or the first failing row index.
 fn run_batches(batches: &[(&[String], &[String])]) {
     let dir = common::project("html_template", &[
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Data.Unicode.Kernel.cinch", include_str!("../prelude/data/unicode/kernel.cinch")),
-        ("Data.Unicode.Tables.cinch", include_str!("../prelude/data/unicode/tables.cinch")),
-        ("Text.Builder.cinch", include_str!("../prelude/text/builder.cinch")),
-        ("Text.Json.cinch", include_str!("../prelude/text/json.cinch")),
-        ("Text.Lex.cinch", include_str!("../prelude/text/lex.cinch")),
-        ("Text.Parse.cinch", include_str!("../prelude/text/parse.cinch")),
-        ("Text.Scan.cinch", include_str!("../prelude/text/scan.cinch")),
-        ("Text.Html.cinch", include_str!("../prelude/text/html.cinch")),
-        ("Text.Template.cinch", include_str!("../prelude/text/template.cinch")),
-        ("Text.HtmlTemplate.cinch", include_str!("../prelude/text/html-template.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("data/unicode/kernel.cinch", include_str!("../prelude/data/unicode/kernel.cinch")),
+        ("data/unicode/tables.cinch", include_str!("../prelude/data/unicode/tables.cinch")),
+        ("text/builder.cinch", include_str!("../prelude/text/builder.cinch")),
+        ("text/json.cinch", include_str!("../prelude/text/json.cinch")),
+        ("text/lex.cinch", include_str!("../prelude/text/lex.cinch")),
+        ("text/parse.cinch", include_str!("../prelude/text/parse.cinch")),
+        ("text/scan.cinch", include_str!("../prelude/text/scan.cinch")),
+        ("text/html.cinch", include_str!("../prelude/text/html.cinch")),
+        ("text/template.cinch", include_str!("../prelude/text/template.cinch")),
+        ("text/html-template.cinch", include_str!("../prelude/text/html-template.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
     ]);
     for (batch_idx, (rows, names)) in batches.iter().enumerate() {
         let main_src = format!(

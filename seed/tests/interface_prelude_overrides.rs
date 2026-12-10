@@ -7,14 +7,14 @@ fn source_family_homes_precede_embedded_consumers_with_checked_hashes() {
     let cases: &[(&str, &[(&str, &str)], &str, &str, &str)] = &[
         (
             "core",
-            &[("Data.Core.cinch", include_str!("../prelude/data/core.cinch"))],
+            &[("data/core.cinch", include_str!("../prelude/data/core.cinch"))],
             "Data.Core",
             "Data.Nat",
             "import data/core\nmain: Int\nmain = case Some (42: Int) of Some value -> value; None -> 1\n",
         ),
         (
             "ordering",
-            &[("Data.Ordering.cinch", include_str!("../prelude/data/ordering.cinch"))],
+            &[("data/ordering.cinch", include_str!("../prelude/data/ordering.cinch"))],
             "Data.Ordering",
             "Relation.Ord",
             "import data/ordering\nmain: Int\nmain = case LT of LT -> 42; _ -> 1\n",

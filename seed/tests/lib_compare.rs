@@ -276,7 +276,7 @@ fn selected_cli_executes_comparison_fixtures_with_normal_and_poison_profiles() {
 
     let data: Value = serde_json::from_str(include_str!("fixtures/compare-vectors.json")).unwrap();
     let compare_src = include_str!("../prelude/data/compare.cinch");
-    std::fs::write(work.path().join("Data.Compare.cinch"), compare_src).unwrap();
+    std::fs::write(work.path().join("data/compare.cinch"), compare_src).unwrap();
     let i8_rows: Vec<Value> = data["integers"]
         .as_array()
         .unwrap()

@@ -4,10 +4,10 @@ mod common;
 #[test]
 fn proposition_contract_types_preserve_scope_and_runtime_separation() {
     let dir = common::project("proposition_types", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.PropositionTypes.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "proposition-types").expect("build the Cinch proposition type runner");

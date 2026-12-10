@@ -55,8 +55,8 @@ fn run_netip(tag: &str, main_src: &str) -> i32 {
     let dir = common::project(
         tag,
         &[
-            ("Data.IpAddr.cinch", include_str!("../prelude/data/ip-addr.cinch")),
-            ("Data.NetIp.cinch", include_str!("../prelude/data/net-ip.cinch")),
+            ("data/ip-addr.cinch", include_str!("../prelude/data/ip-addr.cinch")),
+            ("data/net-ip.cinch", include_str!("../prelude/data/net-ip.cinch")),
             ("Main.cinch", main_src),
         ],
     );

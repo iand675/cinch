@@ -27,11 +27,11 @@ fn project_with_qpack(tag: &str, main_src: &str) -> std::path::PathBuf {
     common::project(
         tag,
         &[
-            ("Prim.Atomic.cinch", PRIM_ATOMIC),
-            ("Engine.Types.cinch", ENGINE_TYPES),
-            ("Net.Http.Types.cinch", NET_HTTP_TYPES),
-            ("Net.Http.Qpack.StaticTable.cinch", NET_HTTP_QPACK_STATIC),
-            ("Net.Http.Qpack.Codec.cinch", NET_HTTP_QPACK_CODEC),
+            ("prim/atomic.cinch", PRIM_ATOMIC),
+            ("engine/types.cinch", ENGINE_TYPES),
+            ("net/http/types.cinch", NET_HTTP_TYPES),
+            ("net/http/qpack/static-table.cinch", NET_HTTP_QPACK_STATIC),
+            ("net/http/qpack/codec.cinch", NET_HTTP_QPACK_CODEC),
             ("Main.cinch", main_src),
         ],
     )

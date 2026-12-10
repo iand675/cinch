@@ -561,7 +561,7 @@ fn backward_compatibility_macro_fallback_and_or_else() {
   fallback-macro n h = by only-refl <|> omega
 "#);
     checks(r#"
-  import Data.Machine
+  import data/machine
 
   -- Closing-only blocks retain the existing bitvector certificate path.
   proof closing-block-bv :: (x :: U32) -> Eq (bit-xor-u32 x x) 0

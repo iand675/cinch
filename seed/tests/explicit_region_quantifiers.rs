@@ -41,7 +41,7 @@ run work = case work of Stored action -> action
 /// Copy actual source dependencies without replacing the embedded base family.
 fn project(main: &str) -> std::path::PathBuf {
     common::project("explicit_region_quantifiers", &[
-        ("Data.Mutable.Var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
+        ("data/mutable/var.cinch", include_str!("../prelude/data/mutable/var.cinch")),
         ("Actions.cinch", ACTIONS),
         ("Main.cinch", main),
     ])

@@ -208,7 +208,7 @@ main =
     let dir = common::project(
         "wal-machine-m10-check",
         &[
-            ("Store.Wal.Spec.cinch", STORE_WAL_SPEC),
+            ("store/wal/spec.cinch", STORE_WAL_SPEC),
             ("Main.cinch", main_src),
         ],
     );
@@ -260,7 +260,7 @@ main =
 
     // 2. CLI `cinch model inspect --json` under `CINCH_MODEL_FAIL_ON_CAPPED=1` (< 3s).
     let bin = env!("CARGO_BIN_EXE_cinch");
-    let spec_path = dir.join("Store.Wal.Spec.cinch");
+    let spec_path = dir.join("store/wal/spec.cinch");
     let spec_str = spec_path.to_string_lossy().to_string();
 
     let t0 = Instant::now();

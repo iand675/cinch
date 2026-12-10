@@ -32,13 +32,13 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (fname, src) in [
-        ("Data.Generic.cinch", GENERIC_SRC),
-        ("Data.Scientific.cinch", SCIENTIFIC_SRC),
-        ("Data.Array.cinch", ARRAY_SRC),
-        ("Text.Base64.Encoding.cinch", BASE64_ENC_SRC),
-        ("Text.Json.Types.cinch", JSON_TYPES_SRC),
-        ("Text.Json.Generic.cinch", JSON_GENERIC_SRC),
-        ("Text.Json.Aeson.cinch", JSON_AESON_SRC),
+        ("data/generic.cinch", GENERIC_SRC),
+        ("data/scientific.cinch", SCIENTIFIC_SRC),
+        ("data/array.cinch", ARRAY_SRC),
+        ("text/base64/encoding.cinch", BASE64_ENC_SRC),
+        ("text/json/types.cinch", JSON_TYPES_SRC),
+        ("text/json/generic.cinch", JSON_GENERIC_SRC),
+        ("text/json/aeson.cinch", JSON_AESON_SRC),
     ] {
         std::fs::write(dir.join(fname), src).unwrap_or_else(|e| panic!("write {fname}: {e}"));
     }

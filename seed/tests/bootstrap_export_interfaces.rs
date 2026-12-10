@@ -4,15 +4,15 @@ mod common;
 #[test]
 fn source_interfaces_preserve_private_nominals_and_defining_fixities() {
     let dir = common::project("export_interfaces", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Export.cinch", include_str!("../../compiler/cinch/export.cinch")),
-        ("Cinch.ExportType.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
-        ("Cinch.ExportNominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/export.cinch", include_str!("../../compiler/cinch/export.cinch")),
+        ("cinch/export-type.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
+        ("cinch/export-nominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ExportInterfaces.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-interfaces").expect("compile actual Cinch interface writer");
@@ -411,15 +411,15 @@ use-handle h = h
 
     // The Cinch exporter's contracts for the same bytes.
     let dir = common::project("export_interfaces", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Export.cinch", include_str!("../../compiler/cinch/export.cinch")),
-        ("Cinch.ExportType.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
-        ("Cinch.ExportNominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/export.cinch", include_str!("../../compiler/cinch/export.cinch")),
+        ("cinch/export-type.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
+        ("cinch/export-nominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ExportInterfaces.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-interfaces").expect("compile the Cinch interface writer");
@@ -514,15 +514,15 @@ fn named_refinement_display_still_diverges_between_the_producers() {
         .exports.values.iter().find(|v| v.name == "one").unwrap().clone();
 
     let dir = common::project("export_interfaces", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Export.cinch", include_str!("../../compiler/cinch/export.cinch")),
-        ("Cinch.ExportType.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
-        ("Cinch.ExportNominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/export.cinch", include_str!("../../compiler/cinch/export.cinch")),
+        ("cinch/export-type.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
+        ("cinch/export-nominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ExportInterfaces.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-interfaces").expect("compile the Cinch interface writer");

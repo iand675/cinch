@@ -4,11 +4,11 @@ mod common;
 #[test]
 fn closed_effect_rows_regions_and_scope_are_checked_in_cinch() {
     let dir = common::project("effect_types", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.EffectTypes.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "effect-types").expect("build Cinch effect type runner");

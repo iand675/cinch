@@ -75,34 +75,45 @@ fn inspect_package(path: &Path, projection: &str, argument: Option<&std::ffi::Os
 /// `string-concat` over a long sequence recopies its suffix at every step.
 pub const TOOLKIT: &[(&str, &str)] = &[
     (
-        "Text.Lex.cinch",
+        "text/lex.cinch",
         include_str!("../../prelude/text/lex.cinch"),
     ),
     (
-        "Text.Scan.cinch",
+        "text/scan.cinch",
         include_str!("../../prelude/text/scan.cinch"),
     ),
     (
-        "Text.Parse.cinch",
+        "text/parse.cinch",
         include_str!("../../prelude/text/parse.cinch"),
     ),
     (
-        "Text.Json.cinch",
+        "text/json.cinch",
         include_str!("../../prelude/text/json.cinch"),
     ),
     (
-        "Text.Builder.cinch",
+        "text/builder.cinch",
         include_str!("../../prelude/text/builder.cinch"),
     ),
     (
-        "Data.Bytes.Word.cinch",
+        "data/bytes/word.cinch",
         include_str!("../../prelude/data/bytes/word.cinch"),
     ),
     (
-        "Text.Fnv.cinch",
+        "text/fnv.cinch",
         include_str!("../../prelude/text/fnv.cinch"),
     ),
 ];
+
+/// Write one project source, creating the directories a path-derived module
+/// name needs (`data/mutable/var.cinch` lives under `data/mutable`).
+fn write_source(dir: &Path, name: &str, src: &str) {
+    let path = dir.join(name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("create directory for {name}: {e}"));
+    }
+    std::fs::write(&path, src).unwrap_or_else(|e| panic!("write {name}: {e}"));
+}
 
 /// A fresh project directory holding the toolkit and `files`. The caller
 /// owns the directory's lifetime (`cleanup`), because a rung's evidence is
@@ -186,7 +197,7 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
     use std::collections::HashSet;
     let dir = project_directory(tag);
     for (name, src) in TOOLKIT.iter().chain(files.iter()) {
-        std::fs::write(dir.join(name), src).unwrap_or_else(|e| panic!("write {name}: {e}"));
+        write_source(&dir, name, src);
     }
 
     // Compiler fixtures select the source modules they exercise. Supply the
@@ -229,7 +240,7 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
         if base_modules.contains(&module) || !provided.insert(module.clone()) {
             continue;
         }
-        let name = format!("{module}.cinch");
+        let name = format!("{}.cinch", module.replace('.', "/"));
         if dir.join(&name).exists() {
             continue;
         }
@@ -269,7 +280,7 @@ pub fn project(tag: &str, files: &[(&str, &str)]) -> PathBuf {
         for (_, imports) in header.modules {
             pending.extend(imports.into_iter().map(|(dependency, _)| dependency));
         }
-        std::fs::write(dir.join(&name), source).unwrap_or_else(|err| panic!("write {name}: {err}"));
+        write_source(&dir, &name, &source);
     }
     dir
 }

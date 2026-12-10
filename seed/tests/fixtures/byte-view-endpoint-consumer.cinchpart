@@ -1,5 +1,5 @@
   -- | Construct a repeated-prefix needle whose final endpoints agree but whose penultimate byte differs.
-  endpoint-needle :: Nat -> Bytes
+  endpoint-needle: Nat -> Bytes
   endpoint-needle width = let needle = input 4 width in
     if 2 <= width then
       let previous = width - 2 in let last = width - 1 in
@@ -9,7 +9,7 @@
     else needle
 
   -- | Observe long endpoint agreements with a late interior mismatch using independent complete input digests.
-  endpoint-case :: Nat -> Nat -> U64 -> U64 -> String -> String -> Bool
+  endpoint-case: Nat -> Nat -> U64 -> U64 -> String -> String -> Bool
   endpoint-case size width start end raw-digest needle-digest =
     let raw = input 4 size in let needle = endpoint-needle width in
     let exact = hex-encode (sha256-bytes raw) == raw-digest && hex-encode (sha256-bytes needle) == needle-digest in

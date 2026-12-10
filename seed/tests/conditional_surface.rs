@@ -117,7 +117,7 @@ fn a_false_conditional_import_leaves_its_names_unknown() {
     // point it would have supplied is not in scope.
     expect_err(
         "false import",
-        &bare_probe("import Prim.Sys.Linux when not (os darwin)", "sys-open-read path"),
+        &bare_probe("import prim/sys/linux when not (os darwin)", "sys-open-read path"),
         DARWIN,
         &["sys-open-read"],
     );
@@ -129,7 +129,7 @@ fn the_complementary_condition_resolves_the_name() {
     // import holds and the name resolves.
     check_at(
         "true import",
-        &probe("import Prim.Sys.Linux when os darwin", "sys-open-read path"),
+        &probe("import prim/sys/linux when os darwin", "sys-open-read path"),
         DARWIN,
     )
     .expect("the selected import supplies the name");
@@ -137,7 +137,7 @@ fn the_complementary_condition_resolves_the_name() {
     // round: `not (os darwin)` holds on Linux.
     check_at(
         "true negated import",
-        &probe("import Prim.Sys.Linux when not (os darwin)", "sys-open-read path"),
+        &probe("import prim/sys/linux when not (os darwin)", "sys-open-read path"),
         LINUX,
     )
     .expect("the negated condition holds on Linux");
@@ -149,7 +149,7 @@ fn two_clauses_on_one_import_are_a_conjunction() {
     check_at(
         "conjunction holds",
         &probe(
-            "import Prim.Sys.Darwin when os darwin when arch aarch64",
+            "import prim/sys/darwin when os darwin when arch aarch64",
             "sys-open-read path",
         ),
         DARWIN,
@@ -159,7 +159,7 @@ fn two_clauses_on_one_import_are_a_conjunction() {
     expect_err(
         "conjunction fails",
         &bare_probe(
-            "import Prim.Sys.Darwin when os darwin when arch aarch64",
+            "import prim/sys/darwin when os darwin when arch aarch64",
             "sys-open-read path",
         ),
         LINUX,

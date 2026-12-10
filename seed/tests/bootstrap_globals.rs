@@ -4,10 +4,10 @@ mod common;
 #[test]
 fn globals_recheck_instantiations_roles_slots_and_lexical_dictionaries() {
     let dir = common::project("global_references", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/global.cinch", include_str!("../../compiler/cinch/global.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GlobalReferences.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "global-references")
@@ -25,12 +25,12 @@ fn globals_recheck_instantiations_roles_slots_and_lexical_dictionaries() {
 #[test]
 fn hidden_constructor_parameters_cannot_be_chosen_by_a_pattern_annotation() {
     let dir = common::project("constructor_scopes", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
-        ("Cinch.Typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
-        ("Cinch.Kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("cinch/typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
+        ("cinch/kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ConstructorScopes.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "constructor-scopes").expect("build actual Cinch constructor-scope checker");

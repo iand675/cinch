@@ -62,8 +62,8 @@ fn kernel_source() -> String {
 fn window_consumer(mut consumer: String) -> String {
     let replacements = [
         (
-            "  import Data.Result\n",
-            "  import Data.Result\n  import Data.String (unpack)\n  import Effect.Process (process-args)\n",
+            "  import data/result\n",
+            "  import data/result\n  import data/string (unpack)\n  import effect/process (process-args)\n",
         ),
         (
             "  -- | Require every exact result, callback observation and post-action state in the original sequence.",

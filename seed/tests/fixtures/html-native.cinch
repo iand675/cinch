@@ -1,192 +1,191 @@
-module Main where
-  import Data.Bytes
-  import Data.Bytes.Build (bytes-concat)
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Text.Html.Document
-  import Text.Html.Rewriter
-  import Text.Html.Selector
+import data/bytes
+import data/bytes/build (bytes-concat)
+import data/option
+import data/result
+import data/string
+import text/html/document
+import text/html/rewriter
+import text/html/selector
 
-  written :: Bytes -> String -> Bool
-  written actual expected = bytes-compare actual (string-to-bytes expected) == 0
+written: Bytes -> String -> Bool
+written actual expected = bytes-compare actual (string-to-bytes expected) == 0
 
-  -- Wireform fixture covering table foster placement and implicit sections.
-  table-document :: Bool
-  table-document =
-    let input = string-to-bytes "<!doctype html><table>before<div>child</div><tr><td>cell</table>" in
-    written (html-serialize (html-parse input))
-      "<!DOCTYPE html>\n<html><head></head><body>before<div>child</div><table><tbody><tr><td>cell</td></tr></tbody></table></body></html>"
+-- Wireform fixture covering table foster placement and implicit sections.
+table-document: Bool
+table-document =
+  let input = string-to-bytes "<!doctype html><table>before<div>child</div><tr><td>cell</table>" in
+  written (html-serialize (html-parse input))
+    "<!DOCTYPE html>\n<html><head></head><body>before<div>child</div><table><tbody><tr><td>cell</td></tr></tbody></table></body></html>"
 
-  -- RCDATA and attribute-context references use different ambiguity rules.
-  reference-document :: Bool
-  reference-document =
-    let input = string-to-bytes "<title>A&amp;B</title><input title='&notit; &not; &#1;' checked>" in
-    written (html-serialize (html-parse input))
-      "<html><head><title>A&amp;B</title></head><body><input title=\"&amp;notit; ¬ \u{1}\" checked></body></html>"
+-- RCDATA and attribute-context references use different ambiguity rules.
+reference-document: Bool
+reference-document =
+  let input = string-to-bytes "<title>A&amp;B</title><input title='&notit; &not; &#1;' checked>" in
+  written (html-serialize (html-parse input))
+    "<html><head><title>A&amp;B</title></head><body><input title=\"&amp;notit; ¬ \u{1}\" checked></body></html>"
 
-  -- Foreign content uses Wireform's adjusted tag and attribute names.
-  fragment :: Bool
-  fragment =
-    let input = string-to-bytes "<linearGradient viewBox='0 0 1 1'/><![CDATA[<x>]]>" in
-    written (html-serialize-nodes (html-parse-fragment "svg" (Some "svg") input))
-      "<svg linearGradient viewBox=\"0 0 1 1\"></svg linearGradient>&lt;x&gt;"
+-- Foreign content uses Wireform's adjusted tag and attribute names.
+fragment: Bool
+fragment =
+  let input = string-to-bytes "<linearGradient viewBox='0 0 1 1'/><![CDATA[<x>]]>" in
+  written (html-serialize-nodes (html-parse-fragment "svg" (Some "svg") input))
+    "<svg linearGradient viewBox=\"0 0 1 1\"></svg linearGradient>&lt;x&gt;"
 
-  selector :: Bool
-  selector =
-    let input = string-to-bytes "<ul><li>one<li class=hit>two<li>three</ul>" in
-    case html-select "ul:has(> li.hit) > li:is(.hit, :nth-child(2)) + li:not(.hit)" input of
-      Ok (HtmlElement "li" _ children HtmlNodesEnd) -> html-text-content children == "three"
-      _ -> False
+selector: Bool
+selector =
+  let input = string-to-bytes "<ul><li>one<li class=hit>two<li>three</ul>" in
+  case html-select "ul:has(> li.hit) > li:is(.hit, :nth-child(2)) + li:not(.hit)" input of
+    Ok (HtmlElement "li" _ children HtmlNodesEnd) -> html-text-content children == "three"
+    _ -> False
 
-  escaped-selector :: Bool
-  escaped-selector =
-    let input = string-to-bytes "<p id='123' title='a&quot;b'>match</p><p>ignore</p>" in
-    case html-select "html|p#\\31 23[*|title='a\\22 b']" input of
-      Ok (HtmlElement "p" _ children HtmlNodesEnd) -> html-text-content children == "match"
-      _ -> False
+escaped-selector: Bool
+escaped-selector =
+  let input = string-to-bytes "<p id='123' title='a&quot;b'>match</p><p>ignore</p>" in
+  case html-select "html|p#\\31 23[*|title='a\\22 b']" input of
+    Ok (HtmlElement "p" _ children HtmlNodesEnd) -> html-text-content children == "match"
+    _ -> False
 
-  -- An appropriate end tag within double-escaped script data stays as text.
-  script :: Bool
-  script =
-    let input = string-to-bytes "<script><!--<script></script>-->done</script><p>body" in
-    written (html-serialize (html-parse input))
-      "<html><head><script>&lt;!--&lt;script&gt;&lt;/script&gt;--&gt;done</script></head><body><p>body</p></body></html>"
+-- An appropriate end tag within double-escaped script data stays as text.
+script: Bool
+script =
+  let input = string-to-bytes "<script><!--<script></script>-->done</script><p>body" in
+  written (html-serialize (html-parse input))
+    "<html><head><script>&lt;!--&lt;script&gt;&lt;/script&gt;--&gt;done</script></head><body><p>body</p></body></html>"
 
-  rewrite-chunks :: Bool
-  rewrite-chunks = case html-element-rule "div > a[href]" [HtmlSetAttribute "href" "/new", HtmlAppend (HtmlPlainText "<done>")] of
+rewrite-chunks: Bool
+rewrite-chunks = case html-element-rule "div > a[href]" [HtmlSetAttribute "href" "/new", HtmlAppend (HtmlPlainText "<done>")] of
+  Err _ -> False
+  Ok rule ->
+    let first = string-to-bytes "<DIV><a hr" in
+    let second = string-to-bytes "ef=/old>text</" in
+    let third = string-to-bytes "a></DIV>" in
+    case html-rewriter-feed (html-rewriter [rule]) first of
+      (a, st1) -> case html-rewriter-feed st1 second of
+        (b, st2) -> case html-rewriter-feed st2 third of
+          (c, st3) ->
+            let expected = "<DIV><a href=\"/new\">text&lt;done&gt;</a></DIV>" in
+            written (bytes-concat [a, b, c, html-rewriter-finish st3]) expected &&
+            written (html-rewrite [rule] (bytes-concat [first, second, third])) expected
+
+rewrite-events: Bool
+rewrite-events = case html-text-rule "p" (\_ -> Some (HtmlPlainText "<changed>")) of
+  Err _ -> False
+  Ok on-text -> case html-end-tag-rule "p" (\_ -> Some (HtmlMarkup "</p><hr>")) of
     Err _ -> False
-    Ok rule ->
-      let first = string-to-bytes "<DIV><a hr" in
-      let second = string-to-bytes "ef=/old>text</" in
-      let third = string-to-bytes "a></DIV>" in
-      case html-rewriter-feed (html-rewriter [rule]) first of
-        (a, st1) -> case html-rewriter-feed st1 second of
-          (b, st2) -> case html-rewriter-feed st2 third of
-            (c, st3) ->
-              let expected = "<DIV><a href=\"/new\">text&lt;done&gt;</a></DIV>" in
-              written (bytes-concat [a, b, c, html-rewriter-finish st3]) expected &&
-              written (html-rewrite [rule] (bytes-concat [first, second, third])) expected
+    Ok on-end ->
+      let on-comment = html-comment-rule (\_ -> Some (HtmlMarkup "<!--edited-->")) in
+      let on-doctype = html-doctype-rule (\_ -> Some (HtmlMarkup "<!DOCTYPE html>")) in
+      let input = string-to-bytes "<!doctype html><p>text<span>more</span></p><!--old--><div>keep</div>" in
+      written (html-rewrite [on-doctype, on-text, on-end, on-comment] input)
+        "<!DOCTYPE html><p>&lt;changed&gt;<span>&lt;changed&gt;</span></p><hr><!--edited--><div>keep</div>"
 
-  rewrite-events :: Bool
-  rewrite-events = case html-text-rule "p" (\_ -> Some (HtmlPlainText "<changed>")) of
-    Err _ -> False
-    Ok on-text -> case html-end-tag-rule "p" (\_ -> Some (HtmlMarkup "</p><hr>")) of
-      Err _ -> False
-      Ok on-end ->
-        let on-comment = html-comment-rule (\_ -> Some (HtmlMarkup "<!--edited-->")) in
-        let on-doctype = html-doctype-rule (\_ -> Some (HtmlMarkup "<!DOCTYPE html>")) in
-        let input = string-to-bytes "<!doctype html><p>text<span>more</span></p><!--old--><div>keep</div>" in
-        written (html-rewrite [on-doctype, on-text, on-end, on-comment] input)
-          "<!DOCTYPE html><p>&lt;changed&gt;<span>&lt;changed&gt;</span></p><hr><!--edited--><div>keep</div>"
+rewrite-script-chunks: Bool
+rewrite-script-chunks = case html-element-rule "script" [HtmlAppend (HtmlMarkup "appended")] of
+  Err _ -> False
+  Ok rule ->
+    let first = string-to-bytes "<script><!--<script>let value = 123;" in
+    let second = string-to-bytes "</script>-->done</scr" in
+    let third = string-to-bytes "ipt><p>keep" in
+    case html-rewriter-feed (html-rewriter [rule]) first of
+      (a, st1) -> case html-rewriter-feed st1 second of
+        (b, st2) -> case html-rewriter-feed st2 third of
+          (c, st3) ->
+            written (bytes-concat [a, b, c, html-rewriter-finish st3])
+              "<script><!--<script>let value = 123;</script>-->doneappended</script><p>keep"
 
-  rewrite-script-chunks :: Bool
-  rewrite-script-chunks = case html-element-rule "script" [HtmlAppend (HtmlMarkup "appended")] of
-    Err _ -> False
-    Ok rule ->
-      let first = string-to-bytes "<script><!--<script>let value = 123;" in
-      let second = string-to-bytes "</script>-->done</scr" in
-      let third = string-to-bytes "ipt><p>keep" in
-      case html-rewriter-feed (html-rewriter [rule]) first of
-        (a, st1) -> case html-rewriter-feed st1 second of
-          (b, st2) -> case html-rewriter-feed st2 third of
-            (c, st3) ->
-              written (bytes-concat [a, b, c, html-rewriter-finish st3])
-                "<script><!--<script>let value = 123;</script>-->doneappended</script><p>keep"
+late-head: Bool
+late-head =
+  let input = string-to-bytes "<head><meta charset=utf-8></head> <!--keep--><style>a{color:red}</style>text" in
+  written (html-serialize (html-parse input))
+    "<html><head><meta charset=\"utf-8\"><style>a{color:red}</style></head> <!--keep--><body>text</body></html>"
 
-  late-head :: Bool
-  late-head =
-    let input = string-to-bytes "<head><meta charset=utf-8></head> <!--keep--><style>a{color:red}</style>text" in
-    written (html-serialize (html-parse input))
-      "<html><head><meta charset=\"utf-8\"><style>a{color:red}</style></head> <!--keep--><body>text</body></html>"
+document-comments: Bool
+document-comments =
+  let input = string-to-bytes "<!--before--><body><div></body><!--outside--><span>inside</span></html><!--after-->" in
+  written (html-serialize-nodes (html-parse-nodes input))
+    "<!--before--><html><head></head><body><div><span>inside</span></div></body><!--outside--></html><!--after-->"
 
-  document-comments :: Bool
-  document-comments =
-    let input = string-to-bytes "<!--before--><body><div></body><!--outside--><span>inside</span></html><!--after-->" in
-    written (html-serialize-nodes (html-parse-nodes input))
-      "<!--before--><html><head></head><body><div><span>inside</span></div></body><!--outside--></html><!--after-->"
+formatting-recovery: Bool
+formatting-recovery =
+  let input = string-to-bytes "<p><b><b><b><b><p>x" in
+  written (html-serialize (html-parse input))
+    "<html><head></head><body><p><b><b><b><b></b></b></b></b></p><p><b><b><b>x</b></b></b></p></body></html>"
 
-  formatting-recovery :: Bool
-  formatting-recovery =
-    let input = string-to-bytes "<p><b><b><b><b><p>x" in
-    written (html-serialize (html-parse input))
-      "<html><head></head><body><p><b><b><b><b></b></b></b></b></p><p><b><b><b>x</b></b></b></p></body></html>"
+form-pointer: Bool
+form-pointer =
+  let input = string-to-bytes "<!doctype html><table><form><input type=hidden><input></table><form>" in
+  written (html-serialize (html-parse input))
+    "<!DOCTYPE html>\n<html><head></head><body><input><table><form></form><input type=\"hidden\"></table></body></html>"
 
-  form-pointer :: Bool
-  form-pointer =
-    let input = string-to-bytes "<!doctype html><table><form><input type=hidden><input></table><form>" in
-    written (html-serialize (html-parse input))
-      "<!DOCTYPE html>\n<html><head></head><body><input><table><form></form><input type=\"hidden\"></table></body></html>"
+foreign-table-scope: Bool
+foreign-table-scope =
+  let input = string-to-bytes "<body><table><tr><td><svg><td><foreignObject><span></td>Foo" in
+  written (html-serialize (html-parse input))
+    "<html><head></head><body>Foo<table><tbody><tr><td><svg svg><svg td><svg foreignObject><span></span></svg foreignObject></svg td></svg svg></td></tr></tbody></table></body></html>"
 
-  foreign-table-scope :: Bool
-  foreign-table-scope =
-    let input = string-to-bytes "<body><table><tr><td><svg><td><foreignObject><span></td>Foo" in
-    written (html-serialize (html-parse input))
-      "<html><head></head><body>Foo<table><tbody><tr><td><svg svg><svg td><svg foreignObject><span></span></svg foreignObject></svg td></svg svg></td></tr></tbody></table></body></html>"
+select-recovery: Bool
+select-recovery =
+  let input = string-to-bytes "<select><b><option><select><option></b></select>X" in
+  written (html-serialize (html-parse input))
+    "<html><head></head><body><select><b><option></option></b></select><b><option></option></b>X</body></html>"
 
-  select-recovery :: Bool
-  select-recovery =
-    let input = string-to-bytes "<select><b><option><select><option></b></select>X" in
-    written (html-serialize (html-parse input))
-      "<html><head></head><body><select><b><option></option></b></select><b><option></option></b>X</body></html>"
+selected-content: Bool
+selected-content =
+  let input = string-to-bytes "<select><button><selectedcontent></button><option>X<option selected><i>Y" in
+  written (html-serialize-nodes (html-parse-nodes input))
+    "<html><head></head><body><select><button><selectedcontent><i>Y</i></selectedcontent></button><option>X</option><option selected><i>Y</i></option></select></body></html>" &&
+  written (html-serialize (html-parse input))
+    "<html><head></head><body><select><button><selectedcontent></selectedcontent></button><option>X</option><option selected><i>Y</i></option></select></body></html>"
 
-  selected-content :: Bool
-  selected-content =
-    let input = string-to-bytes "<select><button><selectedcontent></button><option>X<option selected><i>Y" in
-    written (html-serialize-nodes (html-parse-nodes input))
-      "<html><head></head><body><select><button><selectedcontent><i>Y</i></selectedcontent></button><option>X</option><option selected><i>Y</i></option></select></body></html>" &&
-    written (html-serialize (html-parse input))
-      "<html><head></head><body><select><button><selectedcontent></selectedcontent></button><option>X</option><option selected><i>Y</i></option></select></body></html>"
+foster-formatting: Bool
+foster-formatting =
+  let input = string-to-bytes "<a href=outer>A<table><a href=inner>B<tr><td><b>C</td></tr>D</table>E" in
+  written (html-serialize (html-parse input))
+    "<html><head></head><body><a href=\"outer\">A<a href=\"inner\">B</a><a href=\"inner\">D</a><table><tbody><tr><td><b>C</b></td></tr></tbody></table></a><a href=\"inner\">E</a></body></html>"
 
-  foster-formatting :: Bool
-  foster-formatting =
-    let input = string-to-bytes "<a href=outer>A<table><a href=inner>B<tr><td><b>C</td></tr>D</table>E" in
-    written (html-serialize (html-parse input))
-      "<html><head></head><body><a href=\"outer\">A<a href=\"inner\">B</a><a href=\"inner\">D</a><table><tbody><tr><td><b>C</b></td></tr></tbody></table></a><a href=\"inner\">E</a></body></html>"
+template-fostering: Bool
+template-fostering =
+  written (html-serialize (html-parse (string-to-bytes "<body><template><tr><div></div></tr></template>")))
+    "<html><head></head><body><template><tr></tr><div></div></template></body></html>" &&
+  written (html-serialize (html-parse (string-to-bytes "<template><form></form>x")))
+    "<html><head><template><form></form>x</template></head><body></body></html>" &&
+  written (html-serialize (html-parse (string-to-bytes "<template><form></form><tr><td>x")))
+    "<html><head><template><form></form>x</template></head><body></body></html>"
 
-  template-fostering :: Bool
-  template-fostering =
-    written (html-serialize (html-parse (string-to-bytes "<body><template><tr><div></div></tr></template>")))
-      "<html><head></head><body><template><tr></tr><div></div></template></body></html>" &&
-    written (html-serialize (html-parse (string-to-bytes "<template><form></form>x")))
-      "<html><head><template><form></form>x</template></head><body></body></html>" &&
-    written (html-serialize (html-parse (string-to-bytes "<template><form></form><tr><td>x")))
-      "<html><head><template><form></form>x</template></head><body></body></html>"
+adoption-agency: Bool
+adoption-agency =
+  written (html-serialize (html-parse (string-to-bytes "<font><p>hello<b>cruel</font>world")))
+    "<html><head></head><body><font></font><p><font>hello<b>cruel</b></font><b>world</b></p></body></html>" &&
+  written (html-serialize (html-parse (string-to-bytes "<a><b><div><div><div><div><div><div><div><div><div>A</a>")))
+    "<html><head></head><body><a><b></b></a><b><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a><div>A</div></a></div></div></div></div></div></div></div></div></b></body></html>"
 
-  adoption-agency :: Bool
-  adoption-agency =
-    written (html-serialize (html-parse (string-to-bytes "<font><p>hello<b>cruel</font>world")))
-      "<html><head></head><body><font></font><p><font>hello<b>cruel</b></font><b>world</b></p></body></html>" &&
-    written (html-serialize (html-parse (string-to-bytes "<a><b><div><div><div><div><div><div><div><div><div>A</a>")))
-      "<html><head></head><body><a><b></b></a><b><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a></a><div><a><div>A</div></a></div></div></div></div></div></div></div></div></b></body></html>"
+foreign-frameset: Bool
+foreign-frameset =
+  written (html-serialize (html-parse (string-to-bytes "<svg>\u{0} </svg><frameset>")))
+    "<html><head></head><frameset></frameset></html>" &&
+  written (html-serialize (html-parse (string-to-bytes "<svg>� </svg><frameset>")))
+    "<html><head></head><body><svg svg>� </svg svg></body></html>"
 
-  foreign-frameset :: Bool
-  foreign-frameset =
-    written (html-serialize (html-parse (string-to-bytes "<svg>\u{0} </svg><frameset>")))
-      "<html><head></head><frameset></frameset></html>" &&
-    written (html-serialize (html-parse (string-to-bytes "<svg>� </svg><frameset>")))
-      "<html><head></head><body><svg svg>� </svg svg></body></html>"
-
-  main :: Int
-  main =
-    if not table-document then 1
-    else if not reference-document then 2
-    else if not fragment then 3
-    else if not selector then 4
-    else if not rewrite-chunks then 5
-    else if not script then 6
-    else if not rewrite-events then 7
-    else if not rewrite-script-chunks then 8
-    else if not late-head then 9
-    else if not escaped-selector then 10
-    else if not document-comments then 11
-    else if not formatting-recovery then 12
-    else if not form-pointer then 13
-    else if not foreign-table-scope then 14
-    else if not select-recovery then 15
-    else if not selected-content then 16
-    else if not foster-formatting then 17
-    else if not template-fostering then 18
-    else if not adoption-agency then 19
-    else if not foreign-frameset then 20
-    else 0
+main: Int
+main =
+  if not table-document then 1
+  else if not reference-document then 2
+  else if not fragment then 3
+  else if not selector then 4
+  else if not rewrite-chunks then 5
+  else if not script then 6
+  else if not rewrite-events then 7
+  else if not rewrite-script-chunks then 8
+  else if not late-head then 9
+  else if not escaped-selector then 10
+  else if not document-comments then 11
+  else if not formatting-recovery then 12
+  else if not form-pointer then 13
+  else if not foreign-table-scope then 14
+  else if not select-recovery then 15
+  else if not selected-content then 16
+  else if not foster-formatting then 17
+  else if not template-fostering then 18
+  else if not adoption-agency then 19
+  else if not foreign-frameset then 20
+  else 0

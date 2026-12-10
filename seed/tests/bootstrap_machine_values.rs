@@ -3,8 +3,8 @@ mod common;
 #[test]
 fn type_and_core_recheck_machine_ranges_and_actual_typed_scope() {
     let dir = common::project("machine_value_kernel", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.MachineValues.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "machine-values").expect("build real machine-value Type/Core checker");
@@ -18,12 +18,12 @@ fn type_and_core_recheck_machine_ranges_and_actual_typed_scope() {
 #[test]
 fn source_machine_literals_and_refinements_keep_range_and_carrier() {
     let dir = common::project("machine_value_source", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceRefinements.cinch")),
     ]);
     let exe = common::build_refinement_checker(&dir, "machine-source").expect("build actual Cinch machine-value source checker");

@@ -82,8 +82,8 @@ fn the_shared_contract_compiles_and_answers() {
     let dir = common::project(
         "contract",
         &[
-            ("Cinch.Ast.cinch", AST_SRC),
-            ("Cinch.Report.cinch", REPORT_SRC),
+            ("cinch/ast.cinch", AST_SRC),
+            ("cinch/report.cinch", REPORT_SRC),
             ("main.cinch", MAIN),
         ],
     );

@@ -107,8 +107,8 @@ fn net_aeron_manifest_abi_layout_and_no_alloc() {
     let dir = common::project(
         "net-aeron-abi-no-alloc",
         &[
-            ("Net.Aeron.Protocol.cinch", NET_AERON_PROTOCOL),
-            ("Net.Aeron.Transport.cinch", NET_AERON_TRANSPORT),
+            ("net/aeron/protocol.cinch", NET_AERON_PROTOCOL),
+            ("net/aeron/transport.cinch", NET_AERON_TRANSPORT),
             (
                 "Main.cinch",
                 r#"

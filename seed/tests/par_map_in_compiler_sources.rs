@@ -31,7 +31,7 @@ fn build_compiler_sources(with_array: bool) -> Vec<(String, String)> {
         .expect("repo root");
     let mut files = compiler_sources::compiler_sources(root);
     if !with_array {
-        files.remove("Data.Array.cinch");
+        files.remove("data/array.cinch");
     }
     files.into_iter().collect()
 }
@@ -48,19 +48,19 @@ fn with_probe(sources: Vec<(String, String)>) -> Vec<(String, String)> {
     sources
         .into_iter()
         .map(|(name, src)| {
-            if name != "Cinch.Manifest.cinch" {
+            if name != "cinch/manifest.cinch" {
                 return (name, src);
             }
             // `Cinch.Manifest` is a leaf of the ladder's data flow, so a
             // probe here cannot perturb another module's checking.
-            let src = src.replacen("  import Data.Bool\n", "  import Data.Array\n  import Data.Bool\n", 1);
+            let src = src.replacen("  import data/bool\n", "  import data/array\n  import data/bool\n", 1);
             let src = src.replacen(
                 "  export manifest-field, manifest-items\n",
                 &format!("{PROBE}\n  export manifest-field, manifest-items, probe\n"),
                 1,
             );
             assert!(src.contains("probe rows"), "the probe did not land in Cinch.Manifest");
-            assert!(src.contains("import Data.Array"), "the Data.Array import did not land");
+            assert!(src.contains("import data/array"), "the Data.Array import did not land");
             (name, src)
         })
         .collect()
@@ -72,8 +72,8 @@ fn check_project(tag: &str, sources: &[(String, String)]) -> Result<(), String> 
         .map(|(name, src)| (name.as_str(), src.as_str()))
         .collect();
     let dir = common::project(tag, &refs);
-    if !sources.iter().any(|(name, _)| name == "Data.Array.cinch") {
-        let _ = std::fs::remove_file(dir.join("Data.Array.cinch"));
+    if !sources.iter().any(|(name, _)| name == "data/array.cinch") {
+        let _ = std::fs::remove_file(dir.join("data/array.cinch"));
     }
     let outcome = common::check_diagnostics_no_prelude_discovery(&dir, "Main.cinch");
     common::cleanup(&dir);
@@ -95,7 +95,7 @@ fn par_map_over_a_compiler_row_list_compiles_in_the_compiler_source_set() {
 /// and it fails on the missing module rather than on anything else. This is
 /// what makes the test above a witness rather than a coincidence.
 ///
-/// The refusal is the resolver's, because the probe's own `import Data.Array`
+/// The refusal is the resolver's, because the probe's own `import data/array`
 /// is the first thing that misses. With the import removed the failure moves
 /// to the lowering itself ("the prelude's Data.Array.array-from-list is
 /// unavailable (parMap lowers through it)"), which is the same gate one layer

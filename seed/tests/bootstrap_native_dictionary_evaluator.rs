@@ -56,10 +56,10 @@ struct Fixture { directory: PathBuf }
 impl Fixture {
     fn new(tag: &str, source: &str) -> Self {
         Self { directory: common::project(tag, &[
-            ("Data.Finite.cinch", FINITE),
-            ("Algebra.Commutative.cinch", COMMUTATIVE),
-            ("Effect.Test.Property.cinch", PROPERTY),
-            ("Effect.Test.Mutate.cinch", MUTATE),
+            ("data/finite.cinch", FINITE),
+            ("algebra/commutative.cinch", COMMUTATIVE),
+            ("effect/test/property.cinch", PROPERTY),
+            ("effect/test/mutate.cinch", MUTATE),
             ("Main.cinch", source),
         ]) }
     }

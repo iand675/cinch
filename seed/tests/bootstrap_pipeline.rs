@@ -31,20 +31,20 @@ const FIB: &str = include_str!("../../examples/compiler/fib.cinch");
 /// The ladder as one project's sources.
 fn ladder() -> Vec<(&'static str, &'static str)> {
     vec![
-        ("Cinch.Ast.cinch", AST),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
-        ("Cinch.Report.cinch", REPORT),
-        ("Cinch.Parse.cinch", PARSE),
-        ("Cinch.Expand.cinch", include_str!("../../compiler/cinch/expand.cinch")),
-        ("Cinch.Resolve.cinch", RESOLVE),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Check.cinch", CHECK),
-        ("Cinch.Ir.cinch", IR),
-        ("Cinch.Driver.cinch", DRIVER),
-        ("Cinch.Pipeline.cinch", PIPELINE),
+        ("cinch/ast.cinch", AST),
+        ("cinch/builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("cinch/report.cinch", REPORT),
+        ("cinch/parse.cinch", PARSE),
+        ("cinch/expand.cinch", include_str!("../../compiler/cinch/expand.cinch")),
+        ("cinch/resolve.cinch", RESOLVE),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/check.cinch", CHECK),
+        ("cinch/ir.cinch", IR),
+        ("cinch/driver.cinch", DRIVER),
+        ("cinch/pipeline.cinch", PIPELINE),
         ("Main.cinch", RUN),
     ]
 }
@@ -724,8 +724,8 @@ fn refused_source(dir: &Path, exe: &Path) {
 #[test]
 fn diagnostic_origins_retain_actual_bundle_labels_and_local_lines() {
     let dir = common::project("diagnostic_origins", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.DiagnosticOrigins.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "diagnostic-origins").expect("build actual Cinch diagnostic renderer");

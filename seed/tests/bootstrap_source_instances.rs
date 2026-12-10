@@ -3,9 +3,9 @@ mod common;
 #[test]
 fn instance_contracts_recheck_slots_captures_and_method_specialization() {
     let dir = common::project("source_instance_contracts", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.InstanceContracts.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "instance-contracts").expect("build typed source dictionary contracts");
@@ -50,12 +50,12 @@ signature Value a
     ]);
     common::check_library_fixture_native(&producer, "Main.cinch").expect("produce actual defining class contracts");
     let dir = common::project("source_instance_consumer", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceInstances.cinch")),
     ]);
     let mut rows = Vec::new();
@@ -126,11 +126,11 @@ signature Value a
 fn source_class_defaults_are_checked_at_the_owner_and_inherited_with_closed_contracts() {
     use cinch::interface::Iface;
     let dir = common::project("source_class_defaults", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Export.cinch", include_str!("../../compiler/cinch/export.cinch")),
-        ("Cinch.ExportNominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/export.cinch", include_str!("../../compiler/cinch/export.cinch")),
+        ("cinch/export-nominal.cinch", include_str!("../../compiler/cinch/export-nominal.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ClassDefaults.cinch")),
     ]);
     std::fs::write(dir.join("interfaces.json"), "{\"schema\":1,\"interfaces\":[]}").unwrap();

@@ -133,7 +133,7 @@ main =
     build_and_run_leak_checked(
         "r2_base64",
         &[
-            ("Text.Base64.cinch", include_str!("../prelude/text/base64.cinch")),
+            ("text/base64.cinch", include_str!("../prelude/text/base64.cinch")),
             ("Main.cinch", main),
         ],
         "4M",
@@ -215,10 +215,10 @@ main = if all-ok [{}] then 0 else 1
         build_and_run_leak_checked(
             &format!("r2_bzip2_b{bi}"),
             &[
-                ("Text.Bzip2.cinch", include_str!("../prelude/text/bzip2.cinch")),
-                ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-                ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-                ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+                ("text/bzip2.cinch", include_str!("../prelude/text/bzip2.cinch")),
+                ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+                ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+                ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
                 ("Main.cinch", &main),
             ],
             "8M",
@@ -301,9 +301,9 @@ main =
     build_and_run_leak_checked(
         "r2_crc64",
         &[
-            ("Text.Crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("text/crc64.cinch", include_str!("../prelude/text/crc64.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
             ("Main.cinch", main),
         ],
         "8M",
@@ -395,10 +395,10 @@ main = if all-ok [{}] then 0 else 1
         build_and_run_leak_checked(
             &format!("r2_lzw_b{bi}"),
             &[
-                ("Text.Lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
-                ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-                ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-                ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+                ("text/lzw.cinch", include_str!("../prelude/text/lzw.cinch")),
+                ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+                ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+                ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
                 ("Main.cinch", &main),
             ],
             "8M",
@@ -520,10 +520,10 @@ main =
     build_and_run_leak_checked(
         "r2_search",
         &[
-            ("Data.Search.cinch", include_str!("../prelude/data/search.cinch")),
-            ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-            ("Data.Array.Search.cinch", include_str!("../prelude/data/array/search.cinch")),
-            ("Data.Compare.cinch", include_str!("../prelude/data/compare.cinch")),
+            ("data/search.cinch", include_str!("../prelude/data/search.cinch")),
+            ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+            ("data/array/search.cinch", include_str!("../prelude/data/array/search.cinch")),
+            ("data/compare.cinch", include_str!("../prelude/data/compare.cinch")),
             ("Main.cinch", main),
         ],
         "8M",

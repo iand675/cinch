@@ -729,7 +729,7 @@ main =
     let dir = common::project(
         "data_float_refinements",
         &[
-            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
             ("Main.cinch", main_src),
         ],
     );
@@ -937,7 +937,7 @@ main =
     _ -> 1
 "#;
     let dir = common::project("finite_class_float_names", &[
-        ("Data.Finite.cinch", include_str!("../prelude/data/finite.cinch")),
+        ("data/finite.cinch", include_str!("../prelude/data/finite.cinch")),
         ("Main.cinch", main),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 0);

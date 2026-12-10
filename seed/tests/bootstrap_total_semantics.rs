@@ -19,7 +19,7 @@ fn checked_with_nat_method(source: &str, method_body: &str) -> cinch::core::Prog
 #[test]
 fn compiled_cinch_reflects_only_actual_numeric_equations() {
     let dir = common::project("numeric_body_semantics", &[
-        ("Cinch.TotalSemantics.cinch", include_str!("../../compiler/cinch/total-semantics.cinch")),
+        ("cinch/total-semantics.cinch", include_str!("../../compiler/cinch/total-semantics.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalSemantics.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "numeric-body-semantics").expect("compile body semantic recognizer");
@@ -92,7 +92,7 @@ fn compiled_cinch_reads_closed_bodies_without_inventing_unknown_branch_results()
     definitions.push(def("exhausted", vec![Sort::Nat], Sort::Nat, call("fuel13")));
     let graph = CheckedGraph::check(definitions.clone()).expect("independently check every graph sort and dependency");
     let dir = common::project("total_body_readings", &[
-        ("Cinch.TotalSemantics.cinch", include_str!("../../compiler/cinch/total-semantics.cinch")),
+        ("cinch/total-semantics.cinch", include_str!("../../compiler/cinch/total-semantics.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.TotalBodyReadings.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "total-body-readings").expect("compile closed-body evaluator");
@@ -119,9 +119,9 @@ fn compiled_cinch_reads_closed_bodies_without_inventing_unknown_branch_results()
 #[test]
 fn compiled_cinch_method_facts_require_the_actual_selected_implementation() {
     let dir = common::project("method_body_authority", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.MethodBodyAuthority.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "method-body-authority").expect("compile selected-method authority checker");

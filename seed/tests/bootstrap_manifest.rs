@@ -210,7 +210,7 @@ fn fixture(tag: &str) -> (Vec<(String, Vec<u8>)>, PathBuf, PathBuf, PathBuf, Pat
     let run_dir = common::project(
         &format!("manifest_run_{tag}"),
         &[
-            ("Cinch.Manifest.cinch", MANIFEST_SRC),
+            ("cinch/manifest.cinch", MANIFEST_SRC),
             ("package.toml", PACKAGE_SRC),
         ],
     );

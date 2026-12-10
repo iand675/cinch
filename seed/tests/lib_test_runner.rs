@@ -7,7 +7,7 @@
 //! beside the entry (the driver embeds the prelude family only, so an
 //! explicit source module is what a consumer ships until integration
 //! folds `Effect.Test` into the family), plus a `Main` that imports it
-//! with `import Effect.Test` and runs a suite. The projects are driven
+//! with `import effect/test` and runs a suite. The projects are driven
 //! like modules.rs/observability.rs.
 //!
 //! What the programs pin, and where:
@@ -53,7 +53,7 @@ fn write_project(name: &str, main: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Effect.Test.cinch"), TEST_SRC).expect("write runner module");
+    std::fs::write(dir.join("effect/test.cinch"), TEST_SRC).expect("write runner module");
     std::fs::write(dir.join("Main.cinch"), main).expect("write Main");
     dir
 }

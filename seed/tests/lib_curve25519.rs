@@ -8,14 +8,14 @@ use serde_json::Value;
 /// Compile and run checks; the exit status is the first failing check, 200 if none.
 fn run(checks: &[String]) {
     let dir = common::project("curve25519", &[
-        ("Crypto.X25519.cinch", include_str!("../prelude/crypto/x25519.cinch")),
-        ("Crypto.Ed25519.cinch", include_str!("../prelude/crypto/ed25519.cinch")),
-        ("Crypto.Field25519.cinch", include_str!("../prelude/crypto/field25519.cinch")),
-        ("Text.Sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("crypto/x25519.cinch", include_str!("../prelude/crypto/x25519.cinch")),
+        ("crypto/ed25519.cinch", include_str!("../prelude/crypto/ed25519.cinch")),
+        ("crypto/field25519.cinch", include_str!("../prelude/crypto/field25519.cinch")),
+        ("text/sha512.cinch", include_str!("../prelude/text/sha512.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every check.\n  main: Int\n  main = first [{}] 0\n", checks.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing check; 200 means every check passed");

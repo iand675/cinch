@@ -1,65 +1,64 @@
-module Main where
-  import Data.Bytes
-  import Data.Char
-  import Data.Result
-  import Data.String
-  import Generated.Xsd
-  import Generated.XmlLiteral
-  import Text.Xml.Codec
-  import Text.Xml.Derive
-  import Text.Xml.Value
+import data/bytes
+import data/char
+import data/result
+import data/string
+import generated/xsd
+import generated/xml-literal
+import text/xml/codec
+import text/xml/derive
+import text/xml/value
 
-  -- Derive the equivalent field placement for an application-owned type.
-  data Note where
-    Note :: Int -> String -> Note
+-- Derive the equivalent field placement for an application-owned type.
+data Note
+  | Note: Int -> String -> Note
 
-  note-id :: Note -> Int
-  note-id note = case note of Note uid _ -> uid
+note-id: Note -> Int
+note-id note = case note of Note uid _ -> uid
 
-  note-text :: Note -> String
-  note-text note = case note of Note _ text -> text
+note-text: Note -> String
+note-text note = case note of Note _ text -> text
 
-  note-codec :: XmlDerivedCodec Note
-  note-codec = xml-derive-record "note"
-    (xml-record-element (xml-record-attribute (xml-record-fields Note) "id" note-id) "message" note-text)
+note-codec: XmlDerivedCodec Note
+note-codec = xml-derive-record "note"
+  (xml-record-element (xml-record-attribute (xml-record-fields Note) "id" note-id) "message" note-text)
 
-  same :: Bytes -> String -> Bool
-  same bytes value = bytes-compare bytes (string-to-bytes value) == 0
+same: Bytes -> String -> Bool
+same bytes value = bytes-compare bytes (string-to-bytes value) == 0
 
-  sample :: XsdSelection
-  sample = XsdSelectionXsdEntry (XsdEntry 3 "hello & good day" (Some XsdStateValue0) [4, 8])
+sample: XsdSelection
+sample = XsdSelectionXsdEntry (XsdEntry 3 "hello & good day" (Some XsdStateValue0) [4, 8])
 
-  encoded :: String
-  encoded = "<selection><entry id=\"3\"><title>hello &amp; good day</title><state>open</state><score>4</score><score>8</score></entry></selection>"
+encoded: String
+encoded = "<selection><entry id=\"3\"><title>hello &amp; good day</title><state>open</state><score>4</score><score>8</score></entry></selection>"
 
-  generated :: Bool
-  generated =
-    same (xml-encode-typed sample) encoded &&
-    same (xml-encode-direct sample) encoded &&
-    (case (xml-decode-typed (string-to-bytes encoded) :: Result String XsdSelection) of
-      Ok (XsdSelectionXsdEntry (XsdEntry 3 "hello & good day" (Some XsdStateValue0) [4, 8])) -> True
-      _ -> False)
+generated: Bool
+generated =
+  same (xml-encode-typed sample) encoded &&
+  same (xml-encode-direct sample) encoded &&
+  (case (xml-decode-typed (string-to-bytes encoded): Result String XsdSelection) of
+    Ok (XsdSelectionXsdEntry (XsdEntry 3 "hello & good day" (Some XsdStateValue0) [4, 8])) -> True
+    _ -> False)
 
-  derived :: Bool
-  derived =
-    same (xml-derived-encode note-codec (Note 2 "test")) "<note id=\"2\"><message>test</message></note>" &&
-    (case xml-derived-decode note-codec (string-to-bytes "<note id='2'><message>test</message></note>") of
-      Ok (Note 2 "test") -> True
-      _ -> False)
+derived: Bool
+derived =
+  same (xml-derived-encode note-codec (Note 2 "test")) "<note id=\"2\"><message>test</message></note>" &&
+  (case xml-derived-decode note-codec (string-to-bytes "<note id='2'><message>test</message></note>") of
+    Ok (Note 2 "test") -> True
+    _ -> False)
 
-  collection-codecs :: Bool
-  collection-codecs =
-    let value = ([Some 'é', None], Ok ()) :: (List (Option Char), Result String Unit) in
-    let wire = "<tuple><_1><list><item>é</item><item><none/></item></list></_1><_2><Right><unit/></Right></_2></tuple>" in
-    same (xml-encode-typed value) wire &&
-    (case xml-decode-typed (string-to-bytes wire) :: Result String (List (Option Char), Result String Unit) of
-      Ok ([Some ch, None], Ok ()) -> eq-char ch 'é'
-      _ -> False)
+collection-codecs: Bool
+collection-codecs =
+  let value = ([Some 'é', None], Ok ()):(List (Option Char), Result String Unit) in
+  let wire = "<tuple><_1><list><item>é</item><item><none/></item></list></_1><_2><Right><unit/></Right></_2></tuple>" in
+  same (xml-encode-typed value) wire &&
+  (case xml-decode-typed (string-to-bytes wire): Result String (List (Option Char), Result String Unit) of
+    Ok ([Some ch, None], Ok ()) -> eq-char ch 'é'
+    _ -> False)
 
-  main :: Int
-  main =
-    if not generated then 1
-    else if not derived then 2
-    else if not (same (xml-value-encode document) "<?xml version=\"1.0\"?><literal id=\"&quot;\">hello<![CDATA[<x>]]></literal>") then 3
-    else if not collection-codecs then 4
-    else 0
+main: Int
+main =
+  if not generated then 1
+  else if not derived then 2
+  else if not (same (xml-value-encode document) "<?xml version=\"1.0\"?><literal id=\"&quot;\">hello<![CDATA[<x>]]></literal>") then 3
+  else if not collection-codecs then 4
+  else 0

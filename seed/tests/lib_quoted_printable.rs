@@ -148,7 +148,7 @@ fn build_qp_fixture_objects(
             std::fs::copy(&p, probe.join(p.file_name().unwrap())).unwrap();
         }
     }
-    let qp_path = probe.join("Text.QuotedPrintable.cinch");
+    let qp_path = probe.join("text/quoted-printable.cinch");
     let qp_src = std::fs::read_to_string(&qp_path).unwrap();
     assert!(qp_src.contains("classify-sixteen-mask:"));
     let export_re = regex::Regex::new(r"(?m)^(\s*export\s+)").unwrap();

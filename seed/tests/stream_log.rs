@@ -147,8 +147,8 @@ fn stream_log_manifest_abi_layout_docs_and_no_alloc() {
     let dir = common::project(
         "stream-log-abi-no-alloc",
         &[
-            ("Stream.Log.Partition.cinch", STREAM_LOG_PARTITION),
-            ("Stream.Log.Broker.cinch", STREAM_LOG_BROKER),
+            ("stream/log/partition.cinch", STREAM_LOG_PARTITION),
+            ("stream/log/broker.cinch", STREAM_LOG_BROKER),
             (
                 "Main.cinch",
                 r#"

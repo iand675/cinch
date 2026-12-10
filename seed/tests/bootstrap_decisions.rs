@@ -4,12 +4,12 @@ mod common;
 #[test]
 fn core_decisions_recheck_tests_constructor_authority_and_branch_evidence() {
     let dir = common::project("core_decisions", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
-        ("Cinch.Typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
+        ("cinch/global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("cinch/instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("cinch/typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Decisions.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "core-decisions")

@@ -41,7 +41,7 @@ fn consumer(checks: &[String], width: usize) -> String {
 /// Compile the selected frontend or an explicit Rust O2 ownership probe and check both reclamation modes.
 fn run(checks: Vec<String>, optimized: bool) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("Data.Bytes.Search.cinch"), SEARCH).unwrap();
+    std::fs::write(directory.path().join("data/bytes/search.cinch"), SEARCH).unwrap();
     let input = directory.path().join("Main.cinch");
     let width = if checks.iter().any(|check| check.contains("owners-case")) {
         1

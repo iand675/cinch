@@ -95,20 +95,20 @@ fn cookies_and_jar_match_reference() {
     let rows = rows();
     assert!(rows.len() < 200, "the exit status names the failing row, so rows must stay under 200");
     let dir = common::project("cookie", &[
-        ("Data.CookieJar.cinch", include_str!("../prelude/data/cookie-jar.cinch")),
-        ("Text.Cookie.cinch", include_str!("../prelude/text/cookie.cinch")),
-        ("Text.Punycode.cinch", include_str!("../prelude/text/punycode.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Text.Url.cinch", include_str!("../prelude/text/url.cinch")),
-        ("Text.Url.Codec.cinch", include_str!("../prelude/text/url/codec.cinch")),
-        ("Text.Url.Error.cinch", include_str!("../prelude/text/url/error.cinch")),
-        ("Text.Url.Ip.cinch", include_str!("../prelude/text/url/ip.cinch")),
-        ("Text.Url.Model.cinch", include_str!("../prelude/text/url/model.cinch")),
-        ("Text.Url.Parser.cinch", include_str!("../prelude/text/url/parser.cinch")),
-        ("Text.Url.Query.cinch", include_str!("../prelude/text/url/query.cinch")),
-        ("Text.Url.Resolve.cinch", include_str!("../prelude/text/url/resolve.cinch")),
-        ("Text.Url.Scan.cinch", include_str!("../prelude/text/url/scan.cinch")),
-        ("Text.Url.Userinfo.cinch", include_str!("../prelude/text/url/userinfo.cinch")),
+        ("data/cookie-jar.cinch", include_str!("../prelude/data/cookie-jar.cinch")),
+        ("text/cookie.cinch", include_str!("../prelude/text/cookie.cinch")),
+        ("text/punycode.cinch", include_str!("../prelude/text/punycode.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("text/url.cinch", include_str!("../prelude/text/url.cinch")),
+        ("text/url/codec.cinch", include_str!("../prelude/text/url/codec.cinch")),
+        ("text/url/error.cinch", include_str!("../prelude/text/url/error.cinch")),
+        ("text/url/ip.cinch", include_str!("../prelude/text/url/ip.cinch")),
+        ("text/url/model.cinch", include_str!("../prelude/text/url/model.cinch")),
+        ("text/url/parser.cinch", include_str!("../prelude/text/url/parser.cinch")),
+        ("text/url/query.cinch", include_str!("../prelude/text/url/query.cinch")),
+        ("text/url/resolve.cinch", include_str!("../prelude/text/url/resolve.cinch")),
+        ("text/url/scan.cinch", include_str!("../prelude/text/url/scan.cinch")),
+        ("text/url/userinfo.cinch", include_str!("../prelude/text/url/userinfo.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -150,7 +150,7 @@ first values i = case values of Nil -> 200; Cons x rest -> if x then first rest 
 main: Int
 main = first [{}] 0
 "#, rows.join(",\n    "));
-    let dir = common::project("punycode", &[("Text.Punycode.cinch", include_str!("../prelude/text/punycode.cinch")), ("Main.cinch", &main)]);
+    let dir = common::project("punycode", &[("text/punycode.cinch", include_str!("../prelude/text/punycode.cinch")), ("Main.cinch", &main)]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
     common::cleanup(&dir);
 }

@@ -1,5 +1,4 @@
-module Main where
-  import Demo.Bump
+import demo/bump
 
-  main :: Int
-  main = bump 1
+main: Int
+main = bump 1

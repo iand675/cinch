@@ -39,13 +39,13 @@ fn rand_matches_reference() {
         rows.push(format!("zipf-refused {s} {v} {}", if zipf[i].as_bool().unwrap() { "True" } else { "False" }));
     }
     let dir = common::project("rand", &[
-        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("data/rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("data/chacha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row; 200 means all passed");
@@ -110,14 +110,14 @@ fn rand_kernels_compile_for_arm_wasm_and_big_endian_targets() {
 #[test]
 fn entropy_seeded_sources_differ() {
     let dir = common::project("rand-effect", &[
-        ("Effect.Rand.cinch", include_str!("../prelude/effect/rand.cinch")),
-        ("Effect.Random.cinch", include_str!("../prelude/effect/random.cinch")),
-        ("Data.Rand.cinch", include_str!("../prelude/data/rand.cinch")),
-        ("Data.ChaCha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
-        ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
-        ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("effect/rand.cinch", include_str!("../prelude/effect/rand.cinch")),
+        ("effect/random.cinch", include_str!("../prelude/effect/random.cinch")),
+        ("data/rand.cinch", include_str!("../prelude/data/rand.cinch")),
+        ("data/chacha8.cinch", include_str!("../prelude/data/chacha8.cinch")),
+        ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
+        ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Main.cinch", r#"import data/rand
 import data/chacha8
 import effect/rand

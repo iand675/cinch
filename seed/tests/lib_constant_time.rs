@@ -11,8 +11,8 @@ const WORD: &str = include_str!("../prelude/data/bytes/word.cinch");
 /// Prepare the exact source closure without relying on installed package artifacts.
 fn prepare(directory: &std::path::Path, consumer: &str) {
     for (name, source) in [
-        ("Crypto.ConstantTime.cinch", LIBRARY),
-        ("Data.Bytes.Word.cinch", WORD),
+        ("crypto/constant-time.cinch", LIBRARY),
+        ("data/bytes/word.cinch", WORD),
         ("Main.cinch", consumer),
     ] {
         std::fs::write(directory.join(name), source).unwrap();

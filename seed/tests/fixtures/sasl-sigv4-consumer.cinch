@@ -1,237 +1,236 @@
 -- | Comprehensive tests for Crypto.SigV4 and Crypto.Sasl (PLAIN, EXTERNAL,
 -- ANONYMOUS, CRAM-MD5, SCRAM-SHA-256/512 + -PLUS channel binding, OAUTHBEARER,
 -- and mechanism negotiation).
-module Main where
 
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Build
-  import Data.Core
-  import Data.Int
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String
-  import Text.Base64
-  import Text.Digest
-  import Text.Hex
-  import Crypto.SigV4
-  import Crypto.Sasl
+import data/bool
+import data/bytes
+import data/bytes/build
+import data/core
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option
+import data/result
+import data/string
+import text/base64
+import text/digest
+import text/hex
+import crypto/sig-v4
+import crypto/sasl
 
-  str-eq :: String -> String -> Bool
-  str-eq a b = eq-i64 (string-compare a b) 0
+str-eq: String -> String -> Bool
+str-eq a b = eq-i64 (string-compare a b) 0
 
-  bytes-eq :: Bytes -> Bytes -> Bool
-  bytes-eq a b =
-    let na = bytes-len-i64 a in
-    let nb = bytes-len-i64 b in
-    if ne-i64 na nb then False
-    else bytes-eq-loop a b 0 na
+bytes-eq: Bytes -> Bytes -> Bool
+bytes-eq a b =
+  let na = bytes-len-i64 a in
+  let nb = bytes-len-i64 b in
+  if ne-i64 na nb then False
+  else bytes-eq-loop a b 0 na
 
-  bytes-eq-loop :: Bytes -> Bytes -> I64 -> I64 -> Bool
-  bytes-eq-loop a b i n =
-    if ge-i64 i n then True
-    else if 0 <= i && i < bytes-len-i64 a && i < bytes-len-i64 b then
-      if eq-u8 (bytes-get-u8-at a i) (bytes-get-u8-at b i) then
-        bytes-eq-loop a b (wrapping-add-i64 i 1) n
-      else False
+bytes-eq-loop: Bytes -> Bytes -> I64 -> I64 -> Bool
+bytes-eq-loop a b i n =
+  if ge-i64 i n then True
+  else if 0 <= i && i < bytes-len-i64 a && i < bytes-len-i64 b then
+    if eq-u8 (bytes-get-u8-at a i) (bytes-get-u8-at b i) then
+      bytes-eq-loop a b (wrapping-add-i64 i 1) n
     else False
+  else False
 
-  test-sigv4 :: Int
-  test-sigv4 =
-    let creds = SigV4Credentials {
-      access-key-id = "AKIDEXAMPLE",
-      secret-access-key = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
-      session-token = None
-    } in
-    let req = SigV4Request {
-      method = "GET",
-      canonical-uri = "/",
-      query-params = Nil,
-      headers = [
-        ("X-Amz-Date", "20150830T123600Z"),
-        ("Host", "  example.amazonaws.com  ")
-      ],
-      payload-hash = sigv4-empty-payload-hash,
-      amz-date = "20150830T123600Z",
-      region = "us-east-1",
-      service = "service"
-    } in
-    case sigv4-sign-request creds req of
-      (sig-hex, auth-hdr) ->
-        if not (str-eq sig-hex "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31") then 10
-        else if not (str-eq auth-hdr "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31") then 11
-        else if not (str-eq (sigv4-uri-encode True "a/b c~d-e_f.g") "a%2Fb%20c~d-e_f.g") then 12
-        else if not (str-eq (sigv4-uri-encode False "/bucket/my key+1") "/bucket/my%20key%2B1") then 13
-        else
-          case sigv4-canonical-headers [("X-Custom", "  foo   bar  "), ("x-custom", "baz"), ("Host", "h")] of
-            (ch, sh) ->
-              if not (str-eq sh "host;x-custom") then 14
-              else if not (str-eq ch "host:h\nx-custom:baz,foo bar\n") then 15
-              else if not (str-eq (sigv4-canonical-query [("b", "2"), ("a", "z"), ("a", "1")]) "a=1&a=z&b=2") then 16
-              else
-                let creds-tok = SigV4Credentials {
-                  access-key-id = "AKIDEXAMPLE",
-                  secret-access-key = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
-                  session-token = Some "tok/123+abc="
-                } in
-                let presigned = sigv4-presign-query creds-tok req 900 in
-                if not (gt-i64 (bytes-len-i64 (string-to-bytes presigned)) 150) then 17
-                else 0
-
-  test-plain-family :: Int
-  test-plain-family =
-    case plain-initial-response "alice" "s3cr3t" of
-      Err _ -> 20
-      Ok raw ->
-        if not (bytes-eq raw (bytes-concat [bytes-from-u8s [0], string-to-bytes "alice", bytes-from-u8s [0], string-to-bytes "s3cr3t"])) then 21
-        else case plain-parse-response raw of
-          Err _ -> 22
-          Ok parsed ->
-            if (case parsed.authzid of None -> False; Some _ -> True) then 23
-            else if not (str-eq parsed.authcid "alice") then 24
-            else if not (plain-verify-password parsed.password "s3cr3t") then 25
-            else if plain-verify-password parsed.password "wrong" then 26
-            else case plain-initial-response-authzid (Some "admin") "alice" "pw" of
-              Err _ -> 27
-              Ok raw2 -> case plain-parse-response raw2 of
-                Err _ -> 28
-                Ok p2 ->
-                  if not (case p2.authzid of Some a -> str-eq a "admin"; None -> False) then 29
-                  else if not (str-eq p2.authcid "alice") then 30
-                  else if (case plain-initial-response "" "pw" of Err _ -> False; Ok _ -> True) then 31
-                  else case external-parse-response (external-initial-response (Some "cn=alice")) of
-                    Ok (Some id) ->
-                      if not (str-eq id "cn=alice") then 32
-                      else case external-parse-response (external-initial-response None) of
-                        Ok None ->
-                          case anonymous-initial-response "guest@example.com" of
-                            Err _ -> 35
-                            Ok araw -> case anonymous-parse-response araw of
-                              Err _ -> 37
-                              Ok t ->
-                                if not (str-eq t "guest@example.com") then 36
-                                else
-                                  let cram-chal = string-to-bytes "<1896.697170952@postoffice.reston.mci.net>" in
-                                  let cram-resp = cram-md5-response "tim" "tanstaaftanstaaf" cram-chal in
-                                  if not (bytes-eq cram-resp (string-to-bytes "tim b913a602c7eda7a495b4e6e7334d3890")) then 38
-                                  else if not (cram-md5-verify "tim" "tanstaaftanstaaf" cram-chal cram-resp) then 39
-                                  else if cram-md5-verify "tim" "wrongpass" cram-chal cram-resp then 40
-                                  else 0
-                        _ -> 34
-                    _ -> 33
-
-  test-scram-rfc7677 :: Int
-  test-scram-rfc7677 =
-    let rfc-cli = scram-client-new ScramSha256 "user" "pencil" "rOprNGfwEbeRWgbNEkqO" in
-    let rfc-cf = scram-client-first rfc-cli in
-    if not (bytes-eq rfc-cf (string-to-bytes "n,,n=user,r=rOprNGfwEbeRWgbNEkqO")) then 50
-    else
-      let rfc-sf = string-to-bytes "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096" in
-      case scram-client-final rfc-cli rfc-sf of
-        Err _ -> 51
-        Ok (cf-final, verifier) ->
-          if not (bytes-eq cf-final (string-to-bytes "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")) then 52
-          else case scram-client-verify-server verifier (string-to-bytes "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") of
-            Err _ -> 53
-            Ok () ->
-              case scram-client-verify-server verifier (string-to-bytes "v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") of
-                Ok () -> 54
-                Err _ -> 0
-
-  test-scram-sha512-plus :: Int
-  test-scram-sha512-plus =
-    let salt = string-to-bytes "0123456789abcdef" in
-    let cb = CbBind "tls-exporter" (string-to-bytes "exporter-binding-bytes-32-octets") in
-    case scram-derive-credentials ScramSha512 "hunter2!@#" salt 256 of
-      Err _ -> 60
-      Ok stored ->
-        let cli512 = scram-client-new-with ScramSha512 (Some "admin,root=1") "alice,bob=dev" "hunter2!@#" "clientNonceXYZ" cb 128 in
-        if not (str-eq (scram-mechanism-name ScramSha512 cb) "SCRAM-SHA-512-PLUS") then 61
-        else
-          let c-first = scram-client-first cli512 in
-          case scram-server-parse-client-first c-first of
-            Err _ -> 62
-            Ok parsed-cf ->
-              if not (str-eq parsed-cf.username "alice,bob=dev") then 63
-              else if not (case parsed-cf.authzid of Some a -> str-eq a "admin,root=1"; None -> False) then 64
-              else case scram-server-challenge parsed-cf "serverNonce999" stored of
-                (s-first, srv-sess) ->
-                  case scram-client-final cli512 s-first of
-                    Err _ -> 65
-                    Ok (c-final, cli-verifier) ->
-                      let bad-cb = CbBind "tls-exporter" (string-to-bytes "tampered-binding-bytes") in
-                      case scram-server-verify-client-final ScramSha512 srv-sess bad-cb c-final of
-                        Ok _ -> 66
-                        Err _ ->
-                          case scram-server-verify-client-final ScramSha512 srv-sess cb c-final of
-                            Err _ -> 67
-                            Ok s-final ->
-                              case scram-client-verify-server cli-verifier s-final of
-                                Err _ -> 68
-                                Ok () ->
-                                  let cli-strict = scram-client-new-with ScramSha512 None "u" "hunter2!@#" "cn" CbNone 4096 in
-                                  let low-sf = string-to-bytes "r=cn-srv,s=MDEyMzQ1Njc4OWFiY2RlZg==,i=100" in
-                                  case scram-client-final cli-strict low-sf of
-                                    Ok _ -> 69
-                                    Err _ ->
-                                      let cli-badpw = scram-client-new-with ScramSha512 (Some "admin,root=1") "alice,bob=dev" "WRONG-PASSWORD" "clientNonceXYZ" cb 128 in
-                                      case scram-server-parse-client-first (scram-client-first cli-badpw) of
-                                        Err _ -> 70
-                                        Ok pcf ->
-                                          case scram-server-challenge pcf "srv2" stored of
-                                            (sf2, ss2) ->
-                                              case scram-client-final cli-badpw sf2 of
-                                                Err _ -> 71
-                                                Ok (cf2, _) ->
-                                                  case scram-server-verify-client-final ScramSha512 ss2 cb cf2 of
-                                                    Ok _ -> 72
-                                                    Err _ -> 0
-
-  test-oauth-and-negotiation :: Int
-  test-oauth-and-negotiation =
-    let oauth-cfg = OAuthBearerConfig {
-      token = "eyJhbGciOiJSUzI1NiJ9.payload.sig",
-      authzid = Some "svc-account",
-      extensions = [("logicalCluster", "lkc-123"), ("identityPoolId", "pool-456")]
-    } in
-    let oauth-wire = oauthbearer-initial-response oauth-cfg in
-    case oauthbearer-parse-initial-response oauth-wire of
-      Err _ -> 80
-      Ok parsed ->
-        if not (case parsed.authzid of Some a -> str-eq a "svc-account"; None -> False) then 81
-        else if not (str-eq parsed.token "eyJhbGciOiJSUzI1NiJ9.payload.sig") then 82
-        else if not (case parsed.extensions of
-          Cons (k1, v1) (Cons (k2, v2) Nil) ->
-            str-eq k1 "logicalCluster" && str-eq v1 "lkc-123" && str-eq k2 "identityPoolId" && str-eq v2 "pool-456"
-          _ -> False) then 83
-        else if not (bytes-eq oauthbearer-error-ack (bytes-from-u8s [1])) then 84
-        else if not (eq-i64 (oauthbearer-reauth-delay-ms 100000) 85000) then 85
-        else if not (eq-i64 (oauthbearer-reauth-delay-ms 500) 1000) then 86
-        else
-          case sasl-select-strongest ["PLAIN", "SCRAM-SHA-256", "OAUTHBEARER"] [MechPlain, MechOAuthBearer, MechScramSha256, MechScramSha512] of
-            Some MechScramSha256 ->
-              case sasl-select-strongest ["SCRAM-SHA-512-PLUS", "SCRAM-SHA-512"] [MechScramSha512, MechScramSha512Plus] of
-                Some MechScramSha512Plus ->
-                  case sasl-select-strongest ["ANONYMOUS"] [MechScramSha512] of
-                    None -> 0
-                    Some _ -> 92
-                _ -> 91
-            _ -> 90
-
-  main :: Int
-  main =
-    let r1 = test-sigv4 in
-    if r1 /= 0 then r1
-    else
-      let r2 = test-plain-family in
-      if r2 /= 0 then r2
+test-sigv4: Int
+test-sigv4 =
+  let creds = SigV4Credentials {
+    access-key-id = "AKIDEXAMPLE",
+    secret-access-key = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+    session-token = None
+  } in
+  let req = SigV4Request {
+    method = "GET",
+    canonical-uri = "/",
+    query-params = Nil,
+    headers = [
+      ("X-Amz-Date", "20150830T123600Z"),
+      ("Host", "  example.amazonaws.com  ")
+    ],
+    payload-hash = sigv4-empty-payload-hash,
+    amz-date = "20150830T123600Z",
+    region = "us-east-1",
+    service = "service"
+  } in
+  case sigv4-sign-request creds req of
+    (sig-hex, auth-hdr) ->
+      if not (str-eq sig-hex "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31") then 10
+      else if not (str-eq auth-hdr "AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=host;x-amz-date, Signature=5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31") then 11
+      else if not (str-eq (sigv4-uri-encode True "a/b c~d-e_f.g") "a%2Fb%20c~d-e_f.g") then 12
+      else if not (str-eq (sigv4-uri-encode False "/bucket/my key+1") "/bucket/my%20key%2B1") then 13
       else
-        let r3 = test-scram-rfc7677 in
-        if r3 /= 0 then r3
-        else
-          let r4 = test-scram-sha512-plus in
-          if r4 /= 0 then r4
-          else test-oauth-and-negotiation
+        case sigv4-canonical-headers [("X-Custom", "  foo   bar  "), ("x-custom", "baz"), ("Host", "h")] of
+          (ch, sh) ->
+            if not (str-eq sh "host;x-custom") then 14
+            else if not (str-eq ch "host:h\nx-custom:baz,foo bar\n") then 15
+            else if not (str-eq (sigv4-canonical-query [("b", "2"), ("a", "z"), ("a", "1")]) "a=1&a=z&b=2") then 16
+            else
+              let creds-tok = SigV4Credentials {
+                access-key-id = "AKIDEXAMPLE",
+                secret-access-key = "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+                session-token = Some "tok/123+abc="
+              } in
+              let presigned = sigv4-presign-query creds-tok req 900 in
+              if not (gt-i64 (bytes-len-i64 (string-to-bytes presigned)) 150) then 17
+              else 0
+
+test-plain-family: Int
+test-plain-family =
+  case plain-initial-response "alice" "s3cr3t" of
+    Err _ -> 20
+    Ok raw ->
+      if not (bytes-eq raw (bytes-concat [bytes-from-u8s [0], string-to-bytes "alice", bytes-from-u8s [0], string-to-bytes "s3cr3t"])) then 21
+      else case plain-parse-response raw of
+        Err _ -> 22
+        Ok parsed ->
+          if (case parsed.authzid of None -> False; Some _ -> True) then 23
+          else if not (str-eq parsed.authcid "alice") then 24
+          else if not (plain-verify-password parsed.password "s3cr3t") then 25
+          else if plain-verify-password parsed.password "wrong" then 26
+          else case plain-initial-response-authzid (Some "admin") "alice" "pw" of
+            Err _ -> 27
+            Ok raw2 -> case plain-parse-response raw2 of
+              Err _ -> 28
+              Ok p2 ->
+                if not (case p2.authzid of Some a -> str-eq a "admin"; None -> False) then 29
+                else if not (str-eq p2.authcid "alice") then 30
+                else if (case plain-initial-response "" "pw" of Err _ -> False; Ok _ -> True) then 31
+                else case external-parse-response (external-initial-response (Some "cn=alice")) of
+                  Ok (Some id) ->
+                    if not (str-eq id "cn=alice") then 32
+                    else case external-parse-response (external-initial-response None) of
+                      Ok None ->
+                        case anonymous-initial-response "guest@example.com" of
+                          Err _ -> 35
+                          Ok araw -> case anonymous-parse-response araw of
+                            Err _ -> 37
+                            Ok t ->
+                              if not (str-eq t "guest@example.com") then 36
+                              else
+                                let cram-chal = string-to-bytes "<1896.697170952@postoffice.reston.mci.net>" in
+                                let cram-resp = cram-md5-response "tim" "tanstaaftanstaaf" cram-chal in
+                                if not (bytes-eq cram-resp (string-to-bytes "tim b913a602c7eda7a495b4e6e7334d3890")) then 38
+                                else if not (cram-md5-verify "tim" "tanstaaftanstaaf" cram-chal cram-resp) then 39
+                                else if cram-md5-verify "tim" "wrongpass" cram-chal cram-resp then 40
+                                else 0
+                      _ -> 34
+                  _ -> 33
+
+test-scram-rfc7677: Int
+test-scram-rfc7677 =
+  let rfc-cli = scram-client-new ScramSha256 "user" "pencil" "rOprNGfwEbeRWgbNEkqO" in
+  let rfc-cf = scram-client-first rfc-cli in
+  if not (bytes-eq rfc-cf (string-to-bytes "n,,n=user,r=rOprNGfwEbeRWgbNEkqO")) then 50
+  else
+    let rfc-sf = string-to-bytes "r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,s=W22ZaJ0SNY7soEsUEjb6gQ==,i=4096" in
+    case scram-client-final rfc-cli rfc-sf of
+      Err _ -> 51
+      Ok (cf-final, verifier) ->
+        if not (bytes-eq cf-final (string-to-bytes "c=biws,r=rOprNGfwEbeRWgbNEkqO%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0,p=dHzbZapWIk4jUhN+Ute9ytag9zjfMHgsqmmiz7AndVQ=")) then 52
+        else case scram-client-verify-server verifier (string-to-bytes "v=6rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") of
+          Err _ -> 53
+          Ok () ->
+            case scram-client-verify-server verifier (string-to-bytes "v=7rriTRBi23WpRR/wtup+mMhUZUn/dB5nLTJRsjl95G4=") of
+              Ok () -> 54
+              Err _ -> 0
+
+test-scram-sha512-plus: Int
+test-scram-sha512-plus =
+  let salt = string-to-bytes "0123456789abcdef" in
+  let cb = CbBind "tls-exporter" (string-to-bytes "exporter-binding-bytes-32-octets") in
+  case scram-derive-credentials ScramSha512 "hunter2!@#" salt 256 of
+    Err _ -> 60
+    Ok stored ->
+      let cli512 = scram-client-new-with ScramSha512 (Some "admin,root=1") "alice,bob=dev" "hunter2!@#" "clientNonceXYZ" cb 128 in
+      if not (str-eq (scram-mechanism-name ScramSha512 cb) "SCRAM-SHA-512-PLUS") then 61
+      else
+        let c-first = scram-client-first cli512 in
+        case scram-server-parse-client-first c-first of
+          Err _ -> 62
+          Ok parsed-cf ->
+            if not (str-eq parsed-cf.username "alice,bob=dev") then 63
+            else if not (case parsed-cf.authzid of Some a -> str-eq a "admin,root=1"; None -> False) then 64
+            else case scram-server-challenge parsed-cf "serverNonce999" stored of
+              (s-first, srv-sess) ->
+                case scram-client-final cli512 s-first of
+                  Err _ -> 65
+                  Ok (c-final, cli-verifier) ->
+                    let bad-cb = CbBind "tls-exporter" (string-to-bytes "tampered-binding-bytes") in
+                    case scram-server-verify-client-final ScramSha512 srv-sess bad-cb c-final of
+                      Ok _ -> 66
+                      Err _ ->
+                        case scram-server-verify-client-final ScramSha512 srv-sess cb c-final of
+                          Err _ -> 67
+                          Ok s-final ->
+                            case scram-client-verify-server cli-verifier s-final of
+                              Err _ -> 68
+                              Ok () ->
+                                let cli-strict = scram-client-new-with ScramSha512 None "u" "hunter2!@#" "cn" CbNone 4096 in
+                                let low-sf = string-to-bytes "r=cn-srv,s=MDEyMzQ1Njc4OWFiY2RlZg==,i=100" in
+                                case scram-client-final cli-strict low-sf of
+                                  Ok _ -> 69
+                                  Err _ ->
+                                    let cli-badpw = scram-client-new-with ScramSha512 (Some "admin,root=1") "alice,bob=dev" "WRONG-PASSWORD" "clientNonceXYZ" cb 128 in
+                                    case scram-server-parse-client-first (scram-client-first cli-badpw) of
+                                      Err _ -> 70
+                                      Ok pcf ->
+                                        case scram-server-challenge pcf "srv2" stored of
+                                          (sf2, ss2) ->
+                                            case scram-client-final cli-badpw sf2 of
+                                              Err _ -> 71
+                                              Ok (cf2, _) ->
+                                                case scram-server-verify-client-final ScramSha512 ss2 cb cf2 of
+                                                  Ok _ -> 72
+                                                  Err _ -> 0
+
+test-oauth-and-negotiation: Int
+test-oauth-and-negotiation =
+  let oauth-cfg = OAuthBearerConfig {
+    token = "eyJhbGciOiJSUzI1NiJ9.payload.sig",
+    authzid = Some "svc-account",
+    extensions = [("logicalCluster", "lkc-123"), ("identityPoolId", "pool-456")]
+  } in
+  let oauth-wire = oauthbearer-initial-response oauth-cfg in
+  case oauthbearer-parse-initial-response oauth-wire of
+    Err _ -> 80
+    Ok parsed ->
+      if not (case parsed.authzid of Some a -> str-eq a "svc-account"; None -> False) then 81
+      else if not (str-eq parsed.token "eyJhbGciOiJSUzI1NiJ9.payload.sig") then 82
+      else if not (case parsed.extensions of
+        Cons (k1, v1) (Cons (k2, v2) Nil) ->
+          str-eq k1 "logicalCluster" && str-eq v1 "lkc-123" && str-eq k2 "identityPoolId" && str-eq v2 "pool-456"
+        _ -> False) then 83
+      else if not (bytes-eq oauthbearer-error-ack (bytes-from-u8s [1])) then 84
+      else if not (eq-i64 (oauthbearer-reauth-delay-ms 100000) 85000) then 85
+      else if not (eq-i64 (oauthbearer-reauth-delay-ms 500) 1000) then 86
+      else
+        case sasl-select-strongest ["PLAIN", "SCRAM-SHA-256", "OAUTHBEARER"] [MechPlain, MechOAuthBearer, MechScramSha256, MechScramSha512] of
+          Some MechScramSha256 ->
+            case sasl-select-strongest ["SCRAM-SHA-512-PLUS", "SCRAM-SHA-512"] [MechScramSha512, MechScramSha512Plus] of
+              Some MechScramSha512Plus ->
+                case sasl-select-strongest ["ANONYMOUS"] [MechScramSha512] of
+                  None -> 0
+                  Some _ -> 92
+              _ -> 91
+          _ -> 90
+
+main: Int
+main =
+  let r1 = test-sigv4 in
+  if r1 /= 0 then r1
+  else
+    let r2 = test-plain-family in
+    if r2 /= 0 then r2
+    else
+      let r3 = test-scram-rfc7677 in
+      if r3 /= 0 then r3
+      else
+        let r4 = test-scram-sha512-plus in
+        if r4 /= 0 then r4
+        else test-oauth-and-negotiation

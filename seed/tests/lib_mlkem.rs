@@ -11,13 +11,13 @@ use serde_json::Value;
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("mlkem", &[
-        ("Crypto.MlKem.cinch", include_str!("../prelude/crypto/ml-kem.cinch")),
-        ("Crypto.ConstantTime.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
-        ("Text.Sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("crypto/ml-kem.cinch", include_str!("../prelude/crypto/ml-kem.cinch")),
+        ("crypto/constant-time.cinch", include_str!("../prelude/crypto/constant-time.cinch")),
+        ("text/sha3.cinch", include_str!("../prelude/text/sha3.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");

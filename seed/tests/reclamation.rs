@@ -466,7 +466,7 @@ main = check-run 5 + check-size 5 + check-concat 5 + check-slice 5 + check-bytes
 
 #[test]
 fn strings_builders_and_bytes_are_freed() {
-    expect_leaked_project("strings", STRINGS, &[("Text.Builder.cinch", BUILDER)], 0, 0);
+    expect_leaked_project("strings", STRINGS, &[("text/builder.cinch", BUILDER)], 0, 0);
 }
 
 const EFFECTS: &str = r#"

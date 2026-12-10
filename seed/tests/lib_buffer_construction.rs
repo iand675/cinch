@@ -75,8 +75,8 @@ fn run(checks: &[String], opt_level: u8, overrides: bool) {
     let mut source = format!(
         "{}\n{EXTRA}\n",
         HELPERS.replace(
-            "  import Data.String\n",
-            "  import Data.String\n  import Effect.Process\n"
+            "  import data/string\n",
+            "  import data/string\n  import effect/process\n"
         )
     );
     let mut names = Vec::new();

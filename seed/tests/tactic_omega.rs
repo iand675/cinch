@@ -208,7 +208,7 @@ fn omega_soundness_rejects_satisfiable_int_nonneg_wrapping_and_stale() {
 
     // Soundness: wrapping machine integers (U64) must NEVER be linearized.
     refuses_any(r#"
-  import Data.Machine
+  import data/machine
 
   proof bad-u64-wrap :: (x :: U64) -> wrapping-add-u64 x 1 > x
   proof bad-u64-wrap x = by omega

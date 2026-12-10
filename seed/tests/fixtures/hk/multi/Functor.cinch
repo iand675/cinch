@@ -1,3 +1,2 @@
-module Demo.Bump where
-  bump :: Int -> Int
-  bump x = x + 1
+bump: Int -> Int
+bump x = x + 1

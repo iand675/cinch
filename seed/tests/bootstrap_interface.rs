@@ -410,7 +410,7 @@ fn the_interface_reader_answers_a_real_artifact() {
     let dir = common::project(
         "iface-run",
         &[
-            ("Cinch.Interface.cinch", INTERFACE_SRC),
+            ("cinch/interface.cinch", INTERFACE_SRC),
             ("Main.cinch", RUN_SRC),
         ],
     );

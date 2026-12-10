@@ -1,10 +1,10 @@
 mod common;
 
 const SOURCES: &[(&str, &str)] = &[
-    ("Data.Array.cinch", include_str!("../prelude/data/array.cinch")),
-    ("Data.Array.Packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
-    ("Data.Tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
-    ("Data.Columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
+    ("data/array.cinch", include_str!("../prelude/data/array.cinch")),
+    ("data/array/packed.cinch", include_str!("../prelude/data/array/packed.cinch")),
+    ("data/tensor.cinch", include_str!("../prelude/data/tensor.cinch")),
+    ("data/columnar.cinch", include_str!("../prelude/data/columnar.cinch")),
 ];
 
 fn run(tag: &str, body: &str) {
@@ -240,11 +240,11 @@ fn self_hosted_intrinsic_contracts_refuse_unimplemented_array_operations() {
     .expect("RuntimeABI UTF-8");
     abi5.push_str(&cinch_bootstrap::bootstrap::runtime_abi_manifest::cinch_selected_runtime_declarations(None, None));
     let dir = common::project("arrays_self_hosted_refusal", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
-        ("Cinch.RuntimeAbi.cinch", &abi5),
+        ("cinch/ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("cinch/report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("cinch/builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("cinch/parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("cinch/runtime-abi.cinch", &abi5),
         ("Main.cinch", r#"import cinch/builtin
 main: Int
 main = if is-none (intrinsic-contract "cinch.runtime.arrayFromList")
@@ -304,13 +304,13 @@ main = 0
 #[test]
 fn cinch_array_runtime_matches_checked_kinds_bounds_formats_and_ownership() {
     let dir = common::project("array_runtime_bootstrap", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
-        ("Cinch.RuntimeIr.cinch", include_str!("../../compiler/cinch/runtime-ir.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("cinch/check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("cinch/runtime-ir.cinch", include_str!("../../compiler/cinch/runtime-ir.cinch")),
+        ("cinch/resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("cinch/contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("cinch/load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.RuntimeIr.cinch")),
     ]);
     // Explicit Native fixture producer for the defining inductive contracts.
@@ -450,7 +450,7 @@ fn array_test_interfaces(dir: &std::path::Path, core_source: &str) -> cinch::Res
     let prelude_source = "\n";
     let main_source = "main: Int\nmain = 0\n";
     let prelude = cinch::driver::parse_source(prelude_source, "Prelude.cinch", &fixities, &tables).unwrap();
-    let core = cinch::driver::parse_source(core_source, "Data.Core.cinch", &fixities, &tables).unwrap();
+    let core = cinch::driver::parse_source(core_source, "data/core.cinch", &fixities, &tables).unwrap();
     let entry = cinch::driver::parse_source(main_source, "Main.cinch", &fixities, &tables).unwrap();
     let hashes = [("Prelude".into(), cinch::interface::content_hash(prelude_source)),
         ("Data.Core".into(), cinch::interface::content_hash(core_source)),

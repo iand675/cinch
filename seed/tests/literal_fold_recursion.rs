@@ -133,7 +133,7 @@ fn bytes_concat_of_self_calls_checks() {
         "literal_fold_recursion",
         &[
             (
-                "Data.Bytes.Build.cinch",
+                "data/bytes/build.cinch",
                 include_str!("../prelude/data/bytes/build.cinch"),
             ),
             (

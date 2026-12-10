@@ -34,11 +34,11 @@ fn tokens(v: &Value) -> String {
 /// Compile and run one batch of fixture rows; the exit status is the first failing row, 200 if none.
 fn run_batch(rows: &[String]) {
     let dir = common::project("xml", &[
-        ("Text.Xml.cinch", include_str!("../prelude/text/xml.cinch")),
-        ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-        ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
-        ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-        ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+        ("text/xml.cinch", include_str!("../prelude/text/xml.cinch")),
+        ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+        ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
+        ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+        ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
         ("Main.cinch", &format!("{HELPERS}\n  -- | Every row in this batch.\n  main: Int\n  main = first [{}] 0\n", rows.join(",\n    "))),
     ]);
     assert_eq!(common::run(&dir, "Main.cinch"), 200, "the exit status is the first failing row index in the batch; 200 means every row passed");

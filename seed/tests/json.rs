@@ -9,9 +9,9 @@
 //! driver the CLI uses. The toolkit modules beside it are the checked
 //! in `seed/prelude/Text/*.cinch` sources (the driver does not
 //! embed them: the P30 note). Test programs import the two toolkits
-//! by name selection (`import Text.Json (parse-json, ...)`) because
+//! by name selection (`import text/json (parse-json, ...)`) because
 //! both export the P30 combinator vocabulary; P19's qualified import
-//! syntax (`import Text.Json as Json`) is the other disambiguation.
+//! syntax (`import text/json as Json`) is the other disambiguation.
 //!
 //! The canonical printer's byte-level claims are pinned here against
 //! exact expected texts, and the content hash is pinned against an
@@ -44,14 +44,14 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("Text.Lex.cinch"), LEX_SRC).expect("write Text.Lex");
-    std::fs::write(dir.join("Text.Scan.cinch"), SCAN_SRC).expect("write Text.Scan");
-    std::fs::write(dir.join("Text.Parse.cinch"), PARSE_SRC).expect("write Text.Parse");
-    std::fs::write(dir.join("Text.Json.cinch"), JSON_SRC).expect("write Text.Json");
-    std::fs::write(dir.join("Data.Bytes.Word.cinch"), include_str!("../prelude/data/bytes/word.cinch"))
+    std::fs::write(dir.join("text/lex.cinch"), LEX_SRC).expect("write Text.Lex");
+    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
+    std::fs::write(dir.join("text/parse.cinch"), PARSE_SRC).expect("write Text.Parse");
+    std::fs::write(dir.join("text/json.cinch"), JSON_SRC).expect("write Text.Json");
+    std::fs::write(dir.join("data/bytes/word.cinch"), include_str!("../prelude/data/bytes/word.cinch"))
         .expect("write Data.Bytes.Word");
-    std::fs::write(dir.join("Text.Builder.cinch"), BUILDER_SRC).expect("write Text.Builder");
-    std::fs::write(dir.join("Text.Args.cinch"), ARGS_SRC).expect("write Text.Args");
+    std::fs::write(dir.join("text/builder.cinch"), BUILDER_SRC).expect("write Text.Builder");
+    std::fs::write(dir.join("text/args.cinch"), ARGS_SRC).expect("write Text.Args");
     for (name, src) in files {
         std::fs::write(dir.join(name), src).unwrap_or_else(|e| panic!("write {name}: {e}"));
     }

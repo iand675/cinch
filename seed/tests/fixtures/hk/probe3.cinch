@@ -1,13 +1,12 @@
-module Main where
-  signature Box a where
-    unbox :: a -> Int
+signature Box a
+  unbox: a -> Int
 
-  data List a where
-    Nil :: List a
-    Cons :: a -> List a -> List a
+data List a
+  | Nil: List a
+  | Cons: a -> List a -> List a
 
-  implicit instance Box_List :: Box (List Int) where
-    unbox xs = 0
+instance Box_List: Box (List Int)
+  unbox xs = 0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0

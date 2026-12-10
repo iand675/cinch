@@ -12,7 +12,7 @@ impl Fixture {
     }
     fn with_commutative(tag: &str, source: &str, commutative: &str) -> Self {
         Self { directory: common::project(tag, &[
-            ("Algebra.Commutative.cinch", commutative),
+            ("algebra/commutative.cinch", commutative),
             ("Main.cinch", source),
         ]) }
     }

@@ -1,26 +1,25 @@
 -- | Independent bounded-slice fingerprints for every subspan of malformed and aligned owner buffers.
-module Main where
-  import Data.Bytes.Utf8
-  import Data.Bytes
-  import Data.Bool
-  import Data.Char
-  import Data.List
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
-  import Data.Result
-  import Data.String hiding (utf8-encode-into)
-  import Effect.Process
+  import data/bytes/utf8
+  import data/bytes
+  import data/bool
+  import data/char
+  import data/list
+  import data/machine
+  import data/nat
+  import data/option
+  import data/result
+  import data/string hiding (utf8-encode-into)
+  import effect/process
 
   -- | Advance a bounded fixture counter without allocating an unrelated optional remainder.
-  prim next :: U32 -> U32 where
+  prim next: U32 -> U32
     llvm {
       %next = add i32 %0, 1
       ret i32 %next
     }
 
   -- | Hash one complete U32 observation in little-endian wire order.
-  prim hash-word :: U32 -> U64 -> U64 where
+  prim hash-word: U32 -> U64 -> U64
     llvm {
       %wide = zext i32 %0 to i64
       %a = and i64 %wide, 255
@@ -41,7 +40,7 @@ module Main where
     }
 
   -- | Observe exact status independently of replacement scalar and consumed width.
-  decode :: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
+  decode: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
   decode source start end at hash =
     let a = u32-to-nat start in let b = u32-to-nat end in let c = u32-to-nat at in
     let step = utf8-decode-between source a b c in
@@ -53,7 +52,7 @@ module Main where
     hash-word status j
 
   -- | Probe absolute owner positions before, inside, at and beyond each independent span.
-  positions :: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
+  positions: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
   positions source size start end hash =
     let a = decode source start end 0 hash in let b = decode source start end start a in
     let c = decode source start end (next start) b in let d = decode source start end end c in
@@ -61,7 +60,7 @@ module Main where
     if gt-u32 end 0 then decode source start end (wrapping-sub-u32 end 1) f else f
 
   -- | Enumerate every legal half-open span, including empty and truncated scalar fringes.
-  spans :: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
+  spans: Bytes -> U32 -> U32 -> U32 -> U64 -> U64
   spans source size start end hash = if le-u32 start size then
     if le-u32 end size then
       let a = hash-word start hash in let b = hash-word end a in
@@ -73,22 +72,22 @@ module Main where
     else hash
 
   -- | Locate the next bounded fixture delimiter, independent of UTF-8 semantics.
-  field-end :: Bytes -> Nat -> Nat
+  field-end: Bytes -> Nat -> Nat
   field-end source at = if at < bytes-len source then if bytes-get source at == 0 then at else field-end source (at + 1) else at
 
   -- | Decode one lowercase hexadecimal fixture digit.
-  nibble :: Nat -> Nat
+  nibble: Nat -> Nat
   nibble byte = if byte >= 97 then byte - 87 else if byte >= 48 then byte - 48 else 0
 
   -- | Fill only a checked fixture buffer through ordinary byte writes.
-  fill-field :: Bytes -> Nat -> Nat -> Bytes -> Nat -> Unit
+  fill-field: Bytes -> Nat -> Nat -> Bytes -> Nat -> Unit
   fill-field source at end out cursor = if at + 1 < bytes-len source && at + 1 < end && cursor < bytes-len out then
     let value = nibble (bytes-get source at) * 16 + nibble (bytes-get source (at + 1)) in
     if value <= 255 then let written = bytes-set out cursor value in fill-field source (at + 2) end out (cursor + 1) else ()
     else ()
 
   -- | Check one small group so poisoned frees stay inside a fixed quarantine budget.
-  rows :: Bytes -> Nat -> U32 -> U32 -> Bool
+  rows: Bytes -> Nat -> U32 -> U32 -> Bool
   rows fixture offset index remaining = if gt-u32 remaining 0 && lt-u32 index __ROWS_COUNT__ then
     let end = field-end fixture offset in
     if offset <= end then let width = nat-div (end - offset) 2 in
@@ -101,7 +100,7 @@ module Main where
     else True
 
   -- | Run one bounded group from its exact source offset.
-  run-group :: U32 -> Bool
+  run-group: U32 -> Bool
   run-group index = if lt-u32 index __GROUPS__ then
     let fixture = string-to-bytes __INPUTS__ in
     let offset = u32-to-nat (unicode-data-span-offsets index) in
@@ -109,17 +108,17 @@ module Main where
     else False
 
   -- | Traverse every independent owner buffer under the ordinary live-memory budget.
-  all-groups :: U32 -> Bool
+  all-groups: U32 -> Bool
   all-groups index = if lt-u32 index __GROUPS__ then run-group index && all-groups (next index) else True
 
   -- | Parse only decimal group metadata through existing ASCII digit observations.
-  decimal :: List Char -> Nat -> Nat
+  decimal: List Char -> Nat -> Nat
   decimal input value = case input of Nil -> value; Cons cp rest -> case digit-value cp of None -> 0; Some digit -> decimal rest (value * 10 + digit)
 
 __WORDS__
 
   -- | Select complete normal coverage or one bounded poisoned-memory fixture group.
-  main :: Unit ->{IO r} Int
+  main: [IO r] Int
   main unit = with (io = newIO ()) in case process-args () of
     Err error -> 2
     Ok args -> case args of

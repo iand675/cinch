@@ -62,10 +62,10 @@ fn drive_main(name: &str, main_src: &str) -> Result<i32, String> {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (file, src) in [
-        ("Data.Time.Duration.cinch", DURATION),
-        ("Data.Time.Monotonic.cinch", MONOTONIC),
-        ("Data.Time.Timestamp.cinch", TIMESTAMP),
-        ("Effect.Time.cinch", EFFECT_TIME),
+        ("data/time/duration.cinch", DURATION),
+        ("data/time/monotonic.cinch", MONOTONIC),
+        ("data/time/timestamp.cinch", TIMESTAMP),
+        ("effect/time.cinch", EFFECT_TIME),
         ("Main.cinch", main_src),
     ] {
         std::fs::write(dir.join(file), src).expect("write module");

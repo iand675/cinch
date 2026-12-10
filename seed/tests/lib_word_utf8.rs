@@ -36,12 +36,12 @@ fn swar_validation_matches_utf8_for_all_byte_values_and_block_boundaries() {
         .join("\n");
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("Text.Hex.cinch"),
+        directory.path().join("text/hex.cinch"),
         include_str!("../prelude/text/hex.cinch"),
     )
     .unwrap();
     std::fs::write(
-        directory.path().join("Data.Bytes.Word.cinch"),
+        directory.path().join("data/bytes/word.cinch"),
         include_str!("../prelude/data/bytes/word.cinch"),
     )
     .unwrap();
@@ -50,7 +50,7 @@ fn swar_validation_matches_utf8_for_all_byte_values_and_block_boundaries() {
     std::fs::write(&corpus_path, corpus).unwrap();
     let quoted = serde_json::to_string(&corpus_path.to_string_lossy()).unwrap();
     std::fs::write(
-        directory.path().join("Text.Scan.cinch"),
+        directory.path().join("text/scan.cinch"),
         include_str!("../prelude/text/scan.cinch"),
     )
     .unwrap();
@@ -88,7 +88,7 @@ main = case fs-read (path-from-string {quoted}) of
 fn bounded_word_loads_retain_ephemeral_buffers_and_release_them_afterwards() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(
-        directory.path().join("Data.Bytes.Word.cinch"),
+        directory.path().join("data/bytes/word.cinch"),
         include_str!("../prelude/data/bytes/word.cinch"),
     )
     .unwrap();

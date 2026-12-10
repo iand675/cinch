@@ -129,7 +129,7 @@ fn utf8_validation_and_first_error_agree_with_rust() {
 #[test]
 fn utf8_declarations_have_canonical_documentation() {
     let source = include_str!("../prelude/data/bytes/utf8.cinch");
-    let name = "Data.Bytes.Utf8";
+    let name = "data/bytes/utf8";
     let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
     assert!(parsed.doc.is_some());
     assert!(parsed.diagnostics.is_empty());

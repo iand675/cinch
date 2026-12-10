@@ -355,9 +355,9 @@ fn compiler_names(
 /// prelude modules would shadow the embedded family).
 fn built_program(tag: &str) -> (PathBuf, PathBuf) {
     let dir = common::project(tag, &[
-        ("Cinch.Ast.cinch", AST_SRC),
-        ("Cinch.Report.cinch", REPORT_SRC),
-        ("Cinch.Parse.cinch", PARSE_SRC),
+        ("cinch/ast.cinch", AST_SRC),
+        ("cinch/report.cinch", REPORT_SRC),
+        ("cinch/parse.cinch", PARSE_SRC),
     ]);
     let lit = format!("{:?}", dir.to_string_lossy());
     std::fs::write(dir.join("Main.cinch"), RUN.replace("__DIR__", &lit)).expect("write run");
@@ -470,9 +470,9 @@ fn the_parser_reads_the_examples_and_agrees_on_the_corpus() {
 #[test]
 fn record_syntax_keeps_labels_order_patterns_and_nested_values() {
     let dir = common::project("record_syntax", &[
-        ("Cinch.Ast.cinch", AST_SRC),
-        ("Cinch.Report.cinch", REPORT_SRC),
-        ("Cinch.Parse.cinch", PARSE_SRC),
+        ("cinch/ast.cinch", AST_SRC),
+        ("cinch/report.cinch", REPORT_SRC),
+        ("cinch/parse.cinch", PARSE_SRC),
         ("Main.cinch", include_str!("../../compiler/programs/Run.RecordSyntax.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "record-syntax").expect("build record parser");

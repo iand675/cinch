@@ -13,8 +13,8 @@
 //!   negative curation      `invert`, `show` and `hash` are NOT
 //!                          reachable through `Prelude`; they resolve
 //!                          only with an explicit import of their home;
-//!   home imports           `import Data.List`, `import Algebra.Group`,
-//!                          `import Text.Codec` and the rest work from
+//!   home imports           `import data/list`, `import algebra/group`,
+//!                          `import text/codec` and the rest work from
 //!                          a module beside the entry file;
 //!   parked instances       the instance families that moved into the
 //!                          types' homes at the split (D159 is over)
@@ -679,7 +679,7 @@ fn curated_names_are_unreachable_through_prelude() {
 #[test]
 fn home_imports_resolve_across_files() {
     // A library module beside the entry imports the scheme homes
-    // directly (`import Data.List`, `import Algebra.Group`, `import
+    // directly (`import data/list`, `import algebra/group`, `import
     // Text.Codec`, ...) and the entry consumes its results.
     let dir = write_project(&[
         (
@@ -834,7 +834,7 @@ fn parked_semigroup_instances_behave_identically() {
 #[test]
 fn parked_functor_instances_behave_identically() {
     // The `Functor` instances of `Option` and `List` live in their
-    // types' homes now. The explicit `import Category.Functor` shadows
+    // types' homes now. The explicit `import category/functor` shadows
     // the facade's concrete `map` (D145), so the calls below exercise
     // the class method over the moved instances.
     expect_exit(

@@ -3,10 +3,10 @@ mod common;
 #[test]
 fn instance_factories_preserve_scope_coherence_and_actual_method_semantics() {
     let dir = common::project("instance_resolution", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
-        ("Cinch.Dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/dictionary.cinch", include_str!("../../compiler/cinch/dictionary.cinch")),
+        ("cinch/inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.InstanceResolution.cinch")),
     ]);
     // Supply actual checked method implementations. A string naming an

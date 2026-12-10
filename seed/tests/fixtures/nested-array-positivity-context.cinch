@@ -2,13 +2,13 @@
   export payload-context-first-failure
 
   -- | Remove primitive evidence while keeping identical nominal kind headers.
-  context-without-payloads :: TypeContext -> TypeContext
+  context-without-payloads: TypeContext -> TypeContext
   context-without-payloads context = case context of
     MkTypeContext handling kinds aliases active observers effects source-classes payloads ->
       MkTypeContext handling kinds aliases active observers effects source-classes Nil
 
   -- | Return the stable one-based index of the first failed private authority condition.
-  payload-context-first-failure :: Unit -> Int
+  payload-context-first-failure: Unit -> Int
   payload-context-first-failure unit =
     let owner = "m.PayloadContext.Arena" in
     let recursive = UCon owner KType in
@@ -25,7 +25,7 @@
     context-first-failure (Cons (positive primitive-kinds group candidate) (Cons (not (positive (context-without-payloads primitive-kinds) group candidate)) (Cons (not (positive (context-add-kind "Array" constructor-kind primitive-kinds) group candidate)) (Cons (not (positive (context-add-alias fake-identity primitive-kinds) group candidate)) (Cons (not (positive (context-add-alias fake-name primitive-kinds) group candidate)) (Cons (positive (context-add-alias ordinary primitive-kinds) group candidate) (Cons (positive (context-add-alias value primitive-kinds) group candidate) (Cons (not (positive primitive-kinds group (UApp (UCon "Other.Array" constructor-kind) recursive))) (Cons (not (positive primitive-kinds group (UApp (UBound 2 "Array" constructor-kind) recursive))) (Cons (not (positive primitive-kinds group (UApp (UCon "Array" (KFun KRegion KType)) recursive))) (Cons (not (positive primitive-kinds group (UApp candidate (UCon "Unit" KType)))) (Cons (not (positive primitive-kinds group quantified)) (Cons (not (positive primitive-kinds group (UApp array quantified))) (Cons (not (positive primitive-kinds group (UApp array (URefine 3 "x" recursive (UPropLit True))))) Nil)))))))))))))) 1
 
   -- | Preserve individual context condition numbers instead of collapsing all refusals into one verdict.
-  context-first-failure :: List Bool -> Int -> Int
+  context-first-failure: List Bool -> Int -> Int
   context-first-failure conditions index = case conditions of
     Nil -> 0
     Cons first rest -> if first then context-first-failure rest (index + 1) else index

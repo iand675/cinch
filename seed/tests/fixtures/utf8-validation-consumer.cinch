@@ -1,45 +1,44 @@
-module Main where
-  import Data.Bool
-  import Data.Bytes
-  import Data.Bytes.Utf8
-  import Data.Machine
-  import Data.Nat
-  import Data.Option
+import data/bool
+import data/bytes
+import data/bytes/utf8
+import data/machine
+import data/nat
+import data/option
 
-  -- A mismatch between the boolean and positional APIs has a distinct code.
-  code :: Bytes -> U64
-  code input = case utf8-first-invalid input of
-    None -> if utf8-valid input then 1 else 0
-    Some at -> if at <= 48 && not (utf8-valid input) then wrapping-add-u64 2 (wrapping-i64-to-u64 (nat-to-i64 at)) else 0
+-- A mismatch between the boolean and positional APIs has a distinct code.
+code: Bytes -> U64
+code input = case utf8-first-invalid input of
+  None -> if utf8-valid input then 1 else 0
+  Some at -> if at <= 48 && not (utf8-valid input) then wrapping-add-u64 2 (wrapping-i64-to-u64 (nat-to-i64 at)) else 0
 
-  pair-checksum :: Bytes -> Nat -> U64 -> U64
-  pair-checksum input pair total =
-    if pair < 65536 && 48 <= bytes-len input then
-      let start = nat-rem pair 33 in
-      let word = wrapping-i64-to-u64 (nat-to-i64 pair) in
-      if start <= 32 then
-        let first = bytes-set-u8 input start (wrapping-u64-to-u8 word) in
-        let second = bytes-set-u8 input (start + 1) (wrapping-u64-to-u8 (wrapping-shr-u64 word 8)) in
-        let observed = code input in
-        let reset-first = bytes-set-u8 input start 0 in
-        let reset-second = bytes-set-u8 input (start + 1) 0 in
-        pair-checksum input (pair + 1)
-          (wrapping-add-u64 (wrapping-mul-u64 total 1099511628211) observed)
-      else 0
-    else total
+pair-checksum: Bytes -> Nat -> U64 -> U64
+pair-checksum input pair total =
+  if pair < 65536 && 48 <= bytes-len input then
+    let start = nat-rem pair 33 in
+    let word = wrapping-i64-to-u64 (nat-to-i64 pair) in
+    if start <= 32 then
+      let first = bytes-set-u8 input start (wrapping-u64-to-u8 word) in
+      let second = bytes-set-u8 input (start + 1) (wrapping-u64-to-u8 (wrapping-shr-u64 word 8)) in
+      let observed = code input in
+      let reset-first = bytes-set-u8 input start 0 in
+      let reset-second = bytes-set-u8 input (start + 1) 0 in
+      pair-checksum input (pair + 1)
+        (wrapping-add-u64 (wrapping-mul-u64 total 1099511628211) observed)
+    else 0
+  else total
 
-  -- Check each prefix both against EOF and with bytes following it.
-  vector-ok :: Bytes -> U64 -> U64 -> Bool
-  vector-ok vector final-code padded-code =
-    let size = bytes-len vector in
-    let final = bytes-new (16 + size) in
-    let copied-final = bytes-copy-range final vector 16 0 size in
-    let padded = bytes-new 48 in
-    if size <= 32 then
-      let copied-padded = bytes-copy-range padded vector 16 0 size in
-      eq-u64 (code final) final-code && eq-u64 (code padded) padded-code
-    else False
+-- Check each prefix both against EOF and with bytes following it.
+vector-ok: Bytes -> U64 -> U64 -> Bool
+vector-ok vector final-code padded-code =
+  let size = bytes-len vector in
+  let final = bytes-new (16 + size) in
+  let copied-final = bytes-copy-range final vector 16 0 size in
+  let padded = bytes-new 48 in
+  if size <= 32 then
+    let copied-padded = bytes-copy-range padded vector 16 0 size in
+    eq-u64 (code final) final-code && eq-u64 (code padded) padded-code
+  else False
 
-  main :: Int
-  main = if eq-u64 (code (bytes-new 0)) 1
-    && eq-u64 (pair-checksum (bytes-new 48) 0 0) PAIR_CHECKSUM VECTOR_CASES then 0 else 1
+main: Int
+main = if eq-u64 (code (bytes-new 0)) 1
+  && eq-u64 (pair-checksum (bytes-new 48) 0 0) PAIR_CHECKSUM VECTOR_CASES then 0 else 1

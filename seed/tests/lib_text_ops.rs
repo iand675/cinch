@@ -30,7 +30,7 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    for (file, src) in [("Text.Scan.cinch", SCAN), ("Main.cinch", main_src)] {
+    for (file, src) in [("text/scan.cinch", SCAN), ("Main.cinch", main_src)] {
         std::fs::write(dir.join(file), src).expect("write module");
     }
     let compiled = common::drive(Mode::Run, &dir, "Main.cinch", None);

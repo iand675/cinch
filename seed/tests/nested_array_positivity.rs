@@ -95,18 +95,18 @@ fn cinch_source_array_payload_evidence_matches_the_independent_verdicts() {
         "nested_array_positivity",
         &[
             (
-                "Cinch.Check.cinch",
+                "cinch/check.cinch",
                 include_str!("../../compiler/cinch/check.cinch"),
             ),
             (
-                "Cinch.Resolve.cinch",
+                "cinch/resolve.cinch",
                 include_str!("../../compiler/cinch/resolve.cinch"),
             ),
             (
-                "Cinch.Inputs.cinch",
+                "cinch/inputs.cinch",
                 include_str!("../../compiler/cinch/inputs.cinch"),
             ),
-            ("Cinch.Infer.cinch", &inference),
+            ("cinch/infer.cinch", &inference),
             ("Main.cinch", &checked_source),
         ],
     );
@@ -152,7 +152,7 @@ fn recursive_array_runtime_owners_survive_persistent_aliases() {
         "nested_array_runtime",
         &[
             (
-                "Data.Array.cinch",
+                "data/array.cinch",
                 include_str!("../prelude/data/array.cinch"),
             ),
             (

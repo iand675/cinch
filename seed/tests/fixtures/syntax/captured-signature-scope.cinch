@@ -1,30 +1,30 @@
-module Builders where
+module builders
   export typed
-  macro typed :: Syntax -> Syntax -> Syntax -> Declarations
+  macro typed: Syntax -> Syntax -> Syntax -> Declarations
   macro typed signatureSource body provider =
     Syntax.specializeType (sym-to-name 'Slot) (Syntax.captureType signatureSource)
       (quoteDecls where {
-        opaque type Slot :: Type;
-        selected :: Slot;
+        opaque type Slot: Type;
+        selected: Slot;
         selected value = $(Syntax.capture body) value;
-        answer :: Int;
+        answer: Int;
         answer = with (dict = $(Syntax.capture provider)) in selected 40 })
-module Caller where
+module caller
   export family
   import stage Builders
-  signature Private a where
-    mark :: a -> Int
-  instance Word :: Private Int where
+  signature Private a
+    mark: a -> Int
+  named instance Word: Private Int
     mark value = value + 2
-  stage family :: Declarations
-  stage family = typed!((using (dict :: Private Int) => Int -> Int), mark, Word)
-module Main where
+  stage family: Declarations
+  stage family = typed!(((dict: Private Int) => Int -> Int), mark, Word)
+module main
   import stage Caller
-  signature Private a where
-    mark :: a -> Int
-  instance Word :: Private Int where
+  signature Private a
+    mark: a -> Int
+  named instance Word: Private Int
     mark value = 0
   generate do
     emit family
-  main :: Int
+  main: Int
   main = answer

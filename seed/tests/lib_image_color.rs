@@ -285,7 +285,7 @@ fn rust_cli_executes_image_color_with_normal_and_poison_profiles() {
         std::fs::read_to_string(repository.join("experiments/image-color-v1/consumer.cinch"))
             .unwrap();
     let vectors_path = repository.join("experiments/image-color-v1/vectors.json");
-    std::fs::write(functional_dir.join("Image.Color.cinch"), color_src).unwrap();
+    std::fs::write(functional_dir.join("image/color.cinch"), color_src).unwrap();
     std::fs::write(functional_dir.join("Main.cinch"), &consumer_src).unwrap();
     std::fs::write(
         functional_dir.join("bundle.source"),

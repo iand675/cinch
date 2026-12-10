@@ -50,8 +50,8 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (file, src) in [
-        ("Text.Scan.cinch", SCAN),
-        ("Text.Shellwords.cinch", SHELLWORDS),
+        ("text/scan.cinch", SCAN),
+        ("text/shellwords.cinch", SHELLWORDS),
         ("Main.cinch", main_src),
     ] {
         std::fs::write(dir.join(file), src).expect("write module");

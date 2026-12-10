@@ -7,13 +7,13 @@ fn snappy_and_lz4_roundtrip_framing_and_error_cases() {
     let dir = common::project(
         "snappy_lz4",
         &[
-            ("Data.Bytes.Build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
-            ("Data.Bytes.Word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
-            ("Text.Binary.cinch", include_str!("../prelude/text/binary.cinch")),
-            ("Text.Crc32.cinch", include_str!("../prelude/text/crc32.cinch")),
-            ("Text.XxHash.cinch", include_str!("../prelude/text/xx-hash.cinch")),
-            ("Text.Snappy.cinch", include_str!("../prelude/text/snappy.cinch")),
-            ("Text.Lz4.cinch", include_str!("../prelude/text/lz4.cinch")),
+            ("data/bytes/build.cinch", include_str!("../prelude/data/bytes/build.cinch")),
+            ("data/bytes/word.cinch", include_str!("../prelude/data/bytes/word.cinch")),
+            ("text/binary.cinch", include_str!("../prelude/text/binary.cinch")),
+            ("text/crc32.cinch", include_str!("../prelude/text/crc32.cinch")),
+            ("text/xx-hash.cinch", include_str!("../prelude/text/xx-hash.cinch")),
+            ("text/snappy.cinch", include_str!("../prelude/text/snappy.cinch")),
+            ("text/lz4.cinch", include_str!("../prelude/text/lz4.cinch")),
             ("Main.cinch", include_str!("fixtures/snappy-lz4-consumer.cinch")),
         ],
     );

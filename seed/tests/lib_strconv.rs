@@ -42,20 +42,20 @@ fn run_strconv_rows(tag: &str, rows: &[String]) {
     let dir = common::project(
         tag,
         &[
-            ("Data.Float.cinch", include_str!("../prelude/data/float.cinch")),
+            ("data/float.cinch", include_str!("../prelude/data/float.cinch")),
             (
-                "Data.Unicode.Tables.cinch",
+                "data/unicode/tables.cinch",
                 include_str!("../prelude/data/unicode/tables.cinch"),
             ),
             (
-                "Data.Unicode.Kernel.cinch",
+                "data/unicode/kernel.cinch",
                 include_str!("../prelude/data/unicode/kernel.cinch"),
             ),
             (
-                "Text.Strconv.cinch",
+                "text/strconv.cinch",
                 include_str!("../prelude/text/strconv.cinch"),
             ),
-            ("Text.Hex.cinch", include_str!("../prelude/text/hex.cinch")),
+            ("text/hex.cinch", include_str!("../prelude/text/hex.cinch")),
             ("Main.cinch", &main_src),
         ],
     );

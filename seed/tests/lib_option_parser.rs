@@ -169,10 +169,10 @@ fn drive(entry: &Path) -> i32 {
 
 fn run_main(name: &str, main_src: &str, with_args: bool) -> i32 {
     let dir = project_dir(name);
-    std::fs::write(dir.join("Text.OptionParser.cinch"), OPTION_PARSER).expect("write module");
-    std::fs::write(dir.join("Text.Scan.cinch"), SCAN_SRC).expect("write Text.Scan");
+    std::fs::write(dir.join("text/option-parser.cinch"), OPTION_PARSER).expect("write module");
+    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
     if with_args {
-        std::fs::write(dir.join("Text.Args.cinch"), ARGS).expect("write Text.Args");
+        std::fs::write(dir.join("text/args.cinch"), ARGS).expect("write Text.Args");
     }
     std::fs::write(dir.join("Main.cinch"), main_src).expect("write main");
     drive(&dir.join("Main.cinch"))
@@ -376,7 +376,7 @@ fn help_table_and_text_args_interoperation() {
   check8 = if eq-list-str (args-values (args-ok (Cons "-c3" Nil))) (Cons "-c3" Nil) then 0 else 128
 "#;
     let src = main_module(
-        "\n  import Text.Args (ArgSpec, FlagSpec, ValueSpec, Args, OptVal, parse-args, args-options, args-values)\n",
+        "\n  import text/args (ArgSpec, FlagSpec, ValueSpec, Args, OptVal, parse-args, args-options, args-values)\n",
         &body(extra, checks),
     );
     let code = run_main("interop", &src, true);

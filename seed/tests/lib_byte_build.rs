@@ -35,7 +35,7 @@ fn checks(group: &str, rows: &[Value]) -> Vec<String> {
 /// Compile actual source operations and check both ordinary and poisoned backing reclamation.
 fn run(checks: &[String], opt_level: Option<u8>) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("Data.Bytes.Build.cinch"), BUILD).unwrap();
+    std::fs::write(directory.path().join("data/bytes/build.cinch"), BUILD).unwrap();
     for (name, contents) in [
         ("Text.Hex", include_str!("../prelude/text/hex.cinch")),
         ("Data.Bytes.Word", include_str!("../prelude/data/bytes/word.cinch")),
@@ -174,7 +174,7 @@ fn owned_byte_construction_declarations_have_canonical_documentation() {
 /// Build an isolated consumer exercising `Data.Bytes.Build` via the selected frontend.
 fn build_oversized_probe(main: &str) -> (tempfile::TempDir, std::path::PathBuf) {
     let directory = tempfile::tempdir().unwrap();
-    std::fs::write(directory.path().join("Data.Bytes.Build.cinch"), BUILD).unwrap();
+    std::fs::write(directory.path().join("data/bytes/build.cinch"), BUILD).unwrap();
     std::fs::write(directory.path().join("Main.cinch"), main).unwrap();
     let exe = common::build_executable(directory.path(), "Main.cinch", "bytes-repeat-probe")
         .unwrap_or_else(|e| panic!("build_oversized_probe failed: {e}"));

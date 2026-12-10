@@ -96,7 +96,7 @@ fn utf8_text_matches_804_independent_observations_without_sdk() {
 #[test]
 fn utf8_text_declarations_have_canonical_documentation() {
     let source = include_str!("../prelude/text/utf8.cinch");
-    let name = "Text.Utf8";
+    let name = "text/utf8";
     let parsed = cinch::cinchdoc::parse_source(source, Some(name), name, None, false).unwrap();
     assert!(parsed.doc.is_some());
     assert!(parsed.diagnostics.is_empty());

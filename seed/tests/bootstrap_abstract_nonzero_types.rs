@@ -4,8 +4,8 @@ mod common;
 #[test]
 fn abstract_abstract_nonzero_types_and_core_preserve_scope_and_evidence() {
     let dir = common::project("abstract_nonzero_types", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("cinch/type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("cinch/core.cinch", include_str!("../../compiler/cinch/core.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.AbstractNonZeroTypes.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "nonzero-types").expect("build structural NonZero type/Core runner");

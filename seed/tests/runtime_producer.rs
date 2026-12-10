@@ -53,14 +53,14 @@ fn actual_native_cabi_declaration_getter_and_consumer() {
         let mut collector = bootstrap::BootstrapContext::from_env();
         collector.root = root.to_path_buf();
         let source_inputs = collector.collect_compiler_sources(Some(&authority)).unwrap();
-        let selected_source = source_inputs.get("Cinch.RuntimeAbi.cinch").unwrap();
+        let selected_source = source_inputs.get("cinch/runtime-abi.cinch").unwrap();
         let rendered = std::str::from_utf8(selected_source).unwrap();
         assert!(rendered.contains("runtime-builtin-cabi-leaf-llvm-declaration: RuntimeBuiltinCAbiLeaf -> String"));
         use bootstrap::runtime_abi_manifest as shared;
         fs::write(output.join("Cinch.RuntimeAbi.selected.cinch"), selected_source).unwrap();
         let logical_inputs = collector.collect_compiler_sources(None).unwrap();
         fs::write(output.join("Cinch.RuntimeAbi.logical.cinch"),
-            logical_inputs.get("Cinch.RuntimeAbi.cinch").unwrap()).unwrap();
+            logical_inputs.get("cinch/runtime-abi.cinch").unwrap()).unwrap();
         let artifact = SelectedRuntimeArtifact::from_authority_for_profile(&authority, &profile).unwrap();
         let source = concat!(
             "import data/machine\nimport data/nat\nimport data/bytes\n",
@@ -181,7 +181,7 @@ fn actual_native_runtime_allocator_caller_and_fail_closed_authority() {
         let mut collector = bootstrap::BootstrapContext::from_env();
         collector.root = root.to_path_buf();
         let source_inputs = collector.collect_compiler_sources(Some(&authority)).unwrap();
-        let selected_source = source_inputs.get("Cinch.RuntimeAbi.cinch").unwrap();
+        let selected_source = source_inputs.get("cinch/runtime-abi.cinch").unwrap();
         assert!(String::from_utf8_lossy(selected_source).contains("runtime-selected-provider = Some"));
         fs::write(output.join("Cinch.RuntimeAbi.selected.cinch"), selected_source).unwrap();
 

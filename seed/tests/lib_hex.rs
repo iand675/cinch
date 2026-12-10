@@ -223,7 +223,7 @@ fn hexadecimal_dump_kernels_compile_for_word_widths_and_byte_orders() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
-            project.join("Text.Hex.cinch"),
+            project.join("text/hex.cinch"),
             include_str!("../prelude/text/hex.cinch"),
         )
         .unwrap();

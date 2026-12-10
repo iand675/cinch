@@ -1479,7 +1479,7 @@ fn arm_aes_intrinsics_preserve_key_order_and_lrat_equivalence() {
     common::source_frontend::check_sources(&source, "aes-intrinsic-equivalence.cinch").expect("selected frontend verifies the AES intrinsic cutover");
     if cfg!(target_arch = "aarch64") {
         let execution = source
-            .replace("  import Prim.Wide (ArmAes)", "  import Prim.Wide (ArmAes)\n  import Data.Wide (eq-u128)")
+            .replace("  import prim/wide (ArmAes)", "  import prim/wide (ArmAes)\n  import data/wide (eq-u128)")
             .replace("main = 0", "main = if eq-u128 (round 0 0) 0x63636363636363636363636363636363 then 0 else 1");
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("Main.cinch"), execution).unwrap();

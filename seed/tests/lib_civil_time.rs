@@ -37,14 +37,14 @@ fn run_main(name: &str, main_src: &str) -> i32 {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
     for (file, src) in [
-        ("Data.Time.Weekday.cinch", WEEKDAY),
-        ("Data.Time.Date.cinch", DATE),
-        ("Data.Time.TimeOfDay.cinch", TIME_OF_DAY),
-        ("Data.Time.DateTime.cinch", DATE_TIME),
-        ("Data.Time.Duration.cinch", DURATION),
-        ("Data.Time.Timestamp.cinch", TIMESTAMP),
-        ("Text.Time.Scan.cinch", SCAN),
-        ("Text.Time.Iso.cinch", ISO),
+        ("data/time/weekday.cinch", WEEKDAY),
+        ("data/time/date.cinch", DATE),
+        ("data/time/time-of-day.cinch", TIME_OF_DAY),
+        ("data/time/date-time.cinch", DATE_TIME),
+        ("data/time/duration.cinch", DURATION),
+        ("data/time/timestamp.cinch", TIMESTAMP),
+        ("text/time/scan.cinch", SCAN),
+        ("text/time/iso.cinch", ISO),
         ("Main.cinch", main_src),
     ] {
         std::fs::write(dir.join(file), src).expect("write module");

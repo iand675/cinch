@@ -265,7 +265,7 @@ fn ascii85_simd_kernels_compile_for_arm_and_big_endian() {
         let project = directory.path().join(arch);
         std::fs::create_dir_all(&project).unwrap();
         std::fs::write(
-            project.join("Text.Ascii85.cinch"),
+            project.join("text/ascii85.cinch"),
             include_str!("../prelude/text/ascii85.cinch"),
         )
         .unwrap();
@@ -383,8 +383,8 @@ fn inline_containment_still_rejects_visible_effects_in_pure_rows() {
 #[test]
 fn ascii85_stream_adapters_preserve_chunk_and_failure_contracts() {
     let mut source = HELPERS.replace(
-        "  import Text.Hex\n",
-        "  import Text.Hex\n  import Effect.Ascii85\n  import Effect.Stream\n",
+        "  import text/hex\n",
+        "  import text/hex\n  import effect/ascii85\n  import effect/stream\n",
     );
     source.push_str(r#"
   -- | Force single-byte input chunks without changing the source's zero-read contract.
