@@ -228,7 +228,7 @@ enum TokenKind {
   KIND_OTHER,
 };
 
-#define MAX_FRAMES 32
+#define MAX_FRAMES 96
 #define MAX_QUEUE 32
 #define MAX_WORD 96
 #define MAX_REPLAY 64
@@ -329,9 +329,7 @@ typedef struct {
 
   bool machine_done;
 
-  uint16_t handle_depth[MAX_FRAMES];
-  uint16_t handle_col[MAX_FRAMES];
-  uint16_t n_handles;
+
 
   /* Per-scan scratch, omitted from the serialized layout state. */
   Marks marks;
@@ -1694,7 +1692,6 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       s->n_frames--;
       queue_push(s, LAYOUT_CLOSE);
     }
-    s->n_handles = 0;
     return;
   }
 
@@ -1924,29 +1921,19 @@ static void note_token(Scanner *s, const TokenClass *tc, bool tok_line_start,
   /* `handle` remembers its enclosing column for the `with` that opens an
      inline handler's clause block. */
   if (strcmp(w, "handle") == 0) {
-    if (s->n_handles < MAX_FRAMES) {
-      s->handle_depth[s->n_handles] = s->n_frames;
-      s->handle_col[s->n_handles] = enclosing_block_col(s);
-      s->n_handles++;
-    }
   } else if (strcmp(w, "named") == 0) {
     s->named_col = tok_col;
   } else if (strcmp(w, "with") == 0) {
     /* `handle e with L` opens the handler's clause block; `with (x = e)
        in body` is the capability supply and opens nothing. The lookahead
        distinguishes them by the next token. */
-    if (s->n_handles > 0) {
-      uint32_t col = s->handle_col[s->n_handles - 1];
-      s->n_handles--;
-      if (with_starts_effect_path(s, lexer)) {
-
-        s->header_pending = true;
-        s->header_depth = (uint16_t)s->n_frames;
-        s->header_is_prim = false;
-        s->header_is_type = false;
-        s->header_is_module = false;
-        s->header_col = (uint16_t)col;
-      }
+    if (with_starts_effect_path(s, lexer)) {
+      s->header_pending = true;
+      s->header_depth = (uint16_t)s->n_frames;
+      s->header_is_prim = false;
+      s->header_is_type = false;
+      s->header_is_module = false;
+      s->header_col = (uint16_t)enclosing_block_col(s);
     }
   }
 }
