@@ -49454,6 +49454,16 @@ impl Checker {
             for (i, lid) in param_locals.iter().enumerate() {
                 env.insert(*lid, vec![(i as u16, Vec::new(), Vec::new(), "Direct".to_string())]);
             }
+            fn dedup_taint(items: &mut Vec<TaintTuple>) {
+                if items.len() <= 1 {
+                    return;
+                }
+                items.sort_unstable();
+                items.dedup();
+                if items.len() > 64 {
+                    items.truncate(64);
+                }
+            }
             fn project_taint(items: Vec<TaintTuple>, seg: &str, kind: &str) -> Vec<TaintTuple> {
                 let mut out = Vec::new();
                 for (p, mut pp, lp, _) in items {
@@ -49466,12 +49476,13 @@ impl Checker {
                         out.push((p, pp, lp[1..].to_vec(), kind.to_string()));
                     }
                 }
+                dedup_taint(&mut out);
                 out
             }
             #[crate::grows_stack]
             fn eval_expr_taint(
                 e: &Core,
-                env: &HashMap<crate::core::LocalId, Vec<TaintTuple>>,
+                env: &mut HashMap<crate::core::LocalId, Vec<TaintTuple>>,
                 fn_summaries: &HashMap<String, Vec<crate::interface::FlowEdgeExport>>,
                 known_summarized: &HashSet<String>,
             ) -> Vec<TaintTuple> {
@@ -49479,19 +49490,13 @@ impl Checker {
                     Core::Var(lid) => env.get(lid).cloned().unwrap_or_default(),
                     Core::Proj(inner, pf) => {
                         let seg = format!("ctor_arg_{}", pf.slot);
-                        project_taint(
-                            eval_expr_taint(inner, env, fn_summaries, known_summarized),
-                            &seg,
-                            "Proj",
-                        )
+                        let inner_t = eval_expr_taint(inner, env, fn_summaries, known_summarized);
+                        project_taint(inner_t, &seg, "Proj")
                     }
                     Core::ClosureEnv { closure, index, .. } => {
                         let seg = format!("capture_{index}");
-                        project_taint(
-                            eval_expr_taint(closure, env, fn_summaries, known_summarized),
-                            &seg,
-                            "ClosureEnv",
-                        )
+                        let clos_t = eval_expr_taint(closure, env, fn_summaries, known_summarized);
+                        project_taint(clos_t, &seg, "ClosureEnv")
                     }
                     Core::Ctor(_, _) => Vec::new(),
                     Core::Reuse { args, .. } => {
@@ -49507,6 +49512,7 @@ impl Checker {
                                 out.push((p, pp, lp2, "Reuse".to_string()));
                             }
                         }
+                        dedup_taint(&mut out);
                         out
                     }
                     Core::App(head, args) => {
@@ -49523,6 +49529,7 @@ impl Checker {
                                     out.push((p, pp, lp2, "CtorApp".to_string()));
                                 }
                             }
+                            dedup_taint(&mut out);
                             return out;
                         }
                         if let Core::Global(callee_gid, _) = &**head {
@@ -49559,6 +49566,7 @@ impl Checker {
                                         }
                                     }
                                 }
+                                dedup_taint(&mut out);
                                 return out;
                             }
                         }
@@ -49568,12 +49576,17 @@ impl Checker {
                                 out.push((p, pp, lp, "Call".to_string()));
                             }
                         }
+                        dedup_taint(&mut out);
                         out
                     }
-                    Core::RefSet(_, val, _) => eval_expr_taint(val, env, fn_summaries, known_summarized)
-                        .into_iter()
-                        .map(|(p, pp, lp, _)| (p, pp, lp, "RefStore".to_string()))
-                        .collect(),
+                    Core::RefSet(_, val, _) => {
+                        let mut out: Vec<TaintTuple> = eval_expr_taint(val, env, fn_summaries, known_summarized)
+                            .into_iter()
+                            .map(|(p, pp, lp, _)| (p, pp, lp, "RefStore".to_string()))
+                            .collect();
+                        dedup_taint(&mut out);
+                        out
+                    }
                     Core::Lam { env: cap, .. } => {
                         let mut out = Vec::new();
                         for (idx, c) in cap.iter().enumerate() {
@@ -49587,15 +49600,31 @@ impl Checker {
                                 out.push((p, pp, lp2, "Closure".to_string()));
                             }
                         }
+                        dedup_taint(&mut out);
                         out
                     }
                     Core::Let(lid, _, rhs, body) => {
                         let rhs_t = eval_expr_taint(rhs, env, fn_summaries, known_summarized);
-                        let mut env2 = env.clone();
-                        if !rhs_t.is_empty() {
-                            env2.entry(*lid).or_default().extend(rhs_t);
+                        if rhs_t.is_empty() {
+                            eval_expr_taint(body, env, fn_summaries, known_summarized)
+                        } else {
+                            let prev = env.get(lid).cloned();
+                            let merged = match prev.clone() {
+                                Some(mut existing) => {
+                                    existing.extend(rhs_t);
+                                    dedup_taint(&mut existing);
+                                    existing
+                                }
+                                None => rhs_t,
+                            };
+                            env.insert(*lid, merged);
+                            let res = eval_expr_taint(body, env, fn_summaries, known_summarized);
+                            match prev {
+                                Some(old) => { env.insert(*lid, old); }
+                                None => { env.remove(lid); }
+                            }
+                            res
                         }
-                        eval_expr_taint(body, &env2, fn_summaries, known_summarized)
                     }
                     Core::Dup(_, _, body) | Core::Drop(_, _, body) => {
                         eval_expr_taint(body, env, fn_summaries, known_summarized)
@@ -49604,18 +49633,20 @@ impl Checker {
                     Core::Join { body, rest, .. } => {
                         let mut out = eval_expr_taint(body, env, fn_summaries, known_summarized);
                         out.extend(eval_expr_taint(rest, env, fn_summaries, known_summarized));
+                        dedup_taint(&mut out);
                         out
                     }
                     Core::If(_, t, fe) => {
                         let mut out = eval_expr_taint(&t.body, env, fn_summaries, known_summarized);
                         out.extend(eval_expr_taint(&fe.body, env, fn_summaries, known_summarized));
+                        dedup_taint(&mut out);
                         out
                     }
                     Core::Case { scrut, alts } => {
                         let scrut_t = eval_expr_taint(scrut, env, fn_summaries, known_summarized);
                         let mut out = Vec::new();
                         for alt in alts {
-                            let mut env_alt = env.clone();
+                            let mut saved: Vec<(crate::core::LocalId, Option<Vec<TaintTuple>>)> = Vec::new();
                             if !scrut_t.is_empty() {
                                 match &alt.pat {
                                     crate::core::CPat::Con { fields, .. } => {
@@ -49623,18 +49654,35 @@ impl Checker {
                                             let seg = format!("ctor_arg_{fidx}");
                                             let ft = project_taint(scrut_t.clone(), &seg, "CasePat");
                                             if !ft.is_empty() {
-                                                env_alt.entry(*flid).or_default().extend(ft);
+                                                let prev = env.get(flid).cloned();
+                                                saved.push((*flid, prev.clone()));
+                                                let mut merged = prev.unwrap_or_default();
+                                                merged.extend(ft);
+                                                dedup_taint(&mut merged);
+                                                env.insert(*flid, merged);
                                             }
                                         }
                                     }
                                     crate::core::CPat::Var(vlid, _) => {
-                                        env_alt.entry(*vlid).or_default().extend(scrut_t.clone());
+                                        let prev = env.get(vlid).cloned();
+                                        saved.push((*vlid, prev.clone()));
+                                        let mut merged = prev.unwrap_or_default();
+                                        merged.extend(scrut_t.clone());
+                                        dedup_taint(&mut merged);
+                                        env.insert(*vlid, merged);
                                     }
                                     crate::core::CPat::Wild => {}
                                 }
                             }
-                            out.extend(eval_expr_taint(&alt.body, &env_alt, fn_summaries, known_summarized));
+                            out.extend(eval_expr_taint(&alt.body, env, fn_summaries, known_summarized));
+                            for (lid, old) in saved.into_iter().rev() {
+                                match old {
+                                    Some(v) => { env.insert(lid, v); }
+                                    None => { env.remove(&lid); }
+                                }
+                            }
                         }
+                        dedup_taint(&mut out);
                         out
                     }
                     Core::Demand(inner, _) => eval_expr_taint(inner, env, fn_summaries, known_summarized),
@@ -49642,7 +49690,7 @@ impl Checker {
                 }
             }
             for (param_index, param_path, ret_path, kind) in
-                eval_expr_taint(expr, &env, fn_summaries, known_summarized)
+                eval_expr_taint(expr, &mut env, fn_summaries, known_summarized)
             {
                 let param_path = if param_path.len() > K {
                     param_path[..K].to_vec()
