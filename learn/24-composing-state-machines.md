@@ -40,11 +40,13 @@ machine Bank
   init = Ledger { alice = 2, bob = 1 }
   actions = [transfer]
 
-  #[invariant]
-  conservation = \s -> s.alice + s.bob == 3
+#[invariant(Bank)]
+conservation: Ledger -> Bool
+conservation s = s.alice + s.bob == 3
 
-  #[invariant]
-  deadlock_free = True
+#[deadlock-free(Bank)]
+deadlock-free: Ledger -> Bool
+deadlock-free _ = True
 
 main: Int
 main = 0
@@ -84,7 +86,7 @@ main: Int
 main =
   let actions = [
         step-action-gen "deposit" (gen-range 1 5) deposit,
-        step-action "withdraw" withdraw,
+        step-action "withdraw" withdraw
       ]
   in case prop-check-machine (Vault { balance = 0 }) actions (\s -> s.balance <= 10) of
        Err _ -> 1
@@ -140,8 +142,9 @@ machine App
   init = AppState { logged_in = False, queued_jobs = 0, done_jobs = 0 }
   actions = [sign-in, sign-out, enqueue, process-job]
 
-  #[invariant]
-  app-bounds = \s -> s.queued_jobs <= 2 && s.done_jobs <= 2
+#[invariant(App)]
+app-bounds: AppState -> Bool
+app-bounds s = s.queued_jobs <= 2 && s.done_jobs <= 2
 
 main: Int
 main = 0
@@ -153,106 +156,85 @@ Because `sign-in` and `sign-out` touch only `logged_in`, while `enqueue` and `pr
 
 For larger systems, verify a component under an explicit assumption about its environment, and then prove on the composed system that the environment actually upholds that assumption.
 
-Adding `assume = \s -> EnvPred s` to a `#[invariant]` or `#[liveness]` property restricts exploration to states reachable while `EnvPred` holds continuously, and records the assumption verbatim in `build/<entry>.manifest.json` and `cinch model inspect`.
+An `assume = (\s -> EnvPred s)` clause on `#[liveness]` restricts the check to runs whose every state satisfies `EnvPred`, and records the predicate verbatim in `build/<entry>.manifest.json` and `cinch model inspect`. An assumption that no reachable state satisfies is refused as vacuous, so an `assume` can never quietly turn a claim into a tautology.
 
-Without `assume`, an unconstrained environment action `slash-budget` breaks `OpenWorker`'s budget invariant:
+Without `assume`, an unconstrained environment action `outage` starves `OpenWorker` of the budget it needs to make progress:
 
-<!-- cinch:reject contains="temporal safety violation" -->
+<!-- cinch:reject contains="temporal liveness violation" -->
 ```cinch
-data BudgetState = {
+data Worker = {
   budget: Nat,
-  reserved: Nat,
   committed: Nat,
 }
 
-reserve: BudgetState -> Option BudgetState
-reserve s =
-  if s.reserved < s.budget && s.reserved < 2
-  then Some (BudgetState { ..s, reserved = s.reserved + 1 })
-  else None
-
-commit: BudgetState -> Option BudgetState
-commit s =
-  let r = s.reserved
-  in if r > 0 && s.committed < 2
-     then Some (BudgetState { ..s, reserved = r - 1, committed = s.committed + 1 })
-     else None
-
--- Unconstrained environment action that can shrink budget arbitrarily.
-slash-budget: BudgetState -> Option BudgetState
-slash-budget s =
+spend: Worker -> Option Worker
+spend s =
   let b = s.budget
   in if b > 0
-     then Some (BudgetState { ..s, budget = b - 1 })
+     then Some (Worker { ..s, budget = b - 1 })
      else None
 
-machine OpenWorker
-  state = BudgetState
-  init = BudgetState { budget = 2, reserved = 0, committed = 0 }
-  actions = [reserve, commit, slash-budget]
+commit: Worker -> Option Worker
+commit s =
+  if s.committed < 2
+  then Some (Worker { ..s, committed = s.committed + 1 })
+  else None
 
-  #[invariant]
-  never-overdrawn = \s -> s.reserved <= s.budget && s.committed <= 2
+-- Hostile environment: a single outage can exhaust the budget outright.
+outage: Worker -> Option Worker
+outage s = Some (Worker { ..s, budget = 0 })
+
+machine OpenWorker
+  state = Worker
+  init = Worker { budget = 2, committed = 0 }
+  actions = [spend, commit, outage]
+
+#[liveness(OpenWorker, to = (\s -> s.committed == 2))]
+drains-work: Worker -> Bool
+drains-work s = s.committed < 2
 
 main: Int
 main = 0
 ```
 
-Stating `assume = \s -> s.reserved <= s.budget` on `OpenWorker` checks the component against valid environments, and `GuardedSystem` then discharges that exact invariant without `assume` by guarding `safe-slash-budget`:
+Stating `assume = (\s -> s.budget > 0)` on `OpenWorker` checks the component against valid environments, and `GuardedSystem` then discharges the same claim with no `assume` at all, by guarding the outage so it always leaves headroom:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-data BudgetState = {
+data Worker = {
   budget: Nat,
-  reserved: Nat,
   committed: Nat,
 }
 
-reserve: BudgetState -> Option BudgetState
-reserve s =
-  if s.reserved < s.budget && s.reserved < 2
-  then Some (BudgetState { ..s, reserved = s.reserved + 1 })
-  else None
-
-commit: BudgetState -> Option BudgetState
-commit s =
-  let r = s.reserved
-  in if r > 0 && s.committed < 2
-     then Some (BudgetState { ..s, reserved = r - 1, committed = s.committed + 1 })
-     else None
-
-slash-budget: BudgetState -> Option BudgetState
-slash-budget s =
+spend: Worker -> Option Worker
+spend s =
   let b = s.budget
   in if b > 0
-     then Some (BudgetState { ..s, budget = b - 1 })
+     then Some (Worker { ..s, budget = b - 1 })
      else None
 
-safe-slash-budget: BudgetState -> Option BudgetState
-safe-slash-budget s =
+commit: Worker -> Option Worker
+commit s =
+  if s.committed < 2
+  then Some (Worker { ..s, committed = s.committed + 1 })
+  else None
+
+-- Guarded environment: an outage only ever leaves one unit of headroom.
+safe-outage: Worker -> Option Worker
+safe-outage s =
   let b = s.budget
-      r = s.reserved
-  in if b > r
-     then Some (BudgetState { ..s, budget = b - 1 })
+  in if b > 1
+     then Some (Worker { ..s, budget = b - 1 })
      else None
 
--- Component checked under an explicit environment assumption:
-machine OpenWorker
-  state = BudgetState
-  init = BudgetState { budget = 2, reserved = 0, committed = 0 }
-  actions = [reserve, commit, slash-budget]
-
-  #[invariant(assume = \s -> s.reserved <= s.budget)]
-  worker-under-env = \s -> s.committed <= 2 && s.reserved <= s.budget
-
--- Composed system discharging the assumption with no `assume` clause:
 machine GuardedSystem
-  state = BudgetState
-  init = BudgetState { budget = 2, reserved = 0, committed = 0 }
-  actions = [reserve, commit, safe-slash-budget]
+  state = Worker
+  init = Worker { budget = 2, committed = 0 }
+  actions = [spend, commit, safe-outage]
 
-  #[invariant]
-  system-guarantees-env = \s -> s.reserved <= s.budget && s.committed <= 2
+#[liveness(GuardedSystem, to = (\s -> s.committed == 2))]
+drains-work: Worker -> Bool
+drains-work s = s.committed < 2
 
 main: Int
 main = 0
@@ -337,11 +319,13 @@ machine FullSystem
   init = FullState { authed = False, busy = False, audit_count = 0 }
   actions = [sys-login, sys-logout, sys-submit, sys-finish]
 
-  #[refines]
-  auth-ref = { target = AuthSpec, view = view-auth }
+#[refines(AuthSpec)]
+view-auth: FullState -> AuthView
+view-auth s = AuthView { authed = s.authed }
 
-  #[refines]
-  queue-ref = { target = QueueSpec, view = view-queue }
+#[refines(QueueSpec)]
+view-queue: FullState -> QueueView
+view-queue s = QueueView { busy = s.busy }
 
 main: Int
 main = 0
@@ -351,9 +335,9 @@ Notice that `sys-submit` and `sys-finish` stutter on `AuthSpec`, while `sys-logi
 
 ## Cross-module specifications
 
-Abstract specs can live in `spec.cinch` and be imported by an implementation in `main.cinch`:
+Abstract specs can live in their own file and be imported by an implementation in `main.cinch`:
 
-<!-- cinch:project group=24-cross-module-refines file=spec.cinch -->
+<!-- cinch:project group=24-cross-module-refines file=doorspec.cinch -->
 ```cinch
 data DoorView = { open: Bool }
 
@@ -371,7 +355,7 @@ machine DoorSpec
 
 <!-- cinch:project group=24-cross-module-refines file=main.cinch exit=0 -->
 ```cinch
-import spec
+import doorspec
 
 data LatchState = {
   unlatched: Bool,
@@ -396,16 +380,14 @@ close-door s =
   then Some (LatchState { unlatched = False, open = False })
   else None
 
-project-door: LatchState -> spec/DoorView
-project-door s = spec/DoorView { open = s.open }
-
 machine LatchImpl
   state = LatchState
   init = LatchState { unlatched = False, open = False }
   actions = [unlatch, open-door, close-door]
 
-  #[refines]
-  door-ref = { target = spec/DoorSpec, view = project-door }
+#[refines(doorspec/DoorSpec)]
+project-door: LatchState -> doorspec/DoorView
+project-door s = doorspec/DoorView { open = s.open }
 
 main: Int
 main = 0
@@ -477,8 +459,8 @@ When `cinch lsp` is attached to your editor:
 # What the compiler enforces
 
 - Multi-parameter actions enumerate Cartesian products of finite types up to 1,024 combinations per state and reject unbounded parameter types.
-- `assume = \s -> Env s` restricts invariants and liveness checks to states reachable while `Env` holds and records the predicate in manifests.
-- Multiple `#[refines]` properties on one concrete machine verify independent abstract views, including across modules.
+- `assume = (\s -> Env s)` on `#[liveness]` restricts the check to runs whose every state satisfies `Env`, and an `assume` that no reachable state satisfies is refused as vacuous.
+- Several `#[refines(A)]` views over one concrete machine verify independent abstract views, including across modules, and `#[measure(g)]` beside one adds livelock freedom for that view.
 - Static field-footprint POR detects commuting action pairs without manual annotations.
 - Counterexample traces annotate each step with per-field `(changed: field: old -> new)` diffs.
 
@@ -494,15 +476,15 @@ When `cinch lsp` is attached to your editor:
 
 # Exercises
 
-**Exercise 1.** In the `OpenWorker` / `GuardedSystem` example, why is checking `worker-under-env` with `assume = \s -> s.reserved <= s.budget` not enough on its own?
+**Exercise 1.** In the `OpenWorker` / `GuardedSystem` example, why is checking `drains-work` with `assume = (\s -> s.budget > 0)` not enough on its own?
 
 <details><summary>Answer</summary>
 
-`assume` restricts the checker to states where `s.reserved <= s.budget` holds. If the real system still allows `slash-budget` to drop below `reserved`, the assumption does not hold at runtime. Proving `s.reserved <= s.budget` without `assume` on `GuardedSystem` (with `safe-slash-budget`) closes the loop.
+`assume` restricts the checker to runs whose every state satisfies `s.budget > 0`. If the real system still allows `outage` to zero the budget, the assumption does not hold at runtime and the claim proves nothing about production. Proving `drains-work` on `GuardedSystem` with no `assume`, where `safe-outage` always leaves headroom, closes the loop.
 
 </details>
 
-**Exercise 2.** When `FullSystem` combines three subsystems (`Auth`, `Queue`, `Billing`), why is writing three separate `#[refines]` declarations better than one giant abstract spec?
+**Exercise 2.** When `FullSystem` combines three subsystems (`Auth`, `Queue`, `Billing`), why is writing three separate `#[refines(A)]` views better than one giant abstract spec?
 
 <details><summary>Answer</summary>
 
