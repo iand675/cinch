@@ -341,9 +341,17 @@ module.exports = grammar({
     [$.instance_name, $.constraint_item],
     [$.parenthesized_type, $.tuple_type],
     [$.export_item],
+    [$._slash_path_head, $.module_path],
     [$.qualified_variable, $.export_item],
     [$.qualified_variable, $.module_path],
     [$.module_segment, $.qualified_variable],
+    [$.constructor_path, $.module_path],
+    [$.constructor_path, $.module_segment],
+    [$.export_item, $.module_path],
+    [$.constructor_path, $.qualified_variable],
+    [$.constructor_path],
+    [$.export_item, $.qualified_variable],
+
     [$.type_family_equation_block, $.refinement_type],
     [$.meta_lattice, $.meta_attr, $.method_signature],
     [$.typed_binder, $.meta_lattice],
@@ -418,7 +426,13 @@ module.exports = grammar({
     module_path: ($) =>
       prec.right(seq($.module_segment, repeat(seq($.qual_slash, $.module_segment)))),
 
-    module_segment: ($) => choice($.identifier, $.constructor),
+    // A module path segment is a lowercase word; a capitalized spelling is
+    // a type (`Utf8/Utf8Step`), handled by `constructor_path`.
+    // A module path segment is a lowercase word. A capitalized spelling in
+    // type position (`Utf8/Utf8Step`) is a qualified type whose path head
+    // the checker resolves; the grammar keeps module paths lowercase so the
+    // final segment can be the type.
+    module_segment: ($) => $.identifier,
 
     module_parameter: ($) =>
       seq(choice($.identifier, $.constructor), $.colon, $._type),
@@ -459,16 +473,16 @@ module.exports = grammar({
     export_item: ($) =>
       choice(
         seq($.kw_module, $.module_path),
-        // `export word/read-u32` re-exports a nested module's member.
-        prec.dynamic(2, seq(
-          $.identifier,
-          repeat(seq($.qual_slash, $.identifier)),
-          $.qual_slash,
-          $._name,
-        )),
+        // `export word/read-u32` re-exports a nested module's member: a
+        // slash path whose head is the nested module.
+        seq($.identifier, repeat1(seq($.qual_slash, $.identifier))),
         seq($._name, repeat1(seq($.proj_dot, $._name))),
         $._name,
       ),
+
+    // One or more slash-separated lowercase segments (`word`, `data/list`).
+    _slash_path_head: ($) =>
+      prec.right(seq($.identifier, repeat(seq($.qual_slash, $.identifier)))),
 
     // `signature Functor f` + header-triggered block.
     signature_declaration: ($) =>
@@ -1228,7 +1242,8 @@ module.exports = grammar({
     constructor_path: ($) =>
       choice(
         seq($.constructor, repeat(seq($.proj_dot, $.constructor))),
-        seq($.module_path, $.qual_slash, $.constructor),
+        // `data/list/List`: a lowercase module path then the type.
+        prec.dynamic(2, seq($.module_path, $.qual_slash, $.constructor)),
       ),
 
     // `R { x = 1, ..p, a.b = 2 }`

@@ -5,23 +5,35 @@
 (module_declaration
   (module_path) @name) @item
 
+(nested_module
+  (module_path) @name) @item
+
 (signature_declaration
   (kw_signature) . (constructor) @name) @item
 
 (data_declaration
   (kw_data) . (constructor) @name) @item
 
-(record_declaration
-  (kw_record) . (constructor) @name) @item
-
 (codata_declaration
   (kw_codata) . (constructor) @name) @item
+
+(open_data_declaration
+  (kw_data) . (constructor) @name) @item
+
+(type_alias_declaration
+  (kw_type) . (constructor) @name) @item
+
+(type_family_declaration
+  (kw_family) . (constructor) @name) @item
 
 (instance_declaration
   (kw_instance) . (constructor) @name) @item
 
 (effect_declaration
   (kw_effect) . (constructor) @name) @item
+
+(machine_declaration
+  (kw_machine) . (constructor) @name) @item
 
 (opaque_type_declaration
   (kw_type) . (constructor) @name) @item

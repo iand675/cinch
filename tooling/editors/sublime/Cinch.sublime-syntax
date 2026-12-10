@@ -71,6 +71,13 @@ contexts:
       scope: constant.numeric.hex.cinch
 
   attributes:
+    # Inner attributes `#![...]` annotate the file's implicit root module.
+    - match: '#!\[[A-Za-z_][A-Za-z0-9_.-]*'
+      scope: meta.annotation.inner.cinch
+      push:
+        - meta_scope: meta.annotation.inner.cinch
+        - match: '\]'
+          pop: true
     - match: '#\[[A-Za-z_][A-Za-z0-9_.-]*'
       scope: meta.annotation.cinch
       push:
@@ -79,29 +86,41 @@ contexts:
           pop: true
 
   keywords:
-    - match: '\b(module|import|export|as)\b{{kw_guard}}'
+    - match: '\b(module|import|export|as|use)\b{{kw_guard}}'
       scope: keyword.control.import.cinch
-    - match: '\b(data|record|codata|effect|signature|instance|implicit|opaque|type|foreign|ccall|component|prim|law|contract|rewrite|target|upgrade|generate|infix|infixl|infixr|proof|spec|stage|corec|macro)\b{{kw_guard}}'
+    - match: '\b(data|codata|type|opaque|effect|signature|instance|named|foreign|ccall|component|prim|law|machine|open|extend|infix|infixl|infixr|proof|spec|corec|meta|fact|scoped|snapshot|quote-decls|quote-type|quote-instance|quote-value)\b{{kw_guard}}'
       scope: storage.type.declaration.cinch
-    - match: '\b(forall|Sigma|using|in|let|letrec|where|of)\b{{kw_guard}}'
+    - match: '\b(forall|Sigma|in|let|letrec|where|of|via)\b{{kw_guard}}'
       scope: keyword.other.cinch
     - match: '\b(if|then|else|case)\b{{kw_guard}}'
       scope: keyword.control.conditional.cinch
     - match: '\b(do)\b{{kw_guard}}'
       scope: keyword.control.loop.cinch
-    - match: '\b(handle|with|match|replace|require|justify|to)\b{{kw_guard}}'
+    - match: '\b(handle|with|return|resume|deriving|hiding)\b{{kw_guard}}'
       scope: keyword.control.cinch
-    - match: '\b(safety|liveness|recurrence|stability|always|eventually|recur|stable|assume)\b{{kw_guard}}'
-      scope: keyword.other.contract.cinch
+    - match: '\b(state|init|actions|fair|strong_fair|fair_each|strong_fair_each|symmetry|max_states|observe)\b{{kw_guard}}'
+      scope: keyword.other.machine.cinch
+    - match: '\b(table|lattice|attr|rule|lint|test|on)\b{{kw_guard}}'
+      scope: keyword.other.meta.cinch
     - match: '\b(erased|own)\b{{kw_guard}}'
       scope: storage.modifier.cinch
-    - match: '\b(return|resume)\b{{kw_guard}}'
-      scope: keyword.control.flow.cinch
-    # Contextual words (usable as identifiers elsewhere; D221-D227).
-    - match: '\b(handler|unsafe|when|uses|immarg|for|migrate|related|attributes|replaceable|specialized|llvm|wasm|asm|clr|jvm|hiding)\b{{kw_guard}}'
+    # Contextual words (usable as identifiers elsewhere).
+    - match: '\b(unsafe|when|uses|immarg|family|into|llvm|wasm|asm|clr|jvm)\b{{kw_guard}}'
       scope: variable.other.contextual.cinch
 
   operators:
+    # Tight `:` types (`x: T`), spaced `:` is cons (`x : xs`).
+    - match: '(?<=[\s([{,;=]):(?=\s)'
+      scope: keyword.operator.cons.cinch
+    # Tight `/` qualifies a module (`data/list`); spaced `/` divides.
+    - match: "(?<=[A-Za-z0-9_'!?])/(?=[A-Za-z_(])"
+      scope: keyword.operator.qualification.cinch
+    # A leading `.` is an optic path; a tight `.` projects.
+    - match: '(?<=[\s([{,;=])\.[a-zA-Z_\[]'
+      scope: punctuation.accessor.optic.cinch
+    # A tight `.` projects a field (`p.x`).
+    - match: "(?<=[A-Za-z0-9_'!?)]]).[a-zA-Z_]"
+      scope: punctuation.accessor.cinch
     # `$` continues an operator run (`<$>`) but never starts one.
     - match: '[!#%&*+/<=>?@^|~:-]+|\$[!#%&*+/<=>?@^|~:$-]+'
       scope: keyword.operator.cinch

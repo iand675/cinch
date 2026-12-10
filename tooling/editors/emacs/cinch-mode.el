@@ -27,24 +27,25 @@
   "Syntax table for `cinch-mode'.")
 
 (defconst cinch-keywords
-  '("module" "import" "export" "as" "data" "record" "codata" "effect"
-    "signature" "instance" "implicit" "opaque" "type" "foreign" "ccall"
-    "component" "prim" "law" "contract" "rewrite" "target" "upgrade"
-    "generate" "infix" "infixl" "infixr" "proof" "spec" "stage" "corec"
-    "macro" "forall" "Sigma" "using" "in" "let" "letrec" "where" "of"
-    "if" "then" "else" "case" "do" "handle" "with" "match" "replace"
-    "require" "justify" "to" "erased" "own" "return" "resume")
+  '("module" "import" "export" "as" "use" "data" "codata" "type" "opaque"
+    "effect" "signature" "instance" "named" "foreign" "ccall" "component"
+    "prim" "law" "machine" "open" "extend" "infix" "infixl" "infixr"
+    "proof" "spec" "corec" "meta" "fact" "scoped" "snapshot" "table"
+    "lattice" "attr" "rule" "lint" "test" "deriving" "hiding"
+    "quote-decls" "quote-type" "quote-instance" "quote-value"
+    "forall" "Sigma" "in" "let" "letrec" "where" "of" "via"
+    "if" "then" "else" "case" "do" "handle" "with" "justify"
+    "erased" "own" "return" "resume")
   "Reserved words (never identifiers).")
 
 (defconst cinch-conditional-words
-  '("safety" "liveness" "recurrence" "stability" "always" "eventually"
-    "recur" "stable" "assume")
-  "Temporal contract vocabulary (contextual).")
+  '("state" "init" "actions" "fair" "strong_fair" "fair_each"
+    "strong_fair_each" "symmetry" "max_states" "observe")
+  "Machine clause vocabulary (contextual).")
 
 (defconst cinch-contextual-words
-  '("handler" "unsafe" "when" "uses" "immarg" "for" "migrate" "related"
-    "attributes" "replaceable" "specialized" "llvm" "wasm" "asm" "clr"
-    "jvm" "hiding")
+  '("unsafe" "when" "uses" "immarg" "family" "into" "llvm" "wasm" "asm"
+    "clr" "jvm")
   "Contextual words (ordinary identifiers elsewhere).")
 
 (defconst cinch-font-lock-keywords

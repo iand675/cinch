@@ -1,15 +1,34 @@
-module Main where
-  empty? :: List Int -> Bool
-  empty? xs = case xs of Nil -> True; Cons _ _ -> False
-  print! :: Int -> Int
-  print! x = x
-  read!? :: Int -> Int
-  read!? x = x
-  if? :: Int -> Bool
-  if? n = n == 0
-  when? :: Int -> Int
-  when? n = n
-  main :: Int
-  main = if if? 0 then print! (read!? 41) else 0
-  spaced :: Bool
-  spaced = 1 != 2
+#![deny-warnings]
+
+import data/list as list
+import data/path (Path)
+
+empty?: List Int -> Bool
+empty? xs = case xs of Nil -> True; Cons _ _ -> False
+
+print!: Int -> Int
+print! x = x
+
+read!?: Int -> Int
+read!? x = x
+
+if?: Int -> Bool
+if? n = n == 0
+
+when?: Int -> Int
+when? n = n
+
+data Shape
+  | Circle Nat
+  | Rect Nat Nat
+
+instance Compare Shape
+  compare a b = a
+
+drain: Child -> [IO r] Result ProcessError Nat
+drain c s acc = do
+  b <-? child-read c s 4096
+  if bytes-len b == 0 then Ok acc else drain c s (acc + bytes-len b)
+
+main: [IO r] Int
+main = if if? 0 then print! (read!? 41) else 0

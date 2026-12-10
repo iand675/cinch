@@ -1,28 +1,27 @@
-" Cinch syntax highlighting (draft 0.2 surface + local amendments)
-" Reserved words: specifications/surface-syntax-and-grammar.md and
-" compiler/src/lexer.rs `keyword` (the two lists are identical).
+" Cinch syntax highlighting for the current surface syntax.
+" Reserved words mirror seed/src/lexer.rs `keyword` and
+" tooling/tree-sitter-cinch/grammar.js.
 if exists("b:current_syntax")
   finish
 endif
 
-syntax keyword cinchModule module import export as
-syntax keyword cinchDecl data record codata effect signature instance implicit
-      \ opaque type foreign ccall component prim law contract rewrite target
-      \ upgrade generate fixity infix infixl infixr proof spec stage corec macro
-syntax keyword cinchKeyword forall Sigma using in let letrec where of
+syntax keyword cinchModule module import export as use
+syntax keyword cinchDecl data codata type opaque effect signature instance
+      \ named foreign ccall component prim law machine open extend
+      \ infix infixl infixr proof spec corec meta fact scoped snapshot
+      \ table lattice attr rule lint test deriving hiding
+syntax keyword cinchQuote quote-decls quote-type quote-instance quote-value
+syntax keyword cinchKeyword forall Sigma in let letrec where of via
 syntax keyword cinchConditional if then else case
 syntax keyword cinchRepeat do
 syntax keyword cinchHandle handle with
-syntax keyword cinchRewrite match replace require justify to
-syntax keyword cinchContract safety liveness recurrence stability
-      \ always eventually recur stable assume
+syntax keyword cinchMachine state init actions fair strong_fair fair_each
+      \ strong_fair_each symmetry max_states observe
 syntax keyword cinchModifier erased own
 syntax keyword cinchReturn return resume
-" Contextual words (ordinary identifiers elsewhere; D221-D227 keeps
-" `unsafe` usable as an identifier).
-syntax keyword cinchContextual handler unsafe when uses immarg for
-      \ migrate related attributes replaceable specialized
-      \ llvm wasm asm clr jvm hiding
+" Contextual words (ordinary identifiers elsewhere).
+syntax keyword cinchContextual unsafe when uses immarg family into
+      \ llvm wasm asm clr jvm
 syntax keyword cinchTodo contained TODO FIXME XXX NOTE
 
 " `!` and `?` continue a name after its first character and never start one
@@ -65,8 +64,8 @@ hi def link cinchKeyword Keyword
 hi def link cinchConditional Conditional
 hi def link cinchRepeat Repeat
 hi def link cinchHandle Keyword
-hi def link cinchRewrite Keyword
-hi def link cinchContract Keyword
+hi def link cinchQuote Keyword
+hi def link cinchMachine Keyword
 hi def link cinchModifier StorageClass
 hi def link cinchReturn Keyword
 hi def link cinchContextual Identifier
