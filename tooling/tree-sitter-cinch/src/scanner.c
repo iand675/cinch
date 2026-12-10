@@ -1611,7 +1611,10 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       s->header_pending = false;
       return;
     }
-    if (tc->kind == KIND_LBRACE) {
+    /* A `{` on the header line is a refinement type in a `prim` signature
+       (`prim f: (c: Char) -> { r: U32 | P }`), not the body block: a prim
+       body always starts on its own indented line. */
+    if (tc->kind == KIND_LBRACE && !(s->header_is_prim && same_line)) {
       push_frame(s, FRAME_BRACE, 0);
       s->header_pending = false;
       if (s->header_is_prim) s->prim_in_body = true;
@@ -1661,8 +1664,12 @@ static void layout_machine(Scanner *s, const TokenClass *tc, uint32_t tok_col,
       s->prev_tok_valid = true;
       return;
     } else {
+      /* Inside an explicit delimiter (`(case x of ... )`) there is no
+         enclosing block column to beat; the delimiter shields layout. */
       uint32_t enc = enclosing_block_col(s);
-      if (enc != 0 && tok_col <= enc) {
+      bool in_delim = s->n_frames > 0 &&
+                      !frame_is_block(s->frames[s->n_frames - 1].kind);
+      if (!in_delim && enc != 0 && tok_col <= enc) {
         /* Not indented: refuse to open (the parser reports it). */
       } else {
         push_frame(s, s->pending_layout_is_let ? FRAME_BLOCK_LET : FRAME_BLOCK,

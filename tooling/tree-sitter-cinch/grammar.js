@@ -782,6 +782,8 @@ module.exports = grammar({
         $.prim_body_block,
       ),
 
+    // A prim's target-IR bodies: the header opens a block whose items are
+    // `family { fragment }` bodies.
     prim_body_block: ($) => block($, $.prim_body),
 
     // `family { fragment } [when e] [justify e] [uses ...] [immarg ...]`
