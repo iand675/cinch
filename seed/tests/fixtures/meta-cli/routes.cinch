@@ -1,0 +1,39 @@
+-- Fixture for `cinch meta` inspection: a keyed table, a recursive rule pair,
+-- a lattice and a constraint, all in one file.
+
+#[key(method, path)]
+meta table Route = { method: String, path: String, handler: Symbol }
+fact Route { method = "GET", path = "/users", handler = 'get-user }
+fact Route { method = "POST", path = "/users", handler = 'create-user }
+fact Route { method = "GET", path = "/health", handler = 'health }
+fact Route { method = "DELETE", path = "/users", handler = 'delete-user }
+
+meta table Hop = { src: Nat, dst: Nat }
+fact Hop { src = 1, dst = 2 }
+fact Hop { src = 2, dst = 3 }
+fact Hop { src = 3, dst = 4 }
+
+meta table Reach = { src: Nat, dst: Nat }
+
+meta rule reach-base = do
+  h <- Hop
+  insert (Reach { src = h.src, dst = h.dst })
+
+meta rule reach-step = do
+  r <- Reach
+  h <- Hop { src = r.dst }
+  insert (Reach { src = r.src, dst = h.dst })
+
+meta lattice Hits (path: String): Max Nat
+fact Hits "/users" = 3
+fact Hits "/users" = 9
+fact Hits "/health" = 1
+
+#[key(handler)]
+#[check(handler != "", "handler must not be empty")]
+meta table Handler = { handler: Symbol, owner: String }
+fact Handler { handler = 'get-user, owner = "web" }
+fact Handler { handler = 'create-user, owner = "web" }
+
+main: Int
+main = 0

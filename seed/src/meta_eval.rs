@@ -1852,6 +1852,30 @@ impl<'a> BytecodeBuilder<'a> {
 
 /// Execute a compiled `BytecodeProgram` against converged/delta tables and CSR indices,
 /// writing newly derived raw rows into `emitted`.
+/// Translate a delta-cursor position into a total-table row id.
+///
+/// A delta buffer is built by `commit_outputs` in canonical order, so its
+/// positions are not the converged table's ids. A witness must name the row in
+/// the total table, which is what `explain_derivation` looks up, so the delta
+/// row's words are matched back against the total table here. Falls back to the
+/// delta position when either table is unavailable.
+fn total_row_id(
+    totals: Option<&FlatTable>,
+    delta: Option<&FlatTable>,
+    delta_pos: u32,
+) -> u32 {
+    let (Some(totals), Some(delta)) = (totals, delta) else {
+        return delta_pos;
+    };
+    let index = delta_pos as usize;
+    if index >= delta.row_count {
+        return delta_pos;
+    }
+    totals
+        .lookup_row_id(delta.row(index))
+        .unwrap_or(delta_pos)
+}
+
 pub fn run_bytecode_program(
     prog: &BytecodeProgram,
     totals: &HashMap<TableId, FlatTable>,
@@ -1925,11 +1949,13 @@ pub fn run_bytecode_program(
                         let rid = *pos as u32;
                         regs[*reg_row as usize] = rid;
                         *pos += 1;
-                        // Maintain active input fact for provenance
+                        // Report the premise in total-table row ids: a delta
+                        // cursor walks delta-local positions, and a witness
+                        // naming one would point at the wrong converged row.
                         active_facts.retain(|f| f.table != *table);
                         active_facts.push(FactRef {
                             table: *table,
-                            row_id: rid,
+                            row_id: total_row_id(totals.get(table), deltas.get(table), rid),
                             span: Span::new(0, 0),
                         });
                         pc = *jmp_loop as usize;
@@ -1977,7 +2003,7 @@ pub fn run_bytecode_program(
                         active_facts.retain(|f| f.table != *table);
                         active_facts.push(FactRef {
                             table: *table,
-                            row_id: rid,
+                            row_id: total_row_id(totals.get(table), deltas.get(table), rid),
                             span: Span::new(0, 0),
                         });
                         pc = *jmp_loop as usize;
