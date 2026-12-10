@@ -48740,16 +48740,59 @@ impl Checker {
                     }
                 }
             }
+            fn spine_arg_heads(ehead: &str) -> Vec<&str> {
+                let mut heads = Vec::new();
+                let mut depth = 0usize;
+                let mut at_head = true;
+                let bytes = ehead.as_bytes();
+                let mut i = 0usize;
+                while i < bytes.len() {
+                    match bytes[i] {
+                        b' ' => {
+                            if depth == 0 {
+                                at_head = true;
+                            }
+                            i += 1;
+                        }
+                        b'(' => {
+                            if depth == 0 {
+                                at_head = true;
+                            }
+                            depth += 1;
+                            i += 1;
+                        }
+                        b')' => {
+                            depth = depth.saturating_sub(1);
+                            if depth == 0 {
+                                at_head = false;
+                            }
+                            i += 1;
+                        }
+                        _ => {
+                            let start = i;
+                            while i < bytes.len() && !matches!(bytes[i], b' ' | b'(' | b')') {
+                                i += 1;
+                            }
+                            if at_head {
+                                heads.push(&ehead[start..i]);
+                                at_head = false;
+                            }
+                        }
+                    }
+                }
+                heads
+            }
             let is_request_handled = |req_mod: &str, type_sym: &str, req_sig: &str, entries: &HashSet<(String, String)>| -> bool {
                 let req_sig_short = req_sig.rsplit(['.', '/']).next().unwrap_or(req_sig);
                 let type_short = type_sym.rsplit('.').next().unwrap_or(type_sym);
+                let qual_in_req = format!("{req_mod}.{type_short}");
                 entries.iter().any(|(esig, ehead)| {
                     let esig_short = esig.rsplit(['.', '/']).next().unwrap_or(esig);
-                    let ehead_short = ehead.rsplit('.').next().unwrap_or(ehead);
                     (esig == req_sig || esig_short == req_sig_short)
-                        && (ehead == type_sym
-                            || ehead == &format!("{req_mod}.{type_short}")
-                            || ehead_short == type_short)
+                        && spine_arg_heads(ehead).into_iter().any(|h| {
+                            let h_short = h.rsplit('.').next().unwrap_or(h);
+                            h == type_sym || h == qual_in_req || h_short == type_short
+                        })
                 })
             };
 
