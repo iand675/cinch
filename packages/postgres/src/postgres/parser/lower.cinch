@@ -1027,10 +1027,23 @@ collect-domain-checks xs = case xs of
 
 -- | Lower `CreateDomainStmt` into `PgCreateDomainAst`.
 #[diverges]
+extract-ddl-obj-name: PgCst -> PgQualName
+extract-ddl-obj-name node =
+  case find-first-nt "any_name" node of
+    Some an -> extract-qual-name an
+    None -> case find-first-nt "qualified_name" node of
+      Some qn -> extract-qual-name qn
+      None ->
+        case collect-idents node of
+          Cons "create" (Cons _ (Cons nm _)) -> PgQualName { schema = None, name = nm }
+          Cons nm _ -> PgQualName { schema = None, name = nm }
+          Nil -> PgQualName { schema = None, name = "unknown" }
+
+#[diverges]
 lower-create-domain: PgCst -> PgCreateDomainAst
 lower-create-domain node =
   let
-    dom = case find-first-nt "any_name" node of { Some an -> extract-qual-name an; None -> extract-qual-name node }
+    dom = extract-ddl-obj-name node
     bty = case find-first-nt "Typename" node of
       Some tn -> lower-type-cst tn
       None -> PgTypeRef { qual-name = PgQualName { schema = None, name = "text" }, typmods = Nil, array-dims = 0, with-tz = False }
@@ -1176,13 +1189,18 @@ lower-alter-table node =
 
 -- | Lower any top-level statement nonterminal inside `stmt` into `PgStmt`.
 #[diverges]
+unwrap-stmt-node: PgCst -> PgCst
+unwrap-stmt-node r = case r of
+  CstRule _ _ "toplevel_stmt" _ (Cons inner _) -> unwrap-stmt-node inner
+  CstRule _ _ "stmt" _ (Cons inner _) -> unwrap-stmt-node inner
+  CstRule _ _ "PreparableStmt" _ (Cons inner _) -> unwrap-stmt-node inner
+  _ -> r
+
+#[diverges]
 lower-stmt: PgCst -> PgStmt
 lower-stmt raw-stmt =
   let
-    node = case raw-stmt of
-      CstRule _ _ "stmt" _ (Cons inner _) -> inner
-      CstRule _ _ "PreparableStmt" _ (Cons inner _) -> inner
-      _ -> raw-stmt
+    node = unwrap-stmt-node raw-stmt
     sp = cst-span node
     nm = case node of { CstRule _ _ n _ _ -> n; CstToken _ -> "token" }
   in if nm == "SelectStmt" then StmtSelect (lower-select node)
@@ -1190,10 +1208,11 @@ lower-stmt raw-stmt =
   else if nm == "UpdateStmt" then StmtUpdate (lower-update node)
   else if nm == "DeleteStmt" then StmtDelete (lower-delete node)
   else if nm == "CreateStmt" then StmtCreateTable (lower-create-table node)
-  else if nm == "CreateDomainStmt" then StmtCreateDomain (lower-create-domain node)
-  else if nm == "CreateEnumStmt" then
+  else if nm == "CreateDomainStmt" || (contains-kw "create" node && contains-kw "domain" node) then
+    StmtCreateDomain (lower-create-domain node)
+  else if nm == "CreateEnumStmt" || (contains-kw "create" node && contains-kw "type" node && contains-kw "enum" node) then
     StmtCreateEnum (PgCreateEnumAst {
-      enum-type = extract-qual-name node,
+      enum-type = extract-ddl-obj-name node,
       labels = collect-str-lits node,
       span = sp,
     })

@@ -1,0 +1,824 @@
+-- | Bidirectional PostgreSQL 19 schema metaprogramming (`postgres/ddl`):
+--   1. DB-First: Parses multi-statement PostgreSQL 19 DDL scripts (`CREATE TABLE`,
+--      `CREATE DOMAIN`, `CREATE TYPE ... AS ENUM / (...) / RANGE`, `CREATE EXTENSION`,
+--      `CREATE VIEW`, `ALTER TABLE`, `DROP TABLE`, including PG18/19 `VIRTUAL`
+--      generated columns, `WITHOUT OVERLAPS` temporal keys, and `[NOT] ENFORCED`
+--      constraints) via the zero-FFI `postgres/parser` into a `PgSchemaCatalog`,
+--      and generates idiomatic Draft-0.3 Cinch HKD table + enum + domain modules.
+--   2. Code-First: Diffs desired vs baseline `PgSchemaCatalog` snapshots into
+--      deterministic forward (`up-sql`) and reversible (`down-sql`) PostgreSQL 19
+--      migration statements.
+--   3. Live Introspection: Reads `pg_catalog` over any `PgReadable` `PgConn` into
+--      a `PgSchemaCatalog` for online drift verification.
+
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine
+import data/nat (saturating-sub)
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (DoubleQuoteIdent, quote-ident)
+import data/string
+import effect/io
+import effect/sql/backend (BackendError, RowDecoder, decode-col)
+import effect/stm
+import postgres/conn (PgConn, PgReadable, conn-query)
+import postgres/parser/ast
+import postgres/parser/lower (parse-sql-with)
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/sql (CatalogColumn, CatalogTable, PgSchemaCatalog)
+import postgres/types (Postgres)
+import postgres/wire (PgServerError)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export PgDomainSpec, PgEnumSpec, PgCompositeSpec, PgSchemaBundle
+export catalog-from-ddl-with, catalog-from-ddl
+export pg-type-to-cinch-type, snake-to-kebab, snake-to-pascal
+export emit-cinch-schema-module
+export SchemaDiff, diff-schema-catalogs, emit-create-table-ddl
+export introspect-live-catalog
+
+-- =========================================================================
+-- 1. Rich Schema Bundle (Catalog + Domains + Enums + Composites)
+-- =========================================================================
+
+data PgDomainSpec = {
+  schema-name: String,
+  domain-name: String,
+  base-sql-type: String,
+  not-null: Bool,
+} deriving (Eq)
+
+data PgEnumSpec = {
+  schema-name: String,
+  enum-name: String,
+  labels: List String,
+} deriving (Eq)
+
+data PgCompositeSpec = {
+  schema-name: String,
+  comp-name: String,
+  fields: List (String, String),
+} deriving (Eq)
+
+data PgSchemaBundle = {
+  catalog: PgSchemaCatalog,
+  domains: List PgDomainSpec,
+  enums: List PgEnumSpec,
+  composites: List PgCompositeSpec,
+} deriving (Eq)
+
+empty-schema-bundle: PgSchemaBundle
+empty-schema-bundle = PgSchemaBundle {
+  catalog = PgSchemaCatalog { tables = Nil, extensions = Nil },
+  domains = Nil,
+  enums = Nil,
+  composites = Nil,
+}
+
+-- =========================================================================
+-- 2. Identifier Case Conversions & SQL-to-Cinch Type Mapping
+-- =========================================================================
+
+#[diverges]
+ascii-lower-bytes: Bytes -> Nat -> List U8 -> List U8
+ascii-lower-bytes bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      lo = if b >= 65 && b <= 90 then wrapping-add-u8 b 32 else b
+    in ascii-lower-bytes bs (idx + 1) (lo : rev-acc)
+
+lower-ascii: String -> String
+lower-ascii s =
+  case string-from-bytes (bytes-from-u8s (reverse (ascii-lower-bytes (string-to-bytes s) 0 Nil))) of
+    Some out -> out
+    None -> s
+
+#[diverges]
+kebab-loop: Bytes -> Nat -> List U8 -> List U8
+kebab-loop bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      lo = if b >= 65 && b <= 90 then wrapping-add-u8 b 32 else if b == 95 then 45 else b
+    in kebab-loop bs (idx + 1) (lo : rev-acc)
+
+-- | Convert SQL `snake_case` identifier to idiomatic Cinch `kebab-case`.
+snake-to-kebab: String -> String
+snake-to-kebab s =
+  case string-from-bytes (bytes-from-u8s (reverse (kebab-loop (string-to-bytes s) 0 Nil))) of
+    Some out ->
+      if out == "type" || out == "data" || out == "meta" || out == "module" || out == "where" || out == "case" || out == "let" || out == "in" || out == "spec" then
+        out <> "-col"
+      else out
+    None -> s
+
+#[diverges]
+pascal-loop: Bytes -> Nat -> Bool -> List U8 -> List U8
+pascal-loop bs idx cap-next rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let b = bytes-get-u8 bs idx in
+    if b == 95 || b == 45 || b == 32 then
+      pascal-loop bs (idx + 1) True rev-acc
+    else
+      let
+        ch =
+          if cap-next && b >= 97 && b <= 122 then wrapping-sub-u8 b 32
+          else if not cap-next && b >= 65 && b <= 90 then wrapping-add-u8 b 32
+          else b
+      in pascal-loop bs (idx + 1) False (ch : rev-acc)
+
+-- | Convert SQL `snake_case` identifier to idiomatic Cinch `PascalCase`.
+snake-to-pascal: String -> String
+snake-to-pascal s =
+  case string-from-bytes (bytes-from-u8s (reverse (pascal-loop (string-to-bytes s) 0 True Nil))) of
+    Some out -> if out == "" then "Unnamed" else out
+    None -> "Unnamed"
+
+type-ref-sql: PgTypeRef -> String
+type-ref-sql tr =
+  let base = lower-ascii tr.qual-name.name in
+  if tr.array-dims > 0 then base <> "[]"
+  else if base == "timestamp" && tr.with-tz then "timestamptz"
+  else base
+
+-- | Map a normalized PostgreSQL type name to its idiomatic Cinch host type spelling.
+#[diverges]
+pg-type-to-cinch-type: List PgDomainSpec -> List PgEnumSpec -> String -> String
+pg-type-to-cinch-type domains enums raw-ty =
+  let t = lower-ascii raw-ty in
+  if has-array-brackets t then
+    let elem = strip-brackets t in
+    "PgArray " <> wrap-parens-if-app (pg-type-to-cinch-type domains enums elem)
+  else if t == "bool" || t == "boolean" then "Bool"
+  else if t == "int2" || t == "smallint" || t == "smallserial" then "I16"
+  else if t == "int4" || t == "int" || t == "integer" || t == "serial" then "I32"
+  else if t == "int8" || t == "bigint" || t == "bigserial" then "I64"
+  else if t == "float4" || t == "real" then "F32"
+  else if t == "float8" || t == "double precision" then "F64"
+  else if t == "numeric" || t == "decimal" then "PgNumeric"
+  else if t == "text" || t == "varchar" || t == "character varying" || t == "char" || t == "bpchar" || t == "name" || t == "citext" then "String"
+  else if t == "bytea" then "Bytes"
+  else if t == "uuid" then "Uuid"
+  else if t == "date" then "PgDate"
+  else if t == "time" || t == "time without time zone" then "PgTime"
+  else if t == "timestamp" || t == "timestamp without time zone" then "PgTimestamp"
+  else if t == "timestamptz" || t == "timestamp with time zone" then "PgTimestamptz"
+  else if t == "interval" then "PgInterval"
+  else if t == "json" then "PgJson"
+  else if t == "jsonb" then "PgJsonb"
+  else if t == "inet" || t == "cidr" then "PgInet"
+  else if t == "int4range" then "PgRange I32"
+  else if t == "int8range" then "PgRange I64"
+  else if t == "daterange" then "PgRange PgDate"
+  else if t == "tstzrange" then "PgRange PgTimestamptz"
+  else if t == "vector" then "Vector"
+  else if t == "geometry" || t == "geography" then "Geometry"
+  else
+    case find-enum-by-name enums t of
+      Some e -> snake-to-pascal e.enum-name
+      None -> case find-domain-by-name domains t of
+        Some d -> snake-to-pascal d.domain-name
+        None -> "String"
+
+has-array-brackets: String -> Bool
+has-array-brackets s =
+  let bs = string-to-bytes s in
+  let n = bytes-len bs in
+  if n < 2 then False
+  else
+    let i1 = saturating-sub n 2 in
+    let i2 = saturating-sub n 1 in
+    if i1 < bytes-len bs && i2 < bytes-len bs then
+      bytes-get-u8 bs i1 == 91 && bytes-get-u8 bs i2 == 93
+    else False
+
+#[diverges]
+take-n-bytes: Bytes -> Nat -> Nat -> List U8 -> String
+take-n-bytes bs idx lim rev-acc =
+  if idx >= lim || idx >= bytes-len bs then
+    case string-from-bytes (bytes-from-u8s (reverse rev-acc)) of
+      Some s -> s
+      None -> ""
+  else take-n-bytes bs (idx + 1) lim (bytes-get-u8 bs idx : rev-acc)
+
+strip-brackets: String -> String
+strip-brackets s =
+  let bs = string-to-bytes s in
+  take-n-bytes bs 0 (saturating-sub (bytes-len bs) 2) Nil
+
+#[diverges]
+has-space-loop: Bytes -> Nat -> Bool
+has-space-loop bs idx =
+  if idx >= bytes-len bs then False
+  else bytes-get-u8 bs idx == 32 || has-space-loop bs (idx + 1)
+
+wrap-parens-if-app: String -> String
+wrap-parens-if-app s =
+  if has-space-loop (string-to-bytes s) 0 then "(" <> s <> ")" else s
+
+#[diverges]
+find-enum-by-name: List PgEnumSpec -> String -> Option PgEnumSpec
+find-enum-by-name es wanted = case es of
+  Nil -> None
+  e : rest -> if lower-ascii e.enum-name == wanted then Some e else find-enum-by-name rest wanted
+
+#[diverges]
+find-domain-by-name: List PgDomainSpec -> String -> Option PgDomainSpec
+find-domain-by-name ds wanted = case ds of
+  Nil -> None
+  d : rest -> if lower-ascii d.domain-name == wanted then Some d else find-domain-by-name rest wanted
+
+-- =========================================================================
+-- 3. DB-First: Replay PostgreSQL 19 DDL AST into `PgSchemaBundle`
+-- =========================================================================
+
+schema-or-public: Option String -> String
+schema-or-public s = case s of
+  Some x -> lower-ascii x
+  None -> "public"
+
+is-serial-type: String -> Bool
+is-serial-type t =
+  t == "serial" || t == "bigserial" || t == "smallserial"
+
+#[diverges]
+inspect-col-constraints: List PgColConstraint -> (Bool, Bool, Bool, Bool, Bool)
+inspect-col-constraints cs = case cs of
+  Nil -> (False, False, False, False, False)
+  c : rest ->
+    let (nn, pk, uq, def, virt) = inspect-col-constraints rest in
+    case c of
+      ColNotNull -> (True, pk, uq, def, virt)
+      ColPrimaryKey -> (True, True, uq, def, virt)
+      ColUnique -> (nn, pk, True, def, virt)
+      ColDefault _ -> (nn, pk, uq, True, virt)
+      ColGenerated (GenVirtual _) -> (nn, pk, uq, True, True)
+      ColGenerated (GenStored _) -> (nn, pk, uq, True, True)
+      ColGenerated (GenIdentity _) -> (True, pk, uq, True, False)
+      _ -> (nn, pk, uq, def, virt)
+
+#[diverges]
+str-mem: String -> List String -> Bool
+str-mem x xs = case xs of
+  Nil -> False
+  h : t -> x == h || str-mem x t
+
+#[diverges]
+extract-table-pks: List PgTableConstraintSpec -> List String
+extract-table-pks cs = case cs of
+  Nil -> Nil
+  c : rest ->
+    case c of
+      TblPrimaryKey _ cols _ -> (lower-ascii <$> cols) <> extract-table-pks rest
+      _ -> extract-table-pks rest
+
+#[diverges]
+extract-table-uniques: List PgTableConstraintSpec -> List (List String)
+extract-table-uniques cs = case cs of
+  Nil -> Nil
+  c : rest ->
+    case c of
+      TblUnique _ cols _ -> (lower-ascii <$> cols) : extract-table-uniques rest
+      _ -> extract-table-uniques rest
+
+#[diverges]
+lower-create-cols: List String -> List PgColumnSpec -> (List CatalogColumn, List String, List (List String))
+lower-create-cols tbl-pks specs = case specs of
+  Nil -> (Nil, Nil, Nil)
+  sp : rest ->
+    let
+      (more-cols, more-pks, more-uqs) = lower-create-cols tbl-pks rest
+      cname = lower-ascii sp.name
+      sql-t = type-ref-sql sp.col-type
+      (c-nn, c-pk, c-uq, c-def, c-gen) = inspect-col-constraints sp.constraints
+      in-tbl-pk = str-mem cname tbl-pks
+      is-ser = is-serial-type sql-t
+      col-rec = CatalogColumn {
+        name = cname,
+        sql-type = if sql-t == "serial" then "int4" else if sql-t == "bigserial" then "int8" else if sql-t == "smallserial" then "int2" else sql-t,
+        not-null = c-nn || c-pk || in-tbl-pk || is-ser,
+        has-default = c-def || is-ser,
+        is-virtual-generated = c-gen,
+      }
+      pks1 = if c-pk then cname : more-pks else more-pks
+      uqs1 = if c-uq then [cname] : more-uqs else more-uqs
+    in (col-rec : more-cols, pks1, uqs1)
+
+#[diverges]
+upsert-table: CatalogTable -> List CatalogTable -> List CatalogTable
+upsert-table new-t ts = case ts of
+  Nil -> [new-t]
+  t : rest ->
+    if lower-ascii t.schema-name == lower-ascii new-t.schema-name && lower-ascii t.table-name == lower-ascii new-t.table-name then
+      new-t : rest
+    else t : upsert-table new-t rest
+
+#[diverges]
+remove-tables-named: List PgQualName -> List CatalogTable -> List CatalogTable
+remove-tables-named qns ts = case ts of
+  Nil -> Nil
+  t : rest ->
+    if matches-any-qname t qns then remove-tables-named qns rest
+    else t : remove-tables-named qns rest
+
+#[diverges]
+matches-any-qname: CatalogTable -> List PgQualName -> Bool
+matches-any-qname tbl qns = case qns of
+  Nil -> False
+  q : rest ->
+    let
+      n-ok = lower-ascii tbl.table-name == lower-ascii q.name
+      s-ok = case q.schema of { None -> True; Some s -> lower-ascii tbl.schema-name == lower-ascii s }
+    in (n-ok && s-ok) || matches-any-qname tbl rest
+
+#[diverges]
+apply-alter-actions: CatalogTable -> List PgAlterAction -> CatalogTable
+apply-alter-actions tbl acts = case acts of
+  Nil -> tbl
+  act : rest ->
+    let tbl1 = case act of
+          AlterAddColumn col-sp ->
+            let (new-cols, new-pks, new-uqs) = lower-create-cols tbl.primary-key [col-sp] in
+            CatalogTable {
+              ..tbl,
+              columns = tbl.columns <> new-cols,
+              primary-key = tbl.primary-key <> new-pks,
+              unique-keys = tbl.unique-keys <> new-uqs,
+            }
+          AlterDropColumn cname _ ->
+            let clow = lower-ascii cname in
+            CatalogTable {
+              ..tbl,
+              columns = filter-out-col clow tbl.columns,
+            }
+          AlterSetNotNull cname ->
+            CatalogTable { ..tbl, columns = set-col-nullability (lower-ascii cname) True tbl.columns }
+          AlterDropNotNull cname ->
+            CatalogTable { ..tbl, columns = set-col-nullability (lower-ascii cname) False tbl.columns }
+          AlterAddConstraint (TblPrimaryKey _ cols _) ->
+            let pks = lower-ascii <$> cols in
+            CatalogTable { ..tbl, primary-key = pks }
+          AlterAddConstraint (TblUnique _ cols _) ->
+            CatalogTable { ..tbl, unique-keys = tbl.unique-keys <> [lower-ascii <$> cols] }
+          _ -> tbl
+    in apply-alter-actions tbl1 rest
+
+#[diverges]
+filter-out-col: String -> List CatalogColumn -> List CatalogColumn
+filter-out-col unwanted cols = case cols of
+  Nil -> Nil
+  c : rest ->
+    if lower-ascii c.name == unwanted then filter-out-col unwanted rest
+    else c : filter-out-col unwanted rest
+
+#[diverges]
+set-col-nullability: String -> Bool -> List CatalogColumn -> List CatalogColumn
+set-col-nullability target nn cols = case cols of
+  Nil -> Nil
+  c : rest ->
+    let c1 = if lower-ascii c.name == target then CatalogColumn { ..c, not-null = nn } else c in
+    c1 : set-col-nullability target nn rest
+
+#[diverges]
+alter-matching-table: PgQualName -> List PgAlterAction -> List CatalogTable -> List CatalogTable
+alter-matching-table qn acts ts = case ts of
+  Nil -> Nil
+  t : rest ->
+    if matches-any-qname t [qn] then apply-alter-actions t acts : rest
+    else t : alter-matching-table qn acts rest
+
+#[diverges]
+apply-ddl-stmt: PgSchemaBundle -> PgStmt -> PgSchemaBundle
+apply-ddl-stmt b stmt = case stmt of
+  StmtCreateExtension ext ->
+    let
+      en = lower-ascii ext.ext-name
+      exts1 = if str-mem en b.catalog.extensions then b.catalog.extensions else b.catalog.extensions <> [en]
+    in PgSchemaBundle { ..b, catalog = PgSchemaCatalog { ..b.catalog, extensions = exts1 } }
+  StmtCreateDomain dom ->
+    let d = PgDomainSpec {
+          schema-name = schema-or-public dom.domain.schema,
+          domain-name = lower-ascii dom.domain.name,
+          base-sql-type = type-ref-sql dom.base-type,
+          not-null = dom.not-null,
+        } in
+    PgSchemaBundle { ..b, domains = b.domains <> [d] }
+  StmtCreateEnum en ->
+    let e = PgEnumSpec {
+          schema-name = schema-or-public en.enum-type.schema,
+          enum-name = lower-ascii en.enum-type.name,
+          labels = en.labels,
+        } in
+    PgSchemaBundle { ..b, enums = b.enums <> [e] }
+  StmtCreateComposite comp ->
+    let
+      fs = (\pair -> case pair of (fn, tr) -> (lower-ascii fn, type-ref-sql tr)) <$> comp.attributes
+      c = PgCompositeSpec {
+        schema-name = schema-or-public comp.comp-type.schema,
+        comp-name = lower-ascii comp.comp-type.name,
+        fields = fs,
+      }
+    in PgSchemaBundle { ..b, composites = b.composites <> [c] }
+  StmtCreateTable ct ->
+    let
+      tbl-pks = extract-table-pks ct.constraints
+      tbl-uqs = extract-table-uniques ct.constraints
+      (cols, inline-pks, inline-uqs) = lower-create-cols tbl-pks ct.columns
+      new-tbl = CatalogTable {
+        schema-name = schema-or-public ct.table.schema,
+        table-name = lower-ascii ct.table.name,
+        columns = cols,
+        primary-key = inline-pks <> tbl-pks,
+        unique-keys = inline-uqs <> tbl-uqs,
+      }
+    in PgSchemaBundle {
+      ..b,
+      catalog = PgSchemaCatalog { ..b.catalog, tables = upsert-table new-tbl b.catalog.tables },
+    }
+  StmtAlterTable alt ->
+    PgSchemaBundle {
+      ..b,
+      catalog = PgSchemaCatalog {
+        ..b.catalog,
+        tables = alter-matching-table alt.table alt.actions b.catalog.tables,
+      },
+    }
+  StmtDrop dr ->
+    if lower-ascii dr.object-kind == "table" then
+      PgSchemaBundle {
+        ..b,
+        catalog = PgSchemaCatalog {
+          ..b.catalog,
+          tables = remove-tables-named dr.names b.catalog.tables,
+        },
+      }
+    else b
+  _ -> b
+
+#[diverges]
+apply-ddl-stmts: PgSchemaBundle -> List PgStmt -> PgSchemaBundle
+apply-ddl-stmts b stmts = case stmts of
+  Nil -> b
+  s : rest -> apply-ddl-stmts (apply-ddl-stmt b s) rest
+
+-- | Replay a multi-statement PostgreSQL 19 DDL script into a `PgSchemaBundle` using pre-built `PgParserTables`.
+#[diverges]
+catalog-from-ddl-with: PgParserTables -> String -> Result String PgSchemaBundle
+catalog-from-ddl-with tbl ddl-sql =
+  case parse-sql-with tbl ddl-sql of
+    Err pe -> Err ("pg19 DDL parse error: " <> pe.message)
+    Ok stmts -> Ok (apply-ddl-stmts empty-schema-bundle stmts)
+
+-- | Replay a multi-statement PostgreSQL 19 DDL script into a `PgSchemaBundle`.
+#[diverges]
+catalog-from-ddl: String -> Result String PgSchemaBundle
+catalog-from-ddl ddl-sql =
+  catalog-from-ddl-with (build-parser-tables ()) ddl-sql
+
+-- =========================================================================
+-- 4. DB-First Codegen: `PgSchemaBundle` -> Idiomatic Draft-0.3 Cinch Source
+-- =========================================================================
+
+#[diverges]
+emit-enum-ctors: List String -> String
+emit-enum-ctors labels = case labels of
+  Nil -> ""
+  l : rest -> "  | " <> snake-to-pascal l <> "\n" <> emit-enum-ctors rest
+
+#[diverges]
+emit-enum-decls: List PgEnumSpec -> String
+emit-enum-decls enums = case enums of
+  Nil -> ""
+  e : rest ->
+    let tname = snake-to-pascal e.enum-name in
+    "data " <> tname <> "\n" <> emit-enum-ctors e.labels <> "  deriving (Eq)\n\n"
+      <> emit-enum-decls rest
+
+#[diverges]
+emit-domain-decls: List PgDomainSpec -> List PgEnumSpec -> List PgDomainSpec -> String
+emit-domain-decls all-doms enums doms = case doms of
+  Nil -> ""
+  d : rest ->
+    let
+      tname = snake-to-pascal d.domain-name
+      base-c = pg-type-to-cinch-type all-doms enums d.base-sql-type
+    in "data " <> tname <> " = {\n  value: " <> base-c <> ",\n} deriving (Eq)\n\n"
+      <> emit-domain-decls all-doms enums rest
+
+col-write-policy-name: CatalogColumn -> String
+col-write-policy-name c =
+  if c.is-virtual-generated then "GeneratedNeverWrite"
+  else if c.has-default then "DefaultWrite"
+  else "RequiredWrite"
+
+#[diverges]
+emit-hkd-fields: List PgDomainSpec -> List PgEnumSpec -> List CatalogColumn -> String
+emit-hkd-fields doms enums cols = case cols of
+  Nil -> ""
+  c : rest ->
+    let
+      fname = snake-to-kebab c.name
+      null-tag = if c.not-null then "NotNull" else "Null"
+      wp = col-write-policy-name c
+      cty = wrap-parens-if-app (pg-type-to-cinch-type doms enums c.sql-type)
+    in "  " <> fname <> ": Col ctx (ColSpec " <> null-tag <> " " <> wp <> " " <> cty <> "),\n"
+      <> emit-hkd-fields doms enums rest
+
+#[diverges]
+emit-table-decls: List PgDomainSpec -> List PgEnumSpec -> List CatalogTable -> String
+emit-table-decls doms enums ts = case ts of
+  Nil -> ""
+  t : rest ->
+    let row-name = snake-to-pascal t.table-name <> "Row" in
+    "data " <> row-name <> " ctx = {\n"
+      <> emit-hkd-fields doms enums t.columns
+      <> "}\n\n"
+      <> emit-table-decls doms enums rest
+
+-- | Render a complete, self-contained Draft-0.3 Cinch schema module for `bundle`.
+#[diverges]
+emit-cinch-schema-module: PgSchemaBundle -> String
+emit-cinch-schema-module bundle =
+  "-- Auto-generated Draft-0.3 Cinch PostgreSQL 19 schema module.\n"
+    <> "import data/array\n"
+    <> "import data/bool\n"
+    <> "import data/bytes\n"
+    <> "import data/int\n"
+    <> "import data/option\n"
+    <> "import data/sql/dialect (NotNull, Null)\n"
+    <> "import data/string\n"
+    <> "import postgres/ext/pgvector (Vector)\n"
+    <> "import postgres/ext/postgis (Geometry)\n"
+    <> "import postgres/query (Col, ColSpec, DefaultWrite, GeneratedNeverWrite, RequiredWrite)\n"
+    <> "import postgres/types\n"
+    <> "import relation/eq (Eq)\n\n"
+    <> emit-enum-decls bundle.enums
+    <> emit-domain-decls bundle.domains bundle.enums bundle.domains
+    <> emit-table-decls bundle.domains bundle.enums bundle.catalog.tables
+
+-- =========================================================================
+-- 5. Code-First Schema Diffing (`PgSchemaCatalog` -> Up/Down PG19 DDL)
+-- =========================================================================
+
+data SchemaDiff = {
+  up-sql: List String,
+  down-sql: List String,
+} deriving (Eq)
+
+pg-q: String -> String
+pg-q s = quote-ident DoubleQuoteIdent s
+
+qual-tbl-sql: CatalogTable -> String
+qual-tbl-sql t =
+  if t.schema-name == "" || t.schema-name == "public" then pg-q t.table-name
+  else pg-q t.schema-name <> "." <> pg-q t.table-name
+
+emit-col-ddl: CatalogColumn -> String
+emit-col-ddl c =
+  let
+    nn = if c.not-null then " NOT NULL" else ""
+  in pg-q c.name <> " " <> c.sql-type <> nn
+
+#[diverges]
+join-csv-strs: List String -> String
+join-csv-strs xs = case xs of
+  Nil -> ""
+  x : Nil -> x
+  x : rest -> x <> ", " <> join-csv-strs rest
+
+-- | Emit `CREATE TABLE` PostgreSQL 19 DDL for a `CatalogTable`.
+#[diverges]
+emit-create-table-ddl: CatalogTable -> String
+emit-create-table-ddl tbl =
+  let
+    col-defs = emit-col-ddl <$> tbl.columns
+    pk-def =
+      if list-length tbl.primary-key == 0 then Nil
+      else ["PRIMARY KEY (" <> join-csv-strs (pg-q <$> tbl.primary-key) <> ")"]
+    uq-defs = (\uk -> "UNIQUE (" <> join-csv-strs (pg-q <$> uk) <> ")") <$> tbl.unique-keys
+    items = col-defs <> pk-def <> uq-defs
+  in "CREATE TABLE " <> qual-tbl-sql tbl <> " (" <> join-csv-strs items <> ")"
+
+#[diverges]
+find-cat-table: List CatalogTable -> String -> String -> Option CatalogTable
+find-cat-table ts sch nm = case ts of
+  Nil -> None
+  t : rest ->
+    if lower-ascii t.schema-name == lower-ascii sch && lower-ascii t.table-name == lower-ascii nm then Some t
+    else find-cat-table rest sch nm
+
+#[diverges]
+find-cat-col: List CatalogColumn -> String -> Option CatalogColumn
+find-cat-col cs nm = case cs of
+  Nil -> None
+  c : rest -> if lower-ascii c.name == lower-ascii nm then Some c else find-cat-col rest nm
+
+#[diverges]
+diff-extensions: List String -> List String -> (List String, List String)
+diff-extensions cur-exts des-exts =
+  let
+    added = filter-missing-str cur-exts des-exts
+    up = (\e -> "CREATE EXTENSION IF NOT EXISTS " <> pg-q e) <$> added
+    down = (\e -> "DROP EXTENSION IF EXISTS " <> pg-q e) <$> reverse added
+  in (up, down)
+
+#[diverges]
+filter-missing-str: List String -> List String -> List String
+filter-missing-str existing candidates = case candidates of
+  Nil -> Nil
+  x : rest ->
+    if str-mem (lower-ascii x) (lower-ascii <$> existing) then filter-missing-str existing rest
+    else x : filter-missing-str existing rest
+
+#[diverges]
+diff-table-columns: CatalogTable -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
+diff-table-columns des-tbl cur-cols des-cols =
+  let
+    qname = qual-tbl-sql des-tbl
+    (add-up, add-down) = diff-added-cols qname cur-cols des-cols
+    (drop-up, drop-down) = diff-dropped-cols qname des-cols cur-cols
+  in (add-up <> drop-up, drop-down <> add-down)
+
+#[diverges]
+diff-added-cols: String -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
+diff-added-cols qname cur-cols des-cols = case des-cols of
+  Nil -> (Nil, Nil)
+  dc : rest ->
+    let (ru, rd) = diff-added-cols qname cur-cols rest in
+    case find-cat-col cur-cols dc.name of
+      None ->
+        let
+          u = "ALTER TABLE " <> qname <> " ADD COLUMN " <> emit-col-ddl dc
+          d = "ALTER TABLE " <> qname <> " DROP COLUMN " <> pg-q dc.name
+        in (u : ru, rd <> [d])
+      Some cc ->
+        if cc.not-null /= dc.not-null then
+          let
+            u = "ALTER TABLE " <> qname <> " ALTER COLUMN " <> pg-q dc.name <> (if dc.not-null then " SET NOT NULL" else " DROP NOT NULL")
+            d = "ALTER TABLE " <> qname <> " ALTER COLUMN " <> pg-q dc.name <> (if cc.not-null then " SET NOT NULL" else " DROP NOT NULL")
+          in (u : ru, rd <> [d])
+        else (ru, rd)
+
+#[diverges]
+diff-dropped-cols: String -> List CatalogColumn -> List CatalogColumn -> (List String, List String)
+diff-dropped-cols qname des-cols cur-cols = case cur-cols of
+  Nil -> (Nil, Nil)
+  cc : rest ->
+    let (ru, rd) = diff-dropped-cols qname des-cols rest in
+    case find-cat-col des-cols cc.name of
+      Some _ -> (ru, rd)
+      None ->
+        let
+          u = "ALTER TABLE " <> qname <> " DROP COLUMN " <> pg-q cc.name
+          d = "ALTER TABLE " <> qname <> " ADD COLUMN " <> emit-col-ddl cc
+        in (u : ru, rd <> [d])
+
+#[diverges]
+diff-desired-tables: List CatalogTable -> List CatalogTable -> (List String, List String)
+diff-desired-tables cur-ts des-ts = case des-ts of
+  Nil -> (Nil, Nil)
+  dt : rest ->
+    let (ru, rd) = diff-desired-tables cur-ts rest in
+    case find-cat-table cur-ts dt.schema-name dt.table-name of
+      None ->
+        let
+          u = emit-create-table-ddl dt
+          d = "DROP TABLE " <> qual-tbl-sql dt
+        in (u : ru, rd <> [d])
+      Some ct ->
+        let (cu, cd) = diff-table-columns dt ct.columns dt.columns in
+        (cu <> ru, rd <> cd)
+
+#[diverges]
+diff-dropped-tables: List CatalogTable -> List CatalogTable -> (List String, List String)
+diff-dropped-tables des-ts cur-ts = case cur-ts of
+  Nil -> (Nil, Nil)
+  ct : rest ->
+    let (ru, rd) = diff-dropped-tables des-ts rest in
+    case find-cat-table des-ts ct.schema-name ct.table-name of
+      Some _ -> (ru, rd)
+      None ->
+        let
+          u = "DROP TABLE " <> qual-tbl-sql ct
+          d = emit-create-table-ddl ct
+        in (u : ru, rd <> [d])
+
+-- | Diff `current` vs `desired` `PgSchemaCatalog` snapshots into deterministic
+-- forward (`up-sql`) and reversible (`down-sql`) PostgreSQL 19 DDL migrations.
+#[diverges]
+diff-schema-catalogs: PgSchemaCatalog -> PgSchemaCatalog -> SchemaDiff
+diff-schema-catalogs current desired =
+  let
+    (ext-u, ext-d) = diff-extensions current.extensions desired.extensions
+    (tbl-u, tbl-d) = diff-desired-tables current.tables desired.tables
+    (drp-u, drp-d) = diff-dropped-tables desired.tables current.tables
+  in SchemaDiff {
+    up-sql = ext-u <> tbl-u <> drp-u,
+    down-sql = drp-d <> tbl-d <> ext-d,
+  }
+
+-- =========================================================================
+-- 6. Live `pg_catalog` Schema Introspection over `PgConn`
+-- =========================================================================
+
+data RawCatAttrRow = {
+  schema-name: String,
+  table-name: String,
+  col-name: String,
+  type-name: String,
+  not-null: Bool,
+  has-default: Bool,
+  is-generated: Bool,
+}
+
+#[diverges]
+group-attr-rows: List RawCatAttrRow -> List CatalogTable -> List CatalogTable
+group-attr-rows rows acc = case rows of
+  Nil -> acc
+  r : rest ->
+    let
+      col = CatalogColumn {
+        name = r.col-name,
+        sql-type = r.type-name,
+        not-null = r.not-null,
+        has-default = r.has-default,
+        is-virtual-generated = r.is-generated,
+      }
+    in group-attr-rows rest (append-col-to-table r.schema-name r.table-name col acc)
+
+#[diverges]
+append-col-to-table: String -> String -> CatalogColumn -> List CatalogTable -> List CatalogTable
+append-col-to-table sch tbl col ts = case ts of
+  Nil ->
+    [CatalogTable {
+      schema-name = sch,
+      table-name = tbl,
+      columns = [col],
+      primary-key = Nil,
+      unique-keys = Nil,
+    }]
+  t : rest ->
+    if t.schema-name == sch && t.table-name == tbl then
+      CatalogTable { ..t, columns = t.columns <> [col] } : rest
+    else t : append-col-to-table sch tbl col rest
+
+-- | Introspect user tables, columns, and installed extensions from a live `PgReadable`
+-- PostgreSQL 14..19 server (`pg_catalog`).
+#[diverges]
+introspect-live-catalog:
+  forall (r: Region) (ver: Nat) access.
+  PgReadable access =>
+  PgConn r ver access ->
+  [IO r, STM] Result (BackendError PgServerError) PgSchemaCatalog
+introspect-live-catalog conn =
+  let
+    attr-sql =
+      "SELECT n.nspname::text, c.relname::text, a.attname::text, t.typname::text, "
+        <> "a.attnotnull, a.atthasdef, (a.attgenerated <> '') "
+        <> "FROM pg_catalog.pg_attribute a "
+        <> "JOIN pg_catalog.pg_class c ON c.oid = a.attrelid "
+        <> "JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace "
+        <> "JOIN pg_catalog.pg_type t ON t.oid = a.atttypid "
+        <> "WHERE c.relkind IN ('r', 'p', 'v', 'm') AND a.attnum > 0 AND NOT a.attisdropped "
+        <> "AND n.nspname NOT IN ('pg_catalog', 'information_schema') "
+        <> "ORDER BY n.nspname, c.relname, a.attnum"
+    attr-dec =
+      ((\s tbl cn tn nn hd ig -> RawCatAttrRow {
+        schema-name = s,
+        table-name = tbl,
+        col-name = cn,
+        type-name = tn,
+        not-null = nn,
+        has-default = hd,
+        is-generated = ig,
+      })
+        <$> decode-col 0
+        <*> decode-col 1
+        <*> decode-col 2
+        <*> decode-col 3
+        <*> decode-col 4
+        <*> decode-col 5
+        <*> decode-col 6: RowDecoder Postgres RawCatAttrRow)
+    ext-sql = "SELECT extname::text FROM pg_catalog.pg_extension ORDER BY extname"
+  in case conn-query conn attr-sql Nil attr-dec of
+    Err e -> Err e
+    Ok attr-rows ->
+      case conn-query conn ext-sql Nil (decode-col 0) of
+        Err e -> Err e
+        Ok exts ->
+          Ok (PgSchemaCatalog {
+            tables = group-attr-rows attr-rows Nil,
+            extensions = exts,
+          })

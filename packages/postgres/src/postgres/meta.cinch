@@ -1,0 +1,336 @@
+-- | Compile-time relational metaprogramming & codegen synthesis bridge
+-- (`postgres/meta`) connecting `meta/syntax-islands` (`sql!{ ... ${expr} ... }`),
+-- `postgres/sql` static analysis, `postgres/ddl` bidirectional reflection, and
+-- `postgres/migrate` safety lints to Cinch's Step-2b relational sinks
+-- (`compiler/TypeDecl`, `compiler/ValueDecl`, `compiler/Diagnostic`, and
+-- `compiler/Artifact`).
+--
+-- For every `sql!{ ... ${expr} ... }` syntax island in a module:
+--   1. Synthesizes the island's typed row record `data __SqlRow_<hex>` (when >= 2
+--      columns) or scalar/unit return type from `SqlAnalysis.columns`, mapping
+--      `NotNull a -> a` and `Null a -> Option a`.
+--   2. Wraps the return carrier according to `SqlAnalysis.cardinality`:
+--      * `ZeroRows`   -> `PgExecMeta`
+--      * `ExactlyOne` -> `RowType`
+--      * `AtMostOne`  -> `Option RowType` (e.g. `LIMIT 1` or primary-key lookup!)
+--      * `ManyRows`   -> `List RowType`
+--   3. Attaches exact dependent version constraints `(<min_ver> <= ver) =>`
+--      (e.g. `190000 <= ver` for `WAIT FOR LSN` / `REPACK` / `IGNORE NULLS`,
+--      `180000 <= ver` for `RETURNING WITH (OLD, NEW)` / `uuidv7()`) and
+--      orthogonal connection access constraints (`PgReadable access =>`,
+--      `PgWritable access =>` including data-modifying CTEs, or
+--      `PgStandby access =>` for standby replay queries) onto the synthesized
+--      site helper `__island_<hex>`.
+--   4. Synthesizes `compiler/Artifact` numbered migration SQL files from
+--      `diff-schema-catalogs` and `compiler/Diagnostic` rows from
+--      `lint-schema-drift`, `lint-unsafe-migration-with`, and `lint-n-plus-one`.
+
+import algebra/semigroup ((<>))
+import category/functor ((<$>))
+import data/bytes
+import data/bool
+import data/list
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/sql/dialect (Nullity, NotNull, Null)
+import data/string
+import postgres/ddl (
+  PgDomainSpec, PgEnumSpec, PgSchemaBundle, SchemaDiff,
+  catalog-from-ddl-with, diff-schema-catalogs, emit-cinch-schema-module,
+  pg-type-to-cinch-type, snake-to-kebab, snake-to-pascal
+)
+import postgres/migrate (
+  LintError, LintSeverity, LintWarning, PgLintFinding,
+  lint-n-plus-one, lint-schema-drift, lint-unsafe-migration-with,
+  migration-checksum-hex
+)
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/sql (
+  AnalyzedColumn, AnalyzedHole, PgSchemaCatalog, RequiredAccess,
+  RequiresReadable, RequiresStandby, RequiresWritable,
+  RowCardinality, AtMostOne, ExactlyOne, ManyRows, ZeroRows,
+  SqlAnalysis, analyze-sql-island-with
+)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (nat-to-string, show)
+
+export SynthesizedIslandDecls, MigrationArtifact
+export synthesize-sql-island-decls, synthesize-sql-island-with
+export synthesize-migration-artifacts, verify-project-sql-bundle
+
+-- | Generated Cinch declarations (`TypeDecl` + `ValueDecl`) for one `sql!{ ... }` site.
+data SynthesizedIslandDecls = {
+  fn-name: String,
+  row-type-decl: Option String,
+  value-sig-decl: String,
+  value-body-decl: String,
+  analysis: SqlAnalysis,
+} deriving (Eq)
+
+-- | Deterministic migration file artifact suitable for emission into `compiler/Artifact`.
+data MigrationArtifact = {
+  up-path: String,
+  up-content: String,
+  down-path: String,
+  down-content: String,
+  checksum: String,
+} deriving (Eq)
+
+#[diverges]
+contains-space-loop: Bytes -> Nat -> Bool
+contains-space-loop bs idx =
+  if idx >= bytes-len bs then False
+  else bytes-get-u8 bs idx == 32 || contains-space-loop bs (idx + 1)
+
+contains-space: String -> Bool
+contains-space s = contains-space-loop (string-to-bytes s) 0
+
+wrap-if-compound: String -> String
+wrap-if-compound ty-s =
+  if contains-space ty-s then "(" <> ty-s <> ")" else ty-s
+
+analyzed-col-cinch-type: List PgDomainSpec -> List PgEnumSpec -> AnalyzedColumn -> String
+analyzed-col-cinch-type doms enums col =
+  let base = pg-type-to-cinch-type doms enums col.sql-type in
+  case col.nullity of
+    NotNull -> base
+    Null -> "Option " <> wrap-if-compound base
+
+analyzed-hole-cinch-type: List PgDomainSpec -> List PgEnumSpec -> AnalyzedHole -> String
+analyzed-hole-cinch-type doms enums hole =
+  let base = pg-type-to-cinch-type doms enums hole.sql-type in
+  case hole.nullity of
+    NotNull -> base
+    Null -> "Option " <> wrap-if-compound base
+
+#[diverges]
+render-row-fields: List PgDomainSpec -> List PgEnumSpec -> List AnalyzedColumn -> String
+render-row-fields doms enums cols = case cols of
+  Nil -> ""
+  c : rest ->
+    "  " <> snake-to-kebab c.name <> ": " <> analyzed-col-cinch-type doms enums c <> ",\n"
+      <> render-row-fields doms enums rest
+
+#[diverges]
+render-row-decoder-expr: String -> Nat -> List AnalyzedColumn -> String
+render-row-decoder-expr rec-name idx cols = case cols of
+  Nil -> "pure (" <> rec-name <> " {})"
+  c : Nil ->
+    let dec-fn = if c.nullity == NotNull then "decode-col " else "decode-nullable-col " in
+    "(\\f0 -> " <> rec-name <> " { " <> snake-to-kebab c.name <> " = f0 }) <$> " <> dec-fn <> nat-to-string idx
+  _ ->
+    render-multi-col-decoder rec-name cols
+
+#[diverges]
+render-lambda-binders: Nat -> Nat -> String
+render-lambda-binders cur total =
+  if cur >= total then ""
+  else
+    let sep = if cur + 1 >= total then "" else " " in
+    "f" <> nat-to-string cur <> sep <> render-lambda-binders (cur + 1) total
+
+#[diverges]
+render-record-inits: Nat -> List AnalyzedColumn -> String
+render-record-inits idx cols = case cols of
+  Nil -> ""
+  c : Nil -> snake-to-kebab c.name <> " = f" <> nat-to-string idx
+  c : rest ->
+    snake-to-kebab c.name <> " = f" <> nat-to-string idx <> ", " <> render-record-inits (idx + 1) rest
+
+#[diverges]
+render-applicative-chain: Nat -> List AnalyzedColumn -> String
+render-applicative-chain idx cols = case cols of
+  Nil -> ""
+  c : rest ->
+    let
+      op = if idx == 0 then " <$> " else " <*> "
+      dec-fn = if c.nullity == NotNull then "decode-col " else "decode-nullable-col "
+    in op <> dec-fn <> nat-to-string idx <> render-applicative-chain (idx + 1) rest
+
+#[diverges]
+render-multi-col-decoder: String -> List AnalyzedColumn -> String
+render-multi-col-decoder rec-name cols =
+  let n = list-length cols in
+  "(\\" <> render-lambda-binders 0 n <> " -> " <> rec-name <> " { " <> render-record-inits 0 cols <> " })"
+    <> render-applicative-chain 0 cols
+
+#[diverges]
+render-hole-param-types: List PgDomainSpec -> List PgEnumSpec -> Nat -> List AnalyzedHole -> String
+render-hole-param-types doms enums hole-cnt holes =
+  render-hole-types-loop doms enums 0 hole-cnt holes
+
+#[diverges]
+find-hole-at: Nat -> List AnalyzedHole -> Option AnalyzedHole
+find-hole-at idx hs = case hs of
+  Nil -> None
+  h : rest -> if h.hole-index == idx then Some h else find-hole-at idx rest
+
+#[diverges]
+render-hole-types-loop: List PgDomainSpec -> List PgEnumSpec -> Nat -> Nat -> List AnalyzedHole -> String
+render-hole-types-loop doms enums cur total holes =
+  if cur >= total then ""
+  else
+    let
+      hty = case find-hole-at cur holes of
+        Some h -> analyzed-hole-cinch-type doms enums h
+        None -> "PgParam"
+    in hty <> " -> " <> render-hole-types-loop doms enums (cur + 1) total holes
+
+#[diverges]
+render-hole-binders: Nat -> Nat -> String
+render-hole-binders cur total =
+  if cur >= total then ""
+  else " h" <> nat-to-string cur <> render-hole-binders (cur + 1) total
+
+#[diverges]
+render-hole-params-list: Nat -> Nat -> String
+render-hole-params-list cur total =
+  if cur >= total then ""
+  else
+    let sep = if cur + 1 >= total then "" else ", " in
+    "pg-param (conn-oid-registry conn) h" <> nat-to-string cur <> sep <> render-hole-params-list (cur + 1) total
+
+access-constraint-prefix: RequiredAccess -> RowCardinality -> String
+access-constraint-prefix acc card = case acc of
+  RequiresStandby -> "PgReadable access => PgStandby access => "
+  RequiresWritable ->
+    if card == ZeroRows then "PgWritable access => "
+    else "PgReadable access => PgWritable access => "
+  RequiresReadable -> "PgReadable access => "
+
+#[diverges]
+escape-cinch-str-bytes: Bytes -> Nat -> List U8 -> List U8
+escape-cinch-str-bytes bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      next-acc =
+        if b == 34 then 34 : 92 : rev-acc
+        else if b == 92 then 92 : 92 : rev-acc
+        else if b == 10 then 110 : 92 : rev-acc
+        else if b == 13 then 114 : 92 : rev-acc
+        else b : rev-acc
+    in escape-cinch-str-bytes bs (idx + 1) next-acc
+
+quote-cinch-str: String -> String
+quote-cinch-str s =
+  let escaped = bytes-from-u8s (reverse (escape-cinch-str-bytes (string-to-bytes s) 0 Nil)) in
+  case string-from-bytes escaped of
+    Some txt -> "\"" <> txt <> "\""
+    None -> "\"\""
+
+-- | Synthesize the Cinch row type declaration (when multi-column) and the version- and
+-- access-mode-indexed `__island_<hex>` helper function from a completed `SqlAnalysis`.
+#[diverges]
+synthesize-sql-island-decls:
+  String ->
+  Nat ->
+  List PgDomainSpec ->
+  List PgEnumSpec ->
+  SqlAnalysis ->
+  SynthesizedIslandDecls
+synthesize-sql-island-decls fn-name hole-count doms enums analysis =
+  let
+    row-rec-name = "SqlRow" <> snake-to-pascal fn-name
+    (row-decl-opt, row-ty-s, dec-s) = case analysis.columns of
+      Nil -> (None, "PgExecMeta", "")
+      c0 : Nil ->
+        let
+          cty = analyzed-col-cinch-type doms enums c0
+          dfn = if c0.nullity == NotNull then "decode-col 0" else "decode-nullable-col 0"
+        in (None, cty, dfn)
+      cols ->
+        let
+          rdecl = "data " <> row-rec-name <> " = {\n" <> render-row-fields doms enums cols <> "} deriving (Eq)"
+          dexpr = render-row-decoder-expr row-rec-name 0 cols
+        in (Some rdecl, row-rec-name, dexpr)
+    out-carrier = case analysis.cardinality of
+      ZeroRows -> "PgExecMeta"
+      ExactlyOne -> row-ty-s
+      AtMostOne -> "Option " <> wrap-if-compound row-ty-s
+      ManyRows -> "List " <> wrap-if-compound row-ty-s
+    ver-guard = "(" <> nat-to-string analysis.min-pg-version <> " <= ver) => "
+    acc-guard = access-constraint-prefix analysis.required-access analysis.cardinality
+    hole-tys = render-hole-param-types doms enums hole-count analysis.holes
+    sig-s =
+      fn-name <> ": forall (r: Region) (ver: Nat) access. "
+        <> acc-guard <> ver-guard
+        <> hole-tys <> "PgConn r ver access -> [IO r, STM] Result (BackendError PgServerError) "
+        <> wrap-if-compound out-carrier
+    params-s =
+      if hole-count == 0 then "Nil"
+      else "[" <> render-hole-params-list 0 hole-count <> "]"
+    sql-lit = quote-cinch-str analysis.parameterized-sql
+    call-s = case analysis.cardinality of
+      ZeroRows -> "conn-exec conn " <> sql-lit <> " " <> params-s
+      ExactlyOne -> "conn-query-one conn " <> sql-lit <> " " <> params-s <> " (" <> dec-s <> ")"
+      AtMostOne -> "conn-query-opt conn " <> sql-lit <> " " <> params-s <> " (" <> dec-s <> ")"
+      ManyRows -> "conn-query conn " <> sql-lit <> " " <> params-s <> " (" <> dec-s <> ")"
+    body-s = fn-name <> render-hole-binders 0 hole-count <> " conn = " <> call-s
+  in SynthesizedIslandDecls {
+    fn-name = fn-name,
+    row-type-decl = row-decl-opt,
+    value-sig-decl = sig-s,
+    value-body-decl = body-s,
+    analysis = analysis,
+  }
+
+-- | Parse, analyze, and synthesize typed Cinch declarations for a `sql!{ ... ${expr} ... }`
+-- syntax island in one step.
+#[diverges]
+synthesize-sql-island-with:
+  PgParserTables ->
+  PgSchemaBundle ->
+  String ->
+  List String ->
+  Result String SynthesizedIslandDecls
+synthesize-sql-island-with tbl bundle fn-name parts =
+  let hole-cnt = saturating-sub (list-length parts) 1 in
+  case analyze-sql-island-with tbl bundle.catalog parts of
+    Err e -> Err e
+    Ok an -> Ok (synthesize-sql-island-decls fn-name hole-cnt bundle.domains bundle.enums an)
+
+#[diverges]
+join-sql-script: List String -> String
+join-sql-script stmts = case stmts of
+  Nil -> ""
+  s : Nil -> s <> ";\n"
+  s : rest -> s <> ";\n" <> join-sql-script rest
+
+-- | Synthesize deterministic `up.sql` / `down.sql` `MigrationArtifact`s from a
+-- `SchemaDiff` for emission into `compiler/Artifact`.
+#[diverges]
+synthesize-migration-artifacts: String -> Nat -> String -> SchemaDiff -> Option MigrationArtifact
+synthesize-migration-artifacts dir-prefix ver-num slug diff =
+  if list-length diff.up-sql == 0 then None
+  else
+    let
+      ver-s = nat-to-string ver-num
+      base = dir-prefix <> "/" <> ver-s <> "_" <> slug
+      up-body = join-sql-script diff.up-sql
+      down-body = join-sql-script diff.down-sql
+    in Some (MigrationArtifact {
+      up-path = base <> ".up.sql",
+      up-content = up-body,
+      down-path = base <> ".down.sql",
+      down-content = down-body,
+      checksum = migration-checksum-hex up-body,
+    })
+
+-- | Run all three compile-time PostgreSQL safety checks (`pg-schema-drift`,
+-- `pg-unsafe-migration`, `pg-n-plus-one`) in one pure call.
+#[diverges]
+verify-project-sql-bundle:
+  PgParserTables ->
+  PgSchemaCatalog ->
+  PgSchemaCatalog ->
+  List String ->
+  List (String, Bool) ->
+  List PgLintFinding
+verify-project-sql-bundle tbl expected-cat actual-cat migration-scripts call-sites =
+  lint-schema-drift expected-cat actual-cat
+    <> lint-unsafe-migration-with tbl migration-scripts
+    <> lint-n-plus-one call-sites

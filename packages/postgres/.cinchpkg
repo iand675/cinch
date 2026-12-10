@@ -21,7 +21,13 @@
     { "name": "postgres/ext/pgvector", "path": "src/postgres/ext/pgvector.cinch" },
     { "name": "postgres/ext/postgis", "path": "src/postgres/ext/postgis.cinch" },
     { "name": "postgres/conn", "path": "src/postgres/conn.cinch" },
-    { "name": "postgres/pool", "path": "src/postgres/pool.cinch" }
+    { "name": "postgres/pool", "path": "src/postgres/pool.cinch" },
+    { "name": "postgres/query", "path": "src/postgres/query.cinch" },
+    { "name": "postgres/sql", "path": "src/postgres/sql.cinch" },
+    { "name": "postgres/ddl", "path": "src/postgres/ddl.cinch" },
+    { "name": "postgres/migrate", "path": "src/postgres/migrate.cinch" },
+    { "name": "postgres/meta", "path": "src/postgres/meta.cinch" },
+    { "name": "postgres", "path": "src/postgres.cinch" }
   ],
   "order": [
     "postgres/kernel",
@@ -42,6 +48,12 @@
     "postgres/ext/pgvector",
     "postgres/ext/postgis",
     "postgres/conn",
-    "postgres/pool"
+    "postgres/pool",
+    "postgres/query",
+    "postgres/sql",
+    "postgres/ddl",
+    "postgres/migrate",
+    "postgres/meta",
+    "postgres"
   ]
 }

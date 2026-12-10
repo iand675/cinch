@@ -1,0 +1,44 @@
+-- | Top-level public facade (`postgres`) for the pure-Cinch PostgreSQL 19 client,
+-- wire protocol stack, dependent server-version & access-mode connection safety,
+-- Higher-Kinded-Data (`Col ctx cs`) relational query algebra, `sql!{ ... ${expr} ... }`
+-- compile-time semantic analyzer, bidirectional DDL reflection, and advisory-lock
+-- migration runner.
+
+import postgres/auth/scram
+import postgres/conn
+import postgres/ddl
+import postgres/ext/pgvector
+import postgres/ext/postgis
+import postgres/io
+import postgres/kernel
+import postgres/meta
+import postgres/migrate
+import postgres/pool
+import postgres/query
+import postgres/sql
+import postgres/types
+import postgres/wire
+
+export pg-v14, pg-v15, pg-v16, pg-v17, pg-v18, pg-v19
+export PgReadWrite, PgReadOnly, PgReplica, PgReadable, PgWritable, PgStandby
+export PgConn, connect-pg-rw, connect-pg-ro, connect-pg-replica, connect-pg-any-rw
+export require-pg-version, as-readonly-conn, close-pg
+export conn-query, conn-query-opt, conn-query-one, conn-exec
+export conn-uuidv7, conn-current-wal-lsn, conn-last-replay-lsn, conn-wait-for-lsn, conn-repack
+export PgPool, open-pg-pool-rw, open-pg-pool-ro, open-pg-pool-replica, close-pg-pool, pg-with-ro-tx, pg-with-rw-tx, pg-replica-read-after
+export Postgres, OidRegistry, empty-oid-registry, Uuid, PgDate, PgTime, PgTimestamp, PgTimestamptz
+export PgInterval, PgJson, PgJsonb, PgNumeric, PgInet, PgArray, PgRange
+export Vector, make-vector, Geometry, point-srid
+export WritePolicy, RequiredWrite, DefaultWrite, GeneratedNeverWrite
+export ColSpec, ResultCtx, ExprCtx, NullExprCtx, WriteCtx, Col
+export PgTable, PgProjection, Aggregator, PgSelect, CompiledQuery, CompiledWrite
+export from-table, inner-join, left-join, full-join, lateral-join, where-clause
+export select-project, aggregate-select, compile-select, compile-select-v19
+export run-query, run-query-opt, run-query-one, run-write, run-write-returning
+export RowCardinality, ZeroRows, ExactlyOne, AtMostOne, ManyRows
+export RequiredAccess, RequiresReadable, RequiresWritable, RequiresStandby
+export PgSchemaCatalog, SqlAnalysis, PgSqlFragment, sql, analyze-sql-island
+export PgSchemaBundle, catalog-from-ddl, emit-cinch-schema-module, diff-schema-catalogs, introspect-live-catalog
+export PgMigration, mk-migration, mk-non-tx-migration, run-pg-migrations
+export lint-schema-drift, lint-unsafe-migration, lint-n-plus-one
+export SynthesizedIslandDecls, MigrationArtifact, synthesize-sql-island-with, synthesize-migration-artifacts

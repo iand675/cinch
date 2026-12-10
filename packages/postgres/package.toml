@@ -1,0 +1,31 @@
+schema = 2
+name = "cinch/postgres"
+version = "0.1.0"
+
+modules = [
+  { name = "postgres/kernel", path = "src/postgres/kernel.cinch" },
+  { name = "postgres/spec", path = "src/postgres/spec.cinch" },
+  { name = "postgres/parser/keywords", path = "src/postgres/parser/keywords.cinch" },
+  { name = "postgres/parser/tables/yytable", path = "src/postgres/parser/tables/yytable.cinch" },
+  { name = "postgres/parser/tables/yycheck", path = "src/postgres/parser/tables/yycheck.cinch" },
+  { name = "postgres/parser/tables", path = "src/postgres/parser/tables.cinch" },
+  { name = "postgres/parser/lexer", path = "src/postgres/parser/lexer.cinch" },
+  { name = "postgres/parser/lookahead", path = "src/postgres/parser/lookahead.cinch" },
+  { name = "postgres/parser/driver", path = "src/postgres/parser/driver.cinch" },
+  { name = "postgres/parser/ast", path = "src/postgres/parser/ast.cinch" },
+  { name = "postgres/parser/lower", path = "src/postgres/parser/lower.cinch" },
+  { name = "postgres/wire", path = "src/postgres/wire.cinch" },
+  { name = "postgres/auth/scram", path = "src/postgres/auth/scram.cinch" },
+  { name = "postgres/io", path = "src/postgres/io.cinch" },
+  { name = "postgres/types", path = "src/postgres/types.cinch" },
+  { name = "postgres/ext/pgvector", path = "src/postgres/ext/pgvector.cinch" },
+  { name = "postgres/ext/postgis", path = "src/postgres/ext/postgis.cinch" },
+  { name = "postgres/conn", path = "src/postgres/conn.cinch" },
+  { name = "postgres/pool", path = "src/postgres/pool.cinch" },
+  { name = "postgres/query", path = "src/postgres/query.cinch" },
+  { name = "postgres/sql", path = "src/postgres/sql.cinch" },
+  { name = "postgres/ddl", path = "src/postgres/ddl.cinch" },
+  { name = "postgres/migrate", path = "src/postgres/migrate.cinch" },
+  { name = "postgres/meta", path = "src/postgres/meta.cinch" },
+  { name = "postgres", path = "src/postgres.cinch", facade = true },
+]

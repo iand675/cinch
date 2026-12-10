@@ -1,0 +1,540 @@
+-- | Transactional PostgreSQL advisory-lock migration runner and compile-time /
+-- pre-deploy safety lints (`postgres/migrate`):
+--   1. `run-pg-migrations`: Acquires a namespace-keyed `pg_advisory_lock(key)`
+--      on a `PgReadable + PgWritable` primary connection, bootstraps
+--      `_cinch_schema_migrations`, verifies FNV-1a 64-bit checksums of all
+--      already-applied migrations (`MigrationChecksumMismatch` on drift), runs
+--      pending transactional migrations inside `BEGIN ... COMMIT` (with
+--      `ROLLBACK` on error) and online `CONCURRENTLY` / `REPACK` migrations
+--      outside explicit transaction blocks, and always releases the advisory lock.
+--   2. `lint-schema-drift` (`pg-schema-drift`): Compares code's expected
+--      `PgSchemaCatalog` against a DDL or live `pg_catalog` snapshot.
+--   3. `lint-unsafe-migration-with` (`pg-unsafe-migration`): Parses migration
+--      SQL with the pure-Cinch PG19 parser and flags production lock hazards
+--      (`CREATE INDEX` without `CONCURRENTLY`, `ADD COLUMN NOT NULL` without
+--      `DEFAULT`/`GENERATED`, `DROP COLUMN`, `DROP TABLE`, and `ADD CONSTRAINT
+--      CHECK` without `NOT VALID` or PG19 `NOT ENFORCED`).
+--   4. `lint-n-plus-one` (`pg-n-plus-one`): Flags query execution inside loops/folds.
+
+import algebra/bits ((&), (|), (^), (<<), (>>))
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/bool
+import data/bytes
+import data/int
+import data/list
+import data/machine (
+  u8-to-u64, wrapping-add-u64, wrapping-add-u8, wrapping-mul-u64,
+  wrapping-sub-u8, wrapping-u64-to-i64, wrapping-u64-to-u8, wrapping-u64-to-u32
+)
+import data/nat (checked-nat-to-i64, saturating-sub)
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/string
+import effect/io
+import effect/sql/backend (BackendError, ProtocolError, RowDecoder, decode-col)
+import effect/stm
+import postgres/conn (
+  PgConn, PgReadable, PgWritable,
+  conn-exec, conn-query, pg-param
+)
+import postgres/parser/ast
+import postgres/parser/lower (parse-sql-with)
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/sql (CatalogColumn, CatalogTable, PgSchemaCatalog)
+import postgres/types (Postgres, empty-oid-registry)
+import postgres/wire (PgServerError)
+import relation/eq (Eq, (==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+import text/show (show)
+
+export PgMigration, mk-migration, mk-non-tx-migration
+export AppliedMigration, MigrationReport
+export migration-checksum-hex, advisory-lock-key
+export run-pg-migrations
+export LintSeverity, LintWarning, LintError
+export PgLintFinding
+export lint-schema-drift
+export lint-unsafe-migration-with, lint-unsafe-migration
+export lint-n-plus-one
+
+-- =========================================================================
+-- 1. Checksummed Migration Specification & Advisory Lock Key Derivation
+-- =========================================================================
+
+data PgMigration = {
+  version: I64,
+  name: String,
+  up-sql: String,
+  down-sql: String,
+  transactional: Bool,
+  checksum: String,
+} deriving (Eq)
+
+data AppliedMigration = {
+  version: I64,
+  name: String,
+  checksum: String,
+} deriving (Eq)
+
+data MigrationReport = {
+  already-applied-count: Nat,
+  newly-applied: List I64,
+} deriving (Eq)
+
+#[diverges]
+fnv64-bytes-loop: Bytes -> Nat -> U64 -> U64
+fnv64-bytes-loop bs idx h =
+  if idx >= bytes-len bs then h
+  else
+    let
+      b = bytes-get-u8 bs idx
+      h1 = wrapping-mul-u64 (h ^ u8-to-u64 b) 0x100000001B3
+    in fnv64-bytes-loop bs (idx + 1) h1
+
+fnv64-str: String -> U64
+fnv64-str s = fnv64-bytes-loop (string-to-bytes s) 0 0xCBF29CE484222325
+
+hex-u8: U64 -> U8
+hex-u8 nib =
+  let v = nib & 15 in
+  if v < 10 then wrapping-u64-to-u8 (wrapping-add-u64 48 v)
+  else wrapping-u64-to-u8 (wrapping-add-u64 87 v)
+
+#[diverges]
+hex16-loop: U64 -> Nat -> List U8 -> List U8
+hex16-loop w rem rev-acc =
+  if rem == 0 then rev-acc
+  else
+    let
+      sh-i64 = case checked-nat-to-i64 ((saturating-sub rem 1) * 4) of { Some i -> i; None -> 0 }
+      sh = wrapping-u64-to-u32 (if 0 <= sh-i64 then (if sh-i64 == 0 then 0 else wrapping-mul-u64 (u8-to-u64 (wrapping-u64-to-u8 (if sh-i64 <= 60 then (case sh-i64 of { 4 -> 4; 8 -> 8; 12 -> 12; 16 -> 16; 20 -> 20; 24 -> 24; 28 -> 28; 32 -> 32; 36 -> 36; 40 -> 40; 44 -> 44; 48 -> 48; 52 -> 52; 56 -> 56; 60 -> 60; _ -> 0 }) else 0))) 1) else 0)
+    in hex16-loop w (saturating-sub rem 1) (hex-u8 (w >> sh) : rev-acc)
+
+-- | Compute deterministic 16-hex-character FNV-1a checksum of `up-sql`.
+migration-checksum-hex: String -> String
+migration-checksum-hex up-sql =
+  let bs = bytes-from-u8s (reverse (hex16-loop (fnv64-str up-sql) 16 Nil)) in
+  case string-from-bytes bs of
+    Some s -> s
+    None -> "0000000000000000"
+
+-- | Derive a signed 64-bit `pg_advisory_lock` key for migration namespace `ns`.
+advisory-lock-key: String -> I64
+advisory-lock-key ns =
+  wrapping-u64-to-i64 (fnv64-str ("cinch.postgres.migrations:" <> ns))
+
+-- | Construct a transactional `PgMigration` (`BEGIN ... COMMIT`).
+mk-migration: I64 -> String -> String -> String -> PgMigration
+mk-migration ver nm up down = PgMigration {
+  version = ver,
+  name = nm,
+  up-sql = up,
+  down-sql = down,
+  transactional = True,
+  checksum = migration-checksum-hex up,
+}
+
+-- | Construct a non-transactional `PgMigration` (e.g. `CREATE INDEX CONCURRENTLY`, PG19 `REPACK`).
+mk-non-tx-migration: I64 -> String -> String -> String -> PgMigration
+mk-non-tx-migration ver nm up down = PgMigration {
+  version = ver,
+  name = nm,
+  up-sql = up,
+  down-sql = down,
+  transactional = False,
+  checksum = migration-checksum-hex up,
+}
+
+-- =========================================================================
+-- 2. Advisory-Lock Checksummed Migration Runner (`run-pg-migrations`)
+-- =========================================================================
+
+#[diverges]
+find-applied-version: I64 -> List AppliedMigration -> Option AppliedMigration
+find-applied-version ver xs = case xs of
+  Nil -> None
+  a : rest -> if a.version == ver then Some a else find-applied-version ver rest
+
+#[diverges]
+verify-and-partition-migrations:
+  List AppliedMigration ->
+  List PgMigration ->
+  Nat ->
+  List PgMigration ->
+  Result (BackendError PgServerError) (Nat, List PgMigration)
+verify-and-partition-migrations applied specs seen-cnt rev-pending = case specs of
+  Nil -> Ok (seen-cnt, reverse rev-pending)
+  m : rest ->
+    case find-applied-version m.version applied of
+      None -> verify-and-partition-migrations applied rest seen-cnt (m : rev-pending)
+      Some app ->
+        if app.checksum /= m.checksum then
+          Err (ProtocolError (
+            "pg migration checksum mismatch on version " <> m.name
+              <> ": applied=" <> app.checksum <> " vs expected=" <> m.checksum
+          ))
+        else verify-and-partition-migrations applied rest (seen-cnt + 1) rev-pending
+
+#[diverges]
+apply-one-migration:
+  forall (r: Region) (ver: Nat) access.
+  PgReadable access =>
+  PgWritable access =>
+  PgConn r ver access ->
+  PgMigration ->
+  [IO r, STM] Result (BackendError PgServerError) Unit
+apply-one-migration conn m =
+  let
+    ins-sql = "INSERT INTO _cinch_schema_migrations (version, name, checksum) VALUES ($1, $2, $3)"
+    ins-params = [
+      pg-param empty-oid-registry m.version,
+      pg-param empty-oid-registry m.name,
+      pg-param empty-oid-registry m.checksum
+    ]
+  in if m.transactional then
+    case conn-exec conn "BEGIN" Nil of
+      Err e -> Err e
+      Ok _ ->
+        case conn-exec conn m.up-sql Nil of
+          Err e ->
+            let _ = case conn-exec conn "ROLLBACK" Nil of { _ -> () } in
+            Err e
+          Ok _ ->
+            case conn-exec conn ins-sql ins-params of
+              Err e ->
+                let _ = case conn-exec conn "ROLLBACK" Nil of { _ -> () } in
+                Err e
+              Ok _ ->
+                case conn-exec conn "COMMIT" Nil of
+                  Err e -> Err e
+                  Ok _ -> Ok ()
+  else
+    case conn-exec conn m.up-sql Nil of
+      Err e -> Err e
+      Ok _ ->
+        case conn-exec conn ins-sql ins-params of
+          Err e -> Err e
+          Ok _ -> Ok ()
+
+#[diverges]
+apply-pending-loop:
+  forall (r: Region) (ver: Nat) access.
+  PgReadable access =>
+  PgWritable access =>
+  PgConn r ver access ->
+  List PgMigration ->
+  List I64 ->
+  [IO r, STM] Result (BackendError PgServerError) (List I64)
+apply-pending-loop conn pending rev-vers = case pending of
+  Nil -> Ok (reverse rev-vers)
+  m : rest ->
+    case apply-one-migration conn m of
+      Err e -> Err e
+      Ok _ -> apply-pending-loop conn rest (m.version : rev-vers)
+
+-- | Execute pending `PgMigration`s under a PostgreSQL session advisory lock on a
+-- `PgReadable + PgWritable` primary connection (compile-time rejected on `PgReadOnly` / `PgReplica`!).
+#[diverges]
+run-pg-migrations:
+  forall (r: Region) (ver: Nat) access.
+  PgReadable access =>
+  PgWritable access =>
+  String ->
+  PgConn r ver access ->
+  List PgMigration ->
+  [IO r, STM] Result (BackendError PgServerError) MigrationReport
+run-pg-migrations namespace conn specs =
+  let
+    lock-key = advisory-lock-key namespace
+    key-param = [pg-param empty-oid-registry lock-key]
+    boot-sql =
+      "CREATE TABLE IF NOT EXISTS _cinch_schema_migrations ("
+        <> "version int8 PRIMARY KEY, "
+        <> "name text NOT NULL, "
+        <> "checksum text NOT NULL, "
+        <> "applied_at timestamptz NOT NULL DEFAULT now())"
+    read-sql = "SELECT version, name, checksum FROM _cinch_schema_migrations ORDER BY version ASC"
+    app-dec =
+      ((\v n c -> AppliedMigration { version = v, name = n, checksum = c })
+        <$> decode-col 0
+        <*> decode-col 1
+        <*> decode-col 2: RowDecoder Postgres AppliedMigration)
+  in case conn-query conn "SELECT pg_advisory_lock($1)" key-param (decode-col 0: RowDecoder Postgres String) of
+    Err e -> Err e
+    Ok _ ->
+      let
+        outcome =
+          case conn-exec conn boot-sql Nil of
+            Err e -> Err e
+            Ok _ ->
+              case conn-query conn read-sql Nil app-dec of
+                Err e -> Err e
+                Ok applied ->
+                  case verify-and-partition-migrations applied specs 0 Nil of
+                    Err e -> Err e
+                    Ok (already-n, pending) ->
+                      case apply-pending-loop conn pending Nil of
+                        Err e -> Err e
+                        Ok new-vers ->
+                          Ok (MigrationReport {
+                            already-applied-count = already-n,
+                            newly-applied = new-vers,
+                          })
+        _ = case conn-query conn "SELECT pg_advisory_unlock($1)" key-param (decode-col 0: RowDecoder Postgres Bool) of
+          _ -> ()
+      in outcome
+
+-- =========================================================================
+-- 3. Compile-Time & Pre-Deploy Safety Lints
+--    (`pg-schema-drift`, `pg-unsafe-migration`, `pg-n-plus-one`)
+-- =========================================================================
+
+data LintSeverity
+  | LintWarning
+  | LintError
+  deriving (Eq)
+
+data PgLintFinding = {
+  rule-id: String,
+  severity: LintSeverity,
+  message: String,
+  remediation: String,
+} deriving (Eq)
+
+#[diverges]
+lower-str-loop: Bytes -> Nat -> List U8 -> List U8
+lower-str-loop bs idx rev-acc =
+  if idx >= bytes-len bs then rev-acc
+  else
+    let
+      b = bytes-get-u8 bs idx
+      lo = if b >= 65 && b <= 90 then wrapping-add-u8 b 32 else b
+    in lower-str-loop bs (idx + 1) (lo : rev-acc)
+
+low-str: String -> String
+low-str s =
+  case string-from-bytes (bytes-from-u8s (reverse (lower-str-loop (string-to-bytes s) 0 Nil))) of
+    Some out -> out
+    None -> s
+
+#[diverges]
+find-tbl: List CatalogTable -> String -> String -> Option CatalogTable
+find-tbl ts sch nm = case ts of
+  Nil -> None
+  t : rest ->
+    if low-str t.schema-name == low-str sch && low-str t.table-name == low-str nm then Some t
+    else find-tbl rest sch nm
+
+#[diverges]
+find-col: List CatalogColumn -> String -> Option CatalogColumn
+find-col cs nm = case cs of
+  Nil -> None
+  c : rest -> if low-str c.name == low-str nm then Some c else find-col rest nm
+
+#[diverges]
+drift-check-cols: String -> List CatalogColumn -> List CatalogColumn -> List PgLintFinding
+drift-check-cols tname actual-cols expected-cols = case expected-cols of
+  Nil -> Nil
+  ec : rest ->
+    let more = drift-check-cols tname actual-cols rest in
+    case find-col actual-cols ec.name of
+      None ->
+        PgLintFinding {
+          rule-id = "pg-schema-drift",
+          severity = LintError,
+          message = "table `" <> tname <> "` is missing expected column `" <> ec.name <> "`",
+          remediation = "generate and apply an `ALTER TABLE " <> tname <> " ADD COLUMN " <> ec.name <> " " <> ec.sql-type <> "` migration",
+        } : more
+      Some ac ->
+        let
+          ty-f =
+            if low-str ac.sql-type /= low-str ec.sql-type then
+              [PgLintFinding {
+                rule-id = "pg-schema-drift",
+                severity = LintError,
+                message = "column `" <> tname <> "." <> ec.name <> "` has SQL type `" <> ac.sql-type <> "`, expected `" <> ec.sql-type <> "`",
+                remediation = "align the Cinch column type or apply an explicit type-conversion migration",
+              }]
+            else Nil
+          nn-f =
+            if ec.not-null && not ac.not-null then
+              [PgLintFinding {
+                rule-id = "pg-schema-drift",
+                severity = LintError,
+                message = "column `" <> tname <> "." <> ec.name <> "` is nullable in database snapshot, but expected `NOT NULL` in Cinch",
+                remediation = "wrap the Cinch field in `Null` (`Option`) or backfill and `SET NOT NULL`",
+              }]
+            else Nil
+        in ty-f <> nn-f <> more
+
+#[diverges]
+drift-check-tables: List CatalogTable -> List CatalogTable -> List PgLintFinding
+drift-check-tables actual-ts expected-ts = case expected-ts of
+  Nil -> Nil
+  et : rest ->
+    let more = drift-check-tables actual-ts rest in
+    case find-tbl actual-ts et.schema-name et.table-name of
+      None ->
+        PgLintFinding {
+          rule-id = "pg-schema-drift",
+          severity = LintError,
+          message = "expected table `" <> et.schema-name <> "." <> et.table-name <> "` is absent from database schema snapshot",
+          remediation = "run `diff-schema-catalogs` to emit the missing `CREATE TABLE` migration",
+        } : more
+      Some at ->
+        drift-check-cols et.table-name at.columns et.columns <> more
+
+-- | `pg-schema-drift` lint: verify every table, column type, and `NOT NULL` guarantee
+-- expected by Cinch code (`expected`) holds in the database snapshot (`actual`).
+#[diverges]
+lint-schema-drift: PgSchemaCatalog -> PgSchemaCatalog -> List PgLintFinding
+lint-schema-drift expected actual =
+  drift-check-tables actual.tables expected.tables
+
+#[diverges]
+col-has-default-or-gen: List PgColConstraint -> Bool
+col-has-default-or-gen cs = case cs of
+  Nil -> False
+  c : rest ->
+    let ok = case c of
+          ColDefault _ -> True
+          ColGenerated _ -> True
+          _ -> False
+    in ok || col-has-default-or-gen rest
+
+#[diverges]
+col-is-not-null: List PgColConstraint -> Bool
+col-is-not-null cs = case cs of
+  Nil -> False
+  c : rest ->
+    let nn = case c of
+          ColNotNull -> True
+          ColPrimaryKey -> True
+          _ -> False
+    in nn || col-is-not-null rest
+
+#[diverges]
+lint-alter-actions: String -> List PgAlterAction -> List PgLintFinding
+lint-alter-actions tname acts = case acts of
+  Nil -> Nil
+  act : rest ->
+    let
+      more = lint-alter-actions tname rest
+      here = case act of
+        AlterAddColumn sp ->
+          if col-is-not-null sp.constraints && not (col-has-default-or-gen sp.constraints) then
+            [PgLintFinding {
+              rule-id = "pg-unsafe-migration",
+              severity = LintError,
+              message = "`ALTER TABLE " <> tname <> " ADD COLUMN " <> sp.name <> " NOT NULL` without `DEFAULT` fails on non-empty tables",
+              remediation = "add a non-volatile `DEFAULT`, or add nullable first, backfill in batches, and validate a `CHECK (...) NOT VALID` constraint",
+            }]
+          else Nil
+        AlterDropColumn cname _ ->
+          [PgLintFinding {
+            rule-id = "pg-unsafe-migration",
+            severity = LintWarning,
+            message = "`ALTER TABLE " <> tname <> " DROP COLUMN " <> cname <> "` breaks in-flight old-version readers during rolling deploys",
+            remediation = "deploy a release removing all Cinch projections of `" <> cname <> "` before dropping the physical column",
+          }]
+        AlterSetNotNull cname ->
+          [PgLintFinding {
+            rule-id = "pg-unsafe-migration",
+            severity = LintWarning,
+            message = "`ALTER TABLE " <> tname <> " ALTER COLUMN " <> cname <> " SET NOT NULL` scans the table under `ACCESS EXCLUSIVE` unless backed by a validated `CHECK (" <> cname <> " IS NOT NULL)` constraint",
+            remediation = "ADD CONSTRAINT ... CHECK (" <> cname <> " IS NOT NULL) NOT VALID, VALIDATE CONSTRAINT, then SET NOT NULL",
+          }]
+        AlterAddConstraint (TblCheck _ _ True) ->
+          [PgLintFinding {
+            rule-id = "pg-unsafe-migration",
+            severity = LintWarning,
+            message = "`ALTER TABLE " <> tname <> " ADD CONSTRAINT ... CHECK (...)` validates all existing rows while holding a table write lock",
+            remediation = "add the constraint as `NOT VALID` (or PostgreSQL 19 `NOT ENFORCED`) and `VALIDATE CONSTRAINT` in a follow-up step",
+          }]
+        _ -> Nil
+    in here <> more
+
+#[diverges]
+lint-one-migration-stmt: PgStmt -> List PgLintFinding
+lint-one-migration-stmt stmt = case stmt of
+  StmtCreateIndex idx ->
+    if not idx.concurrently then
+      [PgLintFinding {
+        rule-id = "pg-unsafe-migration",
+        severity = LintError,
+        message = "`CREATE INDEX` on `" <> idx.table.name <> "` without `CONCURRENTLY` blocks concurrent `INSERT`/`UPDATE`/`DELETE` writes",
+        remediation = "use `CREATE INDEX CONCURRENTLY` in a non-transactional migration (`mk-non-tx-migration`)",
+      }]
+    else Nil
+  StmtAlterTable alt ->
+    lint-alter-actions alt.table.name alt.actions
+  StmtDrop dr ->
+    if low-str dr.object-kind == "table" then
+      [PgLintFinding {
+        rule-id = "pg-unsafe-migration",
+        severity = LintWarning,
+        message = "`DROP TABLE` permanently destroys table storage and breaks old readers in rolling deploys",
+        remediation = "stop application traffic to the table in an earlier release before running `DROP TABLE`",
+      }]
+    else if low-str dr.object-kind == "index" && not dr.concurrently then
+      [PgLintFinding {
+        rule-id = "pg-unsafe-migration",
+        severity = LintWarning,
+        message = "`DROP INDEX` without `CONCURRENTLY` acquires `ACCESS EXCLUSIVE` lock on the parent table",
+        remediation = "use `DROP INDEX CONCURRENTLY` in a non-transactional migration",
+      }]
+    else Nil
+  _ -> Nil
+
+#[diverges]
+lint-migration-stmts: List PgStmt -> List PgLintFinding
+lint-migration-stmts stmts = case stmts of
+  Nil -> Nil
+  s : rest -> lint-one-migration-stmt s <> lint-migration-stmts rest
+
+#[diverges]
+lint-migration-scripts-loop: PgParserTables -> List String -> List PgLintFinding
+lint-migration-scripts-loop tbl scripts = case scripts of
+  Nil -> Nil
+  sql-s : rest ->
+    let here = case parse-sql-with tbl sql-s of
+          Err pe ->
+            [PgLintFinding {
+              rule-id = "pg-unsafe-migration",
+              severity = LintError,
+              message = "invalid PostgreSQL 19 migration SQL: " <> pe.message,
+              remediation = "fix the SQL syntax error before shipping the migration",
+            }]
+          Ok stmts -> lint-migration-stmts stmts
+    in here <> lint-migration-scripts-loop tbl rest
+
+-- | `pg-unsafe-migration` lint over a list of migration SQL scripts using pre-built `PgParserTables`.
+#[diverges]
+lint-unsafe-migration-with: PgParserTables -> List String -> List PgLintFinding
+lint-unsafe-migration-with tbl scripts =
+  lint-migration-scripts-loop tbl scripts
+
+-- | `pg-unsafe-migration` lint over a list of migration SQL scripts.
+#[diverges]
+lint-unsafe-migration: List String -> List PgLintFinding
+lint-unsafe-migration scripts =
+  lint-unsafe-migration-with (build-parser-tables ()) scripts
+
+-- | `pg-n-plus-one` lint: given `(call_site_label, inside_loop_or_fold)` call-graph pairs,
+-- flag every database round-trip inside an iterative loop (`mapM`, `forM`, `foldM`, recursive loop).
+#[diverges]
+lint-n-plus-one: List (String, Bool) -> List PgLintFinding
+lint-n-plus-one sites = case sites of
+  Nil -> Nil
+  (site-label, in-loop) : rest ->
+    let more = lint-n-plus-one rest in
+    if not in-loop then more
+    else
+      PgLintFinding {
+        rule-id = "pg-n-plus-one",
+        severity = LintWarning,
+        message = "N+1 PostgreSQL query detected inside loop/traversal at `" <> site-label <> "`",
+        remediation = "batch keys into a single `WHERE id = ANY($1::int4[])` / `JOIN` query or use Extended-Query pipelining (`conn-pipeline`)",
+      } : more

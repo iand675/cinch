@@ -1,0 +1,323 @@
+-- | End-to-end native test suite for Slice 5 (`postgres/ddl` bidirectional PG19
+-- schema reflection + Draft-0.3 Cinch HKD codegen + reversible schema diffing,
+-- and `postgres/migrate` transactional advisory-lock migration runner +
+-- `pg-schema-drift`, `pg-unsafe-migration`, and `pg-n-plus-one` safety lints).
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/bytes
+import data/bytes-builder (BytesBuilder, bb-finish, bb-new, bb-push-bytes, bb-push-u8, bb-push-u16-be, bb-push-u32-be)
+import data/int
+import data/list
+import data/machine
+import data/nat
+import data/option hiding (or-else)
+import data/result (Result, Ok, Err)
+import data/string
+import effect/io
+import effect/sql/backend (ProtocolError)
+import effect/stm
+import postgres/conn
+import postgres/ddl
+import postgres/io (default-pg-config, memory-pipe-outbound, memory-pipe-stream, new-memory-pipe)
+import postgres/meta
+import postgres/migrate
+import postgres/parser/tables (PgParserTables, build-parser-tables)
+import postgres/sql
+import relation/eq ((==), (/=))
+import relation/ord ((<), (<=), (>), (>=))
+
+export main
+
+#[diverges]
+has-sub: String -> String -> Bool
+has-sub hay needle =
+  let
+    hb = string-to-bytes hay
+    nb = string-to-bytes needle
+  in if bytes-len nb == 0 then True
+  else find-sub hb nb 0
+
+#[diverges]
+find-sub: Bytes -> Bytes -> Nat -> Bool
+find-sub hb nb pos =
+  if pos + bytes-len nb > bytes-len hb then False
+  else if eq-sub hb nb pos 0 then True
+  else find-sub hb nb (pos + 1)
+
+#[diverges]
+eq-sub: Bytes -> Bytes -> Nat -> Nat -> Bool
+eq-sub hb nb hp np =
+  if np >= bytes-len nb then True
+  else if hp + np >= bytes-len hb then False
+  else bytes-get-u8 hb (hp + np) == bytes-get-u8 nb np && eq-sub hb nb hp (np + 1)
+
+-- =========================================================================
+-- 1. DB-First PG19 DDL Reflection -> `PgSchemaBundle` -> Cinch HKD Codegen
+-- =========================================================================
+
+sample-pg19-ddl: String
+sample-pg19-ddl =
+  "CREATE EXTENSION IF NOT EXISTS vector;\n"
+    <> "CREATE EXTENSION IF NOT EXISTS postgis;\n"
+    <> "CREATE DOMAIN email_addr AS text NOT NULL CHECK (VALUE LIKE '%@%');\n"
+    <> "CREATE TYPE order_status AS ENUM ('pending', 'paid', 'cancelled');\n"
+    <> "CREATE TABLE accounts (\n"
+    <> "  id bigserial PRIMARY KEY,\n"
+    <> "  email email_addr UNIQUE NOT NULL,\n"
+    <> "  embedding vector(3) NOT NULL,\n"
+    <> "  home_loc geometry,\n"
+    <> "  email_lower text GENERATED ALWAYS AS (lower(email)) VIRTUAL,\n"
+    <> "  CHECK (id > 0) NOT ENFORCED\n"
+    <> ");\n"
+    <> "CREATE TABLE orders (\n"
+    <> "  id int8 NOT NULL,\n"
+    <> "  account_id int8 NOT NULL REFERENCES accounts (id),\n"
+    <> "  status order_status NOT NULL DEFAULT 'pending',\n"
+    <> "  valid_during tstzrange NOT NULL,\n"
+    <> "  PRIMARY KEY (id, valid_during WITHOUT OVERLAPS)\n"
+    <> ");\n"
+
+#[diverges]
+check-bidirectional-ddl: PgParserTables -> Int
+check-bidirectional-ddl tbl =
+  case catalog-from-ddl-with tbl sample-pg19-ddl of
+    Err _ -> 10
+    Ok bundle ->
+      if list-length bundle.catalog.extensions /= 2 then 11
+      else if list-length bundle.domains /= 1 || list-length bundle.enums /= 1 then 12
+      else if list-length bundle.catalog.tables /= 2 then 13
+      else
+        let generated = emit-cinch-schema-module bundle in
+        if not (has-sub generated "data OrderStatus") then 14
+        else if not (has-sub generated "data EmailAddr = {") then 15
+        else if not (has-sub generated "data AccountsRow ctx = {") then 16
+        else if not (has-sub generated "embedding: Col ctx (ColSpec NotNull RequiredWrite Vector)") then 17
+        else if not (has-sub generated "email-lower: Col ctx (ColSpec Null GeneratedNeverWrite String)") then 18
+        else if not (has-sub generated "valid-during: Col ctx (ColSpec NotNull RequiredWrite (PgRange PgTimestamptz))") then 19
+        else
+          -- Code-First Schema Diff (`v1` -> `v2` adds `audit_events` + `accounts.phone`, drops nothing)
+          let
+            v1 = bundle.catalog
+            audit-tbl = CatalogTable {
+              schema-name = "public",
+              table-name = "audit_events",
+              columns = [
+                CatalogColumn { name = "id", sql-type = "int8", not-null = True, has-default = False, is-virtual-generated = False },
+                CatalogColumn { name = "payload", sql-type = "jsonb", not-null = True, has-default = False, is-virtual-generated = False }
+              ],
+              primary-key = ["id"],
+              unique-keys = Nil,
+            }
+            v2 = PgSchemaCatalog {
+              extensions = v1.extensions <> ["pg_trgm"],
+              tables = v1.tables <> [audit-tbl],
+            }
+            diff = diff-schema-catalogs v1 v2
+          in if list-length diff.up-sql /= 2 || list-length diff.down-sql /= 2 then 20
+          else
+            case (diff.up-sql, diff.down-sql) of
+              (u1 : u2 : Nil, d1 : d2 : Nil) ->
+                if not (has-sub u1 "CREATE EXTENSION IF NOT EXISTS \"pg_trgm\"") then 21
+                else if not (has-sub u2 "CREATE TABLE \"audit_events\"") then 22
+                else if not (has-sub d1 "DROP TABLE \"audit_events\"") then 23
+                else if not (has-sub d2 "DROP EXTENSION IF EXISTS \"pg_trgm\"") then 24
+                else
+                  -- Verify `postgres/meta` codegen synthesis for `sql!{ ... LIMIT 1 }` -> `Option` + `(140000 <= ver)`!
+                  case synthesize-sql-island-with tbl bundle "__island_demo" [
+                    "SELECT id, email FROM accounts WHERE id = ",
+                    " LIMIT 1"
+                  ] of
+                    Err _ -> 26
+                    Ok synth ->
+                      if not (has-sub synth.value-sig-decl "(140000 <= ver) =>") then 27
+                      else if not (has-sub synth.value-sig-decl "PgReadable access =>") then 28
+                      else if not (has-sub synth.value-sig-decl "(Option SqlRowIslandDemo)") then 29
+                      else 0
+              _ -> 25
+
+-- =========================================================================
+-- 2. Safety Lints (`pg-schema-drift`, `pg-unsafe-migration`, `pg-n-plus-one`)
+-- =========================================================================
+
+#[diverges]
+check-safety-lints: PgParserTables -> Int
+check-safety-lints tbl =
+  case catalog-from-ddl-with tbl sample-pg19-ddl of
+    Err _ -> 30
+    Ok bundle ->
+      let
+        clean-drift = lint-schema-drift bundle.catalog bundle.catalog
+        broken-db = PgSchemaCatalog {
+          extensions = bundle.catalog.extensions,
+          tables = [
+            CatalogTable {
+              schema-name = "public",
+              table-name = "accounts",
+              columns = [
+                CatalogColumn { name = "id", sql-type = "int4", not-null = False, has-default = True, is-virtual-generated = False }
+              ],
+              primary-key = ["id"],
+              unique-keys = Nil,
+            }
+          ],
+        }
+        drift-findings = lint-schema-drift bundle.catalog broken-db
+        unsafe-sql = [
+          "CREATE INDEX idx_accounts_email ON accounts (email);",
+          "ALTER TABLE accounts ADD COLUMN region text NOT NULL;",
+          "DROP TABLE legacy_sessions;"
+        ]
+        safe-sql = [
+          "CREATE INDEX CONCURRENTLY idx_accounts_email ON accounts (email);",
+          "ALTER TABLE accounts ADD COLUMN region text NOT NULL DEFAULT 'us-east';"
+        ]
+        unsafe-findings = lint-unsafe-migration-with tbl unsafe-sql
+        safe-findings = lint-unsafe-migration-with tbl safe-sql
+        n1-findings = lint-n-plus-one [
+          ("app/orders.fetch-order-header", False),
+          ("app/orders.load-line-items-in-mapM", True)
+        ]
+      in if list-length clean-drift /= 0 then 31
+      -- `broken-db` is missing `orders`, missing 4 columns on `accounts`, AND has wrong type + nullability on `accounts.id`!
+      else if list-length drift-findings < 5 then 32
+      else if list-length unsafe-findings /= 3 then 33
+      else if list-length safe-findings /= 0 then 34
+      else if list-length n1-findings /= 1 then 35
+      else 0
+
+-- =========================================================================
+-- 3. Advisory-Lock Checksummed Migration Runner (`run-pg-migrations`)
+-- =========================================================================
+
+srv-ok-no-rows: String -> BytesBuilder %1 -> BytesBuilder
+srv-ok-no-rows tag bb =
+  let
+    -- '1'(ParseComplete), '2'(BindComplete), 'n'(NoData), 'C'(CommandComplete), 'Z'('I')
+    tb = string-to-bytes tag
+    clen = wrapping-i64-to-u32 (wrapping-add-i64 (bytes-len-i64 tb) 5)
+    b1 = bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 49) 4) 50) 4) 110) 4
+    b2 = bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b1 67) clen) tb) 0
+  in bb-push-u8 (bb-push-u32-be (bb-push-u8 b2 90) 5) 73
+
+srv-one-void-row: BytesBuilder %1 -> BytesBuilder
+srv-one-void-row bb =
+  let
+    -- '1', '2', 'T'(1 col "l" text), 'D'(1 col ""), 'C'("SELECT 1\0"), 'Z'('I')
+    cn = string-to-bytes "l"
+    ct = string-to-bytes "SELECT 1"
+    b1 = bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 49) 4) 50) 4
+    b2 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b1 84) 26) 1) cn) 0) 0) 1) 25) 0xFFFF) 0xFFFFFFFF) 1
+    b3 = bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b2 68) 10) 1) 0
+    b4 = bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b3 67) 13) ct) 0
+  in bb-push-u8 (bb-push-u32-be (bb-push-u8 b4 90) 5) 73
+
+srv-one-bool-row: BytesBuilder %1 -> BytesBuilder
+srv-one-bool-row bb =
+  let
+    cn = string-to-bytes "u"
+    ct = string-to-bytes "SELECT 1"
+    b1 = bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 49) 4) 50) 4
+    b2 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b1 84) 26) 1) cn) 0) 0) 1) 16) 1) 0xFFFFFFFF) 1
+    b3 = bb-push-u8 (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b2 68) 11) 1) 1) 1
+    b4 = bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b3 67) 13) ct) 0
+  in bb-push-u8 (bb-push-u32-be (bb-push-u8 b4 90) 5) 73
+
+srv-applied-migrations-rows: Option (I64, String, String) -> BytesBuilder %1 -> BytesBuilder
+srv-applied-migrations-rows row-opt bb =
+  let
+    c1 = string-to-bytes "version"
+    c2 = string-to-bytes "name"
+    c3 = string-to-bytes "checksum"
+    ct = string-to-bytes (if is-some row-opt then "SELECT 1" else "SELECT 0")
+    b1 = bb-push-u32-be (bb-push-u8 (bb-push-u32-be (bb-push-u8 bb 49) 4) 50) 4
+    -- RowDescription: 3 cols -> 4 + 2 + (7+1+18) + (4+1+18) + (8+1+18) = 82
+    b2 = bb-push-u16-be (bb-push-u32-be (bb-push-u8 b1 84) 82) 3
+    b3 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes b2 c1) 0) 0) 1) 20) 8) 0xFFFFFFFF) 1
+    b4 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes b3 c2) 0) 0) 2) 25) 0xFFFF) 0xFFFFFFFF) 1
+    b5 = bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 (bb-push-bytes b4 c3) 0) 0) 3) 25) 0xFFFF) 0xFFFFFFFF) 1
+    b6 = case row-opt of
+      None -> b5
+      Some (ver, nm, csum) ->
+        let
+          nb = string-to-bytes nm
+          cb = string-to-bytes csum
+          dlen = wrapping-i64-to-u32 (wrapping-add-i64 (wrapping-add-i64 (bytes-len-i64 nb) (bytes-len-i64 cb)) 26)
+          vu = wrapping-i64-to-u64 ver
+          d0 = bb-push-u32-be (bb-push-u16-be (bb-push-u32-be (bb-push-u8 b5 68) dlen) 3) 8
+          d1 = bb-push-u32-be (bb-push-u32-be d0 (wrapping-u64-to-u32 (wrapping-shr-u64 vu 32))) (wrapping-u64-to-u32 vu)
+          d2 = bb-push-bytes (bb-push-u32-be d1 (wrapping-i64-to-u32 (bytes-len-i64 nb))) nb
+        in bb-push-bytes (bb-push-u32-be d2 (wrapping-i64-to-u32 (bytes-len-i64 cb))) cb
+    b7 = bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b6 67) 13) ct) 0
+  in bb-push-u8 (bb-push-u32-be (bb-push-u8 b7 90) 5) 73
+
+srv-startup-v19: BytesBuilder %1 -> BytesBuilder
+srv-startup-v19 bb =
+  let
+    sv-k = string-to-bytes "server_version"
+    sv-v = string-to-bytes "19.0"
+    hs-k = string-to-bytes "in_hot_standby"
+    hs-v = string-to-bytes "off"
+    b0 = bb-push-u32-be (bb-push-u32-be (bb-push-u8 bb 82) 8) 0
+    b1 = bb-push-u8 (bb-push-bytes (bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b0 83) 24) sv-k) 0) sv-v) 0
+    b2 = bb-push-u8 (bb-push-bytes (bb-push-u8 (bb-push-bytes (bb-push-u32-be (bb-push-u8 b1 83) 23) hs-k) 0) hs-v) 0
+    b3 = bb-push-u32-be (bb-push-u32-be (bb-push-u32-be (bb-push-u8 b2 75) 12) 101) 202
+  in bb-push-u8 (bb-push-u32-be (bb-push-u8 b3 90) 5) 73
+
+#[diverges]
+check-migration-runner: forall (r: Region). Unit -> [IO r, STM] Int
+check-migration-runner _ =
+  let
+    m1 = mk-migration 1 "0001_create_accounts" "CREATE TABLE accounts (id int8 PRIMARY KEY)" "DROP TABLE accounts"
+    -- 1. Happy path: 0 applied -> acquires advisory lock, bootstraps table, runs BEGIN + DDL + INSERT + COMMIT, releases lock!
+    s0 = srv-startup-v19 (bb-new ())
+    s1 = srv-one-void-row s0
+    s2 = srv-ok-no-rows "CREATE TABLE" s1
+    s3 = srv-applied-migrations-rows None s2
+    s4 = srv-ok-no-rows "BEGIN" s3
+    s5 = srv-ok-no-rows "CREATE TABLE" s4
+    s6 = srv-ok-no-rows "INSERT 0 1" s5
+    s7 = srv-ok-no-rows "COMMIT" s6
+    s8 = srv-one-bool-row s7
+    pipe-ok = new-memory-pipe (bb-finish s8) None
+    cfg = default-pg-config "cinch" "" "app_db"
+  in case connect-pg-rw pg-v19 cfg (Some (memory-pipe-stream pipe-ok)) of
+    Err _ -> 50
+    Ok (conn1, _) ->
+      case run-pg-migrations "billing" conn1 [m1] of
+        Err _ -> 51
+        Ok rep ->
+          let
+            tx = memory-pipe-outbound pipe-ok
+            _ = case close-pg conn1 of { _ -> () }
+          in if rep.already-applied-count /= 0 || rep.newly-applied /= [1] || bytes-len-i64 tx < 50 then 52
+          else
+            -- 2. Checksum drift detection: DB reports tampered checksum `"deadbeef00000000"` for version 1 -> MUST fail closed!
+            let
+              t0 = srv-startup-v19 (bb-new ())
+              t1 = srv-one-void-row t0
+              t2 = srv-ok-no-rows "CREATE TABLE" t1
+              t3 = srv-applied-migrations-rows (Some (1, "0001_create_accounts", "deadbeef00000000")) t2
+              t4 = srv-one-bool-row t3
+              pipe-bad = new-memory-pipe (bb-finish t4) None
+            in case connect-pg-rw pg-v19 cfg (Some (memory-pipe-stream pipe-bad)) of
+              Err _ -> 53
+              Ok (conn2, _) ->
+                let
+                  drift-rejected = case run-pg-migrations "billing" conn2 [m1] of
+                    Err (ProtocolError _) -> True
+                    _ -> False
+                  _ = case close-pg conn2 of { _ -> () }
+                in if drift-rejected then 0 else 54
+
+#[diverges]
+main: [IO r, STM] Int
+main =
+  let
+    tbl = build-parser-tables ()
+    r1 = check-bidirectional-ddl tbl
+  in if r1 /= 0 then r1
+  else
+    let r2 = check-safety-lints tbl in
+    if r2 /= 0 then r2
+    else check-migration-runner ()
