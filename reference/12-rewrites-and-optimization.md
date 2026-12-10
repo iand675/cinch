@@ -1,251 +1,245 @@
 # Rewrites, laws, specialization, and optimizer reports
 
-Optimization runs on Core IR after type, effect, and ownership checking and before LLVM code generation. It combines two mechanisms:
+Abstractions such as wrapper types, algebraic laws, and stream pipelines stay clean in source code, yet naive compilation would pay intermediate allocations for every abstraction boundary. Cinch eliminates that overhead on Core IR after type, effect, and ownership checking and before LLVM code generation using two mechanisms:
 
-1. **Declared rewrite rules** (`rewrite` and `target rewrite`) — pattern/replacement equations backed by definitional equality or a declared law.
-2. **Automatic driving, fusion, and Core simplification** — call unfolding, constructor and constant folding, type-class dictionary specialization, `Data.Producer` stream fusion, and post-specialization Core simplification.
+1. **Proof-guided rewrites (`#[rewrite]` and `compiler/RewriteRule`)** — kernel-checked equality lemmas and harvested `signature` laws that rewrite expressions safely.
+2. **Automatic driving, fusion, and specialization** — unfolding, constructor folding, dictionary specialization, `data/producer` stream fusion, and optimization hints (`compiler/OptHint`).
 
-No optimization can change a program's types, effect rows, or exported interface contract. Every residual unit is rechecked before installation; any candidate that fails rechecking is discarded in favor of the generic definition.
+Optimization never alters a program's types, effect rows, or public interface contract. Every residual definition passes a full post-optimization recheck before installation; any candidate that fails rechecking is discarded in favor of the generic definition.
 
-The driver's `fuel` and `measure` bounds come from the selected target profile (`--target`; see [Chapter 01](01-using-the-compiler.md#targets-and-cross-compilation)). You steer optimization through program structure, declared rewrites, `#[inline]` / `#[weight(n)]` hints, and the Core simplifier CLI flags (`--max-simplifier-iterations`, `--inline-model`, `--no-inline`, and related toggles in [Chapter 01](01-using-the-compiler.md#core-simplifier-and-lowering-controls)).
+The driver's fuel and measure bounds come from `--target` (see [Chapter 01](01-using-the-compiler.md#targets-and-cross-compilation)). You steer optimization with `#[rewrite]`, inline or weight hints, `compiler/OptHint` rules, and the Core simplifier flags in [Chapter 01](01-using-the-compiler.md#core-simplifier-and-lowering-controls).
 
-# Rewrite declarations
+# Proof-guided rewrites (`#[rewrite]` and `compiler/RewriteRule`)
 
-```text
-rewrite_decl  = [ "target" ], "rewrite", var_id,
-                [ "forall", binder, { binder }, "." ],
-                [ using_context ], "where", rewrite_block ;
-rewrite_block = "{", "match", term, ";", "replace", term, ";",
-                { "require", term, ";" }, "justify", term, [ ";" ], "}" ;
-```
-
-Layout syntax may be used in place of braces and semicolons. Clauses may appear in any order, and each clause may appear at most once; repeating a clause is a parse error (`duplicate `match` clause in a rewrite declaration`).
-
-This rule cites the standard `Semigroup.assoc` law to reassociate `<>`:
+Instead of an unchecked syntactic pattern rule, Cinch attaches `#[rewrite]` directly to a kernel-checked equality proof concluding in `Eq lhs rhs`. For example, tagging a proof lets the optimizer reassociate `<>` wherever a `Semigroup U32` instance is available:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  import Algebra.Semigroup
+import algebra/semigroup
 
-  rewrite reassociate forall (x :: U32) (y :: U32) (z :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> z)
-    replace (x <> (y <> z))
-    justify Semigroup.assoc x y z
+#[rewrite]
+proof reassociate: Semigroup U32 => (x: U32) -> (y: U32) -> (z: U32) -> Eq ((x <> y) <> z) (x <> (y <> z))
+reassociate x y z = semigroup/assoc x y z
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-The `using` clause states constraints available to the rule's body; it does not require an instance to exist in the current module. A rule is checked in its own context.
+Constraint heads (`Semigroup U32 =>`) declare instances the rule may use without requiring an instance inside the defining module, and `%0` erased parameters on a lemma become conditional side conditions (such as `is-sorted xs`) that the optimizer discharges from dominating branch checks or refinement types at each rewrite site. Use `#[rewrite(target = Arm64Neon)]` to restrict a rule to a specific target profile.
+
+Each `#[rewrite]` declaration registers a row in `compiler/RewriteRule`. Rules are indexed by prefix structure so lookup cost scales with pattern depth rather than total library size:
+
+| Field | Role |
+| --- | --- |
+| `name`, `lemma` | Rule identifier and the kernel-checked `proof` justifying it. |
+| `lhs`, `rhs` | Pattern and replacement expressions (must share the same runtime type). |
+| `side_conditions` | `%0` preconditions or purity/effect guards checked before firing. |
+| `direction`, `cost_delta` | Rewrite orientation (`LeftToRight`, `Bidirectional`) and cost change. |
+| `target`, `consumers` | Optional target gate and whether the rule feeds `by simp`, the optimizer, or both. |
 
 ## Static checks
 
-The checker enforces eight invariants on every rewrite declaration before the optimizer ever sees it:
+Before installing a `#[rewrite]` rule into `compiler/RewriteRule`, the checker validates its shape and purity:
 
-| Rule | Diagnostic on failure |
+| Rule | Why it matters |
 | --- | --- |
-| `match` is headed by a defined function, constructor, or primitive | ``the rule's `match` pattern must be headed by a defined function, constructor, or primitive: a bare variable pattern would change definitional equality`` |
-| `replace` has the same type as `match` | ``the `replace` term must have the `match` term's type: type mismatch: expected ..., got ...`` |
-| `replace` references only binders from `match` or `using` | ``the `replace` term mentions `m`, which the `match` pattern does not bind`` |
-| Pattern type is runtime data, not erased evidence or a type | `a rewrite over erased evidence would change definitional equality (proof irrelevance) and resurrect erased components` |
-| `match`, `replace`, and `justify` are pure | ``an effectful rewrite rule needs an observational-equivalence justification, which the proof kernel does not express in this slice: the `match` term performs effects, and pure `Eq` evidence does not authorize reordering them`` |
-| Linear (`%1`) and affine (`%aff`) binders respect multiplicity in `replace` | Multiplicity error (a rule cannot duplicate or drop linear values) |
-| Each `require` condition has a runtime type | ``a `require` condition is operational evidence, not a proof: it must have a runtime type`` |
-| Both `match` and `justify` clauses are present | ``a rewrite declaration needs a `justify` clause`` |
+| `lhs` must be headed by a defined function, constructor, or primitive | A bare variable LHS would match every expression of its type. |
+| `lhs` and `rhs` must have matching runtime types | Rewrites cannot alter types or resurrect `%0` erased proof terms. |
+| `rhs` may reference only binders bound by `lhs` or constraints | Prevents unbound variables in residual Core. |
+| `lhs` and `rhs` must be pure (unless an effect equivalence justifies them) | Pure `Eq` does not authorize reordering side effects. |
+| Linear (`%1`) and affine (`%aff`) binders respect multiplicity in `rhs` | A rewrite cannot duplicate or drop linear values. |
+| `%0` side conditions must be checkable propositions | Optimizer discharges them from guards or lattice facts before firing. |
 
-A bare variable pattern is rejected because it would apply to every expression of its type:
+A bare-variable LHS is rejected:
 
 <!-- cinch:reject contains="must be headed by a defined function" -->
 ```cinch
-module Main where
-  rewrite everything forall (x :: Nat) (y :: Nat). where
-    match x
-    replace y
-    justify refl
+#[rewrite]
+proof bad-var: (x: Nat) -> Eq x x
+bad-var _ = refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Rewriting erased proof evidence is rejected because erasure removes proof terms before runtime:
+Rewriting over erased proof evidence is rejected because erasure removes proof terms before runtime:
 
 <!-- cinch:reject contains="a rewrite over erased evidence" -->
 ```cinch
-module Main where
-  rewrite overProof forall (x :: Nat) (h :: Eq x x). where
-    match h
-    replace h
-    justify refl
+#[rewrite]
+proof over-proof: (x: Nat) -> (h: Eq x x) -> Eq h h
+over-proof _ _ = refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Effectful patterns are rejected because pure `Eq` evidence does not govern effect ordering:
+Effectful patterns fail unless justified by an observational effect equivalence:
 
 <!-- cinch:reject contains="an effectful rewrite rule needs an observational-equivalence justification" -->
 ```cinch
-module Main where
-  shout :: forall r. using (io :: Io r) => Nat ->{IO r} Nat
-  shout n = let _w = ioWrite (string-to-bytes (nat-to-string n)) in n
+shout: Nat -> [IO r] Nat
+shout n = do
+  ioWrite (string-to-bytes (nat-to-string n))
+  n
 
-  rewrite shoutEcho forall (n :: Nat). where
-    match shout n
-    replace shout n
-    justify refl
+#[rewrite]
+proof shout-echo: (n: Nat) -> Eq (shout n) (shout n)
+shout-echo _ = refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Omitting `justify` is rejected during parsing:
+Attaching `#[rewrite]` to a declaration that does not conclude in an `Eq lhs rhs` proposition is also rejected:
 
-<!-- cinch:reject contains="needs a `justify` clause" -->
+<!-- cinch:reject contains="must conclude in an Eq" -->
 ```cinch
-module Main where
-  import Algebra.Semigroup
+#[rewrite]
+not-an-eq: Nat -> Nat
+not-an-eq n = n
 
-  rewrite assocRule forall (x :: U32) (y :: U32) (z :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> z)
-    replace (x <> (y <> z))
-
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-# Justifications: definitional equality and laws
+# Justifications: definitional equality and law harvesting
 
-Every rewrite requires a `justify` term establishing `Eq match replace`. Two forms of evidence are accepted, and the build manifest distinguishes them:
+Every `#[rewrite]` rule relies on a kernel-checked equality proof:
 
-- **Definitional equality (`justify refl`).** Succeeds when both sides normalize to the same index term by computation alone. No assumption is added to `assumptions.declared`.
-- **Law citation (`justify Law.name args...`).** Cites a signature or class law whose proposition unifies with `Eq match replace` when instantiated at the rule's binders. Unless an instance discharges the law, its identity is recorded in `assumptions.declared`.
+- **Definitional equality (`refl`).** Holds when `lhs` and `rhs` normalize to the same term by computation alone; adds nothing to `assumptions.declared`.
+- **Law citation or lemma proof.** Cites or proves a `signature` law unifying with `Eq lhs rhs`. Uninstantiated signature axioms record their identity in `assumptions.declared`.
 
-This rule holds by definitional equality and leaves `assumptions.declared` empty:
+**Automatic `signature` law harvesting.** A standard prelude rule scans verified signature laws whose replacement reduces term size or runtime cost and registers them in `compiler/RewriteRule` automatically. Both the `by simp` tactic and the Core optimizer share that single rule table, so optic fusion and monoid identities fire without duplicating manual `#[rewrite]` declarations.
+
+This `#[rewrite]` rule holds by `refl` and leaves `assumptions.declared` empty:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  ident :: Nat -> Nat
-  ident n = n
+ident: Nat -> Nat
+ident n = n
 
-  rewrite identDrop forall (n :: Nat). where
-    match ident n
-    replace n
-    justify refl
+#[rewrite]
+proof ident-drop: (n: Nat) -> Eq (ident n) n
+ident-drop _ = refl
 
-  main :: Int
-  main = if nat-to-int (ident 41) == 41 then 0 else 1
+main: Int
+main = if nat-to-int (ident 41) == 41 then 0 else 1
 ```
 
-Rewrite equations never extend the kernel's definitional equality. Even with a `rewrite` rule in scope, proving the same equation with `refl` fails:
+Rewrite rules never extend the typechecker's definitional equality. Even with a `#[rewrite]` rule in scope, proving the same equation with `refl` fails:
 
 <!-- cinch:reject contains="`refl` is evidence of" -->
 ```cinch
-module Main where
-  mapL :: forall a b. (a -> b) -> List a -> List b
-  mapL f xs = case xs of
-    Nil -> Nil
-    Cons x rest -> Cons (f x) (mapL f rest)
+map-l: (a -> b) -> List a -> List b
+map-l f xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (f x) (map-l f rest)
 
-  mapLC :: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
-  mapLC f g xs = mapL (\x -> f (g x)) xs
+map-lc: (b -> c) -> (a -> b) -> List a -> List c
+map-lc f g xs = map-l (\x -> f (g x)) xs
 
-  signature OptLaws where
-    mapPair :: forall a b c. (f :: b -> c) -> (g :: a -> b) -> (xs :: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
+signature OptLaws
+  map-pair: (f: b -> c) -> (g: a -> b) -> (xs: List a) -> Eq (map-l f (map-l g xs)) (map-lc f g xs)
 
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
+#[rewrite]
+proof map-map: OptLaws => (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (map-l f (map-l g xs)) (map-lc f g xs)
+map-map f g xs = map-pair f g xs
 
-  bogus :: (f :: U32 -> U32) -> (g :: U32 -> U32) -> (xs :: List U32) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
-  bogus f g xs = refl
+bogus: (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (map-l f (map-l g xs)) (map-lc f g xs)
+bogus _ _ _ = refl
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-A law whose proposition does not unify with `Eq match replace` is rejected:
+A proof body whose equation fails to unify with the lemma signature is rejected as a type mismatch:
 
-<!-- cinch:reject contains="justification does not prove" -->
+<!-- cinch:reject contains="type mismatch" -->
 ```cinch
-module Main where
-  import Algebra.Semigroup
+import algebra/semigroup
 
-  rewrite wrongRule forall (x :: U32) (y :: U32). using (sg :: Semigroup U32) where
-    match ((x <> y) <> y)
-    replace (x <> y)
-    justify Semigroup.assoc x y y
+#[rewrite]
+proof wrong-rule: Semigroup U32 => (x: U32) -> (y: U32) -> Eq ((x <> y) <> y) (x <> y)
+wrong-rule x y = semigroup/assoc x y y
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
-
-A `require` clause attaches an operational precondition to the rule. Its operative form is `Available cap` for a capability binder, which holds where `cap` is in the firing unit's validity scope; a plain `Bool` expression is recorded as an undischarged condition in the manifest.
 
 # Observing a rewrite
 
-The rule below equates `countDown` with `tick` via `Loop.same`. The optimizer rewrites calls to `countDown` inside both `countDown` and `main`:
+The rule below equates `count-down` with `tick` via `Loop/same`, rewriting calls inside both functions and `main`:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  countDown :: Nat -> Nat
-  countDown n = case n of
-    0 -> 0
-    _ -> countDown (nat-sub n 1)
+count-down: Nat -> Nat
+count-down n = case n of
+  0 -> 0
+  _ -> count-down (nat-sub n 1)
 
-  tick :: Nat -> Nat
-  tick n = case n of
-    0 -> 0
-    _ -> tick (nat-sub n 1)
+tick: Nat -> Nat
+tick n = case n of
+  0 -> 0
+  _ -> tick (nat-sub n 1)
 
-  signature Loop where
-    same :: (n :: Nat) -> Eq (countDown n) (tick n)
+signature Loop
+  same: (n: Nat) -> Eq (count-down n) (tick n)
 
-  rewrite countToTick forall (n :: Nat). where
-    match countDown n
-    replace tick n
-    justify Loop.same n
+#[rewrite]
+proof count-to-tick: Loop => (n: Nat) -> Eq (count-down n) (tick n)
+count-to-tick n = same n
 
-  main :: Int
-  main = if nat-to-int (countDown 5) == 0 then 0 else 1
+main: Int
+main = if nat-to-int (count-down 5) == 0 then 0 else 1
 ```
 
-Inspecting the emitted LLVM IR confirms that `Main.main` calls `Main.tick` directly instead of `Main.countDown`:
+Inspecting the emitted LLVM IR confirms that `main/main` calls `main/tick` directly:
 
 ```sh
-cinch emit-ir Main.cinch | sed -n '/define i64 @"Main.main"()/,/^}/p' | grep 'call i64 @"Main'
-#   %t0 = call i64 @"Main.tick"(i64 11)
+cinch emit-ir main.cinch | sed -n '/define i64 @"main\/main"()/,/^}/p' | grep 'call i64 @"main'
+#   %t0 = call i64 @"main/tick"(i64 11)
 ```
 
-In `build/Main.manifest.json`, `specialization.sites` records two completed firings of `rewrite:countToTick` (in `Main.countDown` and `Main.main`, both with `stop: null`), and `assumptions.declared` lists `Main.same`.
+In `build/main.manifest.json`, `specialization.sites` records completed firings of `rewrite:count-to-tick` (`stop: null`), while `assumptions.declared` lists the cited signature law.
 
 # Reading the optimizer report
 
-Every `check`, `emit-ir`, `emit-object`, `build`, and `run` writes `build/<entry-stem>.manifest.json`. Optimization and verification telemetry is recorded across five keys:
+Every compilation command (such as `check`, `build`, or `run`) writes `build/<entry>.manifest.json` summarizing what fired and what stopped:
 
 | Key | Contents |
 | --- | --- |
 | `specialization.ran` | Whether the optimization driver ran for this artifact. |
-| `specialization.fuel`, `measure` | Active unfolding and size bounds from the target profile (`8` and `8` on the built-in native and `wasm32` profiles). |
-| `specialization.whistle` | Termination check in use (`repetition-or-measure`). |
+| `specialization.fuel`, `measure` | Active unfolding and size bounds (`8` and `8` on built-in native and `wasm32` profiles). |
+| `specialization.whistle` | Termination check (`repetition-or-measure`). |
 | `specialization.sites[]` | Per-site trace records: `{ unit, kind, stop }`. |
-| `specialization.fused[]` | Human-readable descriptions of `Data.Producer` fusion steps applied. |
-| `specialization.discarded[]` | Residual candidates rejected by the post-optimization recheck, with reasons. |
-| `specialization.representation_versions[]` | Representation-specialized clones emitted (`unit@classes`), alongside `representation_unrecorded`. |
+| `specialization.fused[]` | Descriptions of `data/producer` fusion steps applied. |
+| `specialization.discarded[]` | Residual candidates rejected by post-optimization rechecking. |
+| `specialization.representation_versions[]` | Representation-specialized clones emitted (`unit@classes`). |
 | `assumptions.declared` | Law identities cited by active rewrites and declared interface assumptions. |
-| `target.conditions[]` | Each `target rewrite` precondition, its rule name, and whether firing discharged it. |
-| `trust` | Trust level (`2`, `full-recheck`) and the list of rechecked units. |
-| `lowering` | Boundary split between `checked` invariants (Core scoping, `%1`/`%aff` linearity, memo/demand sharing, branch weights, contract identity) and `trusted` layers (LLVM codegen and the runtime). |
+| `target.conditions[]` | Target-gated `#[rewrite(target = ...)]` preconditions and discharge status. |
+| `trust` | Trust level (`2`, `full-recheck`) and list of rechecked units. |
+| `lowering` | Boundary split between `checked` invariants and `trusted` codegen/runtime layers. |
 
-Each entry in `specialization.sites[]` has a `kind` from:
-`unfold`, `case-fold`, `const-fold`, `dictionary-specialize`, `effect-static`, `rewrite:<name>`, `fusion`, `case-merge`, `dead-alternative`, `case-push`.
+Each `specialization.sites[]` entry records what kind of transformation ran and whether a barrier stopped it (`stop: null` means it completed):
 
-A `stop` value of `null` means the transformation completed. Otherwise `stop` names the barrier that prevented it: `fuel-exhausted`, `whistle: ...`, `effect barrier: ...`, `allocation barrier: ...`, `linear value: ...`, `opaque boundary: ...`, `capability scope: ...`, or `inline(never): ...`.
+| `kind` | Transformation |
+| --- | --- |
+| `unfold` | Inlines a total call within the active `fuel` and `measure` budget. |
+| `case-fold`, `const-fold` | Eliminates a `case` over a known constructor or constant expression. |
+| `case-merge`, `case-push`, `dead-alternative` | Simplifies nested branches and removes unreachable arms. |
+| `dictionary-specialize`, `effect-static` | Lowers static type-class dictionaries and known effect handlers to direct calls. |
+| `rewrite:<name>`, `fusion` | Fires a named `#[rewrite]` rule or fuses a `data/producer` pipeline. |
 
-Because every unfolded call produces a site entry, query the manifest rather than reading it raw:
+| `stop` | Why optimization stopped |
+| --- | --- |
+| `null` | Transformation completed. |
+| `fuel-exhausted`, `whistle: ...` | Unfolding reached the `fuel`/`measure` limit or the repetition whistle. |
+| `effect barrier: ...`, `allocation barrier: ...` | Reordering would change effect order or move a memo allocation relative to its demand. |
+| `linear value: ...` | Transformation would duplicate or drop a `%1` / `%aff` binding. |
+| `opaque boundary: ...`, `capability scope: ...`, `inline(never): ...` | Blocked by a `foreign` call, missing capability scope, or `#[inline(never)]`. |
+
+Query the manifest with `jq` rather than reading it raw:
 
 ```sh
 jq '{
@@ -253,166 +247,162 @@ jq '{
   fused: .specialization.fused,
   assumptions: .assumptions.declared,
   target_conditions: .target.conditions
-}' build/Main.manifest.json
+}' build/main.manifest.json
 ```
 
-To inspect the post-optimization IR directly without parsing LLVM, dump Core with `cinch core emit Main.cinch` or `--dump-core=lowered` (see [Chapter 01](01-using-the-compiler.md#core-output)).
+To inspect post-optimization Core directly without reading LLVM IR, run `cinch core emit main.cinch` or `--dump-core=lowered` (see [Chapter 01](01-using-the-compiler.md#core-output)).
 
 # Barriers and suppressed optimizations
 
-When a checked rewrite or fusion candidate does not fire, the manifest records a site with a non-null `stop` explaining why.
+When a candidate rewrite or fusion step stops, the manifest records a non-null `stop` reason.
 
-**Effect barrier.** Pure `Eq` laws do not permit reordering callbacks whose purity is unknown. In `traceRun` below, `f` and `g` mutate a byte buffer; fusing `mapL f (mapL g xs)` would interleave their writes differently, so `rewrite:mapMap` stops with an effect barrier (`effect barrier: the callback's purity is unknown`) and the program preserves the unfused order:
-
-<!-- cinch:run exit=0 -->
-```cinch
-module Main where
-  mapL :: forall a b. (a -> b) -> List a -> List b
-  mapL f xs = case xs of
-    Nil -> Nil
-    Cons x rest -> Cons (f x) (mapL f rest)
-
-  mapLC :: forall a b c. (b -> c) -> (a -> b) -> List a -> List c
-  mapLC f g xs = mapL (\x -> f (g x)) xs
-
-  signature OptLaws where
-    mapPair :: forall a b c. (f :: b -> c) -> (g :: a -> b) -> (xs :: List a) -> Eq (mapL f (mapL g xs)) (mapLC f g xs)
-
-  rewrite mapMap forall (f :: U32 -> U32) (g :: U32 -> U32) (xs :: List U32). where
-    match mapL f (mapL g xs)
-    replace mapLC f g xs
-    justify OptLaws.mapPair f g xs
-
-  traceRun :: Nat
-  traceRun =
-    let log = bytes-new 1 in
-    let bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256) in
-    let g x = let _q = bump 1 in wrapping-add-u32 x 2 in
-    let f x = let _p = bump 2 in wrapping-add-u32 x 1 in
-    let _v = mapL f (mapL g (Cons 1 (Cons 2 Nil))) in
-    bytes-get log 0
-
-  main :: Int
-  main = if traceRun == 90 then 0 else 1
-```
-
-**Allocation barrier.** Stream fusion stops if a callback allocates a memo cell whose creation would be reordered relative to its demand. The `fusion` site in `Main.main` records `allocation barrier: the callback allocates a memo cell, which fusion would reorder relative to its demand`:
+**Effect barrier.** Pure `Eq` laws do not authorize reordering callbacks whose purity is unknown. In `trace-run` below, the callbacks mutate a byte buffer, so `rewrite:map-map` stops with `effect barrier: the callback's purity is unknown` and preserves the original call order:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  step3 :: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
+map-l: (a -> b) -> List a -> List b
+map-l f xs = case xs of
+  Nil -> Nil
+  Cons x rest -> Cons (f x) (map-l f rest)
 
-  mem :: Nat -> Nat
-  mem x = let ~y = nat-add x x in copyOut (demand y)
+map-lc: (b -> c) -> (a -> b) -> List a -> List c
+map-lc f g xs = map-l (\x -> f (g x)) xs
 
-  main :: Int
-  main =
-    let s = Producer step3 0 in
-    if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 32 then 0 else 1
+signature OptLaws
+  map-pair: (f: b -> c) -> (g: a -> b) -> (xs: List a) -> Eq (map-l f (map-l g xs)) (map-lc f g xs)
+
+#[rewrite]
+proof map-map: OptLaws => (f: U32 -> U32) -> (g: U32 -> U32) -> (xs: List U32) -> Eq (map-l f (map-l g xs)) (map-lc f g xs)
+map-map f g xs = map-pair f g xs
+
+trace-run: Nat
+trace-run =
+  let log = bytes-new 1
+      bump m = bytes-set log 0 (nat-rem (nat-add (nat-mul (bytes-get log 0) 4) m) 256)
+      g x = let _q = bump 1 in wrapping-add-u32 x 2
+      f x = let _p = bump 2 in wrapping-add-u32 x 1
+      _v = map-l f (map-l g (Cons 1 (Cons 2 Nil)))
+  in bytes-get log 0
+
+main: Int
+main = if trace-run == 90 then 0 else 1
 ```
 
-# Producer fusion and inlining hints
-
-Pipelines built over `Data.Producer` (`prod-map`, `prod-fold`, `prod-take`, and friends) fuse into a single `Done`/`Skip`/`Yield` state machine, eliminating intermediate `Step` allocations:
+**Allocation barrier.** Stream fusion stops if a callback allocates a memo cell whose creation would reorder relative to its demand (`allocation barrier: the callback allocates a memo cell, which fusion would reorder relative to its demand`):
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  step3 :: Nat -> Step Nat Nat
-  step3 k = case k of
-    0 -> Yield 3 1
-    1 -> Yield 5 2
-    _ -> Done
+import data/producer
 
-  srcP :: Producer Nat Nat
-  srcP = Producer step3 0
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
 
-  doubleN :: Nat -> Nat
-  doubleN x = nat-add x x
+mem: Nat -> Nat
+mem x = let ~y = nat-add x x in copyOut (demand y)
 
-  tripleN :: Nat -> Nat
-  tripleN x = nat-add x (nat-add x x)
-
-  main :: Int
-  main =
-    let total = prod-fold 0 nat-add (prod-map doubleN (prod-map tripleN srcP)) in
-    if total == 48 then 0 else 1
+main: Int
+main =
+  let s = Producer step3 0
+  in if prod-fold 0 nat-add (prod-map mem (prod-map mem s)) == 32 then 0 else 1
 ```
 
-In the manifest, `specialization.fused` reports the fused stages (`fused 2 map stage(s) into the fold loop state machine`). Fusion strictly preserves pull boundaries (`prod-take 2` pulls at most two elements) and per-element callback order.
+# Producer fusion, optimization hints, and CPR/CSR
+
+Pipelines over `data/producer` (such as `prod-map` and `prod-fold`) fuse into a single state machine, eliminating intermediate `Step` allocations while preserving pull boundaries and callback order:
+
+<!-- cinch:run exit=0 -->
+```cinch
+import data/producer
+
+step3: Nat -> Step Nat Nat
+step3 k = case k of
+  0 -> Yield 3 1
+  1 -> Yield 5 2
+  _ -> Done
+
+src-p: Producer Nat Nat
+src-p = Producer step3 0
+
+double-n: Nat -> Nat
+double-n x = nat-add x x
+
+triple-n: Nat -> Nat
+triple-n x = nat-add x (nat-add x x)
+
+main: Int
+main =
+  let total = prod-fold 0 nat-add (prod-map double-n (prod-map triple-n src-p))
+  in if total == 48 then 0 else 1
+```
+
+Inlining hints (such as `#[inline]` and `#[unroll]`) emit the corresponding LLVM hints without changing semantics; `#[inline(never)]` (also spelled `#[noinline]`) blocks both driver unfolding and Core inlining.
+
+Compile-time `meta rule` passes can also insert programmatic advisories (such as `Inline` or `Specialize`) into `compiler/OptHint` for the optimizer (see [Chapter 14](14-staging-and-macros.md)).
 
 ## Constructed product and sum results
 
-Alongside `Data.Producer` fusion, code generation eliminates short-lived constructor allocations on return boundaries:
+Alongside stream fusion, code generation removes short-lived constructor boxes across return boundaries:
 
-- **Constructed Product Results (CPR):** functions whose tail leaves construct the same 1–3 word single-constructor product return fields directly in registers when the caller immediately `case`-destructures the result.
-- **Constructed Sum Results (CSR):** functions returning an eligible two-variant sum with 0–2 uniform-word payloads (`Option`, `Result`, and user two-constructor `data` types) emit an unboxed `{ i8, i64 }` or `{ i8, i64, i64 }` (`{ tag, payload... }`) register-aggregate worker (`#cc` in the Rust seed, `#csr` in Stage 3) called directly at `case`-scrutinized and recursive sites with exact Perceus reference counting, while keeping a standard boxed wrapper for escaping or higher-order uses (see [type layout](24-type-layout.md#constructed-sum-results-csr)).
+- **Constructed Product Results (CPR):** functions whose tail leaves build the same 1–3 word single-constructor product return fields directly in registers when the caller immediately destructures the result.
+- **Constructed Sum Results (CSR):** functions returning an eligible two-variant sum with 0–2 uniform-word payloads (`Option`, `Result`, and user two-constructor types) return unboxed in a `{ i8, i64 }` or `{ i8, i64, i64 }` register aggregate with exact Perceus reference counting, keeping a standard boxed wrapper for escaping or higher-order uses (see [type layout](24-type-layout.md#constructed-sum-results-csr)).
 
-Inlining hints (`#[inline]`, `#[inline(always)]`, `#[inline(never)]` / `#[noinline]`) emit the corresponding LLVM attributes (`inlinehint`, `alwaysinline`, `noinline`) and never alter program semantics. `#[inline(never)]` and `#[noinline]` also prevent both the specialization driver from unfolding the callee and the Core simplifier from inlining it.
+## Target-gated and capability-gated rewrites
 
-## Target-gated rewrites
-
-A `target rewrite` guards firing with a `require Available <cap>` clause so that the transformation applies only in functions whose validity scope carries that capability. Below, `sumWrap32Vector` rewrites `scalar xs` inside `in-scope` (`stop: null`) and stops in `no-scope` with a `capability scope` barrier:
+Attach `#[rewrite(target = ...)]` or constrain a capability head on a `#[rewrite]` lemma so the transformation fires only when the active `--target` profile or call-site capability matches (`meta/target`):
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  scalar :: forall n region. Ref region (Vec n U32) -> U32
-  scalar xs = Stream.fold U32.zero U32.wrapping-add (Vec.stream xs)
+scalar: Ref region (Vec n U32) -> U32
+scalar _ = 0
 
-  signature SumProofs where
-    scalar-to-simd :: forall t w n region. (vectors :: VecU32Target t w) -> (xs :: Ref region (Vec n U32)) -> Eq (scalar xs) (Simd.sum-wrap32 vectors xs)
+simd-sum: VecU32Target t w => Ref region (Vec n U32) -> U32
+simd-sum _ = 0
 
-  target rewrite sumWrap32Vector
-    forall t w n region (xs :: Ref region (Vec n U32)).
-    using (vectors :: VecU32Target t w) where
-    match scalar xs
-    replace Simd.sum-wrap32 vectors xs
-    require Available vectors
-    justify SumProofs.scalar-to-simd vectors xs
+signature SumProofs
+  scalar-to-simd: (vectors: VecU32Target t w) => (xs: Ref region (Vec n U32)) -> Eq (scalar xs) (simd-sum @{vectors = vectors} xs)
 
-  in-scope :: forall t w n region. using (vectors :: VecU32Target t w) => Ref region (Vec n U32) -> U32
-  in-scope xs = scalar xs
+#[rewrite(target = Arm64Neon)]
+proof sum-wrap32-vector: (vectors: VecU32Target t w) => (xs: Ref region (Vec n U32)) -> Eq (scalar xs) (simd-sum @{vectors = vectors} xs)
+sum-wrap32-vector xs = scalar-to-simd xs
 
-  no-scope :: forall n region. Ref region (Vec n U32) -> U32
-  no-scope xs = scalar xs
+in-scope: VecU32Target t w => Ref region (Vec n U32) -> U32
+in-scope xs = scalar xs
 
-  main :: Int
-  main = 0
+no-scope: Ref region (Vec n U32) -> U32
+no-scope xs = scalar xs
+
+main: Int
+main = 0
 ```
 
-When the rule fires, `target.conditions` records the capability condition as `discharged: true` and `assumptions.declared` records `Main.scalar-to-simd`.
+When the rule fires, `target.conditions` records `discharged: true` and `assumptions.declared` records `main/scalar-to-simd`.
 
 # Guarantees, bounds, and current limits
 
 | Transformation | Bound / safety invariant |
 | --- | --- |
-| Call unfolding | Bounded by profile `fuel` and `measure` plus the whistle; stops cleanly without altering semantics. |
-| Known-constructor `case` folding | Dead alternatives are dropped; surviving branch weights are not rescaled, and duplicated decisions preserve their weights. |
-| Dictionary specialization | Static dictionaries lower to direct method calls while preserving capability and effect discipline. |
-| Pure primitive folding | Constant-folded faults remain faults; nothing is dropped silently. |
-| `Data.Producer` fusion | Preserves effect ordering and pull boundaries. |
-| Declared `rewrite` / `target rewrite` | Respects all driving barriers and passes post-optimization residual rechecking. |
+| Call unfolding | Bounded by profile `fuel` and `measure` plus the termination whistle. |
+| Known-constructor `case` folding | Dead arms drop cleanly; surviving branch weights keep their proportions. |
+| Dictionary specialization | Static dictionaries lower to direct calls while preserving effect and capability rules. |
+| Pure primitive folding | Constant-folded faults stay faults; nothing is dropped silently. |
+| `data/producer` fusion | Preserves effect ordering and pull boundaries. |
+| `#[rewrite]` / `compiler/RewriteRule` | Respects all barriers and passes post-optimization residual rechecking. |
 
-Driving stops immediately at any of seven barriers:
+Driving stops immediately at seven safety barriers:
 
-- a non-empty effect row whose result the driver needs,
-- an opaque boundary such as a `foreign` call,
-- a `%1` or `%aff` value that would be duplicated or dropped,
-- a memo cell or thunk whose allocation would reorder relative to its demand,
-- a `corec` value whose `delay` guard would be stripped,
-- erased evidence (`%0`), or
-- an index equation requiring an unproved refinement.
+- A non-empty effect row whose result is inspected.
+- An opaque `foreign` boundary.
+- A `%1` or `%aff` value that unfolding would duplicate or drop.
+- A memo cell or thunk whose allocation would reorder relative to its demand.
+- A `corec` value whose `delay` guard would be stripped.
+- `%0` erased proof evidence.
+- An unproved refinement obligation.
 
-Every optimized residual is rechecked (`trust.level = 2`, `full-recheck`). A candidate that fails rechecking is logged in `specialization.discarded` and never installed. Specialization is purely representational: residual units preserve the identity and arity of the generic definition, leaving the compiled interface byte-identical so dependent modules never become stale.
+Every optimized residual passes a full recheck (`trust.level = 2`, `full-recheck`), leaving dependent modules' compiled interfaces unchanged. The default fuel and measure bounds (8 and 8) apply across all five primary macOS, Linux, and WebAssembly CLI targets.
 
-The `fuel` and `measure` limits come from the active target profile (`8` and `8` across all five CLI `--target` triples: `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu`, and `wasm32-unknown-unknown`). Exhausting fuel can suppress an optimization but never changes program meaning.
-
-<span class="support-tag support-tag--planned">Coming soon</span> **Handler-vtable specialization and step certificates.** Statically known `handle` clauses are not yet specialized to direct calls across `do` and task boundaries. Independently checkable per-step optimization certificates (above `trust.level = 2`) are also planned.
+<span class="support-tag support-tag--planned">Coming soon</span> **Handler-vtable specialization and step certificates.** Specializing statically known `handle` clauses across `do` and task boundaries, as well as independently checkable per-step certificates above `trust.level = 2`, remain planned.
 
 For a guided walkthrough, see the [rewrites and performance tutorial](../learn/19-rewrites-and-performance.md).

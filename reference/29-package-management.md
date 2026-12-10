@@ -62,15 +62,15 @@ schema = 2
 name = "acme/watch"
 version = "0.1.0"
 
-modules = [{ name = "Watch", path = "Watch.cinch" }]
+modules = [{ path = "watch.cinch" }]
 
 [[select]]
 when = { os = ["darwin"] }
-modules = [{ name = "Watch.Kevent", path = "darwin/kevent.cinch", exposed = true }]
+modules = [{ path = "watch/kevent.cinch", exposed = true }]
 
 [[select]]
 when = { os = ["linux"], libc = ["glibc"] }
-modules = [{ name = "Watch.Inotify", path = "linux/inotify.cinch", exposed = false }]
+modules = [{ path = "watch/inotify.cinch", exposed = false }]
 
 [[select]]
 when = { os_version = ">=14.0" }
@@ -105,7 +105,7 @@ The resolved module set feeds into the package store key, so target-specific res
 Modules default to `exposed = true`. Setting `exposed = false` keeps a module private to its own package: siblings within the package may import it freely, while external importers are rejected:
 
 ```text
-cinch: module Internal is declared by package acme/lib and is not exposed; the package's internal module cannot be imported from Main
+cinch: module internal is declared by package acme/lib and is not exposed; the package's internal module cannot be imported from main
 ```
 
 ## Custom preludes (`prelude`)
@@ -116,26 +116,25 @@ cinch: module Internal is declared by package acme/lib and is not exposed; the p
 | --- | --- |
 | Absent or `"default"` | Implicitly imports the `cinch/stdlib` `Prelude` facade |
 | `"none"` | No implicit import (built-in type names remain in scope) |
-| `"Acme.Prelude"` | Implicitly imports `Acme.Prelude` from this package or a dependency |
+| `"acme/prelude"` | Implicitly imports `acme/prelude` from this package or a dependency |
 
-A custom prelude module itself compiles against the default prelude and usually re-exports `Prelude` alongside its own additions:
+A custom prelude module itself compiles against the default prelude and usually re-exports `prelude` alongside its own additions:
 
 <!-- cinch:check -->
 ```cinch
-module Acme.Prelude where
-  import Prelude
-  export module Prelude
+import prelude
+export module prelude
 
-  export helper
+export helper
 
-  helper :: Int -> Int
-  helper n = n + 1
+helper: Int -> Int
+helper n = n + 1
 ```
 
 Importing the same underlying declaration through two re-export paths is valid. Importing two distinct declarations under the same local name is an ambiguity error naming both origins:
 
 ```text
-cinch: the name `x` is imported from both A (A) and C (C): rename one (a selection like `import C (x as ...)`)
+cinch: the name `shared` is imported from both main/a and main/c: rename one (a selection like `import main/c (shared as ...)`) or leave one out (`import main/c hiding (shared)`)
 ```
 
 ## Link requirements (`link`, `raw_link`, `local_link`)
@@ -158,7 +157,7 @@ cinch: acme/tls: asks for soname libacme.so.1, which belongs to the GNU linker; 
 Inspect every package's link contribution before building with `--print-link-plan`:
 
 ```text
-$ cinch build ./Main.cinch -o prog --print-link-plan
+$ cinch build ./main.cinch -o prog --print-link-plan
 link plan: semantic     acme/native              -Wl,-rpath,@loader_path/lib -lm
 ```
 
@@ -185,7 +184,7 @@ schema = 2
 name = "acme/app"
 version = "0.1.0"
 
-modules = [{ name = "Main", path = "Main.cinch" }]
+modules = [{ path = "main.cinch" }]
 
 [dependencies]
 "alice/greet2" = "0.2.0"
@@ -243,26 +242,24 @@ Top-level `members = [...]` is also accepted without the `[workspace]` header. W
 
 # Packaging walkthrough
 
-Suppose a library `acme/greet` provides `Greet.cinch` and an application `acme/app` imports it:
+Suppose a library `acme/greet` provides `greet.cinch` and an application `acme/app` imports it:
 
-<!-- cinch:project group=pkg-two-module file=Main.cinch exit=0 stdout="hello, world" -->
+<!-- cinch:project group=pkg-two-module file=main.cinch exit=0 stdout="hello, world" -->
 ```cinch
-module Main where
-  import Greet (greeting)
+import greet (greeting)
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let written = ioWrite (string-to-bytes (greeting "world"))
-    in 0
+main: [IO r] Int
+main = do
+  written <- ioWrite (string-to-bytes (greeting "world"))
+  0
 ```
 
-<!-- cinch:project group=pkg-two-module file=Greet.cinch -->
+<!-- cinch:project group=pkg-two-module file=greet.cinch -->
 ```cinch
-module Greet where
-  export greeting
+export greeting
 
-  greeting :: String -> String
-  greeting name = string-concat "hello, " name
+greeting: String -> String
+greeting name = string-concat "hello, " name
 ```
 
 Running `cinch pkg install` inside `app/` vendors the package, compiles its interfaces and native object, emits SLSA L1 provenance, and updates `.cinchlock`:
@@ -283,28 +280,27 @@ Resulting project layout:
 app/
   .cinchlock
   package.toml
-  Main.cinch
+  main.cinch
   vendor/acme/greet/0.1.0/
     package.toml               copied manifest
-    Greet.cinch                copied source
+    greet.cinch                copied source
     package.o                  compiled native object
     package.ll                 LLVM IR
     package.abi.json           physical ABI manifest
     provenance.jsonl           unsigned in-toto SLSA statement
     build/
-      Greet.cinchif
-      CinchPackageRoot.cinchif
+      greet.cinchif
       package.cinchif          package execution interface + object hash
 ```
 
 Run the project with an explicit relative path so module scanning locates `vendor/`:
 
 ```sh
-cinch run ./Main.cinch
+cinch run ./main.cinch
 # hello, world
 ```
 
-Passing bare `Main.cinch` (without `./`) has an empty parent directory path and will fail to discover `vendor/` modules.
+Passing bare `main.cinch` (without `./`) has an empty parent directory path and will fail to discover `vendor/` modules.
 
 ## Package identity and `.cinchlock`
 
@@ -476,8 +472,8 @@ target version: 14.0
 schema: 2
 prelude: default
 modules:
-  Watch from Watch.cinch
-  Watch.Kevent from darwin/kevent.cinch
+  watch from watch.cinch
+  watch/kevent from watch/kevent.cinch
 select:
   0: os=darwin (applies, 1 module(s))
   1: os=linux, libc=glibc (does not apply, 1 module(s))

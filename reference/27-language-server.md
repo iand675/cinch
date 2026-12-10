@@ -1,20 +1,20 @@
 # Language server and editor integration
 
-<span class="support-tag support-tag--partial">Partial</span> **The compiler includes a working stdio Language Server Protocol (LSP) server (`cinch lsp`) covering diagnostics, hover, go-to-definition, completion, and semantic tokens across open documents.** Packaged marketplace extensions, disk discovery, and refactoring actions are still in progress.
+<span class="support-tag support-tag--current">Current</span> **Cinch ships a built-in stdio Language Server Protocol (LSP) server (`cinch lsp`) so your editor displays the exact types, effect rows, proof goals, allocation bounds, and diagnostics that `cinch check` produces.** Because the server runs on the same incremental analysis engine as the CLI and REPL, editor feedback never drifts from compiler checks.
 
-The server runs on the same analysis engine as `cinch repl`, so hover types, diagnostics, visibility, effects, refinements, and ownership errors match `cinch check`.
-
-Syntax highlighting (editor grammars or tree-sitter) and language-server analysis are independent: coloured tokens alone do not mean `cinch lsp` is running.
+Syntax highlighting (TextMate grammars or tree-sitter) and language-server analysis are separate: coloured tokens in your editor do not by themselves mean `cinch lsp` is running.
 
 # Launching the server
+
+Start the language server over standard input and output:
 
 ```sh
 cinch lsp
 ```
 
-`cinch lsp` speaks JSON-RPC 2.0 framed with `Content-Length` headers over stdin/stdout (stderr is reserved for logs). Running it directly in a terminal blocks waiting for a framed message.
+`cinch lsp` speaks JSON-RPC 2.0 framed with `Content-Length` headers over stdin and stdout, reserving stderr for logs. Running it interactively in a shell blocks while it waits for the first framed request.
 
-A standalone wrapper binary is also available at `tooling/lsp-driver/` for clients that prefer a dedicated executable:
+Clients that expect a standalone executable can run the wrapper binary in `tooling/lsp-driver/`:
 
 ```sh
 cargo run --quiet --manifest-path tooling/lsp-driver/Cargo.toml --release
@@ -24,7 +24,7 @@ Generic LSP client settings:
 
 | Setting | Value |
 | --- | --- |
-| Command | `cinch` (or absolute path to the compiler binary) |
+| Command | `cinch` (or the absolute path to the compiler binary) |
 | Arguments | `["lsp"]` |
 | Transport | stdio |
 | Language ID | `cinch` |
@@ -33,169 +33,210 @@ Generic LSP client settings:
 
 # Supported protocol methods
 
-Any request not listed below returns JSON-RPC error `-32601` (`method not found`).
+Any request outside the table below returns JSON-RPC error `-32601` (`method not found`).
 
 | Method | Kind | Behaviour |
 | --- | --- | --- |
-| `initialize` | request | Records `rootUri`, initializes project analysis, and returns server capabilities |
-| `initialized` | notification | No-op |
-| `workspace/didChangeConfiguration` | notification | No-op (no configuration schema is read) |
-| `textDocument/didOpen` | notification | Registers the buffer and publishes diagnostics for all open documents |
-| `textDocument/didChange` | notification | Replaces the buffer with the last entry of `contentChanges` (full sync) and republishes diagnostics for all open documents |
-| `textDocument/didClose` | notification | Drops the buffer from analysis and clears its diagnostics |
-| `textDocument/hover` | request | Returns a Lean-style Markdown proof goal state when the cursor is anywhere inside a tactic (`by ...`, `by todo`, `Proof.search`, `Proof.todo`, `Proof.orElse`), proof/typed hole (`_`), or failing proof site; otherwise returns a Markdown `name :: scheme` code block (or `machine`/`contract` summary), or `null` |
-| `cinch/proofGoal` | request | Returns `{ "goals": [...] }` for the innermost enclosing proof goal(s) at `{ textDocument, position }` (even when checking fails) |
-| `cinch/proofGoals` | request | Returns `{ "goals": [...] }` for every proof goal in `{ textDocument }` in source order (proved, `by todo`, unsolved, and holes) |
-| `textDocument/definition` | request | Returns a `Location` pointing to the first character of the declaration's signature line (including `machine`, `contract`, `refines`, and action references), or `null` |
-| `textDocument/completion` | request | Returns `{isIncomplete: false, items}` filtered by the identifier prefix at the cursor |
-| `textDocument/semanticTokens/full` | request | Returns the delta-encoded full-document semantic token array |
-| `shutdown` | request | Marks shutdown and returns `null` |
-| `exit` | notification | Exits the message loop |
+| `initialize` | request | Records `rootUri`, initializes project analysis, and returns server capabilities. |
+| `initialized` | notification | No-op. |
+| `workspace/didChangeConfiguration` | notification | No-op. |
+| `textDocument/didOpen` | notification | Registers the buffer and publishes diagnostics for open documents. |
+| `textDocument/didChange` | notification | Replaces the buffer with the final entry of `contentChanges` (full sync) and republishes diagnostics. |
+| `textDocument/didClose` | notification | Drops the buffer from analysis and clears its diagnostics. |
+| `textDocument/hover` | request | Shows proof goal state inside tactics/holes, segment types on optics, `machine` summaries, derivation traces on badges, or canonical `name: scheme` signatures. |
+| `textDocument/definition` | request | Jumps to the signature line of a declaration, `machine` action, or `extend` variant. |
+| `textDocument/completion` | request | Suggests in-scope symbols, optic segments after `.`, and attribute fields inside `#[...]`, excluding hidden symbols. |
+| `textDocument/inlayHint` | request | Renders inline effect, allocation, proof, and custom `#[lsp-badge]` annotations. |
+| `textDocument/codeLens` | request | Renders interactive lenses on derived types, `open data`, `machine`, metadata tables/rules, and wrapped functions. |
+| `textDocument/codeAction` | request | Offers `✓ verified` quick-fixes that passed an in-memory incremental typecheck. |
+| `textDocument/prepareCallHierarchy` | request | Opens caller and callee hierarchies in $O(1)$ from indexed call tables. |
+| `textDocument/semanticTokens/full` | request | Returns the delta-encoded full-document semantic token array. |
+| `cinch/proofGoal` | request | Returns structured proof goals at `{ textDocument, position }`. |
+| `cinch/proofGoals` | request | Returns every proof goal in `{ textDocument }` in source order. |
+| `meta/elab-info` | request | Returns tactic step before/after goals and live `meta rule` intermediate rows at `{ textDocument, position }`. |
+| `shutdown` | request | Marks shutdown and returns `null`. |
+| `exit` | notification | Exits the message loop. |
 
-Because the server advertises full synchronization (`textDocumentSync: 1`), `didChange` uses only the final entry's `text` and ignores incremental ranges; clients configured to send range edits will corrupt server buffers. `didOpen` ignores `languageId` and `version`.
+Because the server advertises full synchronization (`textDocumentSync: 1`), `didChange` uses only the last entry's `text`; clients configured to send incremental range edits will corrupt server buffers.
 
 # Protocol walkthrough
 
-Consider a two-file project with `Util.cinch` and `Main.cinch`:
+Consider a two-file project with `util.cinch` and `main.cinch`:
 
-<!-- cinch:project group=27-language-server-session file=Util.cinch -->
+<!-- cinch:project group=27-language-server-session file=util.cinch -->
 ```cinch
-module Util where
-
-double :: Int -> Int
+double: Int -> Int
 double n = n + n
 
-quad :: Int -> Int
+quad: Int -> Int
 quad n = double (double n)
 ```
 
-<!-- cinch:project group=27-language-server-session file=Main.cinch exit=84 -->
+<!-- cinch:project group=27-language-server-session file=main.cinch exit=84 -->
 ```cinch
-module Main where
+import util
 
-import Util
-
-main :: Int
+main: Int
 main = quad 21
 ```
 
-`cinch run Main.cinch` compiles both modules and exits **84**. The wire transcript below shows JSON-RPC payloads (without `Content-Length` headers), with `-->` for client-to-server messages and `<--` for server responses.
+`cinch run main.cinch` compiles both modules and exits **84**. The wire transcript below omits `Content-Length` headers, using `-->` for client messages and `<--` for server responses.
 
 ## `initialize`
 
 ```text
 --> {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"processId": null, "rootUri": "file:///path/to/project", "capabilities": {}}}
-<-- {"id": 1, "jsonrpc": "2.0", "result": {"capabilities": {"completionProvider": {"resolveProvider": false, "triggerCharacters": ["."]}, "definitionProvider": true, "hoverProvider": true, "semanticTokensProvider": {"full": true, "legend": {"tokenModifiers": [], "tokenTypes": ["keyword", "variable", "function", "type", "class", "enumMember", "method", "property", "namespace", "number", "string", "operator", "comment"]}}, "textDocumentSync": 1}, "serverInfo": {"name": "cinch", "version": "0.1.0"}}}
+<-- {"id": 1, "jsonrpc": "2.0", "result": {"capabilities": {"callHierarchyProvider": true, "codeActionProvider": true, "codeLensProvider": {"resolveProvider": false}, "completionProvider": {"resolveProvider": false, "triggerCharacters": [".", "["]}, "definitionProvider": true, "experimental": {"elabInfoProvider": true, "proofGoalProvider": true}, "hoverProvider": true, "inlayHintProvider": true, "semanticTokensProvider": {"full": true, "legend": {"tokenModifiers": [], "tokenTypes": ["keyword", "variable", "function", "type", "class", "enumMember", "method", "property", "namespace", "number", "string", "operator", "comment"]}}, "textDocumentSync": 1}, "serverInfo": {"name": "cinch", "version": "0.1.0"}}}
 ```
 
 ## `textDocument/didOpen`
 
-Opening `Util.cinch` and then `Main.cinch` publishes diagnostics for every open buffer on each update:
+Opening `util.cinch` and then `main.cinch` publishes diagnostics for open buffers on each update:
 
 ```text
---> {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///path/to/project/Util.cinch", "languageId": "cinch", "version": 1, "text": "module Util where\n\ndouble :: Int -> Int\ndouble n = n + n\n\nquad :: Int -> Int\nquad n = double (double n)\n"}}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/Util.cinch"}}
---> {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch", "languageId": "cinch", "version": 1, "text": "module Main where\n\nimport Util\n\nmain :: Int\nmain = quad 21\n"}}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/Main.cinch"}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/Util.cinch"}}
+--> {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///path/to/project/util.cinch", "languageId": "cinch", "version": 1, "text": "double: Int -> Int\ndouble n = n + n\n\nquad: Int -> Int\nquad n = double (double n)\n"}}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/util.cinch"}}
+--> {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch", "languageId": "cinch", "version": 1, "text": "import util\n\nmain: Int\nmain = quad 21\n"}}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/main.cinch"}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/util.cinch"}}
 ```
 
-**Open-buffers-only rule:** the server does not currently read unopened sibling files from disk. Opening `Main.cinch` without `Util.cinch` open produces `unknown name quad (in Main.cinch)` until `Util.cinch` is opened.
+**Open-buffers-only rule:** the server does not read unopened sibling files from disk. Opening `main.cinch` while `util.cinch` is closed produces `unknown module util` until `util.cinch` is opened.
 
 ## `textDocument/hover`
 
-Querying `{line: 5, character: 7}` (the `q` of `quad` in `main = quad 21`):
+Querying `{line: 3, character: 7}` (the `q` of `quad` in `main = quad 21`) returns the canonical type signature:
 
 ```text
---> {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 5, "character": 7}}}
-<-- {"id": 2, "jsonrpc": "2.0", "result": {"contents": {"kind": "markdown", "value": "```cinch\nquad :: (Int -> Int)\n```"}}}
+--> {"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 3, "character": 7}}}
+<-- {"id": 2, "jsonrpc": "2.0", "result": {"contents": {"kind": "markdown", "value": "```cinch\nquad: Int -> Int\n```"}}}
 ```
 
-Positions that are not a recorded declaration or reference site (such as literals) return `null`:
+To keep polymorphic hover text easy to read, the server omits `forall` whenever type variables appear in left-to-right order (printing `map: (a -> b) -> List a -> List b`). It displays explicit `forall` only when a signature uses custom ordering or inferred brace binders (`forall {r: Region}. ...`).
+
+Positions without a recorded symbol or expression site (such as integer literals) return `null`:
 
 ```text
---> {"jsonrpc": "2.0", "id": 6, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 5, "character": 12}}}
+--> {"jsonrpc": "2.0", "id": 6, "method": "textDocument/hover", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 3, "character": 12}}}
 <-- {"id": 6, "jsonrpc": "2.0", "result": null}
 ```
 
-Hovering over a `machine` or `contract` name (or a reference to a `machine` in `contract ... for M` or `refines C A`) returns a rich Markdown summary with explored state/edge counts, deadlocks, symmetry/POR statistics, action parameter domains, and per-contract `PASS`/`FAIL` verdicts—including when a contract is currently failing so you can inspect the model while fixing violations. Go-to-definition (`textDocument/definition`) resolves `machine` targets, action names in `actions`/`fair`/`strong_fair`, symmetry types, and `view`/`measure` functions.
+Hovering over a `machine` name (or a `#[refines]` target) returns a summary with explored state and edge counts, deadlocks, symmetry/POR statistics, action domains, and `PASS`/`FAIL` verdicts for every `#[invariant]` and `#[liveness]` property, even while a check is failing so you can inspect the model as you fix it.
 
-## Interactive proof goal inspection (`textDocument/hover`, `cinch/proofGoal`, `cinch/proofGoals`)
+## Optic path hover and completion
 
-The self-hosted Stage 3 compiler (`cinch lsp` / `cinch --interfaces <base.cpk> lsp`) advertises `capabilities.experimental.proofGoalProvider: true` in `initialize` and captures live proof goal snapshots during elaboration—including when a proof fails or contains a hole (`_`).
+Chaining field and container optics such as `.user.address.city` often happens while the path is half-typed, and a trailing dot would normally cause a syntax error that wipes out editor assistance. The parser recovers from an incomplete trailing dot (`OpticSeg::Incomplete` internally) so hover and completion stay live mid-expression.
 
-Hovering **anywhere** inside a `by ...`, `by todo`, `Proof.search "..."`, `Proof.todo "..."`, `Proof.orElse`, failing proof term, or `_` hole span returns a Lean-style Markdown goal block showing:
+When you trigger `textDocument/completion` after `.` (for example `order |> set .user.` or `set .user. "Portland" order`), the checker infers the source type from either the left pipe expression or sibling arguments on the right:
 
-- Status (`✓ Proved by <tactic>`, `Unfinished proof (\`by todo\`)` with optional reason, `✗ Unsolved goal`, or `Proof hole` / `Typed hole`) and enclosing declaration
-- Scoped local bindings and hypotheses (`name : prop`), clearly flagging any mutable-state fact invalidated by a later write (`-- [invalidated: stale evidence: ...]`)
-- Expected goal (`⊢ <goal>`) and reduced form (`-- reduced: ...`) when reduction simplifies the proposition
-- Per-step tactic trace for multi-step plans (such as `by { refl; assumption; linear }` or `by t1 <|> t2`, including `by omega <|> todo`)
+- **Record fields** appear with their field type, flagging fields referenced by later proof or dependent fields as read-only `Getter` optics.
+- **Sum constructors** appear as `Prism` steps (`.Some`, `.Ok`).
+- **Container traversals and lookups** appear as `.[]` (`IxTraversal` with its index type) and `.[key]` (`Affine`).
 
-Surviving `by todo` obligations also publish a `severity: 2` (Warning) diagnostic spanning the `by todo` expression (unless `#[profile("jpl")]` or `#[deny-warnings]` already promotes them to a `severity: 1` error).
+Hovering any individual segment inside a completed path shows that step's type, the cumulative optic kind up to the cursor (`Lens`, `Prism`, `Affine`, `Traversal`, `Getter`), accumulated index types (such as `IxTraversal [GroupId, Nat] Org Member`), and the focus type at that segment.
 
-Editor InfoViews and AI agents can also query structured goal JSON directly:
+## Interactive proof Infoview (`cinch/proofGoal`, `meta/elab-info`)
+
+When writing a proof or debugging a metadata query, you need to see what facts hold at each step rather than only whether the whole block passed. The compiler captures live proof snapshots during checking (including when a proof fails or contains a `_` hole) and serves them on hover and through the InfoView queries `cinch/proofGoal` and `meta/elab-info`.
+
+Hovering anywhere inside a tactic block (`by ...`, `by todo`), a `proof/` helper (such as `proof/search`), or a `_` hole shows:
+
+- Status (`✓ Proved by <tactic>`, `Unfinished proof (\`by todo\`)`, `✗ Unsolved goal`, or `Typed hole`) and enclosing declaration.
+- Local bindings and hypotheses (`name: prop`), flagging mutable facts invalidated by a later write (`-- [invalidated: stale evidence: ...]`).
+- Expected goal (`⊢ <goal>`) and simplified form (`-- reduced: ...`), plus a step-by-step trace on compound tactics such as `by { refl; assumption; linear }` or `by t1 <|> t2`.
+
+Editor InfoViews query structured goal JSON and elaboration traces directly:
 
 ```text
---> {"jsonrpc": "2.0", "id": 10, "method": "cinch/proofGoal", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 4, "character": 25}}}
+--> {"jsonrpc": "2.0", "id": 10, "method": "cinch/proofGoal", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 4, "character": 25}}}
 <-- {"id": 10, "jsonrpc": "2.0", "result": {"goals": [{"declaration": "frame-bound", "goal": "(n + 22) <= 16406", "hypotheses": [{"kind": "local", "name": "n", "status": "active", "type": "Nat"}, {"kind": "fact", "name": "h", "status": "active", "type": "n <= 16384"}], "range": {"end": {"character": 31, "line": 4}, "start": {"character": 23, "line": 4}}, "reducedGoal": null, "refinedVars": [], "siteKind": "tactic", "status": {"byTactic": "omega", "kind": "proved", "usedHypotheses": ["h"]}, "steps": [{"outcome": "succeeded", "tactic": "omega"}], "tactic": "omega"}]}}
-
---> {"jsonrpc": "2.0", "id": 11, "method": "cinch/proofGoals", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}}}
-<-- {"id": 11, "jsonrpc": "2.0", "result": {"goals": [...]}}
 ```
 
-Each goal object contains `range` (0-based LSP range), `declaration`, `siteKind` (`"tactic" | "proofTodo" | "proofHole" | "valueHole" | "proofFailure"`), `status` (`{"kind":"proved","byTactic":...,"usedHypotheses":[...]}` | `{"kind":"todo","reason":string|null}` | `{"kind":"failed","reason":...}` | `{"kind":"hole"}`), `goal`, `reducedGoal` (`string | null`), `hypotheses` (`[{name, type, kind, status, invalidationDetail?}]`), `refinedVars`, `tactic` (`string | null`), and `steps` (`[{tactic, outcome, detail?}]`).
+`meta/elab-info` also inspects relational `meta rule` `do` blocks: placing the cursor on a bind or `guard` line shows the exact intermediate row count and three sample rows flowing past that step, while hovering a tactic step inside `by ...` shows the goals before and after that step along with any rewrite lemma that fired.
 
-The real stdio JSON-RPC regression suite is Python-free: run `sh tooling/tests/run_stage3_lsp.sh` after building Stage 3. It requires `build/bootstrap/stage3/{cinch,base.cpk}` (or `CINCH_BOOTSTRAP_BUILD`), never falls back to an older compiler, and checks the compiler's leak report on shutdown.
+Surviving `by todo` obligations publish a `severity: 2` (Warning) diagnostic unless `#![profile("jpl")]` or a `#[deny(...)]` rule promotes them to an error. Run the stdio LSP regression suite with `sh tooling/tests/run_stage3_lsp.sh` after building Stage 3 (requires `build/bootstrap/stage3/{cinch,base.cpk}`, where `base.cpk` uses the `.cpk` v1 `CINCHPK1` format).
 
-## `textDocument/completion`
+## Inlay badges (`textDocument/inlayHint`)
+
+Function signatures tell you inputs and return types, but they do not always show at a glance whether a call touches I/O, allocates heap blocks, handles sensitive data, or carries a verified proof. `textDocument/inlayHint` renders converged compiler properties inline beside declarations:
 
 ```text
---> {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 5, "character": 10}}}
-<-- {"id": 3, "jsonrpc": "2.0", "result": {"isIncomplete": false, "items": [{"detail": "(Int -> Int)", "kind": 3, "label": "quad"}]}}
+get-profile: UserId -> [IO r] Profile    -- [PII: Email] [IO r] [alloc: 3]
+verify-sig: Bytes -> Bytes -> Bool       -- [pure] [alloc: 0] [✓ bv_decide 4ms]
 ```
 
-Completion extracts the identifier prefix ending at the cursor (`qua`) and filters visible session, imported, and prelude symbols. An empty prefix returns the entire visible symbol set, so clients should apply local fuzzy filtering as the user types.
+Built-in badges cover effects, allocation counts (from `meta/fn-allocs`), and proof status; any `meta lattice` annotated with `#[lsp-badge("Label")]` renders its non-bottom cells the same way. Hovering any badge unpacks the 12-byte derivation trace showing the rule and clickable `file://` source span that produced it.
 
-LSP `CompletionItemKind` mapping: value/law/instance/effect-operation = `3` (Function), method = `2` (Method), constructor = `4` (Constructor), field = `5` (Field), class = `7` (Class), type/effect = `25` (TypeParameter).
+## Dynamic CodeLenses (`textDocument/codeLens`)
 
-## `textDocument/definition`
+Code lenses surface live compiler outputs (generated implementations, cross-module extensions, model-checker verdicts, and call wrappers) directly above the declaration that owns them:
 
-Definitions resolve within a file and across open modules, pointing to the first character of the declaration's signature line:
+| Declaration | CodeLens summary and actions |
+| --- | --- |
+| Derived types | `derived: Eq, ToJson (flat: 5 fields) · 1 generated test — [expand] [run]` (`[expand]` opens the stamped AST in a read-only buffer). |
+| `open data` | `14 variants across 6 modules — [peek all]` (jumps to every `extend` site across the package or program). |
+| `machine` | `✓ 1,428 states (uncapped) · 4 invariants · 2 liveness · refines TlsSpec [inspect]` |
+| `meta table` / `meta rule` | `14 rows · 0.3ms — [inspect spreadsheet]` |
+| Wrapped functions (`compiler/WrapFn`) | `-- ⚡ wrapped: otel/span [Observe, p=10] -> resilience/retry [Around, p=20] — [inspect] [why?]` (`[inspect]` shows the folded wrapper; `[why?]` prints its derivation trace). |
+
+## `textDocument/completion` and attribute safety
+
+Good autocomplete suggests only symbols your module is allowed to call and catches mistyped attributes before you run a build.
 
 ```text
---> {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///path/to/project/Util.cinch"}, "position": {"line": 6, "character": 9}}}
-<-- {"id": 4, "jsonrpc": "2.0", "result": {"range": {"end": {"character": 1, "line": 2}, "start": {"character": 0, "line": 2}}, "uri": "file:///path/to/project/Util.cinch"}}
-
---> {"jsonrpc": "2.0", "id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 5, "character": 7}}}
-<-- {"id": 5, "jsonrpc": "2.0", "result": {"range": {"end": {"character": 1, "line": 5}, "start": {"character": 0, "line": 5}}, "uri": "file:///path/to/project/Util.cinch"}}
+--> {"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 3, "character": 10}}}
+<-- {"id": 3, "jsonrpc": "2.0", "result": {"isIncomplete": false, "items": [{"detail": "Int -> Int", "kind": 3, "label": "quad"}]}}
 ```
 
-Returned URIs are constructed relative to the client's `rootUri`.
+The server handles three completion contexts:
 
-## `textDocument/publishDiagnostics`
+- **Identifier completion:** filters visible session, imported, and prelude symbols by prefix, automatically subtracting any symbol suppressed by `compiler/HideSymbol` (so `#![safe]`, `#![no-alloc]`, and restricted modules never suggest forbidden APIs).
+- **Optic completion (`.`):** suggests valid fields, constructors, `.[]`, and `.[key]` steps after a trailing dot.
+- **Attribute completion (`#[`):** suggests declared `meta attr` names, valid targets, and typed field names, while typo checking suggests near matches (`#[rute(...)]` prompts `unknown attribute 'rute'; did you mean '#[route]'?`).
 
-Sending a type error via `didChange` republishes diagnostics for every open document:
+LSP `CompletionItemKind` mapping: value, law, instance, or effect operation = `3` (Function), method = `2` (Method), constructor = `4` (Constructor), field = `5` (Field), signature = `7` (Class), type or effect = `25` (TypeParameter).
+
+## `textDocument/definition` and `prepareCallHierarchy`
+
+Jumping to a declaration or tracing callers across a package stays instant even as a codebase grows. Go-to-definition resolves declarations within a file and across open modules, pointing to the start of the signature line (as well as `machine` actions and `extend` variants):
 
 ```text
---> {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch", "version": 2}, "contentChanges": [{"text": "module Main where\n\nimport Util\n\nmain :: Int\nmain = quad \"x\"\n"}]}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [{"message": "type mismatch: expected String, got Int (in Main.cinch)", "range": {"end": {"character": 13, "line": 5}, "start": {"character": 12, "line": 5}}, "severity": 1, "source": "cinch"}], "uri": "file:///path/to/project/Main.cinch"}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/Util.cinch"}}
+--> {"jsonrpc": "2.0", "id": 4, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///path/to/project/util.cinch"}, "position": {"line": 4, "character": 9}}}
+<-- {"id": 4, "jsonrpc": "2.0", "result": {"range": {"end": {"character": 1, "line": 0}, "start": {"character": 0, "line": 0}}, "uri": "file:///path/to/project/util.cinch"}}
+
+--> {"jsonrpc": "2.0", "id": 5, "method": "textDocument/definition", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 3, "character": 7}}}
+<-- {"id": 5, "jsonrpc": "2.0", "result": {"range": {"end": {"character": 1, "line": 3}, "start": {"character": 0, "line": 3}}, "uri": "file:///path/to/project/util.cinch"}}
 ```
 
-Diagnostic fields:
+For caller and callee navigation, `textDocument/prepareCallHierarchy` (and instance lookups) query pre-indexed compressed sparse row (CSR) tables built from call and instance metadata (such as `meta/calls` and `meta/instances`), returning results in $O(1)$ time without scanning ASTs.
 
-- `severity`: `1` (error), `2` (warning), or `3` (information).
-- `source`: always `"cinch"`.
-- `range`: errors currently span one character at the diagnostic's start; unfinished-proof warnings span the complete proof expression.
-- `message`: preserves the compiler's `(in File.cinch)` suffix.
+## Diagnostics, verified quick-fixes (`codeAction`), and `code_flow`
+
+Diagnostics should explain how a problem occurred and offer fixes you can trust not to introduce a new error. Sending a type error via `didChange` republishes diagnostics for every open document:
+
+```text
+--> {"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch", "version": 2}, "contentChanges": [{"text": "import util\n\nmain: Int\nmain = quad \"x\"\n"}]}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [{"message": "type mismatch: expected String, got Int (in main.cinch)", "range": {"end": {"character": 13, "line": 3}, "start": {"character": 12, "line": 3}}, "severity": 1, "source": "cinch"}], "uri": "file:///path/to/project/main.cinch"}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/util.cinch"}}
+```
+
+Diagnostic properties and related tooling:
+
+- **Severity and location:** `1` (error), `2` (warning), or `3` (information), with `source` set to `"cinch"`.
+- **Flow paths (`DiagnosticRelatedInformation` and SARIF 2.1.0):** diagnostics populated with `compiler/Diagnostic.code_flow` (such as taint or missing-sanitizer reports) emit LSP `relatedInformation` steps from source to sink. On the CLI, `cinch check --format sarif` exports the same paths as standard SARIF 2.1.0 `codeFlows`.
+- **Verified quick-fixes (`textDocument/codeAction`):** before offering an edit from `compiler/Diagnostic.suggest_edit`, the server applies it to an in-memory buffer and runs an incremental typecheck, tagging fixes that compile cleanly as `✓ verified`.
+
+## Incremental performance on edits
+
+Large projects stay responsive across edits because the server retains compact `u32` symbol indices and Step-2/Step-3 tables in memory. When you edit a function body without changing its call summary, the server skips package-wide derivation and cross-module lints (0 ms for those phases) and rechecks only that function.
 
 ## `didClose`, unsupported methods, and shutdown
 
 ```text
---> {"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}}}
-<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/Main.cinch"}}
+--> {"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}}}
+<-- {"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {"diagnostics": [], "uri": "file:///path/to/project/main.cinch"}}
 
---> {"jsonrpc": "2.0", "id": 7, "method": "textDocument/rename", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}, "position": {"line": 5, "character": 7}, "newName": "twice"}}
+--> {"jsonrpc": "2.0", "id": 7, "method": "textDocument/rename", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}, "position": {"line": 3, "character": 7}, "newName": "twice"}}
 <-- {"error": {"code": -32601, "message": "method not found: textDocument/rename"}, "id": 7, "jsonrpc": "2.0"}
 
 --> {"jsonrpc": "2.0", "id": 8, "method": "shutdown", "params": null}
@@ -203,7 +244,7 @@ Diagnostic fields:
 --> {"jsonrpc": "2.0", "method": "exit", "params": null}
 ```
 
-Closing a document drops it from the analysis rather than falling back to the saved file on disk.
+Closing a document removes it from the active buffer set rather than falling back to the file on disk.
 
 # Positions and Unicode encoding
 
@@ -211,7 +252,7 @@ Closing a document drops it from the analysis rather than falling back to the sa
 | --- | --- |
 | Indexing | LSP requests use 0-based `line` and `character`; internally the checker stores 1-based positions and converts at the protocol boundary. |
 | Exact site matching | `hover` and `definition` require the exact **start column** of the identifier; querying mid-identifier returns `null`. |
-| Unicode columns | `initialize` does not negotiate `positionEncoding`. The lexer counts Unicode scalar values (`char`), whereas default LSP clients count UTF-16 code units. Positions on lines containing non-BMP characters (e.g. emoji) will diverge until encoding negotiation is added. |
+| Unicode columns | `initialize` does not negotiate `positionEncoding`. The lexer counts Unicode scalar values (`char`), whereas default LSP clients count UTF-16 code units, so lines with non-BMP characters (such as emoji) can diverge until encoding negotiation lands. |
 
 # Semantic tokens
 
@@ -233,50 +274,46 @@ The server implements `textDocument/semanticTokens/full` (no delta requests) wit
 | 11 | `operator` |
 | 12 | `comment` |
 
-For `Main.cinch` with both files open:
+For `main.cinch` with both files open:
 
 ```text
---> {"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "file:///path/to/project/Main.cinch"}}}
-<-- {"id": 2, "jsonrpc": "2.0", "result": {"data": [0, 0, 6, 0, 0, 0, 7, 4, 3, 0, 0, 5, 5, 0, 0, 2, 0, 6, 0, 0, 0, 7, 4, 3, 0, 2, 0, 4, 2, 0, 0, 8, 3, 3, 0, 1, 0, 4, 2, 0, 0, 7, 4, 2, 0, 0, 5, 2, 9, 0]}}
+--> {"jsonrpc": "2.0", "id": 2, "method": "textDocument/semanticTokens/full", "params": {"textDocument": {"uri": "file:///path/to/project/main.cinch"}}}
+<-- {"id": 2, "jsonrpc": "2.0", "result": {"data": [0, 0, 6, 0, 0, 0, 7, 4, 8, 0, 2, 0, 4, 2, 0, 0, 6, 3, 3, 0, 1, 0, 4, 2, 0, 0, 7, 4, 2, 0, 0, 5, 2, 9, 0]}}
 ```
 
 Each 5-integer tuple is `(deltaLine, deltaStart, length, tokenType, tokenModifiers)` where `deltaStart` is relative to the previous token on the same line and absolute on a new line:
 
 | Line | Columns | Text | Token type |
 | --- | --- | --- | --- |
-| 0 | 0..6 | `module` | `keyword` |
-| 0 | 7..11 | `Main` | `type` |
-| 0 | 12..17 | `where` | `keyword` |
-| 2 | 0..6 | `import` | `keyword` |
-| 2 | 7..11 | `Util` | `type` |
-| 4 | 0..4 | `main` | `function` |
-| 4 | 8..11 | `Int` | `type` |
-| 5 | 0..4 | `main` | `function` |
-| 5 | 7..11 | `quad` | `function` |
-| 5 | 12..14 | `21` | `number` |
+| 0 | 0..6 | `import` | `keyword` |
+| 0 | 7..11 | `util` | `namespace` |
+| 2 | 0..4 | `main` | `function` |
+| 2 | 6..9 | `Int` | `type` |
+| 3 | 0..4 | `main` | `function` |
+| 3 | 7..11 | `quad` | `function` |
+| 3 | 12..14 | `21` | `number` |
 
-Two nuances worth knowing:
+Two details affect editor rendering:
 
 - **Comments:** comments are lexical trivia omitted from the syntax tree, so the server emits explicit `comment` semantic tokens (one per line of a block comment). Editors that disable semantic tokens by default (such as Zed) must enable them for Cinch to highlight comments from the server.
-- **Unresolved references:** a reference is tagged `function` only when its declaration is present in open buffers; if `Util.cinch` is closed, `quad` falls back to `variable`.
+- **Unresolved references:** a reference is tagged `function` only when its declaration is present in open buffers; if `util.cinch` is closed, `quad` falls back to `variable`.
 
 # Current limitations
 
 | Limitation | Consequence |
 | --- | --- |
-| No disk discovery or file watching | Unopened sibling modules are invisible; external disk edits require reopening the buffer |
-| No closed-buffer fallback | Closing a file removes its definitions from open importers |
-| Full text sync only | Incremental range edits are not supported |
-| Limited diagnostic ranges | Errors and definitions span 1 character; unfinished-proof warnings cover the proof expression. No diagnostic codes or related locations |
-| Unimplemented requests | `rename`, `references`, `formatting`, `codeAction`, and `signatureHelp` return `-32601` |
-| No cancellation or version tagging | In-flight updates cannot be cancelled and published diagnostics carry no document version |
-| Single workspace root | One `rootUri` per server process |
+| No disk discovery or file watching | Unopened sibling modules remain invisible until opened; external disk edits require reopening the buffer. |
+| No closed-buffer fallback | Closing a file removes its definitions from open importers. |
+| Full text sync only | Incremental range edits are not supported. |
+| Unimplemented requests | `rename`, `references`, `formatting`, and `signatureHelp` return `-32601`. |
+| No cancellation or version tagging | In-flight updates cannot be cancelled and published diagnostics carry no document version. |
+| Single workspace root | One `rootUri` per server process. |
 
 When diagnosing build issues across unopened files, run `cinch check` on disk.
 
 # Planned capabilities
 
-<span class="support-tag support-tag--planned">Coming soon</span> Planned editor-integration work includes disk-backed workspace discovery and file watching, version-tagged diagnostics with stable codes and multi-character spans, context-aware completion with auto-import edits, go-to-references, semantic rename, signature help, formatting, and packaged editor extensions.
+<span class="support-tag support-tag--planned">Coming soon</span> Planned editor-integration work includes disk-backed workspace discovery and file watching, incremental document sync, version-tagged diagnostics, auto-import completion edits, go-to-references, semantic rename, signature help, formatting, and packaged editor extensions.
 
 # Editor integrations in the repository
 
@@ -304,7 +341,7 @@ Note that `cinch.lsp.trace` is declared in `package.json` but currently unread b
 | Symptom | Cause and fix |
 | --- | --- |
 | Highlighting works, no diagnostics or hover | Verify the LSP client started `cinch lsp`, the buffer language ID is `cinch`, and the executable path is valid. |
-| Running `cinch lsp` in a shell hangs | Expected—it waits for `Content-Length`-framed JSON-RPC input on stdin. |
+| Running `cinch lsp` in a shell hangs | Expected: it waits for `Content-Length`-framed JSON-RPC input on stdin. |
 | Startup protocol parse failure | Something wrote non-LSP output to stdout; redirect logs to stderr. |
 | Garbled parse errors after editing | The client sent incremental range edits instead of full document text. |
 | Imported symbol reported as unknown | Open the defining `.cinch` file in the editor so it enters the server's active buffer set. |

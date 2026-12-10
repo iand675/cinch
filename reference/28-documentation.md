@@ -1,191 +1,192 @@
 # Documentation comments and API search
 
-Cinch keeps API documentation beside declarations in structured comments. The `cinch doc` toolchain extracts canonical `.cinchdoc` JSON, renders Hackage-style Markdown and standalone HTML documentation sites, runs Hoogle-style name and type-signature searches, and executes embedded `cinch test` examples.
+When API documentation lives in separate files, signatures drift out of date as code changes. Cinch keeps documentation beside each declaration in structured comments and pairs those comments with checked `.cpk` interfaces (`CINCHPK1` v1) so extracted JSON, rendered pages, cross-links, and search results stay faithful to what the compiler verified.
 
-Documentation is excluded from checked module contracts: editing comments never changes `iface_hash`, invalidates a `.cinchif` interface, or triggers downstream recompilation.
+Editing documentation comments never changes a module's interface hash, invalidates a `.cpk` artifact, or triggers downstream recompilation.
 
 # Comment markers
 
+Place doc comments immediately before or after the declaration, constructor, field, or signature method they describe:
+
 | Marker | Attaches to |
 | --- | --- |
-| `-- \|` | Next declaration (line form; continues on following `--` lines until a blank line or new marker) |
+| `-- \|` | Next declaration (continues across following `--` lines until a blank line or new marker) |
 | `-- ^` | Preceding declaration (line form) |
 | `{-\| ... -}` | Next declaration (block form) |
 | `{-^ ... -}` | Preceding declaration (block form) |
-| `--` | Implementation note (ignored unless `--legacy` is passed) |
+| `--` | Implementation comment (ignored by `cinch doc`) |
 
-Leading comments skip `#[...]` attributes to reach their declaration, and attach to constructors, record fields, or class methods inside `data`, `record`, `codata`, and `signature` blocks. Non-declaration statements (`import`, `export`, `module`, `where`) break association so stray doc blocks are reported as orphans rather than silently attaching to a later item. Two explicit doc blocks on one declaration produce a `duplicate-doc` diagnostic, and the nearest block wins.
+Leading doc comments skip `#[...]` attributes to reach their declaration and attach cleanly to constructors, record fields, and methods inside type, signature, and metadata declarations (such as `data`, `signature`, and `meta table`). Import and export statements break association so stray doc blocks trigger an orphan diagnostic instead of attaching to an unrelated item. Two doc blocks on the same declaration emit a `duplicate-doc` diagnostic, and the nearest block wins.
 
 <!-- cinch:run exit=0 -->
 ```cinch
--- | Geometric shapes and area calculations.
-module Shapes where
-
 -- | A rectangle measured in integer units.
 --
 -- The area is $w \times h$.
-data Rect where
+data Rect
   -- | Construct a rectangle from width and height.
-  Rect :: (w :: Int) -> (h :: Int) -> Rect
+  | Rect: (w: Int) -> (h: Int) -> Rect
 
 -- | Compute the area of a rectangle.
 --
 -- @param r rectangle to measure
 -- @returns area in square units
-area :: Rect -> Int
+area: Rect -> Int
 area r = case r of
   Rect w h -> w * h
 
-main :: Int
+main: Int
 main = area (Rect 3 4) - 12
 ```
 
 # Metadata tags, symbol links, and math
 
-Tag lines beginning with `@` are parsed into structured metadata and stripped from prose:
+Tag lines starting with `@` turn parameter notes, return descriptions, and safety preconditions into structured fields instead of raw prose:
 
 | Tag | Meaning |
 | --- | --- |
-| `@param NAME TEXT` / `@arg NAME TEXT` | Parameter documentation (merged with named signature binders such as `(w :: Int)`) |
-| `@typeparam NAME TEXT` | Type parameter documentation |
-| `@field NAME TEXT` | Record or constructor field documentation |
-| `@returns TEXT` | Return value description |
-| `@safety TEXT`, `@errors TEXT` | Preconditions and failure modes |
-| `@law TEXT`, `@effect TEXT` | Algebraic laws or effect obligations (repeatable) |
-| `@since VER`, `@deprecated TEXT`, `@experimental TEXT` | Stability and lifecycle metadata |
-| `@see SYMBOL[, SYMBOL]` | Related symbols |
+| `@param NAME TEXT` / `@arg NAME TEXT` | Parameter documentation, merged with named binders such as `(w: Int)`. |
+| `@typeparam NAME TEXT` | Type parameter documentation. |
+| `@field NAME TEXT` | Record or constructor field documentation. |
+| `@returns TEXT` | Return value description. |
+| `@safety TEXT`, `@errors TEXT` | Preconditions and failure modes. |
+| `@law TEXT`, `@effect TEXT` | Algebraic laws or effect obligations (repeatable). |
+| `@since VER`, `@deprecated TEXT`, `@experimental TEXT` | Stability and lifecycle metadata. |
+| `@see SYMBOL[, SYMBOL]` | Related symbols. |
 
-Cross-references use the `symbol:` scheme: ``[`Rect`](symbol:Shapes.Rect)``. Without `--iface`, constructor identities take the provisional `Module.Type.Constructor` form; pass `--iface build/Shapes.cinchif` to resolve checked interface identities and schemes. Unresolved targets emit an `unresolved-symbol` diagnostic and remain plain text.
+Cross-references use the `symbol:` scheme, such as ``[`Rect`](symbol:shapes/Rect)``. Without `--iface`, constructor references use provisional `module/Type/Constructor` names; pass `--iface build/shapes.cpk` to resolve checked identities and type schemes from the compiled `.cpk` package interface. Unresolved targets emit an `unresolved-symbol` diagnostic and render as plain text.
 
-Inline math (`$...$`), display math (`$$...$$`), and `mermaid` code fences are preserved in `.cinchdoc` for renderers; code fences and inline backticks are excluded from math extraction.
+Inline math (`$...$`), display math (`$$...$$`), and `mermaid` code fences carry through to `.cinchdoc` output, while code fences and inline backticks are excluded from math scanning.
 
 # Extracting `.cinchdoc` JSON
 
+Extract machine-readable documentation for downstream tools or custom renderers:
+
 ```sh
-cinch doc extract Shapes.cinch --iface build/Shapes.cinchif --out Shapes.cinchdoc
+cinch doc extract shapes.cinch --iface build/shapes.cpk --out shapes.cinchdoc
 ```
 
-Output is deterministic canonical JSON (sorted keys, source-order declarations, SHA-256 of the source file, no timestamps). Each declaration carries `id`, `kind`, `name`, `signature` (checked scheme when `--iface` is supplied, otherwise the source line), `doc` (`summary`, `markdown`, `tags`, `links`, `tests`, `math`), `parameters`, `typeParameters`, `fields`, `children`, and `source.line`.
+`extract` writes deterministic canonical JSON with sorted keys, source-ordered declarations, the SHA-256 of the source file, and no timestamps. Each entry records the symbol's identity, checked signature, parsed `doc` metadata (summary, tags, links, doctests, and math), parameters or fields, and source line.
+
+When `--iface` is supplied, signatures use the compiler's canonical formatting: `forall` is omitted whenever type parameters appear in left-to-right order (such as `map: (a -> b) -> List a -> List b`) and printed explicitly only when a signature reorders parameters or marks inferred brace binders (`forall {r: Region}. ...`).
 
 | Flag | Effect |
 | --- | --- |
 | `--out PATH`, `-o PATH` | Write to a file instead of stdout |
-| `--iface MODULE.cinchif` | Pull authoritative identities and schemes from a checked interface |
-| `--module NAME` | Override the module name |
-| `--legacy` | Treat contiguous `--` blocks immediately before declarations as documentation |
+| `--iface PACKAGE.cpk` | Pull checked identities and canonical schemes from a `.cpk` (`CINCHPK1`) interface |
+| `--module NAME` | Override the derived module name |
 
-`extract` still writes its output if the file contains unattached doc blocks, then exits `1` naming the orphan condition.
+`extract` still writes output when the file contains unattached doc blocks, then exits `1` naming the orphan location.
 
 # Rendering Hackage-style HTML and Markdown
 
 ## Standalone searchable HTML (`cinch doc html`)
 
-Generate a self-contained, zero-dependency static documentation site for any directory or single file:
+Generate a self-contained static documentation site with offline type search for any source tree or single file:
 
 ```sh
-cinch doc html src/ --out-dir docs/ --title "My Package"
-cinch doc html src/ --out-dir docs/ --iface-dir build/ --legacy
+cinch doc html src/ --out-dir docs/ --title "My Package" && \
+  cinch doc html src/ --out-dir docs/ --iface-dir build/
 ```
 
-The output directory contains:
-- `index.html` — Namespace-grouped module directory and a live client-side Hoogle search bar (press `/` to focus).
-- `<Module>.html` — Hackage-style module page with collapsible **Synopsis**, grouped **Types**, **Signatures**, **Values**, **Operator fixities**, and **Instances**, pretty-printed signatures with hyperlinked type constructors, nested constructors/fields/methods, and collapsible cross-module **Instances** drawers.
-- `source/<Module>.html` — Line-numbered, tree-sitter syntax-highlighted source viewer (`#L<line>` anchors with target highlighting).
-- `search-index.json`, `style.css`, and `search.js` — Themeable light/dark reading palette and offline search index.
+The generated site contains:
+
+- `index.html` — Module directory grouped by path namespace with a live client-side Hoogle search bar (press `/` to focus).
+- `<module>.html` — Module page with a collapsible **Synopsis**, grouped **Types**, **Signatures**, **Values**, **Operator fixities**, and **Instances**, hyperlinked type constructors, nested constructors/fields/methods, and cross-module **Instances** drawers.
+- `source/<module>.html` — Line-numbered, tree-sitter highlighted source viewer (`#L<line>` anchors with target highlighting).
+- `search-index.json`, `style.css`, and `search.js` — Themeable light/dark palette and offline search index.
 
 ## Markdown and syntax highlighting
 
 ```sh
-cinch doc render Shapes.cinch --iface build/Shapes.cinchif
-cinch doc render Shapes.cinch --plain
-cinch doc highlight Shapes.cinch
+cinch doc render shapes.cinch --iface build/shapes.cpk
+cinch doc render shapes.cinch --plain
+cinch doc highlight shapes.cinch
 cinch doc markdown < page.md
 ```
 
-`render` outputs Hackage-style Markdown with a Synopsis, grouped sections, readable anchors (`#t-Rect`, `#v-area`), and pretty-printed signatures. By default, `cinch` code blocks are pre-highlighted with tree-sitter (`<pre class="cinch-highlight">`); pass `--plain` to keep standard ` ```cinch ` fences. `highlight` highlights a `.cinch` source file, and `markdown` highlights ` ```cinch ` fences in a Markdown stream while leaving `cinch test` and non-Cinch fences untouched.
+`render` produces Hackage-style Markdown with a Synopsis, grouped sections, readable anchors (`#t-Rect`, `#v-area`), and canonical signatures. By default, `cinch` code blocks are pre-highlighted with tree-sitter (`<pre class="cinch-highlight">`); pass `--plain` to emit standard ` ```cinch ` fences. `highlight` marks up a `.cinch` file, while `markdown` highlights ` ```cinch ` fences inside a Markdown stream and leaves `cinch test` and non-Cinch fences untouched.
 
 # Hoogle-style API search and indexing
 
 ## Searching from the CLI (`cinch doc search`)
 
-`cinch doc search` ranks declarations by name, type signature, module scope, and kind:
+When you know the shape of a function you need but not its name, `cinch doc search` ranks declarations across the library by name, type signature, module prefix, and declaration kind:
 
 ```sh
 cinch doc search "(a -> b) -> List a -> List b"
 cinch doc search "Result e a -> Option a"
 cinch doc search "Ord a => List a -> List a"
-cinch doc search "+Data.Map lookup"
-cinch doc search "-Crypto is:type Bytes"
-cinch doc search "map :: (a -> b) -> List a -> List b"
+cinch doc search "+data/map lookup"
+cinch doc search "-crypto is:type Bytes"
+cinch doc search "map: (a -> b) -> List a -> List b"
 ```
 
-Type search normalizes `forall` binders and module qualifiers, matches alpha-renamed variables (`(x -> y) -> List x -> List y` finds `map`), handles polymorphic generalization (`Int -> Int` finds `id :: forall a. a -> a`), tolerates argument reordering (`List a -> (a -> b) -> List b`), and respects constraints and effect rows.
+Type search normalizes `forall` binders and module qualifiers, matches renamed type variables (`(x -> y) -> List x -> List y` finds `map`), matches polymorphic generalizations (`Int -> Int` finds `id: a -> a`), tolerates reordered arguments (`List a -> (a -> b) -> List b`), and respects constraints and effect rows.
 
 | Query form | Meaning |
 | --- | --- |
 | `(a -> b) -> List a -> List b` | Type signature match |
 | `partition-results` | Name, prefix, segment, fuzzy, or summary match |
-| `map :: List a -> List b` | Combined name and type filter |
-| `+Data.List` / `module:Text` | Restrict to modules matching the prefix |
-| `-Crypto` | Exclude modules matching the prefix |
+| `map: List a -> List b` | Combined name and type filter |
+| `+data/list` / `module:text` | Restrict to modules matching the prefix |
+| `-crypto` | Exclude modules matching the prefix |
 | `is:type`, `is:value`, `is:class`, `is:method`, `is:ctor`, `is:instance` | Filter by declaration kind |
 
 | Flag | Effect |
 | --- | --- |
 | `--dir PATH` | Directory of `.cinch` sources to scan (default `seed/prelude`) |
-| `--index PATH` | Query a prebuilt `cinch doc index` or website `library-search-index.json` file |
+| `--index PATH` | Query a prebuilt `cinch doc index` or website `stdlib-search-index.json` file |
 | `--limit N`, `-n N` | Maximum results to display (default `25`) |
 | `--json` | Emit ranked matches as canonical JSON |
-| `--strict-comments` | Exclude legacy `--` comments when scanning sources |
 
-On the web, [**API Search**](/packages/search/) provides the same Hoogle-style query engine over all checked `stdlib` interfaces with clickable type links and line-anchored source views.
+On the web, [**API Search**](/packages/search/) runs the same query engine over checked `stdlib` interfaces with clickable type links and line-anchored source views.
 
 ## Exact lookup and indexing (`lookup`, `index`)
 
 ```sh
 cinch doc index src/ --out symbols.json
-cinch doc lookup Shapes.area --dir .
+cinch doc lookup shapes/area --dir .
 cinch doc lookup Rect --dir . --json
 ```
 
-`index` walks a directory and writes `{"schema": 1, "symbols": [...]}` where each entry records `id`, `module`, `kind`, `name`, `signature`, `prettySignature`, `summary`, `source`, and `line`. `lookup` matches an exact `id` first and then the first bare `name`, exiting `1` if absent. Pass the qualified `id` when a type and constructor share a name.
+`index` walks a directory and writes `{"schema": 1, "symbols": [...]}` where each symbol entry records its qualified ID, module, kind, formatted signature, summary, and source location. `lookup` matches an exact `id` first and then the first bare `name`, exiting `1` if missing. Pass the qualified `id` when a type and constructor share a name.
 
 # Executable documentation tests
 
-A `cinch test` fence inside a doc comment defines an executable test case with `--- input`, `--- stdin`, `--- args`, `--- expect`, `--- error`, and `--- exit` sections:
+Code examples in docs rot when they are never compiled. A `cinch test` fence inside a doc comment defines an executable doctest with `--- input` and expectation sections (such as `--- expect` or `--- exit`):
 
 ````markdown
 ```cinch test name=rect-area
 --- input
-width :: Int
+width: Int
 width = 3
 
-main :: Int
+main: Int
 main = if width * 4 == 12 then 0 else 1
 --- exit
 0
 ```
 ````
 
-Run all doctests in a directory or file:
+Run every doctest in a file or directory:
 
 ```sh
 cinch doc test src/ --compiler seed/target/debug/cinch
 ```
 
-Each case runs in an isolated temporary directory as `Main.cinch` (a snippet without a `module` header is wrapped in `module Main where`). `Prelude` is in scope automatically and all `cinch/stdlib` modules resolve on demand; sibling project modules are not copied. `--- expect` compares trimmed stdout, `--- exit` compares exit status (default `0`), and `--- error` asserts a nonzero exit whose output contains the given substring. `>` REPL transcripts are recorded in `.cinchdoc` but have no batch runner and fail under `cinch doc test`.
+Each case runs in an isolated temporary directory as `main.cinch`, with `prelude` in scope automatically and `cinch/stdlib` modules resolved on demand; sibling project modules are not copied. `--- expect` compares trimmed stdout, `--- exit` compares exit status (default `0`), and `--- error` requires a nonzero exit whose output contains the given substring. `>` REPL transcripts are recorded in `.cinchdoc` without a batch runner and fail under `cinch doc test`.
 
 | Flag | Effect |
 | --- | --- |
 | `--compiler PATH` | Compiler binary used to run cases (default `cinch` on `PATH`) |
-| `--legacy` | Include legacy `--` doc blocks |
 | `--match TEXT` | Run only cases whose `OWNER.TESTNAME` contains `TEXT` |
 | `--timeout SECONDS` | Per-case timeout (default `90`) |
 | `--report PATH` | Write a JSON report with compiler SHA-256 and per-case outcomes |
 
 # Standard-library doc generation
 
-The website's standard-library pages and Hoogle index are generated from checked `.cinchif` interfaces by `website/scripts/generate-library-reference.mjs`:
+The website's standard-library pages and Hoogle index are generated from checked `.cpk` (`CINCHPK1`) interfaces by `website/scripts/generate-library-reference.mjs`:
 
 ```sh
 node website/scripts/generate-library-reference.mjs --compiler seed/target/debug/cinch
@@ -193,7 +194,6 @@ node website/scripts/generate-library-reference.mjs --check
 node website/scripts/generate-library-reference.mjs --compiler seed/target/debug/cinch --validate-docs
 ```
 
-# Legacy comments and limits
+# Scanner model and limits
 
-- **`--legacy`**: Pre-existing stdlib files using plain `--` blocks above declarations are still parsed with `--legacy` (marked `"legacy": true` in `.cinchdoc`). Explicit `-- |` markers always take precedence over legacy comments.
-- **Scanner model**: `cinch doc` is an indentation-aware lexical scanner rather than a full compiler AST pass; supply `--iface` whenever authoritative checked types and identities are required.
+`cinch doc` uses an indentation-aware lexical scanner rather than a full compiler AST pass. Pass `--iface` with a compiled `.cpk` interface whenever you need checked symbol identities, resolved cross-references, and canonical compiler-formatted type schemes.

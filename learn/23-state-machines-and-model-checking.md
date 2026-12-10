@@ -1,18 +1,18 @@
 # 23. State machines, fairness, and model checking
 
-Unit tests check the handful of execution paths you thought to write down. Concurrent services, retry loops, payment pipelines, and lock protocols fail on the interleaving you did not think to write down: the third retry that runs while a lease expires, the worker that steals a slot before a check finishes, or the state where every actor waits on everyone else.
+Unit tests check the handful of execution paths you thought to write down. Concurrent services, retry loops, payment pipelines, and lock protocols often fail on an interleaving you did not anticipate: a third retry running while a lease expires, a worker stealing a slot mid-check, or a state where every actor waits on everyone else.
 
-Standalone model checkers such as TLA+ catch those bugs by exploring every reachable state of a system automatically. Their weak spot is **drift**: the specification lives in a separate language and file, so three months after you check the model, the production code no longer matches it.
+Standalone model checkers such as TLA+ catch those bugs by exploring every reachable state automatically, but their specifications live in a separate language and file. Three months after checking the model, production code often drifts away from it.
 
-Cinch builds explicit-state model checking directly into the compiler. Your state is an ordinary Cinch `record`, your transitions are ordinary Cinch functions, your action inputs come from Cinch's own finite types and refinements (`Bool`, enums, `Fin n`, `InRange`), and `refines` checks that a detailed implementation actually stays faithful to a simpler specification. You do not need any background in TLA+ or formal methods to use any of it.
+Cinch builds explicit-state model checking directly into the compiler. Your state is an ordinary Cinch `data` record, your transitions are ordinary Cinch functions, your action inputs come from finite Cinch types (`Bool`, enums, `Fin n`, `InRange`), and `#[refines]` verifies that a detailed implementation stays faithful to a simpler specification. You do not need any background in TLA+ or formal methods to use it.
 
-Prerequisites: [data and matching](04-data-and-matching.md) for records and algebraic data types, [refinements](13-refinements-and-safe-operations.md) for `InRange`, [productive streams](15-streams-and-producers.md) for `codata` and `Later`, and [state evolution and temporal contracts](21-upgrades-and-contracts.md) for basic `contract` syntax. The exact rules live in [runtime upgrades and temporal contracts](../reference/17-upgrades-and-temporal-contracts.md).
+Prerequisites: [data and matching](04-data-and-matching.md) for records and algebraic data types, [refinements](13-refinements-and-safe-operations.md) for `InRange`, [productive streams](15-streams-and-producers.md) for `codata` and `Later`, and [state evolution and temporal contracts](21-upgrades-and-contracts.md) for temporal attributes. The exact rules live in [runtime upgrades and temporal contracts](../reference/17-upgrades-and-temporal-contracts.md).
 
 # What a state machine is
 
 Think of a protocol or service as three plain pieces:
 
-1. **The state**: a snapshot of everything that matters right now, stored in an ordinary `record` (for example, how many jobs are queued, running, and completed).
+1. **The state**: a snapshot of everything that matters right now, stored in an ordinary `data` record (for example, how many jobs are queued, running, and completed).
 2. **The initial state (`init`)**: the snapshot the system starts in before anything happens.
 3. **The actions (`actions`)**: pure Cinch functions that take the current state and produce the next state.
 
@@ -20,113 +20,113 @@ An action function has one of three return shapes:
 
 | Return shape | Meaning |
 | --- | --- |
-| `State -> State` | Always allowed (enabled in every state) and moves to one next state. |
-| `State -> Option State` | Guarded: `Some next` means the action can fire and produces `next`; `None` means the action is currently disabled. |
-| `State -> List State` | Non-deterministic: each element of the list is a possible next state; `Nil` means the action is disabled. |
+| `State -> State` | Always enabled and produces one next state. |
+| `State -> Option State` | Guarded: `Some next` fires and produces `next`; `None` means the action is currently disabled. |
+| `State -> List State` | Non-deterministic: each list element is a possible next state; `Nil` means disabled. |
 
-When you declare a `machine`, the compiler runs a breadth-first search starting from `init`, trying every enabled action from every discovered state until it has mapped out the entire reachable state graph. Then it checks every `contract` attached to that machine against the whole graph.
+When you declare a `machine`, the compiler runs a breadth-first search from `init`, trying every enabled action from every discovered state until it maps out the reachable state graph, then checks every `#[invariant]` and `#[liveness]` property on that machine.
 
 # Your first machine and safety invariant
 
-Start with a bounded worker pool that holds at most `2` active jobs (queued plus running) and runs at most `1` job at a time. Each action is an ordinary function you could also call at runtime:
+Start with a bounded worker pool holding at most `2` active jobs (queued plus running) and running at most `1` job at a time. Each action is an ordinary function you can also call at runtime:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  record Pool where
-    queued :: Nat
-    running :: Nat
-    done :: Nat
+data Pool = {
+  queued: Nat,
+  running: Nat,
+  done: Nat,
+}
 
-  accept :: Pool -> Option Pool
-  accept s =
-    if s.queued + s.running < 2
-    then Some (Pool { queued = s.queued + 1, running = s.running, done = s.done })
-    else None
+accept: Pool -> Option Pool
+accept s =
+  if s.queued + s.running < 2
+  then Some (Pool { ..s, queued = s.queued + 1 })
+  else None
 
-  start :: Pool -> Option Pool
-  start s =
-    let q = s.queued in
-    if q > 0 && s.running < 1
-    then Some (Pool { queued = q - 1, running = s.running + 1, done = s.done })
-    else None
+start: Pool -> Option Pool
+start s =
+  let q = s.queued
+  in if q > 0 && s.running < 1
+     then Some (Pool { ..s, queued = q - 1, running = s.running + 1 })
+     else None
 
-  finish :: Pool -> Option Pool
-  finish s =
-    let r = s.running in
-    if r > 0 && s.done < 3
-    then Some (Pool { queued = s.queued, running = r - 1, done = s.done + 1 })
-    else None
+finish: Pool -> Option Pool
+finish s =
+  let r = s.running
+  in if r > 0 && s.done < 3
+     then Some (Pool { ..s, running = r - 1, done = s.done + 1 })
+     else None
 
-  machine WorkerPool where
-    state = Pool
-    init = Pool { queued = 0, running = 0, done = 0 }
-    actions = [accept, start, finish]
+machine WorkerPool
+  state = Pool
+  init = Pool { queued = 0, running = 0, done = 0 }
+  actions = [accept, start, finish]
 
-  contract safety poolCapacity for WorkerPool where
-    always = (\s -> s.queued + s.running <= 2 && s.running <= 1)
+  #[invariant]
+  pool-capacity = \s -> s.queued + s.running <= 2 && s.running <= 1
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Read `contract safety poolCapacity for WorkerPool` as a plain sentence: *"No matter what sequence of `accept`, `start`, and `finish` steps happens starting from `init`, `s.queued + s.running <= 2` and `s.running <= 1` is `always` true."*
+Read `#[invariant] pool-capacity` as a plain sentence: *"No matter what sequence of `accept`, `start`, and `finish` steps runs from `init`, `s.queued + s.running <= 2` and `s.running <= 1` always hold."*
 
 Notice two details:
 
-- `let q = s.queued in if q > 0 then ... q - 1 ...` gives Cinch's refinement checker the branch fact `q > 0` it needs to prove `q - 1` cannot underflow `Nat`. The same typechecker protects your model code and your runtime code.
-- `finish` bounds `s.done < 3` so the reachable state space is finite. Bounded model checking explores every reachable state up to `max_states` (default `4096`). If a counter can grow without bound, the checker stops at `max_states` and tells you explicitly that the bound was exceeded rather than pretending it proved the unbounded case.
+- `let q = s.queued in if q > 0 ...` gives Cinch's refinement checker the branch fact `q > 0` it needs to prove `q - 1` cannot underflow `Nat`. The same typechecker protects your model code and your runtime code.
+- `finish` bounds `s.done < 3` so the reachable state space stays finite. Bounded model checking explores every reachable state up to `max_states` (default `4096`), stopping and reporting explicitly if the cap is exceeded rather than claiming unbounded coverage.
 
 # Catching a bug and reading a counterexample trace
 
-A **safety property** says *"something bad never happens."* When a safety property fails, there is always a concrete, finite sequence of steps from `init` to a bad state. Because the checker explores states in breadth-first order, it always prints the **shortest possible reproduction trace**.
+A **safety property** says *"something bad never happens."* When a safety property fails, there is always a concrete finite sequence of steps from `init` to a bad state. Because the checker explores states in breadth-first order, it prints the **shortest possible reproduction trace**.
 
-Suppose we write a two-account transfer system with a bug: `overdraw` forgets to check that the sender has enough balance, or `accept` forgets to count running jobs against the queue cap:
+Suppose `accept` forgets to count running jobs against the queue cap:
 
 <!-- cinch:reject contains="temporal safety violation" -->
 ```cinch
-module Main where
-  record Pool where
-    queued :: Nat
-    running :: Nat
+data Pool = {
+  queued: Nat,
+  running: Nat,
+}
 
-  -- Bug: checks only s.queued < 2, ignoring jobs that are already running!
-  accept :: Pool -> Option Pool
-  accept s =
-    if s.queued < 2
-    then Some (Pool { queued = s.queued + 1, running = s.running })
-    else None
+-- Bug: checks only s.queued < 2, ignoring jobs that are already running.
+accept: Pool -> Option Pool
+accept s =
+  if s.queued < 2
+  then Some (Pool { ..s, queued = s.queued + 1 })
+  else None
 
-  start :: Pool -> Option Pool
-  start s =
-    let q = s.queued in
-    if q > 0 && s.running < 1
-    then Some (Pool { queued = q - 1, running = s.running + 1 })
-    else None
+start: Pool -> Option Pool
+start s =
+  let q = s.queued
+  in if q > 0 && s.running < 1
+     then Some (Pool { ..s, queued = q - 1, running = s.running + 1 })
+     else None
 
-  finish :: Pool -> Option Pool
-  finish s =
-    let r = s.running in
-    if r > 0
-    then Some (Pool { queued = s.queued, running = r - 1 })
-    else None
+finish: Pool -> Option Pool
+finish s =
+  let r = s.running
+  in if r > 0
+     then Some (Pool { ..s, running = r - 1 })
+     else None
 
-  machine BuggyPool where
-    state = Pool
-    init = Pool { queued = 0, running = 0 }
-    actions = [accept, start, finish]
+machine BuggyPool
+  state = Pool
+  init = Pool { queued = 0, running = 0 }
+  actions = [accept, start, finish]
 
-  contract safety poolCapacity for BuggyPool where
-    always = (\s -> s.queued + s.running <= 2)
+  #[invariant]
+  pool-capacity = \s -> s.queued + s.running <= 2
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-The compiler rejects the program during `cinch check` and hands you the exact sequence of actions that breaks the invariant:
+The compiler rejects the program during `cinch check` and prints the exact sequence of actions that breaks the invariant:
 
 ```text
-cinch: temporal safety violation: contract `poolCapacity` on machine `BuggyPool` falsified:
+cinch: temporal safety violation: contract `pool-capacity` on machine `BuggyPool` falsified:
   State 0 (init): Pool { queued = 0, running = 0 }
     --[accept]-->
   State 1: Pool { queued = 1, running = 0 }
@@ -138,784 +138,736 @@ cinch: temporal safety violation: contract `poolCapacity` on machine `BuggyPool`
   State 4: Pool { queued = 2, running = 1 }   <-- violates always
 ```
 
-You did not have to guess that specific 4-step sequence (`accept`, `start`, `accept`, `accept`). You stated the capacity rule once, and the compiler found the minimal failing interleaving for you.
+You stated the capacity rule once, and the compiler discovered the minimal 4-step failing interleaving (`accept`, `start`, `accept`, `accept`) automatically.
 
 # Catching deadlocks
 
-A **deadlock** is a reachable state where every action returns `None` (or `Nil`), so the machine is permanently stuck. Even if every safety invariant holds, a stuck protocol is usually a bug.
+A **deadlock** is a reachable state where every action returns `None` (or `Nil`), leaving the machine permanently stuck. Even if every safety invariant holds, a stuck protocol is usually a bug.
 
-Attach `deadlock_free = (True)` to a `safety` contract to verify that every reachable state has at least one enabled outgoing action. Here is a bounded request limiter that forgets to add a reset/release transition once it hits its cap of `2`:
+Attach `#[invariant] deadlock_free = True` to verify that every reachable state has at least one enabled outgoing action. Here is a bounded limiter that forgets to add a release transition once it hits its cap of `2`:
 
 <!-- cinch:reject contains="deadlock" -->
 ```cinch
-module Main where
-  record Limiter where
-    inFlight :: Nat
+data Limiter = { in_flight: Nat }
 
-  acquire :: Limiter -> Option Limiter
-  acquire s =
-    if s.inFlight < 2
-    then Some (Limiter { inFlight = s.inFlight + 1 })
-    else None
+acquire: Limiter -> Option Limiter
+acquire s =
+  if s.in_flight < 2
+  then Some (Limiter { in_flight = s.in_flight + 1 })
+  else None
 
-  machine StuckLimiter where
-    state = Limiter
-    init = Limiter { inFlight = 0 }
-    actions = [acquire]
+machine StuckLimiter
+  state = Limiter
+  init = Limiter { in_flight = 0 }
+  actions = [acquire]
 
-  contract safety noDeadlock for StuckLimiter where
-    deadlock_free = (True)
+  #[invariant]
+  deadlock_free = True
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 The compiler prints the shortest path to the deadlocked state:
 
 ```text
-  State 0 (init): Limiter { inFlight = 0 }
+  State 0 (init): Limiter { in_flight = 0 }
     --[acquire]-->
-  State 1: Limiter { inFlight = 1 }
+  State 1: Limiter { in_flight = 1 }
     --[acquire]-->
-  State 2: Limiter { inFlight = 2 }   <-- deadlock (no action enabled)
+  State 2: Limiter { in_flight = 2 }   <-- deadlock (no action enabled)
 ```
 
 Adding a `release` action fixes the deadlock, and `deadlock_free` passes:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  record Limiter where
-    inFlight :: Nat
+data Limiter = { in_flight: Nat }
 
-  acquire :: Limiter -> Option Limiter
-  acquire s =
-    if s.inFlight < 2
-    then Some (Limiter { inFlight = s.inFlight + 1 })
-    else None
+acquire: Limiter -> Option Limiter
+acquire s =
+  if s.in_flight < 2
+  then Some (Limiter { in_flight = s.in_flight + 1 })
+  else None
 
-  release :: Limiter -> Option Limiter
-  release s =
-    let n = s.inFlight in
-    if n > 0
-    then Some (Limiter { inFlight = n - 1 })
-    else None
+release: Limiter -> Option Limiter
+release s =
+  let n = s.in_flight
+  in if n > 0
+     then Some (Limiter { in_flight = n - 1 })
+     else None
 
-  machine LiveLimiter where
-    state = Limiter
-    init = Limiter { inFlight = 0 }
-    actions = [acquire, release]
+machine LiveLimiter
+  state = Limiter
+  init = Limiter { in_flight = 0 }
+  actions = [acquire, release]
 
-  contract safety noDeadlock for LiveLimiter where
-    deadlock_free = (True)
+  #[invariant]
+  deadlock_free = True
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-If a machine intentionally has a terminal "finished" state (like a one-shot workflow that finishes in `Done`), model that terminal state explicitly with an `idle` self-loop (`if s.done then Some s else None`) when you want `deadlock_free` to distinguish intentional completion from accidental stuck states.
+If a machine intentionally has a terminal "finished" state (such as a one-shot workflow ending in `done = True`), add an explicit `idle` self-loop (`if s.done then Some s else None`) so `deadlock_free` distinguishes intentional completion from accidental stuck states.
 
 # Liveness: "something good eventually happens"
 
-Safety tells you the system never enters a bad state—but a machine that sits still and does nothing satisfies every `always` invariant trivially. **Liveness** asks the other half of the question: *does the system actually make progress?*
+Safety ensures a system never enters a bad state, yet a machine that sits idle satisfies every safety invariant trivially. **Liveness** checks the other half: *does the system actually make progress?*
 
 Cinch checks four progress and persistence operators on machines:
 
-| Contract kind | Operator | Plain-English meaning |
+| Attribute | Form | Plain-English meaning |
 | --- | --- | --- |
-| `liveness` | `eventually = (\s -> Q)` | Starting from `init`, every valid infinite run reaches a state where `Q` is true. |
-| `liveness` | `leads_to = (\s -> P) ~> (\s -> Q)` | Whenever the system reaches any state where `P` is true, it must eventually reach a state where `Q` is true. |
-| `recurrence` | `recur = (\s -> Q)` | `Q` becomes true over and over again, infinitely often (it never stops happening). |
-| `stability` | `stable = (\s -> Q)` | Once `Q` becomes true, it stays true forever (`Q` never reverts to false). |
+| `#[liveness]` | `eventually (\s -> Q)` | Starting from `init`, every valid infinite run reaches a state where `Q` holds. |
+| `#[liveness]` | `(\s -> P) ~> (\s -> Q)` | Whenever the system reaches a state where `P` holds, it eventually reaches a state where `Q` holds. |
+| `#[liveness]` | `recur (\s -> Q)` | `Q` becomes true infinitely often (it never stops happening). |
+| `#[invariant]` | `stable (\s -> Q)` | Once `Q` becomes true, it stays true forever. |
 
-Notice the crucial difference from safety: you cannot disprove *"this request eventually gets a response"* with a finite trace, because maybe the response happens on the very next step! To disprove a liveness property, the model checker looks for an **infinite loop** (called a **lasso** or **fair cycle**): a prefix path from `init` followed by a cycle of states that repeats forever without ever reaching `Q`.
+Unlike safety, you cannot disprove *"this request eventually gets a response"* with a finite prefix, because the response might arrive on the next step. Instead, the model checker looks for an **infinite loop** (called a **lasso** or **fair cycle**): a path from `init` into a repeating cycle that never satisfies `Q`.
 
 # Why fairness exists: Weak (`fair`) vs Strong (`strong_fair`)
 
-If you have never used TLA+ before, **fairness** is the single concept that surprises people most—and once you see one example, it clicks immediately.
-
 Suppose you model a job service with three actions:
 
-- `tick`: a background clock or heartbeat that advances `ticks` (`0 -> 1 -> 2 -> 0`). It is always enabled.
+- `tick`: a background heartbeat advancing `ticks` (`0 -> 1 -> 2 -> 0`), always enabled.
 - `complete`: finishes a pending job (`pending = True -> False`).
 - `submit`: queues a new job (`pending = False -> True`).
 
-You want to verify `leads_to = (\s -> s.pending) ~> (\s -> not s.pending)`: *"every pending job eventually completes."*
+You want to verify `(\s -> s.pending) ~> (\s -> not s.pending)`: *"every pending job eventually completes."*
 
-Without telling the checker anything about scheduling, the checker asks: *"What if the scheduler keeps running `tick` forever and never schedules `complete`?"* That is a completely valid loop in the state graph (`tick -> tick -> tick -> ...`), so the checker rightly rejects the liveness claim!
+Without scheduling rules, the checker rightly asks: *"What if the scheduler keeps running `tick` forever and never schedules `complete`?"* That infinite loop (`tick -> tick -> ...`) violates the liveness claim.
 
-Fairness rules out unrealistic "ignore this ready action forever" schedules. There are **two** kinds of fairness, and the difference between them matters in real concurrent systems:
+Fairness rules out unrealistic "ignore this ready action forever" schedules using two distinct rules:
 
-- **Weak fairness (`fair = [a]`)**: *"If action `a` stays **continuously** enabled from some point onward (nothing ever disables it), it must eventually fire."*
-- **Strong fairness (`strong_fair = [a]`)**: *"If action `a` becomes enabled **repeatedly** (infinitely often, even if other actions keep turning it off and back on), it must eventually fire."*
+- **Weak fairness (`fair = [a]`)**: if action `a` stays **continuously** enabled without interruption, it must eventually fire.
+- **Strong fairness (`strong_fair = [a]`)**: if action `a` becomes enabled **repeatedly** (even if other actions temporarily disable it again), it must eventually fire.
 
 ## Weak fairness: continuously ready work
 
-In the job service below, while `s.pending` is `True`, `tick` never disables `complete`—`complete` stays continuously ready across every `tick`. That is the exact shape **weak fairness** (`fair`) handles:
+In the job service below, while `s.pending` is `True`, `tick` never disables `complete`. `complete` stays continuously ready across every tick, so **weak fairness** (`fair`) suffices:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  record Job where
-    pending :: Bool
-    ticks :: Nat
+data Job = {
+  pending: Bool,
+  ticks: Nat,
+}
 
-  tick :: Job -> Option Job
-  tick s =
-    if s.ticks < 2
-    then Some (Job { pending = s.pending, ticks = s.ticks + 1 })
-    else Some (Job { pending = s.pending, ticks = 0 })
+tick: Job -> Option Job
+tick s =
+  if s.ticks < 2
+  then Some (Job { ..s, ticks = s.ticks + 1 })
+  else Some (Job { ..s, ticks = 0 })
 
-  complete :: Job -> Option Job
-  complete s =
-    if s.pending
-    then Some (Job { pending = False, ticks = s.ticks })
-    else None
+complete: Job -> Option Job
+complete s =
+  if s.pending
+  then Some (Job { ..s, pending = False })
+  else None
 
-  submit :: Job -> Option Job
-  submit s =
-    if not s.pending
-    then Some (Job { pending = True, ticks = s.ticks })
-    else None
+submit: Job -> Option Job
+submit s =
+  if not s.pending
+  then Some (Job { ..s, pending = True })
+  else None
 
-  machine JobService where
-    state = Job
-    init = Job { pending = True, ticks = 0 }
-    actions = [tick, complete, submit]
-    fair = [complete, submit]
+machine JobService
+  state = Job
+  init = Job { pending = True, ticks = 0 }
+  actions = [tick, complete, submit]
+  fair = [complete, submit]
 
-  contract liveness alwaysCompletes for JobService where
-    leads_to = (\s -> s.pending) ~> (\s -> not s.pending)
+  #[liveness]
+  always-completes = (\s -> s.pending) ~> (\s -> not s.pending)
 
-  contract recurrence keepsServing for JobService where
-    recur = (\s -> not s.pending)
+  #[liveness]
+  keeps-serving = recur (\s -> not s.pending)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Because `complete` is weakly fair, any infinite loop that stays in `pending = True` forever is ruled out—`complete` stayed enabled on every step of the loop and never fired, violating weak fairness. And because `submit` is also weakly fair, the service cycles cleanly between pending and idle forever, discharging `recur = (\s -> not s.pending)`.
+Because `complete` is weakly fair, any infinite loop staying in `pending = True` violates weak fairness, and because `submit` is weakly fair too, the service cycles cleanly between pending and idle (`recur`).
 
 ## Strong fairness: intermittently ready work (flaky links and contended locks)
 
-Now consider a realistic case where weak fairness is **not enough**: sending a message over a link that keeps flapping up and down, or acquiring a lock that another worker keeps taking and releasing.
+Now consider sending a message over a flapping link (or acquiring a lock under contention):
 
-- `flap` toggles `linkUp` between `False` and `True` while `sent == False`.
-- `deliver` can only fire when `linkUp == True && not sent`.
-- `idle` self-loops once `sent == True`.
+- `flap` toggles `link_up` between `False` and `True` while `not s.sent`.
+- `deliver` can fire only when `s.link_up && not s.sent`.
+- `idle` self-loops once `s.sent` is `True`.
 
-Watch what happens under all three fairness settings!
-
-**1. No fairness** — rejected with a `flap` cycle:
+**1. No fairness**: rejected with a `flap` cycle:
 
 <!-- cinch:reject contains="temporal liveness violation" -->
 ```cinch
-module Main where
-  record Link where
-    linkUp :: Bool
-    sent :: Bool
+data Link = {
+  link_up: Bool,
+  sent: Bool,
+}
 
-  flap :: Link -> Option Link
-  flap s =
-    if not s.sent
-    then Some (Link { linkUp = not s.linkUp, sent = False })
-    else None
+flap: Link -> Option Link
+flap s =
+  if not s.sent
+  then Some (Link { ..s, link_up = not s.link_up })
+  else None
 
-  deliver :: Link -> Option Link
-  deliver s =
-    if s.linkUp && not s.sent
-    then Some (Link { linkUp = False, sent = True })
-    else None
+deliver: Link -> Option Link
+deliver s =
+  if s.link_up && not s.sent
+  then Some (Link { link_up = False, sent = True })
+  else None
 
-  idle :: Link -> Option Link
-  idle s = if s.sent then Some s else None
+idle: Link -> Option Link
+idle s = if s.sent then Some s else None
 
-  machine FlakyLink where
-    state = Link
-    init = Link { linkUp = False, sent = False }
-    actions = [flap, deliver, idle]
+machine FlakyLink
+  state = Link
+  init = Link { link_up = False, sent = False }
+  actions = [flap, deliver, idle]
 
-  contract liveness eventuallyDelivered for FlakyLink where
-    leads_to = (\s -> not s.sent) ~> (\s -> s.sent)
+  #[liveness]
+  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-**2. Weak fairness (`fair = [deliver]`)** — **still rejected!**
+**2. Weak fairness (`fair = [deliver]`)**: still rejected!
 
 <!-- cinch:reject contains="fair cycle" -->
 ```cinch
-module Main where
-  record Link where
-    linkUp :: Bool
-    sent :: Bool
+data Link = {
+  link_up: Bool,
+  sent: Bool,
+}
 
-  flap :: Link -> Option Link
-  flap s =
-    if not s.sent
-    then Some (Link { linkUp = not s.linkUp, sent = False })
-    else None
+flap: Link -> Option Link
+flap s =
+  if not s.sent
+  then Some (Link { ..s, link_up = not s.link_up })
+  else None
 
-  deliver :: Link -> Option Link
-  deliver s =
-    if s.linkUp && not s.sent
-    then Some (Link { linkUp = False, sent = True })
-    else None
+deliver: Link -> Option Link
+deliver s =
+  if s.link_up && not s.sent
+  then Some (Link { link_up = False, sent = True })
+  else None
 
-  idle :: Link -> Option Link
-  idle s = if s.sent then Some s else None
+idle: Link -> Option Link
+idle s = if s.sent then Some s else None
 
-  machine WeakLink where
-    state = Link
-    init = Link { linkUp = False, sent = False }
-    actions = [flap, deliver, idle]
-    fair = [deliver]
+machine WeakLink
+  state = Link
+  init = Link { link_up = False, sent = False }
+  actions = [flap, deliver, idle]
+  fair = [deliver]
 
-  contract liveness eventuallyDelivered for WeakLink where
-    leads_to = (\s -> not s.sent) ~> (\s -> s.sent)
+  #[liveness]
+  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Why did weak fairness fail? Trace the cycle:
+Trace the cycle:
 
 ```text
-Link { linkUp = False, sent = False }
+Link { link_up = False, sent = False }
   --[flap]-->
-Link { linkUp = True, sent = False }    -- deliver IS enabled here
+Link { link_up = True, sent = False }    -- deliver IS enabled here
   --[flap]-->
-Link { linkUp = False, sent = False }   -- deliver is DISABLED again!
+Link { link_up = False, sent = False }   -- deliver is DISABLED again!
 ```
 
-Because `deliver` keeps getting disabled every time `linkUp` flips back to `False`, it is **never continuously enabled** throughout the cycle. Weak fairness therefore allows the cycle—which matches real life: an unlucky polling loop or lock waiter that only checks while the link is down (or while another thread holds the lock) can starve forever!
+Because `flap` keeps disabling `deliver` when `link_up` flips back to `False`, `deliver` is never continuously enabled. Weak fairness allows that starvation cycle, matching real polling loops that miss brief readiness windows.
 
-**3. Strong fairness (`strong_fair = [deliver]`)** — **verifies!**
+**3. Strong fairness (`strong_fair = [deliver]`)**: verifies!
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  record Link where
-    linkUp :: Bool
-    sent :: Bool
+data Link = {
+  link_up: Bool,
+  sent: Bool,
+}
 
-  flap :: Link -> Option Link
-  flap s =
-    if not s.sent
-    then Some (Link { linkUp = not s.linkUp, sent = False })
-    else None
+flap: Link -> Option Link
+flap s =
+  if not s.sent
+  then Some (Link { ..s, link_up = not s.link_up })
+  else None
 
-  deliver :: Link -> Option Link
-  deliver s =
-    if s.linkUp && not s.sent
-    then Some (Link { linkUp = False, sent = True })
-    else None
+deliver: Link -> Option Link
+deliver s =
+  if s.link_up && not s.sent
+  then Some (Link { link_up = False, sent = True })
+  else None
 
-  idle :: Link -> Option Link
-  idle s = if s.sent then Some s else None
+idle: Link -> Option Link
+idle s = if s.sent then Some s else None
 
-  machine StrongLink where
-    state = Link
-    init = Link { linkUp = False, sent = False }
-    actions = [flap, deliver, idle]
-    strong_fair = [deliver]
+machine StrongLink
+  state = Link
+  init = Link { link_up = False, sent = False }
+  actions = [flap, deliver, idle]
+  strong_fair = [deliver]
 
-  contract liveness eventuallyDelivered for StrongLink where
-    leads_to = (\s -> not s.sent) ~> (\s -> s.sent)
+  #[liveness]
+  eventually-delivered = (\s -> not s.sent) ~> (\s -> s.sent)
 
-  contract liveness reachesSent for StrongLink where
-    eventually = (\s -> s.sent)
+  #[liveness]
+  reaches-sent = eventually (\s -> s.sent)
 
-  contract stability staysSent for StrongLink where
-    stable = (\s -> s.sent)
+  #[invariant]
+  stays-sent = stable (\s -> s.sent)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Under strong fairness, because `deliver` becomes enabled on every pass through `linkUp = True`, a fair run cannot ignore it forever. Notice `staysSent` too: `stable = (\s -> s.sent)` proves that once `sent` flips to `True`, no action can ever revert it to `False`.
+Under strong fairness, because `deliver` becomes enabled repeatedly whenever `link_up = True`, no fair run can starve it forever. `stays-sent` also verifies with `stable` that once `sent` becomes `True`, no action reverts it.
 
-**Rule of thumb:** Always try `fair` first. Only reach for `strong_fair` when an action is genuinely intermittent and your runtime actually provides a strong-fairness mechanism (like a FIFO queue or Cinch's fair `MVar`, covered below). Over-assuming `strong_fair` hides real starvation bugs!
+**Rule of thumb:** always try `fair` first. Reach for `strong_fair` only when readiness flickers and your runtime provides fair scheduling (such as a FIFO queue or Cinch's `MVar`).
 
 # Parameterized actions, symmetry, and partial order reduction
 
-Real protocols rarely have zero-argument actions: a specific node acquires a lock, a specific client retries with a bounded backoff, or a worker handles a numbered shard.
-
-In a standalone model checker, you have to maintain a separate configuration file listing finite constants for every parameter. In Cinch, **your types already tell the model checker the finite domain**:
+Real protocols often take actor or shard parameters before the `State` argument (for example, `acquire: Node -> Cluster -> Option Cluster`). Cinch enumerates finite parameter domains automatically directly from their types:
 
 - `Bool` enumerates `[False, True]`.
-- Finite nullary `data` enums (such as `data Node where N0 :: Node; N1 :: Node`) enumerate every constructor.
-- `Fin n` enumerates `0 .. n - 1` when `n` is a known numeral.
-- `InRange lo hi Nat` (and refined integer ranges) enumerate `lo .. hi`.
+- Nullary `data` enums (such as `data Node | N0 | N1`) enumerate every constructor.
+- `Fin n` enumerates `0 .. n - 1` when `n` is a static numeral.
+- `InRange lo hi Nat` enumerates `lo .. hi`.
 
-Action parameters come **before** the `State` parameter (`acquire :: Node -> Cluster -> Option Cluster`).
+To keep multi-actor state spaces small, Cinch provides two automatic reductions:
 
-As you add nodes or independent subsystems, raw state spaces grow quickly. Cinch ships two automatic state-space reductions that exploit information already in your types:
-
-1. **Type-checked symmetry reduction (`symmetry = [Node]`).** If your protocol treats `N0` and `N1` interchangeably—never breaking ties by ordering `N0 < N1`—then "N0 holds the lock" and "N1 holds the lock" are symmetric images of the same state. Listing `symmetry = [Node]` merges them into one canonical state, shrinking the state space factorially as node count grows.
-2. **Automatic Partial Order Reduction (POR).** The compiler statically inspects which record fields each action reads and writes. When two actions touch disjoint fields (like `bumpMetrics` and `bumpAudit` below), running them in either order produces the same state; Cinch detects those independent pairs automatically and records them in the build manifest.
-
-Here is a cluster lock machine combining parameterized actions (`Node` and `InRange 0 1 Nat`), symmetry reduction, and independent counters:
+1. **Symmetry reduction (`symmetry = [Node]`):** When actors `N0` and `N1` are interchangeable, merging symmetric states ("N0 holds the lock" and "N1 holds the lock") shrinks the explored graph factorially.
+2. **Automatic Partial Order Reduction (POR):** The compiler detects pairs of actions touching disjoint record fields (such as `bump-metrics` and `bump-audit` below) and avoids exploring redundant interleavings.
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  data Node where
-    N0 :: Node
-    N1 :: Node
+data Node
+  | N0
+  | N1
 
-  record Cluster where
-    leaseHolder :: Option Node
-    metricsTicks :: Nat
-    auditTicks :: Nat
+data Cluster = {
+  lease_holder: Option Node,
+  metrics_ticks: Nat,
+  audit_ticks: Nat,
+}
 
-  acquire :: Node -> Cluster -> Option Cluster
-  acquire n s = case s.leaseHolder of
-    None -> Some (Cluster { leaseHolder = Some n, metricsTicks = s.metricsTicks, auditTicks = s.auditTicks })
-    Some _ -> None
+acquire: Node -> Cluster -> Option Cluster
+acquire n s = case s.lease_holder of
+  None -> Some (Cluster { ..s, lease_holder = Some n })
+  Some _ -> None
 
-  release :: Cluster -> Option Cluster
-  release s = case s.leaseHolder of
-    Some _ -> Some (Cluster { leaseHolder = None, metricsTicks = s.metricsTicks, auditTicks = s.auditTicks })
-    None -> None
+release: Cluster -> Option Cluster
+release s = case s.lease_holder of
+  Some _ -> Some (Cluster { ..s, lease_holder = None })
+  None -> None
 
-  bumpMetrics :: InRange 0 1 Nat -> Cluster -> Option Cluster
-  bumpMetrics d s =
-    if s.metricsTicks == 0 && d == 1
-    then Some (Cluster { leaseHolder = s.leaseHolder, metricsTicks = 1, auditTicks = s.auditTicks })
-    else None
+bump-metrics: InRange 0 1 Nat -> Cluster -> Option Cluster
+bump-metrics d s =
+  if s.metrics_ticks == 0 && d == 1
+  then Some (Cluster { ..s, metrics_ticks = 1 })
+  else None
 
-  bumpAudit :: Cluster -> Option Cluster
-  bumpAudit s =
-    if s.auditTicks == 0
-    then Some (Cluster { leaseHolder = s.leaseHolder, metricsTicks = s.metricsTicks, auditTicks = 1 })
-    else None
+bump-audit: Cluster -> Option Cluster
+bump-audit s =
+  if s.audit_ticks == 0
+  then Some (Cluster { ..s, audit_ticks = 1 })
+  else None
 
-  machine LeaseCluster where
-    state = Cluster
-    init = Cluster { leaseHolder = None, metricsTicks = 0, auditTicks = 0 }
-    actions = [acquire, release, bumpMetrics, bumpAudit]
-    symmetry = [Node]
+machine LeaseCluster
+  state = Cluster
+  init = Cluster { lease_holder = None, metrics_ticks = 0, audit_ticks = 0 }
+  actions = [acquire, release, bump-metrics, bump-audit]
+  symmetry = [Node]
 
-  contract safety boundedTicks for LeaseCluster where
-    always = (\s -> s.metricsTicks <= 1 && s.auditTicks <= 1)
+  #[invariant]
+  bounded-ticks = \s -> s.metrics_ticks <= 1 && s.audit_ticks <= 1
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 ## Symmetry soundness is enforced by the type system
 
-Symmetry reduction is only sound if your code cannot break symmetry—for example, by electing the node with the smallest ID using `<`. In Cinch, declaring `symmetry = [Node]` asks the compiler to verify that `Node` has **no `Ord` instance** in scope. If you add `Ord Node`, the compiler refuses the unsound symmetry declaration immediately:
+Symmetry reduction is sound only if code cannot break symmetry by ordering actors (for example, electing the node with the smallest ID via `<`). Declaring `symmetry = [Node]` asks the compiler to verify that `Node` has no `Ord` instance in scope. Adding `Ord Node` fails immediately:
 
 <!-- cinch:reject contains="unsound symmetry reduction" -->
 ```cinch
-module Main where
-  data Node where
-    N0 :: Node
-    N1 :: Node
+data Node
+  | N0
+  | N1
 
-  nodeTag :: Node -> Nat
-  nodeTag n = case n of
-    N0 -> 0
-    N1 -> 1
+node-tag: Node -> Nat
+node-tag n = case n of
+  N0 -> 0
+  N1 -> 1
 
-  implicit instance EqNode :: Eq Node where
-    (==) a b = nodeTag a == nodeTag b
-    (/=) a b = nodeTag a /= nodeTag b
+instance Eq Node
+  (==) a b = node-tag a == node-tag b
+  (/=) a b = node-tag a /= node-tag b
 
-  implicit instance OrdNode :: Ord Node where
-    (<) a b = nodeTag a < nodeTag b
-    (<=) a b = nodeTag a <= nodeTag b
-    (>) a b = nodeTag a > nodeTag b
-    (>=) a b = nodeTag a >= nodeTag b
+instance Ord Node
+  (<) a b = node-tag a < node-tag b
+  (<=) a b = node-tag a <= node-tag b
+  (>) a b = node-tag a > node-tag b
+  (>=) a b = node-tag a >= node-tag b
 
-  record Cluster where
-    leaseHolder :: Option Node
+data Cluster = { lease_holder: Option Node }
 
-  acquire :: Node -> Cluster -> Option Cluster
-  acquire n s = Some (Cluster { leaseHolder = Some n })
+acquire: Node -> Cluster -> Option Cluster
+acquire n s = Some (Cluster { lease_holder = Some n })
 
-  machine BadSymCluster where
-    state = Cluster
-    init = Cluster { leaseHolder = None }
-    actions = [acquire]
-    symmetry = [Node]
+machine BadSymCluster
+  state = Cluster
+  init = Cluster { lease_holder = None }
+  actions = [acquire]
+  symmetry = [Node]
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
-
-You never have to trust yourself to remember whether a helper somewhere secretly compared two node IDs.
 
 # Stopping model-code drift with `refines`
 
-Why do specifications and implementations drift in real projects? Because a clean specification is simple—say, a checkout goes from `paid = False` to `paid = True` in one step—while the real implementation has extra internal steps: `Idle -> Authorizing -> Capturing -> Paid`.
+An abstract specification stays small (for example, a checkout moving from `paid = False` to `paid = True` in one step), while the real implementation takes internal steps (`Idle -> Authorizing -> Capturing -> Paid`).
 
-In Cinch, you connect the two machines with a **`refines` declaration** and a plain Cinch projection function `view :: ConcreteState -> AbstractState`:
+Connect the two machines with `#[refines]` and a projection function `project: ConcreteState -> AbstractState`:
 
 ```text
-refines ConcreteMachine AbstractMachine where
-  view = project
-  measure = remainingInternalSteps   -- optional, prevents infinite internal spinning
+#[refines]
+spec = { target = AbstractMachine, view = project, measure = remaining-internal-steps }
 ```
 
-For every reachable step `c1 -> c2` in the concrete machine, the compiler checks two things:
+For every reachable concrete step `c1 -> c2`, the compiler checks:
 
-1. **Initial states match**: `view concreteInit == abstractInit`.
-2. **Every concrete step is either a real abstract step or a stuttering step**:
-   - Either `view c1 == view c2` (a **stuttering step**: an internal implementation step that has not changed the abstract view yet, like `Idle -> Authorizing`),
-   - Or `view c1 -> view c2` is a legal transition of `AbstractMachine` (like `Capturing -> Paid` mapping to `paid = False -> True`).
-
-And when you supply `measure :: ConcreteState -> Nat`, the compiler also checks that **every stuttering step strictly decreases `measure`**, proving the implementation cannot get stuck in an infinite loop of silent internal steps (livelock)!
+1. **Initial states match:** `project concrete-init == abstract-init`.
+2. **Every concrete step stutters or matches an abstract step:** either `project c1 == project c2` (a **stuttering step** that does not change the abstract view yet) or `project c1 -> project c2` is an enabled transition of `AbstractMachine`.
+3. **Optional livelock freedom (`measure`):** every stuttering step strictly decreases `measure c`, proving the implementation cannot spin forever internally.
 
 ## A valid multi-step checkout refining a one-step spec
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  -- High-level specification: an order simply moves from unpaid to paid.
-  record OrderSpecState where
-    paid :: Bool
+-- High-level specification: an order moves from unpaid to paid.
+data OrderSpecState = { paid: Bool }
 
-  specPay :: OrderSpecState -> Option OrderSpecState
-  specPay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
+spec-pay: OrderSpecState -> Option OrderSpecState
+spec-pay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
 
-  machine OrderSpec where
-    state = OrderSpecState
-    init = OrderSpecState { paid = False }
-    actions = [specPay]
+machine OrderSpec
+  state = OrderSpecState
+  init = OrderSpecState { paid = False }
+  actions = [spec-pay]
 
-  -- Concrete implementation:
-  -- phase 0 = Idle, phase 1 = Authorizing (stutter), phase 2 = Capturing (stutter), phase 3 = Paid
-  record CheckoutState where
-    phase :: Nat
+-- Concrete implementation:
+-- phase 0 = Idle, 1 = Authorizing (stutter), 2 = Capturing (stutter), 3 = Paid
+data CheckoutState = { phase: Nat }
 
-  authorize :: CheckoutState -> Option CheckoutState
-  authorize s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
+authorize: CheckoutState -> Option CheckoutState
+authorize s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
 
-  capture :: CheckoutState -> Option CheckoutState
-  capture s = if s.phase == 1 then Some (CheckoutState { phase = 2 }) else None
+capture: CheckoutState -> Option CheckoutState
+capture s = if s.phase == 1 then Some (CheckoutState { phase = 2 }) else None
 
-  settle :: CheckoutState -> Option CheckoutState
-  settle s = if s.phase == 2 then Some (CheckoutState { phase = 3 }) else None
+settle: CheckoutState -> Option CheckoutState
+settle s = if s.phase == 2 then Some (CheckoutState { phase = 3 }) else None
 
-  machine CheckoutImpl where
-    state = CheckoutState
-    init = CheckoutState { phase = 0 }
-    actions = [authorize, capture, settle]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 3 }
 
-  project :: CheckoutState -> OrderSpecState
-  project s = OrderSpecState { paid = s.phase == 3 }
+steps-until-abstract-move: CheckoutState -> Nat
+steps-until-abstract-move s =
+  if s.phase == 0 then 3
+  else (if s.phase == 1 then 2
+  else (if s.phase == 2 then 1 else 0))
 
-  stepsUntilAbstractMove :: CheckoutState -> Nat
-  stepsUntilAbstractMove s =
-    if s.phase == 0 then 3
-    else (if s.phase == 1 then 2
-    else (if s.phase == 2 then 1 else 0))
+machine CheckoutImpl
+  state = CheckoutState
+  init = CheckoutState { phase = 0 }
+  actions = [authorize, capture, settle]
 
-  refines CheckoutImpl OrderSpec where
-    view = project
-    measure = stepsUntilAbstractMove
+  #[refines]
+  spec = { target = OrderSpec, view = project, measure = steps-until-abstract-move }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Both `authorize` (`0 -> 1`) and `capture` (`1 -> 2`) leave `project s` equal to `OrderSpecState { paid = False }` while decreasing `stepsUntilAbstractMove` (`3 -> 2 -> 1`), and `settle` (`2 -> 3`) matches `specPay`.
+Both `authorize` (`0 -> 1`) and `capture` (`1 -> 2`) leave `project s` at `paid = False` while decreasing `steps-until-abstract-move` (`3 -> 2 -> 1`), and `settle` (`2 -> 3`) matches `spec-pay`.
 
 ## Catching implementation drift automatically
 
-Now suppose someone adds a `chargeback` or `rollback` transition to `CheckoutImpl` that moves a paid order back to unpaid—something `OrderSpec` explicitly forbids:
+If someone adds a `rollback` transition that moves a paid order back to unpaid (forbidden by `OrderSpec`), the compiler rejects it and names the offending transition:
 
 <!-- cinch:reject contains="refinement violation" -->
 ```cinch
-module Main where
-  record OrderSpecState where
-    paid :: Bool
+data OrderSpecState = { paid: Bool }
 
-  specPay :: OrderSpecState -> Option OrderSpecState
-  specPay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
+spec-pay: OrderSpecState -> Option OrderSpecState
+spec-pay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
 
-  machine OrderSpec where
-    state = OrderSpecState
-    init = OrderSpecState { paid = False }
-    actions = [specPay]
+machine OrderSpec
+  state = OrderSpecState
+  init = OrderSpecState { paid = False }
+  actions = [spec-pay]
 
-  record CheckoutState where
-    phase :: Nat
+data CheckoutState = { phase: Nat }
 
-  settle :: CheckoutState -> Option CheckoutState
-  settle s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
+settle: CheckoutState -> Option CheckoutState
+settle s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
 
-  rollback :: CheckoutState -> Option CheckoutState
-  rollback s = if s.phase == 1 then Some (CheckoutState { phase = 0 }) else None
+rollback: CheckoutState -> Option CheckoutState
+rollback s = if s.phase == 1 then Some (CheckoutState { phase = 0 }) else None
 
-  machine DriftedCheckout where
-    state = CheckoutState
-    init = CheckoutState { phase = 0 }
-    actions = [settle, rollback]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 1 }
 
-  project :: CheckoutState -> OrderSpecState
-  project s = OrderSpecState { paid = s.phase == 1 }
+machine DriftedCheckout
+  state = CheckoutState
+  init = CheckoutState { phase = 0 }
+  actions = [settle, rollback]
 
-  refines DriftedCheckout OrderSpec where
-    view = project
+  #[refines]
+  spec = { target = OrderSpec, view = project }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
-
-The compiler catches the drift immediately and names the exact offending action (`--[rollback]-->`) and the illegal abstract jump (`paid = True` back to `paid = False`).
 
 ## Catching infinite internal spinning with `measure`
 
-If an internal retry step loops silently (`phase 1 -> phase 1`) without reducing `measure`, the compiler catches the livelock too:
+If an internal retry loops (`phase 0 -> phase 0`) without decreasing `measure`, the compiler catches the livelock too:
 
 <!-- cinch:reject contains="did not decrease `measure`" -->
 ```cinch
-module Main where
-  record OrderSpecState where
-    paid :: Bool
+data OrderSpecState = { paid: Bool }
 
-  specPay :: OrderSpecState -> Option OrderSpecState
-  specPay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
+spec-pay: OrderSpecState -> Option OrderSpecState
+spec-pay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
 
-  machine OrderSpec where
-    state = OrderSpecState
-    init = OrderSpecState { paid = False }
-    actions = [specPay]
+machine OrderSpec
+  state = OrderSpecState
+  init = OrderSpecState { paid = False }
+  actions = [spec-pay]
 
-  record CheckoutState where
-    phase :: Nat
+data CheckoutState = { phase: Nat }
 
-  spinAuth :: CheckoutState -> Option CheckoutState
-  spinAuth s = if s.phase == 0 then Some (CheckoutState { phase = 0 }) else None
+spin-auth: CheckoutState -> Option CheckoutState
+spin-auth s = if s.phase == 0 then Some (CheckoutState { phase = 0 }) else None
 
-  machine SpinningCheckout where
-    state = CheckoutState
-    init = CheckoutState { phase = 0 }
-    actions = [spinAuth]
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 1 }
 
-  project :: CheckoutState -> OrderSpecState
-  project s = OrderSpecState { paid = s.phase == 1 }
+rank: CheckoutState -> Nat
+rank s = if s.phase == 0 then 1 else 0
 
-  rank :: CheckoutState -> Nat
-  rank s = if s.phase == 0 then 1 else 0
+machine SpinningCheckout
+  state = CheckoutState
+  init = CheckoutState { phase = 0 }
+  actions = [spin-auth]
 
-  refines SpinningCheckout OrderSpec where
-    view = project
-    measure = rank
+  #[refines]
+  spec = { target = OrderSpec, view = project, measure = rank }
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 ## Why public contracts forbid `next`
 
-You might wonder why Cinch has `always`, `eventually`, `leads_to`, `recur`, and `stable`, but **forbids** a raw `next` ("true in the very next single step") operator in public contracts.
-
-Because of refinement! If a public contract on `OrderSpec` could say *"in the very next step, `paid` is `True`"*, then any multi-step implementation like `CheckoutImpl` (which needs `authorize` and `capture` before `settle`) would violate the contract just by taking internal steps. By restricting public contracts to **stuttering-invariant** operators, every safety and liveness property verified on `OrderSpec` stays true for every valid refinement of `OrderSpec`.
-
-Writing `next` in a contract is rejected directly:
+Cinch supports `always`, `eventually`, `~>`, `recur`, and `stable`, and forbids a raw `next` ("true in the very next single step") operator in public contracts. If `OrderSpec` could assert a property in one raw step, then a multi-step implementation like `CheckoutImpl` (which takes internal steps before settling) would break that property. Restricting contracts to **stuttering-invariant** operators ensures every property proved on `OrderSpec` holds on every refinement of it:
 
 <!-- cinch:reject contains="stuttering-invariant" -->
 ```cinch
-module Main where
-  record S where
-    x :: Nat
+data S = { x: Nat }
 
-  step :: S -> S
-  step s = S { x = s.x }
+step: S -> S
+step s = S { x = s.x }
 
-  machine M where
-    state = S
-    init = S { x = 0 }
-    actions = [step]
+machine M
+  state = S
+  init = S { x = 0 }
+  actions = [step]
 
-  contract safety badNext for M where
-    next = (\s -> s.x == 0)
+#[invariant(M, kind = next)]
+bad-next: S -> Bool
+bad-next s = s.x == 0
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 # Connecting fairness to real concurrent code: `MVar` vs `STM`
 
-State-machine fairness assumptions should match what your runtime actually guarantees. Cinch connects its temporal contract checker directly to its concurrency primitives:
+Fairness assumptions in models should match runtime synchronization guarantees:
 
-- **`Effect.Concurrent.MVar`** uses a strict-FIFO ticketed runtime mutex and FIFO waiter queues for blocked takers, putters, and swaps. Because waiters are served in arrival order, Cinch discharges `eventually = (fair_handoff)` **automatically** on `MVar` functions—no hand-waved assumption needed.
-- **`Effect.Stm`** uses optimistic transactions (`TVar`, `atomically`, `retry`). Under heavy contention, a long transaction can be repeatedly invalidated by shorter conflicting ones. So when you claim `eventually = (fair_handoff)` on an `STM` function, Cinch **refuses** it honestly unless you either switch to `MVar` or write an explicit `assume = "..."` that gets recorded in the build manifest.
-
-Here is `MVar` discharging `fair_handoff` automatically:
+- **`effect/concurrent/mvar`** uses strict-FIFO ticketed mutexes and FIFO waiter queues, so Cinch discharges `fair_handoff` automatically on `MVar` functions without extra assumptions.
+- **`effect/stm`** uses optimistic transactions (`TVar`, `atomically`, `retry`) that can contend indefinitely under heavy load, so Cinch rejects unassumed `fair_handoff` claims unless you supply an explicit `assume = "..."`.
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  import Effect.Concurrent.MVar
+import effect/concurrent/mvar
 
-  handoff :: MVar Nat -> Nat ->{MVar, Diverge} Nat
-  handoff slot x = do
-    _ <- mvar-put slot x
-    mvar-take slot
+#[diverges]
+handoff: MVar Nat -> Nat -> [MVar] Nat
+handoff slot x = do
+  _ <- mvar-put slot x
+  mvar-take slot
 
-  contract liveness mvarFair for handoff where
-    eventually = (fair_handoff)
+#[liveness(handoff, kind = fair_handoff)]
+mvar-fair: Bool
+mvar-fair = True
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Trying the same unassumed claim on `Effect.Stm` is rejected with a clear explanation:
+Making the same unassumed claim on `effect/stm` fails with an explicit explanation:
 
 <!-- cinch:reject contains="does not guarantee fairness" -->
 ```cinch
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  readCounter :: TVar Nat ->{STM, Diverge} Nat
-  readCounter v = atomically (tvar-read v)
+#[diverges]
+read-counter: TVar Nat -> [STM] Nat
+read-counter v = atomically (tvar-read v)
 
-  contract liveness stmFair for readCounter where
-    eventually = (fair_handoff)
+#[liveness(read-counter, kind = fair_handoff)]
+stm-fair: Bool
+stm-fair = True
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-If your application ensures low contention externally and you intentionally want to record that assumption in the manifest, add `assume`:
+Add `assume = "low-contention-workload"` when your application bounds contention externally and you want that assumption recorded in the build manifest:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  import Effect.Stm
+import effect/stm
 
-  readCounter :: TVar Nat ->{STM, Diverge} Nat
-  readCounter v = atomically (tvar-read v)
+#[diverges]
+read-counter: TVar Nat -> [STM] Nat
+read-counter v = atomically (tvar-read v)
 
-  contract liveness stmFair for readCounter where
-    eventually = (fair_handoff)
-    assume = "low-contention-workload"
+#[liveness(read-counter, kind = fair_handoff, assume = "low-contention-workload")]
+stm-fair: Bool
+stm-fair = True
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 # Compositional infinite streams with clocked `Later k`
 
-In [chapter 15](15-streams-and-producers.md), you wrote productive infinite streams using `corec`, where every recursive call had to appear syntactically inside `delay (\() -> ...)` in the same function. That works for simple generators, but breaks down as soon as you try to build streams out of reusable combinators.
-
-Cinch also supports **clocked `Later k a`**, where `k :: Region` is a logical clock ("one step of time on stream clock `k`"). Four built-in combinators give you compositional guarded recursion without syntactic `corec`:
+In [chapter 15](15-streams-and-producers.md), `corec` required recursive calls to appear syntactically inside `delay` in one function. **Clocked `Later k a`** (where `k: Region` acts as a logical clock for one step) lets you build infinite streams from reusable combinators instead:
 
 | Combinator | Type | What it does |
 | --- | --- | --- |
-| `laterPure` | `forall k a. a -> Later k a` | Lifts a value you already have now into the next step of clock `k`. |
-| `laterAp` | `forall k a b. Later k (a -> b) -> Later k a -> Later k b` | Combines two delayed values that share the **same** clock `k`. |
-| `laterFix` | `forall k a. (Later k a -> a) -> a` | Builds a productive recursive value given a delayed handle to itself (Löb induction). |
-| `forceClock` | `forall a. (forall k. Later k a) -> a` | Safely extracts a value when it is polymorphic over any clock `k` (meaning `k` cannot escape in `a`). |
-
-Here is an infinite stream of `1`s built with `laterFix`, combined with `laterAp`, and evaluated cleanly at runtime:
+| `laterPure` | `a -> Later k a` | Lifts a ready value into the next step of clock `k`. |
+| `laterAp` | `Later k (a -> b) -> Later k a -> Later k b` | Combines two values on the same clock `k`. |
+| `laterFix` | `(Later k a -> a) -> a` | Builds a productive recursive value from a delayed handle to itself. |
+| `forceClock` | `(forall (k: Region). Later k a) -> a` | Extracts a value once polymorphic over any clock `k`. |
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  codata CStream (k :: Region) (a :: Type) where
-    head :: a
-    tail :: Later k (CStream k a)
+codata CStream (k: Region) a = {
+  head: a,
+  tail: Later k (CStream k a),
+}
 
-  ones :: forall k. Unit -> CStream k Nat
-  ones u = laterFix (\self -> CStream { head = 1, tail = self })
+ones: Unit -> CStream k Nat
+ones _ = laterFix (\self -> CStream { head = 1, tail = self })
 
-  addLater :: forall k. Later k Nat -> Later k Nat -> Later k Nat
-  addLater x y = laterAp (laterAp (laterPure (\a -> \b -> a + b)) x) y
+add-later: Later k Nat -> Later k Nat -> Later k Nat
+add-later x y = laterAp (laterAp (laterPure (\a b -> a + b)) x) y
 
-  runClosed :: (forall k. Later k Nat) -> Nat
-  runClosed lx = forceClock lx
+run-closed: (forall (k: Region). Later k Nat) -> Nat
+run-closed lx = forceClock lx
 
-  main :: Int
-  main =
-    let s = ones () in
-    let v = runClosed (laterPure (40 + s.head)) in
-    if v == 41 then 0 else 1
+main: Int
+main =
+  let s = ones ()
+      v = run-closed (laterPure (40 + s.head))
+  in if v == 41 then 0 else 1
 ```
 
-Clocks prevent subtle synchronization bugs at compile time. Mixing values from two unrelated clocks `k1` and `k2` in `laterAp` is a type error:
+Mixing values from different clocks `k1` and `k2` in `laterAp` or calling `forceClock` on a fixed clock `k` fails typechecking:
 
 <!-- cinch:reject contains="regions do not match" -->
 ```cinch
-module Main where
-  badMix :: forall k1 k2. Later k1 (Nat -> Nat) -> Later k2 Nat -> Later k1 Nat
-  badMix lf lx = laterAp lf lx
+bad-mix: Later k1 (Nat -> Nat) -> Later k2 Nat -> Later k1 Nat
+bad-mix lf lx = laterAp lf lx
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
-
-And calling `forceClock` on a `Later k a` whose clock `k` is fixed in an outer scope (not universally quantified as `forall k. Later k a`) is rejected too, because eliminating a clock prematurely would break guardedness:
 
 <!-- cinch:reject contains="forceClock requires a clock-polymorphic" -->
 ```cinch
-module Main where
-  badForce :: forall k. Later k Nat -> Nat
-  badForce lx = forceClock lx
+bad-force: Later k Nat -> Nat
+bad-force lx = forceClock lx
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 See [explicit laziness, memoization, and codata](../reference/11-laziness-and-codata.md#clocked-later-k-and-compositional-guarded-recursion) for the full clocked `Later` rules.
 
 # What the compiler enforces
 
-- Every `machine` explores its reachable state graph from `init` up to `max_states` (default `4096`) and refuses silently pretending an unbounded space was checked if the state cap is exceeded.
-- `always` and `deadlock_free` violations always report a shortest breadth-first trace from `init`.
-- `eventually`, `leads_to`, `recur`, and `stable` check fair cycles under the exact `fair` (weak fairness) and `strong_fair` (strong fairness) actions you declared.
-- Parameterized actions auto-enumerate finite domains (`Bool`, nullary enums, `Fin n`, `InRange lo hi Nat`).
-- `symmetry = [T]` requires that `T` has no `Ord` instance in scope; static field-footprint Partial Order Reduction runs automatically.
-- `refines Concrete Abstract` checks initial-state equality, stuttering simulation at every reachable concrete step, and (when `measure` is present) strict descent on every stuttering step.
+- Every `machine` explores reachable states from `init` up to `max_states` (default `4096`) and reports explicitly if the cap is exceeded.
+- `#[invariant]` and `deadlock_free` failures print a shortest breadth-first trace from `init`.
+- `#[liveness]` checks fair cycles under `fair` (weak) and `strong_fair` (strong) fairness.
+- Parameterized actions enumerate finite domains (`Bool`, nullary enums, `Fin n`, `InRange lo hi Nat`).
+- `symmetry = [T]` requires no `Ord T` instance in scope; static field-footprint Partial Order Reduction runs automatically.
+- `#[refines]` verifies initial-state equality, stuttering simulation at every concrete step, and optional `measure` descent.
 - Raw `next` is forbidden in public contracts to preserve stuttering invariance across refinements.
-- `eventually = (fair_handoff)` discharges automatically on `Effect.Concurrent.MVar` and `Effect.Channel`, and refuses unassumed `Effect.Stm`.
-- Clocked `Later k` prevents cross-clock mixing and premature clock elimination at typecheck time.
+- `fair_handoff` discharges automatically on `effect/concurrent/mvar` and `effect/channel`, while `effect/stm` requires `assume`.
+- Checked machines record their verified action kernels so `cinch test` automatically runs guard-mutation tests against your shipped implementation.
 
 # Diagnostics you will meet
 
 | You wrote | The compiler says |
 | --- | --- |
-| An action breaking an `always` invariant | `temporal safety violation: contract ... falsified` followed by the shortest `State 0 (init) --[action]--> ...` trace |
-| A state where every action returns `None` under `deadlock_free` | `deadlock` with the shortest trace to the stuck state |
-| A liveness claim with a starvation cycle | `temporal liveness violation` with the prefix and `fair cycle` lasso |
-| `symmetry = [Node]` when `Ord Node` is in scope | `unsound symmetry reduction` mentioning `Ord` |
-| A concrete action that makes a transition forbidden by the abstract spec | `refinement violation` naming the concrete machine, abstract machine, and offending action |
-| A stuttering step that does not lower `measure` | `refinement liveness violation` (`did not decrease \`measure\``) |
-| `next = (...)` in a public contract | `` `next` is forbidden `` (`stuttering-invariant`) |
-| `eventually = (fair_handoff)` on `Effect.Stm` without `assume` | `Effect.Stm` `does not guarantee fairness` (suggesting `MVar` or an explicit `assume`) |
-| `laterAp` combining `Later k1` and `Later k2` | `regions do not match` |
-| `forceClock` on a non-polymorphic `Later k a` | `forceClock requires a clock-polymorphic` |
+| An action breaking an `#[invariant]` | `temporal safety violation` with the shortest trace from `init` |
+| A state with no enabled action under `deadlock_free` | `deadlock` with the shortest trace to the stuck state |
+| A liveness claim with a starvation loop | `temporal liveness violation` with a `fair cycle` lasso |
+| `symmetry = [Node]` with `Ord Node` in scope | `unsound symmetry reduction` |
+| Concrete action violating abstract spec under `#[refines]` | `refinement violation` naming the offending action |
+| Stuttering step not decreasing `measure` | `did not decrease \`measure\`` |
+| `kind = next` in a public contract | `stuttering-invariant` |
+| `fair_handoff` on `effect/stm` without `assume` | `does not guarantee fairness` |
+| Mixing `Later k1` and `Later k2` | `regions do not match` |
+| `forceClock` on a fixed clock `k` | `forceClock requires a clock-polymorphic` |
 
 # Exercises
 
-**Exercise 1.** In the `FlakyLink` example, why did `fair = [deliver]` fail while `strong_fair = [deliver]` succeeded? What real-world bug does that difference represent?
+**Exercise 1.** In `FlakyLink`, why did `fair = [deliver]` fail while `strong_fair = [deliver]` passed? What real-world bug does this reflect?
 
 <details><summary>Answer</summary>
 
-`fair` (weak fairness) only requires an action to fire if it stays **continuously** enabled without interruption. In `FlakyLink`, `flap` toggles `linkUp` back to `False` on every second step, disabling `deliver` over and over again. A weakly fair schedule is allowed to miss every brief `linkUp = True` window forever. `strong_fair` requires an action that becomes enabled **infinitely often** to eventually fire, eliminating the `flap` loop. In production, that difference is the exact gap between a system where work is always ready once queued (like an uncontended local worker) and a system where readiness flickers under contention or flaky connections (like a non-FIFO spinlock or an optimistic retry loop that can starve indefinitely).
+`fair` (weak fairness) only requires an action to fire if it stays continuously enabled without interruption. Because `flap` toggles `link_up` back to `False` every second step, `deliver` is repeatedly disabled and weak fairness allows starvation forever. `strong_fair` requires an action enabled infinitely often to eventually fire, modelling primitives like FIFO queues that prevent starvation under contention.
 
 </details>
 
-**Exercise 2.** Suppose `CheckoutImpl` adds a `logAttempt` action that increments an `attempts` counter (capped at `2`) while staying in `phase = 1` (`Authorizing`). Does `CheckoutImpl` still refine `OrderSpec` with `project s = OrderSpecState { paid = s.phase == 3 }`? What happens to `measure`?
+**Exercise 2.** Suppose `CheckoutImpl` adds a `log-attempt` action incrementing `attempts` (capped at `2`) while staying in `phase = 1`. Does it still refine `OrderSpec` with `project s = OrderSpecState { paid = s.phase == 3 }`, and how must `measure` change?
 
 <details><summary>Answer</summary>
 
-For safety refinement (`view = project` alone), `logAttempt` is a valid stuttering step because `project` still returns `OrderSpecState { paid = False }` before and after `logAttempt`. For livelock freedom (`measure`), `stepsUntilAbstractMove` must also strictly decrease on `logAttempt`—for example, by including `(2 - s.attempts)` in the rank function—so the compiler can verify that the machine cannot log attempts forever without eventually advancing to `capture` and `settle`.
+Yes for safety refinement: `project` returns `paid = False` before and after `log-attempt`, so it is a valid stuttering step. For livelock freedom (`measure`), `steps-until-abstract-move` must strictly decrease on `log-attempt` (for example, by adding `(2 - s.attempts)` to the rank) so the checker knows `CheckoutImpl` cannot log attempts forever.
 
 </details>
 
-**Exercise 3.** Why does Cinch refuse `symmetry = [Node]` as soon as `Ord Node` is in scope, even if your current `acquire` function does not call `<`?
+**Exercise 3.** Why does Cinch forbid `Ord Node` anywhere in scope when `symmetry = [Node]` is declared, even if your current `acquire` function never calls `<`?
 
 <details><summary>Answer</summary>
 
-Symmetry reduction collapses permutations of `Node` values (such as swapping `N0` and `N1`) on the assumption that no operation on `Node` can distinguish one label from another except by equality. Once `Ord Node` exists in scope, functions and library helpers (including ordered maps or tie-breaking checks) can legally branch on `N0 < N1`, making the collapsed states behave differently and causing the model checker to miss real counterexamples. Enforcing absence of `Ord` at the type level keeps symmetry reduction sound without asking the programmer to audit every callee by hand.
+Symmetry reduction merges states that differ only by swapping `Node` labels (`N0` and `N1`). If `Ord Node` exists in scope, any callee or library helper could branch on `N0 < N1` and behave differently across permuted states, causing the reduction to miss real counterexamples. Forbidding `Ord Node` statically guarantees symmetry soundness without auditing every helper by hand.
 
 </details>
 
