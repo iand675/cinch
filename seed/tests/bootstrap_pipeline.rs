@@ -17,14 +17,14 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
-const AST: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const PARSE: &str = include_str!("../../compiler/Cinch.Parse.cinch");
-const RESOLVE: &str = include_str!("../../compiler/Cinch.Resolve.cinch");
-const CHECK: &str = include_str!("../../compiler/Cinch.Check.cinch");
-const IR: &str = include_str!("../../compiler/Cinch.Ir.cinch");
-const DRIVER: &str = include_str!("../../compiler/Cinch.Driver.cinch");
-const PIPELINE: &str = include_str!("../../compiler/Cinch.Pipeline.cinch");
+const AST: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT: &str = include_str!("../../compiler/cinch/report.cinch");
+const PARSE: &str = include_str!("../../compiler/cinch/parse.cinch");
+const RESOLVE: &str = include_str!("../../compiler/cinch/resolve.cinch");
+const CHECK: &str = include_str!("../../compiler/cinch/check.cinch");
+const IR: &str = include_str!("../../compiler/cinch/ir.cinch");
+const DRIVER: &str = include_str!("../../compiler/cinch/driver.cinch");
+const PIPELINE: &str = include_str!("../../compiler/cinch/pipeline.cinch");
 const RUN: &str = include_str!("../../compiler/programs/Run.Pipeline.cinch");
 const FIB: &str = include_str!("../../examples/compiler/fib.cinch");
 
@@ -32,15 +32,15 @@ const FIB: &str = include_str!("../../examples/compiler/fib.cinch");
 fn ladder() -> Vec<(&'static str, &'static str)> {
     vec![
         ("Cinch.Ast.cinch", AST),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
+        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
         ("Cinch.Report.cinch", REPORT),
         ("Cinch.Parse.cinch", PARSE),
-        ("Cinch.Expand.cinch", include_str!("../../compiler/Cinch.Expand.cinch")),
+        ("Cinch.Expand.cinch", include_str!("../../compiler/cinch/expand.cinch")),
         ("Cinch.Resolve.cinch", RESOLVE),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Cinch.Check.cinch", CHECK),
         ("Cinch.Ir.cinch", IR),
         ("Cinch.Driver.cinch", DRIVER),
@@ -724,8 +724,8 @@ fn refused_source(dir: &Path, exe: &Path) {
 #[test]
 fn diagnostic_origins_retain_actual_bundle_labels_and_local_lines() {
     let dir = common::project("diagnostic_origins", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.DiagnosticOrigins.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "diagnostic-origins").expect("build actual Cinch diagnostic renderer");

@@ -23,9 +23,9 @@
 
 mod common;
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const CHECK_SRC: &str = include_str!("../../compiler/Cinch.Check.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const CHECK_SRC: &str = include_str!("../../compiler/cinch/check.cinch");
 const RUN: &str = include_str!("../../compiler/programs/Run.Check.cinch");
 
 /// The report file the rung's program writes, pinned byte for byte. Each case

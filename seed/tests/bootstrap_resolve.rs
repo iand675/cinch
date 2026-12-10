@@ -4,17 +4,17 @@ mod common;
 #[test]
 fn source_module_imports_exports_and_lexical_scopes_resolve() {
     let dir = common::project("resolve", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/Cinch.Parse.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Eval.cinch", include_str!("../../compiler/Cinch.Eval.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Eval.cinch", include_str!("../../compiler/cinch/eval.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.Resolve.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "resolve").expect("build namespace runner");

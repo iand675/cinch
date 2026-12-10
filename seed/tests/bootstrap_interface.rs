@@ -34,7 +34,7 @@ mod common;
 use std::path::Path;
 use std::process::Command;
 
-const INTERFACE_SRC: &str = include_str!("../../compiler/Cinch.Interface.cinch");
+const INTERFACE_SRC: &str = include_str!("../../compiler/cinch/interface.cinch");
 const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Interface.cinch");
 
 /// The module whose interface is read: a data type, an operator with a fixity

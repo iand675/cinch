@@ -162,9 +162,9 @@ fn rehash(interfaces: &mut [Iface]) {
 fn compiled_native_checker_reads_source_absent_nominal_region_roles() {
     let (source, interfaces) = producer();
     let consumer = common::project("nominal_region_native_consumer", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ImportedPreconditions.cinch")),
     ]);
     let executable = common::build(&consumer, "Main.cinch", "nominal-region-checker")

@@ -4,11 +4,11 @@ mod common;
 #[test]
 fn function_preconditions_use_actual_arguments_and_cannot_be_ignored() {
     let dir = common::project("function_preconditions", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.FunctionPreconditions.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "function-preconditions").expect("build the Cinch function precondition checker");

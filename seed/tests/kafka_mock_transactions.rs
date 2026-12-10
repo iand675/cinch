@@ -25,7 +25,7 @@ fn native_kafka_mock_transaction_wire_semantics() {
     }
     sources.push((
         "TestMockTransactions.cinch".into(),
-        include_str!("../../packages/kafka-client/tests/TestMockTransactions.cinch").into(),
+        include_str!("../../packages/kafka-client/tests/test-mock-transactions.cinch").into(),
     ));
     let borrowed: Vec<_> = sources
         .iter()

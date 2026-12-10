@@ -4,8 +4,8 @@ mod common;
 use common::source_frontend::run_source;
 
 fn libraries() -> String {
-    format!("{}\n{}\n", include_str!("../../experiments/malleable-syntax/libraries/LocalWire.cinch"),
-        include_str!("../../experiments/malleable-syntax/libraries/ChoreographySyntax.cinch"))
+    format!("{}\n{}\n", include_str!("../../experiments/malleable-syntax/libraries/local-wire.cinch"),
+        include_str!("../../experiments/malleable-syntax/libraries/choreography-syntax.cinch"))
 }
 
 #[track_caller]

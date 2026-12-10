@@ -21,9 +21,9 @@ mod common;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const DRIVER_SRC: &str = include_str!("../../compiler/Cinch.Driver.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const DRIVER_SRC: &str = include_str!("../../compiler/cinch/driver.cinch");
 const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Driver.cinch");
 
 /// The fixed, hand-written LLVM IR module the rung links: a bare `main` that

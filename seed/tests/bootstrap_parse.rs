@@ -34,9 +34,9 @@ mod common;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const PARSE_SRC: &str = include_str!("../../compiler/Cinch.Parse.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const PARSE_SRC: &str = include_str!("../../compiler/cinch/parse.cinch");
 const RUN: &str = include_str!("../../compiler/programs/Run.Parse.cinch");
 const FIB: &str = include_str!("../../examples/compiler/fib.cinch");
 const CLASSES: &str = include_str!("../../examples/compiler/classes.cinch");

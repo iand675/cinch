@@ -3,17 +3,17 @@ mod common;
 #[test]
 fn guarded_calls_recheck_actual_body_declarations_and_stale_aliases() {
     let dir = common::project("guarded_body_association", &[
-        ("Cinch.Core.cinch", include_str!("../../compiler/Cinch.Core.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/Cinch.Global.cinch")),
-        ("Cinch.Typing.cinch", include_str!("../../compiler/Cinch.Typing.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/Cinch.Instance.cinch")),
-        ("Cinch.Kinds.cinch", include_str!("../../compiler/Cinch.Kinds.cinch")),
-        ("Cinch.Guarded.cinch", include_str!("../../compiler/Cinch.Guarded.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/Cinch.Type.cinch")),
-        ("Cinch.Proof.cinch", include_str!("../../compiler/Cinch.Proof.cinch")),
-        ("Cinch.Nominal.cinch", include_str!("../../compiler/Cinch.Nominal.cinch")),
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
+        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("Cinch.Typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
+        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("Cinch.Kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
+        ("Cinch.Guarded.cinch", include_str!("../../compiler/cinch/guarded.cinch")),
+        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("Cinch.Proof.cinch", include_str!("../../compiler/cinch/proof.cinch")),
+        ("Cinch.Nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedAssociation.cinch")),
     ]);
     let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-kernel-base.cinch").unwrap();

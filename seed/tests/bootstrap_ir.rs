@@ -25,9 +25,9 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const IR_SRC: &str = include_str!("../../compiler/Cinch.Ir.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const IR_SRC: &str = include_str!("../../compiler/cinch/ir.cinch");
 const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Ir.cinch");
 
 /// A Cinch string literal for a path: the driver program's output paths
@@ -64,7 +64,7 @@ fn the_emitted_ir_assembles_and_runs_to_the_fragments_meaning() {
         &[
             ("Cinch.Ast.cinch", AST_SRC),
             ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
+            ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
             ("Cinch.Ir.cinch", IR_SRC),
         ],
     );
@@ -169,7 +169,7 @@ fn a_two_parameter_function_defines_one_symbol_and_its_call_carries_both_argumen
         &[
             ("Cinch.Ast.cinch", AST_SRC),
             ("Cinch.Report.cinch", REPORT_SRC),
-            ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
+            ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
             ("Cinch.Ir.cinch", IR_SRC),
         ],
     );

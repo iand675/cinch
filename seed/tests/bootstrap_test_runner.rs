@@ -18,9 +18,9 @@
 
 mod common;
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const TEST_SRC: &str = include_str!("../../compiler/Cinch.Test.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const TEST_SRC: &str = include_str!("../../compiler/cinch/test.cinch");
 const RUN_TEST: &str = include_str!("../../compiler/programs/Run.Test.cinch");
 const RUN_TEST_PASS: &str = include_str!("../../compiler/programs/Run.TestPass.cinch");
 

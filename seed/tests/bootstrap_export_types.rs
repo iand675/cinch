@@ -3,11 +3,11 @@ mod common;
 #[test]
 fn checked_schemes_have_portable_definition_owned_syntax() {
     let dir = common::project("export_types", &[
-        ("Cinch.ExportType.cinch", include_str!("../../compiler/Cinch.ExportType.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/Cinch.Type.cinch")),
-        ("Cinch.Nominal.cinch", include_str!("../../compiler/Cinch.Nominal.cinch")),
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
+        ("Cinch.ExportType.cinch", include_str!("../../compiler/cinch/export-type.cinch")),
+        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("Cinch.Nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ExportType.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "export-types").expect("compile actual Cinch type exporter");

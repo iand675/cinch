@@ -9,11 +9,11 @@ fn mutation_row_labels_preserve_borrow_and_nominal_kind_authority() {
         &[
             (
                 "Cinch.Type.cinch",
-                include_str!("../../compiler/Cinch.Type.cinch"),
+                include_str!("../../compiler/cinch/type.cinch"),
             ),
             (
                 "Cinch.Kinds.cinch",
-                include_str!("../../compiler/Cinch.Kinds.cinch"),
+                include_str!("../../compiler/cinch/kinds.cinch"),
             ),
             (
                 "Main.cinch",

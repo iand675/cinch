@@ -10,13 +10,13 @@ fn symbol(module: &str, name: &str) -> String { format!("cinch.typed.{}", global
 #[test]
 fn checked_library_roots_emit_linkable_owned_and_specialized_workers() {
     let dir = common::project("runtime_library", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.RuntimeIr.cinch", include_str!("../../compiler/Cinch.RuntimeIr.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.RuntimeIr.cinch", include_str!("../../compiler/cinch/runtime-ir.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.RuntimeLibrary.cinch")),
     ]);
     let emitter = common::build_executable(&dir, "Main.cinch", "library-emitter").expect("build actual Cinch library emitter");

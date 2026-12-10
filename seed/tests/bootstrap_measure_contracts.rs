@@ -95,15 +95,15 @@ fn write_interfaces(dir: &std::path::Path, tag: &str, interfaces: &[Iface]) {
 #[test]
 fn compiled_cinch_checks_actual_imported_measures_and_changed_bodies() {
     let dir = common::project("measure_consumer", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.MeasureContracts.cinch")),
     ]);
 

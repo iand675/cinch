@@ -3,14 +3,14 @@ mod common;
 #[test]
 fn source_dependent_functions_use_checked_argument_values() {
     let dir = common::project("source_pi", &[
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
-        ("Cinch.Parse.cinch", include_str!("../../compiler/Cinch.Parse.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/Cinch.Type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/Cinch.Core.cinch")),
-        ("Cinch.Infer.cinch", include_str!("../../compiler/Cinch.Infer.cinch")),
-        ("Cinch.Nominal.cinch", include_str!("../../compiler/Cinch.Nominal.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
+        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("Cinch.Infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
+        ("Cinch.Nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourcePi.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "source-pi").expect("build source Pi checker");

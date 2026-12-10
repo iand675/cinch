@@ -13,10 +13,10 @@ fn run_native(entry: &str, source: &str) {
 
 #[test]
 fn native_kafka_client_recovery_and_streams_checkpoints() {
-    run_native("TestClient", include_str!("../../packages/kafka-client/tests/TestClient.cinch"));
+    run_native("TestClient", include_str!("../../packages/kafka-client/tests/test-client.cinch"));
 }
 
 #[test]
 fn native_kafka_multi_broker_routing_and_recovery() {
-    run_native("TestRouting", include_str!("../../packages/kafka-client/tests/TestRouting.cinch"));
+    run_native("TestRouting", include_str!("../../packages/kafka-client/tests/test-routing.cinch"));
 }

@@ -9,15 +9,15 @@ fn mutable_regions_and_value_restrictions_preserve_source_authority() {
         &[
             (
                 "Cinch.Check.cinch",
-                include_str!("../../compiler/Cinch.Check.cinch"),
+                include_str!("../../compiler/cinch/check.cinch"),
             ),
             (
                 "Cinch.Resolve.cinch",
-                include_str!("../../compiler/Cinch.Resolve.cinch"),
+                include_str!("../../compiler/cinch/resolve.cinch"),
             ),
             (
                 "Cinch.Inputs.cinch",
-                include_str!("../../compiler/Cinch.Inputs.cinch"),
+                include_str!("../../compiler/cinch/inputs.cinch"),
             ),
             (
                 "Main.cinch",

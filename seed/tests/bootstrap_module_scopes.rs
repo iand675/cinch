@@ -7,23 +7,23 @@ fn module_registries_do_not_collide_or_leak_private_values() {
         &[
             (
                 "Cinch.Ast.cinch",
-                include_str!("../../compiler/Cinch.Ast.cinch"),
+                include_str!("../../compiler/cinch/ast.cinch"),
             ),
             (
                 "Cinch.Report.cinch",
-                include_str!("../../compiler/Cinch.Report.cinch"),
+                include_str!("../../compiler/cinch/report.cinch"),
             ),
             (
                 "Cinch.Check.cinch",
-                include_str!("../../compiler/Cinch.Check.cinch"),
+                include_str!("../../compiler/cinch/check.cinch"),
             ),
             (
                 "Cinch.Parse.cinch",
-                include_str!("../../compiler/Cinch.Parse.cinch"),
+                include_str!("../../compiler/cinch/parse.cinch"),
             ),
             (
                 "Cinch.Ir.cinch",
-                include_str!("../../compiler/Cinch.Ir.cinch"),
+                include_str!("../../compiler/cinch/ir.cinch"),
             ),
             (
                 "Main.cinch",

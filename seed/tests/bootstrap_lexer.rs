@@ -110,6 +110,8 @@ fn canon(tok: &cinch::lexer::Token) -> String {
         Tok::Attr { name, args } => ("attr", attr_spelling(name, args)),
         Tok::InnerAttr { name, args } => ("inner-attr", attr_spelling(name, args)),
         Tok::Fragment(s) => ("frag", s.clone()),
+        // A raw syntax island: its verbatim parts, with each `${...}` hole elided.
+        Tok::Island(island) => ("island", island.parts.iter().map(|(part, _)| part.as_str()).collect::<Vec<_>>().join("${}")),
         Tok::Module => ("kw", "module".into()),
         Tok::Where => ("kw", "where".into()),
         Tok::Data => ("kw", "data".into()),

@@ -118,8 +118,9 @@ fn canon(tok: &cinch::lexer::Token) -> String {
         | Tok::TypeNameLit(_)
         | Tok::Attr { .. }
         | Tok::InnerAttr { .. }
-        | Tok::Fragment(_) => {
-            panic!("tick name forms, attributes and prim fragments are named refusals in Text.Lex")
+        | Tok::Fragment(_)
+        | Tok::Island(_) => {
+            panic!("tick name forms, attributes, prim fragments and syntax islands are named refusals in Text.Lex")
         }
         Tok::Module => ("kw", "module".into()),
         Tok::Where => ("kw", "where".into()),

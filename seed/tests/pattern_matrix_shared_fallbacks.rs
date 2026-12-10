@@ -362,7 +362,7 @@ fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
 
 #[test]
 fn actual_package_body_scope_keeps_owned_fallback_captures_alive() {
-    let source = format!("{}\n{}", include_str!("../../compiler/Cinch.BodyScope.cinch"), r#"
+    let source = format!("{}\n{}", include_str!("../../compiler/cinch/body-scope.cinch"), r#"
 import cinch/body-scope (body-scope-from-list, body-slot)
 main: Int
 main =

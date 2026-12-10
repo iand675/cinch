@@ -20,7 +20,7 @@ main = case read-package-source "missing.cpk" of
             Ok bytes -> if bytes-len bytes == 3 then 0 else 6
 "#;
     let dir = common::project("package_io_diagnostics", &[
-        ("Cinch.Package.cinch", include_str!("../../compiler/Cinch.Package.cinch")),
+        ("Cinch.Package.cinch", include_str!("../../compiler/cinch/package.cinch")),
         ("Main.cinch", source),
     ]);
     std::fs::write(dir.join("empty.cpk"), b"").unwrap();

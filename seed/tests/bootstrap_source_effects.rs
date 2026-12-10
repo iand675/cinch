@@ -3,12 +3,12 @@ mod common;
 #[test]
 fn source_effect_declarations_and_calls_retain_checked_contracts() {
     let dir = common::project("source_effects", &[
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceEffects.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "source-effects").expect("build actual Cinch source effect checker");

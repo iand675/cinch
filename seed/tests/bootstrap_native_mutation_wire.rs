@@ -4,7 +4,7 @@ mod common;
 #[test]
 fn portable_native_module_codec_retains_private_constructors_instances_and_lexical_bodies() {
     let dir = common::project("native_mutation_wire", &[
-        ("Cinch.MutationWire.cinch", include_str!("../../compiler/Cinch.MutationWire.cinch")),
+        ("Cinch.MutationWire.cinch", include_str!("../../compiler/cinch/mutation-wire.cinch")),
         ("Main.cinch", r#"
 import cinch/ast
 import cinch/document

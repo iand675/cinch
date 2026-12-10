@@ -4,12 +4,12 @@ mod common;
 #[test]
 fn erased_arrows_preserve_scope_effects_and_reject_runtime_proof_arguments() {
     let dir = common::project("proof_arrows", &[
-        ("Cinch.Type.cinch", include_str!("../../compiler/Cinch.Type.cinch")),
-        ("Cinch.Core.cinch", include_str!("../../compiler/Cinch.Core.cinch")),
-        ("Cinch.Kinds.cinch", include_str!("../../compiler/Cinch.Kinds.cinch")),
-        ("Cinch.Global.cinch", include_str!("../../compiler/Cinch.Global.cinch")),
-        ("Cinch.Instance.cinch", include_str!("../../compiler/Cinch.Instance.cinch")),
-        ("Cinch.Typing.cinch", include_str!("../../compiler/Cinch.Typing.cinch")),
+        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("Cinch.Core.cinch", include_str!("../../compiler/cinch/core.cinch")),
+        ("Cinch.Kinds.cinch", include_str!("../../compiler/cinch/kinds.cinch")),
+        ("Cinch.Global.cinch", include_str!("../../compiler/cinch/global.cinch")),
+        ("Cinch.Instance.cinch", include_str!("../../compiler/cinch/instance.cinch")),
+        ("Cinch.Typing.cinch", include_str!("../../compiler/cinch/typing.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.ProofArrows.cinch")),
     ]);
     let exe = common::build(&dir, "Main.cinch", "proof-arrows")

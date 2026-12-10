@@ -32,10 +32,10 @@
 
 mod common;
 
-const AST_SRC: &str = include_str!("../../compiler/Cinch.Ast.cinch");
-const REPORT_SRC: &str = include_str!("../../compiler/Cinch.Report.cinch");
-const EVAL_SRC: &str = include_str!("../../compiler/Cinch.Eval.cinch");
-const PARSE_SRC: &str = include_str!("../../compiler/Cinch.Parse.cinch");
+const AST_SRC: &str = include_str!("../../compiler/cinch/ast.cinch");
+const REPORT_SRC: &str = include_str!("../../compiler/cinch/report.cinch");
+const EVAL_SRC: &str = include_str!("../../compiler/cinch/eval.cinch");
+const PARSE_SRC: &str = include_str!("../../compiler/cinch/parse.cinch");
 const RUN_EVAL: &str = include_str!("../../compiler/programs/Run.Eval.cinch");
 
 /// The report file the program writes into its project.

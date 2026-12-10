@@ -4,15 +4,15 @@ mod common;
 #[test]
 fn source_decisions_preserve_predicates_and_check_authority() {
     let dir = common::project("source_decisions", &[
-        ("Cinch.Parse.cinch", include_str!("../../compiler/Cinch.Parse.cinch")),
-        ("Cinch.Check.cinch", include_str!("../../compiler/Cinch.Check.cinch")),
-        ("Cinch.Infer.cinch", include_str!("../../compiler/Cinch.Infer.cinch")),
-        ("Cinch.Builtin.cinch", include_str!("../../compiler/Cinch.Builtin.cinch")),
-        ("Cinch.Resolve.cinch", include_str!("../../compiler/Cinch.Resolve.cinch")),
-        ("Cinch.Inputs.cinch", include_str!("../../compiler/Cinch.Inputs.cinch")),
-        ("Cinch.Contracts.cinch", include_str!("../../compiler/Cinch.Contracts.cinch")),
-        ("Cinch.Load.cinch", include_str!("../../compiler/Cinch.Load.cinch")),
-        ("Cinch.Interface.cinch", include_str!("../../compiler/Cinch.Interface.cinch")),
+        ("Cinch.Parse.cinch", include_str!("../../compiler/cinch/parse.cinch")),
+        ("Cinch.Check.cinch", include_str!("../../compiler/cinch/check.cinch")),
+        ("Cinch.Infer.cinch", include_str!("../../compiler/cinch/infer.cinch")),
+        ("Cinch.Builtin.cinch", include_str!("../../compiler/cinch/builtin.cinch")),
+        ("Cinch.Resolve.cinch", include_str!("../../compiler/cinch/resolve.cinch")),
+        ("Cinch.Inputs.cinch", include_str!("../../compiler/cinch/inputs.cinch")),
+        ("Cinch.Contracts.cinch", include_str!("../../compiler/cinch/contracts.cinch")),
+        ("Cinch.Load.cinch", include_str!("../../compiler/cinch/load.cinch")),
+        ("Cinch.Interface.cinch", include_str!("../../compiler/cinch/interface.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.SourceDecisions.cinch")),
     ]);
     let exe = common::build_executable(&dir, "Main.cinch", "source-decisions").expect("build source constructor checker");

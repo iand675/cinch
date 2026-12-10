@@ -8,19 +8,19 @@ fn value_kinds_retain_carriers_and_do_not_invent_runtime_witnesses() {
         &[
             (
                 "Cinch.Ast.cinch",
-                include_str!("../../compiler/Cinch.Ast.cinch"),
+                include_str!("../../compiler/cinch/ast.cinch"),
             ),
             (
                 "Cinch.Report.cinch",
-                include_str!("../../compiler/Cinch.Report.cinch"),
+                include_str!("../../compiler/cinch/report.cinch"),
             ),
             (
                 "Cinch.Type.cinch",
-                include_str!("../../compiler/Cinch.Type.cinch"),
+                include_str!("../../compiler/cinch/type.cinch"),
             ),
             (
                 "Cinch.Core.cinch",
-                include_str!("../../compiler/Cinch.Core.cinch"),
+                include_str!("../../compiler/cinch/core.cinch"),
             ),
             (
                 "Main.cinch",

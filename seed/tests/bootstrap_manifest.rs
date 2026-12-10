@@ -38,7 +38,7 @@ mod common;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MANIFEST_SRC: &str = include_str!("../../compiler/Cinch.Manifest.cinch");
+const MANIFEST_SRC: &str = include_str!("../../compiler/cinch/manifest.cinch");
 const RUN_SRC: &str = include_str!("../../compiler/programs/Run.Manifest.cinch");
 const PACKAGE_SRC: &str = include_str!("../../seed/prelude/package.toml");
 

@@ -8081,6 +8081,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "wcoj-tri".into(),
             module: "TestMod".into(),
@@ -8525,6 +8526,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "par-eval".into(),
             module: "TestMod".into(),
@@ -8717,6 +8719,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "tc-par".into(),
             module: "TestMod".into(),
@@ -8835,6 +8838,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "par-lat2".into(),
             module: "TestMod".into(),
@@ -8966,6 +8970,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "wcoj-rec".into(),
             module: "TestMod".into(),
@@ -9066,6 +9071,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "scan-lat".into(),
             module: "TestMod".into(),
@@ -9207,6 +9213,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "step-reach2".into(),
             module: "TestMod".into(),
@@ -9342,6 +9349,7 @@ meta rule r2 = do
             "BytecodeProgram must decline HashJoin against meta lattice"
         );
         let r_join = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "rec-join-lat".into(),
             module: "TestMod".into(),
@@ -9568,6 +9576,7 @@ meta rule r2 = do
             .into_iter()
             .enumerate()
             .map(|(idx, plan)| CompiledRulePlan {
+                steps: Vec::new(),
                 id: RuleId(idx as u32),
                 name: format!("r_{idx}"),
                 module: "TestMod".into(),
@@ -9717,6 +9726,7 @@ meta rule r2 = do
             span: Span::new(1, 1),
         };
         let rule = CompiledRulePlan {
+            steps: Vec::new(),
             id: RuleId(0),
             name: "hj-self-with-side-emit".into(),
             module: "TestMod".into(),

@@ -255,9 +255,8 @@ mod tests {
 
     #[test]
     fn highlights_keywords_and_constructors() {
-        let html = html("data Box where\n  Box :: Int -> Box");
+        let html = html("data Box\n  | Box: Int -> Box");
         assert!(html.contains("<span class=\"tok-keyword\">data</span>"), "{html}");
-        assert!(html.contains("<span class=\"tok-keyword\">where</span>"), "{html}");
         assert!(html.contains("<span class=\"tok-constructor\">Box</span>"), "{html}");
         assert!(html.contains("<span class=\"tok-constructor\">Int</span>"), "{html}");
     }

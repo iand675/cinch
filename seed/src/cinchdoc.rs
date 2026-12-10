@@ -2380,46 +2380,46 @@ mod tests {
 -- See [the option](symbol:Demo.Option).
 module Demo
 
-  -- | The option type.
-  data Option a
-    -- | No value.
-    None: Option a
-    Some: a -> Option a
-    -- ^ A present value.
+-- | The option type.
+data Option a
+  -- | No value.
+  | None: Option a
+  | Some: a -> Option a
+  -- ^ A present value.
 
-  -- | Map a function.
-  --
-  -- ```cinch
-  -- map f (Some 1)
-  -- ```
-  --
-  -- The bound is $O(1)$ and the identity is:
-  --
-  -- $$map id x = x$$
-  --
-  -- ```cinch test name=map-some
-  -- --- input
-  -- map (\x -> x + 1) (Some 1)
-  -- --- expect
-  -- Some 2
-  -- ```
-  --
-  -- @since 0.1.0
-  -- @see Demo.Option
-  -- @param f the transformation
-  -- @param o the option
-  -- @typeparam a the input element
-  -- @returns the mapped option
-  map: forall a b. (f: a -> b) -> (o: Option a) -> Option b
+-- | Map a function.
+--
+-- ```cinch
+-- map f (Some 1)
+-- ```
+--
+-- The bound is $O(1)$ and the identity is:
+--
+-- $$map id x = x$$
+--
+-- ```cinch test name=map-some
+-- --- input
+-- map (\x -> x + 1) (Some 1)
+-- --- expect
+-- Some 2
+-- ```
+--
+-- @since 0.1.0
+-- @see Demo.Option
+-- @param f the transformation
+-- @param o the option
+-- @typeparam a the input element
+-- @returns the mapped option
+map: forall a b. (f: a -> b) -> (o: Option a) -> Option b
 
-  -- | Add two numbers.
-  --
-  -- @param x the first number
-  -- @arg y the second number
-  add: Int -> Int -> Int
+-- | Add two numbers.
+--
+-- @param x the first number
+-- @arg y the second number
+add: Int -> Int -> Int
 
-  -- | A nested binder.
-  nested: forall a b c. (g: a -> (b -> c)) -> a -> b -> c
+-- | A nested binder.
+nested: forall a b c. (g: a -> (b -> c)) -> a -> b -> c
 "#;
 
     #[test]

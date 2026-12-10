@@ -254,7 +254,7 @@ main = Syntax.renameDeclarations (sym-to-name 'a) (sym-to-name 'b)
 #[test]
 fn binary_format_is_a_native_group_with_definition_helpers_and_source_operands() {
     let source = format!("{}\n{}\n{}", include_str!("../../experiments/malleable-syntax/libraries/Binary.cinch"),
-        include_str!("../../experiments/malleable-syntax/libraries/FormatSyntax.cinch"), r#"module Decoy
+        include_str!("../../experiments/malleable-syntax/libraries/format-syntax.cinch"), r#"module Decoy
   export decode, encode
   decode: Bool
   decode = False

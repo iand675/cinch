@@ -9,19 +9,19 @@ fn predicates_indices_and_refined_results_keep_their_structure() {
         &[
             (
                 "Cinch.Ast.cinch",
-                include_str!("../../compiler/Cinch.Ast.cinch"),
+                include_str!("../../compiler/cinch/ast.cinch"),
             ),
             (
                 "Cinch.Report.cinch",
-                include_str!("../../compiler/Cinch.Report.cinch"),
+                include_str!("../../compiler/cinch/report.cinch"),
             ),
             (
                 "Cinch.Parse.cinch",
-                include_str!("../../compiler/Cinch.Parse.cinch"),
+                include_str!("../../compiler/cinch/parse.cinch"),
             ),
             (
                 "Cinch.Check.cinch",
-                include_str!("../../compiler/Cinch.Check.cinch"),
+                include_str!("../../compiler/cinch/check.cinch"),
             ),
             (
                 "Main.cinch",

@@ -8,7 +8,7 @@ fn index_substitution_preserves_scope_and_binding_identity() {
         &[
             (
                 "Cinch.Index.cinch",
-                include_str!("../../compiler/Cinch.Index.cinch"),
+                include_str!("../../compiler/cinch/index.cinch"),
             ),
             (
                 "Main.cinch",

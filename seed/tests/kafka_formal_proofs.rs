@@ -114,7 +114,7 @@ fn kafka_client_bv_decide_backoff_and_murmur2_proofs_verify() {
             ),
             (
                 "Kafka.Client.RetryClassifier.cinch",
-                include_str!("../../packages/kafka-client/Kafka/Client/RetryClassifier.cinch"),
+                include_str!("../../packages/kafka-client/kafka/client/retry-classifier.cinch"),
             ),
             (
                 "Main.cinch",

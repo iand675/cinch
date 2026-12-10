@@ -3,12 +3,12 @@ mod common;
 #[test]
 fn guarded_nat_bodies_need_actual_preconditions_and_formal_scope() {
     let dir = common::project("guarded_body_kernel", &[
-        ("Cinch.Guarded.cinch", include_str!("../../compiler/Cinch.Guarded.cinch")),
-        ("Cinch.Type.cinch", include_str!("../../compiler/Cinch.Type.cinch")),
-        ("Cinch.Proof.cinch", include_str!("../../compiler/Cinch.Proof.cinch")),
-        ("Cinch.Nominal.cinch", include_str!("../../compiler/Cinch.Nominal.cinch")),
-        ("Cinch.Ast.cinch", include_str!("../../compiler/Cinch.Ast.cinch")),
-        ("Cinch.Report.cinch", include_str!("../../compiler/Cinch.Report.cinch")),
+        ("Cinch.Guarded.cinch", include_str!("../../compiler/cinch/guarded.cinch")),
+        ("Cinch.Type.cinch", include_str!("../../compiler/cinch/type.cinch")),
+        ("Cinch.Proof.cinch", include_str!("../../compiler/cinch/proof.cinch")),
+        ("Cinch.Nominal.cinch", include_str!("../../compiler/cinch/nominal.cinch")),
+        ("Cinch.Ast.cinch", include_str!("../../compiler/cinch/ast.cinch")),
+        ("Cinch.Report.cinch", include_str!("../../compiler/cinch/report.cinch")),
         ("Main.cinch", include_str!("../../compiler/programs/Run.GuardedBodies.cinch")),
     ]);
     let (_, interfaces) = cinch::driver::check_sources_ifaces("main: Int\nmain = 0\n", "guarded-kernel-base.cinch").unwrap();

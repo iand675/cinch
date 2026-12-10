@@ -15,7 +15,7 @@ fn refuses(source: &str, needle: &str) {
 
 #[test]
 fn composed_protocol_states_and_transitions_use_actual_owned_members() {
-    let source = format!("{}\n{}", include_str!("../../experiments/malleable-syntax/libraries/ProtocolSyntax.cinch"), r#"import stage ProtocolSyntax
+    let source = format!("{}\n{}", include_str!("../../experiments/malleable-syntax/libraries/protocol-syntax.cinch"), r#"import stage ProtocolSyntax
 generate do
   emit (ProtocolSyntax.declare!(([Offered, Pending, Complete]), ([(authorize, Offered, Pending), (confirm, Pending, Complete)])))
 main: Int
@@ -109,7 +109,7 @@ main = let leaked = escape!(([a, b])) in 42
 
 #[test]
 fn machine_payload_types_and_transition_handlers_keep_caller_bindings() {
-    let source = format!("{}\n{}", include_str!("../../experiments/malleable-syntax/libraries/MachineSyntax.cinch"), r#"import stage MachineSyntax
+    let source = format!("{}\n{}", include_str!("../../experiments/malleable-syntax/libraries/machine-syntax.cinch"), r#"import stage MachineSyntax
 data Payload
   | Payload: Int -> Payload
 transform: Payload -> (Int, Bool)
