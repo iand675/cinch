@@ -199,7 +199,7 @@ impl Args {
 // ------------------------------------------------------------------ loading
 
 /// Check `path` once and hand back the retained fixed point.
-fn load_inspection(path: &Path) -> Result<MetaInspection> {
+pub fn load_inspection(path: &Path) -> Result<MetaInspection> {
     let capture = std::sync::Arc::new(std::sync::Mutex::new(None));
     driver::check_for_meta_inspection(path, capture.clone())?;
     let taken = capture.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -369,6 +369,7 @@ fn pop_mode_name(mode: &PopulationMode) -> &'static str {
     }
 }
 
+#[crate::grows_stack]
 fn lattice_kind_name(kind: &LatticeKind) -> String {
     match kind {
         LatticeKind::BoolOr => "BoolOr".into(),
@@ -521,6 +522,7 @@ fn plan_writes(plan: &RelPlan) -> Vec<TableId> {
     out
 }
 
+#[crate::grows_stack]
 fn collect_plan_writes(plan: &RelPlan, out: &mut Vec<TableId>) {
     match plan {
         RelPlan::EmitTable { input, target, .. } => {
@@ -560,6 +562,7 @@ fn collect_plan_writes(plan: &RelPlan, out: &mut Vec<TableId>) {
 /// A query body's last statement is its projection. When that projection is a
 /// record or tuple, the headings are its field names (or the projected field
 /// names, for `yield (s.module, s.elab_ms)`); otherwise the rows are unnamed.
+#[crate::grows_stack]
 fn query_columns(plan: &RelPlan, registry: &TableRegistry) -> Vec<String> {
     match plan {
         RelPlan::Let { expr, .. } | RelPlan::FlatMap { expr, .. } => columns_for_expr(expr),
@@ -714,6 +717,7 @@ fn csv_field(text: &str) -> String {
 
 /// JSON rendering of one cell: typed like the canonical encoding but flat
 /// enough to read in a terminal.
+#[crate::grows_stack]
 fn render_value_json(value: &MetaValue) -> serde_json::Value {
     use serde_json::Value as Json;
     match value {
@@ -893,10 +897,20 @@ fn explain_cli(raw: &[String]) -> Result<String> {
             "usage: cinch meta explain <Table> <key-or-row> <file.cinch>",
         ));
     }
-    let table_name = &args.positionals[0];
     let inspection = load_inspection(Path::new(&args.positionals[2]))?;
+    explain_row(&inspection, &args.positionals[0], &args.positionals[1])
+}
+
+/// The `meta explain` body, split out so a test can render a deep proof tree on
+/// a deliberately small stack without going through the process's own main
+/// thread.
+pub fn explain_row(
+    inspection: &MetaInspection,
+    table_name: &str,
+    key_or_row: &str,
+) -> Result<String> {
     let schema = resolve_schema(&inspection.registry, table_name)?;
-    let (index, row) = find_explained_row(inspection.rows(schema), schema, &args.positionals[1])?;
+    let (index, row) = find_explained_row(inspection.rows(schema), schema, key_or_row)?;
     let trace = inspection.trace(schema.id, index).ok_or_else(|| {
         Error::plain(format!(
             "no derivation recorded for {}({})",
@@ -904,7 +918,7 @@ fn explain_cli(raw: &[String]) -> Result<String> {
             row.iter().map(render_value).collect::<Vec<_>>().join(", ")
         ))
     })?;
-    Ok(render_trace(&inspection, schema, &row, &trace))
+    Ok(render_trace(inspection, schema, &row, &trace))
 }
 
 /// Resolve `key-or-row` against a converged table: comma-separated literals
@@ -982,57 +996,62 @@ fn render_trace(
         schema.canonical_name,
         head.join(", ")
     )];
-    render_trace_body(inspection, trace, &mut lines, 4, 0);
+    let mut budget = TRACE_LINE_BUDGET;
+    render_trace_body(inspection, trace, &mut lines, 4, &mut budget);
     lines.join("\n")
 }
 
+/// Deepest indentation a proof tree prints. A 2000-hop chain would otherwise
+/// grow each line by five columns per level, so the tree stays readable by
+/// holding the left margin and letting the nesting show in the rule order.
+const TRACE_MAX_INDENT: usize = 40;
+
+/// Lines a proof tree may print before it stops expanding premises. A deep
+/// chain fits easily; a wide fan-out is cut off rather than flooding a
+/// terminal.
+const TRACE_LINE_BUDGET: usize = 20_000;
+
+#[crate::grows_stack]
 fn render_trace_body(
     inspection: &MetaInspection,
     trace: &DerivationTrace,
     lines: &mut Vec<String>,
     indent: usize,
-    depth: usize,
+    budget: &mut usize,
 ) {
-    lines.push(format!(
-        "{}<- rule {} (stratum {}, iter {})",
-        " ".repeat(indent),
-        trace.rule,
-        trace.stratum,
-        trace.iteration
-    ));
-    if trace.inputs.is_empty() {
-        lines.push(format!("{}from a base fact", " ".repeat(indent + 2)));
+    if *budget == 0 {
         return;
     }
-    // Bound the tree: a long chain should not flood the terminal.
-    if depth >= 8 {
-        lines.push(format!(
-            "{}... {} more premise row(s)",
-            " ".repeat(indent + 2),
-            trace.inputs.len()
-        ));
+    *budget -= 1;
+    let pad = " ".repeat(indent.min(TRACE_MAX_INDENT));
+    lines.push(format!(
+        "{pad}<- rule {} (stratum {}, iter {})",
+        trace.rule, trace.stratum, trace.iteration
+    ));
+    if trace.inputs.is_empty() {
+        lines.push(format!("{pad}  from a base fact"));
         return;
     }
     for fact in &trace.inputs {
+        if *budget == 0 {
+            lines.push(format!("{pad}  ... output truncated at the line budget"));
+            return;
+        }
         let name = inspection
             .registry
             .get_by_id(fact.table)
             .map(|s| s.canonical_name.clone())
             .unwrap_or_else(|| format!("table#{}", fact.table.0));
+        *budget -= 1;
         match inspection.row_by_id(fact.table, fact.row_id) {
             Some(row) => lines.push(format!(
-                "{}via {name} {{{}}}",
-                " ".repeat(indent + 2),
+                "{pad}  via {name} {{{}}}",
                 row.iter().map(render_value).collect::<Vec<_>>().join(", ")
             )),
-            None => lines.push(format!(
-                "{}via {name} row#{}",
-                " ".repeat(indent + 2),
-                fact.row_id
-            )),
+            None => lines.push(format!("{pad}  via {name} row#{}", fact.row_id)),
         }
         if let Some(sub) = inspection.trace(fact.table, fact.row_id as usize) {
-            render_trace_body(inspection, &sub, lines, indent + 5, depth + 1);
+            render_trace_body(inspection, &sub, lines, indent + 5, budget);
         }
     }
 }
@@ -1182,6 +1201,7 @@ fn render_rule_plan(inspection: &MetaInspection, rule_name: &str) -> Result<Stri
 }
 
 /// Access path and join order for one `RelPlan`, indented by nesting depth.
+#[crate::grows_stack]
 fn render_plan_lines(
     plan: &RelPlan,
     registry: &TableRegistry,
@@ -1322,6 +1342,7 @@ fn render_plan_lines(
 
 /// Terminal rendering of one cell, in the surface literal syntax a `fact`
 /// would accept where that syntax exists.
+#[crate::grows_stack]
 fn render_value(value: &MetaValue) -> String {
     match value {
         MetaValue::Unit => "()".into(),
