@@ -15,23 +15,17 @@ static BASE_DIR: LazyLock<PathBuf> = LazyLock::new(|| {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create base dir");
     std::fs::write(
-        dir.join("cinch-base.cinchpkg"),
-        r#"{
-  "schema": 1,
-  "name": "cinch-base",
-  "version": "0.1.0",
-  "modules": [ { "name": "prelude", "path": "prelude.cinch", "facade": true, "embedded": true } ]
-}"#,
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join(".cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "cinch/stdlib",
-  "version": "0.1.0",
-  "modules": [ { "name": "prelude", "path": "prelude.cinch", "exposed": true } ]
-}"#,
+        dir.join("package.toml"),
+        r#"schema = 2
+name = "cinch/stdlib"
+version = "0.1.0"
+
+[[modules]]
+name = "prelude"
+path = "prelude.cinch"
+facade = true
+exposed = true
+"#,
     )
     .unwrap();
     std::fs::write(dir.join("prelude.cinch"), "export id-base\nid-base: a -> a\nid-base x = x\n")
@@ -64,15 +58,14 @@ fn project_with(module_file: &str) -> PathBuf {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meta-cli");
     std::fs::copy(src.join(module_file), dir.join(module_file)).expect("copy fixture");
     std::fs::write(
-        dir.join(".cinchpkg"),
+        dir.join("package.toml"),
         format!(
-            r#"{{
-  "schema": 2,
-  "name": "acme/meta-cli-fixture",
-  "version": "0.1.0",
-  "prelude": "none",
-  "modules": [ {{ "path": "{module_file}", "name": "Main", "exposed": true }} ]
-}}"#
+            r#"schema = 2
+name = "acme/meta-cli-fixture"
+version = "0.1.0"
+prelude = "none"
+modules = [ {{ path = "{module_file}", name = "Main", exposed = true }} ]
+"#
         ),
     )
     .unwrap();
@@ -380,13 +373,12 @@ fn git_project(base_source: &str, head_source: &str) -> PathBuf {
     };
     git(&["init", "-q", "."]);
     std::fs::write(
-        dir.join(".cinchpkg"),
-        r#"{
-  "schema": 2,
-  "name": "acme/meta-diff-fixture",
-  "version": "0.1.0",
-  "modules": [ { "path": "routes.cinch", "name": "Main", "exposed": true } ]
-}"#,
+        dir.join("package.toml"),
+        r#"schema = 2
+name = "acme/meta-diff-fixture"
+version = "0.1.0"
+modules = [ { path = "routes.cinch", name = "Main", exposed = true } ]
+"#,
     )
     .unwrap();
     let commit = |source: &str, message: &str| {

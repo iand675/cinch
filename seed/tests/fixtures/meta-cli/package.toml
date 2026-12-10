@@ -1,0 +1,5 @@
+schema = 2
+name = "acme/meta-cli-fixture"
+version = "0.1.0"
+prelude = "none"
+modules = [ { path = "routes.cinch", name = "Main", exposed = true } ]
