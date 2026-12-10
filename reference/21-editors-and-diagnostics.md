@@ -1,30 +1,32 @@
 # Editors, analysis APIs, and diagnostics
 
-A single analysis layer serves all three compiler front ends—the CLI (`cinch`), the language server (`cinch lsp`), and the interactive REPL (`cinch repl`). Because they share the same module graph, typechecker, and incremental cache, diagnostics and type queries cannot diverge between terminal builds and editor sessions.
+A single incremental analysis engine serves all three compiler front ends: the CLI (`cinch`), the language server (`cinch lsp`), and the interactive REPL (`cinch repl`). Because they share one module graph, typechecker, and incremental cache, diagnostics and type queries in your editor always match terminal builds.
 
 ```sh
-cinch check Main.cinch   # typecheck without codegen or linking (fastest loop)
-cinch run Main.cinch     # typecheck, compile, link, and execute
-cinch lsp                # run the shared analysis over LSP stdio
+cinch check main.cinch                 # typecheck without codegen or linking (fastest loop)
+cinch check --format sarif main.cinch  # export diagnostics and trace paths as SARIF 2.1.0
+cinch fix --strict main.cinch          # apply compiler-verified quick-fixes in place
+cinch run main.cinch                   # typecheck, compile, link, and execute
+cinch lsp                              # run the shared analysis over LSP stdio
 ```
 
-`cinch check` exits with status `1` on a diagnostic (`2` on CLI argument errors). `cinch run` returns the compiled program's own exit code once the program starts, so inspect stderr rather than exit status alone.
+`cinch check` exits with status `1` when it reports an error (`2` on CLI argument errors). `cinch run` forwards the compiled program's own exit code once execution starts, so inspect stderr rather than relying on exit status alone.
 
 # Diagnostic ordering and message formats
 
-Diagnostics are emitted in strict pipeline order—each phase must succeed before the next runs:
+Each compiler phase emits diagnostics in strict pipeline order, stopping before the next phase runs:
 
-1. **Front end (lexer, layout engine, parser):** Reports syntax, layout, and attribute-lexing errors first, stopping before name resolution or typechecking.
-2. **Module loader & checker (elaboration, types, effects, ownership, totality, proofs, safety assertions):** Reports whole-module import failures and span-located semantic diagnostics.
-3. **Lowering, codegen, and linking (`emit-ir`, `emit-object`, `build`, `run`):** Reports entry-point requirements, target-profile or capability admission errors, and native/Wasm linker failures.
+1. **Front end (lexer, layout engine, parser):** Reports syntax, tight-punctuation, layout, and attribute-lexing errors first.
+2. **Module loader and checker (elaboration, types, effects, ownership, totality, proofs, safety assertions, `meta` rules):** Reports whole-module import failures and span-located semantic diagnostics.
+3. **Lowering, codegen, and linking (`emit-ir`, `emit-object`, `build`, `run`):** Reports entry-point requirements, target-profile or capability admission errors, and native or WebAssembly linker failures.
 
-Each producer formats its messages distinctly, so the prefix immediately tells you which phase rejected the program:
+Each producer formats its messages distinctly so the prefix immediately identifies which phase rejected your program:
 
 | Format | Producer | Example |
 | --- | --- | --- |
-| `cinch: FILE: LINE:COL: message` | Lexer, layout engine, and parser | `cinch: Main.cinch: 5:1: expected an expression, found end of input` |
-| `cinch: LINE:COL: message (in FILE)` | Checker and elaborator | `cinch: 4:8: type mismatch: expected String, got Int (in Main.cinch)` |
-| `cinch: message` | Whole-module, import-graph, or driver rule without a single token span | `cinch: module Nonexistent.Module is imported, but Nonexistent.Module.cinch does not exist...` |
+| `cinch: FILE: LINE:COL: message` | Lexer, layout engine, and parser | `cinch: main.cinch: 5:1: expected an expression, found end of input` |
+| `cinch: LINE:COL: message (in FILE)` | Checker, elaborator, and `meta` rules | `cinch: 2:8: type mismatch: expected String, got Int (in main.cinch)` |
+| `cinch: message` | Whole-module, import-graph, or driver rule without a single token span | `cinch: module nonexistent/module is imported, but nonexistent/module.cinch does not exist...` |
 
 In interactive sessions, `cinch repl` wraps the same diagnostic with a source excerpt and caret:
 
@@ -45,7 +47,7 @@ Because the parser runs before name or type resolution, it names unexpected toke
 | --- | --- |
 | `expected an expression, found end of input` | Truncated expression or missing right-hand side at EOF. |
 | ``expected `else`, found RBrace`` | An `if ... then ...` missing its `else` branch before the enclosing layout block ends. |
-| ``expected `::`, found Where`` | `where` written where a type signature was expected. |
+| ``expected `:`, found Where`` | A `where` clause written on a module, signature, instance, or data header instead of a function-local definition block. |
 | ``expected `;` or `}` in the declaration block, found Equals`` | Explicit `{ ... }` block missing a separator or closing brace. |
 
 # Checker diagnostics by category
@@ -57,47 +59,45 @@ Because the parser runs before name or type resolution, it names unexpected toke
 | Application | `cannot apply a value of type Int` | Non-function value in callee position. |
 | Unknown name | `unknown name quad` | Identifier is not declared or imported in scope. |
 | Unknown type | `unknown type Nope` | Type constructor is not declared or imported in scope. |
-| Missing module | `module Nonexistent.Module is imported, but Nonexistent.Module.cinch does not exist` | Import cannot be resolved in sibling files, vendored packages, or `cinch/stdlib`. |
+| Missing module | `module nonexistent/module is imported, but nonexistent/module.cinch does not exist` | Import cannot be resolved in sibling files, vendored packages, or `cinch/stdlib`. |
 | Missing instance | `no instance for Pretty Color` | Required type-class constraint has no matching instance in scope. |
-| Effect row | `effect rows do not match: {} vs {IO r#844 \| ?r894}` | Expression performs effects not permitted by its declared effect row. |
+| Effect row | `effect rows do not match: [] vs [IO r#844, ..r894]` | Expression performs effects not permitted by its declared effect row. |
 | Multiplicity | `multiplicity %1: x must be used exactly once on every path, but is never used` | Linear (`%1`) or affine (`%aff`) usage count violated. |
 | Proof obligation | ``the obligation `n > 0` needs `Dec` evidence or a branch fact at this use`` | Refinement or index predicate not discharged by static facts or `decide`. |
 | Exhaustiveness | `non-exhaustive patterns: constructor Green is not covered` | `case` expression or function clauses omit a reachable constructor. |
 | Fixity | ``there is no fixity declared for the operator `<>`, and there is no default for an undeclared operator`` | Infix operator used without an `infix`/`infixl`/`infixr` declaration in scope. |
 | Duplicate declaration | `duplicate signature for f` | Duplicate type signature or constructor name in one module (multiple defining equations for one function are valid clauses, not duplicates). |
-| Field projection | `Main.P is not a record; field projection needs a record type` | `.field` applied to a `data` type rather than a `record`. |
+| Field projection | `P is not a record; field projection needs a record type` | `.field` applied to a type without record fields (such as a plain sum `data` type). |
 | Attribute placement | `` `#[inline]` is a hint on a function declaration `` | Attribute attached to an unsupported construct. |
-| Entry point | ``this program has no `main`; `emit-ir`, `build`, and `run` need `main :: Int` in the entry module`` | Executable/IR mode invoked on a library module, or `main` has an unsupported entry type. |
+| Entry point | ``this program has no `main`; `emit-ir`, `build`, and `run` need `main: Int` in the entry module`` | Executable/IR mode invoked on a library module, or `main` has an unsupported entry type. |
 
 ## Reading `expected` / `got` order
 
 The unifier prints `type mismatch: expected <A>, got <B>` using the argument order passed at the checking site:
 
-- At **function argument sites**, the parameter's declared domain is unified first and the argument's type second (`expected <param-type>, got <arg-type>`).
-- At **bidirectional checking sites** (such as checking a definition body or expression against its declared type signature), the checker passes `(inferred, contextual)` to the unifier—so `main :: Int; main = "abc"` prints `expected String, got Int`.
+- At **function argument sites**, the checker passes the parameter's declared domain first and the argument's type second (`expected <param-type>, got <arg-type>`).
+- At **bidirectional checking sites** (such as checking a definition body against its declared signature), the checker passes `(inferred, contextual)` to the unifier. As a result, `main: Int` paired with `main = "abc"` prints `expected String, got Int`.
 
 Read both types alongside the column span rather than assuming `expected` is always the signature type.
 
 ## Internal metavariables in effect-row errors
 
-Effect-row mismatches print internal region and row-tail metavariables (such as `r#844` and `?r894`) whose numeric suffixes are per-compile identifiers:
+When an expression performs an effect absent from its signature, the compiler reports the row mismatch along with internal region and row-tail metavariables (such as `r#844` and `..r894`) whose numeric suffixes vary per compilation:
 
 <!-- cinch:reject contains="effect rows do not match" -->
 ```cinch
-module Main where
+f: ([IO r] Unit) -> Unit -> Unit
+f action _ = action
 
-f :: forall r. (Unit ->{IO r} Unit) -> Unit -> Unit
-f g x = g x
-
-main :: Int
+main: Int
 main = 0
 ```
 
 ```text
-cinch: 4:1: effect rows do not match: {} vs {IO r#844 | ?r894} (in Main.cinch)
+cinch: 2:14: effect rows do not match: [] vs [IO r#844, ..r894] (in main.cinch)
 ```
 
-Focus on the effect labels (`IO`, `Async`, `Diverge`, etc.) rather than the generated suffixes.
+Focus on the effect labels (`IO`, `Async`, `Cancel`, and so on) rather than the generated numeric suffixes.
 
 # Worked diagnostics
 
@@ -105,100 +105,138 @@ Focus on the effect labels (`IO`, `Async`, `Diverge`, etc.) rather than the gene
 
 <!-- cinch:reject contains="type mismatch: expected String, got Int" -->
 ```cinch
-module Main where
-
-main :: Int
+main: Int
 main = "abc"
 ```
 
 ```text
-cinch: 4:8: type mismatch: expected String, got Int (in Main.cinch)
+cinch: 2:8: type mismatch: expected String, got Int (in main.cinch)
 ```
 
-Column `8` points to `"abc"`. Fix whichever side carries the wrong contract—either the signature or the body.
+Column `8` points to `"abc"`. Fix whichever side carries the wrong contract: the signature or the body.
 
 ## Unknown name
 
 <!-- cinch:reject contains="unknown name show" -->
 ```cinch
-module Main where
-
-main :: Int
+main: Int
 main = show 1
 ```
 
 ```text
-cinch: 4:8: unknown name show (in Main.cinch)
+cinch: 2:8: unknown name show (in main.cinch)
 ```
 
-`show` is not re-exported by `Prelude`. Import the module defining the operation you want or use an explicit formatting function already in scope.
+`prelude` does not re-export `show`. Import `text/show` (or the module defining the operation you want), or call a formatting function already in scope.
 
 ## Missing imported module
 
-<!-- cinch:reject contains="is imported, but Nonexistent.Module.cinch does not exist" -->
+<!-- cinch:reject contains="is imported, but nonexistent/module.cinch does not exist" -->
 ```cinch
-module Main where
+import nonexistent/module
 
-import Nonexistent.Module
-
-main :: Int
+main: Int
 main = 0
 ```
 
 ```text
-cinch: module Nonexistent.Module is imported, but Nonexistent.Module.cinch does not exist and no other source file beside the entry declares `module Nonexistent.Module`
+cinch: module nonexistent/module is imported, but nonexistent/module.cinch does not exist beside the entry file or in any configured package
 ```
 
-All `cinch/stdlib` modules resolve automatically through the toolchain's package manifest; any other imported module must exist as a sibling `.cinch` file or come from an installed package under `vendor/`.
+Toolchain standard library modules resolve automatically through the `cinch-base` package manifest. Any other import must resolve to a path-matched `.cinch` file beside the entry module or come from an installed package under `vendor/`.
 
 ## Non-exhaustive pattern match
 
 <!-- cinch:reject contains="non-exhaustive patterns: constructor Green is not covered" -->
 ```cinch
-module Main where
+data Color | Red | Green
 
-data Color where
-  Red :: Color
-  Green :: Color
-
-main :: Int
+main: Int
 main = case Red of
   Red -> 0
 ```
 
 ```text
-cinch: 8:8: non-exhaustive patterns: constructor Green is not covered (in Main.cinch)
+cinch: 4:8: non-exhaustive patterns: constructor Green is not covered (in main.cinch)
 ```
 
-Cover every reachable constructor (or match a refined value whose type excludes the missing branch).
+Cover every reachable constructor, or match a refined value whose type excludes the missing branch.
 
 ## Missing class instance
 
 <!-- cinch:reject contains="no instance for Pretty Color" -->
 ```cinch
-module Main where
+signature Pretty a
+  pretty: a -> Int
 
-signature Pretty a where
-  pretty :: a -> Int
+data Color | Red
 
-data Color where
-  Red :: Color
-
-implicit instance PrettyInt :: Pretty Int where
+instance Pretty Int
   pretty n = n
 
-use :: Color -> Int
-use c = pretty c
+render-color: Color -> Int
+render-color c = pretty c
 
-main :: Int
+main: Int
 main = 0
 ```
 
 ```text
-cinch: 13:9: no instance for Pretty Color (in Main.cinch)
+cinch: 10:18: no instance for Pretty Color (in main.cinch)
 ```
 
-Declare an `implicit instance` for `Pretty Color`, or abstract over the constraint (`using (p :: Pretty Color) => ...`) so callers supply it.
+Declare an `instance Pretty Color` block (all `instance` blocks are implicit by default), or add a constraint (`Pretty Color => Color -> Int`) so callers supply the instance.
+
+# Programmable diagnostics, SARIF, and auto-fix
+
+Teams often need project-specific rules—such as forbidding blocking calls in request handlers or tracing untrusted HTTP inputs to SQL queries—to fail the build with the same clarity as built-in type errors. In Cinch, relational `meta rule` and `meta lint` blocks emit custom warnings and errors by writing rows to `compiler/Diagnostic`, while `#[allow(...)]` and `#[deny(...)]` write to `compiler/AllowLint` and `compiler/DenyLint` to tune severity per item or module.
+
+| `compiler/Diagnostic` field | Purpose |
+| --- | --- |
+| `severity` | Diagnostic level (`Error`, `Warning`, or `Note`). |
+| `code` | Stable diagnostic code (used by `#[allow]` / `#[deny]` and SARIF `ruleId`). |
+| `span` | Source span highlighted in CLI and editor diagnostics. |
+| `message` | Primary single-line diagnostic text. |
+| `notes` | Additional context lines attached beneath the error. |
+| `code_flow` | Ordered list of `(span, message)` steps explaining multi-hop dataflow or taint paths. |
+| `suggest_edit` | Machine-applicable replacement edit verified before exposure. |
+| `target` | Enclosing declaration target for lint suppression matching. |
+
+## Exporting SARIF 2.1.0 (`cinch check --format sarif`)
+
+Security and code-scanning pipelines need multi-step witness paths, not just a single error line, to show how an untrusted value reaches a dangerous sink. Running `cinch check --format sarif` emits standard **SARIF 2.1.0** JSON and populates each finding's `codeFlows` array directly from `compiler/Diagnostic.code_flow` (for example, stepping from an HTTP source through sanitizers to a database sink in `meta/dataflow` or `meta/taint` analyses).
+
+## Applying verified quick-fixes (`cinch fix`)
+
+Manual cleanups across dozens of lint sites waste developer time, while unverified regex replacements risk breaking builds. Running `cinch fix` applies patches recorded in `compiler/Diagnostic.suggest_edit` directly to your `.cinch` files. Pass `--strict` to re-run the incremental typechecker in memory after each patch and discard any suggestion that fails to compile cleanly.
+
+## Explaining derived diagnostics (`cinch meta explain`)
+
+When a custom rule fires an unexpected error, you need to see which source declarations triggered the chain. Running `cinch meta explain <Table> <key>` prints the compiler's recorded `DerivationTrace`—the exact rule, evaluation stratum, iteration, and source spans that produced that diagnostic or row (including `compiler/WrapFn` wrapper selections).
+
+## Metaprogramming and wrapper diagnostic codes
+
+Errors from custom `meta` rules and `compiler/WrapFn` instrumentation carry stable codes so you can look them up or suppress warnings selectively:
+
+| Code | Cause |
+| --- | --- |
+| `E-META-STRATIFY` | Cyclic rule dependency crosses a negative or aggregate boundary (`none?`, `count`, etc.). |
+| `E-META-CONFLICT` | Two rules write conflicting values to the same key in a `Const` or `#[check-conflicts]` lattice. |
+| `E-META-ORPHAN` | Generated `InstanceDecl` violates instance coherence or orphan ownership rules. |
+| `E-META-UNHANDLED-DERIVE` | `deriving (...)` names a signature with no matching deriver rule in scope. |
+| `E-META-HIDDEN-SYMBOL` | Reference touches a symbol hidden by `compiler/HideSymbol` in that scope. |
+| `E-META-CAPABILITY` | Package `meta` plugin attempts a write outside its `.cinchpkg` `meta_plugins` grants. |
+| `E-META-GEN-CYCLE` | Generated declaration cycle feeds back into `meta/types` or `meta/fields`. |
+| `E-META-NONCONVERGENT` | Rule evaluation exceeded `#[meta-limit(...)]` iterations or row limits without converging. |
+| `W-META-CARTESIAN` | Query joins unrelated tables without a shared key (silence with `#[allow(meta-cartesian)]`). |
+
+| Wrapper code | Cause |
+| --- | --- |
+| `E-META-WRAP-FORBIDDEN` | `compiler/WrapFn` targets a forbidden symbol (such as a `#[no-instrument]` function or primitive). |
+| `E-META-WRAP-VERIFIED` | `Around` wrapper targets a verified `machine` or `#[rewrite]` function without `#[allow-wrap]`. |
+| `E-META-WRAP-TYPE` | Wrapper function signature, effect row, or `%1` multiplicity mismatches the wrapped target. |
+| `E-META-MOCK-IN-PROD` | `MockReplace` wrapper remains active during a non-test `cinch build`. |
+| `W-META-WRAP-INLINED` | Cross-module inlining bypassed a `world` `WrapFn` hook (pass `--preserve-wrap-hooks` or mark exports `#[wrappable]`). |
 
 # Isolating failures by compiler phase
 
@@ -206,17 +244,31 @@ Run the narrowest subcommand that reaches the failing stage:
 
 | Command | Phases executed | Best used for |
 | --- | --- | --- |
-| `cinch check Main.cinch` | Lexer, layout, parser, checker | Syntax, imports, types, effects, ownership, and safety assertions (never invokes `clang`). |
-| `cinch emit-ir Main.cinch -o out.ll` | `check` + specialization, RC lowering, LLVM emission | Separating typechecking from code-generation failures. |
-| `cinch build Main.cinch -o prog` | `emit-ir` + `clang` / `wasm-ld` linking | External C/Wasm symbol and archive link issues. |
-| `cinch run Main.cinch` | `build` + execution | Runtime exit codes and stdout/stderr behavior. |
-| `cinch check Main.cinch --rebuild` | `check` + unconditional package-store rewrite | Repairing a suspect package-store cache entry (see [Chapter 18](18-artifacts-and-incremental.md)). |
+| `cinch check main.cinch` | Lexer, layout, parser, checker, `meta` rules | Syntax, imports, types, effects, ownership, and safety assertions (never invokes `clang`). |
+| `cinch check --format sarif main.cinch` | Same as `check` + SARIF 2.1.0 output | Exporting diagnostics and `codeFlows` paths to CI code-scanning dashboards. |
+| `cinch fix --strict main.cinch` | `check` + verified `suggest_edit` application | Automatically applying typechecked quick-fixes across a module or package. |
+| `cinch emit-ir main.cinch -o out.ll` | `check` + specialization, RC lowering, LLVM emission | Separating typechecking from code-generation failures. |
+| `cinch build main.cinch -o prog` | `emit-ir` + `clang` / `wasm-ld` linking | External C/Wasm symbol and archive link issues. |
+| `cinch run main.cinch` | `build` + execution | Runtime exit codes and stdout/stderr behavior. |
+| `cinch check main.cinch --rebuild` | `check` + unconditional package-store rewrite | Repairing a suspect package-store cache entry (see [Chapter 18](18-artifacts-and-incremental.md)). |
 
-Diagnostic spans point either to your source token or to the provenance site of a macro/staging expansion. When an error originates inside generated code, fix the originating generator or declaration rather than weakening downstream signatures.
+Diagnostic spans point either to your source token or to the generated AST provenance site (`ExpSite`) of a `meta rule` expansion. When an error originates inside generated code, fix the originating rule or declaration rather than weakening downstream signatures.
 
 See [Chapter 01](01-using-the-compiler.md) for all CLI flags and [Chapter 16](16-support-and-roadmap.md) for intentional language and target boundaries.
 
 # Editor integration and analysis APIs
+
+The shared language server (`cinch/lsp`) surfaces compiler checks, optic exploration, and metaprogramming state directly inside your editor:
+
+| Feature | How it helps while editing |
+| --- | --- |
+| **Optic recovery and hover** | Trailing `.` in paths like `.user.` recovers without breaking the parse tree, offers bidirectional field and constructor completion, and shows segment-by-segment optic kinds and focus types on hover. |
+| **Readable signature hover** | Hover displays polymorphic type variables in canonical left-to-right order and omits leading `forall` unless custom binder ordering or `{inferred}` parameters require it. |
+| **Inline badges (`#[lsp-badge]`)** | Lattices tagged with `#[lsp-badge("...")]` render converged facts inline (alongside effect, allocation, and proof badges) with clickable `DerivationTrace` source spans on hover. |
+| **Dynamic CodeLenses** | Live action links above declarations let you expand derived definitions, jump to `open data` constructors across modules, inspect `machine` state counts, browse `meta rule` tables, or trace wrapper chains (`[inspect]`/`[why?]`). |
+| **Interactive Infoview and rule rows** | Placing the cursor inside a `by ...` proof tactic displays hypotheses and goals before and after that step, while hovering a `meta rule` binding shows live intermediate row counts and sample rows (backed by `meta/elab-info`). |
+| **Custom attribute help and scope hiding** | User-defined `meta attr` declarations populate `#[...]` completions with typo suggestions, and `compiler/HideSymbol` removes hidden items from completion lists. |
+| **Verified fixes and call hierarchies** | Compiler-checked `suggest_edit` patches appear as verified code actions, `code_flow` maps to related diagnostic locations, and `prepareCallHierarchy` answers in $O(1)$ time. |
 
 ## Bundled editor support
 
@@ -248,4 +300,4 @@ All paths returned by `Analysis` are workspace-relative; absolute paths appear o
 
 # Reporting compiler bugs
 
-Include the compiler commit/version, the exact command line, a minimal self-contained reproducer (including any sibling modules or `.wit` files), and the full diagnostic output. For LSP issues, include the editor client, workspace root, buffer save state, and failing request—redacting any staging secrets or private source text from protocol logs before sharing.
+Include the compiler commit or version, the exact command line, a minimal self-contained reproducer (including any sibling modules or `.wit` files), and the full diagnostic output. For LSP issues, include the editor client, workspace root, buffer save state, and failing request, redacting any private source text or rule inputs from protocol logs before sharing.

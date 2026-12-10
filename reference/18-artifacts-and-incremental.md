@@ -1,45 +1,53 @@
 # Artifacts, interfaces, stores, and incremental compilation
 
-Every compilation writes three artifacts into `build/` beside the entry file and updates a content-addressed entry in a per-user package store. Understanding these artifacts lets you answer two operational questions directly: which inputs determined a build output, and why a module was rechecked or rebuilt.
+Every build writes deterministic artifacts into `build/` beside your entry file and updates a content-addressed cache in your per-user package store. Knowing what lives in each file helps you answer two practical questions fast: which inputs produced a given binary, and why the compiler rechecked a module.
 
-The package store is strictly advisory on the CLI compile path: it verifies and writes entries on every compile, while batch CLI invocations always check from source. Cache corruption therefore costs at most a rewrite and never alters program semantics.
+The package store is strictly advisory on batch CLI runs (`cinch check`, `cinch build`, `cinch run`). Because the driver checks from source and validates every cached entry against current hashes, cache corruption costs at most a rewrite and never alters program behavior.
 
 # Build outputs
 
-`cinch check`, `emit-ir`, `emit-object`, `build`, and `run` all populate `build/` beside the entry source file (regardless of `-o`). For an entry module `Main.cinch`:
+Compiling an entry file such as `main.cinch` populates `build/` beside it (regardless of `-o`):
 
 ```text
 build/
-  Main.cpk               packed binary-indexed interface package for the module closure
-  Main.manifest.json     physical build, target, trust, and provenance record
-  Main.stage.snap        captured compile-time staging inputs (one record per line)
+  main.cpk               binary interface archive (CINCHPK1, schema 11)
+  main.manifest.json     target profile, trust boundary, specialization, and provenance record
+  main.stage.snap        captured compile-time snapshot inputs (one record per line)
+  artifacts/             deterministic extra files emitted by compiler/Artifact rules
 ```
 
-For `check`, `emit-ir`, `build`, and `run` targeting the same profile, these outputs are deterministic and rewritten on every invocation. The only file read back from a prior invocation is `<Entry>.stage.snap`, and only under `CINCH_STAGE_MODE=replay`.
+Running the same command with the same target profile produces identical outputs. Only `main.stage.snap` is ever read back from a prior build, and only when `CINCH_STAGE_MODE=replay` is set.
 
 | Artifact | Contents | Consumers |
 | --- | --- | --- |
-| `<Entry>.cpk` | Packed `.cinchif` interface contracts for every module in the checked closure (user modules, vendored packages, and imported `cinch/stdlib` modules), plus optional unfoldings when `--emit-interface-optimisations` or `emit-object` is active | Downstream packages, `cinch doc`, JIT, object admission |
-| `<Entry>.manifest.json` | Target profile, module contract hashes, assumptions, safety assertions, specialization report, staging log, and checked-vs-trusted lowering boundary | Build audits, tooling, native/JIT admission |
-| `<Entry>.stage.snap` | Recorded compile-time I/O captured inside `snapshot` blocks | Replay builds (`CINCH_STAGE_MODE=replay`) |
+| `<entry>.cpk` | Binary `CINCHPK1` archive holding checked module interfaces, `meta` facts/rules, call summaries, and optional Core unfoldings | Downstream packages, `cinch doc`, `cinch meta`, JIT, object admission |
+| `<entry>.manifest.json` | Target profile, module hashes, assumptions, safety assertions, specialization report, and checked-vs-trusted boundary | Build audits, CI gates, native/JIT admission |
+| `<entry>.stage.snap` | External file or process reads captured inside `snapshot` blocks | Replay builds (`CINCH_STAGE_MODE=replay`) |
+| `artifacts/` | Deterministic files (such as OpenAPI specs or schemas) emitted by `compiler/Artifact` during Step 4 linking | Deployment pipelines, code generators |
 
-# Module interfaces (`.cinchif`) and `.cpk` packages
+# Module interfaces and `.cpk` packages
 
-Each checked module has a canonical interface contract (`.cinchif`, schema version `10`, runtime ABI `10`). On disk, the compiler packs the entire checked closure into a single binary-indexed `<Entry>.cpk` archive (or `build/package.cpk` for installed packages and `interfaces.cpk` in the package store), avoiding per-module file sprawl while allowing consumers to borrow individual contracts and optional unfoldings without re-parsing JSON. Standalone `.cinchif` JSON documents use the same schema and are accepted by tools such as `cinch doc --iface`.
+Writing one loose interface file per module creates thousands of tiny files on disk and slows down dependency loading. Instead, Cinch packs all checked interfaces for a build into a single binary-indexed `.cpk` archive (`CINCHPK1`, format version `1`, schema version `11`), written as `build/<entry>.cpk`, `build/package.cpk`, or `interfaces.cpk` in the package store. Downstream tools memory-map individual module contracts directly without parsing text.
 
-Logically, one module's `.cinchif` contract has the following canonical JSON structure:
+To inspect any module inside a `.cpk` archive as readable JSON, run `cinch iface dump`:
+
+```sh
+cinch iface dump --json build/main.cpk
+```
+
+Each module record inside the archive follows schema version `11`:
 
 ```json
 {
   "abi": {
     "convention": "uniform-word, curried apply stub",
     "layouts": [],
-    "symbols": ["main=Main.main"]
+    "symbols": ["main=main/main"]
   },
   "assertions": [],
   "assumptions": {"declared": [], "foreign": [], "primitives": []},
+  "call_summary": {"calls": [], "flows": []},
   "compiler": "0.1.0",
-  "contracts": [],
   "exports": {
     "fixities": [],
     "foreign": [],
@@ -49,93 +57,76 @@ Logically, one module's `.cinchif` contract has the following canonical JSON str
     "values": [
       {
         "arity": 0,
+        "diverges": false,
         "name": "main",
+        "quantifiers": [],
         "resolved": {"measures": [], "nominals": [], "scheme": "Int"},
         "scheme": "Int",
-        "symbol": "Main.main",
-        "total_body": {
-          "definitions": [
-            {
-              "body": {"decimal": "0", "node": "number", "sort": "Int"},
-              "identity": "Main.main",
-              "parameters": [],
-              "result": "Int"
-            }
-          ],
-          "version": 1
-        }
+        "symbol": "main/main"
       }
     ]
   },
-  "imports": [{"iface_hash": "12777687666220289504", "module": "Prelude"}],
-  "language": "draft-0.2+amendments",
+  "imports": [{"iface_hash": "12777687666220289504", "in_scc": false, "module": "prelude"}],
+  "language": "cinch",
   "laws": [],
-  "module": "Main",
-  "must_use": [],
+  "meta_facts": [],
+  "meta_rules": [],
+  "meta_schemas": [],
+  "module": "main",
+  "open_variants": [],
   "params": [],
-  "runtime_abi": 10,
-  "schema": 10,
+  "runtime_abi": 11,
+  "scc_hash": null,
+  "schema": 11,
   "source_hash": "8502167534619123955",
-  "units": [],
-  "upgrades": []
+  "units": []
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Interface schema version (`10`). |
-| `runtime_abi` | Runtime ABI contract version (`10`). |
-| `language` | Surface language version (`draft-0.2+amendments`). |
-| `compiler` | Compiler package version (`0.1.0`). |
-| `module` | Dotted module identity. |
-| `source_hash` | 64-bit FNV-1a digest of the module's source text, formatted as a decimal string. |
-| `params` | Module parameters (for example `["S :: Api.Stepper"]`). |
-| `imports` | One entry per imported module recording the `iface_hash` it was checked against. |
-| `exports.values` | Exported value schemes, emitted symbol names, and `total_body` graphs where applicable. |
-| `exports.types` | Exported type constructors, tags, and resolved schemes. |
-| `exports.signatures` | Type classes, methods, visibility, and associated laws. |
-| `exports.instances` | Dictionary instances (`class`, `target`, `implicit`, method identities). |
-| `abi` | Calling convention, explicit layout entries, and exported symbol mappings. |
-| `assertions` | Verified safety assertions per definition (hashed into `iface_hash`). |
-| `assumptions` | Primitives, foreign symbols, and unverified declared assumptions the module depends on. |
-| `total_body` | Closed, sorted first-order body graph for supported monomorphic pure definitions, or `null`. |
+| `schema`, `runtime_abi` | Interface schema version (`11`) and runtime ABI contract version (`11`). |
+| `language`, `compiler` | Surface language identifier (`"cinch"`) and compiler version. |
+| `module`, `params` | Slash-separated module path and any module parameters (for example `["ord: Ord a"]`). |
+| `source_hash` | 64-bit FNV-1a digest of the module's source text. |
+| `scc_hash` | Shared canonical hash when this module belongs to an intra-package import cycle. |
+| `imports` | Imported modules with `iface_hash` and `in_scc` cycle flag. |
+| `exports.values` | Exported signatures, canonical `quantifiers` order (matching `@T` application), and totality/cancellation/`[Blocking]` flags. |
+| `exports.types`, `signatures`, `instances` | Exported types, typeclasses, and dictionary instances. |
+| `meta_schemas`, `meta_facts`, `meta_rules` | Exported `meta table`/`meta lattice` schemas, non-private facts, and serialized rule plans (whose compiled Core helpers live in `meta_reachable` `.cpk` units). |
+| `open_variants` | Variants contributed to `world`-scoped `open data` types. |
+| `call_summary` | Compact call, dispatch, and field-sensitive dataflow summary for cross-package `world` lints without shipping dependency source. |
 
-## Contract hashing and interface chain verification
+## Contract hashing, Module SCCs, and interface chain verification
 
-`source_hash` and `iface_hash` are 64-bit FNV-1a digests rendered as decimal strings (used for change detection and consistency, not cryptographic authentication).
+`source_hash` and `iface_hash` are 64-bit FNV-1a digests used for deterministic change detection:
 
-- `source_hash` covers the full source text.
-- `iface_hash` covers only the exported contract projection (schemes, layouts, instances, verified assertions, and assumptions). Editing the body of a private helper changes `source_hash` while leaving `iface_hash` unchanged, so downstream dependents do not go stale.
-- `total_body` is emitted only for supported monomorphic pure signatures; consumers validate the defining root, carriers, scoping, and acyclicity before trusting it.
-- The `imports` array forms a hash-linked dependency chain. Before accepting a loaded artifact set, chain verification recomputes each imported module's `iface_hash` and rejects any mismatch or missing dependency so stale interfaces cannot silently mix.
+- **Body edits stay local:** `source_hash` hashes the full file text, while `iface_hash` hashes only the exported contract (schemes, layouts, instances, assertions, and compact `call_summary` digest). Editing a private function body or changing an internal expression that preserves the signature and call summary leaves `iface_hash` unchanged, so downstream modules do not rebuild.
+- **Mutually recursive modules without stub files:** Languages like Haskell force mutually recursive modules to maintain separate `.hs-boot` interface files. Cinch handles cycles natively inside a package: Step 2a groups any cyclic cluster of imports into a strongly connected component (a *Module SCC*), computes each module's `own_surface_hash`, and derives a shared canonical `scc_hash`. Imports inside the cluster mark `in_scc = true`, while cross-package import cycles remain rejected.
+- **Chain verification:** Before loading an archive, the compiler recomputes each imported module's `iface_hash` and rejects any mismatch or missing dependency so stale artifacts never mix.
 
 # The build manifest
 
-`build/<Entry>.manifest.json` records the physical and provenance state of the whole build: target profile, data imports, staging metadata, safety assertions, specialization results, trust level, and the checked-versus-trusted lowering boundary.
+When debugging why a binary was built with specific flags or assumptions, inspect `build/<entry>.manifest.json`. This JSON report records the target environment, trusted vs. checked compiler passes, and optimization decisions:
 
 ```json
 {
-  "entry": "Main",
-  "runtime_abi": 10,
+  "entry": "main",
+  "runtime_abi": 11,
   "target": {
     "profile": "native64",
     "endian": "little",
     "word_size": 64,
     "vector_shape": "fixed(8)",
-    "features": ["u32.wrappingAdd"],
+    "features": ["u32/wrapping-add"],
     "admission": "the deployment contract must satisfy the recorded feature assumptions",
     "conditions": []
-  },
-  "data_imports": {
-    "bindings": [
-      {"converter": "txt", "file": "note.txt", "hash": "11831194018420276491", "module": "Main", "name": "note"}
-    ]
   },
   "staging": {"compiler": "0.1.0", "generated": {}, "inputs": [], "mode": "refresh"},
   "trust": {
     "level": 2,
     "name": "full-recheck",
-    "rechecked": ["<builtin>.newIO", "<builtin>.toNat"],
+    "rechecked": ["<builtin>.toNat"],
     "trusted": ["type preservation by construction", "effect-order preservation by construction"]
   },
   "lowering": {
@@ -155,7 +146,7 @@ Logically, one module's `.cinchif` contract has the following canonical JSON str
     "discarded": [],
     "fused": [],
     "representation_unrecorded": 0,
-    "representation_versions": ["<builtin>.vecStreamStep@R", "Algebra.Semigroup.combine-pairs@O"]
+    "representation_versions": ["<builtin>.vecStreamStep@R", "algebra/semigroup/combine-pairs@O"]
   },
   "wasm": {
     "artifact": "native",
@@ -164,15 +155,15 @@ Logically, one module's `.cinchif` contract has the following canonical JSON str
     "required": [],
     "lowerings": ["tasks:os-thread"]
   },
-  "modules": [{"iface_hash": "13309812562950837481", "module": "Algebra.Arithmetic"}]
+  "modules": [{"iface_hash": "13309812562950837481", "module": "algebra/arithmetic"}]
 }
 ```
 
-In `specialization.representation_versions`, each specialized unit carries its representation class vector after `@`: `R` (raw word), `O` (object pointer), or `T` (tagged/boxed value).
+In `specialization.representation_versions`, each specialized unit carries its representation vector after `@`: `R` (raw word), `O` (object pointer), or `T` (tagged value).
 
 # The stage snapshot
 
-`build/<Entry>.stage.snap` records compile-time external reads captured inside `snapshot` blocks (see [Staging and macros](14-staging-and-macros.md)). Each line is a six-column tab-separated record:
+`build/<entry>.stage.snap` captures external compile-time reads performed inside `snapshot` blocks (see [Metaprogramming and relational rules](14-staging-and-macros.md)). Each line is a six-column tab-separated record:
 
 ```text
 <kind>	<snapshot-name>	<input-name>	<content-hash>	<recorded|live>	<escaped-content>
@@ -184,17 +175,17 @@ For example, reading `input.txt` containing `42\n` inside `snapshot "inputs"` re
 file	inputs	input.txt	3157674352912849835	recorded	42\n
 ```
 
-An empty file indicates that the build captured no external staging inputs. Select the staging mode via `CINCH_STAGE_MODE`:
+Control snapshot behavior with `CINCH_STAGE_MODE`:
 
 | Mode | Behavior |
 | --- | --- |
-| `refresh` (default) | Executes compile-time reads and writes their captured values to `<Entry>.stage.snap`. |
-| `replay` | Reads captured values from `<Entry>.stage.snap` without touching the external file or process; fails if a requested input is missing from the snapshot. |
+| `refresh` (default) | Executes compile-time reads and writes captured values to `<entry>.stage.snap`. |
+| `replay` | Reads captured values from `<entry>.stage.snap` without touching external files or processes; fails if an input is missing. |
 | `live` | Performs live reads without replaying from disk. |
 
 # The package store
 
-The package store is a per-user, content-keyed cache of compiled interface artifacts for the toolchain's standard-library core (`cinch-base`). Deleting it is always safe.
+The package store caches compiled interface archives for the standard library core (`cinch-base`). Deleting the cache directory is always safe.
 
 | Platform / environment | Store root |
 | --- | --- |
@@ -207,27 +198,25 @@ Each entry lives at `<root>/<package>/<version>/<key>/`:
 
 ```text
 <root>/cinch-base/0.1.0/<key>/
-  interfaces.cpk     checked contract package for the closure
+  interfaces.cpk     checked binary interface archive for the closure
   store.json         entry manifest (schema 3)
 ```
-
-The store layout also reserves per-module `<Module>.o` (`object`) and `<Module>.ir` (`ir`) slots; the compile path currently writes `interface` (`interfaces.cpk`) entries only.
 
 `store.json` records the entry identity and per-module contract hashes:
 
 ```json
 {
   "compiler": "0.1.0",
-  "iface_schema": 10,
+  "iface_schema": 11,
   "key": "13085239440471859661",
   "kinds": ["interface"],
-  "language": "draft-0.2+amendments",
+  "language": "cinch",
   "modules": [
-    {"bodies": [], "iface_hash": "5562156715741670451", "kinds": ["interface"], "module": "Data.Core"}
+    {"bodies": [], "iface_hash": "5562156715741670451", "kinds": ["interface"], "module": "data/core"}
   ],
   "package": "cinch-base",
   "profile": "native64",
-  "runtime_abi": 10,
+  "runtime_abi": 11,
   "store_schema": 3,
   "version": "0.1.0"
 }
@@ -235,15 +224,15 @@ The store layout also reserves per-module `<Module>.o` (`object`) and `<Module>.
 
 ## Key derivation
 
-The store key is the 64-bit FNV-1a digest (formatted as a decimal string) over a canonical tab-separated, newline-terminated record containing, in order:
+The store key is the 64-bit FNV-1a digest over a canonical tab-separated record containing:
 
 ```text
 package       package name from the manifest
 version       package version
 manifest      FNV-1a hash of the manifest bytes
-iface_schema  interface schema version (10)
-runtime_abi   runtime ABI version (10)
-language      surface language version
+iface_schema  interface schema version (11)
+runtime_abi   runtime ABI version (11)
+language      surface language ("cinch")
 compiler      compiler package version
 profile       rendered target profile fields
 adapters      rendered WIT adapter set
@@ -251,103 +240,98 @@ module        one row per module in check order: name, path, facade/module kind
 source        one row per module: path, FNV-1a hash of its source text
 ```
 
-Any change to a module's source, the target profile, the WIT adapter set, or the compiler/schema version numbers produces a new key. Note one current limitation during compiler development: changing compiler internals without bumping the compiler version or schema constants leaves the key unchanged, so two development builds can legitimately produce different artifacts under the same key.
+Changing a module's source, the target profile, the WIT adapter set, or a schema version produces a new key.
 
 ## Write policy, atomic replacement, and `--rebuild`
 
-The store has two deliberately asymmetric paths:
+The store separates non-blocking CLI writes from strict verification loads:
 
-- **Write path (used by CLI compiles):** Never fails a build over cache state. Without `--rebuild`, the driver loads any existing entry for the key and compares it against the artifacts just produced. If the entry is missing, truncated, corrupt, or disagrees with the current compile, the driver stages a fresh set in `.{key}.{pid}.{seq}.staged`, removes the old directory, and swaps the staged directory in via an atomic rename. Concurrent readers therefore observe the old entry, the new entry, or nothing—never a partial mix.
+- **Write path:** CLI compiles never fail over cache state. The driver compares the current compile's bytes against any existing entry; if missing or mismatched, it stages fresh files in `.{key}.{pid}.{seq}.staged` and swaps the directory via an atomic rename so concurrent readers never observe partial state.
+- **Load path:** Validates the entry manifest, schema/ABI versions, content hashes, and import chain, returning a typed error on any mismatch.
 
 | Write outcome | Condition |
 | --- | --- |
 | `Wrote` | No entry existed for the key. |
-| `Verified` | An intact entry existed and matched the current compile byte-for-byte. |
-| `Repaired` | An entry existed but was corrupt, mismatched, or overridden by `--rebuild`, and was atomically replaced. |
+| `Verified` | An intact entry matched the current compile byte-for-byte. |
+| `Repaired` | An entry was corrupt, mismatched, or overridden by `--rebuild`, and was replaced atomically. |
 | `Skipped` | The compilation did not cover the standard-library core package. |
 
-- **Load path (strict verification):** Validates the entry manifest, schema/ABI/compiler identity, every artifact's readability and content hash, and the interface import chain, returning a typed error (`Missing`, `Corrupt`, `KeyMismatch`, `IdentityMismatch`, `ArtifactUnreadable`, `HashMismatch`, `ChainBroken`, `Package`, `Io`) on any discrepancy.
-
-Two operational notes follow from this split:
-
-- **`--rebuild` forces an unconditional rewrite.** Accepted by `check`, `build`, `run`, `emit-ir`, and `emit-object`, it skips the equality comparison and atomically overwrites the store entry from the current compile.
-- **No CLI command skips typechecking via the store yet.** Checking installs the base library's elaborated state (schemes, instances, fixities) and codegen requires function bodies, whereas cached `.cpk` entries carry contract projections rather than full elaborated bodies. Store entries currently serve as verified build records rather than a warm-compile bypass.
+Pass `--rebuild` to `check`, `build`, `run`, `emit-ir`, or `emit-object` to force an atomic overwrite of the store entry.
 
 # Library objects and `--object-roots`
 
-`cinch emit-object` compiles a library module (one with no `main` entry point) into a relocatable native object, its LLVM IR text, and a physical ABI manifest:
+`cinch emit-object` compiles a library module (one without `main`) into a relocatable native object, LLVM IR text, and physical ABI manifest. Put this module in `library.cinch`:
 
-```text
-module Library where
-  export choose
+```cinch
+export choose
 
-  choose :: forall a. (a -> Bool) -> a -> a -> a
-  choose p x y = if p x then x else y
+choose: (a -> Bool) -> a -> a -> a
+choose p x y = if p x then x else y
 ```
 
 ```sh
-cinch emit-object Library.cinch
+cinch emit-object library.cinch
 ```
 
-This writes `Library.o`, `Library.ll`, `Library.abi.json`, and the standard `build/` directory. `Library.abi.json` records `schema`, `runtime_abi`, `target`, `word_size`, `endian`, `reclaim`, `escaped_descriptors`, `layout_entries`, `layout_words`, `types`, `constructors`, `units`, `dictionaries`, `method_families`, `interfaces`, `modules`, `ir_content_hash`, and `object_content_hash`.
-
-Code generation emits only reachable monomorphic and specialized units. Because `choose` above is polymorphic and has no callers inside `Library.cinch`, `Library.o` contains no `Library.choose` symbol unless a consumer declares which concrete specializations it needs via a roots JSON file (`schema: 1`):
+This writes `library.o`, `library.ll`, `library.abi.json`, and `build/`. Because `choose` is polymorphic and has no callers inside `library.cinch`, `library.o` omits concrete specializations unless you request them in a roots file (`schema: 1`):
 
 ```json
-{"schema": 1, "units": [{"symbol": "Library.choose", "classes": "T"}]}
+{"schema": 1, "units": [{"symbol": "library/choose", "classes": "T"}]}
 ```
 
 ```sh
-cinch emit-object Library.cinch -o Library.o --object-roots roots.json
+cinch emit-object library.cinch -o library.o --object-roots roots.json
 ```
 
-With that root, the emitted object defines `Library.choose@T` (parameters `["O", "T", "T"]`, result `T`, and closure accessor `Library.choose@T.object-closure`). Class letters in representation vectors are `R` (raw word), `O` (object pointer), and `T` (tagged/boxed value).
+With that root, `library.o` exports `library/choose@T` (parameters `["O", "T", "T"]`, result `T`, and closure accessor `library/choose@T.object-closure`). Class letters are `R` (raw word), `O` (object pointer), and `T` (tagged value).
 
-A roots document may contain three arrays:
+A roots document accepts three arrays:
 
-- `units` — `{"symbol": "<Module.name>", "classes": "<R/O/T vector>"}`
-- `dictionaries` — `{"symbol": "<Module.Dict>", "classes": "<R/O/T vector>"}`
-- `methods` — `{"class": "<Module.Class>", "slot": <n>, "own": "<R/O/T vector>"}`
+- `units`: `{"symbol": "<module/name>", "classes": "<R/O/T vector>"}`
+- `dictionaries`: `{"symbol": "<module/Dict>", "classes": "<R/O/T vector>"}`
+- `methods`: `{"class": "<module/Class>", "slot": <n>, "own": "<R/O/T vector>"}`
 
-Malformed roots files and invalid mode combinations are rejected explicitly:
+Invalid roots files fail with explicit diagnostics:
 
 | Condition | Diagnostic | Exit |
 | --- | --- | --- |
-| Non-empty roots file passed outside `emit-object` (`check`, `emit-ir`, `build`, `run`) | `cinch: explicit object roots require emit-object mode` | 1 |
-| Unknown symbol | `cinch: unknown object unit root Library.nope` | 1 |
+| Non-empty roots file passed outside `emit-object` | `cinch: explicit object roots require emit-object mode` | 1 |
+| Unknown symbol | `cinch: unknown object unit root library/nope` | 1 |
 | Invalid class letter | `cinch: object root vectors contain only R/O/T` | 2 |
 | Wrong schema or unexpected keys | `cinch: object roots require schema 1 and only units/dictionaries/methods arrays` | 2 |
 
 # Package objects (`--package-object`)
 
-An installed package pairs its compiled native object (`package.o`) with a package interface archive (`build/package.cpk`, falling back to `package.abi.json`) carrying its module list, execution kind, and `object_content_hash`.
+An installed package pairs a compiled native object (`package.o`) with `build/package.cpk` (falling back to `package.abi.json`) recording its module list, execution kind, and `object_content_hash`.
 
-`cinch build` and `cinch run` accept precompiled package objects via `--package-object <path>`. Before linking, the driver verifies that the object file's bytes hash to the recorded `object_content_hash` and excludes the package's modules from the project's emitted unit set. A tampered or mismatched object is rejected before the linker runs:
+Pass precompiled package objects with `--package-object <path>` on `cinch build` and `cinch run`. The driver verifies the object hash before linking and excludes those modules from re-emission:
 
 ```text
 cinch: vendor/acme/greet/0.1.0/package.o: object content hash does not match package.abi.json
 ```
 
-<span class="support-tag support-tag--partial">Partial</span> **Linking prelude-using projects against `--package-object`.** Admission, hash verification, and module exclusion are active, but linking a project that uses the Prelude against an external package object currently leaves base-library symbols (such as `Data.String.string-concat` and `<builtin>.newIO`) unresolved at link time. Until base-library package linking lands, compile vendored package sources together with the project via `cinch build` or `cinch run`.
+<span class="support-tag support-tag--partial">Partial</span> **Linking `prelude`-using projects against `--package-object`.** Admission, hash verification, and module exclusion work today, while linking a `prelude`-using project against an external package object can still leave base-library symbols (such as `data/string/string-concat`) unresolved at link time. Until base-library package linking finishes, compile vendored package sources together with the project via `cinch build` or `cinch run`.
 
 # Incremental compilation
 
-The compiler includes a three-layer incremental engine used in-process by `cinch repl` and `cinch lsp`:
+Cinch compiles packages through a deterministic four-step pipeline designed for fast incremental cutoff:
 
-1. **Item dependency graph:** Separates *surface edges* (signatures, layouts, instances, contract facts) from *body edges*. Editing a function body rechecks only that declaration; editing a signature or contract fact invalidates the transitive closure of dependents.
-2. **Persistent session:** Tracks declaration-level dirty sets across edits and reports `rechecked`, `retyped`, and `kept` modules along with per-rebuild timings.
-3. **Declaration-keyed object cache:** Caches and reassembles compiled units keyed by declaration content hashes.
+| Step | Scope | Work performed |
+| --- | --- | --- |
+| Step 1 | Per-module (parallel) | Lex, parse, populate frozen `meta/source-*` and `meta/target` facts, and run conditional `#[when(...)]` filtering. |
+| Step 2 | Package-wide | Group cyclic imports into Module SCCs (`scc_hash`), resolve signatures, and run stratified `meta rule` derivers to fixed point. |
+| Step 3 | Per-module / SCC (parallel) | Typecheck, lower to Core IR, populate call/proof facts, package local `WrapFn` hooks, and write `.cpk` (`meta_reachable` Core units) + `.o`. |
+| Step 4 | `world` link | Union exported facts and `call_summary` across dependencies, seal `world` `open data` tags, apply `--wrap` hooks, emit `compiler/Artifact` and `OptHint`, and link. |
 
-Two boundaries apply today:
-
-- **Whole-program LLVM emission:** Code generation still emits a single LLVM module per program before extracting units for the object cache; per-unit LLVM emission is planned.
-- **No CLI watch daemon:** Batch commands (`cinch check`, `cinch build`, `cinch run`) always run once and exit. In-process incremental rechecking runs inside `cinch lsp` and `cinch repl`.
+Editing a helper function's implementation should not force the compiler to re-run project-wide derivers or cross-module lints. Inside `cinch lsp` and `cinch repl`, Cinch keeps flat `u32`-indexed tables resident in memory, groups queries by fine-grained keys (such as a single `(Signature, Type)` pair), and compares each function's compact `call_summary`. When a body edit leaves the signature and call summary unchanged, early cutoff skips Step-2 derivers and `world` lints completely.
 
 # Diagnosing a stale build
 
-1. **Re-run `cinch check`.** Because the package store cannot fail a CLI compile, any failure from `cinch check` is a real source, import, or interface problem.
-2. **Inspect interface-chain errors.** Chain verification reports `M was checked against X at HASH, but the loaded interface is HASH` on a contract mismatch, and `M imports X, but no interface for it is in the artifact set` on a missing dependency.
-3. **Check `source_hash` vs. source text.** A mismatch indicates stale generated artifacts from an older source tree.
-4. **Remove `build/` and recompile.** Everything under `build/` is regenerated from source on the next invocation (except `.stage.snap` when replaying staged builds).
-5. **Pass `--rebuild` or clear the store entry.** Safe at any time; `--rebuild` overwrites the store entry atomically from the current compile.
-6. **Isolate stores across checkouts with `CINCH_STORE`.** Because stored keys and metadata include source paths, separate checkouts should use distinct `CINCH_STORE` roots when debugging cache behavior.
+When a build behaves unexpectedly or a `meta rule` runs slowly, inspect the build state directly:
+
+1. **Re-run `cinch check`.** Because the package store never breaks a batch compile, any `cinch check` error reflects real source or interface state.
+2. **Profile rule evaluation and query plans:** Run `cinch meta stats --explain-plan <rule>` to see per-stratum iterations, row counts, join order, and millisecond timings.
+3. **Diff compiled metadata between commits:** Run `cinch meta diff main..HEAD` to inspect semantic changes across exported facts, `WrapFn` hooks, diagnostics, and `compiler/Artifact` outputs.
+4. **Inspect interface-chain errors:** Chain verification reports `M was checked against X at HASH, but the loaded interface is HASH` on contract drift, or `M imports X, but no interface for it is in the artifact set` on missing dependencies.
+5. **Remove `build/` or pass `--rebuild`.** Everything under `build/` regenerates cleanly from source (except `.stage.snap` under replay mode), and `--rebuild` refreshes the package store atomically.
+6. **Isolate stores across checkouts with `CINCH_STORE`.** Distinct `CINCH_STORE` paths prevent checkouts from sharing store keys when debugging cache issues.

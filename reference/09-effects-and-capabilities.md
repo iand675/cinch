@@ -1,641 +1,642 @@
 # Effects, handlers, capabilities, and sequencing
 
-Cinch separates four orthogonal mechanisms that other languages frequently conflate:
+When a function prints to stdout, reads a config value, or aborts with an error, Cinch tracks that authority directly in its type signature. Four distinct tools do the work without stepping on one another:
 
-- **Effect rows** declare *what* a computation may do on its function arrows.
-- **Capabilities** (`Io r` and `#[capability]` types such as `Effect.Reader.Read a`) grant lexical *access* to runtime identities or scoped environments.
-- **Effect handlers** interpret user-defined algebraic operations and discharge their labels from a row.
-- **Sequencing providers** choose the meaning of `do` notation (`bind` and `pure`) lexically for a definition.
+- **Effect rows (`[E]`)** declare *what* a computation may do on its return type.
+- **Capabilities** (`[IO r]` runtime evidence and `#[capability]` types such as `effect/reader`) grant lexical *access* to runtime identities or scoped environments.
+- **Effect handlers** (`effect` and `handle ... with`) interpret custom operations and discharge their labels from a row.
+- **Sequencing** (`do`, `<-?`, and `do (Provider)`) controls how statements chain and short-circuit inside a function body without leaking into its signature.
 
-None substitutes for another: supplying an `Io r` capability with `with` does not remove `IO r` from an effect row, and handling an effect does not change how `do` sequences statements.
+Each stays independent: supplying a capability never removes an effect from a row, and handling an effect never alters how `do` sequences statements.
 
-# Effect rows
+# Effect rows and computation types
 
-Every function arrow carries an effect row in one of five forms:
+Every effectful result carries a prefix effect row `[...]` directly before its return type. Pure functions omit the brackets:
 
 | Syntax | Meaning |
 | --- | --- |
-| `A -> B` | Pure (closed empty row). |
-| `A ->{} B` | Closed empty row, written explicitly. |
-| `A ->{Poke} B` | Closed row containing exactly the listed labels. |
-| `A ->{\|e} B` | Open row consisting solely of row variable `e`. |
-| `A ->{Poke \| e} B` | Open row containing `Poke` plus tail variable `e`. |
+| `A -> B` | Pure function (empty row `[]`). |
+| `[] B` | Pure deferred computation (suspended `B`). |
+| `A -> [Poke] B` | Closed row containing exactly `Poke`. |
+| `A -> [..e] B` | Open row consisting solely of row variable `e`. |
+| `A -> [Poke, ..e] B` | Open row containing `Poke` plus tail variable `e`. |
 
-Multiple labels in braces are comma-separated (e.g., `->{Async r, IO r, Cancel r, Diverge}`). The tail after `|` must be a row variable, never a concrete effect constructor.
+Multiple labels inside brackets are comma-separated (for example `[Async r, IO r, Cancel r]`). The tail after `..` must be a row variable, never a concrete effect constructor.
 
-Row variables have kind `Row`. Both `forall e.` (inferred in row position) and `forall (e :: Row).` declare a row variable; annotating a row variable with another kind is rejected:
+Row variables have kind `Row`. Unconstrained row variables in a signature generalize automatically, or you can bind `(e: Row)` explicitly in `forall`. Annotating a row variable with another kind fails checking:
 
 <!-- cinch:reject contains="incompatible kind or non-row use" -->
 ```cinch
-module Main where
-  callback :: forall (e :: Type). (Unit ->{|e} Unit) ->{|e} Unit
-  callback = callback
+callback: forall (e: Type). ([..e] Unit) -> [..e] Unit
+callback f = f
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-In a curried function definition, effects belong on the final arrow that produces the result (`Int -> Int ->{Poke} Int`). Placing an effect row on an earlier arrow of a curried definition fails row unification against `{}`.
+In a curried function signature, effects belong on the final return type (`Int -> Int -> [Poke] Int`). Placing an effect row on an intermediate parameter arrow fails row unification against `[]`.
 
-A declared row is an upper bound on the body and an exact contract for callers. A body may perform fewer effects than declared, never more; omitting a performed label fails with `effect rows do not match`:
+A declared row acts as an upper bound on the function body and an exact contract for callers. A body may perform fewer effects than declared, never more; omitting a performed label fails with `effect rows do not match`:
 
 <!-- cinch:run exit=42 -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  plain :: Int -> Int
-  plain n = n + 1
+plain: Int -> Int
+plain n = n + 1
 
-  pokePlus :: Int ->{Poke} Int
-  pokePlus n = poke () + n
+poke-plus: Int -> [Poke] Int
+poke-plus n = poke + n
 
-  main :: Int
-  main = plain 41
+main: Int
+main = plain 41
 ```
 
 <!-- cinch:reject contains="effect rows do not match" -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  fired :: Unit ->{} Int
-  fired u = poke ()
+fired: [] Int
+fired = poke
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-## Row polymorphism in higher-order signatures
+## Bidirectional auto-thunking (`[E] T`)
 
-Quantifying over a row variable lets a higher-order function accept both pure and effectful callbacks without duplication. The caller's row receives whatever effects the supplied callback performs:
+Writing `Unit -> [E] T` and wrapping arguments in `(\() -> ...)` adds noise wherever a function accepts a delayed or effectful action. In Cinch, a computation type `[E] T` suspends and forces automatically based on context:
+
+- **In a `[E] T`-expecting position** (such as passing an argument to `catch` or `handle`), Cinch automatically wraps the expression—including a multi-line `do` block—into a suspended computation without double-thunking an existing computation value.
+- **In a value-expecting position**, referencing a binding or nullary operation of type `[E] T` forces it immediately and adds `E` to the enclosing row.
+- **Explicit pure thunks** use an empty row (`[] T`), carrying zero runtime overhead beyond a suspended closure.
+
+## Row polymorphism and row properties
+
+Quantifying over a row variable lets a higher-order helper accept both pure and effectful callbacks without duplication. Each call site instantiates the row variable to whatever effects its callback performs:
 
 <!-- cinch:run exit=8 -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  twice :: forall e. (Unit ->{|e} Int) ->{|e} Int
-  twice f = f () + f ()
+twice: ([..e] Int) -> [..e] Int
+twice action = action + action
 
-  pureCall :: Int
-  pureCall = twice (\u -> 4)
+pure-call: Int
+pure-call = twice 4
 
-  effectfulCall :: Int ->{Poke} Int
-  effectfulCall n = twice (\u -> poke () + n)
+effectful-call: Int -> [Poke] Int
+effectful-call n = twice (poke + n)
 
-  main :: Int
-  main = pureCall
+main: Int
+main = pure-call
 ```
 
-Here `pureCall` instantiates `e` to `{}` so it can be called from a pure `main`, while `effectfulCall` instantiates `e` to `{Poke}`.
+In this example, the pure call instantiates `e` to `[]` so `main` stays pure, while `effectful-call` keeps the Poke effect.
 
-## `Diverge`
+Higher-order concurrency and FFI combinators also check three structural properties on row variables:
 
-`Diverge` is an effect label indicating that a computation may fail to return:
+- **`Direct e`:** Every effect in `e` resumes in tail position (never aborts or captures a multi-shot continuation). Foreign callbacks and cleanup brackets require `Direct` rows.
+- **`Concurrent e`:** Implies `Direct e` and requires thread-shareable (`Share`) handler evidence for combinators such as `spawn`.
+- **`ParSafe e`:** Implies `Concurrent e` and restricts effects to order-independent operations (required by `par-map` and `par-both`).
+
+Each property lifts elementwise over rows: `P []` holds unconditionally, and `P [E, ..e]` holds when both `P E` and `P e` hold.
+
+## Default totality and `#[diverges]`
+
+Functions in Cinch are **total by default**, so recursion must terminate structurally or cite an explicit measure via `#[decreases(expr)]`. Functions that intentionally loop forever (servers, event loops, interpreters) carry the `#[diverges]` attribute instead of polluting caller effect rows:
 
 ```cinch
-loop :: forall a b. a ->{Diverge} b
-loop x = loop x
+#[diverges]
+loop-forever: a -> b
+loop-forever x = loop-forever x
 ```
 
-`Diverge` cannot be discharged by a handler. A pure nullary `main :: Int` cannot call a `Diverge` computation, and a handler whose own clauses diverge propagates `Diverge` to the enclosing `handle` expression.
+`#[diverges]` is non-viral on callers, stays opaque to the type and proof kernel, and records transitively in compiled `.cpk` interfaces. Its return type must be provably inhabited (`Nonempty`—a type with at least one value, such as `Int`, never an empty type) so a diverging function cannot forge impossible evidence.
+
+Under `#![profile("jpl")]`, `#[diverges]` is rejected outside bounded run-loop patterns. Inside structured concurrency, diverging tasks must pass through explicit `Cancel r` checkpoints (see [Chapter 13](13-concurrency-and-runtime.md)).
 
 # Capabilities and runtime identities
 
-Effect labels may be indexed by a region-like identity `r` that binds operations to a specific runtime or memo scope:
+Effect labels may carry a region-like identity `r` that ties operations to a specific runtime or memo scope:
 
-| Label | Parameter | Origin |
+| Label | Identity | Origin |
 | --- | --- | --- |
-| `IO r` | runtime identity | `Io r` capability operations |
-| `Log r`, `Trace r` | runtime identity | [Effect.Log](../library/Effect.Log.md), [Effect.Trace](../library/Effect.Trace.md) |
+| `IO r`, `Fs r`, `Net r`, `Clock r` | runtime identity | Evidence-carrying host and OS effects |
+| `Log r`, `Trace r` | runtime identity | `effect/log`, `effect/trace` |
 | `Async r`, `Cancel r` | runtime identity | Structured concurrency ([Chapter 13](13-concurrency-and-runtime.md)) |
 | `Eval r` | memo region | Local `~` memo groups ([Chapter 11](11-laziness-and-codata.md)) |
-| `Diverge` | none | Potentially non-terminating computations |
-| `Foreign`, `IO`, `Global`, `Blocking`, `Fail`, `Reentrant`, `ThreadAffine` | boundary name on `Foreign` | `foreign import` declarations ([Chapter 15](15-ffi-layout-and-attributes.md)) |
+| `Foreign`, `Global`, `Blocking`, `Fail`, `Reentrant`, `ThreadAffine` | boundary name on `Foreign` | `foreign import` declarations ([Chapter 15](15-ffi-layout-and-attributes.md)) |
 
-A `foreign import` must declare every foreign behavior it can exhibit (`Blocking`, `Global`, `Fail`, `Reentrant`, `ThreadAffine`). In particular, calling a `Blocking` foreign function inside a spawned task propagates `Blocking` to the enclosing task scope's effect row.
+Effect labels such as `[IO r]` carry their lexical runtime evidence directly. Host boundaries (`main` and `foreign export ccall`) introduce root runtime authority automatically, while pure capability factories constrain `Runtime r =>`.
 
-Among `using` constraints, `Io r` and any `data` or `record` type annotated with `#[capability]` are **lexical capabilities**: they are resolved exclusively from an enclosing `with` binding, an enclosing `using` parameter, or an explicit call-site `@{...}` argument, never from type-class instances or global state. All other `using` heads are compile-time class constraints or proof obligations.
+## Constraints (`=>`), `with`, and `@{...}`
 
-## `using`, `with`, and `@{...}`
+Type-class and capability constraints use Haskell-style `C => T` (or `(C1, C2) => T`) syntax. Binder names are optional: omit them when only the constraint is needed (`Read Config => Int`), or name them (`(cfg: Read Config) => Int`) when forwarding or overriding explicitly.
 
-A function declares its capability requirement in a `using` clause. Callers provide the capability either lexically with `with (io = ...) in body` or directly at a call site with `@{io = ...}`:
+Annotating a `data` type with `#[capability]` makes it a **lexical capability**: the checker resolves it from an enclosing `with` scope, constraint, or explicit `@{...}` argument, never from global instances.
+
+Callers supply lexical capabilities either over a dynamic scope with `with (...) in body` or at a single call site with `@{...}`:
 
 <!-- cinch:run stdout="direct\ninside\n" exit=0 -->
 ```cinch
-module Main where
-  greet :: forall r. using (io :: Io r) => String ->{IO r} Unit
-  greet s = ioWrite (string-to-bytes s)
+#[capability]
+data Printer = { tag: String }
 
-  main :: Unit ->{IO r} Int
-  main u = case greet @{io = newIO ()} "direct\n" of
-    _ -> with (io = newIO ()) in case greet "inside\n" of
-      _ -> 0
+emit-line: (p: Printer) => String -> [IO r] Unit
+emit-line s = ioWrite (string-to-bytes s)
+
+main: [IO r] Int
+main = do
+  emit-line @{p = Printer { tag = "cli" }} "direct\n"
+  with (Printer { tag = "log" }) in emit-line "inside\n"
+  0
 ```
 
-`newIO ()` creates a fresh runtime identity. Because capability bindings are ordinary lexically scoped values of type `Io r`, an inner `with` shadows an outer one and forwarding a capability is written `with (io = io) in ...`. Supplying a capability never removes `IO r` from the effect row; `with` supplies runtime access, not a handler.
+Because capability bindings are lexically scoped values, an inner `with` shadows an outer one for the same type. Supplying a capability grants lexical access to that environment or device, without removing `[IO r]` from the effect row.
 
-Omitting a capability provider is rejected at the call site:
+Omitting a required capability fails checking at the call site:
 
 <!-- cinch:reject contains="capability in scope" -->
 ```cinch
-module Main where
-  greet :: forall r. using (io :: Io r) => String ->{IO r} Unit
-  greet s = ioWrite (string-to-bytes s)
+#[capability]
+data Printer = { tag: String }
 
-  main :: Unit ->{IO r} Int
-  main u = case greet "x\n" of
-    _ -> 0
+emit-line: (p: Printer) => String -> [IO r] Unit
+emit-line s = ioWrite (string-to-bytes s)
+
+main: [IO r] Int
+main = do
+  emit-line "missing\n"
+  0
 ```
 
-Supplying a non-capability value in `with` or naming a nonexistent capability parameter in `@{...}` is likewise rejected at check time.
+Passing a non-capability value to `with` or naming a nonexistent parameter in `@{...}` is likewise rejected at check time.
 
-## User-defined lexical capabilities and `Effect.Reader`
+## User-defined lexical capabilities and `effect/reader`
 
-Annotating a `data` or `record` declaration with `#[capability]` promotes it to a first-class lexical capability that can appear in `using` clauses, `with (...) in ...` scopes, and `@{...}` explicit arguments. Ordinary types without `#[capability]` are rejected by `with`:
+Annotating any `data` declaration with `#[capability]` promotes it to a lexical capability. Ordinary `data` types without `#[capability]` cannot be bound with `with`:
 
 <!-- cinch:reject contains="checked signature" -->
 ```cinch
-module Main where
-  data Plain where
-    Plain :: Int -> Plain
+data Plain | Plain Int
 
-  main :: Int
-  main = with (p = Plain 1) in 0
+main: Int
+main = with (p = Plain 1) in 0
 ```
 
-Capability constraints may also appear in **higher-rank argument positions** such as `(using (inner :: Read a) => Unit ->{|e} b)`, allowing scoping combinators to introduce or rebind a capability for the dynamic extent of a callback. Because a lexical capability is passed as an ordinary value rather than an algebraic effect, functions taking `using (r :: Read a) =>` remain pure (`->{}`), retain LLVM pure-function attributes, and compose freely with `parMap`, `STM`, and `Prop` proofs. Combining `#[capability]` with `#[repr(transparent)]` eliminates the wrapper representation entirely.
+Capability constraints also work in higher-rank callbacks such as `((inner: Read a) => [..e] b)`. Because a lexical capability passes as a regular value rather than an effect, functions taking `Read a =>` stay pure, keep LLVM pure attributes, and compose freely with parallel combinators, `STM`, and proofs.
 
-The standard library module [Effect.Reader](../library/Effect.Reader.md) builds zero-overhead reader environments on top of `#[capability]`:
+Pairing `#[capability]` with `#[repr(transparent)]` removes the wrapper representation at runtime.
+
+The standard library module `effect/reader` builds zero-overhead reader environments on top of `#[capability]`:
 
 | Declaration | Role |
 | --- | --- |
 | `Read a` | Lexical read-only environment capability carrying a value of type `a`. |
-| `TaggedRead tag a` | Tag-indexed reader capability for carrying multiple environments of the same payload type simultaneously. |
+| `TaggedRead tag a` | Tag-indexed reader capability for distinguishing multiple environments of the same payload type. |
 | `ask`, `asks` | Read or project from the active `Read a` capability. |
-| `local` | Run a callback with a lexically transformed environment of the same type (`a -> a`), restoring the outer binding on exit. |
-| `with-reader` | Run a callback with a lexically transformed environment of a new type (`a -> b`). |
-| `run-reader` | Introduce an initial `Read a` scope for a callback. |
+| `local` | Run a computation with a transformed environment (`a -> a`), restoring the outer binding on exit. |
+| `with-reader` | Run a computation with a transformed environment of a different type (`a -> b`). |
+| `run-reader` | Introduce an initial `Read a` scope for a computation. |
 | `ask-tagged`, `asks-tagged`, `local-tagged`, `with-tagged-reader`, `run-tagged-reader` | Tagged counterparts operating on `TaggedRead tag a`. |
 
-Multiple readers of distinct types (or distinct tags) coexist in one `using` clause, and nested `local` / `with-reader` scopes restore the outer environment automatically:
+Multiple readers of distinct types or tags coexist in one constraint list, and nested `local` or `with-reader` scopes restore the outer environment on exit:
 
 <!-- cinch:run exit=42 -->
 ```cinch
-module Main where
-  import Effect.Reader
+import effect/reader
 
-  record AppConfig where
-    base :: Int
-    db-port :: Int
+data AppConfig = { base: Int, db-port: Int }
+data DbConfig = { port: Int }
 
-  record DbConfig where
-    port :: Int
+data Primary | Primary
+data Secondary | Secondary
 
-  data Primary where
-    Primary :: Primary
+read-db: Read DbConfig => Int
+read-db = asks (\d -> d.port)
 
-  data Secondary where
-    Secondary :: Secondary
+read-primary: TaggedRead Primary Int => Int
+read-primary = ask-tagged
 
-  read-db :: using (db :: Read DbConfig) => Int
-  read-db = asks (\d -> d.port)
+read-secondary: TaggedRead Secondary Int => Int
+read-secondary = ask-tagged
 
-  read-primary :: using (p :: TaggedRead Primary Int) => Int
-  read-primary = ask-tagged
+compute: (Read AppConfig, TaggedRead Primary Int, TaggedRead Secondary Int) => Int
+compute =
+  let base0 = asks (\c -> c.base)
+      inner = local (\c -> AppConfig { base = c.base + 10, db-port = c.db-port }) (asks (\c -> c.base))
+      port = with-reader (\c -> DbConfig { port = c.db-port }) read-db
+      tagged = local-tagged (\n -> n + 3) (read-primary + read-secondary)
+  in base0 + inner + port + tagged + 3
 
-  read-secondary :: using (s :: TaggedRead Secondary Int) => Int
-  read-secondary = ask-tagged
-
-  compute :: using (cfg :: Read AppConfig, p :: TaggedRead Primary Int, s :: TaggedRead Secondary Int) => Int
-  compute =
-    let base0 = asks (\c -> c.base) in
-    let inner = local (\c -> AppConfig { base = c.base + 10, db-port = c.db-port }) (\() -> asks (\c -> c.base)) in
-    let port = with-reader (\c -> DbConfig { port = c.db-port }) (\() -> read-db) in
-    let tagged = local-tagged (\n -> n + 3) (\() -> read-primary + read-secondary) in
-    base0 + inner + port + tagged + 3
-
-  main :: Int
-  main =
-    run-reader (AppConfig { base = 2, db-port = 5 }) (\() ->
-      with (p = (TaggedRead 7 :: TaggedRead Primary Int)) in
-      with (s = (TaggedRead 10 :: TaggedRead Secondary Int)) in
-        compute)
+main: Int
+main =
+  run-reader (AppConfig { base = 2, db-port = 5 }) do
+    with (p = (TaggedRead 7: TaggedRead Primary Int)) in
+      with (s = (TaggedRead 10: TaggedRead Secondary Int)) in
+        compute
 ```
 
-Borrowed references (`Ref r a`) may be stored inside `Read (Ref r a)` and remain subject to region-escape checking: returning a borrow obtained via `ask` past the lifetime of its region is rejected statically.
+Borrowed references (`Ref r a`) may live inside `Read (Ref r a)` and remain subject to region-escape checking: returning a borrow obtained via `ask` past its owning region fails at compile time.
 
 ## Runtime identity isolation
 
-Each runtime identity `r` is a rigid parameter of kind `Region`. Distinct identities never unify, so a capability for one runtime cannot satisfy an `IO` effect tagged with another:
+Each runtime identity `r` is a rigid parameter of kind `Region`. Distinct identities never unify, so a capability or handle indexed by one region cannot satisfy an effect tagged with another:
 
 <!-- cinch:reject contains="effect rows do not match" -->
 ```cinch
-module Main where
-  writeAt :: forall r. using (io :: Io r) => Unit ->{IO r} Unit
-  writeAt u = ioWrite []
+effect Mark (r: Region)
+  mark: [Mark r] Unit
 
-  confused :: forall r s. using (io :: Io r) => Io s -> Unit ->{IO r} Unit
-  confused other u = writeAt @{io = other} u
+confused: forall r s. [Mark s] Unit -> [Mark r] Unit
+confused action = action
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-Here `writeAt` requires `IO r`, while passing `other :: Io s` produces `IO s`; the mismatch is caught by row unification. Runtime identities are preserved in checked `.cinchif` interfaces and across task/scope boundaries.
+Here `confused` promises `[Mark r]` while executing an action whose row carries `[Mark s]`. Compiled `.cpk` interfaces preserve these region identities across module and task boundaries.
 
 ## Memo regions
 
-A `~` memo binding block introduces a fresh region `r` and effect label `Eval r`. Demanding a cell performs `Eval r`. A cell's own body cannot contain `Eval r` for its own group, statically preventing self-referential black holes:
+A `~` memo binding block introduces a fresh region `r` and effect label `Eval r` for lazy, block-scoped caching. Demanding a memo cell performs `Eval r`. A cell's own body cannot perform `Eval r` on its own group, ruling out self-referential black holes statically:
 
 <!-- cinch:reject contains="memo cell cannot demand its own group" -->
 ```cinch
-module Main where
-  f :: Int -> Int
-  f n = let ~x = copyOut (demand y) + 1
-            ~y = copyOut (demand x) + 1
-        in x
+f: Int -> Int
+f _ =
+  let ~x = copyOut (demand y) + 1
+      ~y = copyOut (demand x) + 1
+  in x
 
-  main :: Int
-  main = f 1
+main: Int
+main = f 1
 ```
 
-`Eval r` is discharged when the memo block exits. Explicit deferred types must be fully applied as `Thunk {e} a` and `Lazy {e} r a`; see [Chapter 11](11-laziness-and-codata.md).
+`Eval r` discharges automatically when the memo block exits. Explicit deferred and memoized types are covered in [Chapter 11](11-laziness-and-codata.md).
 
 # Algebraic effects and handlers
 
-An `effect` block declares user-defined operations, each carrying its effect's label in its arrow:
+When an application wants to swap out logging, error handling, or state without threading callbacks through every helper, **algebraic effects** separate *what* an operation asks for from *how* a caller interprets it.
+
+An `effect` block declares operations without `where`, placing the effect label on each operation's result:
 
 ```cinch
-effect Poke where
-  poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 ```
 
-A `handle expr with h` expression discharges the effect from `expr` and replaces it with any effects performed by the handler's clauses:
+An inline `handle expr with Effect` block discharges the effect from `expr` and replaces it with any effects performed by the handler's clauses. When a clause simply passes the final value through, you can omit `return x -> x`:
 
 ```cinch
-handle poke () + 10 with (handler Poke where
+handle poke + 10 with Poke
   return x -> x * 2
-  poke u resume k -> k 5)
+  poke resume k -> k 5
 ```
 
-A `handler Effect where` block contains:
-
-- A **`return` clause** (`return x -> ...`), invoked when the handled computation finishes with a normal value.
-- One **operation clause** per operation (`op args... resume k -> ...`), binding the operation arguments and the delimited continuation `k`. Duplicate clauses for the same operation are rejected.
-
-Handlers are first-class values: `let h = (handler Poke where ...) in handle e with h` is equivalent to writing the handler inline.
+Handlers can also be stored in first-class variables with `handler Effect` when you want to pass or reuse an interpreter across call sites (see [Handler boundaries](#handler-boundaries) for current cross-call limits on first-class handler values).
 
 ## Handler semantics
 
 | Case | Behavior |
 | --- | --- |
 | Direct operation in handled expression or `do` block | Dispatched to its matching handler clause. |
-| Operation performed inside a called helper function | Supported across arbitrary call depths, recursion, and higher-order combinators for tail-resumptive (`k expr`), abortive, non-tail-resumptive, and `#[multishot]` clauses via evidence passing and cooperative bubbling. |
-| Operation passed as a value without calling it | Accepted; referencing `poke` performs no effect. |
-| Clause resumes once (`k v`) | Runs the remainder of the handled computation, then the `return` clause. |
-| Clause does not resume (abortive, `op args -> ...` or dropping `k`) | Short-circuits immediately; unwinds cooperatively with exact Perceus reference-count cleanup on every popped frame; neither the remainder nor `return` runs. |
-| Clause resumes more than once | Rejected on ordinary operations (`k` is one-shot by default); allowed on operations annotated with `#[multishot]`. |
+| Operation inside a called helper function | Inline `handle ... with Eff` blocks dispatch across arbitrary call depths, recursion, and higher-order combinators via evidence passing; first-class `handler Eff` values currently dispatch operations only directly inside the handled expression. |
+| Clause resumes once (`k v`) | Continues the handled computation, then runs `return` (or returns the final value directly when `return` is omitted). |
+| Clause aborts (drops `k`) | Unwinds immediately with exact Perceus reference-count cleanup on every popped frame; neither the remainder nor `return` runs. |
+| Clause resumes more than once | Rejected on ordinary operations (`k` is one-shot by default); allowed on operations marked `#[multishot]`. |
 | Clause performs other effects | Those effects join the `handle` expression's output row. |
 
-Resuming once runs the rest of `poke () + 10` (yielding `15`) and then `return x -> x * 2` (yielding `30`):
+Resuming once finishes `poke + 10` (yielding `15`) and then applies `return x -> x * 2` (yielding `30`):
 
 <!-- cinch:run exit=30 -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = handle poke () + 10 with (handler Poke where
-    return x -> x * 2
-    poke u resume k -> k 5)
+main: Int
+main = handle poke + 10 with Poke
+  return x -> x * 2
+  poke resume k -> k 5
 ```
 
-Binding a handler to a local variable:
+Binding a named handler value to a local variable works identically:
 
 <!-- cinch:run exit=42 -->
 ```cinch
-module Main where
-  effect Ask where
-    ask :: Unit ->{Ask} Int
+effect Ask
+  ask: [Ask] Int
 
-  answer :: Unit -> Int
-  answer u = let h = (handler Ask where
-      return x -> x
-      ask a resume k -> k 41) in
-    handle ask () + 1 with h
+answer: Int
+answer =
+  let h = handler Ask
+        ask resume k -> k 41
+  in handle ask + 1 with h
 
-  main :: Int
-  main = answer ()
+main: Int
+main = answer
 ```
 
-Handler clauses may perform other effects. The handled label (`Ask`) is removed from the row, while the clause's effects (`IO r`) propagate outward:
+Handler clauses may perform other effects. Handling `Ask` removes `Ask` from the row while propagating `[IO r]` outward:
 
 <!-- cinch:run stdout="asked\n" exit=7 -->
 ```cinch
-module Main where
-  effect Ask where
-    ask :: Unit ->{Ask} Int
+effect Ask
+  ask: [Ask] Int
 
-  greet :: forall r. using (io :: Io r) => Unit ->{IO r} Int
-  greet u = handle ask () with (handler Ask where
-    return x -> x
-    ask a resume k -> case ioWrite (string-to-bytes "asked\n") of
-      _ -> k 7)
+greet: [IO r] Int
+greet = handle ask with Ask
+  ask resume k -> do
+    ioWrite (string-to-bytes "asked\n")
+    k 7
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in greet ()
+main: [IO r] Int
+main = greet
 ```
 
 ## One-shot resumptions
 
-Handler continuations are strictly one-shot:
+Handler continuations are one-shot by construction:
 
-- By default, `k` has multiplicity `%aff` (at most once). Resuming twice is rejected even with no linear captures:
+- By default, `k` has multiplicity `%aff` (usable at most once). Resuming twice fails checking even without linear captures:
 
 <!-- cinch:reject contains="must be used at most once" -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  main :: Int
-  main = handle poke () with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1 + k 2)
+main: Int
+main = handle poke with Poke
+  poke resume k -> k 1 + k 2
 ```
 
-- When the handled computation captures a `%1` (linear) value, `k` is promoted to `%1` (exactly once), so both dropping `k` and calling `k` twice are rejected. Resuming once consumes the linear value cleanly:
+- When the handled computation captures a `%1` linear value, the checker promotes `k` to `%1` (exactly once), rejecting both dropping `k` and calling `k` twice. Resuming once consumes the linear capture cleanly:
 
 <!-- cinch:run exit=6 -->
 ```cinch
-module Main where
-  effect Poke where
-    poke :: Unit ->{Poke} Int
+effect Poke
+  poke: [Poke] Int
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  run :: Int %1 -> Int
-  run lin = handle poke () + consume lin with (handler Poke where
-    return x -> x
-    poke u resume k -> k 1)
+run: Int %1 -> Int
+run lin = handle poke + consume lin with Poke
+  poke resume k -> k 1
 
-  main :: Int
-  main = run 5
+main: Int
+main = run 5
 ```
 
 ## Region-parameterized effects
 
-User effects can be indexed by a region identity `(r :: Region)`. The corresponding `handler` header repeats the binder (`handler Mark r where`):
+User effects can take a region parameter `(r: Region)`. The matching `handle ... with Mark r` or `handler Mark r` header repeats `r`:
 
 <!-- cinch:run exit=9 -->
 ```cinch
-module Main where
-  effect Mark (r :: Region) where
-    mark :: Unit ->{Mark r} Int
+effect Mark (r: Region)
+  mark: [Mark r] Int
 
-  main :: Int
-  main = handle mark () with (handler Mark r where
-    return x -> x
-    mark u resume k -> k 9)
+main: Int
+main = handle mark with Mark r
+  mark resume k -> k 9
 ```
 
 Omitting `r` in the handler header is rejected.
 
-## Type-parameterized effects, cross-call handlers, and `Effect.Throw`
+## Type-parameterized effects, cross-call handlers, and `effect/throw`
 
-User effects may also take a type parameter `(e :: Type)` (the kind defaults to `Type` when omitted and inferred from operation signatures). Each concrete instantiation carries a distinct canonical label hash, so multiple instantiations such as `Throw ParseErr` and `Throw IoErr` compose cleanly under nested handlers.
+User effects may also take a type parameter `(e: Type)` (the kind defaults to `Type` when inferred). Each concrete instantiation produces a distinct label identity, so `Throw ParseErr` and `Throw IoErr` compose cleanly under nested handlers.
 
-Cross-call handlers whose clauses are **tail-resumptive** (`op args resume k -> k expr`) or **abortive** (`op args -> expr`, or dropping `k`) dispatch across arbitrary call depths, recursion, and row-polymorphic higher-order combinators (`map`, `fold`) via Koka-style evidence passing and cooperative bubbling:
+Cross-call handlers whose clauses are **tail-resumptive** (`op args resume k -> k expr`) or **abortive** (`op args -> expr`) run across arbitrary call depths and higher-order combinators with zero yield checks on pure functions, exact Perceus cleanup on unwind, and monomorphized evidence per concrete error type.
 
-- **Zero overhead on pure functions.** Pure (`->{}`) functions never emit cooperative yield checks and keep full LLVM pure-function attributes (`nounwind`, `willreturn`).
-- **Exact Perceus reference counting.** When an abortive operation unwinds through intermediate frames, every popped frame drops its live counted locals deterministically before returning to the handler prompt.
-- **Polymorphic effect monomorphization.** Functions polymorphic in a type-parameterized effect (such as `ensure :: forall e. Bool -> e ->{Throw e} Unit` or `catch`) specialize their evidence label per concrete call-site error type.
-
-The standard library module [Effect.Throw](../library/Effect.Throw.md) defines the typed short-circuiting error effect:
+The standard library module `effect/throw` defines typed short-circuiting errors:
 
 ```cinch
-effect Throw (e :: Type) where
-  throw :: forall a. e ->{Throw e} a
+effect Throw e
+  throw: e -> [Throw e] a
 
-catch     :: forall e a (r :: Row). (Unit ->{Throw e | r} a) ->{|r} Result e a
-try-throw :: forall e a. Result e a ->{Throw e} a
+catch: ([Throw e, ..r] a) -> [..r] Result e a
+try-throw: Result e a -> [Throw e] a
 ```
 
-Nested `catch` prompts dispatch distinct error types independently while short-circuiting deep recursion cleanly:
+Nested `catch` prompts dispatch distinct error types independently (and auto-thunk their body arguments without `(\() -> ...)`):
 
 <!-- cinch:run exit=42 -->
 ```cinch
-module Main where
-  import Data.Result
-  import Effect.Throw
+import data/result
+import effect/throw
 
-  data ParseErr where
-    BadSyntax :: Int -> ParseErr
+data ParseErr | BadSyntax Int
+data IoErr | Disconnected Int
 
-  data IoErr where
-    Disconnected :: Int -> IoErr
+ensure: Bool -> e -> [Throw e] Unit
+ensure ok err = if ok then () else throw err
 
-  ensure :: forall e. Bool -> e ->{Throw e} Unit
-  ensure ok err = if ok then () else throw err
+work: Bool -> Bool -> [Throw ParseErr, Throw IoErr] Int
+work ok-parse ok-io = do
+  ensure ok-parse (BadSyntax 4)
+  ensure ok-io (Disconnected 9)
+  29
 
-  work :: Bool -> Bool ->{Throw ParseErr, Throw IoErr} Int
-  work ok-parse ok-io =
-    let _ = ensure ok-parse (BadSyntax 4) in
-    let _ = ensure ok-io (Disconnected 9) in
-    29
+run-both: Bool -> Bool -> Result IoErr (Result ParseErr Int)
+run-both ok-parse ok-io = catch (catch (work ok-parse ok-io))
 
-  run-both :: Bool -> Bool -> Result IoErr (Result ParseErr Int)
-  run-both ok-parse ok-io =
-    catch (\() -> catch (\() -> work ok-parse ok-io))
-
-  main :: Int
-  main =
-    let a = case run-both False True of
-              Ok (Err (BadSyntax code)) -> code
-              _ -> 0 in
-    let b = case run-both True False of
-              Err (Disconnected code) -> code
-              _ -> 0 in
-    let c = case run-both True True of
-              Ok (Ok v) -> v
-              _ -> 0 in
-    a + b + c
+main: Int
+main =
+  let a = case run-both False True of
+            Ok (Err (BadSyntax code)) -> code
+            _ -> 0
+      b = case run-both True False of
+            Err (Disconnected code) -> code
+            _ -> 0
+      c = case run-both True True of
+            Ok (Ok v) -> v
+            _ -> 0
+  in a + b + c
 ```
 
-Aborting guards also participate in flow-sensitive refinement narrowing: after `let _ = if n <= 0 then throw 99 else () in ...`, the continuation knows `0 < n` (see [control-flow facts](06-refinements.md#control-flow-facts)).
-
-For pure sub-computations that want `O(1)` prompt escape without frame-by-frame bubbling—or a typed byte-budget boundary—see [region-delimited arenas (`Effect.Arena`)](25-allocators.md#region-delimited-arenas-and-budgets-effectarena).
+Aborting guards also narrow refinement facts: after `if n <= 0 then throw 99 else ()`, subsequent code knows `0 < n` (see [control-flow facts](06-refinements.md#control-flow-facts)). For `O(1)` prompt escape or byte-budget bounds in pure sub-computations, see [region-delimited arenas (`effect/arena`)](25-allocators.md#region-delimited-arenas-and-budgets-effectarena).
 
 ## Handler boundaries
 
-- **Polymorphic operations.** Type parameters on an operation are universally quantified inside the handler clause, so a clause cannot resume with an arbitrary concrete type or allow an operation-local type variable to escape into the handler's result. (A clause that never resumes can return any answer type.)
-- **Linear (`%1`) values across abort.** A `%1` binding cannot remain live across an aborting operation (`throw`) or an abortive handler clause, because unwinding would skip its consumption:
+- **Polymorphic operations.** Type parameters on an operation are universally quantified inside the handler clause, preventing an operation-local type variable from escaping into the handler's result.
+- **Linear (`%1`) values across abort.** A `%1` binding cannot remain live across an aborting operation such as `throw`, because unwinding skips its consumption:
 
 <!-- cinch:reject contains="must be used exactly once" -->
 ```cinch
-module Main where
-  import Effect.Throw
+import effect/throw
 
-  consume :: Int %1 -> Int
-  consume x = x
+consume: Int %1 -> Int
+consume x = x
 
-  bad :: Int %1 ->{Throw Int} Int
-  bad lin =
-    let _ = throw 1 in
-    consume lin
+bad: Int %1 -> [Throw Int] Int
+bad lin = do
+  throw 1
+  consume lin
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
-- **Non-tail-resumptive cross-call handlers.** Handler clauses that perform work around a continuation (`k 10 + 1`), capture and return `k` (coroutines/generators), or resume `k` multiple times (on `#[multishot]` operations) work across arbitrary call depths, recursion, and higher-order combinators via heap-allocated, reference-counted continuation chains:
+- **Non-tail-resumptive cross-call handlers.** Inline `handle ... with Eff` blocks whose clauses compute around a continuation (`k 10 + 1`) or resume `k` multiple times (on `#[multishot]` operations) dispatch across arbitrary helper calls via evidence passing:
 
 <!-- cinch:run exit=11 -->
 ```cinch
-module Main where
-  effect Shift where
-    shift :: Unit ->{Shift} Int
+effect Shift
+  shift: [Shift] Int
 
-  helper :: Unit ->{Shift} Int
-  helper u = shift ()
+helper: [Shift] Int
+helper = shift
 
-  main :: Int
-  main = handle helper () with (handler Shift where
-    return x -> x
-    shift u resume k -> k 10 + 1)
+main: Int
+main = handle helper with Shift
+  shift resume k -> k 10 + 1
 ```
 
-- **Multi-shot (`#[multishot]`) operations and escaping continuations.** Annotating an operation with `#[multishot]` inside an `effect` block permits its handler clause to invoke `k` more than once (for backtracking, nondeterminism, etc.). Because replaying a captured continuation duplicates its live frame, `%1` linear values, `%aff` affine values, exclusive `Mut r` borrows, `withScope` boundaries, `withLocal` scopes, and `~` memo groups cannot remain live across a `#[multishot]` effect. Likewise, a handler that lets `k` escape its clause cannot capture active borrows (`Ref r` / `Mut r`), `withScope`, or `Lazy` values.
+- <span class="support-tag support-tag--planned">Coming soon</span> **First-class handler values across helper calls.** Passing a bound `handler Eff` variable to `handle` currently supports operations performed directly in the handled expression only; invoking the handled effect through a helper function is rejected:
 
-# Sequencing providers (`do` notation)
+<!-- cinch:reject contains="is performed through a called computation" -->
+```cinch
+effect Shift
+  shift: [Shift] Int
 
-`do` notation is not hardwired to a `Monad` type class. Instead, each definition selects a **sequencing provider** that supplies `pure` and `bind`. Three core providers live in `Effect.Sequencing`:
+helper: [Shift] Int
+helper = shift
 
-| Provider | `pure` | `bind` |
+main: Int
+main =
+  let h = handler Shift
+        shift resume k -> k 10 + 1
+  in handle helper with h
+```
+
+- **Multi-shot (`#[multishot]`) operations and escaping continuations.** Annotating an operation with `#[multishot]` lets its handler clause invoke `k` more than once for backtracking or search. Because replaying a captured continuation duplicates its live frame, linear or affine values, exclusive `Mut r` borrows, task scopes, and memo groups cannot remain live across a multi-shot operation.
+
+# Sequencing (`do` notation)
+
+Ordinary `do` blocks bind statements directly without wrapper overhead. When chaining fallible steps, short-circuiting with `<-?` or selecting a local `do (Provider)` keeps sequencing details inside the function body rather than leaking constraints into the public signature.
+
+## Direct `do`, `<-?` short-circuiting, and local `do (...)` providers
+
+| Form | Behavior | Signature impact |
 | --- | --- | --- |
-| `DirectSequencing` | `forall a. a -> a` | `forall a b ef. a -> (a ->{ef} b) ->{ef} b` |
-| `ResultSequencing e` | `forall a. a -> Result e a` | `forall a b ef. Result e a -> (a ->{ef} Result e b) ->{ef} Result e b` |
-| `OptionSequencing` | `forall a. a -> Option a` | `forall a b ef. Option a -> (a ->{ef} Option b) ->{ef} Option b` |
+| `do` (default) | Direct value sequencing (`x <- e` binds `e`'s value). | None |
+| `x <-? e` | Unwraps `Ok`/`Some` and short-circuits immediately on `Err`/`None` via a flat `case` (zero closures). | None; return type is `Result e b` or `Option b` |
+| `do (Result)`, `do (Option)`, `do (Stm)` | Selects that module's `Sequencing` provider locally for `<-` and `pure` inside the block. | None |
+| `Sequencing m =>` | Generic sequencing constraint for container-polymorphic helpers. | Explicit `Sequencing m =>` constraint |
 
-## Provider selection
-
-Selection is strictly lexical and per definition:
-
-- **No provider binder in `using`:** `DirectSequencing` is active by default.
-- **One provider binder in `using`:** That provider governs every `do` block and bare `pure` in the definition (the binder's variable name does not matter).
-- **Two provider binders in one scope:** Rejected as ambiguous at each `do` and `pure`.
-- **Return types and `Category.*` classes:** Returning `Result` or `Option`, or constraining `using (m :: Monad f)`, **never** selects a `do` provider.
-
-Returning `Result` without a `ResultSequencing` binder leaves `DirectSequencing` active, where `x <- r` binds the `Result` itself rather than unwrapping `Ok`:
+Returning a `Result` with plain `<-` inside an unqualified `do` block leaves direct sequencing active, so `x <- r` binds the result value itself rather than unwrapping it:
 
 <!-- cinch:reject contains="integer literal cannot have type Result Int Int" -->
 ```cinch
-module Main where
-  step :: Result Int Int -> Result Int Int
-  step r = do
-    x <- r
-    pure (x + 1)
+step: Result Int Int -> Result Int Int
+step r = do
+  x <- r
+  pure (x + 1)
 
-  main :: Int
-  main = 0
+main: Int
+main = 0
 ```
 
 ## Elaboration of `do` blocks
 
 | Statement | Desugaring |
 | --- | --- |
-| `x <- e` followed by `rest` | `bind e (\x -> rest)` |
-| `e` followed by `rest` | `bind e (\_ -> rest)` (discarded value; unconstrained literals need an annotation) |
-| `let ...` | Pure, strict local binding group; not passed through `bind`. |
-| Final statement | Must be an expression; produces the block's result. |
-| `pure x` | Calls the active provider's `pure`. |
+| `x <- e` followed by `rest` | Direct `let x = e in rest` (or `bind e (\x -> rest)` under `do (Provider)` / `Sequencing m =>`) |
+| `x <-? e` followed by `rest` | Flat `case e of Ok x -> rest; Err err -> Err err` (or `Some`/`None`) with zero closures |
+| `e` followed by `rest` | Evaluates `e` for its result/effects and discards it before `rest` |
+| `let ...` | Pure, strict local binding group |
+| Final statement | Expression producing the block's result |
+| `pure x` | Calls the active local provider's `pure` (or `x` under direct `do`) |
 
-Key rules for `do` statements:
+Local `let` bindings inside `do` must be pure, patterns on the left of `<-` and `<-?` must be irrefutable, and effects performed in the block propagate to the enclosing signature as usual.
 
-- `let` statements inside `do` must be pure (performing an effect in a `let` inside `do` is rejected). One `let` group may bind multiple non-duplicate names and local helpers, except directly under a `handle` body where only simple value bindings are allowed.
-- Patterns on the left of `<-` must be irrefutable; refutable patterns are rejected because the built-in providers define no typed pattern-failure hook.
-- Sequencing never hides effects: effects performed inside `do` propagate to the enclosing definition's row identically to explicit expressions.
+## Built-in sequencing forms
 
-## Built-in providers
-
-**`DirectSequencing`** (default) uses `pure x = x` and `bind v k = k v`, so `<-` sequences plain values with no wrapper:
+**Direct `do`** evaluates statements sequentially with zero wrapper overhead:
 
 <!-- cinch:run exit=7 -->
 ```cinch
-module Main where
-  main :: Int
-  main = do
-    x <- pure 3
-    y <- 4
-    pure (x + y)
+main: Int
+main = do
+  x <- 3
+  y <- 4
+  x + y
 ```
 
-**`ResultSequencing e`** unwraps `Ok` payloads and short-circuits on `Err`, wrapping the final value with `pure` into `Ok`:
+**Flat `<-?` and `do (Result)`** unwrap `Ok` payloads and short-circuit on `Err` without exposing sequencing constraints in the signature:
 
 <!-- cinch:run exit=45 -->
 ```cinch
-module Main where
-  step :: forall e. using (provider :: ResultSequencing e) => Result e Int -> Result e Int
-  step r = do
-    x <- r
-    let y = x + 1
-    pure y
+import data/result
 
-  main :: Int
-  main = case (step (Ok 41), step (Err 3)) of
-    (Ok n, Err m) -> n + m
-    (Ok n, Ok m) -> n + m
-    _ -> 0
+step: Result e Int -> Result e Int
+step r = do
+  x <-? r
+  let y = x + 1
+  Ok y
+
+step-block: Result e Int -> Result e Int
+step-block r = do (Result)
+  x <- r
+  let y = x + 1
+  pure y
+
+main: Int
+main = case (step (Ok 41), step-block (Err 3)) of
+  (Ok n, Err m) -> n + m
+  (Ok n, Ok m) -> n + m
+  _ -> 0
 ```
 
-**`OptionSequencing`** unwraps `Some` payloads and short-circuits on `None`:
+**`<-?` on `Option` and `do (Option)`** unwrap present payloads and short-circuit on `None`:
 
 <!-- cinch:run exit=5 -->
 ```cinch
-module Main where
-  step :: using (provider :: OptionSequencing) => Option Int -> Option Int
-  step o = do
-    x <- o
-    pure (x + 1)
+import data/option
 
-  main :: Int
-  main = case (step (Some 4), step None) of
-    (Some n, None) -> n
-    (Some n, Some m) -> n + m
-    _ -> 0
+step: Option Int -> Option Int
+step o = do
+  x <-? o
+  Some (x + 1)
+
+main: Int
+main = case (step (Some 4), step None) of
+  (Some n, None) -> n
+  (Some n, Some m) -> n + m
+  _ -> 0
 ```
 
-**`StmSequencing`** (in `Effect.Stm`) provides `pure :: a -> STM a` and `bind :: STM a -> (a -> STM b) -> STM b` via `using (seq :: StmSequencing)`. Because an `STM` transaction may retry, the continuation after `<-` can execute multiple times and therefore cannot capture a `%1` linear value. See [software transactional memory](13-concurrency-and-runtime.md#software-transactional-memory).
+**`do (Stm)`** (from `effect/stm`) sequences transactional steps locally inside `atomically` without polluting signatures. Because a transaction may retry, continuations inside the block cannot capture `%1` linear values; see [software transactional memory](13-concurrency-and-runtime.md#software-transactional-memory).
 
 ## `pure` resolution
 
-Inside a definition with an active sequencing provider, bare `pure` resolves to that provider's `pure` unless a non-provider class constraint in scope also provides `pure` (which takes precedence). To target the `Applicative` class method unambiguously, qualify it as `Applicative.pure`:
+Inside a local provider block, bare `pure` resolves to that provider unless an in-scope `Applicative` constraint takes precedence. Target the `category/applicative` method explicitly as `applicative/pure`:
 
 ```cinch
-wrap :: forall f. using (app :: Applicative f) => Int -> f Int
-wrap n = Applicative.pure n
+import category/applicative
+
+wrap: Applicative f => Int -> f Int
+wrap n = applicative/pure n
 ```
 
-`Monad` has no `return` method; `return` is reserved exclusively for handler clauses.
+`Monad` has no `return` method; `return` is reserved for handler clauses.
 
 ## Module-level provider parameters
 
-Imported library modules may accept signature or value parameters in their module headers (see [module parameters](07-modules-and-packages.md#module-parameters)), but an **entry module** declaring `main` cannot take module parameters, and module-header provider selection is not yet wired into executable entry points. Select sequencing providers per definition using a `using` binder.
+Imported library modules may accept signature or value parameters in their module headers (see [module parameters](07-modules-and-packages.md#module-parameters)), though an entry module declaring `main` cannot take module parameters. Use `<-?` or `do (Provider)` inside function bodies.
 
 # Entry points and boundaries
 
-Executable entry points admit exactly two signatures—`main :: Int` (pure) and `main :: Unit ->{e} Int` (effectful, with no `using` clause)—where the declared row establishes the program's effect envelope and capabilities are introduced inside `main` via `with (io = newIO ()) in`. See [entry points and exit statuses](01-using-the-compiler.md#entry-points-and-exit-statuses) and [entry points, exit statuses, and runtime diagnostics](13-concurrency-and-runtime.md#entry-points-exit-statuses-and-runtime-diagnostics) for the full entry diagnostics and reserved runtime exit codes.
+Executable entry points admit two signatures—`main: Int` (pure) and `main: [E] Int` (effectful)—where the declared row sets the program's root effect envelope and grants root I/O, async, and cancellation authority automatically. See [entry points and exit statuses](01-using-the-compiler.md#entry-points-and-exit-statuses) and [entry points, exit statuses, and runtime diagnostics](13-concurrency-and-runtime.md#entry-points-exit-statuses-and-runtime-diagnostics) for runtime exit codes.
 
-Compile-time staging runs with its own recorded capabilities rather than ambient runtime I/O (see [staging and macros](14-staging-and-macros.md)).
+Compile-time metaprogramming runs in a pure sandbox without runtime I/O (see [relational metaprogramming, macros, and wrapping](14-staging-and-macros.md)).
 
-- <span class="support-tag support-tag--planned">Coming soon</span> **`Comp {e} a` and resource-safe effectful pull streams.** Packaging an effectful unit closure as `Comp {e} a` (with `suspend :: (Unit ->{e} a) -> Comp {e} a` and `run :: Comp {e} a ->{e} a`) in `Effect.Comp` is planned; until it ships, store explicit effectful closures or use `Thunk {e} a` and `codata`.
-- <span class="support-tag support-tag--planned">Coming soon</span> **Handler specialization.** Handlers are represented as clause-closure dictionaries at runtime; specializing statically known handlers is a planned optimization that does not change typing rules.
+- <span class="support-tag support-tag--planned">Coming soon</span> **Handler specialization.** Statically known handlers currently lower as clause-closure dictionaries at runtime; specializing known `handle ... with` sites into direct calls is a planned optimization that leaves typing rules unchanged.
 
 For guided walkthroughs, see [effects and I/O](../learn/10-effects-and-io.md) and [handlers and sequencing](../learn/11-handlers-and-sequencing.md).

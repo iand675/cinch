@@ -1,507 +1,498 @@
 # Modules, signatures, instances, and packages
 
-A module is a namespace with a checked interface, not a file. One source file may declare multiple modules, a module's name need not match its filename, and a project may spread modules across any directory layout beside its entry. The compiler enforces two invariants across the module graph: every imported name resolves to a single declaration, and every module boundary is recorded in a verified interface.
+In Cinch, a file's path relative to the package source root defines its module name (`data/list.cinch` is `data/list`), so ordinary files start directly with imports and declarations. The module checker enforces unambiguous name resolution, global type-class coherence, and checked binary interfaces across module and package boundaries.
 
 Build artifacts and incremental rechecking are covered in [artifacts and incremental compilation](18-artifacts-and-incremental.md); manifests, lockfiles, and registry workflows are in [packages, manifests, and the registry](29-package-management.md).
 
 # Module headers
 
-A module begins with `module NAME where`, followed by an indented block of declarations. Module names may be dot-separated:
+Non-parameterized source files omit a `module` header and place top-level declarations at column 1 (or wrap the file in explicit `{ decl ; decl }` braces). File-level inner attributes (`#![...]`, such as `#![safe]`) sit at the very top of the file before imports and declarations.
 
-```text
-module Data.Core where
-  export List, Nil, Cons
-```
-
-Every module declared in the entry file participates in the compilation, and the executable entry point is the module declaring `main`. A source file without a `module` header is rejected immediately (`Main.cinch: no \`module\` declaration`).
-
-Declaring multiple modules in one file is standard when keeping compile-time macros beside the module that invokes them:
+Nested modules use `module name` followed by an indented block (or `{ ... }`), creating `parent/child` namespaces to arbitrary depth. Nested modules inherit the enclosing module's imports, types, values, instances, and fixities, while keeping their own definitions hidden from the parent until qualified (`math/clamp`), imported (`import math`), or re-exported (`export module math`):
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Macros where
-  macro double-it :: Syntax -> Declarations
-  macro double-it arg = quoteDecls where
-    doubled :: Int
-    doubled = 2 * $(arg)
+base: Int
+base = 40
 
-module Main where
-  import stage Macros
+module helpers
+  export doubled
 
-  generate do
-    emit (double-it!(21))
+  doubled: Int -> Int
+  doubled x = x + x
 
-  main :: Int
-  main = if doubled == 42 then 0 else 1
+  hidden-add: Int -> Int
+  hidden-add x = x + base
+
+main: Int
+main = if helpers/doubled 21 == 42 then 0 else 1
 ```
+
+Declaring a nested `module word` inside `bytes.cinch` alongside a sibling file `bytes/word.cinch` is a compile error because both map to the same canonical module path.
 
 ## Module parameters
 
-A non-entry module may declare parameters in its header. A parameter typed by a `signature` accepts an explicit dictionary at instantiation; a parameter typed by a value type accepts an ordinary value:
+A module may declare parameters in its header so callers can instantiate it with different dictionaries or configuration values. A parameterized root file writes `module (S: Stepper)` at the top of the file (keeping its file-derived module name); a nested module writes `module tally (S: Stepper)`.
 
-```text
-module Tally (S :: Stepper) where
-  import Api
+Instantiation occurs at the `import` site, passing arguments in parentheses before `as`:
 
-  bump :: Int -> Int
-  bump x = step x
-```
-
-Instantiation occurs at the `import` site, passing the argument in parentheses before `as`:
-
-<!-- cinch:project group=modules-params file=Main.cinch exit=0 stdout="20" -->
+<!-- cinch:project group=modules-params file=main.cinch exit=0 stdout="20" -->
 ```cinch
-module Main where
-  import Api
-  import Tally (StepUp) as Up
-  import Tally (StepDown) as Down
+import api
+import tally (step-up) as up
+import tally (step-down) as down
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let written = ioWrite (string-to-bytes (string-concat (int-to-string (Up.bump 1)) (int-to-string (Down.bump 1))))
-    in 0
+main: [IO r] Int
+main = do
+  ioWrite (string-to-bytes (string-concat (int-to-string (up/bump 1)) (int-to-string (down/bump 1))))
+  0
 ```
 
-<!-- cinch:project group=modules-params file=Api.cinch -->
+<!-- cinch:project group=modules-params file=api.cinch -->
 ```cinch
-module Api where
-  signature Stepper where
-    step :: Int -> Int
+signature Stepper
+  step: Int -> Int
 
-  instance StepUp :: Stepper where
-    step x = x + 1
+named instance step-up: Stepper
+  step x = x + 1
 
-  instance StepDown :: Stepper where
-    step x = x - 1
+named instance step-down: Stepper
+  step x = x - 1
 ```
 
-<!-- cinch:project group=modules-params file=Tally.cinch -->
+<!-- cinch:project group=modules-params file=tally.cinch -->
 ```cinch
-module Tally (S :: Stepper) where
-  import Api
+module (S: Stepper)
+import api
 
-  bump :: Int -> Int
-  bump x = step x
+bump: Int -> Int
+bump x = step x
 ```
 
-`Up` and `Down` are distinct instantiations of `Tally`, each closed over a different `Stepper` dictionary. Value parameters work identically: `module AddK (k :: Int) where` can be instantiated with a literal (`import AddK (1) as ByLit`) or an in-scope binding (`import AddK (base) as ByName`). Parameter signatures are recorded in the module's checked interface. Entry modules declaring `main` cannot take module parameters.
+`up` and `down` are distinct instantiations of `tally`, each closed over a different `Stepper` dictionary. Value parameters work the same way: `module (k: Int)` can be instantiated with a literal (`import add-k (1) as by-lit`) or an in-scope binding (`import add-k (base) as by-name`). Parameter signatures are recorded in the module's checked interface. Entry modules declaring `main` cannot take module parameters.
 
 # Import forms
 
 | Form | Effect |
 | --- | --- |
-| `import Mod` | Loads `Mod` and brings all exported names into scope unqualified. |
-| `import Mod (a, b)` | Loads `Mod` and brings only `a` and `b` into scope unqualified. |
-| `import Mod (a as b)` | Loads `Mod` and binds `a` locally under the name `b`. |
-| `import Mod hiding (a, b)` | Loads `Mod` and brings all exported names into scope except `a` and `b` (excluded both bare and as `Mod.a`). |
-| `import Mod as M` | Loads `Mod` for qualified access only (`M.a`). |
-| `import stage Mod` | Declares a compile-time dependency; see [staging and macros](14-staging-and-macros.md). |
-| `import data "path" as name` | Converts a non-source asset at check time and binds it as `name`. |
-| `import Mod when <clause>` | Conditionally includes the import for matching targets; see [conditional imports and declarations](#conditional-imports-and-declarations). |
+| `import mod` | Loads `mod` and brings all exported names into scope unqualified. |
+| `import mod (a, b)` | Loads `mod` and brings only `a` and `b` into scope unqualified. |
+| `import mod (a as b)` | Loads `mod` and binds `a` locally under the name `b`. |
+| `import mod hiding (a, b)` | Loads `mod` and brings all exported names into scope except `a` and `b` (excluded both bare and as `mod/a`). |
+| `import mod as m` | Loads `mod` for qualified access only (`m/a`). |
+| `import mod (arg) as m` | Instantiates parameterized module `mod` locally under `m`. |
+| `use meta mod [(args)]` | Imports compile-time `meta` rules and tables; see [relational metaprogramming](14-staging-and-macros.md). |
+| `#[when(...)] import mod` | Conditionally includes the import for matching targets; see [conditional imports and declarations](#conditional-imports-and-declarations). |
 
-Every unconditional `import` loads the target module; selection and `hiding` clauses only control which names enter unqualified scope. An import may either select or hide, never both. Hiding a name that `Mod` does not export is an error (`` `Mod` has no member `missing` to hide ``), preventing silent typos. Hiding an operator also excludes its fixity declaration.
+Every unconditional `import` loads the target module; selection and `hiding` clauses only control which names enter unqualified scope. An import may either select or hide, never both. Hiding a name that `mod` does not export fails (`` `mod` has no member `missing` to hide ``), catching typos early. Hiding an operator also excludes its fixity declaration.
 
 Selective, qualified, and renaming imports:
 
-<!-- cinch:project group=modules-two file=Main.cinch exit=0 stdout="hello, world" -->
+<!-- cinch:project group=modules-two file=main.cinch exit=0 stdout="hello, world" -->
 ```cinch
-module Main where
-  import Greeting (greet)
+import greeting (greet)
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let written = ioWrite (string-to-bytes (greet "world"))
-    in 0
+main: [IO r] Int
+main = do
+  ioWrite (string-to-bytes (greet "world"))
+  0
 ```
 
-<!-- cinch:project group=modules-two file=Greeting.cinch -->
+<!-- cinch:project group=modules-two file=greeting.cinch -->
 ```cinch
-module Greeting where
-  export greet
+export greet
 
-  greet :: String -> String
-  greet name = string-concat "hello, " name
+greet: String -> String
+greet name = string-concat "hello, " name
 ```
 
-<!-- cinch:project group=modules-qualified file=Main.cinch exit=0 -->
+<!-- cinch:project group=modules-qualified file=main.cinch exit=0 -->
 ```cinch
-module Main where
-  import Greeting as G
+import greeting as g
 
-  main :: Int
-  main = if G.greet "x" == "hello, x" then 0 else 1
+main: Int
+main = if g/greet "x" == "hello, x" then 0 else 1
 ```
 
-<!-- cinch:project group=modules-qualified file=Greeting.cinch -->
+<!-- cinch:project group=modules-qualified file=greeting.cinch -->
 ```cinch
-module Greeting where
-  export greet
+export greet
 
-  greet :: String -> String
-  greet name = string-concat "hello, " name
+greet: String -> String
+greet name = string-concat "hello, " name
 ```
 
-<!-- cinch:project group=modules-rename file=Main.cinch exit=0 -->
+<!-- cinch:project group=modules-rename file=main.cinch exit=0 -->
 ```cinch
-module Main where
-  import Greeting (greet as hail)
+import greeting (greet as hail)
 
-  main :: Int
-  main = if hail "x" == "hello, x" then 0 else 1
+main: Int
+main = if hail "x" == "hello, x" then 0 else 1
 ```
 
-<!-- cinch:project group=modules-rename file=Greeting.cinch -->
+<!-- cinch:project group=modules-rename file=greeting.cinch -->
 ```cinch
-module Greeting where
-  export greet
+export greet
 
-  greet :: String -> String
-  greet name = string-concat "hello, " name
+greet: String -> String
+greet name = string-concat "hello, " name
 ```
 
 ## Module resolution
 
-When resolving `import Mod`, the loader searches four sources in order and stops at the first match:
+When resolving `import path/to/mod`, the loader searches in order and stops at the first match:
 
-1. A module already loaded in the current compilation, including one declared earlier in the same file.
-2. A file named `Mod.cinch` beside the entry file.
-3. A unique `module Mod` declaration in any `.cinch` file recursively under the entry file's parent directory (skipping `.git`, `target`, `build`, and `node_modules`).
-4. The toolchain's `cinch/stdlib` package (declared in its `.cinchpkg` manifest, overridable via `CINCH_STDLIB`), resolved on demand with its transitive interface closure.
-
-Step 3 is how vendored packages under `vendor/` and modules whose filenames differ from their module names are discovered. Because recursive search inspects the entry path's parent directory, invoking `cinch check Main.cinch` leaves the search directory empty and skips step 3; pass `./Main.cinch` or a path with an explicit directory component when importing modules declared in differently named files or subdirectories. Standard library modules in step 4 resolve regardless of working directory.
+1. A nested `module` already in scope in the current file.
+2. A relative `.cinch` file under the package source root (`path/to/mod.cinch`).
+3. A dependency package installed under `vendor/` (matching its `.cinchpkg` manifest).
+4. The toolchain's `cinch/stdlib` package (overridable via `CINCH_STDLIB`), resolved on demand with its transitive interface closure.
 
 Missing and ambiguous modules produce distinct errors:
 
 ```text
-cinch: module Thing is imported, but Thing.cinch does not exist and no other source file beside the entry declares `module Thing`
-cinch: module Thing is imported, but several source files declare it (./B.cinch, ./A.cinch); imports resolve to a unique module
+cinch: module thing is imported, but thing.cinch does not exist in this package or dependencies
+cinch: module data/bytes/word is defined both in data/bytes/word.cinch and as a nested module in data/bytes.cinch
 ```
 
 # Conditional imports and declarations
 
-Target conditions use `when` clauses in two module-level positions: imports and declarations. Both evaluate against the active `--target` profile using the same atom vocabulary as `prim` bodies (`Available <capability>`, `arch`, `os`, `libc`, `endian`, `word-size`, `target`, and `not (<atom>)`; see [target conditions](15-ffi-layout-and-attributes.md#target-conditions)). Multiple `when` clauses on the same item form a conjunction.
-
-On an import, `when` clauses follow the rest of the import form:
+Target conditions use `#[when(...)]` attributes before imports and declarations. Both evaluate against the active `--target` profile using the same condition atoms as `prim` bodies (such as `os`, `arch`, and boolean combinators; see [target conditions](15-ffi-layout-and-attributes.md#target-conditions)). Multiple `#[when(...)]` attributes on one item form a conjunction.
 
 ```cinch
-import Prim.Sys.Darwin when os darwin
-import Prim.Sys.Linux when os linux
-import Data.Machine when arch aarch64 when not (os windows)
+#[when(os = "darwin")]
+import prim/sys/darwin
+
+#[when(os = "linux")]
+import prim/sys/linux
+
+#[when(arch = "aarch64", not(os = "windows"))]
+import data/machine
 ```
 
-On a declaration, each `when` clause is written as a prefix immediately before the declaration with no separator:
+On a declaration, attach `#[when(...)]` directly above the signature and equation:
 
 ```cinch
-when os darwin sys-errno :: I64
-when os darwin sys-errno = 2
+#[when(os = "darwin")]
+sys-errno: I64
+#[when(os = "darwin")]
+sys-errno = 2
 ```
 
 ## Inactive items
 
-When a `when` clause evaluates to false for the active target, the annotated item is completely absent:
+When a `#[when(...)]` attribute evaluates to false for the active target, the annotated item is completely absent:
 
 - An inactive import introduces no names, adds no module dependency, triggers no file lookup, and is omitted from the checked interface. Referencing one of its names fails with an ordinary unknown-name error.
-- An inactive declaration is omitted from the module's exports, checked interface, and code generation.
+- An inactive declaration is omitted from exports, checked interfaces, and code generation.
 
-When a clause holds, the item behaves identically to its unconditional form. Checked interfaces record only the active target's surface.
+When the condition holds, the item behaves identically to its unconditional form. Checked interfaces record only the active target's surface.
 
 ## Conditional re-exports
 
-`export module A` and `export A.name` inherit the condition of the import they reference. If the underlying import is inactive on the current target, the re-export is dropped silently rather than reported as an unimported module. This lets a platform facade expose a uniform surface across targets—the same pattern used by `Prim.Sys` in the standard library:
+`export module a` and `export a/name` inherit the condition of the import they reference. If the underlying import is inactive on the current target, the re-export drops silently rather than failing as an unimported module. Platform facades such as `prim/sys` use this pattern to expose a uniform surface across targets:
 
-<!-- cinch:project group=modules-conditional file=Main.cinch exit=0 -->
+<!-- cinch:project group=modules-conditional file=main.cinch exit=0 -->
 ```cinch
-module Main where
-  import Platform (word)
+import platform (word)
 
-  main :: Int
-  main = if 0 < word then 0 else 1
+main: Int
+main = if 0 < word then 0 else 1
 ```
 
-<!-- cinch:project group=modules-conditional file=Platform.cinch -->
+<!-- cinch:project group=modules-conditional file=platform.cinch -->
 ```cinch
-module Platform where
-  import Darwin when os darwin
-  import Linux when os linux
+#[when(os = "darwin")]
+import darwin
 
-  export module Darwin
-  export module Linux
+#[when(os = "linux")]
+import linux
+
+export module darwin
+export module linux
 ```
 
-<!-- cinch:project group=modules-conditional file=Darwin.cinch -->
+<!-- cinch:project group=modules-conditional file=darwin.cinch -->
 ```cinch
-module Darwin where
-  export word
+export word
 
-  word :: I64
-  word = 2
+word: I64
+word = 2
 ```
 
-<!-- cinch:project group=modules-conditional file=Linux.cinch -->
+<!-- cinch:project group=modules-conditional file=linux.cinch -->
 ```cinch
-module Linux where
-  export word
+export word
 
-  word :: I64
-  word = 3
+word: I64
+word = 3
 ```
 
 ## Disjoint conditional definitions
 
-A module may define the same name more than once only if the definitions' `when` clauses are provably disjoint—meaning no target profile can satisfy both. Two clauses are disjoint when they assign conflicting values to the same target component (`os darwin` vs. `os linux`) or negate one another (`os darwin` vs. `not (os darwin)`).
+A module may define the same name more than once only when their `#[when(...)]` conditions are provably disjoint—meaning no target profile can satisfy both (`os = "darwin"` vs. `os = "linux"`, or `os = "windows"` vs. `not(os = "windows")`).
 
-Overlap checking is purely syntactic over the conditions and does not depend on the active `--target`: a module with overlapping conditions (or a conditional definition alongside an unconditional one) is rejected on every target:
+Overlap checking is purely syntactic and rejects overlapping conditions (or mixing conditional and unconditional definitions) on every target:
 
 ```text
-cinch: 7:3: two definitions of `word` can apply to one target profile: `os darwin` and `os darwin and arch aarch64` overlap, because the atom `os darwin` holds under both.
+cinch: 7:3: two definitions of `word` can apply to one target profile: `os = "darwin"` and `os = "darwin", arch = "aarch64"` overlap
 ```
 
 With disjoint conditions, exactly one definition applies per target:
 
-<!-- cinch:project group=modules-conditional-name file=Main.cinch exit=0 -->
+<!-- cinch:project group=modules-conditional-name file=main.cinch exit=0 -->
 ```cinch
-module Main where
-  import Word (word)
+import word (word)
 
-  main :: Int
-  main = if 0 < word then 0 else 1
+main: Int
+main = if 0 < word then 0 else 1
 ```
 
-<!-- cinch:project group=modules-conditional-name file=Word.cinch -->
+<!-- cinch:project group=modules-conditional-name file=word.cinch -->
 ```cinch
-module Word where
-  export word
+export word
 
-  when not (os windows) word :: I64
-  when not (os windows) word = 2
+#[when(not(os = "windows"))]
+word: I64
+#[when(not(os = "windows"))]
+word = 2
 
-  when os windows word :: I64
-  when os windows word = 3
+#[when(os = "windows")]
+word: I64
+#[when(os = "windows")]
+word = 3
 ```
 
 # Export forms
 
-A module with no `export` declaration exports every declaration it defines. Adding one or more `export` declarations replaces that default with exactly the listed items. Imported names are private unless explicitly re-exported.
+A module with no `export` declaration exports every declaration it defines. Adding one or more `export` declarations replaces that default with exactly the listed items. Imported names and nested modules stay private unless explicitly re-exported (or when omitted from an explicit `export` list).
 
 | Form | Meaning |
 | --- | --- |
 | `export name` | Exports a local declaration or an unqualified imported name. |
-| `export A.name` | Re-exports one member of an imported module (two segments only). |
-| `export module A` | Re-exports the entire exported surface of imported module `A`. |
+| `export a/name` | Re-exports one member of an imported or nested module `a`. |
+| `export module a` | Re-exports the entire exported surface of `a`. |
 
-Both re-export forms can be combined in a single facade:
+Both re-export forms combine cleanly in a single facade:
 
-<!-- cinch:project group=modules-reexport file=Main.cinch exit=0 -->
+<!-- cinch:project group=modules-reexport file=main.cinch exit=0 -->
 ```cinch
-module Main where
-  import Facade (value, other)
+import facade (value, other)
 
-  main :: Int
-  main = if value + other == 16 then 0 else 1
+main: Int
+main = if value + other == 16 then 0 else 1
 ```
 
-<!-- cinch:project group=modules-reexport file=Facade.cinch -->
+<!-- cinch:project group=modules-reexport file=facade.cinch -->
 ```cinch
-module Facade where
-  import Inner
+import inner
 
-  export module Inner
-  export Inner.other
+export module inner
+export inner/other
 ```
 
-<!-- cinch:project group=modules-reexport file=Inner.cinch -->
+<!-- cinch:project group=modules-reexport file=inner.cinch -->
 ```cinch
-module Inner where
-  export value, other
+export value, other
 
-  value :: Int
-  value = 7
+value: Int
+value = 7
 
-  other :: Int
-  other = 9
+other: Int
+other = 9
 ```
 
-`export` items do not support `as` renaming (rename at the `import` site instead). Naming an out-of-scope identifier in an export list fails with `` `<name>` is not a name in scope to export ``.
+`export` items do not support `as` renaming (rename at the `import` site instead). Naming an out-of-scope identifier in an export list fails with `` `<name>` is not a name in scope to export ``. Compile-time rules may also hide specific symbols from a restricted module's scope and IDE completion via `compiler/HideSymbol` (for example in `#![safe]` modules).
 
 # Surface and coherence errors
 
-The module checker enforces unambiguous surfaces and an acyclic import graph:
+The module checker enforces unambiguous names and checked boundaries across files and packages:
 
-- **Missing or private member.** Importing a name that does not exist or is not exported is reported at the import site:
+- **Missing or private member.** Importing a name that does not exist or is not exported fails at the import site:
 
 <!-- cinch:reject contains="has no member `farewell` to import" -->
 ```cinch
-module Greeting where
+module greeting
   export greet
 
-  greet :: String -> String
+  greet: String -> String
   greet name = string-concat "hello, " name
 
-module Main where
-  import Greeting (greet, farewell)
+import greeting (greet, farewell)
 
-  main :: Int
-  main = if greet "x" == farewell "x" then 0 else 1
+main: Int
+main = if greet "x" == farewell "x" then 0 else 1
 ```
 
 - **Ambiguous unqualified import.** Importing the same unqualified name from two modules is always an error—import order never shadows an earlier import:
 
-<!-- cinch:reject contains="is imported from both A and B" -->
+<!-- cinch:reject contains="is imported from both a and b" -->
 ```cinch
-module A where
+module a
   export shared
-  shared :: Int
+  shared: Int
   shared = 1
 
-module B where
+module b
   export shared
-  shared :: Int
+  shared: Int
   shared = 2
 
-module Main where
-  import A (shared)
-  import B (shared)
-  main :: Int
-  main = shared
+import a (shared)
+import b (shared)
+
+main: Int
+main = shared
 ```
 
-Resolve the collision by renaming one member (`import B (shared as b-shared)`), qualifying one module (`import B as B`), or hiding the duplicate from a whole-module import:
+Resolve the collision by renaming one member (`import b (shared as b-shared)`), qualifying one module (`import b as b`), or hiding the duplicate from a whole-module import:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module A where
+module a
   export shared, other
-  shared :: Int
+  shared: Int
   shared = 1
-  other :: Int
+  other: Int
   other = 10
 
-module B where
+module b
   export shared
-  shared :: Int
+  shared: Int
   shared = 2
 
-module Main where
-  import A hiding (shared)
-  import B
-  main :: Int
-  main = if shared + other == 12 then 0 else 1
+import a hiding (shared)
+import b
+
+main: Int
+main = if shared + other == 12 then 0 else 1
 ```
 
-- **Import cycles.** Mutual imports are rejected by interface coherence checking:
+- **Mutually recursive modules.** Real projects often split closely coupled definitions across files, such as `user.cinch` referencing `Order` while `order.cinch` references `User`, or `even.cinch` and `odd.cinch` calling one another. Within a single package, modules may import each other cyclically without maintaining separate forward-declaration header files. The compiler groups any import cycle into a strongly connected component (`SCC`) and typechecks those modules' interfaces together; import cycles across separate packages remain forbidden.
 
-<!-- cinch:reject contains="interface coherence error: import cycle through A" -->
+<!-- cinch:project group=modules-scc file=main.cinch exit=0 -->
 ```cinch
-module A where
-  import B (b-value)
-  export a-value
-  a-value :: Int
-  a-value = b-value
+import even (is-even)
 
-module B where
-  import A (a-value)
-  export b-value
-  b-value :: Int
-  b-value = a-value
-
-module Main where
-  import A (a-value)
-  main :: Int
-  main = a-value
+main: Int
+main = if is-even 4 then 0 else 1
 ```
 
-- **Duplicate declarations.** Repeating a type signature for the same binding in one module reports `duplicate signature for <name>`. Declaring the same module name in two separate files triggers the ambiguous-module error during resolution; keep one declaration per module name per file.
+<!-- cinch:project group=modules-scc file=even.cinch -->
+```cinch
+import odd (is-odd)
+export is-even
+
+is-even: Nat -> Bool
+is-even n = if n == 0 then True else is-odd (n - 1)
+```
+
+<!-- cinch:project group=modules-scc file=odd.cinch -->
+```cinch
+import even (is-even)
+export is-odd
+
+is-odd: Nat -> Bool
+is-odd n = if n == 0 then False else is-even (n - 1)
+```
+
+- **Duplicate declarations.** Repeating a signature for the same binding in one module fails immediately:
+
+<!-- cinch:reject contains="duplicate signature for count" -->
+```cinch
+count: Int
+count: Int
+count = 1
+
+main: Int
+main = count
+```
 
 # Signatures and instances
 
-A `signature` declares a type class—its method signatures and optional default implementations. An `instance` defines a named dictionary for a concrete target type; `implicit instance` additionally registers that dictionary for automatic resolution.
+A `signature` declares a type class with its method signatures and optional default bodies. An `instance` defines an unnamed dictionary that participates in automatic resolution by default; prefixing `named instance name:` opts into an explicit named dictionary excluded from automatic resolution.
 
-An equation immediately beneath a method's signature provides its default body. Instances that omit the method inherit the default, checked at the instance's types; instances that supply an equation override it:
+An equation immediately beneath a method's signature provides its default body. Instances omitting that method inherit the default, checked at the instance's types; instances supplying an equation override it:
 
-<!-- cinch:project group=modules-default file=Main.cinch exit=0 stdout="10" -->
+<!-- cinch:project group=modules-default file=main.cinch exit=0 stdout="10" -->
 ```cinch
-module Main where
-  import Api (Label, label, level)
-  import Inst (Label_Box, Box)
-  import Data.Nat
+import api (Label, label, level)
+import inst (Box)
+import data/nat
 
-  main :: Unit ->{IO r} Int
-  main u = with (io = newIO ()) in
-    let written = ioWrite (string-to-bytes (nat-to-string (level (Box 5))))
-    in 0
+main: [IO r] Int
+main = do
+  ioWrite (string-to-bytes (nat-to-string (level (Box 5))))
+  0
 ```
 
-<!-- cinch:project group=modules-default file=Api.cinch -->
+<!-- cinch:project group=modules-default file=api.cinch -->
 ```cinch
-module Api where
-  import Data.Nat
+import data/nat
 
-  export Label, label, level
+export Label, label, level
 
-  signature Label a where
-    label :: a -> Nat
-    level :: a -> Nat
-    level x = label x + label x
+signature Label a
+  label: a -> Nat
+  level: a -> Nat
+  level x = label x + label x
 ```
 
-<!-- cinch:project group=modules-default file=Inst.cinch -->
+<!-- cinch:project group=modules-default file=inst.cinch -->
 ```cinch
-module Inst where
-  import Api (Label, label, level)
-  import Data.Nat
+import api (Label, label, level)
+import data/nat
 
-  export Label_Box, Box
+export Box
 
-  data Box where
-    Box :: Nat -> Box
+data Box
+  | Box Nat
 
-  implicit instance Label_Box :: Label Box where
-    label b = case b of
-      Box n -> n
+instance Label Box
+  label b = case b of
+    Box n -> n
 ```
 
-Here `Label_Box` defines only `label`; `level (Box 5)` evaluates through the default `label x + label x` to `10`.
+Here `instance Label Box` defines only `label`; `level (Box 5)` evaluates through the default `label x + label x` to `10`.
 
 ## Resolution rules
 
-- **Default method checks.** Default bodies are checked once at the `signature` declaration. Because defaults are serialized into module interfaces, they must stay within the first-order interface expression subset (an allocating call in a default body is rejected with `class default ... uses unsupported interface syntax`). Omitting a method that has no default is rejected at the `instance` declaration.
-- **Transitive implicit collection.** Implicit instances are gathered across the entire loaded import closure, not merely from the importer's explicit selection list. Importing a module with any selection—or importing a module that transitively imports it—makes its exported `implicit instance` declarations reachable.
-- **Missing and ambiguous instances.** Resolution checks for a unique reachable implicit instance at each use site, reporting either `no instance for <Class> <Type>` or `ambiguous instances for <Class> <Type>`. When multiple implementations of one class exist for the same type, declare them as plain `instance` (never selected implicitly) and pass the desired dictionary explicitly via a module parameter (`import Tally (StepUp) as Up`).
-- **No superclasses.** A function requiring multiple classes lists each constraint directly in its `using` clause:
+- **Default method checks.** Default bodies are checked once at the `signature` declaration. Because defaults serialize into module interfaces, they must stay within the first-order interface expression subset. Omitting a method without a default fails at the `instance` declaration.
+- **Global coherence and orphan rules.** Unnamed implicit `instance` declarations must live in the module defining either the signature or the target type (preventing conflicting orphan instances across packages) and are checked globally across dependencies. `named instance` declarations are exempt from the orphan rule because they are passed explicitly rather than resolved implicitly.
+- **Transitive implicit collection.** Implicit instances gather across the entire loaded import closure. Importing a module (or importing one that transitively imports it) makes its exported `instance` declarations reachable.
+- **Missing and ambiguous instances.** Resolution checks for a unique reachable implicit instance at each use site, reporting `no instance for <Class> <Type>` or `ambiguous instances for <Class> <Type>`. When multiple implementations of one class exist for the same type, declare them as `named instance` and pass the chosen dictionary through a module parameter (`import tally (step-up) as up`).
+- **Constraints.** List required signatures before `=>`:
 
 ```cinch
-explicit :: forall a. using (d :: Label a) => a -> Nat
+explicit: Label a => a -> Nat
 explicit x = level x
 ```
 
-`using` constraints for ordinary signatures are discharged by implicit instance resolution; calling `explicit (Box 5)` resolves `Label_Box` automatically. Call-site `@{...}` syntax supplies runtime capabilities (`Io r`), never type-class dictionaries (`explicit @{d = Label_Box}` fails with `explicit has no capability parameter d`).
+`=>` constraints for ordinary signatures discharge via implicit instance resolution; calling `explicit (Box 5)` resolves `Label Box` automatically. Call-site `@{...}` syntax supplies named type, index, row, region, or capability arguments.
 
-# Stage and data imports
+<a id="stage-and-data-imports"></a>
+# Meta modules, snapshots, and open data
 
-- **`import stage Other`** introduces a compile-time dependency on `Other`. The compiler checks and builds `Other` first so its macros and generators can execute while compiling the importer. The environment variable `CINCH_STAGE_MODE` governs external reads during staging: `refresh` (default) executes reads and records a snapshot, `replay` reads solely from the recorded snapshot (failing if none exists), and `live` performs unrecorded reads. See [staging and macros](14-staging-and-macros.md).
-- **`import data "path" as name`** converts a non-source file at check time and binds the result as `name`. Built-in converters are chosen by file extension: `.txt` (string), `.bytes` (byte buffer), and `.json` (JSON, including direct decoding into a declared `record` type):
+Three module-level declarations let packages share compile-time rules, external build inputs, and extensible variant types without breaking separate compilation:
 
-```cinch
-import data "config.json" as config
-import data "note.txt" as note
-import data "blob.bytes" as blob
-```
-
-The build manifest records the converter, file path, and a 64-bit FNV-1a digest of the file's bytes—never the file contents themselves—so modifying the asset invalidates downstream build artifacts.
+- **Activate compile-time rules (`use meta mod [(args)] [as alias]`):** When a module wants compile-time lints, derivers, or code generators from another module to run during compilation, `use meta` enables those `meta` tables and rules in the importing scope (see [relational metaprogramming and quotations](14-staging-and-macros.md)).
+- **Pin external compile-time data (`snapshot`):** Because builds must remain reproducible, compile-time rules cannot perform arbitrary filesystem or network I/O. Instead, `snapshot` records external files or schemas into compile-time tables with deterministic digests so the build cache invalidates cleanly when inputs change.
+- **Extend sum types across modules (`open data` and `extend`):** Ordinary `data` types fix all constructors in one file, preventing downstream plugins or modules from adding variants. Declaring `open data Name (scope = package | world)` lets modules contribute constructors with `extend`, sealing the full set once at package build or final link time.
 
 # Packages
 
-A package pairs a `.cinchpkg` manifest with a tree of module sources, checked `.cinchif`/`.cpk` interfaces, and linkable package objects (`package.o`). The standard library ships with the toolchain as the `cinch/stdlib` package (inspectable via `cinch pkg info cinch/stdlib`); third-party and workspace packages are installed into `vendor/` with `cinch pkg install`, which writes a lockfile and source tree resolved automatically by step 3 of [module resolution](#module-resolution).
+A package pairs a `.cinchpkg` manifest with module sources, compiled object code (`package.o`), and binary `.cpk` (`CINCHPK1`) interfaces so downstream builds typecheck without re-parsing source files.
 
-The implicit `Prelude` is a curated facade re-exporting core definitions rather than the entire standard library. Placing a source module with the same name beside your entry file overrides the toolchain copy. For manifests, lockfiles, and registry publishing, see [packages, manifests, and the registry](29-package-management.md).
+Manifest entries omit `"name"` whenever it matches the relative file path (such as `data/list.cinch`), and compile-time plugins or wrappers require per-module capability grants under `"meta_plugins"` (for example `diagnostics` or `derive`).
+
+The standard library ships as the `cinch/stdlib` package (inspectable via `cinch pkg info cinch/stdlib`); third-party packages install into `vendor/` with `cinch pkg install`. The implicit `prelude` re-exports core definitions rather than the entire standard library. For manifests, lockfiles, and registry publishing, see [packages, manifests, and the registry](29-package-management.md).
 
 # Current boundaries
 
-- <span class="support-tag support-tag--planned">Coming soon</span> **General parameterized-module composition.** Only signature-typed and value-typed module parameters are currently accepted. Passing parameterized instances as module arguments, nested parameterized instantiations, and dependent index references through parameterized functions are rejected. `Io` capabilities remain lexical and `Copy` remains structural; neither can be abstracted as an arbitrary module parameter.
-- <span class="support-tag support-tag--planned">Coming soon</span> **Richer dependent module interfaces.** Signature blocks currently admit `opaque type` and `record` declarations alongside methods (spliced ahead of the signature so method types can reference them). Full dependent module signatures—packaging associated type families, semantic models, laws, and staged generators, as well as settled applicative/generative functor identity rules—are planned. The following schematic target syntax is not yet accepted:
+- <span class="support-tag support-tag--planned">Coming soon</span> **General parameterized-module composition.** Only signature-typed and value-typed module parameters are currently accepted. Passing parameterized instances as module arguments, nested parameterized instantiations, and dependent index references through parameterized functions are rejected. `IO r` capabilities remain lexical and `Copy` remains structural; neither can be abstracted as an arbitrary module parameter.
+- <span class="support-tag support-tag--planned">Coming soon</span> **Richer dependent module interfaces.** Signature blocks currently admit `opaque type`, `data` records, and associated `type` declarations (used, for example, by `Compose` in `optic`) alongside methods. Full dependent module signatures packaging semantic models, laws, and applicative/generative functor identity rules are planned:
 
 ```text
-signature Filtering (c :: Type -> Type) where
-  type Output :: forall a. (a -> Bool) -> c a -> Type
-  filter :: forall a. (p :: a -> Bool) -> (xs :: c a) -> Output p xs
+signature Filtering (c: Type -> Type)
+  type Output: (a -> Bool) -> c a -> Type
+  filter: (p: a -> Bool) -> (xs: c a) -> Output p xs
 ```

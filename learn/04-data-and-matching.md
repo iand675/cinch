@@ -1,233 +1,222 @@
 # 4. Model data and handle every case
 
-A `data` declaration introduces a type and the constructors that build its values. A `record` declaration introduces a type with named fields. `case` takes a value apart again, and the checker refuses a function that forgets an alternative. This chapter builds a program with both declarations, a nested pattern, and a total function, using:
+A `data` declaration introduces a new type—either a sum of distinct variants or a record with named fields. `case` inspects a value and forces you to handle every variant. This chapter builds a small pricing program with records, variants, nested patterns, functional updates, and exhaustive checks:
 
 ```sh
-cinch check Main.cinch
-cinch run Main.cinch
+cinch check main.cinch
+cinch run main.cinch
 ```
 
-Prerequisites: [chapter 1](01-first-program.md), [chapter 2](02-values-and-layout.md), and [chapter 3](03-functions.md). You need module layout, signatures, values, and the indentation rule from those chapters.
+Prerequisites: [chapter 1](01-first-program.md), [chapter 2](02-values-and-layout.md), and [chapter 3](03-functions.md).
 
 # A complete program
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  record Item where
-    price :: Nat
-    quantity :: Nat
+data Item = { price: Nat, quantity: Nat }
 
-  data Delivery where
-    Collect :: Delivery
-    Ship :: Nat -> Delivery
-    Express :: Nat -> Delivery
+data Delivery
+  | Collect
+  | Ship Nat
+  | Express Nat
 
-  fee :: Delivery -> Nat
-  fee method = case method of
-    Collect -> 0
-    Ship distance -> distance * 2
-    Express distance -> 5 + distance * 3
+fee: Delivery -> Nat
+fee method = case method of
+  Collect -> 0
+  Ship distance -> distance * 2
+  Express distance -> 5 + distance * 3
 
-  total :: Item -> Delivery -> Nat
-  total item method = item.price * item.quantity + fee method
+total: Item -> Delivery -> Nat
+total item method = item.price * item.quantity + fee method
 
-  main :: Int
-  main =
-    if total (Item { price = 7, quantity = 3 }) (Express 2) == 32
-    then 0
-    else 1
+main: Int
+main =
+  if total (Item { price = 7, quantity = 3 }) (Express 2) == 32
+  then 0
+  else 1
 ```
 
-The file starts with `record Item where`, which declares the fields `price :: Nat` and `quantity :: Nat`. Then `data Delivery where` declares three constructors: `Collect` with no fields, and `Ship` and `Express` with one `Nat` each. `fee :: Delivery -> Nat` examines its argument with `case` and returns `0`, `distance * 2`, or `5 + distance * 3`. `total :: Item -> Delivery -> Nat` projects both fields with `item.price` and `item.quantity`, multiplies them, and adds `fee method`. `main :: Int` constructs `Item { price = 7, quantity = 3 }` and `Express 2`, passes them to `total`, and exits 0 because `7 * 3` is `21` and the express fee is `11`.
+`data Item = { price: Nat, quantity: Nat }` declares a record type with two `Nat` fields. `data Delivery` declares three constructors: `Collect`, `Ship Nat`, and `Express Nat`. `fee` matches on `Delivery`, `total` projects `item.price` and `item.quantity` and adds `fee method`, and `main` exits 0 because `7 * 3 + (5 + 2 * 3)` equals `32`.
 
 # data declarations
 
-`data` names a type and lists its constructors, one per line, each with a type:
+A variant `data` declaration lists each constructor after `|`:
 
 | Line | Meaning |
 | --- | --- |
-| `data Delivery where` | opens the declaration and names the type |
-| `Collect :: Delivery` | a constructor with no fields |
-| `Ship :: Nat -> Delivery` | a constructor holding one `Nat` |
-| `Express :: Nat -> Delivery` | a second constructor holding one `Nat` |
+| `data Delivery` | opens the declaration and names the type |
+| `\| Collect` | a constructor with no fields |
+| `\| Ship Nat` | a constructor holding one `Nat` |
+| `\| Express Nat` | a second constructor holding one `Nat` |
 
-A constructor's type lists its fields and ends with the type it builds: `Ship :: Nat -> Delivery` takes one `Nat` and produces a `Delivery`. Constructors are written with a capital letter and are applied like functions, so `Ship 4` is a `Delivery`. A data type with several constructors describes alternatives, and a value is exactly one of them.
-
-One constructor may hold several fields. In a `data Span where` declaration, `Line :: Nat -> Nat -> Span` builds a `Span` from two numbers.
+Constructors start with an uppercase letter and apply like functions: `Ship 4` builds a `Delivery`. A constructor can hold multiple positional fields, such as `data Span | Line Nat Nat`, which builds a `Span` from two `Nat` values.
 
 # case and patterns
 
-`case` examines a value and selects an alternative by constructor:
+`case` inspects a value and runs the matching branch:
 
 Fragment, from `fee` above:
 
 ```cinch
-    case method of
-      Collect -> 0
-      Ship distance -> distance * 2
-      Express distance -> 5 + distance * 3
+  case method of
+    Collect -> 0
+    Ship distance -> distance * 2
+    Express distance -> 5 + distance * 3
 ```
 
-The alternatives are indented under `of` and aligned with each other. Each one is a pattern, then `->`, then an expression. A pattern that names a constructor with the same number of fields as that constructor has binds those fields: `Ship distance` binds the stored `Nat` to `distance`. All alternatives must produce the same type, here `Nat`.
+All branches align in the same column under `of` and must return the same type. Indenting one branch further than the others causes the parser to read it as a continuation of the previous branch (`expected ';' or '}' in the alternative block`).
 
-Alignment is a requirement. Indenting one alternative further than the others makes the compiler read it as a continuation of the previous one, and the report is ``cinch: Main.cinch: 9:11: expected `;` or `}` in the alternative block, found Arrow``.
-
-Patterns also match tuples. `case pair of (left, right) -> left + right` binds both halves, and a `let` may destructure the same way: `let (flag, count) = (True, 7) in count`.
+Patterns also destructure pairs in `case` (`case pair of (left, right) -> left + right`) and in `let` (`let (flag, count) = (True, 7) in count`).
 
 # Records
 
-`record` declares a named product. Each field has a type. The order of the fields in the declaration does not constrain construction or patterns, which use the names.
+A `data Name = { ... }` declaration defines a record whose implicit constructor shares the type name (or write `data Span = MkSpan { line: Nat, col: Nat }` to choose a different constructor name).
 
-Construction names every field: `Item { price = 7, quantity = 3 }`. Fields may appear in any order, and the checker rejects a construction that omits one:
+Construction names every field in any order, and the compiler rejects missing or unknown fields:
 
 | Message | What produced it |
 | --- | --- |
-| `cinch: 7:14: record construction is missing field quantity (in Main.cinch)` | `Item { price = 7 }` |
-| `cinch: 6:32: unknown record field quantity on price (in Main.cinch)` | a field name the record does not declare |
+| `cinch: 6:12: record construction is missing field quantity (in main.cinch)` | `Item { price = 7 }` |
+| `cinch: 5:30: unknown record field tax on Item (in main.cinch)` | a field name the record does not declare |
 
-Projection reads one field with a dot: `item.price`. That is an expression of the field's type, and it needs no pattern match.
+Read a field directly with dot projection: `item.price`.
 
-A pattern may name fields, and it may list them in any order:
-
-Fragment, from a function that checks whether an item is free:
-
-```cinch
-    case item of
-      Item { quantity = 0, price = p } -> True
-      Item { quantity = n, price = p } -> False
-```
-
-`Item { quantity = n }` alone is not a valid pattern: like construction, a record pattern must name every field, and the checker reports `cinch: 8:5: record pattern is missing field price (in Main.cinch)`. Changing one field means constructing the whole record again and reading the untouched fields from the old value:
+Record patterns support field punning (`Item { price, quantity }`) and wildcard matching (`..`) when you only care about specific fields:
 
 Fragment:
 
 ```cinch
-  reprice :: Item -> Nat -> Item
-  reprice item newprice = Item { price = newprice, quantity = item.quantity }
+  case item of
+    Item { quantity = 0, .. } -> True
+    Item { quantity = _, .. } -> False
 ```
+
+Omitting fields *without* `..` is still rejected so you never forget a field unintentionally.
+
+To update fields without mutating anything, spread an existing value with `..`:
+
+Fragment:
+
+```cinch
+reprice: Item -> Nat -> Item
+reprice item newprice = Item { ..item, price = newprice }
+```
+
+This shorthand also supports nested paths (`Order { ..order, customer.address.city = "Portland" }`). When you want to pass a field accessor as a value, a leading dot like `.price` builds a first-class lens from the `optic` module usable with `get`, `set`, and `over`.
 
 # Nested patterns
 
-A pattern may match the fields of a constructor in place, without a second `case`. Here the field of `Held` is itself a `Box`:
+Patterns nest directly inside constructors without extra `case` expressions:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-module Main where
-  data Box where
-    Empty :: Box
-    Held :: Box -> Box
+data Box
+  | Empty
+  | Held Box
 
-  weight :: Box -> Nat
-  weight box = case box of
-    Empty -> 1
-    Held Empty -> 11
-    Held (Held inner) -> 21
+weight: Box -> Nat
+weight box = case box of
+  Empty -> 1
+  Held Empty -> 11
+  Held (Held inner) -> 21
 
-  main :: Int
-  main = if weight (Held (Held Empty)) == 21 then 0 else 1
+main: Int
+main = if weight (Held (Held Empty)) == 21 then 0 else 1
 ```
 
-`Held Empty` is one pattern that requires a `Held` whose field is `Empty`, and `Held (Held inner)` requires two layers. A record pattern nests inside a constructor pattern too: with a record `Pair` holding `left` and `right`, `Box Pair { left = 0, right = r }` matches a box that contains a record whose `left` field is `0`.
+`Held Empty` matches a `Held` wrapping `Empty`, and `Held (Held inner)` matches two layers deep. Record patterns nest the same way (`Held (Item { price = 0, .. })`).
 
 # Coverage
 
-The checker requires every constructor of the matched type to be handled. Deleting the `Collect` alternative from `fee` is an error:
+The compiler requires every constructor to be covered. Dropping `Collect` from `fee` fails compilation:
 
 <!-- cinch:reject contains="non-exhaustive patterns: constructor Collect is not covered" -->
 ```cinch
-module Main where
-  data Delivery where
-    Collect :: Delivery
-    Ship :: Nat -> Delivery
+data Delivery
+  | Collect
+  | Ship Nat
 
-  fee :: Delivery -> Nat
-  fee method = case method of
-    Ship distance -> distance * 2
+fee: Delivery -> Nat
+fee method = case method of
+  Ship distance -> distance * 2
 
-  main :: Int
-  main = if fee (Ship 4) == 8 then 0 else 1
+main: Int
+main = if fee (Ship 4) == 8 then 0 else 1
 ```
 
-The full text is `cinch: 7:16: non-exhaustive patterns: constructor Collect is not covered (in Main.cinch)`. Coverage is checked on the patterns, not on which values you believe you construct, so adding a constructor to a `data` declaration forces an update at every `case` that matches it.
+Adding a constructor to a `data` declaration immediately flags every `case` in your codebase that forgets to handle it.
 
-A guarded alternative counts as covering nothing, because its guard can be false. Add an unguarded alternative for the case the guard rejects:
+Guarded branches (`| cond`) do not count toward coverage because their guard can evaluate to `False`. Always follow a guarded branch with an unguarded fallback:
 
 <!-- cinch:reject contains="non-exhaustive patterns: constructor Small is not covered by an unguarded row" -->
 ```cinch
-module Main where
-  data Size where
-    Small :: Nat -> Size
-    Huge :: Size
+data Size
+  | Small Nat
+  | Huge
 
-  band :: Size -> Nat
-  band size = case size of
-    Small n | n > 100 -> 3
-    Huge -> 2
+band: Size -> Nat
+band size = case size of
+  Small n | n > 100 -> 3
+  Huge -> 2
 
-  main :: Int
-  main = if band (Small 5) == 1 then 0 else 1
+main: Int
+main = if band (Small 5) == 1 then 0 else 1
 ```
 
-The message names the constructor and explains the rule: ``cinch: 7:15: non-exhaustive patterns: constructor Small is not covered by an unguarded row (a guarded row covers nothing, since its guard can fail); add an unguarded final row such as `_ -> ...` (in Main.cinch)``. The guard here is `n > 100`, which is false for `Small 5`, so a second `Small` alternative with no guard is required.
+Adding `Small _ -> 1` before `Huge -> 2` covers the remaining `Small` values.
 
 # Order, wildcards, and equations
 
-Alternatives are tried in source order, and the first match wins. A catch-all `_` before a constructor alternative makes the later alternative unreachable: a `case` whose first alternative is `_ -> 1` returns `1` for `On` as well, even when `On -> 0` follows. Put `_` last.
+Branches are tested top to bottom, and the first match wins. Putting `_ -> 1` before `Collect -> 0` makes `Collect` unreachable, so always put catch-all `_` patterns last.
 
-`_` matches without binding. `whole@pattern` binds the whole matched value as well as its parts, so `whole@(Ship distance) -> distance` may use `whole` and `distance` in the same body.
-
-A function may also be written as several equations with patterns instead of one `case`:
+Use `whole@pattern` to bind both the whole value and its inner fields (`whole@(Ship distance) -> ...`). Functions can also match directly in top-level equations instead of writing `case`:
 
 Fragment:
 
 ```cinch
-  delivery-cost :: Delivery -> Nat
-  delivery-cost Collect = 0
-  delivery-cost (Ship distance) = distance * 2
+delivery-cost: Delivery -> Nat
+delivery-cost Collect = 0
+delivery-cost (Ship distance) = distance * 2
+delivery-cost (Express distance) = 5 + distance * 3
 ```
 
-A constructor pattern in an equation needs parentheses; a bare constructor name does not. Source order and coverage rules are the same as inside `case`.
-
-A variable may appear only once per pattern. `case pair of (n, n) -> True` is rejected with `cinch: 4:9: variable n is bound twice in the same pattern (in Main.cinch)`. Use two names and compare them in a guard or in the body.
-
-A constructor pattern must supply one subpattern per field, no more and no fewer. Writing `Ship a b` for the one-field constructor `Ship` is rejected with `cinch: 9:5: constructor Ship expects 1 field patterns, got 2 (in Main.cinch)`.
+Wrap multi-word constructor patterns in parentheses (`(Ship distance)`). Each variable may appear only once per pattern (`(n, n)` is rejected), and constructor patterns must supply the exact number of fields (`Ship a b` is rejected).
 
 # What the compiler enforces
 
-- A `case` or a pattern-equation group covers every constructor of the matched type, with an unguarded alternative for anything a guard can exclude.
-- Every alternative produces the same type, and that type matches the enclosing signature.
-- A record construction names every declared field, and so does a record pattern; neither may name a field the record does not declare.
-- A pattern binds each variable at most once, and a constructor pattern has exactly as many subpatterns as the constructor has fields.
-- Alternatives are ordered, and an earlier alternative shadows any later one.
+- `case` and pattern equations cover every constructor with at least one unguarded branch.
+- Every branch returns the same type, matching the function signature.
+- Record construction and record patterns without `..` name every declared field.
+- Patterns bind each variable once and match each constructor's arity.
+- Branches execute in source order, with earlier branches shadowing later ones.
 
 # Diagnostics you will meet
 
 | Message | What produced it |
 | --- | --- |
-| `cinch: 7:16: non-exhaustive patterns: constructor Collect is not covered (in Main.cinch)` | a `case` on `Delivery` with only a `Ship` alternative |
-| ``cinch: 7:15: non-exhaustive patterns: constructor Small is not covered by an unguarded row (a guarded row covers nothing, since its guard can fail); add an unguarded final row such as `_ -> ...` (in Main.cinch)`` | a `Small n` alternative whose only row is guarded by `n > 100` |
-| `cinch: 7:14: record construction is missing field quantity (in Main.cinch)` | `Item { price = 7 }` |
-| `cinch: 8:5: record pattern is missing field price (in Main.cinch)` | the pattern `Item { quantity = n }` |
-| `cinch: 6:32: unknown record field quantity on price (in Main.cinch)` | a construction naming a field the record does not have |
-| `cinch: 4:9: variable n is bound twice in the same pattern (in Main.cinch)` | `(n, n)` |
-| `cinch: 9:5: constructor Ship expects 1 field patterns, got 2 (in Main.cinch)` | `Ship a b` for the one-field constructor `Ship` |
+| `cinch: 6:14: non-exhaustive patterns: constructor Collect is not covered (in main.cinch)` | a `case` on `Delivery` missing `Collect` |
+| ``cinch: 6:13: non-exhaustive patterns: constructor Small is not covered by an unguarded row ... (in main.cinch)`` | a guarded `Small n` branch with no unguarded fallback |
+| `cinch: 6:12: record construction is missing field quantity (in main.cinch)` | `Item { price = 7 }` |
+| `cinch: 7:3: record pattern is missing field price (in main.cinch)` | `Item { quantity = n }` without `..` |
+| `cinch: 5:30: unknown record field tax on Item (in main.cinch)` | naming an undeclared record field |
+| `cinch: 3:9: variable n is bound twice in the same pattern (in main.cinch)` | `(n, n)` |
+| `cinch: 8:3: constructor Ship expects 1 field patterns, got 2 (in main.cinch)` | `Ship a b` for one-field `Ship` |
 
 # Exercises
 
-1. Add `Drone :: Nat -> Delivery`, charge `9 + distance * 4` for it, and explain what `cinch check` reports if you add the constructor and forget the alternative.
+1. Add `| Drone Nat` to `Delivery`, charge `9 + distance * 4` for it, and explain what `cinch check` reports if you add the constructor without updating `fee`.
 
 <details><summary>Answer</summary>
 
-Add the constructor line to `data Delivery` and `Drone distance -> 9 + distance * 4` to `fee`. Without the alternative, `check` reports `cinch: 13:16: non-exhaustive patterns: constructor Drone is not covered (in Main.cinch)`, because the declaration admits a value that `fee` does not handle. With both changes, `fee (Drone 2)` is `17`.
+Add `| Drone Nat` to `data Delivery` and `Drone distance -> 9 + distance * 4` to `fee`. Without the new branch, `cinch check` reports `non-exhaustive patterns: constructor Drone is not covered`, catching the missing case at compile time.
 
 </details>
 
-2. Rewrite `total` with a `case` on the record, using the pattern `Item { price = p, quantity = q }`, and explain why the body no longer mentions `item`.
+2. Rewrite `total` using a `case` pattern `Item { price = p, quantity = q }`, and explain why the body no longer references `item`.
 
 <details><summary>Answer</summary>
 
-`total item method = case item of Item { price = p, quantity = q } -> p * q + fee method`. The pattern binds the two fields, so the body uses `p` and `q` directly and `item` is only the scrutinee. The result is unchanged: `total (Item { price = 7, quantity = 3 }) (Ship 1)` is `23`.
+`total item method = case item of Item { price = p, quantity = q } -> p * q + fee method`. The pattern binds `p` and `q` directly, so `item` is only inspected once at the `case` header.
 
 </details>
 
