@@ -114,7 +114,7 @@ producer-create cfg pool initialize-pid owns-pool =
     Ok _ ->
       case pool-refresh-metadata pool Nil of
         Err e -> Err e
-        Ok meta ->
+        Ok msg-meta ->
           let pid-res = (
             if cfg.idempotent && initialize-pid then init-idempotent-pid pool cfg.retries cfg.retry-backoff-ms cfg.request-timeout-ms
             else Ok (no-producer-id, no-producer-epoch)
@@ -199,8 +199,8 @@ now-ms _ =
     None -> 0
 
 pick-partition: ClusterMetadata -> String -> Option Bytes -> I32 -> (I32, I32)
-pick-partition meta topic key-opt rr =
-  let pcount = metadata-partition-count meta topic in
+pick-partition msg-meta topic key-opt rr =
+  let pcount = metadata-partition-count msg-meta topic in
   if le-i32 pcount 0 then (0, rr)
   else case key-opt of
     Some kb -> (partition-for-key kb pcount, rr)

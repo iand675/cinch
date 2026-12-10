@@ -101,7 +101,7 @@ find-topic-in name xs = case xs of
     else find-topic-in name rest
 
 metadata-find-topic: ClusterMetadata -> String -> Option TopicMetadata
-metadata-find-topic meta name = find-topic-in name meta.topics
+metadata-find-topic msg-meta name = find-topic-in name msg-meta.topics
 
 count-parts: List PartitionInfo -> I32 -> I32
 count-parts xs acc = case xs of
@@ -109,7 +109,7 @@ count-parts xs acc = case xs of
   Cons _ rest -> count-parts rest (wrapping-add-i32 acc 1)
 
 metadata-partition-count: ClusterMetadata -> String -> I32
-metadata-partition-count meta topic = case metadata-find-topic meta topic of
+metadata-partition-count msg-meta topic = case metadata-find-topic msg-meta topic of
   None -> 0
   Some tm -> count-parts tm.partitions 0
 
@@ -121,7 +121,7 @@ find-part-leader pid xs = case xs of
     else find-part-leader pid rest
 
 metadata-leader-for: ClusterMetadata -> TopicPartition -> Option I32
-metadata-leader-for meta tp = case metadata-find-topic meta tp.topic of
+metadata-leader-for msg-meta tp = case metadata-find-topic msg-meta tp.topic of
   None -> None
   Some tm -> find-part-leader tp.partition tm.partitions
 
@@ -133,7 +133,7 @@ find-broker nid xs = case xs of
     else find-broker nid rest
 
 metadata-broker-by-id: ClusterMetadata -> I32 -> Option BrokerNode
-metadata-broker-by-id meta nid = find-broker nid meta.brokers
+metadata-broker-by-id msg-meta nid = find-broker nid msg-meta.brokers
 
 parts-to-tps: String -> List PartitionInfo -> List TopicPartition
 parts-to-tps topic xs = case xs of
@@ -142,6 +142,6 @@ parts-to-tps topic xs = case xs of
     Cons (TopicPartition { topic = topic, partition = pi.partition-id }) (parts-to-tps topic rest)
 
 metadata-topic-partitions: ClusterMetadata -> String -> List TopicPartition
-metadata-topic-partitions meta topic = case metadata-find-topic meta topic of
+metadata-topic-partitions msg-meta topic = case metadata-find-topic msg-meta topic of
   None -> Nil
   Some tm -> parts-to-tps topic tm.partitions

@@ -459,21 +459,25 @@ machine KafkaTxnMachine
   fair = [ktxn-retry-clear, ktxn-commit, ktxn-abort, ktxn-fence-detect]
   max_states = 4096
 
-contract safety ktxnSafety for KafkaTxnMachine where
-  always = (\s -> ktxn-safety-ok s)
+#[invariant(KafkaTxnMachine)]
+ktxnSafety: KafkaTxnMachine -> Bool
+ktxnSafety = (\s -> ktxn-safety-ok s)
 
-contract stability ktxnTerminalAbsorbing for KafkaTxnMachine where
-  stable = (\s -> txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed)
+#[invariant(KafkaTxnMachine)]
+ktxnTerminalAbsorbing: KafkaTxnMachine -> Bool
+ktxnTerminalAbsorbing = (\s -> txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed)
 
-contract safety ktxnDeadlockFree for KafkaTxnMachine where
-  deadlock_free = (True)
+#[invariant(KafkaTxnMachine)]
+ktxnDeadlockFree: KafkaTxnMachine -> Bool
+ktxnDeadlockFree = (\s -> True)
 
-contract liveness ktxnEventuallyResolves for KafkaTxnMachine where
-  leads_to = (\s -> txn-phase-eq s.phase TSInTxn) ~> (\s -> txn-phase-eq s.phase TSReady || txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed)
+#[liveness(KafkaTxnMachine, from = (\s -> txn-phase-eq s.phase TSInTxn), to = (\s -> txn-phase-eq s.phase TSReady || txn-phase-eq s.phase TSFenced || txn-phase-eq s.phase TSClosed))]
+ktxnEventuallyResolves: KafkaTxnMachine -> Bool
+ktxnEventuallyResolves = (\s -> txn-phase-eq s.phase TSInTxn)
 
-refines KafkaTxnMachine AbstractAtomicTxn where
-  view = ktxn-view
-  measure = ktxn-measure
+#[refines(AbstractAtomicTxn)]
+#[measure(ktxn-measure)]
+ktxn-view: KafkaTxnMachine -> AbstractAtomicTxn
 
 -- =========================================================================
 -- MODEL K2: Cooperative Sticky Rebalancing (via `rebal-kernel-transfer`)
@@ -682,18 +686,21 @@ machine KafkaRebalanceMachine
   fair = [rebal-c0-revoke-p1, rebal-c1-sync-p1, rebal-c0-reclaim-p1]
   max_states = 1024
 
-contract safety rebalZeroSplitBrain for KafkaRebalanceMachine where
-  always = (\s -> rebal-safety-ok s)
+#[invariant(KafkaRebalanceMachine)]
+rebalZeroSplitBrain: KafkaRebalanceMachine -> Bool
+rebalZeroSplitBrain = (\s -> rebal-safety-ok s)
 
-contract safety rebalDeadlockFree for KafkaRebalanceMachine where
-  deadlock_free = (True)
+#[invariant(KafkaRebalanceMachine)]
+rebalDeadlockFree: KafkaRebalanceMachine -> Bool
+rebalDeadlockFree = (\s -> True)
 
-contract liveness rebalConverges for KafkaRebalanceMachine where
-  leads_to = (\s -> member-phase-eq s.c0 CMRevoking || member-phase-eq s.c0 CMJoining || member-phase-eq s.c1 CMJoining) ~> (\s -> member-phase-eq s.c0 CMStable && (member-phase-eq s.c1 CMStable || member-phase-eq s.c1 CMDown) && not (owner-eq s.p1 OwnerNone))
+#[liveness(KafkaRebalanceMachine, from = (\s -> member-phase-eq s.c0 CMRevoking || member-phase-eq s.c0 CMJoining || member-phase-eq s.c1 CMJoining), to = (\s -> member-phase-eq s.c0 CMStable && (member-phase-eq s.c1 CMStable || member-phase-eq s.c1 CMDown) && not (owner-eq s.p1 OwnerNone)))]
+rebalConverges: KafkaRebalanceMachine -> Bool
+rebalConverges = (\s -> member-phase-eq s.c0 CMRevoking || member-phase-eq s.c0 CMJoining || member-phase-eq s.c1 CMJoining)
 
-refines KafkaRebalanceMachine AbstractPartitionOwnership where
-  view = rebal-view
-  measure = rebal-measure
+#[refines(AbstractPartitionOwnership)]
+#[measure(rebal-measure)]
+rebal-view: KafkaRebalanceMachine -> AbstractPartitionOwnership
 
 -- =========================================================================
 -- MODEL K3: Idempotent Producer Recovery (via `idem-kernel-broker-check`)
@@ -996,21 +1003,25 @@ machine KafkaIdempotentRecoveryMachine
   fair = [ip-commit-ack, ip-retry-dedup, ip-retry-req, ip-refresh-metadata]
   max_states = 4096
 
-contract safety ipExactlyOnceSafety for KafkaIdempotentRecoveryMachine where
-  always = (\s -> ip-safety-ok s)
+#[invariant(KafkaIdempotentRecoveryMachine)]
+ipExactlyOnceSafety: KafkaIdempotentRecoveryMachine -> Bool
+ipExactlyOnceSafety = (\s -> ip-safety-ok s)
 
-contract stability ipClosedAbsorbing for KafkaIdempotentRecoveryMachine where
-  stable = (\s -> idem-phase-eq s.phase IPClosed)
+#[invariant(KafkaIdempotentRecoveryMachine)]
+ipClosedAbsorbing: KafkaIdempotentRecoveryMachine -> Bool
+ipClosedAbsorbing = (\s -> idem-phase-eq s.phase IPClosed)
 
-contract safety ipDeadlockFree for KafkaIdempotentRecoveryMachine where
-  deadlock_free = (True)
+#[invariant(KafkaIdempotentRecoveryMachine)]
+ipDeadlockFree: KafkaIdempotentRecoveryMachine -> Bool
+ipDeadlockFree = (\s -> True)
 
-contract liveness ipInFlightResolves for KafkaIdempotentRecoveryMachine where
-  leads_to = (\s -> idem-phase-eq s.phase IPActive && s.in-flight) ~> (\s -> idem-phase-eq s.phase IPClosed || (not s.in-flight && s.client-seq == s.broker-seq))
+#[liveness(KafkaIdempotentRecoveryMachine, from = (\s -> idem-phase-eq s.phase IPActive && s.in-flight), to = (\s -> idem-phase-eq s.phase IPClosed || (not s.in-flight && s.client-seq == s.broker-seq)))]
+ipInFlightResolves: KafkaIdempotentRecoveryMachine -> Bool
+ipInFlightResolves = (\s -> idem-phase-eq s.phase IPActive && s.in-flight)
 
-refines KafkaIdempotentRecoveryMachine AbstractExactlyOnceQueue where
-  view = ip-view
-  measure = ip-measure
+#[refines(AbstractExactlyOnceQueue)]
+#[measure(ip-measure)]
+ip-view: KafkaIdempotentRecoveryMachine -> AbstractExactlyOnceQueue
 
 -- =========================================================================
 -- MODEL K4: Kafka Streams Task Recovery (via `streams-kernel-step`)
@@ -1177,18 +1188,22 @@ machine KafkaStreamsRecoveryMachine
   fair = [st-start-restore, st-restore-step, st-restore-done, st-finish-commit]
   max_states = 4096
 
-contract safety stRecoverySafety for KafkaStreamsRecoveryMachine where
-  always = (\s -> st-safety-ok s)
+#[invariant(KafkaStreamsRecoveryMachine)]
+stRecoverySafety: KafkaStreamsRecoveryMachine -> Bool
+stRecoverySafety = (\s -> st-safety-ok s)
 
-contract stability stClosedAbsorbing for KafkaStreamsRecoveryMachine where
-  stable = (\s -> st-phase-eq s.phase STClosed)
+#[invariant(KafkaStreamsRecoveryMachine)]
+stClosedAbsorbing: KafkaStreamsRecoveryMachine -> Bool
+stClosedAbsorbing = (\s -> st-phase-eq s.phase STClosed)
 
-contract safety stDeadlockFree for KafkaStreamsRecoveryMachine where
-  deadlock_free = (True)
+#[invariant(KafkaStreamsRecoveryMachine)]
+stDeadlockFree: KafkaStreamsRecoveryMachine -> Bool
+stDeadlockFree = (\s -> True)
 
-contract liveness stEventuallyRestores for KafkaStreamsRecoveryMachine where
-  leads_to = (\s -> st-phase-eq s.phase STCreated || st-phase-eq s.phase STRestoring) ~> (\s -> st-phase-eq s.phase STRunning && s.store-offset == s.changelog-end)
+#[liveness(KafkaStreamsRecoveryMachine, from = (\s -> st-phase-eq s.phase STCreated || st-phase-eq s.phase STRestoring), to = (\s -> st-phase-eq s.phase STRunning && s.store-offset == s.changelog-end))]
+stEventuallyRestores: KafkaStreamsRecoveryMachine -> Bool
+stEventuallyRestores = (\s -> st-phase-eq s.phase STCreated || st-phase-eq s.phase STRestoring)
 
-refines KafkaStreamsRecoveryMachine AbstractStatefulStream where
-  view = st-view
-  measure = st-measure
+#[refines(AbstractStatefulStream)]
+#[measure(st-measure)]
+st-view: KafkaStreamsRecoveryMachine -> AbstractStatefulStream

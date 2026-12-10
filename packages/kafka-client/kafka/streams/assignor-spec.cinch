@@ -101,11 +101,14 @@ machine KafkaStreamsTaskAssignmentMachine
   fair = [task-assignment-step]
   max_states = 256
 
-contract safety streamsTaskSafety for KafkaStreamsTaskAssignmentMachine where
-  always = (\s -> task-safety s)
+#[invariant(KafkaStreamsTaskAssignmentMachine)]
+streamsTaskSafety: KafkaStreamsTaskAssignmentMachine -> Bool
+streamsTaskSafety = (\s -> task-safety s)
 
-contract safety streamsTaskDeadlockFree for KafkaStreamsTaskAssignmentMachine where
-  deadlock_free = (True)
+#[invariant(KafkaStreamsTaskAssignmentMachine)]
+streamsTaskDeadlockFree: KafkaStreamsTaskAssignmentMachine -> Bool
+streamsTaskDeadlockFree = (\s -> True)
 
-contract liveness streamsTaskBalances for KafkaStreamsTaskAssignmentMachine where
-  leads_to = (\s -> s.c1-joined) ~> (\s -> task-balanced s)
+#[liveness(KafkaStreamsTaskAssignmentMachine, from = (\s -> s.c1-joined), to = (\s -> task-balanced s))]
+streamsTaskBalances: KafkaStreamsTaskAssignmentMachine -> Bool
+streamsTaskBalances = (\s -> s.c1-joined)

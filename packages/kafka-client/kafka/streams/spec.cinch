@@ -158,21 +158,26 @@ machine KafkaStreamsEosMachine
 
   fair = [model-start-restore, model-caught-up, model-restore-done, model-output-ack, model-changelog-ack, model-offset-ack, model-request-commit, model-commit-ack]
 
-contract safety streamsEosSafety for KafkaStreamsEosMachine where
-  always = (\s -> model-safety s)
+#[invariant(KafkaStreamsEosMachine)]
+streamsEosSafety: KafkaStreamsEosMachine -> Bool
+streamsEosSafety = (\s -> model-safety s)
 
-contract safety streamsEosTerminalAbsorbing for KafkaStreamsEosMachine where
-  always = (\s -> not s.terminal-escaped)
+#[invariant(KafkaStreamsEosMachine)]
+streamsEosTerminalAbsorbing: KafkaStreamsEosMachine -> Bool
+streamsEosTerminalAbsorbing = (\s -> not s.terminal-escaped)
 
-contract safety streamsEosDeadlockFree for KafkaStreamsEosMachine where
-  deadlock_free = (True)
+#[invariant(KafkaStreamsEosMachine)]
+streamsEosDeadlockFree: KafkaStreamsEosMachine -> Bool
+streamsEosDeadlockFree = (\s -> True)
 
-contract liveness streamsEosEventuallyRestores for KafkaStreamsEosMachine where
-  leads_to = (\s -> model-waiting-restore s) ~> (\s -> model-restored-or-terminal s)
+#[liveness(KafkaStreamsEosMachine, from = (\s -> model-waiting-restore s), to = (\s -> model-restored-or-terminal s))]
+streamsEosEventuallyRestores: KafkaStreamsEosMachine -> Bool
+streamsEosEventuallyRestores = (\s -> model-waiting-restore s)
 
-contract liveness streamsEosTransactionResolves for KafkaStreamsEosMachine where
-  leads_to = (\s -> model-active-transaction s) ~> (\s -> model-resolution-complete s)
+#[liveness(KafkaStreamsEosMachine, from = (\s -> model-active-transaction s), to = (\s -> model-resolution-complete s))]
+streamsEosTransactionResolves: KafkaStreamsEosMachine -> Bool
+streamsEosTransactionResolves = (\s -> model-active-transaction s)
 
-refines KafkaStreamsEosMachine AbstractEosPublication where
-  view = model-view
-  measure = model-measure
+#[refines(AbstractEosPublication)]
+#[measure(model-measure)]
+model-view: KafkaStreamsEosMachine -> AbstractEosPublication

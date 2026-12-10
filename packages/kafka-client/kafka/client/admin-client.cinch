@@ -233,12 +233,12 @@ admin-list-groups adm = case adm of
   MkAdminClient _ pool _ ->
     case pool-refresh-metadata pool Nil of
       Err e -> Err e
-      Ok meta ->
+      Ok msg-meta ->
         let ver = (case negotiate-for-meta (conn-api-versions (pool-bootstrap pool)) LgReq/list-groups-request-meta 4 of Ok v -> if gt-i16 v 4 then 4 else v; Err _ -> 4) in
         let req = LgReq/ListGroupsRequest { states-filter = empty-kafka-array, types-filter = empty-kafka-array } in
         case LgReq/encode-list-groups-request ver req of
           Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
-          Ok body -> list-broker-groups pool meta.brokers ver body
+          Ok body -> list-broker-groups pool msg-meta.brokers ver body
 
 list-broker-groups: forall (r: Region). (io: Io r) => BrokerPool r -> List BrokerNode -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError (List GroupListing)
 list-broker-groups pool brokers ver body = case brokers of

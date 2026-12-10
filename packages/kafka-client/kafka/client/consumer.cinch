@@ -224,9 +224,9 @@ subscription-strategy name =
   else Err (mk-kafka-error (ConfigurationError ["unknown group assignor"]) "unknown group assignor")
 
 subscription-counts: ClusterMetadata -> List String -> List (String, I32)
-subscription-counts meta topics = case topics of
+subscription-counts msg-meta topics = case topics of
   Nil -> Nil
-  Cons topic rest -> Cons (topic, metadata-partition-count meta topic) (subscription-counts meta rest)
+  Cons topic rest -> Cons (topic, metadata-partition-count msg-meta topic) (subscription-counts msg-meta rest)
 
 retain-tps: List TopicPartition -> List TopicPartition -> List TopicPartition
 retain-tps previous assigned = case previous of
@@ -329,8 +329,8 @@ subscribe-with-hooks service c group hooks lost = case c of
                 let _ = var-write st-var (subscription-state st st.subscription owned (retained-positions owned st.positions)) in
                 case pool-refresh-metadata pool group.topics of
                   Err e -> Err e
-                  Ok meta ->
-                    let counts = subscription-counts meta group.topics in
+                  Ok msg-meta ->
+                    let counts = subscription-counts msg-meta group.topics in
                     let joined = (case st.subscription of
                       None -> group-join-and-sync pool group strategy counts
                       Some previous -> case group-rejoin-and-sync pool group strategy counts previous.membership owned of
@@ -366,9 +366,9 @@ subscribe-with-hooks service c group hooks lost = case c of
                                   Ok _ -> Ok membership.assigned-partitions
 
 collect-all-tps: ClusterMetadata -> List String -> List TopicPartition
-collect-all-tps meta xs = case xs of
+collect-all-tps msg-meta xs = case xs of
   Nil -> Nil
-  Cons t rest -> list-append (metadata-topic-partitions meta t) (collect-all-tps meta rest)
+  Cons t rest -> list-append (metadata-topic-partitions msg-meta t) (collect-all-tps msg-meta rest)
 
 consumer-seek: forall (r: Region). Consumer r -> TopicPartition -> I64 -> [Mut r] Unit
 consumer-seek c tp off = case c of

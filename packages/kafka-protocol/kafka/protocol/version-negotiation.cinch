@@ -80,5 +80,5 @@ negotiate-version bav key cmin cmax fallback =
       else Ok hi
 
 negotiate-for-meta: BrokerApiVersions -> MessageMeta -> I16 -> Result VersionMismatch I16
-negotiate-for-meta bav meta fallback =
-  negotiate-version bav meta.api-key meta.min-version meta.max-version fallback
+negotiate-for-meta bav msg-meta fallback =
+  negotiate-version bav msg-meta.api-key msg-meta.min-version msg-meta.max-version fallback

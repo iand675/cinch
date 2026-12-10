@@ -84,9 +84,9 @@ coordinator-response port = FcResp/FindCoordinatorResponse {
 }
 
 wrap-response: MessageMeta -> I16 -> I32 -> Result WireError Bytes -> Result KafkaError Bytes
-wrap-response meta version correlation encoded = case encoded of
+wrap-response msg-meta version correlation encoded = case encoded of
   Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
-  Ok body -> case RespHdr/encode-response-header (response-header-version meta version) (RespHdr/ResponseHeader { correlation-id = correlation }) of
+  Ok body -> case RespHdr/encode-response-header (response-header-version msg-meta version) (RespHdr/ResponseHeader { correlation-id = correlation }) of
     Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
     Ok header -> Ok (encode-frame (bytes-concat [header, body]))
 
@@ -115,13 +115,13 @@ delegate fixture frame =
 route-frame: forall (r: Region). RoutingFixture r -> BrokerAddress -> Bytes -> [Mut r] Result KafkaError Bytes
 route-frame fixture address frame = case decode-request frame of
   Err e -> Err e
-  Ok (meta, header, body) ->
+  Ok (msg-meta, header, body) ->
     let api = header.request-api-key in
     let _ = var-write fixture.trace (Cons (api, address.port) (var-read fixture.trace)) in
     if eq-i16 api 3 then
-      wrap-response meta header.request-api-version header.correlation-id (MResp/encode-metadata-response header.request-api-version (metadata-response (var-read fixture.moved)))
+      wrap-response msg-meta header.request-api-version header.correlation-id (MResp/encode-metadata-response header.request-api-version (metadata-response (var-read fixture.moved)))
     else if eq-i16 api 10 then
-      wrap-response meta header.request-api-version header.correlation-id (FcResp/encode-find-coordinator-response header.request-api-version (coordinator-response (var-read fixture.coordinator)))
+      wrap-response msg-meta header.request-api-version header.correlation-id (FcResp/encode-find-coordinator-response header.request-api-version (coordinator-response (var-read fixture.coordinator)))
     else if eq-i16 api 0 then
       if ne-i32 address.port (var-read fixture.expected-producer) then
         let _ = var-write fixture.stale-leaders (wrapping-add-i32 (var-read fixture.stale-leaders) 1) in

@@ -180,9 +180,9 @@ stat-names dir names = case names of
     let full = join-dir-path dir name in
     let entry = case fs-metadata (path-from-string full) of
           Err _ -> file-entry name False 0
-          Ok meta ->
-            let is-d = case file-meta-kind meta of FileIsDirectory -> True; _ -> False in
-            file-entry name is-d (u64-to-nat (file-meta-size meta))
+          Ok msg-meta ->
+            let is-d = case file-meta-kind msg-meta of FileIsDirectory -> True; _ -> False in
+            file-entry name is-d (u64-to-nat (file-meta-size msg-meta))
     in
     Cons entry (stat-names dir rest)
 

@@ -276,17 +276,17 @@ fault-response-body api version body code =
 protocol-error-response: I16 -> Bytes -> KafkaError -> Result KafkaError Bytes
 protocol-error-response api frame error = case fault-api-meta api of
   None -> Err error
-  Some meta ->
+  Some msg-meta ->
     let end = bytes-len-i64 frame in
     case get-i16-be frame 6 end of
       Err _ -> Err error
       Ok (version, _) -> case get-raw-bytes frame 4 end (wrapping-sub-i64 end 4) of
         Err _ -> Err error
-        Ok (payload, _) -> case decode-request-frame (request-header-version meta version) payload of
+        Ok (payload, _) -> case decode-request-frame (request-header-version msg-meta version) payload of
           Err _ -> Err error
           Ok (header, body) -> case fault-response-body api version body error.error-code of
             Err wire-error -> Err (mk-kafka-error NetworkError (wire-error-message wire-error))
-            Ok encoded -> wrap-response (response-header-version meta version) header.correlation-id encoded
+            Ok encoded -> wrap-response (response-header-version msg-meta version) header.correlation-id encoded
 
 handle-frame: MockClusterState -> Bytes -> (MockClusterState, Result KafkaError Bytes)
 handle-frame state frame = case get-i16-be frame 4 (bytes-len-i64 frame) of

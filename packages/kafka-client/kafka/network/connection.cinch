@@ -140,25 +140,25 @@ conn-api-versions c = case c of
 -- header version, performs transport roundtrip, verifies correlation ID, and
 -- returns raw response body bytes.
 conn-send-rpc: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
-conn-send-rpc conn meta api-ver body =
-  conn-send-rpc-until conn meta api-ver body (conn-request-deadline (conn-config conn)) True
+conn-send-rpc conn msg-meta api-ver body =
+  conn-send-rpc-until conn msg-meta api-ver body (conn-request-deadline (conn-config conn)) True
 
 conn-send-rpc-until: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
-conn-send-rpc-until conn meta api-ver body deadline honor-cancel =
+conn-send-rpc-until conn msg-meta api-ver body deadline honor-cancel =
   case conn-check-deadline deadline honor-cancel of
     Err e -> Err e
-    Ok _ -> conn-send-rpc-checked conn meta api-ver body deadline honor-cancel
+    Ok _ -> conn-send-rpc-checked conn msg-meta api-ver body deadline honor-cancel
 
 conn-send-rpc-checked: forall (r: Region). (io: Io r) => BrokerConnection r -> MessageMeta -> I16 -> Bytes -> I64 -> Bool -> [IO r, Mut r, Cancel r] Result KafkaError Bytes
-conn-send-rpc-checked conn meta api-ver body deadline honor-cancel = case conn of
+conn-send-rpc-checked conn msg-meta api-ver body deadline honor-cancel = case conn of
   MkBrokerConnection _ cfg st-var ->
     let st = var-read st-var in
     if st.closed then Err (mk-kafka-error NetworkError "connection is closed")
     else
       let corr-id = st.next-corr-id in
-      let hdr-ver = request-header-version meta api-ver in
-      let resp-hdr-ver = response-header-version meta api-ver in
-      case encode-request-frame hdr-ver meta.api-key api-ver corr-id (Some cfg.client-id) body of
+      let hdr-ver = request-header-version msg-meta api-ver in
+      let resp-hdr-ver = response-header-version msg-meta api-ver in
+      case encode-request-frame hdr-ver msg-meta.api-key api-ver corr-id (Some cfg.client-id) body of
         Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
         Ok framed ->
           case transport-roundtrip-until st.transport framed deadline honor-cancel of

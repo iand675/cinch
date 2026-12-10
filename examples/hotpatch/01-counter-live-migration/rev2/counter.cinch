@@ -1,48 +1,41 @@
 #[hotpatch(strategy = "drain", version = 2)]
-  import prim/machine
+import prim/machine
 
-  #[hotpatch(state = 1)]
-  data StateV1 = {
-    value: I64,
+#[hotpatch(state = 1)]
+data StateV1 = { value: I64 }
+#[hotpatch(state = 2)]
+data StateV2 = { base: I64, delta: I64 }
+-- Checked linear migration (`%1` guarantees the old state is consumed once).
+migrate-state: StateV1 %1 -> StateV2
+migrate-state s = StateV2 { base = s.value, delta = 0 }
 
-  }
-  #[hotpatch(state = 2)]
-  data StateV2 = {
-    base: I64,
-    delta: I64,
+-- Authorized reverse transition allowing safe live rollback to V1.
+rollback-state: StateV2 %1 -> StateV1
+rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.delta }
 
-  }
-  -- Checked linear migration (`%1` guarantees the old state is consumed once).
-  migrate-state: StateV1 %1 -> StateV2
-  migrate-state s = StateV2 { base = s.value, delta = 0 }
+upgrade StateV1 to StateV2 where
+  migrate = migrate-state
+  rollback = rollback-state
+  strategy = "drain"
 
-  -- Authorized reverse transition allowing safe live rollback to V1.
-  rollback-state: StateV2 %1 -> StateV1
-  rollback-state s = StateV1 { value = wrapping-add-i64 s.base s.delta }
+-- Packed representation for the C ABI state word: base * 10000 + delta.
+#[hotpatch(slot = "counter_step")]
+step: I64 -> I64 -> I64
+step packed inc =
+  let base = raw-sdiv-i64 packed 10000 in
+  let delta = raw-srem-i64 packed 10000 in
+  let next-delta = wrapping-add-i64 delta (wrapping-mul-i64 inc 2) in
+  wrapping-add-i64 (wrapping-mul-i64 base 10000) next-delta
 
-  upgrade StateV1 to StateV2 where
-    migrate = migrate-state
-    rollback = rollback-state
-    strategy = "drain"
+#[hotpatch(slot = "counter_migrate")]
+migrate-raw: I64 -> I64
+migrate-raw v1 = wrapping-mul-i64 v1 10000
 
-  -- Packed representation for the C ABI state word: base * 10000 + delta.
-  #[hotpatch(slot = "counter_step")]
-  step: I64 -> I64 -> I64
-  step packed inc =
-    let base = raw-sdiv-i64 packed 10000 in
-    let delta = raw-srem-i64 packed 10000 in
-    let next-delta = wrapping-add-i64 delta (wrapping-mul-i64 inc 2) in
-    wrapping-add-i64 (wrapping-mul-i64 base 10000) next-delta
+#[hotpatch(slot = "counter_rollback")]
+rollback-raw: I64 -> I64
+rollback-raw packed =
+  wrapping-add-i64 (raw-sdiv-i64 packed 10000) (raw-srem-i64 packed 10000)
 
-  #[hotpatch(slot = "counter_migrate")]
-  migrate-raw: I64 -> I64
-  migrate-raw v1 = wrapping-mul-i64 v1 10000
-
-  #[hotpatch(slot = "counter_rollback")]
-  rollback-raw: I64 -> I64
-  rollback-raw packed =
-    wrapping-add-i64 (raw-sdiv-i64 packed 10000) (raw-srem-i64 packed 10000)
-
-  foreign export ccall "counter_step" step: I64 -> I64 -> I64
-  foreign export ccall "counter_migrate" migrate-raw: I64 -> I64
-  foreign export ccall "counter_rollback" rollback-raw: I64 -> I64
+foreign export ccall "counter_step" step: I64 -> I64 -> I64
+foreign export ccall "counter_migrate" migrate-raw: I64 -> I64
+foreign export ccall "counter_rollback" rollback-raw: I64 -> I64

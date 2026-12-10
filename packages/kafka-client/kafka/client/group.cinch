@@ -88,8 +88,8 @@ find-group-coordinator: forall (r: Region). (io: Io r) => BrokerPool r -> String
 find-group-coordinator pool key key-type = pool-find-coordinator pool key key-type
 
 group-rpc: forall (r: Region) a. (io: Io r) => BrokerPool r -> String -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result WireError a) -> (a -> I16) -> [IO r, Mut r, Cancel r] Result KafkaError a
-group-rpc pool gid meta ver body decode error-code =
-  pool-rpc-coordinator pool gid 0 meta ver body (\raw ->
+group-rpc pool gid msg-meta ver body decode error-code =
+  pool-rpc-coordinator pool gid 0 msg-meta ver body (\raw ->
     case decode raw of
       Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
       Ok resp ->

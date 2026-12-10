@@ -141,9 +141,9 @@ txn-observe-error tp err = case tp of
     else ()
 
 txn-rpc: forall (r: Region) a. (io: Io r) => TransactionalProducer r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> [IO r, Mut r, Cancel r] Result KafkaError a
-txn-rpc tp meta ver body decode = case tp of
+txn-rpc tp msg-meta ver body decode = case tp of
   MkTxnProducer cfg pool _ _ ->
-    case pool-rpc-coordinator pool cfg.transactional-id 1 meta ver body decode cfg.producer.retries cfg.producer.retry-backoff-ms of
+    case pool-rpc-coordinator pool cfg.transactional-id 1 msg-meta ver body decode cfg.producer.retries cfg.producer.retry-backoff-ms of
       Ok value -> Ok value
       Err e -> let _ = txn-observe-error tp e in Err e
 
