@@ -1,47 +1,53 @@
-// Cinch tree-sitter grammar.
+// Cinch tree-sitter grammar for the current surface syntax.
 //
-// Normative authorities (see ../../specifications/ and ../../compiler/CONFORMANCE.md):
-//   - specifications/surface-syntax-and-grammar.md (draft 0.2 EBNF)
-//   - specifications/surface-grammar-local-amendments.md (sections 1-13)
-//   - compiler/CONFORMANCE.md decisions D102-D129 (dashes/minus/letrec),
-//     D122-D124 (tick syntax), D143-D155 (exports, dollar-in-operators),
-//     D198-D214/D221-D227 (contracts, prim bodies, unsafe, when arch).
+// Normative authorities (in this repository):
+//   - design/surface-syntax-v2-proposal.md (the surface)
+//   - design/relational-metaprogramming-proposal.md section 14 (retired
+//     declaration forms: `stage`, `macro`, `generate`, `rewrite`,
+//     `when <clause>`, `upgrade`, `contract`, `refines`, `import data`,
+//     `data family`/`data instance`)
 //
 // Design notes (full discussion in tooling/README.md):
 //
 // * All terminals are produced by the external scanner (src/scanner.c), a
-//   port of seed/src/lexer.rs and seed/src/layout.rs. That is the
-//   only way to reproduce the context-sensitive lexical rules exactly:
-//   dash identifiers versus the minus whitespace contract (D102/D128/D129),
-//   negative literals, the tick Char-vs-Symbol rule, `$` continuing but
-//   never starting an operator run, comment priority over symbol runs, and
-//   the layout pass (virtual `{`, `;`, `}` around `where`/`of`/`do`/`let`
-//   blocks, `in` closing `let` blocks, `with (...) in` supply clauses).
+//   port of seed/src/lexer.rs and seed/src/layout.rs. That is the only way
+//   to reproduce the context-sensitive lexical rules exactly: dash
+//   identifiers versus minus, negative literals, the tick Char-vs-Symbol
+//   rule, `$` continuing but never starting an operator run, comment
+//   priority over symbol runs, the tightness discipline (`x: T` types,
+//   `x : xs` cons, `list/map` qualification, `.field` optics), and the
+//   layout pass (virtual `{`, `;`, `}` around header-triggered blocks,
+//   `of`/`do`/`let` blocks, `in` closing `let` blocks).
 //
-// * Infix chains use the documented prelude/base-library fixity table as
-//   precedence layers (prelude `infixl 9 * ...` through `infixr 1 ||`, plus
-//   `<>`, `<*>`, `<$>`, `<|>`, `>>=` from the base library). Operators
-//   outside that table parse in one flat layer directly above `$` and are
-//   resolved by the compiler's fixity pass from `fixity` declarations.
-//   Equal-precedence operators with clashing associativity (level 6 `&`
-//   vs `<>`, level 3 `<|>` vs the comparisons, level 1 `>>=` vs `||`)
-//   may only appear in separate parenthesized chains in valid programs
-//   (surface grammar local amendments section 6), so the split between the
-//   two sub-levels of each is observable only on programs the compiler's
-//   fixity pass rejects.
+// * Infix chains use the prelude/base-library fixity table as precedence
+//   layers (prelude `infixl 9 *` through `infixr 1 ||`, plus `<>`, `<*>`,
+//   `<$>`, `<|>`, `>>=`, and `infixr 5 :`). Operators outside that table
+//   parse in one flat layer directly above `$` and are resolved by the
+//   compiler's fixity pass from `fixity` declarations.
 
 /// Build one layout block rule: either an implicit block (scanner-inserted
 /// `_layout_open` ... `_layout_close`, with `_layout_semi` separators) or an
 /// explicit brace block (`{ ... }` with real `;` separators).
 function block($, item) {
+  // A real `;` separates items in either form: `case x of A -> 1; B -> 2`
+  // on one line is the same block as the indented spelling.
+  const semi = ($) => repeat1(choice($._layout_semi, $.semicolon));
   return choice(
-    seq($._layout_open, repeat(choice(item, $._layout_semi)), $._layout_close),
-    seq($.lbrace, repeat(choice(item, $.semicolon)), $.rbrace),
+    seq(
+      $._layout_open,
+      optional(seq(item, repeat(seq(semi($), item)), optional(semi($)))),
+      $._layout_close,
+    ),
+    seq(
+      $.lbrace,
+      optional(seq(item, repeat(seq(semi($), item)), optional(semi($)))),
+      $.rbrace,
+    ),
   );
 }
 
-/// One left-associative infix layer: `operand (op operand)*`, or just
-/// the operand.
+/// One left-associative infix layer: `operand (op operand)*`, or just the
+/// operand.
 function infixLeft($, precedence, ops, operand) {
   return choice(
     operand,
@@ -82,24 +88,33 @@ function infixNonassoc($, precedence, ops, operand) {
 }
 
 // The documented fixity table (prelude/prelude.cinch and the base library).
-// Higher numbers bind tighter.
+// Higher numbers bind tighter. The second sub-level of a shared level keeps
+// a clashing associativity (`&` vs `<>`, `:` vs `^`, `<|>` vs comparisons,
+// `>>=` vs `||`) expressible; the compiler's fixity pass rejects programs
+// that mix the two in one unparenthesized chain.
 const PREC = {
   mul: 90, // infixl 9 *, /, %
   add: 80, // infixl 8 +, -
   shift: 70, // infixl 7 <<, >>
-  band: 61, // infixl 6 &        (sub-level of 6; `<>` is 60)
+  band: 61, // infixl 6 &
   concat: 60, // infixr 6 <>
+  cons: 55, // infixr 5 :
   bxor: 50, // infixl 5 ^
   bor: 40, // infixl 4 |, <*>, <$>
-  alt: 31, // infixl 3 <|>      (sub-level of 3; comparisons are 30)
-  cmp: 30, // infix  3 ==, /=, <, <=, >, >= (nonassociative)
+  alt: 31, // infixl 3 <|>
+  cmp: 30, // infix 3 ==, /=, <, <=, >, >= (nonassociative)
   and: 20, // infixr 2 &&
-  bind: 11, // infixl 1 >>=     (sub-level of 1; `||` is 10)
+  bind: 11, // infixl 1 >>=
   or: 10, // infixr 1 ||
   generic: 5, // undeclared operators: one flat layer
   dollar: 1, // `$`: reserved right-associative application
   prefix: 95, // prefix `-`: one postfixed atomic term
 };
+
+/// The term-level operator layers over one operand rule.
+function termChain($, operand) {
+  return prec(PREC.generic, $._term_chain);
+}
 
 module.exports = grammar({
   name: 'cinch',
@@ -122,19 +137,16 @@ module.exports = grammar({
     $.kw_module,
     $.kw_where,
     $.kw_data,
-    $.kw_record,
     $.kw_codata,
     $.kw_effect,
     $.kw_signature,
     $.kw_instance,
-    $.kw_implicit,
     $.kw_import,
     $.kw_as,
     $.kw_type,
     $.kw_opaque,
     $.kw_forall,
     $.kw_sigma,
-    $.kw_using,
     $.kw_in,
     $.kw_let,
     $.kw_letrec,
@@ -146,28 +158,16 @@ module.exports = grammar({
     $.kw_do,
     $.kw_handle,
     $.kw_with,
-    $.kw_rewrite,
     $.kw_prim,
     $.kw_law,
-    $.kw_target,
     $.kw_justify,
-    $.kw_match,
-    $.kw_replace,
-    $.kw_require,
-    $.kw_upgrade,
-    $.kw_contract,
-    $.kw_to,
-    $.kw_generate,
-    $.kw_quotedecls,
+    $.kw_spec,
     $.kw_foreign,
     $.kw_export,
     $.kw_ccall,
     $.kw_component,
     $.kw_proof,
-    $.kw_spec,
-    $.kw_stage,
     $.kw_corec,
-    $.kw_macro,
     $.kw_infix,
     $.kw_infixl,
     $.kw_infixr,
@@ -175,40 +175,54 @@ module.exports = grammar({
     $.kw_own,
     $.kw_return,
     $.kw_resume,
+    $.kw_meta,
+    $.kw_fact,
 
-    // Contextual words: ordinary identifiers elsewhere (D221-D227:
-    // `unsafe` is recognized contextually and stays usable as a name).
-    $.kw_handler,
+    // Contextual words: ordinary identifiers elsewhere (the scanner accepts
+    // them only where the parser can use them, so `open`, `machine`,
+    // `named`, `table`, ... stay usable as names).
     $.kw_unsafe,
     $.kw_when,
     $.kw_uses,
     $.kw_immarg,
-    $.kw_for,
-    $.kw_safety,
-    $.kw_liveness,
-    $.kw_recurrence,
-    $.kw_stability,
-    $.kw_always,
-    $.kw_eventually,
-    $.kw_recur,
-    $.kw_stable,
-    $.kw_assume,
-    $.kw_migrate,
-    $.kw_related,
-    $.kw_attributes,
-    $.kw_replaceable,
-    $.kw_specialized,
+    $.kw_machine,
+    $.kw_open,
+    $.kw_extend,
+    $.kw_named,
+    $.kw_scoped,
+    $.kw_use,
+    $.kw_snapshot,
+    $.kw_quote_decls,
+    $.kw_quote_type,
+    $.kw_quote_instance,
+    $.kw_quote_value,
+    $.kw_table,
+    $.kw_lattice,
+    $.kw_attr,
+    $.kw_rule,
+    $.kw_lint,
+    $.kw_test,
+    $.kw_deriving,
+    $.kw_hiding,
+    $.kw_via,
+    $.kw_family,
+    $.kw_into,
+    $.kw_on,
     $.kw_llvm,
     $.kw_wasm,
     $.kw_asm,
     $.kw_clr,
     $.kw_jvm,
-    $.kw_hiding,
 
     // Reserved punctuation.
-    $.colon_colon,
+    $.colon, // tight `:` (typing)
+    $.op_cons, // spaced `:` (cons)
+    $.qual_slash, // tight `/` (module qualification)
+    $.proj_dot, // tight `.` (projection)
+    $.optic_dot, // leading `.` (optic path)
     $.arrow,
     $.larrow,
+    $.larrow_opt,
     $.darrow,
     $.lquote, // `[|`
     $.rquote, // `|]`
@@ -220,6 +234,7 @@ module.exports = grammar({
     $.bang,
     $.at,
     $.dot,
+    $.dotdot,
     $.equals,
     $.pipe,
     $.dollar,
@@ -236,8 +251,9 @@ module.exports = grammar({
     $.comma,
     $.semicolon,
 
-    // Attributes: `#[` name [args] `]` (args captured raw, as in the lexer).
+    // Attributes: `#[` name [args] `]` (outer) and `#![` ... `]` (inner).
     $.attr_open,
+    $.inner_attr_open,
     $.attr_name,
     $.attr_args,
 
@@ -246,8 +262,8 @@ module.exports = grammar({
     $.float_literal,
     $.string_literal,
     $.char_literal,
-    $.symbol_literal, // `'foo` (Sym; D123)
-    $.type_name_literal, // `''T` (type Name; D123)
+    $.symbol_literal, // `'foo` (Sym)
+    $.type_name_literal, // `''T` (type Name)
 
     // Operators. The fixity-table spellings get their own symbols so the
     // documented precedence can be encoded; everything else is `operator`.
@@ -281,87 +297,132 @@ module.exports = grammar({
   ],
 
   // The scanner consumes whitespace and comments (it must see every
-  // character for the minus rules); these extras only smooth error
+  // character for the tightness rules); these extras only smooth error
   // recovery. Comments scan as hidden trivia tokens.
   extras: ($) => [/[ \t\n\r]/, $._comment],
 
-  // `-> {` is an effect row in the parser (parser.rs
-  // `parse_effect_row_opt`); the EBNF also lets a result type start
-  // with an implicit binder `{x :: A} -> B`, so the two readings meet
-  // here. Both are explored; only one ever parses.
-  conflicts: ($) => [[$._type_application], [$._argument, $.record_construction], [$._argument, $.variable], [$.application], [$.list_literal, $.list_pattern], [$._atom, $.record_construction, $.record_pattern], [$._atom, $.constructor_pattern], [$._atom, $._atomic_pattern], [$.variable, $._atomic_pattern], [$._value_name, $._name], [$._atom, $.record_construction], [$._arrow_type], [$.capability_supply, $.map_literal], [$._annotation], [$._value_name, $._atomic_pattern], [$._unary_expr, $.negation_pattern], [$.variable, $.as_pattern], [$.constructor_path], [$.import_declaration], [$.arrow_head], [$._atom, $.variable]],
+  // The scanner resolves the tightness rules (typing versus cons, module
+  // qualification versus division, projection versus optics), so the
+  // remaining conflicts are the genuinely ambiguous surface forms: a
+  // constructor application versus a record pattern, the `@` supply versus
+  // a map literal, and a header's `{` binder versus its body.
+  conflicts: ($) => [
+    [$.application],
+    [$.list_literal, $.list_pattern],
+    [$.record_construction, $.record_pattern],
+    [$._atom, $.constructor_pattern],
+    [$._atom, $._atomic_pattern],
+    [$._value_name, $._atomic_pattern],
+    [$._arrow_type],
+    [$._unary_expr, $.negation_pattern],
+    [$.variable, $.as_pattern],
+    [$.variable, $._atomic_pattern],
+    [$._atom, $._atomic_pattern],
+    [$.constructor_path],
+    [$._type_application, $._type_atom],
+    [$._atom, $.record_construction],
+    [$._atom, $.record_construction, $.record_pattern],
+    [$.arrow_head],
+    [$.optic_literal],
+    [$.record_pun, $.pattern_field],
+    [$.capability_value, $._type_atom],
+    [$._annotation],
+    [$._value_name, $.implicit_binder],
+    [$.constraint_item, $._type_add_expr],
+    [$.constraint_item, $.type_variable],
+    [$.typed_binder, $.constraint_item],
+    [$.constraint_item],
+    [$.method_signature, $.equation],
+    [$.machine_clause, $._atom],
+  ],
 
   rules: {
-    // ----------------------------------------------------------- modules
+    // ------------------------------------------------------------- file
 
-    source_file: ($) => repeat($.module_declaration),
-
-    module_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_module,
-        $.module_path,
-        optional($.module_parameters),
-        optional(seq($.colon_colon, $._type)),
-        $.kw_where,
-        $.declaration_block,
-      ),
-
-    module_path: ($) => seq($.constructor, repeat(seq($.dot, $.constructor))),
-
-    module_parameters: ($) =>
-      seq($.lparen, sepBy($.comma, $.module_parameter), $.rparen),
-
-    module_parameter: ($) =>
-      seq(choice($.identifier, $.constructor), $.colon_colon, $._type),
-
-    // ------------------------------------------------------ declarations
+    // A file is an optional run of inner attributes then one declaration
+    // block: the scanner opens the root block implicitly at the first
+    // declaration (column 1) unless the file writes `{ ; }` explicitly.
+    source_file: ($) => $.declaration_block,
 
     declaration_block: ($) => block($, $.declaration),
 
     declaration: ($) =>
       choice(
         $.import_declaration,
-        $.import_data_declaration,
         $.export_declaration,
+        $.module_declaration,
         $.signature_declaration,
         $.instance_declaration,
         $.data_declaration,
-        $.record_declaration,
         $.codata_declaration,
+        $.type_alias_declaration,
+        $.type_family_declaration,
+        $.type_instance_declaration,
+        $.open_data_declaration,
+        $.extend_declaration,
+        $.machine_declaration,
         $.effect_declaration,
         $.opaque_type_declaration,
-        $.generate_declaration,
-        $.rewrite_declaration,
         $.prim_declaration,
-        $.upgrade_declaration,
-        $.contract_declaration,
         $.foreign_declaration,
         $.fixity_declaration,
+        $.meta_declaration,
+        $.fact_declaration,
+        $.use_meta_declaration,
+        $.snapshot_declaration,
         $.value_signature,
         $.equation,
+        $.inner_attribute,
       ),
+
+    // ----------------------------------------------------------- modules
+
+    // `module (ord: Ord a, limit: Nat)` at the top of a file names the root
+    // module's parameters; the root name comes from the file path.
+    module_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_module,
+        choice($.module_parameter_header, $.nested_module),
+      ),
+
+    module_parameter_header: ($) =>
+      seq($.lparen, sepBy($.comma, $.module_parameter), $.rparen),
+
+    nested_module: ($) =>
+      seq(
+        $.module_path,
+        optional($.module_parameter_header),
+        optional(seq($.colon, $._type)),
+        $.declaration_block,
+      ),
+
+    // Lowercase slash-separated segments: `data/list`, `cinch/driver`.
+    module_path: ($) =>
+      prec.right(seq($.module_segment, repeat(seq($.qual_slash, $.module_segment)))),
+
+    module_segment: ($) => choice($.identifier, $.constructor),
+
+    module_parameter: ($) =>
+      seq(choice($.identifier, $.constructor), $.colon, $._type),
+
+    // ------------------------------------------------------ declarations
 
     import_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_import,
-        optional(
-          choice($.kw_stage, $.kw_replaceable, $.kw_specialized),
-        ),
+        optional(choice($.kw_table, $.kw_lattice)),
         $.module_path,
         optional(choice($.import_clause, $.hiding_clause)),
-        optional(seq($.kw_as, $.constructor)),
+        optional(seq($.kw_as, choice($.identifier, $.constructor))),
       ),
 
     // `import X (a as b, c)` selects members; `import M (args) as N`
-    // instantiates module parameters. The two share one clause shape; the
-    // distinction is the checker's (surface grammar local amendments
-    // section 11, decisions D108/D115).
+    // instantiates module parameters.
     import_clause: ($) =>
       seq($.lparen, sepBy($.comma, $.import_item), $.rparen),
 
-    // `import X hiding (a, b)`: the whole surface except these names.
     hiding_clause: ($) =>
       seq($.kw_hiding, $.lparen, sepBy($.comma, $._name), $.rparen),
 
@@ -369,16 +430,6 @@ module.exports = grammar({
       choice(
         seq($._name, optional(seq($.kw_as, $._name))),
         $.int_literal,
-      ),
-
-    import_data_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_import,
-        $.kw_data,
-        $.string_literal,
-        $.kw_as,
-        $.identifier,
       ),
 
     export_declaration: ($) =>
@@ -391,17 +442,17 @@ module.exports = grammar({
     export_item: ($) =>
       choice(
         seq($.kw_module, $.module_path),
-        seq($._name, repeat1(seq($.dot, $._name))),
+        seq($._name, repeat1(seq($.proj_dot, $._name))),
         $._name,
       ),
 
+    // `signature Functor f` + header-triggered block.
     signature_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_signature,
         $.constructor,
         repeat($._parameter),
-        $.kw_where,
         $.signature_block,
       ),
 
@@ -410,9 +461,11 @@ module.exports = grammar({
     signature_item: ($) =>
       choice(
         $.opaque_type_declaration,
-        $.record_declaration,
+        $.type_alias_declaration,
+        $.type_family_declaration,
         $.law_declaration,
         $.method_signature,
+        $.equation,
       ),
 
     law_declaration: ($) =>
@@ -420,7 +473,7 @@ module.exports = grammar({
         optional($._attribute_list),
         $.kw_law,
         $._value_name,
-        $.colon_colon,
+        $.colon,
         $._type,
       ),
 
@@ -428,87 +481,231 @@ module.exports = grammar({
       seq(
         optional($._attribute_list),
         $._value_name,
-        $.colon_colon,
+        $.colon,
         $._type,
       ),
 
+    // `instance Eq Nat` (implicit, unnamed) and `named instance r: Eq Nat`.
     instance_declaration: ($) =>
       seq(
         optional($._attribute_list),
-        optional($.kw_implicit),
+        optional($.kw_named),
         $.kw_instance,
-        $.constructor,
-        repeat($._parameter),
-        $.colon_colon,
-        $._type,
-        $.kw_where,
+        choice(
+          prec.right(
+            2,
+            seq(
+              $.instance_name,
+              repeat(choice($.identifier, $.constructor)),
+              $.colon,
+              $._type,
+            ),
+          ),
+          $._type,
+        ),
         $.instance_block,
       ),
 
+    instance_name: ($) => prec(1, choice($.identifier, $.constructor)),
+
     instance_block: ($) => block($, $.equation),
 
+    // `data Shape | Circle Nat | Rect Nat Nat`,
+    // `data Vec (n: Nat) a | Nil: Vec 0 a | Cons: a -> Vec k a -> Vec (k+1) a`,
+    // `data Point = { x: Int, y: Int }`, `data Span = MkSpan { ... }`.
     data_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_data,
         $.constructor,
         repeat($._parameter),
-        optional(seq($.colon_colon, $._type)),
-        $.kw_where,
-        $.constructor_block,
+        optional(seq($.colon, $._type)),
+        choice($.record_body, $.constructor_body, $.deriving_only_tail),
       ),
 
-    constructor_block: ($) => block($, $.constructor_declaration),
+    // A bodiless `data T` may still carry a `deriving` clause.
+    deriving_only_tail: ($) => repeat1($.deriving_clause),
 
-    constructor_declaration: ($) =>
+    // `= [Ctor] { field: T, ... }`
+    record_body: ($) =>
       seq(
-        optional($._attribute_list),
-        $.constructor,
-        $.colon_colon,
-        $._type,
-      ),
-
-    record_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_record,
-        $.constructor,
-        repeat($._parameter),
-        optional(seq($.colon_colon, $._type)),
-        $.kw_where,
+        $.equals,
+        optional($.constructor),
         $.field_block,
       ),
 
+    // Fields are comma-separated with an optional trailing comma (and a
+    // stray `;` is accepted, matching the compiler's field list).
+    field_block: ($) =>
+      seq(
+        $.lbrace,
+        optional(
+          seq(
+            $.field_declaration,
+            repeat(seq(repeat1(choice($.comma, $.semicolon)), $.field_declaration)),
+            optional(repeat1(choice($.comma, $.semicolon))),
+          ),
+        ),
+        $.rbrace,
+      ),
+
+    field_declaration: ($) =>
+      seq(
+        repeat($._attribute),
+        optional($.kw_erased),
+        $._field_name,
+        $.colon,
+        repeat($._attribute),
+        $._type,
+      ),
+
+    // A field name is an ordinary value name.
+    _field_name: ($) => $._name,
+
+    // `| Ctor atomic*` (ADT shorthand) or `| Ctor: signature` (GADT).
+    constructor_body: ($) => repeat1($.constructor_branch),
+
+    constructor_branch: ($) =>
+      seq(
+        $.pipe,
+        optional($._attribute_list),
+        $.constructor,
+        choice(
+          seq($.colon, $._type),
+          repeat1($._type_atom),
+        ),
+      ),
+
+    // `data Shape` with no body is uninhabited; `deriving` may trail.
+    _empty_data_tail: ($) => repeat($.deriving_clause),
+
+    deriving_clause: ($) =>
+      seq(
+        $.kw_deriving,
+        choice(
+          seq($.lparen, sepBy1($.comma, $._type), $.rparen),
+          $.constructor_path,
+        ),
+      ),
+
+    // `codata Stream a = { head: a, tail: Stream a }`
     codata_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_codata,
         $.constructor,
         repeat($._parameter),
-        optional(seq($.colon_colon, $._type)),
-        $.kw_where,
+        $.equals,
         $.field_block,
+        repeat($.deriving_clause),
       ),
 
-    field_block: ($) => block($, $.field_declaration),
-
-    field_declaration: ($) =>
+    // `type Pairs a = List (a, a)`
+    type_alias_declaration: ($) =>
       seq(
         optional($._attribute_list),
-        optional($.kw_erased),
-        $._value_name,
-        $.colon_colon,
-        optional($._attribute_list),
+        $.kw_type,
+        $.constructor,
+        repeat($._parameter),
+        optional(seq($.colon, $._type)),
+        $.equals,
         $._type,
       ),
 
+    // `type family Rank sh: Nat { Rank Z = 0; ... }` and the equation-only
+    // and open forms.
+    type_family_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_type,
+        $.kw_family,
+        $.constructor,
+        repeat($._parameter),
+        optional(seq($.colon, $._type)),
+        optional(
+          choice(
+            seq($.equals, $._type),
+            $.type_family_equation_block,
+          ),
+        ),
+      ),
+
+    type_family_equation_block: ($) => block($, $.type_family_equation),
+
+    type_family_equation: ($) =>
+      seq(
+        $.constructor,
+        repeat($._type_atom),
+        $.equals,
+        $._type,
+      ),
+
+    // `type instance AccumType F64 = F64`
+    type_instance_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_type,
+        $.kw_instance,
+        $.constructor_path,
+        repeat($._type_atom),
+        $.equals,
+        $._type,
+      ),
+
+    // `open data ShapeWitness sh`
+    open_data_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_open,
+        $.kw_data,
+        $.constructor,
+        optional($.open_data_scope),
+        repeat($._parameter),
+        optional(seq($.colon, $._type)),
+        repeat($.constructor_branch),
+        repeat($.deriving_clause),
+      ),
+
+    open_data_scope: ($) =>
+      seq(
+        $.lparen,
+        $.identifier,
+        $.equals,
+        choice($.identifier, $.constructor),
+        $.rparen,
+      ),
+
+    // `extend ShapeWitness | SWZ: ShapeWitness Z`
+    extend_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_extend,
+        $.constructor_path,
+        repeat1($.constructor_branch),
+      ),
+
+    // `machine VsrMachine` + `state = ...`, `init = ...`, `actions = [...]`
+    // and the fairness/exploration clauses.
+    machine_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_machine,
+        $.constructor,
+        $.machine_block,
+      ),
+
+    machine_block: ($) => block($, $.machine_clause),
+
+    machine_clause: ($) =>
+      seq($.identifier, $.equals, choice($._term, $.int_literal)),
+
+    // `effect State s` / `effect Log (r: Region)` + operations block.
     effect_declaration: ($) =>
       seq(
         optional($._attribute_list),
         $.kw_effect,
         $.constructor,
         repeat($._effect_parameter),
-        $.kw_where,
         $.operation_block,
       ),
 
@@ -518,7 +715,7 @@ module.exports = grammar({
         seq(
           $.lparen,
           $._value_name,
-          optional(seq($.colon_colon, $.constructor)),
+          optional(seq($.colon, $.constructor)),
           $.rparen,
         ),
       ),
@@ -526,7 +723,7 @@ module.exports = grammar({
     operation_block: ($) => block($, $.operation_declaration),
 
     operation_declaration: ($) =>
-      seq($._value_name, $.colon_colon, $._type),
+      seq(optional($._attribute_list), $._value_name, $.colon, $._type),
 
     opaque_type_declaration: ($) =>
       seq(
@@ -535,60 +732,26 @@ module.exports = grammar({
         $.kw_type,
         $.constructor,
         repeat($._parameter),
-        $.colon_colon,
+        $.colon,
         $._type,
       ),
 
-    generate_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_generate,
-        $.kw_do,
-        $.do_block,
-      ),
-
-    rewrite_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        optional($.kw_target),
-        $.kw_rewrite,
-        $._value_name,
-        $.kw_forall,
-        repeat1($._type_binder),
-        $.dot,
-        optional($.using_clause),
-        $.kw_where,
-        $.rewrite_block,
-      ),
-
-    rewrite_block: ($) => block($, $.rewrite_clause),
-
-    rewrite_clause: ($) =>
-      seq(
-        choice($.kw_match, $.kw_replace, $.kw_require, $.kw_justify),
-        $._term,
-      ),
-
-    // `prim name :: type where { target_body ... }` and the `unsafe prim`
-    // sugar that marks every body (D206-D212, D221-D227).
+    // `prim name: type [spec e]` + target-IR bodies (header-triggered).
     prim_declaration: ($) =>
       seq(
         optional($._attribute_list),
         optional($.kw_unsafe),
         $.kw_prim,
         $._value_name,
-        $.colon_colon,
+        $.colon,
         $._type,
-        $.kw_where,
+        optional(seq($.kw_spec, $._atom)),
         $.prim_body_block,
       ),
 
     prim_body_block: ($) => block($, $.prim_body),
 
     // `family { fragment } [when e] [justify e] [uses ...] [immarg ...]`
-    // with the per-body `unsafe` prefix.
-    // The clauses come in any order, each at most once (parser.rs
-    // `parse_prim_body`).
     prim_body: ($) =>
       seq(
         optional($.kw_unsafe),
@@ -612,62 +775,11 @@ module.exports = grammar({
         $.kw_uses,
         sepBy1(
           $.comma,
-          seq($.lparen, $._value_name, $.colon_colon, $._type, $.rparen),
+          seq($.lparen, $._value_name, $.colon, $._type, $.rparen),
         ),
       ),
 
-    prim_immarg: ($) =>
-      seq($.kw_immarg, sepBy1($.comma, $.int_literal)),
-
-    upgrade_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_upgrade,
-        $.module_path,
-        $.kw_to,
-        $.module_path,
-        $.kw_where,
-        $.assignment_block,
-      ),
-
-    assignment_block: ($) => block($, $.assignment),
-
-    assignment: ($) => seq($._name, $.equals, $._term),
-
-    // `contract <kind> <name> for <def> where { <op> = (P); assume = ... }`
-    // (core language specification section 10; D198-D205).
-    contract_declaration: ($) =>
-      seq(
-        optional($._attribute_list),
-        $.kw_contract,
-        $.contract_kind,
-        $._value_name,
-        $.kw_for,
-        $._value_name,
-        $.kw_where,
-        $.contract_clause_block,
-      ),
-
-    contract_kind: ($) =>
-      choice($.kw_safety, $.kw_liveness, $.kw_recurrence, $.kw_stability),
-
-    contract_clause_block: ($) => block($, $.contract_clause),
-
-    contract_clause: ($) =>
-      choice(
-        seq(
-          choice($.kw_always, $.kw_eventually, $.kw_recur, $.kw_stable),
-          $.equals,
-          $.parenthesized_term,
-        ),
-        seq(
-          $.kw_assume,
-          $.equals,
-          choice($.parenthesized_term, $.string_literal),
-        ),
-      ),
-
-    parenthesized_term: ($) => seq($.lparen, $._term, $.rparen),
+    prim_immarg: ($) => seq($.kw_immarg, sepBy1($.comma, $.int_literal)),
 
     foreign_declaration: ($) =>
       seq(
@@ -677,7 +789,7 @@ module.exports = grammar({
         choice($.kw_ccall, $.kw_component),
         $.string_literal,
         $._value_name,
-        $.colon_colon,
+        $.colon,
         $._type,
       ),
 
@@ -695,19 +807,8 @@ module.exports = grammar({
         optional($._attribute_list),
         optional($._modifier),
         $._value_name,
-        optional($.macro_attributes),
-        $.colon_colon,
+        $.colon,
         $._type,
-      ),
-
-    // `macro name attributes (codec, table) :: ty` (attribute annotations
-    // specification section 6).
-    macro_attributes: ($) =>
-      seq(
-        $.kw_attributes,
-        $.lparen,
-        sepBy($.comma, choice($.identifier, $.constructor)),
-        $.rparen,
       ),
 
     equation: ($) =>
@@ -715,8 +816,8 @@ module.exports = grammar({
         optional($._attribute_list),
         optional($._modifier),
         $._value_name,
-        optional($._attribute_list_semi),
         repeat($._atomic_pattern),
+        optional(seq($.pipe, $._term)),
         $.equals,
         $._term,
         optional(seq($.kw_where, $.local_block)),
@@ -727,13 +828,131 @@ module.exports = grammar({
         seq($.kw_corec, $.kw_proof),
         $.kw_proof,
         $.kw_spec,
-        $.kw_stage,
         $.kw_corec,
-        $.kw_macro,
       ),
 
     _value_name: ($) =>
       choice($.identifier, seq($.lparen, $._operator_lexeme, $.rparen)),
+
+    // ------------------------------------------------- relational meta
+
+    // `meta table Name = { col: T, ... }`
+    // `meta lattice Name (p: T) : V`
+    // `meta attr name [(p: T)] [: T] [on A, B]`
+    // `meta rule name [: T] = e`, `meta lint name = e`
+    // `meta test "name" = e`, `meta fn: T`, `meta f pats = e`
+    meta_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        optional($.kw_scoped),
+        $.kw_meta,
+        choice(
+          $.meta_table,
+          $.meta_lattice,
+          $.meta_attr,
+          $.meta_rule,
+          $.meta_lint,
+          $.meta_test,
+          $.method_signature,
+          $.meta_fn_equation,
+        ),
+      ),
+
+    meta_table: ($) =>
+      seq($.kw_table, $.constructor, $.equals, $.field_block),
+
+    meta_lattice: ($) =>
+      seq(
+        $.kw_lattice,
+        $.constructor,
+        $.lparen,
+        sepBy($.comma, $.typed_binder),
+        $.rparen,
+        $.colon,
+        $._type,
+      ),
+
+    meta_attr: ($) =>
+      seq(
+        $.kw_attr,
+        $._value_name,
+        optional(seq($.lparen, sepBy($.comma, $.typed_binder), $.rparen)),
+        optional(seq($.colon, $._type)),
+        optional(
+          seq(
+            $.kw_on,
+            sepBy1($.comma, choice($.identifier, $.constructor)),
+          ),
+        ),
+      ),
+
+    meta_rule: ($) =>
+      seq(
+        $.kw_rule,
+        $._value_name,
+        optional(seq($.colon, $._type)),
+        $.equals,
+        $._term,
+      ),
+
+    meta_lint: ($) =>
+      seq($.kw_lint, $._value_name, $.equals, $._term),
+
+    meta_test: ($) =>
+      seq($.kw_test, $.string_literal, $.equals, $._term),
+
+    meta_fn_equation: ($) =>
+      seq(
+        $._value_name,
+        repeat($._atomic_pattern),
+        $.equals,
+        $._term,
+      ),
+
+    // `fact Table { col = e, ... }` and `fact Table key key = value`
+    fact_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        optional($.kw_scoped),
+        $.kw_fact,
+        $.table_ref,
+        choice(
+          prec.dynamic(2, seq($.lbrace, sepBy($.comma, $._assignment), $.rbrace)),
+          seq(repeat1($._atom), $.equals, $._term),
+        ),
+      ),
+
+    // `local/T`, `package/meta/functions`, `world/TouchesPii`
+    table_ref: ($) => $.module_path,
+
+    // `use meta data/rules (arg) as r`
+    use_meta_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_use,
+        $.kw_meta,
+        $.module_path,
+        optional(seq($.lparen, sepBy($.comma, $._term), $.rparen)),
+        optional(seq($.kw_as, choice($.identifier, $.constructor))),
+      ),
+
+    // `snapshot "file.json" [(opts)] into Table [= source]`
+    snapshot_declaration: ($) =>
+      seq(
+        optional($._attribute_list),
+        $.kw_snapshot,
+        choice($.string_literal, $._value_name),
+        optional(seq($.lparen, sepBy($.comma, $._assignment), $.rparen)),
+        optional(
+          seq(
+            choice($.kw_into, $.colon),
+            $.constructor_path,
+          ),
+        ),
+        optional(seq($.equals, $._term)),
+      ),
+
+    _assignment: ($) => seq($._field_name, $.equals, $._term),
 
     // ---------------------------------------------------------- local blocks
 
@@ -741,28 +960,23 @@ module.exports = grammar({
 
     local_declaration: ($) =>
       choice(
-        $.local_signature,
+        $.method_signature,
         $.equation,
         $.pattern_binding,
         $.memo_binding,
       ),
 
-    local_signature: ($) =>
-      seq($._value_name, $.colon_colon, $._type),
-
     pattern_binding: ($) => seq($._pattern, $.equals, $._term),
 
-    // `~ name = term` (laziness and reclamation specification section 5;
-    // amendments section 2).
+    // `~ name = term` (laziness and reclamation specification section 5).
     memo_binding: ($) =>
       seq($.tilde, choice($.identifier, $.wildcard), $.equals, $._term),
 
     // ------------------------------------------------------- attributes
 
-    // `#[name]`, `#[name(args)]`, `#[name = literal]` (amendments section
-    // 5). The layout pass inserts a virtual `;` before an attribute on a
-    // new line inside an item; the swallow sites (equation clause names,
-    // `if` branch heads, guard heads) consume those separators.
+    // `#[name]`, `#[name(args)]`, `#[name = literal]`. The layout pass
+    // inserts a virtual `;` before an attribute on a new line inside an
+    // item; the swallow sites consume those separators.
     _attribute: ($) =>
       seq(
         $.attr_open,
@@ -771,9 +985,15 @@ module.exports = grammar({
         $.rbracket,
       ),
 
-    // The layout pass inserts a virtual `;` before an attribute or its
-    // construct on a new line; those separators belong to the annotated
-    // item (parser.rs `parse_attr_list` skips them).
+    // `#![name]` annotates the file's (implicit root) module.
+    inner_attribute: ($) =>
+      seq(
+        $.inner_attr_open,
+        $.attr_name,
+        optional($.attr_args),
+        $.rbracket,
+      ),
+
     _attribute_list: ($) =>
       repeat1(seq($._attribute, repeat($._layout_semi))),
 
@@ -797,16 +1017,33 @@ module.exports = grammar({
         $.with_expression,
         $.forall_expression,
         $.sigma_expression,
-        $.using_expression,
         $._annotation,
       ),
 
-    // `e :: t` binds looser than every expression operator.
+    // `e: T` binds looser than every expression operator.
+    // `e: T` binds looser than `$`, so `f $ g: T` is `(f $ g): T`.
     _annotation: ($) =>
       choice(
-        seq($._dollar_expr, $.colon_colon, $._type),
+        seq($._dollar_expr, $.colon, $._type),
         $._dollar_expr,
       ),
+
+    // The non-annotation term forms.
+    _term_operand: ($) =>
+      choice(
+        $.lambda,
+        $.let_expression,
+        $.letrec_expression,
+        $.if_expression,
+        $.case_expression,
+        $.do_expression,
+        $.handle_expression,
+        $.with_expression,
+        $.forall_expression,
+        $.sigma_expression,
+        $._dollar_expr,
+      ),
+
 
     // `$` is reserved right-associative application below all ordinary
     // infix operators; its right side is a whole term.
@@ -814,7 +1051,7 @@ module.exports = grammar({
       prec.right(
         PREC.dollar,
         choice(
-          seq($._generic_expr, $.dollar, $._term),
+          seq($._generic_expr, $.dollar, $._term_operand),
           $._generic_expr,
         ),
       ),
@@ -835,28 +1072,27 @@ module.exports = grammar({
       ),
 
     // The documented fixity table (see PREC).
-    _or_expr: ($) =>
-      infixRight($, PREC.or, ['op_barbar'], $._bind_expr),
-    _bind_expr: ($) =>
-      infixLeft($, PREC.bind, ['op_bind'], $._and_expr),
-    _and_expr: ($) =>
-      infixRight($, PREC.and, ['op_andand'], $._cmp_expr),
+    _or_expr: ($) => infixRight($, PREC.or, ['op_barbar'], $._bind_expr),
+    _bind_expr: ($) => infixLeft($, PREC.bind, ['op_bind'], $._and_expr),
+    _and_expr: ($) => infixRight($, PREC.and, ['op_andand'], $._cmp_expr),
     _cmp_expr: ($) =>
-      infixNonassoc($, PREC.cmp, ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'], $._alt_expr),
-    _alt_expr: ($) =>
-      infixLeft($, PREC.alt, ['op_ltbar'], $._bor_expr),
+      infixNonassoc(
+        $,
+        PREC.cmp,
+        ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'],
+        $._alt_expr,
+      ),
+    _alt_expr: ($) => infixLeft($, PREC.alt, ['op_ltbar'], $._bor_expr),
     _bor_expr: ($) =>
       infixLeft($, PREC.bor, ['pipe', 'op_ltstar', 'op_stargt'], $._bxor_expr),
-    _bxor_expr: ($) =>
-      infixLeft($, PREC.bxor, ['op_caret'], $._band_expr),
-    _band_expr: ($) =>
-      infixLeft($, PREC.band, ['op_amp'], $._concat_expr),
-    _concat_expr: ($) =>
-      infixRight($, PREC.concat, ['op_ltgt'], $._shift_expr),
+    _bxor_expr: ($) => infixLeft($, PREC.bxor, ['op_caret'], $._cons_expr),
+    // `x : xs` (spaced `:`) is list cons at `infixr 5`.
+    _cons_expr: ($) => infixRight($, PREC.cons, ['op_cons'], $._band_expr),
+    _band_expr: ($) => infixLeft($, PREC.band, ['op_amp'], $._concat_expr),
+    _concat_expr: ($) => infixRight($, PREC.concat, ['op_ltgt'], $._shift_expr),
     _shift_expr: ($) =>
       infixLeft($, PREC.shift, ['op_ltlt', 'op_gtgt'], $._add_expr),
-    _add_expr: ($) =>
-      infixLeft($, PREC.add, ['op_plus', 'op_minus'], $._mul_expr),
+    _add_expr: ($) => infixLeft($, PREC.add, ['op_plus', 'op_minus'], $._mul_expr),
     _mul_expr: ($) =>
       infixLeft($, PREC.mul, ['op_star', 'op_slash', 'op_percent'], $.application),
 
@@ -871,29 +1107,40 @@ module.exports = grammar({
         ),
       ),
 
+    // `atomic_term { projection | type_argument | named_supply }`
     _postfix_expr: ($) =>
-      seq(
-        $._atom,
-        repeat(choice($.projection, $.type_argument, $.capability_supply)),
+      prec.right(
+        seq(
+          $._atom,
+          repeat(choice($.projection, $.type_argument, $.capability_supply)),
+        ),
       ),
 
-    projection: ($) => seq($.dot, $.identifier),
-    type_argument: ($) => seq($.at, $._atom),
+    projection: ($) => seq($.proj_dot, $._field_name),
+    type_argument: ($) => seq($.at, $._type_argument_atom),
     capability_supply: ($) =>
-      seq($.at, $.lbrace, sepBy($.comma, $.assignment), $.rbrace),
+      seq($.at, $.lbrace, sepBy($.comma, $._assignment), $.rbrace),
     macro_invocation: ($) => seq($.variable, $.bang, $.token_tree),
 
-    // `prefix { postfix }`: application binds tighter than every infix
-    // operator (EBNF `application`).
-    application: ($) => seq($._unary_expr, repeat($._argument_expr)),
-
-    _argument_expr: ($) =>
-      seq(
-        $._argument,
-        repeat(choice($.projection, $.type_argument, $.capability_supply)),
+    // `@` takes an atomic type argument: a path, `_`, a literal, `(...)`,
+    // or a whole effect row `[...]`.
+    _type_argument_atom: ($) =>
+      choice(
+        $.constructor_path,
+        $.variable,
+        $.wildcard,
+        $.int_literal,
+        $.string_literal,
+        $.parenthesized_type,
+        $.tuple_type,
+        $.effect_row,
       ),
 
-    // EBNF `atomic_term`.
+    // `prefix { postfix }`: application binds tighter than every infix
+    // operator. An argument is any atom (a map literal after a function
+    // name is accepted here; the checker rejects it).
+    application: ($) => seq($._unary_expr, repeat($._postfix_expr)),
+
     _atom: ($) =>
       choice(
         $.variable,
@@ -911,52 +1158,61 @@ module.exports = grammar({
         $.parenthesized_expression,
         $.list_literal,
         $.map_literal,
+        $.range_literal,
         $.quotation,
-        $.quote_decls,
+        $.quote_block,
         $.splice,
-        $.handler_expression,
+        $.optic_literal,
         $.operator_value,
         $.macro_invocation,
       ),
 
-    // Postfix application arguments (parser.rs `starts_postfix`): no map
-    // literals, no record-less brace forms.
-    _argument: ($) =>
+    // `list/map` qualifies with `/`; `.` is exclusively projection.
+    variable: ($) => choice($.identifier, $.qualified_variable),
+
+    qualified_variable: ($) =>
+      seq($.module_path, $.qual_slash, choice($.identifier, $.operator_value)),
+
+    constructor_path: ($) =>
       choice(
-        $.variable,
-        $.constructor_path,
-        $.record_construction,
-        $.int_literal,
-        $.float_literal,
-        $.string_literal,
-        $.char_literal,
-        $.symbol_literal,
-        $.type_name_literal,
-        $.wildcard,
-        $.unit,
-        $.tuple_expression,
-        $.parenthesized_expression,
-        $.list_literal,
-        $.quotation,
-        $.quote_decls,
-        $.splice,
-        $.handler_expression,
-        $.operator_value,
-        $.macro_invocation,
+        seq($.constructor, repeat(seq($.proj_dot, $.constructor))),
+        seq($.module_path, $.qual_slash, $.constructor),
       ),
 
-    variable: ($) =>
-      choice($.identifier, seq($.constructor_path, $.dot, $.identifier)),
-
-    constructor_path: ($) => seq($.constructor, repeat(seq($.dot, $.constructor))),
-
+    // `R { x = 1, ..p, a.b = 2 }`
     record_construction: ($) =>
       seq(
         $.constructor_path,
         $.lbrace,
-        sepBy($.comma, $.assignment),
+        optional($.record_spread),
+        optional(
+          seq(
+            sepBy($.comma, $.record_field_init),
+            optional($.comma),
+          ),
+        ),
         $.rbrace,
       ),
+
+    record_spread: ($) => seq($.dotdot, $._term),
+
+    record_field_init: ($) =>
+      choice(
+        $.record_field,
+        $.record_pun,
+        $.record_update_field,
+      ),
+
+    record_field: ($) => seq($._field_name, $.equals, $._term),
+
+    // `Point { x, y }` puns the field from the same-named variable.
+    record_pun: ($) => $._field_name,
+
+    // `Order { ..o, user.address.city = "Portland" }`
+    record_update_field: ($) =>
+      seq($.update_path, $.equals, $._term),
+
+    update_path: ($) => seq($.identifier, repeat1($.proj_dot), repeat1($.optic_segment)),
 
     unit: ($) => seq($.lparen, $.rparen),
 
@@ -967,10 +1223,19 @@ module.exports = grammar({
 
     operator_value: ($) => seq($.lparen, $._operator_lexeme, $.rparen),
 
-    list_literal: ($) =>
-      seq($.lbracket, sepBy($.comma, $._term), $.rbracket),
+    list_literal: ($) => seq($.lbracket, sepBy($.comma, $._term), $.rbracket),
 
-    // `{k => v, ...}` desugars to `from-map` (amendments section 10).
+    range_literal: ($) =>
+      seq(
+        $.lbracket,
+        $._term,
+        optional(seq($.comma, $._term)),
+        $.dotdot,
+        $._term,
+        $.rbracket,
+      ),
+
+    // `{k => v, ...}` desugars to `from-map`.
     map_literal: ($) =>
       seq(
         $.lbrace,
@@ -978,27 +1243,38 @@ module.exports = grammar({
         $.rbrace,
       ),
 
-    // `[| e |]` typed quotation (draft 0.2).
+    // `[| e |]` typed quotation.
     quotation: ($) => seq($.lquote, $._term, $.rquote),
 
-    // `quoteDecls where { ... }`.
-    quote_decls: ($) =>
-      seq($.kw_quotedecls, $.kw_where, $.declaration_block),
+    // `quote-decls { ... }`, `quote-type { ... }`, `quote-instance { ... }`,
+    // `quote-value { ... }`. The block's items are declarations; the
+    // checker restricts which kinds each variant admits.
+    quote_block: ($) =>
+      seq($._quote_keyword, $.declaration_block),
+
+    _quote_keyword: ($) =>
+      choice(
+        $.kw_quote_decls,
+        $.kw_quote_type,
+        $.kw_quote_instance,
+        $.kw_quote_value,
+      ),
 
     // `$(code)`; the scanner emits `splice_open` only for a tight `$(`.
     splice: ($) => seq($.splice_open, $._term, $.rparen),
 
-    // `handler L [r] where { return p -> e; op pats [resume k] -> e }`.
-    handler_expression: ($) =>
-      seq(
-        $.kw_handler,
-        $.constructor_path,
-        optional($.identifier),
-        $.kw_where,
-        $.handler_block,
+    // First-class optic: `.a.b.[i]`, `.Some`, `.users.[].name`
+    optic_literal: ($) =>
+      seq($.optic_dot, $.optic_segment, repeat(seq($.proj_dot, $.optic_segment))),
+
+    optic_segment: ($) =>
+      choice(
+        $.identifier,
+        $.constructor,
+        seq($.lbracket, optional($._term), $.rbracket),
       ),
 
-    handler_block: ($) => block($, $.handler_clause),
+    handler_block: ($) => prec(1, block($, $.handler_clause)),
 
     handler_clause: ($) =>
       choice(
@@ -1006,26 +1282,21 @@ module.exports = grammar({
         seq(
           $._value_name,
           repeat($._atomic_pattern),
-          optional(seq($.kw_resume, $.identifier)),
+          optional(seq($.kw_resume, choice($.identifier, $.wildcard))),
           $.arrow,
           $._term,
         ),
       ),
 
     lambda: ($) =>
-      seq(
-        $.backslash,
-        repeat1($._atomic_pattern),
-        $.arrow,
-        $._term,
-      ),
+      seq($.backslash, repeat1($._atomic_pattern), $.arrow, $._term),
 
     let_expression: ($) =>
-      seq($.kw_let, $.local_block, $.kw_in, $._term),
+      seq($.kw_let, $.local_block, $.kw_in, $._term_operand),
 
-    // `letrec` admits guarded recursion only (D103/D131-D133).
+    // `letrec` admits guarded recursion only.
     letrec_expression: ($) =>
-      seq($.kw_letrec, $.local_block, $.kw_in, $._term),
+      seq($.kw_letrec, $.local_block, $.kw_in, $._term_operand),
 
     if_expression: ($) =>
       seq(
@@ -1049,18 +1320,16 @@ module.exports = grammar({
       seq(
         optional($._attribute_list),
         $._pattern,
-        optional(
-          seq(
-            $.pipe,
-            optional($._attribute_list_semi),
-            $._term,
-          ),
-        ),
+        optional(seq($.pipe, optional($._attribute_list_semi), $._term)),
         $.arrow,
         $._term,
       ),
 
-    do_expression: ($) => seq($.kw_do, $.do_block),
+    // `do [(Provider)]` + statements.
+    do_expression: ($) =>
+      seq($.kw_do, optional($.do_provider), $.do_block),
+
+    do_provider: ($) => seq($.lparen, $.constructor_path, $.rparen),
 
     do_block: ($) => block($, $.do_statement),
 
@@ -1068,53 +1337,66 @@ module.exports = grammar({
       choice(
         seq($.kw_let, $.local_block),
         seq($._pattern, $.larrow, $._term),
+        seq($._pattern, $.larrow_opt, $._term),
         $._term,
       ),
 
+    // `handle e with Eff [arg]` + clauses, or `handle e with h`.
     handle_expression: ($) =>
-      seq($.kw_handle, $._term, $.kw_with, $._term),
+      seq(
+        $.kw_handle,
+        $._term,
+        $.kw_with,
+        choice(prec.dynamic(1, $.inline_handler), $._term),
+      ),
 
-    // `with (x = e) in body` (amendments section 7; capability supply).
+    // `handle e with Eff` + clauses (an inline handler names only its
+    // effect; a parameterized handler is a `handler Eff arg` value).
+    inline_handler: ($) =>
+      prec.right(1, seq($.constructor_path, $.handler_block)),
+
+    // `with (x = e) in body`, `with (Read val) in body`, `with (T via I) in`.
+    // `with (x = e) in body` binds a capability; `with (T via I) in body`
+    // selects a representation; `with (Read val) in body` supplies an
+    // unnamed capability value.
     with_expression: ($) =>
       seq(
         $.kw_with,
         $.lparen,
-        sepBy1($.comma, $.assignment),
+        choice(
+          $.repr_scope,
+          $.capability_binding,
+          $.capability_value,
+        ),
         $.rparen,
         $.kw_in,
         $._term,
       ),
 
+    capability_binding: ($) => seq($._capability_name, $.equals, $._term),
+
+    _capability_name: ($) =>
+      choice($.identifier, $.constructor, $.operator_value),
+
+    // An unnamed capability: a constructor-headed application
+    // (`with (Read cfg) in ...`).
+    capability_value: ($) =>
+      prec.dynamic(1, seq($.constructor_path, repeat1($._atom))),
+
+    repr_scope: ($) => seq($._type, $.kw_via, $.constructor_path),
+
     forall_expression: ($) =>
-      seq(
-        $.kw_forall,
-        repeat1($._type_binder),
-        $.dot,
-        $._term,
-      ),
+      seq($.kw_forall, repeat1($._type_binder), $.dot, $._term_operand),
 
     sigma_expression: ($) =>
-      seq($.kw_sigma, $.typed_binder, $.dot, $._term),
-
-    using_expression: ($) =>
-      seq($.using_clause, $.darrow, $._term),
-
-    using_clause: ($) =>
-      seq(
-        $.kw_using,
-        $.lparen,
-        sepBy1($.comma, $.constraint),
-        $.rparen,
-      ),
-
-    constraint: ($) => seq($.identifier, $.colon_colon, $._type_application),
+      seq($.kw_sigma, $.typed_binder, $.dot, $._term_operand),
 
     // ---------------------------------------------------------- patterns
 
     _pattern: ($) =>
-      seq(
-        choice($.constructor_pattern, $._atomic_pattern),
-        optional(seq($.colon_colon, $._type)),
+      choice(
+        seq($.constructor_pattern, optional(seq($.op_cons, $._pattern))),
+        seq($._atomic_pattern, optional(seq($.op_cons, $._pattern))),
       ),
 
     constructor_pattern: ($) =>
@@ -1143,26 +1425,30 @@ module.exports = grammar({
 
     as_pattern: ($) => seq($.identifier, $.at, $._atomic_pattern),
 
+    // `Point { x, .. }`, `Point { x = a }`
     record_pattern: ($) =>
       seq(
         $.constructor_path,
         $.lbrace,
-        sepBy1($.comma, seq($._value_name, $.equals, $._atom)),
+        optional(
+          seq(sepBy($.comma, $.pattern_field), optional($.comma)),
+        ),
+        optional($.dotdot),
         $.rbrace,
       ),
 
-    tuple_pattern: ($) =>
-      seq(
-        $.lparen,
-        $._pattern,
-        repeat1(seq($.comma, $._pattern)),
-        $.rparen,
+    pattern_field: ($) =>
+      choice(
+        $._field_name,
+        seq($._field_name, $.equals, $._pattern),
       ),
+
+    tuple_pattern: ($) =>
+      seq($.lparen, $._pattern, repeat1(seq($.comma, $._pattern)), $.rparen),
 
     parenthesized_pattern: ($) => seq($.lparen, $._pattern, $.rparen),
 
-    list_pattern: ($) =>
-      seq($.lbracket, sepBy($.comma, $._pattern), $.rbracket),
+    list_pattern: ($) => seq($.lbracket, sepBy($.comma, $._pattern), $.rbracket),
 
     // ------------------------------------------------------------ types
 
@@ -1170,7 +1456,6 @@ module.exports = grammar({
       choice(
         $.forall_type,
         $.sigma_type,
-        $.using_type,
         $._arrow_type,
       ),
 
@@ -1179,7 +1464,29 @@ module.exports = grammar({
 
     sigma_type: ($) => seq($.kw_sigma, $.typed_binder, $.dot, $._type),
 
-    using_type: ($) => seq($.using_clause, $.darrow, $._type),
+    // `(Hash k, Eq k) => T`, `Read a => T`, `(r: Read a) => T`. A
+    // constraint context always has the arrow body on its right.
+    constraint_type: ($) =>
+      seq(
+        choice(
+          prec.dynamic(1, $.constraint_list),
+          $.constraint_item,
+        ),
+        $.darrow,
+        $._type,
+      ),
+
+    constraint_list: ($) =>
+      seq($.lparen, sepBy1($.comma, $.constraint_item), $.rparen),
+
+    // A constraint is a class application; a named constraint `r: Read a`
+    // is only written inside the parenthesized list (the checker pairs the
+    // name with the class it precedes).
+    constraint_item: ($) =>
+      choice(
+        seq($.identifier, $.colon, $._type_application),
+        $._type_application,
+      ),
 
     _arrow_type: ($) =>
       choice(
@@ -1199,10 +1506,15 @@ module.exports = grammar({
           $._type_infix,
           optional(seq(optional($._multiplicity), $.arrow_head, $._type)),
         ),
+        seq(
+          choice($.constraint_list, $.constraint_item),
+          $.darrow,
+          $._type,
+        ),
       ),
 
-    // `->` plus its optional effect row (`a -> b`, `a ->{IO r} b`,
-    // `a ->{|e} b`).
+    // `->` and, when the arrow is followed by a bracketed effect row, the
+    // computation form `A -> [E] B`.
     arrow_head: ($) => seq($.arrow, optional($.effect_row)),
 
     _multiplicity: ($) =>
@@ -1213,7 +1525,7 @@ module.exports = grammar({
         $.lparen,
         optional(choice($.kw_erased, $.kw_own)),
         $.identifier,
-        $.colon_colon,
+        $.colon,
         $._type,
         $.rparen,
       ),
@@ -1223,7 +1535,7 @@ module.exports = grammar({
         $.lbrace,
         optional($.kw_erased),
         $.identifier,
-        optional(seq($.colon_colon, $._type)),
+        optional(seq($.colon, $._type)),
         $.rbrace,
       ),
 
@@ -1235,68 +1547,60 @@ module.exports = grammar({
         $.constructor,
       ),
 
-    // Type-level infix chains mirror the term layers over the same
-    // documented table; operands are type applications (`Vec (n + 1) a`).
-    _type_infix: ($) =>
-      choice(
-        $.type_chain,
-        $._type_or_expr,
-      ),
-
-    // Undeclared operators in types: flat, like `parse_infix_type`.
-    type_chain: ($) =>
-      prec.left(
-        PREC.generic,
-        seq(
-          $._type_or_expr,
-          $.operator,
-          $._type_or_expr,
-          repeat(seq($.operator, $._type_or_expr)),
-        ),
-      ),
+    // Type-level infix chains mirror the term layers over the same fixity
+    // table. `|` is deliberately absent: it separates `data` constructor
+    // branches and closes refinement predicates, so a type never swallows
+    // it.
+    _type_infix: ($) => $._type_or_expr,
 
     _type_or_expr: ($) =>
-      infixRight($, PREC.or, ['op_barbar'], $._type_bind_expr),
-    _type_bind_expr: ($) =>
-      infixLeft($, PREC.bind, ['op_bind'], $._type_and_expr),
+      infixRight($, PREC.or, ['op_barbar'], $._type_and_expr),
     _type_and_expr: ($) =>
       infixRight($, PREC.and, ['op_andand'], $._type_cmp_expr),
     _type_cmp_expr: ($) =>
-      infixNonassoc($, PREC.cmp, ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'], $._type_alt_expr),
-    _type_alt_expr: ($) =>
-      infixLeft($, PREC.alt, ['op_ltbar'], $._type_bor_expr),
-    _type_bor_expr: ($) =>
-      infixLeft($, PREC.bor, ['pipe', 'op_ltstar', 'op_stargt'], $._type_bxor_expr),
-    _type_bxor_expr: ($) =>
-      infixLeft($, PREC.bxor, ['op_caret'], $._type_band_expr),
-    _type_band_expr: ($) =>
-      infixLeft($, PREC.band, ['op_amp'], $._type_concat_expr),
-    _type_concat_expr: ($) =>
-      infixRight($, PREC.concat, ['op_ltgt'], $._type_shift_expr),
-    _type_shift_expr: ($) =>
-      infixLeft($, PREC.shift, ['op_ltlt', 'op_gtgt'], $._type_add_expr),
+      infixNonassoc(
+        $,
+        PREC.cmp,
+        ['op_eqeq', 'op_slasheq', 'op_lt', 'op_le', 'op_gt', 'op_ge'],
+        $._type_add_expr,
+      ),
     _type_add_expr: ($) =>
-      infixLeft($, PREC.add, ['op_plus', 'op_minus'], $._type_mul_expr),
-    _type_mul_expr: ($) =>
-      infixLeft($, PREC.mul, ['op_star', 'op_slash', 'op_percent'], $._type_application),
+      infixLeft(
+        $,
+        PREC.add,
+        ['op_plus', 'op_minus', 'op_star', 'op_slash', 'op_percent', 'op_ltgt',
+         'op_amp', 'op_caret', 'op_cons', 'op_ltlt', 'op_gtgt', 'op_ltbar',
+         'op_ltstar', 'op_stargt', 'op_bind'],
+        $._type_application,
+      ),
 
-    // `Vec n a`, `Thunk {e} a`, `Lazy {e} r a` (amendments section 1).
+    // `Vec n a`, and a bracketed effect row as a prefix computation type
+    // (`[IO r] Result e a` = `[IO r] (Result e a)`).
     _type_application: ($) =>
-      seq($._type_atom, repeat(choice($._type_atom, $.effect_row))),
+      prec.right(
+        choice(
+          seq($._type_atom, repeat($._type_atom)),
+          seq($.effect_row, $._type_application),
+        ),
+      ),
 
     _type_atom: ($) =>
       choice(
+        $.arrow_former,
+        $.tuple_former,
         $.type_projection,
         $.type_variable,
         $.qualified_value,
         $.constructor_path,
         $.int_literal,
+        $.string_literal,
         $.unit,
         $.tuple_type,
         $.parenthesized_type,
-        $.arrow_former,
-        $.tuple_former,
+        $.refinement_type,
+        $.effect_row,
         $.type_name_literal,
+        $.splice,
       ),
 
     type_projection: ($) =>
@@ -1307,52 +1611,49 @@ module.exports = grammar({
 
     type_variable: ($) => $.identifier,
 
-    // A dotted value name in type position: `List.map` in
-    // `Eq (List.map f xs) ys` is the index-level function reference of a
-    // proposition's argument (parser.rs `parse_type_atom`).
-    qualified_value: ($) => seq($.constructor_path, $.dot, $.identifier),
+    // A qualified value name in type position: `list/map` in
+    // `Eq (list/map f xs) ys`.
+    qualified_value: ($) =>
+      seq($.module_path, $.qual_slash, $.identifier),
 
     tuple_type: ($) =>
-      seq(
-        $.lparen,
-        $._type,
-        repeat1(seq($.comma, $._type)),
-        $.rparen,
-      ),
+      seq($.lparen, $._type, repeat1(seq($.comma, $._type)), $.rparen),
 
-    // Index-level expressions may be full terms in parens (the EBNF:
-    // terms occur in types).
+    // Index-level expressions may be full terms in parens.
     parenthesized_type: ($) =>
       seq($.lparen, choice($.lambda, $._type), $.rparen),
 
-    // `(->)` the pure total arrow family (D155).
+    // `(->)` the pure total arrow family, and `(,)`, `(,,)`, ... the
+    // structural tuple formers.
     arrow_former: ($) => seq($.lparen, $.arrow, $.rparen),
 
-    // `(,)`, `(,,)`, ... structural tuple formers (D155).
     tuple_former: ($) => seq($.lparen, repeat1($.comma), $.rparen),
 
-    // `{IO r, Async r | e}`, `{|e}`, `{e}` (a lone identifier is the row
-    // variable; amendments section 1).
-    effect_row: ($) =>
+    // `{ x: T | P }`
+    refinement_type: ($) =>
       seq(
         $.lbrace,
-        optional(
-          choice(
-            $.identifier,
-            seq(
-              optional(sepBy($.comma, $.effect_label)),
-              optional(seq($.pipe, $.identifier)),
-            ),
-          ),
-        ),
+        $.identifier,
+        $.colon,
+        $._type,
+        $.pipe,
+        $._type,
         $.rbrace,
       ),
 
-    effect_label: ($) =>
+    // `[IO r, Cancel r]`, `[IO r, ..e]`, `[..e]`, `[e]`, `[]`, and the
+    // type-level list `[T, U]`. One bracketed form: items are types (an
+    // effect label is an application of its constructor) and the last item
+    // may be a `..e` row tail.
+    effect_row: ($) =>
       seq(
-        $.constructor_path,
-        optional(choice($.identifier, $.constructor)),
+        $.lbracket,
+        sepBy($.comma, $._type),
+        optional($.effect_row_tail),
+        $.rbracket,
       ),
+
+    effect_row_tail: ($) => seq($.dotdot, $.identifier),
 
     // ------------------------------------------------------- operators
 
@@ -1360,6 +1661,7 @@ module.exports = grammar({
       choice(
         $.operator,
         $.pipe,
+        $.op_cons,
         $.op_star,
         $.op_slash,
         $.op_percent,
