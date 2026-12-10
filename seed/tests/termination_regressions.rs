@@ -17,6 +17,8 @@
 //!   guard hypotheses   `case i < n of` supplies the branch fact an
 //!                   explicit `#[decreases(n - i)]` needs.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::LazyLock;
@@ -50,7 +52,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, saturating-sub-u64, wrapping-sub-u64
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -69,6 +71,12 @@ not x = x
 foreign import ccall \"cinch.runtime.bytesLen\" bytes-len: Bytes -> Nat
 length: Nat -> Nat
 length x = x
+-- The machine comparisons and countdown steps the measure proofs read.
+foreign import ccall \"cinch.prim.eqU64\" eq-u64: U64 -> U64 -> Bool
+foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
+foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
+foreign import ccall \"cinch.prim.saturatingSubU64\" saturating-sub-u64: U64 -> U64 -> U64
+foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 -> U64
 ",
         )
         .expect("write fixture prelude");
@@ -294,4 +302,193 @@ fn tuple_scrutinee_descent_passes_sct() {
          main: Int\n\
          main = if same-pair-seqs (Cell 1 Empty) (Cell 1 Empty) && same-let-pair Empty Empty then 0 else 1\n",
     );
+}
+
+// ------------------------------------------- typed measures and countdown steps
+
+#[test]
+fn a_nat_measure_needs_no_non_negative_proof() {
+    // `Nat` is non-negative by type, so `#[decreases(n)]` is well founded
+    // without a separate `n >= 0` obligation. The fixture prelude has no
+    // `Nat` literal instance, so this runs against the real prelude, where
+    // the surface `-` on `Nat` is the exact difference (the checker demands
+    // `b <= a` at the use) and `n - 1` is a real descent.
+    let source = "#[decreases(n)]\n\
+         count: Nat -> Nat\n\
+         count n = if n == 0 then 0 else count (n - 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "nat-measure-nonneg.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("nat-measure-nonneg: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_signed_measure_keeps_the_non_negative_obligation() {
+    // `Int` is unbounded below, so a measure over an unconstrained `Int` has
+    // no floor and is not well founded. The checker must still demand the
+    // `>= 0` proof rather than reading the sort as evidence. The fixture has
+    // no `Int` subtraction, so the step is a self-call that does not
+    // decrease; the point is that the measure is refused at all.
+    rejects(
+        "int-measure-nonneg",
+        "#[decreases(n)]\n\
+         count: Int -> Int\n\
+         count n = if n == 0 then 0 else count n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not provably non-negative",
+    );
+}
+
+#[test]
+fn a_guarded_saturating_countdown_proves() {
+    // The stdlib countdown: `saturating-sub-u64 n 1` reads as `n - 1`
+    // because the branch `eq-u64 n 0` is false, so `1 <= n` holds and the
+    // clamp never engages.
+    accepts(
+        "saturating-guarded",
+        "#[decreases(n)]\n\
+         count: U64 -> U64\n\
+         count n = if eq-u64 n 0 then 0 else count (saturating-sub-u64 n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn a_gt_guarded_saturating_countdown_proves() {
+    accepts(
+        "saturating-gt-guarded",
+        "#[decreases(n)]\n\
+         count: U64 -> U64\n\
+         count n = if gt-u64 n 0 then count (saturating-sub-u64 n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn a_guarded_wrapping_countdown_proves() {
+    // `wrapping-sub-u64` is the exact difference under `1 <= n`, which the
+    // `eq-u64 n 0` else-branch supplies.
+    accepts(
+        "wrapping-guarded",
+        "#[decreases(n)]\n\
+         count: U64 -> U64\n\
+         count n = if eq-u64 n 0 then 0 else count (wrapping-sub-u64 n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_unguarded_saturating_loop_is_refused() {
+    // `saturating-sub-u64 n 0` never moves, so this loops forever. The
+    // exactness side condition `0 <= n` is not the point; the strict
+    // decrease `n - 0 < n` is false. Either way it must not prove.
+    rejects(
+        "saturating-unguarded-zero",
+        "#[decreases(n)]\n\
+         spin: U64 -> U64\n\
+         spin n = spin (saturating-sub-u64 n 0)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "did not strictly decrease",
+    );
+}
+
+#[test]
+fn an_unguarded_saturating_step_is_refused() {
+    // No branch fact gives `1 <= n`, so the clamp may engage at `n = 0` and
+    // the step is not the difference. Reading it as arithmetic without the
+    // guard would be unsound.
+    rejects(
+        "saturating-unguarded",
+        "#[decreases(n)]\n\
+         spin: U64 -> U64\n\
+         spin n = spin (saturating-sub-u64 n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn an_unguarded_wrapping_step_is_refused() {
+    // `wrapping-sub-u64 0 1` is the maximum word, so `n - 1 < n` is false
+    // at the wrap. Without the guard the step is not a descent.
+    rejects(
+        "wrapping-unguarded",
+        "#[decreases(n)]\n\
+         spin: U64 -> U64\n\
+         spin n = spin (wrapping-sub-u64 n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn a_mutated_guard_is_refused() {
+    // `le-u64 n 1` leaves `n = 1` in the recursive branch, where the clamp
+    // engages: `saturating-sub-u64 1 2` is `0` and the loop sticks. The
+    // guard `2 <= n` does not follow, so the proof must fail.
+    rejects(
+        "saturating-mutated-guard",
+        "#[decreases(n)]\n\
+         spin: U64 -> U64\n\
+         spin n = if eq-u64 n 0 then 0 else spin (saturating-sub-u64 n 2)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn a_let_alias_of_a_nat_step_proves() {
+    // The step may be bound first (`let m = n - 1 in f m`), in either local
+    // declaration shape. The alias carries the sort and the equation, so
+    // the measure proof sees the step itself.
+    let source = "#[decreases(n)]\n\
+         count: Nat -> Nat\n\
+         count n =\n\
+         \x20 if n == 0 then 0\n\
+         \x20 else let m = n - 1 in count m\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "let-alias-step.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("let-alias-step: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_case_fallthrough_supplies_the_guard() {
+    // `case n of 0 -> ...; k -> ...` is first-match, so the `k` arm knows
+    // `n /= 0`, which is the guard `n - 1` needs. Without the fallthrough
+    // fact the arm's step has no floor.
+    let source = "#[decreases(n)]\n\
+         count: Nat -> Nat\n\
+         count n = case n of\n\
+         \x20 0 -> 0\n\
+         \x20 k -> count (k - 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "case-fallthrough.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("case-fallthrough-guard: expected the module to check, got: {e}"),
+    }
 }
