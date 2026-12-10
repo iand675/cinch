@@ -268,3 +268,30 @@ fn a_case_guard_supplies_the_measure_hypothesis() {
          main = 0\n",
     );
 }
+
+#[test]
+fn tuple_scrutinee_descent_passes_sct() {
+    accepts(
+        "tuple-scrutinee-sct",
+        "data Seq\n\
+         \x20 | Empty\n\
+         \x20 | Cell Int Seq\n\
+         \n\
+         same-pair-seqs: Seq -> Seq -> Bool\n\
+         same-pair-seqs xs ys = case (xs, ys) of\n\
+         \x20 (Empty, Empty) -> True\n\
+         \x20 (Cell a ra, Cell b rb) -> if a == b then same-pair-seqs ra rb else False\n\
+         \x20 _ -> False\n\
+         \n\
+         same-let-pair: Seq -> Seq -> Bool\n\
+         same-let-pair xs ys =\n\
+         \x20 let pair = (xs, ys) in\n\
+         \x20 case pair of\n\
+         \x20   (Empty, Empty) -> True\n\
+         \x20   (Cell a ra, Cell b rb) -> if a == b then same-let-pair ra rb else False\n\
+         \x20   _ -> False\n\
+         \n\
+         main: Int\n\
+         main = if same-pair-seqs (Cell 1 Empty) (Cell 1 Empty) && same-let-pair Empty Empty then 0 else 1\n",
+    );
+}

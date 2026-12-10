@@ -16445,6 +16445,12 @@ impl Checker {
         type Aliases = HashMap<LocalId, LocalId>;
         type PositiveVars = HashSet<LocalId>;
         type CtorPattern = (usize, Vec<LocalId>, Vec<(usize, SizeRel)>);
+        type InlineCtorInfo = (Option<usize>, Vec<(Option<LocalId>, Vec<(usize, SizeRel)>)>);
+        #[derive(Clone, Default)]
+        struct CtorCtx {
+            destructured: Vec<CtorPattern>,
+            constructed: HashMap<LocalId, InlineCtorInfo>,
+        }
 
         fn merge_origin_vec(dst: &mut Vec<(usize, SizeRel)>, col: usize, rel: SizeRel) {
             if rel == SizeRel::None {
@@ -16774,7 +16780,7 @@ impl Checker {
             e: &ECore,
             origins: &Origins,
             aliases: &Aliases,
-            ctors: &[CtorPattern],
+            ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             depth: usize,
         ) -> Vec<(usize, SizeRel)> {
@@ -16786,7 +16792,14 @@ impl Checker {
                 ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => {
                     term_origins(checker, body, origins, aliases, ctors, positive_vars, depth + 1)
                 }
-                ECore::Proj(inner, _, _, _) => {
+                ECore::Proj(inner, proj_field, _, _) => {
+                    if let Some((_, comps)) =
+                        inline_ctor_components(checker, inner, origins, aliases, ctors, positive_vars, depth + 1)
+                    {
+                        if let Some((_, comp_o)) = comps.get(proj_field.slot) {
+                            return comp_o.clone();
+                        }
+                    }
                     term_origins(checker, inner, origins, aliases, ctors, positive_vars, depth + 1)
                 }
                 ECore::App(_, _) => {
@@ -16872,7 +16885,7 @@ impl Checker {
             field: LocalId,
             origins: &Origins,
             aliases: &Aliases,
-            ctors: &[CtorPattern],
+            ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             depth: usize,
         ) -> bool {
@@ -16907,7 +16920,7 @@ impl Checker {
             args: &[&ECore],
             origins: &Origins,
             aliases: &Aliases,
-            ctors: &[CtorPattern],
+            ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             depth: usize,
         ) -> Vec<(usize, SizeRel)> {
@@ -16924,7 +16937,7 @@ impl Checker {
                 return Vec::new();
             }
             let mut best = Vec::new();
-            for (pat_tag, pat_fields, pat_origins) in ctors {
+            for (pat_tag, pat_fields, pat_origins) in &ctors.destructured {
                 if pat_tag == tag
                     && pat_fields.len() == args.len()
                     && args
@@ -16940,12 +16953,82 @@ impl Checker {
             best
         }
 
+        #[crate::grows_stack]
+        fn inline_ctor_components(
+            checker: &Checker,
+            e: &ECore,
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &CtorCtx,
+            positive_vars: &PositiveVars,
+            depth: usize,
+        ) -> Option<InlineCtorInfo> {
+            if depth > 32 {
+                return None;
+            }
+            let mut cur = e;
+            loop {
+                match cur {
+                    ECore::WithRepr { body, .. } | ECore::LitFold { body, .. } | ECore::At(_, body) => cur = body,
+                    _ => break,
+                }
+            }
+            match cur {
+                ECore::Var(l) => {
+                    let root = resolve_alias(*l, aliases);
+                    ctors
+                        .constructed
+                        .get(l)
+                        .or_else(|| ctors.constructed.get(&root))
+                        .cloned()
+                }
+                ECore::App(_, _) => {
+                    let (head, flat) = flatten_app(cur);
+                    let ECore::Ctor(gid, _) = head else {
+                        return None;
+                    };
+                    let tail = gid.0.rsplit('.').next().unwrap_or(gid.0.as_str());
+                    let (tag_opt, val_args): (Option<usize>, Vec<&ECore>) =
+                        if gid.0.starts_with("Tuple.") || tail.starts_with("#Tuple") || tail.starts_with("Tuple") || tail.starts_with("(,") {
+                            let args: Vec<&ECore> = flat
+                                .iter()
+                                .copied()
+                                .filter(|a| !is_erased_prefix_arg(a))
+                                .collect();
+                            (Some(0), args)
+                        } else if let Some((module, cname)) = gid.0.rsplit_once('.') {
+                            let val = checker.qualified.get(&(module.to_string(), cname.to_string()))?;
+                            let ValueKind::Ctor { tag, runtime_arity, .. } = &val.kind else {
+                                return None;
+                            };
+                            if flat.len() < *runtime_arity {
+                                return None;
+                            }
+                            (Some(*tag), flat[flat.len() - *runtime_arity..].to_vec())
+                        } else {
+                            return None;
+                        };
+                    let comps = val_args
+                        .into_iter()
+                        .map(|arg| {
+                            (
+                                ecore_var_root(arg, aliases),
+                                term_origins(checker, arg, origins, aliases, ctors, positive_vars, depth + 1),
+                            )
+                        })
+                        .collect();
+                    Some((tag_opt, comps))
+                }
+                _ => None,
+            }
+        }
+
         fn ho_combinator_kind(checker: &Checker, head: &ECore) -> Option<&'static str> {
             match head {
                 ECore::Global(gid, _) => match gid.0.as_str() {
-                    "data/list.map" | "list.map" | "map" => Some("map"),
-                    "data/list.foldr" | "list.foldr" | "foldr" => Some("foldr"),
-                    "data/list.foldl" | "list.foldl" | "foldl" => Some("foldl"),
+                    "data/list.map" | "list.map" | "map" | "data/array.array-map" => Some("map"),
+                    "data/list.foldr" | "list.foldr" | "foldr" | "data/array.array-foldr" => Some("foldr"),
+                    "data/list.foldl" | "list.foldl" | "foldl" | "data/array.array-foldl" => Some("foldl"),
                     _ => None,
                 },
                 ECore::DictProj(dict, slot, _, _) => {
@@ -16994,7 +17077,7 @@ impl Checker {
             id: &GlobalId,
             origins: &Origins,
             aliases: &Aliases,
-            ctors: &[CtorPattern],
+            ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             params: &[LocalId],
             self_graphs: &mut Vec<SizeGraph>,
@@ -17198,14 +17281,18 @@ impl Checker {
                     walk(checker, v, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
+                    let mut nested_ctors = ctors.clone();
                     let vo = term_origins(checker, v, origins, aliases, ctors, positive_vars, 0);
                     if !vo.is_empty() {
                         nested_origins.insert(*l, vo);
                     }
+                    if let Some(info) = inline_ctor_components(checker, v, origins, aliases, ctors, positive_vars, 0) {
+                        nested_ctors.constructed.insert(*l, info);
+                    }
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
                     walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
@@ -17238,6 +17325,11 @@ impl Checker {
                 ECore::Case { scrut, alts } => {
                     walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
                     let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
+                    let scrut_inline = if scrut_origins.is_empty() {
+                        inline_ctor_components(checker, scrut, origins, aliases, ctors, positive_vars, 0)
+                    } else {
+                        None
+                    };
                     let scrut_root = match &**scrut {
                         ECore::Var(l) => Some(resolve_alias(*l, aliases)),
                         _ => None,
@@ -17248,7 +17340,7 @@ impl Checker {
                         // Erasure audits run after other bodies were checked.
                         let mut nested_origins = origins.clone();
                         let mut nested_aliases = aliases.clone();
-                        let mut nested_ctors = ctors.to_vec();
+                        let mut nested_ctors = ctors.clone();
                         match &a.pat {
                             CPat::Con { tag, fields, .. } => {
                                 if !scrut_origins.is_empty() {
@@ -17256,7 +17348,18 @@ impl Checker {
                                     for field in fields {
                                         nested_origins.insert(*field, strict_origins.clone());
                                     }
-                                    nested_ctors.push((*tag, fields.to_vec(), scrut_origins.clone()));
+                                    nested_ctors.destructured.push((*tag, fields.to_vec(), scrut_origins.clone()));
+                                } else if let Some((known_tag, comps)) = &scrut_inline {
+                                    if known_tag.is_none_or(|kt| kt == *tag) && fields.len() == comps.len() {
+                                        for (field, (opt_root, comp_o)) in fields.iter().zip(comps) {
+                                            if !comp_o.is_empty() {
+                                                nested_origins.insert(*field, comp_o.clone());
+                                            }
+                                            if let Some(root) = opt_root {
+                                                nested_aliases.insert(*field, *root);
+                                            }
+                                        }
+                                    }
                                 }
                             }
                             CPat::Var(local, _) => {
@@ -17290,7 +17393,7 @@ impl Checker {
             id,
             &init_origins,
             &Aliases::new(),
-            &[],
+            &CtorCtx::default(),
             &init_pos,
             params,
             &mut self_graphs,
@@ -39278,6 +39381,8 @@ impl Checker {
                                 true
                             }
                             Value::Word(w) if fields.is_empty() && (*tag as i64) == *w => true,
+                            Value::Bool(b) if fields.is_empty() && *tag == usize::from(*b) => true,
+                            Value::Unit if fields.is_empty() && *tag == 0 => true,
                             _ => false,
                         },
                     };
@@ -43668,11 +43773,6 @@ impl Checker {
                 }
             }
         }
-        crate::island::populate_syntax_islands_table(
-            engine,
-            &self.meta_state.source_decls_snap,
-            &self.embedded_modules,
-        );
         // Seed `#[allow(...)]` / `#![allow(...)]` and `#[deny(...)]` annotations
         // into `compiler/AllowLint` and `compiler/DenyLint` so `meta lint` `AntiJoin`
         // queries observe them directly.
@@ -45200,7 +45300,7 @@ impl Checker {
                     if let Some(ds) = self.meta_state.ast_payloads.get_decls(dv) {
                         return Ok(Some((target_mod, ds.to_vec(), origin)));
                     }
-                    if let MetaValue::String(src) | MetaValue::DeclAst(src) = dv {
+                    if let MetaValue::String(src) = dv {
                         let decls = parse_inline_decls(&target_mod, src, origin)?;
                         return Ok(Some((target_mod, decls, origin)));
                     }
@@ -45228,7 +45328,7 @@ impl Checker {
                     }
                 }
             }
-            if let MetaValue::String(src) | MetaValue::DeclAst(src) = &row[1] {
+            if let MetaValue::String(src) = &row[1] {
                 let decls = parse_inline_decls(&target_mod, src, origin)?;
                 return Ok(Some((target_mod, decls, origin)));
             }
@@ -56747,78 +56847,6 @@ main = f
 ";
         let err_typo = check_d03_meta(&[("Main", typo)], StagingCx::default()).map(|_| ()).unwrap_err().message;
         assert!(err_typo.contains("did you mean `#[route]`"), "unexpected: {err_typo}");
-    }
-
-    #[test]
-    fn syntax_island_meta_and_direct_dispatch() {
-        // 1. Relational Step-2b `meta rule` over `meta/syntax-islands` synthesizing
-        //    a row record type and `Option` cardinality wrapper for `LIMIT 1`,
-        //    while enforcing `${hole}` argument types at Step 3.
-        let sql_ok = "\
-data Option a | None | Some a
-data Citext | MkCitext Int
-
-meta rule elaborate-sql = do
-  isl <- meta/syntax-islands { tag_name = \"sql\" }
-  insert compiler/TypeDecl (decl/in isl.module isl.span \"data FoundUser = { id: Int }\")
-  let sig = str-append isl.fn_name \": Citext -> Option FoundUser\\n\"
-  let eq  = str-append isl.fn_name \" _ = Some (FoundUser { id = 42 })\"
-  insert compiler/ValueDecl (decl/in isl.module isl.span (str-append sig eq))
-
-lookup: Citext -> Int
-lookup target =
-  case sql!{
-    SELECT u.id, 'active' AS st
-    FROM users u
-    WHERE u.email = ${target}
-    LIMIT 1
-  } of
-    Some row -> row.id
-    None -> 0
-
-main: Int
-main = lookup (MkCitext 1)
-";
-        let mut scx = StagingCx::default();
-        scx.entry_modules = vec!["Main".into()];
-        let (_prog, report, _diags) = check_d03_meta(&[("Main", sql_ok)], scx)
-            .expect("sql!{} island elaborated via meta/syntax-islands should typecheck");
-        assert!(
-            report.meta_tables.get("meta/syntax-islands").is_some_and(|r| r.len() == 1),
-            "expected 1 row in meta/syntax-islands"
-        );
-
-        // Passing an `Int` hole where `Citext` is expected fails typechecking at the hole.
-        let sql_bad_hole = sql_ok.replace("${target}", "${123}");
-        let mut scx_bad = StagingCx::default();
-        scx_bad.entry_modules = vec!["Main".into()];
-        let err_msg = check_d03_meta(&[("Main", &sql_bad_hole)], scx_bad)
-            .map(|_| ())
-            .expect_err("type-mismatched hole inside sql!{} must fail")
-            .message;
-        assert!(
-            err_msg.contains("Citext") || err_msg.contains("Int"),
-            "unexpected hole error: {err_msg}"
-        );
-
-        // 2. Direct stateless function island (`fmt!{ ... }` / `` fmt`...` ``) with no meta rule.
-        let str_mod = "export String, StrBuf\ndata String | StrBuf Bytes\n";
-        let direct_src = "\
-import data/string
-data List a | Nil | Cons a (List a)
-
-fmt: List String -> List Int -> Int
-fmt _ xs = case xs of
-  Cons h _ -> h
-  Nil -> 0
-
-main: Int
-main = fmt!{ count is ${40 + 2}! } + fmt`also ${7}`
-";
-        let mut scx_direct = StagingCx::default();
-        scx_direct.entry_modules = vec!["Main".into()];
-        check_d03_meta(&[("data/string", str_mod), ("Main", direct_src)], scx_direct)
-            .expect("direct function syntax island should typecheck");
     }
 
     #[test]

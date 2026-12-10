@@ -295,6 +295,19 @@ impl Checker {
         for (_, carrier) in binders {
             let wanted = ClassApp { class: "effect/test/property.Sample".into(), args: vec![carrier.clone()] };
             let selected = match self.solve(&wanted, &[], 0, ob.span) { Ok(Solved(selected)) => selected, _ => return Ok(None) };
+            if self.refine_view(carrier).is_some() {
+                let inst_refined = match &selected {
+                    DictExpr::Instance(id, ..) => self
+                        .instance_list
+                        .iter()
+                        .find(|i| i.base_id == *id)
+                        .is_some_and(|i| i.target.args.first().is_some_and(|h| self.refine_view(h).is_some())),
+                    _ => false,
+                };
+                if !inst_refined {
+                    return Ok(None);
+                }
+            }
             let dictionary = dict_expr_ecore(&selected);
             let own = HashSet::new();
             let dictionary = lower(&dictionary, &LowerCx::compile_time(self, &[], &own));
