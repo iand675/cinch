@@ -50,6 +50,11 @@ fn base_dir() -> &'static Path {
 /// The fixture project, copied to a scratch directory so `cinch check`'s
 /// `build/` output never lands in the source tree.
 fn fixture_project() -> PathBuf {
+    project_with("routes.cinch")
+}
+
+/// A scratch project whose single module is the named fixture file.
+fn project_with(module_file: &str) -> PathBuf {
     static CTR: AtomicU64 = AtomicU64::new(0);
     let _ = base_dir();
     let n = CTR.fetch_add(1, Ordering::Relaxed);
@@ -57,9 +62,20 @@ fn fixture_project() -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create scratch dir");
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/meta-cli");
-    for entry in ["routes.cinch", ".cinchpkg"] {
-        std::fs::copy(src.join(entry), dir.join(entry)).expect("copy fixture");
-    }
+    std::fs::copy(src.join(module_file), dir.join(module_file)).expect("copy fixture");
+    std::fs::write(
+        dir.join(".cinchpkg"),
+        format!(
+            r#"{{
+  "schema": 2,
+  "name": "acme/meta-cli-fixture",
+  "version": "0.1.0",
+  "prelude": "none",
+  "modules": [ {{ "path": "{module_file}", "name": "Main", "exposed": true }} ]
+}}"#
+        ),
+    )
+    .unwrap();
     dir
 }
 
@@ -279,5 +295,59 @@ fn meta_inspection_errors_are_clear_and_nonzero() {
     let (code, _, stderr) = meta(&dir, &["stats", "--explain-plan", "no-such-rule", "routes.cinch"]);
     assert_eq!(code, 1);
     assert!(stderr.contains("unknown meta rule `no-such-rule`"), "{stderr}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn meta_explain_renders_a_2000_level_proof_tree_on_a_small_stack() {
+    let dir = project_with("deep-chain.cinch");
+    let file = dir.join("deep-chain.cinch");
+    // Rendering the tree runs in this thread, not the CLI process's main
+    // thread, so the 2 MiB stack is the one the recursion actually uses. The
+    // checker gets its own small-stack thread for the same reason.
+    let checked = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            cinch::meta_cli::load_inspection(&file).expect("check deep-chain fixture")
+        })
+        .expect("spawn small-stack thread")
+        .join()
+        .expect("checking thread did not panic");
+
+    let rendered = std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || {
+            let out = cinch::meta_cli::explain_row(&checked, "Chain", "2000,1999")
+                .expect("render the deep proof tree");
+            (out, checked)
+        })
+        .expect("spawn small-stack thread")
+        .join()
+        .expect("rendering thread did not panic");
+    let (stdout, checked) = rendered;
+
+    assert!(
+        stdout.contains("user/Main/Chain 2000, 1999"),
+        "wrong root row:\n{}",
+        stdout.lines().next().unwrap_or("")
+    );
+    // The chain is proven level by level, not truncated at a fixed depth.
+    assert_eq!(
+        stdout.matches("<- rule chain-step").count(),
+        2000,
+        "expected 2000 levels"
+    );
+    // Level 0 is a `fact`, so the deepest level prints its premise row only.
+    assert!(
+        stdout.contains("user/Main/Chain {0, 0}"),
+        "the chain does not reach its seed row"
+    );
+    // Indentation is clamped so a deep tree stays linear in size, not quadratic.
+    let widest = stdout.lines().map(|l| l.len()).max().unwrap_or(0);
+    assert!(
+        widest < 400,
+        "a 2000-level tree grew to {widest} columns per line"
+    );
+    drop(checked);
     let _ = std::fs::remove_dir_all(&dir);
 }
