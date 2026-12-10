@@ -44586,6 +44586,35 @@ impl Checker {
         // instances, detecting conflicts (`E-META-CONFLICT`) across `(signature, head_ty)`.
         if include_frozen_sources {
             if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
+                #[crate::grows_stack]
+                fn format_ty_coherence_arg(ty: &Ty) -> String {
+                    match ty {
+                        Ty::Param(_) | Ty::Meta(_) => "_".to_string(),
+                        Ty::Via(inner, _) => format_ty_coherence_arg(inner),
+                        Ty::Adt(id, args) => {
+                            if args.is_empty() || args.iter().all(|a| matches!(a, Ty::Param(_) | Ty::Meta(_))) {
+                                id.to_string()
+                            } else {
+                                let subs: Vec<String> = args.iter().map(format_ty_coherence_arg).collect();
+                                format!("({id} {})", subs.join(" "))
+                            }
+                        }
+                        Ty::App(f, args) => {
+                            let head = format_ty_coherence_arg(f);
+                            if args.is_empty() || args.iter().all(|x| matches!(x, Ty::Param(_) | Ty::Meta(_))) {
+                                head
+                            } else {
+                                let subs: Vec<String> = args.iter().map(format_ty_coherence_arg).collect();
+                                format!("({head} {})", subs.join(" "))
+                            }
+                        }
+                        Ty::Tuple(ts) => {
+                            let subs: Vec<String> = ts.iter().map(format_ty_coherence_arg).collect();
+                            format!("(Tuple {})", subs.join(" "))
+                        }
+                        _ => format!("{ty}"),
+                    }
+                }
                 for inst in &self.instance_list {
                     if !inst.implicit || inst.base || self.embedded_modules.contains(&inst.module) {
                         continue;
@@ -44593,9 +44622,10 @@ impl Checker {
                     let head_ty = inst
                         .target
                         .args
-                        .first()
-                        .map(|a| format!("{a}"))
-                        .unwrap_or_default();
+                        .iter()
+                        .map(format_ty_coherence_arg)
+                        .collect::<Vec<_>>()
+                        .join(" ");
                     let sym = format!("{}.{}", inst.module, inst.name);
                     engine
                         .join_lattice_fact(
@@ -44614,7 +44644,7 @@ impl Checker {
                         continue;
                     }
                     let iname = inst_decl_name(inst_decl);
-                    let (class_path, head_opt) = crate::meta_driver::inst_class_and_head(inst_decl);
+                    let (class_path, _) = crate::meta_driver::inst_class_and_head(inst_decl);
                     let canonical_sig = self
                         .resolve_sig_canonical(
                             module,
@@ -44626,20 +44656,17 @@ impl Checker {
                                     .collect(),
                             },
                         );
-                    let head_sym = head_opt
-                        .as_deref()
-                        .map(|hn| {
-                            if let Some(tm) = self.resolve_type_module_in_scope(module, hn) {
-                                if tm == "<builtin>" {
-                                    hn.to_string()
-                                } else {
-                                    format!("{tm}.{hn}")
-                                }
-                            } else {
+                    let head_sym = crate::meta_driver::inst_coherence_head_key(inst_decl, &|hn| {
+                        if let Some(tm) = self.resolve_type_module_in_scope(module, hn) {
+                            if tm == "<builtin>" {
                                 hn.to_string()
+                            } else {
+                                format!("{tm}.{hn}")
                             }
-                        })
-                        .unwrap_or_default();
+                        } else {
+                            hn.to_string()
+                        }
+                    });
                     let sym = format!("{module}.{iname}");
                     engine
                         .join_lattice_fact(
@@ -46015,11 +46042,27 @@ impl Checker {
                             inner = next;
                         }
                         if let ast::Decl::Instance(inst) = inner {
-                            let (class_path, head_name_opt) = crate::meta_driver::inst_class_and_head(inst);
+                            let (class_path, spine) = crate::meta_driver::inst_class_and_spine(inst);
                             let class_mod_owned = self.resolve_sig_module_in_scope(&target_mod, &class_path);
-                            let head_mod_owned = head_name_opt
-                                .as_deref()
-                                .and_then(|hn| self.resolve_type_module_in_scope(&target_mod, hn));
+                            let target_owner = scx
+                                .module_owners
+                                .get(&target_mod)
+                                .map(String::as_str)
+                                .unwrap_or(if target_mod == "<builtin>" { "<prelude>" } else { "<user>" });
+                            let head_mod_owned = spine
+                                .iter()
+                                .filter_map(|t| crate::meta_driver::type_head_name(t))
+                                .filter_map(|hn| self.resolve_type_module_in_scope(&target_mod, &hn))
+                                .find(|hm| {
+                                    scx.module_owners.get(hm.as_str()).map(String::as_str) == Some(target_owner)
+                                        || (target_owner == "<user>" && hm != "<builtin>")
+                                })
+                                .or_else(|| {
+                                    spine
+                                        .first()
+                                        .and_then(|t| crate::meta_driver::type_head_name(t))
+                                        .and_then(|hn| self.resolve_type_module_in_scope(&target_mod, &hn))
+                                });
                             crate::meta_driver::check_instance_orphan_rule(
                                 &target_mod,
                                 class_mod_owned.as_deref(),
@@ -46040,20 +46083,17 @@ impl Checker {
                                                 .collect(),
                                         },
                                     );
-                                    let head_sym = head_name_opt
-                                        .as_deref()
-                                        .map(|hn| {
-                                            if let Some(hm) = &head_mod_owned {
-                                                if hm == "<builtin>" {
-                                                    hn.to_string()
-                                                } else {
-                                                    format!("{hm}.{hn}")
-                                                }
-                                            } else {
+                                    let head_sym = crate::meta_driver::inst_coherence_head_key(inst, &|hn| {
+                                        if let Some(tm) = self.resolve_type_module_in_scope(&target_mod, hn) {
+                                            if tm == "<builtin>" {
                                                 hn.to_string()
+                                            } else {
+                                                format!("{tm}.{hn}")
                                             }
-                                        })
-                                        .unwrap_or_default();
+                                        } else {
+                                            hn.to_string()
+                                        }
+                                    });
                                     let iname = inst_decl_name(inst);
                                     let inst_sym = format!("{target_mod}.{iname}");
                                     engine

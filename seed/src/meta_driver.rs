@@ -1592,12 +1592,79 @@ pub fn type_head_name(ty: &ast::Type) -> Option<String> {
     }
 }
 
-/// Extract `(class_name, head_type_name)` from an AST `InstDecl.target` (`Class HeadArg ...`).
+/// Format one AST `Type` argument for `compiler/InstanceIndex` coherence keying:
+/// unapplied or purely-parametric `Con a b` normalizes to `resolve_con("Con")`
+/// (matching `DeriveRequest`'s `type_sym`), while concrete applications such as
+/// `PgRange I32` vs `PgRange I64` retain their concrete argument spine.
+#[crate::grows_stack]
+pub fn format_inst_arg_ast(ty: &ast::Type, resolve_con: &dyn Fn(&str) -> String) -> String {
+    let mut args = Vec::new();
+    let mut cur = ty;
+    loop {
+        match cur {
+            ast::Type::App(f, a, _) => {
+                args.push(a.as_ref());
+                cur = f;
+            }
+            ast::Type::Via(inner, _, _) | ast::Type::IndexAnnotated(inner, _, _) => {
+                cur = inner;
+            }
+            _ => break,
+        }
+    }
+    args.reverse();
+    match cur {
+        ast::Type::Var(_, _) => "_".to_string(),
+        ast::Type::Con(p, _) => {
+            let raw = p.parts().last().copied().unwrap_or("");
+            let head = if p.parts().len() > 1 {
+                let mod_part = p.parts()[..p.parts().len() - 1].join("/");
+                format!("{mod_part}.{raw}")
+            } else {
+                resolve_con(raw)
+            };
+            if args.is_empty() || args.iter().all(|a| matches!(a, ast::Type::Var(_, _))) {
+                head
+            } else {
+                let rendered: Vec<String> = args
+                    .into_iter()
+                    .map(|a| format_inst_arg_ast(a, resolve_con))
+                    .collect();
+                format!("({head} {})", rendered.join(" "))
+            }
+        }
+        ast::Type::Tuple(ts, _) => {
+            let rendered: Vec<String> = ts
+                .iter()
+                .map(|a| format_inst_arg_ast(a, resolve_con))
+                .collect();
+            format!("(Tuple {})", rendered.join(" "))
+        }
+        ast::Type::List(items, _) => {
+            let rendered: Vec<String> = items
+                .iter()
+                .map(|a| format_inst_arg_ast(a, resolve_con))
+                .collect();
+            format!("(List {})", rendered.join(" "))
+        }
+        ast::Type::Unit(_) => "Unit".to_string(),
+        _ => type_head_name(cur).unwrap_or_else(|| "_".to_string()),
+    }
+}
+
+/// Extract `(class_name, first_head_type_name)` from an AST `InstDecl.target`.
 pub fn inst_class_and_head(inst: &ast::InstDecl) -> (String, Option<String>) {
+    let (class_name, spine) = inst_class_and_spine(inst);
+    let head = spine.first().and_then(|t| type_head_name(t));
+    (class_name, head)
+}
+
+/// Extract `(class_name, target_arg_types)` from an AST `InstDecl.target` (`Class Arg0 Arg1 ...`).
+pub fn inst_class_and_spine(inst: &ast::InstDecl) -> (String, Vec<&ast::Type>) {
     let mut spine = Vec::new();
     let mut cur = &inst.target;
     while let ast::Type::App(f, a, _) = cur {
-        spine.push(a);
+        spine.push(a.as_ref());
         cur = f;
     }
     spine.reverse();
@@ -1605,8 +1672,20 @@ pub fn inst_class_and_head(inst: &ast::InstDecl) -> (String, Option<String>) {
         ast::Type::Con(p, _) => p.parts().join("/"),
         _ => String::new(),
     };
-    let head = spine.first().and_then(|t| type_head_name(t));
-    (class_name, head)
+    (class_name, spine)
+}
+
+/// Build the full multi-parameter coherence key for `compiler/InstanceIndex` from an `InstDecl`.
+pub fn inst_coherence_head_key(
+    inst: &ast::InstDecl,
+    resolve_con: &dyn Fn(&str) -> String,
+) -> String {
+    let (_, spine) = inst_class_and_spine(inst);
+    spine
+        .into_iter()
+        .map(|a| format_inst_arg_ast(a, resolve_con))
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// Strict orphan rule enforcement (`E-META-ORPHAN`) for `compiler/InstanceDecl`:

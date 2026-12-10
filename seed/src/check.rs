@@ -11668,7 +11668,9 @@ impl Checker {
         let mut types: HashMap<_, _> = scheme.params.iter().cloned().zip(call.types.iter().cloned()).collect();
         let mut evidence = HashMap::new();
         for ((name, _), dictionary) in scheme.ctx.iter().zip(&call.dictionaries) {
-            evidence.insert(dictionary_parameter(name), dictionary.clone());
+            if !name.is_empty() && name != "_" {
+                evidence.insert(dictionary_parameter(name), dictionary.clone());
+            }
         }
         let mut arguments = call.arguments.iter();
         for parameter in &scheme.idx_params {
@@ -15095,7 +15097,14 @@ impl Checker {
         for (name, _) in &scheme.val_params { substitutions.insert(name.clone(), inference.uni.fresh_idx()); }
         for name in &scheme.prop_params { substitutions.insert(name.clone(), inference.uni.fresh_prop()); }
         let mut evidence = HashMap::new();
-        for (name, _) in &scheme.ctx { evidence.insert(dictionary_parameter(name), inference.uni.fresh_idx_term()); }
+        let mut ctx_witnesses = Vec::with_capacity(scheme.ctx.len());
+        for (name, _) in &scheme.ctx {
+            let w = inference.uni.fresh_idx_term();
+            if !name.is_empty() && name != "_" {
+                evidence.insert(dictionary_parameter(name), w.clone());
+            }
+            ctx_witnesses.push(w);
+        }
         for parameter in &scheme.evidence_params { evidence.entry(parameter.clone()).or_insert_with(|| inference.uni.fresh_idx_term()); }
         let rows: HashMap<_, _> = scheme.row_params.iter().map(|name| (name.clone(), inference.uni.fresh_row().tail)).collect();
         let regions: HashMap<_, _> = scheme.region_params.iter().map(|name| {
@@ -15199,14 +15208,16 @@ impl Checker {
             }
         }
         let mut scope: Vec<(IndexDictionaryBinding, ClassApp)> = self.index_header_context.borrow().iter()
-            .flatten().map(|(name, class)| (IndexDictionaryBinding(ITerm::Evidence(dictionary_parameter(name))), class.clone())).collect();
+            .flatten().enumerate().map(|(idx, (name, class))| {
+                let key = if name.is_empty() || name == "_" { format!("#anon:{idx}") } else { name.clone() };
+                (IndexDictionaryBinding(ITerm::Evidence(dictionary_parameter(&key))), class.clone())
+            }).collect();
         if let Some(env) = self.scoped_type_env.borrow().last() {
             scope.extend(env.dicts.iter().map(|(local, class)| (IndexDictionaryBinding::from(*local), class.clone())));
         }
         if let Some(captured) = self.index_dictionary_scope.borrow().last() { scope = captured.clone(); }
         let mut dictionaries = Vec::new();
-        for (name, class) in &scheme.ctx {
-            let parameter = &evidence[&dictionary_parameter(name)];
+        for ((_, class), parameter) in scheme.ctx.iter().zip(&ctx_witnesses) {
             inference.dictionaries.push(PendingIndexDictionary {
                 parameter: parameter.clone(), class: Self::subst_class_namespaces(class, &substitutions, &rows, &regions, &evidence), scope: scope.clone(), span,
             });
@@ -21484,15 +21495,23 @@ impl Checker {
             }
         }
         let mut evidence = HashMap::new();
-        for (name, _) in &s.ctx { evidence.insert(dictionary_parameter(name), self.uni.fresh_idx_term()); }
+        let mut ctx_witnesses = Vec::with_capacity(s.ctx.len());
+        for (name, _) in &s.ctx {
+            let w = self.uni.fresh_idx_term();
+            if !name.is_empty() && name != "_" {
+                evidence.insert(dictionary_parameter(name), w.clone());
+            }
+            ctx_witnesses.push(w);
+        }
         for parameter in &s.evidence_params { evidence.entry(parameter.clone()).or_insert_with(|| self.uni.fresh_idx_term()); }
         let ctx = s
             .ctx
             .iter()
-            .map(|(n, c)| InstantiatedConstraint {
+            .zip(ctx_witnesses)
+            .map(|((n, c), witness)| InstantiatedConstraint {
                 name: n.clone().to_string(),
                 class: Self::subst_class_namespaces_rows(c, &types, &rows, &row_exprs, &regions, &evidence),
-                witness: evidence[&dictionary_parameter(n)].clone(),
+                witness,
             })
             .collect();
         let result = (Self::subst_namespaces_rows(&s.ty, &types, &rows, &row_exprs, &regions, &evidence), ctx, val_args, param_tys);
@@ -21558,7 +21577,9 @@ impl Checker {
         for parameter in &s.evidence_params { evidence.insert(parameter.clone(), ITerm::Evidence(parameter.clone())); }
         for (name, _) in &s.ctx {
             let local = self.fresh_local();
-            evidence.insert(dictionary_parameter(name), IndexDictionaryBinding::from(local).0);
+            if !name.is_empty() && name != "_" {
+                evidence.insert(dictionary_parameter(name), IndexDictionaryBinding::from(local).0);
+            }
             dictionary_locals.push(local);
         }
         let ctx: Vec<_> = s.ctx.iter().zip(dictionary_locals).map(|((name, class), local)|
