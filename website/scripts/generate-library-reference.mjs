@@ -1,10 +1,18 @@
 #!/usr/bin/env node
-/** Generate real stdlib documentation from checked .cinchif interfaces.
- * A temporary project and private package store leave repository caches alone.
+/** Generate the standard-library reference from checked interfaces.
+ *
+ * The module list comes from `seed/prelude/package.toml`. A module's name is
+ * its path without `.cinch` (`data/symbol.cinch` is `data/symbol`); a facade
+ * entry carries an explicit `name` (`{ name = "prelude", path = "prelude.cinch" }`).
+ * Pages are written to `library/` under that path-derived name, and every page
+ * that a pre-rename dotted name used to own keeps working through a generated
+ * redirect (`website/src/data/stdlib-redirects.json`).
+ *
+ * A temporary project and a private package store leave repository caches alone.
  * Run: node scripts/generate-library-reference.mjs --compiler /path/to/cinch
  */
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, copyFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, readdirSync, mkdtempSync, rmSync, rmdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -14,20 +22,23 @@ import * as ctf from './cinch-type-format.mjs';
 import { DESCRIPTIONS } from './library-descriptions.mjs';
 
 const PRELUDE = path.join(ROOT, 'seed/prelude');
+const MANIFEST_PATH = path.join(PRELUDE, 'package.toml');
 const OUTPUT = path.join(ROOT, 'library');
 const MANIFEST = path.join(SITE, 'src/data/library-sources.json');
 const SEARCH_INDEX = path.join(SITE, 'public/stdlib-search-index.json');
+const REDIRECTS = path.join(SITE, 'src/data/stdlib-redirects.json');
+const FACADE = 'prelude';
 const STDLIB_BASE = '/packages/stdlib';
 const SEARCH_URL = '/packages/search/';
 const SUMMARIES = {};
 const BUILTIN_TYPE_LINKS = {};
-for (const name of ['Int', 'Nat', 'Bool', 'Char', 'String', 'Bytes', 'Array', 'Ordering', 'Symbol', 'Path', 'Json']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.${name}/`;
-for (const name of ['I8', 'I16', 'I32', 'I64', 'Isize', 'U8', 'U16', 'U32', 'U64', 'Usize', 'F32', 'F64']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.Machine/`;
-for (const name of ['I128', 'U128']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.Wide/`;
+for (const name of ['Int', 'Nat', 'Bool', 'Char', 'String', 'Bytes', 'Array', 'Ordering', 'Symbol', 'Path', 'Json']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/data/${name.toLowerCase()}/`;
+for (const name of ['I8', 'I16', 'I32', 'I64', 'Isize', 'U8', 'U16', 'U32', 'U64', 'Usize', 'F32', 'F64']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/data/machine/`;
+for (const name of ['I128', 'U128']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/data/wide/`;
 Object.assign(BUILTIN_TYPE_LINKS, {
   Unit: '/reference/04-types-and-kinds/', Io: '/reference/09-effects-and-capabilities/', IO: '/reference/09-effects-and-capabilities/', Diverge: '/reference/09-effects-and-capabilities/',
   Mut: '/reference/10-ownership-and-memory/', Ref: '/reference/10-ownership-and-memory/', Async: '/reference/13-concurrency-and-runtime/', Cancel: '/reference/13-concurrency-and-runtime/', Scope: '/reference/13-concurrency-and-runtime/',
-  STM: `${STDLIB_BASE}/Effect.Stm/`, TVar: `${STDLIB_BASE}/Effect.Stm/`, MVar: `${STDLIB_BASE}/Effect.Concurrent.MVar/`, Throw: `${STDLIB_BASE}/Effect.Throw/`,
+  STM: `${STDLIB_BASE}/effect/stm/`, TVar: `${STDLIB_BASE}/effect/stm/`, MVar: `${STDLIB_BASE}/effect/concurrent/mvar/`, Throw: `${STDLIB_BASE}/effect/throw/`,
 });
 const describe = (name) => DESCRIPTIONS[name] || SUMMARIES[name] || `The ${name} module.`;
 export function summarize(markdown) {
@@ -35,10 +46,42 @@ export function summarize(markdown) {
   const summary = /^(.+?[.!?])(?:\s|$)/.exec(text)?.[1] ?? text;
   return [...summary].slice(0, 220).join('').trimEnd() + ([...summary].length > 220 ? '…' : '');
 }
-export function sources() {
-  const names = new Set(readJson(path.join(PRELUDE, '.cinchpkg')).modules.map((module) => module.name));
-  return Object.fromEntries(filesUnder(PRELUDE, '.cinch').map((file) => [path.relative(PRELUDE, file).slice(0, -6).split(path.sep).join('.'), file]).filter(([name]) => names.has(name)));
+/** Parse the `modules` array of `seed/prelude/package.toml`.
+ *
+ * A module is named by its path without `.cinch`; a facade adds `name`.
+ * The parser reads only the entry objects, because that is all this file
+ * carries: one array of inline tables, one per module.
+ */
+export function readPackageManifest() {
+  const text = readText(MANIFEST_PATH);
+  const packageName = /^\s*name\s*=\s*"([^"]+)"/m.exec(text)?.[1] ?? 'cinch/stdlib';
+  const version = /^\s*version\s*=\s*"([^"]+)"/m.exec(text)?.[1] ?? '0.1.0';
+  const modules = [];
+  for (const match of text.matchAll(/\{\s*([^{}]+?)\s*\}/g)) {
+    const fields = Object.fromEntries([...match[1].matchAll(/(\w+)\s*=\s*("([^"]*)"|true|false)/g)].map((row) => [row[1], row[3] ?? row[2]]));
+    if (!fields.path?.endsWith('.cinch')) continue;
+    modules.push({ name: fields.name ?? fields.path.slice(0, -6), path: fields.path, facade: fields.facade === 'true' });
+  }
+  if (!modules.length) throw new Error(`${MANIFEST_PATH}: no module entries`);
+  return { name: packageName, version, modules };
 }
+
+/** The module list keyed by name, with the source file each name resolves to. */
+export function sources() {
+  const modules = readPackageManifest().modules;
+  const files = new Map(filesUnder(PRELUDE, '.cinch').map((file) => [path.relative(PRELUDE, file).split(path.sep).join('/'), file]));
+  return Object.fromEntries(modules.map((module) => {
+    const file = files.get(module.path);
+    if (!file) throw new Error(`${MANIFEST_PATH}: ${module.name} names a missing source ${module.path}`);
+    return [module.name, file];
+  }));
+}
+
+/** A module name as a URL path: `data/symbol` stays `data/symbol`. */
+export const routeOf = (name) => name.split('/').map(encodeURIComponent).join('/');
+
+/** The leading path segment, which groups modules in the reference index. */
+export const familyOf = (name) => name.includes('/') ? name.slice(0, name.indexOf('/')) : name;
 export function anchor(kind, name) {
   const prefix = { type: 't', ctor: 'k', class: 'c', method: 'm', value: 'v', instance: 'i' }[kind] ?? 'v';
   if (/^[A-Za-z0-9_-]+$/.test(name)) return `${prefix}-${name}`;
@@ -79,59 +122,126 @@ function highlighted_markdown(compiler, text) {
 export function resolve_symbol_links(markdown, links) {
   return markdown.replace(/\[([^\]]+)\]\(symbol:([^)\s]+)\)/g, (_, label, target) => links[target] ? `[${label}](${links[target]})` : label);
 }
-function unpack(packageFile, output) {
-  const directory = path.dirname(packageFile);
-  const loose = existsSync(directory) ? readdirSync(directory).filter((name) => name.endsWith('.cinchif')) : [];
-  for (const name of loose) copyFileSync(path.join(directory, name), path.join(output, name));
-  if (loose.length || !existsSync(packageFile)) return;
-  // Reuse the toolchain's authoritative packed-interface reader instead of
-  // maintaining another binary-format implementation in website glue.
-  const result = run('bash', [path.join(ROOT, 'tooling/bootstrap.sh'), 'inspect-package', packageFile, 'editable', output]);
-  if (result.status) throw new Error(`${packageFile}: cannot unpack checked interfaces\n${result.stderr}`);
+/** Read the checked interfaces out of a `CINCHPK1` package.
+ *
+ * The compiler writes one package per check (`build/<entry>.cpk`). Its
+ * format is a fixed 88-byte header and nine sections: strings, module
+ * index, value exports, checked bodies, edges, nodes, operands, one
+ * contract document per module, and the optional structured ABI. The
+ * documents are a tagged binary encoding of the interface JSON, which is
+ * what this reader decodes; bodies stay opaque because documentation only
+ * needs the contract.
+ */
+export function readPackage(file) {
+  const data = readFileSync(file);
+  const word = (at) => data.readUInt32LE(at);
+  if (data.length < 88 || data.subarray(0, 8).toString('latin1') !== 'CINCHPK1') throw new Error(`${file}: not a CINCHPK1 interface package`);
+  if (word(8) !== data.length || word(12) !== 1) throw new Error(`${file}: unsupported interface package header`);
+  const sections = [];
+  for (let index = 0; index < 9; index += 1) {
+    const start = word(16 + index * 8), length = word(20 + index * 8);
+    sections.push(data.subarray(start, start + length));
+  }
+  const [strings, modules, , , , , , documents] = sections;
+  const count = strings.readUInt32LE(0), textAt = 4 + count * 8, text = strings.subarray(textAt);
+  const span = (at, length) => text.subarray(at, at + length).toString('utf8');
+  const string = (id) => span(strings.readUInt32LE(4 + id * 8), strings.readUInt32LE(8 + id * 8));
+  function value(document) {
+    let at = 0;
+    const take = () => { const next = document.readUInt32LE(at); at += 4; return next; };
+    function read() {
+      const tag = take();
+      switch (tag) {
+        case 0: return null;
+        case 1: return false;
+        case 2: return true;
+        case 3: { const lo = take(), hi = take(); return lo + hi * 4294967296; }
+        case 4: return string(take());
+        case 5: { const n = take(), out = []; for (let i = 0; i < n; i += 1) out.push(read()); return out; }
+        case 6: {
+          const n = take(), out = {};
+          for (let i = 0; i < n; i += 1) { const key = string(take()); out[key] = read(); }
+          return out;
+        }
+        // A packed checked body (tag 9) is a reference into the body
+        // sections, which documentation never reads.
+        case 9: take(); return null;
+        default: throw new Error(`${file}: unknown interface document tag ${tag}`);
+      }
+    }
+    return read();
+  }
+  const interfaces = {};
+  for (let row = 0; row < modules.length; row += 36) {
+    const name = span(modules.readUInt32LE(row), modules.readUInt32LE(row + 4));
+    const at = modules.readUInt32LE(row + 24), length = modules.readUInt32LE(row + 28);
+    interfaces[name] = value(documents.subarray(at, at + length));
+  }
+  return interfaces;
 }
+
+function unpack(packageFile, output) {
+  for (const [name, iface] of Object.entries(readPackage(packageFile))) {
+    writeFileSync(path.join(output, name + '.cinchif'), JSON.stringify(iface));
+  }
+}
+/** Check the standard library and return one interface per module.
+ *
+ * A single check of a program that imports every module produces one
+ * `.cpk` holding the whole closure, which is the cheapest way to obtain
+ * every contract at once. A module the compiler rejects is reported and
+ * left undocumented rather than failing the run: the reference states
+ * which modules it could not read, and the rest still regenerate.
+ */
 function collect_interfaces(compiler, saveDirectory) {
   const work = mkdtempSync(path.join(os.tmpdir(), 'cinch-library-'));
+  const manifest = readPackageManifest();
+  const allSources = sources();
+  const orderedNames = manifest.modules.map((module) => module.name).filter((name) => Object.hasOwn(allSources, name));
+  const env = { ...process.env, CINCH_STORE: path.join(work, 'store'), CINCH_STDLIB: PRELUDE, RUST_MIN_STACK: '67108864' };
+  const entry = path.join(work, 'Main.cinch');
+  const interfaces = saveDirectory ? path.resolve(saveDirectory) : path.join(work, 'interfaces');
+  mkdirSync(interfaces, { recursive: true });
+  const failures = [];
+  const has = (name) => existsSync(path.join(interfaces, name + '.cinchif'));
+  function checkBatch(names) {
+    writeFileSync(entry, names.map((name, index) => `import ${name} as m${index}\n`).join('') + '\nmain: Int\nmain = 0\n');
+    const result = run(compiler, ['check', entry], { cwd: work, env, timeout: 1800000 });
+    if (result.status) return (result.stderr || `cinch check exited with status ${result.status}`).trim();
+    unpack(path.join(work, 'build/Main.cpk'), interfaces);
+    rmSync(path.join(work, 'build'), { recursive: true, force: true });
+    return null;
+  }
   try {
-    const manifest = readJson(path.join(PRELUDE, '.cinchpkg'));
-    const allSources = sources();
-    const orderedNames = manifest.modules.map((module) => module.name).filter((name) => Object.hasOwn(allSources, name));
-    const env = { ...process.env, CINCH_STORE: path.join(work, 'store'), CINCH_STDLIB: PRELUDE, RUST_MIN_STACK: '67108864' };
-    const entry = path.join(work, 'Main.cinch');
-    const interfaces = saveDirectory ? path.resolve(saveDirectory) : path.join(work, 'interfaces');
-    mkdirSync(interfaces, { recursive: true });
-    const has = (name) => existsSync(path.join(interfaces, name + '.cinchif'));
-    function checkBatch(names) {
-      writeFileSync(entry, 'module Main where\n' + names.map((name, index) => `  import ${name} as M${index}\n`).join('') + '  main :: Int\n  main = 0\n');
-      const result = run(compiler, ['check', entry], { cwd: work, env, timeout: 180000 });
-      if (result.status) return result.stderr || `cinch check exited with status ${result.status}`;
-      unpack(path.join(work, 'build/Main.cpk'), interfaces);
-      return null;
-    }
-    if (!has('Prelude')) {
-      const error = checkBatch([]);
-      if (error) throw new Error(`Rust compiler rejected Prelude:\n${error}`);
-      console.log('Checked Prelude');
-    }
+    // The implicit prelude is checked first so its closure is in hand even
+    // if every explicit import were to fail.
+    const preludeError = checkBatch([]);
+    if (preludeError) throw new Error(`Compiler rejected the prelude:\n${preludeError}`);
     const remaining = orderedNames.filter((name) => !has(name));
-    for (let start = 0; start < remaining.length; start += 24) {
-      const batch = remaining.slice(start, start + 24).filter((name) => !has(name));
+    for (let start = 0; start < remaining.length; start += 32) {
+      const batch = remaining.slice(start, start + 32).filter((name) => !has(name));
       if (!batch.length) continue;
       const error = checkBatch(batch);
       if (error === null) { console.log(`Checked batch (${batch.length} modules: ${batch[0]} .. ${batch.at(-1)})`); continue; }
       for (const name of batch) {
         if (has(name)) continue;
         const singleError = checkBatch([name]);
-        if (singleError) throw new Error(`Rust compiler rejected ${name}:\n${singleError}`);
-        console.log('Checked ' + name);
+        if (singleError) { failures.push({ module: name, error: singleError }); console.log('Could not check ' + name); }
+        else console.log('Checked ' + name);
       }
     }
-    return { work, interfaces };
+    return { work, interfaces, failures };
   } catch (error) { rmSync(work, { recursive: true, force: true }); throw error; }
 }
 const setdefault = (map, name, value) => { if (!Object.hasOwn(map, name)) map[name] = value; };
+/** Write a generated page, creating the directory its module path needs. */
+function writePage(file, content) {
+  mkdirSync(path.dirname(file), { recursive: true });
+  writeFileSync(file, content);
+}
 function build_global_maps(allSources, interfaces) {
   const typeLinks = { ...BUILTIN_TYPE_LINKS }, symbolLinks = Object.create(null), byType = Object.create(null), byClass = Object.create(null);
-  const priority = (name) => name === 'Prelude' ? 2 : name === 'Data.Core' ? 1 : 0;
+  const priority = (name) => name === FACADE ? 2 : name === 'data/core' ? 1 : 0;
   const ordered = Object.keys(allSources).sort((a, b) => priority(a) - priority(b) || (a < b ? -1 : a > b ? 1 : 0));
   for (const mod of ordered) {
     const exp = interfaces[mod].exports;
@@ -139,8 +249,8 @@ function build_global_maps(allSources, interfaces) {
       if (ty.kind === 'signature') continue;
       const href = `${STDLIB_BASE}/${mod}/#${anchor('type', ty.name)}`;
       const identity = ty.identity ?? `${mod}.${ty.name}`;
-      if (mod !== 'Prelude') for (const key of [identity, `${mod}.${ty.name}`, ty.name]) { setdefault(typeLinks, key, href); setdefault(symbolLinks, key, href); }
-      for (const ctor of ty.ctors ?? []) if (mod !== 'Prelude') {
+      if (mod !== FACADE) for (const key of [identity, `${mod}.${ty.name}`, ty.name]) { setdefault(typeLinks, key, href); setdefault(symbolLinks, key, href); }
+      for (const ctor of ty.ctors ?? []) if (mod !== FACADE) {
         const href = `${STDLIB_BASE}/${mod}/#${anchor('ctor', ctor.name)}`;
         setdefault(symbolLinks, `${mod}.${ty.name}.${ctor.name}`, href);
         setdefault(symbolLinks, `${mod}.${ctor.name}`, href);
@@ -150,21 +260,21 @@ function build_global_maps(allSources, interfaces) {
       if (!(public_class(sig) || sig.methods.some((method) => method.exports?.length))) continue;
       const href = `${STDLIB_BASE}/${mod}/#${anchor('class', sig.name)}`;
       const identity = sig.identity ?? `${mod}.${sig.name}`;
-      if (mod !== 'Prelude') for (const key of [identity, `${mod}.${sig.name}`, sig.name]) { setdefault(typeLinks, key, href); setdefault(symbolLinks, key, href); }
-      for (const method of sig.methods) if (method.exports?.length && mod !== 'Prelude') {
+      if (mod !== FACADE) for (const key of [identity, `${mod}.${sig.name}`, sig.name]) { setdefault(typeLinks, key, href); setdefault(symbolLinks, key, href); }
+      for (const method of sig.methods) if (method.exports?.length && mod !== FACADE) {
         const href = `${STDLIB_BASE}/${mod}/#${anchor('method', `${sig.name}-${method.name}`)}`;
         setdefault(symbolLinks, `${identity}.${method.name}`, href);
         setdefault(symbolLinks, `${mod}.${method.name}`, href);
       }
     }
-    for (const value of exp.values) if (mod !== 'Prelude') {
+    for (const value of exp.values) if (mod !== FACADE) {
       const href = `${STDLIB_BASE}/${mod}/#${anchor('value', value.name)}`;
       for (const key of [value.symbol ?? `${mod}.${value.name}`, `${mod}.${value.name}`, value.name]) setdefault(symbolLinks, key, href);
     }
   }
   const seen = new Set();
   for (const mod of Object.keys(allSources).sort()) {
-    if (mod === 'Prelude') continue;
+    if (mod === FACADE) continue;
     for (const instance of interfaces[mod].exports.instances) {
       const id = instance.id ?? '', target = instance.target ?? '', key = JSON.stringify([id, target]);
       if (seen.has(key)) continue;
@@ -199,10 +309,31 @@ export function render_entry_block(id, signature, body, module, line, extra = ''
   parts.push('</article>', '');
   return parts.join('\n');
 }
-function generate(ifaces, compiler) {
+/** The retired dotted name of every page the reference used to publish.
+ *
+ * `website/src/data/stdlib-redirects.json` records it once, so a page that
+ * moves from `Data.List` to `data/list` answers the old URL with a
+ * permanent redirect. The table is authored from the previous manifest;
+ * regeneration leaves it in place because the routes it protects outlive
+ * the pages that created them.
+ */
+export function readRedirects() {
+  if (!existsSync(REDIRECTS)) return {};
+  return readJson(REDIRECTS).routes ?? {};
+}
+
+function writeRedirects() {
+  const routes = readRedirects();
+  const unknown = Object.keys(routes).filter((from) => !existsSync(path.join(OUTPUT, routes[from].slice('/packages/stdlib/'.length))));
+  writeFileSync(REDIRECTS, asciiJson({ schema: 1, description: 'Permanent routes for standard-library pages published under a retired dotted module name.', routes }, 2) + '\n');
+  return { count: Object.keys(routes).length, unknown };
+}
+
+function generate(ifaces, compiler, failures = []) {
   const allSources = sources(), interfaces = {}, documents = {}, docById = new Map(), comments = {}, linesById = new Map(), linesByName = new Map();
   for (const [name, file] of Object.entries(allSources)) {
     const iface = path.join(ifaces, name + '.cinchif');
+    if (!existsSync(iface)) { failures.push({ module: name, error: `no checked interface at ${iface}` }); continue; }
     interfaces[name] = readJson(iface);
     const parsed = documents[name] = doc_json(compiler, file, name, iface);
     if (parsed.doc?.markdown.trim()) SUMMARIES[name] = summarize(parsed.doc.markdown);
@@ -249,9 +380,9 @@ function generate(ifaces, compiler) {
   for (const [name, file] of Object.entries(allSources)) {
     const exp = interfaces[name].exports, text = readText(file);
     writeFileSync(path.join(downloads, name + '.cinch'), text);
-    const imports = [...new Set([...text.matchAll(/^  import ([\w.]+)/gm)].map((match) => match[1]))].sort();
+    const imports = [...new Set([...text.matchAll(/^import ([\w/-]+)/gm)].map((match) => match[1]))].sort();
     const used = new Set(['synopsis', 'types', 'signatures', 'values', 'operator-fixities', 'instances', 'dependencies']);
-    const importNote = name === 'Prelude' ? 'Implicitly in scope.' : `<code>import ${esc_html(name)}</code>`;
+    const importNote = name === FACADE ? 'Implicitly in scope.' : `<code>import ${esc_html(name)}</code>`;
     const modBar = `<div class="doc-mod-bar"><div class="doc-mod-bar-primary"><span class="support-tag support-tag--current">cinch/stdlib</span> ${importNote}</div><div class="doc-mod-bar-links"><a href="${STDLIB_BASE}/${esc_html(name)}/source/">View source</a><a href="${SEARCH_URL}?q=%2B${esc_html(name)}">Search module</a><a href="/reference-sources/${esc_html(name)}.cinch" download="${esc_html(name)}.cinch">Download .cinch</a><a href="${STDLIB_BASE}/">All stdlib modules</a></div></div>`;
     const lines = [`# ${name}`, '', describe(name), '', modBar, ''];
     if (imports.length) lines.push(`**Dependencies:** ${imports.map((module) => Object.hasOwn(allSources, module) ? `[${module}](${module}.md)` : `\`${module}\``).join(', ')}.`, '');
@@ -287,7 +418,7 @@ function generate(ifaces, compiler) {
           const ctorInfo = info(`${name}.${ty.name}.${ctor.name}`, ctor.name, mod), doc = (ctorInfo.doc ?? '').trim();
           const prose = doc ? `<div class="doc-child-prose">${esc_html(summarize(doc))}</div>` : '';
           constructors.push(`<li id="${esc_html(ctorId)}"><code>${html}</code>${prose}</li>`);
-          if (name !== 'Prelude') addSearch(ctor.name, 'k', `${ctor.name} :: ${ctf.pretty_scheme(raw)}`, doc ? summarize(doc) : `Constructor of ${ty.name}.`, ctorId, ctorInfo.line ?? item.line ?? 0, mod);
+          if (name !== FACADE) addSearch(ctor.name, 'k', `${ctor.name} :: ${ctf.pretty_scheme(raw)}`, doc ? summarize(doc) : `Constructor of ${ty.name}.`, ctorId, ctorInfo.line ?? item.line ?? 0, mod);
         }
         children.push(`<div class="doc-children"><h4>Constructors</h4><ul>${constructors.join('')}</ul></div>`);
       }
@@ -302,7 +433,7 @@ function generate(ifaces, compiler) {
       if (instances) children.push(instances);
       typesMd.push(render_entry_block(id, sigHtml, format_body(item), mod, item.line ?? 0, children.join('\n')));
       synopsis.push(synopsisRow(id, ty.name, sigHtml));
-      if (name !== 'Prelude') addSearch(ty.name, 't', plainSig, item.doc ? summarize(item.doc) : '', id, item.line, mod);
+      if (name !== FACADE) addSearch(ty.name, 't', plainSig, item.doc ? summarize(item.doc) : '', id, item.line, mod);
     }
     const classes = exp.signatures.filter((sig) => public_class(sig) || sig.methods.some((method) => method.exports?.length));
     for (const sig of classes) {
@@ -320,7 +451,7 @@ function generate(ifaces, compiler) {
         const prose = doc ? `<div class="doc-child-prose">${esc_html(summarize(doc))}</div>` : '';
         methods.push(`<li id="${esc_html(methodId)}"><div class="doc-method-row"><code>${html}</code><span class="doc-sig-links"><a href="#${esc_html(methodId)}" title="Permalink">#</a><a href="${source}">Source</a></span></div>${prose}</li>`);
         synopsis.push(synopsisRow(methodId, method.name, html, true));
-        if (name !== 'Prelude') addSearch(method.name, 'm', `${method.name} :: ${ctf.pretty_scheme(method.scheme)}`, doc ? summarize(doc) : `Method of ${sig.name}.`, methodId, line, mod);
+        if (name !== FACADE) addSearch(method.name, 'm', `${method.name} :: ${ctf.pretty_scheme(method.scheme)}`, doc ? summarize(doc) : `Method of ${sig.name}.`, methodId, line, mod);
       }
       const extra = [];
       if (methods.length) extra.push(`<div class="doc-children"><h4>Methods</h4><ul>${methods.join('')}</ul></div>`);
@@ -328,11 +459,11 @@ function generate(ifaces, compiler) {
       if (instances) extra.push(instances);
       signaturesMd.push(render_entry_block(id, sigHtml, format_body(item), mod, item.line ?? 0, extra.join('\n')));
       synopsis.splice(synopsis.length - methods.length, 0, synopsisRow(id, sig.name, sigHtml));
-      if (name !== 'Prelude') addSearch(sig.name, 'c', plainSig, item.doc ? summarize(item.doc) : '', id, item.line, mod);
+      if (name !== FACADE) addSearch(sig.name, 'c', plainSig, item.doc ? summarize(item.doc) : '', id, item.line, mod);
     }
     for (const value of exp.values) {
       totalValues++;
-      if (name === 'Prelude') continue;
+      if (name === FACADE) continue;
       const id = alloc_anchor(used, 'value', value.name), symbol = value.symbol ?? `${name}.${value.name}`, mod = sourceModule(symbol), item = info(symbol, value.name, name);
       const html = `<strong class="doc-decl-name tok-variable">${esc_html(value.name)}</strong> :: ${ctf.scheme_to_html(value.scheme, typeLinks)}`;
       valuesMd.push(render_entry_block(id, html, format_body(item), mod, item.line ?? 0));
@@ -342,8 +473,8 @@ function generate(ifaces, compiler) {
     if (synopsis.length) lines.push(`<details class="doc-synopsis"${synopsis.length <= 18 ? ' open' : ''}><summary>Synopsis (${synopsis.length} declarations)</summary>`, `<ul class="doc-synopsis-list">${synopsis.join('')}</ul>`, '</details>', '');
     if (typesMd.length) lines.push('# Types', '', ...typesMd);
     if (signaturesMd.length) lines.push('# Signatures', '', ...signaturesMd);
-    if (name === 'Prelude' && exp.values.length) {
-      lines.push('# Re-exported values', '', 'Prelude re-exports a curated subset of the standard library. Follow the defining module link for documentation, or use [API Search](/packages/search/) to query by type signature. Compiler-installed forms such as `ioWrite` are documented in [compiler vocabulary](../reference/20-compiler-vocabulary.md).', '', '| Value | Signature | Defining module |', '| --- | --- | --- |');
+    if (name === FACADE && exp.values.length) {
+      lines.push('# Re-exported values', '', 'The `prelude` facade re-exports a curated subset of the standard library. Follow the defining module link for documentation, or use [API Search](/packages/search/) to query by type signature. Compiler-installed forms such as `ioWrite` are documented in [compiler vocabulary](../reference/20-compiler-vocabulary.md).', '', '| Value | Signature | Defining module |', '| --- | --- | --- |');
       for (const value of exp.values) {
         const symbol = value.symbol ?? '', home = symbol.includes('.') ? symbol.slice(0, symbol.lastIndexOf('.')) : symbol;
         const link = Object.hasOwn(allSources, home) ? `[${home}](${home}.md#${anchor('value', value.name)})` : `\`${home}\``;
@@ -363,31 +494,35 @@ function generate(ifaces, compiler) {
         const resolution = instance.implicit ? 'Implicit' : 'Explicit', declaration = docById.get(instance.id ?? '');
         const note = declaration?.doc ? `<div class="doc-child-prose">${esc_html(summarize(declaration.doc.markdown))}</div>` : '';
         lines.push(`<li id="${esc_html(id)}"><code>${linked}</code> <span class="doc-inst-meta">${resolution} · <code>${esc_html(instance.id)}</code></span>${note}</li>`);
-        if (name !== 'Prelude') addSearch(short, 'i', plain, declaration?.doc ? summarize(declaration.doc.markdown) : `${resolution} instance in ${name}.`, id, declaration?.source.line ?? 0);
+        if (name !== FACADE) addSearch(short, 'i', plain, declaration?.doc ? summarize(declaration.doc.markdown) : `${resolution} instance in ${name}.`, id, declaration?.source.line ?? 0);
       }
       lines.push('</ul>', '');
     }
-    writeFileSync(path.join(OUTPUT, name + '.md'), highlighted_markdown(compiler, lines.join('\n')));
-    entries.push({ module: name, family: name.split('.')[0], description: describe(name), path: path.relative(ROOT, file), sha256: digest(file), imports, types: publicTypes.length, signatures: classes.length, values: exp.values.length, public_methods: exp.signatures.reduce((sum, sig) => sum + sig.methods.filter((method) => method.exports?.length).length, 0), instances: exp.instances.length });
+    writePage(path.join(OUTPUT, name + '.md'), highlighted_markdown(compiler, lines.join('\n')));
+    entries.push({ module: name, family: familyOf(name), description: describe(name), path: path.relative(ROOT, file), sha256: digest(file), imports, types: publicTypes.length, signatures: classes.length, values: exp.values.length, public_methods: exp.signatures.reduce((sum, sig) => sum + sig.methods.filter((method) => method.exports?.length).length, 0), instances: exp.instances.length });
   }
-  const stdlib = readJson(path.join(PRELUDE, '.cinchpkg'));
-  const manifest = { format: 3, package: stdlib.name ?? 'cinch/stdlib', version: stdlib.version ?? '0.1.0', stdlib_manifest_sha256: digest(path.join(PRELUDE, '.cinchpkg')), search_entry_count: searchEntries.length, modules: entries };
+  const stdlib = readPackageManifest();
+  const undocumented = [...new Map(failures.map((failure) => [failure.module, failure])).values()].sort((a, b) => (a.module < b.module ? -1 : 1));
+  const manifest = { format: 4, package: stdlib.name, version: stdlib.version, stdlib_manifest_sha256: digest(MANIFEST_PATH), search_entry_count: searchEntries.length, modules: entries, undocumented };
   writeFileSync(MANIFEST, asciiJson(manifest, 2) + '\n');
   writeFileSync(SEARCH_INDEX, asciiJson({ schema: 2, package: 'cinch/stdlib', moduleCount: entries.length, typeLinks, entries: searchEntries }) + '\n');
   const widget = `<form class="doc-hoogle-box" action="${SEARCH_URL}" method="get" role="search">\n<label for="lib-index-search">Search by symbol name or type signature</label>\n<div class="doc-hoogle-row">\n<input id="lib-index-search" name="q" type="search" placeholder="e.g. (a -> b) -> List a -> List b, Result e a -> Option a, or +Data.Map" autocomplete="off" />\n<button type="submit">Search API</button>\n</div>\n<div class="doc-hoogle-chips">\n<a href="${SEARCH_URL}?q=%28a+-%3E+b%29+-%3E+List+a+-%3E+List+b">(a -&gt; b) -&gt; List a -&gt; List b</a>\n<a href="${SEARCH_URL}?q=Result+e+a+-%3E+Option+a">Result e a -&gt; Option a</a>\n<a href="${SEARCH_URL}?q=Ord+a+%3D%3E+List+a+-%3E+List+a">Ord a =&gt; List a -&gt; List a</a>\n<a href="${SEARCH_URL}?q=Bytes+-%3E+Result">Bytes -&gt; Result</a>\n<a href="${SEARCH_URL}?q=is%3Aclass">is:class</a>\n</div>\n</form>`;
-  const index = ['# Standard library (`cinch/stdlib`)', '', `Standard library API reference extracted from checked \`.cinchif\` compiler interfaces across **${entries.length} modules** and **${searchEntries.length.toLocaleString('en-US')} indexed declarations**. Published under [\`/packages/stdlib/\`](/packages/stdlib/) alongside the [package catalogue](/packages/).`, '', widget, '', '# Using `cinch/stdlib`', '', '- Every module in `cinch/stdlib` resolves directly through the toolchain package manifest (`import Data.Rational`, `import Text.Json`, `import Crypto.Aes`) and checks against its `.cinchif`/`.cpk` interface closure.', '- `Prelude` is implicitly in scope unless a package sets `"prelude": "none"` or names a custom prelude in `.cinchpkg`. Compiler-installed special forms live in [compiler vocabulary](../reference/20-compiler-vocabulary.md).', '- Inspect the resolved target surface with `cinch pkg info cinch/stdlib`, or link precompiled package objects via `cinch emit-object` and `--package-object` (see [packages, manifests, and the registry](../reference/29-package-management.md)).', '', '# Module directory', ''];
-  for (const group of ['Prelude', 'Algebra', 'Category', 'Relation', 'Function', 'Consensus', 'Crypto', 'Data', 'Text', 'Effect', 'Engine', 'Image', 'Net', 'Store', 'Stream', 'Prim']) {
-    const subset = entries.filter((entry) => entry.module.split('.')[0] === group);
+  const index = ['# Standard library (`cinch/stdlib`)', '', `Standard library API reference extracted from checked \`.cinchif\` compiler interfaces across **${entries.length} modules** and **${searchEntries.length.toLocaleString('en-US')} indexed declarations**. Published under [\`/packages/stdlib/\`](/packages/stdlib/) alongside the [package catalogue](/packages/).`, '', widget, '', '# Using `cinch/stdlib`', '', '- Every module in `cinch/stdlib` resolves directly through the toolchain package manifest (`import data/rational`, `import text/json`, `import crypto/aes`) and checks against its `.cpk` interface closure.', '- The `prelude` facade is implicitly in scope unless a package sets `prelude = "none"` or names a custom prelude in `package.toml`. Compiler-installed special forms live in [compiler vocabulary](../reference/20-compiler-vocabulary.md).', '- Inspect the resolved target surface with `cinch pkg info cinch/stdlib`, or link precompiled package objects via `cinch emit-object` and `--package-object` (see [packages, manifests, and the registry](../reference/29-package-management.md)).', '- A page that a retired dotted name used to own still resolves: `/packages/stdlib/Data.List/` redirects to `/packages/stdlib/data/list/`, and so on for every module the rename moved.', '', '# Module directory', ''];
+  for (const group of [FACADE, 'algebra', 'category', 'relation', 'function', 'consensus', 'crypto', 'data', 'text', 'effect', 'engine', 'image', 'meta', 'net', 'store', 'stream', 'prim']) {
+    const subset = entries.filter((entry) => familyOf(entry.module) === group);
     if (!subset.length) continue;
     index.push(`## ${group}`, '', '| Module | Exports | Purpose |', '| --- | --- | --- |');
     for (const entry of subset) index.push(`| [${entry.module}](${entry.module}.md) | ${entry.types + entry.values + entry.public_methods} | ${markdown_text(describe(entry.module))} |`);
     index.push('');
   }
-  const activeNames = new Set(entries.map((entry) => entry.module));
-  for (const file of readdirSync(OUTPUT)) {
-    if (file.endsWith('.md') && file !== '00-index.md' && !activeNames.has(file.slice(0, -3))) {
-      rmSync(path.join(OUTPUT, file));
-    }
+  const activePages = new Set(entries.map((entry) => entry.module + '.md'));
+  for (const file of filesUnder(OUTPUT, '.md')) {
+    const relative = path.relative(OUTPUT, file).split(path.sep).join('/');
+    if (relative !== '00-index.md' && !activePages.has(relative)) rmSync(file);
+  }
+  for (const directory of readdirSync(OUTPUT, { recursive: true })) {
+    const full = path.join(OUTPUT, directory);
+    if (existsSync(full) && statSync(full).isDirectory() && readdirSync(full).length === 0) rmdirSync(full);
   }
   for (const file of readdirSync(downloads)) {
     if (file.endsWith('.cinch') && !activeNames.has(file.slice(0, -6))) {
@@ -396,7 +531,12 @@ function generate(ifaces, compiler) {
   }
   index.push('# Regeneration and verification', '', 'Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `node website/scripts/generate-library-reference.mjs --compiler /path/to/cinch` and check for drift with `--check`.', '');
   writeFileSync(path.join(OUTPUT, '00-index.md'), index.join('\n'));
-  console.log(`Generated ${entries.length} module pages, ${totalValues} value exports, ${totalMethods} public methods, ${searchEntries.length} Hoogle index entries`);
+  const redirects = writeRedirects();
+  console.log(`Generated ${entries.length} module pages, ${totalValues} value exports, ${totalMethods} public methods, ${searchEntries.length} Hoogle index entries, ${redirects.count} retired routes`);
+  if (undocumented.length) {
+    console.log(`\n${undocumented.length} modules have no checked interface and no page:`);
+    for (const failure of undocumented) console.log(`  ${failure.module}: ${failure.error.split('\n')[0]}`);
+  }
 }
 function main() {
   const { values } = parseArgs({ options: {
@@ -425,10 +565,11 @@ function main() {
   if (values.check) {
     const recorded = readJson(MANIFEST), actual = sources();
     assert.deepEqual(new Set(Object.keys(actual)), new Set(recorded.modules.map((entry) => entry.module)), 'Library source set changed; regenerate reference');
-    assert.equal(recorded.stdlib_manifest_sha256, digest(path.join(PRELUDE, '.cinchpkg')), 'Stdlib manifest changed; regenerate reference');
+    assert.equal(recorded.stdlib_manifest_sha256, digest(MANIFEST_PATH), 'Stdlib manifest changed; regenerate reference');
     for (const entry of recorded.modules) {
       assert.equal(entry.sha256, digest(actual[entry.module]), `${entry.module}: source changed; regenerate reference`);
       assert(existsSync(path.join(OUTPUT, entry.module + '.md')), `Missing module page: ${entry.module}`);
+      assert(existsSync(REDIRECTS) || !recorded.format || recorded.format < 4, 'Missing redirect table: website/src/data/stdlib-redirects.json');
       assert(readFileSync(path.join(SITE, 'public/reference-sources', entry.module + '.cinch')).equals(readFileSync(actual[entry.module])), `Stale source download: ${entry.module}`);
     }
     assert(existsSync(SEARCH_INDEX), 'Missing Hoogle search index: website/public/stdlib-search-index.json');
@@ -439,7 +580,7 @@ function main() {
   let collected;
   try {
     const interfaces = values.interfaces ?? (collected = collect_interfaces(compiler, values['save-interfaces'])).interfaces;
-    generate(interfaces, compiler);
+    generate(interfaces, compiler, collected?.failures ?? []);
   } finally { if (collected) rmSync(collected.work, { recursive: true, force: true }); }
   return 0;
 }
