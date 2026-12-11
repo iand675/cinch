@@ -13319,19 +13319,29 @@ impl Checker {
             }
             let mut local_sides: Vec<PTerm> = Vec::new();
             let body = helper_body(checker, module, &eq.body, &mut local_sides, depth + 1)?;
-            let mut out = body;
+            // The helper's body must mention nothing but its formals: a free
+            // variable would be captured by a same-named name at the call, so
+            // a helper with a `where`-bound or otherwise free name is not a
+            // definitional identity to inline.
+            let mut formal_map: HashMap<String, ITerm> = HashMap::new();
             for (formal, actual) in formals.iter().zip(args) {
-                out = out.subst(formal, actual);
+                formal_map.insert(formal.clone(), actual.clone());
             }
+            let mut free = Vec::new();
+            body.free_vars(&mut free);
+            if !free.iter().all(|v| formal_map.contains_key(v)) {
+                return None;
+            }
+            // One simultaneous substitution, never a sequence of them: with
+            // `minus b 1` the actual names the caller's `b`, and substituting
+            // `a` first would rewrite that `b` again when the second formal is
+            // replaced (`minus a b = ... a b ...` would read `1 - 1`).
+            let out = subst_iterm_map(&body, &formal_map);
             // The helper's own guard is stated over its formals
             // (`b <= a`); the obligation the caller has to discharge is the
             // same fact at the actual arguments.
             for side in &local_sides {
-                let mut s = side.clone();
-                for (formal, actual) in formals.iter().zip(args) {
-                    s = s.subst(formal, actual);
-                }
-                sides.push(s);
+                sides.push(subst_pterm_map(side, &formal_map));
             }
             Some(out)
         }
@@ -13390,6 +13400,7 @@ impl Checker {
             module: &str,
             rhs: &ast::Term,
             sides: &mut Vec<PTerm>,
+            bound_names: &std::collections::HashSet<String>,
         ) -> Option<ITerm> {
             // A binding that is a *step* (`let j = wrapping-sub-u64 i 1`) is
             // read through the step reader, which records the exactness
@@ -13400,7 +13411,7 @@ impl Checker {
                 return Some(it);
             }
             let (head, args) = flatten_term_app(rhs)?;
-            if !head.quals.is_empty() {
+            if !head.quals.is_empty() || bound_names.contains(head.name.text.as_str()) {
                 return None;
             }
             let mut actuals = Vec::with_capacity(args.len());
@@ -13539,6 +13550,24 @@ impl Checker {
             }
         }
 
+        /// Simultaneous substitution on a proposition: every key is replaced
+        /// by its value in one pass, so an actual naming another key is not
+        /// rewritten again.
+        #[crate::grows_stack]
+        fn subst_pterm_map(p: &PTerm, map: &HashMap<String, ITerm>) -> PTerm {
+            let mut cur = p.clone();
+            let mut pairs: Vec<(String, ITerm)> =
+                map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+            pairs.sort_by(|a, b| a.0.cmp(&b.0));
+            for (i, (k, _)) in pairs.iter().enumerate() {
+                cur = cur.subst(k, &ITerm::Var(format!("$__dec_ptmp_{i}").into()));
+            }
+            for (i, (_, v)) in pairs.iter().enumerate() {
+                cur = cur.subst(&format!("$__dec_ptmp_{i}"), v);
+            }
+            cur
+        }
+
         fn subst_iterm_map(it: &ITerm, map: &HashMap<String, ITerm>) -> ITerm {
             let mut cur = it.clone();
             let mut pairs: Vec<(String, ITerm)> = map.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -13667,6 +13696,12 @@ impl Checker {
             /// `1 <= i`). They are obligations at the point the alias is used
             /// as a step, where the branch facts apply, not at the binding.
             alias_sides: Vec<(String, Vec<PTerm>)>,
+            /// Value names bound anywhere in this equation's scope: its
+            /// parameters and every `let`, lambda, and case binder. A helper
+            /// call whose head is one of these is a *local* function, so the
+            /// top-level definition of that name is not what runs and must not
+            /// be inlined.
+            bound_names: std::collections::HashSet<String>,
             hyps: Vec<PTerm>,
             subterms: HashMap<String, String>,
             sorts: crate::types::Sorts,
@@ -13703,6 +13738,7 @@ impl Checker {
             }
 
             fn shadow_var(&mut self, name: &str, shadow_seq: &mut usize) -> String {
+                self.bound_names.insert(name.to_string());
                 let seq = *shadow_seq;
                 *shadow_seq += 1;
                 let fresh = format!("$dec_outer#{name}#{seq}");
@@ -13906,7 +13942,7 @@ impl Checker {
                             // alias records the arithmetic the helper
                             // performs, not an opaque call.
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides);
+                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
                             // The binding's own arithmetic value carries its
                             // sort (`let m = n - 1` over a `Nat` binds a
                             // `Nat`), and a measure over the alias reads it.
@@ -14003,7 +14039,7 @@ impl Checker {
                         // opaque name.
                         if pats.is_empty() {
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides);
+                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides, &env.bound_names);
                             if let Some(it) = &rhs_it {
                                 env.record_sort_from(&name.text, it);
                             }
@@ -14180,6 +14216,14 @@ impl Checker {
                             let mut helper_sides = Vec::new();
                             let helper_read = flatten_term_app(call_args[idx]).and_then(|(head, hargs)| {
                                 if !head.quals.is_empty() || head.name.text.as_str() == self_name {
+                                    return None;
+                                }
+                                // A parameter, `let`, lambda, or case binder
+                                // of this equation shadows the top-level name,
+                                // so the helper that runs is the local one and
+                                // the top-level definition is not what to
+                                // inline.
+                                if env.bound_names.contains(head.name.text.as_str()) {
                                     return None;
                                 }
                                 let mut actuals = Vec::with_capacity(hargs.len());
@@ -14998,6 +15042,13 @@ impl Checker {
                 measure_iterms: init_measure_iterms.clone(),
                 local_eqs: Vec::new(),
                 alias_sides: Vec::new(),
+                bound_names: eq.pats
+                    .iter()
+                    .filter_map(|p| match p {
+                        ast::Pat::Var(n, _) => Some(n.text.clone()),
+                        _ => None,
+                    })
+                    .collect(),
                 hyps: Vec::new(),
                 subterms: HashMap::new(),
                 sorts: crate::types::Sorts::default(),

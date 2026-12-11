@@ -854,3 +854,136 @@ fn an_alias_without_its_guard_is_refused() {
         "exactness",
     );
 }
+
+// ------------------------------------------------- soundness counterexamples
+
+#[test]
+fn a_helper_step_does_not_capture_its_actuals() {
+    // `minus a b` substitutes its formals sequentially, so `minus b 1` would
+    // rewrite the `b` that names the *caller's* second argument twice and
+    // read `1 - 1`. `f 1 2` then steps to `f 0 2`, back to `f 1 2`, forever.
+    rejects(
+        "helper-formal-capture",
+        "minus: U64 -> U64 -> U64\n\
+         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
+         \n\
+         f: U64 -> U64 -> U64\n\
+         f a b = if gt-u64 a 0 then f (minus b 1) b else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_helper_step_does_not_capture_swapped_actuals() {
+    // The same capture with the actuals swapped: `minus b a` reads as
+    // `1 - 1` after sequential substitution, so `f 1 2` oscillates.
+    rejects(
+        "helper-formal-capture-swapped",
+        "minus: U64 -> U64 -> U64\n\
+         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
+         \n\
+         f: U64 -> U64 -> U64\n\
+         f a b = if gt-u64 a 0 then f (minus b a) b else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_shadowed_helper_name_is_not_inlined() {
+    // The `inc` in scope at the call is the function *parameter*, not the
+    // top-level `inc`, so `walk 0 5 (\\x -> x)` never advances. Inlining the
+    // top-level definition would read the step as `i + 1` and accept it.
+    rejects(
+        "helper-shadowed-parameter",
+        "inc: U64 -> U64\n\
+         inc w = wrapping-add-u64 w 1\n\
+         \n\
+         walk: U64 -> U64 -> (U64 -> U64) -> U64\n\
+         walk i n inc = if lt-u64 i n then walk (inc i) n inc else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_let_bound_helper_name_is_not_inlined() {
+    // A `let` binding shadows the top-level `inc` too; the bound function is
+    // the identity, so the loop never advances.
+    rejects(
+        "helper-shadowed-let",
+        "inc: U64 -> U64\n\
+         inc w = wrapping-add-u64 w 1\n\
+         \n\
+         walk: U64 -> U64 -> U64\n\
+         walk i n =\n\
+         \x20 let inc w = w in\n\
+         \x20 if lt-u64 i n then walk (inc i) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn an_alias_side_condition_is_renamed_with_its_alias() {
+    // The rebound `b` is `a - b` under `b <= a`, and the recursive call passes
+    // the rebound `b` as the first argument. Without renaming the alias's
+    // exactness condition the proof reads the old `b` and accepts a loop that
+    // wraps at `f 1 5 5`.
+    rejects(
+        "alias-side-rename",
+        "f: U64 -> U64 -> U64 -> U64\n\
+         f a b c =\n\
+         \x20 if gt-u64 a 0 && gt-u64 b 0 then\n\
+         \x20   let b = wrapping-sub-u64 a b in f b c c\n\
+         \x20 else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_wrapping_stride_past_the_range_is_refused() {
+    // `stride (2^63 - 8) (2^63 - 1)` takes one step to `2^63 + 8`, which wraps
+    // negative, so `off < limit` stays true and the loop runs forever. A
+    // wrapping step needs its next value bounded, which the guard does not
+    // supply.
+    rejects(
+        "wrapping-stride",
+        "stride: I64 -> I64 -> Unit\n\
+         stride off limit =\n\
+         \x20 if lt-i64 off limit then stride (wrapping-add-i64 off 16) limit else ()\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn an_inclusive_guard_does_not_justify_a_wrapping_increment() {
+    // `up 0 (2^64 - 1)` steps `lo` to the maximum word, where `lo > hi` is
+    // false, so it increments again and wraps to `0`: the loop is infinite.
+    // The strict guard `lo < hi` would bound the step; the inclusive one does
+    // not, and the proof must tell them apart.
+    rejects(
+        "wrapping-inclusive-guard",
+        "up: U64 -> U64 -> U64\n\
+         up lo hi = if gt-u64 lo hi then 0 else up (wrapping-add-u64 lo 1) hi\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
