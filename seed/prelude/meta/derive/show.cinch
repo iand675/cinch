@@ -1,0 +1,90 @@
+-- Meta.Derive.Show: the deriver behind `deriving (Show)`
+-- (design/relational-metaprogramming-proposal.md section 14.2).
+--
+-- A value shows as the source that builds it: a constructor without
+-- fields by its name (`Red`, or `Marker {}` for an empty record), a
+-- positional constructor in parentheses with each field shown
+-- (`(Seg 1 2)`), and a record with each field named
+-- (`Point { x = 1, y = 2 }`):
+--
+--   instance Show_Shape: Show Shape
+--     show x = case x of
+--       Dot -> "Dot"
+--       Seg g0 g1 -> string-concat-all ["(Seg", " ", show g0, " ", show g1, ")"]
+--
+-- A type with no constructors has no values to show. The instance
+-- context asks `Show` of each parameter a field needs it of
+-- (`derived-constraints`).
+
+import data/core
+import data/list
+import data/string
+import data/symbol
+import data/reflect
+import relation/eq ((==))
+import text/show (Show, show)
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, fields-of, ctors-of, source-instance, derived-constraints, derived-instance-name, erased-fields, erased-field-error)
+import meta/ast as ast
+
+export show-instance
+
+
+scoped meta rule derive-show = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/show/Show)
+  guard (none? (source-instance req.signature req.target))
+  guard (none? (erased-fields req.target))
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (show-instance ty ctors fields ctx))
+
+scoped meta rule refuse-erased-show = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/show/Show)
+  f <- erased-fields req.target
+  insert compiler/Diagnostic (erased-field-error req f)
+
+-- `instance Show_T: ... => Show (T a ...)` for the type `ty` with the
+-- constructors `ctors` and record fields `fields`, in declaration order,
+-- and the context `ctx`.
+meta show-instance: MetaTypes -> List MetaCtors -> List MetaFields -> List DerivedConstraint -> InstanceDeclAst
+meta show-instance ty ctors fields ctx = quote-instance
+  instance $(derived-instance-name "Show" ty.name): $(#constraints ctx) => Show $(ty.applied_type)
+    show x = case x of
+      $(#alts (map (show-alt (map (.name) fields)) ctors))
+
+-- `C g0 ... gn -> ...` for the constructor `c`; a record constructor's
+-- fields are named `names`.
+meta show-alt: List String -> MetaCtors -> AltAst
+meta show-alt names c =
+  let vars = ast/vars "g" (list-length c.arg_types) in
+  ast/alt (ast/pat-ctor (intern c.name) vars) (show-body names c vars)
+
+meta show-body: List String -> MetaCtors -> List ExprAst -> ExprAst
+meta show-body names c vars = case vars of
+  Nil -> ast/string-lit (if c.is_record_ctor then string-concat c.name " {}" else c.name)
+  _ | c.is_record_ctor -> concat-all (Cons (ast/string-lit (string-concat c.name " { ")) (record-parts names vars ""))
+  _ -> concat-all (Cons (ast/string-lit (string-concat "(" c.name)) (positional-parts vars))
+
+-- `name = shown` for each field, the first after `lead` and the rest
+-- after `, `, then the closing ` }`.
+meta record-parts: List String -> List ExprAst -> String -> List ExprAst
+meta record-parts names vars lead = case (names, vars) of
+  (Cons name ns, Cons v vs) ->
+    Cons (ast/string-lit (string-concat-all [lead, name, " = "])) (Cons (shown v) (record-parts ns vs ", "))
+  _ -> [ast/string-lit " }"]
+
+-- ` shown` for each field, then the closing `)`.
+meta positional-parts: List ExprAst -> List ExprAst
+meta positional-parts vars = case vars of
+  Nil -> [ast/string-lit ")"]
+  Cons v vs -> Cons (ast/string-lit " ") (Cons (shown v) (positional-parts vs))
+
+meta shown: ExprAst -> ExprAst
+meta shown v = quote-value { show $(v) }
+
+meta concat-all: List ExprAst -> ExprAst
+meta concat-all parts = quote-value { string-concat-all $(ast/list parts) }

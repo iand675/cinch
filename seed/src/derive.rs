@@ -2097,11 +2097,11 @@ fn derive_kind_named(class: &str) -> DeriveKind {
 }
 
 /// Returns true if `class_path` names a built-in class whose instance
-/// `derive.rs` still generates when no deriver produced one (`Show`,
-/// `ToJSON`, `FromJSON`; `Generic` and `Eq` are derived by
-/// `meta/derive/generic` and `meta/derive/eq`).
+/// `derive.rs` still generates when no deriver produced one (`ToJSON`,
+/// `FromJSON`; `Generic`, `Eq` and `Show` are derived by
+/// `meta/derive/generic`, `meta/derive/eq` and `meta/derive/show`).
 pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
-    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq)
+    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show)
 }
 
 /// Legacy single-declaration derive fallback for a built-in class no
@@ -2135,8 +2135,7 @@ pub fn expand_single_data_derive_fallback(
     match kind {
         DeriveKind::ToJSON => decls.push(derive_to_json(&shape, &json_opts)),
         DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
-        DeriveKind::Show => decls.push(derive_show(&shape)),
-        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::AnyClass => unreachable!(),
+        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::AnyClass => unreachable!(),
     }
     Ok(Some((decls, imports)))
 }
@@ -2156,13 +2155,11 @@ fn derive_kind_imports(kind: DeriveKind) -> &'static [DeriveImport] {
         (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
         (&["data", "string"], STRING_ALIAS),
     ];
-    const SHOW: &[DeriveImport] = &[(&["text", "show"], SHOW_ALIAS), (&["data", "string"], STRING_ALIAS)];
     match kind {
         DeriveKind::Generic => GENERIC,
         DeriveKind::ToJSON => TO_JSON,
         DeriveKind::FromJSON => FROM_JSON,
-        DeriveKind::Show => SHOW,
-        DeriveKind::Eq | DeriveKind::AnyClass => &[],
+        DeriveKind::Eq | DeriveKind::Show | DeriveKind::AnyClass => &[],
     }
 }
 

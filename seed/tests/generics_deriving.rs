@@ -483,6 +483,16 @@ main = 0
             "cannot derive for record `WithErased` with erased field `proof`",
         ),
         (
+            "erased_record_field_rejected_by_show",
+            r#"
+data WithErased = { erased proof: Eq 3 3, val: Int }
+  deriving (Show)
+main: Int
+main = 0
+"#,
+            "cannot derive for record `WithErased` with erased field `proof`",
+        ),
+        (
             "derive_attr_on_function_rejected",
             r#"
 #[derive(Generic)]
