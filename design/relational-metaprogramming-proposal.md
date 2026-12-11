@@ -818,8 +818,10 @@ A core Cinch principle is **zero ambient magic**: adding a dependency to `.cinch
 
 ### 7.1 Two explicit activation channels
 
-1. **Explicit `deriving (Sig ...)` delegation (zero manifest ceremony for standard deriving):**
+1. **Explicit delegation by `deriving (Sig ...)` or by a declared attribute (zero manifest ceremony for standard deriving):**
    When a module writes `deriving (text/json/ToJson)`, that declaration **explicitly authorizes** the package owning `text/json/ToJson` to run its `DeriveRequest` rules targeting *only* that `target_module` and that specific `target` type (and any `compiler/Diagnostic` / `compiler/Test` rows anchored to that request). No `.cinchpkg` stanza is needed for ordinary deriving!
+
+   Writing an attribute that a `meta attr` declares delegates the same way: `#[json(...)]` on a type or on one of its record fields authorizes the module declaring `meta attr json` to run its scoped rules for that declaration, writing rows anchored to it (a `compiler/Diagnostic` reported `diag/for-symbol` the `attr/json` row's `target`). Every use is checked this way, whether or not a deriving clause reads the attribute. An attribute the base library declares in `meta/attr/<name>` is loaded by its use, as `deriving (Sig)` loads the deriver in `meta/derive/<sig>`.
 
 2. **Package-level plugin opt-in in `.cinchpkg` (for package/world rules, lints, routers, open variants, artifacts):**
    ```json
