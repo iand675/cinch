@@ -471,3 +471,41 @@ fn a_lambda_builds_a_quotation_from_its_parameters() {
         Ok(code) => panic!("an Int splice in a Bool position built and exited {code}"),
     }
 }
+
+const LET_QUOTE_SRC: &str = "\
+import meta/compiler (decl)
+import meta/ast as ast
+
+meta guarded: ExprAst -> ExprAst
+meta guarded c =
+  let
+    yes = quote-value { 1 }
+    no = quote-value { 2 }
+  in quote-value { if $(c) then $(yes) else $(no) }
+
+meta typed: Code Int
+meta typed =
+  let two = quote-value { 2 } in
+  quote-value { $(two) + 40 }
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(guarded (ast/bool-lit False)) + $(typed)))
+
+main: Int
+main = picked
+";
+
+/// A quotation bound by a `let` without a signature takes its kind from
+/// its uses: spliced into syntax it is untyped `ExprAst`, spliced into
+/// typed code it is `Code Int`, and checked as such.
+#[test]
+fn a_let_bound_quotation_takes_its_kind_from_its_uses() {
+    assert_eq!(build_and_run("let_quote", &[("Main.cinch", LET_QUOTE_SRC)]), Ok(44));
+    let wrong = LET_QUOTE_SRC.replace("let two = quote-value { 2 } in", "let two = quote-value { True } in");
+    match build_and_run("let_quote_wrong", &[("Main.cinch", &wrong)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool added to an Int built and exited {code}"),
+    }
+}

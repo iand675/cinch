@@ -5868,6 +5868,19 @@ struct PendingSplice {
     span: ast::Span,
 }
 
+/// A `quote-value` in a meta function elaborated with no expected type
+/// (bound by a `let` without a signature): its uses decide whether it is
+/// untyped syntax (`ExprAst`, ...) or typed code (`Code t`), and
+/// [`Checker::check_pending_splices`] checks it as typed code unless
+/// they made it syntax.
+#[derive(crate::Snap)]
+struct PendingQuote {
+    template: ast::Term,
+    hole_tys: Vec<Ty>,
+    ty: Ty,
+    span: ast::Span,
+}
+
 /// A deferred implicit index argument (insert-and-solve, dependent core
 /// kernel design, section 2): a `forall`-bound value argument is a runtime
 /// argument, so its solved index term is reified to runtime code once
@@ -7273,6 +7286,8 @@ struct Checker {
     literal_pends: Vec<PendLit>,
     /// Template splices awaiting the type of their expression.
     pending_splices: Vec<PendingSplice>,
+    /// Quotations awaiting the kind their uses give them.
+    pending_quotes: Vec<PendingQuote>,
     /// Optic literals whose source type was still unconstrained when visited (e.g. `map .name users`).
     pending_optics: Vec<PendingOptic>,
     pending_optic_combinators: Vec<PendingOpticCombinator>,
@@ -8459,6 +8474,7 @@ impl Checker {
             module_preludes: std::collections::HashMap::new(),
             literal_pends: Vec::new(),
             pending_splices: Vec::new(),
+            pending_quotes: Vec::new(),
             pending_optics: Vec::new(),
             pending_optic_combinators: Vec::new(),
             pending_optic_counter: 0,
@@ -9133,6 +9149,7 @@ impl Checker {
         let saved_param_counter = self.param_counter;
         let saved_literal_pends_len = self.literal_pends.len();
         let saved_pending_splices_len = self.pending_splices.len();
+        let saved_pending_quotes_len = self.pending_quotes.len();
         let saved_pending_optics_len = self.pending_optics.len();
         let saved_pending_optic_combinators_len = self.pending_optic_combinators.len();
         let saved_pending_optic_counter = self.pending_optic_counter;
@@ -9225,6 +9242,7 @@ impl Checker {
         }
         self.literal_pends.truncate(saved_literal_pends_len);
         self.pending_splices.truncate(saved_pending_splices_len);
+        self.pending_quotes.truncate(saved_pending_quotes_len);
         self.pending_optics.truncate(saved_pending_optics_len);
         self.pending_optic_combinators.truncate(saved_pending_optic_combinators_len);
         self.pending_optic_counter = saved_pending_optic_counter;
@@ -9442,6 +9460,7 @@ impl Checker {
         self.cur_def_name.clear();
         self.uses.clear();
         self.pending_splices.clear();
+        self.pending_quotes.clear();
         self.uses_stack.clear();
         self.active_abort_labels.clear();
         self.active_exact_labels.clear();
@@ -11982,6 +12001,15 @@ impl Checker {
                 }
             }
         }
+        // A quotation whose kind is not yet known is one value of one
+        // type: every use of a `let`-bound one decides it together.
+        for pq in &self.pending_quotes {
+            for m in self.uni.free_metas(&self.uni.zonk(&pq.ty)) {
+                if !out.contains(&m) {
+                    out.push(m);
+                }
+            }
+        }
         out
     }
 
@@ -12135,10 +12163,22 @@ impl Checker {
         Ok(lits)
     }
 
-    /// Check the splices whose expression's type was unknown where their
-    /// template was elaborated ([`PendingSplice`]), now that the
-    /// definition's unification has fixed it.
+    /// Check each quotation whose kind its uses decide ([`PendingQuote`])
+    /// as typed code unless they made it syntax, then the splices whose
+    /// expression's type was unknown where their template was elaborated
+    /// ([`PendingSplice`]), now that the definition's unification has
+    /// fixed it.
     fn check_pending_splices(&mut self) -> Result<()> {
+        for q in std::mem::take(&mut self.pending_quotes) {
+            if let Ty::Adt(name, args) = self.uni.zonk(&q.ty) {
+                if args.is_empty() && untyped_syntax_type(&name) {
+                    continue;
+                }
+            }
+            let t = self.uni.fresh();
+            self.uni.unify(&q.ty, &Ty::Adt("Code".into(), vec![t.clone()])).map_err(|m| Error::at(q.span, m))?;
+            self.check_template_body(&q.template, q.hole_tys, &t)?;
+        }
         for p in std::mem::take(&mut self.pending_splices) {
             let ty = self.uni.zonk(&p.ty);
             if matches!(ty, Ty::Meta(_)) {

@@ -2147,7 +2147,7 @@ impl Checker {
                 }
                 (ast::QuoteKind::Value, ast::QuoteBody::Value(term)) => {
                     self.note_pattern_scope_read();
-                    self.infer_quote(env, term, *span)
+                    self.infer_quote_value(env, term, *span)
                 }
                 (ast::QuoteKind::Type, ast::QuoteBody::Type(ty)) => {
                     self.note_pattern_scope_read();
@@ -4224,7 +4224,7 @@ impl Checker {
                                 return self.untyped_quote_template(env, tm);
                             }
                         }
-                        let (core, ty) = self.infer_quote(env, tm, *span)?;
+                        let (core, ty) = self.infer_quote_value(env, tm, *span)?;
                         self.check_subsume(env, term, &ty, expected)?;
                         Ok(core)
                     }
@@ -4838,6 +4838,21 @@ impl Checker {
         let mut holes: Vec<ast::HoleExpr> = Vec::new();
         ast::collect_template_holes(&mut template, &mut holes);
         let (hole_cores, hole_tys) = self.elaborate_holes(env, &holes)?;
+        // The template stays AST and is checked again under ordinary
+        // rules wherever the code lands; its elaboration is retained as
+        // the quote's reified body, the program a runtime `eval` runs
+        // (supercompilation and JIT specification section 7).
+        let body = self.check_template_body(&template, hole_tys, expected)?;
+        Ok(ECore::Quote {
+            template: Box::new(template),
+            holes: hole_cores,
+            body: Box::new(body),
+        })
+    }
+
+    /// Check a quotation's template at `expected` in closed runtime-side
+    /// scope, its splices filling holes of the types `hole_tys`.
+    fn check_template_body(&mut self, template: &ast::Term, hole_tys: Vec<Ty>, expected: &Ty) -> Result<ECore> {
         let mut tenv = Env::default();
         let save_perf = std::mem::take(&mut self.perf);
         let save_ct = self.compile_time;
@@ -4846,21 +4861,36 @@ impl Checker {
         self.compile_time = false;
         self.record_quote_bindings = true;
         self.hole_tys = hole_tys;
-        let r = self.check(&mut tenv, &template, expected);
+        let r = self.check(&mut tenv, template, expected);
         self.perf = save_perf;
         self.compile_time = save_ct;
         self.record_quote_bindings = save_record;
         self.hole_tys = save_holes;
-        // The template stays AST and is checked again under ordinary
-        // rules wherever the code lands; its elaboration is retained as
-        // the quote's reified body, the program a runtime `eval` runs
-        // (supercompilation and JIT specification section 7).
-        let body = r?;
-        Ok(ECore::Quote {
-            template: Box::new(template),
-            holes: hole_cores,
-            body: Box::new(body),
-        })
+        r
+    }
+
+    /// A `quote-value` elaborated with no expected type. In a meta
+    /// function its uses decide its kind (a `let`-bound quotation used as
+    /// an `ExprAst` is untyped syntax), so only its holes are elaborated
+    /// here and the template is checked as typed code once the
+    /// definition's unification is complete, unless its uses made it
+    /// syntax. A compile-time quotation's code is consumed by splicing,
+    /// so it retains no reified body. In runtime code it is typed code.
+    #[crate::grows_stack]
+    fn infer_quote_value(&mut self, env: &mut Env, body: &ast::Term, span: ast::Span) -> Result<(ECore, Ty)> {
+        if !self.compile_time {
+            return self.infer_quote(env, body, span);
+        }
+        let mut template = body.clone();
+        let mut holes: Vec<ast::HoleExpr> = Vec::new();
+        ast::collect_template_holes(&mut template, &mut holes);
+        let (hole_cores, hole_tys) = self.elaborate_holes(env, &holes)?;
+        let ty = self.uni.fresh();
+        self.pending_quotes.push(PendingQuote { template: template.clone(), hole_tys, ty: ty.clone(), span });
+        Ok((
+            ECore::Quote { template: Box::new(template), holes: hole_cores, body: Box::new(ECore::Unit) },
+            ty,
+        ))
     }
 
     /// An `ExprAst` quotation: untyped expression syntax, checked where
