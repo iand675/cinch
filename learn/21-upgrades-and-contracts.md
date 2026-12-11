@@ -61,6 +61,7 @@ When a schema evolution is purely additive (every existing field keeps its name 
 
 <!-- cinch:reject contains="incompatible field change" -->
 ```cinch
+import algebra/semigroup ((<>))
 import meta/compiler (diag)
 
 meta table AdditiveView = { old_ty: Symbol, new_ty: Symbol }
@@ -69,7 +70,7 @@ data StateV1 = { value: Nat }
 
 data StateV2 = { value: Int }
 
-fact AdditiveView { old_ty = 'StateV1, new_ty = 'StateV2 }
+fact AdditiveView { old_ty = 'Main/StateV1, new_ty = 'Main/StateV2 }
 
 meta rule check-additive-view = do
   req <- package/AdditiveView
@@ -109,10 +110,15 @@ Production services often need telemetry spans, retry policies, or test mocks ap
 | `Around` | Adds retries, auth, or caching | Must preserve exact signature, effect row, `%1` linearity, and totality |
 | `MockReplace` | Replaces a target in tests | Forbidden in production builds (`E-META-MOCK-IN-PROD`) |
 
-To wrap an exported function across precompiled module boundaries (so cross-module inlining does not bypass the hook), mark the function `#[wrappable]` or build dependencies with `--preserve-wrap-hooks`. This rule fragment matches every `#[wrappable]` function in the package and attaches a span-recording observer (`'telemetry/record-span`):
+To wrap an exported function across precompiled module boundaries (so cross-module inlining does not bypass the hook), mark the function `#[wrappable]` or build dependencies with `--preserve-wrap-hooks`. This rule matches every `#[wrappable]` function in the package and attaches a span-recording observer, `record-span`, defined alongside it:
 
+<!-- cinch:check -->
 ```cinch
-import meta/compiler (wrap)
+import meta/compiler (wrap, has-attr)
+
+-- The observer receives the wrapped function's symbol.
+record-span: Symbol -> Unit
+record-span _ = ()
 
 #[wrappable]
 step: I64 -> I64 -> I64
@@ -122,7 +128,7 @@ meta rule trace-wrappable = do
   fn <- package/meta/functions
   guard (has-attr fn.symbol "wrappable")
   insert compiler/WrapFn (
-    wrap/observe fn.symbol 'telemetry/record-span
+    wrap/observe fn.symbol 'Main/record-span
       |> wrap/priority 10
   )
 ```

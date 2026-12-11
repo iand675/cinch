@@ -470,9 +470,9 @@ fn layout_inner(tokens: Vec<Token>, root_block: bool) -> Result<(Vec<Token>, boo
                     return Err(Error::at(
                         span,
                         if crossed_delim {
-                            "`in` must not cross an unmatched explicit delimiter"
+                            "`in` must not cross an unmatched explicit delimiter (a declaration named `in` is written `(in)`)"
                         } else {
-                            "`in` has no matching implicit `let` block"
+                            "`in` has no matching implicit `let` block (a declaration named `in` is written `(in)`)"
                         },
                     ));
                 };

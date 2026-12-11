@@ -15,7 +15,8 @@
 -- `sym-name` (interned symbols, primitive types specification section
 -- 9) extend the surface, since that specification puts both in the
 -- prelude; and `Data.Reflect`'s reflection handles (`ModulePath`,
--- `Span` and the rest, with their views), since the relational
+-- `Span` and the rest, with their views, and the `RuleSite` capability
+-- with `current-module` and `current-span`), since the relational
 -- metaprogramming specification (section 3.1) makes them built-in
 -- types every `meta` declaration can name.
 --

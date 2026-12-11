@@ -1,0 +1,549 @@
+//! The row builders of `meta/compiler` (relational metaprogramming
+//! specification section 2.4). Each case runs a builder through a real rule
+//! into its `compiler/*` sink on the real base, and asserts what the sink
+//! does with the row: the diagnostic reported, the declaration usable, the
+//! symbol refused, the artifact written, the test run, the wrapper applied.
+//! The builders are ordinary Cinch, so a builder whose row the sink rejects
+//! or misreads fails here.
+
+use cinch::driver::check_sources_full_report;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::LazyLock;
+
+/// The real base package, set before the in-process driver loads its base.
+static BASE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    unsafe {
+        std::env::set_var("CINCH_BASE", &p);
+        std::env::set_var("CINCH_STDLIB", &p);
+    }
+    p
+});
+
+fn cinch_cmd(cwd: &Path) -> std::process::Command {
+    let base = BASE.as_path();
+    let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"));
+    cmd.current_dir(cwd).env("CINCH_BASE", base).env("CINCH_STDLIB", base);
+    cmd
+}
+
+fn scratch_dir(tag: &str) -> PathBuf {
+    static CTR: AtomicU64 = AtomicU64::new(0);
+    let n = CTR.fetch_add(1, Ordering::Relaxed);
+    let dir = std::env::temp_dir().join(format!("cinch_meta_builders_{}_{tag}_{n}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create scratch dir");
+    dir
+}
+
+/// Write `files` into a fresh directory and run `cinch check Main.cinch`:
+/// whether it succeeded, and its output.
+fn check_files(tag: &str, files: &[(&str, &str)]) -> (PathBuf, bool, String) {
+    let dir = scratch_dir(tag);
+    for (name, src) in files {
+        std::fs::write(dir.join(name), src).unwrap();
+    }
+    let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().expect("run cinch check");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    (dir, out.status.success(), text)
+}
+
+/// The converged rows of the table `name`.
+fn table_rows(rep: &cinch::check::StageReport, name: &str) -> Vec<Vec<cinch::meta_tables::MetaValue>> {
+    rep.meta_tables.iter().find(|(n, _)| n.ends_with(name)).map(|(_, rows)| rows.clone()).unwrap_or_default()
+}
+
+/// The 1-based line of the first source line containing `needle`.
+fn line_of(src: &str, needle: &str) -> u32 {
+    src.lines().position(|l| l.contains(needle)).expect("needle in source") as u32 + 1
+}
+
+const DIAG_SRC: &str = "\
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+meta lint report = do
+  f <- meta/functions { name = \"helper\" }
+  insert compiler/Diagnostic (
+    diag/warning \"W-ALL\" f.span \"warned\"
+      |> diag/note f.span \"a note\"
+      |> diag/notes [(f.span, \"second note\")]
+      |> diag/path [(f.span, \"defined here\")]
+      |> diag/for-symbol f.symbol
+      |> diag/fix f.span \"helper2\" \"rename it\")
+  insert compiler/Diagnostic (diag/warn \"W-SHORT\" f.span \"short\")
+  insert compiler/Diagnostic (diag/hint \"H-ONE\" f.span \"hinted\")
+  insert compiler/Diagnostic (diag/info \"I-ONE\" f.span \"informed\")
+
+main: Int
+main = helper 0
+";
+
+/// Each severity builder reaches `compiler/Diagnostic` with its code, span
+/// and message, and the modifiers thread their fields onto the row.
+#[test]
+fn diag_builders_and_modifiers_reach_the_diagnostic_sink() {
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(DIAG_SRC, "Main.cinch").expect("warnings do not fail the check");
+    let find = |code: &str| {
+        rep.meta_diagnostics
+            .iter()
+            .find(|d| d.code == code)
+            .unwrap_or_else(|| panic!("{code} missing: {:?}", rep.meta_diagnostics))
+    };
+    let all = find("W-ALL");
+    assert_eq!(all.severity, "Warning");
+    assert_eq!(all.message, "warned");
+    let span = all.span;
+    assert!(span.line() > 0, "the diagnostic carries the helper's span");
+    assert_eq!(all.notes, vec![(span, "a note".to_string()), (span, "second note".to_string())]);
+    assert_eq!(all.code_flow, vec![(span, "defined here".to_string())]);
+    assert_eq!(all.target.as_deref(), Some("Main/helper"));
+    let edit = all.suggest_edit.as_ref().expect("diag/fix sets the suggested edit");
+    assert_eq!((edit.span, edit.replacement.as_str(), edit.description.as_str()), (span, "helper2", "rename it"));
+    assert_eq!(find("W-SHORT").severity, "Warning");
+    assert_eq!(find("H-ONE").severity, "Hint");
+    assert_eq!(find("I-ONE").severity, "Info");
+    assert!(find("H-ONE").notes.is_empty() && find("H-ONE").target.is_none());
+}
+
+/// `diag/error` builds an `Error` row, which fails the build at its span.
+#[test]
+fn diag_error_fails_the_check_with_its_code_and_message() {
+    let src = "\
+import meta/compiler (diag)
+
+helper: Int -> Int
+helper x = x
+
+meta lint report = do
+  f <- meta/functions { name = \"helper\" }
+  insert compiler/Diagnostic (diag/error \"E-HELPER\" f.span \"no helpers\")
+
+main: Int
+main = helper 0
+";
+    let (dir, ok, out) = check_files("diag_error", &[("Main.cinch", src)]);
+    assert!(!ok, "an Error diagnostic fails the check:\n{out}");
+    assert!(out.contains("E-HELPER") && out.contains("no helpers"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `decl/here` builds a row of whichever declaration sink the `insert`
+/// names, and each generated declaration is usable from `main`; the row's
+/// origin is the span of the builder call.
+#[test]
+fn decl_here_emits_usable_type_instance_and_value_declarations() {
+    let src = "\
+import meta/compiler (decl)
+
+meta gen-type: TypeDeclAst
+meta gen-type = quote-type
+  data Color | Red | Green
+
+signature Count a
+  count-of: a -> Int
+
+meta gen-inst: InstanceDeclAst
+meta gen-inst = quote-instance
+  instance Count Bool
+    count-of _ = 7
+
+meta gen-answer: Symbol -> ValueDeclAst
+meta gen-answer name = quote-value
+  $(name): Int
+  $(name) = 35
+
+meta rule emit-type = do
+  insert compiler/TypeDecl (decl/here gen-type)
+
+meta rule emit-inst = do
+  insert compiler/InstanceDecl (decl/here gen-inst)
+
+meta rule emit-value = do
+  insert compiler/ValueDecl (decl/here (gen-answer 'answer))
+
+pick: Color -> Int
+pick c = case c of
+  Red -> 1
+  Green -> 0
+
+main: Int
+main = pick Green + count-of True + answer
+";
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("generated declarations check");
+    let rows = table_rows(&rep, "compiler/ValueDecl");
+    let call = line_of(src, "insert compiler/ValueDecl");
+    assert!(
+        rows.iter().any(|row| matches!(
+            row.as_slice(),
+            [cinch::meta_tables::MetaValue::ModulePath(m), _, cinch::meta_tables::MetaValue::Span(line, _)]
+                if m == "Main" && *line == call
+        )),
+        "the row names the rule's module and the call's span: {rows:?}"
+    );
+    let dir = scratch_dir("decl_run");
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(build.status.success(), "build: {}", String::from_utf8_lossy(&build.stderr));
+    let run = std::process::Command::new(&exe).output().expect("run");
+    assert_eq!(run.status.code(), Some(42), "Green is 0, the instance gives 7, answer is 35");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A declaration of the wrong kind for its sink is a type error when the
+/// rule is checked, before any rule runs.
+#[test]
+fn decl_here_refuses_a_declaration_of_the_wrong_kind() {
+    let src = "\
+import meta/compiler (decl)
+
+meta gen-val: ValueDeclAst
+meta gen-val = quote-value
+  v: Int
+  v = 1
+
+meta rule wrong = do
+  insert compiler/TypeDecl (decl/here gen-val)
+
+main: Int
+main = 0
+";
+    let (dir, ok, out) = check_files("decl_wrong", &[("Main.cinch", src)]);
+    assert!(!ok && out.contains("no instance for DeclRow CompilerTypeDecl ValueDeclAst"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `hide/symbol` removes the symbol from the module's scope; a reference is
+/// refused with the rule's reason.
+#[test]
+fn hide_symbol_refuses_a_hidden_reference() {
+    let src = "\
+import meta/compiler (hide)
+
+secret-api: Int -> Int
+secret-api x = x
+
+meta rule hide-secret = do
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api \"internal only\")
+
+main: Int
+main = secret-api 5
+";
+    let _ = BASE.as_path();
+    let err = check_sources_full_report(src, "Main.cinch").map(|_| ()).expect_err("the reference is hidden");
+    let msg = err.to_string();
+    assert!(msg.contains("E-META-HIDDEN-SYMBOL") && msg.contains("internal only"), "{msg}");
+}
+
+/// `lint/allow` on a symbol suppresses that symbol's warning; `lint/deny`
+/// everywhere turns a warning into an error.
+#[test]
+fn lint_allow_suppresses_and_lint_deny_upgrades() {
+    let allow = "\
+import meta/compiler (diag, lint, OnSymbol)
+
+quiet: Int -> Int
+quiet x = x
+
+loud: Int -> Int
+loud x = x
+
+meta rule allow-quiet = do
+  f <- meta/functions { name = \"quiet\" }
+  insert compiler/AllowLint (lint/allow (OnSymbol f.symbol) \"W-NOISE\" \"known\")
+
+meta lint noise = do
+  f <- meta/functions
+  guard (f.name == \"quiet\" || f.name == \"loud\")
+  insert compiler/Diagnostic (diag/warning \"W-NOISE\" f.span f.name |> diag/for-symbol f.symbol)
+
+main: Int
+main = quiet (loud 0)
+";
+    let (dir, ok, out) = check_files("lint_allow", &[("Main.cinch", allow)]);
+    assert!(ok, "{out}");
+    assert!(out.contains("W-NOISE") && out.contains("loud"), "the unallowed warning stays:\n{out}");
+    assert!(!out.contains("quiet"), "the allowed warning is suppressed:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let deny = "\
+import meta/compiler (diag, lint, Everywhere)
+
+loud: Int -> Int
+loud x = x
+
+meta rule deny-loud = do
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/DenyLint (lint/deny Everywhere \"W-LOUD\")
+
+meta lint warn-loud = do
+  f <- meta/functions { name = \"loud\" }
+  insert compiler/Diagnostic (diag/warning \"W-LOUD\" f.span \"loud warns\")
+
+main: Int
+main = loud 0
+";
+    let (dir, ok, out) = check_files("lint_deny", &[("Main.cinch", deny)]);
+    assert!(!ok && out.contains("W-LOUD") && out.contains("loud warns"), "a denied warning fails:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `artifact/text` writes its content under `build/artifacts/`.
+#[test]
+fn artifact_text_is_written() {
+    let src = "\
+import meta/compiler (artifact)
+
+meta rule write = do
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/Artifact (artifact/text \"notes/out.txt\" (\"written by \" <> module-path-name m.path))
+
+main: Int
+main = 0
+";
+    let src = format!("import algebra/semigroup ((<>))\n{src}");
+    let (dir, ok, out) = check_files("artifact", &[("Main.cinch", &src)]);
+    assert!(ok, "{out}");
+    let written = std::fs::read_to_string(dir.join("build/artifacts/notes/out.txt")).expect("artifact file");
+    assert_eq!(written, "written by Main");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `test/guard-mutation` row is discovered and run by the meta test
+/// runner, which fails it when the guard is not load-bearing; a `test/unit`
+/// row reaches the sink, which names it when it
+/// refuses the kind it cannot run yet.
+#[test]
+fn test_builders_reach_the_test_runner() {
+    let _ = BASE.as_path();
+    let dir = scratch_dir("tests");
+    std::fs::write(
+        dir.join("package.toml"),
+        "schema = 2\nname = \"acme/guard\"\nversion = \"0.1.0\"\nprelude = \"none\"\n\n[[modules]]\npath = \"Main.cinch\"\nname = \"Main\"\nexposed = true\n",
+    )
+    .unwrap();
+    let src = "\
+module Main
+  import meta/compiler (test)
+  data Option a | None | Some a
+  data State = { guarded: Bool, bad: Bool }
+
+  not-b: Bool -> Bool
+  not-b b = if b then False else True
+
+  apply-kernel: State -> State
+  apply-kernel s =
+    if s.guarded
+    then State { guarded = True, bad = False }
+    else State { guarded = True, bad = True }
+
+  step: State -> Option State
+  step s = Some (apply-kernel s)
+
+  machine SafeM
+    state = State
+    init = State { guarded = True, bad = False }
+    max_states = 16
+    actions = [step]
+
+  #[invariant(SafeM)]
+  notBad: State -> Bool
+  notBad s = not-b s.bad
+
+  meta rule emit-guard-test = do
+    f <- meta/functions { name = \"apply-kernel\" }
+    insert compiler/Test (test/guard-mutation \"guard_check\" f.symbol f.span |> test/tags [\"kernel\"] |> test/timeout-ms 500)
+
+  main: Int
+  main = 0
+";
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None).expect("the guard is load-bearing");
+    // With an invariant that holds whatever the guard does, removing the
+    // guard breaks nothing, and the discovered test fails.
+    std::fs::write(dir.join("Main.cinch"), src.replace("notBad s = not-b s.bad", "notBad _ = True")).unwrap();
+    let err = cinch::driver::run_meta_tests_for_file(&dir.join("Main.cinch"), None)
+        .expect_err("a vacuous invariant lets the mutated guard survive")
+        .to_string();
+    assert!(err.contains("E-META-TEST-FAILED"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let unit = "\
+import meta/compiler (test)
+
+meta rule register = do
+  f <- meta/functions { name = \"main\" }
+  insert compiler/Test (test/unit \"unit_check\" f.symbol f.span)
+
+main: Int
+main = 0
+";
+    let (dir, ok, out) = check_files("unit_test", &[("Main.cinch", unit)]);
+    assert!(!ok && out.contains("E-META-UNSUPPORTED-SINK") && out.contains("unit_check"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `wrap/around` with `wrap/priority` installs the middleware, which
+/// changes the result.
+#[test]
+fn wrap_around_is_applied() {
+    let src = "\
+import meta/compiler (wrap)
+
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
+with-bump m proceed x = case proceed x of
+  41 -> 42
+  _ -> 0
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert compiler/WrapFn (wrap/around f.symbol 'Main/with-bump |> wrap/priority 20 |> wrap/exclusive)
+
+main: Unit -> Int
+main u = compute 41
+";
+    let dir = scratch_dir("wrap");
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(build.status.success(), "build: {}", String::from_utf8_lossy(&build.stderr));
+    let run = std::process::Command::new(&exe).output().expect("run");
+    assert_eq!(run.status.code(), Some(42), "the Around wrapper runs");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A builder defined in another module reads the calling rule's module and
+/// the span of the call through `RuleSite`.
+#[test]
+fn rule_site_reaches_a_builder_in_another_module() {
+    let helper = "\
+import meta/compiler (diag)
+export site-warning
+
+site-warning: (site: RuleSite) => String -> CompilerDiagnostic
+site-warning code = diag/warn code current-span (module-path-name current-module)
+";
+    let main = "\
+import helper
+
+meta lint report = do
+  f <- meta/functions { name = \"main\" }
+  insert compiler/Diagnostic (site-warning \"W-SITE\")
+
+main: Int
+main = 0
+";
+    let (dir, ok, out) = check_files("site", &[("helper.cinch", helper), ("Main.cinch", main)]);
+    assert!(ok, "{out}");
+    let line = line_of(main, "(site-warning");
+    assert!(out.contains(&format!("Main:{line}: warning [W-SITE]: Main")), "module and span of the rule's call:\n{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `decl/in` adds a declaration to the module and at the origin the rule
+/// names; the member is declared as `(in)` in `meta/compiler`.
+#[test]
+fn decl_in_targets_the_named_module_and_origin() {
+    let src = "\
+import meta/compiler (decl)
+
+meta gen-val: ValueDeclAst
+meta gen-val = quote-value
+  injected: Int
+  injected = 5
+
+helper: Int -> Int
+helper x = x
+
+meta rule inject = do
+  f <- meta/functions { name = \"helper\" }
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/ValueDecl (decl/in m.path f.span gen-val)
+
+main: Int
+main = helper injected
+";
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the injected value checks");
+    let rows = table_rows(&rep, "compiler/ValueDecl");
+    let helper = line_of(src, "helper: Int -> Int");
+    assert!(
+        rows.iter().any(|row| matches!(
+            row.as_slice(),
+            [cinch::meta_tables::MetaValue::ModulePath(m), _, cinch::meta_tables::MetaValue::Span(line, _)]
+                if m == "Main" && *line == helper
+        )),
+        "the row's origin is the span the rule gave: {rows:?}"
+    );
+}
+
+/// `wrap/meta` sets the static metadata the wrapper receives; the member is
+/// declared as `(meta)`.
+#[test]
+fn wrap_meta_sets_the_static_metadata() {
+    let src = "\
+import meta/compiler (wrap)
+
+observe-call: Symbol -> Unit
+observe-call _ = ()
+
+compute: Int -> Int
+compute x = x
+
+meta rule trace = do
+  f <- package/meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert compiler/WrapFn (wrap/observe f.symbol 'Main/observe-call |> wrap/meta (DynSymbol 'Main/span-name))
+
+main: Int
+main = compute 0
+";
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the wrap checks");
+    let rows = table_rows(&rep, "compiler/WrapFn");
+    assert!(
+        rows.iter().any(|row| matches!(row.get(6), Some(cinch::meta_tables::MetaValue::Symbol(s)) if s == "Main/span-name")),
+        "static_meta is the value wrap/meta gave: {rows:?}"
+    );
+}
+
+/// A keyword is a member name only when escaped: `(in)` declares and
+/// exports `decl/in`, and the bare keyword at a definition site is refused
+/// with a diagnostic that says how to write it.
+#[test]
+fn keyword_member_names_are_written_in_parentheses() {
+    let escaped = "\
+module decl
+  export (in), (meta)
+  (in): Int -> Int
+  (in) x = x + 1
+  (meta): Int -> Int
+  (meta) x = x + 2
+
+main: Int
+main = decl/in (decl/meta 0)
+";
+    let (dir, ok, out) = check_files("kw_escaped", &[("Main.cinch", escaped)]);
+    assert!(ok, "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+    for (tag, src, hint) in [
+        ("kw_in", "module decl\n  export in\n  in: Int -> Int\n  in x = x\n\nmain: Int\nmain = 0\n", "`(in)`"),
+        ("kw_meta_export", "module wrap\n  export meta\n\nmain: Int\nmain = 0\n", "`(meta)`"),
+        ("kw_meta_decl", "meta: Int -> Int\nmeta x = x\n\nmain: Int\nmain = 0\n", "`(meta)`"),
+    ] {
+        let (dir, ok, out) = check_files(tag, &[("Main.cinch", src)]);
+        assert!(!ok && out.contains(hint), "{tag}: {out}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

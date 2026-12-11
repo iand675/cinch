@@ -427,20 +427,24 @@ impl Analysis {
             .find(|r| r.name == name || format!("{}.{}", r.module, r.name) == name)
     }
 
-    /// The workspace-relative key of a disk path.
+    /// The workspace-relative key of a disk path. A base library module
+    /// loaded on demand (`meta/compiler`) is keyed by its path in the
+    /// library, which names its module.
     pub fn rel_path(&self, path: &std::path::Path) -> String {
         let abs = if path.is_absolute() {
             path.to_path_buf()
         } else {
             self.root.join(path)
         };
-        match abs.strip_prefix(&self.root) {
-            Ok(rel) => rel.display().to_string(),
-            Err(_) => path
-                .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| path.display().to_string()),
+        if let Ok(rel) = abs.strip_prefix(&self.root) {
+            return rel.display().to_string();
         }
+        if let Some(rel) = driver::stdlib_dir().and_then(|dir| abs.strip_prefix(&dir).ok().map(|r| r.display().to_string())) {
+            return rel;
+        }
+        path.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| path.display().to_string())
     }
 
     /// Open or change a document (in-memory text wins over disk).
@@ -678,6 +682,47 @@ impl Analysis {
             .collect())
     }
 
+    /// Load every base library module the loaded modules import that is
+    /// neither loaded nor part of the prelude, transitively; `changed`
+    /// gains their files.
+    fn load_library_imports(&mut self, mut changed: Vec<String>) -> Vec<String> {
+        let Ok(library) = driver::stdlib_module_map(&driver::TargetFacts::of(&crate::core::TargetProfile::native())) else {
+            return changed;
+        };
+        let prelude = driver::prelude_module_names();
+        loop {
+            let missing: BTreeSet<std::path::PathBuf> = self
+                .modules
+                .values()
+                .flat_map(|st| st.imports.iter())
+                .filter(|i| !self.modules.contains_key(*i) && !prelude.iter().any(|n| n == *i))
+                .filter_map(|i| library.get(i).cloned())
+                .collect();
+            let mut loaded_any = false;
+            for path in missing {
+                let key = self.rel_path(&path);
+                if self.files.contains_key(&key) {
+                    continue;
+                }
+                let Ok(text) = std::fs::read_to_string(&path) else { continue };
+                self.set_document(&key, &text);
+                self.pending.remove(&key);
+                match self.scan(&key, &text) {
+                    Ok(scanned) => self.scan_state(&key, scanned),
+                    Err(e) => {
+                        self.diags.insert(key.clone(), vec![self.error_diag(&key, &e)]);
+                        self.scan_state(&key, Vec::new());
+                    }
+                }
+                changed.push(key);
+                loaded_any = true;
+            }
+            if !loaded_any {
+                return changed;
+            }
+        }
+    }
+
     /// The file that declares `module`, when one is loaded.
     fn module_file(&self, module: &str) -> Option<String> {
         self.modules.get(module).map(|m| m.file.clone())
@@ -787,6 +832,10 @@ impl Analysis {
             };
             self.scan_state(file, scanned);
         }
+        // A base library module outside the prelude that a document imports
+        // (`meta/compiler`) is loaded from the library on demand, as a build
+        // loads it, and checked with the documents.
+        let changed = self.load_library_imports(changed);
         // 2. The dirty set: the changed modules and their dependents,
         //    walking the import edges the `.cinchif` chain records.
         let mut dirty: BTreeSet<String> = BTreeSet::new();

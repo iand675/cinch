@@ -69,12 +69,14 @@ meta rule seed-pii = do
 
 meta rule propagate-pii = do
   c <- package/meta/calls
-  True <- package/ReachesPii[c.callee]
+  reaches <- package/ReachesPii[c.callee]
+  guard reaches
   join-cell ReachesPii c.caller True
 
 meta lint check-route-pii = do
   r <- package/meta/attrs { name = "public-route" }
-  True <- package/ReachesPii[r.target]
+  reaches <- package/ReachesPii[r.target]
+  guard reaches
   insert compiler/Diagnostic (
     diag/error "pii-reach" r.span
       "public route transitively reaches a #[pii] function"

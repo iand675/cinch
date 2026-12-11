@@ -212,10 +212,16 @@ module diag
 -- `compiler/TypeDecl`, `compiler/InstanceDecl` and `compiler/ValueDecl`
 -- rows.
 module decl
-  export here
+  export here, (in)
 
-  -- A declaration added to the calling rule's module, its origin the
-  -- span of the rule code that asked for it.
+  -- A declaration added to `target`, its origin `origin`. The keyword
+  -- name is escaped here; a rule writes `decl/in`.
+  (in): DeclRow row payload => ModulePath -> Span -> payload -> row
+  (in) target origin d = decl-row target origin d
+
+  -- `decl/in current-module current-span`: a declaration added to the
+  -- calling rule's module, its origin the span of the rule code that
+  -- asked for it.
   here: (site: RuleSite) => DeclRow row payload => payload -> row
   here d = decl-row site.module site.span d
 
@@ -318,10 +324,11 @@ module artifact
 
 -- `compiler/WrapFn` rows (design/relational-aop-and-instrumentation-
 -- proposal.md section 2): wrap `target` with `wrapper`, at priority 0,
--- not exclusive, woven at package scope, with no static metadata until
--- the modifiers say otherwise.
+-- not exclusive, woven at package scope, with the target's symbol as the
+-- static metadata the wrapper receives first, until the modifiers say
+-- otherwise.
 module wrap
-  export observe, around, mock, priority, exclusive, scope
+  export observe, around, mock, priority, exclusive, scope, (meta)
 
   make: (site: RuleSite) => Symbol -> Symbol -> Symbol -> CompilerWrapFn
   make mode target wrapper = CompilerWrapFn {
@@ -331,7 +338,7 @@ module wrap
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynUnit,
+    static_meta = DynSymbol target,
     span = site.span,
   }
 
@@ -350,6 +357,12 @@ module wrap
   -- Lower priorities run outermost.
   priority: Int -> CompilerWrapFn -> CompilerWrapFn
   priority p w = CompilerWrapFn { ..w, priority = p }
+
+  -- The compile-time constant the wrapper receives first (a span name,
+  -- a route, a retry policy). The keyword name is escaped here; a rule
+  -- writes `wrap/meta`.
+  (meta): MetaDyn -> CompilerWrapFn -> CompilerWrapFn
+  (meta) value w = CompilerWrapFn { ..w, static_meta = value }
 
   -- No other exclusive wrapper may wrap the same target.
   exclusive: CompilerWrapFn -> CompilerWrapFn

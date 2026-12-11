@@ -40619,10 +40619,16 @@ impl Checker {
             }
             PrimOp::Bytes(bop) => {
                 use crate::core::BytesOp;
-                // The `Bytes` primitives speak `Nat` words (the intrinsic
-                // units convert through `cinch_nat_to_i64` and back), so the
-                // compile-time values are `Nat` words too.
+                // An operand is a `Nat` (the `Nat`-indexed primitives,
+                // whose intrinsic units convert through `cinch_nat_to_i64`)
+                // or a machine word (an `I64` index of the `...At` forms, a
+                // `U8`/`U32`/`U64` value being stored), as the primitive's
+                // type says. Both denote the same integer, so either reads
+                // as one.
                 fn bytes_word(v: &Value, what: &str) -> Result<i64> {
+                    if let Value::Word(w) = v {
+                        return Ok(*w);
+                    }
                     let b = big_of(v, what)?;
                     b.to_i64().ok_or_else(|| {
                         Error::plain(format!("{what} leaves `i64` range at compile time"))
@@ -46643,7 +46649,7 @@ impl Checker {
                         _ => None,
                     }
                 };
-                let (mut sev, code, sp, msg, target_sym_opt, code_flow, suggest_edit) = if let Some(MetaValue::Record { fields, .. }) = row.first() {
+                let (mut sev, code, sp, msg, target_sym_opt, notes, code_flow, suggest_edit) = if let Some(MetaValue::Record { fields, .. }) = row.first() {
                     let gs = |k: &str| {
                         fields.iter().find(|(fk, _)| fk == k).and_then(|(_, v)| match v {
                             MetaValue::String(s) | MetaValue::Symbol(s) | MetaValue::ModulePath(s) => Some(s.clone()),
@@ -46653,6 +46659,12 @@ impl Checker {
                     let flow = fields
                         .iter()
                         .find(|(fk, _)| fk == "code_flow")
+                        .map(|(_, v)| parse_flow(v))
+                        .unwrap_or_default();
+                    // Notes have the code flow's shape: `(span, message)` pairs.
+                    let notes = fields
+                        .iter()
+                        .find(|(fk, _)| fk == "notes")
                         .map(|(_, v)| parse_flow(v))
                         .unwrap_or_default();
                     let sugg = fields
@@ -46672,6 +46684,7 @@ impl Checker {
                             .unwrap_or(rspan),
                         gs("message").unwrap_or_default(),
                         fields.iter().find(|(fk, _)| fk == "target").and_then(|(_, v)| extract_target(v)),
+                        notes,
                         flow,
                         sugg,
                     )
@@ -46693,6 +46706,7 @@ impl Checker {
                             .unwrap_or(rspan),
                         gs(3).unwrap_or_default(),
                         row.get(7).and_then(extract_target),
+                        row.get(4).map(parse_flow).unwrap_or_default(),
                         row.get(5).map(parse_flow).unwrap_or_default(),
                         row.get(6).and_then(parse_suggest),
                     )
@@ -46773,7 +46787,7 @@ impl Checker {
                     module: target_mod.clone(),
                     span: sp,
                     message: msg.clone(),
-                    notes: Vec::new(),
+                    notes,
                     target: target_sym_opt.clone(),
                     derivation: Some(rid as u32),
                     code_flow,
@@ -55705,7 +55719,18 @@ fn check_meta_on_base(
     let mut fixities = prelude.fixities.clone();
     let mut modules = Vec::new();
     let mut hashes = HashMap::new();
-    for (name, src) in modules_src {
+    // `meta/compiler` is a base module outside the prelude's closure; the
+    // driver loads it on demand for a program that imports it, and so does
+    // this harness, ahead of the sources.
+    let compiler_src;
+    let mut sources: Vec<(&str, &str)> = Vec::with_capacity(modules_src.len() + 1);
+    if modules_src.iter().any(|(_, src)| src.contains("import meta/compiler")) {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude/meta/compiler.cinch");
+        compiler_src = std::fs::read_to_string(&path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
+        sources.push(("meta/compiler", compiler_src.as_str()));
+    }
+    sources.extend(modules_src.iter().copied());
+    for (name, src) in &sources {
         let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
         let parsed = crate::parser::parse_modules_with_root(&toks, name, &prelude.base, &exported)?;
         exported.extend(parsed.exported_fixities);
@@ -58135,7 +58160,7 @@ meta rule joined = do
   i <- Item
   let up = shout i.name
   let both = map (\\c -> string-concat c up) [\"<\", \">\"]
-  insert Joined { s = string-concat (string-join both \"|\") (to-str i.n) }
+  insert Joined { s = string-concat (string-join both \"|\") (nat-to-string i.n) }
 
 main: Int
 main = 0
@@ -58168,6 +58193,45 @@ main = 0
         .expect("`string-concat` runs in a rule closure");
         assert_eq!(meta_typed_rows_strings(&report, "/Out", 0), vec!["a-row", "b-row"]);
         assert_eq!(meta_typed_rows_strings(&report, "/Out", 1), vec!["constant", "constant"]);
+    }
+
+    #[test]
+    fn meta_typed_rule_runs_byte_indexed_string_code() {
+        // `string-has-prefix` and the `unpack`/`pack` behind `kebab-case`
+        // and `pascal-case` index `Bytes` with `I64` words (the `...At`
+        // primitives) and store `U8` words; the compile-time interpreter
+        // runs them as compiled code does, multi-byte UTF-8 included.
+        let report = meta_typed_rows_check(
+            "\
+import meta/compiler (kebab-case, pascal-case)
+
+meta table Item = { name: String }
+meta table Out = { kebab: String, pascal: String, joined: String, prefixed: Bool }
+fact Item { name = \"HttpServer_v2\" }
+fact Item { name = \"Ünïcode café\" }
+
+meta rule cases = do
+  i <- Item
+  insert Out {
+    kebab = kebab-case i.name,
+    pascal = pascal-case i.name,
+    joined = string-concat i.name \"|ß\",
+    prefixed = string-has-prefix \"Ün\" i.name,
+  }
+
+main: Int
+main = 0
+",
+        )
+        .expect("byte-indexed string code runs in a rule closure");
+        assert_eq!(meta_typed_rows_strings(&report, "/Out", 0), vec!["http-server-v2", "n-code-caf"]);
+        assert_eq!(meta_typed_rows_strings(&report, "/Out", 1), vec!["HttpserverV2", "NCodeCaf"]);
+        assert_eq!(meta_typed_rows_strings(&report, "/Out", 2), vec!["HttpServer_v2|ß", "Ünïcode café|ß"]);
+        let rows = report.meta_tables.iter().find(|(name, _)| name.ends_with("/Out")).map(|(_, r)| r.clone()).unwrap_or_default();
+        let mut prefixed: Vec<bool> =
+            rows.iter().filter_map(|row| match row.get(3) { Some(crate::meta_tables::MetaValue::Bool(b)) => Some(*b), _ => None }).collect();
+        prefixed.sort();
+        assert_eq!(prefixed, vec![false, true]);
     }
 
     #[test]

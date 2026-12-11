@@ -1,6 +1,7 @@
 -- | Observe exact staged machine scalar boundaries.
 import data/machine
 import data/char
+import meta/compiler (decl)
 
 meta rule staged-word-boundaries = do
   insert compiler/ValueDecl (decl/here (quote-value

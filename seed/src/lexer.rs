@@ -1336,7 +1336,12 @@ impl Lexer {
         let w = self.scan_ident();
         let followed_by_qual_slash =
             self.peek() == Some('/') && self.is_qual_slash_rhs_at(0);
-        if !self.after_qual_slash && !followed_by_qual_slash {
+        // A keyword written tight inside parentheses, `(in)` or `(meta)`, is
+        // a name, as an operator in parentheses is: it declares or exports
+        // a member that use sites reach qualified (`decl/in`).
+        let start = self.i - w.chars().count();
+        let escaped = start > 0 && self.cs[start - 1] == '(' && self.peek() == Some(')');
+        if !self.after_qual_slash && !followed_by_qual_slash && !escaped {
             if let Some(kw) = keyword(&w) {
                 return kw;
             }

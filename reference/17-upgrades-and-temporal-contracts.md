@@ -74,6 +74,7 @@ main = 0
 
 <!-- cinch:reject contains="incompatible field change" -->
 ```cinch
+import algebra/semigroup ((<>))
 import meta/compiler (diag)
 
 meta table AdditiveView = { old_ty: Symbol, new_ty: Symbol }
@@ -82,7 +83,7 @@ data StateV1 = { value: Nat }
 
 data StateV2 = { value: Int }
 
-fact AdditiveView { old_ty = 'StateV1, new_ty = 'StateV2 }
+fact AdditiveView { old_ty = 'Main/StateV1, new_ty = 'Main/StateV2 }
 
 meta rule check-additive-view = do
   req <- package/AdditiveView
@@ -112,14 +113,23 @@ Teams often need live telemetry, retry middleware, or deterministic test stubs w
 
 Wrappers targeting functions inside the current package inline directly at Step 3 (`target$inner` calling convention). Wrappers targeting precompiled dependencies apply at Step 4 `world` linking through native `--wrap` linker flags or Mach-O thunks; annotate exported targets with `#[wrappable]` or build dependencies with `--preserve-wrap-hooks` so cross-module inlining does not bypass them.
 
+<!-- cinch:check -->
 ```cinch
-import meta/compiler (wrap)
+import meta/compiler (wrap, has-attr)
+
+-- The observer receives the wrapped function's symbol.
+record-span: Symbol -> Unit
+record-span _ = ()
+
+#[wrappable]
+slot-update: I64 -> I64 -> I64
+slot-update packed inc = wrapping-add-i64 packed inc
 
 meta rule trace-hot-slots = do
   fn <- package/meta/functions
   guard (has-attr fn.symbol "wrappable")
   insert compiler/WrapFn (
-    wrap/observe fn.symbol 'telemetry/record-span
+    wrap/observe fn.symbol 'Main/record-span
       |> wrap/priority 10
   )
 ```

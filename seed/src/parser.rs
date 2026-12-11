@@ -1912,6 +1912,8 @@ impl<'a> Parser<'a> {
                     Tok::Op(s) => s,
                     Tok::Pipe => "|".to_string(),
                     Tok::Dollar => "$".to_string(),
+                    // A keyword escaped as a name, `(in)`.
+                    Tok::VarId(s) => s,
                     t => {
                         return Err(self.err(format!(
                             "expected an operator name in parentheses, found {}",
@@ -2228,6 +2230,7 @@ impl<'a> Parser<'a> {
                         Tok::Op(s) => s,
                         Tok::Pipe => "|".to_string(),
                         Tok::Dollar => "$".to_string(),
+                        Tok::VarId(s) => s,
                         t => {
                             return Err(p.err(format!(
                                 "expected an operator name in parentheses, found {}",
@@ -2239,10 +2242,12 @@ impl<'a> Parser<'a> {
                     p.expect(&Tok::RParen, "`)`")?;
                     Ok(Name::new(op, nspan))
                 }
-                t => Err(p.err(format!(
-                    "expected an exported name, found {}",
-                    describe(&t)
-                ))),
+                t => Err(p.err(match token_as_ident_segment(&t) {
+                    Some(word) => format!(
+                        "expected an exported name, found the keyword `{word}`; a member named `{word}` is written `({word})`"
+                    ),
+                    None => format!("expected an exported name, found {}", describe(&t)),
+                })),
             }
         };
         let mut segments = vec![item_name(self)?];
@@ -3417,6 +3422,11 @@ impl<'a> Parser<'a> {
     #[crate::grows_stack]
     fn parse_meta_decl(&mut self, scoped: bool) -> Result<MetaDecl> {
         let span = self.expect(&Tok::Meta, "`meta`")?.span;
+        if matches!(self.peek_tok(), Tok::Colon) {
+            return Err(self.err(
+                "`meta` starts a compile-time declaration; a declaration named `meta` is written `(meta)`",
+            ));
+        }
         match self.peek_tok().clone() {
             Tok::VarId(s) if s == "table" => {
                 if scoped {
