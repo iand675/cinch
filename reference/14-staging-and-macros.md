@@ -154,6 +154,7 @@ Code-generating rules construct typed AST fragments using quotation blocks or `m
 
 | Form / splice | Role |
 | --- | --- |
+| `quote-type { T }` | A type as a `TypeExpr`, the value reflection tables hold and sink columns take. Its type names resolve where the quotation is written. |
 | `quote-type`, `quote-instance`, `quote-value` | Typed declaration templates (`TypeDeclAst`, `InstanceDeclAst`, `ValueDeclAst`) for `compiler/*Decl` sinks. |
 | `quote-decls`, `[| ... |]` | Multi-declaration block (`List DeclAst`) and typed expression quotation (`ExprAst` / `Code a`). |
 | `$(expr)` | Splices a single expression, type, or identifier. |

@@ -40,7 +40,11 @@ data ModulePath
 data TypeId
   | TypeId: String -> TypeId
 
--- A rendered type expression.
+-- A Cinch type as data, as reflection tables give it and `quote-type { T }`
+-- builds it: its canonical text, every type named by its declaration
+-- (`data/string.String`, `Main.Point`) and no source positions, so a quoted
+-- and a reflected type compare equal. A `$(e)` splice in a type position
+-- takes one; no builder turns arbitrary text into one.
 data TypeExpr
   | TypeExpr: String -> TypeExpr
 

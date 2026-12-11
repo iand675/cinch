@@ -95,6 +95,7 @@ pub mod meta_plan;
 pub mod meta_eval;
 pub mod sync_prim;
 pub mod types;
+pub(crate) mod type_expr;
 pub mod wide;
 pub mod total;
 pub mod syntax;

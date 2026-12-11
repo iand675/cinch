@@ -178,7 +178,7 @@ To inspect program structure without leaking runtime pointers or unhashable clos
 | Type | Role |
 | --- | --- |
 | `Symbol`, `ModulePath` | Interned declaration symbols and slash-separated module paths. |
-| `TypeId`, `TypeExpr`, `Scheme` | Resolved type identifiers, type AST expressions, and polymorphic schemes. |
+| `TypeId`, `TypeExpr`, `Scheme` | Resolved type identifiers, types as data, and polymorphic schemes. A `TypeExpr` is the same value whether reflection produced it or `quote-type { T }` built it: its canonical text names each type by its declaration (`data/string.String`, `Main.Point`), so a quoted and a reflected type compare with `==`. |
 | `Span`, `ExpId`, `AttrArg` | Source locations, expansion provenance IDs, and parsed attribute arguments. |
 | `DeclAst`, `ExprAst`, `Code a` | Untyped declaration/expression ASTs and typed quotations (`[| ... |]`). |
 | `CoreBlockId`, `CoreVarId` | Core SSA basic-block and variable handles for dataflow queries. |
@@ -230,7 +230,7 @@ Declaration templates (`quote-decls`, `quote-type`, `quote-instance`, `quote-val
 
 | Splice slot | Expected type | Valid position |
 | --- | --- | --- |
-| `$(e)` | `ExprAst` / `Symbol` / `TypeAst` | Expression, name, field access (`a.$(f.name)`), or type position |
+| `$(e)` | `ExprAst` / `Symbol` / `TypeExpr` | Expression, name, field access (`a.$(f.name)`), or type position |
 | `$(#constraints cs)` | `List ConstraintAst` | Constraint prefix before `=>` |
 | `$(#alts as)` | `List AltAst` | Alternatives inside `case scrut of $(#alts ...)` |
 | `$(#fields fs)` | `List FieldAst` | Record fields or patterns |

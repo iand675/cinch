@@ -3902,8 +3902,6 @@ pub enum Value {
     /// Existential code in heterogeneous construction lists; all annotations
     /// and binding identities remain on the tree until ordinary checking.
     PackedCode(crate::ast::Term),
-    /// Opaque, source-scoped native type syntax, never a runtime object.
-    TypeSyntax(crate::ast::Type),
     /// An opaque compile-time lexical binding. Its spelling grants no source
     /// authority; references carry the native quotation binding identity.
     SyntaxBinding(crate::syntax::ScopedValue),

@@ -222,7 +222,7 @@ Two standard-library ergonomics prevent metaprogramming code from drowning in bo
 
    | Splice slot | Expected type | Where valid |
    | --- | --- | --- |
-   | `$(e)` | `ExprAst` / `Symbol` / `TypeAst` | Expression, name, field-access (`a.$(f.name)`), or type position |
+   | `$(e)` | `ExprAst` / `Symbol` / `TypeExpr` | Expression, name, field-access (`a.$(f.name)`), or type position |
    | `$(#constraints cs)` | `List ConstraintAst` | Instance / function constraint prefix (`$(#constraints ctx) => ...`) |
    | `$(#alts as)` | `List AltAst` | Inside `case scrut of $(#alts ...)` |
    | `$(#fields fs)` | `List FieldAst` | Inside record literals, patterns, or `data` record definitions |

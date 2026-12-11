@@ -527,7 +527,7 @@ meta rule emit-valid-ob = do
   insert (compiler/ProofObligation {
     target = 'Main/main,
     name = \"ob_nat_refl\",
-    prop = type-expr \"Eq 1 1\",
+    prop = quote-type { Eq 1 1 },
     tactic = \"decide\",
     span = m.span
   })
@@ -552,7 +552,7 @@ meta rule emit-bad-ob = do
   insert (compiler/ProofObligation {
     target = 'Main/main,
     name = \"ob_false\",
-    prop = type-expr \"Eq 1 2\",
+    prop = quote-type { Eq 1 2 },
     tactic = \"decide\",
     span = m.span
   })
@@ -1100,17 +1100,9 @@ module Main
         "expected E-META-TEST-FAILED on surviving guard, got: {vac_err}"
     );
 
-    // 3. Single-source kernel wiring lint catches unwired action (action bypasses kernel)!
-    let unwired_src = valid_src
-        .replace(
-            "step s = Some (apply-kernel s)",
-            "step s = Some s",
-        )
-        .replace(
-            "meta lint check-kernel-wiring = do\n    act <- meta/machine-actions { machine = \"SafeM\" }\n    let fn_sym = act.fn_id\n    c <- meta/calls { caller = fn_sym }\n    guard (c.callee == \"Main.apply-kernel\")\n    st <- meta/core-stores { fn = \"Main.apply-kernel\" }\n    pure ()",
-            "meta lint check-kernel-wiring = do\n    act <- meta/machine-actions { machine = \"SafeM\" }\n    guard (not-meta act)\n    pure ()\n  meta rule bad-wiring-check = do\n    act <- meta/machine-actions { machine = \"SafeM\" }\n    insert (compiler/Diagnostic { severity = Error, code = \"E-UNWIRED\", module = \"Main\", span = act.span, message = \"missing kernel\", flow = [], suggest = None, target = None })",
-        );
-    // Test via real negation: emit diagnostic when `step` has NO call to `apply-kernel` in `meta/calls` AND passes when wired!
+    // 3. Single-source kernel wiring lint catches an unwired action (an action
+    //    that bypasses the kernel): it emits a diagnostic when `step` has no
+    //    call to `apply-kernel` in `meta/calls`, and passes when wired.
     let wiring_check_src = "\
 module Main
   data Option a | None | Some a
@@ -1150,7 +1142,6 @@ module Main
     let wired_ok_src = wiring_check_src.replace("step s = Some s", "step s = Some (apply-kernel s)");
     check_sources(&wired_ok_src, "Main.cinch")
         .expect("machine action calling kernel + core-stores must pass E-KERNEL-BYPASS lint");
-    let _ = unwired_src;
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -2322,7 +2313,10 @@ main = 0
 }
 
 /// Finding 10: a misspelled field type in `compiler/OpenVariant` must not
-/// silently become `Int`.
+/// silently become `Int`. A rule writes the field type as a quoted type,
+/// whose names resolve where the quotation is written: the misspelling is
+/// reported at its own span when the rule is checked, and no row reaches
+/// the sink. The same rule with a type that resolves extends the type.
 #[test]
 fn m1_3c_open_variant_rejects_unresolvable_field_type() {
     let _ = draft03_base_dir();
@@ -2335,9 +2329,7 @@ fn m1_3c_open_variant_rejects_unresolvable_field_type() {
         ),
     )
     .unwrap();
-    std::fs::write(
-        dir.join("Main.cinch"),
-        "\
+    let src = "\
 open data Ev (scope = package) | Ping
 
 meta rule bad-field = do
@@ -2345,10 +2337,108 @@ meta rule bad-field = do
   insert (compiler/OpenVariant {
     open_type = 'Main/Ev,
     ctor_name = \"Bogus\",
-    arg_types = [type-expr \"NoSuchType\"],
+    arg_types = [quote-type { NoSuchType }],
     owner_module = module-path \"Main\",
     span = m.span
   })
+
+main: Int
+main = 0
+";
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    assert!(!out.status.success(), "an unresolvable open-variant field type must be refused");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        err.contains("8:31: type `NoSuchType` does not resolve where this `quote-type` is written"),
+        "expected the unresolved quoted name at its span (8:31), got:\n{err}"
+    );
+    assert!(!err.contains("E-OPEN-FIELD-TYPE"), "the row must not reach the sink:\n{err}");
+
+    std::fs::write(dir.join("Main.cinch"), src.replace("NoSuchType", "Int")).unwrap();
+    let ok = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    assert!(
+        ok.status.success(),
+        "a quoted field type that resolves must extend the open type:\n{}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A rule copies a record field's reflected type (`meta/fields.field_type`)
+/// into a declaration it generates, through a `$(...)` splice in a type
+/// position. The spliced type names the declaration it was reflected from,
+/// and the generated function checks and runs.
+#[test]
+fn m1_3c_reflected_field_type_splices_into_generated_declaration() {
+    let _ = draft03_base_dir();
+    let dir = scratch_dir("field_type_splice");
+    std::fs::write(
+        dir.join("package.toml"),
+        base_manifest(
+            "acme/field-type-splice",
+            r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+data Point = { x: Int, y: Int }
+data Wrapper = { inner: Point, label: String }
+
+meta rule origin-of-inner = do
+  f <- meta/fields { owner = 'Main/Wrapper, name = \"inner\" }
+  insert (compiler/ValueDecl { module = module-path \"Main\", decl = quote-decls { origin-of: Int -> $(f.field_type); origin-of n = Point { x = n, y = n } }, origin = f.span })
+
+main: Int
+main = (origin-of 21).x + (origin-of 21).y
+",
+    )
+    .unwrap();
+    let out = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
+    assert_eq!(
+        out.status.code(),
+        Some(42),
+        "the generated `origin-of: Int -> Point` must check and run:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A quoted type and the reflected type of the same declaration are one
+/// value: `quote-type { Point }` equals the `field_type` of a `Point`
+/// field, and `quote-type { String }` the `field_type` of a `String` field
+/// (the base's `data/string.String`), compared as written in a rule guard.
+/// The canonical form carries no spans, so the quotation's position does
+/// not matter.
+#[test]
+fn m1_3c_quoted_type_equals_reflected_type() {
+    let _ = draft03_base_dir();
+    let dir = scratch_dir("quoted_eq_reflected");
+    std::fs::write(
+        dir.join("package.toml"),
+        base_manifest(
+            "acme/quoted-eq-reflected",
+            r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+data Point = { x: Int, y: Int }
+data Wrapper = { inner: Point, label: String, count: Int }
+
+meta rule point-fields = do
+  f <- meta/fields { owner = 'Main/Wrapper }
+  guard (f.field_type == quote-type { Point })
+  insert (compiler/Diagnostic { severity = 'Warning, code = \"W-POINT\", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
+
+meta rule string-fields = do
+  f <- meta/fields { owner = 'Main/Wrapper }
+  guard (quote-type { String } == f.field_type)
+  insert (compiler/Diagnostic { severity = 'Warning, code = \"W-STRING\", span = f.span, message = f.name, notes = [], code_flow = [], suggest_edit = None, target = None })
 
 main: Int
 main = 0
@@ -2356,11 +2446,52 @@ main = 0
     )
     .unwrap();
     let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
-    assert!(!out.status.success(), "an unresolvable open-variant field type must be refused");
     let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "warnings only:\n{err}");
+    let point: Vec<&str> = err.lines().filter(|l| l.contains("[W-POINT]")).collect();
+    let string: Vec<&str> = err.lines().filter(|l| l.contains("[W-STRING]")).collect();
     assert!(
-        err.contains("E-OPEN-FIELD-TYPE"),
-        "expected E-OPEN-FIELD-TYPE, got:\n{err}"
+        point.len() == 1 && point[0].ends_with(": inner"),
+        "exactly the `inner` field has type `Point`:\n{err}"
+    );
+    assert!(
+        string.len() == 1 && string[0].ends_with(": label"),
+        "exactly the `label` field has type `String`:\n{err}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `fact` row cannot spell a `TypeExpr` as text: a type becomes a
+/// `TypeExpr` through a quotation or reflection, never through a string.
+#[test]
+fn m1_3c_fact_cannot_spell_type_expr_as_text() {
+    let _ = draft03_base_dir();
+    let dir = scratch_dir("fact_type_text");
+    std::fs::write(
+        dir.join("package.toml"),
+        base_manifest(
+            "acme/fact-type-text",
+            r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+meta table Typed = { name: String, types: List TypeExpr }
+fact Typed { name = \"pair\", types = [\"Int\"] }
+
+main: Int
+main = 0
+",
+    )
+    .unwrap();
+    let out = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "a string in a `TypeExpr` column must be refused");
+    assert!(
+        err.contains("2:29: column `types` of") && err.contains("holds a `TypeExpr`, which a string cannot spell"),
+        "expected the refusal at the column, got:\n{err}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

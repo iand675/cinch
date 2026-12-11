@@ -2584,7 +2584,6 @@ pub fn render_value(ty: &Ty, v: &Value) -> String {
         Value::Dict { .. } => "<dictionary>".to_string(),
         Value::Code(_) => "<code>".to_string(),
         Value::PackedCode(_) => "<packed code>".to_string(),
-        Value::TypeSyntax(_) => "<type syntax>".to_string(),
         Value::SyntaxBinding(_) => "<syntax binding>".to_string(),
         Value::Decls(_) => "<decls>".to_string(),
         Value::Syntax { .. } => "<syntax>".to_string(),

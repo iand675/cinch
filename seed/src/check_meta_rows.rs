@@ -690,11 +690,6 @@ impl Checker {
                         return Ok(Value::Code(t.clone()));
                     }
                 }
-                if ctor == "__meta_ast_type" {
-                    if let Some(t) = self.meta_state.ast_payloads.get_type(v) {
-                        return Ok(Value::TypeSyntax(t.clone()));
-                    }
-                }
                 let resolved = self.meta_ctor(ctor, identity);
                 let field_tys = resolved
                     .as_ref()
@@ -757,7 +752,6 @@ impl Checker {
             Value::Bytes(b) => MetaValue::Bytes(b.borrow().clone()),
             Value::Decls(ds) => self.meta_state.ast_payloads.push_decls(ds.clone()),
             Value::Code(t) => self.meta_state.ast_payloads.push_expr(t.clone()),
-            Value::TypeSyntax(t) => self.meta_state.ast_payloads.push_type(t.clone()),
             Value::Adt { ctor, tag, fields } => self.adt_to_meta(ctor, *tag, fields, ty),
             other => MetaValue::String(value_kind_name(other).to_string()),
         }

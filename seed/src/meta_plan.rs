@@ -26,8 +26,8 @@
 //!   `W-META-CARTESIAN`, and cross-rule CSE / `#[materialize]`.
 
 use crate::ast::{
-    Attribute, ConPath, DoStmt, LocalDecl, MetaDecl, Name, OpticSeg, Pat, PatRecordField,
-    RecordFieldInit, TableQueryKind, TableRef, TableScope, Term, VarPath,
+    Attribute, ConPath, DoStmt, HoleExpr, LocalDecl, MetaDecl, Name, OpticSeg, Pat, PatRecordField,
+    QuoteBody, RecordFieldInit, TableQueryKind, TableRef, TableScope, Term, VarPath,
 };
 use crate::lexer::Span;
 use crate::meta_stratify::{EdgePolarity, RuleId, RuleSummary};
@@ -853,9 +853,18 @@ fn fold_stmts(stmts: Vec<TStmt>, span: Span) -> Term {
 }
 
 /// Every unqualified name `term` mentions, binder or not (field puns
-/// included). A closure takes exactly the rule binders among them.
+/// included). A closure takes exactly the rule binders among them. A
+/// quotation's splices count, in a type or signature as anywhere else:
+/// `quote-decls { f: Int -> $(field.field_type) }` reads `field`.
 fn mentioned_names(term: &Term) -> HashSet<String> {
     let mut out = HashSet::new();
+    mention_names(term, &mut out);
+    out
+}
+
+#[crate::grows_stack]
+fn mention_names(term: &Term, out: &mut HashSet<String>) {
+    let mut holes = Vec::new();
     let _ = crate::syntax::walk_term(term, &mut |t| {
         match t {
             Term::Var(vp) if vp.quals.is_empty() => {
@@ -870,11 +879,22 @@ fn mentioned_names(term: &Term) -> HashSet<String> {
                     }
                 }
             }
+            Term::QuoteBlock { body, .. } => match body.clone() {
+                QuoteBody::Decls(mut decls) => crate::ast::collect_decl_template_holes(&mut decls, &mut holes),
+                QuoteBody::Type(mut ty) => crate::ast::collect_type_holes(&mut ty, &mut holes),
+                QuoteBody::Instance(mut inst) => crate::ast::collect_inst_holes(&mut inst, &mut holes),
+                QuoteBody::Value(mut tm) => crate::ast::collect_template_holes(&mut tm, &mut holes),
+            },
             _ => {}
         }
         Ok(())
     });
-    out
+    for hole in holes {
+        match hole {
+            HoleExpr::Term(t) | HoleExpr::Slot { body: t, .. } => mention_names(&t, out),
+            HoleExpr::Macro { .. } => {}
+        }
+    }
 }
 
 /// The head of an application spine with its arguments: `f` for `f a b`,

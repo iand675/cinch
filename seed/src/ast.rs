@@ -141,6 +141,14 @@ impl Name {
         name
     }
 
+    /// A name carrying a captured source scope, as `Syntax.captureType`
+    /// leaves it; `crate::type_expr` restores one it carried through text.
+    pub(crate) fn with_scoped_reference(text: impl Into<String>, span: Span, scope: ScopedReference) -> Self {
+        let mut name = Self::new(text, span);
+        name.extra.get_or_insert_with(Default::default).scoped = Some(Arc::new(scope));
+        name
+    }
+
     pub(crate) fn source_spelling(&self) -> &str {
         self.scoped_reference().map(ScopedReference::spelling).unwrap_or(&self.text)
     }

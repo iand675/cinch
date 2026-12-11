@@ -1052,7 +1052,6 @@ pub fn is_metadata_ty(
                     | "ExprAst"
                     | "ExprPattern"
                     | "ExprTemplate"
-                    | "TypeAst"
                     | "InstanceDeclAst"
                     | "ValueDeclAst"
                     | "TypeDeclAst"
@@ -1450,6 +1449,17 @@ pub enum MetaColType {
 }
 
 impl MetaColType {
+    /// Whether a value of this column type contains a `TypeExpr`.
+    #[crate::grows_stack]
+    pub fn holds_type_expr(&self) -> bool {
+        match self {
+            MetaColType::TypeExpr => true,
+            MetaColType::Option(t) | MetaColType::List(t) | MetaColType::Set(t) => t.holds_type_expr(),
+            MetaColType::Tuple(ts) => ts.iter().any(MetaColType::holds_type_expr),
+            _ => false,
+        }
+    }
+
     #[crate::grows_stack]
     pub fn display_name(&self) -> String {
         match self {
@@ -2304,6 +2314,17 @@ pub fn coerce_meta_value_for_col(val: MetaValue, col_ty: &MetaColType) -> MetaVa
         }
         (MetaValue::String(s), MetaColType::ModulePath)
         | (MetaValue::Symbol(s), MetaColType::ModulePath) => MetaValue::ModulePath(s),
+        // A compiler fact producer renders a checked type as its canonical
+        // text; the column holds it as the `TypeExpr` a quotation builds,
+        // so the two compare equal. A `fact` row cannot reach here with
+        // text (`text_in_type_expr_column`).
+        (MetaValue::String(s), MetaColType::TypeExpr) => MetaValue::TypeExpr(s),
+        (MetaValue::List(xs), MetaColType::List(inner)) if inner.holds_type_expr() => {
+            MetaValue::List(xs.into_iter().map(|x| coerce_meta_value_for_col(x, inner)).collect())
+        }
+        (MetaValue::Tuple(xs), MetaColType::Tuple(items)) if xs.len() == items.len() && col_ty.holds_type_expr() => {
+            MetaValue::Tuple(xs.into_iter().zip(items).map(|(x, t)| coerce_meta_value_for_col(x, t)).collect())
+        }
         (MetaValue::Option(Some(inner)), MetaColType::Option(inner_ty)) => {
             MetaValue::Option(Some(Box::new(coerce_meta_value_for_col(*inner, inner_ty))))
         }
@@ -2321,6 +2342,24 @@ pub fn coerce_meta_value_for_col(val: MetaValue, col_ty: &MetaColType) -> MetaVa
             }
         }
         (other, _) => other,
+    }
+}
+
+/// Whether a `fact` row spells a `TypeExpr` column's value as text. A type
+/// becomes a `TypeExpr` through a quotation or the compiler's reflection,
+/// never by naming it in a string.
+#[crate::grows_stack]
+pub fn text_in_type_expr_column(val: &MetaValue, col_ty: &MetaColType) -> bool {
+    match (val, col_ty) {
+        (MetaValue::String(_), MetaColType::TypeExpr) => true,
+        (MetaValue::Option(Some(inner)), MetaColType::Option(t)) => text_in_type_expr_column(inner, t),
+        (MetaValue::List(xs), MetaColType::List(t)) | (MetaValue::Set(xs), MetaColType::Set(t)) => {
+            xs.iter().any(|x| text_in_type_expr_column(x, t))
+        }
+        (MetaValue::Tuple(xs), MetaColType::Tuple(ts)) => {
+            xs.iter().zip(ts).any(|(x, t)| text_in_type_expr_column(x, t))
+        }
+        _ => false,
     }
 }
 

@@ -4169,9 +4169,6 @@ impl Checker {
                     }
                     (ast::QuoteKind::Type, ast::QuoteBody::Type(ty_ast)) => {
                         let (core, ty) = self.infer_quote_type(env, ty_ast, *span)?;
-                        if matches!(&zonked, Ty::Adt(n, a) if a.is_empty() && (n == "TypeSyntax" || n == "TypeAst")) {
-                            return Ok(core);
-                        }
                         self.check_subsume(env, term, &ty, expected)?;
                         Ok(core)
                     }
@@ -4842,6 +4839,7 @@ impl Checker {
         let mut template_ty = ty.clone();
         let mut holes: Vec<ast::HoleExpr> = Vec::new();
         ast::collect_type_holes(&mut template_ty, &mut holes);
+        self.check_quoted_type_names(&template_ty)?;
         let (hole_cores, _) = self.elaborate_holes(env, &holes)?;
         Ok((
             ECore::Quote {
@@ -4853,7 +4851,7 @@ impl Checker {
                 holes: hole_cores,
                 body: Box::new(ECore::Unit),
             },
-            Ty::Adt("TypeSyntax".into(), Vec::new()),
+            Ty::Adt(crate::known::TYPE_EXPR.into(), Vec::new()),
         ))
     }
 
@@ -4920,8 +4918,7 @@ impl Checker {
                 if args.is_empty()
                     && matches!(
                         name.as_str(),
-                        "TypeSyntax"
-                            | "TypeAst"
+                        crate::known::TYPE_EXPR
                             | "ExprAst"
                             | "Declarations"
                             | "DeclAst"
@@ -4951,8 +4948,7 @@ impl Checker {
                                     en.as_str(),
                                     "Syntax"
                                         | "Name"
-                                        | "TypeSyntax"
-                                        | "TypeAst"
+                                        | crate::known::TYPE_EXPR
                                         | "ExprAst"
                                         | "Declarations"
                                         | "DeclAst"

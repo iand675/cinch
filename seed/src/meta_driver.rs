@@ -18,14 +18,16 @@ use crate::{Error, Result};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
-/// Payload arena for lossless AST syntax (`Decls`, `TypeSyntax`, `Code`) carried
-/// through relational tuples (`MetaValue::Adt`) between `meta fn` / `quote-*` and
-/// `compiler/*` sinks.
+/// Payload arena for lossless AST syntax (`Decls`, `Code`) carried through
+/// relational tuples (`MetaValue::Adt`) between `meta fn` / `quote-*` and
+/// `compiler/*` sinks. A quoted type is its canonical text (`crate::type_expr`);
+/// the identities that text names by handle are kept here, per compilation.
 #[derive(Clone, Debug, Default)]
 pub struct AstPayloadArena {
     pub decls: Vec<Vec<ast::Decl>>,
     pub exprs: Vec<ast::Term>,
-    pub types: Vec<ast::Type>,
+    /// The identities `TypeExpr` texts name by handle (`crate::type_expr`).
+    pub(crate) type_handles: crate::type_expr::Handles,
 }
 
 impl AstPayloadArena {
@@ -49,16 +51,6 @@ impl AstPayloadArena {
         }
     }
 
-    pub fn push_type(&mut self, ty: ast::Type) -> MetaValue {
-        let id = self.types.len() as u128;
-        self.types.push(ty);
-        MetaValue::Adt {
-            ctor: "__meta_ast_type".into(),
-            tag: 9003,
-            fields: vec![MetaValue::Nat(id)],
-        }
-    }
-
     pub fn get_decls(&self, val: &MetaValue) -> Option<&[ast::Decl]> {
         match val {
             MetaValue::Adt { ctor, tag: 9001, fields } if ctor == "__meta_ast_decls" => {
@@ -76,18 +68,6 @@ impl AstPayloadArena {
             MetaValue::Adt { ctor, tag: 9002, fields } if ctor == "__meta_ast_expr" => {
                 if let Some(MetaValue::Nat(id)) = fields.first() {
                     return self.exprs.get(*id as usize);
-                }
-                None
-            }
-            _ => None,
-        }
-    }
-
-    pub fn get_type(&self, val: &MetaValue) -> Option<&ast::Type> {
-        match val {
-            MetaValue::Adt { ctor, tag: 9003, fields } if ctor == "__meta_ast_type" => {
-                if let Some(MetaValue::Nat(id)) = fields.first() {
-                    return self.types.get(*id as usize);
                 }
                 None
             }
@@ -2527,6 +2507,15 @@ pub fn insert_declared_facts(
                                 .as_ref()
                                 .map(eval_meta_const_term)
                                 .unwrap_or(MetaValue::Unit);
+                            if crate::meta_tables::text_in_type_expr_column(&raw, &schema.columns[ci].col_type) {
+                                return Err(Error::at(
+                                    col.span,
+                                    format!(
+                                        "column `{}` of `{}` holds a `TypeExpr`, which a string cannot spell; write the type with `quote-type` in a rule",
+                                        col.text, schema.canonical_name
+                                    ),
+                                ));
+                            }
                             row[ci] = crate::meta_tables::coerce_meta_value_for_col(
                                 raw,
                                 &schema.columns[ci].col_type,

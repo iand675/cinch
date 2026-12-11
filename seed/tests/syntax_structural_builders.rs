@@ -139,11 +139,11 @@ main = case tuple!() of
 
 #[test]
 fn structural_metadata_cannot_escape_through_runtime_code() {
-    refuses(r#"macro leak: Syntax -> Code TypeSyntax
+    refuses(r#"macro leak: Syntax -> Code TypeExpr
 macro leak input = [| $(Syntax.captureType input) |]
 main: Int
 main = let leaked = leak!((Int)) in 42
-"#, "produces TypeSyntax");
+"#, "produces TypeExpr");
     refuses(r#"macro leak: Syntax -> Code PackedCode
 macro leak input = [| $(Syntax.packCode (Syntax.capture input)) |]
 main: Int

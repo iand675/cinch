@@ -476,7 +476,7 @@ fn builtin_type_name(name: &str) -> bool {
     matches!(
         name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
-            | "Code" | "Syntax" | "SyntaxBinding" | "TypeSyntax" | "PackedCode" | "Declarations" | "Name" | "Secret"
+            | "Code" | "Syntax" | "SyntaxBinding" | "PackedCode" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
@@ -487,7 +487,7 @@ fn builtin_type_name(name: &str) -> bool {
             | "CSsize" | "CFloat" | "CDouble" | "CVoid"
             | "SchemaSnapshot" | "Database" | "SchemaRead"
             | "SizeOf" | "AlignOf" | "OffsetOf"
-            | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+            | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
             | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
             | "Query" | "Rule"
     )
@@ -500,11 +500,11 @@ fn reserved_data_type_name(name: &str) -> bool {
     Scalar::parse(name).is_some() || matches!(name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
             | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
-            | "Code" | "Syntax" | "TypeSyntax" | "PackedCode"
+            | "Code" | "Syntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
-            | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
+            | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
             | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
             | "Query" | "Rule")
 }
@@ -2192,7 +2192,6 @@ impl Checker {
             ("Code", 1),
             ("Syntax", 0),
             ("SyntaxBinding", 1),
-            ("TypeSyntax", 0),
             ("PackedCode", 0),
             ("Declarations", 0),
             ("Name", 0),
@@ -2204,7 +2203,6 @@ impl Checker {
             ("SchemaSnapshot", 0),
             ("Database", 0),
             ("SchemaRead", 0),
-            ("TypeAst", 0),
             ("ExprAst", 0),
             ("TypeDeclAst", 0),
             ("InstanceDeclAst", 0),
@@ -2569,25 +2567,25 @@ impl Checker {
                     Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))),
             ),
             ("Syntax", "captureType", "syntax-capture-type", StageOp::SyntaxCaptureType,
-                Vec::new(), Ty::fun(adt("Syntax", Vec::new()), adt("TypeSyntax", Vec::new()))),
+                Vec::new(), Ty::fun(adt("Syntax", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new()))),
             ("Syntax", "declarationType", "syntax-declaration-type", StageOp::SyntaxDeclarationType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("TypeSyntax", Vec::new())))),
+                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
             ("Syntax", "signatureType", "syntax-signature-type", StageOp::SyntaxSignatureType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("TypeSyntax", Vec::new())))),
+                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
             ("Syntax", "declarationReference", "syntax-declaration-reference", StageOp::SyntaxDeclarationReference,
                 vec!["a".into()], Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Code", vec![a.clone()])))),
             ("Syntax", "functionCode", "syntax-function-code", StageOp::SyntaxFunctionCode,
                 vec!["a".into()], Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Code", vec![a.clone()])))),
             ("Syntax", "applyType", "syntax-apply-type", StageOp::SyntaxApplyType,
-                Vec::new(), Ty::fun(adt("TypeSyntax", Vec::new()), Ty::fun(adt("TypeSyntax", Vec::new()), adt("TypeSyntax", Vec::new())))),
+                Vec::new(), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
             ("Syntax", "functionType", "syntax-function-type", StageOp::SyntaxFunctionType,
-                Vec::new(), Ty::fun(adt("TypeSyntax", Vec::new()), Ty::fun(adt("TypeSyntax", Vec::new()), adt("TypeSyntax", Vec::new())))),
+                Vec::new(), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
             ("Syntax", "tupleType", "syntax-tuple-type", StageOp::SyntaxTupleType,
-                Vec::new(), Ty::fun(adt(crate::known::LIST, vec![adt("TypeSyntax", Vec::new())]), adt("TypeSyntax", Vec::new()))),
+                Vec::new(), Ty::fun(adt(crate::known::LIST, vec![adt(crate::known::TYPE_EXPR, Vec::new())]), adt(crate::known::TYPE_EXPR, Vec::new()))),
             ("Syntax", "specializeType", "syntax-specialize-type", StageOp::SyntaxSpecializeType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("TypeSyntax", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new()))))),
+                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new()))))),
             ("Syntax", "addConstructor", "syntax-add-constructor", StageOp::SyntaxAddConstructor,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("TypeSyntax", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))))),
+                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))))),
             ("Syntax", "exportDeclaration", "syntax-export-declaration", StageOp::SyntaxExportDeclaration,
                 Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))),
             ("Syntax", "addEquations", "syntax-add-equations", StageOp::SyntaxAddEquations,
@@ -36945,6 +36943,26 @@ impl Checker {
             || self.pending_instance_heads.iter().any(|(module, instance)| module == owner && instance.name.as_ref().is_some_and(|n| n.text == name))
     }
 
+    /// A `quote-type` template's type names resolve where it is written,
+    /// by the resolution its construction applies (definition-site
+    /// hygiene, `resolve_top`). Checking them with the code around them
+    /// reports a misspelled name at its own span when the quotation is
+    /// checked, before any rule runs, instead of when a rule builds it.
+    pub(crate) fn check_quoted_type_names(&self, ty: &ast::Type) -> Result<()> {
+        let mut refs = Vec::new();
+        ast::collect_type_refs(ty, &mut refs);
+        for r in refs.iter().filter(|r| r.kind == ast::RefKind::Type) {
+            if self.resolve_top(&self.current_module, r).is_none() {
+                let spelled = r.quals.iter().map(String::as_str).chain([r.name.as_str()]).collect::<Vec<_>>().join("/");
+                return Err(Error::at(
+                    r.span,
+                    format!("type `{spelled}` does not resolve where this `quote-type` is written"),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_top(&self, module: &str, r: &ast::RefSite) -> Option<(String, String)> {
         let defined = |owner: &str, name: &str| match r.kind {
             ast::RefKind::Value => self.syntax_value_declared(owner, name),
@@ -38603,7 +38621,6 @@ fn value_kind_name(v: &crate::core::Value) -> &'static str {
         PrimFn { .. } => "a primitive",
         Code(_) => "code",
         PackedCode(_) => "packed code",
-        TypeSyntax(_) => "type syntax",
         SyntaxBinding(_) => "a scoped syntax binding",
         Decls(_) => "declarations",
         Syntax { .. } => "syntax",
@@ -41355,7 +41372,8 @@ impl Checker {
                 };
                 let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
                 let ty = crate::parser::parse_type_tokens(tokens, &fixities)?;
-                Ok(Value::TypeSyntax(crate::syntax::CapturedType::capture(&ty, scope.clone())?.into_datum()))
+                let captured = crate::syntax::CapturedType::capture(&ty, scope.clone())?.into_datum();
+                Ok(crate::type_expr::value(crate::type_expr::render(&captured, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
             }
             StageOp::SyntaxDeclarationType | StageOp::SyntaxDeclarationReference => {
                 let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
@@ -41365,7 +41383,7 @@ impl Checker {
                 let member = crate::syntax::declarations::member(group, name, kind)?;
                 let span = member.span;
                 if kind == ast::RefKind::Type {
-                    Ok(Value::TypeSyntax(ast::Type::Con(ast::ConPath { segments: vec![member] }, span)))
+                    Ok(crate::type_expr::value(crate::type_expr::render(&ast::Type::Con(ast::ConPath { segments: vec![member] }, span), &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
                 } else if name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with(':') {
                     Ok(Value::Code(ast::Term::Con(ast::ConPath { segments: vec![member] })))
                 } else {
@@ -41373,22 +41391,21 @@ impl Checker {
                 }
             }
             StageOp::SyntaxApplyType | StageOp::SyntaxFunctionType => {
-                let (Value::TypeSyntax(left), Value::TypeSyntax(right)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("type construction takes native TypeSyntax operands"));
-                };
+                let left = self.staged_type_expr(cx, &args[0], "type construction")?;
+                let right = self.staged_type_expr(cx, &args[1], "type construction")?;
                 let span = self.syntax_construction_span(cx);
                 let ty = if matches!(op, StageOp::SyntaxApplyType) {
-                    ast::Type::App(Box::new(left.clone()), Box::new(right.clone()), span)
+                    ast::Type::App(Box::new(left), Box::new(right), span)
                 } else {
-                    ast::Type::Fun { arg: Box::new(left.clone()), mult: None, res: Box::new(right.clone()), span }
+                    ast::Type::Fun { arg: Box::new(left), mult: None, res: Box::new(right), span }
                 };
-                Ok(Value::TypeSyntax(ty))
+                Ok(crate::type_expr::value(crate::type_expr::render(&ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
             }
             StageOp::SyntaxSignatureType => {
                 let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
                     return Err(Error::plain("Syntax.signatureType takes an owned value Name and declaration group"));
                 };
-                Ok(Value::TypeSyntax(crate::syntax::declarations::signature_type(name, group)?))
+                Ok(crate::type_expr::value(crate::type_expr::render(&crate::syntax::declarations::signature_type(name, group)?, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
             }
             StageOp::SyntaxFunctionCode => {
                 let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
@@ -41399,29 +41416,31 @@ impl Checker {
             StageOp::SyntaxTupleType => {
                 let mut types = Vec::new();
                 for value in syntax_list(&args[0], "Syntax.tupleType")? {
-                    let Value::TypeSyntax(ty) = value else { return Err(Error::plain("Syntax.tupleType needs TypeSyntax items")); };
-                    types.push(ty.clone());
+                    types.push(self.staged_type_expr(cx, value, "Syntax.tupleType")?);
                 }
                 let span = self.syntax_construction_span(cx);
-                Ok(Value::TypeSyntax(match types.len() {
+                let ty = match types.len() {
                     0 => ast::Type::Unit(span), 1 => types.pop().unwrap(), _ => ast::Type::Tuple(types, span),
-                }))
+                };
+                Ok(crate::type_expr::value(crate::type_expr::render(&ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
             }
             StageOp::SyntaxSpecializeType => {
-                let (Value::Name(slot), Value::TypeSyntax(ty), Value::Decls(group)) = (&args[0], &args[1], &args[2]) else {
-                    return Err(Error::plain("Syntax.specializeType takes an owned slot Name, native TypeSyntax and declaration group"));
+                let (Value::Name(slot), Value::Decls(group)) = (&args[0], &args[2]) else {
+                    return Err(Error::plain("Syntax.specializeType takes an owned slot Name, a TypeExpr and declaration group"));
                 };
-                Ok(Value::Decls(crate::syntax::declarations::specialize_type(slot, ty, group)?))
+                let ty = self.staged_type_expr(cx, &args[1], "Syntax.specializeType")?;
+                Ok(Value::Decls(crate::syntax::declarations::specialize_type(slot, &ty, group)?))
             }
             StageOp::SyntaxAddConstructor => {
-                let (Value::Name(data), Value::Name(constructor), Value::TypeSyntax(ty), Value::Decls(group)) = (&args[0], &args[1], &args[2], &args[3]) else {
-                    return Err(Error::plain("Syntax.addConstructor takes data/constructor Names, native TypeSyntax and declaration group"));
+                let (Value::Name(data), Value::Name(constructor), Value::Decls(group)) = (&args[0], &args[1], &args[3]) else {
+                    return Err(Error::plain("Syntax.addConstructor takes data/constructor Names, a TypeExpr and declaration group"));
                 };
+                let ty = self.staged_type_expr(cx, &args[2], "Syntax.addConstructor")?;
                 let name = self.syntax_descriptive_name(constructor, self.syntax_construction_span(cx))?;
                 if !constructor.starts_with(|c: char| c.is_ascii_uppercase()) && !constructor.starts_with(':') {
                     return Err(Error::at(name.span, "a generated constructor needs a constructor identifier"));
                 }
-                Ok(Value::Decls(crate::syntax::declarations::add_constructor(data, name, ty, group)?))
+                Ok(Value::Decls(crate::syntax::declarations::add_constructor(data, name, &ty, group)?))
             }
             StageOp::SyntaxExportDeclaration => {
                 let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
@@ -42267,7 +42286,7 @@ impl Checker {
             let captures = self.hole_terms(cx, &vals, &[])?;
             let terms: Vec<_> = captures.iter().map(|c| c.datum().clone()).collect();
             let out_ty = ast::subst_holes_type(&hyg_ty, &terms);
-            return Ok(Value::TypeSyntax(out_ty));
+            return Ok(crate::type_expr::value(crate::type_expr::render(&out_ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?));
         }
         let template = self.instantiate_code_template(cx, template);
         let mut prepared = self.hygienic_term(cx, &template, &[], holes.len())?;
@@ -42354,6 +42373,9 @@ impl Checker {
         for d in &mut decls {
             self.expand_macros_in_decl(cx, &module, d)?;
         }
+        // A `TypeExpr` naming one of these members keys its handle by the
+        // module whose template made it (`crate::type_expr::Handles`).
+        self.meta_state.ast_payloads.type_handles.note_group(&decls, &cx.def_module);
         Ok(Value::Decls(decls))
     }
 
@@ -42381,16 +42403,21 @@ impl Checker {
         span: ast::Span,
     ) -> Result<crate::syntax::CapturedTerm> {
         use crate::syntax::{CapturedTerm, SyntaxScope};
-        match v {
-            Value::Code(t) => Ok(CapturedTerm::new(t.clone(), SyntaxScope::new(cx.origin.clone()))),
-            Value::TypeSyntax(ty) => Ok(CapturedTerm::new(
+        // A `TypeExpr` spliced into a type position: its text read back as
+        // the type it names, bound where it was made.
+        if let Some(text) = crate::type_expr::text_of(v) {
+            let fix = cx.fixities.get(&cx.origin).cloned().unwrap_or_default();
+            return Ok(CapturedTerm::new(
                 ast::Term::QuoteBlock {
                     kind: ast::QuoteKind::Type,
-                    body: ast::QuoteBody::Type(Box::new(ty.clone())),
+                    body: ast::QuoteBody::Type(Box::new(crate::type_expr::read(&text, &fix, span, &self.meta_state.ast_payloads.type_handles)?)),
                     span,
                 },
                 SyntaxScope::new(cx.origin.clone()),
-            )),
+            ));
+        }
+        match v {
+            Value::Code(t) => Ok(CapturedTerm::new(t.clone(), SyntaxScope::new(cx.origin.clone()))),
             Value::Decls(decls) => Ok(CapturedTerm::new(
                 ast::Term::QuoteBlock {
                     kind: ast::QuoteKind::Decls,
@@ -42562,6 +42589,14 @@ impl Checker {
                 "a syntax definition name must be one identifier or operator",
             )),
         }
+    }
+
+    /// The syntax tree of a `TypeExpr` operand of a staging builder.
+    fn staged_type_expr(&self, cx: &StageCx, v: &Value, builder: &str) -> Result<ast::Type> {
+        let text = crate::type_expr::text_of(v)
+            .ok_or_else(|| Error::plain(format!("{builder} takes `TypeExpr` operands")))?;
+        let fix = cx.fixities.get(&cx.origin).cloned().unwrap_or_default();
+        crate::type_expr::read(&text, &fix, self.syntax_construction_span(cx), &self.meta_state.ast_payloads.type_handles)
     }
 
     /// Provenance of an AST node constructed at a syntax API invocation.
@@ -44671,14 +44706,25 @@ impl Checker {
             }
             if let Some(field_names) = &tk.fields {
                 if let Some(tid) = fields_tid {
+                    // A field's type is its declared type: the record
+                    // constructor's field type. A layout recipe also
+                    // carries one, but only a type with a layout has a
+                    // recipe.
+                    let ctor_fields = tk.ctors.first().and_then(|(cname, _)| {
+                        match &self.qualified.get(&(module.clone(), cname.clone()))?.kind {
+                            ValueKind::Ctor { field_tys, .. } => Some(field_tys.as_slice()),
+                            _ => None,
+                        }
+                    });
                     let recipe_fields = self
                         .layout_recipes
                         .get(&(module.clone(), name.clone()))
                         .map(|r| r.fields.as_slice());
                     for (idx, fname) in field_names.iter().enumerate() {
-                        let fty_str = recipe_fields
-                            .and_then(|rf| rf.get(idx))
-                            .map(|(_, ty, _, _)| format!("{ty}"))
+                        let fty_str = ctor_fields
+                            .and_then(|tys| tys.get(idx))
+                            .or_else(|| recipe_fields.and_then(|rf| rf.get(idx)).map(|(_, ty, _, _)| ty))
+                            .map(|ty| format!("{ty}"))
                             .unwrap_or_else(|| "_".to_string());
                         let erased = tk.field_erased.get(idx).copied().unwrap_or(false);
                         engine.insert_fact(
@@ -47160,7 +47206,7 @@ impl Checker {
                     // A misspelled or unresolvable field type must not silently become
                     // `Int`: the constructor would then have a different type than the
                     // rule asked for.
-                    let parsed = crate::parser::parse_type(ts, &Default::default()).map_err(|e| {
+                    let parsed = crate::type_expr::read(ts, &Default::default(), sp, &self.meta_state.ast_payloads.type_handles).map_err(|e| {
                         Error::at(
                             sp,
                             format!("E-OPEN-FIELD-TYPE: `compiler/OpenVariant` field type `{ts}` does not parse: {e}"),
@@ -47471,7 +47517,7 @@ impl Checker {
                     )?;
                 }
                 let target_fix = scx.fixities.get(&target_mod).cloned().unwrap_or_default();
-                let ast_prop = crate::parser::parse_type(&prop_str, &target_fix).map_err(|e| {
+                let ast_prop = crate::type_expr::read(&prop_str, &target_fix, sp, &self.meta_state.ast_payloads.type_handles).map_err(|e| {
                     Error::at(
                         sp,
                         format!("E-META-PROOF-FAILED: `{ob_name}` invalid proposition `{prop_str}`: {e}"),
@@ -49184,6 +49230,7 @@ impl Checker {
             }
         }
         drop(engine);
+        crate::type_expr::refuse_handles(&tables_snap)?;
         report.meta_tables = tables_snap.clone();
         report.meta_table_cols = cols_snap;
         self.meta_state.last_tables = tables_snap.clone();
@@ -52210,6 +52257,7 @@ impl Checker {
             }
         }
         drop(engine);
+        crate::type_expr::refuse_handles(&tables_snap)?;
         report.meta_tables = tables_snap.clone();
         report.meta_table_cols = cols_snap;
         self.meta_state.last_tables = tables_snap.clone();
@@ -57382,9 +57430,6 @@ meta make-fn fn-name fld =
   quote-value
     $(fn-name): Boxed -> Int
     $(fn-name) r = ($(acc)) r
-
-meta id-type: TypeAst
-meta id-type = quote-type Int -> Int
 
 meta rule emit-read-val = do
   t <- meta/types { name = \"Boxed\" }
