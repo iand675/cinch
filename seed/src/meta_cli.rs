@@ -31,6 +31,7 @@ use std::path::Path;
 /// for the lifetime of the process. The converged rows, the provenance arena
 /// and the rule plans are enough to answer every inspection question, and a
 /// short-lived engine is rebuilt only when a query needs to evaluate a plan.
+#[derive(crate::Snap)]
 pub struct MetaInspection {
     pub registry: TableRegistry,
     pub rules: Vec<CompiledRulePlan>,

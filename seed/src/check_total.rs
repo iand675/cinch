@@ -34,6 +34,7 @@ fn negate_comparison(cmp: IdxCmp) -> IdxCmp {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 struct ArithmeticCertificate {
     dictionary: GlobalId,
     slot: usize,
@@ -42,6 +43,7 @@ struct ArithmeticCertificate {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 struct ComparisonCertificate {
     dictionary: GlobalId,
     slot: usize,
@@ -956,6 +958,7 @@ fn finite_total_result(graph: &crate::total::CheckedGraph, expression: &crate::t
 
 
 #[derive(crate::StackClone)]
+#[derive(crate::Snap)]
 enum PendingGuardedNat {
     Argument(usize),
     Subtract(Box<PendingGuardedNat>, Box<PendingGuardedNat>),

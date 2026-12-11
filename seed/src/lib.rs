@@ -7,6 +7,7 @@
 
 pub mod ad;
 pub mod analysis;
+pub mod base_cache;
 mod applications;
 pub mod arrays;
 pub mod array_ir;
@@ -84,7 +85,8 @@ pub mod specialize;
 pub mod spelling;
 pub mod stack;
 pub mod stack_growth;
-pub(crate) use cinch_seed_macros::{grows_stack, StackClone};
+pub(crate) use cinch_seed_macros::{grows_stack, Snap, StackClone};
+pub mod snap;
 pub mod structural;
 pub mod stm;
 pub mod slots;

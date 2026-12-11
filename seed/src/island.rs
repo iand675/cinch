@@ -31,6 +31,7 @@ pub const ISLAND_FORM_NAME: &str = "$syntax-island";
 
 /// Raw segments and unparsed hole slices produced by the lexer for one syntax island.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct IslandLexeme {
     /// Verbatim text pieces surrounding `${ ... }` holes (`parts.len() == holes.len() + 1`).
     pub parts: Vec<(String, Span)>,

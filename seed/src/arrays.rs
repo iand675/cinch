@@ -4,6 +4,7 @@ use crate::core::Class;
 use crate::types::{Scalar, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum ArrayOp {
     FromList,
     Replicate,
@@ -165,6 +166,7 @@ impl ArrayOp {
 /// Data-parallel packed array & device compute operations preserved through
 /// specialization and Typed Array IR optimization before LLVM / Metal lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum ArrayComputeOp {
     // Direct packed tabulation / map / zip-with / ordered fold
     TabulateU8,

@@ -34,6 +34,7 @@ pub const MAX_SCT_GRAPHS: usize = 512;
 /// Structural size relation between a caller parameter and a callee argument.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(u8)]
+#[derive(crate::Snap)]
 pub enum SizeRel {
     /// No known structural bound (e.g., constant, fresh constructor, or compound call).
     None = 0,

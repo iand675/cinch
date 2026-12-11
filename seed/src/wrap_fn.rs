@@ -32,6 +32,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// The three soundness tiers (section 3).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum WrapMode {
     /// Non-interfering observability: a borrowed view, never a new result.
     Observe,
@@ -76,6 +77,7 @@ impl WrapMode {
 /// definition at Step 3; a `World` row targets a precompiled dependency
 /// and is lowered at the final link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum WrapScope {
     Package,
     World,
@@ -93,6 +95,7 @@ impl WrapScope {
 
 /// One validated `compiler/WrapFn` row, ready to lower.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct WrapRow {
     /// The target's fully qualified unit identity (`Module.name`).
     pub target: String,

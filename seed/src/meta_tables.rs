@@ -29,6 +29,7 @@ pub const DEFAULT_WIDEN_AFTER: u8 = 8;
 
 /// Dense table identifier within a `TableRegistry`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub struct TableId(pub u32);
 
 /// Opaque handle into `meta_eval::ProvenanceArena`.
@@ -38,6 +39,7 @@ pub struct DerivationId(pub u32);
 
 /// Visibility / compilation boundary of a relational table read.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum MetaScope {
     Local,
     Package,
@@ -55,6 +57,7 @@ impl MetaScope {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum TableKind {
     SetTable,
     Lattice,
@@ -72,6 +75,7 @@ impl TableKind {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum TableStep {
     Step1Parse,
     Step2ResolveDerive,
@@ -80,6 +84,7 @@ pub enum TableStep {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum PopulationMode {
     Eager,
     DemandDriven,
@@ -178,6 +183,7 @@ pub fn global_of_meta_symbol(sym: &str) -> String {
 
 /// Runtime value universe for relational `meta table` and `meta lattice` cells.
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub enum MetaValue {
     Unit,
     Bool(bool),
@@ -1406,6 +1412,7 @@ impl SparseBitset {
 
 /// Certification tier of a lattice (§3.2).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum LatticeCertTier {
     CertifiedByConstruction,
     ProofVerified { proof_symbol: String },
@@ -1416,6 +1423,7 @@ pub enum LatticeCertTier {
 
 /// Column type descriptors for schemas and lattices.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum MetaColType {
     Unit,
     Bool,
@@ -1508,6 +1516,7 @@ impl MetaColType {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum LatticeKind {
     BoolOr,
     BoolAnd,
@@ -1861,6 +1870,7 @@ impl LatticeKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct LatticeSpec {
     pub widen_after: u8,
     pub check_conflicts: bool,
@@ -1923,6 +1933,7 @@ impl LatticeSpec {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct ColumnSchema {
     pub name: String,
     pub col_type: MetaColType,
@@ -1931,6 +1942,7 @@ pub struct ColumnSchema {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct ForeignKeyConstraint {
     pub local_cols: Vec<String>,
     pub target_table: String,
@@ -1939,6 +1951,7 @@ pub struct ForeignKeyConstraint {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct CheckConstraint {
     pub expr_text: String,
     pub message: String,
@@ -1946,6 +1959,7 @@ pub struct CheckConstraint {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct TableSchema {
     pub id: TableId,
     pub canonical_name: String,
@@ -1987,6 +2001,7 @@ pub fn row_type_name(canonical: &str) -> String {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum AttrTargetSite {
     Function,
     Type,
@@ -2021,6 +2036,7 @@ impl AttrTargetSite {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct AttrDeclMeta {
     pub name: String,
     pub module: String,
@@ -2141,6 +2157,7 @@ pub fn parse_meta_table_attrs(attrs: &[Attribute]) -> Result<MetaTableAttrSpec, 
 
 /// Central registry of all built-in (`meta/*`, `compiler/*`) and user/attr tables.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct TableRegistry {
     pub schemas: Vec<TableSchema>,
     pub by_name: BTreeMap<String, TableId>,

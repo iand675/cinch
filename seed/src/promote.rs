@@ -42,6 +42,7 @@ pub const MAX_PROMOTE_CALL_DEPTH: usize = 256;
 
 /// Built-in binary operators supported in promoted functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum PBinOp {
     Add,
     Sub,
@@ -62,6 +63,7 @@ pub enum PBinOp {
 
 /// Built-in unary operators supported in promoted functions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum PUnaryOp {
     Neg,
     Not,
@@ -70,6 +72,7 @@ pub enum PUnaryOp {
 /// Native fast-path prelude functions available even when base modules are
 /// loaded from a precompiled `package.toml` without source ASTs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum NativeBuiltin {
     Not,
     Fst,
@@ -96,6 +99,7 @@ pub enum NativeBuiltin {
 
 /// Pattern in a promoted `case` expression.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum PPat {
     Wild,
     /// Binds the matched value into the next local stack slot.
@@ -116,6 +120,7 @@ pub enum PPat {
 
 /// One arm of a promoted `case` expression.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct PCaseArm {
     pub pat: PPat,
     pub guard: Option<PExpr>,
@@ -124,6 +129,7 @@ pub struct PCaseArm {
 
 /// Compact, slot-indexed compile-time expression IR.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum PExpr {
     /// Lexical slot index into the evaluation stack (`0..params`, then lets/patterns).
     Var(usize),
@@ -177,6 +183,7 @@ pub enum PExpr {
 /// Implementation backing a `PromotedFn`: either compiled from Cinch source
 /// equations or a native Rust fast-path for precompiled prelude functions.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum PromotedBody {
     Expr(Arc<PExpr>),
     Native(NativeBuiltin),
@@ -185,6 +192,7 @@ pub enum PromotedBody {
 /// A pure Cinch function promoted for native compile-time evaluation and
 /// zero-cost singleton lifting.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct PromotedFn {
     /// Canonical identity: `"Module.name"`.
     pub identity: String,
@@ -413,6 +421,7 @@ impl PVal {
 
 /// Environment holding all registered promoted functions (cheap `Arc` clone).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct PromotedEnv {
     fns: Arc<HashMap<String, PromotedFn>>,
 }

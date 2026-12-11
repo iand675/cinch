@@ -55,6 +55,7 @@ use crate::{Error, Result};
 
 /// The identities one compilation's `TypeExpr` texts refer to by handle.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct Handles {
     members: Vec<(String, LocalBinding)>,
     /// The module whose template made each group member (`note_group`).

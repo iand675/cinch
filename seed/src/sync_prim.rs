@@ -5,6 +5,7 @@
 use crate::types::Ty;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum AtomicOp {
     New,
     Load,
@@ -91,6 +92,7 @@ impl AtomicOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum RwLockOp {
     New,
     Read,
@@ -157,6 +159,7 @@ impl RwLockOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum ChannelOp {
     New,
     Close,
@@ -253,6 +256,7 @@ impl ChannelOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum SelectOp {
     New,
     Wait,

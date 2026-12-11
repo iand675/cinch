@@ -2,11 +2,13 @@
 // identities only. Checked bodies remain owned by the one actual Program.
 
 #[derive(Default)]
+#[derive(crate::Snap)]
 pub(crate) struct NativeSourceProofs {
     pub requests: Vec<PendingNativeSourceProof>,
     pub erased_roots: HashSet<LocalId>,
 }
 
+#[derive(crate::Snap)]
 pub(crate) struct PendingNativeSourceProof {
     pub request: crate::prim_verify::translate_val::CoreProofSiteRequest,
     pub dependencies: Vec<usize>,
@@ -28,6 +30,7 @@ struct NativeEffectPath<'a> {
 
 /// An obligation, not a readonly fact. The final source boundary must close
 /// the entire original typed call graph before any checked authority escapes.
+#[derive(crate::Snap)]
 struct NativeNoByteDebt {
     owner: GlobalId,
     callee: GlobalId,

@@ -883,12 +883,14 @@ struct ModuleBodyHeaders {
 /// post-staging source passes. Fresh generated declaration identities are
 /// deliberately absent and therefore still receive their ordinary check.
 #[derive(Default)]
+#[derive(crate::Snap)]
 struct CheckedModuleBodyHeaders {
     types: HashSet<String>,
     defaults: HashMap<String, HashSet<String>>,
 }
 
 #[derive(Default)]
+#[derive(crate::Snap)]
 struct ModuleEquations {
     by_name: HashMap<String, usize>,
     /// Each group is numbered by the position of its first equation.
@@ -23112,6 +23114,7 @@ impl AttrSite {
 
 /// Role of a declaration-level `#[global-allocator("...")]` hook.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum GlobalAllocHook {
     Alloc,
     Free,
@@ -23130,6 +23133,7 @@ impl GlobalAllocHook {
 
 /// One recorded declaration-level `#[global-allocator(...)]` hook.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct GlobalAllocHookDecl {
     pub role: GlobalAllocHook,
     pub unit: String,
@@ -23143,6 +23147,7 @@ pub(crate) struct GlobalAllocHookDecl {
 /// The by-value aggregate ABI spelling and trusted contract annotation on
 /// one foreign declaration (`#[byval]`, `#[sret]`, `#[trust-contract]`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) struct ForeignAbi {
     /// `#[byval]`: the aggregate parameters cross by value.
     pub byval: bool,
@@ -23772,6 +23777,7 @@ fn weight_value(a: &crate::ast::Attribute) -> Result<u32> {
 /// The parsed `#[repr(...)]` argument list (attribute annotations
 /// specification section 4.1).
 #[derive(Clone, Debug, Default, PartialEq)]
+#[derive(crate::Snap)]
 pub(crate) struct ReprSpec {
     /// `repr(C)`: the platform C layout algorithm over source-order
     /// fields.
@@ -24008,6 +24014,7 @@ fn repr_item_error(t: &str) -> String {
 /// measured by (the `Nat`/`Fin` bounded-counter pattern of
 /// design/safety-assertion-attributes.md rule 2).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum BoundArg {
     Num(u64),
     Name(String),
@@ -24024,6 +24031,7 @@ impl std::fmt::Display for BoundArg {
 
 /// `#[recursion "none"|"tail"|"bounded(n)"]` (section 10).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum RecursionSpec {
     /// No recursive calls (self or mutual).
     None,
@@ -24035,6 +24043,7 @@ pub(crate) enum RecursionSpec {
 
 /// `#[stack "constant"|"bounded(n)"]` (section 10).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum StackSpec {
     /// Tail or non-recursive.
     Constant,
@@ -24044,6 +24053,7 @@ pub(crate) enum StackSpec {
 
 /// `#[alloc "once"|"in-place"|"bounded(n)"]` (section 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum AllocSpec {
     /// At most one allocation site runs per call (the initialization pattern).
     Once,
@@ -24057,6 +24067,7 @@ pub(crate) enum AllocSpec {
 /// The safety assertions one attachment position carries (section 10),
 /// each with the span naming the assertion in violations.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub(crate) struct SafetySet {
     pub recursion: Option<(RecursionSpec, ast::Span)>,
     pub stack: Option<(StackSpec, ast::Span)>,
@@ -24271,6 +24282,7 @@ impl SafetySet {
 
 /// Module-level `#[global-allocator(...)]` preset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum ModuleGlobalAlloc {
     Default,
     System,
@@ -24281,6 +24293,7 @@ pub(crate) enum ModuleGlobalAlloc {
 /// Module-scope safety state (section 10): `#[profile "jpl"]`,
 /// `#[deny-warnings]`, and `#[global-allocator(...)]` on the module header.
 #[derive(Clone, Copy, Debug, Default)]
+#[derive(crate::Snap)]
 pub(crate) struct ModuleSafety {
     pub profile_jpl: bool,
     pub deny_warnings: bool,
@@ -24670,6 +24683,7 @@ fn validate_module_attrs(
 /// One named call site (for naming the offending call of a tail
 /// violation).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct CallRec {
     pub callee: String,
     pub span: ast::Span,
@@ -24682,6 +24696,7 @@ pub(crate) struct CallRec {
 
 /// The shape of one argument at a self-recursive call site.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum ArgShape {
     /// A value of this parameter's subcomponent tree.
     Sub { strict: bool },
@@ -24700,6 +24715,7 @@ pub(crate) enum ArgShape {
 /// `bounded(n)` structural proof reads these, and size-change termination
 /// reads `sct_edges` for lexicographic, permuted, and guarded `Nat` descent).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct SelfCallRec {
     pub span: ast::Span,
     pub tail: bool,
@@ -24717,6 +24733,7 @@ pub(crate) struct SelfCallRec {
 /// specification section 10: cons, closures, thunks, `Mut`, strings,
 /// `Bytes`, foreign aggregates). An allocation violation names it.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct AllocRec {
     pub what: String,
     pub span: ast::Span,
@@ -24727,6 +24744,7 @@ pub(crate) struct AllocRec {
 
 /// Structured per-path allocation expression for `#[alloc("bounded(n)")]`.
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum AllocExpr {
     Zero,
     /// One local heap allocation site.
@@ -24749,6 +24767,7 @@ pub(crate) enum AllocExpr {
 
 /// Structured branch-wise credit-accounting tree for `#[fip]` (fully in-place).
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum FipNode {
     Zero,
     /// A heap constructor/record/tuple allocation of `arity >= 1` fields
@@ -24772,6 +24791,7 @@ pub(crate) enum FipNode {
 
 /// One branch of a `#[fip]` check.
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct FipBranch {
     pub earned_credits: Vec<usize>,
     pub aliased_scrutinee: Option<String>,
@@ -24781,6 +24801,7 @@ pub(crate) struct FipBranch {
 /// What one definition's body contains, collected from the surface
 /// syntax with spans so violations name the offending site.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub(crate) struct BodyFacts {
     /// The body's source line span (its syntax's first to last line).
     pub body_lines: u64,
@@ -27518,6 +27539,7 @@ fn build_fip_node(
 
 /// The depth bound one proof method establishes (decision D113).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum Established {
     /// A number of nested recursive calls.
     Num(u64),
@@ -27532,6 +27554,7 @@ pub(crate) enum Established {
 /// One definition's verified safety state (attribute annotations
 /// specification section 10).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct SafetyRecord {
     /// The unit name (`Module.name`).
     pub key: String,
@@ -28787,6 +28810,7 @@ impl Checker {
 /// formula, the verification result (which argument discharged it), and
 /// the stated assumptions. Definition names, never paths.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct TemporalRow {
     /// The definition (`Module.name`).
     pub definition: String,
@@ -35001,6 +35025,144 @@ impl Drop for IsolatedCheckGuard {
     }
 }
 
+thread_local! {
+    /// The checked base library cache a driver check runs under
+    /// (`crate::base_cache`); absent everywhere else.
+    static BASE_CACHE: std::cell::RefCell<Option<std::rc::Rc<crate::base_cache::Store>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Run `f` with the checked base library cache available to the program
+/// checks it makes on this thread.
+pub(crate) fn with_base_cache<T>(store: Option<crate::base_cache::Store>, f: impl FnOnce() -> T) -> T {
+    struct Guard(Option<std::rc::Rc<crate::base_cache::Store>>);
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            BASE_CACHE.with(|cell| *cell.borrow_mut() = self.0.take());
+        }
+    }
+    let prev = BASE_CACHE.with(|cell| cell.replace(store.map(std::rc::Rc::new)));
+    let _guard = Guard(prev);
+    f()
+}
+
+/// The checker state after the base library alone has been checked: its
+/// headers collected, layouts, foreign contracts and `prim` bodies done,
+/// and every embedded body checked. A program check continues from here
+/// exactly as it continues from a base it checked itself, which is what
+/// lets the state come from the cache (`crate::base_cache`).
+///
+/// The base modules' syntax is part of the state: checking writes name
+/// resolutions into shared syntax nodes that later phases (interfaces,
+/// native tables, meta source tables) read back from these modules.
+#[derive(crate::Snap)]
+struct BaseCheckpoint {
+    checker: Checker,
+    completed: CheckedModuleBodyHeaders,
+    prelude: Vec<ast::Module>,
+}
+
+/// Version of the [`BaseCheckpoint`] layout, in the cache key alongside the
+/// compiler's identity.
+pub(crate) const BASE_CHECKPOINT_FORMAT: u32 = 1;
+
+/// The inputs, besides the base sources and the compiler, that change how
+/// the base is checked in a program check. Each is a value the checker
+/// reads while it checks the base alone:
+///
+/// - the target profile (and the build profiles derived from it), which
+///   selects conditional declarations and `prim` bodies and sets the word
+///   size, `jpl`, `deny_todo` and `allow_eval`;
+/// - the staging mode, which compile-time evaluation consults;
+/// - whether instance searches are recorded and whether source context and
+///   user erasure bodies are retained, which decide what checking keeps;
+/// - whether generated headers are deferred, which changes header
+///   collection;
+/// - whether the build wraps for tests, which wrap rows record.
+fn base_check_config(
+    profile: &crate::core::TargetProfile,
+    scx: &StagingCx,
+    retain_source_context: bool,
+    retain_user_erasure: bool,
+    defer_generated_headers: bool,
+) -> String {
+    format!(
+        "format={BASE_CHECKPOINT_FORMAT}\nprofile={profile:?}\nbuild={:?}\nstage_mode={:?}\nrecord_instance_searches={}\n\
+         retain_source_context={retain_source_context}\nretain_user_erasure={retain_user_erasure}\n\
+         defer_generated_headers={defer_generated_headers}\nwrap_test_build={}\n",
+        crate::core::BuildProfiles::of_target(profile),
+        scx.mode,
+        RECORD_INSTANCE_SEARCHES.with(|f| f.get()),
+        scx.run_meta_tests,
+    )
+}
+
+/// Why this program check cannot start from a separately checked base, or
+/// `None` when it can. Each case is one where the program reaches into the
+/// base's own checking: a module that replaces or nests under a base
+/// module, a module or package setting that names a base module, WIT
+/// adapters installed into the prelude's scope, dependency interfaces that
+/// extend the base's open types, and the editor and probe front ends, which
+/// read state the base check records.
+fn base_split_refusal(
+    prelude: &[ast::Module],
+    modules: &[ast::Module],
+    scx: &StagingCx,
+    wit: &[crate::interface::WitAdapter],
+    module_preludes: &HashMap<String, String>,
+    probe: bool,
+    references: bool,
+) -> Option<&'static str> {
+    if probe || references {
+        return Some("a probe or editor check reads the base check's records");
+    }
+    if !wit.is_empty() {
+        return Some("WIT adapters install into the prelude's scope");
+    }
+    if !scx.world_ifaces.is_empty() {
+        return Some("dependency interfaces can extend the base's open types");
+    }
+    let base: HashSet<&str> = prelude.iter().map(|m| m.name.text.as_str()).collect();
+    if module_preludes.keys().any(|m| base.contains(m.as_str())) {
+        return Some("a package setting names a base module");
+    }
+    for m in modules {
+        let name = m.name.text.as_str();
+        let last = name.rsplit('/').next().unwrap_or(name);
+        if base.contains(name)
+            || base.iter().any(|b| b.starts_with(name) && b.as_bytes().get(name.len()) == Some(&b'/'))
+            || base.iter().any(|b| b.rsplit('/').next() == Some(last))
+            || m.parent_module.as_deref().is_some_and(|p| base.contains(p))
+        {
+            return Some("a program module shares a name with a base module");
+        }
+    }
+    None
+}
+
+impl BaseCheckpoint {
+    fn decode(bytes: &[u8]) -> crate::snap::SnapResult<BaseCheckpoint> {
+        crate::snap::decode(bytes)
+    }
+}
+
+/// Encode a [`BaseCheckpoint`] from borrowed parts, in its field order.
+fn encode_base_checkpoint(
+    checker: &Checker,
+    completed: &CheckedModuleBodyHeaders,
+    prelude: &[ast::Module],
+) -> std::result::Result<Vec<u8>, &'static str> {
+    use crate::snap::Snap;
+    let mut w = crate::snap::Writer::new();
+    checker.put(&mut w);
+    completed.put(&mut w);
+    w.uint(prelude.len() as u64);
+    for module in prelude {
+        module.put(&mut w);
+    }
+    w.finish()
+}
+
 #[crate::grows_stack]
 fn check_program_multi_full_prepared_core(
     mut prelude_buf: ModuleSlice<'_>,
@@ -35058,6 +35220,70 @@ fn check_program_multi_full_prepared_core(
     } else {
         (Vec::new(), Vec::new())
     };
+    #[crate::grows_stack]
+    fn decl_has_meta_rule(decl: &ast::Decl) -> bool {
+        let mut decl = decl;
+        while let ast::Decl::Attributed { inner, .. } = decl { decl = inner; }
+        matches!(decl, ast::Decl::Meta(ast::MetaDecl::Rule { .. }))
+    }
+    // Mutation re-checks (`#[check_mutations]`, `cinch mutate`) need the
+    // user equations after their bodies are checked.
+    let retain_user_erasure = retain_source_context
+        || modules_buf.as_slice().iter().any(|m| m.decls.iter().any(decl_needs_erasure_bodies))
+        || !mutation_targets.is_empty()
+        || RETAIN_MUTATION_EQUATIONS.with(|retain| retain.get());
+    let defer_generated_headers = modules_buf
+        .as_slice()
+        .iter()
+        .any(|m| m.decls.iter().any(decl_has_meta_rule));
+    // The checked base library cache (`crate::base_cache`): when the driver
+    // offers one and the program stays out of the base's own checking, the
+    // base is checked on its own first, so its state can come from an entry
+    // instead. A cold check takes the same split path and writes the entry.
+    let base_plan: Option<(std::rc::Rc<crate::base_cache::Store>, String)> =
+        match BASE_CACHE.with(|cell| cell.borrow().clone()) {
+            None => None,
+            Some(store) => match base_split_refusal(
+                prelude_buf.as_slice(),
+                modules_buf.as_slice(),
+                scx,
+                wit,
+                module_preludes,
+                probe.is_some(),
+                reference_sink.is_some(),
+            ) {
+                Some(reason) => {
+                    store.note(&format!("checking the base inline: {reason}"));
+                    None
+                }
+                None => {
+                    let config = base_check_config(
+                        profile,
+                        scx,
+                        retain_source_context,
+                        retain_user_erasure,
+                        defer_generated_headers,
+                    );
+                    let key = store.key(&config);
+                    Some((store, key))
+                }
+            },
+        };
+    let mut restored: Option<BaseCheckpoint> = None;
+    if let Some((store, key)) = &base_plan {
+        if let Some(bytes) = store.load(key) {
+            match BaseCheckpoint::decode(&bytes) {
+                Ok(mut checkpoint) => {
+                    prelude_buf = ModuleSlice::Owned(std::mem::take(&mut checkpoint.prelude));
+                    store.note(&format!("hit {key}"));
+                    restored = Some(checkpoint);
+                }
+                Err(e) => store.note(&format!(
+                    "entry {key} does not decode ({e}); checking the base from source"
+                )),
+            }
+        }
+    }
     let prelude = prelude_buf.as_slice();
     let modules = modules_buf.as_slice();
     let Some(facade) = prelude.iter().find(|m| m.name.text == "prelude") else {
@@ -35085,35 +35311,65 @@ fn check_program_multi_full_prepared_core(
             _ => false,
         }
     }
-    let user_needs_erasure_bodies = modules
-        .iter()
-        .any(|m| m.decls.iter().any(decl_needs_erasure_bodies));
     let editor_enabled = reference_sink.is_some();
-    let make_checker = || -> Result<Checker> {
-        let mut c = Checker::new();
+    let base_files: HashMap<String, String> = scx
+        .files
+        .iter()
+        .filter(|(m, _)| prelude.iter().any(|p| &p.name.text == *m))
+        .map(|(m, f)| (m.clone(), f.clone()))
+        .collect();
+    // A separately checked base sees no program: its staging context holds
+    // only the base's own files and fixities.
+    let base_scx = StagingCx {
+        mode: scx.mode,
+        files: base_files.clone(),
+        fixities: scx
+            .fixities
+            .iter()
+            .filter(|(m, _)| base_files.contains_key(*m))
+            .map(|(m, f)| (m.clone(), f.clone()))
+            .collect(),
+        schema_tool: scx.schema_tool.clone(),
+        run_meta_tests: scx.run_meta_tests,
+        ..StagingCx::default()
+    };
+    // The settings that name the program, for a checker that has checked
+    // the base on its own (or is about to check both together).
+    let apply_program = |c: &mut Checker| {
         c.entry_modules = scx.entry_modules.iter().cloned().collect();
-        c.wrap_test_build = scx.run_meta_tests;
         c.allow_world_root_scope = scx.is_root_target;
+        c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
+        c.module_files = scx.files.clone();
+        c.fold_scx = Some(scx.clone());
+        c.module_preludes = module_preludes.clone();
+        for dep in &scx.world_ifaces {
+            for t in &dep.exports.types {
+                if let Some(scope_s) = &t.open_scope {
+                    let scope = match scope_s.as_str() {
+                        "Local" => ast::OpenScope::Local,
+                        "Package" => ast::OpenScope::Package,
+                        "World" => ast::OpenScope::World,
+                        _ => continue,
+                    };
+                    c.open_type_scopes.entry(t.identity.clone()).or_insert(scope);
+                }
+            }
+        }
+    };
+    // `base_only` builds the checker for the base on its own: the settings
+    // that name the program (its entry modules, files, packages and
+    // dependency interfaces) are applied afterwards by `apply_program`.
+    let make_checker = |base_only: bool| -> Result<Checker> {
+        let mut c = Checker::new();
+        c.wrap_test_build = scx.run_meta_tests;
         c.record_instance_searches = RECORD_INSTANCE_SEARCHES.with(|f| f.get());
         c.retain_source_context = retain_source_context;
-        // Mutation re-checks (`#[check_mutations]`, `cinch mutate`) need the
-        // user equations after their bodies are checked.
-        c.retain_all_user_erasure_bodies = retain_source_context
-            || user_needs_erasure_bodies
-            || !mutation_targets.is_empty()
-            || RETAIN_MUTATION_EQUATIONS.with(|retain| retain.get());
+        c.retain_all_user_erasure_bodies = retain_user_erasure;
         if editor_enabled {
             *c.editor_references.get_mut() = Some(Vec::new());
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
         }
-        let decl_has_meta_rule = |decl: &ast::Decl| {
-            let mut decl = decl;
-            while let ast::Decl::Attributed { inner, .. } = decl { decl = inner; }
-            matches!(decl, ast::Decl::Meta(ast::MetaDecl::Rule { .. }))
-        };
-        c.defer_generated_headers = modules
-            .iter()
-            .any(|m| m.decls.iter().any(decl_has_meta_rule));
+        c.defer_generated_headers = defer_generated_headers;
         c.install_builtins();
         c.allow_eval = profile.allow_eval;
         c.usize_bits = profile.word_size;
@@ -35134,26 +35390,15 @@ fn check_program_multi_full_prepared_core(
         // family is the standard library, not flight code.
         c.jpl_target = profile.jpl;
         c.deny_todo = profile.deny_todo;
-        c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
         c.install_wit_api(wit, &prelude_name)?;
         c.stage_mode = scx.mode;
-        c.module_files = scx.files.clone();
-        c.fold_scx = Some(scx.clone());
         c.prelude_default = prelude_name.clone();
         c.prelude_module = prelude_name.clone();
-        c.module_preludes = module_preludes.clone();
-        for dep in &scx.world_ifaces {
-            for t in &dep.exports.types {
-                if let Some(scope_s) = &t.open_scope {
-                    let scope = match scope_s.as_str() {
-                        "Local" => ast::OpenScope::Local,
-                        "Package" => ast::OpenScope::Package,
-                        "World" => ast::OpenScope::World,
-                        _ => continue,
-                    };
-                    c.open_type_scopes.entry(t.identity.clone()).or_insert(scope);
-                }
-            }
+        if base_only {
+            c.module_files = base_files.clone();
+            c.fold_scx = Some(base_scx.clone());
+        } else {
+            apply_program(&mut c);
         }
         Ok(c)
     };
@@ -35178,7 +35423,21 @@ fn check_program_multi_full_prepared_core(
         .filter(|p| user_names.contains(p.name.text.as_str()))
         .map(|p| p.name.text.as_str())
         .collect();
-    let collect_headers = |c: &mut Checker| -> Result<Vec<&ast::Module>> {
+    // Which modules a header collection covers: the base and the program
+    // together (the ordinary check), the base alone (a separately checked
+    // base), or the program on top of a base checked earlier.
+    #[derive(Clone, Copy, PartialEq)]
+    enum HeaderPart {
+        All,
+        Base,
+        Program,
+    }
+    let collect_headers = |c: &mut Checker, part: HeaderPart| -> Result<Vec<&ast::Module>> {
+        let (prelude, modules): (&[ast::Module], &[ast::Module]) = match part {
+            HeaderPart::All => (prelude, modules),
+            HeaderPart::Base => (prelude, &[]),
+            HeaderPart::Program => (&[], modules),
+        };
         c.collecting_declarations = true;
         for m in prelude.iter().chain(modules) {
             c.module_names.insert(m.name.text.clone());
@@ -35428,91 +35687,213 @@ fn check_program_multi_full_prepared_core(
         Ok(family)
     };
     trace_checker_phase(phase_trace, "prepare", "headers.begin", None);
-    let mut c = make_checker()?;
-    let family = match collect_headers(&mut c) {
-        Ok(family) => family,
-        Err(error) if !c.declaration_needs_headers.get() => return Err(error),
-        Err(_) => {
-            // Only programs whose headers need global index evidence take
-            // this path. Provisional checkers never elaborate bodies or emit
-            // interfaces. Every successful result is rebuilt strictly.
-            let mut seed: Option<Arc<DeclarationInstanceSeed>> = None;
-            let mut seen: Vec<Arc<DeclarationInstanceSeed>> = Vec::new();
-            let mut checked = None;
-            let limit = prelude.iter().chain(modules).map(|module| module.decls.len()).sum::<usize>() + 2;
-            for _ in 0..limit {
-                let mut provisional = make_checker()?;
-                provisional.provisional_declarations = true;
-                provisional.uni.provisional_declarations(true);
-                provisional.declaration_seed = seed.clone();
-                collect_headers(&mut provisional)?;
-                let headers = provisional.instance_list;
-                if seed.as_deref().is_some_and(|prior| prior.instances == headers) {
-                    if !headers.iter().all(InstanceInfo::closed_declaration_header) {
-                        return Err(Error::plain("cyclic or undetermined declaration evidence in instance headers"));
-                    }
-                    let mut strict = make_checker()?;
-                    strict.declaration_seed = seed.clone();
-                    let family = collect_headers(&mut strict)?;
-                    if strict.instance_list == headers {
-                        strict.declaration_seed = None;
-                        checked = Some((strict, family));
-                        break;
-                    }
-                    seed = Some(Arc::new(DeclarationInstanceSeed::new(strict.instance_list)));
-                } else {
-                    if seen.iter().any(|prior| prior.instances == headers) {
-                        return Err(Error::plain("cyclic declaration evidence: instance headers do not stabilize"));
-                    }
-                    let headers = Arc::new(DeclarationInstanceSeed::new(headers));
-                    seen.push(Arc::clone(&headers));
-                    seed = Some(headers);
-                }
-            }
-            let Some((strict, family)) = checked else {
-                return Err(Error::plain("declaration evidence did not stabilize within the declaration dependency bound"));
-            };
-            c = strict;
-            family
+    // Header collection for the whole program or the base alone, retried
+    // with provisional checkers when headers need global index evidence.
+    let checked_headers = |part: HeaderPart| -> Result<(Checker, Vec<&ast::Module>)> {
+        let base_only = part == HeaderPart::Base;
+        let mut c = make_checker(base_only)?;
+        let error = match collect_headers(&mut c, part) {
+            Ok(family) => return Ok((c, family)),
+            Err(error) => error,
+        };
+        if !c.declaration_needs_headers.get() {
+            return Err(error);
         }
+        // Only programs whose headers need global index evidence take
+        // this path. Provisional checkers never elaborate bodies or emit
+        // interfaces. Every successful result is rebuilt strictly.
+        let (prelude, modules): (&[ast::Module], &[ast::Module]) =
+            if base_only { (prelude, &[]) } else { (prelude, modules) };
+        let mut seed: Option<Arc<DeclarationInstanceSeed>> = None;
+        let mut seen: Vec<Arc<DeclarationInstanceSeed>> = Vec::new();
+        let limit = prelude.iter().chain(modules).map(|module| module.decls.len()).sum::<usize>() + 2;
+        for _ in 0..limit {
+            let mut provisional = make_checker(base_only)?;
+            provisional.provisional_declarations = true;
+            provisional.uni.provisional_declarations(true);
+            provisional.declaration_seed = seed.clone();
+            collect_headers(&mut provisional, part)?;
+            let headers = provisional.instance_list;
+            if seed.as_deref().is_some_and(|prior| prior.instances == headers) {
+                if !headers.iter().all(InstanceInfo::closed_declaration_header) {
+                    return Err(Error::plain("cyclic or undetermined declaration evidence in instance headers"));
+                }
+                let mut strict = make_checker(base_only)?;
+                strict.declaration_seed = seed.clone();
+                let family = collect_headers(&mut strict, part)?;
+                if strict.instance_list == headers {
+                    strict.declaration_seed = None;
+                    return Ok((strict, family));
+                }
+                seed = Some(Arc::new(DeclarationInstanceSeed::new(strict.instance_list)));
+            } else {
+                if seen.iter().any(|prior| prior.instances == headers) {
+                    return Err(Error::plain("cyclic declaration evidence: instance headers do not stabilize"));
+                }
+                let headers = Arc::new(DeclarationInstanceSeed::new(headers));
+                seen.push(Arc::clone(&headers));
+                seed = Some(headers);
+            }
+        }
+        Err(Error::plain("declaration evidence did not stabilize within the declaration dependency bound"))
     };
-    let family_names: Vec<String> = family.iter().map(|m| m.name.text.clone()).collect();
+    // The steps that run once every header is collected: module
+    // parameters, layouts, foreign contracts, statics, task forwarders,
+    // native source proof cohorts, and the base's `prim` bodies.
+    let finish_headers = |c: &mut Checker, family_names: &[String]| -> Result<()> {
+        if c.defer_generated_headers { c.finish_deferred_headers(false)?; }
+        // Module parameter types convert once every name is collected (module
+        // parameters as module arguments).
+        c.finish_module_params()?;
+        // ABI layout facts resolve once every type name is known (attribute
+        // annotations specification section 4.3); the packed-borrow rule of
+        // section 4.2 reads them during checking.
+        c.compute_layouts()?;
+        c.compute_unpack_plans()?;
+        // Foreign binding contracts classify their parameters against the
+        // recorded layouts (foreign function interface specification
+        // section 2).
+        c.build_foreign_contracts()?;
+        c.check_statics()?;
+        c.prepare_task_forwarders();
+        c.prepare_native_source_proofs();
+        let prelude_names: HashSet<&str> = family_names.iter().map(String::as_str).collect();
+        c.check_prims_for(|m| prelude_names.contains(m))?;
+        Ok(())
+    };
     let shadow_names: std::collections::HashSet<String> =
         shadow_set.iter().map(|s| (*s).to_string()).collect();
-    drop(family);
+    let base_names: Vec<String> = prelude.iter().map(|m| m.name.text.clone()).collect();
+    // A base checked on its own, from the cache or now, with the program's
+    // headers collected on top. `None` when the program has to be checked
+    // together with the base after all.
+    let mut split: Option<(Checker, CheckedModuleBodyHeaders)> = None;
+    if let Some((store, key)) = &base_plan {
+        let (mut c, completed) = match restored.take() {
+            Some(checkpoint) => {
+                let mut c = checkpoint.checker;
+                c.declaration_trace = checker_phase_clock();
+                (c, checkpoint.completed)
+            }
+            None => {
+                let expansions = crate::lexer::expansion_count();
+                let (mut c, family) = checked_headers(HeaderPart::Base)?;
+                drop(family);
+                trace_checker_phase(phase_trace, "prepare", "base_layout.begin", None);
+                finish_headers(&mut c, &base_names)?;
+                trace_checker_phase(phase_trace, "prepare", "base_bodies.begin", None);
+                let mut completed = CheckedModuleBodyHeaders::default();
+                c.check_module_bodies(base_names.iter().map(String::as_str), None,
+                    &mut completed, false)?;
+                trace_checker_phase(phase_trace, "prepare", "base_bodies.end", None);
+                // Binder origins are addresses in this binary; a restored
+                // checker has none, so the checker that wrote the entry
+                // drops them too.
+                c.local_origin.clear();
+                if crate::lexer::expansion_count() != expansions {
+                    store.note("not storing the base: checking it recorded macro expansions");
+                } else {
+                    match encode_base_checkpoint(&c, &completed, prelude) {
+                        Ok(bytes) => store.save(key, &bytes),
+                        Err(reason) => store.note(&format!("not storing the base: {reason}")),
+                    }
+                }
+                (c, completed)
+            }
+        };
+        apply_program(&mut c);
+        let base_set: HashSet<&str> = base_names.iter().map(String::as_str).collect();
+        let is_base_unit = |id: &str| id.rsplit_once('.').is_some_and(|(m, _)| base_set.contains(m));
+        // The base's bodies were checked before the program's headers
+        // existed. In the combined check they were checked after, so each
+        // way the program's headers can change what a base body sees sends
+        // the check back to the combined order.
+        let alias_clash = modules.iter().any(|m| {
+            let name = m.name.text.as_str();
+            c.types.contains_key(name)
+                || c.sigs.contains_key(name)
+                || c.module_views.values().flatten().any(|v| v.alias == name)
+        });
+        let reaches_base: Option<&'static str> = if alias_clash {
+            Some("a program module is named like a base type, class or import alias")
+        } else {
+            let types_before: HashSet<String> =
+                c.types.values().flatten().map(|t| t.identity.clone()).collect();
+            let classes_before: HashSet<String> = c
+                .sigs
+                .values()
+                .flatten()
+                .map(|s| c.signature_key(&s.module, &s.name))
+                .collect();
+            let open_before = c.static_open_ctors.clone();
+            let instances_before = c.instance_list.len();
+            let cohort_before = c.native_source_cohort.clone();
+            match collect_headers(&mut c, HeaderPart::Program) {
+                Err(error) if !c.declaration_needs_headers.get() => return Err(error),
+                Err(_) => Some("the program's headers need global index evidence"),
+                Ok(_) => {
+                    let user_head = |inst: &InstanceInfo| {
+                        matches!(inst.target.args.first(),
+                            Some(Ty::Adt(id, _)) if !types_before.contains(&id.to_string()))
+                    };
+                    if c.static_open_ctors.iter().any(|entry| {
+                        !open_before.contains(entry) && types_before.contains(&entry.0)
+                    }) {
+                        Some("the program extends an open type of the base")
+                    } else if c.instance_list[instances_before..].iter().any(|inst| {
+                        classes_before.contains(&inst.target.class) && !user_head(inst)
+                    }) {
+                        Some("the program declares a base class instance at a base type")
+                    } else {
+                        // Task forwarders found for base definitions before
+                        // the base bodies were checked stay as they were;
+                        // the program's own are found now.
+                        let base_forwarders = c.task_forwarders.clone();
+                        finish_headers(&mut c, &base_names)?;
+                        c.task_forwarders.retain(|id| !is_base_unit(&id.0));
+                        c.task_forwarders.extend(base_forwarders);
+                        if c.native_source_cohort.iter().any(|id| {
+                            is_base_unit(&id.0) && !cohort_before.contains(id)
+                        }) {
+                            Some("the program's proofs reach base definitions")
+                        } else {
+                            None
+                        }
+                    }
+                }
+            }
+        };
+        match reaches_base {
+            None => split = Some((c, completed)),
+            Some(reason) => store.note(&format!("checking the base inline: {reason}")),
+        }
+    }
+    let (mut c, family_names, mut completed_body_headers) = match split {
+        Some((c, completed)) => {
+            trace_checker_phase(phase_trace, "prepare", "headers.end", None);
+            (c, base_names, completed)
+        }
+        None => {
+            let (mut c, family) = checked_headers(HeaderPart::All)?;
+            let family_names: Vec<String> = family.iter().map(|m| m.name.text.clone()).collect();
+            drop(family);
+            trace_checker_phase(phase_trace, "prepare", "headers.end", None);
+            trace_checker_phase(phase_trace, "prepare", "initial_layout.begin", None);
+            finish_headers(&mut c, &family_names)?;
+            trace_checker_phase(phase_trace, "prepare", "initial_layout.end", None);
+            trace_checker_phase(phase_trace, "prepare", "embedded_bodies.begin", None);
+            // The prelude family compiles first: its functions and instances run
+            // during compile-time evaluation.
+            let mut completed_body_headers = CheckedModuleBodyHeaders::default();
+            c.check_module_bodies(family_names.iter().map(String::as_str), None,
+                &mut completed_body_headers, false)?;
+            trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
+            (c, family_names, completed_body_headers)
+        }
+    };
     drop(shadow_set);
     drop(user_names);
     let _ = (prelude, modules);
-    trace_checker_phase(phase_trace, "prepare", "headers.end", None);
-    trace_checker_phase(phase_trace, "prepare", "initial_layout.begin", None);
-    if c.defer_generated_headers { c.finish_deferred_headers(false)?; }
-    // Module parameter types convert once every name is collected (module
-    // parameters as module arguments).
-    c.finish_module_params()?;
-    // ABI layout facts resolve once every type name is known (attribute
-    // annotations specification section 4.3); the packed-borrow rule of
-    // section 4.2 reads them during checking.
-    c.compute_layouts()?;
-    c.compute_unpack_plans()?;
-    // Foreign binding contracts classify their parameters against the
-    // recorded layouts (foreign function interface specification
-    // section 2).
-    c.build_foreign_contracts()?;
-    c.check_statics()?;
-    c.prepare_task_forwarders();
-    c.prepare_native_source_proofs();
-    {
-        let prelude_names: HashSet<&str> = family_names.iter().map(String::as_str).collect();
-        c.check_prims_for(|m| prelude_names.contains(m))?;
-    }
-    trace_checker_phase(phase_trace, "prepare", "initial_layout.end", None);
-    trace_checker_phase(phase_trace, "prepare", "embedded_bodies.begin", None);
-    // The prelude family compiles first: its functions and instances run
-    // during compile-time evaluation.
-    let mut completed_body_headers = CheckedModuleBodyHeaders::default();
-    c.check_module_bodies(family_names.iter().map(String::as_str), None,
-        &mut completed_body_headers, false)?;
-    trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
     trace_checker_phase(phase_trace, "prepare", "staging.begin", None);
     // The staging phase (modules specification sections 7-10): compile
     // the compile-time fragment, schedule and run generators, expand macro
@@ -36377,6 +36758,7 @@ pub fn check_program(prelude: &[ast::Module], user: &ast::Module) -> Result<Prog
 
 /// Inputs to the staging phase (modules specification sections 9 and 10).
 #[derive(Clone)]
+#[derive(crate::Snap)]
 pub struct StagingCx {
     /// Per-module fixity tables, for parsing spliced `Syntax`.
     pub fixities: HashMap<String, crate::parser::FixityTable>,

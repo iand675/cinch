@@ -164,6 +164,13 @@ pub fn expansion_of(span: Span) -> Option<ExpSite> {
     EXPANSIONS.with(|e| e.borrow().get(span.line().saturating_sub(1) as usize).cloned())
 }
 
+/// How many expansions this thread has recorded. A generated span names
+/// its expansion by position in this arena, so state holding one is only
+/// meaningful beside the same arena.
+pub fn expansion_count() -> usize {
+    EXPANSIONS.with(|e| e.borrow().len())
+}
+
 impl fmt::Display for Span {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match expansion_of(*self) {
@@ -187,6 +194,7 @@ impl fmt::Display for Span {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum Tok {
     // Names.
     VarId(String),
@@ -332,6 +340,7 @@ pub enum Tok {
 }
 
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub struct Token {
     pub tok: Tok,
     pub span: Span,

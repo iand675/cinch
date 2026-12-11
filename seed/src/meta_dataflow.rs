@@ -17,12 +17,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 pub const DEFAULT_ACCESS_PATH_K: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum BuiltinDataflowKind {
     Dataflow,
     Taint,
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct DataflowInstanceSpec {
     pub alias: String,
     pub kind: BuiltinDataflowKind,

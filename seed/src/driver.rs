@@ -8390,16 +8390,21 @@ fn driver_with_profile_opts_impl(
         })
     } else {
         let prelude_modules = prelude.modules;
-        check::with_compact_native_tables(|| {
-            check::check_program_with_interface_hashes_owned(
-                prelude_modules,
-                modules,
-                &hashes,
-                &scx,
-                &adapters,
-                profile,
-                &project.module_preludes,
-            )
+        // The checked base comes from the base library cache when it can
+        // (`crate::base_cache`); the proof attachment path above checks the
+        // base itself, since it retains every source table it read.
+        check::with_base_cache(crate::base_cache::Store::for_driver(), || {
+            check::with_compact_native_tables(|| {
+                check::check_program_with_interface_hashes_owned(
+                    prelude_modules,
+                    modules,
+                    &hashes,
+                    &scx,
+                    &adapters,
+                    profile,
+                    &project.module_preludes,
+                )
+            })
         })
         .map(|(program, ifaces, hashes, report)| (program, ifaces, hashes, report, None))
     };

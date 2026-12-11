@@ -36,6 +36,7 @@ use std::fmt;
 /// `Wide` representation class, never in a word. Their names are kernel
 /// types like every scalar's; their operations live in `Data.Wide`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum Scalar {
     I8,
     I16,
@@ -315,14 +316,17 @@ impl fmt::Display for Scalar {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct MetaId(pub usize);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct RowMetaId(pub usize);
 
 /// A usage multiplicity on an arrow's parameter (ownership and usage
 /// design, section 2): erased, linear, affine or unrestricted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum Mult {
     /// `%0`: never used at runtime.
     Zero,
@@ -373,6 +377,7 @@ impl fmt::Display for Mult {
 
 /// One effect label, e.g. `IO`, `Eval r` (region arg), or `Throw ParseErr` (type arg).
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct EffLabel {
     pub head: Interned,
     pub arg: Option<Interned>,
@@ -471,6 +476,7 @@ impl fmt::Display for EffLabel {
 /// The tail of an effect row: closed, a rigid row variable from a
 /// signature, or a row metavariable.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
+#[derive(crate::Snap)]
 pub enum RowTail {
     /// No tail: the row is exactly its labels.
     #[default]
@@ -483,6 +489,7 @@ pub enum RowTail {
 
 /// An effect row: a set of labels plus a tail.
 #[derive(crate::StackClone, Debug, PartialEq, Default)]
+#[derive(crate::Snap)]
 pub struct EffRow {
     pub labels: Vec<EffLabel>,
     pub tail: RowTail,
@@ -569,6 +576,7 @@ impl fmt::Display for EffRow {
 /// design, section 2). `Type i : Type (i + 1)`, so `Type : Type` is never
 /// admitted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum Sort {
     Type(u32),
     Prop,
@@ -588,6 +596,7 @@ impl fmt::Display for Sort {
 /// (`Vec (k + 1) a`): these reduce on numerals only (dependent core kernel
 /// design, section 4), never through class dictionaries.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum IdxOp {
     Add,
     Sub,
@@ -607,6 +616,7 @@ impl fmt::Display for IdxOp {
 /// Comparison on index values; the proposition `a < b` and friends
 /// (`Eq x y` has its own form because it is type-parametric).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum IdxCmp {
     Eq,
     Ne,
@@ -640,6 +650,7 @@ pub(crate) const BYTE_LENGTH_INDEX: &str = "<intrinsic>.bytes-length";
 /// named total definitions. Inference variables support implicit-argument
 /// solving (design section 2: elaboration is insert-and-solve).
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum ITerm {
     Var(Interned),
     /// A checked runtime value, independent of spelling and of the dictionary
@@ -677,6 +688,7 @@ pub enum ITerm {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum IndexEvidence {
     Parameter(String),
     Local(usize),
@@ -714,6 +726,7 @@ impl IndexSubstitution<'_> {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum IndexHead {
     Function(String),
     Dictionary(String),
@@ -724,6 +737,7 @@ pub enum IndexHead {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct IndexInstantiation {
     pub head: IndexHead,
     pub types: Vec<Ty>,
@@ -735,6 +749,7 @@ pub struct IndexInstantiation {
 /// carriers select their actual runtime representation; erased arguments still
 /// contribute to type identity, substitution and metavariable ownership.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum IndexArgument {
     Value { value: ITerm, carrier: Ty, runtime: bool },
     Proposition(PTerm),
@@ -1273,6 +1288,7 @@ impl Spell for ITerm {
 /// and disjunction (the refinement lattice: compound predicates), and
 /// inference variables for implicit solving.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum PTerm {
     /// Logical constants in Prop, distinct from Bool values.
     Lit(bool),
@@ -1315,6 +1331,7 @@ pub enum PTerm {
 /// over specific operand shapes only, checked where a refinement or a
 /// `decide` names it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum PredFn {
     /// A list-shaped value is not its empty constructor (`List`).
     NotNull,
@@ -2201,6 +2218,7 @@ fn ne_atom(a: &PTerm) -> Option<(ITerm, i128)> {
 /// The integer domain a term's values range over, which fixes what its
 /// arithmetic means to the solver.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum IntSort {
     /// `Nat`: exact arithmetic, never negative.
     Nat,
@@ -3879,6 +3897,7 @@ impl Spell for PTerm {
 /// one. Safe callers never construct these roles from integer casts;
 /// roles only arise from foreign results, out-cells, and buffer borrows.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum PtrRole {
     /// `RawPtr t`: a raw unchecked pointer (the value is not claimed to
     /// be valid, aligned, or owned).
@@ -3955,6 +3974,7 @@ pub fn c_abi_scalar(name: &str) -> Option<Scalar> {
 /// dependent core: universes, embedded index values, propositions, and
 /// dependent function and pair types.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum Ty {
     /// The mathematical `Int`: a boxed bignum word (sign-magnitude),
     /// distinct from the machine `Prim` scalars (primitive types
@@ -4076,6 +4096,7 @@ pub enum Ty {
 
 /// A bare type constructor former spellable in prefix position.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum Former {
     /// The pure total arrow family `(->)`: `((->) r) a` is the pure
     /// total arrow `r -> a` with its default parameter multiplicity and
@@ -5179,6 +5200,7 @@ fn name_positional(t: &Ty, i: usize) -> Ty {
 
 /// A class application in a constraint, e.g. `Add a`.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct ClassApp {
     pub class: String,
     pub args: Vec<Ty>,
@@ -5211,6 +5233,7 @@ impl Spell for ClassApp {
 /// (constructor family parameters and constructor-local `forall` binders);
 /// they elaborate to metavariables and take no runtime argument.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum IxParam {
     /// `forall k.` or `forall (n :: Nat).`, with its value type.
     Val(String, Ty),
@@ -5231,6 +5254,7 @@ impl IxParam {
 /// predicate over the carrier values (`Ordered xs`, `Sorted xs`) or the
 /// generic transfer's preservation obligation (`Preserves (<>) p`).
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum PropOblig {
     /// Every carrier-typed argument must establish the predicate (the
     /// binder is the predicate's own: the obligation names no argument).
@@ -5244,6 +5268,7 @@ pub use crate::ast::Specificity;
 
 /// Which per-kind parameter vector in [`Scheme`] a [`QuantParam`] indexes into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum QuantSlot {
     Type(usize),
     Con(usize),
@@ -5258,6 +5283,7 @@ pub enum QuantSlot {
 /// first-occurrence order, carrying its source name, per-kind slot, and
 /// positional `@` specificity (`Specified` vs `{Inferred}`).
 #[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct QuantParam {
     pub name: String,
     pub slot: QuantSlot,
@@ -5272,6 +5298,7 @@ pub struct QuantParam {
 /// `prop_params` are erased proposition binders. `quantifiers` preserves
 /// exact left-to-right binder order and specificity across all kinds.
 #[derive(crate::StackClone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct Scheme {
     pub params: Vec<String>,
     /// Erased dictionary identities quantified by a native Code carrier.
@@ -5598,6 +5625,7 @@ pub(crate) struct MetaWatermarks {
 }
 
 #[derive(Clone, Default)]
+#[derive(crate::Snap)]
 pub struct Unifier {
     provisional_declarations: bool,
     subst: ChunkVec<Option<Ty>>,
@@ -5652,6 +5680,7 @@ pub struct Unifier {
 
 /// The right-hand side of a compiled type family equation.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum TypeFamilyRhs {
     Type(Ty),
     Idx(ITerm),
@@ -5661,6 +5690,7 @@ pub enum TypeFamilyRhs {
 /// Pattern variables in `lhs_args` appear as `Ty::Param(name)` (for type-kinded
 /// variables) or `ITerm::Var(name)` (for index-kinded variables).
 #[derive(Clone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct TypeFamilyRule {
     pub pat_vars: Vec<String>,
     pub lhs_args: Vec<Ty>,
@@ -5669,6 +5699,7 @@ pub struct TypeFamilyRule {
 
 /// Reduction rules for a single type family head.
 #[derive(Clone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub struct TypeFamilyRuleSet {
     pub identity: String,
     pub arity: usize,
@@ -6098,6 +6129,7 @@ const CHUNK: usize = 64;
 /// and only while another clone still shares it. Every chunk but the last
 /// holds exactly `CHUNK` elements, and the last is never empty.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct ChunkVec<T> {
     chunks: Vec<std::sync::Arc<Vec<T>>>,
     len: usize,
@@ -6179,6 +6211,7 @@ impl<T: Clone> std::ops::IndexMut<usize> for ChunkVec<T> {
 
 /// The inverse of one `Unifier` mutation.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 enum Undo {
     /// A metavariable's level before a skolem-scope promotion.
     Promote(usize, Option<usize>),

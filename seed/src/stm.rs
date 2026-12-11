@@ -39,6 +39,7 @@
 use crate::types::{Scalar, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum StmOp {
     CellNew,
     CellAddr,

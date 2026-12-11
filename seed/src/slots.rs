@@ -53,6 +53,7 @@ use crate::core::Class;
 use crate::types::{Scalar, Ty};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum SlotOp {
     New,
     Len,

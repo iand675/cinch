@@ -31,6 +31,7 @@ const MAX_SUBGOAL_DEPTH: usize = 12;
 
 /// Sort constraint on a quantified parameter in a first-order `LemmaRule`.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub(crate) enum ParamSort {
     Any,
     Nat,
@@ -42,6 +43,7 @@ pub(crate) enum ParamSort {
 /// `by simplify [l]`, or `by rw [h]`). Optional `preconditions` are discharged recursively
 /// by `simplify` or `omega` against the current context before the rule fires.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum LemmaRule {
     Eq {
         params: Vec<(String, ParamSort)>,

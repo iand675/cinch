@@ -2,11 +2,13 @@
 // function. Its private constructor owns the flattened payload, so ordinary
 // constructor specialization, reference counting and reuse see the real slots.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct UnpackedRecord {
     fields: Vec<UnpackedField>,
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct UnpackedField {
     name: String,
     // None denotes an ordinary slot, Some the constructor used to box out.

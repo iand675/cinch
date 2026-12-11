@@ -45,6 +45,7 @@ pub(crate) fn literal_wide(s: Scalar, digits: &str, span: ast::Span) -> Result<u
 }
 
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 enum ECore {
     /// A raw `i64` word constant (machine scalar values).
     Int(i64),
@@ -218,6 +219,7 @@ enum ECore {
 }
 
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 enum DictExpr<B = LocalId> {
     Binder(B),
     /// An instance dictionary: the instance, its sub-dictionaries, and
@@ -238,6 +240,7 @@ enum SolveOutcome<B = LocalId> {
 /// A dictionary binder in an index telescope. Header parameters are bound
 /// by their Scheme context; runtime binders come only from actual LocalIds.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct IndexDictionaryBinding(ITerm);
 
 impl From<LocalId> for IndexDictionaryBinding {
@@ -264,6 +267,7 @@ impl<B> DictExpr<B> {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct IndexLambdaBinder {
     name: ast::Name,
     variable: String,
@@ -309,6 +313,7 @@ impl Drop for UniRollbackGuard<'_> {
     }
 }
 
+#[derive(crate::Snap)]
 struct CheckerUnifier(RefCell<Unifier>);
 
 impl Default for CheckerUnifier {
@@ -726,6 +731,7 @@ pub(crate) fn poly_instance_id(method: &GlobalId) -> GlobalId {
 
 /// A lambda hoisted to a top level function; finalized by [`finalize_fn`].
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct HoistedFn {
     id: GlobalId,
     /// `env ++ lambda parameters`, in ABI order.
@@ -2634,6 +2640,7 @@ fn max_local_in_ecore(e: &ECore, acc: &mut usize) {
 
 /// Niche-optimized domain of a single-word payload type.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum NicheDomain {
     SignedRange { lo: i128, hi: i128, excluded: Vec<i128> },
     UnsignedRange { lo: u128, hi: u128, excluded: Vec<u128> },
@@ -2646,6 +2653,7 @@ pub(crate) enum NicheDomain {
 
 /// One field's bit-packed slice inside a single 64-bit word.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct PackedField {
     pub(crate) shift: u32,
     pub(crate) bits: u32,
@@ -2655,6 +2663,7 @@ pub(crate) struct PackedField {
 
 /// Per-constructor lowering plan inside a niche-fused sum or bit-packed product.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) enum NicheCtorPlan {
     Nullary { sentinel: i64 },
     Payload {
@@ -2693,6 +2702,7 @@ pub(crate) enum NicheCtorPlan {
 
 /// Validated layout plan for a `#[repr(niche)]` `data` type.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct NichePlan {
     pub(crate) carrier: Class,
     pub(crate) by_tag: Vec<(usize, String, NicheCtorPlan)>,
@@ -4822,6 +4832,7 @@ fn former_of(name: &str) -> Option<crate::types::Former> {
 /// type (`n :: Nat`), a runtime identity (`r :: Region`), a proposition parameter (`p :: Prop`), or a type
 /// constructor parameter of kind `Type -> ... -> Type` (`f :: Type -> Type`).
 #[derive(Clone, Debug, PartialEq)]
+#[derive(crate::Snap)]
 pub enum ParamKind {
     Type,
     /// A scoped runtime identity, erased from value and representation arguments.
@@ -4863,6 +4874,7 @@ struct PromotedCtorInfo {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 enum ValueKind {
     TopFn,
     Prim(PrimOp),
@@ -4937,6 +4949,7 @@ enum ValueKind {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct ValueInfo {
     module: String,
     name: String,
@@ -4945,6 +4958,7 @@ struct ValueInfo {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct PropDefInfo {
     module: String,
     name: String,
@@ -4953,6 +4967,7 @@ struct PropDefInfo {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct RefineInfo {
     /// The container type with the refinement's parameters as `Ty::Param`
     /// placeholders (substituted per application).
@@ -5001,6 +5016,7 @@ pub(crate) enum ConvOblig {
 /// obligation (its per-argument predicates and the generic transfer's
 /// `Preserves` validity condition).
 #[derive(Clone, PartialEq)]
+#[derive(crate::Snap)]
 pub(crate) enum InstCtx {
     Dict(String, ClassApp),
     Oblig(PropOblig),
@@ -5045,6 +5061,7 @@ struct MatchCand {
 /// at the call, recorded for the discharge after instance resolution
 /// (the `Dec` evidence path; D192 staleness applies).
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct PropCall {
     /// The method call's dictionary want.
     want: usize,
@@ -5073,6 +5090,7 @@ struct PropCall {
 /// locals, stated of the local (they hold of every value of the type,
 /// so they never go stale).
 #[derive(crate::StackClone, Debug, Default)]
+#[derive(crate::Snap)]
 pub(crate) struct Evidence {
     /// Strict evaluation point, retained even for obligations discharged
     /// after dictionary/region solving.
@@ -5101,6 +5119,7 @@ const BYTE_CONTENT_EPOCH: &str = "$byte-content";
 /// owes the point's preservation check (the closure `post p p = p`) and
 /// its preservation and postcondition rows in the law layer's honest
 /// tier.
+#[derive(crate::Snap)]
 struct TransferOblig {
     /// The row identity: the rep-identity dictionary's owner when the
     /// transfer is the generic rule (its same-class sub-dictionary
@@ -5132,6 +5151,7 @@ struct TransferOblig {
 /// Compiler-owned evidence for a sealed primitive's finite positive payload.
 /// This is neither subtyping variance nor an interface-provided annotation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 enum StrictPositivePayload {
     /// A finite array owns its elements in initialized payload slots.
     FiniteOwnedArray,
@@ -5147,6 +5167,7 @@ impl StrictPositivePayload {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct TypeKind {
     /// Installed only with the actual sealed primitive; source/import headers have no authority to grant it.
     strict_positive_payload: Option<StrictPositivePayload>,
@@ -5407,6 +5428,7 @@ fn nominal_identity(module: &str, name: &ast::Name) -> String {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct SigInfo {
     module: String,
     name: String,
@@ -5426,6 +5448,7 @@ struct SigInfo {
 }
 
 #[derive(Clone, PartialEq)]
+#[derive(crate::Snap)]
 struct InstanceInfo {
     module: String,
     name: String,
@@ -5470,6 +5493,7 @@ struct ResolvedInstanceHeader {
     args: Vec<Ty>,
 }
 
+#[derive(crate::Snap)]
 struct DeclarationInstanceSeed {
     instances: Vec<InstanceInfo>,
     classes: HashMap<String, Vec<usize>>,
@@ -5517,6 +5541,7 @@ impl InstanceInfo {
 /// binding (`class` is its class application); any other type is an
 /// ordinary value binding.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 pub(crate) struct ModParam {
     pub name: String,
     pub ty: Ty,
@@ -5531,6 +5556,7 @@ pub(crate) struct ModParam {
 /// module's functions with the static arguments applied (instantiation is
 /// representation; the target's contract is unchanged).
 #[derive(Clone)]
+#[derive(crate::Snap)]
 pub(crate) struct UnitRec {
     pub owner: String,
     pub name: String,
@@ -5551,10 +5577,12 @@ pub(crate) struct UnitRec {
 /// One instance published by an instantiation unit: the target module's
 /// declared instance, constructed at the unit's static arguments.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 pub(crate) struct UnitInst {
     pub inst_name: String,
 }
 
+#[derive(crate::Snap)]
 struct RuntimeIndexReading {
     name: ast::Name,
     locals: Vec<LocalId>,
@@ -5566,6 +5594,7 @@ struct RuntimeIndexReading {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct Want {
     id: usize,
     class: ClassApp,
@@ -5580,6 +5609,7 @@ struct Want {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 enum LitKind {
     Int,
     Float,
@@ -5591,6 +5621,7 @@ enum LitKind {
 /// by [`Checker::resolved_literals`] once the definition is complete.
 /// Unconstrained integer literals default to `Int`, and unconstrained float
 /// literals default to `F64` (Haskell-style `default (Int, F64)`).
+#[derive(crate::Snap)]
 struct PendLit {
     /// The literal's type metavariable (or refinement over one).
     ty: Ty,
@@ -5606,6 +5637,7 @@ struct PendLit {
 /// unification is complete (core specification section 3: witnesses
 /// execution needs are retained).
 #[derive(Clone, Default)]
+#[derive(crate::Snap)]
 struct IndexRuntimeScope {
     values: HashMap<String, LocalId>,
     locals: HashSet<LocalId>,
@@ -5626,6 +5658,7 @@ impl std::ops::DerefMut for LawFrame {
     fn deref_mut(&mut self) -> &mut Self::Target { &mut self.values }
 }
 
+#[derive(crate::Snap)]
 struct IdxPend {
     /// The instantiated index metavariable.
     iterm: ITerm,
@@ -5646,6 +5679,7 @@ struct IdxPend {
 /// so a self-recursive call can discharge its step by the inductive
 /// hypothesis.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct EvWrite {
     pub loc: Option<String>,
     pub span: ast::Span,
@@ -5657,6 +5691,7 @@ pub(crate) struct EvWrite {
 }
 
 #[derive(crate::StackClone, Default)]
+#[derive(crate::Snap)]
 struct Env {
     locals: Vec<(String, LocalId, Scheme)>,
     dicts: Vec<(LocalId, ClassApp)>,
@@ -5716,6 +5751,7 @@ struct MemoGroup {
 
 /// A user-declared effect (`effect L r where op :: ...`): its label and
 /// its operations (design/effects-capabilities-sequencing.md section 2).
+#[derive(crate::Snap)]
 struct EffectInfo {
     module: String,
     name: String,
@@ -5737,6 +5773,7 @@ struct EffectInfo {
 /// type-parameterized effect on one of its own `forall` type parameters
 /// (e.g. `Effect.Throw.catch`, `ensure :: forall e. ... ->{Throw e} ...`).
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct EvPolyDef {
     tparams: Vec<String>,
     param_ids: Vec<LocalId>,
@@ -5753,6 +5790,7 @@ struct EvPolyDef {
 /// semantics, which handler resumptions must promise (see
 /// [`Checker::note_use`]).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 enum ContKind {
     /// Ordinary control continuations and direct-provider `do` binds.
     Once,
@@ -5766,6 +5804,7 @@ enum ContKind {
 }
 
 /// A continuation closure currently being elaborated.
+#[derive(crate::Snap)]
 struct ContFrame {
     kind: ContKind,
     /// The continuation's build-site subterm contains an operation call:
@@ -5782,6 +5821,7 @@ struct ContFrame {
 /// type `ty`. Continuation-passing elaboration flows every computed value
 /// into it.
 #[derive(crate::StackClone)]
+#[derive(crate::Snap)]
 struct Cont {
     kv: LocalId,
     ty: Ty,
@@ -5791,6 +5831,7 @@ struct Cont {
 
 /// The handler extent of one `handle e with h` elaboration: operation
 /// calls for the handled label dispatch through the handler record.
+#[derive(crate::Snap)]
 struct HandlerExtent {
     /// The handled label.
     label: crate::types::EffLabel,
@@ -5820,6 +5861,7 @@ const SEQ_CLASSES: [&str; 4] = [
 
 /// Resolved sequencing mode for a `do` block (`surface-syntax-v2-proposal.md` §7.8).
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 enum DoMode {
     Plain,
     FlatResult,
@@ -5940,6 +5982,7 @@ const INF: u32 = u32::MAX;
 /// A use count over evaluation paths: at least `min` and at most `max`
 /// uses on any one path (ownership and usage design, section 2).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 struct Count {
     min: u32,
     max: u32,
@@ -5994,6 +6037,7 @@ impl Count {
 /// repeated or nested places are separate consumptions (ownership and
 /// usage design, section 2).
 #[derive(crate::StackClone, Debug, Default)]
+#[derive(crate::Snap)]
 struct UseNode {
     occ: Count,
     kids: Vec<(String, UseNode)>,
@@ -6075,6 +6119,7 @@ impl UseNode {
 }
 
 /// A binder's usage obligation (ownership and usage design, section 2).
+#[derive(crate::Snap)]
 pub(crate) struct Obligation {
     name: String,
     /// The declared multiplicity; `None` means the type-directed default
@@ -6114,6 +6159,7 @@ impl<'a> CheckedLocalBinding<'a> {
 /// specification section 2). The body runs exactly once per spawn or
 /// scope execution, so a use directly in it is a one-shot use of its
 /// captures, not an unbounded closure capture.
+#[derive(crate::Snap)]
 struct OneshotFrame {
     /// The lambda depth inside the body (its uses have this depth).
     lam: usize,
@@ -6134,6 +6180,7 @@ struct OneshotFrame {
 }
 
 /// A structured scope whose body is being checked.
+#[derive(crate::Snap)]
 struct ScopeFrame {
     /// The scope's region identity (`Task s x a` and `Scope r s` mention
     /// it; it may not leave the scope).
@@ -6146,6 +6193,7 @@ struct ScopeFrame {
 /// A capture of a definition-level binder into a task body, validated at
 /// the definition's end when unification has resolved the binder's type
 /// (concurrency specification, section 3).
+#[derive(crate::Snap)]
 struct TaskCapture {
     binder: LocalId,
     name: String,
@@ -6171,6 +6219,7 @@ struct TaskCapture {
 /// must be `Share`, except that a `%1`/`%aff` value may move into exactly
 /// one `parBoth` branch; the many-shot forms run their callback once per
 /// index, so nothing may move into them.
+#[derive(crate::Snap)]
 struct ParCapture {
     binder: LocalId,
     name: String,
@@ -6511,6 +6560,7 @@ pub(crate) fn conc_result_ty(e: &Ty, v: &Ty) -> Ty {
 /// macro operands. Kept outside interfaces/runtime ABI and requested only by
 /// editor analysis; source spelling is never re-resolved in an insertion scope.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct CheckedReference {
     pub module: String,
     pub owner: String,
@@ -6523,6 +6573,7 @@ pub(crate) struct CheckedReference {
 /// annotations specification section 2: the branch weight reports are
 /// reported and the weights dropped, never a hard failure).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct Diagnostic {
     /// The report's code: `incomplete-branch-weights` or
     /// `incoherent-weights`.
@@ -6540,6 +6591,7 @@ pub struct Diagnostic {
 /// 4). Recorded while declarations are collected and computed into ABI
 /// layout facts once every type name is known.
 #[derive(Clone)]
+#[derive(crate::Snap)]
 pub(crate) struct LayoutRecipe {
     pub module: String,
     pub name: String,
@@ -6560,6 +6612,7 @@ pub(crate) struct LayoutRecipe {
 /// equation. The checker evaluates the equation at sample values of the
 /// law's binders where the machinery can decide it, and reports the
 /// honest boundary where it cannot.
+#[derive(crate::Snap)]
 struct LawObligation {
     /// The instance's name (its declaration name).
     instance: String,
@@ -6587,6 +6640,7 @@ struct LawObligation {
 /// P18 law layer). A method whose result is the refined carrier must map
 /// refined samples to refined values; the honest boundary reports `not
 /// checked` where the machinery cannot decide it.
+#[derive(crate::Snap)]
 struct PresObligation {
     /// The instance's name and home (the manifest row's scope).
     instance: String,
@@ -6617,6 +6671,7 @@ struct PresObligation {
 /// One outgoing call site from a checked `logical` definition to another
 /// `logical` definition, recorded for mutual-SCC size-change termination.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct LogicalCallSite {
     callee: (String, String),
     /// For each argument in the flattened `App` spine:
@@ -6625,6 +6680,7 @@ struct LogicalCallSite {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct TypeAliasInfo {
     module: String,
     name: String,
@@ -6637,6 +6693,7 @@ struct TypeAliasInfo {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct OpticSegmentFact {
     pub seg_text: String,
     pub span: ast::Span,
@@ -6646,6 +6703,7 @@ pub(crate) struct OpticSegmentFact {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub(crate) struct OpticTypeChangeFact {
     pub seg_text: String,
     pub record_or_adt: String,
@@ -6654,6 +6712,7 @@ pub(crate) struct OpticTypeChangeFact {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct PendingOptic {
     id: usize,
     synth_name: String,
@@ -6672,6 +6731,7 @@ struct PendingOptic {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct PendingOpticCombinator {
     synth_name: String,
     op_name: String,
@@ -6690,6 +6750,7 @@ struct PendingOpticCombinator {
 /// function's body is the predicate itself (the surface retired the redundant
 /// `from = ...` spelling), so the record carries the function's name and the
 /// attribute's own arguments.
+#[derive(crate::Snap)]
 struct PendingTemporalAttr {
     module: String,
     /// The annotated function (the predicate, or the refinement view).
@@ -6701,6 +6762,7 @@ struct PendingTemporalAttr {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 enum TemporalAttrKind {
     /// `#[invariant(M)]`.
     Invariant,
@@ -6770,6 +6832,7 @@ impl TemporalAttrKind {
 /// own body, read over `f`'s parameters (positionally); `f`'s cycles must
 /// re-establish it. Prepared where `f`'s parameter scope exists and checked in
 /// `finish_fn`, against the resolved per-step write log.
+#[derive(crate::Snap)]
 struct DefinitionRecurrenceClaim {
     /// The annotated predicate function.
     predicate: String,
@@ -6789,6 +6852,7 @@ struct DefinitionRecurrenceClaim {
     def_span: ast::Span,
 }
 
+#[derive(crate::Snap)]
 struct Checker {
     uni: CheckerUnifier,
     values: HashMap<String, Vec<ValueInfo>>,
@@ -7146,7 +7210,9 @@ struct Checker {
     /// declarations, in addition to the builtin `Io` capability).
     capability_types: HashSet<String>,
     /// Where the elaboration created each binder (debug builds only), so
-    /// a binder lowering finds untyped names its source.
+    /// a binder lowering finds untyped names its source. Not part of a
+    /// base snapshot: a source location is an address in this binary.
+    #[snap(skip)]
     local_origin: HashMap<LocalId, &'static std::panic::Location<'static>>,
     /// The rigid names of the type parameters of the definition being
     /// checked, in class-vector order (its hoisted lambdas and `letrec`
@@ -7569,6 +7635,8 @@ struct Checker {
     pattern_scope_reads: RefCell<Vec<bool>>,
     /// Reuse the driver's opt-in clock for declaration-level attribution;
     /// disabled checking does not read the environment per declaration.
+    /// A clock is this process's; a restored checker starts without one.
+    #[snap(skip)]
     declaration_trace: Option<std::time::Instant>,
     /// A branch fact's in-condition window: the write-log range between
     /// its test and the end of the condition that holds it (`p || g m`
@@ -7694,6 +7762,7 @@ struct Checker {
 }
 
 /// A `generate do` block collected for compile-time execution (staging).
+#[derive(crate::Snap)]
 struct GenBlock {
     module: String,
     stmts: Vec<crate::ast::DoStmt>,
@@ -7702,6 +7771,7 @@ struct GenBlock {
 
 /// A `macro` definition's compile-time metadata (staging).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct MacroInfo {
     /// Parameter count: the token-tree groups a call must supply.
     arity: usize,
@@ -7718,6 +7788,7 @@ struct MacroInfo {
 /// the conversion, not the file bytes; the manifest records hashes, never
 /// contents.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct DataImport {
     pub module: String,
     pub name: String,
@@ -7729,6 +7800,7 @@ pub struct DataImport {
 /// One import as the importing module sees it (surface grammar local
 /// amendments section 11).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct ImportView {
     /// The imported module's real name.
     target: String,
@@ -7780,6 +7852,7 @@ impl ImportView {
 /// 11): the definition a surface name names. A re-export names another
 /// module's definition under the exporting module's surface name.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 struct SurfaceName {
     module: String,
     name: String,
@@ -7791,6 +7864,7 @@ struct SurfaceName {
 /// calls. The list is the compiler report item; the artifact manifest
 /// records it beside the staging identity.
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub struct LitFold {
     /// The code generation unit the literal lives in (the enclosing
     /// definition, filled when the fold runs).
@@ -7807,6 +7881,7 @@ pub struct LitFold {
 
 /// How a build treats compile-time I/O (modules specification section 10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum StageMode {
     /// Execute external reads and record replayable input snapshots.
     Refresh,
@@ -7820,6 +7895,7 @@ pub enum StageMode {
 /// build identity includes declared input hashes). A secret records its
 /// name only: values never enter snapshots.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct StageInput {
     /// Snapshot name (`Stage.snapshot`'s label).
     pub snapshot: String,

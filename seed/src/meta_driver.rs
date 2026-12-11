@@ -23,6 +23,7 @@ use std::path::Path;
 /// `compiler/*` sinks. A quoted type is its canonical text (`crate::type_expr`);
 /// the identities that text names by handle are kept here, per compilation.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct AstPayloadArena {
     pub decls: Vec<Vec<ast::Decl>>,
     pub exprs: Vec<ast::Term>,
@@ -77,6 +78,7 @@ impl AstPayloadArena {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct MetaAttrDef {
     pub name: String,
     pub module: String,
@@ -88,6 +90,7 @@ pub struct MetaAttrDef {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CollectedMetaRule {
     pub module: String,
     pub attrs: Vec<ast::Attribute>,
@@ -99,6 +102,7 @@ pub struct CollectedMetaRule {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CollectedMetaFact {
     pub module: String,
     pub scoped: bool,
@@ -108,6 +112,7 @@ pub struct CollectedMetaFact {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CollectedMetaSnapshot {
     pub module: String,
     pub name: String,
@@ -118,6 +123,7 @@ pub struct CollectedMetaSnapshot {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct UseMetaEntry {
     pub plugin_module: String,
     pub alias: Option<String>,
@@ -126,6 +132,7 @@ pub struct UseMetaEntry {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct HiddenSymbolEntry {
     pub symbol: String,
     pub reason: String,
@@ -135,6 +142,7 @@ pub struct HiddenSymbolEntry {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct SuggestEdit {
     pub module: Option<String>,
     pub span: Span,
@@ -380,6 +388,7 @@ pub fn verify_edited_source_with_ctx(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct MetaArtifactRecord {
     pub module: String,
     pub rel_path: String,
@@ -389,6 +398,7 @@ pub struct MetaArtifactRecord {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct AppliedOptHint {
     pub fn_name: String,
     pub hint: String,
@@ -397,6 +407,7 @@ pub struct AppliedOptHint {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct MetaDiagnosticRecord {
     pub severity: String,
     pub code: String,
@@ -412,6 +423,7 @@ pub struct MetaDiagnosticRecord {
 
 /// Complete relational metaprogramming state attached to `Checker`.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct MetaState {
     pub tables: Vec<(String, Vec<ast::Attribute>, ast::Name, Vec<ast::FieldDecl>, Span)>,
     pub lattices: Vec<(
@@ -471,6 +483,7 @@ pub struct MetaState {
 /// types (the rule binders it reads), its result type, and the rule it
 /// belongs to (for the context functions that read the current rule).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct MetaSiteFn {
     pub fn_id: crate::core::GlobalId,
     pub params: Vec<Option<crate::types::Ty>>,

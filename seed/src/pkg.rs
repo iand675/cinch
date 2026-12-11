@@ -62,6 +62,7 @@ pub struct Verified {
 /// (PR #38 `relational-metaprogramming-proposal.md` §7.2 and
 /// `relational-aop-and-instrumentation-proposal.md` §7.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum MetaCapability {
     Diagnostics,
     Types,
@@ -184,6 +185,7 @@ impl MetaCapability {
 
 /// One `meta_plugins` capability grant in a `package.toml` manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct MetaPluginGrant {
     pub module: String,
     pub allow: Vec<MetaCapability>,

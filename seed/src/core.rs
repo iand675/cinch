@@ -247,6 +247,7 @@ impl serde::Serialize for InternedStr {
 
 /// A resolved code generation unit name, e.g. `"Prelude.natAdd"`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct GlobalId(pub InternedStr);
 
 impl GlobalId {
@@ -295,11 +296,13 @@ pub(crate) fn symbol_in_modules<S: Borrow<str> + Eq + Hash>(
 
 /// A local binder identity, unique within a function body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct LocalId(pub usize);
 
 /// Compact 8-byte vector wrapper (`Option<Box<Vec<T>>>`) used in large `Core`
 /// variants so `sizeof(Core)` stays small while empty vectors allocate nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct CompactVec<T>(Option<Box<Vec<T>>>);
 
 impl<T> Default for CompactVec<T> {
@@ -436,6 +439,7 @@ impl<'a, T> IntoIterator for &'a mut CompactVec<T> {
 /// the local ids (a join is not a value and cannot be passed, stored or
 /// captured).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct JoinId(pub usize);
 
 impl fmt::Display for JoinId {
@@ -455,6 +459,7 @@ impl fmt::Display for JoinId {
 
 /// Integer arithmetic operations (primitive types specification, section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ArithOp {
     Add,
     Sub,
@@ -473,6 +478,7 @@ impl ArithOp {
 
 /// The overflow families of integer arithmetic (section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ArithMode {
     Checked,
     Wrapping,
@@ -492,6 +498,7 @@ impl ArithMode {
 /// Shift operations (section 4): `checked*` return `None` on counts at or
 /// above the width, `wrapping*` reduce the count modulo the width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ShiftOp {
     Shl,
     Shr,
@@ -508,6 +515,7 @@ impl ShiftOp {
 
 /// Bitwise binary operations (section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum BitOp {
     And,
     Or,
@@ -515,6 +523,7 @@ pub enum BitOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum WordOp {
     /// `(w & mask) -> Raw` — borrows `arg0` without RC traffic (tag extraction).
     TestMask,
@@ -570,6 +579,7 @@ impl BitOp {
 
 /// Bit inspection operations (section 4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum BitScanOp {
     CountOnes,
     LeadingZeros,
@@ -600,6 +610,7 @@ impl BitScanOp {
 /// Comparisons: integer and `Char` ordering (sections 6 and 8) and the
 /// quiet IEEE comparisons (section 5, spelled `feq` and friends).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum CmpOp {
     Eq,
     Ne,
@@ -640,6 +651,7 @@ impl CmpOp {
 /// to zero) and `Wrapping` truncates two's complement (integer-to-integer
 /// only).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ConvMode {
     Total,
     Checked,
@@ -664,6 +676,7 @@ impl ConvMode {
 /// and `Sub` faults when the result would be negative (the inductive `Nat`
 /// subtraction is truncated to exactness: it faults, it does not clamp).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum NatOp {
     Add,
     Sub,
@@ -721,6 +734,7 @@ impl NatOp {
 /// blocks, runtime ABI); `Div`/`Rem` truncate toward zero and fault on a
 /// zero divisor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum IntOp {
     Add,
     Sub,
@@ -791,6 +805,7 @@ impl IntOp {
 /// `Nat` outside `i64` range faults, exit 71), and out-of-bounds indices
 /// and values outside `0..=255` fault (exit 71).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum BytesOp {
     /// `bytesNew :: Nat -> Bytes`: a zeroed buffer of the given length.
     New,
@@ -918,6 +933,7 @@ impl BytesOp {
 /// runtime ABI, `cinch_utf8_*` over `seed/runtime/src/string.rs`). The
 /// surface `String` library is defined over these.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum Utf8Op {
     /// `utf8Validate :: Bytes -> Bool`: whether the buffer is valid UTF-8.
     Validate,
@@ -961,6 +977,7 @@ impl Utf8Op {
 /// `Cmp` orders by the name's bytes (never by cell address), so the
 /// order is deterministic across runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum SymOp {
     /// `symIntern :: Bytes -> Symbol`: the cell for the buffer's name.
     Intern,
@@ -1000,6 +1017,7 @@ impl SymOp {
 /// and the fixed decimal formatting and parsing of `F64` (a language
 /// with no float formatting cannot round-trip `JFloat` without them).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum TextOp {
     /// `textSha256 :: Bytes -> Bytes`: the SHA-256 digest of a buffer
     /// as a fresh 32-byte buffer (content identity).
@@ -1069,6 +1087,7 @@ impl TextOp {
 /// negated error code, or -1 from `kill`), which the prelude maps to its
 /// named vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum PlatformOp {
     /// `randomBytes :: Nat -> Bytes`: `n` bytes from the OS entropy
     /// source as a fresh buffer.
@@ -1237,6 +1256,7 @@ impl PlatformOp {
 /// Scoped explicit allocator capability intrinsics (`Effect.Allocator`;
 /// `cinch.runtime.alloc*` over `seed/runtime/src/allocator.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum AllocOp {
     WithGlobal,
     WithBump,
@@ -1388,6 +1408,7 @@ impl AllocOp {
 /// buffer, which a single raw word could not distinguish from a
 /// failure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum NetOp {
     /// `netTcpConnect :: Bytes -> I64 -> Result I64 I64`: connect to
     /// UTF-8 host text at a port; the payload is the socket handle.
@@ -1525,6 +1546,7 @@ impl NetOp {
 /// boundary's raw word, negative as the negated code of the shared
 /// vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ProcOp {
     /// `processArgCount :: Unit -> Nat`: how many words this process's
     /// own command line has, word 0 (the program name) included. 0 when
@@ -1614,6 +1636,7 @@ impl ProcOp {
 /// result convention is [`NetOp`]'s: the boundary's raw word, negative
 /// as the negated code of the shared vocabulary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum PtyOp {
     /// `ptyOpen :: Unit -> Result I64 I64`: allocate a pseudo-terminal
     /// pair; the payload is the terminal handle.
@@ -1677,6 +1700,7 @@ impl PtyOp {
 /// runtime crate (`seed/runtime/src/task.rs`); a task body is invoked
 /// through the closure apply-stub ABI documented in this module's header.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ConcOp {
     /// `withScope body`: run `body` with a fresh structured scope, then
     /// cancel and join every remaining child before returning (section
@@ -1796,6 +1820,7 @@ impl ConcOp {
 /// their capture and effect obligations (`install_parallel_api`), because
 /// their callbacks are read literally at the call site.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ParOp {
     /// `parWorkers n`: set the runtime participant budget without changing results.
     Workers,
@@ -1834,6 +1859,7 @@ impl ParOp {
 
 /// Automatic differentiation primitives (lowered to pure Core by `crate::ad`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum AdOp {
     /// Forward-mode JVP returning `(primal, tangent)`: `(a -> b) -> a -> a -> (b, b)`.
     Jvp2,
@@ -1866,6 +1892,7 @@ impl AdOp {
 /// Layout of a POD unboxed value type (`#[repr(value)]` record, `FixedArray n a`,
 /// or a POD scalar/pointer leaf used inside `withLocal` or field/element access).
 #[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct ValueLayout {
     pub size: u64,
     pub align: u64,
@@ -1873,6 +1900,7 @@ pub struct ValueLayout {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub enum ValueLayoutKind {
     /// A POD scalar, `Bool`, `Unit`, or native `Ptr` leaf.
     Scalar { signed: bool, is_ptr: bool, is_float: bool },
@@ -1883,6 +1911,7 @@ pub enum ValueLayoutKind {
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct ValueField {
     pub name: String,
     pub offset: u64,
@@ -1891,6 +1920,7 @@ pub struct ValueField {
 
 /// Definition of a zero-initialized POD static or thread-local storage global.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
 pub struct StaticDef {
     pub symbol: String,
     pub size: u64,
@@ -1900,6 +1930,7 @@ pub struct StaticDef {
 
 /// Inline operations over unboxed POD value types, `FixedArray`, and stack places.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum ValOp {
     /// Construct a `#[repr(value)]` struct of `layout` from `arity` runtime field values.
     Construct { layout: u32, arity: u16 },
@@ -1972,6 +2003,7 @@ impl ValOp {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum PrimOp {
     /// Inline unboxed POD value, `FixedArray`, and stack-place operations.
     Value(ValOp),
@@ -2119,6 +2151,7 @@ pub enum PrimOp {
 /// Low-level runtime operations for Koka-style evidence-passing algebraic
 /// effect handlers (`seed/runtime/src/effects.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(crate::Snap)]
 pub enum EvOp {
     Push,
     PushEx,
@@ -3183,6 +3216,7 @@ fn typed_op_from_head(head: &str, ty: Scalar) -> Option<PrimOp> {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub enum CPat {
     /// Bind the scrutinee word.
     Var(LocalId, Class),
@@ -3207,12 +3241,14 @@ impl CPat {
 /// Inner storage of [`CBranch`], boxed so `CBranch<B>` is 8 bytes and
 /// `Core::If` stays within the 32-byte payload budget (`sizeof(Core) == 40`).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CBranchInner<B> {
     pub weight: Option<u32>,
     pub body: Box<B>,
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CBranch<B>(pub Box<CBranchInner<B>>);
 
 impl<B> std::ops::Deref for CBranch<B> {
@@ -3232,6 +3268,7 @@ impl<B> std::ops::DerefMut for CBranch<B> {
 
 /// Boxed payload for [`Core::Release`] so `sizeof(Core)` stays at 40 bytes.
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub struct CoreRelease {
     pub block: LocalId,
     pub moved: CompactVec<(LocalId, Class)>,
@@ -3243,6 +3280,7 @@ pub struct CoreRelease {
 /// One alternative of a `case` decision point, weight beside it (same
 /// rule as [`CBranch`]).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct CAlt<B> {
     pub pat: CPat,
     pub weight: Option<u32>,
@@ -3278,6 +3316,7 @@ impl<B> CAlt<B> {
 }
 
 #[derive(crate::StackClone, Debug)]
+#[derive(crate::Snap)]
 pub enum Core {
     /// Raw `i64` word constant (machine scalar values and words).
     Int(i64),
@@ -3556,6 +3595,7 @@ pub enum Core {
 /// 10): values of these operations live only at compile time, and the
 /// interpreter performs their I/O under explicit capability arguments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum StageOp {
     /// `Stage.snapshot name k`: supply the root capability for a named
     /// input snapshot and record the reads performed under it.
@@ -4225,6 +4265,7 @@ pub mod big {
 /// hint attribute on a function declaration, erasable and never part of
 /// the contract projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum InlineHint {
     /// `#[inline]`: inlining is desirable at the optimizer's discretion
     /// (LLVM `inlinehint`).
@@ -4245,6 +4286,7 @@ pub enum InlineHint {
 /// program's meaning, and is never an error when the function has no loop
 /// (the metadata has no terminator to attach to and none is emitted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum UnrollHint {
     /// `#[unroll(N)]` with `N >= 1`: `!llvm.loop.unroll.count` with `N`.
     /// The parser maps `0` to [`UnrollHint::Disable`], so `Count` is never
@@ -4260,6 +4302,7 @@ pub enum UnrollHint {
 /// never observable behavior: they are erased before the contract
 /// projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct FnHints {
     pub inline: Option<InlineHint>,
     /// `#[cold]` on a function declaration: the function is unlikely to
@@ -4286,6 +4329,7 @@ pub struct FnHints {
 /// is also re-derivable from the checked program; it is recorded on the
 /// [`FnDef`] so the optimizer can consult it on residual programs.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct FnMeta {
     /// Parameters with a `%1` or `%aff` usage multiplicity (`(index,
     /// mult)`); every unlisted parameter behaves as `%many`. Driving
@@ -4353,6 +4397,7 @@ impl Default for FnMeta {
 /// value word and, for pointer-shaped parameters, the pointee the role
 /// asserts.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct ParamContract {
     /// The parameter's type is a machine scalar, `Bool` or `Char`: the
     /// word is never undef or poison (`noundef`).
@@ -4384,6 +4429,7 @@ pub struct ParamContract {
 /// unchanged: the callee widens on entry and narrows on return, and the
 /// caller mirrors it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum Crossing {
     /// A machine scalar of this many bits (`U8`/`I16`/`F32` and their
     /// siblings), whatever the target. `signed` says how the narrowed
@@ -4412,6 +4458,7 @@ pub enum Crossing {
 /// proof-derived; a fact the analyses did not establish stays `false` or
 /// `None` and the attribute is omitted rather than guessed.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct FnContract {
     /// The result value's range `[lo, hi)` as canonical words when the
     /// result type is bounded (`U8` and friends, `Bool`, `Fin n`):
@@ -4444,6 +4491,7 @@ pub struct FnContract {
 /// field's representation class: the projection hands out an owned
 /// reference to the field, so code generation counts it by this class.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct ProjField {
     pub slot: usize,
     pub access: Option<Box<FieldAccess>>,
@@ -4485,6 +4533,7 @@ impl ProjField {
 /// from the interface ABI table, plus how the stored bytes convert to
 /// and from the value word.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct FieldAccess {
     /// Byte offset from the payload base (the recorded layout offset).
     pub offset: u64,
@@ -4499,6 +4548,7 @@ pub struct FieldAccess {
 
 /// The stored shape of a boundary-layout field.
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum FieldShape {
     /// A machine scalar stored in `size` bytes (including `Bool` and
     /// `Unit` at their recorded widths): `signed` selects sign
@@ -4529,6 +4579,7 @@ pub struct CtorLayout {
 /// The marshalling class of one foreign parameter or result (foreign
 /// function interface specification section 2).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum AbiClass {
     /// `Unit`: void (elided parameter; void result).
     Unit,
@@ -4549,6 +4600,7 @@ pub enum AbiClass {
 /// canonical table both sides of the boundary agree on; code generation
 /// emits the adapter glue directly from it.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct CanonCall {
     /// The flattened core parameter types (the canonical ABI's
     /// `flatten_functype`, wasm32 pointer width).
@@ -4571,6 +4623,7 @@ pub struct CanonCall {
 
 /// A core wasm value type of the canonical lowering.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum CanonType {
     I32,
     I64,
@@ -4593,6 +4646,7 @@ impl CanonType {
 /// One surface parameter's canonical flattening step: how a safe word
 /// becomes (or is recovered from) the flat core values of the call.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum CanonStep {
     /// One core value: a machine scalar, `Bool` or `Char` word (`bits`
     /// and `signed` are the safe word's width and signedness; the core
@@ -4620,6 +4674,7 @@ pub enum CanonStep {
 /// the safe word on the way in. `offset` is relative to the value's
 /// base (the return-area base plus the case payload offset).
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum CanonShape {
     /// A machine scalar stored in `size` bytes.
     Scalar { offset: u64, size: u64, signed: bool },
@@ -4638,6 +4693,7 @@ pub enum CanonShape {
 
 /// One result case of a return-area crossing.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct CanonRetCase {
     /// The discriminant value stored in the return area (the WIT
     /// variant's case index).
@@ -4653,6 +4709,7 @@ pub struct CanonRetCase {
 /// canonical ABI's `store_variant` layout: the discriminant, then the
 /// max-aligned payload area).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct CanonRet {
     pub size: u64,
     pub align: u64,
@@ -4667,6 +4724,7 @@ pub struct CanonRet {
 /// binding must specify (foreign function interface specification
 /// section 2).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct AbiParam {
     /// The Cinch type as written (contract text).
     pub ty: String,
@@ -4719,6 +4777,7 @@ pub struct AbiParam {
 /// SSE class, AAPCS64's homogeneous floating-point aggregates) or an
 /// integer, pointer or `Bool` (SysV's INTEGER class).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct CLeaf {
     pub offset: u64,
     pub size: u64,
@@ -4728,6 +4787,7 @@ pub struct CLeaf {
 /// One foreign binding's contract and marshalling plan (foreign function
 /// interface specification sections 2-4).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct ForeignPlan {
     /// The C symbol identity.
     pub symbol: String,
@@ -4764,6 +4824,7 @@ impl ForeignPlan {
 /// A method projection's instantiation: the signature, and the classes
 /// of the method's own type parameters (those beyond the class's).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct MethodSite {
     pub class: String,
     pub own: Vec<Class>,
@@ -4771,6 +4832,7 @@ pub struct MethodSite {
 
 /// A unit's representation facts, attached at lowering.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct UnitRepr {
     /// How many type parameters the unit's classes range over: zero for a
     /// monomorphic unit, which has exactly one copy. Hoisted lambdas and
@@ -4803,6 +4865,7 @@ pub struct UnitRepr {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct FnDef {
     pub id: GlobalId,
     /// Parameter names for diagnostics only.
@@ -4986,6 +5049,7 @@ impl FnDef {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct InstanceDef {
     /// Dictionary construction unit, e.g. `"Main.Add_Int"`.
     pub id: GlobalId,
@@ -5007,6 +5071,7 @@ pub struct InstanceDef {
 
 /// Per-constructor plan inside a polymorphic pointer-tagged niche sum (Tier 1C).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub enum PolyNicheCtor {
     Nullary { sentinel: i64 },
     Ptr { ptr_tag: i64, check_nonnull: bool },
@@ -5015,6 +5080,7 @@ pub enum PolyNicheCtor {
 /// Polymorphic pointer-tagged niche plan for a generic user sum `D p0..pk`.
 /// Activates whenever every type parameter bit in `req_mask` specializes to `Class::Obj`.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct PolyNichePlan {
     pub req_mask: u16,
     pub by_tag: Vec<(usize, String, PolyNicheCtor)>,
@@ -5164,6 +5230,7 @@ pub struct Program {
 
 /// Separate-compilation metadata for a `world`-scoped `open data` constructor.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct OpenWorldCtorMeta {
     pub open_type: String,
     pub owner_module: String,
@@ -5371,6 +5438,7 @@ pub(crate) type BuiltinConstructorInventory =
 /// Matching is first-order: a hole matches any subterm, and a repeated
 /// hole must match structurally equal subterms.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct RewriteRule {
     pub name: String,
     pub module: String,
@@ -5406,6 +5474,7 @@ pub struct RewriteRule {
 /// section 3: a target rule applies only in a region where the required
 /// capability is valid).
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum RequireCond {
     /// No `require` clause (or one that is statically true).
     Always,
@@ -5440,6 +5509,7 @@ pub enum RequireCond {
 
 /// One operand of a [`RequireCond::RefinementCmp`].
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum CondOperand {
     Hole(LocalId),
     Int(i128),
@@ -5451,6 +5521,7 @@ pub enum CondOperand {
 /// bodies are representation), otherwise the prim is `Assumed` (the
 /// body content is contract: editing it stales dependents).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum PrimTier {
     /// Every target-IR body was formally verified by `prim_verify` with
     /// checked `TrustReceipt`s (bodies are representation-only in `iface_hash`).
@@ -5464,6 +5535,7 @@ pub enum PrimTier {
 /// with its family, capability condition, immediate parameters, `uses`
 /// contracts and containment validation result.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct PrimBodyPlan {
     /// The target-IR family (`llvm`, `asm`, `wasm`).
     pub family: String,
@@ -5506,6 +5578,7 @@ pub struct PrimBodyPlan {
 /// per parameter slot, and a machine scalar or no value (`Unit`, a `void`
 /// return). Nothing here marshals a pointer or an aggregate.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct PrimUseContract {
     pub symbol: String,
     /// The contract as written, for the manifest and diagnostics.
@@ -5520,6 +5593,7 @@ pub struct PrimUseContract {
 /// specification section 4's declared ABI): the bridge shape between
 /// the canonical word convention and the inline fragment's parameters.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum PrimAbiTy {
     /// An integer or character scalar at `bits` width.
     Int { bits: u32, signed: bool },
@@ -5534,6 +5608,7 @@ pub enum PrimAbiTy {
 /// One runtime-detectable ISA specialization of a `prim` retained beside its
 /// baseline fallback when `TargetProfile::runtime_dispatch` is enabled.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct RuntimePrimVariant {
     /// Index into `PrimPlan::bodies`.
     pub body_index: usize,
@@ -5549,6 +5624,7 @@ pub struct RuntimePrimVariant {
 /// `uses` list and its validation result; selection never enters the
 /// compiled interface's contract projection (section 6).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct PrimPlan {
     /// The synthesized unit name (`Module.name`).
     pub unit: String,
@@ -5596,6 +5672,7 @@ pub struct PrimPlan {
 /// sample-wise check decided, honestly (`checked` over the samples it
 /// ran, or `not checked` at the law machinery's boundary).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct LawRow {
     pub instance: String,
     pub class: String,
@@ -6029,6 +6106,7 @@ fn calls_walk(
 /// shape must not assume an observed length stays fixed beyond the
 /// capability's validity scope.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum VectorShape {
     Fixed(u64),
     Scalable,
@@ -6039,6 +6117,7 @@ pub enum VectorShape {
 /// component artifact, each an independent dimension from the
 /// instruction features it assumes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum ArtifactProfile {
     /// The bootstrap host target.
     Native,
@@ -6076,6 +6155,7 @@ impl ArtifactProfile {
 /// parameters). The profile records which fields a proof depends on; a
 /// changed intrinsic model invalidates dependent specializations.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct TargetProfile {
     pub name: String,
     /// The target triple (the identity cross-compilation keys on; the
@@ -6382,6 +6462,7 @@ impl TargetProfile {
 /// specification section 8: the report says where specialization stopped
 /// and which barrier or bound stopped it).
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct OptSite {
     /// The residual unit the transformation applies to.
     pub fn_id: String,
@@ -7127,6 +7208,7 @@ impl WhenCond {
 /// target is that machine's own profile unless `--target` names another
 /// triple, which is the only case where the two differ.
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 pub struct BuildProfiles {
     pub host: TargetProfile,
     pub target: TargetProfile,

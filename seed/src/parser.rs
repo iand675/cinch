@@ -20,6 +20,7 @@ pub type Fixity = (Assoc, u8);
 /// Operator fixities visible to one module: imported declarations plus the
 /// module's own, which shadow the imported ones.
 #[derive(Clone, Debug, Default)]
+#[derive(crate::Snap)]
 pub struct FixityTable {
     map: BTreeMap<String, Option<Fixity>>,
 }

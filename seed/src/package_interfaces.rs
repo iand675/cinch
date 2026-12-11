@@ -120,6 +120,7 @@ pub(crate) fn read_abi_and_identities(path: &Path) -> Result<(JsonValue, Identit
 
 /// The decoder projects the checked graph from this exact wire root.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub(crate) struct PackedBody {
     root: Box<str>,
     graph: CheckedGraph,
@@ -332,6 +333,18 @@ mod mapping {
         len: usize,
     }
 
+    /// A mapped package is this process's view of a file. Checker state
+    /// that holds one is not carried by a base snapshot: the writer is
+    /// refused and the cache keeps checking the base from source.
+    impl crate::snap::Snap for Mapping {
+        fn put(&self, w: &mut crate::snap::Writer) {
+            w.refuse("the checker holds a mapped interface package");
+        }
+        fn get(_: &mut crate::snap::Reader<'_>) -> crate::snap::SnapResult<Self> {
+            Err(crate::snap::SnapError("a mapped interface package is never encoded".into()))
+        }
+    }
+
     // The mapping is read only and its owner keeps the inode immutable.
     // Shared references can read its bytes, and only drop unmaps it.
     unsafe impl Send for Mapping {}
@@ -384,6 +397,7 @@ mod mapping {
 use mapping::Mapping as PackageBytes;
 
 #[cfg(not(unix))]
+#[derive(crate::Snap)]
 struct PackageBytes(Vec<u8>);
 
 #[cfg(not(unix))]

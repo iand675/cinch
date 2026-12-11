@@ -24,6 +24,7 @@
 //     proxy-unwrapping `inject` on incoming edges.
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct RepresentCtorInfo {
     ctor_name: String,
     orig_ctor_id: GlobalId,
@@ -36,6 +37,7 @@ struct RepresentCtorInfo {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct RepresentSpecInfo {
     target_fn: GlobalId,
     source_fn_ty: Ty,
@@ -46,6 +48,7 @@ struct RepresentSpecInfo {
 }
 
 #[derive(Clone, Debug)]
+#[derive(crate::Snap)]
 struct RepresentInfo {
     id: String,
     module: String,
@@ -67,6 +70,7 @@ struct RepresentInfo {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct PolyReprTemplate {
     id: GlobalId,
     tparams: Vec<String>,

@@ -2,6 +2,7 @@
 // over one code hole; it never rewrites the captured body's names or grants
 // authority to a spelling, and adds no field to the runtime Code ABI.
 #[derive(Clone, Default)]
+#[derive(crate::Snap)]
 struct StageTypeBindings {
     types: HashMap<String, Ty>,
     rows: HashMap<String, RowTail>,
@@ -10,6 +11,7 @@ struct StageTypeBindings {
 }
 
 #[derive(Clone)]
+#[derive(crate::Snap)]
 struct StageCall {
     target: GlobalId,
     arguments: StageTypeBindings,

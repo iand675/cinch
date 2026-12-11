@@ -39,6 +39,7 @@ use std::path::PathBuf;
 
 /// Verification trust tiers, ordered from minimal TCB to unverified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(crate::Snap)]
 pub enum TrustTier {
     /// Native proof term checked inside Cinch's dependent core kernel.
     KernelProof,
@@ -71,6 +72,7 @@ impl fmt::Display for TrustTier {
 /// downgrade to `PrimTier::Assumed` with an explicit `TrustTier::Assumed`
 /// receipt rather than forging a verified contract.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(crate::Snap)]
 pub enum PrimVerifyMode {
     /// Enforce `jpl` strictness under `#[profile("jpl")]`, `dev` elsewhere.
     #[default]
@@ -184,6 +186,7 @@ pub trait Prover: Send + Sync {
 
 /// Structured proof receipt emitted by a [`Checker`], recording the exact TCB.
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(crate::Snap)]
 pub struct TrustReceipt {
     pub goal_hash: String,
     pub semantics_id: String,

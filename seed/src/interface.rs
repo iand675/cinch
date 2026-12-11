@@ -96,6 +96,7 @@ pub fn module_global(module: &str, name: &str) -> String {
 
 /// A reference to an imported module's interface identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct IfaceRef {
     pub module: String,
     pub iface_hash: String,
@@ -490,6 +491,7 @@ pub fn topo_order(
 /// Exported kernel eligibility recorded in `.cinchif` so library authors can
 /// ship reusable parallel and GPU-eligible operations.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct KernelEligibilityExport {
     pub cpu_parallel: bool,
     pub gpu_metal: bool,
@@ -498,6 +500,7 @@ pub struct KernelEligibilityExport {
 
 /// An exported value: a rendered scheme plus its linker symbol and arity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ValueExport {
     pub name: String,
     /// Closed executable semantics for this exact symbol; full declaration
@@ -518,12 +521,14 @@ pub struct ValueExport {
 /// A checked three-way body selects these two methods from its sole Ord
 /// argument, applying each to the keys of its two ordinary operands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct KeyedOrderingBody {
     pub less_slot: u64,
     pub greater_slot: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct CtorExport {
     pub name: String,
     pub symbol: String,
@@ -537,6 +542,7 @@ pub struct CtorExport {
 
 /// Quantified binder metadata preserved from `types::Scheme::quantifiers`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct QuantifierExport {
     pub name: String,
     pub slot_kind: String,
@@ -548,6 +554,7 @@ pub struct QuantifierExport {
 /// `None` on an export means its richer obligations still require a port;
 /// consumers must not infer identities from the display scheme instead.
 #[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ResolvedScheme {
     pub measures: Vec<MeasureContract>,
     pub scheme: String,
@@ -557,6 +564,7 @@ pub struct ResolvedScheme {
 
 /// A private defining measure declaration grants no source import names.
 #[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MeasureContract {
     pub identity: String,
     pub resolved: Box<ResolvedScheme>,
@@ -564,6 +572,7 @@ pub struct MeasureContract {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct NominalContract {
     pub identity: String,
     pub kind: String,
@@ -581,6 +590,7 @@ pub struct NominalContract {
 
 /// One actual defining constructor's closed first-order fields, with no tag or callable ABI.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ConstructorUsage {
     /// Defining identity used for coverage checks, never a source name or runtime tag grant.
     pub identity: String,
@@ -591,6 +601,7 @@ pub struct ConstructorUsage {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct TypeExport {
     pub name: String,
     pub identity: String,
@@ -614,6 +625,7 @@ pub struct TypeExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ParameterExport {
     pub name: String,
     pub kind: String,
@@ -621,6 +633,7 @@ pub struct ParameterExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct RefinementExport {
     pub binder: String,
     pub carrier: String,
@@ -628,6 +641,7 @@ pub struct RefinementExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MethodExport {
     pub name: String,
     /// Native dictionary slot, in declaration order. It is part of the ABI
@@ -643,6 +657,7 @@ pub struct MethodExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MethodDefault(JsonValue);
 
 impl MethodDefault {
@@ -665,6 +680,7 @@ impl MethodDefault {
 /// A defining class law. A null payload records a checked proposition whose
 /// syntax this interface cannot transport for independent sampling.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ClassLawExport {
     pub name: String,
     pub(crate) syntax: Option<JsonValue>,
@@ -706,6 +722,7 @@ fn class_law_syntax_valid(value: &JsonValue) -> bool {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct SigExport {
     pub name: String,
     pub identity: String,
@@ -717,6 +734,7 @@ pub struct SigExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct InstanceExport {
     pub id: String,
     pub class: String,
@@ -738,6 +756,7 @@ pub struct InstanceExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct InstanceMethodBody {
     pub slot: u64,
     pub implementation: String,
@@ -746,6 +765,7 @@ pub struct InstanceMethodBody {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct InstanceMethodContract {
     pub slot: u64,
     pub name: String,
@@ -757,6 +777,7 @@ pub struct InstanceMethodContract {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct CheckedInstanceMethod {
     pub head: ResolvedScheme,
     pub implementation: String,
@@ -767,11 +788,13 @@ pub struct CheckedInstanceMethod {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct GuardedNatBody {
     pub parameters: u64,
     pub root: GuardedNatExpr,
 }
 #[derive(crate::StackClone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub enum GuardedNatExpr {
     Argument(u64),
     Subtract(Box<GuardedNatExpr>, Box<GuardedNatExpr>),
@@ -784,6 +807,7 @@ pub enum GuardedNatExpr {
 /// identities, so two instantiations at different dictionaries are
 /// distinct units and the target module's contract is unchanged.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct UnitExport {
     pub name: String,
     pub target: String,
@@ -796,6 +820,7 @@ pub struct UnitExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct FixityExport {
     pub op: String,
     /// `left`, `right`, or `none`.
@@ -807,6 +832,7 @@ pub struct FixityExport {
 /// interface specification section 2: integer widths and signedness,
 /// structure offsets and alignment, ownership of returned allocations).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ForeignParam {
     /// The Cinch type as written.
     pub ty: String,
@@ -828,6 +854,7 @@ pub struct ForeignParam {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ForeignExport {
     pub symbol: String,
     pub abi: String,
@@ -849,6 +876,7 @@ pub struct ForeignExport {
 /// One record field's computed layout facts (attribute annotations
 /// specification section 4.3).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct AbiField {
     pub name: String,
     pub offset: u64,
@@ -862,6 +890,7 @@ pub struct AbiField {
 /// contract projection (attribute annotations specification sections
 /// 1.3 and 4.3).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct AbiLayout {
     pub name: String,
     /// The representation form as written (`C`, `transparent`,
@@ -885,6 +914,7 @@ pub struct AbiLayout {
 /// call without re-deriving it. The facts are the assertions as
 /// verified at the definition, in a normalized spelling.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct AssertionFact {
     /// The exported value's name.
     pub name: String,
@@ -900,6 +930,7 @@ pub struct AssertionFact {
 /// `iface_hash`, so a consumer may rely on the contract across a call
 /// without re-deriving it.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct ContractFact {
     /// The exported value's name.
     pub name: String,
@@ -915,6 +946,7 @@ pub struct ContractFact {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct Exports {
     pub values: Vec<ValueExport>,
     pub types: Vec<TypeExport>,
@@ -931,6 +963,7 @@ pub struct Exports {
 /// The acceptance manifest (core specification, section 11): the primitive
 /// axioms, foreign contracts and declared assumptions a module relies on.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct Assumptions {
     pub primitives: Vec<String>,
     pub foreign: Vec<String>,
@@ -942,6 +975,7 @@ pub struct Assumptions {
 /// a transfer's law and postcondition rows are contract facts of the
 /// module, hashed into `iface_hash` like the assertion rows).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct LawFact {
     pub instance: String,
     pub class: String,
@@ -955,6 +989,7 @@ pub struct LawFact {
 /// and TCB—deliberately omitting the raw LLVM body hash and body-specific
 /// `goal_hash` so equivalent verified implementations preserve `iface_hash`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct PrimProofFact {
     pub name: String,
     pub spec: String,
@@ -969,6 +1004,7 @@ pub struct PrimProofFact {
 /// its migration covers. Exported as a `meta/upgrades` fact row so the
 /// "checked against" chain extends to versioned identities.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct UpgradeEvidence {
     pub old: String,
     pub new: String,
@@ -990,6 +1026,7 @@ pub struct UpgradeEvidence {
 
 /// One registered `#[hotpatch]` declaration in a module's interface contract.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct HotpatchEntry {
     /// `"module"`, `"fn"`, or `"state"`.
     pub kind: String,
@@ -1007,6 +1044,7 @@ pub struct HotpatchEntry {
 
 /// Exported schema of a `meta table`, `meta lattice`, or `meta attr` owned by this module.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MetaSchemaExport {
     pub name: String,
     pub kind: String,
@@ -1022,6 +1060,7 @@ pub struct MetaSchemaExport {
 /// (excluding `#[private]` tables). Stored natively as structured `JsonValue` trees
 /// in `CINCHPK1` binary sections.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MetaFactExport {
     pub table: String,
     pub(crate) rows: Vec<JsonValue>,
@@ -1044,6 +1083,7 @@ impl MetaFactExport {
 
 /// Serialized `RelPlan` IR for an exported `meta rule` / `meta lint`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct MetaRuleExport {
     pub module: String,
     pub name: String,
@@ -1085,6 +1125,7 @@ impl MetaRuleExport {
 
 /// Variant contributed by this module to a `world`- or `package`-scoped `open data` type.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct OpenVariantExport {
     pub type_identity: String,
     pub ctor_name: String,
@@ -1096,6 +1137,7 @@ pub struct OpenVariantExport {
 
 /// Big-step IFDS dataflow summary edge (`Param i [.path] -> Return [.path]`).
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct FlowEdgeExport {
     pub param_index: u16,
     pub param_path: Vec<String>,
@@ -1106,6 +1148,7 @@ pub struct FlowEdgeExport {
 /// Compact interprocedural call, dispatch, allocation, and IFDS dataflow summary
 /// for `world` analyses. Only `summary_digest` enters `iface_hash`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub struct CallSummaryExport {
     pub calls: Vec<(String, String, bool)>,
     pub method_calls: Vec<(String, String, String, String, bool)>,
@@ -1145,6 +1188,7 @@ impl CallSummaryExport {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct Iface {
     pub schema: u32,
     pub language: String,
@@ -2394,6 +2438,7 @@ impl From<String> for ParseError {
 /// Objects are `BTreeMap`s so key order is byte order by construction,
 /// which is the canonical form's order (`Text.Json`'s `string-compare`).
 #[derive(Debug, crate::StackClone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(crate::Snap)]
 pub(crate) enum JsonValue {
     Null,
     Num(u64),
@@ -4536,6 +4581,7 @@ mod tests {
 /// preferred component profile, WASI 0.2 the pinned compatibility
 /// profile whose adapters must preserve their declared behavior).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum CanonicalAbi {
     Wasi03,
     Wasi02,
@@ -4553,6 +4599,7 @@ impl CanonicalAbi {
 
 /// One generated raw binding of a WIT function.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct WitBinding {
     /// The WIT function name (`decode`).
     pub wit_name: String,
@@ -4582,6 +4629,7 @@ pub struct WitBinding {
 
 /// One raw binding's surface parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct WitParamBind {
     pub name: String,
     pub ty: SurfaceTy,
@@ -4592,6 +4640,7 @@ pub struct WitParamBind {
 /// The surface type of a boundary value (what the generated vocabulary
 /// and the checked binding scheme use).
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub enum SurfaceTy {
     /// A builtin or vocabulary type by name (`Bool`, `U32`, `Bytes`,
     /// `DecodeError`).
@@ -4630,6 +4679,7 @@ impl SurfaceTy {
 /// One generated vocabulary type declaration (emitted as surface source
 /// into the prelude vocabulary).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct WitTypeDecl {
     pub wit_name: String,
     /// The surface name (PascalCase of the kebab WIT name).
@@ -4644,6 +4694,7 @@ pub struct WitTypeDecl {
 /// carries the adapter's single error type, or the opaque
 /// `ForeignFailure` when there is no single one).
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
 pub struct WitAdapter {
     /// The package identity (`example:codec@0.1.0`).
     pub package: String,
