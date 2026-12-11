@@ -113,6 +113,64 @@ fn meta_nat(n: u128) -> Value {
     Value::Big { nat: true, digits: n.to_string() }
 }
 
+/// A relational value as the runtime `MetaDyn` constant it stands for:
+/// the constructor of its kind, as `meta_dyn_value` builds it for the
+/// meta evaluator, with strings in their runtime representation
+/// (`string_ctor` over the bytes) so the value reifies to constant code.
+#[crate::grows_stack]
+fn meta_dyn_constant(v: &crate::meta_tables::MetaValue, string_ctor: &str) -> Value {
+    use crate::meta_tables::{MetaData, MetaValue};
+    let ctor = |name: &str, tag: usize, fields: Vec<Value>| Value::Adt {
+        ctor: format!("data/reflect.{name}"),
+        tag,
+        fields,
+    };
+    let string = |s: &str| Value::Adt {
+        ctor: string_ctor.to_string(),
+        tag: 0,
+        fields: vec![Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(s.as_bytes().to_vec())))],
+    };
+    let list = |items: Vec<Value>| {
+        items.into_iter().rev().fold(
+            Value::Adt { ctor: crate::known::LIST_NIL.to_string(), tag: 0, fields: Vec::new() },
+            |tail, head| Value::Adt { ctor: crate::known::LIST_CONS.to_string(), tag: 1, fields: vec![head, tail] },
+        )
+    };
+    match v {
+        MetaValue::Unit => ctor("DynUnit", 0, Vec::new()),
+        MetaValue::Bool(b) => ctor("DynBool", 1, vec![Value::Bool(*b)]),
+        MetaValue::Int(i) => ctor("DynInt", 2, vec![Value::Big { nat: false, digits: i.to_string() }]),
+        MetaValue::Nat(n) => ctor("DynNat", 3, vec![meta_nat(*n)]),
+        MetaValue::String(s) => ctor("DynString", 4, vec![string(s)]),
+        MetaValue::Symbol(s) => ctor("DynSymbol", 5, vec![Value::Sym(s.clone())]),
+        MetaValue::Bytes(b) => {
+            ctor("DynBytes", 6, vec![Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(b.clone())))])
+        }
+        MetaValue::Option(inner) => {
+            let items = inner.iter().map(|x| meta_dyn_constant(x, string_ctor)).collect();
+            ctor("DynList", 7, vec![list(items)])
+        }
+        MetaValue::List(xs) | MetaValue::Set(xs) | MetaValue::Tuple(xs) => {
+            ctor("DynList", 7, vec![list(xs.iter().map(|x| meta_dyn_constant(x, string_ctor)).collect())])
+        }
+        MetaValue::Record { fields } => ctor(
+            "DynRecord",
+            8,
+            vec![list(
+                fields
+                    .iter()
+                    .map(|(k, x)| Value::Adt {
+                        ctor: "Tuple.2".to_string(),
+                        tag: 0,
+                        fields: vec![string(k), meta_dyn_constant(x, string_ctor)],
+                    })
+                    .collect(),
+            )],
+        ),
+        other => ctor("DynString", 4, vec![string(&other.to_canonical_json().to_string())]),
+    }
+}
+
 impl Checker {
     /// Whether `kind` is the built-in row record of a registry table. Those
     /// records are named by their type (a `meta fn` signature, a row drawn

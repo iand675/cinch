@@ -230,6 +230,136 @@ fn around_wrap_changes_behaviour() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Build `source` as a single-module `acme/<tag>` program: `Ok(exit code)`
+/// of the run, or `Err(build output)` when the build fails.
+fn build_and_run(tag: &str, source: &str) -> Result<Option<i32>, String> {
+    let dir = project(
+        tag,
+        source,
+        base_manifest(&format!("acme/{}", tag.replace('_', "-")), r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+    );
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir)
+        .args(["build", "Main.cinch", "-o", exe.to_str().unwrap()])
+        .output()
+        .expect("run cinch build");
+    if !build.status.success() {
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        return Err(text);
+    }
+    let run = std::process::Command::new(&exe).output().expect("run the app");
+    let _ = std::fs::remove_dir_all(&dir);
+    Ok(run.status.code())
+}
+
+/// Every `MetaDyn` constructor reaches a wrapper whose first parameter is
+/// `MetaDyn` as the value `wrap/meta` gave (the column's type, proposal
+/// section 2), baked into the wrapper body as a constant.
+const AROUND_META_DYN_MAIN: &str = r#"
+import meta/compiler (wrap)
+import data/bytes (bytes-from-list, bytes-len)
+import relation/eq ((==))
+
+score: MetaDyn -> Int
+score m = case m of
+  DynUnit -> 1
+  DynBool b -> if b then 2 else 0
+  DynInt n -> n
+  DynNat n -> if n == 7 then 4 else 40
+  DynString s -> if s == "GET /users" then 5 else 50
+  DynSymbol s -> if s == 'Main/f-symbol then 6 else 60
+  DynBytes b -> if bytes-len b == 3 then 7 else 70
+  DynList xs -> case xs of
+    Cons x rest -> 8 + score x
+    Nil -> 0
+  DynRecord fs -> case fs of
+    Cons (k, v) rest -> if k == "attempts" then 9 + score v else 90
+    Nil -> 0
+
+with-meta: MetaDyn -> (Int -> Int) -> Int -> Int
+with-meta m proceed x = proceed x * 100 + score m
+
+f-unit: Int -> Int
+f-unit x = x
+f-bool: Int -> Int
+f-bool x = x
+f-int: Int -> Int
+f-int x = x
+f-nat: Int -> Int
+f-nat x = x
+f-string: Int -> Int
+f-string x = x
+f-symbol: Int -> Int
+f-symbol x = x
+f-bytes: Int -> Int
+f-bytes x = x
+f-list: Int -> Int
+f-list x = x
+f-record: Int -> Int
+f-record x = x
+
+meta rule wrap-all = do
+  insert compiler/WrapFn (wrap/around 'Main/f-unit 'Main/with-meta |> wrap/meta DynUnit)
+  insert compiler/WrapFn (wrap/around 'Main/f-bool 'Main/with-meta |> wrap/meta (DynBool True))
+  insert compiler/WrapFn (wrap/around 'Main/f-int 'Main/with-meta |> wrap/meta (DynInt 3))
+  insert compiler/WrapFn (wrap/around 'Main/f-nat 'Main/with-meta |> wrap/meta (DynNat 7))
+  insert compiler/WrapFn (wrap/around 'Main/f-string 'Main/with-meta |> wrap/meta (DynString "GET /users"))
+  insert compiler/WrapFn (wrap/around 'Main/f-symbol 'Main/with-meta)
+  insert compiler/WrapFn (wrap/around 'Main/f-bytes 'Main/with-meta |> wrap/meta (DynBytes (bytes-from-list [1, 2, 3])))
+  insert compiler/WrapFn (wrap/around 'Main/f-list 'Main/with-meta |> wrap/meta (DynList [DynInt 2]))
+  insert compiler/WrapFn (wrap/around 'Main/f-record 'Main/with-meta |> wrap/meta (DynRecord [("attempts", DynInt 3)]))
+
+main: Int
+main = if f-unit 1 /= 101 then 1
+  else if f-bool 1 /= 102 then 2
+  else if f-int 1 /= 103 then 3
+  else if f-nat 1 /= 104 then 4
+  else if f-string 1 /= 105 then 5
+  else if f-symbol 1 /= 106 then 6
+  else if f-bytes 1 /= 107 then 7
+  else if f-list 1 /= 110 then 8
+  else if f-record 1 /= 112 then 9
+  else 42
+"#;
+
+#[test]
+fn around_wrapper_receives_every_meta_dyn_constructor() {
+    let code = build_and_run("around_meta_dyn", AROUND_META_DYN_MAIN).unwrap_or_else(|out| panic!("build failed:\n{out}"));
+    assert_eq!(code, Some(42), "exit 1-9 names the first constructor the wrapper received wrongly");
+}
+
+/// A `Symbol` static-metadata parameter holds only a `DynSymbol`; any other
+/// value is refused at the row instead of reaching the wrapper as a word
+/// of the wrong kind.
+#[test]
+fn a_symbol_meta_parameter_refuses_a_non_symbol_value() {
+    let src = r#"
+import meta/compiler (wrap)
+
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
+with-bump m proceed x = proceed x + 1
+
+compute: Int -> Int
+compute x = x
+
+meta rule wrap-compute = do
+  insert compiler/WrapFn (wrap/around 'Main/compute 'Main/with-bump |> wrap/meta (DynInt 3))
+
+main: Int
+main = compute 41
+"#;
+    let out = build_and_run("around_symbol_meta", src).expect_err("a Symbol parameter given DynInt must be refused");
+    assert!(
+        out.contains("E-META-WRAP-TYPE") && out.contains("DynInt 3") && out.contains("MetaDyn"),
+        "expected E-META-WRAP-TYPE naming the value and MetaDyn, got:\n{out}"
+    );
+}
+
 // ---------------------------------------------------------------------------
 // 3. MockReplace: test-only confinement
 // ---------------------------------------------------------------------------
@@ -250,7 +380,7 @@ meta rule mock-real-thing = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -328,7 +458,7 @@ meta rule wrap-prim = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -378,7 +508,7 @@ meta rule wrap-inc = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -437,7 +567,7 @@ meta rule wrap-compute = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -481,7 +611,7 @@ meta rule wrap-twice = do
     priority = 10,
     exclusive = True,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
   insert (compiler/WrapFn {
@@ -491,7 +621,7 @@ meta rule wrap-twice = do
     priority = 20,
     exclusive = True,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -528,7 +658,7 @@ meta rule instrument = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 "#;
@@ -614,7 +744,7 @@ meta rule wrap-consume = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -660,7 +790,7 @@ meta rule wrap-consume = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -706,7 +836,7 @@ meta rule wrap-compute = do
     priority = 0,
     exclusive = False,
     scope = 'Package,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 
@@ -761,7 +891,7 @@ meta rule world-wrap = do
     priority = 0,
     exclusive = False,
     scope = 'World,
-    static_meta = DynString "",
+    static_meta = DynSymbol 'Main/span,
     span = f.span
   })
 "#,

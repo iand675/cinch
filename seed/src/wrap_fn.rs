@@ -93,6 +93,31 @@ impl WrapScope {
     }
 }
 
+/// The type of a wrapper's static-metadata parameter (its first). The
+/// table types the column `MetaDyn` (proposal section 2), so a wrapper
+/// declaring `MetaDyn` receives the row's value whatever its kind; a
+/// wrapper declaring `Symbol` receives the symbol a `DynSymbol` holds
+/// (the default, the target's own symbol).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
+pub enum StaticMetaParam {
+    Symbol,
+    MetaDyn,
+}
+
+impl StaticMetaParam {
+    /// The parameter kind a domain type is, if it is one.
+    pub fn of_ty(ty: &Ty) -> Option<StaticMetaParam> {
+        match ty {
+            Ty::Sym => Some(StaticMetaParam::Symbol),
+            Ty::Adt(name, args) if args.is_empty() && name.as_str() == crate::known::META_DYN => {
+                Some(StaticMetaParam::MetaDyn)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// One validated `compiler/WrapFn` row, ready to lower.
 #[derive(Clone, Debug)]
 #[derive(crate::Snap)]
@@ -105,9 +130,21 @@ pub struct WrapRow {
     pub priority: i64,
     pub exclusive: bool,
     pub scope: WrapScope,
-    /// The `static_meta` value, canonicalised to its `MetaValue` spelling
-    /// (constant-folded into the generated wrapper body).
+    /// The `static_meta` value, canonicalised to its `MetaValue` spelling:
+    /// the last tie-break of the canonical order.
     pub static_meta: String,
+    /// The `static_meta` value itself, constant-folded into the generated
+    /// wrapper body as the argument the wrapper's first parameter takes.
+    pub static_meta_value: crate::meta_tables::MetaValue,
+    /// How the wrapper receives the static metadata, decided by
+    /// [`validate`] from its checked scheme (`None` for `MockReplace`,
+    /// whose replacement takes exactly the target's arguments).
+    pub meta_param: Option<StaticMetaParam>,
+    /// The constant the lowering passes for the static metadata, built by
+    /// the caller from `static_meta_value` once [`validate`] has set
+    /// `meta_param` (a `MetaDyn` constant needs the checker's
+    /// representation classes).
+    pub meta_arg: Option<Core>,
     /// The source span the row was written at, for diagnostics.
     pub span: Span,
     /// The rule that produced the row (`<fact>` for a literal fact).
@@ -237,9 +274,11 @@ pub fn collect_rows(
         let scope = field("scope", 5)
             .and_then(|v| v.as_str_like().and_then(WrapScope::parse))
             .unwrap_or(WrapScope::Package);
-        let static_meta = field("static_meta", 6)
-            .map(|v| meta_spelling(&v))
-            .unwrap_or_default();
+        // A row without the column gets the builders' default: the
+        // target's own symbol.
+        let static_meta_value =
+            field("static_meta", 6).unwrap_or_else(|| MetaValue::Symbol(target.clone()));
+        let static_meta = meta_spelling(&static_meta_value);
         let span = field("span", 7)
             .and_then(|v| match v {
                 MetaValue::Span(l, c) => Some(Span::new(l, c)),
@@ -256,6 +295,9 @@ pub fn collect_rows(
             exclusive,
             scope,
             static_meta,
+            static_meta_value,
+            meta_param: None,
+            meta_arg: None,
             span,
             rule_module,
             rule_name,
@@ -705,6 +747,13 @@ pub fn validate(
             diags.push(d);
             continue;
         }
+        let meta_param = match check_static_meta(row, wrapper_scheme, target_scheme) {
+            Ok(param) => param,
+            Err(d) => {
+                diags.push(d);
+                continue;
+            }
+        };
         // Anti-reentrancy (section 5 rule 1): a wrapper may not wrap any
         // unit it transitively calls, which makes instrumentation
         // recursion structurally impossible.
@@ -727,7 +776,7 @@ pub fn validate(
                 ),
             ));
         }
-        accepted.push(row.clone());
+        accepted.push(WrapRow { meta_param, ..row.clone() });
     }
 
     // Canonical order and `exclusive` conflicts (section 5 rules 1-2).
@@ -770,6 +819,79 @@ pub fn validate(
         ordered.extend(group);
     }
     (ordered, diags, warnings)
+}
+
+/// How the wrapper receives the row's static metadata (proposal section 3:
+/// an `Observe` hook takes `StaticMeta` first, an `Around` wrapper takes
+/// `(static_meta, proceed, args...)`). The first parameter is `MetaDyn`,
+/// the column's type, which receives any value, or `Symbol`, which
+/// receives the symbol a `DynSymbol` holds. A `MockReplace` replacement
+/// has exactly the target's scheme and takes no metadata.
+fn check_static_meta(
+    row: &WrapRow,
+    wrapper: &Scheme,
+    target: &Scheme,
+) -> Result<Option<StaticMetaParam>, WrapDiagnostic> {
+    if row.mode == WrapMode::MockReplace {
+        return Ok(None);
+    }
+    let mode = match row.mode {
+        WrapMode::Observe => "Observe",
+        _ => "Around",
+    };
+    let (params, _) = flatten_arrows(&wrapper.ty);
+    let Some(param) = params.first().and_then(|(_, ty)| StaticMetaParam::of_ty(ty)) else {
+        return Err(diag(
+            "E-META-WRAP-TYPE",
+            row.span,
+            format!(
+                "`{mode}` wrapper `{}` must take the row's static metadata as its first parameter, typed `MetaDyn` (or `Symbol` when the metadata is a `DynSymbol`)",
+                row.wrapper
+            ),
+        ));
+    };
+    if row.mode == WrapMode::Around
+        && !params.get(1).is_some_and(|(_, ty)| arrow_shape_eq(ty, &target.ty))
+    {
+        return Err(diag(
+            "E-META-WRAP-TYPE",
+            row.span,
+            format!(
+                "`Around` wrapper `{}` must take `(static_meta, proceed, args...)`: its second parameter is `proceed`, typed exactly as the target `{}`",
+                row.wrapper, row.target
+            ),
+        ));
+    }
+    if param == StaticMetaParam::Symbol
+        && !matches!(row.static_meta_value, crate::meta_tables::MetaValue::Symbol(_))
+    {
+        return Err(diag(
+            "E-META-WRAP-TYPE",
+            row.span,
+            format!(
+                "`{mode}` wrapper `{}` takes its static metadata as `Symbol`, but the row's `static_meta` is `{}`; declare the first parameter `MetaDyn` to receive any static metadata",
+                row.wrapper,
+                dyn_display(&row.static_meta_value)
+            ),
+        ));
+    }
+    Ok(Some(param))
+}
+
+/// A `static_meta` value as the `MetaDyn` expression that writes it.
+fn dyn_display(v: &crate::meta_tables::MetaValue) -> String {
+    use crate::meta_tables::MetaValue;
+    match v {
+        MetaValue::Unit => "DynUnit".to_string(),
+        MetaValue::Bool(b) => format!("DynBool {}", if *b { "True" } else { "False" }),
+        MetaValue::Int(i) => format!("DynInt {i}"),
+        MetaValue::Nat(n) => format!("DynNat {n}"),
+        MetaValue::String(s) => format!("DynString {s:?}"),
+        MetaValue::Symbol(s) => format!("DynSymbol '{s}"),
+        MetaValue::Bytes(_) => "DynBytes ..".to_string(),
+        MetaValue::Record { .. } => format!("DynRecord {}", meta_spelling(v)),
+        _ => format!("DynList {}", meta_spelling(v)),
+    }
 }
 
 fn check_tier_shape(
@@ -1309,45 +1431,48 @@ fn retarget_in_place(e: &mut Core, target: &str, inner: &str) {
 /// * `Observe` runs its hook over the borrowed views and *then* runs the
 ///   body, so the result is the body's: `let _ = hook meta args.. in next args..`.
 /// * `Around` hands the body to the middleware: `wrapper meta next args..`.
-/// * `MockReplace` *is* the body: `wrapper meta args..`.
+/// * `MockReplace` *is* the body, with the target's exact scheme:
+///   `wrapper args..`.
 fn compose_stage(row: &WrapRow, next: &Core, args: &[Core], next_local: crate::core::LocalId) -> Core {
     let wrapper = Core::Global(GlobalId(row.wrapper.clone().into()), Vec::new());
-    let meta_const = static_meta_const(row);
     let inner_call = Core::App(Box::new(next.clone()), args.to_vec());
+    let meta_arg = || {
+        row.meta_arg
+            .clone()
+            .expect("a validated Observe or Around row carries its static metadata constant")
+    };
     match row.mode {
         WrapMode::Observe => {
             // The observer's hook takes only the static meta: it never
             // receives the arguments by value (that would duplicate them,
             // which is the `%1` refusal of section 4 rule 1), and it never
             // sees the result.
-            let hook = Core::App(Box::new(wrapper), vec![meta_const]);
+            let hook = Core::App(Box::new(wrapper), vec![meta_arg()]);
             Core::Let(next_local, Class::Raw, Box::new(hook), Box::new(inner_call))
         }
         WrapMode::Around => {
-            let mut head = Core::App(Box::new(wrapper), vec![meta_const, next.clone()]);
+            let mut head = Core::App(Box::new(wrapper), vec![meta_arg(), next.clone()]);
             if !args.is_empty() {
                 head = Core::App(Box::new(head), args.to_vec());
             }
             head
         }
         WrapMode::MockReplace => {
-            // The replacement *is* the body: it takes the meta and the
-            // target's own arguments and returns the target's result.
-            let mut head = Core::App(Box::new(wrapper), vec![meta_const]);
-            if !args.is_empty() {
-                head = Core::App(Box::new(head), args.to_vec());
-            }
-            head
+            // The replacement *is* the body: validation proved its scheme
+            // is exactly the target's, so it takes the target's own
+            // arguments and no metadata.
+            Core::App(Box::new(wrapper), args.to_vec())
         }
     }
 }
 
-/// The compile-time `Symbol` constant for a row's `static_meta` value.
-fn static_meta_const(row: &WrapRow) -> Core {
-    if row.static_meta.is_empty() {
-        Core::ConstSym(row.target.clone())
-    } else {
-        Core::ConstSym(row.static_meta.clone())
+/// The constant a `Symbol` static-metadata parameter receives: the symbol
+/// the row's `DynSymbol` holds. A `MetaDyn` parameter's constant is built
+/// by the caller, which knows the type's representation.
+pub fn symbol_meta_arg(row: &WrapRow) -> Option<Core> {
+    match &row.static_meta_value {
+        crate::meta_tables::MetaValue::Symbol(s) => Some(Core::ConstSym(s.clone())),
+        _ => None,
     }
 }
 
@@ -1529,6 +1654,9 @@ mod tests {
             exclusive: false,
             scope: WrapScope::Package,
             static_meta: String::new(),
+            static_meta_value: crate::meta_tables::MetaValue::Unit,
+            meta_param: None,
+            meta_arg: None,
             span: Span::new(1, 1),
             rule_module: "m".into(),
             rule_name: "r".into(),

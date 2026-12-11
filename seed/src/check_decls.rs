@@ -28208,6 +28208,16 @@ impl Checker {
             self.fns = program.fns;
             return Err(Error::at(first.span, first.render()));
         }
+        let mut ordered = ordered;
+        for row in &mut ordered {
+            match self.wrap_meta_arg(row) {
+                Ok(arg) => row.meta_arg = arg,
+                Err(e) => {
+                    self.fns = program.fns;
+                    return Err(e);
+                }
+            }
+        }
         let outcome = crate::wrap_fn::lower_package_wraps(&mut program, &ordered, &env);
         // A world-scoped row targets a precompiled dependency, whose body
         // lives in another object. Lowering it needs the driver's link
@@ -28228,6 +28238,38 @@ impl Checker {
         self.fns = program.fns;
         self.rewrites = program.rewrites;
         Ok(())
+    }
+
+    /// The constant a validated wrap row passes as the wrapper's static
+    /// metadata: the symbol a `DynSymbol` holds for a `Symbol` parameter,
+    /// and the `MetaDyn` value itself, built with the type's constructors,
+    /// for a `MetaDyn` parameter (proposal section 4 rule 3: the value is a
+    /// compile-time constant baked into the wrapper body).
+    fn wrap_meta_arg(&self, row: &crate::wrap_fn::WrapRow) -> Result<Option<crate::core::Core>> {
+        use crate::wrap_fn::StaticMetaParam;
+        match row.meta_param {
+            None => Ok(None),
+            Some(StaticMetaParam::Symbol) => Ok(crate::wrap_fn::symbol_meta_arg(row)),
+            Some(StaticMetaParam::MetaDyn) => {
+                let string_ctor = self.string_ctor_id().0;
+                let value = meta_dyn_constant(&row.static_meta_value, &string_ctor);
+                let ty = Ty::Adt(crate::known::META_DYN.into(), Vec::new());
+                let constant = self.reify_constant(&value, &ty, &string_ctor).ok_or_else(|| {
+                    Error::at(
+                        row.span,
+                        format!(
+                            "compiler bug: the static metadata `{}` of the `compiler/WrapFn` row on `{}` has no constant form",
+                            row.static_meta, row.target
+                        ),
+                    )
+                })?;
+                let own = HashSet::new();
+                let lcx = LowerCx::new(self, &[], &own).for_unit(GlobalId(row.target.clone().into()));
+                let core = lower(&constant, &lcx);
+                lcx.finish()?;
+                Ok(Some(core))
+            }
+        }
     }
 
     /// The structural facts the wrap consumer reads about the assembled
