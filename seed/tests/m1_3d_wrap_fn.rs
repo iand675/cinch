@@ -168,6 +168,68 @@ fn observe_wrap_runs_and_leaves_the_result_unchanged() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The proposal's `on-enter` hook takes `StaticMeta`, the `MetaDyn` the
+/// row's `static_meta` column holds (section 3 Tier 1), so an observer
+/// typed `MetaDyn` receives the value `wrap/meta` gave, here a span name.
+const OBSERVE_META_DYN_MAIN: &str = r#"
+import meta/compiler (wrap)
+import relation/eq ((==))
+
+foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
+
+hit: Unit -> [IO r] Unit
+hit u = case probe-enter () of
+  0 -> ()
+  _ -> ()
+
+observe-span: MetaDyn -> [IO r] Unit
+observe-span m = case m of
+  DynString name -> if name == "GET /users/:id" then hit () else ()
+  _ -> ()
+
+compute: Int -> [IO r] Int
+compute x = x
+
+meta rule instrument-compute = do
+  insert compiler/WrapFn (wrap/observe 'Main/compute 'Main/observe-span |> wrap/meta (DynString "GET /users/:id"))
+
+main: Unit -> [IO r] Int
+main u = compute 41
+"#;
+
+#[test]
+fn observe_wrapper_receives_its_meta_dyn_metadata() {
+    let dir = project(
+        "observe_meta_dyn",
+        OBSERVE_META_DYN_MAIN,
+        base_manifest("acme/observe-meta-dyn", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+    );
+    std::fs::write(dir.join("probe.c"), OBSERVE_PROBE).unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir)
+        .args([
+            "build",
+            "Main.cinch",
+            "-o",
+            exe.to_str().unwrap(),
+            "--native-object",
+            dir.join("probe.c").to_str().unwrap(),
+        ])
+        .output()
+        .expect("build observe app");
+    assert!(
+        build.status.success(),
+        "an Observe hook typed MetaDyn must be accepted:\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().expect("run observe app");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert_eq!(run.status.code(), Some(41), "stdout={stdout}");
+    assert!(stdout.contains("enter"), "the hook must see the DynString it was given, stdout was: {stdout}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // ---------------------------------------------------------------------------
 // 2. Around: changes behaviour
 // ---------------------------------------------------------------------------

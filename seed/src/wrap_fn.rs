@@ -399,8 +399,9 @@ fn meta_spelling(v: &crate::meta_tables::MetaValue) -> String {
 /// `(static_meta, proceed, args...)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WrapperShape {
-    /// `Observe` hooks: the first parameter is a `Symbol` (the static meta)
-    /// and no parameter is a function of the target's own signature.
+    /// `Observe` hooks: the first parameter is the static meta (`MetaDyn`,
+    /// or `Symbol` for a `DynSymbol`) and no parameter is a function of the
+    /// target's own signature.
     ObserveHook,
     /// `Around` middleware: the wrapper takes a `proceed` parameter whose
     /// type is the target's own function type.
@@ -428,15 +429,11 @@ pub fn classify_wrapper(wrapper: &Scheme, target: &Scheme) -> Option<WrapperShap
     if arrow_shape_eq(&wrapper.ty, target_ty) {
         return Some(WrapperShape::Replacement);
     }
-    // Otherwise the first parameter is the static meta (`Symbol`), and the
-    // remaining parameters are the borrowed argument view.
-    let first_is_meta = matches!(params[0].1, Ty::Sym);
+    // Otherwise the first parameter is the static meta (the proposal's
+    // `StaticMeta`: the column's `MetaDyn`, or the `Symbol` a `DynSymbol`
+    // holds), and the remaining parameters are the borrowed argument view.
     let _ = ret;
-    if first_is_meta {
-        Some(WrapperShape::ObserveHook)
-    } else {
-        None
-    }
+    StaticMetaParam::of_ty(params[0].1).map(|_| WrapperShape::ObserveHook)
 }
 
 /// The arrows of a function type: `(multiplicity, domain)` pairs and the
@@ -968,8 +965,8 @@ fn check_tier_shape(
         }
         WrapMode::Observe => {
             // An observer supplies `on-enter`/`on-exit` hooks: it takes the
-            // static meta (`Symbol`) and the borrowed views, never the target's
-            // own function type (that would be `Around`).
+            // static meta (`MetaDyn` or `Symbol`) and the borrowed views,
+            // never the target's own function type (that would be `Around`).
             match shape {
                 Some(WrapperShape::ObserveHook) => {}
                 Some(WrapperShape::AroundProceed) | Some(WrapperShape::Replacement) => {
@@ -987,7 +984,7 @@ fn check_tier_shape(
                         "E-META-WRAP-TYPE",
                         row.span,
                         format!(
-                            "`Observe` wrapper `{}` must be a function whose first parameter is the `Symbol` static meta followed by the borrowed argument views",
+                            "`Observe` wrapper `{}` must be a function whose first parameter is the static meta, typed `MetaDyn` (or `Symbol` when the metadata is a `DynSymbol`), followed by the borrowed argument views",
                             row.wrapper
                         ),
                     ));
@@ -1639,9 +1636,15 @@ mod tests {
         assert_eq!(classify_wrapper(&around, &target), Some(WrapperShape::AroundProceed));
         // A replacement has exactly the target's type.
         assert_eq!(classify_wrapper(&target, &target), Some(WrapperShape::Replacement));
-        // A hook takes the meta first.
+        // A hook takes the meta first: the column's `MetaDyn`, or a
+        // `Symbol`. Any other first parameter is no hook.
         let hook = Scheme::mono(Ty::fun(sym_ty(), Ty::fun(Ty::Int, Ty::Unit)));
         assert_eq!(classify_wrapper(&hook, &target), Some(WrapperShape::ObserveHook));
+        let meta_dyn = Ty::Adt(crate::known::META_DYN.into(), Vec::new());
+        let dyn_hook = Scheme::mono(Ty::fun(meta_dyn, Ty::Unit));
+        assert_eq!(classify_wrapper(&dyn_hook, &target), Some(WrapperShape::ObserveHook));
+        let bool_hook = Scheme::mono(Ty::fun(Ty::Bool, Ty::Unit));
+        assert_eq!(classify_wrapper(&bool_hook, &target), None);
     }
 
     #[test]

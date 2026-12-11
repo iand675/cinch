@@ -326,11 +326,12 @@ import meta/compiler (wrap)
 meta attr db-query () on Function
 meta attr idempotent-rpc () on Function
 
--- An `Observe` wrapper receives the wrapped function's symbol.
+-- An `Observe` wrapper receives the row's static metadata, by default
+-- the wrapped function's symbol.
 observe-span: Symbol -> Unit
 observe-span _ = ()
 
--- An `Around` wrapper receives the wrapped function's symbol, the
+-- An `Around` wrapper receives the static metadata, the
 -- wrapped call, and its argument, and decides how the call runs: here it
 -- retries a zero result once.
 with-retry: Symbol -> (Int -> Int) -> Int -> Int
@@ -363,6 +364,8 @@ meta rule retry-rpcs = do
 main: Int
 main = load-order 20 + charge 0 + 20
 ```
+
+A wrapper's first parameter receives the row's `static_meta`, a `MetaDyn` that `wrap/meta` sets (it defaults to `DynSymbol` of the target). Declare it `MetaDyn` to receive any value (`wrap/meta (DynString "GET /users/:id")` reaches the wrapper as that `DynString`), or `Symbol` to receive the symbol a `DynSymbol` holds; a `Symbol` parameter given any other value fails `E-META-WRAP-TYPE`. The value is a compile-time constant in the generated wrapper body.
 
 Each mode enforces a strict soundness tier:
 
@@ -492,7 +495,7 @@ The engine interns symbols deterministically and sorts emitted rows canonically,
 | `W-META-CARTESIAN` | Query joins two tables with no shared variable (silence with `#[allow(meta-cartesian)]`). |
 | `E-META-WRAP-FORBIDDEN` | Wrapper targets a forbidden compiler intrinsic or `#[no-instrument]` function. |
 | `E-META-WRAP-VERIFIED` | `Around` wrapper targets a `machine` or `#[rewrite]` lemma without `#[allow-wrap]`. |
-| `E-META-WRAP-TYPE` | `Around` wrapper changes the target's type, `[E]` row, `%1` linearity, or totality. |
+| `E-META-WRAP-TYPE` | `Around` wrapper changes the target's type, `[E]` row, `%1` linearity, or totality, or a wrapper's first parameter cannot hold the row's `static_meta` (it must be `MetaDyn`, or `Symbol` for a `DynSymbol`). |
 | `E-META-MOCK-IN-PROD` | `MockReplace` wrapper remains active during a non-test `cinch build`. |
 | `W-META-WRAP-INLINED` | Cross-module inlining bypassed a `world` linker hook (rebuild dependency with `--preserve-wrap-hooks`). |
 
