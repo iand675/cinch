@@ -309,6 +309,128 @@ fn parallel_cold_checks_all_succeed_with_one_output() {
     assert_eq!(after, outcomes[0]);
 }
 
+/// How many process pairs the determinism tests compare. Hash containers
+/// are seeded per process, so an order that leaks into an output differs
+/// between two runs only some of the time.
+const DETERMINISM_RUNS: usize = 5;
+
+/// A program whose instances, deriving, lambdas and meta rule all reach the
+/// emitted code.
+const VARIED: &str = "\
+import text/show
+
+meta rule inject-twice = do
+  m <- meta/modules
+  insert (compiler/ValueDecl {
+    module = module-path \"Main\",
+    decl = quote-decls { twice: Int -> Int; twice n = n + n },
+    origin = m.span
+  })
+
+data Color
+  | Red
+  | Green
+
+instance Show_Color: Show Color
+  show c = case c of
+    Red -> \"red\"
+    Green -> \"green\"
+
+data Shape
+  | Circle: Int -> Shape
+  | Square: Int -> Int -> Shape
+deriving (Eq)
+
+apply: (Int -> Int) -> Int -> Int
+apply f x = f x
+
+main: Int
+main =
+  let k = 3 in
+  let add = \\n -> n + k in
+  let mul = \\n -> n * k in
+  if show Green == \"green\" && Circle 1 == Circle 1 && Square 1 2 /= Square 2 1 && apply add 1 == 4 && apply mul 2 == 6
+  then twice 21 else 9
+";
+
+/// An eager cycle that `a` closes through three bindings: the refusal names
+/// the first one `a` references.
+const CYCLE: &str = "\
+a: Int
+a = b + c + d
+
+b: Int
+b = a + 1
+
+c: Int
+c = a + 2
+
+d: Int
+d = c + 3
+
+main: Int
+main = a
+";
+
+#[test]
+fn cold_entries_from_separate_processes_are_byte_identical() {
+    let exe = exe();
+    let base = base_dir();
+    let project = Project::new(PLAIN);
+    let entry = || -> Vec<u8> {
+        let cache = tempfile::tempdir().unwrap();
+        let (o, notes) = run(&mut cinch(&exe, project.path(), cache.path(), &base, &["check", "Main.cinch"]));
+        assert_eq!(o.code, Some(0), "{o:?}");
+        assert!(has(&notes, "stored"), "{notes:?}");
+        let files = entries(cache.path());
+        assert_eq!(files.len(), 1, "{files:?}");
+        std::fs::read(&files[0]).unwrap()
+    };
+    let first = entry();
+    for _ in 1..DETERMINISM_RUNS {
+        assert!(entry() == first, "two cold base-cache entries differ");
+    }
+}
+
+#[test]
+fn separate_processes_emit_identical_ir_interfaces_and_diagnostics() {
+    let exe = exe();
+    let base = base_dir();
+    let cache = tempfile::tempdir().unwrap();
+    let project = Project::new(VARIED);
+    let p = project.path();
+    let cycle = Project::new(CYCLE);
+    let uncached = |dir: &Path, args: &[&str]| {
+        let mut cmd = cinch(&exe, dir, cache.path(), &base, args);
+        cmd.env("CINCH_BASE_CACHE", "0");
+        let (o, _) = run(&mut cmd);
+        o
+    };
+    let outputs = || -> (Vec<u8>, Vec<u8>, Outcome) {
+        let ir = p.join("out.ll");
+        let o = uncached(p, &["emit-ir", "Main.cinch", "-o", ir.to_str().unwrap()]);
+        assert_eq!(o.code, Some(0), "{o:?}");
+        let _ = std::fs::remove_dir_all(p.join("build"));
+        let bin = p.join("bin");
+        let o = uncached(p, &["build", "Main.cinch", "-o", bin.to_str().unwrap()]);
+        assert_eq!(o.code, Some(0), "{o:?}");
+        let refused = uncached(cycle.path(), &["check", "Main.cinch"]);
+        assert_ne!(refused.code, Some(0), "{refused:?}");
+        (std::fs::read(ir).unwrap(), std::fs::read(p.join("build/Main.cpk")).unwrap(), refused)
+    };
+    let (ir, cpk, refused) = outputs();
+    assert!(
+        refused.stderr.contains("top-level value b is part of an eager reference cycle"),
+        "{refused:?}"
+    );
+    for _ in 1..DETERMINISM_RUNS {
+        let (ir2, cpk2, refused2) = outputs();
+        assert!(ir2 == ir, "emitted IR differs between processes");
+        assert!(cpk2 == cpk, "Main.cpk differs between processes");
+        assert_eq!(refused2, refused);
+    }
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {

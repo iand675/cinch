@@ -14711,15 +14711,18 @@ impl Checker {
         let start = self.top_edges.len();
         top_rec_walk(body, if is_value { 0 } else { 1 }, owner, &mut self.top_edges);
         if self.top_edges.len() > start + 1 {
-            let mut dedup: HashMap<GlobalId, bool> = HashMap::new();
-            for (_, target, guarded) in self.top_edges.drain(start..) {
-                dedup
-                    .entry(target)
-                    .and_modify(|g| *g &= guarded)
-                    .or_insert(guarded);
-            }
-            for (target, guarded) in dedup {
-                self.top_edges.push((owner, target, guarded));
+            // One edge per target, in first-reference order: the order
+            // decides which cycle `check_top_value_cycles` reports.
+            let walked: Vec<_> = self.top_edges.drain(start..).collect();
+            let mut slot: HashMap<GlobalId, usize> = HashMap::new();
+            for (_, target, guarded) in walked {
+                match slot.get(&target) {
+                    Some(&i) => self.top_edges[i].2 &= guarded,
+                    None => {
+                        slot.insert(target.clone(), self.top_edges.len());
+                        self.top_edges.push((owner, target, guarded));
+                    }
+                }
             }
         }
     }
