@@ -12907,14 +12907,44 @@ impl Checker {
                     ">=" | "ge" => (b, a, true),
                     _ => return,
                 };
-                // `lo < hi`: an ascending `lo` is bounded by `hi`, and a
-                // descending `hi` is bounded below by `lo`.
-                if var_name(lo).is_some_and(|n| params.contains(n)) {
-                    let bound = if inclusive { add_one(hi, span) } else { hi.clone() };
-                    out.push(sub(&bound, lo, span));
-                }
-                if var_name(hi).is_some_and(|n| params.contains(n)) {
-                    out.push(sub(hi, lo, span));
+                // `lo < hi` states a gap between the two sides, and either
+                // side may be the one that moves: a loop that ascends `lo`
+                // toward `hi` decreases `hi - lo`, and one that descends `hi`
+                // toward `lo` decreases `lo - hi`. The recursion may sit under
+                // the guard or under its negation — `if lo > hi then Nil else
+                // recur (lo + 1)` is the exit-guard spelling of the ascending
+                // loop, whose negated fact is `lo <= hi` — so both
+                // orientations are offered. Each is offered in both the strict
+                // (`hi - lo`) and inclusive (`hi + 1 - lo`) reading, because
+                // which one is non-negative at every call depends on that
+                // polarity: the ascending loop runs while `lo <= hi`, where
+                // only `hi + 1 - lo` stays non-negative at `lo = hi`. The
+                // verifier keeps the candidate that is well founded and
+                // strictly decreasing at every recursive call; a candidate the
+                // branch facts do not justify fails there, exactly as a
+                // written `#[decreases(...)]` would.
+                let mut push_gap = |moving: &ast::Term, bound: &ast::Term| {
+                    if var_name(moving).is_some_and(|n| params.contains(n)) {
+                        out.push(sub(bound, moving, span));
+                        out.push(sub(&add_one(bound, span), moving, span));
+                    }
+                };
+                push_gap(lo, hi);
+                push_gap(hi, lo);
+                // A counter compared against a constant counts down to it
+                // (`if n < 1 then 0 else f (n - 1)`), so the counter itself is
+                // a candidate measure: `n` is well founded by its sort and the
+                // step strictly decreases it. The gap against the constant
+                // (`1 - n`) is not the measure such a loop needs.
+                for (side, other) in [(a, b), (b, a)] {
+                    if let (Some(n), ast::Term::Int(..)) = (var_name(side), other) {
+                        if params.contains(n) {
+                            out.push(ast::Term::Var(ast::VarPath {
+                                quals: Vec::new(),
+                                name: ast::Name::new(n, span),
+                            }));
+                        }
+                    }
                 }
             };
             match t {
@@ -27969,7 +27999,17 @@ fn iterm_has_sub(t: &ITerm) -> bool {
 /// so the value really is `a - b` and cannot be negative. That is what lets
 /// `#[decreases(n)]` on a `Nat` need no separate `n >= 0` proof.
 ///
-/// A fixed-width carrier (`U64` and friends) is different: its `-` is
+/// A *subtraction* is the exception, and it is the same exception for `Nat`
+/// as for a fixed-width carrier. The type checker's `b <= a` obligation is
+/// discharged at the use site, but the measure proof compares the subtraction
+/// with itself at the next call, where the operands have moved; only the
+/// branch guard states that the new difference is still a difference. Reading
+/// `0 - n` as non-negative because `n` is a `Nat` would accept a measure that
+/// is `-n` and appears to descend while the loop runs away. So a `Sub`-bearing
+/// term earns non-negativity only from the hypotheses (which is exactly what
+/// the guard `lo <= hi` supplies for `hi - lo`).
+///
+/// A fixed-width carrier (`U64` and friends) is different again: its `-` is
 /// wrapping (`WrappingSubU64`), so `n - 1` at `n = 0` is `2^64 - 1`. A
 /// `Sub`-free term is still non-negative by the carrier's range, but a
 /// subtraction over it earns non-negativity only from the branch guard
@@ -27977,7 +28017,7 @@ fn iterm_has_sub(t: &ITerm) -> bool {
 /// `Int` is unbounded below and keeps the obligation.
 fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
     match sorts.term(t) {
-        Some(crate::types::IntSort::Nat) => true,
+        Some(crate::types::IntSort::Nat) => !iterm_has_sub(t),
         Some(crate::types::IntSort::WideUnsigned) => !iterm_has_sub(t),
         Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0 && !iterm_has_sub(t),
         _ => false,
