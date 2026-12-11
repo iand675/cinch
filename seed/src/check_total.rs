@@ -672,6 +672,10 @@ impl Checker {
             primitives, graph: crate::total::CheckedGraph::empty(),
             visiting: std::collections::BTreeSet::new(), refused: std::collections::BTreeSet::new(),
         };
+        // Roots come from hash maps; a recursive group admits whichever
+        // member is visited first, so the visit runs in identity order.
+        roots.sort_unstable();
+        roots.dedup();
         for identity in roots { producer.definition(&identity); }
         producer.graph
     }
