@@ -10168,6 +10168,26 @@ pub fn units_mentioned(e: &Core, out: &mut Vec<String>) {
     unit_mentions(e, out);
 }
 
+/// Every unit named inside the retained body of a quotation in `e`. Code
+/// generation reifies such a body into a constant array whose words hold
+/// each named unit's static closure storage (`U.clo`), and that storage is
+/// module-local, so only a module that defines the unit can emit it.
+#[crate::grows_stack]
+pub fn units_quoted(e: &Core, out: &mut Vec<String>) {
+    if let Core::Quote { holes, body, .. } = e {
+        for h in holes {
+            units_quoted(h, out);
+        }
+        if let Some(b) = body {
+            unit_mentions(b, out);
+        }
+        return;
+    }
+    for k in child_slots_imm(e) {
+        units_quoted(k, out);
+    }
+}
+
 /// Every unit the body `e` names anywhere: a direct call or a `Global` in
 /// value position, a constructor unit, and the unit behind a `Lam`'s code
 /// pointer. Recurses through every child, including a quotation's retained

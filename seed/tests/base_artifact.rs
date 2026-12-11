@@ -75,6 +75,61 @@ main =
   if string-concat (show (total shapes)) (show (length small)) == \"272\" then total shapes else 1
 ";
 
+/// A staged quotation over base arithmetic (reference/20 block 6): the
+/// reified body holds the static closure of `data/int.Add_Int.mk`, a base
+/// dictionary factory, so this program must define a private copy of it.
+const QUOTED_DICTIONARY: &str = "\
+proof p: Eq 3 3
+p = refl
+main: Int
+main = case toNat (3: U32) of
+  n -> if n == 3 then
+         eval [| 41 + 1 |]
+       else 1
+";
+
+/// A staged quotation naming base functions directly: their static
+/// closures are in the quotation's constant data.
+const QUOTED_FUNCTIONS: &str = "\
+import data/list
+
+main: Int
+main = eval [| length (reverse [1, 2, 3]) + 39 |]
+";
+
+/// The program-side kinds of base code: specialisations of generic base
+/// functions at program closures (`data/list.map@TT.sp*`), lambda-set
+/// constructors (`#Defunc$*`), zero-field constructor blocks, base
+/// representation variants (`data/core.Cons@T`) and a base instance with a
+/// context (`Eq (List Int)`).
+const PROGRAM_KINDS: &str = "\
+import data/list
+import text/show
+
+data Op
+  | Inc: Int -> Op
+  | Dbl
+
+run: Op -> Int -> Int
+run op x = case op of
+  Inc n -> x + n
+  Dbl -> x * 2
+
+pipeline: List (Int -> Int)
+pipeline = [\\x -> x + 1, \\x -> x * 3, run (Inc 4), run Dbl]
+
+apply-all: List (Int -> Int) -> Int -> Int
+apply-all fs x = foldr (\\f acc -> f acc) x fs
+
+total: List Int -> Int
+total xs = foldr (\\a acc -> a + acc) 0 (map (\\v -> v * 2) xs)
+
+main: Int
+main =
+  let s = show (length (reverse ([1, 2, 3]: List Int))) in
+  if s == \"3\" && ([1, 2]: List Int) == [1, 2] then apply-all pipeline 1 + total [1, 2, 3] - 12 else 1
+";
+
 /// A program the checker refuses, for comparing diagnostics.
 const BROKEN: &str = "\
 main: Int
@@ -188,6 +243,33 @@ fn ir_definitions(ir: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// Static storage an LLVM module names but does not define: closure and
+/// constructor block storage (`#h`) and static dictionaries (`.dict`).
+/// That storage is `internal` in whichever object defines it, so a module
+/// may only name the storage it defines itself.
+fn foreign_storage(ir: &str) -> BTreeSet<String> {
+    let mut defined = BTreeSet::new();
+    let mut named = BTreeSet::new();
+    for line in ir.lines() {
+        if let Some(rest) = line.strip_prefix("@\"") {
+            if let Some(end) = rest.find('"') {
+                defined.insert(rest[..end].to_string());
+            }
+        }
+        let mut from = 0;
+        while let Some(at) = line[from..].find("@\"") {
+            let start = from + at + 2;
+            let Some(len) = line[start..].find('"') else { break };
+            let symbol = &line[start..start + len];
+            if symbol.ends_with("#h") || symbol.contains(".dict") {
+                named.insert(symbol.to_string());
+            }
+            from = start + len + 1;
+        }
+    }
+    named.difference(&defined).cloned().collect()
+}
+
 #[test]
 fn an_artifact_is_found_by_its_content_and_rebuilt_when_the_base_changes() {
     let cache = tempfile::tempdir().unwrap();
@@ -262,7 +344,7 @@ fn parallel_cold_builds_publish_one_whole_artifact() {
 /// output and diagnostics agree, the project's interface package is the
 /// same bytes, and the artifact build's IR defines no unit the artifact's
 /// object defines.
-fn agrees_with_the_closed_program(source: &str) -> Outcome {
+fn agrees_with_the_closed_program(source: &str) -> (Outcome, String) {
     let cache = shared_cache();
     let (dir, _) = artifact(cache, &base_dir());
     let provided = ir_definitions(&std::fs::read_to_string(dir.join("base.ll")).unwrap());
@@ -278,7 +360,7 @@ fn agrees_with_the_closed_program(source: &str) -> Outcome {
     let (linked, notes) = run(true, &["run", "Main.cinch"]);
     assert_eq!(linked, closed, "run against the artifact");
     if closed.code == Some(1) && !closed.stderr.is_empty() {
-        return closed;
+        return (closed, String::new());
     }
     assert!(notes.iter().any(|n| n.starts_with("hit ")), "{notes:?}");
 
@@ -293,26 +375,61 @@ fn agrees_with_the_closed_program(source: &str) -> Outcome {
     let ir = std::fs::read_to_string(project.path().join("linked.ll")).unwrap();
     let emitted_again: Vec<_> = ir_definitions(&ir).into_iter().filter(|u| provided.contains(u)).collect();
     assert!(emitted_again.is_empty(), "units the artifact defines were emitted again: {emitted_again:?}");
+    let foreign = foreign_storage(&ir);
+    assert!(foreign.is_empty(), "the linked module names storage it does not define: {foreign:?}");
     for exe in ["closed", "linked"] {
         let status = Command::new(project.path().join(exe)).status().unwrap();
         assert_eq!(status.code(), closed.code, "{exe}");
     }
-    closed
+    (closed, ir)
 }
 
 #[test]
 fn base_instances_and_meta_reflection_run_against_the_artifact() {
-    assert_eq!(agrees_with_the_closed_program(RICH).code, Some(42));
+    assert_eq!(agrees_with_the_closed_program(RICH).0.code, Some(42));
 }
 
 #[test]
 fn generic_base_functions_and_refinements_run_against_the_artifact() {
-    assert_eq!(agrees_with_the_closed_program(LISTS).code, Some(27));
+    assert_eq!(agrees_with_the_closed_program(LISTS).0.code, Some(27));
 }
 
 #[test]
 fn diagnostics_do_not_depend_on_the_artifact() {
-    let refused = agrees_with_the_closed_program(BROKEN);
+    let (refused, _) = agrees_with_the_closed_program(BROKEN);
     assert_eq!(refused.code, Some(1));
     assert!(refused.stderr.contains("type mismatch") || refused.stderr.contains("expected"), "{}", refused.stderr);
+}
+
+/// Whether `ir` defines `symbol` with internal linkage (a private copy).
+fn defines_privately(ir: &str, symbol: &str) -> bool {
+    let quoted = format!("@\"{symbol}\"(");
+    ir.lines().any(|l| l.starts_with("define internal") && l.contains(&quoted))
+}
+
+#[test]
+fn a_quoted_base_dictionary_is_a_private_copy() {
+    let (ran, ir) = agrees_with_the_closed_program(QUOTED_DICTIONARY);
+    assert_eq!(ran.code, Some(42), "{}", ran.stderr);
+    assert!(defines_privately(&ir, "data/int.Add_Int.mk"), "the quoted factory is copied");
+}
+
+#[test]
+fn quoted_base_functions_are_private_copies() {
+    let (ran, ir) = agrees_with_the_closed_program(QUOTED_FUNCTIONS);
+    assert_eq!(ran.code, Some(42), "{}", ran.stderr);
+    assert!(
+        ir.lines().any(|l| l.starts_with("@\"data/list.") && l.contains(".clo#h\" = internal")),
+        "a quoted base function's closure storage is defined here"
+    );
+}
+
+#[test]
+fn program_specialisations_and_lambda_set_constructors_link_against_the_artifact() {
+    let (ran, ir) = agrees_with_the_closed_program(PROGRAM_KINDS);
+    assert_eq!(ran.code, Some(19), "{}", ran.stderr);
+    let private: Vec<&str> = ir.lines().filter(|l| l.starts_with("define internal")).collect();
+    for kind in ["@\"#Defunc$", ".sp", "@\"data/core.Cons@"] {
+        assert!(private.iter().any(|l| l.contains(kind)), "a private {kind} unit is linked");
+    }
 }

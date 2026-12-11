@@ -7911,7 +7911,56 @@ fn base_private_units(program: &crate::core::Program, shipped: &[String]) -> Vec
             private.push(plan.unit.clone());
         }
     }
+    private.extend(statically_named_units(program, &shipped, &private));
     private
+}
+
+/// The provided units this module must still define itself, because its
+/// constant data names their static storage, which is local to the object
+/// that defines it (`U.clo#h`, `U.blk#h` and a static dictionary's block
+/// are `internal`): an object exports a unit's entries and its
+/// `object-closure` accessor, never its storage. Two places name storage
+/// in constant data rather than through an accessor or a call:
+///
+/// - a quotation's reified body (`eval [| .. |]`) holds the closure of
+///   every unit it names, including an instance's `.mk` factory;
+/// - a dictionary factory defined here (the program's own, or a private
+///   copy) builds its methods' closures from their static storage.
+///
+/// Calls, `#tail` workers and first-class values in code reach a provided
+/// unit through its symbol or its accessor and need no copy.
+fn statically_named_units(
+    program: &crate::core::Program,
+    shipped: &HashSet<&str>,
+    private: &[String],
+) -> Vec<String> {
+    let mut quoted = Vec::new();
+    for f in &program.fns {
+        crate::simplify::units_quoted(&f.body, &mut quoted);
+    }
+    let mut out: Vec<String> = quoted
+        .into_iter()
+        .filter(|unit| !crate::core::symbol_in_modules(unit, shipped))
+        .collect();
+    let copied: HashSet<&str> = private.iter().chain(out.iter()).map(String::as_str).collect();
+    let mut methods = Vec::new();
+    for instance in &program.instances {
+        if crate::core::symbol_in_modules(&instance.id.0, shipped)
+            || crate::core::symbol_in_modules(&instance.id.0, &copied)
+        {
+            methods.extend(
+                instance
+                    .methods
+                    .iter()
+                    .filter(|m| !crate::core::symbol_in_modules(&m.0, shipped))
+                    .map(|m| m.0.to_string()),
+            );
+        }
+    }
+    out.extend(methods);
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// Apply the same ownership boundary to dumps and code generation.
