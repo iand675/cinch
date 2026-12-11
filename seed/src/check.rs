@@ -9702,8 +9702,56 @@ impl Checker {
             }
             ITerm::Bin(_, left, right) => self.ev_index_observes_bytes_with_pending(left, env, pending)
                 || self.ev_index_observes_bytes_with_pending(right, env, pending),
-            ITerm::Lam(_, body) => self.ev_index_observes_bytes_with_pending(body, env, pending),
+            // A data field is stored at construction, so it reads what its
+            // base reads (`(rd b).v` is a call of `rd`). A codata
+            // observation runs a delayed closure each time it is observed,
+            // reading whatever the closure captured: like an application
+            // of a function value, it observes.
+            ITerm::Proj(base, field) => self.ev_index_codata_observation(base, field, env)
+                || self.ev_index_observes_bytes_with_pending(base, env, pending),
+            // A forced or suspended thunk and an unfolded codata layer read
+            // what the terms inside them read (`force (lz b)` is a call of
+            // `lz`). A `Later` value is forced at most once, so a thunk
+            // forced again is a fresh one from a call or an observation.
+            ITerm::Lam(_, body) | ITerm::Force(body) | ITerm::Delay(body) =>
+                self.ev_index_observes_bytes_with_pending(body, env, pending),
+            ITerm::Codata(_, fields) => fields.iter()
+                .any(|(_, value)| self.ev_index_observes_bytes_with_pending(value, env, pending)),
             _ => false,
+        }
+    }
+
+    /// Whether `base.field` observes a codata value. Without the base's
+    /// type at hand, any codata type with an observation of that name
+    /// counts.
+    fn ev_index_codata_observation(&self, base: &ITerm, field: &str, env: &Env) -> bool {
+        let base_ty = self.ev_index_term_ty(base, env).map(|ty| {
+            let ty = self.uni.zonk(&ty);
+            self.refine_base(&ty).unwrap_or(ty)
+        });
+        match base_ty {
+            Some(ty @ Ty::Adt(..)) => self.codata_observations(&ty).is_some(),
+            _ => self.codata_types.iter().any(|key| self.qualified_types.get(key)
+                .and_then(|kind| kind.fields.as_ref())
+                .is_none_or(|fields| fields.iter().any(|name| name == field))),
+        }
+    }
+
+    /// The type of an index term where its form states it: a local, a
+    /// call's result, and a field or a forced thunk of those.
+    #[crate::grows_stack]
+    fn ev_index_term_ty(&self, term: &ITerm, env: &Env) -> Option<Ty> {
+        match term {
+            ITerm::Var(name) => env.lookup(name).map(|(_, scheme)| scheme.ty),
+            ITerm::LocalValue(local) => self.local_tys.get(local).cloned(),
+            ITerm::Proj(base, field) => self.record_or_codata_field_ty(&self.ev_index_term_ty(base, env)?, field),
+            ITerm::Force(thunk) => match self.uni.zonk(&self.ev_index_term_ty(thunk, env)?) {
+                Ty::Later { inner, .. } => Some(*inner),
+                _ => None,
+            },
+            ITerm::Fn(_) | ITerm::Inst(_) | ITerm::App(..) =>
+                self.index_function_carrier(term, ast::Span::new(0, 0)).ok().flatten(),
+            _ => None,
         }
     }
 

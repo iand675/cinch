@@ -300,3 +300,69 @@ main = 0
     expect_refused("precondition-across-write", &source("refSet m 0"), &["stale evidence", "invalidated by the write"]);
 }
 
+/// Readers of a buffer that an index term reaches through a field, a
+/// thunk or a codata observation.
+const READERS: &str = r#"import data/bytes
+
+data P = {
+  v: Nat,
+
+}
+
+codata S = {
+  hd: Nat,
+
+}
+
+rd: Bytes -> P
+rd b = P { v = if 0 < bytes-len b then bytes-get b 0 else 0 }
+
+lz: Bytes -> Later Nat
+lz b = delay (\() -> if 0 < bytes-len b then bytes-get b 0 else 0)
+
+mk: Bytes -> S
+mk b = S { hd = if 0 < bytes-len b then bytes-get b 0 else 0 }
+
+need: (x <= 3) => (x: Nat) -> Nat
+need x = x
+
+need-field: ((rd b).v <= 3) => (b: Bytes) -> Nat
+need-field b = 0
+
+need-observed: (xs.hd <= 3) => (xs: S) -> Nat
+need-observed xs = 0
+"#;
+
+/// A field of a call's result and a forced thunk a call returns are read
+/// through the call, and each observation of a codata value runs a
+/// closure over what it captured (`xs.hd` reads the buffer `mk b` holds
+/// at every observation): evidence about any of them does not survive a
+/// write to the buffer. Without the write, the evidence discharges a
+/// precondition that names the field or the observation. The forced
+/// reading has no such precondition, and re-reading it in an argument
+/// passes the buffer to `lz` again, so only the write is shown for it.
+#[test]
+fn a_projected_forced_or_observed_reader_does_not_survive_a_write() {
+    let source = |probe: &str, write: &str| format!("{READERS}
+probe: Bytes -> Nat
+{}
+
+main: Int
+main = 0
+", probe.replace("{write}", write));
+    let write = "(if 0 < bytes-len b then bytes-set b 0 200 else ())";
+    for (name, probe) in [
+        ("projected-reader", "probe b = case decide ((rd b).v <= 3) of
+  Yes w -> let u = {write} in need-field b
+  No _ -> 0"),
+        ("observed-reader", "probe b = let xs = mk b in case decide (xs.hd <= 3) of
+  Yes w -> let u = {write} in need-observed xs
+  No _ -> 0"),
+    ] {
+        expect_checks(&format!("{name}-without-write"), &source(probe, "()"));
+        expect_refused(&format!("{name}-across-write"), &source(probe, write), &["stale evidence"]);
+    }
+    expect_refused("forced-reader-across-write", &source("probe b = case decide (force (lz b) <= 3) of
+  Yes w -> let u = {write} in need (force (lz b))
+  No _ -> 0", write), &["stale evidence", "`$byte-content`"]);
+}
