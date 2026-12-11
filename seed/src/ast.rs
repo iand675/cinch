@@ -2082,6 +2082,11 @@ pub struct MachineDecl {
     pub symmetry: Vec<ConPath>,
     pub max_states: Option<usize>,
     pub observe: Option<Term>,
+    /// Property definitions written inside the block, each an attributed
+    /// ordinary value declaration whose temporal attribute has the machine
+    /// argument filled in. The parser hoists them beside the machine, so
+    /// they are exactly the standalone form (see `hoist_machine_props`).
+    pub props: Vec<Decl>,
     pub span: Span,
 }
 

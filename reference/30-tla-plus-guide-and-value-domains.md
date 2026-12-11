@@ -25,18 +25,18 @@ If you already model protocols in TLA+, you can map most TLC concepts directly o
 | `\E n \in Nodes : Act(n)` | `act: Node -> State -> Option State` | Prefix parameters before `State` enumerate automatically from their finite Cinch types. |
 | `\E a \in Nodes, b \in Nodes : Transfer(a, b)` | `transfer: Node -> Node -> State -> Option State` (or `(Node, Node)`) | Multi-parameter actions enumerate the Cartesian product (up to 1,024 tuples per state). |
 | Non-deterministic choice `\E v \in {1, 2} : ...` | Return `List State` (`[s1, s2]`) or take `InRange 1 2 Nat` | Returning `List State` models arbitrary finite branching from one action. |
-| `INVARIANT P` (`[]P`) | `#[invariant] p = \s -> P s` | Checked via exhaustive BFS; fails with a shortest path and per-step field diffs. |
-| Deadlock checking (TLC default) | `#[invariant] deadlock_free = True` | Explicit safety property; fails with a shortest trace to a state with zero enabled actions. |
-| `<>Q` | `#[liveness] q = eventually (\s -> Q s)` | Checked via Tarjan SCC and Emerson-Lei fair-cycle search. |
-| `P ~> Q` | `#[liveness] pq = (\s -> P s) ~> (\s -> Q s)` | Reports a shortest prefix to a `P`-state plus a fair cycle avoiding `Q`. |
-| `[]<>Q` | `#[recurrence(M)] q` (with `q s = Q s`) | Checks that no fair cycle permanently avoids `Q`. |
-| Stability (`[](P => []P)`) | `#[invariant] p = stable (\s -> P s)` | Checks that no reachable transition turns `P` from `True` to `False`. |
+| `INVARIANT P` (`[]P`) | `#[invariant] p s = P s` inside the `machine`, or `#[invariant(M)] p: S -> Bool` beside it | Checked via exhaustive BFS; fails with a shortest path and per-step field diffs. |
+| Deadlock checking (TLC default) | `#[deadlock-free] deadlock-free s = True` inside the `machine` | Explicit safety property; fails with a shortest trace to a state with zero enabled actions. |
+| `<>Q` | `#[liveness] q s = Q s` inside the `machine`, or `#[liveness(M)] q: S -> Bool` beside it | Checked via Tarjan SCC and Emerson-Lei fair-cycle search. |
+| `P ~> Q` | `#[liveness(to = (\s -> Q s))] pq s = P s` | Reports a shortest prefix to a `P`-state plus a fair cycle avoiding `Q`. |
+| `[]<>Q` | `#[recurrence] q s = Q s` inside the `machine` | Checks that no fair cycle permanently avoids `Q`. |
+| Stability (`[](P => []P)`) | `#[stable] p s = P s` inside the `machine` | Checks that no reachable transition turns `P` from `True` to `False`. |
 | `WF_vars(Act)` | `fair = [act]` | Placed on the `machine` (applies to all liveness properties) or per property. |
 | `SF_vars(Act)` | `strong_fair = [act]` | Discards cycles where `act` is enabled in at least one state of the cycle without firing. |
 | `ASSUME` / state constraint | `assume = \s -> Env s` | Restricts checked reachable states and fair cycles to states where `Env` holds; recorded in manifests. |
 | `SYMMETRY Permutations(Nodes)` | `symmetry = [Node]` | Typechecked: rejected if `Ord Node` or `Finite Node` is in scope. |
-| `Refinement` (`INSTANCE Spec WITH ...`) | `#[refines] spec = { target = Abstract, view = proj }` | Checks `view cInit == aInit` and stuttering simulation on every concrete edge. |
-| Stuttering-livelock ranking function | `measure = rankFn` inside `#[refines]` | Checks `rank c2 < rank c1` on every stuttering step (`view c1 == view c2`). |
+| `Refinement` (`INSTANCE Spec WITH ...`) | `#[refines(Abstract)] view: Concrete -> Abstract` inside the concrete `machine` | Checks `view cInit == aInit` and stuttering simulation on every concrete edge. |
+| Stuttering-livelock ranking function | `#[measure(rankFn)]` beside that `#[refines]` | Checks `rank c2 < rank c1` on every stuttering step (`view c1 == view c2`). |
 | TLC `-maxSetSize` / depth limit | `max_states = 4096` (default `4096`) | Flags exploration as `capped` when exceeded rather than claiming exhaustive coverage. |
 | TLC state-graph dump (`-dump dot`) | `cinch model dot file.cinch Machine -o out.dot` | Also available interactively via `:dot Machine` in `cinch repl`. |
 
@@ -75,19 +75,21 @@ machine Mutex
   fair = [release]
   symmetry = [Node]
 
-#[invariant(Mutex)]
-bounded-done: LockState -> Bool
-bounded-done s = s.completed <= 2
+  #[invariant]
+  bounded-done: LockState -> Bool
+  bounded-done s = s.completed <= 2
 
-#[liveness(Mutex, to = (\s -> case s.owner of { None -> True; Some _ -> False }))]
-always-released: LockState -> Bool
-always-released s = case s.owner of
-  Some _ -> True
-  None -> False
+  #[liveness(to = (\s -> case s.owner of { None -> True; Some _ -> False }))]
+  always-released: LockState -> Bool
+  always-released s = case s.owner of
+    Some _ -> True
+    None -> False
 
 main: Int
 main = 0
 ```
+
+The properties sit inside the block, so they name no machine. Written beside the block instead, the same two properties carry the machine name (`#[invariant(Mutex)]`, `#[liveness(Mutex, to = ...)]`); section 5 documents both forms.
 
 ## What is the same as TLA+ / TLC
 
@@ -341,6 +343,169 @@ Finite-state exploration stops cleanly when a model grows too large or violates 
   - Automatically analyzes each action body to determine which fields of the state record are read and which are written.
   - Proves two actions independent whenever `writes(A)` is disjoint from `reads(B) ∪ writes(B)` and `writes(B)` is disjoint from `reads(A) ∪ writes(A)`.
   - Passing the whole state `s` opaquely to an un-inlined helper conservatively marks that action's footprint as opaque (staying sound by stopping independence claims for that action).
+
+---
+
+## 5. Properties inside a `machine` block, or beside it
+
+Every temporal contract has two spellings of the same thing. Written **inside** the `machine` block, the block supplies the machine and the attribute carries only its own clauses. Written **beside** the block, the attribute names the machine as its first argument:
+
+| Inside the block | Beside the block |
+| --- | --- |
+| `#[invariant] p s = ...` | `#[invariant(M)] p: S -> Bool` (with `p s = ...`) |
+| `#[deadlock-free] p s = ...` | `#[deadlock-free(M)] p: S -> Bool` |
+| `#[stable] p s = ...` | `#[stable(M)] p: S -> Bool` |
+| `#[liveness] p s = ...` (or `to = Q`, `assume = A`, `fair = [...]`) | `#[liveness(M, ...)] p: S -> Bool` |
+| `#[recurrence] p s = ...` (or `assume = A`, `fair = [...]`) | `#[recurrence(M, ...)] p: S -> Bool` |
+| `#[refines(Abstract)] view: Concrete -> Abstract` (+ `#[measure(rank)]`) | the same attributes, with the concrete machine inferred from the view's domain |
+
+The two spellings are one definition: the in-block form is hoisted beside the machine with the machine filled in, so the same checker runs, the same interface and manifest facts are recorded, and the same counterexamples print. A property written inside a block that names the enclosing machine again is an error naming it, and so is a definition inside a block that carries no temporal attribute at all.
+
+### A property inside its machine
+
+<!-- cinch:run exit=0 -->
+```cinch
+data Limiter = { in_flight: Nat }
+
+acquire: Limiter -> Option Limiter
+acquire s =
+  if s.in_flight < 1
+  then Some (Limiter { in_flight = s.in_flight + 1 })
+  else None
+
+release: Limiter -> Option Limiter
+release s =
+  let n = s.in_flight
+  in if n > 0
+     then Some (Limiter { in_flight = n - 1 })
+     else None
+
+machine LiveLimiter
+  state = Limiter
+  init = Limiter { in_flight = 0 }
+  actions = [acquire, release]
+  fair = [release]
+
+  #[invariant]
+  bounded: Limiter -> Bool
+  bounded s = s.in_flight <= 1
+
+  #[deadlock-free]
+  never-stuck: Limiter -> Bool
+  never-stuck _ = True
+
+  #[recurrence]
+  idle-recurs: Limiter -> Bool
+  idle-recurs s = s.in_flight == 0
+
+main: Int
+main = 0
+```
+
+`bounded`, `never-stuck`, and `idle-recurs` are ordinary typed functions over `Limiter`, so they typecheck, hover, and go to definition like any other value. `cinch model inspect` lists them under the machine's contracts:
+
+```text
+machine b3.LiveLimiter (state :: b3.Limiter)
+  contracts:
+    - [PASS] Invariant bounded (always (bounded))
+    - [PASS] DeadlockFree never-stuck (deadlock_free (never-stuck))
+    - [PASS] Recurrence idle-recurs (recur (idle-recurs))
+```
+
+### The same property beside its machine
+
+<!-- cinch:run exit=0 -->
+```cinch
+data Limiter = { in_flight: Nat }
+
+acquire: Limiter -> Option Limiter
+acquire s =
+  if s.in_flight < 1
+  then Some (Limiter { in_flight = s.in_flight + 1 })
+  else None
+
+release: Limiter -> Option Limiter
+release s =
+  let n = s.in_flight
+  in if n > 0
+     then Some (Limiter { in_flight = n - 1 })
+     else None
+
+machine LiveLimiter
+  state = Limiter
+  init = Limiter { in_flight = 0 }
+  actions = [acquire, release]
+  fair = [release]
+
+#[invariant(LiveLimiter)]
+bounded: Limiter -> Bool
+bounded s = s.in_flight <= 1
+
+#[deadlock-free(LiveLimiter)]
+never-stuck: Limiter -> Bool
+never-stuck _ = True
+
+#[recurrence(LiveLimiter)]
+idle-recurs: Limiter -> Bool
+idle-recurs s = s.in_flight == 0
+
+main: Int
+main = 0
+```
+
+Both programs produce the same three contracts, the same `meta/machine-contracts` rows, and the same `iface_hash` for the definitions (which is why the two spellings are interchangeable rather than two features).
+
+### Refinement inside the concrete machine
+
+`#[refines]` is the one attribute whose argument is not the machine it attaches to: it names the **abstract** machine, and the concrete system is the one the view is written in.
+
+<!-- cinch:run exit=0 -->
+```cinch
+data OrderSpecState = { paid: Bool }
+
+spec-pay: OrderSpecState -> Option OrderSpecState
+spec-pay s = if not s.paid then Some (OrderSpecState { paid = True }) else None
+
+data CheckoutState = { phase: Nat }
+
+authorize: CheckoutState -> Option CheckoutState
+authorize s = if s.phase == 0 then Some (CheckoutState { phase = 1 }) else None
+
+capture: CheckoutState -> Option CheckoutState
+capture s = if s.phase == 1 then Some (CheckoutState { phase = 2 }) else None
+
+settle: CheckoutState -> Option CheckoutState
+settle s = if s.phase == 2 then Some (CheckoutState { phase = 3 }) else None
+
+project: CheckoutState -> OrderSpecState
+project s = OrderSpecState { paid = s.phase == 3 }
+
+steps-left: CheckoutState -> Nat
+steps-left s =
+  if s.phase == 0 then 3
+  else (if s.phase == 1 then 2
+  else (if s.phase == 2 then 1 else 0))
+
+machine OrderSpec
+  state = OrderSpecState
+  init = OrderSpecState { paid = False }
+  actions = [spec-pay]
+
+machine CheckoutImpl
+  state = CheckoutState
+  init = CheckoutState { phase = 0 }
+  actions = [authorize, capture, settle]
+
+  #[refines(OrderSpec)]
+  #[measure(steps-left)]
+  checkout-ref: CheckoutState -> OrderSpecState
+  checkout-ref s = project s
+
+main: Int
+main = 0
+```
+
+The two `authorize`/`capture` steps stutter on `OrderSpec` (`paid` is still `False`) while `steps-left` falls `3 -> 2 -> 1`; `settle` matches `spec-pay`. `#[measure]` is the stuttering rank, and it attaches only beside a `#[refines]`.
 
 ---
 
