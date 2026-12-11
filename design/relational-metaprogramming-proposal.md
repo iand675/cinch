@@ -229,7 +229,26 @@ Two standard-library ergonomics prevent metaprogramming code from drowning in bo
    | `$(#stmts ss)` | `List StmtAst` | Inside `do` blocks |
    | `$(#args xs)` | `List ExprAst` | Among an application's arguments (`$(f) $(#args xs)`) or a constructor pattern's (`Seg $(#args ps)`): as many arguments as `xs` holds |
 
-   A quotation checked as `ExprAst`, `AltAst`, `FieldAst` or `StmtAst` is untyped syntax, checked where it lands: a quoted alternative's pattern is checked against the scrutinee it lands under, never a placeholder. An `ExprAst` spliced where a pattern belongs is the pattern it spells (`Seg a0 a1`, however the application nests). The `meta/ast` builders are ordinary `meta` functions over these quotations: `ast/var "a0"` (a name hygiene leaves alone, so a pattern and a separately built body agree on it), `ast/vars "a" n`, `ast/con 'Seg`, `ast/app f x`, `ast/apply f xs`, `ast/pat-ctor 'Seg ps`, `ast/tuple a b` and `ast/alt pat body`.
+   A quotation checked as `ExprAst`, `AltAst`, `FieldAst` or `StmtAst` is untyped syntax, checked where it lands: a quoted alternative's pattern is checked against the scrutinee it lands under, never a placeholder. An `ExprAst` spliced where a pattern belongs is the pattern it spells (`Seg a0 a1`, however the application nests). A quotation takes its kind from the type it is expected at, including through a call: `foldr (\x r -> quote-value { if $(x) then $(r) else False }) (quote-value { True }) xs` builds `ExprAst` where the call is expected at `ExprAst` and `Code Bool` where it is expected at `Code Bool`, and a splice of a lambda parameter is checked once the call fixes the parameter's type.
+
+   A plain value spliced with `$(e)` reifies to the syntax it stands for: a `Symbol` to the symbol constant, a `Name` to a reference to the binding it names, and a `Nat` or `Int` to the integer literal it is, of whichever numeric type it lands at (`$(list-length c.arg_types)` is `2` at `Int`, `U64`, or `Nat` alike).
+
+   The `meta/ast` builders are ordinary `meta` functions over these quotations, read under the `ast` qualifier (`import meta/ast as ast`):
+
+   | Builder | Builds |
+   | --- | --- |
+   | `ast/var "a0"` | a reference to the name, a variable or (capitalized) constructor; in a pattern, a binder. Hygiene leaves the name alone, so a pattern and a separately built body agree on it |
+   | `ast/vars "a" n` | `a0 ... a(n-1)` as `var`s |
+   | `ast/con 'Seg` | the constructor the symbol names, read where the code lands |
+   | `ast/app f x`, `ast/apply f xs` | `f x`; `f` applied to every element of `xs` in one flat application |
+   | `ast/pat-ctor 'Seg ps` | the constructor pattern `Seg p1 ... pn` |
+   | `ast/tuple a b` | the pair `(a, b)`, an expression or a pattern |
+   | `ast/alt pat body` | the alternative `pat -> body`, an `AltAst` |
+   | `ast/string-lit s`, `ast/bool-lit b` | the literal `"s"`; `True` or `False` |
+   | `ast/list xs` | the list `Cons x1 (... (Cons xn Nil))` of the elements of `xs` |
+   | `ast/option o` | `Some x` or `None` |
+
+   A quoted instance with no parameter list (`instance $(name): $(#constraints ctx) => Eq $(ty.applied_type)`) quantifies the variables of its head in the order they occur there, then any its context alone mentions, so a derived instance takes the type's parameters in declaration order.
 
    This turns a complete, flat $O(N)$, type-aware `Eq` deriver into 3 readable lines:
    ```cinch
