@@ -13066,7 +13066,12 @@ impl Checker {
         /// `wrapping-sub-u64 0 1` is `2^64 - 1`, so `n - 1 < n` is false at
         /// the wrap and the measure relation would be a lie.
         #[crate::grows_stack]
-        fn term_to_iterm_with(t: &ast::Term, sides: &mut Vec<PTerm>, steps: bool) -> Option<ITerm> {
+        fn term_to_iterm_with(
+            t: &ast::Term,
+            sides: &mut Vec<PTerm>,
+            steps: bool,
+            locals: &std::collections::HashSet<String>,
+        ) -> Option<ITerm> {
             match t {
                 ast::Term::Var(p) if p.quals.is_empty() => Some(ITerm::Var(p.name.text.clone().into())),
                 ast::Term::Int(d, _) => Some(ITerm::Num(d.clone().into())),
@@ -13075,11 +13080,11 @@ impl Checker {
                     other => Some(ITerm::Bin(
                         crate::types::IdxOp::Sub,
                         Box::new(ITerm::Num("0".into())),
-                        Box::new(term_to_iterm_with(other, sides, steps)?),
+                        Box::new(term_to_iterm_with(other, sides, steps, locals)?),
                     )),
                 },
                 ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
-                    let mut acc = term_to_iterm_with(&terms[0], sides, steps)?;
+                    let mut acc = term_to_iterm_with(&terms[0], sides, steps, locals)?;
                     for (op, rhs) in ops.iter().zip(&terms[1..]) {
                         let bin = match op.text.as_str() {
                             "+" => crate::types::IdxOp::Add,
@@ -13087,7 +13092,7 @@ impl Checker {
                             "*" => crate::types::IdxOp::Mul,
                             _ => return None,
                         };
-                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps)?));
+                        acc = ITerm::Bin(bin, Box::new(acc), Box::new(term_to_iterm_with(rhs, sides, steps, locals)?));
                     }
                     Some(acc)
                 }
@@ -13097,6 +13102,16 @@ impl Checker {
                     // under its own guard, and the measure proof supplies
                     // that guard.
                     if let ast::Term::Var(p) = f.as_ref() {
+                        // A name this equation binds is a *value* in scope, not
+                        // the primitive or helper its spelling matches. A
+                        // parameter called `div-u64` applied to two arguments is
+                        // the caller's function (`halve 5 (\x y -> x)` never
+                        // moves), so the name table must not read it as the
+                        // division step, and a parameter called `add` must not
+                        // read as `+`.
+                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
+                            return None;
+                        }
                         // The baked length measures are the numeric terms a
                         // loop over a container states its bound with
                         // (`#[decreases(bytes-len b - i)]`).
@@ -13109,7 +13124,7 @@ impl Checker {
                         {
                             return Some(ITerm::App(
                                 Box::new(ITerm::Fn("<builtin>.length".into())),
-                                vec![term_to_iterm_with(&args[0], sides, steps)?],
+                                vec![term_to_iterm_with(&args[0], sides, steps, locals)?],
                             ));
                         }
                         if p.quals.is_empty()
@@ -13120,7 +13135,7 @@ impl Checker {
                                     | "int-to-i64" | "i64-to-int" | "u32-to-nat" | "nat-to-u32"
                             )
                         {
-                            return term_to_iterm_with(&args[0], sides, steps);
+                            return term_to_iterm_with(&args[0], sides, steps, locals);
                         }
                         if p.quals.is_empty() && args.len() == 2 {
                             // The machine step a bounded loop uses
@@ -13213,8 +13228,27 @@ impl Checker {
                                 }
                             };
                             if let Some(op) = bin {
-                                let lhs = term_to_iterm_with(&args[0], sides, steps)?;
-                                let rhs = term_to_iterm_with(&args[1], sides, steps)?;
+                                // A signed truncating step on a carrier whose
+                                // range this reader cannot state (`isize`: the
+                                // word width depends on the target) has no
+                                // overflow side to charge, so the difference is
+                                // not known to stay in range and the step is
+                                // unreadable. Refuse before reading the operands,
+                                // so a failed attempt leaves no side behind.
+                                if truncated {
+                                    if let Some(suffix) = name
+                                        .strip_prefix("wrapping-sub-")
+                                        .or_else(|| name.strip_prefix("saturating-sub-"))
+                                    {
+                                        if wrap_suffix_signed(suffix) == Some(true)
+                                            && wrap_width(suffix).is_none()
+                                        {
+                                            return None;
+                                        }
+                                    }
+                                }
+                                let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
+                                let rhs = term_to_iterm_with(&args[1], sides, steps, locals)?;
                                 if truncated {
                                     // `max(a - b, 0) == a - b` exactly when
                                     // `b <= a`.
@@ -13304,19 +13338,21 @@ impl Checker {
                                         .strip_prefix("wrapping-sub-")
                                         .or_else(|| name.strip_prefix("saturating-sub-"))
                                     {
-                                        if wrap_suffix_signed(suffix) == Some(true) {
-                                            if let Some((_, max, _)) = wrap_width(suffix) {
-                                                // Only the top needs stating:
-                                                // the exactness side above is
-                                                // `b <= a`, so the difference is
-                                                // non-negative and already above
-                                                // `min`.
-                                                sides.push(PTerm::Cmp(
-                                                    crate::types::IdxCmp::Le,
-                                                    Box::new(term.clone()),
-                                                    Box::new(ITerm::num(max)),
-                                                ));
-                                            }
+                                        // The width was checked before the
+                                        // operands were read, so a signed
+                                        // suffix here has a known range.
+                                        if let (Some(true), Some((_, max, _))) =
+                                            (wrap_suffix_signed(suffix), wrap_width(suffix))
+                                        {
+                                            // Only the top needs stating: the
+                                            // exactness side above is `b <= a`,
+                                            // so the difference is non-negative
+                                            // and already above `min`.
+                                            sides.push(PTerm::Cmp(
+                                                crate::types::IdxCmp::Le,
+                                                Box::new(term.clone()),
+                                                Box::new(ITerm::num(max)),
+                                            ));
                                         }
                                     }
                                 }
@@ -13335,7 +13371,7 @@ impl Checker {
                             // be negative, where the quotient is not below it.
                             if steps {
                                 if let Some(divisor) = division_step(name, &args[1]) {
-                                    let lhs = term_to_iterm_with(&args[0], sides, steps)?;
+                                    let lhs = term_to_iterm_with(&args[0], sides, steps, locals)?;
                                     return Some(ITerm::App(
                                         Box::new(ITerm::Fn("<builtin>.div".into())),
                                         vec![lhs, divisor],
@@ -13388,16 +13424,20 @@ impl Checker {
         /// truncating step inside it is not (`max(a - b, 0)` is not `a - b`
         /// for a measure that must be compared with its own earlier value).
         #[crate::grows_stack]
-        fn term_to_iterm(t: &ast::Term) -> Option<ITerm> {
+        fn term_to_iterm(t: &ast::Term, locals: &std::collections::HashSet<String>) -> Option<ITerm> {
             let mut sides = Vec::new();
-            term_to_iterm_with(t, &mut sides, false)
+            term_to_iterm_with(t, &mut sides, false, locals)
         }
 
         /// A recursive argument's reading: the step forms a countdown uses
         /// are arithmetic under the guards `sides` collects.
         #[crate::grows_stack]
-        fn arg_to_iterm(t: &ast::Term, sides: &mut Vec<PTerm>) -> Option<ITerm> {
-            term_to_iterm_with(t, sides, true)
+        fn arg_to_iterm(
+            t: &ast::Term,
+            sides: &mut Vec<PTerm>,
+            locals: &std::collections::HashSet<String>,
+        ) -> Option<ITerm> {
+            term_to_iterm_with(t, sides, true, locals)
         }
 
         /// Read a call to a tiny same-module helper as the arithmetic step
@@ -13518,15 +13558,15 @@ impl Checker {
                     // `if <guard> then <difference> else 0` is the clamp the
                     // stdlib's `minus`/`sub-sat` helpers are written as.
                     if matches!(els.as_ref(), ast::Term::Int(d, _) if d == "0") {
-                        let guard = term_to_pterm(cond)?;
-                        let value = term_to_iterm_with(then, sides, true)?;
+                        let guard = term_to_pterm(cond, locals)?;
+                        let value = term_to_iterm_with(then, sides, true, locals)?;
                         sides.push(guard);
                         return Some(value);
                     }
                     None
                 }
                 other => {
-                    if let Some(it) = term_to_iterm_with(other, sides, true) {
+                    if let Some(it) = term_to_iterm_with(other, sides, true, locals) {
                         return Some(it);
                     }
                     let (head, args) = flatten_term_app(other)?;
@@ -13535,7 +13575,7 @@ impl Checker {
                     }
                     let mut actuals = Vec::with_capacity(args.len());
                     for a in &args {
-                        actuals.push(term_to_iterm_with(a, sides, true)?);
+                        actuals.push(term_to_iterm_with(a, sides, true, locals)?);
                     }
                     helper_step(checker, module, head.name.text.as_str(), &actuals, sides, depth + 1)
                 }
@@ -13557,7 +13597,7 @@ impl Checker {
             // condition the truncating forms assume. Reading it as a plain
             // measure instead would silently drop that condition, and an
             // unguarded countdown would then look like a descent.
-            if let Some(it) = arg_to_iterm(rhs, sides) {
+            if let Some(it) = arg_to_iterm(rhs, sides, bound_names) {
                 return Some(it);
             }
             let (head, args) = flatten_term_app(rhs)?;
@@ -13566,13 +13606,16 @@ impl Checker {
             }
             let mut actuals = Vec::with_capacity(args.len());
             for a in &args {
-                actuals.push(arg_to_iterm(a, sides)?);
+                actuals.push(arg_to_iterm(a, sides, bound_names)?);
             }
             helper_step(checker, module, head.name.text.as_str(), &actuals, sides, 0)
         }
 
         #[crate::grows_stack]
-        fn term_to_pterm(t: &ast::Term) -> Option<PTerm> {
+        fn term_to_pterm(
+            t: &ast::Term,
+            locals: &std::collections::HashSet<String>,
+        ) -> Option<PTerm> {
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                     let op = ops[0].text.as_str();
@@ -13582,8 +13625,8 @@ impl Checker {
                     // nothing rather than discarding the bound beside it
                     // (`i + 8 <= bytes-len b && ascii-block b i`).
                     if op == "&&" {
-                        let l = term_to_pterm(&terms[0]);
-                        let r = term_to_pterm(&terms[1]);
+                        let l = term_to_pterm(&terms[0], locals);
+                        let r = term_to_pterm(&terms[1], locals);
                         return match (l, r) {
                             (Some(a), Some(b)) => Some(PTerm::And(Box::new(a), Box::new(b))),
                             (Some(a), None) | (None, Some(a)) => Some(a),
@@ -13594,12 +13637,12 @@ impl Checker {
                     // alone is a fact.
                     if op == "||" {
                         return Some(PTerm::Or(
-                            Box::new(term_to_pterm(&terms[0])?),
-                            Box::new(term_to_pterm(&terms[1])?),
+                            Box::new(term_to_pterm(&terms[0], locals)?),
+                            Box::new(term_to_pterm(&terms[1], locals)?),
                         ));
                     }
-                    let l = term_to_iterm(&terms[0])?;
-                    let r = term_to_iterm(&terms[1])?;
+                    let l = term_to_iterm(&terms[0], locals)?;
+                    let r = term_to_iterm(&terms[1], locals)?;
                     match op {
                         "==" => Some(PTerm::Eq(Box::new(l), Box::new(r))),
                         "/=" | "!=" => Some(PTerm::Not(Box::new(PTerm::Eq(Box::new(l), Box::new(r))))),
@@ -13612,12 +13655,20 @@ impl Checker {
                 }
                 ast::Term::App(f, args, _) => {
                     if let ast::Term::Var(p) = f.as_ref() {
+                        // A name this equation binds is a value, so a
+                        // parameter called `lt-u64` applied to two arguments is
+                        // the caller's function and states no bound. Reading it
+                        // by spelling would invent the guard fact a countdown
+                        // needs.
+                        if p.quals.is_empty() && locals.contains(p.name.text.as_str()) {
+                            return None;
+                        }
                         if p.name.text == "not" && args.len() == 1 {
-                            return Some(PTerm::Not(Box::new(term_to_pterm(&args[0])?)));
+                            return Some(PTerm::Not(Box::new(term_to_pterm(&args[0], locals)?)));
                         }
                         if args.len() == 2 {
-                            let l = term_to_iterm(&args[0])?;
-                            let r = term_to_iterm(&args[1])?;
+                            let l = term_to_iterm(&args[0], locals)?;
+                            let r = term_to_iterm(&args[1], locals)?;
                             // The machine comparison primitives are the
                             // spellings a loop guard uses
                             // (`ge-u64 idx len`, `lt-i64 i lim`), so the
@@ -13634,14 +13685,14 @@ impl Checker {
                                         && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
                                         && ga.len() == 1 =>
                                 {
-                                    (term_to_iterm(&ga[0]).unwrap_or(l.clone()), r.clone())
+                                    (term_to_iterm(&ga[0], locals).unwrap_or(l.clone()), r.clone())
                                 }
                                 (_, ast::Term::App(g, ga, _))
                                     if matches!(&**g, ast::Term::Var(v) if v.quals.is_empty()
                                         && matches!(v.name.text.as_str(), "nat-from-i64" | "nat-to-i64"))
                                         && ga.len() == 1 =>
                                 {
-                                    (l.clone(), term_to_iterm(&ga[0]).unwrap_or(r.clone()))
+                                    (l.clone(), term_to_iterm(&ga[0], locals).unwrap_or(r.clone()))
                                 }
                                 _ => (l.clone(), r.clone()),
                             };
@@ -14182,7 +14233,7 @@ impl Checker {
                                 let mut its = Vec::new();
                                 let mut ok = true;
                                 for a in &call_args {
-                                    match term_to_iterm(a) {
+                                    match term_to_iterm(a, &env.bound_names) {
                                         Some(t) => its.push(t),
                                         None => { ok = false; break; }
                                     }
@@ -14335,7 +14386,7 @@ impl Checker {
                         (
                             param_names.to_vec(),
                             measures.to_vec(),
-                            measures.iter().map(term_to_iterm).collect(),
+                            measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect(),
                         )
                     } else {
                         let callee_id = fn_id(module, callee_name);
@@ -14379,7 +14430,8 @@ impl Checker {
                                 }
                             }
                         }
-                        let c_iterms = c_measures.iter().map(term_to_iterm).collect();
+                        let c_iterms =
+                            c_measures.iter().map(|m| term_to_iterm(m, &env.bound_names)).collect();
                         (c_pnames, c_measures.clone(), c_iterms)
                     };
 
@@ -14438,12 +14490,12 @@ impl Checker {
                                 }
                                 let mut actuals = Vec::with_capacity(hargs.len());
                                 for a in &hargs {
-                                    actuals.push(arg_to_iterm(a, &mut helper_sides)?);
+                                    actuals.push(arg_to_iterm(a, &mut helper_sides, &env.bound_names)?);
                                 }
                                 helper_step(checker, module, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
                             });
                             let mut direct_sides = Vec::new();
-                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides);
+                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, &env.bound_names);
                             let read = match (helper_read, direct_read) {
                                 (Some(it), _) => {
                                     step_sides.append(&mut helper_sides);
@@ -14684,7 +14736,7 @@ impl Checker {
                     let mut cond_p = if parts.len() > 1 {
                         let mut acc: Option<PTerm> = None;
                         for part in &parts {
-                            if let Some(p) = term_to_pterm(part) {
+                            if let Some(p) = term_to_pterm(part, &env.bound_names) {
                                 acc = Some(match acc {
                                     Some(a) => PTerm::And(Box::new(a), Box::new(p)),
                                     None => p,
@@ -14693,7 +14745,7 @@ impl Checker {
                         }
                         acc
                     } else {
-                        term_to_pterm(cond)
+                        term_to_pterm(cond, &env.bound_names)
                     };
                     let mut then_env = env.clone();
                     if let Some(ref cp) = cond_p {
@@ -14723,7 +14775,7 @@ impl Checker {
                     };
                     // `case c of True -> .. ; False -> ..` on a comparison
                     // carries `c` (or its negation) into the arm, as `if` does.
-                    let scrut_prop = term_to_pterm(scrut);
+                    let scrut_prop = term_to_pterm(scrut, &env.bound_names);
                     // An arm's pattern excludes the earlier arms' patterns
                     // (matching is first-match). A catch-all after a literal
                     // is the literal's negation, which is the branch fact a
@@ -14763,7 +14815,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                if let Some(gp) = term_to_pterm(g) {
+                                if let Some(gp) = term_to_pterm(g, &alt_env.bound_names) {
                                     push_pterm_hyps(&gp, &mut alt_env.hyps);
                                 }
                             }
@@ -14891,7 +14943,7 @@ impl Checker {
                                         _ => None,
                                     };
                                     if let (ast::Pat::Var(vn, _), Some(inner_rhs)) = (pat, unwrapped_rhs) {
-                                        let mut rhs_it = term_to_iterm(inner_rhs);
+                                        let mut rhs_it = term_to_iterm(inner_rhs, &do_env.bound_names);
                                         let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                         if let Some(ref mut it) = rhs_it {
                                             *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -14908,7 +14960,7 @@ impl Checker {
                                         }
                                     }
                                 } else if let ast::Pat::Var(vn, _) = pat {
-                                    let mut rhs_it = term_to_iterm(rhs);
+                                    let mut rhs_it = term_to_iterm(rhs, &do_env.bound_names);
                                     let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                     if let Some(ref mut it) = rhs_it {
                                         *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15238,7 +15290,22 @@ impl Checker {
         }
 
         let group = self.rec_group(name);
-        let init_measure_iterms: Vec<Option<ITerm>> = measures.iter().map(term_to_iterm).collect();
+        // The measure expression is read before any one equation's environment
+        // exists, so the names it must not resolve through the arithmetic table
+        // are the union of every equation's bound names. That over-approximates
+        // the locals in scope for any single clause, which can only make the
+        // reader refuse more.
+        let measure_locals: std::collections::HashSet<String> = {
+            let mut names = Vec::new();
+            for eq in eqs {
+                for pat in &eq.pats {
+                    collect_pat_bound_vars(pat, &mut names);
+                }
+            }
+            names.into_iter().collect()
+        };
+        let init_measure_iterms: Vec<Option<ITerm>> =
+            measures.iter().map(|m| term_to_iterm(m, &measure_locals)).collect();
         let init_measure_struct_vars: Vec<Option<String>> = measures
             .iter()
             .map(|m| {
@@ -15356,7 +15423,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                if let Some(gp) = term_to_pterm(g) {
+                if let Some(gp) = term_to_pterm(g, &env.bound_names) {
                     push_pterm_hyps(&gp, &mut env.hyps);
                 }
             }

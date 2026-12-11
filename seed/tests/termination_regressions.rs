@@ -1182,3 +1182,88 @@ fn an_unknown_wrapping_width_is_not_read_as_exact() {
         "not a decidable arithmetic expression",
     );
 }
+
+// ---------------------------------- soundness review, round two: name shadowing
+
+#[test]
+fn a_parameter_named_for_a_division_step_is_not_read_as_one() {
+    // `div-u64` is `halve`'s second *parameter*, so `div-u64 k 2` is whatever
+    // function the caller passed. Reading the spelling as the division step
+    // proved `k / 2 < k`, but `halve 5 (\x y -> x)` sticks at `k = 5`.
+    rejects(
+        "shadowed-division-step",
+        "halve: U64 -> (U64 -> U64 -> U64) -> U64\n\
+         halve k div-u64 = if gt-u64 k 0 then halve (div-u64 k 2) div-u64 else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_parameter_named_for_an_arithmetic_step_is_not_read_as_one() {
+    // `add` is a parameter, so `add i 1` is the caller's function, not `+`.
+    // The identity leaves `i` where it is.
+    rejects(
+        "shadowed-add-step",
+        "walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64\n\
+         walk i n add = if lt-u64 i n then walk (add i 1) n add else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_parameter_named_for_a_wrapping_step_is_not_read_as_one() {
+    // The same shadowing with the full intrinsic spelling.
+    rejects(
+        "shadowed-wrapping-add-step",
+        "walk: U64 -> U64 -> (U64 -> U64 -> U64) -> U64\n\
+         walk i n wrapping-add-u64 =\n\
+         \x20 if lt-u64 i n then walk (wrapping-add-u64 i 1) n wrapping-add-u64 else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_parameter_named_for_a_comparison_states_no_guard_fact() {
+    // `lt-u64` is a parameter, so `lt-u64 i 100` is the caller's predicate and
+    // states nothing about `i`. Reading the spelling as the comparison invented
+    // the guard `i < 100` that the `i + 1` step needs.
+    rejects(
+        "shadowed-comparison-guard",
+        "f: U64 -> (U64 -> U64 -> Bool) -> U64\n\
+         f i lt-u64 = if lt-u64 i 100 then f (wrapping-add-u64 i 1) lt-u64 else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_signed_truncating_step_on_an_unknown_width_is_unreadable() {
+    // `isize` has no range this reader can state (the word width depends on the
+    // target), so `wrapping-sub-isize`'s overflow side cannot be charged and the
+    // difference is not known to stay in range. Reading it as `a - b` anyway
+    // would claim a step for a form that can overflow.
+    rejects(
+        "unknown-width-signed-sub",
+        "foreign import ccall \"cinch.prim.ltIsize\" lt-isize: Isize -> Isize -> Bool\n\
+         foreign import ccall \"cinch.prim.wrappingSubIsize\" wrapping-sub-isize: Isize -> Isize -> Isize\n\
+         \n\
+         #[decreases(n - i)]\n\
+         f: Isize -> Isize -> Isize\n\
+         f i n = if lt-isize i n then f (wrapping-sub-isize i 16) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not a decidable arithmetic expression",
+    );
+}
