@@ -127,19 +127,9 @@ main =
     );
 }
 
-/// A record or sum whose field types are type family applications over
-/// its parameters (a higher-kinded-data row) lays out each such field by
-/// the reduced type at the instantiation: `Col ResultCtx Required I32` is a
-/// raw `I32` word, `Col (ExprCtx s) n a` a counted block. The field values
-/// are even, so a raw word the block mistakenly counts is dereferenced as a
-/// pointer when the block is dropped rather than skipped as an immediate.
-#[test]
-fn family_typed_fields_take_their_class_from_the_instantiation() {
-    run_cinch(
-        "tf_family_fields",
-        &[(
-            "Row.cinch",
-            r#"import data/option
+/// A higher-kinded-data row module: `Col ctx n a` is the raw or counted
+/// field type at `ResultCtx` and a column reference at `ExprCtx s`.
+const ROW_FAMILY_MODULE: &str = r#"import data/option
 import data/string
 
 data Nullity | Required | Optional
@@ -166,7 +156,21 @@ data Change ctx
   | Closed (Col ctx Required I32)
 
 export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Change, Opened, Closed
-"#,
+"#;
+
+/// A record or sum whose field types are type family applications over
+/// its parameters (a higher-kinded-data row) lays out each such field by
+/// the reduced type at the instantiation: `Col ResultCtx Required I32` is a
+/// raw `I32` word, `Col (ExprCtx s) n a` a counted block. The field values
+/// are even, so a raw word the block mistakenly counts is dereferenced as a
+/// pointer when the block is dropped rather than skipped as an immediate.
+#[test]
+fn family_typed_fields_take_their_class_from_the_instantiation() {
+    run_cinch(
+        "tf_family_fields",
+        &[(
+            "Row.cinch",
+            ROW_FAMILY_MODULE,
         )],
         r#"import data/option
 import data/string
@@ -221,6 +225,31 @@ main =
     [Opened n h, c] -> if n == 900 && h == "ada" && change-id c == 900 then 0 else 4
     _ -> 5
 "#,
+    );
+}
+
+/// Generic code over the context cannot lay out a field whose type the
+/// context decides: reading it at a context the function does not fix is
+/// refused, naming the field and the family, instead of reading a raw
+/// word as a counted one.
+#[test]
+fn a_generic_read_of_a_family_typed_field_is_refused() {
+    expect_build_error(
+        "tf_family_generic_read",
+        &[("Row.cinch", ROW_FAMILY_MODULE)],
+        r#"import data/string
+import relation/eq ((==), (/=))
+import Row
+
+account-id: forall ctx. Account ctx -> Col ctx Required I32
+account-id a = a.id
+
+main: Int
+main =
+  let row = (Account 900 "ada" None 7: Account ResultCtx)
+  in if account-id row == 900 then 0 else 1
+"#,
+        &["E-FAMILY-LAYOUT", "field `id`", "type family `Col`"],
     );
 }
 

@@ -17931,6 +17931,25 @@ impl Checker {
             // share the definition's type parameters.
             let mut own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
             let tparams = self.cur_tparams.clone();
+            if !self.compile_time && !tparams.is_empty() && self.uni.has_type_families() {
+                let mut locals: HashSet<LocalId> = param_ids.iter().copied().collect();
+                collect_ecore_locals(&body, &mut locals);
+                let mut bodies = vec![&body];
+                let mut all_tparams = tparams.clone();
+                for h in &hoisted {
+                    locals.extend(h.params.iter().copied());
+                    collect_ecore_locals(&h.body, &mut locals);
+                    bodies.push(&h.body);
+                    all_tparams.extend(h.extra.iter().cloned());
+                }
+                let locals: Vec<LocalId> = locals.into_iter().collect();
+                if let Some(reason) = self.family_layout_dependence(&bodies, &locals, &all_tparams, &self.family_layout_defs) {
+                    for h in &hoisted {
+                        self.family_layout_defs.insert(h.id.clone(), reason.clone());
+                    }
+                    self.family_layout_defs.insert(id.clone(), reason);
+                }
+            }
             if !self.compile_time && !tparams.is_empty() {
                 let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
                     || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
@@ -36255,6 +36274,7 @@ fn check_program_multi_full_prepared_core(
     if modules.is_empty() {
         return Err(Error::plain("no modules to check"));
     }
+    c.refuse_family_layout_uses()?;
     // P20: the group-level safety claims (`#[recursion]`, `#[stack]`)
     // verify against the checked program's D104 groups before any
     // interface is emitted (decisions D112-D114).

@@ -2485,6 +2485,112 @@ fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
     count
 }
 
+/// A node or an embedded type that [`ecore_walk`] meets.
+pub(crate) enum ESeen<'a> {
+    Node(&'a ECore),
+    Type(&'a Ty),
+}
+
+/// Every node of `e` and every type embedded in one, outermost first: the
+/// types [`zonk_ecore`] resolves.
+#[crate::grows_stack]
+pub(crate) fn ecore_walk<'a>(e: &'a ECore, seen: &mut dyn FnMut(ESeen<'a>)) {
+    seen(ESeen::Node(e));
+    let ty = |t: &'a Ty, seen: &mut dyn FnMut(ESeen<'a>)| seen(ESeen::Type(t));
+    match e {
+        ECore::Global(_, tys) | ECore::Ctor(_, tys) => {
+            for t in tys { ty(t, seen); }
+        }
+        ECore::MkClos { env, .. } => {
+            for a in env { ecore_walk(a, seen); }
+        }
+        ECore::HandleEvidence { label, dispatch_slots, handler, body, body_ty, out_ty, .. } => {
+            if let Some(t) = label.ty_arg.as_deref() { ty(t, seen); }
+            for (_, tys, _) in dispatch_slots {
+                for t in tys { ty(t, seen); }
+            }
+            ecore_walk(handler, seen);
+            ecore_walk(body, seen);
+            ty(body_ty, seen);
+            ty(out_ty, seen);
+        }
+        ECore::Perform { label, args, arg_tys, ret_ty, .. } => {
+            if let Some(t) = label.ty_arg.as_deref() { ty(t, seen); }
+            for a in args { ecore_walk(a, seen); }
+            for t in arg_tys { ty(t, seen); }
+            ty(ret_ty, seen);
+        }
+        ECore::EffCheck(inner, t) | ECore::Demand(inner, t) | ECore::BoxGet(inner, t) | ECore::BoxClear(inner, t) => {
+            ecore_walk(inner, seen);
+            ty(t, seen);
+        }
+        ECore::LitFold { body, .. } | ECore::At(_, body) => ecore_walk(body, seen),
+        ECore::WithRepr { body, result_ty, .. } => {
+            ecore_walk(body, seen);
+            ty(result_ty, seen);
+        }
+        ECore::DictProj(d, _, site, t) => {
+            ecore_walk(d, seen);
+            if let Some((_, own)) = site {
+                for o in own { ty(o, seen); }
+            }
+            ty(t, seen);
+        }
+        ECore::Proj(d, _, t, before) => {
+            ecore_walk(d, seen);
+            ty(t, seen);
+            for b in before { ty(b, seen); }
+        }
+        ECore::InstDict(_, args, tys, _) => {
+            for a in args { ecore_walk(a, seen); }
+            for t in tys { ty(t, seen); }
+        }
+        ECore::App(f, args) => {
+            ecore_walk(f, seen);
+            for a in args { ecore_walk(a, seen); }
+        }
+        ECore::Lam { body, .. } => ecore_walk(body, seen),
+        ECore::PolyIntro { body, ty: t, .. } => {
+            ecore_walk(body, seen);
+            ty(t, seen);
+        }
+        ECore::Let(_, v, b) => {
+            ecore_walk(v, seen);
+            ecore_walk(b, seen);
+        }
+        ECore::Join { params, body, rest, .. } => {
+            for (_, t) in params { ty(t, seen); }
+            ecore_walk(body, seen);
+            ecore_walk(rest, seen);
+        }
+        ECore::Jump { args, .. } => {
+            for a in args { ecore_walk(a, seen); }
+        }
+        ECore::If(c, t, f) => {
+            ecore_walk(c, seen);
+            ecore_walk(&t.body, seen);
+            ecore_walk(&f.body, seen);
+        }
+        ECore::Case { scrut, alts } => {
+            ecore_walk(scrut, seen);
+            for a in alts { ecore_walk(&a.body, seen); }
+        }
+        ECore::LazyInit(_, v) => ecore_walk(v, seen),
+        ECore::BoxInit(_, v, t) | ECore::RefSet(_, v, t) => {
+            ecore_walk(v, seen);
+            ty(t, seen);
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes { ecore_walk(h, seen); }
+            ecore_walk(body, seen);
+        }
+        ECore::DeclsQuote { holes, .. } => {
+            for h in holes { ecore_walk(h, seen); }
+        }
+        _ => {}
+    }
+}
+
 #[crate::grows_stack]
 fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
     match e {
@@ -7309,6 +7415,11 @@ struct Checker {
     ev_poly_defs: HashMap<GlobalId, Arc<EvPolyDef>>,
     /// Specialized `$ev_<hash>` units already emitted for `ev_poly_defs`.
     ev_poly_emitted: HashSet<GlobalId>,
+    /// Generic definitions (and their hoisted units) whose code needs the
+    /// layout of a type family application their type parameters leave
+    /// unreduced, with the reason ([`Checker::family_layout_dependence`]).
+    /// Such a unit runs only as a copy specialized at types that reduce it.
+    family_layout_defs: HashMap<GlobalId, String>,
     /// Definition sites, independent of their public spelling and row label.
     effect_bindings: HashMap<(String, String), String>,
     /// Codata types by `(module, type name)` (codata and guardedness
@@ -8294,6 +8405,7 @@ impl Checker {
             type_param_effects: HashSet::new(),
             ev_poly_defs: HashMap::new(),
             ev_poly_emitted: HashSet::new(),
+            family_layout_defs: HashMap::new(),
             effect_bindings: HashMap::new(),
             codata_types: HashSet::new(),
             effect_ops: HashMap::new(),
@@ -13140,6 +13252,258 @@ impl Checker {
         self.unboxed_ctors.contains_key(id)
             || self.niche_ctors.contains_key(id)
             || self.unpacked_records.contains_key(id)
+    }
+
+    /// Whether an application of the type family `identity` that its
+    /// arguments leave unreduced has the layout code generation gives it
+    /// (`Obj`, a counted block) whatever it reduces to later: the family is
+    /// closed and every equation's right side is a counted block over the
+    /// equation's variables. `Col ctx (ColSpec NotNull w a) = a` is not
+    /// (the result is whatever `a` is); an open family is not, since a
+    /// later instance can add any right side. An index-valued family has
+    /// no runtime values.
+    pub(crate) fn family_layout_fixed(&self, identity: &str) -> bool {
+        self.family_layout_fixed_in(identity, &mut Vec::new())
+    }
+
+    #[crate::grows_stack]
+    fn family_layout_fixed_in(&self, identity: &str, visiting: &mut Vec<String>) -> bool {
+        if visiting.iter().any(|v| v == identity) {
+            return true;
+        }
+        let Some(set) = self.uni.borrow().type_family_rules(identity).cloned() else { return true };
+        if set.returns_idx {
+            return true;
+        }
+        if !set.closed {
+            return false;
+        }
+        visiting.push(identity.to_string());
+        let fixed = set.rules.iter().all(|rule| match &rule.rhs {
+            crate::types::TypeFamilyRhs::Idx(_) => true,
+            crate::types::TypeFamilyRhs::Type(Ty::Adt(n, _)) if self.uni.is_type_family(n) => {
+                self.family_layout_fixed_in(n, visiting)
+            }
+            crate::types::TypeFamilyRhs::Type(rhs) => {
+                crate::repr::repr_of(rhs, &rule.pat_vars, self, &mut |_| {}) == Class::Obj
+            }
+        });
+        visiting.pop();
+        fixed
+    }
+
+    /// An application in `ty` of a type family whose layout is not fixed
+    /// ([`Checker::family_layout_fixed`]) that one of `tparams` leaves
+    /// unreduced: code over `tparams` cannot know how a value of it is laid
+    /// out or counted.
+    pub(crate) fn unfixed_family_in(&self, ty: &Ty, tparams: &[String]) -> Option<Ty> {
+        #[crate::grows_stack]
+        fn find(ck: &Checker, t: &Ty, tparams: &[String]) -> Option<Ty> {
+            if let Ty::Adt(n, _) = t {
+                if ck.uni.is_type_family(n)
+                    && tparams.iter().any(|p| t.mentions_param(p))
+                    && !ck.family_layout_fixed(n)
+                {
+                    return Some(t.clone());
+                }
+            }
+            let mut found = None;
+            t.visit_shallow(&mut |s| {
+                if found.is_none() {
+                    found = find(ck, s, tparams);
+                }
+            });
+            found
+        }
+        if tparams.is_empty() || !self.uni.has_type_families() {
+            return None;
+        }
+        find(self, &self.uni.zonk(ty), tparams)
+    }
+
+    /// Why a generic definition's code needs the layout of a type family
+    /// application its type parameters `tparams` leave unreduced, if it
+    /// does: a value of such a type among its binders or the types its code
+    /// carries, a constructor with such a field at those parameters, or a
+    /// use of a definition in `dependents` at types that mention them. The
+    /// reason names the field read when there is one.
+    pub(crate) fn family_layout_dependence(
+        &self,
+        bodies: &[&ECore],
+        locals: &[LocalId],
+        tparams: &[String],
+        dependents: &HashMap<GlobalId, String>,
+    ) -> Option<String> {
+        if tparams.is_empty() || !self.uni.has_type_families() {
+            return None;
+        }
+        // A type as its source spells it: without the checker's skolem
+        // numbering (`ctx#838`).
+        let show = |t: &Ty| {
+            let text = t.to_string();
+            let mut out = String::with_capacity(text.len());
+            let mut chars = text.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '#' && chars.peek().is_some_and(char::is_ascii_digit) {
+                    while chars.peek().is_some_and(char::is_ascii_digit) {
+                        chars.next();
+                    }
+                } else {
+                    out.push(c);
+                }
+            }
+            out
+        };
+        let family = |app: &Ty| match app {
+            Ty::Adt(n, _) => n.rsplit('.').next().unwrap_or(n.as_str()).to_string(),
+            _ => String::new(),
+        };
+        let mentions = |t: &Ty| {
+            let z = self.uni.zonk(t);
+            tparams.iter().any(|p| z.mentions_param(p))
+        };
+        let mut reason: Option<String> = None;
+        for body in bodies {
+            ecore_walk(body, &mut |seen| {
+                if reason.is_some() {
+                    return;
+                }
+                match seen {
+                    ESeen::Node(ECore::Proj(d, field, t, _)) => {
+                        let Some(app) = self.unfixed_family_in(t, tparams) else { return };
+                        let record = match &**d {
+                            ECore::Var(l) => self.local_tys.get(l).map(|t| self.uni.zonk(t)),
+                            _ => None,
+                        };
+                        let name = record.as_ref().and_then(|r| match r {
+                            Ty::Adt(n, _) => self.known_type(n).and_then(|k| {
+                                let fields = k.fields.as_ref()?;
+                                fields
+                                    .iter()
+                                    .zip(k.field_erased.iter().chain(std::iter::repeat(&false)))
+                                    .filter(|(_, erased)| !**erased)
+                                    .nth(field.slot)
+                                    .map(|(f, _)| f.clone())
+                            }),
+                            _ => None,
+                        });
+                        reason = Some(match (name, record) {
+                            (Some(name), Some(record)) => format!(
+                                "reads field `{name}` of `{}`, whose type `{}` is an application of the type family `{}` that its type parameters leave unreduced",
+                                show(&record),
+                                show(&app),
+                                family(&app)
+                            ),
+                            _ => format!(
+                                "reads a field of type `{}`, an application of the type family `{}` that its type parameters leave unreduced",
+                                show(&app),
+                                family(&app)
+                            ),
+                        });
+                    }
+                    ESeen::Node(ECore::Ctor(g, tys)) if tys.iter().any(&mentions) => {
+                        let Some((params, slots)) = self.ctor_family_slots(g) else { return };
+                        if params.len() != tys.len() {
+                            return;
+                        }
+                        let map: HashMap<String, Ty> = params.into_iter().zip(tys.iter().cloned()).collect();
+                        for slot in &slots {
+                            if let Some(app) = self.unfixed_family_in(&Checker::subst_ty(slot, &map), tparams) {
+                                let ctor = g.0.rsplit('.').next().unwrap_or(g.0.as_str());
+                                reason = Some(format!(
+                                    "builds `{ctor}` with a field of type `{}`, an application of the type family `{}` that its type parameters leave unreduced",
+                                    show(&app),
+                                    family(&app)
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                    ESeen::Node(ECore::Global(g, tys)) if dependents.contains_key(g) && tys.iter().any(&mentions) => {
+                        reason = Some(format!(
+                            "uses `{}` at types its own type parameters leave open, and `{}` {}",
+                            g.0,
+                            g.0,
+                            dependents[g]
+                        ));
+                    }
+                    ESeen::Type(t) => {
+                        if let Some(app) = self.unfixed_family_in(t, tparams) {
+                            reason = Some(format!(
+                                "has a value of type `{}`, an application of the type family `{}` that its type parameters leave unreduced",
+                                show(&app),
+                                family(&app)
+                            ));
+                        }
+                    }
+                    ESeen::Node(_) => {}
+                }
+            });
+        }
+        if reason.is_none() {
+            for l in locals {
+                if let Some(app) = self.local_tys.get(l).and_then(|t| self.unfixed_family_in(t, tparams)) {
+                    reason = Some(format!(
+                        "has a value of type `{}`, an application of the type family `{}` that its type parameters leave unreduced",
+                        show(&app),
+                        family(&app)
+                    ));
+                    break;
+                }
+            }
+        }
+        reason
+    }
+
+    /// Refuse code that runs a definition of `family_layout_defs` in its
+    /// generic form: that code lays out and counts a value of an unreduced
+    /// family application as a counted block, which is wrong at an
+    /// instantiation reducing it to a raw word (or any other layout). A
+    /// use from another such definition is that definition's own generic
+    /// code, refused where it is used in turn.
+    pub(crate) fn refuse_family_layout_uses(&self) -> Result<()> {
+        if self.family_layout_defs.is_empty() {
+            return Ok(());
+        }
+        let instance_methods: HashMap<&str, &InstanceDef> =
+            self.instance_defs.iter().map(|i| (i.id.0.as_ref(), i)).collect();
+        let used = |g: &GlobalId| -> Option<(&GlobalId, &String)> {
+            if let Some(hit) = self.family_layout_defs.get_key_value(g) {
+                return Some(hit);
+            }
+            let inst = instance_methods.get(g.0.strip_suffix("#self").unwrap_or(&g.0))?;
+            inst.methods.iter().find_map(|m| self.family_layout_defs.get_key_value(m))
+        };
+        #[crate::grows_stack]
+        fn find<'c>(e: &'c Core, used: &dyn Fn(&GlobalId) -> Option<(&'c GlobalId, &'c String)>) -> Option<(&'c GlobalId, &'c String)> {
+            match e {
+                Core::Global(g, _) | Core::Lam { fn_id: g, .. } | Core::InstDict(g, _, _) => {
+                    if let Some(hit) = used(g) {
+                        return Some(hit);
+                    }
+                }
+                // The callee is not one of the child slots.
+                Core::App(callee, _) => {
+                    if let Some(hit) = find(callee, used) {
+                        return Some(hit);
+                    }
+                }
+                _ => {}
+            }
+            crate::core::child_slots_imm(e).into_iter().find_map(|c| find(c, used))
+        }
+        for f in &self.fns {
+            if self.family_layout_defs.contains_key(&f.id) {
+                continue;
+            }
+            if let Some((g, reason)) = find(&f.body, &used) {
+                return Err(Error::plain(format!(
+                    "E-FAMILY-LAYOUT: `{}` uses `{}`, which {reason}; its generic code cannot know how such a value is laid out or counted",
+                    f.id.0, g.0
+                )));
+            }
+        }
+        Ok(())
     }
 
     /// The field types of a constructor's data type that are type family
