@@ -612,10 +612,29 @@ impl<T: Snap, const N: usize> Snap for [T; N] {
     }
 }
 
+/// The order a hash container is written in: by each key's own encoding,
+/// so the bytes do not depend on this process's hash seed. Keys are
+/// encoded apart from the stream (shared values in a key are written in
+/// full there), which only decides the order.
+fn sorted_by_key<'a, K: Snap, T>(items: impl Iterator<Item = (&'a K, T)>) -> Vec<T>
+where
+    K: 'a,
+{
+    let mut keyed: Vec<(Vec<u8>, T)> = items
+        .map(|(k, t)| {
+            let mut scratch = Writer::new();
+            k.put(&mut scratch);
+            (scratch.buf, t)
+        })
+        .collect();
+    keyed.sort_by(|a, b| a.0.cmp(&b.0));
+    keyed.into_iter().map(|(_, t)| t).collect()
+}
+
 impl<K: Snap + Eq + Hash, V: Snap, S: BuildHasher + Default> Snap for HashMap<K, V, S> {
     fn put(&self, w: &mut Writer) {
         w.uint(self.len() as u64);
-        for (k, v) in self {
+        for (k, v) in sorted_by_key(self.iter().map(|(k, v)| (k, (k, v)))) {
             k.put(w);
             v.put(w);
         }
@@ -634,7 +653,10 @@ impl<K: Snap + Eq + Hash, V: Snap, S: BuildHasher + Default> Snap for HashMap<K,
 
 impl<K: Snap + Eq + Hash, S: BuildHasher + Default> Snap for HashSet<K, S> {
     fn put(&self, w: &mut Writer) {
-        put_seq(self.iter(), self.len(), w);
+        w.uint(self.len() as u64);
+        for k in sorted_by_key(self.iter().map(|k| (k, k))) {
+            k.put(w);
+        }
     }
     fn get(r: &mut Reader<'_>) -> SnapResult<Self> {
         let n = r.len()?;
