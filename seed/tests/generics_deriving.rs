@@ -283,6 +283,42 @@ main =
     );
 }
 
+/// A derived `Generic` instance records the module that declares the
+/// type by its full slash path: `parent` for a file's implicit root
+/// module, `parent/child` for a module nested inside it.
+#[test]
+fn generic_metadata_names_a_root_module_and_a_nested_child_by_full_path() {
+    let parent = r#"
+export TopModel, MkTop
+
+#[derive(Generic)]
+data TopModel
+  | MkTop: Int -> TopModel
+
+module child
+  export ChildModel, MkChild
+
+  #[derive(Generic)]
+  data ChildModel
+    | MkChild: Int -> ChildModel
+"#;
+    let main = r#"
+import data/generic
+import parent
+import parent/child
+
+main: Int
+main =
+  if datatype-module (Proxy: Proxy TopModel) /= "parent" then 1
+  else if datatype-module (Proxy: Proxy ChildModel) /= "parent/child" then 2
+  else 0
+"#;
+    run_ok(
+        "generic_module_paths",
+        &[("parent.cinch", parent), ("main.cinch", main)],
+    );
+}
+
 /// Instances derived in one module serve another: `Generic` records the
 /// defining module, and `Eq` and `Show` answer for the imported types.
 #[test]
