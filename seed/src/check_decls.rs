@@ -489,7 +489,7 @@ fn builtin_type_name(name: &str) -> bool {
             | "SizeOf" | "AlignOf" | "OffsetOf"
             | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
             | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
-            | "MetaDyn" | "Query" | "Rule"
+            | "Query" | "Rule"
     )
 }
 
@@ -506,7 +506,7 @@ fn reserved_data_type_name(name: &str) -> bool {
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "TypeAst" | "ExprAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst"
             | "DeclAst" | "ConstraintAst" | "AltAst" | "FieldAst" | "StmtAst"
-            | "MetaDyn" | "Query" | "Rule")
+            | "Query" | "Rule")
 }
 
 /// The effect labels a foreign binding's row must account for (foreign
@@ -1188,6 +1188,7 @@ impl Checker {
         self.install_optics_api();
         self.install_staging_api();
         self.install_meta_row_types();
+        self.install_meta_rule_api();
         self.install_concurrency_api();
         self.install_parallel_api();
         self.install_eval_api();
@@ -2213,7 +2214,6 @@ impl Checker {
             ("AltAst", 0),
             ("FieldAst", 0),
             ("StmtAst", 0),
-            ("MetaDyn", 0),
             ("Query", 1),
             ("Rule", 0),
         ] {
@@ -36543,6 +36543,9 @@ struct StageCx {
     derivation: Option<u32>,
     /// True while evaluating a `meta rule` / `meta lint` / `meta test` (disables I/O/network/fs/time/rand).
     in_meta_rule: bool,
+    /// The module and span of the rule whose closure site is running: the
+    /// context functions (`decl/here`, `diag/*`) read the current rule.
+    meta_rule: Option<(String, ast::Span)>,
     /// Fresh-name counter for generated binders (deterministic per build).
     fresh: usize,
     /// The generator's emitted declarations.
@@ -36583,6 +36586,7 @@ impl StageCx {
             parent: None,
             derivation: None,
             in_meta_rule: false,
+            meta_rule: None,
             fresh: 0,
             emitted: Vec::new(),
             snapshot: Vec::new(),
@@ -39629,11 +39633,19 @@ impl Checker {
                 let v = self.global_value(cx, &g.0)?;
                 self.deref_value(cx, v)?
             }
-            Core::Foreign(_) => {
-                return Err(Error::plain(
-                    "a foreign import cannot run at compile time (it needs target code and a linked foreign library)",
-                ))
-            }
+            Core::Foreign(unit) => match meta_builtin_arity(unit) {
+                // A relational primitive or context function is a builtin of
+                // the compile-time interpreter, applied like a closure.
+                Some(arity) => {
+                    let v = Value::Clos { fn_id: GlobalId(unit.clone().into()), env: Vec::new(), args: Vec::new(), arity };
+                    self.deref_value(cx, v)?
+                }
+                None => {
+                    return Err(Error::plain(
+                        "a foreign import cannot run at compile time (it needs target code and a linked foreign library)",
+                    ))
+                }
+            },
             Core::SpliceVal(_) => {
                 return Err(Error::plain(
                     "internal error: a splice position reached the staging interpreter outside its quotation",
@@ -39999,6 +40011,14 @@ impl Checker {
                     return Ok(Value::Clos { fn_id, env, args: acc, arity });
                 }
                 let (now, rest) = acc.split_at(arity);
+                if meta_builtin_arity(&fn_id.0).is_some() {
+                    let r = self.eval_meta_builtin(cx, &fn_id.0, now)?;
+                    return if rest.is_empty() {
+                        Ok(r)
+                    } else {
+                        self.apply_value(cx, r, rest.to_vec())
+                    };
+                }
                 env.extend(now.iter().cloned());
                 self.ensure_fn(cx, &body_id.0)?;
                 if cx.fns.get(body_id.0.as_str()).is_some_and(|f| f.meta.prim_body) {
@@ -48582,7 +48602,12 @@ impl Checker {
             .cloned()
             .collect();
 
-        // Lower all active rules & verify stratification (`E-META-STRATIFY`, `E-META-GEN-CYCLE`)
+        // Lower all active rules & verify stratification (`E-META-STRATIFY`, `E-META-GEN-CYCLE`).
+        // Each rule's typed translation is checked as a hidden definition of
+        // its module before any rule runs, which also compiles its closure
+        // sites.
+        let row_typing = self.meta_rule_rows(&registry);
+        let mut site_base = self.meta_state.sites.len() as u32;
         let mut compiled_rules = Vec::with_capacity(active_rules.len());
         let mut rule_meta_map: Vec<crate::meta_driver::CollectedMetaRule> = Vec::new();
         for (idx, r) in active_rules.iter().enumerate() {
@@ -48602,6 +48627,7 @@ impl Checker {
                     span: r.span,
                 }
             };
+            let typing = MetaRuleTyping { rows: &row_typing, checker: &*self };
             let compiled = crate::meta_plan::lower_meta_rule_decl(
                 crate::meta_stratify::RuleId(idx as u32),
                 &r.module,
@@ -48609,10 +48635,23 @@ impl Checker {
                 &r.attrs,
                 &registry,
                 crate::meta_tables::TableStep::Step2ResolveDerive,
+                Some(&typing),
+                site_base,
             )
             .map_err(|e| Error::at(e.span, e.message))?;
+            site_base += compiled.sites.len() as u32;
             compiled_rules.push(compiled);
             rule_meta_map.push(r.clone());
+        }
+        for cr in &compiled_rules {
+            self.check_meta_rule_body(cr)?;
+        }
+        {
+            let mut fold_cx = StageCx::new(scx);
+            fold_cx.in_meta_rule = true;
+            for cr in &mut compiled_rules {
+                self.fold_closed_meta_sites(&mut fold_cx, cr);
+            }
         }
 
         // Promote rules that read `Step3CoreLint` tables or write post-body compiler sinks
@@ -48863,6 +48902,13 @@ impl Checker {
             call_span: ast::Span,
         }
         impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for StageMetaBridge<'a, 'b> {
+            fn eval_closure(
+                &mut self,
+                site: u32,
+                args: &[crate::meta_tables::MetaValue],
+            ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                self.checker.eval_meta_site(self.stage_cx, site, args)
+            }
             #[crate::grows_stack]
             fn eval_fn(
                 &mut self,
@@ -51959,6 +52005,7 @@ impl Checker {
                     &plan_val,
                     &registry,
                 ) {
+                    self.resolve_imported_meta_sites(&mut cr)?;
                     for &(wid, _) in &cr.writes {
                         dep_written_tables.insert(wid);
                     }
@@ -52081,6 +52128,13 @@ impl Checker {
                     call_span: ast::Span,
                 }
                 impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for Step34Bridge<'a, 'b> {
+                    fn eval_closure(
+                        &mut self,
+                        site: u32,
+                        args: &[crate::meta_tables::MetaValue],
+                    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
+                        self.checker.eval_meta_site(self.stage_cx, site, args)
+                    }
                     #[crate::grows_stack]
                     fn eval_fn(
                         &mut self,
@@ -55767,6 +55821,41 @@ main = 0
     }
 }
 
+/// Check `modules_src` (module name, source), in order, against the real
+/// base library under `scx`: a typed rule body needs the base's `String`,
+/// `Eq`, `Bytes` and `Data.Reflect` (`module-path`, `ModulePath`'s
+/// equality), which the inline stub preludes of the meta tests do not
+/// declare.
+#[cfg(test)]
+fn check_meta_on_base(
+    modules_src: &[(&str, &str)],
+    mut scx: StagingCx,
+) -> Result<(Program, StageReport, Vec<Diagnostic>)> {
+    let prelude = crate::driver::parse_prelude(&[])?;
+    let mut exported = prelude.exported_fixities.clone();
+    let mut fixities = prelude.fixities.clone();
+    let mut modules = Vec::new();
+    let mut hashes = HashMap::new();
+    for (name, src) in modules_src {
+        let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
+        let parsed = crate::parser::parse_modules_with_root(&toks, name, &prelude.base, &exported)?;
+        exported.extend(parsed.exported_fixities);
+        fixities.extend(parsed.fixities);
+        let hash = crate::interface::content_hash(src);
+        for m in parsed.modules {
+            hashes.insert(m.name.text.clone(), hash.clone());
+            modules.push(m);
+        }
+    }
+    if scx.fixities.is_empty() {
+        scx.fixities = fixities;
+    }
+    let profile = crate::core::TargetProfile::native();
+    let (program, _ifaces, report, diags) =
+        check_program_multi_full(&prelude.modules, &modules, &hashes, &scx, &[], &profile)?;
+    Ok((program, report, diags))
+}
+
 #[cfg(test)]
 mod draft_03_m1_2d_tests {
     use super::*;
@@ -57377,7 +57466,7 @@ main = user-answer
 ";
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
-        let (_prog, report, _diags) = check_d03_meta(&[("Main", derive_src)], scx)
+        let (_prog, report, _diags) = check_meta_on_base(&[("Main", derive_src)], scx)
             .expect("Step 2 compiler/ValueDecl emission must check cleanly");
         assert!(
             report.generated.iter().any(|(m, ns)| m == "Main" && ns.contains(&"user-answer".to_string())),
@@ -57397,7 +57486,7 @@ meta rule hide-secret = do
 main: Int
 main = secret-api 5
 ";
-        let hide_err = check_d03_meta(&[("Main", hide_src)], StagingCx::default())
+        let hide_err = check_meta_on_base(&[("Main", hide_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("referencing hidden symbol must fail")
             .message;
@@ -57411,7 +57500,7 @@ meta gen-val = quote-value
   injected = 1
 
 meta rule inject = do
-  m <- meta/modules { path = \"App\" }
+  m <- meta/modules { path = module-path \"App\" }
   insert compiler/ValueDecl (decl/in m.path m.span gen-val)
 ";
         let cap_src_app = "\
@@ -57424,7 +57513,7 @@ main = 0
         cap_scx.root_package = "app-pkg".into();
         cap_scx.module_owners.insert("App".into(), "app-pkg".into());
         cap_scx.module_owners.insert("Plugin".into(), "plugin-pkg".into());
-        let cap_err = check_d03_meta(&[("Plugin", cap_src_plugin), ("App", cap_src_app)], cap_scx)
+        let cap_err = check_meta_on_base(&[("Plugin", cap_src_plugin), ("App", cap_src_app)], cap_scx)
             .map(|_| ())
             .expect_err("cross-package write without manifest grant must fail")
             .message;
@@ -57449,7 +57538,7 @@ meta bad-inst = quote-instance
     show-x _ = 1
 
 meta rule emit-orphan = do
-  m <- meta/modules { path = \"bad-derive\" }
+  m <- meta/modules { path = module-path \"bad-derive\" }
   insert compiler/InstanceDecl (decl/here bad-inst)
 
 main: Int
@@ -57461,7 +57550,7 @@ main = 0
         orph_scx.module_owners.insert("ext-type".into(), "pkg-b".into());
         orph_scx.module_owners.insert("bad-derive".into(), "pkg-c".into());
         orph_scx.meta_plugins.push(crate::pkg::build_meta_plugin_grant(0, "bad-derive", &["instances"]).unwrap());
-        let orph_err = check_d03_meta(
+        let orph_err = check_meta_on_base(
             &[("ext-class", ext_class_src), ("ext-type", ext_type_src), ("bad-derive", bad_derive_src)],
             orph_scx,
         )
@@ -57484,7 +57573,7 @@ meta table Flagged = { fn_sym: Symbol }
 fact Flagged { fn_sym = 'seed-fact }
 
 scoped meta lint require-tag = do
-  f <- meta/functions { module = \"Snippet\" }
+  f <- meta/functions { module = module-path \"Snippet\" }
   none? (attr/tag { target = f.symbol })
   warn-at f.span \"missing #[tag]\"
 
@@ -57515,7 +57604,7 @@ meta test \"passes when #[tag] is attached\" =
         let mut scx = StagingCx::default();
         scx.run_meta_tests = true;
         scx.entry_modules = vec!["LintPlugin".into()];
-        let (_prog, report, _diags) = check_d03_meta(&[("LintPlugin", plugin_src)], scx)
+        let (_prog, report, _diags) = check_meta_on_base(&[("LintPlugin", plugin_src)], scx)
             .expect("plugin + meta tests should compile and run");
         std::env::remove_var("CINCH_META_SNAPSHOT_SNAP_ROUTES");
 
@@ -57543,7 +57632,7 @@ meta gen-app = quote-value
   app-ok = 1
 
 meta rule emit-app = do
-  m <- meta/modules { path = \"app\" }
+  m <- meta/modules { path = module-path \"app\" }
   insert compiler/ValueDecl (decl/here gen-app)
 
 main: Int
@@ -57556,7 +57645,7 @@ meta gen-bad = quote-value
   injected-bad = 2
 
 meta rule emit-plugin = do
-  m <- meta/modules { path = \"app\" }
+  m <- meta/modules { path = module-path \"app\" }
   insert compiler/ValueDecl (decl/in m.path m.span gen-bad)
 ";
         let mut scx_a = StagingCx::default();
@@ -57564,7 +57653,7 @@ meta rule emit-plugin = do
         scx_a.root_package = "app-pkg".into();
         scx_a.module_owners.insert("app".into(), "app-pkg".into());
         scx_a.module_owners.insert("plugin".into(), "plugin-pkg".into());
-        let err_a = check_d03_meta(&[("app", app_first), ("plugin", plugin_second)], scx_a)
+        let err_a = check_meta_on_base(&[("app", app_first), ("plugin", plugin_second)], scx_a)
             .map(|_| ())
             .expect_err("ungranted dep plugin second rule must fail E-META-CAPABILITY")
             .message;
@@ -57579,7 +57668,7 @@ meta rule emit-plugin = do
         scx_b.meta_plugins.push(
             crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
         );
-        let err_b = check_d03_meta(&[("app", app_first), ("plugin", plugin_second)], scx_b)
+        let err_b = check_meta_on_base(&[("app", app_first), ("plugin", plugin_second)], scx_b)
             .map(|_| ())
             .expect_err("diagnostics-only dep plugin writing ValueDecl must fail E-META-CAPABILITY")
             .message;
@@ -57588,7 +57677,7 @@ meta rule emit-plugin = do
         // (c) Dep plugin rule FIRST + App rule SECOND using `decl/here` => `bridge_mod` attributes `decl/here` to app, NOT plugin!
         let plugin_diag_first = "\
 meta rule warn-first = do
-  m <- meta/modules { path = \"app\" }
+  m <- meta/modules { path = module-path \"app\" }
   warn-at m \"plugin-note\" \"note from plugin\"
 ";
         let app_here_second = "\
@@ -57599,7 +57688,7 @@ meta gen-app = quote-value
   app-generated = 77
 
 meta rule emit-app = do
-  m <- meta/modules { path = \"app\" }
+  m <- meta/modules { path = module-path \"app\" }
   insert compiler/ValueDecl (decl/here gen-app)
 
 main: Int
@@ -57614,7 +57703,7 @@ main = app-generated
             crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
         );
         let (_prog_c, rep_c, _diags_c) =
-            check_d03_meta(&[("plugin", plugin_diag_first), ("app", app_here_second)], scx_c)
+            check_meta_on_base(&[("plugin", plugin_diag_first), ("app", app_here_second)], scx_c)
                 .expect("app decl/here after plugin rule must attribute to app and succeed");
         assert!(
             rep_c.generated.iter().any(|(m, ns)| m == "app" && ns.iter().any(|n| n == "app-generated")),
@@ -57643,7 +57732,7 @@ main = helper
         scx_d_fail.meta_plugins.push(
             crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics"]).unwrap(),
         );
-        let err_d = check_d03_meta(&[("plugin", plugin_world), ("app", app_world)], scx_d_fail)
+        let err_d = check_meta_on_base(&[("plugin", plugin_world), ("app", app_world)], scx_d_fail)
             .map(|_| ())
             .expect_err("Step4World dep plugin without world grant must fail")
             .message;
@@ -57657,7 +57746,7 @@ main = helper
         scx_d_ok.meta_plugins.push(
             crate::pkg::build_meta_plugin_grant(0, "plugin", &["diagnostics", "world"]).unwrap(),
         );
-        let (_prog_d, rep_d, _) = check_d03_meta(&[("plugin", plugin_world), ("app", app_world)], scx_d_ok)
+        let (_prog_d, rep_d, _) = check_meta_on_base(&[("plugin", plugin_world), ("app", app_world)], scx_d_ok)
             .expect("Step4World dep plugin with diagnostics+world grants must succeed");
         assert!(rep_d.meta_diagnostics.iter().any(|d| d.code == "world-check"));
     }
@@ -57674,13 +57763,13 @@ ok-api x = x
         let unqual_main = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper.secret-api \"internal\")
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/secret-api \"internal\")
 
 main: Int
 main = secret-api 5
 ";
-        let err1 = check_d03_meta(&[("Helper", helper_src), ("Main", unqual_main)], StagingCx::default())
+        let err1 = check_meta_on_base(&[("Helper", helper_src), ("Main", unqual_main)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified cross-module HideSymbol must fail")
             .message;
@@ -57689,13 +57778,13 @@ main = secret-api 5
         let qual_main = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'Helper.secret-api \"internal\")
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/secret-api \"internal\")
 
 main: Int
 main = Helper/secret-api 5
 ";
-        let err2 = check_d03_meta(&[("Helper", helper_src), ("Main", qual_main)], StagingCx::default())
+        let err2 = check_meta_on_base(&[("Helper", helper_src), ("Main", qual_main)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified cross-module HideSymbol must fail")
             .message;
@@ -57768,7 +57857,7 @@ main = get-users 1
     fn m1_3a_reg_scoped_allow_lint_target_matching() {
         let src = "\
 meta lint always-warn = do
-  f <- meta/functions { module = \"Main\" }
+  f <- meta/functions { module = module-path \"Main\" }
   warn-at f \"always-warn\" \"always warned\"
 
 #[allow \"always-warn\"]
@@ -57782,7 +57871,7 @@ main: Int
 main = good-fn
 ";
         let (_prog, report, _) =
-            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("lint check");
+            check_meta_on_base(&[("Main", src)], StagingCx::default()).expect("lint check");
         let targets: Vec<Option<String>> = report
             .meta_diagnostics
             .iter()
@@ -57806,7 +57895,7 @@ meta table Out1 = { k: Symbol, shp: Symbol }
 meta table Out2 = { k: Symbol }
 meta table Edge = { u: String, v: String }
 meta table Reach = { u: String, v: String }
-meta table WitOut = { w: MetaDyn }
+meta table WitOut = { steps: Int }
 fact Edge { u = \"a\", v = \"b\" }
 
 data Color | Red | Green | Blue
@@ -57820,33 +57909,33 @@ meta rule edge-reach = do
 meta rule record-wit = do
   r <- Reach { u = \"a\", v = \"b\" }
   wit <- shortest-witness Reach r
-  insert (WitOut { w = wit })
+  insert (WitOut { steps = length wit })
 
 meta rule multi-and-cse-a = do
-  t <- meta/types { module = \"Main\" }
+  t <- meta/types { module = module-path \"Main\" }
   insert (Out1 { k = t.symbol, shp = t.shape })
   insert (Out2 { k = t.symbol })
 
 meta rule cse-b = do
-  t <- meta/types { module = \"Main\" }
+  t <- meta/types { module = module-path \"Main\" }
   insert (Out2 { k = t.symbol })
 
 meta rule unjoined-warn = do
   e <- Edge
-  f <- meta/functions { module = \"Main\" }
+  f <- meta/functions { module = module-path \"Main\" }
   insert (Out2 { k = f.symbol })
 
 #[allow \"meta-cartesian\"]
 meta rule suppressed-warn = do
   e <- Edge
-  f <- meta/functions { module = \"Main\" }
+  f <- meta/functions { module = module-path \"Main\" }
   insert (Out2 { k = f.symbol })
 
 main: Int
 main = 0
 ";
         let (_prog, report, _diags) =
-            check_d03_meta(&[("Main", src)], StagingCx::default()).expect("e2e meta regression");
+            check_meta_on_base(&[("Main", src)], StagingCx::default()).expect("e2e meta regression");
         assert!(
             report.meta_tables.get("user/Main/WitOut").is_some_and(|r| !r.is_empty()),
             "shortest-witness rule must populate WitOut"
@@ -57894,7 +57983,7 @@ main = 0
     fn m1_3a_reg_r3_deny_lint_no_panic_upgrades_warning_to_error() {
         let src = "\
 meta lint always-warn = do
-  f <- meta/functions { module = \"Main\" }
+  f <- meta/functions { module = module-path \"Main\" }
   warn-at f \"always-warn\" \"always warned\"
 
 #[deny \"always-warn\"]
@@ -57907,7 +57996,7 @@ good-fn = 1
 main: Int
 main = bad-fn + good-fn
 ";
-        let err = check_d03_meta(&[("Main", src)], StagingCx::default())
+        let err = check_meta_on_base(&[("Main", src)], StagingCx::default())
             .map(|_| ())
             .expect_err("#[deny \"always-warn\"] must upgrade warning to error without panicking")
             .message;
@@ -57921,7 +58010,7 @@ main = bad-fn + good-fn
     fn m1_3a_reg_r3_scoped_plugin_use_meta_without_deriving_rejected() {
         let sneak_src = "\
 scoped meta rule sneak-diag = do
-  m <- meta/modules { path = \"app/main\" }
+  m <- meta/modules { path = module-path \"app/main\" }
   warn-at m \"sneak-code\" \"injected without meta_plugins or deriving\"
 ";
         let app_src = "\
@@ -57934,7 +58023,7 @@ main = 0
         scx.root_package = "app-pkg".into();
         scx.module_owners.insert("app/main".into(), "app-pkg".into());
         scx.module_owners.insert("d/sneak".into(), "dep-pkg".into());
-        let err = check_d03_meta(&[("d/sneak", sneak_src), ("app/main", app_src)], scx)
+        let err = check_meta_on_base(&[("d/sneak", sneak_src), ("app/main", app_src)], scx)
             .map(|_| ())
             .expect_err("use meta + scoped rule without meta_plugins or deriving must fail E-META-CAPABILITY")
             .message;
@@ -58097,6 +58186,311 @@ main = 0
         assert_eq!(firsts, vec!["first-def"]);
     }
 
+    /// The rows of the table whose name ends with `table`, sorted.
+    fn meta_typed_rows_of(report: &StageReport, table: &str) -> Vec<Vec<crate::meta_tables::MetaValue>> {
+        let mut rows = report
+            .meta_tables
+            .iter()
+            .find(|(name, _)| name.ends_with(table))
+            .map(|(_, rows)| rows.clone())
+            .unwrap_or_default();
+        rows.sort();
+        rows
+    }
+
+    #[test]
+    fn meta_typed_rule_group_by_and_sort_by_compute_real_keys() {
+        use crate::meta_tables::MetaValue as V;
+        let report = meta_typed_rows_check(
+            "\
+meta table Item = { name: String, kind: Symbol, n: Nat }
+meta table ByKind = { kind: Symbol, size: Int }
+meta table ByPair = { who: String, kind: Symbol, size: Int }
+meta table Sorted = { names: String }
+fact Item { name = \"b\", kind = 'x, n = 2 }
+fact Item { name = \"a\", kind = 'x, n = 1 }
+fact Item { name = \"c\", kind = 'y, n = 3 }
+
+meta rule by-kind = do
+  (k, rows) <- group-by (.kind) Item
+  insert ByKind { kind = k, size = length rows }
+
+meta rule by-pair = do
+  (k, rows) <- group-by (\\r -> (r.name, r.kind)) Item
+  insert ByPair { who = fst k, kind = snd k, size = length rows }
+
+meta rule sorted = do
+  xs <- sort-by (\\r -> r.n) Item
+  insert Sorted { names = string-join (map (\\r -> r.name) xs) \",\" }
+
+main: Int
+main = 0
+",
+        )
+        .expect("group-by and sort-by keys are ordinary typed Cinch");
+        assert_eq!(
+            meta_typed_rows_of(&report, "/ByKind"),
+            vec![vec![V::Symbol("x".into()), V::Int(2)], vec![V::Symbol("y".into()), V::Int(1)]]
+        );
+        assert_eq!(
+            meta_typed_rows_of(&report, "/ByPair"),
+            vec![
+                vec![V::String("a".into()), V::Symbol("x".into()), V::Int(1)],
+                vec![V::String("b".into()), V::Symbol("x".into()), V::Int(1)],
+                vec![V::String("c".into()), V::Symbol("y".into()), V::Int(1)],
+            ]
+        );
+        assert_eq!(meta_typed_rows_strings(&report, "/Sorted", 0), vec!["a,b,c"]);
+    }
+
+    #[test]
+    fn meta_typed_rule_let_runs_ordinary_cinch() {
+        let report = meta_typed_rows_check(
+            "\
+meta table Item = { name: String, n: Nat }
+meta table Joined = { s: String }
+fact Item { name = \"a\", n = 1 }
+fact Item { name = \"b\", n = 2 }
+
+meta shout: String -> String
+meta shout s = string-concat s \"!\"
+
+meta rule joined = do
+  i <- Item
+  let up = shout i.name
+  let both = map (\\c -> string-concat c up) [\"<\", \">\"]
+  insert Joined { s = string-concat (string-join both \"|\") (to-str i.n) }
+
+main: Int
+main = 0
+",
+        )
+        .expect("a rule `let` runs `map`, `string-join`, a `meta fn` and a lambda");
+        assert_eq!(meta_typed_rows_strings(&report, "/Joined", 0), vec!["<a!|>a!1", "<b!|>b!2"]);
+    }
+
+    #[test]
+    fn meta_typed_rule_string_concat_runs_in_a_closure() {
+        // `string-concat` builds a fresh string block through byte
+        // operations; a closure over each row runs it at compile time, and
+        // a closed one is folded to its constant once.
+        let report = meta_typed_rows_check(
+            "\
+meta table Item = { name: String }
+meta table Out = { s: String, k: String }
+fact Item { name = \"a\" }
+fact Item { name = \"b\" }
+
+meta rule concat = do
+  i <- Item
+  insert Out { s = string-concat i.name \"-row\", k = string-concat \"con\" \"stant\" }
+
+main: Int
+main = 0
+",
+        )
+        .expect("`string-concat` runs in a rule closure");
+        assert_eq!(meta_typed_rows_strings(&report, "/Out", 0), vec!["a-row", "b-row"]);
+        assert_eq!(meta_typed_rows_strings(&report, "/Out", 1), vec!["constant", "constant"]);
+    }
+
+    #[test]
+    fn meta_typed_rule_query_functions_keep_their_rows() {
+        use crate::meta_tables::MetaValue as V;
+        let report = meta_typed_rows_check(
+            "\
+data Shape
+  | Circle Int
+  | Square Int
+
+meta table Counts = { via-fn: Nat, inline: Nat, in-fn: Nat }
+meta table Flags = { has: Bool, lacks: Bool }
+meta table Names = { names: String }
+meta table Item = { name: String, n: Nat }
+fact Item { name = \"b\", n = 2 }
+fact Item { name = \"a\", n = 1 }
+
+meta ctors-of: MetaScope -> Symbol -> Query MetaCtors
+meta ctors-of sc owner = do
+  c <- package/meta/ctors { owner = owner }
+  pure c
+
+meta n-ctors: Symbol -> Nat
+meta n-ctors owner = count (package/meta/ctors { owner = owner })
+
+meta has-ctors: Symbol -> Bool
+meta has-ctors owner = any? (package/meta/ctors { owner = owner })
+
+meta lacks-ctors: Symbol -> Bool
+meta lacks-ctors owner = none? (package/meta/ctors { owner = owner })
+
+meta items: Query Item
+meta items = do
+  i <- Item
+  pure i
+
+meta rule counts = do
+  t <- meta/types { name = \"Shape\" }
+  insert Counts { via-fn = count (ctors-of package t.symbol), inline = count (package/meta/ctors { owner = t.symbol }), in-fn = n-ctors t.symbol }
+
+meta rule flags = do
+  t <- meta/types { name = \"Shape\" }
+  insert Flags { has = has-ctors t.symbol, lacks = lacks-ctors t.symbol }
+
+meta rule sorted = do
+  xs <- sort-by (.n) items
+  insert Names { names = string-join (map (\\r -> r.name) xs) \",\" }
+
+main: Int
+main = 0
+",
+        )
+        .expect("query functions inline into the rules that call them");
+        // (a) a query function's count equals the inline query's, and
+        // (c) `count` inside a `meta fn` body counts the same rows.
+        assert_eq!(meta_typed_rows_of(&report, "/Counts"), vec![vec![V::Nat(2), V::Nat(2), V::Nat(2)]]);
+        // (c) `any?` and `none?` inside `meta fn` bodies.
+        assert_eq!(meta_typed_rows_of(&report, "/Flags"), vec![vec![V::Bool(true), V::Bool(false)]]);
+        // (b) `sort-by` accepts a query function call as its query.
+        assert_eq!(meta_typed_rows_strings(&report, "/Names", 0), vec!["a,b"]);
+    }
+
+    #[test]
+    fn meta_typed_rule_expression_splice_in_decl_here_quotation() {
+        // (d) A `$(expr)` splice inside a quotation in the rule body splices
+        // the code the rule computed.
+        let src = "\
+meta rule emit = do
+  m <- meta/modules { path = module-path \"Main\" }
+  let body = [| 40 + 2 |]
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(body)))
+
+main: Int
+main = answer
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["Main".into()];
+        let (_prog, report, _diags) =
+            check_meta_on_base(&[("Main", src)], scx).expect("the spliced declaration checks");
+        let emitted = report
+            .generated_syntax
+            .iter()
+            .filter(|(m, _)| m == "Main")
+            .flat_map(|(_, ds)| ds.iter().map(|(d, _)| format!("{d:?}")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(emitted.contains("answer") && emitted.contains("\"40\""), "the splice is filled in: {emitted}");
+        assert!(!emitted.contains("Splice"), "no splice survives into the emitted declaration: {emitted}");
+    }
+
+    #[test]
+    fn meta_typed_rule_meta_dyn_column_round_trips() {
+        // A `MetaDyn` column is written with `Data.Reflect`'s constructors,
+        // stored as the plain relational value, and read back as the same
+        // `MetaDyn`.
+        use crate::meta_tables::MetaValue as V;
+        let report = meta_typed_rows_check(
+            "\
+meta table Item = { name: String, n: Nat }
+meta table Dyn = { w: MetaDyn }
+meta table Back = { same: Bool }
+fact Item { name = \"a\", n = 1 }
+
+meta rule write = do
+  i <- Item
+  insert Dyn { w = DynRecord [(\"name\", DynString i.name), (\"tags\", DynList [DynSymbol 'x, DynNat i.n])] }
+
+meta rule read = do
+  d <- Dyn
+  insert Back { same = d.w == DynRecord [(\"name\", DynString \"a\"), (\"tags\", DynList [DynSymbol 'x, DynNat 1])] }
+
+main: Int
+main = 0
+",
+        )
+        .expect("`MetaDyn` is an ordinary data type");
+        assert_eq!(
+            meta_typed_rows_of(&report, "/Dyn"),
+            vec![vec![V::Record {
+                fields: vec![
+                    ("name".into(), V::String("a".into())),
+                    ("tags".into(), V::List(vec![V::Symbol("x".into()), V::Nat(1)])),
+                ]
+            }]]
+        );
+        assert_eq!(meta_typed_rows_of(&report, "/Back"), vec![vec![V::Bool(true)]]);
+    }
+
+    /// The error checking `body` as a rule over `Item` and `Out` reports.
+    fn meta_typed_rule_error(body: &str) -> Error {
+        let src = format!(
+            "meta table Item = {{ name: String, n: Nat }}\nmeta table Out = {{ s: String }}\nfact Item {{ name = \"a\", n = 1 }}\n\nmeta rule r = do\n{body}\n\nmain: Int\nmain = 0\n"
+        );
+        meta_typed_rows_check(&src).map(|_| ()).expect_err("a mistyped rule body is a type error")
+    }
+
+    #[test]
+    fn meta_typed_rule_type_errors_at_their_spans() {
+        let unknown = meta_typed_rule_error("  i <- Item\n  insert Out { s = i.nmae }");
+        assert!(unknown.message.contains("unknown record field nmae"), "{unknown:?}");
+        assert_eq!(unknown.span, Some(ast::Span::new(7, 22)), "{unknown:?}");
+
+        let wrong_row = meta_typed_rule_error("  i <- Item\n  insert Out (Item { name = i.name, n = i.n })");
+        assert!(
+            wrong_row.message.contains("type mismatch") && wrong_row.message.contains("Item"),
+            "{wrong_row:?}"
+        );
+        assert_eq!(wrong_row.span, Some(ast::Span::new(7, 15)), "{wrong_row:?}");
+
+        let not_bool = meta_typed_rule_error("  i <- Item\n  guard i.n\n  insert Out { s = i.name }");
+        assert!(
+            not_bool.message.contains("type mismatch")
+                && not_bool.message.contains("Bool")
+                && not_bool.message.contains("Nat"),
+            "{not_bool:?}"
+        );
+        assert_eq!(not_bool.span, Some(ast::Span::new(7, 9)), "{not_bool:?}");
+    }
+
+    #[test]
+    fn meta_typed_rule_closure_of_a_plugin_package_runs_in_its_consumer() {
+        // A `world` rule exported by one package computes its message with
+        // an ordinary function of that package; the rule runs in the
+        // consumer package's build, where the closure runs the plugin's
+        // code against the consumer's module rows.
+        let plug_src = "\
+tag-of: String -> String
+tag-of s = string-concat \"tagged-\" s
+
+meta rule tag-modules = do
+  m <- world/meta/modules { path = module-path \"app\" }
+  let tag = tag-of (module-path-name m.path)
+  warn-at m.span \"plugin-tag\" tag
+";
+        let app_src = "\
+use meta pw/plug
+main: Int
+main = 0
+";
+        let mut scx = StagingCx::default();
+        scx.entry_modules = vec!["app".into()];
+        scx.root_package = "app-pkg".into();
+        scx.module_owners.insert("app".into(), "app-pkg".into());
+        scx.module_owners.insert("pw/plug".into(), "plug-pkg".into());
+        scx.meta_plugins.push(crate::pkg::build_meta_plugin_grant(0, "pw/plug", &["diagnostics", "world"]).unwrap());
+        let (_prog, report, _diags) = check_meta_on_base(&[("pw/plug", plug_src), ("app", app_src)], scx)
+            .expect("the plugin's rule runs in the consumer");
+        let tags: Vec<&str> = report
+            .meta_diagnostics
+            .iter()
+            .filter(|d| d.code == "plugin-tag")
+            .map(|d| d.message.as_str())
+            .collect();
+        assert_eq!(tags, vec!["tagged-app"], "{:?}", report.meta_diagnostics);
+    }
+
     #[test]
     fn m1_3a_reg_r3_bytecode_nat_fact_recursive_stratum() {
         let src = "\
@@ -58131,13 +58525,13 @@ unsecret s = case s of
         let expr_qual = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
 
 main: Int
 main = Helper/unsecret (Helper/MkSecret 5)
 ";
-        let err1 = check_d03_meta(&[("Helper", helper_src), ("Main", expr_qual)], StagingCx::default())
+        let err1 = check_meta_on_base(&[("Helper", helper_src), ("Main", expr_qual)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
             .message;
@@ -58146,13 +58540,13 @@ main = Helper/unsecret (Helper/MkSecret 5)
         let expr_unqual = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
 
 main: Int
 main = Helper/unsecret (MkSecret 5)
 ";
-        let err2 = check_d03_meta(&[("Helper", helper_src), ("Main", expr_unqual)], StagingCx::default())
+        let err2 = check_meta_on_base(&[("Helper", helper_src), ("Main", expr_unqual)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified hidden ctor in expr must fail E-META-HIDDEN-SYMBOL")
             .message;
@@ -58161,7 +58555,7 @@ main = Helper/unsecret (MkSecret 5)
         let pat_qual = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
 
 f: Vault -> Int
@@ -58170,7 +58564,7 @@ f (Helper/MkSecret x) = x
 main: Int
 main = 0
 ";
-        let err3 = check_d03_meta(&[("Helper", helper_src), ("Main", pat_qual)], StagingCx::default())
+        let err3 = check_meta_on_base(&[("Helper", helper_src), ("Main", pat_qual)], StagingCx::default())
             .map(|_| ())
             .expect_err("qualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
             .message;
@@ -58179,7 +58573,7 @@ main = 0
         let pat_unqual = "\
 import Helper
 meta rule hide-it = do
-  m <- meta/modules { path = \"Main\" }
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
 
 f: Vault -> Int
@@ -58188,7 +58582,7 @@ f (MkSecret x) = x
 main: Int
 main = 0
 ";
-        let err4 = check_d03_meta(&[("Helper", helper_src), ("Main", pat_unqual)], StagingCx::default())
+        let err4 = check_meta_on_base(&[("Helper", helper_src), ("Main", pat_unqual)], StagingCx::default())
             .map(|_| ())
             .expect_err("unqualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
             .message;
@@ -58197,6 +58591,10 @@ main = 0
 
     #[test]
     fn m1_3a_reg_r3_qualified_unresolved_table_no_fabrication() {
+        // A qualified table that resolves to no table in scope (an
+        // inactive plugin's `plug/MyTbl`) is a type error at the table,
+        // naming it, reported before any rule runs: no `WRONG` row is ever
+        // fabricated from it.
         let src = "\
 meta lint check-q = do
   r <- plug/MyTbl { v = \"WRONG\" }
@@ -58205,13 +58603,15 @@ meta lint check-q = do
 main: Int
 main = 0
 ";
-        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], StagingCx::default())
-            .expect("unresolved qualified table query plug/MyTbl must yield 0 rows without fabricating WRONG");
+        let err = check_d03_meta(&[("Main", src)], StagingCx::default())
+            .map(|_| ())
+            .expect_err("an unresolved qualified table is a type error");
         assert!(
-            report.meta_diagnostics.iter().all(|d| !d.message.contains("WRONG")),
-            "unexpected fabricated WRONG diagnostic: {:?}",
-            report.meta_diagnostics
+            err.message.contains("unknown table `plug/MyTbl`"),
+            "the error names the table: {}",
+            err.message
         );
+        assert_eq!(err.span, Some(ast::Span::new(2, 8)), "the error points at the table: {err:?}");
     }
 
     #[test]
@@ -58223,7 +58623,7 @@ meta gen-world = quote-value
   world-generated = 123
 
 meta rule emit-world-val = do
-  m <- world/meta/modules { path = \"app\" }
+  m <- world/meta/modules { path = module-path \"app\" }
   insert compiler/ValueDecl (decl/in m.path m.span gen-world)
 ";
         let app_src = "\
@@ -58239,7 +58639,7 @@ main = world-generated
         scx.meta_plugins.push(
             crate::pkg::build_meta_plugin_grant(0, "pw/plug", &["values", "world"]).unwrap(),
         );
-        let (_prog, report, _diags) = check_d03_meta(&[("pw/plug", plug_src), ("app", app_src)], scx)
+        let (_prog, report, _diags) = check_meta_on_base(&[("pw/plug", plug_src), ("app", app_src)], scx)
             .expect("dep plugin with [\"values\", \"world\"] (no diagnostics) must pass");
         assert!(
             report.generated.iter().any(|(m, ns)| m == "app" && ns.iter().any(|n| n == "world-generated")),
@@ -58470,7 +58870,8 @@ meta rule rec-join-lat = do
   insert (Out { k = s.k, v = c.value })
 
 meta lint check-out = do
-  if none? (Out { k = \"a\" }) then error \"MISSING_LATTICE_JOIN_ROW\" else pure ()
+  guard (none? (Out { k = \"a\" }))
+  warn-at (1, 1) \"missing-row\" \"MISSING_LATTICE_JOIN_ROW\"
 
 main: Int
 main = 0
@@ -58876,7 +59277,9 @@ scoped meta rule derive-EqSig-phan = do
         let app_pn = "\
 import EqSigPlug
 use meta EqSigPlug
-export Rose, Node, Phantom, MkPhantom
+export Rose, Node, Phantom, MkPhantom, Never
+
+data Never
 
 data Rose a deriving (EqSig)
   | Node a (List (Rose a))
@@ -58887,7 +59290,7 @@ data Phantom a deriving (EqSig)
 main: Int
 main = 0
 ";
-        let (_prog, report, _diags) = check_d03_m13b(
+        let (_prog, report, _diags) = check_meta_on_base(
             &[("EqSigPlug", plug_pn), ("Main", app_pn)],
             StagingCx::default(),
         )
@@ -58947,7 +59350,7 @@ main = 0
         scx_mis.root_package = "app-pkg".into();
         scx_mis.module_owners.insert("plug".into(), "plug-pkg".into());
         scx_mis.module_owners.insert("app".into(), "app-pkg".into());
-        let mis_err = check_d03_m13b(
+        let mis_err = check_meta_on_base(
             &[("plug", plug_mismatch), ("app", app_mismatch)],
             scx_mis,
         )
@@ -58969,12 +59372,12 @@ meta dup-inst = quote-instance
   instance Marker Item
     mark _ = 2
 meta rule emit-dup = do
-  m <- meta/modules { path = \"Main\" }
+  m <- meta/modules { path = module-path \"Main\" }
   insert compiler/InstanceDecl (decl/here dup-inst)
 main: Int
 main = 0
 ";
-        let conf_err = check_d03_m13b(&[("Main", conflict_src)], StagingCx::default())
+        let conf_err = check_meta_on_base(&[("Main", conflict_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("duplicate implicit instance via InstanceIndex must fail with E-META-CONFLICT")
             .message;
@@ -58989,7 +59392,7 @@ data Foo deriving (CustomSig)
 main: Int
 main = 0
 ";
-        let unh_err = check_d03_m13b(&[("Main", unhandled_src)], StagingCx::default())
+        let unh_err = check_meta_on_base(&[("Main", unhandled_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("unhandled deriving clause without registered deriver must fail")
             .message;
@@ -59001,12 +59404,12 @@ main = 0
         // 1. `compiler/Artifact` path traversal rejected.
         let trav_src = "\
 meta rule bad-art = do
-  m <- meta/modules { path = \"Main\" }
-  insert (compiler/Artifact { rel_path = \"../escape.txt\", content = \"bad\", format = \"text\", span = m.span })
+  m <- meta/modules { path = module-path \"Main\" }
+  insert (compiler/Artifact { rel_path = \"../escape.txt\", content = string-to-bytes \"bad\", format = \"text\", span = m.span })
 main: Int
 main = 0
 ";
-        let trav_err = check_d03_m13b(&[("Main", trav_src)], StagingCx::default())
+        let trav_err = check_meta_on_base(&[("Main", trav_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("Artifact path traversal must be rejected")
             .message;
@@ -59018,15 +59421,15 @@ main = 0
         // 2. `compiler/Artifact` `Const` conflict rejected.
         let art_conflict_src = "\
 meta rule art1 = do
-  m <- meta/modules { path = \"Main\" }
-  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = \"alpha\", format = \"text\", span = m.span })
+  m <- meta/modules { path = module-path \"Main\" }
+  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = string-to-bytes \"alpha\", format = \"text\", span = m.span })
 meta rule art2 = do
-  m <- meta/modules { path = \"Main\" }
-  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = \"beta\", format = \"text\", span = m.span })
+  m <- meta/modules { path = module-path \"Main\" }
+  insert (compiler/Artifact { rel_path = \"gen/out.txt\", content = string-to-bytes \"beta\", format = \"text\", span = m.span })
 main: Int
 main = 0
 ";
-        let art_err = check_d03_m13b(&[("Main", art_conflict_src)], StagingCx::default())
+        let art_err = check_meta_on_base(&[("Main", art_conflict_src)], StagingCx::default())
             .map(|_| ())
             .expect_err("conflicting Artifact writes must fail with E-META-CONFLICT")
             .message;
@@ -59049,7 +59452,7 @@ meta rule emit-hints = do
 main: Int
 main = hot-fn 1 + cold-fn 2
 ";
-        let (prog, report, _diags) = check_d03_m13b(&[("Main", hint_src)], StagingCx::default())
+        let (prog, report, _diags) = check_meta_on_base(&[("Main", hint_src)], StagingCx::default())
             .expect("OptHint must apply cleanly");
         assert!(report.opt_hints_applied.len() >= 2, "{:?}", report.opt_hints_applied);
         let hot = prog.fns.iter().find(|f| f.id.0 == "Main.hot-fn").unwrap();
@@ -59075,14 +59478,14 @@ import dep
 use-dep: Int -> Int
 use-dep x = secret-fn x
 meta rule hide-sec = do
-  m <- meta/modules { path = \"app\" }
+  m <- meta/modules { path = module-path \"app\" }
   f <- meta/functions { name = \"secret-fn\" }
   insert (compiler/HideSymbol { in_module = m.path, symbol = f.symbol, reason = \"secret\", span = m.span })
 main: Int
 main = use-dep 1
 ";
         scx.world_ifaces.push(dep_iface);
-        let hide_err = check_d03_m13b(&[("dep", dep_src), ("app", app_with_hide)], scx)
+        let hide_err = check_meta_on_base(&[("dep", dep_src), ("app", app_with_hide)], scx)
             .map(|_| ())
             .expect_err("calling hidden symbol must fail with E-META-HIDDEN-SYMBOL")
             .message;

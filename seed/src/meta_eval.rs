@@ -19,8 +19,8 @@
 
 use crate::lexer::Span;
 use crate::meta_plan::{
-    CompiledRulePlan, IndexDemand, MaterializedSubquery, MetaBinOp, MetaExpr, MetaPat,
-    MetaUnaryOp, RelPlan, VarId, WcojAtom,
+    CompiledRulePlan, IndexDemand, MaterializedSubquery, MetaBinOp, MetaExpr, RelPlan, VarId,
+    WcojAtom,
 };
 use crate::meta_stratify::{RuleId, Stratum, StratumId};
 use crate::meta_tables::{
@@ -1351,7 +1351,8 @@ pub struct BytecodeProgram {
     pub total_slot: TableId,
 }
 
-/// Optional external evaluator callback for user-defined `meta fn` calls (`CallFn`).
+/// The checker side of rule evaluation: user-defined `meta fn` calls by name,
+/// and the compiled closures of rule sites.
 pub trait MetaFnEvaluator {
     fn eval_fn(&mut self, fn_name: &str, args: &[MetaValue]) -> Result<MetaValue, String>;
     fn eval_fn_with_context(
@@ -1362,6 +1363,14 @@ pub trait MetaFnEvaluator {
         args: &[MetaValue],
     ) -> Result<MetaValue, String> {
         self.eval_fn(fn_name, args)
+    }
+    /// Run the compiled closure of rule site `site` on `args`, the values of
+    /// the binders the site reads, in its parameter order.
+    fn eval_closure(&mut self, site: u32, args: &[MetaValue]) -> Result<MetaValue, String> {
+        let _ = args;
+        Err(format!(
+            "rule site {site} runs compiled Cinch code, and this evaluation has no checked program to run it"
+        ))
     }
 }
 
@@ -1531,6 +1540,12 @@ impl<'a> BytecodeBuilder<'a> {
                 self.ops.push(MetaOp::LoadConstU32 { val: id, reg_dst: r });
                 Some(r)
             }
+            MetaExpr::Const(v) => {
+                let id = self.interner.intern_value(v);
+                let r = self.alloc_reg();
+                self.ops.push(MetaOp::LoadConstU32 { val: id, reg_dst: r });
+                Some(r)
+            }
             MetaExpr::FieldProj { base, field } => {
                 let MetaExpr::Var(v) = base.as_ref() else {
                     return None;
@@ -1559,23 +1574,13 @@ impl<'a> BytecodeBuilder<'a> {
         fail_jumps: &mut Vec<usize>,
     ) -> Option<()> {
         match pred {
-            MetaExpr::BinOp {
-                op: MetaBinOp::And,
-                lhs,
-                rhs,
-            } => {
-                self.compile_filter(lhs, fail_jumps)?;
-                self.compile_filter(rhs, fail_jumps)?;
-                Some(())
-            }
             MetaExpr::BinOp { op, lhs, rhs } => {
-                // Only `Eq`/`Ne` can be executed directly on interned `u32` IDs (ordering
-                // comparisons depend on value semantics, not intern order) and only when both
-                // operands are guaranteed to share the same canonical tag representation.
+                // `Eq`/`Ne` run directly on interned `u32` IDs only when both
+                // operands are guaranteed to share the same canonical tag
+                // representation.
                 let cmp = match op {
                     MetaBinOp::Eq => CmpOp::Eq,
                     MetaBinOp::Ne => CmpOp::Ne,
-                    _ => return None,
                 };
                 let lt = self.expr_col_type(lhs)?;
                 let rt = self.expr_col_type(rhs)?;
@@ -2175,7 +2180,8 @@ pub struct MetaEngine<'a> {
     pub limits: MetaLimits,
     /// Delta buffers kept ONLY while inside `eval_stratum`; cleared on return.
     active_deltas_count: usize,
-    fn_memo: HashMap<(String, String, Vec<u8>), MetaValue>,
+    /// Closure results by site and canonical argument bytes.
+    closure_memo: HashMap<(u32, Vec<u8>), MetaValue>,
     /// O(1) uniqueness index for `#[key(...)]` strict subsets on `UserDefined` tables.
     user_key_index: HashMap<TableId, HashMap<Vec<u8>, Vec<u32>>>,
     /// Virtual Euler-tour dominator trees per function symbol ID (`meta/core-dominates`).
@@ -2208,7 +2214,7 @@ impl<'a> MetaEngine<'a> {
             current_rule_span: Span::new(1, 1),
             limits,
             active_deltas_count: 0,
-            fn_memo: HashMap::new(),
+            closure_memo: HashMap::new(),
             user_key_index: HashMap::new(),
             dom_trees: HashMap::new(),
             post_dom_trees: HashMap::new(),
@@ -4605,6 +4611,7 @@ impl<'a> MetaEngine<'a> {
             MetaExpr::LitStr(s) => Ok(MetaValue::String(s.clone())),
             MetaExpr::LitSym(s) => Ok(MetaValue::Symbol(s.clone())),
             MetaExpr::LitUnit => Ok(MetaValue::Unit),
+            MetaExpr::Const(v) => Ok(v.clone()),
             MetaExpr::FieldProj { base, field } => {
                 if let MetaExpr::Var(v) = base.as_ref() {
                     if let Some(BindVal::Row { table, words, .. }) = env.get(v) {
@@ -4638,13 +4645,6 @@ impl<'a> MetaEngine<'a> {
                 }
                 Ok(MetaValue::Tuple(out))
             }
-            MetaExpr::List(xs) => {
-                let mut out = Vec::with_capacity(xs.len());
-                for x in xs {
-                    out.push(self.eval_expr(x, env, deltas, evaluator)?);
-                }
-                Ok(MetaValue::List(out))
-            }
             MetaExpr::Record { fields, .. } => {
                 let mut out = Vec::with_capacity(fields.len());
                 for (n, e) in fields {
@@ -4657,141 +4657,64 @@ impl<'a> MetaEngine<'a> {
                 let rv = self.eval_expr(rhs, env, deltas, evaluator)?;
                 Ok(eval_binop(*op, lv, rv))
             }
-            MetaExpr::UnaryOp { op, arg } => {
-                let av = self.eval_expr(arg, env, deltas, evaluator)?;
-                Ok(match op {
-                    MetaUnaryOp::Not => MetaValue::Bool(!matches!(av, MetaValue::Bool(true))),
-                    MetaUnaryOp::Neg => match av {
-                        MetaValue::Int(i) => MetaValue::Int(-i),
-                        other => other,
+            MetaExpr::Closure { site, args } => {
+                let mut vals = Vec::with_capacity(args.len());
+                for a in args {
+                    vals.push(env.get(a).map(|b| self.bindval_to_meta(b)).unwrap_or(MetaValue::Unit));
+                }
+                // A closure is pure and deterministic, and its site belongs
+                // to one rule, so equal arguments give an equal result.
+                let mut key = Vec::new();
+                for v in &vals {
+                    v.encode_canonical_bytes(&mut key);
+                }
+                let memo_key = (*site, key);
+                if let Some(cached) = self.closure_memo.get(&memo_key) {
+                    return Ok(cached.clone());
+                }
+                let res = evaluator.eval_closure(*site, &vals).map_err(EvalError::EvalFailure)?;
+                self.closure_memo.insert(memo_key, res.clone());
+                Ok(res)
+            }
+            MetaExpr::LintRow { severity, code, at, message } => {
+                let code_v = self.eval_expr(code, env, deltas, evaluator)?;
+                let at_v = self.eval_expr(at, env, deltas, evaluator)?;
+                let message_v = self.eval_expr(message, env, deltas, evaluator)?;
+                // A row names both the span it points at and the symbol the
+                // diagnostic is for; a field of a row names the span, and
+                // the row the target.
+                let row_of = |v: &VarId| env.get(v).map(|b| self.bindval_to_meta(b));
+                let (span_v, target_v) = match at.as_ref() {
+                    MetaExpr::Var(v) => match row_of(v) {
+                        Some(row) => (eval_meta_diag_span(&row), eval_meta_diag_target(&row)),
+                        None => (at_v, MetaValue::Unit),
                     },
-                    MetaUnaryOp::Show => MetaValue::String(format!("{av:?}")),
-                    MetaUnaryOp::Len => match av {
-                        MetaValue::List(xs) | MetaValue::Set(xs) | MetaValue::Tuple(xs) => {
-                            MetaValue::Nat(xs.len() as u128)
+                    MetaExpr::FieldProj { base, .. } => match base.as_ref() {
+                        MetaExpr::Var(v) => {
+                            let target = row_of(v).map(|row| eval_meta_diag_target(&row)).unwrap_or(MetaValue::Unit);
+                            (at_v, target)
                         }
-                        MetaValue::String(s) => MetaValue::Nat(s.len() as u128),
-                        _ => MetaValue::Nat(0),
+                        _ => (at_v, MetaValue::Unit),
                     },
+                    _ => (at_v, MetaValue::Unit),
+                };
+                Ok(MetaValue::Record {
+                    fields: vec![
+                        ("severity".into(), MetaValue::Symbol(severity.clone())),
+                        ("code".into(), code_v),
+                        ("span".into(), span_v),
+                        ("message".into(), message_v),
+                        ("notes".into(), MetaValue::List(Vec::new())),
+                        ("code_flow".into(), MetaValue::List(Vec::new())),
+                        ("suggest_edit".into(), MetaValue::Unit),
+                        ("target".into(), target_v),
+                    ],
                 })
             }
-            MetaExpr::If {
-                cond,
-                then_br,
-                else_br,
-            } => {
-                let cv = self.eval_expr(cond, env, deltas, evaluator)?;
-                if matches!(cv, MetaValue::Bool(true)) {
-                    self.eval_expr(then_br, env, deltas, evaluator)
-                } else {
-                    self.eval_expr(else_br, env, deltas, evaluator)
-                }
-            }
-            MetaExpr::Case { scrut, alts } => {
-                let sv = self.eval_expr(scrut, env, deltas, evaluator)?;
-                for (pat, body) in alts {
-                    let mut next_env = env.clone();
-                    if match_meta_pat(pat, &sv, &mut next_env) {
-                        return self.eval_expr(body, &next_env, deltas, evaluator);
-                    }
-                }
-                Ok(MetaValue::Unit)
-            }
-            MetaExpr::CallFn { fn_name, args } => {
-                if fn_name == "__meta_diag_target" && args.len() == 1 {
-                    let v = self.eval_expr(&args[0], env, deltas, evaluator)?;
-                    return Ok(eval_meta_diag_target(&v));
-                }
-                if fn_name == "__meta_diag_span" && args.len() == 1 {
-                    let v = self.eval_expr(&args[0], env, deltas, evaluator)?;
-                    return Ok(eval_meta_diag_span(&v));
-                }
-                if fn_name == "__meta_allow_matches" && args.len() == 2 {
-                    let allow_v = self.eval_expr(&args[0], env, deltas, evaluator)?;
-                    let diag_v = self.eval_expr(&args[1], env, deltas, evaluator)?;
-                    return Ok(MetaValue::Bool(eval_meta_allow_matches(&allow_v, &diag_v)));
-                }
-                let mut arg_vals = Vec::with_capacity(args.len());
-                for a in args {
-                    arg_vals.push(self.eval_expr(a, env, deltas, evaluator)?);
-                }
-                if fn_name == "is-call-to" && arg_vals.len() == 2 {
-                    let target_sym = arg_vals[0].as_str_like().unwrap_or("");
-                    let expr_id = match &arg_vals[1] {
-                        MetaValue::CoreExprId(e) => Some(*e),
-                        other => other.as_u32(),
-                    };
-                    let mut matched = false;
-                    if let (Some(eid), Some(tid)) = (expr_id, self.registry.id_of("meta/core-exprs")) {
-                        if let Some(tbl) = self.tables.get(&tid) {
-                            for r in 0..tbl.row_count {
-                                let row = tbl.row(r);
-                                let row_eid = row.get(1).and_then(|&w| self.interner.resolve_value(w)).and_then(|v| match v {
-                                    MetaValue::CoreExprId(x) => Some(*x),
-                                    other => other.as_u32(),
-                                });
-                                if row_eid == Some(eid) {
-                                    let row_kind = row.get(4).and_then(|&w| self.interner.resolve_value(w)).and_then(|v| v.as_str_like()).unwrap_or("");
-                                    let row_callee = row.get(5).and_then(|&w| self.interner.resolve_value(w)).and_then(|v| v.as_str_like()).unwrap_or("");
-                                    if row_kind == "Call" && sym_slash_dot_eq(row_callee, target_sym) {
-                                        matched = true;
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return Ok(MetaValue::Bool(matched));
-                }
-                if let Some(builtin) = eval_builtin_meta_fn(fn_name, &arg_vals) {
-                    return Ok(builtin);
-                }
-                let context_sensitive = matches!(
-                    fn_name.as_str(),
-                    "decl/here"
-                        | "decl/in"
-                        | "hide/symbol"
-                        | "diag/error"
-                        | "diag/warning"
-                        | "diag/warn"
-                        | "diag/hint"
-                        | "diag/info"
-                        | "lint/allow"
-                        | "lint/deny"
-                );
-                if !context_sensitive {
-                    let mut key_bytes = Vec::new();
-                    for av in &arg_vals {
-                        av.encode_canonical_bytes(&mut key_bytes);
-                    }
-                    let memo_key = (
-                        self.current_rule_module.clone(),
-                        fn_name.clone(),
-                        key_bytes,
-                    );
-                    if let Some(cached) = self.fn_memo.get(&memo_key) {
-                        return Ok(cached.clone());
-                    }
-                    let res = evaluator
-                        .eval_fn_with_context(
-                            &self.current_rule_module,
-                            self.current_rule_span,
-                            fn_name,
-                            &arg_vals,
-                        )
-                        .map_err(EvalError::EvalFailure)?;
-                    self.fn_memo.insert(memo_key, res.clone());
-                    Ok(res)
-                } else {
-                    evaluator
-                        .eval_fn_with_context(
-                            &self.current_rule_module,
-                            self.current_rule_span,
-                            fn_name,
-                            &arg_vals,
-                        )
-                        .map_err(EvalError::EvalFailure)
-                }
+            MetaExpr::LintAllowed { allow, diag } => {
+                let allow_v = env.get(allow).map(|b| self.bindval_to_meta(b)).unwrap_or(MetaValue::Unit);
+                let diag_v = self.eval_expr(diag, env, deltas, evaluator)?;
+                Ok(MetaValue::Bool(eval_meta_allow_matches(&allow_v, &diag_v)))
             }
             MetaExpr::ShortestWitness { table, row_expr } => {
                 let rv = self.eval_expr(row_expr, env, deltas, evaluator)?;
@@ -5382,22 +5305,32 @@ fn eval_check_expr_text(expr_text: &str, col_env: &HashMap<String, MetaValue>) -
         _ => None,
     })?;
     fn eval_bin(op: &str, lhs: MetaValue, rhs: MetaValue) -> Option<MetaValue> {
-        let bop = match op {
-            "==" => MetaBinOp::Eq,
-            "!=" | "/=" => MetaBinOp::Ne,
-            "<" => MetaBinOp::Lt,
-            "<=" => MetaBinOp::Le,
-            ">" => MetaBinOp::Gt,
-            ">=" => MetaBinOp::Ge,
-            "&&" => MetaBinOp::And,
-            "||" => MetaBinOp::Or,
-            "+" => MetaBinOp::Add,
-            "-" => MetaBinOp::Sub,
-            "*" => MetaBinOp::Mul,
-            "<>" => MetaBinOp::Concat,
-            _ => return None,
+        let truthy = |v: &MetaValue| matches!(v, MetaValue::Bool(true));
+        let arith = |l: MetaValue, r: MetaValue, f: fn(i128, i128) -> i128| match (l, r) {
+            (MetaValue::Int(a), MetaValue::Int(b)) => MetaValue::Int(f(a, b)),
+            (MetaValue::Nat(a), MetaValue::Nat(b)) => {
+                MetaValue::Nat(f(a as i128, b as i128).max(0) as u128)
+            }
+            _ => MetaValue::Int(0),
         };
-        Some(eval_binop(bop, lhs, rhs))
+        Some(match op {
+            "==" => MetaValue::Bool(rel_meta_eq(&lhs, &rhs)),
+            "!=" | "/=" => MetaValue::Bool(!rel_meta_eq(&lhs, &rhs)),
+            "<" => MetaValue::Bool(rel_meta_cmp(&lhs, &rhs) == Ordering::Less),
+            "<=" => MetaValue::Bool(rel_meta_cmp(&lhs, &rhs) != Ordering::Greater),
+            ">" => MetaValue::Bool(rel_meta_cmp(&lhs, &rhs) == Ordering::Greater),
+            ">=" => MetaValue::Bool(rel_meta_cmp(&lhs, &rhs) != Ordering::Less),
+            "&&" => MetaValue::Bool(truthy(&lhs) && truthy(&rhs)),
+            "||" => MetaValue::Bool(truthy(&lhs) || truthy(&rhs)),
+            "+" => arith(lhs, rhs, i128::saturating_add),
+            "-" => arith(lhs, rhs, i128::saturating_sub),
+            "*" => arith(lhs, rhs, i128::saturating_mul),
+            "<>" => match (lhs, rhs) {
+                (MetaValue::String(a), MetaValue::String(b)) => MetaValue::String(format!("{a}{b}")),
+                _ => MetaValue::Unit,
+            },
+            _ => return None,
+        })
     }
     #[crate::grows_stack]
     fn eval_term(t: &crate::ast::Term, col_env: &HashMap<String, MetaValue>) -> Option<MetaValue> {
@@ -5573,82 +5506,14 @@ fn eval_binop(op: MetaBinOp, l: MetaValue, r: MetaValue) -> MetaValue {
     match op {
         MetaBinOp::Eq => MetaValue::Bool(rel_meta_eq(&l, &r)),
         MetaBinOp::Ne => MetaValue::Bool(!rel_meta_eq(&l, &r)),
-        MetaBinOp::Lt => MetaValue::Bool(rel_meta_cmp(&l, &r) == Ordering::Less),
-        MetaBinOp::Le => MetaValue::Bool(rel_meta_cmp(&l, &r) != Ordering::Greater),
-        MetaBinOp::Gt => MetaValue::Bool(rel_meta_cmp(&l, &r) == Ordering::Greater),
-        MetaBinOp::Ge => MetaValue::Bool(rel_meta_cmp(&l, &r) != Ordering::Less),
-        MetaBinOp::And => MetaValue::Bool(
-            matches!(l, MetaValue::Bool(true)) && matches!(r, MetaValue::Bool(true)),
-        ),
-        MetaBinOp::Or => MetaValue::Bool(
-            matches!(l, MetaValue::Bool(true)) || matches!(r, MetaValue::Bool(true)),
-        ),
-        MetaBinOp::Add => match (l, r) {
-            (MetaValue::Int(a), MetaValue::Int(b)) => MetaValue::Int(a.saturating_add(b)),
-            (MetaValue::Nat(a), MetaValue::Nat(b)) => MetaValue::Nat(a.saturating_add(b)),
-            _ => MetaValue::Int(0),
-        },
-        MetaBinOp::Sub => match (l, r) {
-            (MetaValue::Int(a), MetaValue::Int(b)) => MetaValue::Int(a.saturating_sub(b)),
-            (MetaValue::Nat(a), MetaValue::Nat(b)) => MetaValue::Nat(a.saturating_sub(b)),
-            _ => MetaValue::Int(0),
-        },
-        MetaBinOp::Mul => match (l, r) {
-            (MetaValue::Int(a), MetaValue::Int(b)) => MetaValue::Int(a.saturating_mul(b)),
-            (MetaValue::Nat(a), MetaValue::Nat(b)) => MetaValue::Nat(a.saturating_mul(b)),
-            _ => MetaValue::Int(0),
-        },
-        MetaBinOp::Concat => match (l, r) {
-            (MetaValue::String(a), MetaValue::String(b)) => MetaValue::String(format!("{a}{b}")),
-            (MetaValue::List(mut a), MetaValue::List(b)) => {
-                a.extend(b);
-                MetaValue::List(a)
-            }
-            _ => MetaValue::Unit,
-        },
     }
 }
 
-#[crate::grows_stack]
-fn match_meta_pat(pat: &MetaPat, val: &MetaValue, env: &mut HashMap<VarId, BindVal>) -> bool {
-    match pat {
-        MetaPat::Wild => true,
-        MetaPat::Var(v) => {
-            env.insert(*v, BindVal::Val(val.clone()));
-            true
-        }
-        MetaPat::Bool(b) => matches!(val, MetaValue::Bool(x) if x == b),
-        MetaPat::Int(i) => matches!(val, MetaValue::Int(x) if x == i),
-        MetaPat::Str(s) => matches!(val, MetaValue::String(x) if x == s),
-        MetaPat::Sym(s) => matches!(val, MetaValue::Symbol(x) if x == s),
-        MetaPat::Tuple(ps) => {
-            if let MetaValue::Tuple(vs) = val {
-                ps.len() == vs.len()
-                    && ps
-                        .iter()
-                        .zip(vs.iter())
-                        .all(|(p, v)| match_meta_pat(p, v, env))
-            } else {
-                false
-            }
-        }
-        MetaPat::Con { ctor, args } => match val {
-            MetaValue::Adt {
-                ctor: vc, fields, ..
-            } if vc == ctor && args.len() == fields.len() => args
-                .iter()
-                .zip(fields.iter())
-                .all(|(p, f)| match_meta_pat(p, f, env)),
-            MetaValue::Option(None) if ctor == "None" && args.is_empty() => true,
-            MetaValue::Option(Some(inner)) if ctor == "Some" && args.len() == 1 => {
-                match_meta_pat(&args[0], inner, env)
-            }
-            _ => false,
-        },
-    }
-}
-
-fn eval_builtin_meta_fn(name: &str, args: &[MetaValue]) -> Option<MetaValue> {
+/// The value constructors and collection helpers a rule reached through the
+/// engine before rule bodies were typed. A typed rule reaches the ones its
+/// program has no ordinary definition for through their typed bindings
+/// (`Checker::install_meta_context_api`).
+pub(crate) fn eval_builtin_meta_fn(name: &str, args: &[MetaValue]) -> Option<MetaValue> {
     match name {
         "length" if args.len() == 1 => match &args[0] {
             MetaValue::List(xs) => Some(MetaValue::Nat(xs.len() as u128)),
@@ -5872,32 +5737,17 @@ fn is_parallel_safe_query(plan: &RelPlan) -> bool {
 #[crate::grows_stack]
 fn is_parallel_safe_expr(expr: &MetaExpr) -> bool {
     match expr {
-        MetaExpr::CallFn { fn_name, args } => {
-            matches!(
-                fn_name.as_str(),
-                "singleton" | "set-singleton" | "empty-set" | "set-union" | "bool-or" | "min" | "max"
-            ) && args.iter().all(is_parallel_safe_expr)
-        }
+        // A closure runs in the checker's interpreter, which one thread owns.
+        MetaExpr::Closure { .. } => false,
         MetaExpr::Any(_) | MetaExpr::None(_) | MetaExpr::Count(_) => false,
         MetaExpr::FieldProj { base, .. } => is_parallel_safe_expr(base),
-        MetaExpr::Tuple(xs) | MetaExpr::List(xs) => xs.iter().all(is_parallel_safe_expr),
+        MetaExpr::Tuple(xs) => xs.iter().all(is_parallel_safe_expr),
         MetaExpr::Record { fields, .. } => fields.iter().all(|(_, e)| is_parallel_safe_expr(e)),
         MetaExpr::BinOp { lhs, rhs, .. } => {
             is_parallel_safe_expr(lhs) && is_parallel_safe_expr(rhs)
         }
-        MetaExpr::UnaryOp { arg, .. } => is_parallel_safe_expr(arg),
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            is_parallel_safe_expr(cond)
-                && is_parallel_safe_expr(then_br)
-                && is_parallel_safe_expr(else_br)
-        }
-        MetaExpr::Case { scrut, alts } => {
-            is_parallel_safe_expr(scrut) && alts.iter().all(|(_, b)| is_parallel_safe_expr(b))
-        }
+        // The read-only evaluator does not build diagnostic rows.
+        MetaExpr::LintRow { .. } | MetaExpr::LintAllowed { .. } => false,
         MetaExpr::ShortestWitness { .. } => false,
         _ => true,
     }
@@ -6464,6 +6314,7 @@ impl<'a> ReadOnlyEvalCtx<'a> {
             MetaExpr::LitStr(s) => Ok(MetaValue::String(s.clone())),
             MetaExpr::LitSym(s) => Ok(MetaValue::Symbol(s.clone())),
             MetaExpr::LitUnit => Ok(MetaValue::Unit),
+            MetaExpr::Const(v) => Ok(v.clone()),
             MetaExpr::FieldProj { base, field } => {
                 if let MetaExpr::Var(v) = base.as_ref() {
                     if let Some(BindVal::Row { table, words, .. }) = env.get(v) {
@@ -6497,13 +6348,6 @@ impl<'a> ReadOnlyEvalCtx<'a> {
                 }
                 Ok(MetaValue::Tuple(out))
             }
-            MetaExpr::List(xs) => {
-                let mut out = Vec::with_capacity(xs.len());
-                for x in xs {
-                    out.push(self.eval_expr_ro(x, env)?);
-                }
-                Ok(MetaValue::List(out))
-            }
             MetaExpr::Record { fields, .. } => {
                 let mut out = Vec::with_capacity(fields.len());
                 for (n, e) in fields {
@@ -6515,53 +6359,6 @@ impl<'a> ReadOnlyEvalCtx<'a> {
                 let lv = self.eval_expr_ro(lhs, env)?;
                 let rv = self.eval_expr_ro(rhs, env)?;
                 Ok(eval_binop(*op, lv, rv))
-            }
-            MetaExpr::UnaryOp { op, arg } => {
-                let av = self.eval_expr_ro(arg, env)?;
-                Ok(match op {
-                    MetaUnaryOp::Not => MetaValue::Bool(!matches!(av, MetaValue::Bool(true))),
-                    MetaUnaryOp::Neg => match av {
-                        MetaValue::Int(i) => MetaValue::Int(-i),
-                        other => other,
-                    },
-                    MetaUnaryOp::Show => MetaValue::String(format!("{av:?}")),
-                    MetaUnaryOp::Len => match av {
-                        MetaValue::List(xs) | MetaValue::Set(xs) | MetaValue::Tuple(xs) => {
-                            MetaValue::Nat(xs.len() as u128)
-                        }
-                        MetaValue::String(s) => MetaValue::Nat(s.len() as u128),
-                        _ => MetaValue::Nat(0),
-                    },
-                })
-            }
-            MetaExpr::If {
-                cond,
-                then_br,
-                else_br,
-            } => {
-                let cv = self.eval_expr_ro(cond, env)?;
-                if matches!(cv, MetaValue::Bool(true)) {
-                    self.eval_expr_ro(then_br, env)
-                } else {
-                    self.eval_expr_ro(else_br, env)
-                }
-            }
-            MetaExpr::Case { scrut, alts } => {
-                let sv = self.eval_expr_ro(scrut, env)?;
-                for (pat, body) in alts {
-                    let mut next_env = env.clone();
-                    if match_meta_pat(pat, &sv, &mut next_env) {
-                        return self.eval_expr_ro(body, &next_env);
-                    }
-                }
-                Ok(MetaValue::Unit)
-            }
-            MetaExpr::CallFn { fn_name, args } => {
-                let mut avs = Vec::with_capacity(args.len());
-                for a in args {
-                    avs.push(self.eval_expr_ro(a, env)?);
-                }
-                Ok(eval_builtin_meta_fn(fn_name, &avs).unwrap_or(MetaValue::Unit))
             }
             _ => Ok(MetaValue::Unit),
         }
@@ -6805,6 +6602,8 @@ mod tests {
                     attrs,
                     registry,
                     TableStep::Step2ResolveDerive,
+                    None,
+                    0,
                 )
                 .expect("lower rule");
                 out.push(cp);
@@ -7124,7 +6923,23 @@ meta rule inf = do
 
         let mut engine = MetaEngine::new(&reg, MetaLimits::default());
         engine.insert_fact(num_id, &[MetaValue::Int(0)]);
-        let mut eval = NoopMetaFnEvaluator;
+        // Stands in for the checked program: site 0 is `x.n + 1`.
+        struct Succ;
+        impl MetaFnEvaluator for Succ {
+            fn eval_fn(&mut self, name: &str, _: &[MetaValue]) -> Result<MetaValue, String> {
+                Err(format!("no function {name}"))
+            }
+            fn eval_closure(&mut self, site: u32, args: &[MetaValue]) -> Result<MetaValue, String> {
+                match (site, args) {
+                    (0, [MetaValue::Record { fields }]) => match fields.iter().find(|(f, _)| f == "n") {
+                        Some((_, MetaValue::Int(n))) => Ok(MetaValue::Int(n + 1)),
+                        other => Err(format!("unexpected field {other:?}")),
+                    },
+                    other => Err(format!("unexpected closure call {other:?}")),
+                }
+            }
+        }
+        let mut eval = Succ;
         let err = engine
             .eval_program(&sg.strata, &rules, &[], &IndexDemand::default(), &mut eval)
             .expect_err("expected E-META-NONCONVERGENT");
@@ -8082,6 +7897,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "wcoj-tri".into(),
             module: "TestMod".into(),
@@ -8396,174 +8214,6 @@ meta rule r2 = do
     }
 
     #[test]
-    fn m1_3a_reg_parallel_readonly_eval_unary_if_case_matches_seq() {
-        let mut reg = TableRegistry::with_builtins();
-        let in_id = reg.register_schema(TableSchema {
-            id: TableId(0),
-            canonical_name: "user/TestMod/ParIn".into(),
-            kind: TableKind::SetTable,
-            step: TableStep::Step2ResolveDerive,
-            pop_mode: PopulationMode::UserDefined,
-            columns: vec![
-                ColumnSchema {
-                    name: "k".into(),
-                    col_type: MetaColType::Int,
-                    index: 0,
-                    indexed: true,
-                },
-                ColumnSchema {
-                    name: "tag".into(),
-                    col_type: MetaColType::String,
-                    index: 1,
-                    indexed: false,
-                },
-            ],
-            key_columns: vec!["k".into()],
-            check_constraints: Vec::new(),
-            foreign_keys: Vec::new(),
-            lattice: None,
-            is_private: false,
-            lsp_badge: None,
-            exported_to_world: false,
-            span: None,
-        });
-        let out_id = reg.register_schema(TableSchema {
-            id: TableId(0),
-            canonical_name: "user/TestMod/ParOut".into(),
-            kind: TableKind::SetTable,
-            step: TableStep::Step2ResolveDerive,
-            pop_mode: PopulationMode::UserDefined,
-            columns: vec![
-                ColumnSchema {
-                    name: "k".into(),
-                    col_type: MetaColType::Int,
-                    index: 0,
-                    indexed: true,
-                },
-                ColumnSchema {
-                    name: "v".into(),
-                    col_type: MetaColType::Int,
-                    index: 1,
-                    indexed: false,
-                },
-            ],
-            key_columns: vec!["k".into()],
-            check_constraints: Vec::new(),
-            foreign_keys: Vec::new(),
-            lattice: None,
-            is_private: false,
-            lsp_badge: None,
-            exported_to_world: false,
-            span: None,
-        });
-
-        let rvar = crate::meta_plan::VarId(0);
-        let plan = RelPlan::EmitTable {
-            input: Box::new(RelPlan::Filter {
-                input: Box::new(RelPlan::Scan {
-                    table: in_id,
-                    scope: crate::meta_tables::MetaScope::Local,
-                    delta: false,
-                    bind: rvar,
-                    filters: Vec::new(),
-                    used_cols: Vec::new(),
-                }),
-                pred: MetaExpr::UnaryOp {
-                    op: crate::meta_plan::MetaUnaryOp::Not,
-                    arg: Box::new(MetaExpr::BinOp {
-                        op: MetaBinOp::Eq,
-                        lhs: Box::new(MetaExpr::FieldProj {
-                            base: Box::new(MetaExpr::Var(rvar)),
-                            field: "tag".into(),
-                        }),
-                        rhs: Box::new(MetaExpr::LitStr("skip".into())),
-                    }),
-                },
-            }),
-            target: out_id,
-            row_expr: MetaExpr::Record {
-                ctor: None,
-                fields: vec![
-                    (
-                        "k".into(),
-                        MetaExpr::FieldProj {
-                            base: Box::new(MetaExpr::Var(rvar)),
-                            field: "k".into(),
-                        },
-                    ),
-                    (
-                        "v".into(),
-                        MetaExpr::If {
-                            cond: Box::new(MetaExpr::BinOp {
-                                op: MetaBinOp::Eq,
-                                lhs: Box::new(MetaExpr::FieldProj {
-                                    base: Box::new(MetaExpr::Var(rvar)),
-                                    field: "tag".into(),
-                                }),
-                                rhs: Box::new(MetaExpr::LitStr("a".into())),
-                            }),
-                            then_br: Box::new(MetaExpr::UnaryOp {
-                                op: crate::meta_plan::MetaUnaryOp::Neg,
-                                arg: Box::new(MetaExpr::FieldProj {
-                                    base: Box::new(MetaExpr::Var(rvar)),
-                                    field: "k".into(),
-                                }),
-                            }),
-                            else_br: Box::new(MetaExpr::Case {
-                                scrut: Box::new(MetaExpr::FieldProj {
-                                    base: Box::new(MetaExpr::Var(rvar)),
-                                    field: "tag".into(),
-                                }),
-                                alts: vec![
-                                    (MetaPat::Str("b".into()), MetaExpr::LitInt(99)),
-                                    (MetaPat::Wild, MetaExpr::LitInt(0)),
-                                ],
-                            }),
-                        },
-                    ),
-                ],
-            },
-            span: Span::new(1, 1),
-        };
-        let rule = CompiledRulePlan {
-            steps: Vec::new(),
-            id: RuleId(0),
-            name: "par-eval".into(),
-            module: "TestMod".into(),
-            step: TableStep::Step2ResolveDerive,
-            scoped: false,
-            annotations: Default::default(),
-            plan,
-            reads: vec![(in_id, crate::meta_stratify::EdgePolarity::Positive, Span::new(1, 1), "ParIn".into())],
-            writes: vec![(out_id, Span::new(1, 1))],
-            var_names: Default::default(),
-            span: Span::new(1, 1),
-        };
-        assert!(can_run_parallel_plan(&rule.plan));
-        let rules = vec![rule];
-        let summaries: Vec<RuleSummary> = rules.iter().map(CompiledRulePlan::to_summary).collect();
-        let sg = stratify_step(TableStep::Step2ResolveDerive, &reg, &summaries).unwrap();
-
-        let mut engine = MetaEngine::new(&reg, MetaLimits::default());
-        for i in 0..300i128 {
-            let tag = match i % 3 {
-                0 => "a",
-                1 => "b",
-                _ => "skip",
-            };
-            engine.insert_fact(in_id, &[MetaValue::Int(i), MetaValue::String(tag.into())]);
-        }
-        let mut eval = NoopMetaFnEvaluator;
-        engine
-            .eval_program(&sg.strata, &rules, &[], &IndexDemand::default(), &mut eval)
-            .expect("parallel ReadOnlyEvalCtx UnaryOp/If/Case eval");
-        let rows = engine.table_rows_decoded(out_id);
-        assert_eq!(rows.len(), 200);
-        assert!(rows.contains(&vec![MetaValue::Int(3), MetaValue::Int(-3)]));
-        assert!(rows.contains(&vec![MetaValue::Int(4), MetaValue::Int(99)]));
-    }
-
-    #[test]
     fn m1_3a_reg_key_check_and_foreign_key_enforcement() {
         let mut reg = TableRegistry::with_builtins();
         let parent_id = reg.register_schema(TableSchema {
@@ -8720,6 +8370,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "tc-par".into(),
             module: "TestMod".into(),
@@ -8839,6 +8492,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "par-lat2".into(),
             module: "TestMod".into(),
@@ -8971,6 +8627,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "wcoj-rec".into(),
             module: "TestMod".into(),
@@ -9072,6 +8731,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "scan-lat".into(),
             module: "TestMod".into(),
@@ -9214,6 +8876,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "step-reach2".into(),
             module: "TestMod".into(),
@@ -9350,6 +9015,9 @@ meta rule r2 = do
         );
         let r_join = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "rec-join-lat".into(),
             module: "TestMod".into(),
@@ -9577,6 +9245,9 @@ meta rule r2 = do
             .enumerate()
             .map(|(idx, plan)| CompiledRulePlan {
                 steps: Vec::new(),
+                typed_body: None,
+                sites: Vec::new(),
+                site_base: 0,
                 id: RuleId(idx as u32),
                 name: format!("r_{idx}"),
                 module: "TestMod".into(),
@@ -9727,6 +9398,9 @@ meta rule r2 = do
         };
         let rule = CompiledRulePlan {
             steps: Vec::new(),
+            typed_body: None,
+            sites: Vec::new(),
+            site_base: 0,
             id: RuleId(0),
             name: "hj-self-with-side-emit".into(),
             module: "TestMod".into(),

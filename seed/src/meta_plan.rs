@@ -6,19 +6,34 @@
 //!   `insert`, `join-cell`, `reach+`/`reach*` in both `App` and `Infix` forms,
 //!   `any?`, `none?`, `group-by`, `sort-by`, `count`, `to-list`,
 //!   `shortest-witness`) into `RelPlan`.
+//! - Keeps only the relational skeleton itself: scans, keyed scans, joins,
+//!   equality guards between row fields and literals, aggregate boundaries,
+//!   inserts, and the reads and writes stratification needs. Every other
+//!   subterm (a `let` body, an aggregate key, a predicate the planner cannot
+//!   index, an inserted field value, a lint message) becomes a
+//!   [`MetaExpr::Closure`]: compiled Cinch code over the rule binders it
+//!   reads, which the checker compiles once per rule and the engine calls per
+//!   row.
+//! - Builds, alongside the plan, the rule body's typed translation
+//!   ([`CompiledRulePlan::typed_body`]): an ordinary Cinch term over the
+//!   relational primitives (`__meta-bind`, `__meta-guard`, `__meta-insert`,
+//!   ...) that the checker checks as a hidden definition, so a mistyped
+//!   rule is an ordinary type error at its source span, reported before any
+//!   evaluation.
 //! - Applies 5 optimization passes: conjunction splitting, early filter
 //!   pushdown, cardinality-driven join reordering, equi-join `HashJoin`
 //!   lifting + WCOJ cyclic join detection + projection pruning +
 //!   `W-META-CARTESIAN`, and cross-rule CSE / `#[materialize]`.
 
 use crate::ast::{
-    Attribute, ConPath, DoStmt, MetaDecl, OpticSeg, Pat, PatRecordField, RecordFieldInit,
-    TableQueryKind, TableRef, TableScope, Term,
+    Attribute, ConPath, DoStmt, LocalDecl, MetaDecl, Name, OpticSeg, Pat, PatRecordField,
+    RecordFieldInit, TableQueryKind, TableRef, TableScope, Term, VarPath,
 };
 use crate::lexer::Span;
 use crate::meta_stratify::{EdgePolarity, RuleId, RuleSummary};
 use crate::meta_tables::{meta_hash_64, MetaScope, TableId, TableRegistry, TableStep};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use crate::types::{Scheme, Ty};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct VarId(pub u32);
@@ -26,40 +41,13 @@ pub struct VarId(pub u32);
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FieldPath(pub Vec<String>);
 
+/// The comparisons the planner keeps: equality and disequality between row
+/// fields, binders and literals, which is what join lifting and keyed
+/// probes need. Every other operator is ordinary Cinch code in a closure.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MetaBinOp {
     Eq,
     Ne,
-    Lt,
-    Le,
-    Gt,
-    Ge,
-    And,
-    Or,
-    Add,
-    Sub,
-    Mul,
-    Concat,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MetaUnaryOp {
-    Not,
-    Neg,
-    Show,
-    Len,
-}
-
-#[derive(crate::StackClone, Debug, PartialEq, Eq)]
-pub enum MetaPat {
-    Wild,
-    Var(VarId),
-    Bool(bool),
-    Int(i128),
-    Str(String),
-    Sym(String),
-    Tuple(Vec<MetaPat>),
-    Con { ctor: String, args: Vec<MetaPat> },
 }
 
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
@@ -71,12 +59,17 @@ pub enum MetaExpr {
     LitStr(String),
     LitSym(String),
     LitUnit,
+    /// The value of a closure site that reads no rule binder, computed once
+    /// after the rule is checked: a constant like any literal, so
+    /// `m.path == module-path "app"` stays an indexable equality.
+    Const(crate::meta_tables::MetaValue),
     FieldProj {
         base: Box<MetaExpr>,
         field: String,
     },
+    /// A tuple of planner values (a group key, a lattice key).
     Tuple(Vec<MetaExpr>),
-    List(Vec<MetaExpr>),
+    /// A row built field by field, as an `insert` writes it.
     Record {
         ctor: Option<String>,
         fields: Vec<(String, MetaExpr)>,
@@ -86,22 +79,26 @@ pub enum MetaExpr {
         lhs: Box<MetaExpr>,
         rhs: Box<MetaExpr>,
     },
-    UnaryOp {
-        op: MetaUnaryOp,
-        arg: Box<MetaExpr>,
+    /// Call the compiled closure of rule site `site` (an index into the
+    /// checker's site table) on the values of `args`, in order.
+    Closure {
+        site: u32,
+        args: Vec<VarId>,
     },
-    If {
-        cond: Box<MetaExpr>,
-        then_br: Box<MetaExpr>,
-        else_br: Box<MetaExpr>,
+    /// The `compiler/Diagnostic` row a `warn-at`/`error-at`/`hint-at`
+    /// statement writes: `at` is the row or span the diagnostic points at,
+    /// from which the engine takes the span and the target symbol.
+    LintRow {
+        severity: String,
+        code: Box<MetaExpr>,
+        at: Box<MetaExpr>,
+        message: Box<MetaExpr>,
     },
-    Case {
-        scrut: Box<MetaExpr>,
-        alts: Vec<(MetaPat, MetaExpr)>,
-    },
-    CallFn {
-        fn_name: String,
-        args: Vec<MetaExpr>,
+    /// Whether the `compiler/AllowLint` row bound to `allow` suppresses the
+    /// diagnostic `diag` (a `meta lint`'s automatic anti-join).
+    LintAllowed {
+        allow: VarId,
+        diag: Box<MetaExpr>,
     },
     Any(Box<RelPlan>),
     None(Box<RelPlan>),
@@ -115,6 +112,52 @@ pub enum MetaExpr {
         sig_expr: Box<MetaExpr>,
         type_expr: Box<MetaExpr>,
     },
+}
+
+/// A subterm of a rule body that runs as compiled Cinch code. The checker
+/// compiles it once per rule into a closure taking `params`, the rule
+/// binders the subterm reads, in order.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosureSite {
+    pub span: Span,
+    pub params: Vec<String>,
+}
+
+/// The row type the checker gives a table, for the typed translation: the
+/// Cinch type of one row, and the constructor a record literal naming the
+/// table builds (`Some` for a built-in row type, whose constructor is not
+/// the table's own spelling).
+#[derive(Clone, Debug)]
+pub struct RowTyping {
+    pub ty: Ty,
+    pub ctor: Option<String>,
+    /// A lattice's key type (a tuple for several key columns) and value
+    /// type; `None` for a set table.
+    pub key: Option<Ty>,
+    pub value: Option<Ty>,
+}
+
+/// A query function a rule inlines: its defining module, parameter names
+/// and body, and whether its result is a `Query` (a view, inlined where a
+/// query is expected) rather than a value computed from relations (an
+/// aggregate such as `count`, inlined in an expression position).
+#[derive(Clone, Debug)]
+pub struct QueryFn {
+    pub module: String,
+    pub params: Vec<String>,
+    pub body: Term,
+    pub returns_query: bool,
+}
+
+/// What the planner asks the checker while lowering a rule: the row types
+/// of the tables, and the query functions a rule inlines as views.
+pub trait RuleTyping {
+    fn row_typing(&self, table: TableId) -> Option<RowTyping>;
+    /// `name` (as the rule's module `module` resolves it) when it is a
+    /// query function: a function whose result is a `Query` or whose body
+    /// draws from a table or aggregates. The planner inlines such a call
+    /// into the rule before planning.
+    fn query_fn(&self, module: &str, name: &str) -> Option<QueryFn>;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -362,6 +405,14 @@ pub struct CompiledRulePlan {
     /// statement's is the finished `plan`'s. Empty for a rule whose body is
     /// not a `do` block.
     pub steps: Vec<(Span, RelPlan)>,
+    /// The rule body's typed translation, which the checker checks as a
+    /// hidden definition of the rule's module before any rule runs. `None`
+    /// for a plan read back from a package interface.
+    pub typed_body: Option<Term>,
+    /// The rule's closure sites, in order: site `k` is the checker's site
+    /// `site_base + k`.
+    pub sites: Vec<ClosureSite>,
+    pub site_base: u32,
 }
 
 impl CompiledRulePlan {
@@ -400,11 +451,29 @@ struct LowerCx<'a> {
     /// How many `do` bodies are being lowered; only the outermost records
     /// steps.
     step_depth: u32,
+    /// The rule's module, against which query functions resolve.
+    module: String,
+    typing: Option<&'a dyn RuleTyping>,
+    sites: Vec<ClosureSite>,
+    site_base: u32,
+    /// Aggregates lifted out of closure sites (`count q` inside a larger
+    /// expression): each runs as a relational `Let` before the statement
+    /// that uses it, and the closure takes its value as a binder.
+    pending: Vec<(String, VarId, MetaExpr, Term)>,
+    agg_counter: u32,
+    /// Query functions being inlined, to refuse recursion through them.
+    inlining: Vec<String>,
 }
 
 impl<'a> LowerCx<'a> {
     #[crate::grows_stack]
-    fn new(registry: &'a TableRegistry, default_scope: MetaScope) -> Self {
+    fn new(
+        registry: &'a TableRegistry,
+        default_scope: MetaScope,
+        module: &str,
+        typing: Option<&'a dyn RuleTyping>,
+        site_base: u32,
+    ) -> Self {
         LowerCx {
             registry,
             next_var: 0,
@@ -418,6 +487,13 @@ impl<'a> LowerCx<'a> {
             projection: None,
             steps: Vec::new(),
             step_depth: 0,
+            module: module.to_string(),
+            typing,
+            sites: Vec::new(),
+            site_base,
+            pending: Vec::new(),
+            agg_counter: 0,
+            inlining: Vec::new(),
         }
     }
 
@@ -678,425 +754,589 @@ fn lower_pat_constraints_inner(
     }
 }
 
-#[crate::grows_stack]
-fn lower_meta_pat(cx: &mut LowerCx<'_>, pat: &Pat) -> MetaPat {
-    match pat {
-        Pat::Wild(_) => MetaPat::Wild,
-        Pat::Var(n, _) => MetaPat::Var(cx.push_var(&n.text)),
-        Pat::Int(s, _) => MetaPat::Int(s.parse::<i128>().unwrap_or(0)),
-        Pat::Str(s, _) => MetaPat::Str(s.clone()),
-        Pat::Sym(s, _) => MetaPat::Sym(s.clone()),
-        Pat::Tuple(ps, _) => {
-            MetaPat::Tuple(ps.iter().map(|p| lower_meta_pat(cx, p)).collect())
-        }
-        Pat::Con(cp, ps, _) => {
-            let ctor = cp.parts().last().copied().unwrap_or("").to_string();
-            if ps.is_empty() && (ctor == "True" || ctor == "False") {
-                MetaPat::Bool(ctor == "True")
-            } else {
-                MetaPat::Con {
-                    ctor,
-                    args: ps.iter().map(|p| lower_meta_pat(cx, p)).collect(),
+// ============================================================================
+// The typed translation
+// ============================================================================
+//
+// A rule body plans into a `RelPlan`, and in the same pass into an ordinary
+// Cinch term the checker checks as a hidden definition of the rule's module.
+// The term spells the relational skeleton with the primitives below, whose
+// types are the specification's (`Table row -> Query row`, `Bool -> Query
+// Unit`, `Table row -> row -> Rule`, ...); every closure site appears as
+// `__meta-site 'siteN (\binders -> subterm)` applied to the binders, so the
+// checker types the subterm in its context and compiles it into the closure
+// the engine calls.
+
+pub const PRIM_TABLE: &str = "__meta-table";
+pub const PRIM_LATTICE: &str = "__meta-lattice";
+pub const PRIM_SCAN: &str = "__meta-scan";
+pub const PRIM_PROBE: &str = "__meta-probe";
+pub const PRIM_EACH: &str = "__meta-each";
+pub const PRIM_EMPTY: &str = "__meta-empty";
+pub const PRIM_BIND: &str = "__meta-bind";
+pub const PRIM_THEN: &str = "__meta-then";
+pub const PRIM_PURE: &str = "__meta-pure";
+pub const PRIM_GUARD: &str = "__meta-guard";
+pub const PRIM_EQ: &str = "__meta-eq";
+pub const PRIM_NE: &str = "__meta-ne";
+pub const PRIM_INSERT: &str = "__meta-insert";
+pub const PRIM_JOIN_CELL: &str = "__meta-join-cell";
+pub const PRIM_REACH: &str = "__meta-reach";
+pub const PRIM_SEED: &str = "__meta-seed";
+pub const PRIM_ANY: &str = "__meta-any";
+pub const PRIM_NONE: &str = "__meta-none";
+pub const PRIM_COUNT: &str = "__meta-count";
+pub const PRIM_GROUP_BY: &str = "__meta-group-by";
+pub const PRIM_SORT_BY: &str = "__meta-sort-by";
+pub const PRIM_TO_LIST: &str = "__meta-to-list";
+pub const PRIM_WITNESS: &str = "__meta-shortest-witness";
+pub const PRIM_DERIVED: &str = "__meta-derived-constraints";
+pub const PRIM_LINT: &str = "__meta-lint";
+pub const PRIM_LINT_HERE: &str = "__meta-lint-here";
+pub const PRIM_RULE: &str = "__meta-rule";
+pub const PRIM_SITE: &str = "__meta-site";
+
+/// The symbol tag of closure site `site` in the typed translation.
+pub fn site_tag(site: u32) -> String {
+    format!("__meta-site{site}")
+}
+
+fn t_var(name: &str, span: Span) -> Term {
+    Term::Var(VarPath { quals: Vec::new(), name: Name::new(name, span) })
+}
+
+fn t_prim(name: &str, args: Vec<Term>, span: Span) -> Term {
+    Term::App(Box::new(t_var(name, span)), args, span)
+}
+
+fn t_annotated(term: Term, ty: Ty, span: Span) -> Term {
+    Term::Ann(
+        Box::new(term),
+        Box::new(crate::ast::Type::Elaborated(Box::new(Scheme::mono(ty)), span)),
+        span,
+    )
+}
+
+/// One `do` statement of the typed translation, folded right to left into
+/// nested binds once the block is planned.
+enum TStmt {
+    Bind(Pat, Term),
+    Let(Pat, Term),
+    Then(Term),
+    Pure(Term),
+}
+
+fn fold_stmts(stmts: Vec<TStmt>, span: Span) -> Term {
+    let mut acc: Option<Term> = None;
+    for stmt in stmts.into_iter().rev() {
+        acc = Some(match (stmt, acc) {
+            (TStmt::Bind(pat, q), rest) => {
+                let rest = rest.unwrap_or_else(|| match &pat {
+                    Pat::Var(n, sp) => t_prim(PRIM_PURE, vec![t_var(&n.text, *sp)], span),
+                    _ => t_prim(PRIM_PURE, vec![Term::Unit(span)], span),
+                });
+                t_prim(PRIM_BIND, vec![q, Term::Lam(vec![pat], Box::new(rest), span)], span)
+            }
+            (TStmt::Let(pat, e), rest) => {
+                let rest = rest.unwrap_or_else(|| t_prim(PRIM_PURE, vec![Term::Unit(span)], span));
+                Term::Let(vec![LocalDecl::Bind { pat, body: e, span }], Box::new(rest), span)
+            }
+            (TStmt::Then(s), None) => s,
+            (TStmt::Then(s), Some(rest)) => t_prim(PRIM_THEN, vec![s, rest], span),
+            (TStmt::Pure(e), None) => t_prim(PRIM_PURE, vec![e], span),
+            (TStmt::Pure(e), Some(rest)) => {
+                t_prim(PRIM_THEN, vec![t_prim(PRIM_PURE, vec![e], span), rest], span)
+            }
+        });
+    }
+    acc.unwrap_or_else(|| t_prim(PRIM_PURE, vec![Term::Unit(span)], span))
+}
+
+/// Every unqualified name `term` mentions, binder or not (field puns
+/// included). A closure takes exactly the rule binders among them.
+fn mentioned_names(term: &Term) -> HashSet<String> {
+    let mut out = HashSet::new();
+    let _ = crate::syntax::walk_term(term, &mut |t| {
+        match t {
+            Term::Var(vp) if vp.quals.is_empty() => {
+                out.insert(vp.name.text.clone());
+            }
+            Term::Record { fields, .. } => {
+                for f in fields {
+                    if let RecordFieldInit::Field { path, value: None, .. } = f {
+                        if let [OpticSeg::Field(n)] = path.as_slice() {
+                            out.insert(n.text.clone());
+                        }
+                    }
                 }
             }
+            _ => {}
         }
-        _ => MetaPat::Wild,
+        Ok(())
+    });
+    out
+}
+
+/// The head of an application spine with its arguments: `f` for `f a b`,
+/// and a bare variable with no arguments.
+fn head_name(term: &Term) -> Option<(&VarPath, &[Term], Span)> {
+    match peel_parens(term) {
+        Term::App(head, args, span) => match head.as_ref() {
+            Term::Var(vp) => Some((vp, args.as_slice(), *span)),
+            _ => None,
+        },
+        Term::Var(vp) => Some((vp, &[], vp.span())),
+        _ => None,
     }
 }
 
+fn var_path_text(vp: &VarPath) -> String {
+    vp.quals
+        .iter()
+        .map(|q| q.text.as_str())
+        .chain(std::iter::once(vp.name.text.as_str()))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl<'a> LowerCx<'a> {
+    /// The typed translation of a table reference: `__meta-table` at the
+    /// table's `Table row` type.
+    fn t_table(&self, tid: TableId, span: Span) -> Term {
+        let var = t_var(PRIM_TABLE, span);
+        match self.typing.and_then(|t| t.row_typing(tid)) {
+            Some(row) => t_annotated(var, Ty::Adt("Table".into(), vec![row.ty]), span),
+            None => var,
+        }
+    }
+
+    /// The typed translation of a lattice reference: `__meta-lattice` at
+    /// the lattice's `Lat key value` type.
+    fn t_lattice(&self, tid: TableId, span: Span) -> Term {
+        let var = t_var(PRIM_LATTICE, span);
+        match self.typing.and_then(|t| t.row_typing(tid)) {
+            Some(RowTyping { key: Some(k), value: Some(v), .. }) => {
+                t_annotated(var, Ty::Adt("Lat".into(), vec![k, v]), span)
+            }
+            _ => var,
+        }
+    }
+
+    /// Move the relational lets lifted out of closure sites onto `plan`, in
+    /// order, and their typed bindings onto `tstmts`.
+    fn flush_pending(&mut self, plan: &mut RelPlan, tstmts: &mut Vec<TStmt>) {
+        for (name, bind, expr, typed) in self.pending.drain(..) {
+            let input = std::mem::replace(plan, RelPlan::Empty);
+            *plan = RelPlan::Let { input: Box::new(input), bind, expr };
+            let span = typed.span();
+            tstmts.push(TStmt::Let(Pat::Var(Name::new(name, span), span), typed));
+        }
+    }
+}
+
+/// `l op r` for an equality operator whose operands are both fast.
+fn lower_fast_eq(cx: &LowerCx<'_>, op: &str, l: &Term, r: &Term, span: Span) -> Option<(MetaExpr, Term)> {
+    let (op, prim) = match op {
+        "==" => (MetaBinOp::Eq, PRIM_EQ),
+        "/=" | "!=" => (MetaBinOp::Ne, PRIM_NE),
+        _ => return None,
+    };
+    let (l, tl) = lower_fast(cx, l)?;
+    let (r, tr) = lower_fast(cx, r)?;
+    Some((MetaExpr::BinOp { op, lhs: Box::new(l), rhs: Box::new(r) }, t_prim(prim, vec![tl, tr], span)))
+}
+
+/// The planner's own part of an expression: a binder, a literal, a field of
+/// a row, a tuple of those, or `==`/`/=` between them. These run without
+/// leaving the engine and are what join lifting reads; `None` for anything
+/// else, which becomes a closure.
 #[crate::grows_stack]
-fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<MetaExpr, PlanError> {
+fn lower_fast(cx: &LowerCx<'_>, term: &Term) -> Option<(MetaExpr, Term)> {
     let term = peel_parens(term);
     match term {
-        Term::Unit(_) => Ok(MetaExpr::LitUnit),
-        Term::Int(s, _) => Ok(MetaExpr::LitInt(s.parse::<i128>().unwrap_or(0))),
-        Term::Str(s, _) => Ok(MetaExpr::LitStr(s.clone())),
-        Term::Sym(s, _) => Ok(MetaExpr::LitSym(s.clone())),
-        Term::Var(vp) => {
-            if vp.quals.is_empty() {
-                if let Some(vid) = cx.lookup_var(&vp.name.text) {
-                    return Ok(MetaExpr::Var(vid));
-                }
-                if vp.name.text == "True" {
-                    return Ok(MetaExpr::LitBool(true));
-                }
-                if vp.name.text == "False" {
-                    return Ok(MetaExpr::LitBool(false));
-                }
+        Term::Unit(_) => Some((MetaExpr::LitUnit, term.clone())),
+        Term::Int(s, _) => s.parse::<i128>().ok().map(|n| (MetaExpr::LitInt(n), term.clone())),
+        Term::Str(s, _) => Some((MetaExpr::LitStr(s.clone()), term.clone())),
+        Term::Sym(s, _) => Some((MetaExpr::LitSym(s.clone()), term.clone())),
+        Term::Var(vp) if vp.quals.is_empty() => {
+            if let Some(v) = cx.lookup_var(&vp.name.text) {
+                return Some((MetaExpr::Var(v), term.clone()));
             }
-            let full = vp
-                .quals
-                .iter()
-                .map(|q| q.text.as_str())
-                .chain(std::iter::once(vp.name.text.as_str()))
-                .collect::<Vec<_>>()
-                .join("/");
-            Ok(MetaExpr::CallFn {
-                fn_name: full,
-                args: Vec::new(),
-            })
+            match vp.name.text.as_str() {
+                "True" => Some((MetaExpr::LitBool(true), term.clone())),
+                "False" => Some((MetaExpr::LitBool(false), term.clone())),
+                _ => None,
+            }
         }
-        Term::Con(cp) => {
-            let parts = cp.parts();
-            if parts == ["True"] {
-                return Ok(MetaExpr::LitBool(true));
+        Term::Con(cp) => match cp.parts().as_slice() {
+            ["True"] => Some((MetaExpr::LitBool(true), term.clone())),
+            ["False"] => Some((MetaExpr::LitBool(false), term.clone())),
+            _ => None,
+        },
+        Term::Proj(base, field, span) => {
+            let (b, tb) = lower_fast(cx, base)?;
+            if !matches!(b, MetaExpr::Var(_) | MetaExpr::FieldProj { .. }) {
+                return None;
             }
-            if parts == ["False"] {
-                return Ok(MetaExpr::LitBool(false));
-            }
-            if parts == ["None"] || parts == ["Nothing"] {
-                return Ok(MetaExpr::CallFn {
-                    fn_name: "None".to_string(),
-                    args: Vec::new(),
-                });
-            }
-            if matches!(
-                parts.as_slice(),
-                ["TrueBranch"] | ["FalseBranch"] | ["ListElem"] | ["MapKey"] | ["MapValue"] | ["MutCell"]
-            ) {
-                return Ok(MetaExpr::CallFn {
-                    fn_name: parts.join("/"),
-                    args: Vec::new(),
-                });
-            }
-            Ok(MetaExpr::LitSym(parts.join("/")))
+            Some((
+                MetaExpr::FieldProj { base: Box::new(b), field: field.text.clone() },
+                Term::Proj(Box::new(tb), field.clone(), *span),
+            ))
         }
-        Term::Proj(base, field, _) => {
-            let b = lower_expr(cx, base)?;
-            if let MetaExpr::LitSym(prefix) = b {
-                return Ok(MetaExpr::LitSym(format!("{prefix}.{}", field.text)));
+        Term::App(head, args, span) if args.len() == 2 => {
+            let Term::Var(vp) = head.as_ref() else { return None };
+            if !vp.quals.is_empty() || cx.lookup_var(&vp.name.text).is_some() {
+                return None;
             }
-            Ok(MetaExpr::FieldProj {
-                base: Box::new(b),
-                field: field.text.clone(),
-            })
+            lower_fast_eq(cx, &vp.name.text, &args[0], &args[1], *span)
         }
-        Term::Tuple(xs, _) => {
+        Term::Infix(terms, ops, span) if terms.len() == 2 && ops.len() == 1 => {
+            if cx.lookup_var(&ops[0].text).is_some() {
+                return None;
+            }
+            lower_fast_eq(cx, &ops[0].text, &terms[0], &terms[1], *span)
+        }
+        Term::Tuple(xs, span) if xs.len() >= 2 => {
             let mut out = Vec::with_capacity(xs.len());
+            let mut typed = Vec::with_capacity(xs.len());
             for x in xs {
-                out.push(lower_expr(cx, x)?);
+                let (e, t) = lower_fast(cx, x)?;
+                out.push(e);
+                typed.push(t);
             }
-            Ok(MetaExpr::Tuple(out))
+            Some((MetaExpr::Tuple(out), Term::Tuple(typed, *span)))
         }
-        Term::List(xs, _) => {
-            let mut out = Vec::with_capacity(xs.len());
-            for x in xs {
-                out.push(lower_expr(cx, x)?);
-            }
-            Ok(MetaExpr::List(out))
-        }
-        Term::Record { con, fields, .. } => {
-            let mut out = Vec::with_capacity(fields.len());
-            for f in fields {
-                if let RecordFieldInit::Field { path, value, .. } = f {
-                    let fname = match path.last() {
-                        Some(OpticSeg::Field(n)) => n.text.clone(),
-                        _ => continue,
-                    };
-                    let val = match value {
-                        Some(v) => lower_expr(cx, v)?,
-                        None => match cx.lookup_var(&fname) {
-                            Some(vid) => MetaExpr::Var(vid),
-                            None => MetaExpr::CallFn {
-                                fn_name: fname.clone(),
-                                args: Vec::new(),
-                            },
-                        },
-                    };
-                    out.push((fname, val));
-                }
-            }
-            Ok(MetaExpr::Record {
-                ctor: con.as_ref().map(|c| c.parts().join("/")),
-                fields: out,
-            })
-        }
-        Term::If { cond, then, els, .. } => Ok(MetaExpr::If {
-            cond: Box::new(lower_expr(cx, cond)?),
-            then_br: Box::new(lower_expr(cx, then)?),
-            else_br: Box::new(lower_expr(cx, els)?),
-        }),
-        Term::Case(scrut, alts, _) => {
-            let s = lower_expr(cx, scrut)?;
-            let mut out_alts = Vec::new();
-            for alt in alts {
-                if let crate::ast::Alt::Arm(arm) = alt {
-                    let saved = cx.env.len();
-                    let pat = lower_meta_pat(cx, &arm.pat);
-                    let body = lower_expr(cx, &arm.body)?;
-                    cx.env.truncate(saved);
-                    out_alts.push((pat, body));
-                }
-            }
-            Ok(MetaExpr::Case {
-                scrut: Box::new(s),
-                alts: out_alts,
-            })
-        }
-        Term::Infix(terms, ops, sp) => {
-            // Left-fold binary ops cleanly for lowered expressions.
-            if terms.is_empty() {
-                return Ok(MetaExpr::LitUnit);
-            }
-            let mut acc = lower_expr(cx, &terms[0])?;
-            for (op, rhs_t) in ops.iter().zip(&terms[1..]) {
-                let rhs = lower_expr(cx, rhs_t)?;
-                let bop = match op.text.as_str() {
-                    "==" => Some(MetaBinOp::Eq),
-                    "!=" | "/=" => Some(MetaBinOp::Ne),
-                    "<" => Some(MetaBinOp::Lt),
-                    "<=" => Some(MetaBinOp::Le),
-                    ">" => Some(MetaBinOp::Gt),
-                    ">=" => Some(MetaBinOp::Ge),
-                    "&&" => Some(MetaBinOp::And),
-                    "||" => Some(MetaBinOp::Or),
-                    "+" => Some(MetaBinOp::Add),
-                    "-" => Some(MetaBinOp::Sub),
-                    "*" => Some(MetaBinOp::Mul),
-                    "<>" => Some(MetaBinOp::Concat),
-                    _ => None,
-                };
-                acc = if let Some(op_kind) = bop {
-                    MetaExpr::BinOp {
-                        op: op_kind,
-                        lhs: Box::new(acc),
-                        rhs: Box::new(rhs),
-                    }
-                } else if op.text == "|>" {
-                    match rhs {
-                        MetaExpr::CallFn { fn_name, mut args } => {
-                            args.insert(0, acc);
-                            MetaExpr::CallFn { fn_name, args }
-                        }
-                        other => MetaExpr::CallFn {
-                            fn_name: "|>".into(),
-                            args: vec![acc, other],
-                        },
-                    }
-                } else {
-                    let _ = sp;
-                    MetaExpr::CallFn {
-                        fn_name: op.text.clone(),
-                        args: vec![acc, rhs],
-                    }
-                };
-            }
-            Ok(acc)
-        }
-        Term::App(head, args, span) => {
-            if let Term::Var(vp) = head.as_ref() {
-                let fname = vp.name.text.as_str();
-                if args.len() == 1 {
-                    match fname {
-                        "any?" => {
-                            let sub = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Positive, "any?")?;
-                            return Ok(MetaExpr::Any(Box::new(sub)));
-                        }
-                        "none?" => {
-                            let sub = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Negative, "none?")?;
-                            return Ok(MetaExpr::None(Box::new(sub)));
-                        }
-                        "count" => {
-                            let sub = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Negative, "count")?;
-                            return Ok(MetaExpr::Count(Box::new(sub)));
-                        }
-                        "not" => {
-                            return Ok(MetaExpr::UnaryOp {
-                                op: MetaUnaryOp::Not,
-                                arg: Box::new(lower_expr(cx, &args[0])?),
-                            });
-                        }
-                        "show" => {
-                            return Ok(MetaExpr::UnaryOp {
-                                op: MetaUnaryOp::Show,
-                                arg: Box::new(lower_expr(cx, &args[0])?),
-                            });
-                        }
-                        "shortest-witness" => {
-                            if let Term::Record {
-                                con: Some(cp),
-                                spread: None,
-                                fields,
-                                ..
-                            } = peel_parens(&args[0])
-                            {
-                                if let Some((tid, _scope)) = cx.resolve_con_path_table(cp) {
-                                    cx.reads.push((
-                                        tid,
-                                        EdgePolarity::Negative,
-                                        *span,
-                                        "shortest-witness".into(),
-                                    ));
-                                    let row_expr = lower_expr(cx, &args[0])?;
-                                    let _ = fields;
-                                    return Ok(MetaExpr::ShortestWitness {
-                                        table: tid,
-                                        row_expr: Box::new(row_expr),
-                                    });
-                                }
-                            }
-                            if let Term::TableQuery {
-                                table,
-                                kind: TableQueryKind::Keyed(fields),
-                                ..
-                            } = peel_parens(&args[0])
-                            {
-                                let (tid, _) = cx.resolve_table_ref(table)?;
-                                cx.reads.push((
-                                    tid,
-                                    EdgePolarity::Negative,
-                                    *span,
-                                    "shortest-witness".into(),
-                                ));
-                                let rec = Term::Record {
-                                    con: Some(table.path.clone()),
-                                    fields: fields.clone(),
-                                    spread: None,
-                                    span: *span,
-                                };
-                                let row_expr = lower_expr(cx, &rec)?;
-                                return Ok(MetaExpr::ShortestWitness {
-                                    table: tid,
-                                    row_expr: Box::new(row_expr),
-                                });
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if args.len() == 2 && fname == "|>" {
-                    let lhs = lower_expr(cx, &args[0])?;
-                    let rhs = lower_expr(cx, &args[1])?;
-                    return Ok(match rhs {
-                        MetaExpr::CallFn { fn_name, args: mut rargs } => {
-                            rargs.insert(0, lhs);
-                            MetaExpr::CallFn { fn_name, args: rargs }
-                        }
-                        other => MetaExpr::CallFn {
-                            fn_name: "|>".into(),
-                            args: vec![lhs, other],
-                        },
-                    });
-                }
-                if args.len() == 2 && fname == "derived-constraints" {
-                    if let Some(pn_id) = cx.registry.id_of("meta/ParamNeeds") {
-                        cx.reads.push((
-                            pn_id,
-                            EdgePolarity::Positive,
-                            *span,
-                            "derived-constraints".into(),
-                        ));
-                    }
-                    let sig_expr = lower_expr(cx, &args[0])?;
-                    let type_expr = lower_expr(cx, &args[1])?;
-                    return Ok(MetaExpr::DerivedConstraints {
-                        sig_expr: Box::new(sig_expr),
-                        type_expr: Box::new(type_expr),
-                    });
-                }
-                if args.len() == 2 && fname == "shortest-witness" {
-                    let (tid, _) = cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
-                        span: *span,
-                        message: "`shortest-witness` first argument must name a meta table".into(),
-                    })?;
-                    cx.reads.push((
-                        tid,
-                        EdgePolarity::Negative,
-                        *span,
-                        "shortest-witness".into(),
-                    ));
-                    let row_expr = lower_expr(cx, &args[1])?;
-                    return Ok(MetaExpr::ShortestWitness {
-                        table: tid,
-                        row_expr: Box::new(row_expr),
-                    });
-                }
-                if args.len() == 2 {
-                    let bop = match fname {
-                        "==" => Some(MetaBinOp::Eq),
-                        "!=" | "/=" => Some(MetaBinOp::Ne),
-                        "<" => Some(MetaBinOp::Lt),
-                        "<=" => Some(MetaBinOp::Le),
-                        ">" => Some(MetaBinOp::Gt),
-                        ">=" => Some(MetaBinOp::Ge),
-                        "&&" => Some(MetaBinOp::And),
-                        "||" => Some(MetaBinOp::Or),
-                        "+" => Some(MetaBinOp::Add),
-                        "-" => Some(MetaBinOp::Sub),
-                        "*" => Some(MetaBinOp::Mul),
-                        "<>" => Some(MetaBinOp::Concat),
-                        _ => None,
-                    };
-                    if let Some(op_kind) = bop {
-                        return Ok(MetaExpr::BinOp {
-                            op: op_kind,
-                            lhs: Box::new(lower_expr(cx, &args[0])?),
-                            rhs: Box::new(lower_expr(cx, &args[1])?),
-                        });
-                    }
-                }
-            }
-            let _ = span;
-            #[crate::grows_stack]
-            fn extract_head_name(t: &Term) -> Option<String> {
-                match peel_parens(t) {
-                    Term::Var(vp) => Some(
-                        vp.quals
-                            .iter()
-                            .map(|q| q.text.as_str())
-                            .chain(std::iter::once(vp.name.text.as_str()))
-                            .collect::<Vec<_>>()
-                            .join("/"),
-                    ),
-                    Term::Con(cp) => Some(cp.parts().join("/")),
-                    Term::Proj(base, field, _) => {
-                        extract_head_name(base).map(|b| format!("{b}.{}", field.text))
-                    }
-                    _ => None,
-                }
-            }
-            let fn_name = extract_head_name(head.as_ref()).unwrap_or_else(|| "<apply>".to_string());
-            let mut lowered_args = Vec::with_capacity(args.len());
-            for a in args {
-                lowered_args.push(lower_expr(cx, a)?);
-            }
-            Ok(MetaExpr::CallFn {
-                fn_name,
-                args: lowered_args,
-            })
-        }
-        Term::TableQuery { table, kind, span } => {
-            // Subquery used as argument to `any?` / `none?` / `count` or similar
-            let (tid, scope) = cx.resolve_table_ref(table)?;
-            let _ = (tid, scope, kind, span);
-            Ok(MetaExpr::CallFn {
-                fn_name: format!("query/{}", table.path.parts().join("/")),
-                args: Vec::new(),
-            })
-        }
-        Term::Neg(inner, _) => Ok(MetaExpr::UnaryOp {
-            op: MetaUnaryOp::Neg,
-            arg: Box::new(lower_expr(cx, inner)?),
-        }),
-        Term::Do { .. } => {
-            let sub = lower_query_term(cx, term, RelPlan::UnitRow, EdgePolarity::Positive, "do")?;
-            Ok(MetaExpr::Any(Box::new(sub)))
-        }
-        other => Ok(MetaExpr::CallFn {
-            fn_name: format!("<term@{}:{}>", other.span().line(), other.span().col()),
-            args: Vec::new(),
-        }),
+        _ => None,
     }
 }
 
+/// Lower an expression position: the planner's fast path, a relational
+/// read (an aggregate or an inlined query function), an indexable
+/// equality, or a closure site.
+#[crate::grows_stack]
+fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<(MetaExpr, Term), PlanError> {
+    let term = peel_parens(term);
+    if let Some(fast) = lower_fast(cx, term) {
+        return Ok(fast);
+    }
+    if let Some(read) = lower_relational(cx, term)? {
+        return Ok(read);
+    }
+    if let Some(eq) = lower_indexable_eq(cx, term)? {
+        return Ok(eq);
+    }
+    lower_site(cx, term)
+}
+
+/// A relational read in an expression position: an aggregate, or a call of
+/// a function whose body is one.
+#[crate::grows_stack]
+fn lower_relational(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr, Term)>, PlanError> {
+    if let Some(agg) = lower_aggregate(cx, term)? {
+        return Ok(Some(agg));
+    }
+    inline_expr_fn(cx, term)
+}
+
+/// `x.f == e` or `x.f /= e` (either way round) where `e` reads no rule
+/// binder: the binder side stays the planner's and `e` becomes a closure
+/// site without parameters, which the checker folds to a constant once
+/// the rule is checked. The equality stays one the planner can index and
+/// join on, whatever Cinch code computes its constant side.
+#[crate::grows_stack]
+fn lower_indexable_eq(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr, Term)>, PlanError> {
+    let (op, l, r, span) = match peel_parens(term) {
+        Term::App(head, args, span) if args.len() == 2 => match head.as_ref() {
+            Term::Var(vp) if vp.quals.is_empty() => (vp.name.text.as_str(), &args[0], &args[1], *span),
+            _ => return Ok(None),
+        },
+        Term::Infix(terms, ops, span) if terms.len() == 2 && ops.len() == 1 => {
+            (ops[0].text.as_str(), &terms[0], &terms[1], *span)
+        }
+        _ => return Ok(None),
+    };
+    let (bop, prim) = match op {
+        "==" => (MetaBinOp::Eq, PRIM_EQ),
+        "/=" | "!=" => (MetaBinOp::Ne, PRIM_NE),
+        _ => return Ok(None),
+    };
+    if cx.lookup_var(op).is_some() {
+        return Ok(None);
+    }
+    let binder_side = |t: &Term| {
+        lower_fast(cx, t).filter(|(e, _)| matches!(e, MetaExpr::Var(_) | MetaExpr::FieldProj { .. }))
+    };
+    let closed = |t: &Term| mentioned_names(t).iter().all(|n| cx.lookup_var(n).is_none());
+    let (fast, other, fast_left) = match (binder_side(l), binder_side(r)) {
+        (Some(f), None) if closed(r) => (f, r, true),
+        (None, Some(f)) if closed(l) => (f, l, false),
+        _ => return Ok(None),
+    };
+    let (site, typed_site) = lower_site(cx, other)?;
+    let ((le, lt), (re, rt)) = if fast_left { (fast, (site, typed_site)) } else { ((site, typed_site), fast) };
+    Ok(Some((MetaExpr::BinOp { op: bop, lhs: Box::new(le), rhs: Box::new(re) }, t_prim(prim, vec![lt, rt], span))))
+}
+
+/// `any? q`, `none? q`, `count q`, `shortest-witness` and
+/// `derived-constraints`: relational reads in an expression position.
+#[crate::grows_stack]
+fn lower_aggregate(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr, Term)>, PlanError> {
+    let Term::App(head, args, span) = peel_parens(term) else {
+        return Ok(None);
+    };
+    let Term::Var(vp) = head.as_ref() else {
+        return Ok(None);
+    };
+    if !vp.quals.is_empty() || cx.lookup_var(&vp.name.text).is_some() {
+        return Ok(None);
+    }
+    let span = *span;
+    let out = match (vp.name.text.as_str(), args.len()) {
+        ("any?", 1) => {
+            let (p, q) = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Positive, "any?")?;
+            (MetaExpr::Any(Box::new(p)), t_prim(PRIM_ANY, vec![q], span))
+        }
+        ("none?", 1) => {
+            let (p, q) = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Negative, "none?")?;
+            (MetaExpr::None(Box::new(p)), t_prim(PRIM_NONE, vec![q], span))
+        }
+        ("count", 1) => {
+            let (p, q) = lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Negative, "count")?;
+            (MetaExpr::Count(Box::new(p)), t_prim(PRIM_COUNT, vec![q], span))
+        }
+        ("shortest-witness", 1 | 2) => {
+            let (tid, _, row, typed_row) = lower_witness_target(cx, args, span)?;
+            (
+                MetaExpr::ShortestWitness { table: tid, row_expr: Box::new(row) },
+                t_prim(PRIM_WITNESS, vec![cx.t_table(tid, span), typed_row], span),
+            )
+        }
+        ("derived-constraints", 2) => {
+            if let Some(pn_id) = cx.registry.id_of("meta/ParamNeeds") {
+                cx.reads.push((pn_id, EdgePolarity::Positive, span, "derived-constraints".into()));
+            }
+            let (s, ts) = lower_expr(cx, &args[0])?;
+            let (t, tt) = lower_expr(cx, &args[1])?;
+            (
+                MetaExpr::DerivedConstraints { sig_expr: Box::new(s), type_expr: Box::new(t) },
+                t_prim(PRIM_DERIVED, vec![ts, tt], span),
+            )
+        }
+        _ => return Ok(None),
+    };
+    Ok(Some(out))
+}
+
+/// The table and target row of `shortest-witness T row` or of the keyed
+/// form `shortest-witness (T { k = v, ... })`.
+fn lower_witness_target(
+    cx: &mut LowerCx<'_>,
+    args: &[Term],
+    span: Span,
+) -> Result<(TableId, MetaScope, MetaExpr, Term), PlanError> {
+    let not_a_table = || PlanError {
+        span,
+        message: "`shortest-witness` first argument must name a meta table".into(),
+    };
+    let (tid, scope) = cx.resolve_table_term(&args[0]).ok_or_else(not_a_table)?;
+    cx.reads.push((tid, EdgePolarity::Negative, span, "shortest-witness".into()));
+    let (row, typed) = if args.len() == 2 {
+        lower_expr(cx, &args[1])?
+    } else {
+        match peel_parens(&args[0]) {
+            Term::TableQuery { table, kind: TableQueryKind::Keyed(fields), span: rspan } => {
+                lower_row(cx, tid, &table.path, fields, *rspan)?
+            }
+            Term::Record { con: Some(cp), spread: None, fields, span: rspan } => {
+                lower_row(cx, tid, cp, fields, *rspan)?
+            }
+            _ => return Err(not_a_table()),
+        }
+    };
+    Ok((tid, scope, row, typed))
+}
+
+/// A row literal `T { f = e, ... }` naming table `tid`: each field is a
+/// planner value or a closure, and the typed translation builds the
+/// table's row record.
+#[crate::grows_stack]
+fn lower_row(
+    cx: &mut LowerCx<'_>,
+    tid: TableId,
+    con: &ConPath,
+    fields: &[RecordFieldInit],
+    span: Span,
+) -> Result<(MetaExpr, Term), PlanError> {
+    let mut out = Vec::with_capacity(fields.len());
+    let mut typed = Vec::with_capacity(fields.len());
+    for f in fields {
+        let RecordFieldInit::Field { path, value, span: fspan } = f else {
+            return Err(PlanError {
+                span: f.span(),
+                message: "a row literal names each field; a `$(#fields ...)` splice cannot build a table row".into(),
+            });
+        };
+        let [OpticSeg::Field(fname)] = path.as_slice() else {
+            return Err(PlanError {
+                span: *fspan,
+                message: "a row literal sets fields by name (`field = value`)".into(),
+            });
+        };
+        let (e, t) = match value {
+            Some(v) => lower_expr(cx, v)?,
+            None => lower_expr(cx, &Term::Var(VarPath { quals: Vec::new(), name: fname.clone() }))?,
+        };
+        out.push((fname.text.clone(), e));
+        typed.push(RecordFieldInit::Field { path: path.clone(), value: Some(t), span: *fspan });
+    }
+    let typed_con = match cx.typing.and_then(|t| t.row_typing(tid)).and_then(|r| r.ctor) {
+        Some(ctor) => ConPath { segments: vec![Name::new(ctor, con.span())] },
+        None => con.clone(),
+    };
+    Ok((
+        MetaExpr::Record { ctor: Some(con.parts().join("/")), fields: out },
+        Term::Record { con: Some(typed_con), spread: None, fields: typed, span },
+    ))
+}
+
+/// Lift the relational reads of a closure site (`count q` inside `1 +
+/// count q`, or a call of a function whose body aggregates) into
+/// relational lets the closure takes as binders. Binding forms are not
+/// entered: an aggregate under a lambda depends on its parameter and stays
+/// ordinary code.
+#[crate::grows_stack]
+fn lift_aggregates(cx: &mut LowerCx<'_>, term: &mut Term) -> Result<(), PlanError> {
+    if let Some((expr, typed)) = lower_relational(cx, term)? {
+        let name = format!("__meta-agg{}", cx.agg_counter);
+        cx.agg_counter += 1;
+        let bind = cx.push_var(&name);
+        let span = term.span();
+        cx.pending.push((name.clone(), bind, expr, typed));
+        *term = t_var(&name, span);
+        return Ok(());
+    }
+    match term {
+        Term::App(head, args, _) => {
+            lift_aggregates(cx, head)?;
+            for a in args {
+                lift_aggregates(cx, a)?;
+            }
+        }
+        Term::Tuple(xs, _) | Term::List(xs, _) => {
+            for x in xs {
+                lift_aggregates(cx, x)?;
+            }
+        }
+        Term::Record { spread, fields, .. } => {
+            if let Some(s) = spread {
+                lift_aggregates(cx, s)?;
+            }
+            for f in fields {
+                if let RecordFieldInit::Field { value: Some(v), .. } = f {
+                    lift_aggregates(cx, v)?;
+                }
+            }
+        }
+        Term::If { cond, then, els, .. } => {
+            lift_aggregates(cx, cond)?;
+            lift_aggregates(cx, then)?;
+            lift_aggregates(cx, els)?;
+        }
+        Term::Proj(base, _, _) | Term::Ann(base, _, _) | Term::Neg(base, _) => {
+            lift_aggregates(cx, base)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// A closure site: the subterm runs as compiled Cinch code over the rule
+/// binders it mentions.
+#[crate::grows_stack]
+fn lower_site(cx: &mut LowerCx<'_>, term: &Term) -> Result<(MetaExpr, Term), PlanError> {
+    let span = term.span();
+    let mut body = term.clone();
+    lift_aggregates(cx, &mut body)?;
+    let mentioned = mentioned_names(&body);
+    let mut seen = HashSet::new();
+    let mut params: Vec<(String, VarId)> = Vec::new();
+    for (name, vid) in cx.env.iter().rev() {
+        if mentioned.contains(name.as_str()) && seen.insert(name.clone()) {
+            params.push((name.clone(), *vid));
+        }
+    }
+    params.reverse();
+    let site = cx.site_base + cx.sites.len() as u32;
+    cx.sites.push(ClosureSite { span, params: params.iter().map(|(n, _)| n.clone()).collect() });
+    let (lam_params, applied): (Vec<Pat>, Vec<Term>) = if params.is_empty() {
+        (vec![Pat::Wild(span)], vec![Term::Unit(span)])
+    } else {
+        params
+            .iter()
+            .map(|(n, _)| (Pat::Var(Name::new(n.clone(), span), span), t_var(n, span)))
+            .unzip()
+    };
+    let marker = t_prim(
+        PRIM_SITE,
+        vec![Term::Sym(site_tag(site), span), Term::Lam(lam_params, Box::new(body), span)],
+        span,
+    );
+    Ok((
+        MetaExpr::Closure { site, args: params.into_iter().map(|(_, v)| v).collect() },
+        Term::App(Box::new(marker), applied, span),
+    ))
+}
+
+/// The key function of `group-by k q` / `sort-by k q` over the sub-query's
+/// projected row `row`, and its typed translation as a function. A field
+/// section `(.f)` or `(.f.g)` names the row's field, so its key is that
+/// field of the row (a planner projection, no code to run); any other key
+/// is a function applied to the row, run as a closure.
+#[crate::grows_stack]
+fn lower_key_fn(cx: &mut LowerCx<'_>, key: &Term, row: VarId) -> Result<(MetaExpr, Term), PlanError> {
+    const ROW: &str = "__meta-key-row";
+    let span = key.span();
+    let fields: Option<Vec<&Name>> = match peel_parens(key) {
+        Term::Optic(segs, _) if !segs.is_empty() => segs
+            .iter()
+            .map(|s| match s {
+                OpticSeg::Field(n) => Some(n),
+                _ => None,
+            })
+            .collect(),
+        _ => None,
+    };
+    let applied = match (fields, peel_parens(key)) {
+        (Some(names), _) => names
+            .into_iter()
+            .fold(t_var(ROW, span), |base, n| Term::Proj(Box::new(base), n.clone(), span)),
+        // `\r -> e` applied to the row is `let r = row in e`, so `r` has the
+        // row's type before `e` reads its fields.
+        (None, Term::Lam(pats, body, lspan)) if pats.len() == 1 => Term::Let(
+            vec![LocalDecl::Bind { pat: pats[0].clone(), body: t_var(ROW, span), span: *lspan }],
+            body.clone(),
+            *lspan,
+        ),
+        (None, _) => Term::App(Box::new(key.clone()), vec![t_var(ROW, span)], span),
+    };
+    cx.env.push((ROW.to_string(), row));
+    let lowered = lower_expr(cx, &applied);
+    cx.env.pop();
+    let (expr, typed) = lowered?;
+    Ok((expr, Term::Lam(vec![Pat::Var(Name::new(ROW, span), span)], Box::new(typed), span)))
+}
+
+/// Plan the scan of `tid` bound to `bind` with the keyed probe `fields`
+/// (`T { k = e, ... }`), and the typed equalities the probe stands for.
 #[crate::grows_stack]
 fn lower_keyed_scan_filters(
     cx: &mut LowerCx<'_>,
     tid: TableId,
     scope: MetaScope,
     bind: VarId,
+    bind_name: &str,
     fields: &[RecordFieldInit],
-) -> Result<RelPlan, PlanError> {
+) -> Result<(RelPlan, Vec<Term>), PlanError> {
     let mut plan = RelPlan::Scan {
         table: tid,
         scope,
@@ -1105,35 +1345,219 @@ fn lower_keyed_scan_filters(
         filters: Vec::new(),
         used_cols: Vec::new(),
     };
+    let mut typed = Vec::new();
+    for (pred, cond) in lower_keyed_preds(cx, bind, bind_name, fields)? {
+        plan = RelPlan::Filter { input: Box::new(plan), pred };
+        typed.push(cond);
+    }
+    Ok((plan, typed))
+}
+
+/// The equality predicates of a keyed probe `T { k = e, ... }` over the row
+/// bound to `bind`, with their typed translations.
+#[crate::grows_stack]
+fn lower_keyed_preds(
+    cx: &mut LowerCx<'_>,
+    bind: VarId,
+    bind_name: &str,
+    fields: &[RecordFieldInit],
+) -> Result<Vec<(MetaExpr, Term)>, PlanError> {
+    let mut out = Vec::new();
     for f in fields {
-        if let RecordFieldInit::Field { path, value, .. } = f {
-            if let Some(OpticSeg::Field(col_name)) = path.last() {
-                let rhs = match value {
-                    Some(v) => lower_expr(cx, v)?,
-                    None => match cx.lookup_var(&col_name.text) {
-                        Some(v) => MetaExpr::Var(v),
-                        None => MetaExpr::CallFn {
-                            fn_name: col_name.text.clone(),
-                            args: Vec::new(),
-                        },
-                    },
-                };
-                let pred = MetaExpr::BinOp {
-                    op: MetaBinOp::Eq,
-                    lhs: Box::new(MetaExpr::FieldProj {
-                        base: Box::new(MetaExpr::Var(bind)),
-                        field: col_name.text.clone(),
-                    }),
-                    rhs: Box::new(rhs),
-                };
-                plan = RelPlan::Filter {
-                    input: Box::new(plan),
-                    pred,
-                };
-            }
+        let RecordFieldInit::Field { path, value, span } = f else {
+            return Err(PlanError {
+                span: f.span(),
+                message: "a keyed lookup names each key column; a splice cannot".into(),
+            });
+        };
+        let Some(OpticSeg::Field(col)) = path.last() else { continue };
+        let (rhs, trhs) = match value {
+            Some(v) => lower_expr(cx, v)?,
+            None => lower_expr(cx, &Term::Var(VarPath { quals: Vec::new(), name: col.clone() }))?,
+        };
+        let pred = MetaExpr::BinOp {
+            op: MetaBinOp::Eq,
+            lhs: Box::new(MetaExpr::FieldProj {
+                base: Box::new(MetaExpr::Var(bind)),
+                field: col.text.clone(),
+            }),
+            rhs: Box::new(rhs),
+        };
+        let cond = t_prim(
+            PRIM_EQ,
+            vec![Term::Proj(Box::new(t_var(bind_name, *span)), col.clone(), *span), trhs],
+            *span,
+        );
+        out.push((pred, cond));
+    }
+    Ok(out)
+}
+
+/// The typed form of a keyed draw: a scan whose rows pass the key guard.
+fn t_keyed(cx: &LowerCx<'_>, tid: TableId, bind_name: &str, conds: Vec<Term>, span: Span) -> Term {
+    let rest = conds.into_iter().rev().fold(
+        t_prim(PRIM_PURE, vec![t_var(bind_name, span)], span),
+        |rest, cond| t_prim(PRIM_THEN, vec![t_prim(PRIM_GUARD, vec![cond], span), rest], span),
+    );
+    t_prim(
+        PRIM_BIND,
+        vec![
+            t_prim(PRIM_SCAN, vec![cx.t_table(tid, span)], span),
+            Term::Lam(vec![Pat::Var(Name::new(bind_name, span), span)], Box::new(rest), span),
+        ],
+        span,
+    )
+}
+
+/// The scan's binder spelling in the typed translation, for a binder the
+/// source does not name.
+const ROW_BINDER: &str = "__meta-row";
+
+/// The query function `term` calls (`f a1 .. an`), with its name, its
+/// arguments and the call's span; `None` when `term` calls anything else.
+/// A call that is not saturated, or that reaches a function already being
+/// inlined, is refused: a rule inlines a query function as a view, which
+/// is a whole call and cannot recurse.
+fn query_fn_call<'t>(
+    cx: &LowerCx<'_>,
+    term: &'t Term,
+) -> Result<Option<(String, QueryFn, &'t [Term], Span)>, PlanError> {
+    let Some((vp, args, span)) = head_name(term) else {
+        return Ok(None);
+    };
+    if vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_some() {
+        return Ok(None);
+    }
+    let name = var_path_text(vp);
+    let Some(f) = cx.typing.and_then(|typing| typing.query_fn(&cx.module, &name)) else {
+        return Ok(None);
+    };
+    if f.params.len() != args.len() {
+        return Err(PlanError {
+            span,
+            message: format!(
+                "query function `{name}` takes {} argument(s) and is applied to {}: a rule inlines only a saturated call",
+                f.params.len(),
+                args.len()
+            ),
+        });
+    }
+    if cx.inlining.iter().any(|n| *n == name) {
+        return Err(PlanError {
+            span,
+            message: format!(
+                "query function `{name}` reaches itself: a rule inlines a query function as a view, and a view cannot be recursive"
+            ),
+        });
+    }
+    Ok(Some((name, f, args, span)))
+}
+
+/// `let p1 = e1 in .. let pn = en in body` in the typed translation.
+fn t_lets(lets: Vec<(String, Term)>, body: Term, span: Span) -> Term {
+    lets.into_iter().rev().fold(body, |rest, (p, t)| {
+        Term::Let(
+            vec![LocalDecl::Bind { pat: Pat::Var(Name::new(p, span), span), body: t, span }],
+            Box::new(rest),
+            span,
+        )
+    })
+}
+
+/// Inline a call of a function whose body computes a value from relations
+/// (`n-ctors 'Shape` where `n-ctors t = count (ctors-of package t)`) in an
+/// expression position. Only a rule reads relations, so the body cannot
+/// run as ordinary code: its parameters bind the argument values as
+/// relational lets lifted before the statement, and the body lowers as an
+/// expression over them. In the typed translation each parameter is a
+/// `let` over its lifted argument, around the body and around every read
+/// the body lifts in turn, so the parameter names never reach the rule's
+/// own scope.
+#[crate::grows_stack]
+fn inline_expr_fn(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr, Term)>, PlanError> {
+    let Some((name, f, args, span)) = query_fn_call(cx, term)? else {
+        return Ok(None);
+    };
+    if f.returns_query {
+        return Ok(None);
+    }
+    let mut bound = Vec::with_capacity(args.len());
+    let mut lets = Vec::with_capacity(args.len());
+    for (p, a) in f.params.iter().zip(args) {
+        let (e, t) = lower_expr(cx, a)?;
+        let arg = format!("__meta-arg{}", cx.agg_counter);
+        cx.agg_counter += 1;
+        let v = cx.fresh_var(p);
+        cx.pending.push((arg.clone(), v, e, t));
+        bound.push((p.clone(), v));
+        lets.push((p.clone(), t_var(&arg, span)));
+    }
+    let mark = cx.pending.len();
+    let saved_env = std::mem::replace(&mut cx.env, bound);
+    let saved_module = std::mem::replace(&mut cx.module, f.module);
+    cx.inlining.push(name);
+    let lowered = lower_expr(cx, &f.body);
+    cx.inlining.pop();
+    cx.module = saved_module;
+    cx.env = saved_env;
+    let (expr, typed_body) = lowered?;
+    for entry in &mut cx.pending[mark..] {
+        let typed = std::mem::replace(&mut entry.3, Term::Unit(span));
+        entry.3 = t_lets(lets.clone(), typed, span);
+    }
+    Ok(Some((expr, t_lets(lets, typed_body, span))))
+}
+
+/// Inline a query function call (`f a1 .. an` where `f`'s result is a
+/// `Query`) into the sub-query position it appears in: its parameters bind
+/// the argument values as relational lets, and its body plans as a
+/// sub-query over them, so the call keeps its row shape and composes with
+/// aggregates.
+#[crate::grows_stack]
+fn inline_query_fn(
+    cx: &mut LowerCx<'_>,
+    term: &Term,
+    input: &RelPlan,
+    polarity: EdgePolarity,
+    op_label: &str,
+) -> Result<Option<(RelPlan, Term)>, PlanError> {
+    let Some((name, f, args, span)) = query_fn_call(cx, term)? else {
+        return Ok(None);
+    };
+    let mut plan = input.clone();
+    let mut lets = Vec::new();
+    let mut bound = Vec::new();
+    for (p, a) in f.params.iter().zip(args) {
+        let (e, t) = lower_expr(cx, a)?;
+        let v = cx.fresh_var(p);
+        plan = RelPlan::Let { input: Box::new(plan), bind: v, expr: e };
+        lets.push((p.clone(), t));
+        bound.push((p.clone(), v));
+    }
+    let saved_env = std::mem::replace(&mut cx.env, bound.clone());
+    let saved_module = std::mem::replace(&mut cx.module, f.module);
+    cx.inlining.push(name);
+    let lowered = lower_query_term(cx, &f.body, plan.clone(), polarity, op_label);
+    cx.inlining.pop();
+    cx.module = saved_module;
+    cx.env = saved_env;
+    let (mut sub, typed_body) = lowered?;
+    // A scan ignores its input, so the parameters must stay joined in.
+    if let Some(&(_, first)) = bound.first() {
+        let mut vars = Vec::new();
+        collect_bound_vars(&sub, &mut vars);
+        if !vars.contains(&first) {
+            sub = RelPlan::CrossJoin { left: Box::new(plan), right: Box::new(sub) };
         }
     }
-    Ok(plan)
+    let typed = lets.into_iter().rev().fold(typed_body, |rest, (p, t)| {
+        Term::Let(
+            vec![LocalDecl::Bind { pat: Pat::Var(Name::new(p, span), span), body: t, span }],
+            Box::new(rest),
+            span,
+        )
+    });
+    Ok(Some((sub, typed)))
 }
 
 #[crate::grows_stack]
@@ -1143,83 +1567,116 @@ fn lower_query_term(
     input: RelPlan,
     polarity: EdgePolarity,
     op_label: &str,
-) -> Result<RelPlan, PlanError> {
+) -> Result<(RelPlan, Term), PlanError> {
     let term = peel_parens(term);
     match term {
-        Term::Do { stmts, .. } => lower_do_stmts(cx, stmts, input),
+        Term::Do { stmts, span, .. } => lower_do_stmts(cx, stmts, input, *span),
         Term::TableQuery { table, kind, span } => {
             let (tid, scope) = cx.resolve_table_ref(table)?;
             cx.reads.push((tid, polarity, *span, op_label.to_string()));
             match kind {
                 TableQueryKind::Keyed(fields) => {
                     let bind = cx.fresh_var("row");
-                    lower_keyed_scan_filters(cx, tid, scope, bind, fields)
+                    let (plan, conds) = lower_keyed_scan_filters(cx, tid, scope, bind, ROW_BINDER, fields)?;
+                    Ok((plan, t_keyed(cx, tid, ROW_BINDER, conds, *span)))
                 }
                 TableQueryKind::LatticeIndex(keys) => {
                     let bind = cx.fresh_var("cell");
-                    let mut key_exprs = Vec::with_capacity(keys.len());
-                    for k in keys {
-                        key_exprs.push(lower_expr(cx, k)?);
-                    }
-                    Ok(RelPlan::LatticeProbe {
-                        table: tid,
-                        scope,
-                        key_exprs,
-                        bind,
-                    })
+                    let (key_exprs, typed_key) = lower_lattice_keys(cx, keys, *span)?;
+                    Ok((
+                        RelPlan::LatticeProbe { table: tid, scope, key_exprs, bind },
+                        t_prim(PRIM_PROBE, vec![cx.t_lattice(tid, *span), typed_key], *span),
+                    ))
                 }
             }
         }
-        Term::Record {
-            con: Some(cp),
-            spread: None,
-            fields,
-            span,
-        } => {
+        Term::Record { con: Some(cp), spread: None, fields, span } => {
             if let Some((tid, scope)) = cx.resolve_con_path_table(cp) {
                 cx.reads.push((tid, polarity, *span, op_label.to_string()));
                 let bind = cx.fresh_var("row");
-                lower_keyed_scan_filters(cx, tid, scope, bind, fields)
+                let (plan, conds) = lower_keyed_scan_filters(cx, tid, scope, bind, ROW_BINDER, fields)?;
+                Ok((plan, t_keyed(cx, tid, ROW_BINDER, conds, *span)))
+            } else if let Some(err) = unknown_qualified_table(cp) {
+                Err(err)
             } else {
-                // Unresolved/inactive uppercase table query (e.g. `plug/MyTbl { ... }` without
-                // `use meta plug`) must yield 0 rows rather than fabricating a literal `Record`.
-                Ok(RelPlan::Empty)
+                Ok((RelPlan::Empty, t_var(PRIM_EMPTY, *span)))
             }
         }
         Term::Con(_) | Term::Var(_) => {
-            if let Some((tid, scope)) = cx.resolve_table_term(term) {
-                cx.reads.push((tid, polarity, term.span(), op_label.to_string()));
-                let bind = cx.fresh_var("row");
-                Ok(RelPlan::Scan {
-                    table: tid,
-                    scope,
-                    delta: false,
-                    bind,
-                    filters: Vec::new(),
-                    used_cols: Vec::new(),
-                })
-            } else if matches!(term, Term::Con(_)) {
-                Ok(RelPlan::Empty)
-            } else {
-                let bind = cx.fresh_var("val");
-                let expr = lower_expr(cx, term)?;
-                Ok(RelPlan::FlatMap {
-                    input: Box::new(input),
-                    expr,
-                    bind,
-                })
+            let bound = matches!(term, Term::Var(vp) if vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_some());
+            if !bound {
+                if let Some((tid, scope)) = cx.resolve_table_term(term) {
+                    cx.reads.push((tid, polarity, term.span(), op_label.to_string()));
+                    let bind = cx.fresh_var("row");
+                    return Ok((
+                        RelPlan::Scan { table: tid, scope, delta: false, bind, filters: Vec::new(), used_cols: Vec::new() },
+                        t_prim(PRIM_SCAN, vec![cx.t_table(tid, term.span())], term.span()),
+                    ));
+                }
+                if matches!(term, Term::Con(_)) {
+                    return Ok((RelPlan::Empty, t_var(PRIM_EMPTY, term.span())));
+                }
+                if let Some(inlined) = inline_query_fn(cx, term, &input, polarity, op_label)? {
+                    return Ok(inlined);
+                }
             }
+            let (expr, typed) = lower_expr(cx, term)?;
+            let bind = cx.fresh_var("val");
+            Ok((
+                RelPlan::FlatMap { input: Box::new(input), expr, bind },
+                t_prim(PRIM_EACH, vec![typed], term.span()),
+            ))
         }
         _ => {
+            if let Some(inlined) = inline_query_fn(cx, term, &input, polarity, op_label)? {
+                return Ok(inlined);
+            }
+            let (expr, typed) = lower_expr(cx, term)?;
             let bind = cx.fresh_var("item");
-            let expr = lower_expr(cx, term)?;
-            Ok(RelPlan::FlatMap {
-                input: Box::new(input),
-                expr,
-                bind,
-            })
+            Ok((
+                RelPlan::FlatMap { input: Box::new(input), expr, bind },
+                t_prim(PRIM_EACH, vec![typed], term.span()),
+            ))
         }
     }
+}
+
+/// The key of a lattice probe `L[k1, ..]`: one planner value per key
+/// column, typed as the key (a tuple for several columns).
+fn lower_lattice_keys(
+    cx: &mut LowerCx<'_>,
+    keys: &[Term],
+    span: Span,
+) -> Result<(Vec<MetaExpr>, Term), PlanError> {
+    let mut exprs = Vec::with_capacity(keys.len());
+    let mut typed = Vec::with_capacity(keys.len());
+    for k in keys {
+        let (e, t) = lower_expr(cx, k)?;
+        exprs.push(e);
+        typed.push(t);
+    }
+    let typed_key = match typed.len() {
+        0 => Term::Unit(span),
+        1 => typed.pop().unwrap(),
+        _ => Term::Tuple(typed, span),
+    };
+    Ok((exprs, typed_key))
+}
+
+/// The error for a draw from `plug/T { .. }` when no table of that
+/// qualified name is in scope (a plugin module the program does not
+/// contain, or a misspelled table): the row type of an unknown table is
+/// unknown, so the rule cannot type, and the error names the table at its
+/// position. `None` for an unqualified name.
+fn unknown_qualified_table(cp: &ConPath) -> Option<PlanError> {
+    let parts = cp.parts();
+    (parts.len() > 1).then(|| PlanError {
+        span: cp.span(),
+        message: format!(
+            "unknown table `{}`: no meta table or lattice of that name is in scope",
+            parts.join("/")
+        ),
+    })
 }
 
 fn bind_pat_name(pat: &Pat) -> &str {
@@ -1230,12 +1687,96 @@ fn bind_pat_name(pat: &Pat) -> &str {
     }
 }
 
+/// The binder pattern of a draw in the typed translation: the source
+/// pattern, named so key guards can refer to the row.
+fn typed_bind_pat(pat: &Pat, span: Span) -> (Pat, String) {
+    match pat {
+        Pat::Var(n, _) | Pat::As(n, _, _) => (pat.clone(), n.text.clone()),
+        _ => (Pat::As(Name::new(ROW_BINDER, span), Box::new(pat.clone()), span), ROW_BINDER.to_string()),
+    }
+}
+
+fn join_plan(plan: RelPlan, step: RelPlan) -> RelPlan {
+    if matches!(plan, RelPlan::UnitRow) {
+        step
+    } else {
+        RelPlan::CrossJoin { left: Box::new(plan), right: Box::new(step) }
+    }
+}
+
+/// The variable a sub-query's rows project: its greatest bound variable
+/// (variables are allocated in binding order), which is the row the
+/// engine's aggregates collect.
+fn projected_var(plan: &RelPlan) -> Option<VarId> {
+    let mut vars = Vec::new();
+    collect_bound_vars(plan, &mut vars);
+    vars.into_iter().max()
+}
+
+/// Split a guard's top-level conjunction into its conjuncts. The parser
+/// resolves a surface `a && b` to the short-circuit form `if a then b else
+/// False`, which is split here; an application of the strict `(&&)` method
+/// splits too, and so does a chain the parser left unresolved, at its
+/// `&&`s, when every other operator in it is an equality, which binds
+/// tighter.
+#[crate::grows_stack]
+fn guard_conjuncts(term: &Term, out: &mut Vec<Term>) {
+    let term = peel_parens(term);
+    match term {
+        Term::If { cond, then, els, .. }
+            if matches!(peel_parens(els), Term::Con(cp) if matches!(cp.parts().as_slice(), ["False"])) =>
+        {
+            guard_conjuncts(cond, out);
+            guard_conjuncts(then, out);
+            return;
+        }
+        Term::App(head, args, _) => {
+            if let Term::Var(vp) = head.as_ref() {
+                if vp.quals.is_empty() && vp.name.text == "&&" && args.len() == 2 {
+                    guard_conjuncts(&args[0], out);
+                    guard_conjuncts(&args[1], out);
+                    return;
+                }
+            }
+        }
+        Term::Infix(terms, ops, span)
+            if ops.iter().any(|o| o.text == "&&")
+                && ops.iter().all(|o| matches!(o.text.as_str(), "&&" | "==" | "/=" | "!=")) =>
+        {
+            let mut seg_terms = vec![terms[0].clone()];
+            let mut seg_ops = Vec::new();
+            let flush = |seg_terms: &mut Vec<Term>, seg_ops: &mut Vec<Name>, out: &mut Vec<Term>| {
+                let ts = std::mem::take(seg_terms);
+                let os = std::mem::take(seg_ops);
+                if os.is_empty() {
+                    guard_conjuncts(&ts[0], out);
+                } else {
+                    out.push(Term::Infix(ts, os, *span));
+                }
+            };
+            for (op, t) in ops.iter().zip(&terms[1..]) {
+                if op.text == "&&" {
+                    flush(&mut seg_terms, &mut seg_ops, out);
+                } else {
+                    seg_ops.push(op.clone());
+                }
+                seg_terms.push(t.clone());
+            }
+            flush(&mut seg_terms, &mut seg_ops, out);
+            return;
+        }
+        _ => {}
+    }
+    out.push(term.clone());
+}
+
 #[crate::grows_stack]
 fn lower_do_stmts(
     cx: &mut LowerCx<'_>,
     stmts: &[DoStmt],
     mut plan: RelPlan,
-) -> Result<RelPlan, PlanError> {
+    do_span: Span,
+) -> Result<(RelPlan, Term), PlanError> {
     // Only the outermost body records steps; a subquery's statements are
     // evaluated per outer row and their counts are not the rule's.
     let outermost = cx.step_depth == 0;
@@ -1244,6 +1785,28 @@ fn lower_do_stmts(
     // so statement `k`'s own count is the row count of the prefix recorded
     // for `k + 1`, or of the finished plan for the last statement.
     let mut marks: Vec<(Span, RelPlan)> = Vec::new();
+    let mut tstmts: Vec<TStmt> = Vec::new();
+    let result = lower_stmt_list(cx, stmts, outermost, &mut plan, &mut marks, &mut tstmts);
+    cx.step_depth -= 1;
+    result?;
+    if outermost {
+        // `marks` holds each statement's *incoming* plan; a statement's own
+        // count is the row count of its outgoing plan, which is the next
+        // statement's incoming plan.
+        cx.steps = marks;
+    }
+    Ok((plan, fold_stmts(tstmts, do_span)))
+}
+
+#[crate::grows_stack]
+fn lower_stmt_list(
+    cx: &mut LowerCx<'_>,
+    stmts: &[DoStmt],
+    outermost: bool,
+    plan: &mut RelPlan,
+    marks: &mut Vec<(Span, RelPlan)>,
+    tstmts: &mut Vec<TStmt>,
+) -> Result<(), PlanError> {
     for stmt in stmts {
         let stmt_span = match stmt {
             DoStmt::Bind { span, .. } | DoStmt::Let { span, .. } | DoStmt::Expr { span, .. } => *span,
@@ -1254,707 +1817,452 @@ fn lower_do_stmts(
         }
         match stmt {
             DoStmt::Bind { pat, term, span, .. } => {
-                let rhs = peel_parens(term);
-                if let Some((reflexive, edge_q, src_opt, dst_opt)) = match_reach_term(rhs) {
-                    let edge_plan = lower_query_term(
-                        cx,
-                        edge_q,
-                        RelPlan::UnitRow,
-                        EdgePolarity::Positive,
-                        if reflexive { "reach*" } else { "reach+" },
-                    )?;
-                    let src_seed = match src_opt {
-                        Some(s) => Some(lower_expr(cx, s)?),
-                        None => None,
-                    };
-                    let dst_seed = match dst_opt {
-                        Some(d) => Some(lower_expr(cx, d)?),
-                        None => None,
-                    };
-                    let (src_v, dst_v) = match pat {
-                        Pat::Tuple(ps, _) if ps.len() == 2 => {
-                            let s = cx.push_var(bind_pat_name(&ps[0]));
-                            let d = cx.push_var(bind_pat_name(&ps[1]));
-                            (s, d)
-                        }
-                        _ => {
-                            let v = cx.push_var(bind_pat_name(pat));
-                            (v, cx.fresh_var("dst"))
-                        }
-                    };
-                    let step = RelPlan::Reach {
-                        reflexive,
-                        edge_plan: Box::new(edge_plan),
-                        src_seed,
-                        dst_seed,
-                        bind_src: src_v,
-                        bind_dst: dst_v,
-                    };
-                    plan = if matches!(plan, RelPlan::UnitRow) {
-                        step
-                    } else {
-                        RelPlan::CrossJoin {
-                            left: Box::new(plan),
-                            right: Box::new(step),
-                        }
-                    };
-                    continue;
-                }
-                if let Term::App(head, args, _) = rhs {
-                    if let Term::Var(vp) = head.as_ref() {
-                        match vp.name.text.as_str() {
-                            "group-by" if args.len() == 2 => {
-                                let sub = lower_query_term(
-                                    cx,
-                                    &args[1],
-                                    RelPlan::UnitRow,
-                                    EdgePolarity::Negative,
-                                    "group-by",
-                                )?;
-                                let key_expr = lower_expr(cx, &args[0])?;
-                                let (bk, br) = match pat {
-                                    Pat::Tuple(ps, _) if ps.len() == 2 => (
-                                        cx.push_var(bind_pat_name(&ps[0])),
-                                        cx.push_var(bind_pat_name(&ps[1])),
-                                    ),
-                                    _ => (cx.push_var(bind_pat_name(pat)), cx.fresh_var("rows")),
-                                };
-                                let step = RelPlan::GroupBy {
-                                    input: Box::new(sub),
-                                    key_expr,
-                                    bind_key: bk,
-                                    bind_rows: br,
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    step
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(step),
-                                    }
-                                };
-                                continue;
-                            }
-                            "sort-by" if args.len() == 2 => {
-                                let sub = lower_query_term(
-                                    cx,
-                                    &args[1],
-                                    RelPlan::UnitRow,
-                                    EdgePolarity::Negative,
-                                    "sort-by",
-                                )?;
-                                let key_expr = lower_expr(cx, &args[0])?;
-                                let bl = cx.push_var(bind_pat_name(pat));
-                                let step = RelPlan::SortBy {
-                                    input: Box::new(sub),
-                                    key_expr,
-                                    bind_list: bl,
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    step
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(step),
-                                    }
-                                };
-                                continue;
-                            }
-                            "to-list" if args.len() == 1 => {
-                                let sub = lower_query_term(
-                                    cx,
-                                    &args[0],
-                                    RelPlan::UnitRow,
-                                    EdgePolarity::Negative,
-                                    "to-list",
-                                )?;
-                                let bl = cx.push_var(bind_pat_name(pat));
-                                let step = RelPlan::ToList {
-                                    input: Box::new(sub),
-                                    bind_list: bl,
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    step
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(step),
-                                    }
-                                };
-                                continue;
-                            }
-                            "shortest-witness" if args.len() == 1 || args.len() == 2 => {
-                                let (tid, scope, row_expr) = if args.len() == 2 {
-                                    let (tid, scope) =
-                                        cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
-                                            span: *span,
-                                            message: "`shortest-witness` first argument must name a meta table".into(),
-                                        })?;
-                                    (tid, scope, lower_expr(cx, &args[1])?)
-                                } else {
-                                    let (tid, scope) =
-                                        cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
-                                            span: *span,
-                                            message: "`shortest-witness` first argument must name a meta table".into(),
-                                        })?;
-                                    let re = match peel_parens(&args[0]) {
-                                        Term::TableQuery {
-                                            table,
-                                            kind: TableQueryKind::Keyed(fields),
-                                            ..
-                                        } => lower_expr(
-                                            cx,
-                                            &Term::Record {
-                                                con: Some(table.path.clone()),
-                                                fields: fields.clone(),
-                                                spread: None,
-                                                span: *span,
-                                            },
-                                        )?,
-                                        _ => lower_expr(cx, &args[0])?,
-                                    };
-                                    (tid, scope, re)
-                                };
-                                cx.reads.push((
-                                    tid,
-                                    EdgePolarity::Negative,
-                                    *span,
-                                    "shortest-witness".into(),
-                                ));
-                                let bp = cx.push_var(bind_pat_name(pat));
-                                let step = RelPlan::ShortestWitness {
-                                    table: tid,
-                                    scope,
-                                    row_expr,
-                                    bind_path: bp,
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    step
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(step),
-                                    }
-                                };
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                match rhs {
-                    Term::TableQuery { table, kind, span: qspan } => {
-                        let (tid, scope) = cx.resolve_table_ref(table)?;
-                        cx.reads.push((tid, EdgePolarity::Positive, *qspan, "<-".into()));
-                        match kind {
-                            TableQueryKind::Keyed(fields) => {
-                                let bind = cx.push_var(bind_pat_name(pat));
-                                let scan = RelPlan::Scan {
-                                    table: tid,
-                                    scope,
-                                    delta: false,
-                                    bind,
-                                    filters: Vec::new(),
-                                    used_cols: Vec::new(),
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    scan
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(scan),
-                                    }
-                                };
-                                for f in fields {
-                                    if let RecordFieldInit::Field { path, value, .. } = f {
-                                        if let Some(OpticSeg::Field(col_name)) = path.last() {
-                                            let val_expr = match value {
-                                                Some(v) => lower_expr(cx, v)?,
-                                                None => match cx.lookup_var(&col_name.text) {
-                                                    Some(vid) => MetaExpr::Var(vid),
-                                                    None => MetaExpr::CallFn {
-                                                        fn_name: col_name.text.clone(),
-                                                        args: Vec::new(),
-                                                    },
-                                                },
-                                            };
-                                            plan = RelPlan::Filter {
-                                                input: Box::new(plan),
-                                                pred: MetaExpr::BinOp {
-                                                    op: MetaBinOp::Eq,
-                                                    lhs: Box::new(MetaExpr::FieldProj {
-                                                        base: Box::new(MetaExpr::Var(bind)),
-                                                        field: col_name.text.clone(),
-                                                    }),
-                                                    rhs: Box::new(val_expr),
-                                                },
-                                            };
-                                        }
-                                    }
-                                }
-                                let mut extra = Vec::new();
-                                lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
-                                for p in extra {
-                                    plan = RelPlan::Filter {
-                                        input: Box::new(plan),
-                                        pred: p,
-                                    };
-                                }
-                            }
-                            TableQueryKind::LatticeIndex(keys) => {
-                                let bind = cx.push_var(bind_pat_name(pat));
-                                let mut key_exprs = Vec::with_capacity(keys.len());
-                                for k in keys {
-                                    key_exprs.push(lower_expr(cx, k)?);
-                                }
-                                let probe = RelPlan::LatticeProbe {
-                                    table: tid,
-                                    scope,
-                                    key_exprs,
-                                    bind,
-                                };
-                                plan = if matches!(plan, RelPlan::UnitRow) {
-                                    probe
-                                } else {
-                                    RelPlan::CrossJoin {
-                                        left: Box::new(plan),
-                                        right: Box::new(probe),
-                                    }
-                                };
-                                let mut extra = Vec::new();
-                                lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
-                                for p in extra {
-                                    plan = RelPlan::Filter {
-                                        input: Box::new(plan),
-                                        pred: p,
-                                    };
-                                }
-                            }
-                        }
-                    }
-                    Term::Con(_) | Term::Var(_) => {
-                        if let Some((tid, scope)) = cx.resolve_table_term(rhs) {
-                            cx.reads.push((tid, EdgePolarity::Positive, rhs.span(), "<-".into()));
-                            let bind = cx.push_var(bind_pat_name(pat));
-                            let scan = RelPlan::Scan {
-                                table: tid,
-                                scope,
-                                delta: false,
-                                bind,
-                                filters: Vec::new(),
-                                used_cols: Vec::new(),
-                            };
-                            plan = if matches!(plan, RelPlan::UnitRow) {
-                                scan
-                            } else {
-                                RelPlan::CrossJoin {
-                                    left: Box::new(plan),
-                                    right: Box::new(scan),
-                                }
-                            };
-                            let mut extra = Vec::new();
-                            lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
-                            for p in extra {
-                                plan = RelPlan::Filter {
-                                    input: Box::new(plan),
-                                    pred: p,
-                                };
-                            }
-                        } else if matches!(rhs, Term::Con(_)) {
-                            plan = RelPlan::Empty;
-                        } else {
-                            let expr = lower_expr(cx, rhs)?;
-                            let bind = cx.push_var(bind_pat_name(pat));
-                            plan = RelPlan::FlatMap {
-                                input: Box::new(plan),
-                                expr,
-                                bind,
-                            };
-                        }
-                    }
-                    Term::Record {
-                        con: Some(cp),
-                        spread: None,
-                        fields,
-                        span: rspan,
-                    } => {
-                        if let Some((tid, scope)) = cx.resolve_con_path_table(cp) {
-                            cx.reads.push((tid, EdgePolarity::Positive, *rspan, "<-".into()));
-                            let bind = cx.push_var(bind_pat_name(pat));
-                            let scan = RelPlan::Scan {
-                                table: tid,
-                                scope,
-                                delta: false,
-                                bind,
-                                filters: Vec::new(),
-                                used_cols: Vec::new(),
-                            };
-                            plan = if matches!(plan, RelPlan::UnitRow) {
-                                scan
-                            } else {
-                                RelPlan::CrossJoin {
-                                    left: Box::new(plan),
-                                    right: Box::new(scan),
-                                }
-                            };
-                            for f in fields {
-                                if let RecordFieldInit::Field { path, value, .. } = f {
-                                    if let Some(OpticSeg::Field(col_name)) = path.last() {
-                                        let val_expr = match value {
-                                            Some(v) => lower_expr(cx, v)?,
-                                            None => match cx.lookup_var(&col_name.text) {
-                                                Some(vid) => MetaExpr::Var(vid),
-                                                None => MetaExpr::CallFn {
-                                                    fn_name: col_name.text.clone(),
-                                                    args: Vec::new(),
-                                                },
-                                            },
-                                        };
-                                        plan = RelPlan::Filter {
-                                            input: Box::new(plan),
-                                            pred: MetaExpr::BinOp {
-                                                op: MetaBinOp::Eq,
-                                                lhs: Box::new(MetaExpr::FieldProj {
-                                                    base: Box::new(MetaExpr::Var(bind)),
-                                                    field: col_name.text.clone(),
-                                                }),
-                                                rhs: Box::new(val_expr),
-                                            },
-                                        };
-                                    }
-                                }
-                            }
-                            let mut extra = Vec::new();
-                            lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
-                            for p in extra {
-                                plan = RelPlan::Filter {
-                                    input: Box::new(plan),
-                                    pred: p,
-                                };
-                            }
-                        } else {
-                            // Unresolved/inactive uppercase table query (e.g. `plug/MyTbl { ... }`
-                            // without `use meta plug`) must yield 0 rows rather than fabricating
-                            // a literal `Record`.
-                            plan = RelPlan::Empty;
-                        }
-                    }
-                    _ => {
-                        let expr = lower_expr(cx, rhs)?;
-                        let bind = cx.push_var(bind_pat_name(pat));
-                        plan = RelPlan::FlatMap {
-                            input: Box::new(plan),
-                            expr,
-                            bind,
-                        };
-                    }
-                }
+                lower_bind_stmt(cx, pat, term, *span, plan, tstmts)?;
             }
             DoStmt::Let { decls, .. } => {
                 for d in decls {
-                    match d {
-                        crate::ast::LocalDecl::Bind { pat, body, .. }
-                        | crate::ast::LocalDecl::Lazy { pat, body, .. } => {
-                            let expr = lower_expr(cx, body)?;
-                            let bind = cx.push_var(bind_pat_name(pat));
-                            plan = RelPlan::Let {
-                                input: Box::new(plan),
-                                bind,
-                                expr,
-                            };
+                    let (pat, body) = match d {
+                        LocalDecl::Bind { pat, body, .. } | LocalDecl::Lazy { pat, body, .. } => (pat.clone(), body),
+                        LocalDecl::Eq { name, pats, body, span } => {
+                            if !pats.is_empty() {
+                                return Err(PlanError {
+                                    span: *span,
+                                    message: format!(
+                                        "a rule `let` binds data, not a function: define `{}` as a top-level function",
+                                        name.text
+                                    ),
+                                });
+                            }
+                            (Pat::Var(name.clone(), name.span), body)
                         }
-                        crate::ast::LocalDecl::Eq { name, body, .. } => {
-                            let expr = lower_expr(cx, body)?;
-                            let bind = cx.push_var(&name.text);
-                            plan = RelPlan::Let {
-                                input: Box::new(plan),
-                                bind,
-                                expr,
-                            };
-                        }
-                        crate::ast::LocalDecl::Sig { .. } => {}
-                    }
+                        LocalDecl::Sig { .. } => continue,
+                    };
+                    let (expr, typed) = lower_expr(cx, body)?;
+                    cx.flush_pending(plan, tstmts);
+                    let bind = cx.push_var(bind_pat_name(&pat));
+                    let input = std::mem::replace(plan, RelPlan::Empty);
+                    *plan = RelPlan::Let { input: Box::new(input), bind, expr };
+                    tstmts.push(TStmt::Let(pat, typed));
                 }
             }
             DoStmt::Expr { term, span } => {
-                let expr_t = peel_parens(term);
-                if let Term::App(head, args, _) = expr_t {
-                    if let Term::Var(vp) = head.as_ref() {
-                        match vp.name.text.as_str() {
-                            "guard" if args.len() == 1 => {
-                                let arg = peel_parens(&args[0]);
-                                if let Term::App(h2, a2, _) = arg {
-                                    if let Term::Var(vp2) = h2.as_ref() {
-                                        if vp2.name.text == "any?" && a2.len() == 1 {
-                                            let sub = lower_query_term(
-                                                cx,
-                                                &a2[0],
-                                                RelPlan::UnitRow,
-                                                EdgePolarity::Positive,
-                                                "any?",
-                                            )?;
-                                            plan = RelPlan::SemiJoin {
-                                                input: Box::new(plan),
-                                                subplan: Box::new(sub),
-                                            };
-                                            continue;
-                                        }
-                                        if vp2.name.text == "none?" && a2.len() == 1 {
-                                            let sub = lower_query_term(
-                                                cx,
-                                                &a2[0],
-                                                RelPlan::UnitRow,
-                                                EdgePolarity::Negative,
-                                                "none?",
-                                            )?;
-                                            plan = RelPlan::AntiJoin {
-                                                input: Box::new(plan),
-                                                probe_keys: Vec::new(),
-                                                subplan: Box::new(sub),
-                                            };
-                                            continue;
-                                        }
-                                    }
-                                }
-                                let pred = lower_expr(cx, arg)?;
-                                plan = RelPlan::Filter {
-                                    input: Box::new(plan),
-                                    pred,
-                                };
-                                continue;
-                            }
-                            "insert" if args.len() == 1 => {
-                                let arg = peel_parens(&args[0]);
-                                match arg {
-                                    Term::Record { con: Some(cp), .. } => {
-                                        let parts = cp.parts();
-                                        let rest = match parts.as_slice() {
-                                            ["local" | "package", tail @ ..] => {
-                                                tail.join("/")
-                                            }
-                                            ["world", tail @ ..] => {
-                                                cx.writes_world = true;
-                                                tail.join("/")
-                                            }
-                                            _ => parts.join("/"),
-                                        };
-                                        let schema = cx.registry.lookup(&rest).ok_or_else(|| {
-                                            PlanError {
-                                                span: *span,
-                                                message: format!(
-                                                    "unknown `insert` target table `{}`",
-                                                    parts.join("/")
-                                                ),
-                                            }
-                                        })?;
-                                        let tid = schema.id;
-                                        cx.writes.push((tid, *span));
-                                        let row_expr = lower_expr(cx, arg)?;
-                                        plan = RelPlan::EmitTable {
-                                            input: Box::new(plan),
-                                            target: tid,
-                                            row_expr,
-                                            span: *span,
-                                        };
-                                        continue;
-                                    }
-                                    Term::TableQuery {
-                                        table,
-                                        kind: TableQueryKind::Keyed(fields),
-                                        ..
-                                    } => {
-                                        let (tid, scope) = cx.resolve_table_ref(table)?;
-                                        if scope == MetaScope::World {
-                                            cx.writes_world = true;
-                                        }
-                                        cx.writes.push((tid, *span));
-                                        let row_expr = lower_expr(
-                                            cx,
-                                            &Term::Record {
-                                                con: Some(table.path.clone()),
-                                                fields: fields.clone(),
-                                                spread: None,
-                                                span: *span,
-                                            },
-                                        )?;
-                                        plan = RelPlan::EmitTable {
-                                            input: Box::new(plan),
-                                            target: tid,
-                                            row_expr,
-                                            span: *span,
-                                        };
-                                        continue;
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            "insert" if args.len() == 2 => {
-                                let (tid, scope) =
-                                    cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
-                                        span: *span,
-                                        message: "`insert` target must name a table".into(),
-                                    })?;
-                                if scope == MetaScope::World {
-                                    cx.writes_world = true;
-                                }
-                                cx.writes.push((tid, *span));
-                                let row_expr = lower_expr(cx, &args[1])?;
-                                plan = RelPlan::EmitTable {
-                                    input: Box::new(plan),
-                                    target: tid,
-                                    row_expr,
-                                    span: *span,
-                                };
-                                continue;
-                            }
-                            "join-cell" if args.len() == 3 => {
-                                let (tid, scope) =
-                                    cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
-                                        span: *span,
-                                        message: "`join-cell` target must name a lattice".into(),
-                                    })?;
-                                if scope == MetaScope::World {
-                                    cx.writes_world = true;
-                                }
-                                cx.writes.push((tid, *span));
-                                let key_expr = lower_expr(cx, &args[1])?;
-                                let val_expr = lower_expr(cx, &args[2])?;
-                                plan = RelPlan::JoinLattice {
-                                    input: Box::new(plan),
-                                    target: tid,
-                                    key_expr,
-                                    val_expr,
-                                    span: *span,
-                                };
-                                continue;
-                            }
-                            "warn-at" | "error-at" | "hint-at"
-                                if args.len() == 2 || args.len() == 3 =>
-                            {
-                                let diag_id =
-                                    cx.registry.id_of("compiler/Diagnostic").ok_or_else(|| {
-                                        PlanError {
-                                            span: *span,
-                                            message: "built-in `compiler/Diagnostic` missing".into(),
-                                        }
-                                    })?;
-                                cx.writes.push((diag_id, *span));
-                                let sev = match vp.name.text.as_str() {
-                                    "error-at" => "Error",
-                                    "hint-at" => "Hint",
-                                    _ => "Warning",
-                                };
-                                let (code_expr, msg_arg) = if args.len() == 3 {
-                                    (lower_expr(cx, &args[1])?, &args[2])
-                                } else {
-                                    let code = cx.lint_name.clone().unwrap_or_else(|| "lint".into());
-                                    (MetaExpr::LitStr(code), &args[1])
-                                };
-                                let raw_sp_expr = lower_expr(cx, &args[0])?;
-                                let target_expr = match &raw_sp_expr {
-                                    MetaExpr::FieldProj { base, .. } => match base.as_ref() {
-                                        MetaExpr::Var(v) => MetaExpr::CallFn {
-                                            fn_name: "__meta_diag_target".into(),
-                                            args: vec![MetaExpr::Var(*v)],
-                                        },
-                                        _ => MetaExpr::LitUnit,
-                                    },
-                                    MetaExpr::Var(v) => MetaExpr::CallFn {
-                                        fn_name: "__meta_diag_target".into(),
-                                        args: vec![MetaExpr::Var(*v)],
-                                    },
-                                    _ => MetaExpr::LitUnit,
-                                };
-                                let sp_expr = if matches!(raw_sp_expr, MetaExpr::Var(_)) {
-                                    MetaExpr::CallFn {
-                                        fn_name: "__meta_diag_span".into(),
-                                        args: vec![raw_sp_expr],
-                                    }
-                                } else {
-                                    raw_sp_expr
-                                };
-                                let msg_expr = lower_expr(cx, msg_arg)?;
-                                let row_expr = MetaExpr::Record {
-                                    ctor: None,
-                                    fields: vec![
-                                        ("severity".into(), MetaExpr::LitSym(sev.into())),
-                                        ("code".into(), code_expr),
-                                        ("span".into(), sp_expr),
-                                        ("message".into(), msg_expr),
-                                        ("notes".into(), MetaExpr::List(Vec::new())),
-                                        ("code_flow".into(), MetaExpr::List(Vec::new())),
-                                        ("suggest_edit".into(), MetaExpr::LitUnit),
-                                        ("target".into(), target_expr),
-                                    ],
-                                };
-                                plan = RelPlan::EmitTable {
-                                    input: Box::new(plan),
-                                    target: diag_id,
-                                    row_expr,
-                                    span: *span,
-                                };
-                                continue;
-                            }
-                            "any?" if args.len() == 1 => {
-                                let sub = lower_query_term(
-                                    cx,
-                                    &args[0],
-                                    RelPlan::UnitRow,
-                                    EdgePolarity::Positive,
-                                    "any?",
-                                )?;
-                                plan = RelPlan::SemiJoin {
-                                    input: Box::new(plan),
-                                    subplan: Box::new(sub),
-                                };
-                                continue;
-                            }
-                            "none?" if args.len() == 1 => {
-                                let sub = lower_query_term(
-                                    cx,
-                                    &args[0],
-                                    RelPlan::UnitRow,
-                                    EdgePolarity::Negative,
-                                    "none?",
-                                )?;
-                                plan = RelPlan::AntiJoin {
-                                    input: Box::new(plan),
-                                    probe_keys: Vec::new(),
-                                    subplan: Box::new(sub),
-                                };
-                                continue;
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                // `yield e` / `pure e` names the query's result, so its
-                // binding is the one `query_rows` projects.
-                let (expr, bind) = match projection_body(expr_t) {
-                    Some(body) => {
-                        let bind = cx.fresh_var("result");
-                        cx.projection = Some(bind);
-                        (lower_expr(cx, body)?, bind)
-                    }
-                    None => (lower_expr(cx, expr_t)?, cx.fresh_var("_")),
-                };
-                plan = RelPlan::Let {
-                    input: Box::new(plan),
-                    bind,
-                    expr,
-                };
+                lower_expr_stmt(cx, term, *span, plan, tstmts)?;
             }
             DoStmt::Splice { .. } => {}
         }
     }
-    cx.step_depth -= 1;
-    if outermost {
-        // `marks` holds each statement's *incoming* plan; a statement's own
-        // count is the row count of its outgoing plan, which is the next
-        // statement's incoming plan.
-        cx.steps = marks;
+    Ok(())
+}
+
+/// One `pat <- source` statement.
+#[crate::grows_stack]
+fn lower_bind_stmt(
+    cx: &mut LowerCx<'_>,
+    pat: &Pat,
+    term: &Term,
+    span: Span,
+    plan: &mut RelPlan,
+    tstmts: &mut Vec<TStmt>,
+) -> Result<(), PlanError> {
+    let rhs = peel_parens(term);
+    let take = |plan: &mut RelPlan| std::mem::replace(plan, RelPlan::Empty);
+    if let Some((reflexive, edge_q, src_opt, dst_opt)) = match_reach_term(rhs) {
+        let (edge_plan, typed_edge) = lower_query_term(
+            cx,
+            edge_q,
+            RelPlan::UnitRow,
+            EdgePolarity::Positive,
+            if reflexive { "reach*" } else { "reach+" },
+        )?;
+        let mut typed = t_prim(PRIM_REACH, vec![typed_edge], span);
+        let src_seed = match src_opt {
+            Some(s) => {
+                let (e, t) = lower_expr(cx, s)?;
+                typed = t_prim(PRIM_SEED, vec![t, typed], span);
+                Some(e)
+            }
+            None => None,
+        };
+        let dst_seed = match dst_opt {
+            Some(d) => {
+                let (e, t) = lower_expr(cx, d)?;
+                typed = t_prim(PRIM_SEED, vec![t, typed], span);
+                Some(e)
+            }
+            None => None,
+        };
+        cx.flush_pending(plan, tstmts);
+        let (src_v, dst_v) = match pat {
+            Pat::Tuple(ps, _) if ps.len() == 2 => {
+                let s = cx.push_var(bind_pat_name(&ps[0]));
+                let d = cx.push_var(bind_pat_name(&ps[1]));
+                (s, d)
+            }
+            _ => {
+                let v = cx.push_var(bind_pat_name(pat));
+                (v, cx.fresh_var("dst"))
+            }
+        };
+        let step = RelPlan::Reach {
+            reflexive,
+            edge_plan: Box::new(edge_plan),
+            src_seed,
+            dst_seed,
+            bind_src: src_v,
+            bind_dst: dst_v,
+        };
+        *plan = join_plan(take(plan), step);
+        tstmts.push(TStmt::Bind(pat.clone(), typed));
+        return Ok(());
     }
-    Ok(plan)
+    if let Some((vp, args, _)) = head_name(rhs) {
+        let aggregate = vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_none();
+        match (aggregate, vp.name.text.as_str(), args.len()) {
+            (true, "group-by", 2) => {
+                let (sub, typed_q) =
+                    lower_query_term(cx, &args[1], RelPlan::UnitRow, EdgePolarity::Negative, "group-by")?;
+                let row = projected_var(&sub).unwrap_or_else(|| cx.fresh_var("row"));
+                let (key_expr, typed_key) = lower_key_fn(cx, &args[0], row)?;
+                cx.flush_pending(plan, tstmts);
+                let (bk, br) = match pat {
+                    Pat::Tuple(ps, _) if ps.len() == 2 => (
+                        cx.push_var(bind_pat_name(&ps[0])),
+                        cx.push_var(bind_pat_name(&ps[1])),
+                    ),
+                    _ => (cx.push_var(bind_pat_name(pat)), cx.fresh_var("rows")),
+                };
+                let step = RelPlan::GroupBy { input: Box::new(sub), key_expr, bind_key: bk, bind_rows: br };
+                *plan = join_plan(take(plan), step);
+                tstmts.push(TStmt::Bind(pat.clone(), t_prim(PRIM_GROUP_BY, vec![typed_q, typed_key], span)));
+                return Ok(());
+            }
+            (true, "sort-by", 2) => {
+                let (sub, typed_q) =
+                    lower_query_term(cx, &args[1], RelPlan::UnitRow, EdgePolarity::Negative, "sort-by")?;
+                let row = projected_var(&sub).unwrap_or_else(|| cx.fresh_var("row"));
+                let (key_expr, typed_key) = lower_key_fn(cx, &args[0], row)?;
+                cx.flush_pending(plan, tstmts);
+                let bl = cx.push_var(bind_pat_name(pat));
+                let step = RelPlan::SortBy { input: Box::new(sub), key_expr, bind_list: bl };
+                *plan = join_plan(take(plan), step);
+                tstmts.push(TStmt::Bind(pat.clone(), t_prim(PRIM_SORT_BY, vec![typed_q, typed_key], span)));
+                return Ok(());
+            }
+            (true, "to-list", 1) => {
+                let (sub, typed_q) =
+                    lower_query_term(cx, &args[0], RelPlan::UnitRow, EdgePolarity::Negative, "to-list")?;
+                let bl = cx.push_var(bind_pat_name(pat));
+                let step = RelPlan::ToList { input: Box::new(sub), bind_list: bl };
+                *plan = join_plan(take(plan), step);
+                tstmts.push(TStmt::Bind(pat.clone(), t_prim(PRIM_TO_LIST, vec![typed_q], span)));
+                return Ok(());
+            }
+            (true, "shortest-witness", 1 | 2) => {
+                let (tid, scope, row_expr, typed_row) = lower_witness_target(cx, args, span)?;
+                cx.flush_pending(plan, tstmts);
+                let bp = cx.push_var(bind_pat_name(pat));
+                let step = RelPlan::ShortestWitness { table: tid, scope, row_expr, bind_path: bp };
+                *plan = join_plan(take(plan), step);
+                let typed = t_prim(PRIM_WITNESS, vec![cx.t_table(tid, span), typed_row], span);
+                tstmts.push(TStmt::Bind(pat.clone(), typed));
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    // A draw from a table: plain, or keyed (`T { k = e }`).
+    let draw: Option<(TableId, MetaScope, Span, Option<&[RecordFieldInit]>)> = match rhs {
+        Term::TableQuery { table, kind: TableQueryKind::Keyed(fields), span: qspan } => {
+            let (tid, scope) = cx.resolve_table_ref(table)?;
+            Some((tid, scope, *qspan, Some(fields.as_slice())))
+        }
+        Term::Record { con: Some(cp), spread: None, fields, span: rspan } => {
+            match cx.resolve_con_path_table(cp) {
+                Some((tid, scope)) => Some((tid, scope, *rspan, Some(fields.as_slice()))),
+                None => {
+                    if let Some(err) = unknown_qualified_table(cp) {
+                        return Err(err);
+                    }
+                    *plan = RelPlan::Empty;
+                    tstmts.push(TStmt::Bind(pat.clone(), t_var(PRIM_EMPTY, *rspan)));
+                    return Ok(());
+                }
+            }
+        }
+        Term::Con(_) | Term::Var(_) => {
+            let bound = matches!(rhs, Term::Var(vp) if vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_some());
+            match (bound, cx.resolve_table_term(rhs)) {
+                (false, Some((tid, scope))) => Some((tid, scope, rhs.span(), None)),
+                (false, None) if matches!(rhs, Term::Con(_)) => {
+                    *plan = RelPlan::Empty;
+                    tstmts.push(TStmt::Bind(pat.clone(), t_var(PRIM_EMPTY, rhs.span())));
+                    return Ok(());
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some((tid, scope, qspan, keyed)) = draw {
+        cx.reads.push((tid, EdgePolarity::Positive, qspan, "<-".into()));
+        let (typed_pat, bind_name) = typed_bind_pat(pat, span);
+        // Key values are evaluated before the row is drawn: they read only
+        // earlier binders, and any aggregate they lift runs first.
+        let bind = cx.fresh_var(bind_pat_name(pat));
+        let keyed_preds = match keyed {
+            Some(fields) => lower_keyed_preds(cx, bind, &bind_name, fields)?,
+            None => Vec::new(),
+        };
+        cx.flush_pending(plan, tstmts);
+        cx.env.push((bind_pat_name(pat).to_string(), bind));
+        let scan = RelPlan::Scan { table: tid, scope, delta: false, bind, filters: Vec::new(), used_cols: Vec::new() };
+        *plan = join_plan(take(plan), scan);
+        let mut conds = Vec::new();
+        for (pred, cond) in keyed_preds {
+            *plan = RelPlan::Filter { input: Box::new(take(plan)), pred };
+            conds.push(cond);
+        }
+        let mut extra = Vec::new();
+        lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
+        for p in extra {
+            *plan = RelPlan::Filter { input: Box::new(take(plan)), pred: p };
+        }
+        tstmts.push(TStmt::Bind(typed_pat, t_prim(PRIM_SCAN, vec![cx.t_table(tid, qspan)], qspan)));
+        for cond in conds {
+            tstmts.push(TStmt::Then(t_prim(PRIM_GUARD, vec![cond], qspan)));
+        }
+        return Ok(());
+    }
+    if let Term::TableQuery { table, kind: TableQueryKind::LatticeIndex(keys), span: qspan } = rhs {
+        let (tid, scope) = cx.resolve_table_ref(table)?;
+        cx.reads.push((tid, EdgePolarity::Positive, *qspan, "<-".into()));
+        let (key_exprs, typed_key) = lower_lattice_keys(cx, keys, *qspan)?;
+        cx.flush_pending(plan, tstmts);
+        let bind = cx.push_var(bind_pat_name(pat));
+        let probe = RelPlan::LatticeProbe { table: tid, scope, key_exprs, bind };
+        *plan = join_plan(take(plan), probe);
+        let mut extra = Vec::new();
+        lower_pat_constraints(cx, pat, MetaExpr::Var(bind), &mut extra);
+        for p in extra {
+            *plan = RelPlan::Filter { input: Box::new(take(plan)), pred: p };
+        }
+        let typed = t_prim(PRIM_PROBE, vec![cx.t_lattice(tid, *qspan), typed_key], *qspan);
+        tstmts.push(TStmt::Bind(pat.clone(), typed));
+        return Ok(());
+    }
+    // A query function call keeps its row shape: it plans as a sub-query
+    // joined in, whose projected row the pattern binds.
+    if let Some((sub, typed)) = inline_query_fn(cx, rhs, &RelPlan::UnitRow, EdgePolarity::Positive, "<-")? {
+        cx.flush_pending(plan, tstmts);
+        let row = projected_var(&sub).unwrap_or_else(|| cx.fresh_var("row"));
+        cx.env.push((bind_pat_name(pat).to_string(), row));
+        *plan = join_plan(take(plan), sub);
+        tstmts.push(TStmt::Bind(pat.clone(), typed));
+        return Ok(());
+    }
+    // Anything else draws from a list-valued expression.
+    let (expr, typed) = lower_expr(cx, rhs)?;
+    cx.flush_pending(plan, tstmts);
+    let bind = cx.push_var(bind_pat_name(pat));
+    *plan = RelPlan::FlatMap { input: Box::new(take(plan)), expr, bind };
+    tstmts.push(TStmt::Bind(pat.clone(), t_prim(PRIM_EACH, vec![typed], rhs.span())));
+    Ok(())
+}
+
+/// One expression statement: `guard`, `insert`, `join-cell`, a lint form,
+/// `any?`/`none?`, `pure`/`yield`, or an ordinary value.
+#[crate::grows_stack]
+fn lower_expr_stmt(
+    cx: &mut LowerCx<'_>,
+    term: &Term,
+    span: Span,
+    plan: &mut RelPlan,
+    tstmts: &mut Vec<TStmt>,
+) -> Result<(), PlanError> {
+    let take = |plan: &mut RelPlan| std::mem::replace(plan, RelPlan::Empty);
+    let expr_t = peel_parens(term);
+    if let Some((vp, args, _)) = head_name(expr_t) {
+        let primitive = vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_none();
+        match (primitive, vp.name.text.as_str(), args.len()) {
+            (true, "guard", 1) => {
+                let mut conjuncts = Vec::new();
+                guard_conjuncts(&args[0], &mut conjuncts);
+                for c in &conjuncts {
+                    if let Some((vp2, a2, cspan)) = head_name(c) {
+                        if vp2.quals.is_empty() && a2.len() == 1 && cx.lookup_var(&vp2.name.text).is_none() {
+                            let semi = match vp2.name.text.as_str() {
+                                "any?" => Some((EdgePolarity::Positive, PRIM_ANY, "any?")),
+                                "none?" => Some((EdgePolarity::Negative, PRIM_NONE, "none?")),
+                                _ => None,
+                            };
+                            if let Some((polarity, prim, label)) = semi {
+                                let (sub, typed_q) = lower_query_term(cx, &a2[0], RelPlan::UnitRow, polarity, label)?;
+                                *plan = if polarity == EdgePolarity::Positive {
+                                    RelPlan::SemiJoin { input: Box::new(take(plan)), subplan: Box::new(sub) }
+                                } else {
+                                    RelPlan::AntiJoin { input: Box::new(take(plan)), probe_keys: Vec::new(), subplan: Box::new(sub) }
+                                };
+                                tstmts.push(TStmt::Then(t_prim(PRIM_GUARD, vec![t_prim(prim, vec![typed_q], cspan)], cspan)));
+                                continue;
+                            }
+                        }
+                    }
+                    let (pred, typed) = lower_expr(cx, c)?;
+                    cx.flush_pending(plan, tstmts);
+                    *plan = RelPlan::Filter { input: Box::new(take(plan)), pred };
+                    tstmts.push(TStmt::Then(t_prim(PRIM_GUARD, vec![typed], c.span())));
+                }
+                return Ok(());
+            }
+            (true, "insert", 1) => {
+                let (tid, path, fields, rspan) = match peel_parens(&args[0]) {
+                    Term::Record { con: Some(cp), spread: None, fields, span: rspan } => {
+                        let parts = cp.parts();
+                        let rest = match parts.as_slice() {
+                            ["local" | "package", tail @ ..] => tail.join("/"),
+                            ["world", tail @ ..] => {
+                                cx.writes_world = true;
+                                tail.join("/")
+                            }
+                            _ => parts.join("/"),
+                        };
+                        let schema = cx.registry.lookup(&rest).ok_or_else(|| PlanError {
+                            span,
+                            message: format!("unknown `insert` target table `{}`", parts.join("/")),
+                        })?;
+                        (schema.id, cp.clone(), fields, *rspan)
+                    }
+                    Term::TableQuery { table, kind: TableQueryKind::Keyed(fields), span: rspan } => {
+                        let (tid, scope) = cx.resolve_table_ref(table)?;
+                        if scope == MetaScope::World {
+                            cx.writes_world = true;
+                        }
+                        (tid, table.path.clone(), fields, *rspan)
+                    }
+                    _ => {
+                        return Err(PlanError {
+                            span,
+                            message: "`insert` takes a table and a row: `insert T row` or `insert (T { field = value, ... })`".into(),
+                        })
+                    }
+                };
+                cx.writes.push((tid, span));
+                let (row_expr, typed_row) = lower_row(cx, tid, &path, fields, rspan)?;
+                cx.flush_pending(plan, tstmts);
+                *plan = RelPlan::EmitTable { input: Box::new(take(plan)), target: tid, row_expr, span };
+                tstmts.push(TStmt::Then(t_prim(PRIM_INSERT, vec![cx.t_table(tid, rspan), typed_row], span)));
+                return Ok(());
+            }
+            (true, "insert", 2) => {
+                let (tid, scope) = cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
+                    span,
+                    message: "`insert` target must name a table".into(),
+                })?;
+                if scope == MetaScope::World {
+                    cx.writes_world = true;
+                }
+                cx.writes.push((tid, span));
+                let (row_expr, typed_row) = match peel_parens(&args[1]) {
+                    Term::Record { con: Some(cp), spread: None, fields, span: rspan }
+                        if cx.resolve_con_path_table(cp).is_some_and(|(t, _)| t == tid) =>
+                    {
+                        lower_row(cx, tid, cp, fields, *rspan)?
+                    }
+                    other => lower_expr(cx, other)?,
+                };
+                cx.flush_pending(plan, tstmts);
+                *plan = RelPlan::EmitTable { input: Box::new(take(plan)), target: tid, row_expr, span };
+                tstmts.push(TStmt::Then(t_prim(PRIM_INSERT, vec![cx.t_table(tid, args[0].span()), typed_row], span)));
+                return Ok(());
+            }
+            (true, "join-cell", 3) => {
+                let (tid, scope) = cx.resolve_table_term(&args[0]).ok_or_else(|| PlanError {
+                    span,
+                    message: "`join-cell` target must name a lattice".into(),
+                })?;
+                if scope == MetaScope::World {
+                    cx.writes_world = true;
+                }
+                cx.writes.push((tid, span));
+                let (key_expr, typed_key) = lower_expr(cx, &args[1])?;
+                let (val_expr, typed_val) = lower_expr(cx, &args[2])?;
+                cx.flush_pending(plan, tstmts);
+                *plan = RelPlan::JoinLattice { input: Box::new(take(plan)), target: tid, key_expr, val_expr, span };
+                tstmts.push(TStmt::Then(t_prim(
+                    PRIM_JOIN_CELL,
+                    vec![cx.t_lattice(tid, args[0].span()), typed_key, typed_val],
+                    span,
+                )));
+                return Ok(());
+            }
+            (true, "warn-at" | "error-at" | "hint-at", 2 | 3) => {
+                let diag_id = cx.registry.id_of("compiler/Diagnostic").ok_or_else(|| PlanError {
+                    span,
+                    message: "built-in `compiler/Diagnostic` missing".into(),
+                })?;
+                cx.writes.push((diag_id, span));
+                let severity = match vp.name.text.as_str() {
+                    "error-at" => "Error",
+                    "hint-at" => "Hint",
+                    _ => "Warning",
+                };
+                let (at, typed_at) = lower_expr(cx, &args[0])?;
+                let (code, typed_code, msg_arg) = if args.len() == 3 {
+                    let (c, t) = lower_expr(cx, &args[1])?;
+                    (c, Some(t), &args[2])
+                } else {
+                    (MetaExpr::LitStr(cx.lint_name.clone().unwrap_or_else(|| "lint".into())), None, &args[1])
+                };
+                let (message, typed_msg) = lower_expr(cx, msg_arg)?;
+                cx.flush_pending(plan, tstmts);
+                let row_expr = MetaExpr::LintRow {
+                    severity: severity.to_string(),
+                    code: Box::new(code),
+                    at: Box::new(at),
+                    message: Box::new(message),
+                };
+                *plan = RelPlan::EmitTable { input: Box::new(take(plan)), target: diag_id, row_expr, span };
+                let typed = match typed_code {
+                    Some(c) => t_prim(PRIM_LINT, vec![typed_at, c, typed_msg], span),
+                    None => t_prim(PRIM_LINT_HERE, vec![typed_at, typed_msg], span),
+                };
+                tstmts.push(TStmt::Then(typed));
+                return Ok(());
+            }
+            (true, "any?" | "none?", 1) => {
+                let positive = vp.name.text == "any?";
+                let polarity = if positive { EdgePolarity::Positive } else { EdgePolarity::Negative };
+                let label = if positive { "any?" } else { "none?" };
+                let (sub, typed_q) = lower_query_term(cx, &args[0], RelPlan::UnitRow, polarity, label)?;
+                *plan = if positive {
+                    RelPlan::SemiJoin { input: Box::new(take(plan)), subplan: Box::new(sub) }
+                } else {
+                    RelPlan::AntiJoin { input: Box::new(take(plan)), probe_keys: Vec::new(), subplan: Box::new(sub) }
+                };
+                let prim = if positive { PRIM_ANY } else { PRIM_NONE };
+                tstmts.push(TStmt::Then(t_prim(PRIM_GUARD, vec![t_prim(prim, vec![typed_q], span)], span)));
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+    // `yield e` / `pure e` names the query's result, so its binding is the
+    // one `query_rows` projects.
+    if let Some(body) = projection_body(expr_t) {
+        let (expr, typed) = lower_expr(cx, body)?;
+        cx.flush_pending(plan, tstmts);
+        let bind = cx.fresh_var("result");
+        cx.projection = Some(bind);
+        *plan = RelPlan::Let { input: Box::new(take(plan)), bind, expr };
+        tstmts.push(TStmt::Pure(typed));
+        return Ok(());
+    }
+    let (expr, typed) = lower_expr(cx, expr_t)?;
+    cx.flush_pending(plan, tstmts);
+    let bind = cx.fresh_var("_");
+    *plan = RelPlan::Let { input: Box::new(take(plan)), bind, expr };
+    tstmts.push(TStmt::Then(typed));
+    Ok(())
 }
 
 /// Recognize a query body's projection: `yield e` or `pure e`, the two
@@ -1978,16 +2286,23 @@ fn projection_body(term: &Term) -> Option<&Term> {
 ///
 /// The body is planned exactly like a `meta rule` body, against the same
 /// registry, so a query sees the same tables, keyed probes and joins a rule
-/// would. The caller checks the resulting plan for writes.
+/// would. The caller checks the resulting plan for writes, and refuses a
+/// plan that needs compiled code ([`plan_has_closure`]): a standalone query
+/// runs against the inspected tables, with no checked program to compile it.
 pub fn lower_query_body(
     term: &Term,
     registry: &TableRegistry,
 ) -> Result<(RelPlan, Option<VarId>), PlanError> {
-    let mut cx = LowerCx::new(registry, MetaScope::Package);
-    let plan = lower_query_term(&mut cx, term, RelPlan::UnitRow, EdgePolarity::Positive, "query")?;
+    let mut cx = LowerCx::new(registry, MetaScope::Package, "", None, 0);
+    let (plan, _) = lower_query_term(&mut cx, term, RelPlan::UnitRow, EdgePolarity::Positive, "query")?;
     Ok((plan, cx.projection))
 }
 
+/// Lower one `meta rule` / `meta lint` to its plan and typed translation.
+/// `typing` supplies row types and query functions (absent when planning
+/// without a checked program); `site_base` is the checker's index of this
+/// rule's first closure site.
+#[allow(clippy::too_many_arguments)]
 pub fn lower_meta_rule_decl(
     id: RuleId,
     module: &str,
@@ -1995,6 +2310,8 @@ pub fn lower_meta_rule_decl(
     attrs: &[Attribute],
     registry: &TableRegistry,
     default_step: TableStep,
+    typing: Option<&dyn RuleTyping>,
+    site_base: u32,
 ) -> Result<CompiledRulePlan, PlanError> {
     let annotations = RuleAnnotations::from_attrs(attrs);
     let (scoped, name, body, span, is_lint) = match decl {
@@ -2019,17 +2336,18 @@ pub fn lower_meta_rule_decl(
         }
     };
 
-    let mut cx = LowerCx::new(registry, MetaScope::Package);
+    let mut cx = LowerCx::new(registry, MetaScope::Package, module, typing, site_base);
     if is_lint {
         cx.lint_name = Some(name.clone());
     }
-    let mut plan = lower_query_term(
+    let (mut plan, typed) = lower_query_term(
         &mut cx,
         body,
         RelPlan::UnitRow,
         EdgePolarity::Positive,
         "rule",
     )?;
+    let typed_body = t_prim(PRIM_RULE, vec![typed], span);
     // `meta lint` automatically anti-joins against `compiler/AllowLint` (per target/module/code).
     if is_lint {
         if let Some(allow_id) = registry.id_of("compiler/AllowLint") {
@@ -2069,9 +2387,9 @@ pub fn lower_meta_rule_decl(
                                     }),
                                     rhs: Box::new(MetaExpr::LitStr(lint_name.to_string())),
                                 },
-                                MetaExpr::CallFn {
-                                    fn_name: "__meta_allow_matches".into(),
-                                    args: vec![MetaExpr::Var(allow_var), row_expr.clone()],
+                                MetaExpr::LintAllowed {
+                                    allow: allow_var,
+                                    diag: Box::new(row_expr.clone()),
                                 },
                             ],
                             used_cols: Vec::new(),
@@ -2139,6 +2457,9 @@ pub fn lower_meta_rule_decl(
         var_names: cx.var_names,
         span,
         steps: cx.steps,
+        typed_body: Some(typed_body),
+        sites: cx.sites,
+        site_base,
     })
 }
 
@@ -2176,21 +2497,14 @@ fn plan_uses_world(plan: &RelPlan) -> bool {
 fn expr_uses_world(e: &MetaExpr) -> bool {
     match e {
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_uses_world(p),
-        MetaExpr::FieldProj { base, .. } | MetaExpr::UnaryOp { arg: base, .. } => {
-            expr_uses_world(base)
-        }
+        MetaExpr::FieldProj { base, .. } => expr_uses_world(base),
         MetaExpr::BinOp { lhs, rhs, .. } => expr_uses_world(lhs) || expr_uses_world(rhs),
-        MetaExpr::Tuple(xs) | MetaExpr::List(xs) => xs.iter().any(expr_uses_world),
+        MetaExpr::Tuple(xs) => xs.iter().any(expr_uses_world),
         MetaExpr::Record { fields, .. } => fields.iter().any(|(_, v)| expr_uses_world(v)),
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => expr_uses_world(cond) || expr_uses_world(then_br) || expr_uses_world(else_br),
-        MetaExpr::Case { scrut, alts } => {
-            expr_uses_world(scrut) || alts.iter().any(|(_, b)| expr_uses_world(b))
+        MetaExpr::LintRow { code, at, message, .. } => {
+            expr_uses_world(code) || expr_uses_world(at) || expr_uses_world(message)
         }
-        MetaExpr::CallFn { args, .. } => args.iter().any(expr_uses_world),
+        MetaExpr::LintAllowed { diag, .. } => expr_uses_world(diag),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_uses_world(row_expr),
         MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
             expr_uses_world(sig_expr) || expr_uses_world(type_expr)
@@ -2199,28 +2513,11 @@ fn expr_uses_world(e: &MetaExpr) -> bool {
     }
 }
 
-/// Pass 1: Split conjunctions (`a && b` and desugared `if a then b else False`) into atomic predicates.
-#[crate::grows_stack]
+/// Pass 1: Split conjunctions into atomic predicates. A guard's `&&` is
+/// already split into one `Filter` per conjunct when the rule is lowered,
+/// so a predicate here is atomic.
 fn split_conjunctions(expr: &MetaExpr, out: &mut Vec<MetaExpr>) {
-    match expr {
-        MetaExpr::BinOp {
-            op: MetaBinOp::And,
-            lhs,
-            rhs,
-        } => {
-            split_conjunctions(lhs, out);
-            split_conjunctions(rhs, out);
-        }
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } if matches!(else_br.as_ref(), MetaExpr::LitBool(false)) => {
-            split_conjunctions(cond, out);
-            split_conjunctions(then_br, out);
-        }
-        other => out.push(other.clone()),
-    }
+    out.push(expr.clone());
 }
 
 #[crate::grows_stack]
@@ -2229,14 +2526,12 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
         MetaExpr::Var(v) => {
             out.insert(*v);
         }
-        MetaExpr::FieldProj { base, .. } | MetaExpr::UnaryOp { arg: base, .. } => {
-            free_vars_expr(base, out);
-        }
+        MetaExpr::FieldProj { base, .. } => free_vars_expr(base, out),
         MetaExpr::BinOp { lhs, rhs, .. } => {
             free_vars_expr(lhs, out);
             free_vars_expr(rhs, out);
         }
-        MetaExpr::Tuple(xs) | MetaExpr::List(xs) => {
+        MetaExpr::Tuple(xs) => {
             for x in xs {
                 free_vars_expr(x, out);
             }
@@ -2246,25 +2541,15 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
                 free_vars_expr(v, out);
             }
         }
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            free_vars_expr(cond, out);
-            free_vars_expr(then_br, out);
-            free_vars_expr(else_br, out);
+        MetaExpr::Closure { args, .. } => out.extend(args.iter().copied()),
+        MetaExpr::LintRow { code, at, message, .. } => {
+            free_vars_expr(code, out);
+            free_vars_expr(at, out);
+            free_vars_expr(message, out);
         }
-        MetaExpr::Case { scrut, alts } => {
-            free_vars_expr(scrut, out);
-            for (_, b) in alts {
-                free_vars_expr(b, out);
-            }
-        }
-        MetaExpr::CallFn { args, .. } => {
-            for a in args {
-                free_vars_expr(a, out);
-            }
+        MetaExpr::LintAllowed { allow, diag } => {
+            out.insert(*allow);
+            free_vars_expr(diag, out);
         }
         MetaExpr::ShortestWitness { row_expr, .. } => {
             free_vars_expr(row_expr, out);
@@ -2273,10 +2558,14 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
             free_vars_expr(sig_expr, out);
             free_vars_expr(type_expr, out);
         }
-        MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => {
-            let _ = p;
-        }
-        _ => {}
+        MetaExpr::Any(_) | MetaExpr::None(_) | MetaExpr::Count(_) => {}
+        MetaExpr::LitBool(_)
+        | MetaExpr::LitInt(_)
+        | MetaExpr::LitNat(_)
+        | MetaExpr::LitStr(_)
+        | MetaExpr::LitSym(_)
+        | MetaExpr::LitUnit
+        | MetaExpr::Const(_) => {}
     }
 }
 
@@ -2290,12 +2579,11 @@ fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String
                 collect_used_cols_expr(base, out);
             }
         }
-        MetaExpr::UnaryOp { arg, .. } => collect_used_cols_expr(arg, out),
         MetaExpr::BinOp { lhs, rhs, .. } => {
             collect_used_cols_expr(lhs, out);
             collect_used_cols_expr(rhs, out);
         }
-        MetaExpr::Tuple(xs) | MetaExpr::List(xs) => {
+        MetaExpr::Tuple(xs) => {
             for x in xs {
                 collect_used_cols_expr(x, out);
             }
@@ -2305,26 +2593,12 @@ fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String
                 collect_used_cols_expr(v, out);
             }
         }
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => {
-            collect_used_cols_expr(cond, out);
-            collect_used_cols_expr(then_br, out);
-            collect_used_cols_expr(else_br, out);
+        MetaExpr::LintRow { code, at, message, .. } => {
+            collect_used_cols_expr(code, out);
+            collect_used_cols_expr(at, out);
+            collect_used_cols_expr(message, out);
         }
-        MetaExpr::Case { scrut, alts } => {
-            collect_used_cols_expr(scrut, out);
-            for (_, b) in alts {
-                collect_used_cols_expr(b, out);
-            }
-        }
-        MetaExpr::CallFn { args, .. } => {
-            for a in args {
-                collect_used_cols_expr(a, out);
-            }
-        }
+        MetaExpr::LintAllowed { diag, .. } => collect_used_cols_expr(diag, out),
         MetaExpr::ShortestWitness { row_expr, .. } => {
             collect_used_cols_expr(row_expr, out);
         }
@@ -2435,6 +2709,7 @@ fn is_const_like(e: &MetaExpr) -> bool {
             | MetaExpr::LitStr(_)
             | MetaExpr::LitSym(_)
             | MetaExpr::LitUnit
+            | MetaExpr::Const(_)
     )
 }
 
@@ -3344,73 +3619,158 @@ fn plan_contains_sink(plan: &RelPlan) -> bool {
 }
 
 #[crate::grows_stack]
-fn expr_has_call(e: &MetaExpr) -> bool {
+fn expr_has_closure(e: &MetaExpr) -> bool {
     match e {
-        MetaExpr::CallFn { .. } => true,
-        MetaExpr::FieldProj { base, .. } | MetaExpr::UnaryOp { arg: base, .. } => {
-            expr_has_call(base)
+        MetaExpr::Closure { .. } => true,
+        MetaExpr::FieldProj { base, .. } => expr_has_closure(base),
+        MetaExpr::BinOp { lhs, rhs, .. } => expr_has_closure(lhs) || expr_has_closure(rhs),
+        MetaExpr::Tuple(xs) => xs.iter().any(expr_has_closure),
+        MetaExpr::Record { fields, .. } => fields.iter().any(|(_, v)| expr_has_closure(v)),
+        MetaExpr::LintRow { code, at, message, .. } => {
+            expr_has_closure(code) || expr_has_closure(at) || expr_has_closure(message)
         }
-        MetaExpr::BinOp { lhs, rhs, .. } => expr_has_call(lhs) || expr_has_call(rhs),
-        MetaExpr::Tuple(xs) | MetaExpr::List(xs) => xs.iter().any(expr_has_call),
-        MetaExpr::Record { fields, .. } => fields.iter().any(|(_, v)| expr_has_call(v)),
-        MetaExpr::If {
-            cond,
-            then_br,
-            else_br,
-        } => expr_has_call(cond) || expr_has_call(then_br) || expr_has_call(else_br),
-        MetaExpr::Case { scrut, alts } => {
-            expr_has_call(scrut) || alts.iter().any(|(_, b)| expr_has_call(b))
-        }
-        MetaExpr::ShortestWitness { row_expr, .. } => expr_has_call(row_expr),
+        MetaExpr::LintAllowed { diag, .. } => expr_has_closure(diag),
+        MetaExpr::ShortestWitness { row_expr, .. } => expr_has_closure(row_expr),
         MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            expr_has_call(sig_expr) || expr_has_call(type_expr)
+            expr_has_closure(sig_expr) || expr_has_closure(type_expr)
         }
-        MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_has_call(p),
+        MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_has_closure(p),
         _ => false,
     }
 }
 
+/// Call `f` on every expression of `plan`, outermost first, including the
+/// expressions of sub-plans (aggregates, semi-joins, reachability edges).
+/// An expression `f` replaces is not entered further.
 #[crate::grows_stack]
-fn plan_has_call(plan: &RelPlan) -> bool {
+pub fn for_each_expr_mut(plan: &mut RelPlan, f: &mut dyn FnMut(&mut MetaExpr)) {
     match plan {
-        RelPlan::Scan { filters, .. } => filters.iter().any(expr_has_call),
-        RelPlan::LatticeProbe { key_exprs, .. } => key_exprs.iter().any(expr_has_call),
+        RelPlan::Scan { filters, .. } => filters.iter_mut().for_each(|e| visit_expr_mut(e, f)),
+        RelPlan::LatticeProbe { key_exprs, .. } => key_exprs.iter_mut().for_each(|e| visit_expr_mut(e, f)),
+        RelPlan::HashJoin { left, left_keys, right_filters, .. } => {
+            for_each_expr_mut(left, f);
+            left_keys.iter_mut().chain(right_filters.iter_mut()).for_each(|e| visit_expr_mut(e, f));
+        }
+        RelPlan::CrossJoin { left, right } => {
+            for_each_expr_mut(left, f);
+            for_each_expr_mut(right, f);
+        }
+        RelPlan::Filter { input, pred: e }
+        | RelPlan::Let { input, expr: e, .. }
+        | RelPlan::FlatMap { input, expr: e, .. }
+        | RelPlan::GroupBy { input, key_expr: e, .. }
+        | RelPlan::SortBy { input, key_expr: e, .. }
+        | RelPlan::EmitTable { input, row_expr: e, .. } => {
+            for_each_expr_mut(input, f);
+            visit_expr_mut(e, f);
+        }
+        RelPlan::Reach { edge_plan, src_seed, dst_seed, .. } => {
+            for_each_expr_mut(edge_plan, f);
+            src_seed.iter_mut().chain(dst_seed.iter_mut()).for_each(|e| visit_expr_mut(e, f));
+        }
+        RelPlan::SemiJoin { input, subplan } => {
+            for_each_expr_mut(input, f);
+            for_each_expr_mut(subplan, f);
+        }
+        RelPlan::AntiJoin { input, probe_keys, subplan } => {
+            for_each_expr_mut(input, f);
+            probe_keys.iter_mut().for_each(|e| visit_expr_mut(e, f));
+            for_each_expr_mut(subplan, f);
+        }
+        RelPlan::ToList { input, .. } => for_each_expr_mut(input, f),
+        RelPlan::ShortestWitness { row_expr, .. } => visit_expr_mut(row_expr, f),
+        RelPlan::JoinLattice { input, key_expr, val_expr, .. } => {
+            for_each_expr_mut(input, f);
+            visit_expr_mut(key_expr, f);
+            visit_expr_mut(val_expr, f);
+        }
+        RelPlan::Empty | RelPlan::UnitRow | RelPlan::WcojJoin { .. } | RelPlan::MaterializeRef { .. } => {}
+    }
+}
+
+#[crate::grows_stack]
+fn visit_expr_mut(e: &mut MetaExpr, f: &mut dyn FnMut(&mut MetaExpr)) {
+    f(e);
+    match e {
+        MetaExpr::FieldProj { base, .. } => visit_expr_mut(base, f),
+        MetaExpr::Tuple(xs) => xs.iter_mut().for_each(|x| visit_expr_mut(x, f)),
+        MetaExpr::Record { fields, .. } => fields.iter_mut().for_each(|(_, x)| visit_expr_mut(x, f)),
+        MetaExpr::BinOp { lhs, rhs, .. } => {
+            visit_expr_mut(lhs, f);
+            visit_expr_mut(rhs, f);
+        }
+        MetaExpr::LintRow { code, at, message, .. } => {
+            visit_expr_mut(code, f);
+            visit_expr_mut(at, f);
+            visit_expr_mut(message, f);
+        }
+        MetaExpr::LintAllowed { diag, .. } => visit_expr_mut(diag, f),
+        MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => for_each_expr_mut(p, f),
+        MetaExpr::ShortestWitness { row_expr, .. } => visit_expr_mut(row_expr, f),
+        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
+            visit_expr_mut(sig_expr, f);
+            visit_expr_mut(type_expr, f);
+        }
+        MetaExpr::Var(_)
+        | MetaExpr::LitBool(_)
+        | MetaExpr::LitInt(_)
+        | MetaExpr::LitNat(_)
+        | MetaExpr::LitStr(_)
+        | MetaExpr::LitSym(_)
+        | MetaExpr::LitUnit
+        | MetaExpr::Const(_)
+        | MetaExpr::Closure { .. } => {}
+    }
+}
+
+/// Whether a plan calls compiled closures. A closure is the checker's code
+/// for one rule site, so such a plan runs only where its rule was checked:
+/// not in a standalone `cinch meta query`, and not in another package.
+#[crate::grows_stack]
+pub fn plan_has_closure(plan: &RelPlan) -> bool {
+    match plan {
+        RelPlan::Scan { filters, .. } => filters.iter().any(expr_has_closure),
+        RelPlan::LatticeProbe { key_exprs, .. } => key_exprs.iter().any(expr_has_closure),
         RelPlan::HashJoin {
             left,
             left_keys,
             right_filters,
             ..
         } => {
-            plan_has_call(left)
-                || left_keys.iter().any(expr_has_call)
-                || right_filters.iter().any(expr_has_call)
+            plan_has_closure(left)
+                || left_keys.iter().any(expr_has_closure)
+                || right_filters.iter().any(expr_has_closure)
         }
-        RelPlan::CrossJoin { left, right } => plan_has_call(left) || plan_has_call(right),
-        RelPlan::Filter { input, pred } => plan_has_call(input) || expr_has_call(pred),
+        RelPlan::CrossJoin { left, right } => plan_has_closure(left) || plan_has_closure(right),
+        RelPlan::Filter { input, pred } => plan_has_closure(input) || expr_has_closure(pred),
         RelPlan::Let { input, expr, .. } | RelPlan::FlatMap { input, expr, .. } => {
-            plan_has_call(input) || expr_has_call(expr)
+            plan_has_closure(input) || expr_has_closure(expr)
         }
-        RelPlan::Reach { edge_plan, .. } => plan_has_call(edge_plan),
+        RelPlan::Reach { edge_plan, src_seed, dst_seed, .. } => {
+            plan_has_closure(edge_plan)
+                || src_seed.as_ref().is_some_and(expr_has_closure)
+                || dst_seed.as_ref().is_some_and(expr_has_closure)
+        }
         RelPlan::SemiJoin { input, subplan } | RelPlan::AntiJoin { input, subplan, .. } => {
-            plan_has_call(input) || plan_has_call(subplan)
+            plan_has_closure(input) || plan_has_closure(subplan)
         }
         RelPlan::GroupBy {
             input, key_expr, ..
         }
         | RelPlan::SortBy {
             input, key_expr, ..
-        } => plan_has_call(input) || expr_has_call(key_expr),
-        RelPlan::ToList { input, .. } => plan_has_call(input),
-        RelPlan::ShortestWitness { row_expr, .. } => expr_has_call(row_expr),
+        } => plan_has_closure(input) || expr_has_closure(key_expr),
+        RelPlan::ToList { input, .. } => plan_has_closure(input),
+        RelPlan::ShortestWitness { row_expr, .. } => expr_has_closure(row_expr),
         RelPlan::EmitTable {
             input, row_expr, ..
-        } => plan_has_call(input) || expr_has_call(row_expr),
+        } => plan_has_closure(input) || expr_has_closure(row_expr),
         RelPlan::JoinLattice {
             input,
             key_expr,
             val_expr,
             ..
-        } => plan_has_call(input) || expr_has_call(key_expr) || expr_has_call(val_expr),
+        } => plan_has_closure(input) || expr_has_closure(key_expr) || expr_has_closure(val_expr),
         _ => false,
     }
 }
@@ -3480,7 +3840,7 @@ fn collect_bound_vars(plan: &RelPlan, out: &mut Vec<VarId>) {
 
 fn cse_subplan_hash(plan: &RelPlan, module: &str) -> u64 {
     let base = canonical_plan_hash(plan);
-    if plan_has_call(plan) {
+    if plan_has_closure(plan) {
         meta_hash_64(format!("{base}:{module}").as_bytes())
     } else {
         base
@@ -3594,16 +3954,6 @@ fn binop_to_str(op: MetaBinOp) -> &'static str {
     match op {
         MetaBinOp::Eq => "Eq",
         MetaBinOp::Ne => "Ne",
-        MetaBinOp::Lt => "Lt",
-        MetaBinOp::Le => "Le",
-        MetaBinOp::Gt => "Gt",
-        MetaBinOp::Ge => "Ge",
-        MetaBinOp::And => "And",
-        MetaBinOp::Or => "Or",
-        MetaBinOp::Add => "Add",
-        MetaBinOp::Sub => "Sub",
-        MetaBinOp::Mul => "Mul",
-        MetaBinOp::Concat => "Concat",
     }
 }
 
@@ -3611,70 +3961,8 @@ fn binop_from_str(s: &str) -> Option<MetaBinOp> {
     Some(match s {
         "Eq" => MetaBinOp::Eq,
         "Ne" => MetaBinOp::Ne,
-        "Lt" => MetaBinOp::Lt,
-        "Le" => MetaBinOp::Le,
-        "Gt" => MetaBinOp::Gt,
-        "Ge" => MetaBinOp::Ge,
-        "And" => MetaBinOp::And,
-        "Or" => MetaBinOp::Or,
-        "Add" => MetaBinOp::Add,
-        "Sub" => MetaBinOp::Sub,
-        "Mul" => MetaBinOp::Mul,
-        "Concat" => MetaBinOp::Concat,
         _ => return None,
     })
-}
-
-fn unary_to_str(op: MetaUnaryOp) -> &'static str {
-    match op {
-        MetaUnaryOp::Not => "Not",
-        MetaUnaryOp::Neg => "Neg",
-        MetaUnaryOp::Show => "Show",
-        MetaUnaryOp::Len => "Len",
-    }
-}
-
-fn unary_from_str(s: &str) -> Option<MetaUnaryOp> {
-    Some(match s {
-        "Not" => MetaUnaryOp::Not,
-        "Neg" => MetaUnaryOp::Neg,
-        "Show" => MetaUnaryOp::Show,
-        "Len" => MetaUnaryOp::Len,
-        _ => return None,
-    })
-}
-
-fn pat_to_serde(p: &MetaPat) -> serde_json::Value {
-    use serde_json::json;
-    match p {
-        MetaPat::Wild => json!({"k": "Wild"}),
-        MetaPat::Var(v) => json!({"k": "Var", "id": v.0}),
-        MetaPat::Bool(b) => json!({"k": "Bool", "v": b}),
-        MetaPat::Int(i) => json!({"k": "Int", "v": i.to_string()}),
-        MetaPat::Str(s) => json!({"k": "Str", "v": s}),
-        MetaPat::Sym(s) => json!({"k": "Sym", "v": s}),
-        MetaPat::Tuple(ps) => json!({"k": "Tuple", "xs": ps.iter().map(pat_to_serde).collect::<Vec<_>>()}),
-        MetaPat::Con { ctor, args } => json!({"k": "Con", "ctor": ctor, "args": args.iter().map(pat_to_serde).collect::<Vec<_>>()}),
-    }
-}
-
-fn pat_from_serde(v: &serde_json::Value) -> Option<MetaPat> {
-    match v.get("k")?.as_str()? {
-        "Wild" => Some(MetaPat::Wild),
-        "Var" => Some(MetaPat::Var(VarId(v.get("id")?.as_u64()? as u32))),
-        "Bool" => Some(MetaPat::Bool(v.get("v")?.as_bool()?)),
-        "Int" => Some(MetaPat::Int(v.get("v")?.as_str()?.parse().ok()?)),
-        "Str" => Some(MetaPat::Str(v.get("v")?.as_str()?.to_string())),
-        "Sym" => Some(MetaPat::Sym(v.get("v")?.as_str()?.to_string())),
-        "Tuple" => Some(MetaPat::Tuple(
-            v.get("xs")?.as_array()?.iter().map(pat_from_serde).collect::<Option<Vec<_>>>()?,
-        )),
-        "Con" => Some(MetaPat::Con {
-            ctor: v.get("ctor")?.as_str()?.to_string(),
-            args: v.get("args")?.as_array()?.iter().map(pat_from_serde).collect::<Option<Vec<_>>>()?,
-        }),
-        _ => None,
-    }
 }
 
 #[crate::grows_stack]
@@ -3688,23 +3976,24 @@ fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
         MetaExpr::LitStr(s) => json!({"k": "LitStr", "v": s}),
         MetaExpr::LitSym(s) => json!({"k": "LitSym", "v": s}),
         MetaExpr::LitUnit => json!({"k": "LitUnit"}),
+        MetaExpr::Const(v) => json!({"k": "Const", "v": crate::meta_tables::MetaData::to_canonical_json(v)}),
         MetaExpr::FieldProj { base, field } => json!({"k": "FieldProj", "base": expr_to_serde(base, reg), "field": field}),
         MetaExpr::Tuple(xs) => json!({"k": "Tuple", "xs": xs.iter().map(|x| expr_to_serde(x, reg)).collect::<Vec<_>>()}),
-        MetaExpr::List(xs) => json!({"k": "List", "xs": xs.iter().map(|x| expr_to_serde(x, reg)).collect::<Vec<_>>()}),
+        MetaExpr::Closure { site, args } => json!({"k": "Closure", "site": site, "args": args.iter().map(|a| a.0).collect::<Vec<_>>()}),
+        MetaExpr::LintRow { severity, code, at, message } => json!({
+            "k": "LintRow",
+            "severity": severity,
+            "code": expr_to_serde(code, reg),
+            "at": expr_to_serde(at, reg),
+            "message": expr_to_serde(message, reg),
+        }),
+        MetaExpr::LintAllowed { allow, diag } => json!({"k": "LintAllowed", "allow": allow.0, "diag": expr_to_serde(diag, reg)}),
         MetaExpr::Record { ctor, fields } => json!({
             "k": "Record",
             "ctor": ctor,
             "fields": fields.iter().map(|(n, x)| json!([n, expr_to_serde(x, reg)])).collect::<Vec<_>>(),
         }),
         MetaExpr::BinOp { op, lhs, rhs } => json!({"k": "BinOp", "op": binop_to_str(*op), "lhs": expr_to_serde(lhs, reg), "rhs": expr_to_serde(rhs, reg)}),
-        MetaExpr::UnaryOp { op, arg } => json!({"k": "UnaryOp", "op": unary_to_str(*op), "arg": expr_to_serde(arg, reg)}),
-        MetaExpr::If { cond, then_br, else_br } => json!({"k": "If", "c": expr_to_serde(cond, reg), "t": expr_to_serde(then_br, reg), "e": expr_to_serde(else_br, reg)}),
-        MetaExpr::Case { scrut, alts } => json!({
-            "k": "Case",
-            "scrut": expr_to_serde(scrut, reg),
-            "alts": alts.iter().map(|(p, b)| json!([pat_to_serde(p), expr_to_serde(b, reg)])).collect::<Vec<_>>(),
-        }),
-        MetaExpr::CallFn { fn_name, args } => json!({"k": "CallFn", "fn": fn_name, "args": args.iter().map(|a| expr_to_serde(a, reg)).collect::<Vec<_>>()}),
         MetaExpr::Any(p) => json!({"k": "Any", "p": rel_plan_to_serde(p, reg)}),
         MetaExpr::None(p) => json!({"k": "None", "p": rel_plan_to_serde(p, reg)}),
         MetaExpr::Count(p) => json!({"k": "Count", "p": rel_plan_to_serde(p, reg)}),
@@ -3723,14 +4012,14 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
         "LitStr" => Some(MetaExpr::LitStr(v.get("v")?.as_str()?.to_string())),
         "LitSym" => Some(MetaExpr::LitSym(v.get("v")?.as_str()?.to_string())),
         "LitUnit" => Some(MetaExpr::LitUnit),
+        "Const" => Some(MetaExpr::Const(
+            <crate::meta_tables::MetaValue as crate::meta_tables::MetaData>::from_canonical_json(v.get("v")?).ok()?,
+        )),
         "FieldProj" => Some(MetaExpr::FieldProj {
             base: Box::new(expr_from_serde(v.get("base")?, reg)?),
             field: v.get("field")?.as_str()?.to_string(),
         }),
         "Tuple" => Some(MetaExpr::Tuple(
-            v.get("xs")?.as_array()?.iter().map(|x| expr_from_serde(x, reg)).collect::<Option<Vec<_>>>()?,
-        )),
-        "List" => Some(MetaExpr::List(
             v.get("xs")?.as_array()?.iter().map(|x| expr_from_serde(x, reg)).collect::<Option<Vec<_>>>()?,
         )),
         "Record" => {
@@ -3747,27 +4036,24 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
             lhs: Box::new(expr_from_serde(v.get("lhs")?, reg)?),
             rhs: Box::new(expr_from_serde(v.get("rhs")?, reg)?),
         }),
-        "UnaryOp" => Some(MetaExpr::UnaryOp {
-            op: unary_from_str(v.get("op")?.as_str()?)?,
-            arg: Box::new(expr_from_serde(v.get("arg")?, reg)?),
+        "Closure" => Some(MetaExpr::Closure {
+            site: v.get("site")?.as_u64()? as u32,
+            args: v
+                .get("args")?
+                .as_array()?
+                .iter()
+                .map(|a| a.as_u64().map(|n| VarId(n as u32)))
+                .collect::<Option<Vec<_>>>()?,
         }),
-        "If" => Some(MetaExpr::If {
-            cond: Box::new(expr_from_serde(v.get("c")?, reg)?),
-            then_br: Box::new(expr_from_serde(v.get("t")?, reg)?),
-            else_br: Box::new(expr_from_serde(v.get("e")?, reg)?),
+        "LintRow" => Some(MetaExpr::LintRow {
+            severity: v.get("severity")?.as_str()?.to_string(),
+            code: Box::new(expr_from_serde(v.get("code")?, reg)?),
+            at: Box::new(expr_from_serde(v.get("at")?, reg)?),
+            message: Box::new(expr_from_serde(v.get("message")?, reg)?),
         }),
-        "Case" => {
-            let scrut = Box::new(expr_from_serde(v.get("scrut")?, reg)?);
-            let mut alts = Vec::new();
-            for pair in v.get("alts")?.as_array()? {
-                let arr = pair.as_array()?;
-                alts.push((pat_from_serde(arr.first()?)?, expr_from_serde(arr.get(1)?, reg)?));
-            }
-            Some(MetaExpr::Case { scrut, alts })
-        }
-        "CallFn" => Some(MetaExpr::CallFn {
-            fn_name: v.get("fn")?.as_str()?.to_string(),
-            args: v.get("args")?.as_array()?.iter().map(|a| expr_from_serde(a, reg)).collect::<Option<Vec<_>>>()?,
+        "LintAllowed" => Some(MetaExpr::LintAllowed {
+            allow: VarId(v.get("allow")?.as_u64()? as u32),
+            diag: Box::new(expr_from_serde(v.get("diag")?, reg)?),
         }),
         "Any" => Some(MetaExpr::Any(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),
         "None" => Some(MetaExpr::None(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),
@@ -4026,10 +4312,23 @@ pub fn rel_plan_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option
     }
 }
 
+/// A rule's plan as its package interface records it. A closure site is
+/// written by its stable identity, the defining rule (the module and name
+/// recorded beside the plan) and the site's index within that rule, so a
+/// consumer resolves it against the checked program that runs the rule
+/// ([`rebase_closure_sites`]).
 pub fn compiled_rule_to_serde(cr: &CompiledRulePlan, reg: &TableRegistry) -> serde_json::Value {
     use serde_json::json;
+    let plan = if plan_has_closure(&cr.plan) {
+        let mut local = cr.plan.clone();
+        let base = cr.site_base;
+        let _ = rebase_closure_sites(&mut local, &mut |site| Some(site - base));
+        rel_plan_to_serde(&local, reg)
+    } else {
+        rel_plan_to_serde(&cr.plan, reg)
+    };
     json!({
-        "plan": rel_plan_to_serde(&cr.plan, reg),
+        "plan": plan,
         "allow_cartesian": cr.annotations.allow_cartesian,
         "materialize": cr.annotations.materialize,
         "max_iterations": cr.annotations.max_iterations,
@@ -4044,6 +4343,26 @@ pub fn compiled_rule_to_serde(cr: &CompiledRulePlan, reg: &TableRegistry) -> ser
     })
 }
 
+/// Renumber every closure site of `plan` through `f`; the first site `f`
+/// cannot place is returned and the plan is left partly renumbered.
+pub fn rebase_closure_sites(plan: &mut RelPlan, f: &mut dyn FnMut(u32) -> Option<u32>) -> Result<(), u32> {
+    let mut missing = None;
+    for_each_expr_mut(plan, &mut |e| {
+        if let MetaExpr::Closure { site, .. } = e {
+            if missing.is_none() {
+                match f(*site) {
+                    Some(s) => *site = s,
+                    None => missing = Some(*site),
+                }
+            }
+        }
+    });
+    missing.map_or(Ok(()), Err)
+}
+
+/// A rule read back from a package interface. Its closure sites carry their
+/// index within the rule, which the caller rebases onto the sites of the
+/// program that runs it.
 pub fn compiled_rule_from_serde(
     id: RuleId,
     module: String,
@@ -4096,6 +4415,9 @@ pub fn compiled_rule_from_serde(
         span: sp,
         // A deserialized plan has no source positions, so no step hovers.
         steps: Vec::new(),
+        typed_body: None,
+        sites: Vec::new(),
+        site_base: 0,
     })
 }
 
@@ -4120,7 +4442,7 @@ mod tests {
             if let Decl::Meta(md @ (MetaDecl::Rule { .. } | MetaDecl::Lint { .. })) = inner {
                 let id = RuleId(out.len() as u32);
                 out.push(
-                    lower_meta_rule_decl(id, "test", md, attrs, reg, TableStep::Step3CoreLint)
+                    lower_meta_rule_decl(id, "test", md, attrs, reg, TableStep::Step3CoreLint, None, 0)
                         .expect("lower rule"),
                 );
             }
@@ -4350,6 +4672,61 @@ meta rule tri = do
             ),
             "expected WcojJoin, got {:?}",
             rules[0].plan
+        );
+    }
+
+    #[test]
+    fn field_equality_guard_lifts_to_a_hash_join() {
+        let reg = test_registry();
+        let src = r#"infix 4 ==
+(==) a b = True
+meta rule joined = do
+  f <- package/meta/functions
+  a <- package/meta/attrs
+  guard (f.symbol == a.target)
+  insert Route { method = a.name, path = "/", handler = f.symbol }
+"#;
+        let mut rules = parse_rules_from_src(src, &reg);
+        let mut demand = IndexDemand::default();
+        let warns = optimize_plan(&mut rules[0], &TableStats::default(), &reg, &mut demand);
+        assert!(warns.is_empty(), "a field equality joins the two draws: {warns:?}");
+        let dbg = format!("{:?}", rules[0].plan);
+        assert!(dbg.contains("HashJoin"), "expected HashJoin lift: {dbg}");
+        assert!(!dbg.contains("Closure"), "the join key is the planner's own, not code: {dbg}");
+    }
+
+    #[test]
+    fn equality_with_a_closed_side_stays_indexable() {
+        // `f.module == module-path "M"` compares a row field with a value no
+        // binder reaches: the constant side is a parameterless closure site
+        // (the checker folds it to a constant once), and the equality stays
+        // a filter on the draw rather than a closure over the whole row.
+        let reg = test_registry();
+        let src = r#"infix 4 ==
+(==) a b = True
+meta rule filtered = do
+  f <- package/meta/functions
+  guard (f.module == module-path "M")
+  insert Out { a = f.symbol, b = f.module }
+"#;
+        let rules = parse_rules_from_src(src, &reg);
+        let rule = &rules[0];
+        assert_eq!(rule.sites.len(), 1);
+        assert!(rule.sites[0].params.is_empty(), "the constant side reads no binder: {:?}", rule.sites);
+        let mut preds = Vec::new();
+        let mut plan = rule.plan.clone();
+        for_each_expr_mut(&mut plan, &mut |e| {
+            if let MetaExpr::BinOp { op: MetaBinOp::Eq, lhs, rhs } = e {
+                preds.push((lhs.as_ref().clone(), rhs.as_ref().clone()));
+            }
+        });
+        assert!(
+            matches!(
+                preds.as_slice(),
+                [(MetaExpr::FieldProj { field, .. }, MetaExpr::Closure { args, .. })] if field == "module" && args.is_empty()
+            ),
+            "expected `f.module == <closed site>`: {:?}",
+            rule.plan
         );
     }
 

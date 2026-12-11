@@ -6,13 +6,19 @@
 -- when a table row crosses into Cinch code, so the constructors stay
 -- private to this module: a handle names something the compiler
 -- reflected, and source code reads it through the views below and
--- compares it, but never forges one.
+-- compares it. The one builder, `module-path`, names a module by its
+-- path text, which is how a rule compares a module column to a module
+-- it knows by name (`m.path == module-path "app/main"`).
 --
 -- `Eq` is structural and `Ord` is the order the relational engine sorts
 -- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
 -- then column, and the numbered handles by number. `Symbol` is `Sym`
 -- itself, whose instances live in `Data.Sym`.
 
+import data/bool
+import data/bytes
+import data/core
+import data/int
 import data/nat
 import data/string
 import data/sym
@@ -22,7 +28,8 @@ import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
 
 export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
 export CoreExprId, CoreVarId, CoreBlockId
-export module-path-name, symbol-name, span-line, span-column
+export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
+export module-path, module-path-name, symbol-name, span-line, span-column
 
 
 -- A module path such as `app/main`.
@@ -64,6 +71,24 @@ data CoreVarId
 data CoreBlockId
   | CoreBlockId: Nat -> CoreBlockId
 
+-- The value of a column whose type the relational vocabulary leaves open
+-- (`MetaDyn`: a wrapper's static meta, a rewrite rule's side conditions
+-- and target, a derive request's options). A rule writes one with the
+-- constructor of the value's kind, and reads one by matching on it.
+data MetaDyn
+  | DynUnit: MetaDyn
+  | DynBool: Bool -> MetaDyn
+  | DynInt: Int -> MetaDyn
+  | DynNat: Nat -> MetaDyn
+  | DynString: String -> MetaDyn
+  | DynSymbol: Sym -> MetaDyn
+  | DynBytes: Bytes -> MetaDyn
+  | DynList: List MetaDyn -> MetaDyn
+  | DynRecord: List (String, MetaDyn) -> MetaDyn
+
+
+module-path: String -> ModulePath
+module-path s = ModulePath s
 
 module-path-name: ModulePath -> String
 module-path-name p = case p of
@@ -247,3 +272,35 @@ instance Ord_CoreBlockId: Ord CoreBlockId
   (<=) x y = le-i64 (compare-core-block-id x y) 0
   (>) x y = gt-i64 (compare-core-block-id x y) 0
   (>=) x y = ge-i64 (compare-core-block-id x y) 0
+
+
+-- Structural equality: the same constructor holding equal values.
+meta-dyn-eq: MetaDyn -> MetaDyn -> Bool
+meta-dyn-eq x y = case (x, y) of
+  (DynUnit, DynUnit) -> True
+  (DynBool a, DynBool b) -> a == b
+  (DynInt a, DynInt b) -> a == b
+  (DynNat a, DynNat b) -> a == b
+  (DynString a, DynString b) -> a == b
+  (DynSymbol a, DynSymbol b) -> a == b
+  (DynBytes a, DynBytes b) -> a == b
+  (DynList a, DynList b) -> meta-dyn-list-eq a b
+  (DynRecord a, DynRecord b) -> meta-dyn-fields-eq a b
+  _ -> False
+
+meta-dyn-list-eq: List MetaDyn -> List MetaDyn -> Bool
+meta-dyn-list-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons x xt, Cons y yt) -> if meta-dyn-eq x y then meta-dyn-list-eq xt yt else False
+  _ -> False
+
+meta-dyn-fields-eq: List (String, MetaDyn) -> List (String, MetaDyn) -> Bool
+meta-dyn-fields-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons (kx, x) xt, Cons (ky, y) yt) ->
+    if kx == ky then (if meta-dyn-eq x y then meta-dyn-fields-eq xt yt else False) else False
+  _ -> False
+
+instance Eq_MetaDyn: Eq MetaDyn
+  (==) x y = meta-dyn-eq x y
+  (/=) x y = if meta-dyn-eq x y then False else True

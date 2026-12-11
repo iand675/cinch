@@ -1988,6 +1988,9 @@ impl Checker {
                 Ok(value)
             }
             ast::Term::App(f, args, span) => {
+                if let Some(site) = self.infer_meta_site(env, f, args, *span) {
+                    return site;
+                }
                 if let Some((operation, ty)) = self.annotated_operation(env, f)? {
                     return self.infer_operation_args(env, &operation, ty, args, *span);
                 }
@@ -15547,6 +15550,17 @@ impl Checker {
         if Self::is_optic_value_info(v) {
             let (core, ty) = self.elab_optic_builtin_value(env, v, insts, span)?;
             return Ok((core, ty, Vec::new()));
+        }
+        if let ValueKind::Foreign { unit, .. } = &v.kind {
+            if meta_builtin_arity(unit).is_some() && !self.compile_time {
+                return Err(Error::at(
+                    span,
+                    format!(
+                        "{} is a relational metaprogramming builtin: it exists only in compile-time code (a `meta rule`, `meta lint` or `meta fn` body)",
+                        v.name
+                    ),
+                ));
+            }
         }
         match &v.kind {
             ValueKind::StageBuiltin(op) => {

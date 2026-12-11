@@ -471,6 +471,31 @@ pub struct MetaState {
     /// The `(module, name)` of each user `meta table` that declares its row
     /// record.
     pub user_row_types: HashSet<(String, String)>,
+    /// The compiled closure of every rule site, by the site's index (the
+    /// planner's `MetaExpr::Closure` site).
+    pub sites: Vec<Option<MetaSiteFn>>,
+    /// The first site index and the site count of every rule checked in
+    /// this program, by `(module, rule name)`: the stable identity a rule
+    /// read from a package interface resolves its sites through.
+    pub rule_sites: HashMap<(String, String), (u32, u32)>,
+    /// The checked code of the rules' hidden typing definitions and their
+    /// hoisted lambdas, which the site closures run.
+    pub site_fns: HashMap<String, crate::core::FnDef>,
+    /// The types the checker inferred for the site lambdas of the rule body
+    /// being checked, by site tag; read once the body is checked.
+    pub site_types: Vec<(String, crate::types::Ty)>,
+}
+
+/// One rule site's compiled closure: the hoisted lambda, its parameter
+/// types (the rule binders it reads), its result type, and the rule it
+/// belongs to (for the context functions that read the current rule).
+#[derive(Clone, Debug)]
+pub struct MetaSiteFn {
+    pub fn_id: crate::core::GlobalId,
+    pub params: Vec<Option<crate::types::Ty>>,
+    pub result: Option<crate::types::Ty>,
+    pub module: String,
+    pub span: Span,
 }
 
 impl MetaState {

@@ -22568,6 +22568,7 @@ include!("check_code.rs");
 include!("check_dictionary.rs");
 include!("check_decls.rs");
 include!("check_meta_rows.rs");
+include!("check_meta_rules.rs");
 include!("check_mutation.rs");
 include!("check_mutation_laws.rs");
 include!("check_law_equality.rs");

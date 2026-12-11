@@ -523,6 +523,11 @@ fn evaluate_query(
             "this query inserts into `{name}`; `cinch meta query` is read-only"
         )));
     }
+    if crate::meta_plan::plan_has_closure(&plan) {
+        return Err(Error::plain(
+            "query: this query computes values with Cinch code; `cinch meta query` runs only the relational part of a query (draws, keyed lookups, equality guards, aggregates and field projections), so put the computation in a `meta rule` and query the table it fills",
+        ));
+    }
     let columns = query_columns(&plan, &inspection.registry);
     let mut engine = inspection.query_engine();
     let mut evaluator = crate::meta_eval::NoopMetaFnEvaluator;

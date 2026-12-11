@@ -51,7 +51,7 @@ fn meta_col_ty(col: &crate::meta_tables::MetaColType) -> Ty {
             [only] => meta_col_ty(only),
             _ => Ty::Tuple(items.iter().map(meta_col_ty).collect()),
         },
-        C::Named(_) | C::MetaDyn => adt("MetaDyn", Vec::new()),
+        C::Named(_) | C::MetaDyn => adt(known::META_DYN, Vec::new()),
     }
 }
 
@@ -422,13 +422,16 @@ impl Checker {
         }
     }
 
-    /// The row type a record reaching a polymorphic parameter belongs to:
-    /// the first row type, by identity, with exactly its field names.
+    /// The row type a record reaching a polymorphic position belongs to:
+    /// the first row type, by identity, with exactly its field names, in
+    /// any order (a record is read by field name, and the context functions
+    /// build their rows in their own field order). Row types with the same
+    /// fields have the same field types, so any of them carries the record.
     fn meta_row_type_of(&self, fields: &[(String, crate::meta_tables::MetaValue)]) -> Option<TypeKind> {
         self.meta_state.row_types.iter().find_map(|identity| {
             let kind = self.known_type(identity)?;
             let names = kind.fields.as_ref()?;
-            (names.len() == fields.len() && names.iter().zip(fields).all(|(n, (f, _))| n == f))
+            (names.len() == fields.len() && names.iter().all(|n| fields.iter().any(|(f, _)| f == n)))
                 .then(|| kind.clone())
         })
     }
@@ -559,6 +562,9 @@ impl Checker {
             Some(Ty::Int) => Value::Big { nat: false, digits },
             _ => Value::Big { nat, digits },
         };
+        if identity == Some(known::META_DYN) {
+            return Ok(self.meta_dyn_value(v));
+        }
         if identity == Some(known::ATTR_ARG) {
             // An attribute argument carries the canonical text of whatever
             // relational value the column holds, so it reads back exactly.
@@ -824,6 +830,7 @@ impl Checker {
             Some(known::CORE_EXPR_ID) => MetaValue::CoreExprId(small(fields.first())),
             Some(known::CORE_VAR_ID) => MetaValue::CoreVarId(small(fields.first())),
             Some(known::CORE_BLOCK_ID) => MetaValue::CoreBlockId(small(fields.first())),
+            Some(known::META_DYN) => self.meta_dyn_to_meta(ctor, fields),
             Some(known::ATTR_ARG) => {
                 use crate::meta_tables::MetaData;
                 let raw = text(fields);
@@ -859,6 +866,109 @@ impl Checker {
                 tag: tag as u32,
                 fields: fields.iter().map(|f| self.value_to_meta(f, None)).collect(),
             },
+        }
+    }
+
+    /// A relational value as the `MetaDyn` it is in Cinch: the constructor
+    /// of its kind. A handle or a lattice cell has no constructor of its
+    /// own and is held as its canonical text.
+    #[crate::grows_stack]
+    fn meta_dyn_value(&self, v: &crate::meta_tables::MetaValue) -> Value {
+        use crate::meta_tables::{MetaData, MetaValue};
+        let ctor = |name: &str, tag: usize, fields: Vec<Value>| Value::Adt {
+            ctor: format!("data/reflect.{name}"),
+            tag,
+            fields,
+        };
+        let list = |items: Vec<Value>| {
+            items.into_iter().rev().fold(
+                Value::Adt { ctor: crate::known::LIST_NIL.to_string(), tag: 0, fields: Vec::new() },
+                |tail, head| Value::Adt { ctor: crate::known::LIST_CONS.to_string(), tag: 1, fields: vec![head, tail] },
+            )
+        };
+        match v {
+            MetaValue::Unit => ctor("DynUnit", 0, Vec::new()),
+            MetaValue::Bool(b) => ctor("DynBool", 1, vec![Value::Bool(*b)]),
+            MetaValue::Int(i) => ctor("DynInt", 2, vec![Value::Big { nat: false, digits: i.to_string() }]),
+            MetaValue::Nat(n) => ctor("DynNat", 3, vec![meta_nat(*n)]),
+            MetaValue::String(s) => ctor("DynString", 4, vec![Value::Str(s.clone())]),
+            MetaValue::Symbol(s) => ctor("DynSymbol", 5, vec![Value::Sym(s.clone())]),
+            MetaValue::Bytes(b) => {
+                ctor("DynBytes", 6, vec![Value::Bytes(std::rc::Rc::new(std::cell::RefCell::new(b.clone())))])
+            }
+            MetaValue::Option(inner) => match inner {
+                None => ctor("DynList", 7, vec![list(Vec::new())]),
+                Some(x) => ctor("DynList", 7, vec![list(vec![self.meta_dyn_value(x)])]),
+            },
+            MetaValue::List(xs) | MetaValue::Set(xs) | MetaValue::Tuple(xs) => {
+                ctor("DynList", 7, vec![list(xs.iter().map(|x| self.meta_dyn_value(x)).collect())])
+            }
+            MetaValue::Record { fields } => ctor(
+                "DynRecord",
+                8,
+                vec![list(
+                    fields
+                        .iter()
+                        .map(|(k, x)| Value::Adt {
+                            ctor: "Tuple.2".to_string(),
+                            tag: 0,
+                            fields: vec![Value::Str(k.clone()), self.meta_dyn_value(x)],
+                        })
+                        .collect(),
+                )],
+            ),
+            other => ctor("DynString", 4, vec![Value::Str(other.to_canonical_json().to_string())]),
+        }
+    }
+
+    /// The relational value a `MetaDyn` stands for: the value its
+    /// constructor holds, so a `MetaDyn` column stores the plain value
+    /// (`DynSymbol 'x` is the symbol `x`).
+    #[crate::grows_stack]
+    fn meta_dyn_to_meta(&mut self, ctor: &str, fields: &[Value]) -> crate::meta_tables::MetaValue {
+        use crate::meta_tables::MetaValue;
+        let string = Ty::Adt(crate::known::STRING.to_string().into(), Vec::new());
+        let first = fields.first().cloned().unwrap_or(Value::Unit);
+        // The elements of a Cinch list value.
+        fn elems(mut v: &Value) -> Vec<&Value> {
+            let mut out = Vec::new();
+            while let Value::Adt { tag: 1, fields, .. } = v {
+                let [head, tail] = fields.as_slice() else { break };
+                out.push(head);
+                v = tail;
+            }
+            out
+        }
+        match ctor.rsplit('.').next().unwrap_or(ctor) {
+            "DynUnit" => MetaValue::Unit,
+            "DynBool" => self.value_to_meta(&first, Some(&Ty::Bool)),
+            "DynInt" => self.value_to_meta(&first, Some(&Ty::Int)),
+            "DynNat" => self.value_to_meta(&first, Some(&Ty::Nat)),
+            "DynString" => self.value_to_meta(&first, Some(&string)),
+            "DynSymbol" => self.value_to_meta(&first, Some(&Ty::Sym)),
+            "DynBytes" => self.value_to_meta(&first, Some(&Ty::Bytes)),
+            "DynList" => MetaValue::List(
+                elems(&first)
+                    .into_iter()
+                    .map(|x| match x {
+                        Value::Adt { ctor, fields, .. } => self.meta_dyn_to_meta(ctor, fields),
+                        _ => MetaValue::Unit,
+                    })
+                    .collect(),
+            ),
+            "DynRecord" => {
+                let mut out = Vec::new();
+                for pair in elems(&first) {
+                    let Value::Adt { fields: kv, .. } = pair else { continue };
+                    let [k, Value::Adt { ctor, fields, .. }] = kv.as_slice() else { continue };
+                    if let MetaValue::String(name) = self.value_to_meta(k, Some(&string)) {
+                        let value = self.meta_dyn_to_meta(ctor, fields);
+                        out.push((name, value));
+                    }
+                }
+                MetaValue::Record { fields: out }
+            }
+            _ => MetaValue::Unit,
         }
     }
 

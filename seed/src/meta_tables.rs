@@ -3501,7 +3501,7 @@ impl TableRegistry {
             PopulationMode::WritableSink(MetaCapability::OptHints),
             vec![
                 col("target", MetaColType::Symbol, 0, true),
-                col("hint", MetaColType::MetaDyn, 1, false),
+                col("hint", MetaColType::Enum("OptHintKind"), 1, false),
                 col("span", MetaColType::Span, 2, false),
             ],
             &["target", "hint"],

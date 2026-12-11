@@ -620,12 +620,12 @@ fn flatten_meta_expr_into(
             let sym = interner.intern_symbol("()");
             out.push(DiscrKey::Const(sym, 0));
         }
-        MetaExpr::CallFn { fn_name, args } => {
+        MetaExpr::Closure { site, args } => {
             let arity = args.len().min(u8::MAX as usize) as u8;
-            let sym = interner.intern_symbol(fn_name);
+            let sym = interner.intern_symbol(&format!("site:{site}"));
             out.push(DiscrKey::Const(sym, arity));
             for a in args.iter().take(arity as usize) {
-                flatten_meta_expr_into(a, pattern_vars, interner, out);
+                flatten_meta_expr_into(&MetaExpr::Var(*a), pattern_vars, interner, out);
             }
         }
         MetaExpr::FieldProj { base, field } => {
