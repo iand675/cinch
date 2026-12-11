@@ -48159,6 +48159,11 @@ impl Checker {
                 continue;
             };
             let rows = engine.table_rows_decoded(tid);
+            // Value headers and module surfaces settle once per sink, after
+            // all of its rows' declarations are collected: refreshing every
+            // module's surface per row made each derived instance cost a
+            // pass over the whole program.
+            let mut collected = false;
             for (rid, row) in rows.into_iter().enumerate() {
                 let row_hash = meta_hash_64(format!("{sink_name}:{row:?}").as_bytes());
                 if !self.meta_state.emitted_sink_keys.insert(row_hash) {
@@ -48416,9 +48421,7 @@ impl Checker {
                 let save_current = self.current_module.clone();
                 let save_visible = self.visible.clone();
                 let save_views = self.scope_views.clone();
-                let collect_res = self
-                    .collect_module(&m, &prelude_name, &[])
-                    .and_then(|_| self.finish_deferred_headers(false));
+                let collect_res = self.collect_module(&m, &prelude_name, &[]);
                 self.current_module = save_current;
                 self.visible = save_visible;
                 self.scope_views = save_views;
@@ -48443,6 +48446,10 @@ impl Checker {
                     }
                 }
                 injected_any = true;
+                collected = true;
+            }
+            if collected {
+                self.finish_deferred_headers(false)?;
             }
         }
 
