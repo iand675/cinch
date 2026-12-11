@@ -14237,19 +14237,30 @@ impl Checker {
                             .cloned()
                             .chain(step_sides.iter().cloned())
                             .collect();
-                        // Check non-negativity of BOTH current and next measure (well-founded >= 0).
+                        // Well-foundedness: the measure must be a natural
+                        // number at every call that recurses, and strictly
+                        // decrease at each. Then it cannot descend forever.
+                        //
+                        // The floor is needed only for `m_cur`, the value at
+                        // the call that is about to recurse, and it comes from
+                        // that call's own branch facts or its sort. `m_next`
+                        // needs nothing: if it went negative, the next call's
+                        // facts would contradict the floor that same check
+                        // demands there, so no such call recurses and the loop
+                        // exits. That is exactly the strided loop's shape
+                        // (`#[decreases(limit - i)]` stepping `i + 16` while
+                        // `i < limit`): the last step overshoots into the
+                        // negatives, and the loop stops.
+                        //
                         // A measure whose type already says it is non-negative
                         // (`Nat`, an unsigned scalar) needs no obligation: the
                         // sort is the proof. `Int` and signed scalars keep it,
                         // because their domain is unbounded below.
                         let nonneg_cur = PTerm::Cmp(IdxCmp::Ge, Box::new(m_cur.clone()), Box::new(ITerm::Num("0".into())));
-                        let nonneg_next = PTerm::Cmp(IdxCmp::Ge, Box::new(m_next.clone()), Box::new(ITerm::Num("0".into())));
                         let cur_ok = nonneg_by_sort(&m_cur, &env.sorts)
                             || omega_entails(&hyps, &nonneg_cur, &env.sorts).is_some();
-                        let next_ok = nonneg_by_sort(&m_next, &env.sorts)
-                            || omega_entails(&hyps, &nonneg_next, &env.sorts).is_some();
-                        if !cur_ok || !next_ok {
-                            last_reason = format!("measure `{m_cur}` is not provably non-negative (`>= 0`) at recursive call to `{callee_name}` (`{m_next} >= 0` could not be proved)");
+                        if !cur_ok {
+                            last_reason = format!("measure `{m_cur}` is not provably non-negative (`>= 0`) at recursive call to `{callee_name}`");
                             break;
                         }
                         let strict_lt = PTerm::Cmp(IdxCmp::Lt, Box::new(m_next.clone()), Box::new(m_cur.clone()));

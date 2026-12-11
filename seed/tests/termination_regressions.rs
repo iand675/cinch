@@ -565,23 +565,51 @@ fn an_unguarded_nat_loop_is_still_refused() {
 }
 
 #[test]
-fn a_mutated_gap_orientation_is_refused() {
-    // The strict gap is the wrong reading for the ascending loop: at
-    // `lo = hi` the next measure `hi - (lo + 1)` is `-1`, so the candidate
-    // is not well founded and must be refused rather than read as
-    // non-negative because the operands are `Nat`s.
-    let source = "#[decreases(hi - lo)]\n\
+fn a_gap_measure_needs_its_orientation() {
+    // `lo - hi` is the wrong gap for the ascending loop: the branch runs
+    // while `lo <= hi`, where `lo - hi` is not non-negative, so the measure
+    // has no floor at the recursing call. Its mirror image, `hi - lo`, is the
+    // right one and proves.
+    let refused = "#[decreases(lo - hi)]\n\
          up: Nat -> Nat -> List Nat\n\
          up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
          \n\
          main: Int\n\
          main = 0\n";
-    match crate::common::source_frontend::check_sources(source, "mutated-gap.cinch") {
+    match crate::common::source_frontend::check_sources(refused, "mutated-gap.cinch") {
         Ok(()) => panic!("mutated-gap: expected the measure to be refused"),
         Err(e) => assert!(
             e.contains("not provably non-negative"),
             "mutated-gap: error {e:?} does not name the non-negativity obligation"
         ),
+    }
+    let accepted = "#[decreases(hi - lo)]\n\
+         up: Nat -> Nat -> List Nat\n\
+         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(accepted, "right-gap.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("right-gap: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_strided_signed_loop_proves() {
+    // The measure needs a floor only at the call that recurses. A signed
+    // index stepping by 16 while `off < 1024` descends `1024 - off` past zero
+    // on its last step, and the loop exits there, so the overshoot is not a
+    // counterexample.
+    let source = "#[decreases(1024 - off)]\n\
+         stride: I64 -> Unit\n\
+         stride off = if off < 1024 then stride (wrapping-add-i64 off 16) else ()\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "strided-signed.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("strided-signed: expected the module to check, got: {e}"),
     }
 }
 
