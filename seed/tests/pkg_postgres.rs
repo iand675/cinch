@@ -128,6 +128,15 @@ fn hkd_query_algebra_and_sql_islands() {
     run_suite("query_and_sql_island_test", 0);
 }
 
+/// Instances over `accounts-table`'s HKD row read `Col ctx ...` fields: a
+/// raw `I32` at `ResultCtx`, a counted `Expr` at `ExprCtx s`. Each
+/// dictionary built at a concrete context runs methods specialized to its
+/// layout, directly and through class-polymorphic functions.
+#[test]
+fn hkd_row_instances_run_at_each_context() {
+    run_suite("hkd_instance_test", 0);
+}
+
 #[test]
 fn ddl_reflection_migrations_and_lints() {
     run_suite("ddl_migrations_lints_test", 0);

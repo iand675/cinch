@@ -298,39 +298,6 @@ later-read a = a.note
     );
 }
 
-/// An instance method is not specialized by the types of the dictionary
-/// that carries it, so one whose code reads a family-typed field at the
-/// instance's own parameters is refused where the dictionary is used,
-/// naming the field and the family, rather than run in its generic form.
-#[test]
-fn a_family_layout_dependent_instance_method_is_refused() {
-    expect_build_error(
-        "tf_family_instance",
-        &[("Row.cinch", ROW_FAMILY_MODULE)],
-        r#"import data/string
-import relation/eq ((==), (/=))
-import Row
-
-account-id: forall ctx. Account ctx -> Col ctx Required I32
-account-id a = a.id
-
-signature Width a
-  width: a -> Int
-
-instance Width (Account ctx)
-  width a = case account-id a of
-    _ -> 4
-
-result-row: Account ResultCtx
-result-row = Account 900 "ada" None 7
-
-main: Int
-main = if width result-row == 4 then 0 else 1
-"#,
-        &["E-FAMILY-LAYOUT", "field `id`", "type family `Col`"],
-    );
-}
-
 #[test]
 fn type_and_data_family_errors_are_diagnosed() {
     // 1. Adding `type instance` to a closed type family is rejected.

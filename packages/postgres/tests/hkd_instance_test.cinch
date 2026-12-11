@@ -1,0 +1,116 @@
+-- | Class instances over an HKD row (`AccountRow ctx`, the row of
+-- `accounts-table`), whose methods read `Col ctx ...` fields. The field's
+-- layout depends on the context: a raw `I32` word at `ResultCtx`, a counted
+-- `Expr` block at `ExprCtx s`. Each dictionary built at a concrete context
+-- runs methods specialized to that context's layout, whether a method is
+-- called directly or through a class-polymorphic function.
+
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/array
+import data/bool
+import data/bytes
+import data/list
+import data/option hiding (or-else)
+import data/sql/dialect
+import data/string
+import postgres/query
+import postgres/types (Postgres)
+import relation/eq (Eq, (==), (/=))
+import text/show (show)
+
+export main
+
+data AccountRow ctx = {
+  id: Col ctx (ColSpec NotNull RequiredWrite I32),
+  acct-handle: Col ctx (ColSpec NotNull RequiredWrite String),
+  vip-note: Col ctx (ColSpec Null DefaultWrite String),
+  unused-blob: Col ctx (ColSpec Null DefaultWrite Bytes),
+}
+
+accounts-table: forall s. PgTable s (AccountRow (ExprCtx s)) (AccountRow (NullExprCtx s)) (AccountRow ResultCtx)
+accounts-table = PgTable {
+  schema-name = Some "public",
+  table-name = "accounts",
+  columns = array-from-list [
+    PgColumnMeta { name = "id", sql-type = "int4", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "handle", sql-type = "text", not-null = True, has-default = False, is-virtual-generated = False },
+    PgColumnMeta { name = "vip_note", sql-type = "text", not-null = False, has-default = True, is-virtual-generated = False },
+    PgColumnMeta { name = "unused_blob", sql-type = "bytea", not-null = False, has-default = True, is-virtual-generated = False }
+  ],
+  mk-expr-row = \a -> AccountRow {
+    id = col-expr a "id",
+    acct-handle = col-expr a "handle",
+    vip-note = col-expr a "vip_note",
+    unused-blob = col-expr a "unused_blob",
+  },
+  mk-null-row = \a -> AccountRow {
+    id = col-null-expr a "id",
+    acct-handle = col-null-expr a "handle",
+    vip-note = col-null-expr a "vip_note",
+    unused-blob = col-null-expr a "unused_blob",
+  },
+  full-projection = \r ->
+    (\i h vn ub -> AccountRow { id = i, acct-handle = h, vip-note = vn, unused-blob = ub })
+      <$> proj-col r.id
+      <*> proj-col r.acct-handle
+      <*> proj-nullable r.vip-note
+      <*> proj-nullable r.unused-blob,
+}
+
+-- How a column context renders the key column.
+signature KeyText ctx
+  key-text: Col ctx (ColSpec NotNull RequiredWrite I32) -> String
+
+instance KeyText_Result: KeyText ResultCtx
+  key-text i = show i
+
+instance KeyText_Expr s: KeyText (ExprCtx s)
+  key-text e = case expr-node e of
+    ColNode alias column -> alias <> "." <> column
+    _ -> "?"
+
+-- A row's label, read from its key column at any context.
+signature Label r
+  label: r -> String
+
+instance Label_AccountRow ctx: (k: KeyText ctx) => Label (AccountRow ctx)
+  label r = key-text r.id <> "/" <> key-text r.id
+
+-- Equality at any context whose columns compare.
+instance Eq_AccountRow ctx: (
+    ei: Eq (Col ctx (ColSpec NotNull RequiredWrite I32)),
+    eh: Eq (Col ctx (ColSpec NotNull RequiredWrite String)),
+    en: Eq (Col ctx (ColSpec Null DefaultWrite String)),
+    eb: Eq (Col ctx (ColSpec Null DefaultWrite Bytes))
+  ) => Eq (AccountRow ctx)
+  (==) x y = x.id == y.id && x.acct-handle == y.acct-handle && x.vip-note == y.vip-note && x.unused-blob == y.unused-blob
+  (/=) x y = if x == y then False else True
+
+-- Class-polymorphic code: the dictionary arrives as a value.
+labels: forall r. Label r => List r -> List String
+labels rows = map label rows
+
+same: forall a. Eq a => a -> a -> Bool
+same x y = x == y
+
+ada: AccountRow ResultCtx
+ada = AccountRow { id = 900, acct-handle = "ada", vip-note = Some "vip", unused-blob = None }
+
+grace: AccountRow ResultCtx
+grace = AccountRow { id = 902, acct-handle = "grace", vip-note = None, unused-blob = Some (string-to-bytes "blob") }
+
+expr-row: AccountRow (ExprCtx Unit)
+expr-row = accounts-table.mk-expr-row "a"
+
+main: Int
+main =
+  if label ada /= "900/900" then 1
+  else if label expr-row /= "a.id/a.id" then 2
+  else if labels ([ada, grace]: List (AccountRow ResultCtx)) /= ["900/900", "902/902"] then 3
+  else if labels ([expr-row]: List (AccountRow (ExprCtx Unit))) /= ["a.id/a.id"] then 4
+  else if not (ada == ada) || ada == grace then 5
+  else if ada /= ada || not (grace /= ada) then 6
+  else if not (same grace grace) || same ada grace then 7
+  else 0

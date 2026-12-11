@@ -2396,8 +2396,9 @@ fn subst_ev_ecore(
             st(ty),
             before.iter().map(st).collect(),
         ),
+        // A generalisation site's anonymous instance follows its unit.
         ECore::InstDict(g, args, tys, ex) => ECore::InstDict(
-            g.clone(),
+            rename_units.get(g).cloned().unwrap_or_else(|| g.clone()),
             args.iter().map(go).collect(),
             tys.iter().map(st).collect(),
             *ex,
@@ -6001,6 +6002,9 @@ struct EvPolyDef {
     hints: crate::core::FnHints,
     meta: crate::core::FnMeta,
     local_tys: HashMap<LocalId, Ty>,
+    /// The classes of the binders recorded without a type (dictionaries,
+    /// evidence), which the checker reclaims once the definition lowers.
+    local_cls: HashMap<LocalId, crate::repr::Class>,
 }
 
 /// How often a continuation closure's body runs. A continuation runs at
@@ -7537,6 +7541,17 @@ struct Checker {
     /// unreduced, with the reason ([`Checker::family_layout_dependence`]).
     /// Such a unit runs only as a copy specialized at types that reduce it.
     family_layout_defs: HashMap<GlobalId, String>,
+    /// Instances with a method in `family_layout_defs`, with the reason
+    /// naming that method. Their dictionaries run as copies specialized at
+    /// the closed types of each construction
+    /// ([`Checker::specialize_family_instance`]).
+    family_layout_instances: HashMap<GlobalId, String>,
+    /// The checked bodies of the instance methods a specialized dictionary
+    /// may copy: the family-layout dependent ones and those that reach
+    /// their own instance's dictionary, by method unit.
+    family_method_defs: HashMap<GlobalId, Arc<EvPolyDef>>,
+    /// Specialized `$fl_<hash>` instances already emitted.
+    family_instances_emitted: HashSet<GlobalId>,
     /// Definition sites, independent of their public spelling and row label.
     effect_bindings: HashMap<(String, String), String>,
     /// Codata types by `(module, type name)` (codata and guardedness
@@ -8526,6 +8541,9 @@ impl Checker {
             ev_poly_defs: HashMap::new(),
             ev_poly_emitted: HashSet::new(),
             family_layout_defs: HashMap::new(),
+            family_layout_instances: HashMap::new(),
+            family_method_defs: HashMap::new(),
+            family_instances_emitted: HashSet::new(),
             effect_bindings: HashMap::new(),
             codata_types: HashSet::new(),
             effect_ops: HashMap::new(),
@@ -13550,6 +13568,18 @@ impl Checker {
                             dependents[g]
                         ));
                     }
+                    // A dictionary of a dependent instance at types left
+                    // open: only a copy of this code that closes them can
+                    // build the instance's specialized dictionary.
+                    ESeen::Node(ECore::InstDict(i, _, tys, _))
+                        if tys.iter().any(&mentions) && self.family_layout_instances.contains_key(i) =>
+                    {
+                        reason = Some(format!(
+                            "uses instance `{}` at types its own type parameters leave open, and the instance's {}",
+                            i.0,
+                            self.family_layout_instances[i]
+                        ));
+                    }
                     ESeen::Type(t) => {
                         if let Some(app) = self.unfixed_family_in(t, tparams) {
                             reason = Some(format!(
@@ -13583,7 +13613,10 @@ impl Checker {
     /// family application as a counted block, which is wrong at an
     /// instantiation reducing it to a raw word (or any other layout). A
     /// use from another such definition is that definition's own generic
-    /// code, refused where it is used in turn.
+    /// code, refused where it is used in turn. Uses at closed types, and
+    /// dictionaries of dependent instances built at closed types, were
+    /// rewritten to specialized copies; what is left uses the generic form
+    /// at types no copy can close.
     pub(crate) fn refuse_family_layout_uses(&self) -> Result<()> {
         if self.family_layout_defs.is_empty() {
             return Ok(());
@@ -13621,7 +13654,7 @@ impl Checker {
             }
             if let Some((g, reason)) = find(&f.body, &used) {
                 return Err(Error::plain(format!(
-                    "E-FAMILY-LAYOUT: `{}` uses the generic form of `{}` (through an instance dictionary, or at types that leave its type parameters open), and `{}` {reason}; its generic code cannot know how such a value is laid out or counted",
+                    "E-FAMILY-LAYOUT: `{}` runs the generic form of `{}` (directly or through an instance dictionary), at types that leave the family's index open where no specialization can close them (a rank-n argument's or an existential's own type parameter, or an instance checked after its user in the same module), and `{}` {reason}; its generic code cannot know how such a value is laid out or counted. Make the index concrete at this use: annotate the value with a concrete instantiation, or move the use into a definition generic over the index, whose copies are specialized at each caller's types",
                     f.id.0, g.0, g.0
                 )));
             }
@@ -23264,6 +23297,7 @@ include!("check_total.rs");
 include!("check_erasure.rs");
 include!("check_promote.rs");
 include!("check_sing.rs");
+include!("check_family_layout.rs");
 
 #[cfg(test)]
 mod proof_value_scope_tests {

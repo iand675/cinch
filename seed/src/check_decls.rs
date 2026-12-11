@@ -10756,6 +10756,7 @@ impl Checker {
             let fns_before = self.fns.len();
             let wm = self.uni.watermarks();
             let ev_poly_before = self.ev_poly_defs.len();
+            let family_methods_before = self.family_method_defs.len();
             let erasure_checks_before = self.erasure_checks.get(module).map_or(0, Vec::len);
             let runtime_idx_before = self.runtime_index_readings.len();
             let cmp_before = self.comparison_facts.len();
@@ -10838,6 +10839,7 @@ impl Checker {
                     }
                 }
                 if self.ev_poly_defs.len() == ev_poly_before
+                    && self.family_method_defs.len() == family_methods_before
                     && self.pending_erasure_checks.is_empty()
                     && self.erasure_checks.get(module).map_or(0, Vec::len) == erasure_checks_before
                     && self.runtime_index_readings.len() == runtime_idx_before
@@ -11222,13 +11224,18 @@ impl Checker {
             if self.represent_instances.contains_key(&format!("{module}.{iname}")) {
                 continue;
             }
-            match self.check_instance(module, &inst) {
-                Ok(()) => self.discard_pending_instance(module, &iname),
-                Err(e) => {
-                    if self.embedded_modules.contains(module) && !self.shadowed_modules.is_empty() {
-                        self.discard_pending_instance(module, &iname);
-                        continue;
-                    }
+            // Checked already, before a definition that built its
+            // dictionary (`check_family_instances_early`).
+            if !self.instance_defs_pending.get(module)
+                .is_some_and(|instances| instances.iter().any(|i| inst_decl_name(i) == iname))
+            {
+                continue;
+            }
+            // No longer pending while its own methods are checked, so one
+            // that builds its own dictionary does not check it again.
+            self.discard_pending_instance(module, &iname);
+            if let Err(e) = self.check_instance(module, &inst) {
+                if !(self.embedded_modules.contains(module) && !self.shadowed_modules.is_empty()) {
                     return Err(e);
                 }
             }
@@ -11828,6 +11835,7 @@ impl Checker {
             self.param_inst_defs
                 .insert((module.to_string(), inst_name), def.clone());
         }
+        self.note_family_layout_instance(&def)?;
         self.instance_defs.push(def);
         Ok(())
     }
@@ -18766,7 +18774,14 @@ impl Checker {
             // share the definition's type parameters.
             let mut own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
             let tparams = self.cur_tparams.clone();
-            if !self.compile_time && !tparams.is_empty() && self.uni.has_type_families() {
+            {
+                let bodies: Vec<&ECore> = std::iter::once(&body).chain(hoisted.iter().map(|h| &h.body)).collect();
+                self.check_family_instances_early(&bodies)?;
+            }
+            // A generalisation site (a rank-n argument) is generic over its
+            // own skolems even inside a definition with no type parameters.
+            let generalises = hoisted.iter().any(|h| !h.extra.is_empty());
+            if !self.compile_time && (!tparams.is_empty() || generalises) && self.uni.has_type_families() {
                 let mut locals: HashSet<LocalId> = param_ids.iter().copied().collect();
                 collect_ecore_locals(&body, &mut locals);
                 let mut bodies = vec![&body];
@@ -18779,6 +18794,11 @@ impl Checker {
                 }
                 let locals: Vec<LocalId> = locals.into_iter().collect();
                 if let Some(reason) = self.family_layout_dependence(&bodies, &locals, &all_tparams, &self.family_layout_defs) {
+                    // Only a generalisation site's own type parameters are
+                    // open, and every call of it chooses them anew.
+                    if tparams.is_empty() {
+                        return Err(Error::plain(family_layout_rank_n_refusal(&id, &reason)));
+                    }
                     for h in &hoisted {
                         self.family_layout_defs.insert(h.id.clone(), reason.clone());
                     }
@@ -18788,33 +18808,44 @@ impl Checker {
             if !self.compile_time && !tparams.is_empty() {
                 // A family-layout dependent definition runs as a copy
                 // specialized at the types of each use, which reduce its
-                // family applications, as an effect-polymorphic one does.
+                // family applications, as an effect-polymorphic one does;
+                // an instance method's copy is made where its dictionary
+                // is built at closed types (`specialize_family_instance`).
                 let uses_poly_ev = self.family_layout_defs.contains_key(&id)
                     || ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
                     || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
-                if uses_poly_ev {
+                let family_method = self.retains_family_method(&id, &body, &hoisted);
+                if uses_poly_ev || family_method {
                     let mut needed: HashSet<LocalId> = param_ids.iter().copied().collect();
                     collect_ecore_locals(&body, &mut needed);
                     for h in &hoisted {
                         needed.extend(h.params.iter().copied());
                         collect_ecore_locals(&h.body, &mut needed);
                     }
+                    let scoped_local_cls: HashMap<LocalId, crate::repr::Class> = needed
+                        .iter()
+                        .filter_map(|k| self.local_cls.get(k).map(|c| (*k, *c)))
+                        .collect();
                     let scoped_local_tys: HashMap<LocalId, Ty> = needed
                         .into_iter()
                         .filter_map(|k| self.local_tys.get(&k).map(|v| (k, self.uni.zonk(v))))
                         .collect();
-                    self.ev_poly_defs.insert(
-                        id.clone(),
-                        Arc::new(EvPolyDef {
-                            tparams: tparams.clone(),
-                            param_ids: param_ids.clone(),
-                            body: body.clone(),
-                            hoisted: hoisted.clone(),
-                            hints,
-                            meta: meta.clone(),
-                            local_tys: scoped_local_tys,
-                        }),
-                    );
+                    let def = Arc::new(EvPolyDef {
+                        tparams: tparams.clone(),
+                        param_ids: param_ids.clone(),
+                        body: body.clone(),
+                        hoisted: hoisted.clone(),
+                        hints,
+                        meta: meta.clone(),
+                        local_tys: scoped_local_tys,
+                        local_cls: scoped_local_cls,
+                    });
+                    if family_method {
+                        self.family_method_defs.insert(id.clone(), Arc::clone(&def));
+                    }
+                    if uses_poly_ev {
+                        self.ev_poly_defs.insert(id.clone(), def);
+                    }
                 }
             }
             if !self.compile_time && !self.ev_poly_defs.is_empty() {
@@ -18952,92 +18983,9 @@ impl Checker {
                 let suffix = format!("$ev_{tag:x}");
                 let spec_id = GlobalId(format!("{}{}", g.0, suffix).into());
                 if self.ev_poly_emitted.insert(spec_id.clone()) {
-                    let mut rename_units: HashMap<GlobalId, GlobalId> = HashMap::new();
-                    rename_units.insert(g.clone(), spec_id.clone());
-                    for h in &def.hoisted {
-                        rename_units.insert(h.id.clone(), GlobalId(format!("{}{}", h.id.0, suffix).into()));
+                    if let Some(reason) = self.emit_specialized_copy(g, &spec_id, &def, &map, &suffix)? {
+                        return Err(Error::plain(family_layout_rank_n_refusal(g, &reason)));
                     }
-                    let mut spec_body = subst_ev_ecore(&def.body, &map, &rename_units);
-                    let mut spec_hoisted: Vec<HoistedFn> = def
-                        .hoisted
-                        .iter()
-                        .map(|h| HoistedFn {
-                            id: rename_units.get(&h.id).cloned().unwrap_or_else(|| h.id.clone()),
-                            params: h.params.clone(),
-                            capture_prefix: h.capture_prefix,
-                            closure_original: h.closure_original,
-                            body: subst_ev_ecore(&h.body, &map, &rename_units),
-                            extra: h.extra.clone(),
-                            poly: h.poly,
-                            result: h.result.as_ref().map(|t| Checker::subst_ty(t, &map)),
-                        })
-                        .collect();
-                    self.specialize_ev_poly_ecore(&mut spec_body)?;
-                    for h in &mut spec_hoisted {
-                        self.specialize_ev_poly_ecore(&mut h.body)?;
-                    }
-                    let saved_local_tys = std::mem::replace(
-                        &mut self.local_tys,
-                        def.local_tys
-                            .iter()
-                            .map(|(k, v)| (*k, Checker::subst_ty(&self.uni.zonk(v), &map)))
-                            .collect(),
-                    );
-                    // Retain identities at this actual semantic substitution,
-                    // not by inheriting the generic units' lowered ABI maps.
-                    if let Some(source) = self.source_captures.get(g) {
-                        let mut captures = Vec::with_capacity(spec_hoisted.len() + 1);
-                        captures.push((spec_id.clone(), source.instantiated(g, &def.param_ids, None)));
-                        captures.extend(spec_hoisted.iter().map(|unit|
-                            (unit.id.clone(), source.instantiated(g, &unit.params, Some(unit.capture_prefix))
-                                .with_closure_type(unit.closure_original))));
-                        self.source_captures.extend(captures);
-                    }
-                    let own: HashSet<GlobalId> = spec_hoisted.iter().map(|h| h.id.clone()).collect();
-                    let mut done = Vec::with_capacity(spec_hoisted.len() + 1);
-                    {
-                        let mut cx = LowerCx::new(self, &def.tparams, &own);
-                        done.push(finalize_fn(
-                            spec_id.clone(),
-                            def.param_ids.clone(),
-                            spec_body,
-                            None,
-                            None,
-                            def.hints,
-                            def.meta.clone(),
-                            &mut cx,
-                        )?);
-                        for h in spec_hoisted {
-                            let unit_tparams: Vec<String> = def.tparams.iter().chain(&h.extra).cloned().collect();
-                            let result = h.result.as_ref().map(|ty| {
-                                crate::repr::repr_of(&self.uni.zonk(ty), &unit_tparams, self, &mut |_| {})
-                            });
-                            let mut unit = if h.extra.is_empty() {
-                                finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut cx)?
-                            } else {
-                                let mut unit_cx = LowerCx::new(self, &unit_tparams, &own);
-                                let f = finalize_fn(h.id, h.params, h.body, None, None, crate::core::FnHints::default(), crate::core::FnMeta::default(), &mut unit_cx)?;
-                                done.extend(unit_cx.extra_fns.borrow_mut().drain(..));
-                                f
-                            };
-                            if result.is_some() { unit.repr.result = result; }
-                            done.push(unit);
-                        }
-                        done.extend(cx.extra_fns.borrow_mut().drain(..));
-                    }
-                    // Move the one canonical substituted checker environment;
-                    // all units finalized against it share that same authority.
-                    let instantiated_locals = std::mem::replace(&mut self.local_tys, saved_local_tys);
-                    if self.source_captures.contains_key(&spec_id) {
-                        let locals = std::sync::Arc::new(instantiated_locals);
-                        for unit in &done {
-                            if let Some(capture) = self.source_captures.get(&unit.id) {
-                                capture.bind_instantiated_locals(std::sync::Arc::clone(&locals))
-                                    .map_err(Error::plain)?;
-                            }
-                        }
-                    }
-                    self.fns.extend(done);
                 }
                 *g = spec_id;
             }
@@ -19059,7 +19007,11 @@ impl Checker {
             ECore::LazyInit(_, v) | ECore::BoxInit(_, v, _) | ECore::RefSet(_, v, _) => {
                 self.specialize_ev_poly_ecore(v)?;
             }
-            ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
+            ECore::InstDict(inst, args, tys, _) => {
+                for a in args.iter_mut() { self.specialize_ev_poly_ecore(a)?; }
+                self.specialize_family_instance(inst, tys)?;
+            }
+            ECore::MkClos { env: args, .. } => {
                 for a in args { self.specialize_ev_poly_ecore(a)?; }
             }
             ECore::App(f, args) => {
