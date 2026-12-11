@@ -329,3 +329,50 @@ fn a_constraints_splice_refuses_a_list_of_symbols() {
     assert!(!check.status.success() && text.contains("DerivedConstraint"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A type a `compiler/TypeDecl` row generates derives like a source type:
+/// its `deriving (Eq)` runs the built-in deriver, and its `deriving (Size)`
+/// is a `compiler/DeriveRequest` row that `Plug`'s rule derives from,
+/// context included.
+#[test]
+fn a_generated_type_derives_like_a_source_type() {
+    let dir = scratch_dir("generated");
+    std::fs::write(dir.join("Plug.cinch"), CTX_PLUG_SRC).unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+import Plug
+import meta/compiler (decl)
+import relation/eq ((==))
+use meta Plug
+
+meta rule gen = do
+  insert compiler/TypeDecl (decl/here (quote-type
+    data Color2
+      | A
+      | B
+      deriving (Eq)))
+  insert compiler/TypeDecl (decl/here (quote-type
+    data Box2 a
+      | Box2 a
+      deriving (Size)))
+
+main: Int
+main = if A == B then 1 else size (Box2 3)
+",
+    )
+    .unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(build.status.success(), "build: {}", String::from_utf8_lossy(&build.stderr));
+    let run = std::process::Command::new(&exe).output().expect("run");
+    assert_eq!(run.status.code(), Some(7), "Eq Color2 tells A from B, and Size (Box2 a) is derived");
+
+    let out = cinch_cmd(&dir).args(["meta", "inspect", "compiler/DeriveRequest", "Main.cinch"]).output().unwrap();
+    let rows = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        rows.lines().any(|l| l.starts_with("'Main/Box2 ") && l.contains("'Plug/Size")),
+        "the generated type's deriving clause is a request row:\n{rows}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

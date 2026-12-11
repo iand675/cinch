@@ -442,6 +442,10 @@ pub struct MetaState {
     pub tests: Vec<(String, String, ast::Term, Span)>,
     pub meta_fn_names: HashSet<(String, String)>,
     pub source_decls_snap: Vec<(String, Vec<(Vec<ast::Attribute>, ast::Decl)>)>,
+    /// The type declarations `compiler/TypeDecl` rows generated, by target
+    /// module, flattened as `source_decls_snap` is: their `deriving`
+    /// clauses request derived instances exactly as a source type's do.
+    pub generated_type_decls: Vec<(String, Vec<(Vec<ast::Attribute>, ast::Decl)>)>,
     pub hidden_symbols: HashMap<String, Vec<HiddenSymbolEntry>>,
     pub meta_diagnostics: Vec<MetaDiagnosticRecord>,
     pub allow_lints: HashSet<(String, Option<String>)>,

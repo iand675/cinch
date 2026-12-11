@@ -45075,9 +45075,12 @@ impl Checker {
         joined
     }
 
+    /// Every `deriving (...)` and `#[derive(...)]` request on a source type
+    /// or a type a `compiler/TypeDecl` row generated.
     fn collect_pending_derive_requests(&self) -> Vec<(String, String, String, ast::ConPath, Option<ast::DataDecl>, Vec<ast::Attribute>, ast::Span)> {
         let mut out = Vec::new();
-        for (mn, flat) in &self.meta_state.source_decls_snap {
+        let declared = self.meta_state.source_decls_snap.iter().chain(&self.meta_state.generated_type_decls);
+        for (mn, flat) in declared {
             if self.embedded_modules.contains(mn) {
                 continue;
             }
@@ -47133,6 +47136,18 @@ impl Checker {
                 let mut flat_emitted = Vec::new();
                 for d in &decls {
                     self.flatten_attributes(d, &mut flat_emitted)?;
+                }
+                // A generated type's `deriving` clauses are requests like a
+                // source type's: `collect_pending_derive_requests` reads them
+                // from here, so the next round seeds their
+                // `compiler/DeriveRequest` rows and the Step 2b completion
+                // runs the built-in derivers for the ones no rule handled.
+                if sink_name == "compiler/TypeDecl" {
+                    let generated = &mut self.meta_state.generated_type_decls;
+                    match generated.iter_mut().find(|(m, _)| m == &target_mod) {
+                        Some((_, existing)) => existing.extend(flat_emitted),
+                        None => generated.push((target_mod.clone(), flat_emitted)),
+                    }
                 }
                 let mut ns = Vec::new();
                 for d in &decls {
@@ -49606,6 +49621,9 @@ impl Checker {
         // - Else if NO relational deriver is registered for that signature AND `derive.rs`
         //   has a legacy builtin fallback -> run single-item `derive.rs` fallback until M1.3d.
         // - Else emit `E-META-UNHANDLED-DERIVE`.
+        // The requests are read again: a type a `compiler/TypeDecl` row
+        // generated during the fixpoint requests its derived instances too.
+        let derive_reqs = self.collect_pending_derive_requests();
         if !derive_reqs.is_empty() {
             let inst_decl_tid = registry.id_of("compiler/InstanceDecl");
             let derive_req_tid = registry.id_of("compiler/DeriveRequest");
