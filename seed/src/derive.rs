@@ -2097,11 +2097,11 @@ fn derive_kind_named(class: &str) -> DeriveKind {
 }
 
 /// Returns true if `class_path` names a built-in class whose instance
-/// `derive.rs` still generates when no deriver produced one (`Eq`,
-/// `Show`, `ToJSON`, `FromJSON`; `Generic` is derived by
-/// `meta/derive/generic`).
+/// `derive.rs` still generates when no deriver produced one (`Show`,
+/// `ToJSON`, `FromJSON`; `Generic` and `Eq` are derived by
+/// `meta/derive/generic` and `meta/derive/eq`).
 pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
-    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic)
+    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq)
 }
 
 /// Legacy single-declaration derive fallback for a built-in class no
@@ -2135,9 +2135,8 @@ pub fn expand_single_data_derive_fallback(
     match kind {
         DeriveKind::ToJSON => decls.push(derive_to_json(&shape, &json_opts)),
         DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
-        DeriveKind::Eq => decls.push(derive_eq(&shape)),
         DeriveKind::Show => decls.push(derive_show(&shape)),
-        DeriveKind::Generic | DeriveKind::AnyClass => unreachable!(),
+        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::AnyClass => unreachable!(),
     }
     Ok(Some((decls, imports)))
 }

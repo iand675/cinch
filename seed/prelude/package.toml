@@ -53,6 +53,7 @@ modules = [
   { path = "meta/derive.cinch" },
   { path = "meta/ast.cinch" },
   { path = "meta/derive/generic.cinch" },
+  { path = "meta/derive/eq.cinch" },
   { name = "prelude", path = "prelude.cinch", facade = true },
   { path = "algebra/semigroup.cinch" },
   { path = "algebra/commutative.cinch" },

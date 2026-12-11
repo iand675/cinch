@@ -1,0 +1,84 @@
+-- Meta.Derive.Eq: the deriver behind `deriving (Eq)`
+-- (design/relational-metaprogramming-proposal.md section 14.2).
+--
+-- Two values are equal when they are built by the same constructor from
+-- equal fields, compared left to right:
+--
+--   instance Eq_Shape: Eq Shape
+--     (==) x y = case (x, y) of
+--       (Dot, Dot) -> True
+--       (Seg a0 a1, Seg b0 b1) -> if a0 == b0 then (if a1 == b1 then True else False) else False
+--       _ -> False
+--     (/=) x y = if x == y then False else True
+--
+-- A type with no constructors has nothing to compare, so its values are
+-- all equal. The instance context asks `Eq` of each parameter a field
+-- needs it of (`derived-constraints`).
+
+import data/core
+import data/list
+import data/symbol
+import data/reflect
+import relation/eq (Eq, (==), (/=))
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, ctors-of, source-instance, derived-constraints, derived-instance-name, erased-fields, erased-field-error)
+import meta/ast as ast
+
+export eq-instance
+
+
+scoped meta rule derive-eq = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'relation/eq/Eq)
+  guard (none? (source-instance req.signature req.target))
+  guard (none? (erased-fields req.target))
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (eq-instance ty ctors ctx))
+
+scoped meta rule refuse-erased-eq = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'relation/eq/Eq)
+  f <- erased-fields req.target
+  insert compiler/Diagnostic (erased-field-error req f)
+
+-- `instance Eq_T: ... => Eq (T a ...)` for the type `ty` with the
+-- constructors `ctors`, in declaration order, and the context `ctx`.
+meta eq-instance: MetaTypes -> List MetaCtors -> List DerivedConstraint -> InstanceDeclAst
+meta eq-instance ty ctors ctx = case ctors of
+  Nil -> quote-instance
+    instance $(derived-instance-name "Eq" ty.name): $(#constraints ctx) => Eq $(ty.applied_type)
+      (==) x y = True
+      (/=) x y = if x == y then False else True
+  _ -> quote-instance
+    instance $(derived-instance-name "Eq" ty.name): $(#constraints ctx) => Eq $(ty.applied_type)
+      (==) x y = case (x, y) of
+        $(#alts (eq-alts ctors))
+      (/=) x y = if x == y then False else True
+
+-- One alternative per constructor, and with more than one constructor a
+-- last alternative for two different ones.
+meta eq-alts: List MetaCtors -> List AltAst
+meta eq-alts ctors = case ctors of
+  Cons _ (Cons _ _) -> append-list (map eq-alt ctors) [ast/alt (ast/var "_") (ast/bool-lit False)]
+  _ -> map eq-alt ctors
+
+-- `(C a0 ... an, C b0 ... bn) -> ...`, true when each `ai == bi`.
+meta eq-alt: MetaCtors -> AltAst
+meta eq-alt c =
+  let
+    ctor = intern c.name
+    n = list-length c.arg_types
+    lefts = ast/vars "a" n
+    rights = ast/vars "b" n
+  in ast/alt (ast/tuple (ast/pat-ctor ctor lefts) (ast/pat-ctor ctor rights)) (all-equal (zip-with field-eq lefts rights))
+
+-- `if e0 then (if e1 then ... True else False) else False`.
+meta all-equal: List ExprAst -> ExprAst
+meta all-equal checks = case checks of
+  Nil -> quote-value { True }
+  Cons check rest -> quote-value { if $(check) then $(all-equal rest) else False }
+
+meta field-eq: ExprAst -> ExprAst -> ExprAst
+meta field-eq a b = quote-value { $(a) == $(b) }
