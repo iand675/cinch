@@ -598,3 +598,198 @@ main = lib-val
     assert_eq!(inspect("package/Main/Ctors"), vec!["\"package\" 'Other/OtherType 0"], "Other's constructor is in the package, not in Main");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const VISIBILITY_LIB: &str = r#"import meta/compiler (local, package, world)
+
+export Describe, describe, Pub, Abs, Rec, lib-pub
+
+signature Describe a
+  describe: a -> Int
+
+data Pub
+  | Pub
+
+data Abs
+  | MkAbs Int
+
+data Rec = { ra: Int, rb: Int }
+
+data Hidden = { sa: Int }
+
+lib-pub: Int
+lib-pub = 1
+
+lib-priv: Int
+lib-priv = 2
+
+instance Describe Hidden
+  describe _ = 3
+
+named instance Twin: Describe Pub
+  describe _ = 1
+
+meta table LibSees = { what: String, sym: Symbol, exported: Bool }
+
+meta rule lib-types = do
+  t <- package/meta/types
+  guard (t.name == "Hidden" || t.name == "Pub")
+  insert LibSees { what = "type", sym = t.symbol, exported = t.is_exported }
+
+meta rule lib-fields = do
+  f <- package/meta/fields
+  guard (f.owner == 'Lib/Hidden)
+  insert LibSees { what = f.name, sym = f.owner, exported = False }
+
+meta rule lib-fns = do
+  f <- package/meta/functions
+  guard (f.name == "lib-priv")
+  insert LibSees { what = "fn", sym = f.symbol, exported = f.is_exported }
+"#;
+
+const VISIBILITY_MAIN: &str = r#"import Lib
+import crypto/des
+import meta/compiler (local, package, world)
+import meta/derive (has-instance)
+
+meta table Types = { scope: String, sym: Symbol, exported: Bool }
+meta table Fns = { scope: String, sym: Symbol }
+meta table Members = { scope: String, owner: Symbol, name: String }
+meta table Insts = { scope: String, sym: Symbol, head: Symbol }
+meta table Has = { ty: Symbol, has: Bool }
+
+data MainType
+  | MainType
+
+named instance Twin: Describe MainType
+  describe _ = 4
+
+meta rule types-package = do
+  t <- package/meta/types
+  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
+  insert Types { scope = "package", sym = t.symbol, exported = t.is_exported }
+
+meta rule types-world = do
+  t <- world/meta/types
+  guard (t.name == "Pub" || t.name == "Abs" || t.name == "Rec" || t.name == "Hidden" || t.name == "DesCipher" || t.name == "DesSchedule")
+  insert Types { scope = "world", sym = t.symbol, exported = t.is_exported }
+
+meta rule fns-package = do
+  f <- package/meta/functions
+  guard (f.name == "lib-pub" || f.name == "lib-priv")
+  insert Fns { scope = "package", sym = f.symbol }
+
+meta rule fns-world = do
+  f <- world/meta/functions
+  guard (f.name == "lib-pub" || f.name == "lib-priv")
+  insert Fns { scope = "world", sym = f.symbol }
+
+meta rule fields-package = do
+  f <- package/meta/fields
+  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
+  insert Members { scope = "package", owner = f.owner, name = f.name }
+
+meta rule fields-world = do
+  f <- world/meta/fields
+  guard (f.owner == 'Lib/Rec || f.owner == 'Lib/Hidden)
+  insert Members { scope = "world", owner = f.owner, name = f.name }
+
+meta rule ctors-package = do
+  c <- package/meta/ctors
+  guard (c.owner == 'Lib/Pub || c.owner == 'Lib/Abs)
+  insert Members { scope = "package", owner = c.owner, name = c.name }
+
+meta rule insts-package = do
+  i <- package/meta/instances
+  guard (i.signature == 'Lib/Describe)
+  insert Insts { scope = "package", sym = i.symbol, head = i.head_ctor }
+
+meta rule insts-world = do
+  i <- world/meta/source-instances
+  guard (i.signature == 'Lib/Describe)
+  insert Insts { scope = "world", sym = i.symbol, head = i.head_ctor }
+
+meta rule has = do
+  t <- local/meta/types
+  insert Has { ty = 'Lib/Hidden, has = has-instance package 'Lib/Describe 'Lib/Hidden }
+
+main: Int
+main = lib-pub
+"#;
+
+/// Of another package, a `package` or `world` reflection read sees only
+/// what its modules export (specification section 3.3), while the
+/// package's own rules see all of it. `App` imports `Lib`, which exports
+/// `Pub`, `Abs` (without its constructor), `Rec` and `lib-pub`, and keeps
+/// `Hidden` and `lib-priv` private; `App` imports the base's `crypto/des`
+/// too, which exports `DesCipher` and keeps `DesSchedule`. Instances are
+/// global: an instance on the private `Hidden` is visible, and the named
+/// instances `Twin` of `Lib` and `Main` are two rows, each qualified by its
+/// module.
+#[test]
+fn reflection_reads_see_only_another_packages_exports() {
+    let dir = scratch_dir("exports");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::write(dir.join("packages.toml"), "[workspace]\nmembers = [\"app\", \"lib\"]\n").unwrap();
+    std::fs::write(
+        dir.join("lib/package.toml"),
+        "schema = 2\nname = \"acme/lib\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Lib.cinch\"\nname = \"Lib\"\nexposed = true\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/Lib.cinch"), VISIBILITY_LIB).unwrap();
+    std::fs::write(
+        dir.join("app/package.toml"),
+        "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Main.cinch\"\nname = \"Main\"\nexposed = true\n\n[dependencies]\n\"acme/lib\" = { path = \"../lib\" }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app/Main.cinch"), VISIBILITY_MAIN).unwrap();
+    let inspect = |table: &str| {
+        let out = cinch_cmd(&dir).args(["meta", "inspect", table, "app/Main.cinch"]).output().unwrap();
+        assert!(out.status.success(), "inspect {table}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut rows: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with('"') || l.starts_with('\''))
+            .map(|l| l.split('|').map(str::trim).collect::<Vec<_>>().join(" "))
+            .collect();
+        rows.sort();
+        rows
+    };
+    let exported_types = [
+        "'Lib/Abs True",
+        "'Lib/Pub True",
+        "'Lib/Rec True",
+        "'crypto/des/DesCipher True",
+    ];
+    let expected: Vec<String> =
+        ["package", "world"].iter().flat_map(|scope| exported_types.iter().map(move |row| format!("\"{scope}\" {row}"))).collect();
+    assert_eq!(inspect("package/Main/Types"), expected, "neither Lib's Hidden nor the base's DesSchedule is exported");
+    assert_eq!(inspect("package/Main/Fns"), vec!["\"package\" 'Lib/lib-pub", "\"world\" 'Lib/lib-pub"]);
+    assert_eq!(
+        inspect("package/Main/Members"),
+        vec![
+            "\"package\" 'Lib/Pub \"Pub\"",
+            "\"package\" 'Lib/Rec \"ra\"",
+            "\"package\" 'Lib/Rec \"rb\"",
+            "\"world\" 'Lib/Rec \"ra\"",
+            "\"world\" 'Lib/Rec \"rb\"",
+        ],
+        "Abs is exported without its constructor, Hidden not at all"
+    );
+    let instances = ["'Lib/Twin 'Lib/Pub", "'Lib/_inst_24_1 'Lib/Hidden", "'Main/Twin 'Main/MainType"];
+    let expected: Vec<String> =
+        ["package", "world"].iter().flat_map(|scope| instances.iter().map(move |row| format!("\"{scope}\" {row}"))).collect();
+    assert_eq!(inspect("package/Main/Insts"), expected);
+    assert_eq!(inspect("package/Main/Has"), vec!["'Lib/Hidden True"]);
+    assert_eq!(
+        inspect("package/Lib/LibSees"),
+        vec![
+            "\"fn\" 'Lib/lib-priv False",
+            "\"sa\" 'Lib/Hidden False",
+            "\"type\" 'Lib/Hidden False",
+            "\"type\" 'Lib/Pub True",
+        ],
+        "Lib's own rules see its private declarations"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -406,6 +406,8 @@ Separate compilation requires every table read to have an explicit, well-defined
 | **`package`** | All modules in the current package (including mutually recursive siblings) + exported rows from direct dependencies | Yes for current package; **exported only** for dependencies | Anywhere |
 | **`world`** | Root package + **all** transitive dependencies' exported rows (merged from `.cinchif` / `.cinchpkg`) | Yes for root package; **exported only** for all dependencies | Root targets (binaries, tests, `foreign export` libs) **and** library-defined rules marked `world` (deferred until root link) |
 
+A dependency's row is exported when its declaration is: its module's export surface (the one ordinary imports see) names it, or the module has no export list. A type's fields and constructors need the type exported with every constructor, so an opaque type or one exported without its constructors shows neither. Instances are global, like Haskell's: every instance in a read's scope is visible whether or not anything exports it, and an instance's `symbol` is always qualified by its module (`'Lib/Twin`), so two named instances sharing a name in different modules are two rows. A plugin's rules run for the packages that activate it (`use meta`, or a manifest grant), so those packages' private rows are visible to them as their own.
+
 **Default unqualified table reference:**
 - Inside a `meta rule`, an unqualified user table `Route` means `package/Route` unless the rule reads any `world/...` table, in which case the rule is automatically classified as a **Step 4 (`world`) rule** (and the compiler recommends qualifying `world/Route` explicitly for clarity).
 - Built-in tables must always carry a scope prefix (`local/meta/types`, `package/meta/fields`, `world/meta/calls`) so the reader immediately knows the compilation boundary and incremental invalidation blast radius.
@@ -562,8 +564,8 @@ All `meta/*` tables are populated exclusively by the compiler. Direct `insert` i
 | `meta/type-aliases` | `{ symbol: Symbol, module: ModulePath, params: List TypeParam, rhs: TypeExpr, is_exported: Bool, span: Span }` | `symbol` | Exported aliases |
 | `meta/functions` | `{ symbol: Symbol, module: ModulePath, name: String, scheme: Scheme, effects: List EffectRef, constraints: List ConstraintRef, diverges: Bool, is_exported: Bool, attrs: List Attr, span: Span }` | `symbol` | Exported functions |
 | `meta/signatures` | `{ symbol: Symbol, module: ModulePath, params: List TypeParam, super_sigs: List ConstraintRef, methods: List MethodInfo, laws: List LawInfo, is_exported: Bool, span: Span }` | `symbol` | Exported signatures |
-| `meta/source-instances` | `{ symbol: Symbol, module: ModulePath, signature: Symbol, head_type: TypeExpr, head_ctor: Symbol, constraints: List ConstraintRef, is_implicit: Bool, span: Span }` | `symbol` | Exported instances |
-| `meta/instances` | *(same schema as `meta/source-instances`, plus `origin: InstanceOrigin` = `Source \| Derived RuleId Span`)* | `symbol` | Exported instances |
+| `meta/source-instances` | `{ symbol: Symbol, module: ModulePath, signature: Symbol, head_type: TypeExpr, head_ctor: Symbol, constraints: List ConstraintRef, is_implicit: Bool, span: Span }` | `symbol` | All instances (global) |
+| `meta/instances` | *(same schema as `meta/source-instances`, plus `origin: InstanceOrigin` = `Source \| Derived RuleId Span`)* | `symbol` | All instances (global) |
 | `meta/effects` | `{ symbol: Symbol, module: ModulePath, ops: List EffectOpInfo, is_direct: Bool, is_concurrent: Bool, is_par_safe: Bool, is_exported: Bool, span: Span }` | `symbol` | Exported effects |
 | `meta/open-types` | `{ symbol: Symbol, scope: OpenScope, module: ModulePath, params: List TypeParam, span: Span }` | `symbol` | Yes (for `world` open types) |
 

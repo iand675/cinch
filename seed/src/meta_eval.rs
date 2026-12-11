@@ -19,7 +19,7 @@
 
 use crate::lexer::Span;
 use crate::meta_plan::{
-    CompiledRulePlan, IndexDemand, MaterializedSubquery, MetaBinOp, MetaExpr, RelPlan, VarId,
+    CompiledRulePlan, ExportKey, IndexDemand, MaterializedSubquery, MetaBinOp, MetaExpr, RelPlan, VarId,
     WcojAtom,
 };
 use crate::meta_stratify::{RuleId, Stratum, StratumId};
@@ -2147,6 +2147,62 @@ struct PendingOutputs {
     lattice_writes: Vec<(TableId, Vec<MetaValue>, MetaValue, RuleId, Vec<FactRef>)>,
 }
 
+/// A reflection read's scope filter, decided on a scanned row's words: the
+/// column holding the row's owning module or symbol, the read's scope, and
+/// the export key with the column it reads.
+#[derive(Clone, Copy, Debug)]
+struct VisibilityTest {
+    owner: usize,
+    scope: MetaScope,
+    export: Option<(ExportKey, usize)>,
+}
+
+/// How a `package` or `world` reflection read sees the rows of one owning
+/// module.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum OwnerClass {
+    /// Out of the read's scope.
+    Hidden,
+    /// Every row, private ones included.
+    Whole,
+    /// The exported rows only.
+    Exported,
+}
+
+/// What a reflection read's visibility depends on (relational
+/// metaprogramming specification section 3.3): which package declares each
+/// module, what each package's `package` scope holds, and what each module
+/// exports.
+#[derive(Clone, Debug, Default)]
+pub struct ReflectionVisibility {
+    /// The package that declares each module.
+    pub module_packages: HashMap<String, String>,
+    /// Each package's direct dependencies, the packages its modules import;
+    /// for a plugin's package, the packages that activate the plugin too.
+    pub package_deps: HashMap<String, HashSet<String>>,
+    /// For a plugin's package, the packages that activate the plugin (with
+    /// `use meta` or a manifest grant): the plugin's rules run for them, so
+    /// their private rows are the plugin's to read.
+    pub plugin_users: HashMap<String, HashSet<String>>,
+    /// The root package, whose private rows a `world` read sees.
+    pub root_package: String,
+    /// The names each module with an export list exports. A module without
+    /// one exports every name it declares.
+    pub exports: HashMap<String, HashSet<String>>,
+    /// The exported types (meta symbols) whose representation is hidden:
+    /// opaque, or with a constructor the module does not export.
+    pub abstract_types: HashSet<String>,
+}
+
+impl ReflectionVisibility {
+    /// Whether the declaration a meta symbol names is exported by its
+    /// module. An unqualified symbol names no module's declaration.
+    pub fn exports_symbol(&self, sym: &str) -> bool {
+        crate::meta_tables::split_meta_symbol(sym)
+            .is_none_or(|(module, name)| self.exports.get(module).is_none_or(|names| names.contains(name)))
+    }
+}
+
 /// Central execution state for relational `meta` evaluation.
 pub struct MetaEngine<'a> {
     pub registry: &'a TableRegistry,
@@ -2160,12 +2216,12 @@ pub struct MetaEngine<'a> {
     materialized_envs: HashMap<u32, Vec<(Vec<FactRef>, HashMap<VarId, BindVal>)>>,
     materialized_plans: HashMap<u32, RelPlan>,
     current_rule_module: String,
+    /// The class of the owning module a reflection filter last classified
+    /// for the rule being evaluated, with the read's scope.
+    owner_class_memo: std::cell::RefCell<Option<(MetaScope, String, OwnerClass)>>,
     current_rule_span: Span,
-    /// The package that declares each module, for `package`-scoped reads of
-    /// reflection tables.
-    pub module_packages: HashMap<String, String>,
-    /// Each package's direct dependencies: the packages its modules import.
-    pub package_deps: HashMap<String, HashSet<String>>,
+    /// What decides which reflection rows a scoped read sees.
+    pub visibility: ReflectionVisibility,
     pub limits: MetaLimits,
     /// Delta buffers kept ONLY while inside `eval_stratum`; cleared on return.
     active_deltas_count: usize,
@@ -2200,9 +2256,9 @@ impl<'a> MetaEngine<'a> {
             materialized_envs: HashMap::new(),
             materialized_plans: HashMap::new(),
             current_rule_module: String::new(),
+            owner_class_memo: std::cell::RefCell::new(None),
             current_rule_span: Span::new(1, 1),
-            module_packages: HashMap::new(),
-            package_deps: HashMap::new(),
+            visibility: ReflectionVisibility::default(),
             limits,
             active_deltas_count: 0,
             closure_memo: HashMap::new(),
@@ -3154,29 +3210,117 @@ impl<'a> MetaEngine<'a> {
     }
 
     /// Whether a reflection row owned by `owner` (its module, or a symbol
-    /// in it) is in `scope` relative to the rule being evaluated
-    /// (specification section 3.3): `local` is the rule's module and the
+    /// in it) is visible to a `scope` read in the rule being evaluated
+    /// (specification section 3.3). `local` is the rule's module and the
     /// modules nested in it, `package` every module of the rule's package
-    /// and of the packages it depends on directly.
-    fn row_in_scope(&self, owner: &MetaValue, scope: MetaScope) -> bool {
+    /// and of the packages it depends on directly, `world` every module.
+    /// Of a package other than the rule's, a `package` or `world` read sees
+    /// only the exported rows, as `export` (the row's export key and the
+    /// value its column holds) says; the rows of a package that activates
+    /// the rule's plugin, and for a `world` read the root package's rows,
+    /// are visible whole.
+    fn row_visible(&self, owner: &MetaValue, scope: MetaScope, export: Option<(ExportKey, &MetaValue)>) -> bool {
         let module = match owner {
             MetaValue::ModulePath(m) => m.as_str(),
             MetaValue::Symbol(s) => crate::meta_tables::split_meta_symbol(s).map_or(s.as_str(), |(m, _)| m),
             _ => return true,
         };
         let rule = self.current_rule_module.as_str();
-        match scope {
-            MetaScope::World => true,
-            MetaScope::Local => {
-                module == rule
-                    || module.strip_prefix(rule).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('/'))
-            }
-            MetaScope::Package => {
-                let (owner, home) = (self.module_packages.get(module), self.module_packages.get(rule));
-                owner == home
-                    || owner.zip(home).is_some_and(|(o, h)| self.package_deps.get(h).is_some_and(|d| d.contains(o)))
+        if scope == MetaScope::Local {
+            return module == rule
+                || module.strip_prefix(rule).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('/'));
+        }
+        // Rows of one module arrive together, so the last module's class
+        // usually answers without a package lookup.
+        let memo = self.owner_class_memo.borrow().as_ref().and_then(|(s, m, class)| (*s == scope && m == module).then_some(*class));
+        let class = memo.unwrap_or_else(|| {
+            let class = self.owner_class(module, scope);
+            *self.owner_class_memo.borrow_mut() = Some((scope, module.to_string(), class));
+            class
+        });
+        match (class, export) {
+            (OwnerClass::Hidden, _) => false,
+            (OwnerClass::Whole, _) | (OwnerClass::Exported, None) => true,
+            (OwnerClass::Exported, Some((key, value))) => {
+                let vis = &self.visibility;
+                match (key, value) {
+                    (ExportKey::Flag, MetaValue::Bool(exported)) => *exported,
+                    (ExportKey::Symbol, MetaValue::Symbol(s)) => vis.exports_symbol(s),
+                    (ExportKey::Representation, MetaValue::Symbol(s)) => {
+                        vis.exports_symbol(s) && !vis.abstract_types.contains(s)
+                    }
+                    _ => true,
+                }
             }
         }
+    }
+
+    /// For each of a scan's filters, the visibility test it is when it is
+    /// the scope filter of a reflection read on the scanned row: the
+    /// owning column's index, the read's scope, and the export key with
+    /// its column's index. The scan decides such a filter on the row's
+    /// words before binding the row. Empty when no filter is one, as for
+    /// every scan that is not a scoped reflection read.
+    fn row_visibility_tests(&self, filters: &[MetaExpr], bind: VarId, table: TableId) -> Vec<Option<VisibilityTest>> {
+        if !filters.iter().any(|f| matches!(f, MetaExpr::InScope { .. })) {
+            return Vec::new();
+        }
+        let Some(schema) = self.registry.get_by_id(table) else {
+            return Vec::new();
+        };
+        let column = |e: &MetaExpr| match e {
+            MetaExpr::FieldProj { base, field } if matches!(base.as_ref(), MetaExpr::Var(v) if *v == bind) => schema.col_index(field),
+            _ => None,
+        };
+        filters
+            .iter()
+            .map(|f| {
+                let MetaExpr::InScope { owner, scope, export } = f else { return None };
+                let export = match export {
+                    Some((key, e)) => Some((*key, column(e)?)),
+                    None => None,
+                };
+                Some(VisibilityTest { owner: column(owner)?, scope: *scope, export })
+            })
+            .collect()
+    }
+
+    /// Whether a row passes every visibility test of its scan.
+    fn words_visible(&self, words: &[u32], tests: &[Option<VisibilityTest>]) -> bool {
+        tests.iter().flatten().all(|test| {
+            let value = |col: usize| words.get(col).and_then(|w| self.interner.resolve_value(*w));
+            let Some(owner) = value(test.owner) else { return true };
+            match test.export {
+                None => self.row_visible(owner, test.scope, None),
+                Some((key, col)) => match value(col) {
+                    Some(v) => self.row_visible(owner, test.scope, Some((key, v))),
+                    None => self.row_visible(owner, test.scope, None),
+                },
+            }
+        })
+    }
+
+    /// How a `package` or `world` read in the rule being evaluated sees the
+    /// rows `module` owns: not at all (out of the read's scope), whole (the
+    /// rule's own package, a package that activates its plugin, and for a
+    /// `world` read the root package), or exported rows only.
+    fn owner_class(&self, module: &str, scope: MetaScope) -> OwnerClass {
+        let vis = &self.visibility;
+        let (owner, home) = (vis.module_packages.get(module), vis.module_packages.get(&self.current_rule_module));
+        if scope == MetaScope::Package {
+            let in_scope = owner == home
+                || owner.zip(home).is_some_and(|(o, h)| vis.package_deps.get(h).is_some_and(|d| d.contains(o)));
+            if !in_scope {
+                return OwnerClass::Hidden;
+            }
+        }
+        let (Some(o), Some(h)) = (owner, home) else {
+            return OwnerClass::Whole;
+        };
+        let whole = o == h
+            || (scope == MetaScope::World && *o == vis.root_package)
+            || vis.plugin_users.get(h).is_some_and(|users| users.contains(o));
+        if whole { OwnerClass::Whole } else { OwnerClass::Exported }
     }
 
     fn eval_rule_into(
@@ -3189,6 +3333,7 @@ impl<'a> MetaEngine<'a> {
     ) -> Result<(), EvalError> {
         let saved_mod = std::mem::replace(&mut self.current_rule_module, rule.module.clone());
         let saved_span = std::mem::replace(&mut self.current_rule_span, rule.span);
+        let saved_memo = self.owner_class_memo.take();
         let res = self.eval_subquery_rows_with_env_out(
             &rule.plan,
             deltas,
@@ -3198,6 +3343,7 @@ impl<'a> MetaEngine<'a> {
             Some((rule.id, out)),
         );
         self.current_rule_module = saved_mod;
+        *self.owner_class_memo.get_mut() = saved_memo;
         self.current_rule_span = saved_span;
         res.map(|_| ())
     }
@@ -3606,7 +3752,11 @@ impl<'a> MetaEngine<'a> {
                     }
                 };
                 let mut out = Vec::new();
+                let visibility = self.row_visibility_tests(filters, *bind, *table);
                 for (rid, words) in rows {
+                    if !self.words_visible(&words, &visibility) {
+                        continue;
+                    }
                     let mut env = seed_env.cloned().unwrap_or_default();
                     env.insert(
                         *bind,
@@ -3617,7 +3767,10 @@ impl<'a> MetaEngine<'a> {
                         },
                     );
                     let mut ok = true;
-                    for f in filters {
+                    for (i, f) in filters.iter().enumerate() {
+                        if visibility.get(i).is_some_and(Option::is_some) {
+                            continue;
+                        }
                         let v = self.eval_expr(f, &env, deltas, evaluator)?;
                         if !matches!(v, MetaValue::Bool(true)) {
                             ok = false;
@@ -3679,6 +3832,7 @@ impl<'a> MetaEngine<'a> {
                     .iter()
                     .filter_map(|fp| fp.0.first().and_then(|c| schema.col_index(c)))
                     .collect();
+                let right_visibility = self.row_visibility_tests(right_filters, *bind_right, *right_table);
 
                 // Semi-naive join passes:
                 // Pass 1: evaluate `left` under `delta_tid` against `right` (`Total`, unless `*right_delta`).
@@ -3891,6 +4045,9 @@ impl<'a> MetaEngine<'a> {
                         };
 
                         for (rid, rwords) in candidates {
+                            if !self.words_visible(&rwords, &right_visibility) {
+                                continue;
+                            }
                             let mut env = l_env.clone();
                             env.insert(
                                 *bind_right,
@@ -3901,7 +4058,10 @@ impl<'a> MetaEngine<'a> {
                                 },
                             );
                             let mut ok = true;
-                            for f in right_filters {
+                            for (i, f) in right_filters.iter().enumerate() {
+                                if right_visibility.get(i).is_some_and(Option::is_some) {
+                                    continue;
+                                }
                                 let v = self.eval_expr(f, &env, deltas, evaluator)?;
                                 if !matches!(v, MetaValue::Bool(true)) {
                                     ok = false;
@@ -4725,9 +4885,32 @@ impl<'a> MetaEngine<'a> {
                     ],
                 })
             }
-            MetaExpr::InScope { owner, scope } => {
+            MetaExpr::InScope { owner, scope, export } => {
+                // The planner projects both columns from the scanned row:
+                // read them in place rather than cloning their values.
+                let row_col = |e: &MetaExpr| -> Option<&MetaValue> {
+                    let MetaExpr::FieldProj { base, field } = e else { return None };
+                    let MetaExpr::Var(v) = base.as_ref() else { return None };
+                    let Some(BindVal::Row { table, words, .. }) = env.get(v) else { return None };
+                    let ci = self.registry.get_by_id(*table)?.col_index(field)?;
+                    self.interner.resolve_value(*words.get(ci)?)
+                };
+                if let Some(owner_v) = row_col(owner) {
+                    match export {
+                        None => return Ok(MetaValue::Bool(self.row_visible(owner_v, *scope, None))),
+                        Some((key, e)) => {
+                            if let Some(export_v) = row_col(e) {
+                                return Ok(MetaValue::Bool(self.row_visible(owner_v, *scope, Some((*key, export_v)))));
+                            }
+                        }
+                    }
+                }
                 let owner_v = self.eval_expr(owner, env, deltas, evaluator)?;
-                Ok(MetaValue::Bool(self.row_in_scope(&owner_v, *scope)))
+                let export_v = match export {
+                    Some((key, e)) => Some((*key, self.eval_expr(e, env, deltas, evaluator)?)),
+                    None => None,
+                };
+                Ok(MetaValue::Bool(self.row_visible(&owner_v, *scope, export_v.as_ref().map(|(k, v)| (*k, v)))))
             }
             MetaExpr::LintAllowed { allow, diag } => {
                 let allow_v = env.get(allow).map(|b| self.bindval_to_meta(b)).unwrap_or(MetaValue::Unit);

@@ -28266,38 +28266,102 @@ impl Checker {
         Ok(())
     }
 
-    /// The package of every module of the build (a module outside every
-    /// manifest belongs to the root package) and the other packages each
-    /// one's `package` scope holds: the packages its modules import, and
-    /// for a plugin the packages that activate it: what a `package`
-    /// reflection read sees (relational metaprogramming specification
-    /// section 3.3).
-    fn meta_scope_packages(&self, scx: &StagingCx) -> (HashMap<String, String>, HashMap<String, HashSet<String>>) {
-        let package_of = |m: &str| scx.module_owners.get(m).cloned().unwrap_or_else(|| scx.root_package.clone());
-        let packages: HashMap<String, String> = self.module_names.iter().map(|m| (m.clone(), package_of(m))).collect();
-        let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+    /// The package that declares `module`: its manifest's, or for a nested
+    /// module its enclosing module's; a module outside every manifest
+    /// belongs to the root package.
+    fn meta_module_package(&self, scx: &StagingCx, module: &str) -> String {
+        let mut cur = module;
+        loop {
+            if let Some(owner) = scx.module_owners.get(cur) {
+                return owner.clone();
+            }
+            match self.parent_module.get(cur) {
+                Some(parent) => cur = parent,
+                None => return scx.root_package.clone(),
+            }
+        }
+    }
+
+    /// What decides the rows a reflection read sees (relational
+    /// metaprogramming specification section 3.3): the package of every
+    /// module of the build; the other packages each one's `package` scope
+    /// holds, the packages its modules import and for a plugin the packages
+    /// that activate it; and each module's export surface, the one its
+    /// importers see, which limits what another package's reader sees.
+    fn meta_visibility(&self, scx: &StagingCx) -> crate::meta_eval::ReflectionVisibility {
+        let package_of = |m: &str| self.meta_module_package(scx, m);
+        let module_packages: HashMap<String, String> = self.module_names.iter().map(|m| (m.clone(), package_of(m))).collect();
+        let mut package_deps: HashMap<String, HashSet<String>> = HashMap::new();
         for (module, imports) in &self.module_imports {
             let home = package_of(module);
             for imported in imports {
                 let owner = package_of(imported);
                 if owner != home {
-                    deps.entry(home.clone()).or_default().insert(owner);
+                    package_deps.entry(home.clone()).or_default().insert(owner);
                 }
             }
         }
         // A plugin's rules run for the package that activates them with
-        // `use meta`, so that package's rows are in the plugin's package
-        // scope.
+        // `use meta` or a manifest grant, so that package's rows, private
+        // ones included, are in the plugin's package scope.
+        let mut plugin_users: HashMap<String, HashSet<String>> = HashMap::new();
         let activations = self.meta_state.use_metas.iter()
             .flat_map(|(importer, uses)| uses.iter().map(move |u| (importer, &u.plugin_module)))
             .chain(scx.active_meta_uses.iter().flat_map(|(importer, plugins)| plugins.iter().map(move |p| (importer, p))));
         for (importer, plugin) in activations {
             let (user, owner) = (package_of(importer), package_of(plugin));
             if user != owner {
-                deps.entry(owner).or_default().insert(user);
+                package_deps.entry(owner.clone()).or_default().insert(user.clone());
+                plugin_users.entry(owner).or_default().insert(user);
             }
         }
-        (packages, deps)
+        let exports = self.meta_export_names();
+        // An exported type keeps its representation hidden when it is
+        // opaque or its module exports only some of its constructors.
+        let abstract_types = self
+            .types
+            .values()
+            .flatten()
+            .chain(self.qualified_types.values())
+            .filter(|tk| {
+                exports.get(&tk.module).is_some_and(|names| {
+                    names.contains(&tk.name) && (tk.opaque || tk.ctors.iter().any(|(ctor, _)| !names.contains(ctor)))
+                })
+            })
+            .map(|tk| crate::meta_tables::qualified_meta_symbol(&tk.module, &tk.name))
+            .collect();
+        crate::meta_eval::ReflectionVisibility {
+            module_packages,
+            package_deps,
+            plugin_users,
+            root_package: scx.root_package.clone(),
+            exports,
+            abstract_types,
+        }
+    }
+
+    /// The names each module with an export list exports to importers: the
+    /// declarations some surface names (its own, or a re-export of its
+    /// nested module's). A module without an export list exports every
+    /// name it declares, and has no entry. An instance is global, so its
+    /// name counts as exported. The `is_exported` column of the reflection
+    /// tables.
+    fn meta_export_names(&self) -> HashMap<String, HashSet<String>> {
+        let mut exports: HashMap<String, HashSet<String>> =
+            self.module_surface.keys().map(|m| (m.clone(), HashSet::new())).collect();
+        for def in self.module_surface.values().flat_map(|surface| surface.values()) {
+            if let Some(names) = exports.get_mut(&def.module) {
+                names.insert(def.name.clone());
+            }
+        }
+        let instances = self.instance_list.iter().map(|inst| (&inst.module, inst.name.clone()))
+            .chain(self.pending_instance_heads.iter().map(|(module, inst)| (module, inst_decl_name(inst))));
+        for (module, name) in instances {
+            if let Some(names) = exports.get_mut(module) {
+                names.insert(name);
+            }
+        }
+        exports
     }
 
     /// The constant a validated wrap row passes as the wrapper's static
@@ -44818,11 +44882,7 @@ impl Checker {
                 continue;
             }
             if let Some(tid) = mod_tid {
-                let pkg = scx
-                    .module_owners
-                    .get(mname)
-                    .cloned()
-                    .unwrap_or_else(|| scx.root_package.clone());
+                let pkg = self.meta_module_package(scx, mname);
                 let exports = self
                     .module_surface
                     .get(mname)
@@ -44898,6 +44958,7 @@ impl Checker {
             }
         };
 
+        let exports = self.meta_export_names();
         for (module, flat) in &self.meta_state.source_decls_snap {
             if self.embedded_modules.contains(module) {
                 continue;
@@ -44924,7 +44985,12 @@ impl Checker {
                             MetaValue::ModulePath(module.clone()),
                             MetaValue::String(dname.clone()),
                             MetaValue::Symbol(dkind.to_string()),
-                            MetaValue::Bool(true),
+                            // An instance is global; a `meta` declaration
+                            // has no name an export list could hold.
+                            MetaValue::Bool(
+                                matches!(dkind, "Instance" | "Meta" | "Decl")
+                                    || exports.get(module).is_none_or(|names| names.contains(&dname)),
+                            ),
                             MetaValue::List(attr_vals),
                             MetaValue::Span(dspan.line(), dspan.col()),
                         ],
@@ -45221,6 +45287,8 @@ impl Checker {
         include_frozen_sources: bool,
     ) -> Result<()> {
         use crate::meta_tables::MetaValue;
+        let exports = self.meta_export_names();
+        let exported = |module: &str, name: &str| exports.get(module).is_none_or(|names| names.contains(name));
 
         let mut type_targets = Vec::new();
         if include_frozen_sources {
@@ -45403,7 +45471,7 @@ impl Checker {
                 MetaValue::String("Type".into()),
                 MetaValue::Symbol(shape.into()),
                 MetaValue::Bool(is_open),
-                MetaValue::Bool(true),
+                MetaValue::Bool(exported(module, name)),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(ty_span.line(), ty_span.col()),
                 MetaValue::TypeExpr(
@@ -45528,7 +45596,7 @@ impl Checker {
                                 .collect(),
                         ),
                         MetaValue::String(format!("{:?}", ta.rhs_ast)),
-                        MetaValue::Bool(true),
+                        MetaValue::Bool(exported(module, &ta.name)),
                         MetaValue::Span(ta.span.line(), ta.span.col()),
                     ],
                 );
@@ -45575,7 +45643,7 @@ impl Checker {
                         .collect(),
                 ),
                 MetaValue::Bool(diverges),
-                MetaValue::Bool(true),
+                MetaValue::Bool(exported(module, name)),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(fn_span.line(), fn_span.col()),
             ];
@@ -45634,7 +45702,7 @@ impl Checker {
                                 .collect(),
                         ),
                         MetaValue::List(law_vals),
-                        MetaValue::Bool(true),
+                        MetaValue::Bool(exported(module, name)),
                         MetaValue::Span(1, 1),
                     ],
                 );
@@ -45731,17 +45799,34 @@ impl Checker {
             if self.embedded_modules.contains(module) {
                 continue;
             }
+            // A pending head names its signature and head type as written;
+            // the row carries the same qualified identities a converted
+            // instance's row does, so a query keyed by them finds it, and
+            // two named instances sharing a name in different modules stay
+            // two rows.
             let iname = inst_decl_name(inst_decl);
-            let sym = format!("{module}.{iname}");
+            let sym = crate::meta_tables::qualified_meta_symbol(module, &iname);
             let (class_name, head_ctor_opt) = crate::meta_driver::inst_class_and_head(inst_decl);
+            let class_path = ast::ConPath {
+                segments: class_name
+                    .split(['/', '.'])
+                    .filter(|s| !s.is_empty())
+                    .map(|s| ast::Name::new(s, inst_decl.span))
+                    .collect(),
+            };
+            let signature = MetaValue::global_symbol(&self.resolve_sig_canonical(module, &class_path));
             let head_ctor = head_ctor_opt.unwrap_or_default();
+            let head_sym = match self.resolve_type_module_in_scope(module, &head_ctor) {
+                Some(tm) if tm != "<builtin>" => crate::meta_tables::qualified_meta_symbol(&tm, &head_ctor),
+                _ => head_ctor.clone(),
+            };
             for &(tid, with_origin) in &inst_targets {
                 let mut row = vec![
                     MetaValue::Symbol(sym.clone()),
                     MetaValue::ModulePath(module.clone()),
-                    MetaValue::Symbol(class_name.clone()),
+                    signature.clone(),
                     MetaValue::String(head_ctor.clone()),
-                    MetaValue::Symbol(head_ctor.clone()),
+                    MetaValue::Symbol(head_sym.clone()),
                     MetaValue::List(Vec::new()),
                     MetaValue::Bool(!inst_decl.named),
                     MetaValue::Span(inst_decl.span.line(), inst_decl.span.col()),
@@ -45777,7 +45862,7 @@ impl Checker {
                         MetaValue::Bool(eff.is_direct),
                         MetaValue::Bool(false),
                         MetaValue::Bool(false),
-                        MetaValue::Bool(true),
+                        MetaValue::Bool(exported(&eff.module, &eff.name)),
                         MetaValue::Span(1, 1),
                     ],
                 );
@@ -49377,9 +49462,11 @@ impl Checker {
                 self.fold_closed_meta_sites(&mut fold_cx, cr);
             }
         }
-        // Scoped reflection reads see only their scope's rows; a `package`
-        // read needs the filter only when the build has several packages.
-        let several_packages = self.meta_scope_packages(scx).0.values().collect::<HashSet<_>>().len() > 1;
+        // Reflection reads see only the rows visible to them; `package` and
+        // `world` reads need the filter only when the build has several
+        // packages.
+        let several_packages =
+            self.module_names.iter().map(|m| self.meta_module_package(scx, m)).collect::<HashSet<_>>().len() > 1;
         for cr in &mut compiled_rules {
             crate::meta_plan::scope_reflection_reads(&mut cr.plan, &registry, several_packages);
         }
@@ -49640,7 +49727,7 @@ impl Checker {
         }
 
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
-        (engine.module_packages, engine.package_deps) = self.meta_scope_packages(scx);
+        engine.visibility = self.meta_visibility(scx);
         self.populate_meta_step1(scx, &mut engine);
         crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &self.module_files, &mut engine)?;
         crate::meta_driver::insert_declared_facts(
@@ -52411,7 +52498,7 @@ impl Checker {
         }
 
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
-        (engine.module_packages, engine.package_deps) = self.meta_scope_packages(scx);
+        engine.visibility = self.meta_visibility(scx);
         // Replay converged Step 1/2 user tables & base facts into Step 3/4 engine,
         // or populate Step 1/2 compiler tables when `step12` was skipped (e.g. a consumer
         // package with no local `meta` decls importing `Step4World` `.cpk` rules/facts).

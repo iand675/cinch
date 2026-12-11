@@ -53,6 +53,21 @@ pub enum MetaBinOp {
     Ne,
 }
 
+/// How a reflection row says whether a dependency's reader may see it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(crate::Snap)]
+pub enum ExportKey {
+    /// The row's `is_exported` column.
+    Flag,
+    /// The row's declaration symbol, exported when its module's export
+    /// surface names it.
+    Symbol,
+    /// The row's owning type, which must be exported with its
+    /// representation: not opaque, every constructor exported (the
+    /// fields and constructors of a type).
+    Representation,
+}
+
 #[derive(crate::StackClone, Debug, PartialEq, Eq)]
 #[derive(crate::Snap)]
 pub enum MetaExpr {
@@ -105,13 +120,17 @@ pub enum MetaExpr {
         diag: Box<MetaExpr>,
     },
     /// Whether the reflection row whose owning module `owner` reads (a
-    /// `ModulePath`, or a symbol whose module part is the owner) is in the
-    /// scope its read named, relative to the rule's module: `local` is that
-    /// module and its nested modules, `package` the modules of its package
-    /// (relational metaprogramming specification section 3.3).
+    /// `ModulePath`, or a symbol whose module part is the owner) is visible
+    /// to the read, relative to the rule's module (relational
+    /// metaprogramming specification section 3.3): in the scope the read
+    /// named (`local` is that module and its nested modules, `package` the
+    /// modules of its package and its direct dependencies), and, for a row
+    /// of another package, exported as `export` says. `export` is `None`
+    /// for a table every package sees whole (the instances).
     InScope {
         owner: Box<MetaExpr>,
         scope: MetaScope,
+        export: Option<(ExportKey, Box<MetaExpr>)>,
     },
     Any(Box<RelPlan>),
     None(Box<RelPlan>),
@@ -2608,23 +2627,56 @@ fn reflection_owner_col(registry: &TableRegistry, tid: TableId) -> Option<&'stat
     })
 }
 
-/// Make every `local` and `package` read of a reflection table see only the
-/// rows its scope holds (specification section 3.3): a filter on the row's
-/// owning module, decided by the engine against the rule's module. A
-/// `world` read sees every row. `packages` says whether the build has more
-/// than one package; when it has one, a `package` read sees every row
-/// already, and is left unfiltered.
+/// How a reflection table's row says whether another package's reader may
+/// see it, and the column that says it. The instance tables have none:
+/// an instance is global, visible wherever its scope reaches, exported or
+/// not. A table with an `is_exported` column uses it; the fields and
+/// constructors of a type follow the type's representation; any other row
+/// follows the export of the declaration its `symbol`, `owner` or `target`
+/// names.
+fn reflection_export_key(registry: &TableRegistry, tid: TableId) -> Option<(ExportKey, &'static str)> {
+    use crate::meta_tables::MetaColType;
+    let schema = registry.get_by_id(tid)?;
+    match schema.canonical_name.as_str() {
+        "meta/instances" | "meta/source-instances" => return None,
+        "meta/fields" | "meta/ctors" => return Some((ExportKey::Representation, "owner")),
+        _ => {}
+    }
+    let typed = |name: &str, ty: fn(&MetaColType) -> bool| schema.col_index(name).is_some_and(|i| ty(&schema.columns[i].col_type));
+    if typed("is_exported", |t| matches!(t, MetaColType::Bool)) {
+        return Some((ExportKey::Flag, "is_exported"));
+    }
+    ["symbol", "owner", "target"]
+        .into_iter()
+        .find(|name| typed(name, |t| matches!(t, MetaColType::Symbol)))
+        .map(|col| (ExportKey::Symbol, col))
+}
+
+/// Make every reflection read see only the rows visible to it
+/// (specification section 3.3): a filter on the row's owning module,
+/// decided by the engine against the rule's module. A `local` read sees
+/// the rule's module and its nested modules; a `package` read the modules
+/// of the rule's package and of its direct dependencies; a `world` read
+/// every module. Of another package's rows, a `package` or `world` read
+/// sees only the exported ones. `packages` says whether the build has more
+/// than one package; when it has one, `package` and `world` reads see
+/// every row already, and are left unfiltered.
 #[crate::grows_stack]
 pub fn scope_reflection_reads(plan: &mut RelPlan, registry: &TableRegistry, packages: bool) {
     let filter = |tid: TableId, scope: MetaScope, bind: VarId| -> Option<MetaExpr> {
-        if scope == MetaScope::World || (scope == MetaScope::Package && !packages) {
+        if scope != MetaScope::Local && !packages {
             return None;
         }
         let col = reflection_owner_col(registry, tid)?;
-        Some(MetaExpr::InScope {
-            owner: Box::new(MetaExpr::FieldProj { base: Box::new(MetaExpr::Var(bind)), field: col.to_string() }),
-            scope,
-        })
+        let project = |field: &str| Box::new(MetaExpr::FieldProj { base: Box::new(MetaExpr::Var(bind)), field: field.to_string() });
+        let export = match scope {
+            MetaScope::Local => None,
+            MetaScope::Package | MetaScope::World => reflection_export_key(registry, tid).map(|(key, col)| (key, project(col))),
+        };
+        if scope == MetaScope::World && export.is_none() {
+            return None;
+        }
+        Some(MetaExpr::InScope { owner: project(col), scope, export })
     };
     let mut in_exprs = |e: &mut MetaExpr| {
         if let MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) = e {
@@ -2720,7 +2772,7 @@ fn expr_uses_world(e: &MetaExpr) -> bool {
             expr_uses_world(code) || expr_uses_world(at) || expr_uses_world(message)
         }
         MetaExpr::LintAllowed { diag, .. } => expr_uses_world(diag),
-        MetaExpr::InScope { owner, .. } => expr_uses_world(owner),
+        MetaExpr::InScope { owner, export, .. } => expr_uses_world(owner) || export.as_ref().is_some_and(|(_, e)| expr_uses_world(e)),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_uses_world(row_expr),
         _ => false,
     }
@@ -2764,7 +2816,12 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
             out.insert(*allow);
             free_vars_expr(diag, out);
         }
-        MetaExpr::InScope { owner, .. } => free_vars_expr(owner, out),
+        MetaExpr::InScope { owner, export, .. } => {
+            free_vars_expr(owner, out);
+            if let Some((_, e)) = export {
+                free_vars_expr(e, out);
+            }
+        }
         MetaExpr::ShortestWitness { row_expr, .. } => {
             free_vars_expr(row_expr, out);
         }
@@ -2809,7 +2866,12 @@ fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String
             collect_used_cols_expr(message, out);
         }
         MetaExpr::LintAllowed { diag, .. } => collect_used_cols_expr(diag, out),
-        MetaExpr::InScope { owner, .. } => collect_used_cols_expr(owner, out),
+        MetaExpr::InScope { owner, export, .. } => {
+            collect_used_cols_expr(owner, out);
+            if let Some((_, e)) = export {
+                collect_used_cols_expr(e, out);
+            }
+        }
         MetaExpr::ShortestWitness { row_expr, .. } => {
             collect_used_cols_expr(row_expr, out);
         }
@@ -3837,7 +3899,7 @@ fn expr_has_closure(e: &MetaExpr) -> bool {
             expr_has_closure(code) || expr_has_closure(at) || expr_has_closure(message)
         }
         MetaExpr::LintAllowed { diag, .. } => expr_has_closure(diag),
-        MetaExpr::InScope { owner, .. } => expr_has_closure(owner),
+        MetaExpr::InScope { owner, export, .. } => expr_has_closure(owner) || export.as_ref().is_some_and(|(_, e)| expr_has_closure(e)),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_has_closure(row_expr),
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_has_closure(p),
         _ => false,
@@ -3910,7 +3972,12 @@ fn visit_expr_mut(e: &mut MetaExpr, f: &mut dyn FnMut(&mut MetaExpr)) {
             visit_expr_mut(message, f);
         }
         MetaExpr::LintAllowed { diag, .. } => visit_expr_mut(diag, f),
-        MetaExpr::InScope { owner, .. } => visit_expr_mut(owner, f),
+        MetaExpr::InScope { owner, export, .. } => {
+            visit_expr_mut(owner, f);
+            if let Some((_, e)) = export {
+                visit_expr_mut(e, f);
+            }
+        }
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => for_each_expr_mut(p, f),
         MetaExpr::ShortestWitness { row_expr, .. } => visit_expr_mut(row_expr, f),
         MetaExpr::Var(_)
@@ -4190,7 +4257,19 @@ fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
             "message": expr_to_serde(message, reg),
         }),
         MetaExpr::LintAllowed { allow, diag } => json!({"k": "LintAllowed", "allow": allow.0, "diag": expr_to_serde(diag, reg)}),
-        MetaExpr::InScope { owner, scope } => json!({"k": "InScope", "owner": expr_to_serde(owner, reg), "scope": scope_to_str(*scope)}),
+        MetaExpr::InScope { owner, scope, export } => json!({
+            "k": "InScope",
+            "owner": expr_to_serde(owner, reg),
+            "scope": scope_to_str(*scope),
+            "export": export.as_ref().map(|(key, e)| json!({
+                "key": match key {
+                    ExportKey::Flag => "flag",
+                    ExportKey::Symbol => "symbol",
+                    ExportKey::Representation => "representation",
+                },
+                "e": expr_to_serde(e, reg),
+            })),
+        }),
         MetaExpr::Record { ctor, fields } => json!({
             "k": "Record",
             "ctor": ctor,
@@ -4260,6 +4339,18 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
         "InScope" => Some(MetaExpr::InScope {
             owner: Box::new(expr_from_serde(v.get("owner")?, reg)?),
             scope: scope_from_str(v.get("scope")?.as_str()?),
+            export: match v.get("export") {
+                None | Some(serde_json::Value::Null) => None,
+                Some(x) => Some((
+                    match x.get("key")?.as_str()? {
+                        "flag" => ExportKey::Flag,
+                        "symbol" => ExportKey::Symbol,
+                        "representation" => ExportKey::Representation,
+                        _ => return None,
+                    },
+                    Box::new(expr_from_serde(x.get("e")?, reg)?),
+                )),
+            },
         }),
         "Any" => Some(MetaExpr::Any(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),
         "None" => Some(MetaExpr::None(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),
