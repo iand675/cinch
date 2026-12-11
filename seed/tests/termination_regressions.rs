@@ -727,16 +727,19 @@ fn a_guarded_halving_loop_is_total_without_annotation() {
 
 #[test]
 fn an_unguarded_halving_loop_is_refused() {
-    // At `k = 0` the quotient is `0` again, so the loop sticks; without a
-    // guard there is no positivity fact and the descent is not proved.
+    // At `k = 0` the quotient is `0` again, so the loop sticks. The explicit
+    // measure makes the refusal come from `division_descends`, whose
+    // requirement is `1 <= k`: without a guard there is no positivity fact
+    // and the step is not a descent.
     rejects(
         "halving-unguarded",
-        "halve: U64 -> U64\n\
+        "#[decreases(k)]\n\
+         halve: U64 -> U64\n\
          halve k = halve (wrapping-shr-u64 k 1)\n\
          \n\
          main: Int\n\
          main = 0\n",
-        "not proved terminating",
+        "div k 2",
     );
 }
 
