@@ -179,7 +179,8 @@ To inspect program structure without leaking runtime pointers or unhashable clos
 | --- | --- |
 | `Symbol`, `ModulePath` | Interned declaration symbols and slash-separated module paths. |
 | `TypeId`, `TypeExpr`, `Scheme` | Resolved type identifiers, types as data, and polymorphic schemes. A `TypeExpr` is the same value whether reflection produced it or `quote-type { T }` built it: its canonical text names each type by its declaration (`data/string.String`, `Main.Point`), so a quoted and a reflected type compare with `==`. |
-| `Span`, `ExpId`, `AttrArg` | Source locations, expansion provenance IDs, and parsed attribute arguments. |
+| `Span`, `ExpId` | Source locations and expansion provenance IDs. |
+| `Attr`, `AttrArg` | An attribute as data: its name and its arguments, each a flag, `key = value`, a literal, a nested call, or other text as written. `has-attr-in attrs "json-flatten"` tests a list of them; `attr-keyed` reads a `key = value` argument. |
 | `DeclAst`, `ExprAst`, `Code a` | Untyped declaration/expression ASTs and typed quotations (`[| ... |]`). |
 | `CoreBlockId`, `CoreVarId` | Core SSA basic-block and variable handles for dataflow queries. |
 

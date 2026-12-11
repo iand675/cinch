@@ -6449,6 +6449,9 @@ impl Checker {
         // `#[deny-warnings]` scope the whole module.
         let all_mod_attrs: Vec<_> = m.inner_attrs.iter().chain(&m.attrs).cloned().collect();
         let (safety, mod_hotpatch) = validate_module_attrs(&all_mod_attrs)?;
+        if !all_mod_attrs.is_empty() {
+            self.meta_state.module_attrs.entry(module.clone()).or_insert_with(|| all_mod_attrs.clone());
+        }
         if safety.no_instrument {
             self.wrap_no_instrument.insert(format!("{module}.*"));
         }
@@ -45925,7 +45928,13 @@ impl Checker {
                         MetaValue::String(pkg),
                         MetaValue::Bool(self.param_modules.contains(mname)),
                         MetaValue::List(exports),
-                        MetaValue::List(Vec::new()),
+                        MetaValue::List(
+                            self.meta_state
+                                .module_attrs
+                                .get(mname)
+                                .map(|attrs| crate::meta_driver::attr_values(attrs))
+                                .unwrap_or_default(),
+                        ),
                         MetaValue::Span(1, 1),
                     ],
                 );
@@ -45996,17 +46005,7 @@ impl Checker {
             for (decl_attrs, d) in flat {
                 let (dname, dkind, dspan) = decl_name_and_kind(d);
                 let sym = crate::meta_tables::qualified_meta_symbol(module, &dname);
-                let attr_vals: Vec<MetaValue> = decl_attrs
-                    .iter()
-                    .map(|a| {
-                        MetaValue::String(
-                            a.args
-                                .as_ref()
-                                .map(|args| format!("{}({})", a.name(), args))
-                                .unwrap_or_else(|| a.name()),
-                        )
-                    })
-                    .collect();
+                let attr_vals = crate::meta_driver::attr_values(decl_attrs);
                 if let Some(tid) = src_decl_tid {
                     engine.insert_fact(
                         tid,
@@ -46027,19 +46026,13 @@ impl Checker {
                     );
                 }
                 for a in decl_attrs {
-                    let aname = a.name();
-                    let raw_arg = a.args.as_deref().unwrap_or("").trim().to_string();
                     if let Some(tid) = attr_tid {
                         engine.insert_fact(
                             tid,
                             &[
                                 MetaValue::Symbol(sym.clone()),
-                                MetaValue::String(aname.clone()),
-                                MetaValue::List(if raw_arg.is_empty() {
-                                    Vec::new()
-                                } else {
-                                    vec![MetaValue::String(raw_arg.clone())]
-                                }),
+                                MetaValue::String(a.name()),
+                                MetaValue::List(crate::meta_driver::attr_arg_values(a.args.as_deref())),
                                 MetaValue::ModulePath(module.clone()),
                                 MetaValue::Span(a.span.line(), a.span.col()),
                             ],
@@ -46338,11 +46331,42 @@ impl Checker {
         let mut type_family_names: HashSet<(String, String)> = HashSet::new();
         let mut source_type_params: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut source_type_field_tys: HashMap<(String, String), Vec<ast::Type>> = HashMap::new();
-        // A record field's attributes as written (`help("...")`), keyed by
-        // module, type and field, for the `meta/fields.attrs` column.
+        // A record field's attributes, keyed by module, type and field, for
+        // the `meta/fields.attrs` column; a constructor's by module and
+        // constructor; a type's, a function's or a lemma's by module and
+        // name (a function's signature and equations share the name).
         let mut source_field_attrs: HashMap<(String, String, String), Vec<MetaValue>> = HashMap::new();
+        let mut source_ctor_attrs: HashMap<(String, String), Vec<MetaValue>> = HashMap::new();
+        let mut source_decl_attrs: HashMap<(String, String), Vec<MetaValue>> = HashMap::new();
         for (mn, flat) in &self.meta_state.source_decls_snap {
-            for (_, d) in flat {
+            for (decl_attrs, d) in flat {
+                let named = match d {
+                    ast::Decl::Data(x) => Some(&x.name),
+                    ast::Decl::Codata(x) => Some(&x.name),
+                    ast::Decl::OpaqueType(x) => Some(&x.name),
+                    ast::Decl::TypeAlias(x) => Some(&x.name),
+                    ast::Decl::OpenData(x) => Some(&x.name),
+                    ast::Decl::Signature(x) => Some(&x.name),
+                    ast::Decl::Prop(x) => Some(&x.name),
+                    ast::Decl::Foreign(x) => Some(&x.name),
+                    ast::Decl::Prim(x) => Some(&x.name),
+                    ast::Decl::ValueSig { name, .. } => Some(name),
+                    ast::Decl::Equation { eq, .. } => Some(&eq.name),
+                    _ => None,
+                };
+                if let Some(name) = named.filter(|_| !decl_attrs.is_empty()) {
+                    source_decl_attrs
+                        .entry((mn.clone(), name.text.clone()))
+                        .or_default()
+                        .extend(crate::meta_driver::attr_values(decl_attrs));
+                }
+                if let ast::Decl::Data(x) = d {
+                    if let ast::DataBody::Ctors(cs) = &x.body {
+                        for c in cs.iter().filter(|c| !c.attrs.is_empty()) {
+                            source_ctor_attrs.insert((mn.clone(), c.name.text.clone()), crate::meta_driver::attr_values(&c.attrs));
+                        }
+                    }
+                }
                 match d {
                     ast::Decl::Data(x) => {
                         decl_spans.insert((mn.clone(), x.name.text.clone()), x.span);
@@ -46380,10 +46404,7 @@ impl Checker {
                                         if !fi.attrs.is_empty() {
                                             source_field_attrs.insert(
                                                 (mn.clone(), x.name.text.clone(), fi.name.text.clone()),
-                                                fi.attrs.iter().map(|a| MetaValue::String(match &a.args {
-                                                    Some(args) => format!("{}({})", a.name(), args),
-                                                    None => a.name(),
-                                                })).collect(),
+                                                crate::meta_driver::attr_values(&fi.attrs),
                                             );
                                         }
                                     }
@@ -46502,7 +46523,7 @@ impl Checker {
                 MetaValue::Symbol(shape.into()),
                 MetaValue::Bool(is_open),
                 MetaValue::Bool(exported(module, name)),
-                MetaValue::List(Vec::new()),
+                MetaValue::List(source_decl_attrs.get(&(module.clone(), name.clone())).cloned().unwrap_or_default()),
                 MetaValue::Span(ty_span.line(), ty_span.col()),
                 MetaValue::TypeExpr(
                     std::iter::once(tk.identity.clone())
@@ -46598,7 +46619,9 @@ impl Checker {
                             MetaValue::String(name.clone()),
                             MetaValue::Nat(tag_idx as u128),
                             MetaValue::Bool(tk.fields.is_some()),
-                            MetaValue::List(Vec::new()),
+                            MetaValue::List(
+                                source_ctor_attrs.get(&(module.clone(), cname.clone())).cloned().unwrap_or_default(),
+                            ),
                             MetaValue::Span(1, 1),
                         ],
                     );
@@ -46674,7 +46697,7 @@ impl Checker {
                 ),
                 MetaValue::Bool(diverges),
                 MetaValue::Bool(exported(module, name)),
-                MetaValue::List(Vec::new()),
+                MetaValue::List(source_decl_attrs.get(&(module.clone(), name.clone())).cloned().unwrap_or_default()),
                 MetaValue::Span(fn_span.line(), fn_span.col()),
             ];
             for &tid in &fn_targets {

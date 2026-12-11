@@ -203,7 +203,6 @@ pub enum MetaValue {
     CoreExprId(u32),
     CoreVarId(u32),
     CoreBlockId(u32),
-    AttrArg(Box<MetaValue>),
     DeclAst(String),
     ExprAst(String),
     /// A side of a kernel-checked lemma's equation, named by the lemma's
@@ -289,7 +288,6 @@ impl MetaValue {
             MetaValue::CoreExprId(_) => 14,
             MetaValue::CoreVarId(_) => 15,
             MetaValue::CoreBlockId(_) => 16,
-            MetaValue::AttrArg(_) => 17,
             MetaValue::DeclAst(_) => 18,
             MetaValue::ExprAst(_) => 19,
             MetaValue::Option(_) => 20,
@@ -496,7 +494,6 @@ impl MetaData for MetaValue {
             | (MetaValue::CoreExprId(a), MetaValue::CoreExprId(b))
             | (MetaValue::CoreVarId(a), MetaValue::CoreVarId(b))
             | (MetaValue::CoreBlockId(a), MetaValue::CoreBlockId(b)) => a.cmp(b),
-            (MetaValue::AttrArg(a), MetaValue::AttrArg(b)) => a.meta_compare(b),
             (MetaValue::Option(a), MetaValue::Option(b)) => match (a, b) {
                 (None, None) => Ordering::Equal,
                 (None, Some(_)) => Ordering::Less,
@@ -599,7 +596,6 @@ impl MetaData for MetaValue {
             | MetaValue::CoreExprId(id)
             | MetaValue::CoreVarId(id)
             | MetaValue::CoreBlockId(id) => enc_u32(*id, out),
-            MetaValue::AttrArg(inner) => inner.encode_canonical_bytes(out),
             MetaValue::Option(opt) => match opt {
                 None => out.push(0),
                 Some(inner) => {
@@ -692,7 +688,6 @@ impl MetaData for MetaValue {
             14 => MetaValue::CoreExprId(dec_u32(input, cursor)?),
             15 => MetaValue::CoreVarId(dec_u32(input, cursor)?),
             16 => MetaValue::CoreBlockId(dec_u32(input, cursor)?),
-            17 => MetaValue::AttrArg(Box::new(MetaValue::decode_canonical_bytes(input, cursor)?)),
             18 => MetaValue::DeclAst(dec_str(input, cursor)?),
             19 => MetaValue::ExprAst(dec_str(input, cursor)?),
             29 => MetaValue::ExprPattern(dec_str(input, cursor)?),
@@ -783,7 +778,6 @@ impl MetaData for MetaValue {
             MetaValue::CoreExprId(id) => json!({"t": "CoreExprId", "v": id}),
             MetaValue::CoreVarId(id) => json!({"t": "CoreVarId", "v": id}),
             MetaValue::CoreBlockId(id) => json!({"t": "CoreBlockId", "v": id}),
-            MetaValue::AttrArg(inner) => json!({"t": "AttrArg", "v": inner.to_canonical_json()}),
             MetaValue::DeclAst(s) => json!({"t": "DeclAst", "v": s}),
             MetaValue::ExprAst(s) => json!({"t": "ExprAst", "v": s}),
             MetaValue::ExprPattern(s) => json!({"t": "ExprPattern", "v": s}),
@@ -902,10 +896,6 @@ impl MetaData for MetaValue {
             "CoreExprId" => MetaValue::CoreExprId(get_u32("v")?),
             "CoreVarId" => MetaValue::CoreVarId(get_u32("v")?),
             "CoreBlockId" => MetaValue::CoreBlockId(get_u32("v")?),
-            "AttrArg" => {
-                let inner = obj.get("v").ok_or_else(|| "missing AttrArg `v`".to_string())?;
-                MetaValue::AttrArg(Box::new(MetaValue::from_canonical_json(inner)?))
-            }
             "DeclAst" => MetaValue::DeclAst(get_str("v")?),
             "ExprAst" => MetaValue::ExprAst(get_str("v")?),
             "ExprPattern" => MetaValue::ExprPattern(get_str("v")?),
@@ -1054,6 +1044,7 @@ pub fn is_metadata_ty(
                     | "CoreVarId"
                     | "CoreBlockId"
                     | "AttrArg"
+                    | "Attr"
                     | "DeclAst"
                     | "ExprAst"
                     | "ExprPattern"
@@ -1443,6 +1434,8 @@ pub enum MetaColType {
     CoreVarId,
     CoreBlockId,
     AttrArg,
+    /// An attribute: its name and its arguments (`data/reflect.Attr`).
+    Attr,
     /// Any declaration a quotation builds, and the three kinds the
     /// declaration sinks take.
     DeclAst,
@@ -1494,6 +1487,7 @@ impl MetaColType {
             MetaColType::CoreVarId => "CoreVarId".into(),
             MetaColType::CoreBlockId => "CoreBlockId".into(),
             MetaColType::AttrArg => "AttrArg".into(),
+            MetaColType::Attr => "Attr".into(),
             MetaColType::DeclAst => "DeclAst".into(),
             MetaColType::TypeDeclAst => "TypeDeclAst".into(),
             MetaColType::InstanceDeclAst => "InstanceDeclAst".into(),
@@ -2201,6 +2195,7 @@ pub fn ast_type_to_meta_col_type(ty: &AstType) -> MetaColType {
             "CoreVarId" => MetaColType::CoreVarId,
             "CoreBlockId" => MetaColType::CoreBlockId,
             "AttrArg" => MetaColType::AttrArg,
+            "Attr" => MetaColType::Attr,
             "DeclAst" => MetaColType::DeclAst,
             "TypeDeclAst" => MetaColType::TypeDeclAst,
             "InstanceDeclAst" => MetaColType::InstanceDeclAst,
@@ -2723,7 +2718,7 @@ impl TableRegistry {
                 col("package", MetaColType::String, 1, false),
                 col("is_parameterized", MetaColType::Bool, 2, false),
                 col("exports", MetaColType::List(Box::new(MetaColType::Symbol)), 3, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 4, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 4, false),
                 col("span", MetaColType::Span, 5, false),
             ],
             &["path"],
@@ -2785,7 +2780,7 @@ impl TableRegistry {
                 col("name", MetaColType::String, 2, false),
                 col("decl_kind", MetaColType::Enum("SourceDeclKind"), 3, false),
                 col("is_exported", MetaColType::Bool, 4, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 5, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 5, false),
                 col("span", MetaColType::Span, 6, false),
             ],
             &["symbol"],
@@ -2823,7 +2818,7 @@ impl TableRegistry {
                 col("shape", MetaColType::Enum("TypeShape"), 5, false),
                 col("is_open", MetaColType::Bool, 6, false),
                 col("is_exported", MetaColType::Bool, 7, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 8, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 8, false),
                 col("span", MetaColType::Span, 9, false),
                 // The type applied to its own parameters (`Main.Box a`), the
                 // head a deriver's instance is written over.
@@ -2846,7 +2841,7 @@ impl TableRegistry {
                 col("multiplicity", MetaColType::Enum("Mult"), 5, false),
                 col("erased", MetaColType::Bool, 6, false),
                 col("dependent_refs", MetaColType::List(Box::new(MetaColType::String)), 7, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 8, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 8, false),
                 col("span", MetaColType::Span, 9, false),
             ],
             &["owner", "ctor", "index"],
@@ -2864,7 +2859,7 @@ impl TableRegistry {
                 col("return_type", MetaColType::TypeExpr, 3, false),
                 col("index", MetaColType::Nat, 4, false),
                 col("is_record_ctor", MetaColType::Bool, 5, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 6, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 6, false),
                 col("span", MetaColType::Span, 7, false),
             ],
             &["owner", "name"],
@@ -2896,7 +2891,7 @@ impl TableRegistry {
                 col("constraints", MetaColType::List(Box::new(MetaColType::String)), 5, false),
                 col("diverges", MetaColType::Bool, 6, false),
                 col("is_exported", MetaColType::Bool, 7, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 8, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 8, false),
                 col("span", MetaColType::Span, 9, false),
             ]
         };
@@ -3096,7 +3091,7 @@ impl TableRegistry {
                 col("lhs_head", MetaColType::Option(Box::new(MetaColType::Symbol)), 2, false),
                 col("rhs_head", MetaColType::Option(Box::new(MetaColType::Symbol)), 3, false),
                 col("is_eq", MetaColType::Bool, 4, false),
-                col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 5, false),
+                col("attrs", MetaColType::List(Box::new(MetaColType::Attr)), 5, false),
                 col("span", MetaColType::Span, 6, false),
                 // A kernel-checked equation's two sides, the pattern and
                 // template a `compiler/RewriteRule` row draws.
@@ -4211,6 +4206,7 @@ pub fn parse_meta_col_type_str(s: &str) -> MetaColType {
         "CoreVarId" => MetaColType::CoreVarId,
         "CoreBlockId" => MetaColType::CoreBlockId,
         "AttrArg" => MetaColType::AttrArg,
+        "Attr" => MetaColType::Attr,
         "DeclAst" => MetaColType::DeclAst,
         "TypeDeclAst" => MetaColType::TypeDeclAst,
         "InstanceDeclAst" => MetaColType::InstanceDeclAst,

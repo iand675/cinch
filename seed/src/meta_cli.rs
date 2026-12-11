@@ -844,7 +844,6 @@ fn render_value_json(value: &MetaValue) -> serde_json::Value {
             render_value(a),
             render_value(b)
         )),
-        MetaValue::AttrArg(inner) => render_value_json(inner),
     }
 }
 
@@ -1467,18 +1466,19 @@ pub(crate) fn render_value(value: &MetaValue) -> String {
             if fields.is_empty() {
                 ctor.clone()
             } else {
-                format!(
-                    "{} {}",
-                    ctor,
-                    fields.iter().map(render_value).collect::<Vec<_>>().join(" ")
-                )
+                // A constructor applied to arguments is parenthesized
+                // when it is itself an argument.
+                let arg = |f: &MetaValue| match f {
+                    MetaValue::Adt { fields, .. } if !fields.is_empty() => format!("({})", render_value(f)),
+                    _ => render_value(f),
+                };
+                format!("{} {}", ctor, fields.iter().map(arg).collect::<Vec<_>>().join(" "))
             }
         }
         MetaValue::Bottom => "⊥".into(),
         MetaValue::Conflict(a, b) => {
             format!("conflict({}, {})", render_value(a), render_value(b))
         }
-        MetaValue::AttrArg(inner) => render_value(inner),
     }
 }
 

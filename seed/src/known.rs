@@ -56,13 +56,17 @@ known! {
     SCHEME = "data/reflect.Scheme";
     SPAN = "data/reflect.Span";
     EXP_ID = "data/reflect.ExpId";
-    ATTR_ARG = "data/reflect.AttrArg";
     CORE_EXPR_ID = "data/reflect.CoreExprId";
     CORE_VAR_ID = "data/reflect.CoreVarId";
     CORE_BLOCK_ID = "data/reflect.CoreBlockId";
     EXPR_PATTERN = "data/reflect.ExprPattern";
     EXPR_TEMPLATE = "data/reflect.ExprTemplate";
     META_DYN = "data/reflect.MetaDyn";
+    /// An attribute as relational data: `Attr` is its name and arguments,
+    /// and each argument is an `AttrArg` (relational metaprogramming
+    /// specification section 3, `attrs: List Attr`).
+    ATTR = "data/reflect.Attr";
+    ATTR_ARG = "data/reflect.AttrArg";
     /// The capability a rule's closure code runs under: the rule's module
     /// and the span of the code being evaluated.
     RULE_SITE = "data/reflect.RuleSite";
@@ -108,6 +112,14 @@ known! {
     SET_BIN = "data/set.Bin";
     MAP_TIP = "data/map.Tip";
     MAP_BIN = "data/map.Bin";
+    /// The constructors of an attribute argument (`data/reflect.AttrArg`).
+    ATTR_FLAG = "data/reflect.AttrFlag";
+    ATTR_KEYED = "data/reflect.AttrKeyed";
+    ATTR_STRING = "data/reflect.AttrString";
+    ATTR_INT = "data/reflect.AttrInt";
+    ATTR_BOOL = "data/reflect.AttrBool";
+    ATTR_CALL = "data/reflect.AttrCall";
+    ATTR_TEXT = "data/reflect.AttrText";
 }
 
 known! {

@@ -41,6 +41,7 @@ fn meta_col_ty(col: &crate::meta_tables::MetaColType) -> Ty {
         C::CoreVarId => adt(known::CORE_VAR_ID, Vec::new()),
         C::CoreBlockId => adt(known::CORE_BLOCK_ID, Vec::new()),
         C::AttrArg => adt(known::ATTR_ARG, Vec::new()),
+        C::Attr => adt(known::ATTR, Vec::new()),
         C::DeclAst => adt("DeclAst", Vec::new()),
         C::TypeDeclAst => adt("TypeDeclAst", Vec::new()),
         C::InstanceDeclAst => adt("InstanceDeclAst", Vec::new()),
@@ -73,6 +74,7 @@ fn meta_vocabulary_type(name: &str) -> Option<&'static str> {
         "Span" => known::SPAN,
         "ExpId" => known::EXP_ID,
         "AttrArg" => known::ATTR_ARG,
+        "Attr" => known::ATTR,
         "CoreExprId" => known::CORE_EXPR_ID,
         "CoreVarId" => known::CORE_VAR_ID,
         "CoreBlockId" => known::CORE_BLOCK_ID,
@@ -577,11 +579,6 @@ impl Checker {
         if identity == Some(known::META_DYN) {
             return Ok(self.meta_dyn_value(v));
         }
-        if identity == Some(known::ATTR_ARG) {
-            // An attribute argument carries the canonical text of whatever
-            // relational value the column holds, so it reads back exactly.
-            return Ok(meta_handle(known::ATTR_ARG, vec![Value::Str(v.to_canonical_json().to_string())]));
-        }
         Ok(match v {
             MetaValue::Unit => Value::Unit,
             MetaValue::Bool(b) => Value::Bool(*b),
@@ -628,9 +625,6 @@ impl Checker {
                     Some(Ty::Nat | Ty::Int | Ty::Prim(_)) => number(n.to_string(), true, i64::from(*n)),
                     _ => meta_handle(own, vec![meta_nat(u128::from(*n))]),
                 }
-            }
-            MetaValue::AttrArg(_) => {
-                meta_handle(known::ATTR_ARG, vec![Value::Str(v.to_canonical_json().to_string())])
             }
             MetaValue::DeclAst(s) | MetaValue::ExprAst(s) => match identity {
                 None | Some(known::STRING) => Value::Str(s.clone()),
@@ -843,14 +837,6 @@ impl Checker {
             Some(known::CORE_VAR_ID) => MetaValue::CoreVarId(small(fields.first())),
             Some(known::CORE_BLOCK_ID) => MetaValue::CoreBlockId(small(fields.first())),
             Some(known::META_DYN) => self.meta_dyn_to_meta(ctor, fields),
-            Some(known::ATTR_ARG) => {
-                use crate::meta_tables::MetaData;
-                let raw = text(fields);
-                serde_json::from_str(&raw)
-                    .ok()
-                    .and_then(|json| MetaValue::from_canonical_json(&json).ok())
-                    .unwrap_or(MetaValue::String(raw))
-            }
             Some(identity) => {
                 let kind = self.known_type(identity).cloned();
                 let info = resolved.map(|(_, info)| info);

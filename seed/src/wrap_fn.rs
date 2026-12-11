@@ -385,7 +385,6 @@ fn meta_spelling(v: &crate::meta_tables::MetaValue) -> String {
             parts.sort();
             format!("{{ {} }}", parts.join(", "))
         }
-        MetaValue::AttrArg(x) => meta_spelling(x),
         MetaValue::Bottom => "_".to_string(),
         MetaValue::Conflict(a, b) => format!("conflict({}, {})", meta_spelling(a), meta_spelling(b)),
         _ => format!("{v:?}"),

@@ -442,6 +442,9 @@ pub struct MetaState {
     pub tests: Vec<(String, String, ast::Term, Span)>,
     pub meta_fn_names: HashSet<(String, String)>,
     pub source_decls_snap: Vec<(String, Vec<(Vec<ast::Attribute>, ast::Decl)>)>,
+    /// Each module's own attributes (`#![safe]`, and the outer attributes
+    /// of a nested `module` block), for `meta/modules.attrs`.
+    pub module_attrs: HashMap<String, Vec<ast::Attribute>>,
     /// The type declarations `compiler/TypeDecl` rows generated, by target
     /// module, flattened as `source_decls_snap` is: their `deriving`
     /// clauses request derived instances exactly as a source type's do.
@@ -719,6 +722,161 @@ pub fn split_attr_args(raw: &str) -> Vec<String> {
     out
 }
 
+/// An attribute as the relational `Attr` record (`data/reflect.Attr`): its
+/// name and its arguments, each parsed into an `AttrArg`.
+pub fn attr_value(attr: &ast::Attribute) -> MetaValue {
+    MetaValue::Record {
+        fields: vec![
+            ("name".to_string(), MetaValue::String(attr.name())),
+            ("args".to_string(), MetaValue::List(attr_arg_values(attr.args.as_deref()))),
+        ],
+    }
+}
+
+/// Attributes as a list of `Attr` records, in source order.
+pub fn attr_values(attrs: &[ast::Attribute]) -> Vec<MetaValue> {
+    attrs.iter().map(attr_value).collect()
+}
+
+/// The arguments of an attribute as `AttrArg` values: the comma-separated
+/// items between its parentheses, or the one value after `#[name=...]`.
+pub fn attr_arg_values(raw: Option<&str>) -> Vec<MetaValue> {
+    match raw {
+        None => Vec::new(),
+        Some(raw) => match raw.trim().strip_prefix('=') {
+            Some(value) => vec![attr_arg_value(value)],
+            None => split_attr_args(raw).iter().map(|item| attr_arg_value(item)).collect(),
+        },
+    }
+}
+
+/// One attribute argument as an `AttrArg`: a whole string literal, an
+/// integer or boolean literal, a bare name, `key = value`, a nested call
+/// `name(args)`, or, for anything else, its source text.
+#[crate::grows_stack]
+pub fn attr_arg_value(item: &str) -> MetaValue {
+    use crate::known;
+    let ctor = |identity: &str, tag: u32, fields: Vec<MetaValue>| MetaValue::Adt { ctor: identity.to_string(), tag, fields };
+    let item = item.trim();
+    if let Some(text) = whole_string_literal(item) {
+        return ctor(known::ATTR_STRING, 2, vec![MetaValue::String(text)]);
+    }
+    if let Ok(n) = item.parse::<i128>() {
+        return ctor(known::ATTR_INT, 3, vec![MetaValue::Int(n)]);
+    }
+    match item {
+        "True" | "true" => return ctor(known::ATTR_BOOL, 4, vec![MetaValue::Bool(true)]),
+        "False" | "false" => return ctor(known::ATTR_BOOL, 4, vec![MetaValue::Bool(false)]),
+        _ => {}
+    }
+    if is_attr_name(item) {
+        return ctor(known::ATTR_FLAG, 0, vec![MetaValue::String(item.to_string())]);
+    }
+    if let Some((key, value)) = split_keyed_attr_arg(item) {
+        return ctor(known::ATTR_KEYED, 1, vec![MetaValue::String(key.to_string()), attr_arg_value(value)]);
+    }
+    if let Some((name, inner)) = item.split_once('(').filter(|(name, inner)| {
+        is_attr_name(name) && inner.ends_with(')') && balanced_attr_text(&inner[..inner.len() - 1])
+    }) {
+        let args = split_attr_args(&inner[..inner.len() - 1]).iter().map(|a| attr_arg_value(a)).collect();
+        return ctor(known::ATTR_CALL, 5, vec![MetaValue::String(name.to_string()), MetaValue::List(args)]);
+    }
+    ctor(known::ATTR_TEXT, 6, vec![MetaValue::String(item.to_string())])
+}
+
+/// A name an attribute argument may be: a (possibly qualified) identifier
+/// such as `flatten`, `meta-cartesian`, `C` or `text/show/Show`.
+fn is_attr_name(text: &str) -> bool {
+    let mut chars = text.chars();
+    matches!(chars.next(), Some(c) if c.is_alphabetic() || c == '_')
+        && chars.all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '/' | '.' | '\'' | '?' | '!'))
+        && !text.ends_with(['-', '/', '.'])
+}
+
+/// The text of `item` when all of it is one string literal, unescaped.
+fn whole_string_literal(item: &str) -> Option<String> {
+    let inner = item.strip_prefix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.char_indices();
+    while let Some((at, c)) = chars.next() {
+        match c {
+            '"' => return (at + 1 == inner.len()).then_some(out),
+            '\\' => match chars.next().map(|(_, e)| e) {
+                Some('n') => out.push('\n'),
+                Some('t') => out.push('\t'),
+                Some('r') => out.push('\r'),
+                Some(other) => out.push(other),
+                None => return None,
+            },
+            _ => out.push(c),
+        }
+    }
+    None
+}
+
+/// `key = value` at the item's top level: an `=` outside any string or
+/// bracket that is not part of `==`, `/=`, `<=`, `>=` or `!=`.
+fn split_keyed_attr_arg(item: &str) -> Option<(&str, &str)> {
+    let bytes = item.as_bytes();
+    let (mut depth, mut in_str, mut escape) = (0usize, false, false);
+    for (i, &b) in bytes.iter().enumerate() {
+        if in_str {
+            match b {
+                _ if escape => escape = false,
+                b'\\' => escape = true,
+                b'"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match b {
+            b'"' => in_str = true,
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => depth = depth.saturating_sub(1),
+            b'=' if depth == 0 => {
+                let before = i.checked_sub(1).map(|j| bytes[j]);
+                let after = bytes.get(i + 1).copied();
+                if after == Some(b'=') || matches!(before, Some(b'=' | b'/' | b'<' | b'>' | b'!')) {
+                    return None;
+                }
+                let key = item[..i].trim();
+                return is_attr_name(key).then(|| (key, item[i + 1..].trim()));
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Whether brackets balance in `text` outside its string literals, so a
+/// trailing `)` closes the call's own `(`.
+fn balanced_attr_text(text: &str) -> bool {
+    let (mut depth, mut in_str, mut escape) = (0i64, false, false);
+    for c in text.chars() {
+        if in_str {
+            match c {
+                _ if escape => escape = false,
+                '\\' => escape = true,
+                '"' => in_str = false,
+                _ => {}
+            }
+            continue;
+        }
+        match c {
+            '"' => in_str = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+    depth == 0 && !in_str
+}
+
 /// Strip an optional `param = ` prefix and decode an attribute argument according to `col_ty`.
 pub fn parse_attr_arg_for_col(raw: &str, col_name: &str, col_ty: &MetaColType) -> MetaValue {
     let val_part = raw
@@ -757,6 +915,7 @@ pub fn parse_attr_arg_for_col(raw: &str, col_name: &str, col_ty: &MetaColType) -
         Some(out)
     };
     match col_ty {
+        MetaColType::AttrArg => attr_arg_value(val_part),
         MetaColType::String => {
             MetaValue::String(unquote(trimmed).unwrap_or_else(|| trimmed.to_string()))
         }

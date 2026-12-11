@@ -16,9 +16,15 @@
 -- defined in another module (`decl/here`, `hide/symbol`) records where
 -- the calling rule asked for its row.
 --
+-- An attribute is data, not a handle: `Attr` is its name and its
+-- arguments, each an `AttrArg` built from what the source wrote, and
+-- source code matches on them (`has-attr-in`, `attr-keyed`).
+--
 -- `Eq` is structural and `Ord` is the order the relational engine sorts
 -- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
--- then column, and the numbered handles by number.
+-- then column, the numbered handles by number, an `AttrArg` by
+-- constructor and then its fields, and an `Attr` by name and then its
+-- arguments.
 
 import data/bool
 import data/bytes
@@ -31,7 +37,9 @@ import relation/eq
 import relation/ord
 import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
 
-export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
+export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId
+export AttrArg, AttrFlag, AttrKeyed, AttrString, AttrInt, AttrBool, AttrCall, AttrText
+export Attr, has-attr-in, attr-keyed
 export CoreExprId, CoreVarId, CoreBlockId, ExprPattern, ExprTemplate
 export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
 export module-path, module-path-name, type-expr-text, symbol-name, span-line, span-column
@@ -66,10 +74,25 @@ data Span
 data ExpId
   | ExpId: Nat -> ExpId
 
--- An attribute argument, held as the canonical text of the relational
--- value it carries.
+-- One argument of an attribute, as the source wrote it between the
+-- attribute's parentheses (or after its `=`): a bare name (`flatten`,
+-- `C`, `text/show/Show`), `key = value`, a string, integer or boolean
+-- literal, a nested call (`always(fast)`), and anything else (an
+-- expression such as `n - 1`) as its source text.
 data AttrArg
-  | AttrArg: String -> AttrArg
+  | AttrFlag: String -> AttrArg
+  | AttrKeyed: String -> AttrArg -> AttrArg
+  | AttrString: String -> AttrArg
+  | AttrInt: Int -> AttrArg
+  | AttrBool: Bool -> AttrArg
+  | AttrCall: String -> List AttrArg -> AttrArg
+  | AttrText: String -> AttrArg
+
+-- One attribute on a declaration, field, constructor or module:
+-- `#[json(field_label = "snake_case", omit_nothing)]` is
+-- `Attr { name = "json", args = [AttrKeyed "field_label" (AttrString
+-- "snake_case"), AttrFlag "omit_nothing"] }`.
+data Attr = { name: String, args: List AttrArg }
 
 -- Core IR expression, variable and block identifiers.
 data CoreExprId
@@ -167,12 +190,79 @@ scheme-text t = case t of
 compare-scheme: Scheme -> Scheme -> I64
 compare-scheme x y = string-compare (scheme-text x) (scheme-text y)
 
-attr-arg-text: AttrArg -> String
-attr-arg-text a = case a of
-  AttrArg s -> s
+-- Whether `attrs` holds the attribute `key`. A key names an attribute
+-- (`"safe"` is `#[safe]` with any arguments), or an attribute and one of
+-- its bare flag arguments joined by a dash (`"json-flatten"` is
+-- `#[json(flatten)]`, alone or among other arguments).
+has-attr-in: List Attr -> String -> Bool
+has-attr-in attrs key = case attrs of
+  Nil -> False
+  Cons a rest -> attr-matches a key || has-attr-in rest key
+
+attr-matches: Attr -> String -> Bool
+attr-matches a key = a.name == key || flag-matches a.name a.args key
+
+flag-matches: String -> List AttrArg -> String -> Bool
+flag-matches name args key = case args of
+  Nil -> False
+  Cons (AttrFlag flag) rest ->
+    string-concat name (string-concat "-" flag) == key || flag-matches name rest key
+  Cons _ rest -> flag-matches name rest key
+
+-- The value of `key = value` in the first attribute named `name` in
+-- `attrs` that has one (`attr-keyed attrs "json" "field_label"`).
+attr-keyed: List Attr -> String -> String -> Option AttrArg
+attr-keyed attrs name key = case attrs of
+  Nil -> None
+  Cons a rest -> case (if a.name == name then keyed-in a.args key else None) of
+    Some v -> Some v
+    None -> attr-keyed rest name key
+
+keyed-in: List AttrArg -> String -> Option AttrArg
+keyed-in args key = case args of
+  Nil -> None
+  Cons (AttrKeyed k v) rest -> if k == key then Some v else keyed-in rest key
+  Cons _ rest -> keyed-in rest key
+
+-- Constructor order first, then the fields: the relational engine's
+-- order on the values the compiler builds.
+attr-arg-rank: AttrArg -> I64
+attr-arg-rank a = case a of
+  AttrFlag _ -> 0
+  AttrKeyed _ _ -> 1
+  AttrString _ -> 2
+  AttrInt _ -> 3
+  AttrBool _ -> 4
+  AttrCall _ _ -> 5
+  AttrText _ -> 6
+
+compare-bool: Bool -> Bool -> I64
+compare-bool x y = if x == y then 0 else if x then 1 else -1
+
+then-compare: I64 -> I64 -> I64
+then-compare first second = if eq-i64 first 0 then second else first
 
 compare-attr-arg: AttrArg -> AttrArg -> I64
-compare-attr-arg x y = string-compare (attr-arg-text x) (attr-arg-text y)
+compare-attr-arg x y = case (x, y) of
+  (AttrFlag a, AttrFlag b) -> string-compare a b
+  (AttrKeyed k v, AttrKeyed l w) -> then-compare (string-compare k l) (compare-attr-arg v w)
+  (AttrString a, AttrString b) -> string-compare a b
+  (AttrInt a, AttrInt b) -> int-cmp a b
+  (AttrBool a, AttrBool b) -> compare-bool a b
+  (AttrCall n xs, AttrCall m ys) -> then-compare (string-compare n m) (compare-attr-args xs ys)
+  (AttrText a, AttrText b) -> string-compare a b
+  _ -> if lt-i64 (attr-arg-rank x) (attr-arg-rank y) then -1 else 1
+
+-- Element by element, then the shorter list first.
+compare-attr-args: List AttrArg -> List AttrArg -> I64
+compare-attr-args xs ys = case (xs, ys) of
+  (Nil, Nil) -> 0
+  (Nil, _) -> -1
+  (_, Nil) -> 1
+  (Cons x xr, Cons y yr) -> then-compare (compare-attr-arg x y) (compare-attr-args xr yr)
+
+compare-attr: Attr -> Attr -> I64
+compare-attr x y = then-compare (string-compare x.name y.name) (compare-attr-args x.args y.args)
 
 compare-span: Span -> Span -> I64
 compare-span x y = case nat-cmp (span-line x) (span-line y) of
@@ -271,6 +361,16 @@ instance Ord_AttrArg: Ord AttrArg
   (<=) x y = le-i64 (compare-attr-arg x y) 0
   (>) x y = gt-i64 (compare-attr-arg x y) 0
   (>=) x y = ge-i64 (compare-attr-arg x y) 0
+
+instance Eq_Attr: Eq Attr
+  (==) x y = eq-i64 (compare-attr x y) 0
+  (/=) x y = ne-i64 (compare-attr x y) 0
+
+instance Ord_Attr: Ord Attr
+  (<) x y = lt-i64 (compare-attr x y) 0
+  (<=) x y = le-i64 (compare-attr x y) 0
+  (>) x y = gt-i64 (compare-attr x y) 0
+  (>=) x y = ge-i64 (compare-attr x y) 0
 
 instance Eq_Span: Eq Span
   (==) x y = eq-i64 (compare-span x y) 0

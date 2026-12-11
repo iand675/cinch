@@ -936,7 +936,20 @@ meta rule read-them = do
             .map(|row| row[8].clone())
             .unwrap_or_else(|| panic!("field {name}: {fields:?}"))
     };
-    assert_eq!(attrs_of("name"), List(vec![Str("help(\"who to greet\")".into())]));
+    let help_attr = cinch::meta_tables::MetaValue::Record {
+        fields: vec![
+            ("name".into(), Str("help".into())),
+            (
+                "args".into(),
+                List(vec![cinch::meta_tables::MetaValue::Adt {
+                    ctor: "data/reflect.AttrString".into(),
+                    tag: 2,
+                    fields: vec![Str("who to greet".into())],
+                }]),
+            ),
+        ],
+    };
+    assert_eq!(attrs_of("name"), List(vec![help_attr]));
     assert_eq!(attrs_of("loud"), List(Vec::new()));
 }
 

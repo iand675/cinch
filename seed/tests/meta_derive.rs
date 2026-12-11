@@ -419,7 +419,7 @@ main = case tagged of
 }
 
 /// `#[json(...)]` reaches a relational deriver: the type's options as the
-/// request's `options`, and each field's attribute, as written, in the
+/// request's `options`, and each field's attribute, as an `Attr`, in the
 /// field's `attrs`. `Outer` carries options and two flattened fields, so
 /// its derived `flat-code` is 1102; `Bare` carries neither and gets 0.
 #[test]
@@ -447,17 +447,10 @@ options-code o = case o of
   Some _ -> 100
   None -> 0
 
--- An attribute argument crosses as the canonical text of the value it
--- carries; a field attribute's value is the attribute as written.
-has-flatten: List AttrArg -> Bool
-has-flatten attrs = case attrs of
-  Nil -> False
-  Cons (AttrArg s) rest -> s == \"{\\\"t\\\":\\\"String\\\",\\\"v\\\":\\\"json(flatten)\\\"}\" || has-flatten rest
-
 meta flattened-fields: Symbol -> Query MetaFields
 meta flattened-fields owner = do
   f <- fields-of package owner
-  guard (has-flatten f.attrs)
+  guard (has-attr-in f.attrs \"json-flatten\")
   pure f
 
 scoped meta rule derive-flat = do
@@ -494,6 +487,60 @@ main =
 ").unwrap();
     let run = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
     assert_eq!(run.status.code(), Some(0), "run: {}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A program's records share field names with the prelude's `Attr` and
+/// `RuleSite` and with each other: `Person` and `Pet` both have `name`,
+/// `Person` has `span`, and every access, `\p -> p.name` passed to `map`
+/// included, reads the record its operand's type names while a rule in
+/// the same module reads `Attr` values.
+#[test]
+fn records_share_field_names_with_attr() {
+    let dir = scratch_dir("shared_fields");
+    let main = "\
+import data/string (string-join)
+
+data Person = {
+  name: String,
+  #[json(flatten)]
+  span: Int,
+}
+
+data Pet = { name: String }
+
+meta table Seen = { who: String, flagged: Bool }
+
+meta rule flags = do
+  f <- meta/fields { owner = 'Main/Person }
+  insert Seen { who = f.name, flagged = has-attr-in f.attrs \"json-flatten\" }
+
+names: List Person -> String
+names ps = string-join (map (\\p -> p.name) ps) \",\"
+
+spans: List Person -> List Int
+spans ps = map (\\p -> p.span) ps
+
+main: Int
+main =
+  let ps = [Person { name = \"a\", span = 1 }, Person { name = \"b\", span = 2 }] in
+  if names ps /= \"a,b\" then 1
+  else if spans ps /= [1, 2] then 2
+  else if (Pet { name = \"rex\" }).name /= \"rex\" then 3
+  else 0
+";
+    std::fs::write(dir.join("Main.cinch"), main).unwrap();
+    let run = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(0), "run: {}", String::from_utf8_lossy(&run.stderr));
+    let seen = cinch_cmd(&dir).args(["meta", "inspect", "Seen", "Main.cinch"]).output().unwrap();
+    let seen = String::from_utf8_lossy(&seen.stdout);
+    let flagged = |field: &str| {
+        seen.lines()
+            .find(|l| l.starts_with(&format!("\"{field}\"")))
+            .unwrap_or_else(|| panic!("no row for {field}:\n{seen}"))
+            .contains("True")
+    };
+    assert!(flagged("span") && !flagged("name"), "{seen}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

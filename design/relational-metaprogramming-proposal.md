@@ -341,7 +341,7 @@ Four design choices make writing correct, fast rules effortless on the first try
 Every column of a `meta table` and every key/value of a `meta lattice` must have a type satisfying the compiler-derived `MetaData` constraint. A type `T` satisfies `MetaData` iff:
 
 1. `T` is a ground primitive (`Bool`, `Int`, `Nat`, `U8`..`U64`, `I8`..`I64`, `Char`, `String`, `Bytes`), OR
-2. `T` is a built-in reflection handle (`Symbol`, `ModulePath`, `TypeId`, `TypeExpr`, `Scheme`, `Span`, `ExpId`, `AttrArg`, `DeclAst`, `ExprAst`, `CoreBlockId`, `CoreVarId`), OR
+2. `T` is a built-in reflection handle (`Symbol`, `ModulePath`, `TypeId`, `TypeExpr`, `Scheme`, `Span`, `ExpId`, `DeclAst`, `ExprAst`, `CoreBlockId`, `CoreVarId`), OR
 3. `T` is a standard finite container (`Option a`, `List a`, `Set a`, `Map k v`) whose arguments satisfy `MetaData`, OR
 4. `T` is a `data` record or sum type whose constructors are non-existential and whose non-erased fields all satisfy `MetaData`.
 
@@ -352,6 +352,32 @@ Every column of a `meta table` and every key/value of a `meta lattice` must have
 - Total structural `Compare` (for canonical deterministic sorting),
 - Deterministic 128-bit content hash (`meta-hash`, for hash-join buckets and `.cinchif` fingerprints),
 - Canonical `.cinchif` JSON/binary round-trip serialization.
+
+#### Attributes as data (`Attr`, `AttrArg`)
+
+An attribute is relational data, not a handle. `data/reflect` (re-exported by the prelude) declares it, and every `attrs` column below is a `List Attr`:
+
+```cinch
+data AttrArg
+  | AttrFlag: String -> AttrArg                 -- flatten, C, text/show/Show
+  | AttrKeyed: String -> AttrArg -> AttrArg     -- field_label = "snake_case"
+  | AttrString: String -> AttrArg               -- "/users"
+  | AttrInt: Int -> AttrArg                     -- 2000, -1
+  | AttrBool: Bool -> AttrArg                   -- True, false
+  | AttrCall: String -> List AttrArg -> AttrArg -- always(fast)
+  | AttrText: String -> AttrArg                 -- n - 1 (any other argument, as written)
+
+data Attr = { name: String, args: List AttrArg }
+```
+
+The compiler builds the arguments from the attribute's source: the comma-separated items between its parentheses (or the one value after `#[name=...]`), each read in this order as a whole string literal, an integer literal, a boolean literal, a bare (possibly qualified) name, `key = value` (an `=` at the item's top level that is not part of `==`, `/=`, `<=`, `>=` or `!=`, with the value read by the same rules), a call `name(args)`, and otherwise the item's text. `#[json(field_label = "snake_case", omit_nothing)]` is `Attr { name = "json", args = [AttrKeyed "field_label" (AttrString "snake_case"), AttrFlag "omit_nothing"] }`; `meta/attrs.args` is the same argument list.
+
+Two helpers read attribute lists:
+
+- `has-attr-in: List Attr -> String -> Bool` holds when some attribute matches the key. A key matches an attribute named exactly the key (`"safe"` is `#[safe]` or `#![safe]`, whatever its arguments), or an attribute `name` with a bare flag argument `flag` when the key is `name-flag` (`"json-flatten"` is `#[json(flatten)]`, alone or among other arguments).
+- `attr-keyed: List Attr -> String -> String -> Option AttrArg` is the value of `key = value` in the first attribute with the given name that has one (`attr-keyed f.attrs "json" "rename"`).
+
+`Eq` is structural, and `Ord` orders an `AttrArg` by constructor and then its fields and an `Attr` by name and then its arguments, the order the relational engine sorts rows by.
 
 ### 3.2 Join-semilattices (`signature Lattice`)
 
@@ -551,7 +577,7 @@ All `meta/*` tables are populated exclusively by the compiler. Direct `insert` i
 | `meta/modules` | `{ path: ModulePath, package: String, is_parameterized: Bool, exports: List Symbol, attrs: List Attr, span: Span }` | `path` | Yes (module headers) |
 | `meta/imports` | `{ from_module: ModulePath, to_module: ModulePath, alias: Option String, is_meta: Bool, span: Span }` | `(from_module, to_module, span)` | Yes (public edges) |
 | `meta/attrs` | `{ target: Symbol, name: String, args: List AttrArg, module: ModulePath, span: Span }` | `(target, name, span)` | Yes (for exported targets; typed `meta attr` also populates `attr/<name>`) |
-| `attr/<name>` | `{ target: Symbol, module: ModulePath, span: Span, field: Option String, <one column per declared parameter> }` | `(target, field, span)` | Yes. A typed `meta attr` table; on a record field (`on Field`) `target` is the owning type and `field` the field's name, on a declaration `field` is `None`. Field attributes also appear, as written, in `meta/fields.attrs` (not in `meta/attrs`). |
+| `attr/<name>` | `{ target: Symbol, module: ModulePath, span: Span, field: Option String, <one column per declared parameter> }` | `(target, field, span)` | Yes. A typed `meta attr` table; on a record field (`on Field`) `target` is the owning type and `field` the field's name, on a declaration `field` is `None`. Field attributes also appear, as `Attr` values, in `meta/fields.attrs` (not in `meta/attrs`). |
 | `meta/target` | `{ arch: Arch, os: Os, abi: Abi, word_size: Nat, features: Set TargetFeature }` | singleton | Active compilation target (replaces bespoke `when` / `target rewrite` syntax) |
 
 #### Step 2 tables (Resolved Types, Signatures, Functions, Instances)
