@@ -235,3 +235,159 @@ main = if apply (\a -> length [a.id, a.id, a.id]) == 3 then 0 else 1
         ],
     );
 }
+
+/// A package defining an HKD row, a class with an instance over it, a
+/// family-layout dependent function and an effect-polymorphic one.
+const ROWS_PACKAGE: &str = r#"import data/core (Result, Ok, Err)
+import data/option
+import data/string
+import effect/throw (Throw, throw, catch)
+import relation/eq ((==))
+
+export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Label, label, account-id, IdText, id-text, attempt
+
+data Nullity | Required | Optional
+data ResultCtx | ResultCtx
+data ExprCtx s | ExprCtx
+
+data ColRef s (n: Nullity) a = { column: String }
+
+type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
+  Col ResultCtx Required a = a;
+  Col ResultCtx Optional a = Option a;
+  Col (ExprCtx s) n a = ColRef s n a
+}
+
+data Account ctx = {
+  id: Col ctx Required I32,
+  login: Col ctx Required String,
+  note: Col ctx Optional String,
+  balance: Col ctx Required Int,
+}
+
+account-id: forall ctx. Account ctx -> Col ctx Required I32
+account-id a = a.id
+
+signature IdText ctx
+  id-text: Col ctx Required I32 -> String
+
+instance IdText_Result: IdText ResultCtx
+  id-text i = if i == 900 then "900" else "other"
+
+instance IdText_Expr s: IdText (ExprCtx s)
+  id-text c = c.column
+
+signature Label a
+  label: a -> String
+
+instance Label_Account ctx: (it: IdText ctx) => Label (Account ctx)
+  label a = id-text a.id
+
+-- Effect-polymorphic: specialized at each use's error type.
+attempt: forall e a. ([Throw e] a) -> Result e a
+attempt body = catch body
+"#;
+
+/// A program over the package: the package's instance at two contexts, its
+/// own instance over the package's row, the package's dependent function,
+/// and its effect-polymorphic one.
+const ROWS_PROGRAM: &str = r#"module main
+
+import data/core (Result, Ok, Err)
+import data/option
+import data/string
+import effect/throw (throw)
+import relation/eq ((==), (/=))
+import data/rows
+
+signature Width a
+  width: a -> String
+
+instance Width_Account ctx: (it: IdText ctx) => Width (Account ctx)
+  width a = id-text (account-id a)
+
+row: Account ResultCtx
+row = Account 900 "ada" None 7
+
+expr: Account (ExprCtx Unit)
+expr = Account (ColRef { column = "id" }) (ColRef { column = "login" }) (ColRef { column = "note" }) (ColRef { column = "balance" })
+
+failed: Bool
+failed = case attempt (throw "no") of
+  Err e -> e == "no"
+  Ok _ -> False
+
+main: Int
+main =
+  if label row /= "900" then 1
+  else if label expr /= "id" then 2
+  else if width row /= "900" then 3
+  else if width expr /= "id" then 4
+  else if id-text (account-id row) /= "900" then 5
+  else if not failed then 6
+  else 0
+"#;
+
+/// Build the program against the package built as a package object, with
+/// `extra` flags, and run it.
+fn run_against_package_object(tag: &str, extra: &[&str]) {
+    let dir = tempfile::tempdir().expect("project dir");
+    let files = [
+        ("package.toml", "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n"),
+        ("main.cinch", ROWS_PROGRAM),
+        ("vendor/acme/rows/0.1.0/package.toml", "schema = 2\nname = \"acme/rows\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"data/rows.cinch\" },\n]\n"),
+        ("vendor/acme/rows/0.1.0/data/rows.cinch", ROWS_PACKAGE),
+    ];
+    for (name, text) in files {
+        let path = dir.path().join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    let package = dir.path().join("vendor/acme/rows/0.1.0");
+    let object = package.join("rows.o");
+    let mut options = cinch::driver::DriverOptions::default();
+    options.emit_modules = vec!["data/rows".to_string()];
+    let code = cinch::driver::driver_with_profile_opts(
+        cinch::driver::Mode::EmitObject,
+        cinch::driver::StageMode::Refresh,
+        &package.join("data/rows.cinch"),
+        Some(&object),
+        &cinch::core::TargetProfile::native(),
+        &options,
+    )
+    .expect("build the package object");
+    assert_eq!(code, 0);
+    let caches = tempfile::tempdir().expect("cache dir");
+    let cpk = package.join("build/package.cpk");
+    let mut args: Vec<&str> = vec!["build", "main.cinch", "-o", "bin", "--package-object", object.to_str().unwrap()];
+    for flag in extra {
+        args.push(if *flag == "<cpk>" { cpk.to_str().unwrap() } else { flag });
+    }
+    let build = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(dir.path())
+        .args(&args)
+        .env_remove("CINCH_BASE")
+        .env_remove("CINCH_STDLIB")
+        .env("CINCH_NO_QUERY_CACHE", "1")
+        .env("CINCH_SHARED_CACHE", caches.path().join("shared"))
+        .env("CINCH_STORE", caches.path().join("store"))
+        .output()
+        .expect("run cinch");
+    assert_eq!(build.status.code(), Some(0), "{tag}: build failed:\n{}", String::from_utf8_lossy(&build.stderr));
+    let run = Command::new(dir.path().join("bin")).env("CINCH_LEAK_CHECK", "1").output().expect("run the program");
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert_eq!(run.status.code(), Some(0), "{tag}: program failed\n{stderr}");
+    assert!(stderr.contains("leaked=0"), "{tag}: blocks leaked\n{stderr}");
+}
+
+/// Copies specialized for this program, of the package's instance, of its
+/// dependent and effect-polymorphic functions, and of the program's own
+/// instance over the package's row, are the program's units: the package
+/// object was built before the program existed and cannot hold them. (The
+/// package is checked from source: checking against its interface refuses
+/// the type-family schemes it exports.)
+#[test]
+fn specialized_copies_of_a_package_s_code_link_into_the_program() {
+    run_against_package_object("package object", &[]);
+    run_against_package_object("interface optimisations", &["--interface-optimisations", "<cpk>"]);
+}
