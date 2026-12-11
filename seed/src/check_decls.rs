@@ -13157,19 +13157,43 @@ impl Checker {
                                 && (name.starts_with("saturating-sub-")
                                     || name.starts_with("wrapping-sub-")
                                     || name.starts_with("sub-sat-"));
-                            // A wrapping step is exact arithmetic only while it
-                            // stays inside the carrier's range; past the top it
-                            // comes back round and the "step" is not a step at
-                            // all (`up 0 (2^64 - 1)` increments to the maximum,
-                            // then wraps to `0` and never exits). So a wrapping
-                            // step carries a no-wrap obligation,
-                            // `sum <= <carrier max>`, which the loop guard must
-                            // supply. A strict guard does (`lo < hi <= max`
-                            // gives `lo + 1 <= max`); an inclusive one does
-                            // not, and is refused.
-                            let wraps = steps
-                                && (name.starts_with("wrapping-add-")
-                                    || name.starts_with("wrapping-mul-"));
+                            // A `wrapping-*` name is only arithmetic when this
+                            // reader knows the carrier's range. `wrapping-add-`
+                            // and `wrapping-mul-` are the families whose step
+                            // can leave the range at the top; their width comes
+                            // from the intrinsic's own suffix, and a suffix that
+                            // names no `i128` range (`u128`) or no width at all
+                            // (`u24`, an unknown target word) leaves the step
+                            // unreadable rather than trusted. `wrapping-sub-`
+                            // is handled by the truncating family above, whose
+                            // exactness side is `b <= a`; the arithmetic below
+                            // adds the range obligations that keep it inside
+                            // the carrier.
+                            let wrap_range = if steps {
+                                match name
+                                    .strip_prefix("wrapping-add-")
+                                    .or_else(|| name.strip_prefix("wrapping-mul-"))
+                                {
+                                    Some(suffix) => match wrap_width(suffix) {
+                                        Some(range) => Some(range),
+                                        None => return None,
+                                    },
+                                    None => None,
+                                }
+                            } else {
+                                // A *measure* or *guard* reading charges no side
+                                // conditions, so a wrapping form there would be
+                                // an unproved exactness claim. `lt-u64
+                                // (wrapping-add-u64 i 16) n` states a bound on
+                                // the wrapped value, which is not the sum: at
+                                // `i = 2^64 - 8` it is `8 < n` while the sum is
+                                // far above `n`. Such a form is not arithmetic
+                                // at all in this reading.
+                                if name.starts_with("wrapping-") {
+                                    return None;
+                                }
+                                None
+                            };
                             let bin = if truncated {
                                 Some(crate::types::IdxOp::Sub)
                             } else {
@@ -13201,18 +13225,66 @@ impl Checker {
                                     ));
                                 }
                                 let term = ITerm::Bin(op, Box::new(lhs), Box::new(rhs));
-                                if wraps {
-                                    // The carrier's maximum is not a type fact
-                                    // this reader has, but the intrinsic's own
-                                    // name states the width, so the obligation
-                                    // is `sum <= max(u64)` and the proof stage
-                                    // resolves it.
-                                    if let Some(max) = wrap_max_var(name) {
+                                // A wrapping step is exact arithmetic only
+                                // while it stays inside the carrier's range;
+                                // past either end it comes back round and the
+                                // "step" is not a step at all (`up 0 (2^64 -
+                                // 1)` increments to the maximum, then wraps to
+                                // `0` and never exits). So a wrapping step
+                                // carries the obligation `min <= sum <= max`,
+                                // which the loop guard must supply. A strict
+                                // guard does (`lo < hi <= max` gives `lo + 1
+                                // <= max`); an inclusive one does not.
+                                //
+                                // The lower bound is not decoration: a signed
+                                // sum underflows to the maximum word, where the
+                                // loop's upper guard still holds, so a
+                                // `min <=`-free reading of `wrapping-add-i64`
+                                // accepts `f (-100) (-1)` as a descent.
+                                if let Some((min, max, signed)) = wrap_range {
+                                    sides.push(PTerm::Cmp(
+                                        crate::types::IdxCmp::Le,
+                                        Box::new(term.clone()),
+                                        Box::new(ITerm::num(max)),
+                                    ));
+                                    if signed {
                                         sides.push(PTerm::Cmp(
                                             crate::types::IdxCmp::Le,
+                                            Box::new(ITerm::num(min)),
                                             Box::new(term.clone()),
-                                            Box::new(max),
                                         ));
+                                    }
+                                }
+                                if truncated {
+                                    // The clamp is exact under `b <= a`, but
+                                    // the true difference can still leave a
+                                    // *signed* carrier's range: with `b < 0`
+                                    // it overflows above `max` (`max - 1 -
+                                    // (-100)` wraps to a large negative), and
+                                    // with `b > 0` and `a` near `min` it
+                                    // overflows below `min`. Either way the
+                                    // wrapped value is not the difference and
+                                    // the step is no descent, so a signed
+                                    // `wrapping-sub-*`/`saturating-sub-*` owes
+                                    // both `min <= a - b` and `a - b <= max`.
+                                    if let Some(suffix) = name
+                                        .strip_prefix("wrapping-sub-")
+                                        .or_else(|| name.strip_prefix("saturating-sub-"))
+                                    {
+                                        if wrap_suffix_signed(suffix) == Some(true) {
+                                            if let Some((min, max, _)) = wrap_width(suffix) {
+                                                sides.push(PTerm::Cmp(
+                                                    crate::types::IdxCmp::Le,
+                                                    Box::new(ITerm::num(min)),
+                                                    Box::new(term.clone()),
+                                                ));
+                                                sides.push(PTerm::Cmp(
+                                                    crate::types::IdxCmp::Le,
+                                                    Box::new(term.clone()),
+                                                    Box::new(ITerm::num(max)),
+                                                ));
+                                            }
+                                        }
                                     }
                                 }
                                 return Some(term);
@@ -13345,18 +13417,34 @@ impl Checker {
             if formals.len() != args.len() {
                 return None;
             }
-            let mut local_sides: Vec<PTerm> = Vec::new();
-            let body = helper_body(checker, module, &eq.body, &mut local_sides, depth + 1)?;
-            // The helper's body must mention nothing but its formals: a free
-            // variable would be captured by a same-named name at the call, so
-            // a helper with a `where`-bound or otherwise free name is not a
-            // definitional identity to inline.
             let mut formal_map: HashMap<String, ITerm> = HashMap::new();
             for (formal, actual) in formals.iter().zip(args) {
                 formal_map.insert(formal.clone(), actual.clone());
             }
+            // The helper's own formals and `where`-bound locals. A chained
+            // call inside its body whose head is one of these is a *local*
+            // function (`inc w step = step w` applies its parameter), so the
+            // top-level definition of that name is not what runs and must not
+            // be inlined.
+            let mut locals: std::collections::HashSet<String> = formals.iter().cloned().collect();
+            collect_local_decl_names(&eq.locals, &mut locals);
+            let mut local_sides: Vec<PTerm> = Vec::new();
+            let body = helper_body(checker, module, &eq.body, &mut local_sides, &locals, depth + 1)?;
+            // The helper's body *and every side condition its reading
+            // collected* must mention nothing but its formals. A free variable
+            // in the body would be captured by a same-named name at the call;
+            // a free variable in a side condition is worse, because the side is
+            // then stated about the *caller's* binding of that name while the
+            // body was read under the top-level one (`plus a b = if b <= cap
+            // then a + b else 0` reads as `a + b` under the top-level `cap`,
+            // but the obligation `1 <= cap` is then discharged from the
+            // caller's own `cap`). Either way the helper is not a definitional
+            // identity to inline.
             let mut free = Vec::new();
             body.free_vars(&mut free);
+            for side in &local_sides {
+                side.free_vars(&mut free);
+            }
             if !free.iter().all(|v| formal_map.contains_key(v)) {
                 return None;
             }
@@ -13383,6 +13471,7 @@ impl Checker {
             module: &str,
             body: &ast::Term,
             sides: &mut Vec<PTerm>,
+            locals: &std::collections::HashSet<String>,
             depth: usize,
         ) -> Option<ITerm> {
             if depth > 4 {
@@ -13390,7 +13479,7 @@ impl Checker {
             }
             match body {
                 ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => {
-                    helper_body(checker, module, body, sides, depth + 1)
+                    helper_body(checker, module, body, sides, locals, depth + 1)
                 }
                 ast::Term::If { cond, then, els, .. } => {
                     // `if <guard> then <difference> else 0` is the clamp the
@@ -13408,7 +13497,7 @@ impl Checker {
                         return Some(it);
                     }
                     let (head, args) = flatten_term_app(other)?;
-                    if !head.quals.is_empty() {
+                    if !head.quals.is_empty() || locals.contains(head.name.text.as_str()) {
                         return None;
                     }
                     let mut actuals = Vec::with_capacity(args.len());
@@ -13672,6 +13761,29 @@ impl Checker {
             let mut fvs = Vec::new();
             p.free_vars(&mut fvs);
             fvs.iter().any(|v| v == name)
+        }
+
+        /// Every name an equation's `where`-block binds: the value, function,
+        /// and lazy bindings, plus the variables their own patterns bind.
+        fn collect_local_decl_names(decls: &[ast::LocalDecl], out: &mut std::collections::HashSet<String>) {
+            for decl in decls {
+                match decl {
+                    ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => {
+                        let mut names = Vec::new();
+                        collect_pat_bound_vars(pat, &mut names);
+                        out.extend(names);
+                    }
+                    ast::LocalDecl::Eq { name, pats, .. } => {
+                        out.insert(name.text.clone());
+                        let mut names = Vec::new();
+                        for pat in pats {
+                            collect_pat_bound_vars(pat, &mut names);
+                        }
+                        out.extend(names);
+                    }
+                    ast::LocalDecl::Sig { .. } => {}
+                }
+            }
         }
 
         #[crate::grows_stack]
@@ -13996,10 +14108,22 @@ impl Checker {
                             }
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((vn.text.clone(), it.clone()));
-                                env.hyps.push(PTerm::Eq(
-                                    Box::new(ITerm::Var(vn.text.clone().into())),
-                                    Box::new(it),
-                                ));
+                                // The equation is a fact only when the reading
+                                // it came from assumed nothing. A wrapping or
+                                // clamping step's value *is* the arithmetic
+                                // under its side conditions, and asserting
+                                // `j == i - 3` unconditionally would let the
+                                // equation discharge its own side: `f 1` would
+                                // then look like it descends when it wraps to
+                                // the maximum word. Such an alias is kept for
+                                // substitution only, and its sides are charged
+                                // at the use that reads it as a step.
+                                if alias_sides.is_empty() {
+                                    env.hyps.push(PTerm::Eq(
+                                        Box::new(ITerm::Var(vn.text.clone().into())),
+                                        Box::new(it),
+                                    ));
+                                }
                             }
                             // The sides are stated over the *outer* binding of
                             // the alias's name; after the rebinding they must
@@ -14087,10 +14211,15 @@ impl Checker {
                             }
                             if let Some(it) = rhs_it {
                                 env.local_eqs.push((name.text.clone(), it.clone()));
-                                env.hyps.push(PTerm::Eq(
-                                    Box::new(ITerm::Var(name.text.clone().into())),
-                                    Box::new(it),
-                                ));
+                                // Same rule as the `Bind` shape: an alias whose
+                                // reading assumed a side condition is not an
+                                // unconditional equation.
+                                if alias_sides.is_empty() {
+                                    env.hyps.push(PTerm::Eq(
+                                        Box::new(ITerm::Var(name.text.clone().into())),
+                                        Box::new(it),
+                                    ));
+                                }
                             }
                             if !alias_sides.is_empty() {
                                 let renamed: Vec<PTerm> = alias_sides
@@ -15109,13 +15238,19 @@ impl Checker {
                 measure_iterms: init_measure_iterms.clone(),
                 local_eqs: Vec::new(),
                 alias_sides: Vec::new(),
-                bound_names: eq.pats
-                    .iter()
-                    .filter_map(|p| match p {
-                        ast::Pat::Var(n, _) => Some(n.text.clone()),
-                        _ => None,
-                    })
-                    .collect(),
+                // Every variable the head patterns bind is a local name: a
+                // helper call whose head is one of them is the *local* function
+                // the pattern bound (`walk i n (Pair inc u)` binds `inc`), not
+                // the top-level definition of that name. A constructor, tuple,
+                // record, or `as` pattern binds names a bare `Pat::Var` match
+                // misses, so collect from every shape.
+                bound_names: {
+                    let mut names = Vec::new();
+                    for pat in &eq.pats {
+                        collect_pat_bound_vars(pat, &mut names);
+                    }
+                    names.into_iter().collect()
+                },
                 hyps: Vec::new(),
                 subterms: HashMap::new(),
                 sorts: crate::types::Sorts::default(),
@@ -15140,26 +15275,19 @@ impl Checker {
                             // wrapping step's no-wrap obligation needs the
                             // width. The parameter's own type states it, so it
                             // joins the branch facts.
-                            if let Some(max) = machine_scalar_bound(&dz) {
-                                env.hyps.push(PTerm::Cmp(
-                                    crate::types::IdxCmp::Le,
-                                    Box::new(ITerm::Var(pn.clone().into())),
-                                    Box::new(ITerm::num(max)),
-                                ));
-                            }
+                            push_machine_scalar_range(pn, &dz, &mut env.hyps);
                         } else if matches!(
                             dz,
                             Ty::Int
                                 | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128)
                         ) {
                             env.sorts.vars.push((pn.clone(), crate::types::IntSort::Int));
-                            if let Some(max) = machine_scalar_bound(&dz) {
-                                env.hyps.push(PTerm::Cmp(
-                                    crate::types::IdxCmp::Le,
-                                    Box::new(ITerm::Var(pn.clone().into())),
-                                    Box::new(ITerm::num(max)),
-                                ));
-                            }
+                            // A signed carrier's *lower* bound is as load-bearing
+                            // as its upper one: `wrapping-add-i64` underflows to
+                            // the maximum word, and `wrapping-sub-i64` overflows
+                            // to the minimum, so both ends of the range have to
+                            // be branch facts.
+                            push_machine_scalar_range(pn, &dz, &mut env.hyps);
                         }
                     }
                 }
@@ -28402,57 +28530,94 @@ fn bounded_proof(rec: &SafetyRecord) -> Result<(String, Established)> {
     ))
 }
 
-/// The width a `wrapping-*` intrinsic operates at, from its own name.
+/// The range a `wrapping-*` intrinsic's carrier occupies, from its own name.
 ///
 /// `wrapping-add-u64` is a `U64` step whatever the operand's index sort says,
-/// so the intrinsic's suffix is the authority on the carrier and its maximum.
-fn wrap_width_max(suffix: &str) -> Option<i128> {
+/// so the intrinsic's suffix is the authority on the carrier and its bounds.
+/// A carrier this reader cannot state a range for is `None`: `u128`'s maximum
+/// exceeds `i128`, and `usize`/`isize` depend on the target, so neither a
+/// no-wrap nor an overflow obligation over them can be written down. An
+/// unrecognized suffix names no width at all.
+fn wrap_width(suffix: &str) -> Option<(i128, i128, bool)> {
     Some(match suffix {
-        "u8" => u8::MAX as i128,
-        "u16" => u16::MAX as i128,
-        "u32" => u32::MAX as i128,
-        "u64" => u64::MAX as i128,
-        "u128" => u128::MAX as i128,
-        "i8" => i8::MAX as i128,
-        "i16" => i16::MAX as i128,
-        "i32" => i32::MAX as i128,
-        "i64" => i64::MAX as i128,
-        "i128" => i128::MAX,
+        "u8" => (0, u8::MAX as i128, false),
+        "u16" => (0, u16::MAX as i128, false),
+        "u32" => (0, u32::MAX as i128, false),
+        "u64" => (0, u64::MAX as i128, false),
+        "i8" => (i8::MIN as i128, i8::MAX as i128, true),
+        "i16" => (i16::MIN as i128, i16::MAX as i128, true),
+        "i32" => (i32::MIN as i128, i32::MAX as i128, true),
+        "i64" => (i64::MIN as i128, i64::MAX as i128, true),
+        "i128" => (i128::MIN, i128::MAX, true),
         _ => return None,
     })
 }
 
-/// The maximum of a wrapping step's carrier, as a term, from the intrinsic's
-/// name (`wrapping-add-u64` gives `2^64 - 1`).
-fn wrap_max_var(intrinsic: &str) -> Option<ITerm> {
-    let suffix = intrinsic.rsplit_once('-').map(|(_, s)| s)?;
-    Some(ITerm::num(wrap_width_max(suffix)?))
+/// Whether a `wrapping-*` intrinsic's suffix names a signed carrier.
+///
+/// `usize`/`isize` have no range this reader can state, but their signedness
+/// is fixed, which is all the subtraction reading needs: an unsigned
+/// difference under `b <= a` cannot leave the carrier, while a signed one can.
+fn wrap_suffix_signed(suffix: &str) -> Option<bool> {
+    match suffix {
+        "u8" | "u16" | "u32" | "u64" | "u128" | "usize" => Some(false),
+        "i8" | "i16" | "i32" | "i64" | "i128" | "isize" => Some(true),
+        _ => None,
+    }
 }
 
-/// The upper bound a machine scalar's own type gives it, as a hypothesis.
+/// The range a machine scalar's own type gives it, as branch facts.
 ///
 /// The index sorts treat the unsigned carriers as exact `Nat`s, which is right
 /// for arithmetic but loses the width. The width is exactly what a wrapping
 /// step's no-wrap obligation needs, so each machine-scalar parameter also
-/// contributes `p <= max` as a branch fact.
-fn machine_scalar_bound(ty: &Ty) -> Option<i128> {
+/// contributes `p <= max` (and, for a signed carrier, `min <= p`: a signed sum
+/// can leave the range at either end).
+///
+/// `U128` is `None` because its maximum does not fit in `i128`: reading it as
+/// `u128::MAX as i128` yields `-1`, a hypothesis `p <= -1` that contradicts
+/// the carrier's own `p >= 0` and makes every proof over such a parameter
+/// vacuous.
+fn machine_scalar_bound(ty: &Ty) -> Option<(i128, i128)> {
     let scalar = match ty {
         Ty::Prim(s) => *s,
         Ty::Via(inner, _) | Ty::Mut(_, inner) | Ty::Ref(_, inner) => return machine_scalar_bound(inner),
         _ => return None,
     };
     match scalar {
-        Scalar::U8 => Some(u8::MAX as i128),
-        Scalar::U16 => Some(u16::MAX as i128),
-        Scalar::U32 => Some(u32::MAX as i128),
-        Scalar::U64 => Some(u64::MAX as i128),
-        Scalar::U128 => Some(u128::MAX as i128),
-        Scalar::I8 => Some(i8::MAX as i128),
-        Scalar::I16 => Some(i16::MAX as i128),
-        Scalar::I32 => Some(i32::MAX as i128),
-        Scalar::I64 => Some(i64::MAX as i128),
-        Scalar::I128 => Some(i128::MAX),
+        Scalar::U8 => Some((0, u8::MAX as i128)),
+        Scalar::U16 => Some((0, u16::MAX as i128)),
+        Scalar::U32 => Some((0, u32::MAX as i128)),
+        Scalar::U64 => Some((0, u64::MAX as i128)),
+        Scalar::U128 => None,
+        Scalar::I8 => Some((i8::MIN as i128, i8::MAX as i128)),
+        Scalar::I16 => Some((i16::MIN as i128, i16::MAX as i128)),
+        Scalar::I32 => Some((i32::MIN as i128, i32::MAX as i128)),
+        Scalar::I64 => Some((i64::MIN as i128, i64::MAX as i128)),
+        Scalar::I128 => Some((i128::MIN, i128::MAX)),
         _ => None,
+    }
+}
+
+/// Push the range a machine-scalar parameter's own type gives it as branch
+/// facts: `min <= p <= max`, or just `p <= max` when the carrier is unsigned
+/// (its `>= 0` comes from the index sort). A carrier with no `i128` range
+/// (`U128`, whose maximum exceeds `i128`) contributes nothing rather than a
+/// wrong fact.
+fn push_machine_scalar_range(name: &str, ty: &Ty, hyps: &mut Vec<PTerm>) {
+    let Some((min, max)) = machine_scalar_bound(ty) else { return };
+    let var = ITerm::Var(name.to_string().into());
+    hyps.push(PTerm::Cmp(
+        crate::types::IdxCmp::Le,
+        Box::new(var.clone()),
+        Box::new(ITerm::num(max)),
+    ));
+    if min < 0 {
+        hyps.push(PTerm::Cmp(
+            crate::types::IdxCmp::Le,
+            Box::new(ITerm::num(min)),
+            Box::new(var),
+        ));
     }
 }
 

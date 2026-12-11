@@ -990,3 +990,195 @@ fn an_inclusive_guard_does_not_justify_a_wrapping_increment() {
         "not proved terminating",
     );
 }
+
+// ------------------------------------ soundness review: eight refused shapes
+
+#[test]
+fn a_u128_parameter_gets_no_width_fact_it_cannot_satisfy() {
+    // `u128::MAX as i128` is `-1`, so the width fact read that way said
+    // `n <= -1`, contradicting the carrier's own `n >= 0` and making every
+    // proof over a `U128` parameter vacuous. `spin` never moves, so it must
+    // be refused.
+    rejects(
+        "u128-vacuous-width",
+        "#[decreases(n)]\n\
+         spin: U128 -> U128\n\
+         spin n = spin n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "did not strictly decrease",
+    );
+}
+
+#[test]
+fn a_signed_wrapping_add_owes_its_lower_bound() {
+    // `wrapping-add-i64` is the exact sum only inside `[min, max]`. The guard
+    // gives only `a > -100`, so `f (-100) (-1)` underflows to the maximum
+    // word, where `a > -100` still holds and the loop runs forever.
+    rejects(
+        "signed-add-underflow",
+        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
+         foreign import ccall \"cinch.prim.gtI64\" gt-i64: I64 -> I64 -> Bool\n\
+         foreign import ccall \"cinch.prim.wrappingAddI64\" wrapping-add-i64: I64 -> I64 -> I64\n\
+         \n\
+         #[decreases(a + 100)]\n\
+         f: I64 -> I64 -> I64\n\
+         f a b = if gt-i64 a (-100) then (if lt-i64 b 0 then f (wrapping-add-i64 a b) b else 0) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn a_signed_wrapping_sub_owes_its_lower_bound() {
+    // The same hole for subtraction: `wrapping-sub-i64` reads as `a - b`
+    // under `b <= a` alone, but the true difference can leave the range
+    // below `min`, where the wrapped value is above both operands and the
+    // step is no descent.
+    rejects(
+        "signed-sub-overflow",
+        "foreign import ccall \"cinch.prim.ltI64\" lt-i64: I64 -> I64 -> Bool\n\
+         foreign import ccall \"cinch.prim.leI64\" le-i64: I64 -> I64 -> Bool\n\
+         foreign import ccall \"cinch.prim.wrappingSubI64\" wrapping-sub-i64: I64 -> I64 -> I64\n\
+         \n\
+         #[decreases(9223372036854775807 - a)]\n\
+         g: I64 -> I64 -> I64\n\
+         g a b = if lt-i64 b 0 then (if le-i64 b a then g (wrapping-sub-i64 a b) b else 0) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn a_helper_guard_may_not_mention_a_non_formal() {
+    // `plus`'s guard reads the top-level `cap`, not one of its formals, so
+    // inlining the call stated the side condition at the *caller's* `cap`
+    // while the body was read under the top-level one. At `cap = 0` the
+    // helper returns `0` and `f 0 5 7` never advances.
+    rejects(
+        "helper-guard-free-variable",
+        "cap: U64\n\
+         cap = 0\n\
+         \n\
+         plus: U64 -> U64 -> U64\n\
+         plus a b = if le-u64 b cap then wrapping-add-u64 a b else 0\n\
+         \n\
+         #[decreases(n - a)]\n\
+         f: U64 -> U64 -> U64 -> U64\n\
+         f a n cap = if lt-u64 a n then (if le-u64 1 cap then f (plus a 1) n cap else a) else a\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not a decidable arithmetic expression",
+    );
+}
+
+#[test]
+fn a_pattern_bound_function_is_not_the_top_level_one() {
+    // `walk`'s third parameter destructures to `Pair inc u`, so `inc` is a
+    // *local* function value, not the top-level `inc`. Inlining the
+    // top-level definition read the step as `i + 1`; the value passed in may
+    // be any function, and `walk 0 5 (Pair id ())` never advances.
+    rejects(
+        "pattern-bound-function-not-inlined",
+        "data Pair a b\n\
+         \x20 | Pair a b\n\
+         \n\
+         inc: U64 -> U64\n\
+         inc w = wrapping-add-u64 w 1\n\
+         \n\
+         walk: U64 -> U64 -> Pair (U64 -> U64) Unit -> U64\n\
+         walk i n (Pair inc u) = if lt-u64 i n then walk (inc i) n (Pair inc u) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_chained_helper_head_may_not_be_a_helper_formal() {
+    // `inc w step = step w` applies its *second parameter*. The chained call
+    // head `step` therefore names the argument, not the top-level `step`
+    // (which increments); reading the top-level one made `walk` look like it
+    // ascends when `id` is passed and it never moves.
+    rejects(
+        "helper-chained-head-is-formal",
+        "step: U64 -> U64\n\
+         step k = wrapping-add-u64 k 1\n\
+         \n\
+         inc: U64 -> (U64 -> U64) -> U64\n\
+         inc w step = step w\n\
+         \n\
+         id: U64 -> U64\n\
+         id x = x\n\
+         \n\
+         walk: U64 -> U64 -> U64\n\
+         walk i n = if lt-u64 i n then walk (inc i id) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn an_alias_equation_is_not_asserted_before_its_sides() {
+    // `let j = wrapping-sub-u64 i 3` is `i - 3` only under `3 <= i`. The
+    // binding recorded both the equation `j == i - 3` and that obligation,
+    // and the equation then discharged its own side, so `f 1` wrapped to the
+    // maximum word and the loop ran forever.
+    rejects(
+        "alias-equation-discharges-own-side",
+        "#[decreases(i)]\n\
+         f: U64 -> U64\n\
+         f i = let j = wrapping-sub-u64 i 3 in if gt-u64 i 0 then f j else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn a_guard_reading_a_wrapping_step_is_not_exact() {
+    // `lt-u64 (wrapping-add-u64 i 16) n` reads the wrapping step in the
+    // *guard*, where no side condition is charged, so it looked exact.
+    // `f (2^64 - 8) (2^64 - 1)` steps to `8`, which is still below `n`.
+    rejects(
+        "guard-wrapping-step",
+        "#[decreases(n - i)]\n\
+         f: U64 -> U64 -> U64\n\
+         f i n = if lt-u64 (wrapping-add-u64 i 16) n then f (wrapping-add-u64 i 16) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
+
+#[test]
+fn an_unknown_wrapping_width_is_not_read_as_exact() {
+    // `wrapping-add-u24` names no width this reader knows, so its sum has no
+    // range fact and the step is unreadable. Trusting the `wrapping-add-`
+    // prefix alone read it as `i + 1` and accepted a loop whose helper
+    // ignores its arguments.
+    rejects(
+        "unknown-wrap-width",
+        "wrapping-add-u24: U64 -> U64 -> U64\n\
+         wrapping-add-u24 x y = if eq-u64 x x then x else y\n\
+         \n\
+         #[decreases(n - i)]\n\
+         f: U64 -> U64 -> U64\n\
+         f i n = if lt-u64 i n then f (wrapping-add-u24 i 1) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not a decidable arithmetic expression",
+    );
+}

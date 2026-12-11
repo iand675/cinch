@@ -3121,12 +3121,25 @@ wide-xor-mask-tail-bytes addr idx len mask =
 #[decreases(len - idx)]
 wide-xor-mask-vec16: I64 -> U64 -> U64 -> U128 -> U32 -> [MVar] Unit
 wide-xor-mask-vec16 addr idx len vmask mask =
-  if gt-u64 (wrapping-add-u64 idx 16) len then wide-xor-mask-tail-bytes addr idx len mask
+  -- The vector body may only run while a whole 16-byte block is left
+  -- (`idx + 16 <= len`), which is the test that keeps the load in range. The
+  -- two facts `len - idx` needs are stated separately, because a wrapping sum
+  -- in a *guard* is not read as the sum: `idx <= 2^64 - 17` is the no-wrap
+  -- obligation for the `idx + 16` step, and `idx < len` is the floor of the
+  -- measure. Both follow from the range test plus `idx <= 2^64 - 17`, so
+  -- stating them changes no behaviour. They are nested rather than joined by
+  -- `&&` so each is its own branch fact.
+  if le-u64 (wrapping-add-u64 idx 16) len then
+    if le-u64 idx 18446744073709551599 then
+      if lt-u64 idx len then
+        let p = wrapping-add-i64 addr (wrapping-u64-to-i64 idx) in
+        let v = wide-raw-load-u128 p in
+        let _ = wide-raw-store-u128 p (wide-xor-u128 v vmask) in
+        wide-xor-mask-vec16 addr (wrapping-add-u64 idx 16) len vmask mask
+      else wide-xor-mask-tail-bytes addr idx len mask
+    else wide-xor-mask-tail-bytes addr idx len mask
   else
-    let p = wrapping-add-i64 addr (wrapping-u64-to-i64 idx) in
-    let v = wide-raw-load-u128 p in
-    let _ = wide-raw-store-u128 p (wide-xor-u128 v vmask) in
-    wide-xor-mask-vec16 addr (wrapping-add-u64 idx 16) len vmask mask
+    wide-xor-mask-tail-bytes addr idx len mask
 
 -- | XOR `[addr, addr + len)` in place with repeating little-endian 4-byte `mask`.
 -- Automatically dispatches across SME2 (512-bit), SVE, AVX-512F, AVX2, and 128-bit NEON/SSE2.
@@ -3208,12 +3221,20 @@ wide-find-byte-tail addr idx len needle =
 #[decreases(len - idx)]
 wide-find-byte-vec16: I64 -> U64 -> U64 -> U128 -> U8 -> [MVar] U64
 wide-find-byte-vec16 addr idx len vneedle needle =
-  if gt-u64 (wrapping-add-u64 idx 16) len then wide-find-byte-tail addr idx len needle
+  -- Same split as `wide-xor-mask-vec16`: the range test keeps the load in
+  -- range, and the no-wrap and floor facts are stated (nested, so each is its
+  -- own branch fact) because a wrapping sum in a guard is not read as the sum.
+  if le-u64 (wrapping-add-u64 idx 16) len then
+    if le-u64 idx 18446744073709551599 then
+      if lt-u64 idx len then
+        let v = wide-raw-load-u128 (wrapping-add-i64 addr (wrapping-u64-to-i64 idx)) in
+        let m = simd-u8x16-movemask (simd-u8x16-cmpeq v vneedle) in
+        if ne-u32 m 0 then wrapping-add-u64 idx (u32-to-u64 (trailing-zeros-u32 m))
+        else wide-find-byte-vec16 addr (wrapping-add-u64 idx 16) len vneedle needle
+      else wide-find-byte-tail addr idx len needle
+    else wide-find-byte-tail addr idx len needle
   else
-    let v = wide-raw-load-u128 (wrapping-add-i64 addr (wrapping-u64-to-i64 idx)) in
-    let m = simd-u8x16-movemask (simd-u8x16-cmpeq v vneedle) in
-    if ne-u32 m 0 then wrapping-add-u64 idx (u32-to-u64 (trailing-zeros-u32 m))
-    else wide-find-byte-vec16 addr (wrapping-add-u64 idx 16) len vneedle needle
+    wide-find-byte-tail addr idx len needle
 
 -- | Find the first byte equal to `needle` in `[addr, addr + len)`, returning `len` if absent.
 -- Automatically dispatches across SME2 (512-bit), SVE, AVX-512BW, AVX2, and 128-bit NEON/SSE2.
