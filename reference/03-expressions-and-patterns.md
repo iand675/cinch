@@ -219,7 +219,7 @@ Tuples carry no prelude `Eq` instance, so `(1, 2) == (1, 2)` fails with `no inst
 | --- | --- |
 | Variable | `name` |
 | Wildcard | `_` |
-| Literal | Integer or `Sym` literal (`0`, `-1`, `'answer`) |
+| Literal | Integer or `Symbol` literal (`0`, `-1`, `'answer`) |
 | Unit | `()` |
 | Constructor | `Some v`, `Cons x rest`, nested as `Some (v @ 0)` |
 | Tuple | `(a, b)`, `(a, b, c)`, ... |

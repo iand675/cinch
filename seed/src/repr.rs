@@ -18,7 +18,7 @@ use crate::types::Ty;
 /// One word's representation class.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Class {
-    /// Never counted: machine scalars, `Bool`, `Char`, `Unit`, `Sym`,
+    /// Never counted: machine scalars, `Bool`, `Char`, `Unit`, `Symbol`,
     /// runtime handles and capabilities, erased evidence.
     Raw,
     /// A counted pointer to a heap or static block: constructor blocks,

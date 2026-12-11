@@ -744,7 +744,7 @@ infer-raw classes kinds families env locals expr st = case expr of
   ELitFloat s text -> case fresh-meta KType st of (ty, ss) -> checked-float-literal s ty text ss
   ELitStr s text -> (CString s (literal-type kinds "String") text, st)
   ELitChar s text -> (CChar s (primitive-type "Char") text, st)
-  ELitSym s text -> (CSymbol s (primitive-type "Sym") text, st)
+  ELitSym s text -> (CSymbol s (primitive-type "Symbol") text, st)
   EUnit s -> (CUnit s (primitive-type "Unit"), st)
   EApp s (EVar _ fn-name) x | core-value-binding fn-name env -> infer-core-value classes kinds families env locals s x st
   EApp s (EVar _ fn-name) x | (fn-name == "from-sing") -> infer-from-sing s classes kinds families env locals x st

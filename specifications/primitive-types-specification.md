@@ -131,7 +131,7 @@ Integer literals are elaborated against their expected type. A literal outside t
 
 # 9 Interned symbols
 
-`Sym` is a core runtime type: one word, a handle to a process-wide
+`Symbol` is a core runtime type: one word, a handle to a process-wide
 interned name cell. It is not a machine scalar (section 2's set
 unchanged): no arithmetic exists on it, and its layout is a word-sized
 handle like `Bytes`/`String` values.
@@ -141,14 +141,14 @@ handle like `Bytes`/`String` values.
   coherence requires `Ord` to agree with name equality. `Ord` is
   lexicographic by name (deterministic across runs and builds; never
   insertion order). The prelude provides
-  `intern : String -> Sym` and `sym-name : Sym -> String`.
+  `intern : String -> Symbol` and `sym-name : Symbol -> String`.
 - **Literals are constants first**: `'foo` interns at compile time and
   is emitted as a constant (the P14 constant-emission path); `intern`
   of an equal name at runtime resolves to the same cell (the runtime
   table is keyed by name). Symbol literal patterns test identity.
 - **Classes**: `Eq`, `Ord`, `Show` (prints `'foo`). No numeric or
   character classes.
-- **Boundaries**: `Sym` has no C counterpart; FFI code takes
+- **Boundaries**: `Symbol` has no C counterpart; FFI code takes
   `sym-name` (or `Bytes`) at the boundary. Within Wasm components it
   is a word handle. Symbols are opaque identity: nothing in the
   language exposes a cell's address as data.
@@ -178,7 +178,7 @@ For SIMD, the lane element types of target-indexed vectors are exactly these pri
 
 - Literal defaulting for unconstrained numeric literals beyond the narrow `Int` rule recorded in section 7 (pending wants only).
 - Whether `I128`/`U128` belong in the core prelude or an extension module, and how targets without hardware support expose them.
-- Type-level symbols: a `Sym` kind with promoted `'foo` literals for row labels, schema column names, and other static tags. The tick grammar already reserves the spelling (amendment section 12); the promotion is deferred until a consumer (likely the A6 schema vocabulary) needs it.
+- Type-level symbols: a `Symbol` kind with promoted `'foo` literals for row labels, schema column names, and other static tags. The tick grammar already reserves the spelling (amendment section 12); the promotion is deferred until a consumer (likely the A6 schema vocabulary) needs it.
 - Observability of IEEE status flags and the dynamic rounding mode, and the exact contract under which reassociation or contraction is permitted.
 - A `Bits` class is landed (prelude, decision D90); what remains open is whether `Wrapping`-style wrappers over section 4's overflow families earn their own class.
 - Encoding `Usize`'s width as a target-indexed value that dependent specifications can mention (needed before proofs may compute sizes).
@@ -251,7 +251,7 @@ D-numbers) that amend or interpret this chapter's normative text.
   total; 2026-10-30, `design/no-faults.md`). Precedence and associativity:
   surface grammar local amendments section 6.
 - **Interned symbols (D122-D124, D232-D237), 2026-10-28.** This amends
-  section 9: `Sym` is a builtin core type with kind-tagged, leaked
+  section 9: `Symbol` is a builtin core type with kind-tagged, leaked
   interned cells (`KIND_SYM`); `Eq` is the pointer test with kind
   validation, `Ord` compares name bytes; `cinch_sym_intern` rejects
   non-UTF-8 names so `sym-name` is total and the extern surface is

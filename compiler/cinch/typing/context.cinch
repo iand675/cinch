@@ -497,7 +497,7 @@ pattern-scope context scope expected pattern = if not (wf context scope expected
   CPInt sp ty text -> if integer-carrier ty || wide-carrier ty then Some scope else None
   CPString sp ty text -> if string-type ty then Some scope else None
   CPChar sp ty text -> if type-is "Char" ty && char-value text then Some scope else None
-  CPSymbol sp ty text -> if type-is "Sym" ty then Some scope else None
+  CPSymbol sp ty text -> if type-is "Symbol" ty then Some scope else None
   other -> None
 arrow-pattern-scope: TypingContext -> TypeScope -> UType -> UType -> CorePattern -> Option TypeScope
 arrow-pattern-scope context scope function domain pattern = case pattern of
@@ -725,7 +725,7 @@ task-shareable context seen fuel ty = case task-shareable-walk context seen fuel
   None -> False
 task-shareable-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
+  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context True seen fuel ty
   UTuple fields -> task-fields-walk context True seen fuel fields
   USigma id name domain body -> case task-property-walk context True seen fuel domain of
     None -> None
@@ -754,7 +754,7 @@ task-shareable-walk context seen fuel ty = if fuel == 0 then None else case task
 -- ordinary saturated calls to return such values without inventing loans.
 task-region-free-walk: TypingContext -> List UType -> Nat -> UType -> Option (List UType)
 task-region-free-walk context seen fuel ty = if fuel == 0 then None else case task-base ty of
-  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Sym", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
+  UCon name KType -> if has name ["Int", "Nat", "Bool", "Unit", "Char", "String", "Bytes", "Symbol", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen else task-data-walk context False seen fuel ty
   UTuple fields -> task-fields-walk context False seen fuel fields
   USigma id name domain body -> case task-property-walk context False seen fuel domain of
     None -> None
@@ -873,7 +873,7 @@ share-summary-data-walk datas usage seen fuel ty =
 share-summary-walk: HashMap String CoreData -> HashMap String UsageShape -> List UType -> Nat -> UType -> Option (List UType)
 share-summary-walk datas usage seen fuel ty = if fuel == 0 then None else case task-base ty of
   UCon name KType ->
-    if has name ["Int", "Nat", "Bool", "Unit", "Char", "Sym", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen
+    if has name ["Int", "Nat", "Bool", "Unit", "Char", "Symbol", "String", "AtomicCell", "SelectCell", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"] || name == global-data-string-string || name == interface-global "Data.Path.Path" then Some seen
     else share-summary-data-walk datas usage seen fuel ty
   UBound id name KType -> Some seen
   UTuple fields -> share-summary-fields datas usage seen fuel fields

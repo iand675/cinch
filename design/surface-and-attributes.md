@@ -33,6 +33,6 @@ Attributes attach structured metadata to declarations, fields, and parameters wi
 ## 3. Identifier and operator conventions
 
 - **Kebab-case identifiers:** hyphens join word characters inside identifiers (`nat-add`, `bytes-len`, `non-empty`), while binary minus requires whitespace separation (`x - y`) and unary negation binds tightly to numeric literals (`-1`).
-- **Tick disambiguation:** single-character `'a'` is a `Char` literal; multi-character or symbol-named `'foo` is an interned `Sym` literal.
+- **Tick disambiguation:** single-character `'a'` is a `Char` literal; multi-character or symbol-named `'foo` is an interned `Symbol` literal.
 - **Declaring-module fixity:** operator precedence and associativity are declared in the module that defines the operator and transported in `.cinchif`/`.cpk` interfaces so downstream parsers resolve fixities deterministically before type checking.
 - **Reserved `~`:** `~ x = e` is reserved exclusively for region-scoped memo bindings; irrefutable `~p` argument patterns are intentionally excluded.

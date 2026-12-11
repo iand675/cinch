@@ -30,7 +30,7 @@ import data/result
 import data/scientific
 import data/set (Set, set-to-list, set-from-list)
 import data/string
-import data/sym
+import data/symbol
 import data/wide
 import relation/eq
 import relation/ord
@@ -1306,12 +1306,12 @@ instance FromJSON_Char: FromJSON Char
     _ -> parser-fail "expected a string of length 1") v
   parse-json-list v = with-text "List Char" (\s -> parser-pure (unpack s)) v
 
-instance ToJSON_Sym: ToJSON Sym
+instance ToJSON_Symbol: ToJSON Symbol
   to-json s = VString (sym-name s)
   to-encoding s = string-encoding (sym-name s)
 
-instance FromJSON_Sym: FromJSON Sym
-  parse-json v = with-text "Sym" (\s -> parser-pure (intern s)) v
+instance FromJSON_Symbol: FromJSON Symbol
+  parse-json v = with-text "Symbol" (\s -> parser-pure (intern s)) v
 
 instance ToJSON_Ordering: ToJSON Ordering
   to-json o = VString (case o of LT -> "LT"; EQ -> "EQ"; GT -> "GT")
@@ -1511,10 +1511,10 @@ instance ToJSONKey_Key: ToJSONKey Key
 instance FromJSONKey_Key: FromJSONKey Key
   from-json-key = FromJSONKeyText key-from-string
 
-instance ToJSONKey_Sym: ToJSONKey Sym
+instance ToJSONKey_Symbol: ToJSONKey Symbol
   to-json-key = ToJSONKeyText sym-name
 
-instance FromJSONKey_Sym: FromJSONKey Sym
+instance FromJSONKey_Symbol: FromJSONKey Symbol
   from-json-key = FromJSONKeyText intern
 
 instance ToJSONKey_Bool: ToJSONKey Bool

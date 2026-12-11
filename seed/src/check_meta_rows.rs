@@ -119,25 +119,9 @@ impl Checker {
         kind.module == "<builtin>" && self.meta_state.row_types.contains(&kind.identity)
     }
 
-    /// `Symbol` (the relational vocabulary's spelling of `Sym`) and the
-    /// built-in row type of every table the registry declares before any
-    /// program is read.
+    /// The built-in row type of every table the registry declares before
+    /// any program is read.
     fn install_meta_row_types(&mut self) {
-        let symbol = TypeAliasInfo {
-            module: "<builtin>".to_string(),
-            name: "Symbol".to_string(),
-            identity: "Symbol".to_string(),
-            params: Vec::new(),
-            param_kinds: Vec::new(),
-            return_kind: Some(ParamKind::Type),
-            rhs_ast: ast::Type::Unit(ast::Span::new(0, 0)),
-            span: ast::Span::new(0, 0),
-        };
-        self.type_aliases.entry("Symbol".to_string()).or_default().push(symbol.clone());
-        self.qualified_type_aliases.insert(("<builtin>".to_string(), "Symbol".to_string()), symbol);
-        self.expanded_type_aliases
-            .borrow_mut()
-            .insert(("<builtin>".to_string(), "Symbol".to_string()), (Ty::Sym, Vec::new()));
         let registry = crate::meta_tables::TableRegistry::with_builtins();
         for schema in registry.all_schemas() {
             self.install_builtin_row_type(&schema.canonical_name, &schema.columns);
@@ -302,10 +286,6 @@ impl Checker {
             ast::Type::Con(path, span) => {
                 let parts = path.parts();
                 match parts.as_slice() {
-                    ["Symbol"] if !resolves(path) => ast::Type::Con(
-                        ast::ConPath { segments: vec![ast::Name::new("Sym", *span)] },
-                        *span,
-                    ),
                     [name] if !resolves(path) && self.lookup_type_alias_path(path).is_none() => {
                         match meta_vocabulary_type(name) {
                             Some(identity) if self.known_type(identity).is_some() => ast::Type::Elaborated(

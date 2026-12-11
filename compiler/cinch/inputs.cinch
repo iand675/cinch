@@ -36,7 +36,7 @@ embedded-homes =
   "data/json", "data/producer", "data/target", "data/path",
   "effect/sequencing", "effect/concurrent", "effect/clock", "effect/fs",
   "effect/process", "effect/io", "data/from-list", "data/from-map",
-  "text/show", "data/sym", "prelude", "algebra/semigroup",
+  "text/show", "data/symbol", "prelude", "algebra/semigroup",
   "algebra/group", "algebra/semiring", "algebra/monoid", "category/functor",
   "category/applicative", "category/monad", "category/alternative", "category/foldable",
   "category/traversable", "data/identity", "data/const", "data/compose",

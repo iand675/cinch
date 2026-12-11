@@ -98,7 +98,7 @@
 //!
 //! | bits | field | meaning |
 //! |------|-------|---------|
-//! | 0..40 | `rc`, signed | 0 immortal (static blocks, interned `Sym` cells, `KIND_BYTES_STATIC` buffers); 1 when allocated; > 0 a single-threaded count up to `RC_MAX` (2^39 - 1); `-n` an atomic count of `n`, for a block marked when a task body reached it (changed only by atomic read-modify-writes, never unmarked). A count cannot overflow: the heap is capped below 8 * 2^40 bytes, so no increment needs a check, and there is no sticky state |
+//! | 0..40 | `rc`, signed | 0 immortal (static blocks, interned `Symbol` cells, `KIND_BYTES_STATIC` buffers); 1 when allocated; > 0 a single-threaded count up to `RC_MAX` (2^39 - 1); `-n` an atomic count of `n`, for a block marked when a task body reached it (changed only by atomic read-modify-writes, never unmarked). A count cannot overflow: the heap is capped below 8 * 2^40 bytes, so no increment needs a check, and there is no sticky state |
 //! | 40..48 | `kind: u8` | [`block`]`::KIND_*`: ctor 1, closure 2, dictionary 3, memo 4, knot 5, nat 6, int 7, bytes 8, bytes-static 9, sym 10, code 11, boxed scalar 12, raw 13, array 14, multidimensional array 15, columnar 16, freed 255 (0 is never a live block) |
 //! | 48..64 | `layout: u16` | a constructor block's layout id; a closure's or dictionary's shape index; for every other kind, the payload size in 64-bit words. `0xFFFF` (`LAYOUT_BIG`) is the escape: the word at offset -16 holds an escaped descriptor (the three shaped kinds), or another kind's payload byte size (a payload of at least 0xFFFF words) |
 //!

@@ -4,7 +4,7 @@
 //!
 //! A block word is any word that is neither 0 nor an immediate (low bit
 //! 1). [`cinch_dup`] and [`cinch_drop`] ignore every other word and every
-//! block that is never counted (`rc == 0`: statics, interned `Sym` cells;
+//! block that is never counted (`rc == 0`: statics, interned `Symbol` cells;
 //! `rc == RC_FRAME`: a block in an activation's stack frame), so a `TObj`
 //! or nullable `Obj` word can be passed as it is. Generated code inlines
 //! the same fast paths and calls [`cinch_drop_slow`] only when a count is

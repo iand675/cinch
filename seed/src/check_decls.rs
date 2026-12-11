@@ -475,7 +475,7 @@ fn builtin_type_name(name: &str) -> bool {
     }
     matches!(
         name,
-        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
+        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
             | "Code" | "Syntax" | "SyntaxBinding" | "PackedCode" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
@@ -498,7 +498,7 @@ fn builtin_type_name(name: &str) -> bool {
 /// recognizing their spelling is not permission to skip a nominal declaration.
 fn reserved_data_type_name(name: &str) -> bool {
     Scalar::parse(name).is_some() || matches!(name,
-        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
+        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol"
             | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
             | "Code" | "Syntax" | "PackedCode"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
@@ -1048,7 +1048,7 @@ impl Checker {
     }
 
     fn install_builtins(&mut self) {
-        for n in ["Nat", "Int", "Bool", "Unit", "Bytes", "Sym", "AtomicCell", "SelectCell"] {
+        for n in ["Nat", "Int", "Bool", "Unit", "Bytes", "Symbol", "AtomicCell", "SelectCell"] {
             self.types.entry(n.to_string()).or_default().push(TypeKind {
                 strict_positive_payload: None,
                 data_family: false,
@@ -2685,7 +2685,7 @@ impl Checker {
                 Vec::new(),
             )],
         );
-        // The `Name`/`Sym` reification (D123's name-quote
+        // The `Name`/`Symbol` reification (D123's name-quote
         // correspondence): a reified name and an interned symbol of the
         // same spelling convert back and forth.
         self.install_stage_value(
@@ -5364,7 +5364,7 @@ impl Checker {
         Scalar::parse(name).is_some()
             || matches!(
                 name,
-                "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Sym"
+                "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol"
                     | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
                     | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "Runtime"
                     | "Type" | "Prop"
@@ -5562,7 +5562,7 @@ impl Checker {
                     if let Some(rk) = &tf.return_kind {
                         if let ast::Type::Con(p, _) = rk {
                             let is_scalar = match p.parts().as_slice() {
-                                ["Nat"] | ["Int"] | ["Bool"] | ["Bytes"] | ["Sym"] => true,
+                                ["Nat"] | ["Int"] | ["Bool"] | ["Bytes"] | ["Symbol"] => true,
                                 [s] => Scalar::parse(s).is_some(),
                                 _ => false,
                             };
@@ -38478,7 +38478,7 @@ pub(crate) fn name_of_group(tokens: &[crate::lexer::Token], span: ast::Span) -> 
 }
 
 /// The spelling a reified name hole stands for (D46): the name term a
-/// `Name`/`Sym` value or name quote reifies to.
+/// `Name`/`Symbol` value or name quote reifies to.
 fn name_of_term(t: &ast::Term) -> Result<String> {
     match t {
         ast::Term::Var(p) => Ok(p.name.text.clone()),
@@ -38491,7 +38491,7 @@ fn name_of_term(t: &ast::Term) -> Result<String> {
         ast::Term::Str(s, _) => Ok(s.clone()),
         other => Err(Error::at(
             other.span(),
-            "a name splice must name one declaration: a `Name`, `Sym` or name quote",
+            "a name splice must name one declaration: a `Name`, `Symbol` or name quote",
         )),
     }
 }
@@ -41769,7 +41769,7 @@ impl Checker {
                     Value::Sym(n) => n.clone(),
                     other => {
                         return Err(Error::plain(format!(
-                            "`sym-to-name` takes a `Sym`, found {}",
+                            "`sym-to-name` takes a `Symbol`, found {}",
                             value_kind_name(other)
                         )))
                     }
@@ -42431,7 +42431,7 @@ impl Checker {
                 CapturedTerm::parse(tokens, scope.clone(), &fix)
             }
             // Splice-time reification (D233, extended by D46): a
-            // `Sym` value becomes a symbol constant, a `Name` a
+            // `Symbol` value becomes a symbol constant, a `Name` a
             // reference to the named binding.
             Value::Sym(s) => Ok(CapturedTerm::new(
                 ast::Term::Sym(s.clone(), span),
@@ -42688,7 +42688,7 @@ fn format_ty_for_reify(ty: &Ty) -> String {
         Ty::Bool => "Bool".to_string(),
         Ty::Unit => "()".to_string(),
         Ty::Bytes => "Bytes".to_string(),
-        Ty::Sym => "Sym".to_string(),
+        Ty::Sym => "Symbol".to_string(),
         Ty::Prim(s) => s.name().to_string(),
         Ty::Param(p) => p.to_string(),
         Ty::Adt(name, args) => {
@@ -44352,7 +44352,7 @@ impl Checker {
         if matches!(
             head_name,
             "Int" | "Nat" | "Bool" | "String" | "Char" | "Float" | "Float64" | "Unit"
-                | "List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Sym" | "()"
+                | "List" | "Option" | "Result" | "Map" | "Set" | "Bytes" | "Symbol" | "()"
         ) {
             return Some("<builtin>".to_string());
         }
@@ -51432,7 +51432,7 @@ impl Checker {
         let short = t.rsplit(['.', '/']).next().unwrap_or(t);
         let exact = match short {
             "Int" | "Nat" => Some(Class::TObj),
-            "Bool" | "Unit" | "Sym" | "Char" | "I8" | "I16" | "I32" | "I64" | "I128"
+            "Bool" | "Unit" | "Symbol" | "Char" | "I8" | "I16" | "I32" | "I64" | "I128"
             | "U8" | "U16" | "U32" | "U64" | "U128" | "Usize" | "F32" | "F64" => Some(Class::Raw),
             "Bytes" => Some(Class::Obj),
             _ => None,
@@ -57424,7 +57424,7 @@ main = f
         let src = "\
 data Boxed = Boxed { val: Int }
 
-meta make-fn: Sym -> Name -> ValueDeclAst
+meta make-fn: Symbol -> Name -> ValueDeclAst
 meta make-fn fn-name fld =
   let acc = [| \\r -> r.$(fld) |] in
   quote-value

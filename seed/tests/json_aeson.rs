@@ -2,7 +2,7 @@
 //! `Data.Scientific`) integration tests covering:
 //!   - All manual numeric instances (`Int`, `Nat`, `I8`..`I128`, `Isize`, `U8`..`U128`, `Usize`,
 //!     `F32`, `F64`, `Scientific`) with boundary, overflow, fractional, and DoS-exponent checks
-//!   - All manual scalar & container instances (`Bool`, `Char`, `List Char`, `String`, `Sym`,
+//!   - All manual scalar & container instances (`Bool`, `Char`, `List Char`, `String`, `Symbol`,
 //!     `Unit`, `Ordering`, `Bytes`, `Option`, `Result`, `List`, `NonEmpty`, `Array`, `Set`,
 //!     `Map`, `HashMap`, `Identity`, `Const`, tuples 2..5, `Value`, `Object`, `JsonArray`,
 //!     `Key`, `Data.Json.Json` bridge, `ToJSONKey`/`FromJSONKey`)
@@ -195,7 +195,7 @@ import data/map (Map, map-from-pairs, map-lookup)
 import data/non-empty
 import data/ordering
 import data/set (Set, set-from-list, set-member, set-size)
-import data/sym
+import data/symbol
 
 is-err-non-empty: String -> Bool
 is-err-non-empty s = case (either-decode-string s: Result String (NonEmpty Int)) of
@@ -216,7 +216,7 @@ opt-eq x y = case (x, y) of
 
 main: Int
 main =
-  -- Bool, Char, List Char (aeson encodes List Char as JSON string!), Unit, Ordering, Sym
+  -- Bool, Char, List Char (aeson encodes List Char as JSON string!), Unit, Ordering, Symbol
   let chars = (['h', 'e', 'l', 'l', 'o']: List Char) in
   if encode-string True /= "true" || encode-string False /= "false" then 1
   else if encode-string 'z' /= "\"z\"" then 2
@@ -316,13 +316,13 @@ main =
                                                                         Ok (v1, v2, v3, v4, v5) ->
                                                                           if v1 + v2 + v3 + v4 + v5 /= 15 then 39
                                                                           else
-                                                                            -- Legacy Data.Json.Json bridge + Sym
+                                                                            -- Legacy Data.Json.Json bridge + Symbol
                                                                             let leg = Legacy/JObj "k" (Legacy/JNum 9) Legacy/JObjEnd in
                                                                             let val = value-from-json leg in
                                                                             if bytes-compare (encode-value val) (string-to-bytes "{\"k\":9}") /= 0 then 40
                                                                             else
                                                                               let sym = intern "hello_sym" in
-                                                                              case (either-decode (encode sym): Result String Sym) of
+                                                                              case (either-decode (encode sym): Result String Symbol) of
                                                                                 Err _ -> 41
                                                                                 Ok sym2 -> if sym-name sym2 == "hello_sym" then 0 else 42
 "#;

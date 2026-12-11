@@ -297,7 +297,7 @@ scalar-layout ptr-bytes name = if name == "Unit" then Some (0, 0, 1)
   else if member name ["I16", "U16"] then Some (0, 2, 2)
   else if member name ["I32", "U32", "F32", "Char"] then Some (0, 4, 4)
   else if member name ["Usize", "Isize", "RawPtr", "Ptr", "Owned", "Borrowed", "MaybeNull", "Out"] then Some (0, ptr-bytes, ptr-bytes)
-  else if member name ["I64", "U64", "F64", "Sym"] then Some (0, 8, 8)
+  else if member name ["I64", "U64", "F64", "Symbol"] then Some (0, 8, 8)
   else if member name ["Int", "Nat"] then Some (2, 8, 8)
   else if name == "Bytes" then Some (1, 8, 8)
   else None
@@ -714,7 +714,7 @@ extract-niche-domain word-bits layouts autos datas shapes seen ty =
         _ -> if foreign-pointer ty then Err "repr(niche) cannot derive a niche from an opaque type"
           else case head-name ty of
             Some name ->
-              if member name ["I128", "U128", "Sym", "FixedArray"] then
+              if member name ["I128", "U128", "Symbol", "FixedArray"] then
                 Err "repr(niche) payload must be a single-word integer, float, refinement, pointer, or boxed value"
               else (case scalar-niche-domain word-bits name of
                 Some dom -> Ok dom

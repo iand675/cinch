@@ -502,7 +502,7 @@ layout-query-type ptr-bytes kinds seen ty = case refinement-view ty of
         else if has name ["Bool", "I8", "U8"] then Ok (1, 1)
         else if has name ["I16", "U16"] then Ok (2, 2)
         else if has name ["I32", "U32", "F32", "Char"] then Ok (4, 4)
-        else if has name ["I64", "U64", "F64", "Int", "Nat", "Bytes", "Sym"] then Ok (8, 8)
+        else if has name ["I64", "U64", "F64", "Int", "Nat", "Bytes", "Symbol"] then Ok (8, 8)
         else if has name ["I128", "U128"] then Ok (16, 16)
         else if has name ["Usize", "Isize"] then Ok (ptr-bytes, ptr-bytes)
         else (case layout-query-record ptr-bytes kinds seen name of

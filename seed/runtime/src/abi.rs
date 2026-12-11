@@ -281,7 +281,7 @@ unsafe fn box_kind(word: i64) -> u8 {
     crate::block::kind(unsafe { crate::block::read_header(word as usize as *const u8) })
 }
 
-/// Read a `Sym` word, faulting on null or wrong-kind blocks.
+/// Read a `Symbol` word, faulting on null or wrong-kind blocks.
 pub(crate) unsafe fn as_sym<'a>(word: i64) -> &'a crate::sym::SymCell {
     if unsafe { box_kind(word) } != crate::block::KIND_SYM {
         raise(Error::CorruptValue);
@@ -686,7 +686,7 @@ pub unsafe extern "C" fn cinch_alloc_shaped_desc(size: i64, kind: i64, desc: *co
 /// header records (a shaped block's from the small heap or its descriptor).
 ///
 /// An immediate word (low bit 1), the null word, an immortal block
-/// (`rc == 0`: static blocks and interned `Sym` cells) and a frame block
+/// (`rc == 0`: static blocks and interned `Symbol` cells) and a frame block
 /// (either frame marker: memory the stack owns, and `cinch_frame_release`
 /// owns its release) are ignored. Any other word must be a live heap block
 /// allocated by this runtime.

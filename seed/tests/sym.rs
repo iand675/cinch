@@ -1,4 +1,4 @@
-//! Interned symbols (P24): the `Sym` core type and the tick lexeme
+//! Interned symbols (P24): the `Symbol` core type and the tick lexeme
 //! (specifications/primitive-types-specification.md section 9,
 //! specifications/surface-grammar-local-amendments.md section 12;
 //! D122-D124).
@@ -57,7 +57,7 @@ fn kinds(src: &str) -> Vec<Tok> {
         .collect()
 }
 
-// ---------------------------------------------------------------- D122: Sym
+// ---------------------------------------------------------------- D122: Symbol
 
 #[test]
 fn sym_literals_are_constants_with_identity_eq() {
@@ -129,17 +129,17 @@ fn ord_is_lexicographic_by_name_and_deterministic_across_runs() {
     // `int-digits-into`), never insertion order or cell addresses; two
     // separate runs of the same program observe the same order.
     let src = r#"
-insert-s: Sym -> List Sym -> List Sym
+insert-s: Symbol -> List Symbol -> List Symbol
 insert-s x xs = case xs of
   Nil -> Cons x Nil
   Cons y ys -> if x < y then Cons x (Cons y ys) else Cons y (insert-s x ys)
 
-sort-s: List Sym -> List Sym
+sort-s: List Symbol -> List Symbol
 sort-s xs = case xs of
   Nil -> Nil
   Cons y ys -> insert-s y (sort-s ys)
 
-order-ok: List Sym -> Bool
+order-ok: List Symbol -> Bool
 order-ok xs = case xs of
   Cons a (Cons b (Cons c (Cons d Nil))) ->
     if a == 'bar then
@@ -172,7 +172,7 @@ name-of xs = case string-from-bytes (bytes-from-list xs) of
   Some s -> s
   None -> empty-string
 
-dispatch: Sym -> Int
+dispatch: Symbol -> Int
 dispatch s = case s of
   'foo -> 1
   'bar -> 2
@@ -198,7 +198,7 @@ main =
 #[test]
 fn wide_symbol_matches_keep_guards_and_the_shared_fallback() {
     let mut source = String::from(
-        "choose: Sym -> Bool -> Int\nchoose symbol flag = case symbol of\n",
+        "choose: Symbol -> Bool -> Int\nchoose symbol flag = case symbol of\n",
     );
     for index in (0..65).rev() {
         source.push_str(&format!("    #[weight(1)] 'item{index:02} -> {index}\n"));
@@ -225,7 +225,7 @@ fn a_symbol_literal_is_emitted_as_a_constant() {
     let ir = ir_of(
         "sym-constant",
         r#"
-keep: Sym -> Sym
+keep: Symbol -> Symbol
 keep s = s
 
 main: Int
@@ -275,7 +275,7 @@ fn char_precedence_is_lexical_and_deterministic() {
 
 #[test]
 fn char_and_symbol_spellings_type_apart() {
-    // `'a'` is a `Char`, `'a` and `'ab` are `Sym`s: the same first two
+    // `'a'` is a `Char`, `'a` and `'ab` are `Symbol`s: the same first two
     // characters diverge on the closing tick alone.
     run_ok(
         "char-vs-sym",
@@ -288,10 +288,10 @@ name-of xs = case string-from-bytes (bytes-from-list xs) of
 a-char: Char
 a-char = 'a'
 
-a-sym: Sym
+a-sym: Symbol
 a-sym = 'a
 
-ab-sym: Sym
+ab-sym: Symbol
 ab-sym = 'ab
 
 main: Int
@@ -311,7 +311,7 @@ main =
     expect_err(
         "sym-not-char",
         "c: Char\nc = 'ab\n",
-        "Sym",
+        "Symbol",
     );
 }
 
@@ -329,7 +329,7 @@ fn tick_name_quotes_reify_in_macro_positions() {
         r#"
 macro bindSym: Syntax -> Declarations
 macro bindSym arg = quoteDecls where
-  result: Sym
+  result: Symbol
   result = $(arg)
 
 generate do
@@ -355,7 +355,7 @@ fn name_quotes_outside_their_positions_are_refused() {
     );
     expect_err(
         "type-name-quote-in-pattern",
-        "f: Sym -> Int\nf s = case s of\n  ''T -> 0\n  _ -> 1\nmain: Int\nmain = f 'foo\n",
+        "f: Symbol -> Int\nf s = case s of\n  ''T -> 0\n  _ -> 1\nmain: Int\nmain = f 'foo\n",
         "type name quote",
     );
     expect_err(
@@ -374,12 +374,12 @@ fn name_quotes_outside_their_positions_are_refused() {
 
 #[test]
 fn sym_has_no_c_counterpart() {
-    // Foreign code takes `sym-name` (or `Bytes`) at the boundary: `Sym`
+    // Foreign code takes `sym-name` (or `Bytes`) at the boundary: `Symbol`
     // itself has no C representation (primitive types specification
     // section 9).
     expect_err(
         "sym-foreign",
-        "foreign import ccall \"sym\" useSym: Sym -> [Fail] Int\nmain: Int\nmain = 0\n",
+        "foreign import ccall \"sym\" useSym: Symbol -> [Fail] Int\nmain: Int\nmain = 0\n",
         "has no C representation",
     );
 }

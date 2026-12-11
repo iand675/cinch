@@ -525,7 +525,7 @@ reserved-primitive-name: String -> Bool
 reserved-primitive-name name = reserved-scalar-name name || has-name name ["Secret", "IoCap", "FileReadCap", "FileWriteCap", "ProcCap"]
 reserved-scalar-name: String -> Bool
 reserved-scalar-name name = name /= c-scalar-name name || has-name name
-  ["Int", "Nat", "Bool", "Unit", "Bytes", "Sym", "Char", "I8", "I16", "I32", "I64", "I128", "Isize",
+  ["Int", "Nat", "Bool", "Unit", "Bytes", "Symbol", "Char", "I8", "I16", "I32", "I64", "I128", "Isize",
    "U8", "U16", "U32", "U64", "U128", "Usize", "F32", "F64"]
 reserved-primitive-message: String -> String
 reserved-primitive-message name = if name == c-scalar-name name then name <> " is a builtin primitive type and cannot be redefined"

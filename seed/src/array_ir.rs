@@ -1375,7 +1375,7 @@ fn check_closure_for_gpu(
                     unit: unit.to_string(),
                     category: "representation".to_string(),
                     reason: format!(
-                        "callback passed to `{op_name}` uses host String/Bytes/Sym representation, which is not device-representable on Metal GPU"
+                        "callback passed to `{op_name}` uses host String/Bytes/Symbol representation, which is not device-representable on Metal GPU"
                     ),
                 });
             }
@@ -1796,7 +1796,7 @@ pub fn analyze_scheme_kernel_eligibility(
             blocker: Some("memo cell (`Lazy`) is single-threaded and cannot enter a kernel".to_string()),
         };
     }
-    for non_dev in ["String", "Bytes", "List ", "Json", "Sym"] {
+    for non_dev in ["String", "Bytes", "List ", "Json", "Symbol"] {
         if scheme.contains(non_dev) {
             return KernelEligibility {
                 cpu_parallel: true,

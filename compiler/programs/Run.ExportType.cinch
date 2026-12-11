@@ -58,8 +58,8 @@ report =
   row "source-identity" (export-global "m.A.Token") <>
   row "escaped-identity" (export-global "m.Bootstrap$2eInfer.Bootstrap$2eInfer$2eadd$2derror") <>
   row "spelling" (Ok (interface-global "cinch/infer.add-error")) <>
-  row "escaped-spelling" (Ok (interface-global "Data.Sym.$")) <>
-  row "scalar-spelling" (Ok (interface-global "Data.Sym.→")) <>
+  row "escaped-spelling" (Ok (interface-global "Data.Symbol.$")) <>
+  row "scalar-spelling" (Ok (interface-global "Data.Symbol.→")) <>
   row "empty-spelling" (Ok (interface-global "")) <>
   row "byte-spelling" (Ok (interface-global (pack (ascii-characters 0) <> "é→𐍈"))) <>
   row "bang-spelling" (export-global "m.Main.print$21") <>

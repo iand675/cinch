@@ -11,7 +11,7 @@
 -- `export module X` re-exports of the homes' own curated surfaces and
 -- `export A.b` items for the `Text.Show` conversions. Curation
 -- trimming is deliberately NOT done here; a trim proposal is a
--- separate step. Two additions are deliberate: `Data.Sym`'s `intern` and
+-- separate step. Two additions are deliberate: `Data.Symbol`'s `intern` and
 -- `sym-name` (interned symbols, primitive types specification section
 -- 9) extend the surface, since that specification puts both in the
 -- prelude; and `Data.Reflect`'s reflection handles (`ModulePath`,
@@ -64,7 +64,7 @@ import effect/io
 import data/producer
 import data/target
 import text/show
-import data/sym
+import data/symbol
 import data/reflect
 import prelude/generated
 
@@ -98,7 +98,7 @@ export module effect/concurrent
 export module effect/io
 export module data/producer
 export module data/target
-export module data/sym
+export module data/symbol
 export module data/reflect
 export module prelude/generated
 

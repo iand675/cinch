@@ -27,7 +27,7 @@ To decide which values need reference-count traffic and pointer maps at runtime,
 
 | Class | ABI token | Width | Counted | LLVM type | Used for |
 | --- | --- | --- | --- | --- | --- |
-| `Raw` | `R` | 1 word | Never | `i64` (narrowed at direct boundaries) | Machine scalars (`Bool`, `I8`..`I64`, `U8`..`U64`, `F32`, `F64`, `Char`, `Unit`, `Sym`), opaque handles, `Raw` niche/bit-packed types, refinement-proved immediate `Int`/`Nat` |
+| `Raw` | `R` | 1 word | Never | `i64` (narrowed at direct boundaries) | Machine scalars (`Bool`, `I8`..`I64`, `U8`..`U64`, `F32`, `F64`, `Char`, `Unit`, `Symbol`), opaque handles, `Raw` niche/bit-packed types, refinement-proved immediate `Int`/`Nat` |
 | `Obj` | `O` | 1 word | Always | `i64` / `ptr` | Heap and static blocks: ordinary records/ADTs, closures, dictionaries, `String`, `Bytes`, arrays, tuples |
 | `TObj` | `T` | 1 word | If bit 0 is `0` | `i64` | Arbitrary-precision `Nat`/`Int` (immediate when odd, boxed bignum when even), pointer-tagged `Obj` niche sums, active polymorphic niche sums |
 | `Wide` | `W` | 2 words | Never | `i128` | `I128`, `U128` (boxed at polymorphic word-only edges via `WideBox`) |
@@ -95,7 +95,7 @@ Every payload type contributes an **occupied value domain** that tells the layou
 | `F64` | Canonicalized IEEE-754 bits (NaNs canonicalized to `0x7FF8_0000_0000_0000`) | Quiet-NaN bit patterns `0x7FF8_0000_0000_0001..` |
 | Boxed `Obj` (`String`, `Bytes`, records, closures, and so on) | Non-null 8-byte-aligned pointers (`w != 0 && (w & 7) == 0`) | `0`, odd immediates (`bit 0 == 1`), and even low tags `2`, `4` |
 | Nested niche `data` type | Union of its arms' occupied values and sentinels | Remaining unused patterns, avoiding sentinel collision |
-| `I128`, `U128`, `Sym`, `FixedArray`, `#[repr(value)]`, opaque | Not single-word nichable | None |
+| `I128`, `U128`, `Symbol`, `FixedArray`, `#[repr(value)]`, opaque | Not single-word nichable | None |
 
 ## Refinement-driven scalar niches and nested sums
 

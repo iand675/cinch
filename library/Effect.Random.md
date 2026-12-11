@@ -57,7 +57,7 @@ Digits are `0`..`9` then `a`..`f`: the
 rendering a token, a digest echo or a temp name reads. A `String` is
 UTF-8 over `Bytes`, and every hex character is ASCII, so the
 conversion cannot fail (the `None` arm is unreachable and only keeps
-it total, the `Data.Sym`/`Data.Complex` convention).
+it total, the `Data.Symbol`/`Data.Complex` convention).
 
 </div>
 </article>

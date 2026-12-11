@@ -420,7 +420,7 @@ pub fn effect_label_hash(head: &str, ty_arg: Option<&Ty>) -> i64 {
             Ty::Bool => out.push_str("Bool"),
             Ty::Unit => out.push_str("Unit"),
             Ty::Bytes => out.push_str("Bytes"),
-            Ty::Sym => out.push_str("Sym"),
+            Ty::Sym => out.push_str("Symbol"),
             Ty::Prim(s) => out.push_str(s.name()),
             Ty::Param(p) => { out.push('\''); out.push_str(p.as_str()); }
             Ty::Adt(name, args) => {
@@ -3968,7 +3968,7 @@ pub enum Ty {
     Unit,
     /// `Bytes`: a boxed byte buffer word.
     Bytes,
-    /// `Sym`: a one-word handle to a process-wide interned name cell
+    /// `Symbol`: a one-word handle to a process-wide interned name cell
     /// (primitive types specification, section 9). Not a machine scalar:
     /// `Eq` is identity, `Ord` is lexicographic by name.
     Sym,
@@ -4719,7 +4719,7 @@ impl Spell for Ty {
             Ty::Bool => write!(f, "Bool"),
             Ty::Unit => write!(f, "Unit"),
             Ty::Bytes => write!(f, "Bytes"),
-            Ty::Sym => write!(f, "Sym"),
+            Ty::Sym => write!(f, "Symbol"),
             Ty::Prim(scalar) => write!(f, "{scalar}"),
             Ty::Param(p) => write!(f, "{p}"),
             Ty::Region(r) => write!(f, "{r}"),
@@ -8672,7 +8672,7 @@ pub fn repr_type_key(ty: &Ty) -> String {
         Ty::Bool => "Bool".into(),
         Ty::Unit => "Unit".into(),
         Ty::Bytes => "Bytes".into(),
-        Ty::Sym => "Sym".into(),
+        Ty::Sym => "Symbol".into(),
         Ty::Prim(s) => s.name().into(),
         Ty::Param(p) => format!("#{p}"),
         Ty::Adt(name, args) => {

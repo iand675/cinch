@@ -4909,7 +4909,7 @@ impl Checker {
                 let fresh = self.uni.fresh();
                 Ok((core, fresh))
             }
-            // Splice-time reification (D233, extended by D46): a `Sym`
+            // Splice-time reification (D233, extended by D46): a `Symbol`
             // reifies to a symbol constant and a `Name` to a reference
             // to the named binding, both checked where the code lands.
             Ty::Sym => Ok((core, ty)),
@@ -4971,7 +4971,7 @@ impl Checker {
                     Err(Error::at(
                         span,
                         crate::diagnostic!(
-                            "a splice or macro invocation in a template must produce `Code t`, `Syntax`, `Name`, `Sym`, or an AST syntax value, but this one produces {}",
+                            "a splice or macro invocation in a template must produce `Code t`, `Syntax`, `Name`, `Symbol`, or an AST syntax value, but this one produces {}",
                             elem
                         ),
                     ))
@@ -4980,7 +4980,7 @@ impl Checker {
             other => Err(Error::at(
                 span,
                 crate::diagnostic!(
-                    "a splice or macro invocation in a template must produce `Code t`, `Syntax`, `Name` or `Sym`, but this one produces {}",
+                    "a splice or macro invocation in a template must produce `Code t`, `Syntax`, `Name` or `Symbol`, but this one produces {}",
                     other
                 ),
             )),
@@ -17449,7 +17449,7 @@ impl Checker {
                 // (every value has a canonical `i64` word, primitive types
                 // specification, section 2, so word equality is value
                 // equality); mathematical `Nat`/`Int` compare through the
-                // runtime's `natCmp`/`intCmp` immediate. `Sym` literal
+                // runtime's `natCmp`/`intCmp` immediate. `Symbol` literal
                 // patterns test identity (the interned cell; primitive
                 // types specification section 9). The comparison is
                 // built here in the match compiler, so it can move to the
@@ -17484,7 +17484,7 @@ impl Checker {
                             defaults.push(a);
                         }
                         ast::Pat::Int(v, _) | ast::Pat::Sym(v, _) => {
-                            // A `Sym` column takes `Sym` literals and
+                            // A `Symbol` column takes `Symbol` literals and
                             // every other column integer literals; the
                             // wrong shape is a type error, not a test.
                             if matches!(p0, ast::Pat::Sym(..)) != matches!(inner_ty, Ty::Sym) {
@@ -24882,7 +24882,7 @@ fn float_exact_digits(mag: &str, p: u32, emax: i32) -> bool {
 /// Machine scalars compare canonical words with `eqI64` (word equality is
 /// value equality); mathematical `Nat`/`Int` compare through the runtime's
 /// `natCmp`/`intCmp` immediate (primitive types specification, section 7).
-/// `Sym` literals test identity through `symEq` (the interned cell;
+/// `Symbol` literals test identity through `symEq` (the interned cell;
 /// section 9).
 fn literal_eq_cond(ty: &Ty, col: ECore, lit: ECore) -> ECore {
     let i64eq = |a: ECore, b: ECore| {

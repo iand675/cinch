@@ -56,7 +56,7 @@
    ;; dash identifiers glue tight (`int-digits-into` is one name)
    '("\\_<[a-z_][A-Za-z0-9_'!?]*\\(?:-[A-Za-z_'!?][A-Za-z0-9_'!?]*\\)*\\_>" . font-lock-variable-name-face)
    '("\\_<[A-Z][A-Za-z0-9_'!?]*\\_>" . font-lock-type-face)
-   ;; tick syntax (D123): 'a' is a Char, 'foo a Sym, ''T a type Name
+   ;; tick syntax (D123): 'a' is a Char, 'foo a Symbol, ''T a type Name
    '("'\\([^'\\]\\|\\\\[\\\\\"'nrt]\\|\\\\u{[0-9A-Fa-f]+}\\)'" . font-lock-string-face)
    '("''[A-Za-z_][A-Za-z0-9_'!?]*" . font-lock-type-face)
    '("'[A-Za-z_][A-Za-z0-9_'!?]*\\(?:-[A-Za-z_'!?][A-Za-z0-9_'!?]*\\)*" . font-lock-constant-face)

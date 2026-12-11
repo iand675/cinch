@@ -57,7 +57,7 @@ Key algorithmic improvements that brought self-compilation down by more than an 
 
 - **Undo-log unification:** replaced quadratic snapshot-copying during trial unification in `seed/` with a rollback trail.
 - **Decision-tree pattern compilation:** eliminated fallthrough-row duplication across constructor branches (cutting compiler IR size by ~6x).
-- **Direct AST/Type carriers & interning:** eliminated repeated JSON serialization round-trips in `compiler/` (giving `Kind` a direct `UType` field via mutual data groups), interned names (`Sym`), and indexed per-module unit/export symbol tables instead of linear scans.
+- **Direct AST/Type carriers & interning:** eliminated repeated JSON serialization round-trips in `compiler/` (giving `Kind` a direct `UType` field via mutual data groups), interned names (`Symbol`), and indexed per-module unit/export symbol tables instead of linear scans.
 - **Per-thread small-object runtime & release-profile linking:** linking the `--release` `cinchruntime` with size-classed thread-local heaps cut runtime allocation cost from ~1,800 to ~118 instructions per block and dramatically lowered peak live memory.
 - **Compact per-function apply stubs:** replaced per-arity apply-stub fan-out with one stub per closure-taken unit.
 

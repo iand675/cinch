@@ -39,7 +39,7 @@ syntax region cinchComment start="--" end="$" contains=cinchTodo
 syntax region cinchComment start="{-" end="-}" contains=cinchComment,cinchTodo
 
 " Literals. A tick, one character, tick is a Char and wins; `'foo` is a
-" Sym literal and `''T` a type Name (D123).
+" Symbol literal and `''T` a type Name (D123).
 syntax match cinchChar "'\%([^'\\]\|\\\\[\\\"'nrt]\|\\\\u{[0-9A-Fa-f]\+}\)'"
 syntax match cinchSymbol "'[A-Za-z_][A-Za-z0-9_'!?]*\%(-[A-Za-z_'!?][A-Za-z0-9_'!?]*\)*"
 syntax match cinchTypeName "''[A-Za-z_][A-Za-z0-9_'!?]*"

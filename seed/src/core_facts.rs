@@ -847,7 +847,7 @@ impl<'a> FnExtractCx<'a> {
                 Some(MetaValue::Bytes(bs.clone())),
             ),
             Core::ConstSym(s) => {
-                self.alloc_expr(parent, block, "LitStr", "Sym", Some(MetaValue::Symbol(s.clone())))
+                self.alloc_expr(parent, block, "LitStr", "Symbol", Some(MetaValue::Symbol(s.clone())))
             }
             Core::Bool(b) => {
                 self.alloc_expr(parent, block, "LitInt", "Bool", Some(MetaValue::Bool(*b)))

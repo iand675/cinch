@@ -238,7 +238,7 @@ fn escaped_constructors_match_and_carry_one_descriptor_word() {
 #[test]
 fn interned_symbols_are_counted_immortal_once_per_name() {
     const SYMS: &str = r#"
-import data/sym
+import data/symbol
 
 main: Unit -> Int
 main u = case intern "alpha" == intern "alpha" of

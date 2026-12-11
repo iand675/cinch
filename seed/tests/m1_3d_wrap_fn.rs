@@ -93,9 +93,9 @@ fn run_check(dir: &Path) -> (bool, String) {
 const OBSERVE_MAIN: &str = r#"
 foreign import ccall "wrap_probe_enter" probe-enter: Unit -> [IO r] I64
 
--- The observer takes the `Sym` static meta first (the `on-enter` hook
+-- The observer takes the `Symbol` static meta first (the `on-enter` hook
 -- shape) and its own declared row, which the target also carries.
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case probe-enter () of
   0 -> ()
   _ -> ()
@@ -175,7 +175,7 @@ fn observe_wrap_runs_and_leaves_the_result_unchanged() {
 const AROUND_MAIN: &str = r#"
 -- The `Around` contract: `(static_meta, proceed, args...)`, with
 -- `proceed` typed exactly as the target.
-with-bump: Sym -> (Int -> Int) -> Int -> Int
+with-bump: Symbol -> (Int -> Int) -> Int -> Int
 with-bump m proceed x = case proceed x of
   41 -> 42
   _ -> 0
@@ -314,7 +314,7 @@ prim bump: I64 -> I64
     ret i64 %r
   }
 
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case m of
   _ -> ()
 
@@ -365,7 +365,7 @@ machine CounterM
   max_states = 8
   actions = [inc]
 
-with-bump: Sym -> (Counter -> Option Counter) -> Counter -> Option Counter
+with-bump: Symbol -> (Counter -> Option Counter) -> Counter -> Option Counter
 with-bump m proceed x = proceed x
 
 meta rule wrap-inc = do
@@ -421,7 +421,7 @@ fn allow_wrap_permits_around_on_a_verified_target() {
 #[test]
 fn around_wrapper_with_the_wrong_signature_is_refused() {
     let src = r#"
-wrong: Sym -> Int -> Int
+wrong: Symbol -> Int -> Int
 wrong m x = x
 
 compute: Int -> Int
@@ -461,10 +461,10 @@ main = compute 1
 #[test]
 fn two_exclusive_wrappers_conflict() {
     let src = r#"
-observe-a: Sym -> [IO r] Unit
+observe-a: Symbol -> [IO r] Unit
 observe-a m = case m of
   _ -> ()
-observe-b: Sym -> [IO r] Unit
+observe-b: Symbol -> [IO r] Unit
 observe-b m = case m of
   _ -> ()
 
@@ -536,7 +536,7 @@ meta rule instrument = do
 const GRANT_APP: &str = r#"
 import plugin
 use meta plugin as plugin-alias
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case m of
   _ -> ()
 compute: Int -> [IO r] Int
@@ -596,7 +596,7 @@ fn observing_a_linear_parameter_is_refused() {
     let src = r#"
 data Handle | MkHandle Int
 
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case m of
   _ -> ()
 
@@ -642,7 +642,7 @@ fn around_with_a_non_linear_proceed_on_a_linear_target_is_refused() {
     let src = r#"
 data Handle | MkHandle Int
 
-bad: Sym -> (Handle %1 -> Int) -> Handle %1 -> Int
+bad: Symbol -> (Handle %1 -> Int) -> Handle %1 -> Int
 bad m proceed h = case proceed h of
   n -> n
 
@@ -688,7 +688,7 @@ main = 0
 #[test]
 fn no_instrument_excludes_the_target() {
     let src = r#"
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case m of
   _ -> ()
 
@@ -783,7 +783,7 @@ import world-wrap
 use meta world-wrap as ww
 compute: Int -> [IO r] Int
 compute x = x
-observe-span: Sym -> [IO r] Unit
+observe-span: Symbol -> [IO r] Unit
 observe-span m = case m of
   _ -> ()
 main: Unit -> [IO r] Int

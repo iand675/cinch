@@ -37,7 +37,7 @@
 //!   blocks and bytes, peak live bytes). The rest count only Cinch value
 //!   blocks, the ones with a header word ([`crate::block`]): cumulative
 //!   header blocks and their bytes including the header, how many of them
-//!   were born immortal (interned `Sym` cells; static blocks live in the
+//!   were born immortal (interned `Symbol` cells; static blocks live in the
 //!   data section and are never allocated), how many were freed (by
 //!   `cinch_free` or the drop machinery of [`crate::rc`]), and how many
 //!   are live (`header-blocks - freed`, immortal ones included).

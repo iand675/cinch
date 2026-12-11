@@ -492,7 +492,7 @@ pub enum Pat {
     Int(String, Span),
     /// String literal: UTF-8 string value, matched by byte equality.
     Str(String, Span),
-    /// `'name` in pattern position: matches the interned `Sym` constant
+    /// `'name` in pattern position: matches the interned `Symbol` constant
     /// of the spelling by identity (primitive types specification
     /// section 9).
     Sym(String, Span),
@@ -5483,7 +5483,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
 /// A template hole's source: a `$( e )` splice body or a macro invocation
 /// `m!( ... )`. Both produce code or syntax that fills the hole when the
 /// quotation is constructed. The `Name` form is a name-position splice's
-/// body (a declaration's name slot; D46), whose `Name`/`Sym`/name-quote
+/// body (a declaration's name slot; D46), whose `Name`/`Symbol`/name-quote
 /// value names the generated declaration.
 #[derive(Clone, Debug)]
 pub enum HoleExpr {

@@ -64,7 +64,7 @@ enum ECore {
         ctor: crate::core::GlobalId,
         bytes: Vec<u8>,
     },
-    /// A constant `Sym`: the interned name of a tick literal
+    /// A constant `Symbol`: the interned name of a tick literal
     /// ([`crate::core::Core::ConstSym`] is its target form).
     ConstSym(String),
     /// A collection literal's class desugar awaiting its compile-time
@@ -10885,7 +10885,7 @@ impl Checker {
             },
             Ty::Mut(_, _) | Ty::Lazy { .. } => false,
             Ty::Bytes | Ty::Meta(_) | Ty::Thunk { .. } => transferring,
-            // `Sym` is an immortal, immutable handle to runtime-owned interned
+            // `Symbol` is an immortal, immutable handle to runtime-owned interned
             // state: it is `Share` (design/parallel-evaluation.md section 2.4)
             // while still never `Copy` (primitive types specification section 9).
             Ty::Sym => usage != StructuralUsage::Copy,
@@ -11159,7 +11159,7 @@ impl Checker {
 
     /// The constant of literal `digits` at type `ty`. `Nat` and `Int` are
     /// mathematical: the digits become a `ConstBig` (a runtime immediate
-    /// or bignum word), and a `Nat` literal must not be negative. `Sym` names
+    /// or bignum word), and a `Nat` literal must not be negative. `Symbol` names
     /// the interned cell of the spelling (primitive types specification
     /// section 9). Every other type range-checks to a canonical `i64` word
     /// (section 7: out-of-range literals are compile errors).
@@ -18100,7 +18100,7 @@ impl Checker {
                     ["Bool"] => Ok(Ty::Bool),
                     ["Unit"] => Ok(Ty::Unit),
                     ["Bytes"] => Ok(Ty::Bytes),
-                    ["Sym"] => Ok(Ty::Sym),
+                    ["Symbol"] => Ok(Ty::Sym),
                     // Universes (dependent core kernel design, section 2):
                     // `Type` is `Type 0`, and `Type : Type 1`, so
                     // `Type : Type` is never admitted.

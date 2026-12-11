@@ -1091,7 +1091,7 @@ bind-pattern-refined classes kinds families env locals pat expected st = case pa
       (other, checked) -> (env, CPWild s UError, [], checked)
   PLitStr s text -> (env, CPString s expected text, [], unify s expected (literal-type kinds "String") st)
   PLitChar s text -> (env, CPChar s expected text, [], unify s expected (primitive-type "Char") st)
-  PLitSym s text -> (env, CPSymbol s expected text, [], unify s expected (primitive-type "Sym") st)
+  PLitSym s text -> (env, CPSymbol s expected text, [], unify s expected (primitive-type "Symbol") st)
   PTuple s args -> case normalize st expected of
     USigma id name domain body -> (case args of
       PArg s1 p1 (PArg s2 p2 (PArgsEnd end)) ->

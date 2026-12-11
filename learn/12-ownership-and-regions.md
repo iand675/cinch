@@ -159,7 +159,7 @@ Passing `demand y` out of the `let ~y` scope would leave a dangling borrow after
 
 Cinch reclaims memory through reference counting rather than a tracing garbage collector. Every heap object carries a count incremented on alias (`cinch_dup`) and decremented on drop (`cinch_drop`), freeing the block as soon as its count hits zero.
 
-Static literals and interned `Sym` cells carry an immortal count (`0`) and are never freed. Objects shared across concurrent tasks switch to atomic reference counting before the task starts so the last thread to drop frees the memory safely.
+Static literals and interned `Symbol` cells carry an immortal count (`0`) and are never freed. Objects shared across concurrent tasks switch to atomic reference counting before the task starts so the last thread to drop frees the memory safely.
 
 Running out of heap, stack, or thread budget exits cleanly with status `73`:
 

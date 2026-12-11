@@ -12,7 +12,7 @@ export mvar-type-name, cell-type-name, cell-effect-name, array-type-name
 
 -- | Canonical list of builtin primitive type names.
 primitive-type-names: List String
-primitive-type-names = ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
+primitive-type-names = ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Symbol", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
 
 -- | Describe one canonical integer carrier independently of a source binding's display name.
 data ScalarShape = {

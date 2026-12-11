@@ -177,7 +177,7 @@ Standard library API reference extracted from checked `.cinchif` compiler interf
 | [Data.String](Data.String.md) | 32 | Immutable UTF-8 text with bounded-stack construction and joining, scalar/span decoding, SIMD scalar counting, slicing and comparison. Byte conversions preserve immutability. |
 | [Data.StringIo](Data.StringIo.md) | 14 | In-memory string-oriented I/O utilities with explicit state and error results. |
 | [Data.SuffixArray](Data.SuffixArray.md) | 13 | Immutable O(n log n) suffix arrays over raw bytes with binary-search lookup, regex search and checked versioned binary serialization. |
-| [Data.Sym](Data.Sym.md) | 2 | Interned symbols with identity equality, deterministic spelling order, and String conversions. |
+| [Data.Symbol](Data.Symbol.md) | 2 | Interned symbols with identity equality, deterministic spelling order, and String conversions. |
 | [Data.Target](Data.Target.md) | 9 | Target/platform and worker vocabulary used by the compiler-supported runtime and target examples. |
 | [Data.Tensor](Data.Tensor.md) | 5 | Immutable row-major tensors with checked runtime shapes of any rank. |
 | [Data.Time.Arithmetic](Data.Time.Arithmetic.md) | 33 | Calendar-aware spans applied to dates, wall-clock times, date-times and instants, with explicit overflow results. |

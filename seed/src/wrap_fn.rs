@@ -354,7 +354,7 @@ fn meta_spelling(v: &crate::meta_tables::MetaValue) -> String {
 /// `(static_meta, proceed, args...)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WrapperShape {
-    /// `Observe` hooks: the first parameter is a `Sym` (the static meta)
+    /// `Observe` hooks: the first parameter is a `Symbol` (the static meta)
     /// and no parameter is a function of the target's own signature.
     ObserveHook,
     /// `Around` middleware: the wrapper takes a `proceed` parameter whose
@@ -383,7 +383,7 @@ pub fn classify_wrapper(wrapper: &Scheme, target: &Scheme) -> Option<WrapperShap
     if arrow_shape_eq(&wrapper.ty, target_ty) {
         return Some(WrapperShape::Replacement);
     }
-    // Otherwise the first parameter is the static meta (`Sym`), and the
+    // Otherwise the first parameter is the static meta (`Symbol`), and the
     // remaining parameters are the borrowed argument view.
     let first_is_meta = matches!(params[0].1, Ty::Sym);
     let _ = ret;
@@ -843,7 +843,7 @@ fn check_tier_shape(
         }
         WrapMode::Observe => {
             // An observer supplies `on-enter`/`on-exit` hooks: it takes the
-            // static meta (`Sym`) and the borrowed views, never the target's
+            // static meta (`Symbol`) and the borrowed views, never the target's
             // own function type (that would be `Around`).
             match shape {
                 Some(WrapperShape::ObserveHook) => {}
@@ -862,7 +862,7 @@ fn check_tier_shape(
                         "E-META-WRAP-TYPE",
                         row.span,
                         format!(
-                            "`Observe` wrapper `{}` must be a function whose first parameter is the `Sym` static meta followed by the borrowed argument views",
+                            "`Observe` wrapper `{}` must be a function whose first parameter is the `Symbol` static meta followed by the borrowed argument views",
                             row.wrapper
                         ),
                     ));
@@ -1339,7 +1339,7 @@ fn compose_stage(row: &WrapRow, next: &Core, args: &[Core], next_local: crate::c
     }
 }
 
-/// The compile-time `Sym` constant for a row's `static_meta` value.
+/// The compile-time `Symbol` constant for a row's `static_meta` value.
 fn static_meta_const(row: &WrapRow) -> Core {
     if row.static_meta.is_empty() {
         Core::ConstSym(row.target.clone())
@@ -1502,7 +1502,7 @@ mod tests {
     fn wrapper_shape_dispatch_is_structural() {
         // `proceed: Int -> Int` first parameter: Around.
         let target = Scheme::mono(int_int());
-        // `Sym -> (Int -> Int) -> Int -> Int`: the second parameter is the
+        // `Symbol -> (Int -> Int) -> Int -> Int`: the second parameter is the
         // target's own type, which is what makes it `Around`.
         let around = Scheme::mono(Ty::fun(
             sym_ty(),

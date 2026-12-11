@@ -225,7 +225,7 @@ The tick lexeme `'` has Template Haskell's correspondence (a name
 quote) and Lisp's (a quoted symbol); it is one spelling in three
 contexts, decided 2026-10-26 at the user's direction.
 
-- **`'foo` in expression or pattern position** is a `Sym` literal
+- **`'foo` in expression or pattern position** is a `Symbol` literal
   (primitive-types specification section 9): interned at compile time,
   identity-tested in patterns. Dash names work (`'int-digits-into`).
 - **`'foo` in a staging or macro name position** is a value `Name` (the
@@ -238,7 +238,7 @@ contexts, decided 2026-10-26 at the user's direction.
   tick, one character, tick means `Char`.
 - One lexeme, no dual spelling: there is no `:name` keyword form.
 
-The runtime value form of a name is the interned `Sym`; the staging
+The runtime value form of a name is the interned `Symbol`; the staging
 form is a `Name`. A macro that reifies a `Name` into a symbol literal
 gets the interned constant for the same spelling.
 
@@ -283,7 +283,7 @@ they amend its normative EBNF.
   splices in `quoteDecls` name positions (the chosen name binds at the
   insertion site as written while template binders rename apart) and
   `name-to-sym`/`sym-to-name` reification (tick quotes and bare names
-  in `Name` arguments; holes accept `Name`, `Sym`, and single-name
+  in `Name` arguments; holes accept `Name`, `Symbol`, and single-name
   `Syntax`). This completes section 12's staging half.
 - **Nested `let` depth limit (D268), 2026-10-28.** Nested `let`/
   `letrec` elaboration carries a named depth limit of 128; the
@@ -376,7 +376,7 @@ source order.
 - **A guarded alternative covers nothing.** Coverage is checked over the
   unguarded alternatives alone: a match is accepted only when they cover
   every constructor and value of the scrutinee (an integer, `Nat` or
-  `Sym` column needs a catch-all, since its literals never exhaust the
+  `Symbol` column needs a catch-all, since its literals never exhaust the
   type). The checker does not reason about guard expressions, so
   `x | x < n` followed by `x | x >= n` is rejected; the last case is
   written unguarded. Function equations follow the same rule, so a

@@ -42,7 +42,7 @@ export hash-map-delete, hash-map-union, hash-map-union-with, hash-map-size, hash
 export hash-map-to-list, hash-map-keys, hash-map-values, hash-map-map, hash-map-filter, hash-map-fold
 
 -- Map any `Nat` digest deterministically to an unboxed non-negative `I64`
--- spine key. Every `Bytes`/`String`/`Sym`/`I64`/`U64` hash already fits in
+-- spine key. Every `Bytes`/`String`/`Symbol`/`I64`/`U64` hash already fits in
 -- `0 .. 2^63 - 1`, so the fast path is exact with zero collisions added;
 -- any custom bignum `Hash` folds cleanly modulo `2^63 - 1` and still
 -- preserves `x == y ==> digest-key (hash x) == digest-key (hash y)`.

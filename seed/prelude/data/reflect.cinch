@@ -12,8 +12,7 @@
 --
 -- `Eq` is structural and `Ord` is the order the relational engine sorts
 -- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
--- then column, and the numbered handles by number. `Symbol` is `Sym`
--- itself, whose instances live in `Data.Sym`.
+-- then column, and the numbered handles by number.
 
 import data/bool
 import data/bytes
@@ -21,7 +20,7 @@ import data/core
 import data/int
 import data/nat
 import data/string
-import data/sym
+import data/symbol
 import relation/eq
 import relation/ord
 import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
@@ -96,7 +95,7 @@ data MetaDyn
   | DynInt: Int -> MetaDyn
   | DynNat: Nat -> MetaDyn
   | DynString: String -> MetaDyn
-  | DynSymbol: Sym -> MetaDyn
+  | DynSymbol: Symbol -> MetaDyn
   | DynBytes: Bytes -> MetaDyn
   | DynList: List MetaDyn -> MetaDyn
   | DynRecord: List (String, MetaDyn) -> MetaDyn
@@ -109,7 +108,7 @@ module-path-name: ModulePath -> String
 module-path-name p = case p of
   ModulePath s -> s
 
-symbol-name: Sym -> String
+symbol-name: Symbol -> String
 symbol-name s = sym-name s
 
 span-line: Span -> Nat

@@ -1,6 +1,6 @@
-//! Interned symbol cells backing the language-level `Sym` type.
+//! Interned symbol cells backing the language-level `Symbol` type.
 //!
-//! A `Sym` word is a handle to a process-wide interned name cell
+//! A `Symbol` word is a handle to a process-wide interned name cell
 //! (primitive types specification section 9): one word, no C
 //! counterpart. The table is keyed by the name's bytes, so two equal
 //! names are the same cell and `Eq` is identity (an O(1) pointer test).
@@ -17,7 +17,7 @@ use crate::abi;
 use crate::error::{Error, Result};
 use std::sync::Mutex;
 
-/// One interned name cell: the name bytes behind a `Sym` word.
+/// One interned name cell: the name bytes behind a `Symbol` word.
 ///
 /// The boxed slice lives inside an immortal `KIND_SYM` block (`RC_IMMORTAL`),
 /// so neither the cell nor its byte buffer is ever moved or freed for the
@@ -266,7 +266,7 @@ pub fn cmp(a: &SymCell, b: &SymCell) -> i64 {
 // Extern "C" surface
 // ---------------------------------------------------------------------------
 
-/// The cell for the `len` bytes at `ptr` (`symIntern :: Bytes -> Sym` at
+/// The cell for the `len` bytes at `ptr` (`symIntern :: Bytes -> Symbol` at
 /// the intrinsic layer). The table is keyed by name, so an equal name
 /// resolves to the same cell as any earlier intern (and as the
 /// compile-time constant of a tick literal). Generated code passes a
@@ -292,7 +292,7 @@ pub unsafe extern "C" fn cinch_sym_intern(ptr: *const u8, len: i64) -> i64 {
     }
 }
 
-/// A fresh `Bytes` word holding the cell's name (`symName :: Sym ->
+/// A fresh `Bytes` word holding the cell's name (`symName :: Symbol ->
 /// Bytes`). The name is copied into the buffer, so the cell stays
 /// immutable behind the language's `Bytes` mutation.
 #[unsafe(no_mangle)]

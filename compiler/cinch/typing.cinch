@@ -98,7 +98,7 @@ checked-term context scope gamma facts term = checked-term-carrier (core-type te
   CInt sp ty value -> number-literal-carrier ty
   CString sp ty value -> string-type ty
   CChar sp ty value -> type-is "Char" ty && char-value value
-  CSymbol sp ty value -> type-is "Sym" ty
+  CSymbol sp ty value -> type-is "Symbol" ty
   CUnit sp ty -> type-is "Unit" ty
   CApply sp ty f x -> checked-application context scope gamma facts ty empty-row f x
   CApplyEff sp ty row f x -> wf context scope row && checked-application context scope gamma facts ty row f x
@@ -348,7 +348,7 @@ task-signature owner declarations = case declarations of
   first : rest -> if task-signature-decl owner first then True else task-signature owner rest
 -- Structural Copy/Share uses checked complete data declarations. Unknown
 -- carriers and mutable buffers do not acquire sharing from a printed name.
--- `Sym` is an immortal, immutable interned cell, and `Data.String.String`
+-- `Symbol` is an immortal, immutable interned cell, and `Data.String.String`
 -- wraps a module-private immutable `Bytes` buffer (`StrBuf :: Bytes -> String`)
 -- that no operation mutates, so both are `Share` (design/parallel-evaluation.md
 -- section 2.4). Other private `Bytes` wrappers remain transfer-only.

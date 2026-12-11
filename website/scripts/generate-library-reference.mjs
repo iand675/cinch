@@ -21,7 +21,7 @@ const STDLIB_BASE = '/packages/stdlib';
 const SEARCH_URL = '/packages/search/';
 const SUMMARIES = {};
 const BUILTIN_TYPE_LINKS = {};
-for (const name of ['Int', 'Nat', 'Bool', 'Char', 'String', 'Bytes', 'Array', 'Ordering', 'Sym', 'Path', 'Json']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.${name}/`;
+for (const name of ['Int', 'Nat', 'Bool', 'Char', 'String', 'Bytes', 'Array', 'Ordering', 'Symbol', 'Path', 'Json']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.${name}/`;
 for (const name of ['I8', 'I16', 'I32', 'I64', 'Isize', 'U8', 'U16', 'U32', 'U64', 'Usize', 'F32', 'F64']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.Machine/`;
 for (const name of ['I128', 'U128']) BUILTIN_TYPE_LINKS[name] = `${STDLIB_BASE}/Data.Wide/`;
 Object.assign(BUILTIN_TYPE_LINKS, {

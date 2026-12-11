@@ -148,7 +148,7 @@ parameter-for word-bits abstracts aggregates ty =
         Some (width, signed) -> Ok (ForeignParameter ty "scalar" "value" width width signed False)
         None -> (case lookup-aggregate name aggregates of
           Some (sz, al) -> Ok (ForeignParameter ty "aggregate" "value" sz al False False)
-          None -> if not (has name ["Int", "Nat", "Bool", "Bytes", "String", "Char", "Sym"]) && has name abstracts then Ok (ForeignParameter ty "ptr" "opaque-handle" pb pb False False) else Err (string-concat name " has no C representation at the foreign boundary")))
+          None -> if not (has name ["Int", "Nat", "Bool", "Bytes", "String", "Char", "Symbol"]) && has name abstracts then Ok (ForeignParameter ty "ptr" "opaque-handle" pb pb False False) else Err (string-concat name " has no C representation at the foreign boundary")))
     UApp (UCon name kind) pointee -> if foreign-pointer ty then
         Ok (ForeignParameter ty "ptr" (if name == "RawPtr" then "raw" else if name == "Borrowed" then "borrowed" else "maybe-null") pb pb False (name == "MaybeNull"))
       else if has name ["Owned", "Retained", "Out"] then Err "foreign ownership, retention and out-cell protocols require their checked resource plans"

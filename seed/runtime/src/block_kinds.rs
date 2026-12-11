@@ -103,7 +103,7 @@ pub const KIND_INT: u8 = 7;
 pub const KIND_BYTES: u8 = 8;
 /// A read-only `Bytes` block whose data lives in the data section.
 pub const KIND_BYTES_STATIC: u8 = 9;
-/// An interned `Sym` cell.
+/// An interned `Symbol` cell.
 pub const KIND_SYM: u8 = 10;
 /// A quote code block `{ KIND_CODE; code; len; holes... }`.
 pub const KIND_CODE: u8 = 11;

@@ -14,14 +14,14 @@ fn quote(s: &str) -> String {
 fn cinch_calls_actual_library_objects_with_checked_layout_authority() {
     let provider = common::project("object_library", &[("Library.cinch", r#"import data/string (string-to-bytes)
 import data/bytes (bytes-compare)
-import data/sym (intern, sym-name)
+import data/symbol (intern, sym-name)
 export make-string, choose, identity, passthrough, Poly, keep, PolyInt, decimal-bytes, decimal-ok, raw-compare, Guarded, guarded
 export make-symbol, symbol-name, same-symbol
-make-symbol: String -> Sym
+make-symbol: String -> Symbol
 make-symbol name = intern name
-symbol-name: Sym -> String
+symbol-name: Symbol -> String
 symbol-name value = sym-name value
-same-symbol: Sym -> Sym -> Bool
+same-symbol: Symbol -> Symbol -> Bool
 same-symbol left right = left == right
 make-string: Unit -> String
 make-string unit = "library-owned string"
@@ -127,7 +127,7 @@ main = if eq64 (loop 100000 0) 0 then 1 else 0
         ("returned-function", "import Library (identity)\nimport data/bool (not)\nmain: Int\nmain = if identity not False then 237 else 1\n", 237),
         ("symbol-word-abi", "import Library (make-symbol, symbol-name, same-symbol)\nmain: Int\nmain = if same-symbol (make-symbol \"alpha\") (make-symbol \"alpha\") && not (same-symbol (make-symbol \"beta\") (make-symbol \"alpha\")) && symbol-name (make-symbol \"beta\") == \"beta\" then 201 else 1\n", 201),
         ("symbol-raw-specialization", "import Library (make-symbol, same-symbol, identity)\nmain: Int\nmain = if same-symbol (identity (make-symbol \"alpha\")) (make-symbol \"alpha\") then 203 else 1\n", 203),
-        ("symbol-first-class-and-field", "import Library (make-symbol, same-symbol)\ndata Box\n  | Box: Sym -> Int -> Box\napply: (String -> Sym) -> String -> Sym\napply f name = f name\nmain: Int\nmain = case Box (apply make-symbol \"alpha\") 18446744073709551616 of\n  Box value n -> if same-symbol value (make-symbol \"alpha\") && n == 18446744073709551616 then 205 else 1\n", 205),
+        ("symbol-first-class-and-field", "import Library (make-symbol, same-symbol)\ndata Box\n  | Box: Symbol -> Int -> Box\napply: (String -> Symbol) -> String -> Symbol\napply f name = f name\nmain: Int\nmain = case Box (apply make-symbol \"alpha\") 18446744073709551616 of\n  Box value n -> if same-symbol value (make-symbol \"alpha\") && n == 18446744073709551616 then 205 else 1\n", 205),
         ("machine-evidence-plain", machine_cost_inputs[0].as_str(), 0),
         ("machine-evidence-if", machine_cost_inputs[1].as_str(), 0),
         ("machine-evidence-bool", machine_cost_inputs[2].as_str(), 0),

@@ -1063,7 +1063,7 @@ stage-constructors-checked classes kinds constructors st = case constructors of
 stage-generated-context: Span -> Json -> List (String, Kind) -> TypeContext -> Store -> (Bool, Store)
 stage-generated-context site metadata classes kinds st = case metadata of
   JNull -> (case (stage-local-data site global-stage-name (context-aliases kinds), stage-local-data site global-stage-declarations (context-aliases kinds)) of
-    (Some [], Some constructors) -> (case (context-kind "Sym" kinds, context-kind global-stage-name kinds, context-kind global-stage-declarations kinds) of
+    (Some [], Some constructors) -> (case (context-kind "Symbol" kinds, context-kind global-stage-name kinds, context-kind global-stage-declarations kinds) of
       (Some symbol-kind, Some name-kind, Some declarations-kind) ->
         if kind-equal symbol-kind KType && kind-equal name-kind KType && kind-equal declarations-kind KType then
           stage-constructors-checked classes kinds constructors st else (False, st)

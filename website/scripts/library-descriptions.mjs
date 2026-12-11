@@ -85,7 +85,7 @@ export const DESCRIPTIONS = {
 'Data.Mutable.LruCache':'A bounded least-recently-used cache: a hash table to nodes threaded on a recency list, with O(1) get, put and eviction.',
 'Data.Mutable.BitSet':'A dynamic bitset in 64-bit words: test/set/toggle, popcount, next-set-bit scanning, and word-at-a-time union, intersection and difference.',
 'Data.Mutable.UnionFind':'Disjoint sets with union by size and path halving: near-constant find, union and same-set queries, and appendable elements.',
-'Data.Sym':'Interned symbols with identity equality, deterministic spelling order, and String conversions.',
+'Data.Symbol':'Interned symbols with identity equality, deterministic spelling order, and String conversions.',
 'Data.NonEmpty':'Lists refined by nonemptiness. The total constructor returns Option; transferred operations must preserve the predicate.',
 'Data.NonZero':'Total nonzero-number constructors. The NonZero type is also available through the arithmetic vocabulary for safe divisors.',
 'Data.Search':'Indexed binary search with monotone predicates, insertion positions and effectful three-way comparisons.',

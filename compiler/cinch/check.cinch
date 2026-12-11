@@ -444,7 +444,7 @@ infer-expr env e = case e of
   EProject s value name -> (TyHole, fail s "field projection requires typed record elaboration")
   ELitInt s text -> (TyInt, [])
   ELitStr s text -> (TyStr, [])
-  ELitSym s text -> (TyCon "Sym" (TyArgsEnd s), [])
+  ELitSym s text -> (TyCon "Symbol" (TyArgsEnd s), [])
   ELitChar s text -> (TyChr, [])
   EUnit s -> (TyUnit, [])
   EApp s f a -> infer-app env s f a
@@ -734,7 +734,7 @@ check-pat env p expected = case p of
   PVar s n -> (extend-env n expected env, [])
   PLitInt s text -> (env, ty-compare s TyInt expected)
   PLitStr s text -> (env, ty-compare s TyStr expected)
-  PLitSym s text -> (env, ty-compare s (TyCon "Sym" (TyArgsEnd s)) expected)
+  PLitSym s text -> (env, ty-compare s (TyCon "Symbol" (TyArgsEnd s)) expected)
   PLitChar s text -> (env, ty-compare s TyChr expected)
   PFamilyCon s fallback candidate args -> check-con-pat env s fallback args expected
   PCon s n args -> check-con-pat env s n args expected

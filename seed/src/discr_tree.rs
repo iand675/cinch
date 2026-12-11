@@ -416,7 +416,7 @@ fn flatten_ty_into(
             out.push(DiscrKey::Const(s, 0));
         }
         Ty::Sym => {
-            let s = interner.intern_symbol("Sym");
+            let s = interner.intern_symbol("Symbol");
             out.push(DiscrKey::Const(s, 0));
         }
         Ty::Prim(sc) => {

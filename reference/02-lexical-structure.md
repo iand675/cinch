@@ -231,13 +231,13 @@ Single-quote (`'`) forms are disambiguated lexically:
 | Form | Meaning |
 | --- | --- |
 | `'c'`, `'\n'` | Character literal (`Char`): one character or escape between single quotes. |
-| `'name` | Interned symbol literal (`Sym`). |
+| `'name` | Interned symbol literal (`Symbol`). |
 
 For compile-time type and declaration quotations (`quote-type`, `quote-decls`, `[| ... |]`), see [relational metaprogramming and quotations](14-staging-and-macros.md). Note that `'ab'` is a valid symbol literal named `ab'`, because no closing `'` immediately follows `'a'`:
 
 <!-- cinch:run exit=0 -->
 ```cinch
-import data/sym
+import data/symbol
 import data/string
 
 letter: Char
@@ -246,7 +246,7 @@ letter = 'a'
 newline: Char
 newline = '\n'
 
-answer: Sym
+answer: Symbol
 answer = 'answer
 
 main: Int

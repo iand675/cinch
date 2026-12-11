@@ -138,7 +138,7 @@ Every value reachable inside `StateType` must be **inspectable and structurally 
 | --- | --- | --- |
 | Arbitrary-precision integers | **Yes** | `Nat`, `Int` |
 | Fixed-width machine scalars | **Yes** | `I8`, `I16`, `I32`, `I64`, `U8`, `U16`, `U32`, `U64`, `Isize`, `Usize`, `Char` |
-| Booleans, unit, text, symbols, bytes | **Yes** | `Bool`, `Unit`, `String`, `Sym`, `Bytes` |
+| Booleans, unit, text, symbols, bytes | **Yes** | `Bool`, `Unit`, `String`, `Symbol`, `Bytes` |
 | Records and tuples | **Yes** (recursively) | `data State = { ... }`, `(Nat, Bool)` |
 | Algebraic `data` types | **Yes** (recursively) | Nullary enums, payload constructors, `Option a`, `Result e a`, `List a`, trees |
 | Refined value types | **Yes** | `InRange 0 10 Nat`, `Fin 4`, `NonZero Int`, `{ n: Nat \| n < 8 }` |
@@ -184,7 +184,7 @@ Every action listed in `actions` takes `StateType` as its **last** parameter and
 | User record or payload ADT implementing `data/finite/Finite` (`<= 256`) | **Yes** | Evaluates `enumerate (): List P` at check time |
 | Multiple prefix params `P1 -> P2 -> ... -> State -> ...` | **Yes** (product `<= 1024`) | Cartesian product of each parameter's domain |
 | Bare `Nat`, `Int`, `U64`, `I64`, `Char` | **No**, rejected | Unbounded or too large; refine with `InRange lo hi Nat` or `Fin n` |
-| `String`, `Bytes`, `Sym` | **No**, rejected | Infinite domain; replace with a finite enum or a custom `Finite` wrapper |
+| `String`, `Bytes`, `Symbol` | **No**, rejected | Infinite domain; replace with a finite enum or a custom `Finite` wrapper |
 | `List a`, `Map k v` | **No**, rejected | Unbounded length; replace with a fixed tuple, `Finite` wrapper, or simulate with `effect/test/property` |
 | Payload-carrying or recursive `data` without `Finite` | **No**, rejected | Implement `data/finite/Finite` or pass components as separate parameters |
 | `Fin n` with non-constant `n`, or range size `> 256` | **No**, rejected | Keep per-parameter domains small and static |

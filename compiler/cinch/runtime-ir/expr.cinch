@@ -178,9 +178,9 @@ emit-memcmp-eq w dptr text len =
         let len-ty = if program-wasm32 (writer-program w3) then "i32 " else "i64 " in
         let w4 = (insn5 (insn-parts w3 ["  ", mc, " = call i32 @memcmp(ptr ", dptr, ", ptr ", storage, ", ", len-ty, nat-to-string len, ")"]) "  " eq " = icmp eq i32 " mc ", 0") in
         (w4, eq)
--- Intern the static UTF-8 name through the same process table as Data.Sym.
+-- Intern the static UTF-8 name through the same process table as Data.Symbol.
 symbol-literal: Writer -> Span -> UType -> String -> (Writer, String)
-symbol-literal w sp ty text = if not (named ty "Sym") then unsupported w sp "symbol literal requires Sym" else
+symbol-literal w sp ty text = if not (named ty "Symbol") then unsupported w sp "symbol literal requires Symbol" else
   let (named-word, storage) = fresh-scoped w "symbol" in
   let size = nat-to-string (bytes-len (string-to-bytes text)) in
   let declared = global-parts named-word [storage, " = private unnamed_addr constant [", size, " x i8] c\"", llvm-data-bytes text, "\"", ", align 1"] in

@@ -762,7 +762,7 @@ main = 0
 }
 
 /// `Data.String.String` wraps a module-private immutable `Bytes` buffer
-/// (`StrBuf :: Bytes -> String`), and `Sym` is an immortal interned handle,
+/// (`StrBuf :: Bytes -> String`), and `Symbol` is an immortal interned handle,
 /// so both are `Share` (design/parallel-evaluation.md section 2.4). Both a
 /// capture and a `parMap` element of `String` are therefore admitted, while
 /// `Bytes` and user-defined `Bytes` wrappers (like `Sealed` below) remain
@@ -775,9 +775,9 @@ fn a_string_and_sym_capture_are_admitted() {
 import data/array
 import data/nat
 import data/string (String, string-length)
-import data/sym (intern)
+import data/symbol (intern)
 
-table: String -> Sym -> Nat
+table: String -> Symbol -> Nat
 table s k = array-length (parTabulate 4 (\i -> string-length s + (if k == intern "ok" then i else 0)))
 
 main: Int

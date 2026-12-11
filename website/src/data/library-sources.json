@@ -2254,10 +2254,10 @@
       "instances": 0
     },
     {
-      "module": "Data.Sym",
+      "module": "Data.Symbol",
       "family": "Data",
       "description": "Interned symbols with identity equality, deterministic spelling order, and String conversions.",
-      "path": "seed/prelude/Data/Sym.cinch",
+      "path": "seed/prelude/Data/Symbol.cinch",
       "sha256": "ec8210224881ab65802a4ced9f56847e943254dedc7f335f93021be984a32ec4",
       "imports": [
         "Data.Bytes",
@@ -4838,7 +4838,7 @@
         "Data.Producer",
         "Data.Result",
         "Data.String",
-        "Data.Sym",
+        "Data.Symbol",
         "Data.Target",
         "Effect.Concurrent",
         "Effect.Io",

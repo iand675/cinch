@@ -955,20 +955,20 @@ impl Utf8Op {
 }
 
 /// Interned symbol operations (`cinch.runtime.sym*`; runtime ABI,
-/// `cinch_sym_*` over `seed/runtime/src/sym.rs`). `Sym` is a one-word
+/// `cinch_sym_*` over `seed/runtime/src/sym.rs`). `Symbol` is a one-word
 /// handle to a process-wide interned name cell (primitive types
 /// specification section 9): `Eq` is the identity pointer test and
 /// `Cmp` orders by the name's bytes (never by cell address), so the
 /// order is deterministic across runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SymOp {
-    /// `symIntern :: Bytes -> Sym`: the cell for the buffer's name.
+    /// `symIntern :: Bytes -> Symbol`: the cell for the buffer's name.
     Intern,
-    /// `symName :: Sym -> Bytes`: a fresh buffer holding the name.
+    /// `symName :: Symbol -> Bytes`: a fresh buffer holding the name.
     Name,
-    /// `symEq :: Sym -> Sym -> Bool`: identity (the same cell).
+    /// `symEq :: Symbol -> Symbol -> Bool`: identity (the same cell).
     Eq,
-    /// `symCmp :: Sym -> Sym -> I64`: the raw -1, 0 or 1 of the
+    /// `symCmp :: Symbol -> Symbol -> I64`: the raw -1, 0 or 1 of the
     /// lexicographic name order (`natCmp`'s convention).
     Cmp,
 }
@@ -3309,7 +3309,7 @@ pub enum Core {
     /// the representation constructor's unit (`Data.String`'s
     /// `StrBuf`).
     ConstString { ctor: GlobalId, bytes: Vec<u8> },
-    /// Constant `Sym`: the interned name of a tick literal (primitive
+    /// Constant `Symbol`: the interned name of a tick literal (primitive
     /// types specification section 9). Code generation emits the name as
     /// a private constant and materialises the cell through
     /// `cinch_sym_intern` (the P14 constant-emission path); the runtime
@@ -3605,10 +3605,10 @@ pub enum StageOp {
     StrAppend,
     /// `Stage.strLen s`.
     StrLen,
-    /// `name-to-sym nm`: reify a `Name` as the interned `Sym` of its
-    /// spelling (the `Name`/`Sym` correspondence, D123).
+    /// `name-to-sym nm`: reify a `Name` as the interned `Symbol` of its
+    /// spelling (the `Name`/`Symbol` correspondence, D123).
     NameToSym,
-    /// `sym-to-name s`: reify a `Sym` as the `Name` of its spelling.
+    /// `sym-to-name s`: reify a `Symbol` as the `Name` of its spelling.
     SymToName,
     /// Native scoped syntax construction. Bindings are opaque compile-time
     /// handles; these operations never substitute identifier strings.
@@ -3863,7 +3863,7 @@ pub enum Value {
     Sym(String),
     /// A reified name (the `Name` signature member): the spelling of a
     /// declaration, value or type name as compile-time data (a name
-    /// quote, or the `sym-to-name` reification of a `Sym`).
+    /// quote, or the `sym-to-name` reification of a `Symbol`).
     Name(String),
     Bool(bool),
     Unit,

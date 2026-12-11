@@ -237,7 +237,7 @@ Native lowering passes values in uniform 64-bit word slots and assigns each slot
 
 | Class | Meaning | Examples |
 | --- | --- | --- |
-| `Raw` | Uncounted scalar or handle; never retained or released | Machine scalars, `Bool`, `Char`, `Unit`, `Sym`, opaque handles, capabilities |
+| `Raw` | Uncounted scalar or handle; never retained or released | Machine scalars, `Bool`, `Char`, `Unit`, `Symbol`, opaque handles, capabilities |
 | `Obj` | Counted pointer to a heap or static block | `data` records, ADTs, tuples, closures, dictionaries, `Bytes`, `String`, memo cells |
 | `TObj` | Tagged immediate or counted object pointer | Mathematical `Nat` and `Int` |
 | Parameter class | Polymorphic placeholder resolved per concrete call vector | Specializes units as `unit@RO`, `unit@OO`, etc. |
@@ -598,7 +598,7 @@ count-value (CountOf n) = n
 
 `Count` remains a distinct nominal type for type checking, instance resolution, and proofs (`Show Count` does not inherit `Show U32`, and propositions over `CountOf n` keep the constructor).
 
-Supported inner payloads are machine scalars up to 64 bits, `Bool`, `Unit`, `Int`, `Nat`, `Bytes`, `Sym`, and other admitted unboxed wrappers.
+Supported inner payloads are machine scalars up to 64 bits, `Bool`, `Unit`, `Int`, `Nat`, `Bytes`, `Symbol`, and other admitted unboxed wrappers.
 
 ## Unpacking a record field
 

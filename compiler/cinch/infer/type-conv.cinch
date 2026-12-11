@@ -40,7 +40,7 @@ context-enter-alias name context = case context of
 context-data-param-kinds: TypeContext -> List (String, List (Option PromotedDataKind))
 context-data-param-kinds context = (context.family-context).pks
 primitive: String -> Bool
-primitive name = has name ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Sym", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
+primitive name = has name ["Int", "Nat", "Bool", "Unit", "()", "String", "Char", "Bytes", "Symbol", "Isize", "Usize", "I8", "I16", "I32", "I64", "U8", "U16", "U32", "U64", "I128", "U128", "F32", "F64"]
 primitive-kinds: TypeContext
 primitive-kinds =
   let builtins = [("(->)", arrow-constructor-kind), ("Copy", KFun KType KType), ("Kernel", KFun KType KType), ("Boxed", KFun KType KType), ("Sing", KFun KType (KFun KType KType)), ("Same", KFun KType (KFun KType KType)), ("FixedArray", KFun (KValue (UCon "Nat" KType)) (KFun KType KType))] <> ownership-type-kinds <> foreign-pointer-kinds <> array-kinds <> cell-kinds <> (("b.Scope", scope-kind) : ("b.Task", task-kind) : ("b.Io", KFun KRegion KType) : ("b.Dec", KFun KProp KType) : (map-primitive primitive-type-names)) in

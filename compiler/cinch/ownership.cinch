@@ -1191,7 +1191,7 @@ is-non-arena-leaf-type ty = case base-type ty of
     || same-str name "Bytes" || same-str name "I64" || same-str name "U64"
     || same-str name "I32" || same-str name "U32" || same-str name "I16"
     || same-str name "U16" || same-str name "I8" || same-str name "U8"
-    || same-str name "F64" || same-str name "F32" || same-str name "Sym"
+    || same-str name "F64" || same-str name "F32" || same-str name "Symbol"
   other -> False
 
 is-pure-non-escaping-builtin: String -> Bool

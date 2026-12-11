@@ -263,7 +263,7 @@ module.exports = grammar({
     $.float_literal,
     $.string_literal,
     $.char_literal,
-    $.symbol_literal, // `'foo` (Sym)
+    $.symbol_literal, // `'foo` (Symbol)
     $.type_name_literal, // `''T` (type Name)
 
     // Operators. The fixity-table spellings get their own symbols so the

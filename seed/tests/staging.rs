@@ -292,7 +292,7 @@ fn name_splice_names_the_generated_declaration() {
     assert_eq!(code, 0);
 }
 
-/// The `Name` signature member and the `Name`/`Sym` reification: a
+/// The `Name` signature member and the `Name`/`Symbol` reification: a
 /// macro quotes a name (`'answer` at the call), takes and returns `Name`
 /// values through `name-to-sym`/`sym-to-name`, names its generated
 /// declarations with the round-tripped spelling, and a term-position
@@ -304,9 +304,9 @@ fn macro_name_members_and_sym_reification_round_trip() {
          macro reName nm = sym-to-name (name-to-sym nm)\n\
          macro roundTrip: Name -> Declarations\n\
          macro roundTrip nm = quoteDecls where\n\
-         \x20 $(reName!(answer)): Sym\n\
+         \x20 $(reName!(answer)): Symbol\n\
          \x20 $(reName!(answer)) = $(name-to-sym nm)\n\
-         \x20 echo: Sym\n\
+         \x20 echo: Symbol\n\
          \x20 echo = $(nm)\n\
          generate do\n\
          \x20 emit (roundTrip!('answer))\n\

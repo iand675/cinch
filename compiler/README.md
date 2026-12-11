@@ -186,7 +186,7 @@ Modules in `compiler/` follow the bootstrap subset rules:
 - **Top-level polymorphism only:** lift polymorphic or `using`-constrained helpers to top-level declarations.
 - **Acyclic modules:** one module per file, named by its relative path (`cinch/foo.cinch` is `cinch/foo`) with no import cycles.
 - **Declaring-module fixity:** declare operator fixities only in the defining module.
-- **Case patterns:** match constructors, tuples, lists, and integer literals; compare strings/chars with `string-compare`, `eq-char`/`char-code`, or intern to `Sym`.
+- **Case patterns:** match constructors, tuples, lists, and integer literals; compare strings/chars with `string-compare`, `eq-char`/`char-code`, or intern to `Symbol`.
 - **Escaped string literals:** standard escapes only (`\n`, `\r`, `\t`, `\\`, `\"`, `\'`, `\u{HEX}`).
 - **Reserved keywords:** never use keywords (`as`, `implicit`, `target`, `data`, `type`, `to`, `stage`, `spec`, `macro`, `law`, `prim`, `using`, `forall`, `import`, `module`, `if`, `then`, `else`, `where`, `in`, `of`, `let`, `case`) as binders.
 - **Recursive ADT spines:** represent recursive sequences inside mutually recursive groups with explicit spine constructors (see `*-spine` types in `cinch/ast`).

@@ -485,7 +485,7 @@
 +
 +  -- | Recognize the closed scalar field vocabulary whose runtime carrier is compiler-owned.
 +  scalar :: String -> Bool
-+  scalar name = any-name name ["Nat", "Int", "Bool", "Unit", "Bytes", "Sym", "Char", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
++  scalar name = any-name name ["Nat", "Int", "Bool", "Unit", "Bytes", "Symbol", "Char", "I8", "I16", "I32", "I64", "Isize", "U8", "U16", "U32", "U64", "Usize", "I128", "U128", "F32", "F64"]
 +
 +  -- | Test membership in the actual complete defining identity set.
 +  any-name :: String -> List String -> Bool
@@ -918,7 +918,7 @@
 +    fn interface_usage_field(&self, ty: &Ty, parameters: &[crate::interface::ParameterExport]) -> Option<String> {
 +        let region = |name: &str| parameters.iter().any(|p| p.name == name && p.kind == "Region");
 +        match ty {
-+            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) => Some(ty.to_string()),
++            Ty::Nat | Ty::Int | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Symbol | Ty::Prim(_) => Some(ty.to_string()),
 +            Ty::Param(name) if parameters.iter().any(|p| p.name == name.as_str() && p.kind == "Type") => Some(name.to_string()),
 +            Ty::Tuple(fields) => Some(format!("({})", fields.iter().map(|field| self.interface_usage_field(field, parameters))
 +                .collect::<Option<Vec<_>>>()?.join(", "))),

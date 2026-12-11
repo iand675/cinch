@@ -1,6 +1,6 @@
--- Data.Sym: interned symbols.
+-- Data.Symbol: interned symbols.
 --
--- `Sym` is a core runtime type (primitive types specification section
+-- `Symbol` is a core runtime type (primitive types specification section
 -- 9): one word, a handle to a process-wide interned name cell. Two
 -- equal names are the same cell, so `Eq` is identity (an O(1) pointer
 -- test) and `Ord` is lexicographic by name (deterministic across runs;
@@ -16,7 +16,7 @@
 -- Module scheme (design/base-library.md): the type's home carries its
 -- instance family (the `Eq`, `Ord` and `Show` instances over the
 -- runtime cells).
-module Data.Sym where
+module Data.Symbol where
 
   import Data.Bytes
   import Data.Hash
@@ -30,16 +30,16 @@ module Data.Sym where
   -- layer speaks `Bytes` and the raw -1/0/1 comparison immediate (the
   -- `natCmp` convention); the surface conversions below are the
   -- section 9 signatures.
-  foreign import ccall "cinch.runtime.symIntern" sym-intern-bytes :: Bytes -> Sym
-  foreign import ccall "cinch.runtime.symName" sym-name-bytes :: Sym -> Bytes
-  foreign import ccall "cinch.runtime.symEq" sym-eq :: Sym -> Sym -> Bool
-  foreign import ccall "cinch.runtime.symCmp" sym-cmp :: Sym -> Sym -> I64
+  foreign import ccall "cinch.runtime.symIntern" sym-intern-bytes :: Bytes -> Symbol
+  foreign import ccall "cinch.runtime.symName" sym-name-bytes :: Symbol -> Bytes
+  foreign import ccall "cinch.runtime.symEq" sym-eq :: Symbol -> Symbol -> Bool
+  foreign import ccall "cinch.runtime.symCmp" sym-cmp :: Symbol -> Symbol -> I64
 
   -- The prelude surface of section 9.
-  intern :: String -> Sym
+  intern :: String -> Symbol
   intern s = sym-intern-bytes (string-to-bytes s)
 
-  sym-name :: Sym -> String
+  sym-name :: Symbol -> String
   -- The runtime hands out a fresh buffer per call and the name is
   -- valid UTF-8 (`intern` takes a `String`), so the `None` case is
   -- unreachable; the safe conversion in copies (the string
@@ -49,13 +49,13 @@ module Data.Sym where
     None -> empty-string
 
   -- `Eq` is identity: the same interned cell (section 9).
-  implicit instance Eq_Sym :: Eq Sym where
+  implicit instance Eq_Symbol :: Eq Symbol where
     (==) x y = sym-eq x y
     (/=) x y = not (sym-eq x y)
 
   -- `Ord` is lexicographic by name: `symCmp`'s immediate against 0
   -- (the `natCmp`/`intCmp` reading), never the cell addresses.
-  implicit instance Ord_Sym :: Ord Sym where
+  implicit instance Ord_Symbol :: Ord Symbol where
     (<) x y = lt-i64 (sym-cmp x y) 0
     (<=) x y = le-i64 (sym-cmp x y) 0
     (>) x y = gt-i64 (sym-cmp x y) 0
@@ -63,7 +63,7 @@ module Data.Sym where
 
   -- `Show` prints `'foo` (section 9): the tick is `char-string '\''`
   -- (raw ASCII 39), the name renders as itself.
-  implicit instance Show_Sym :: Show Sym where
+  implicit instance Show_Symbol :: Show Symbol where
     show s = string-concat (char-string '\'') (sym-name s)
 
   -- The digest is the interned name's bytes through the `Bytes`
@@ -75,10 +75,10 @@ module Data.Sym where
   --
   -- The cell's own word would be the stronger answer (identity is
   -- already the `Eq`), but nothing here exposes a handle as data: the
-  -- type has no C counterpart and no `Sym`-to-word conversion exists,
+  -- type has no C counterpart and no `Symbol`-to-word conversion exists,
   -- and inventing one to hash by address would buy only the weaker
   -- property (addresses are not reproducible across runs).
   -- `symName` hands out a fresh buffer per call, so a hash allocates
   -- once.
-  implicit instance Hash_Sym :: Hash Sym where
+  implicit instance Hash_Symbol :: Hash Symbol where
     hash s = hash (sym-name-bytes s)

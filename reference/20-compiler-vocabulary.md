@@ -16,7 +16,7 @@ Installed types are in scope before any module source is parsed:
 
 | Type | Kind arity | Role |
 | --- | --- | --- |
-| `Nat`, `Int`, `Bool`, `Unit`, `Bytes`, `Sym` | 0 | Core value types. `Nat` and `Int` are arbitrary-precision integers with an immediate fast path; `Bytes` and `Sym` are reference-counted handles. |
+| `Nat`, `Int`, `Bool`, `Unit`, `Bytes`, `Symbol` | 0 | Core value types. `Nat` and `Int` are arbitrary-precision integers with an immediate fast path; `Bytes` and `Symbol` are reference-counted handles. |
 | `Char`, `I8`, `I16`, `I32`, `I64`, `U8`, `U16`, `U32`, `U64`, `F32`, `F64`, `Usize`, `Isize` | 0 | The thirteen fixed-width machine scalars (see [Chapter 05](05-numbers-and-primitives.md)). |
 | `Array`, `Tensor`, `Columnar` | 1 | Opaque runtime containers whose layouts cannot be forged by user constructors. |
 | `IO`, `Fs`, `Net`, `Clock`, `Async`, `Cancel` | 1 | Region-indexed runtime effect labels (`[IO r]`, `[Cancel r]`). |
@@ -502,7 +502,7 @@ Everything outside the tables above lives in standard-library `.cinch` modules (
 | Equality & ordering | `relation/eq`, `relation/ord` | `Eq`, `Ord`, `==`, `<` |
 | Arbitrary-precision integers | `data/nat`, `data/int` | `nat-add`, `checked-div`, `int-mod-nat` |
 | Machine scalars | `data/machine` | `checked-add-u8`, `u8-to-i32`, `max-bound-i64` |
-| Text, bytes, symbols, chars | `data/string`, `data/bytes`, `data/sym`, `data/char` | `string-to-bytes`, `bytes-get`, `intern`, `char-code` |
+| Text, bytes, symbols, chars | `data/string`, `data/bytes`, `data/symbol`, `data/char` | `string-to-bytes`, `bytes-get`, `intern`, `char-code` |
 | Containers | `data/list`, `data/option`, `data/result`, `data/map` | `map-option`, `Ok`, `map-lookup` |
 | Optics | `optic`, `optic/mapped` | `Optic`, `IxOptic`, `get`, `preview`, `set`, `over`, `>>>` |
 | Relational metaprogramming | `meta/compiler`, `meta/ast`, `meta/lattice`, `meta/derive`, `meta/std`, `meta/taint` | `diag/error`, `Lattice`, `ParamNeeds`, `calls/repeated`, `TaintConfig` |

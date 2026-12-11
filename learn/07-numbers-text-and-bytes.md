@@ -65,9 +65,9 @@ Between machine widths, widening conversions preserve value and range. For examp
 
 A type annotation is not a conversion: `(x: U8)` asserts that `x` already has type `U8`, whereas `checked-i64-to-u8 x` tests whether an `I64` fits.
 
-# Text is String, bytes are Bytes, names are Sym
+# Text is String, bytes are Bytes, names are Symbol
 
-`String` holds valid Unicode scalar text, `Bytes` holds arbitrary raw bytes, and `Sym` holds interned identifiers compared by pointer equality and ordered lexicographically:
+`String` holds valid Unicode scalar text, `Bytes` holds arbitrary raw bytes, and `Symbol` holds interned identifiers compared by pointer equality and ordered lexicographically:
 
 | Name | Module | Signature |
 | --- | --- | --- |
@@ -78,11 +78,11 @@ A type annotation is not a conversion: `(x: U8)` asserts that `x` already has ty
 | `string-concat`, `string-concat-all` | `data/string` | join pair or list of strings |
 | `string-repeat`, `pack`, `unpack` | `data/string` | repetition, `List Char` conversions |
 | `string-compare` | `data/string` | `String -> String -> I64` |
-| `intern`, `sym-name` | `data/sym` | `String -> Sym`, `Sym -> String` |
+| `intern`, `sym-name` | `data/symbol` | `String -> Symbol`, `Symbol -> String` |
 
 `string-from-bytes` returns `Option String` because arbitrary byte buffers are not guaranteed to be valid UTF-8. `string-length` counts characters while `string-byte-length` counts UTF-8 bytes.
 
-A `Sym` literal starts with a single apostrophe and no closing quote (`'answer`), whereas a `Char` literal closes its quote (`'a'`). Because equal symbols share one interned cell, `'answer == intern "answer"` evaluates to `True`.
+A `Symbol` literal starts with a single apostrophe and no closing quote (`'answer`), whereas a `Char` literal closes its quote (`'a'`). Because equal symbols share one interned cell, `'answer == intern "answer"` evaluates to `True`.
 
 # Construct bytes and index them with their refinements
 
@@ -123,7 +123,7 @@ pair =
       second = bytes-set buf 1 66
   in buf
 
-symbol: Sym
+symbol: Symbol
 symbol = intern text
 
 renamed: String
@@ -184,7 +184,7 @@ encoded = string-to-bytes rendered
 decoded: Option String
 decoded = string-from-bytes encoded
 
-label: Sym
+label: Symbol
 label = intern rendered
 
 main: Int
@@ -211,7 +211,7 @@ main =
 - **Preconditions on lossy or indexed operations.** `nat-from-int x` requires `0 <= x`, `int-to-i64 x` requires both `I64` bounds, and `bytes-get b i` requires `i < bytes-len b`.
 - **Range-checked literals.** `bytes-set b 0 300` fails at compile time because `300` is outside `0..255`.
 - **Fallible UTF-8 decoding.** `string-from-bytes` returns `Option String` so invalid byte sequences cannot be treated as text silently.
-- **Pointer-equality `Sym`.** Equal symbols share a single interned cell.
+- **Pointer-equality `Symbol`.** Equal symbols share a single interned cell.
 
 # Diagnostics you will meet
 

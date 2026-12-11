@@ -157,7 +157,7 @@ const EXPECTED_UNMODELED: &[(&str, usize)] = &[
     ("Data.FromList", 0),
     ("Data.FromMap", 0),
     ("Text.Show", 0),
-    ("Data.Sym", 0),
+    ("Data.Symbol", 0),
     ("Prelude", 0),
     ("Algebra.Semigroup", 0),
     ("Algebra.Group", 0),

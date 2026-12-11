@@ -354,7 +354,7 @@ kernel-eligibility-json spelling =
     else
       JObj "blocker" (JStr "effect row prevents parallel/device kernel execution")
         (JObj "cpu_parallel" (JBool False) (JObj "gpu_metal" (JBool False) JObjEnd))
-  else if scheme-contains "String" spelling || scheme-contains "Bytes" spelling || scheme-contains "List " spelling || scheme-contains "Json" spelling || scheme-contains "Sym" spelling then
+  else if scheme-contains "String" spelling || scheme-contains "Bytes" spelling || scheme-contains "List " spelling || scheme-contains "Json" spelling || scheme-contains "Symbol" spelling then
     JObj "blocker" (JStr "representation is not device-representable on Metal GPU")
       (JObj "cpu_parallel" (JBool True) (JObj "gpu_metal" (JBool False) JObjEnd))
   else

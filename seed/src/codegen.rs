@@ -15465,7 +15465,7 @@ impl CoreEmitter<'_, '_> {
             // then (design/wide-scalars.md, phase 1).
             Core::Wide(bits) => Ok((**bits as i128).to_string()),
             Core::ConstSym(sym) => {
-                // A constant `Sym`: the name is a private constant and
+                // A constant `Symbol`: the name is a private constant and
                 // the runtime's intern table materialises the cell from
                 // it (the P14 constant-emission path). The table is keyed
                 // by name, so `intern` of an equal name resolves to this

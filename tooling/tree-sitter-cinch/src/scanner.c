@@ -21,7 +21,7 @@
  *     tight on the left projects (`p.x`) and a leading `.` starts an optic
  *     (`.user.name`);
  *   - tick syntax: tick, one character, tick is a `Char` literal and wins;
- *     `'foo` is a Sym literal; `''T` is a type Name;
+ *     `'foo` is a Symbol literal; `''T` is a type Name;
  *   - symbol runs: maximal munch; `$` continues a run (`<$>`) but never
  *     starts one; comments win over symbol runs at token boundaries;
  *     `%0`/`%1`/`%aff`/`%many` are reserved multiplicities;
@@ -1370,7 +1370,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
   }
   if (c0 == '\'') {
     /* Tick syntax: tick, one character, tick is a `Char` and wins; `''T`
-       is a type Name; `'foo` a Sym. */
+       is a type Name; `'foo` a Symbol. */
     take(s, lexer, false); /* the tick */
     char c1 = peekc(s, lexer);
     if (c1 == '\\') {
@@ -1400,7 +1400,7 @@ static bool scan_token(Scanner *s, TSLexer *lexer, TokenClass *out) {
       out->symbol = CHAR_LITERAL;
       return true;
     }
-    /* A Sym literal: the word continues from the character taken. */
+    /* A Symbol literal: the word continues from the character taken. */
     size_t len = 0;
     if (len + 1 < MAX_WORD) out->word[len++] = c1;
     mark(s, lexer);

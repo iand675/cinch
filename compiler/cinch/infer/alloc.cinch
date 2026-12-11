@@ -100,8 +100,8 @@ register-external word-bits sp name category ty metadata rows classes kinds env 
           let reified-type = UCon global-stage-reified-type KType in
           let str-t = literal-type kinds "String" in
           let expected =
-                if name == global-stage-name-operation then UFun (primitive-type "Sym") name-type
-                else if name == global-stage-name-to-sym-operation then UFun name-type (primitive-type "Sym")
+                if name == global-stage-name-operation then UFun (primitive-type "Symbol") name-type
+                else if name == global-stage-name-to-sym-operation then UFun name-type (primitive-type "Symbol")
                 else if name == global-stage-reify-type-operation then UFun name-type reified-type
                 else if name == global-stage-parse-declarations-operation then UFun str-t declarations-type
                 else if name == global-stage-append-declarations-operation then UFun declarations-type (UFun declarations-type declarations-type)

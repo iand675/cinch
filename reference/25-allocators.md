@@ -68,7 +68,7 @@ cinch-alloc: blocks=1922 bytes=48862 peak=24126 header-blocks=1916 header-bytes=
 | `blocks`, `bytes` | Cumulative allocations and bytes across the run, including runtime internals. |
 | `peak` | High-water mark of live bytes. |
 | `header-blocks`, `header-bytes` | Cinch value blocks and their byte size including the 8-byte header (a subset of `blocks`). |
-| `immortal` | Dynamically allocated uncounted blocks (such as interned `Sym` cells). Static data-section blocks are never allocated and do not appear here. |
+| `immortal` | Dynamically allocated uncounted blocks (such as interned `Symbol` cells). Static data-section blocks are never allocated and do not appear here. |
 | `freed` | Header blocks released by reclamation. |
 | `live` | `header-blocks - freed`. |
 

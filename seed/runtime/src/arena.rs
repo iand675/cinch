@@ -47,7 +47,7 @@
 //! is never scanned or released by this module. That is why the arena
 //! serves only the kinds whose payload no runtime destructor owns: a
 //! boxed `Nat`/`Int` (its `Vec<u32>` limbs), a `Bytes` (its data buffer)
-//! and a `Sym` (already immortal) hold Rust-side resources that only the
+//! and a `Symbol` (already immortal) hold Rust-side resources that only the
 //! counted free path drops, so they always come from the heap.
 //!
 //! # The invariant this module cannot check

@@ -204,7 +204,7 @@ pub enum Tok {
     CharLit(String),
     /// `'name`: the tick lexeme's symbol form (surface grammar local
     /// amendments section 12). In expression or pattern position it is a
-    /// `Sym` literal; in a staging or macro name position it is the value
+    /// `Symbol` literal; in a staging or macro name position it is the value
     /// `Name` of the spelling. The name is the identifier spelling after
     /// the tick (`lex_word`'s shape, dashes included).
     SymLit(String),
@@ -1493,7 +1493,7 @@ impl Lexer {
     /// The tick lexeme (surface grammar local amendments section 12):
     /// one spelling in three contexts. Char literal precedence is
     /// lexical and deterministic: tick, one character, tick means
-    /// `Char`; `'name` is the symbol form (a `Sym` literal in expression
+    /// `Char`; `'name` is the symbol form (a `Symbol` literal in expression
     /// or pattern position, a value `Name` in a staging or macro name
     /// position); `''T` is the type `Name` form.
     fn lex_tick(&mut self, span: Span) -> Result<Tok> {

@@ -1,4 +1,4 @@
-//! The `Hash` instances a compiler's symbol tables need, and the keyed maps they make usable: a `HashMap Bytes v`, a `HashMap String v` and a `HashMap Sym v` built and queried in real programs through the shared harness (`seed/tests/common/mod.rs`), plus the `Hash` law as a property over supplied pairs and the name-to-index table a compiler builds from one list and queries by name.  The `Hash` instance for `Bytes` and its `Eq` partner are what make a byte-keyed table possible at all (every `Data.HashMap` operation states both constraints), and the `Sym` instance makes an interned identifier a key.
+//! The `Hash` instances a compiler's symbol tables need, and the keyed maps they make usable: a `HashMap Bytes v`, a `HashMap String v` and a `HashMap Symbol v` built and queried in real programs through the shared harness (`seed/tests/common/mod.rs`), plus the `Hash` law as a property over supplied pairs and the name-to-index table a compiler builds from one list and queries by name.  The `Hash` instance for `Bytes` and its `Eq` partner are what make a byte-keyed table possible at all (every `Data.HashMap` operation states both constraints), and the `Symbol` instance makes an interned identifier a key.
 //
 // What each test pins (the observable behaviour, never the source text):
 //   bytes keys     a table of 16 keys, arranged as 8 pairs that share a
@@ -23,7 +23,7 @@
 //                  of its own UTF-8 bytes, so the two instances agree by
 //                  construction.
 //   the law        `x == y implies hash x == hash y` holds over pairs
-//                  the test supplies for `String`, `Bytes` and `Sym`
+//                  the test supplies for `String`, `Bytes` and `Symbol`
 //                  (equal values built by different routes), checked by
 //                  one generic function over a list of pairs.
 //   name to index  a symbol table: a name-to-index map built from a list
@@ -33,8 +33,8 @@
 //                  identically, and an overwrite visible through the key.
 //   home reach     one minimal program per key type: Bytes keys with only
 //                  `Data.Bytes` imported beside the class and map homes,
-//                  String keys with only `Data.String`, and Sym keys with
-//                  only `Data.Sym`, so no other carrier's home is in the
+//                  String keys with only `Data.String`, and Symbol keys with
+//                  only `Data.Symbol`, so no other carrier's home is in the
 //                  import list.  The declarations themselves are asserted
 //                  to live in the carriers' home sources (and not in the
 //                  class home), which is the ownership rule the class
@@ -311,13 +311,13 @@ main = check1 + check2 + check3 + check4 + check5 + check6 + check7 + check8
 "#;
 
 /// The `Hash` law over pairs the test supplies: one generic function
-/// over a list of pairs, applied to `String`, `Bytes` and `Sym` pairs
+/// over a list of pairs, applied to `String`, `Bytes` and `Symbol` pairs
 /// whose two sides are equal by construction but built differently.
 const LAW_PAIRS: &str = r#"
 import data/hash
 import data/bytes
 import data/string
-import data/sym
+import data/symbol
 
 law-pairs: forall a. (ha: Hash a, ea: Eq a) => List (a, a) -> Bool
 law-pairs ps = case ps of
@@ -334,7 +334,7 @@ bytes-built = let b = bytes-new 1 in let u = bytes-set b 0 3 in b
 bytes-pairs: List (Bytes, Bytes)
 bytes-pairs = Cons (bytes-new 0, bytes-from-list Nil) (Cons (bytes-from-list (Cons 3 Nil), bytes-built) Nil)
 
-sym-pairs: List (Sym, Sym)
+sym-pairs: List (Symbol, Symbol)
 sym-pairs = Cons (intern "alpha", intern "alpha") (Cons (intern (sym-name (intern "beta")), intern "beta") Nil)
 
 main: Int
@@ -471,22 +471,22 @@ main =
   else 1
 "#;
 
-/// Sym keys with only the interned-symbol home imported beside the class
-/// and map homes; `Sym` is not a builtin type name, so this program never
+/// Symbol keys with only the interned-symbol home imported beside the class
+/// and map homes; `Symbol` is not a builtin type name, so this program never
 /// names `String` (the `intern` argument is a literal, which needs no
 /// import).
 const REACH_SYM: &str = r#"
 import data/hash
 import data/hash-map
-import data/sym
+import data/symbol
 
-key: Sym
+key: Symbol
 key = intern "alpha"
 
-table: HashMap Sym Nat
+table: HashMap Symbol Nat
 table = hash-map-insert key 7 hash-map-empty
 
-hlookup-is: Sym -> Nat -> HashMap Sym Nat -> Bool
+hlookup-is: Symbol -> Nat -> HashMap Symbol Nat -> Bool
 hlookup-is k v m = case hash-map-lookup k m of
   None -> False
   Some w -> w == v
@@ -525,7 +525,7 @@ fn instances_are_declared_in_their_types_home() {
     // home declares none of them.
     const BYTES: &str = include_str!("../prelude/data/bytes.cinch");
     const STRING: &str = include_str!("../prelude/data/string.cinch");
-    const SYM: &str = include_str!("../prelude/data/sym.cinch");
+    const SYM: &str = include_str!("../prelude/data/symbol.cinch");
     const HASH: &str = include_str!("../prelude/data/hash.cinch");
 
     assert!(
@@ -541,8 +541,8 @@ fn instances_are_declared_in_their_types_home() {
         "Data.String must declare Hash_String"
     );
     assert!(
-        SYM.contains("implicit instance Hash_Sym :: Hash Sym"),
-        "Data.Sym must declare Hash_Sym"
+        SYM.contains("implicit instance Hash_Symbol :: Hash Symbol"),
+        "Data.Symbol must declare Hash_Symbol"
     );
     assert!(
         !HASH.contains("implicit instance Hash_"),

@@ -1,6 +1,6 @@
 # Numbers, machine primitives, symbols, and text
 
-Cinch separates unbounded mathematical integers (`Nat` and `Int`) from fixed-width machine scalars (such as `I32` and `F64`), UTF-8 text (`String`), byte buffers (`Bytes`), and interned symbols (`Sym`). Every numeric conversion and overflow policy is explicit, so arithmetic never silently wraps, narrows, or changes signedness.
+Cinch separates unbounded mathematical integers (`Nat` and `Int`) from fixed-width machine scalars (such as `I32` and `F64`), UTF-8 text (`String`), byte buffers (`Bytes`), and interned symbols (`Symbol`). Every numeric conversion and overflow policy is explicit, so arithmetic never silently wraps, narrows, or changes signedness.
 
 Browse the full export lists in the [standard library reference](../library/00-index.md) (starting with [data/machine](../library/data/machine.md) and [data/nat](../library/data/nat.md)); each section below links to its backing module.
 
@@ -18,7 +18,7 @@ Browse the full export lists in the [standard library reference](../library/00-i
 | `Nat` | unbounded | word | Non-negative exact integer. Tagged immediate / bignum. |
 | `Int` | unbounded | word | Signed exact integer. Tagged immediate / bignum. |
 | `Bytes` | word handle | 8 | Mutable byte buffer. Reference-counted object. |
-| `Sym` | word handle | 8 | Interned symbol. Reference-counted object. |
+| `Symbol` | word handle | 8 | Interned symbol. Reference-counted object. |
 | `Array a`, `Tensor a`, `Columnar row` | element-dependent | element-dependent | Opaque runtime containers (no surface constructors). |
 
 `Usize` and `Isize` track the **target** profile's word width, not the build host's (64-bit on native 64-bit targets, where `max-bound-usize == 18446744073709551615`; 32-bit on `wasm32`). Machine scalars are unboxed, `Copy`, and never erased. Their widths and alignments match the C ABI, except `Char`, which has no direct C scalar counterpart. See [compiler-provided vocabulary](20-compiler-vocabulary.md) for all builtin types.
@@ -328,10 +328,10 @@ main =
 
 # Interned symbols
 
-`Sym` (in [data/sym](../library/data/sym.md)) is a word-sized handle to a process-wide interned name. `Eq` compares pointer identity in O(1); `Ord` compares the underlying name bytes lexicographically, making ordering deterministic across runs.
+`Symbol` (in [data/symbol](../library/data/symbol.md)) is a word-sized handle to a process-wide interned name. `Eq` compares pointer identity in O(1); `Ord` compares the underlying name bytes lexicographically, making ordering deterministic across runs.
 
-- `intern: String -> Sym` interns a string dynamically.
-- `sym-name: Sym -> String` recovers the symbol's text.
+- `intern: String -> Symbol` interns a string dynamically.
+- `sym-name: Symbol -> String` recovers the symbol's text.
 - Symbol literals (`'foo`) are interned at compile time and emitted as constants.
 
 <!-- cinch:run exit=0 -->

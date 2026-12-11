@@ -279,18 +279,18 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
 
 | Requirement | Status |
 | --- | --- |
-| `Sym`: word-handle interned cell; `intern`/`sym-name`; `Eq` = identity $O(1)$, `Ord` by name (deterministic); no machine-scalar confusion (D122) | done (builtin core type; kind-tagged leaked cells; four `nm`-verified externs; `Data.Sym` home; `tests/sym.rs` 10/10 (D232-D237)) |
+| `Symbol`: word-handle interned cell; `intern`/`sym-name`; `Eq` = identity $O(1)$, `Ord` by name (deterministic); no machine-scalar confusion (D122) | done (builtin core type; kind-tagged leaked cells; four `nm`-verified externs; `Data.Symbol` home; `tests/sym.rs` 10/10 (D232-D237)) |
 | Tick syntax: `'foo` symbol literals (constants via compile-time interning and the P14 constant emission), `'a'` char precedence rule, `'foo`/`''T` name quotes in staging/macro positions (D123) | done (literal char rule taken literally (D233/D234); name lexemes survive macro token trees and splice-time reification works; the full D46 `Name` member is tracked separately) |
 | Type-level symbols (promoted `'foo` for labels/schema names) deferred with the spelling reserved (D124) | done (the spelling is reserved and enforced (D234); promotion itself stays deferred pending a consumer (A6)) |
 
-- **D122 (P24 Sym)**: `Sym` is a core runtime type: one-word handle to
-  a process-wide interned cell; `intern : String -> Sym`,
-  `sym-name : Sym -> String`; `Eq` is identity ($O(1)$), `Ord` is by
+- **D122 (P24 Symbol)**: `Symbol` is a core runtime type: one-word handle to
+  a process-wide interned cell; `intern : String -> Symbol`,
+  `sym-name : Symbol -> String`; `Eq` is identity ($O(1)$), `Ord` is by
   name (deterministic across runs, never insertion order); `Show`
   prints `'foo`; no numeric classes; FFI takes `sym-name`/`Bytes` at
   the boundary; nothing exposes a cell address as data.
 - **D123 (P24 tick syntax)**: one tick lexeme in three contexts (the
-  Template Haskell name-quote correspondence): `'foo` is a `Sym`
+  Template Haskell name-quote correspondence): `'foo` is a `Symbol`
   literal in expression/pattern position (interned at compile time and
   emitted as a constant via the P14 path; `intern` of an equal name
   resolves to the same cell), `'foo` is a value `Name` and `''T` a
@@ -516,8 +516,8 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   the A6 `encode`/`decode` pair (D65's covered set, round-trip law);
   `Data.Set` is a documented unbalanced BST (duplicate insert keeps one
   copy) and `Data.HashMap` a documented fixed 8-bucket spine (first
-  pair wins); `Sym` is skipped in the split and `Hash Sym` is
-  identity-based, deferred to `Data.Sym`; an explicit source module
+  pair wins); `Symbol` is skipped in the split and `Hash Symbol` is
+  identity-based, deferred to `Data.Symbol`; an explicit source module
   shadows an embedded family copy (family-instance heads a shadow
   cannot satisfy drop rather than fail); instance heads convert after
   all modules are collected (the collection knot); forced export
@@ -967,8 +967,8 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   reduction beyond D28, and a `List.map` name resolution; the
   assumed-law shortcut would replace its structural-induction teaching,
   so it stays rejected until the language work lands.
-- **D232-D237 (P24, reported)**: `Sym` is a builtin core type name
-  (like `Bytes`) with `Data.Sym` as its API/instance home and exactly
+- **D232-D237 (P24, reported)**: `Symbol` is a builtin core type name
+  (like `Bytes`) with `Data.Symbol` as its API/instance home and exactly
   `Eq`/`Ord`/`Show` (no structural `Copy`); the lexical rule is taken
   literally (the char probe runs first, so `'''` is `Char '\''`; a tick
   name is the identifier after the tick with dash glue and primes as
@@ -979,7 +979,7 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   freed, `Eq` is the pointer test with kind validation, `Ord` compares
   name bytes, `cinch_sym_intern` rejects non-UTF-8 names so `sym-name` is
   total, and the extern surface is exactly four `nm`-verified ops;
-  compile-time `Value::Sym` interns by name (identity is name identity;
+  compile-time `Value::Symbol` interns by name (identity is name identity;
   no cell address is observable) with `sym*` prims constant-folding;
   and a latent emit-header bug was fixed (`@cinch_bytes_data` was called
   but never declared, so any program whose IR used the byte-span
@@ -1003,7 +1003,7 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   as identifiers per D221); prim fragments, token trees, and attribute
   arguments capture verbatim like the lexer; the "must indent farther"
   rule mirrors by refusing the block so the parse errors; `in` after a
-  `with (...)` paren binds as the supply's `in`; Sym names follow
+  `with (...)` paren binds as the supply's `in`; Symbol names follow
   identifier spelling (apostrophes included) with the char rule as the
   only tie. Documented accepted divergences: tabs in indentation are
   whitespace in the grammar (the compiler rejects), `#[` name adjacency
@@ -1166,7 +1166,7 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   name binds at the insertion site as written while template binders
   rename apart) and `name-to-sym`/`sym-to-name` reification (tick
   quotes and bare names in `Name` arguments; holes accept `Name`,
-  `Sym`, and single-name `Syntax`; one splice-reification story);
+  `Symbol`, and single-name `Syntax`; one splice-reification story);
   example 03's gate is cleared by index/type-position lambdas
   (`Type::Lam` with capture-avoiding substitution and fuel-bounded
   beta), `List.map`-style qualified names in index position, proof
@@ -1584,7 +1584,7 @@ correspondence: one lexeme in expression/pattern, staging `Name`, and
   batches).
 - **D125 (P25 base library curation, user-approved 2026-10-26)**:
   pulled in: `Algebra.Group`/`Algebra.Semiring`, `Data.Set` +
-  `Data.Hash`/`Data.HashMap` (symbol hashing exploits Sym interning),
+  `Data.Hash`/`Data.HashMap` (symbol hashing exploits Symbol interning),
   class law declarations as citable `justify` evidence (riding P18's
   law/assumption tier), `Text.Show`/`Text.Codec` (A6 alignment).
   Queued: `Data.Enum` + range syntax to the next surface slice.
