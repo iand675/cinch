@@ -10251,13 +10251,6 @@ impl Checker {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
                 }
-                // The built-in JSON derivers' options: a type's configure
-                // the encoding, a record field's mark it flattened.
-                "json" => match site {
-                    AttrSite::TypeDecl => crate::derive::check_json_attr(a, false)?,
-                    AttrSite::Field => crate::derive::check_json_attr(a, true)?,
-                    _ => return Err(Error::at(a.span, site.placement_error(&name))),
-                },
                 "direct" => {
                     if site != AttrSite::EffectDecl {
                         return Err(Error::at(a.span, site.placement_error(&name)));
@@ -23942,7 +23935,6 @@ impl AttrSite {
                 _ => "`#[repr(...)]` attaches to a `data` or `record` declaration or to a field of a `repr(C)` record (attribute annotations specification section 4.1)".to_string(),
             },
             "derive" => "`#[derive(...)]` attaches to a `data` or `record` declaration".to_string(),
-            "json" => "`#[json(...)]` attaches to a `data` or `record` declaration or to a record field".to_string(),
             "direct" => "`#[direct]` attaches only to an `effect` declaration whose handlers are tail-resumptive".to_string(),
             other => format!("`#[{other}]` is not admitted at this position (attribute annotations specification section 1.1)"),
         }
@@ -45768,7 +45760,6 @@ impl Checker {
                 .filter_map(|t| crate::meta_tables::AttrTargetSite::parse(&t.text))
                 .collect()
         };
-        let raw_targets = targets.iter().map(|t| t.text.clone()).collect();
         let param_meta: Vec<(String, crate::meta_tables::MetaColType)> = params
             .iter()
             .map(|p| {
@@ -45788,7 +45779,6 @@ impl Checker {
                 name: name.text.clone(),
                 module: module.to_string(),
                 targets: parsed_targets,
-                raw_targets,
                 payload: payload.clone(),
                 params: param_meta,
                 span,
@@ -45816,7 +45806,10 @@ impl Checker {
             MetaValue::Span(a.span.line(), a.span.col()),
             MetaValue::Option(field.map(|f| Box::new(MetaValue::String(f.to_string())))),
         ];
-        let parts = crate::meta_driver::split_attr_args(&raw_arg);
+        // A payload is the whole argument text; parameters are its
+        // comma-separated arguments in order.
+        let has_payload = engine.registry.attrs.get(&a.name()).is_some_and(|d| d.payload.is_some());
+        let parts = if has_payload { vec![raw_arg.clone()] } else { crate::meta_driver::split_attr_args(&raw_arg) };
         let param_cols: Vec<(String, crate::meta_tables::MetaColType)> = engine
             .registry
             .get_by_id(attr_table_id)
@@ -46250,6 +46243,55 @@ impl Checker {
             return format!("{}.{}", ss.module, ss.name);
         }
         joined
+    }
+
+    /// Each use of an attribute a `meta attr` declares, on a source
+    /// declaration or one of its record fields: the declaration's module,
+    /// its symbol (the owning type's for a field), and the module that
+    /// declares the attribute. Using the attribute delegates to that
+    /// module's scoped rules (specification section 7.1, channel 1).
+    fn declared_attr_uses(&self) -> Vec<(String, String, String)> {
+        let mut out = Vec::new();
+        for (module, flat) in &self.meta_state.source_decls_snap {
+            for (attrs, decl) in flat {
+                let field_attrs = match decl {
+                    ast::Decl::Data(data) => match &data.body {
+                        ast::DataBody::Record { fields, .. } => fields
+                            .iter()
+                            .filter_map(|f| match f {
+                                ast::FieldDecl::Field(fi) => Some(fi.attrs.as_slice()),
+                                _ => None,
+                            })
+                            .flatten()
+                            .collect(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                let owners: Vec<&str> = attrs
+                    .iter()
+                    .chain(field_attrs)
+                    .filter_map(|a| self.meta_state.attr_defs.get(&a.name()))
+                    .map(|def| def.module.as_str())
+                    .collect();
+                if owners.is_empty() {
+                    continue;
+                }
+                let name = match decl {
+                    ast::Decl::Data(x) => x.name.text.clone(),
+                    ast::Decl::ValueSig { name, .. } => name.text.clone(),
+                    ast::Decl::Equation { eq, .. } => eq.name.text.clone(),
+                    ast::Decl::Signature(x) => x.name.text.clone(),
+                    ast::Decl::Effect(x) => x.name.text.clone(),
+                    _ => continue,
+                };
+                let sym = crate::meta_tables::qualified_meta_symbol(module, &name);
+                for owner in owners {
+                    out.push((module.clone(), sym.clone(), owner.to_string()));
+                }
+            }
+        }
+        out
     }
 
     /// Every `deriving (...)` and `#[derive(...)]` request on a source type
@@ -47946,6 +47988,7 @@ impl Checker {
                     .collect()
             })
             .unwrap_or_default();
+        let attr_uses = self.declared_attr_uses();
         let is_derive_authorized = |rmod: &str,
                                     rscoped: bool,
                                     target_mod: &str,
@@ -48636,13 +48679,21 @@ impl Checker {
                         }
                     });
                 if has_rule_prov {
-                    let derive_ok = is_derive_authorized(
-                        rmod,
-                        rscoped,
-                        &target_mod,
-                        target_sym_opt.as_deref(),
-                        None,
-                    );
+                    // A scoped rule reports on a declaration that asked for
+                    // it: one deriving the rule's signature, or one carrying
+                    // an attribute the rule's module declares.
+                    let attr_ok = rscoped
+                        && target_sym_opt.as_deref().is_some_and(|ts| {
+                            attr_uses.iter().any(|(m, sym, owner)| *m == target_mod && sym == ts && owner == rmod)
+                        });
+                    let derive_ok = attr_ok
+                        || is_derive_authorized(
+                            rmod,
+                            rscoped,
+                            &target_mod,
+                            target_sym_opt.as_deref(),
+                            None,
+                        );
                     self.authorize_meta_sink_write(
                         scx,
                         active_uses,
@@ -50483,11 +50534,18 @@ impl Checker {
             crate::driver::is_base_deriver_module(rule_mod)
                 || derived_sig_modules.iter().any(|sig_mod| scx.same_package(sig_mod, rule_mod))
         };
+        // So does a use of an attribute a module declares: `#[json(...)]`
+        // activates the rules of the module declaring `meta attr json`.
+        let attr_uses = self.declared_attr_uses();
+        let activated_by_attribute = |rule_mod: &str| attr_uses.iter().any(|(_, _, owner)| owner == rule_mod);
         let active_rules: Vec<crate::meta_driver::CollectedMetaRule> = eff_meta_state
             .rules
             .iter()
             .filter(|r| {
-                !r.scoped || eff_meta_state.any_uses_plugin(&r.module, active_uses) || activated_by_deriving(&r.module)
+                !r.scoped
+                    || eff_meta_state.any_uses_plugin(&r.module, active_uses)
+                    || activated_by_deriving(&r.module)
+                    || activated_by_attribute(&r.module)
             })
             .cloned()
             .collect();
@@ -59175,7 +59233,7 @@ main: Int
 main = 0
 ";
         let err_site = check_d03_meta(&[("Main", wrong_site)], StagingCx::default()).map(|_| ()).unwrap_err().message;
-        assert!(err_site.contains("cannot attach"), "unexpected: {err_site}");
+        assert!(err_site.contains("`#[route(...)]` attaches to a function"), "unexpected: {err_site}");
 
         let wrong_payload = "\
 meta attr route (path: Int) on fn

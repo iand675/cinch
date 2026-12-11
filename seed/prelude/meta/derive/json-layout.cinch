@@ -1,0 +1,56 @@
+-- Meta.Derive.JsonLayout: how the `ToJSON` and `FromJSON` derivers lay a
+-- type's constructors out under its `#[json(...)]` options
+-- (meta/attr/json).
+
+import data/bool
+import data/core
+import data/list
+import data/string
+import data/reflect
+import category/foldable (all)
+import relation/eq ((==))
+import meta/attr/json (JsonOptions)
+import meta/derive (unqualified-type-text)
+
+export Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional
+
+
+-- How a derived instance encodes each constructor of a type: as its one
+-- field (a `#[repr(transparent)]` wrapper, or a one-field record under
+-- `unwrap_unary_records`), as its tag string (constructors without
+-- fields, under `all_nullary_to_string_tag`), tagged as `sum` says
+-- (several constructors, or one under `tag_single_constructors`), or as
+-- its fields alone.
+data Layout
+  | Unwrapped: Layout
+  | StringTags: Layout
+  | Tagged: Layout
+  | Plain: Layout
+
+layout: JsonOptions -> MetaTypes -> List MetaCtors -> Layout
+layout opts ty ctors = case ctors of
+  Cons c Nil | one-field c && (has-attr-in ty.attrs "repr-transparent" || (c.is_record_ctor && opts.unwrap_unary_records)) ->
+    Unwrapped
+  _ | opts.all_nullary_to_string_tag && not (is-record ctors) && all-nullary ctors -> StringTags
+  Cons _ (Cons _ _) -> Tagged
+  Cons _ Nil | opts.tag_single_constructors -> Tagged
+  _ -> Plain
+
+one-field: MetaCtors -> Bool
+one-field c = list-length c.arg_types == 1
+
+is-record: List MetaCtors -> Bool
+is-record ctors = case ctors of
+  Cons c Nil -> c.is_record_ctor
+  _ -> False
+
+-- Whether there are constructors and none has a field.
+all-nullary: List MetaCtors -> Bool
+all-nullary ctors = case ctors of
+  Nil -> False
+  _ -> all (\c -> is-empty c.arg_types) ctors
+
+-- Whether a field's type is an `Option`, which `omit_nothing` and
+-- `allow_omitted_fields` treat as one that may be missing.
+is-optional: MetaFields -> Bool
+is-optional f = string-has-prefix "Option " (unqualified-type-text f.field_type)

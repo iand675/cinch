@@ -3,7 +3,7 @@
 --
 -- The derived instance builds a value's JSON both as a `Value` and as a
 -- streaming `Encoding`, one alternative per constructor, encoded as the
--- type's `#[json(...)]` options say (meta/derive/json-options):
+-- type's `#[json(...)]` options say (meta/attr/json):
 --
 --   #[json(field_label = "snake_case")]
 --   data Point = { coord-x: Int, coord-y: Int } deriving (ToJSON)
@@ -30,7 +30,8 @@ import text/json/types (ToJSON, to-json, to-encoding, Pair, VString, VArray, Arr
 import text/json/generic (json-opt-pair-cons, json-opt-series-cons, json-series-cons, json-array-encoding)
 import meta/compiler (decl, package)
 import meta/derive (DerivedConstraint, ctors-of, fields-of, source-instance, derived-constraints, derived-instance-name, erased-fields, erased-field-error)
-import meta/derive/json-options (JsonOptions, json-options, field-label, constructor-tag, SumMode, TaggedObject, Untagged, ObjectWithSingleField, TwoElemArray, Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional)
+import meta/attr/json (JsonOptions, json-options, field-label, constructor-tag, SumMode, TaggedObject, Untagged, ObjectWithSingleField, TwoElemArray)
+import meta/derive/json-layout (Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional)
 import meta/ast as ast
 
 export to-json-instance

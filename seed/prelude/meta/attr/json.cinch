@@ -1,5 +1,5 @@
--- Meta.Derive.JsonOptions: the `#[json(...)]` options of the `ToJSON`
--- and `FromJSON` derivers (design/relational-metaprogramming-proposal.md
+-- Meta.Attr.Json: the `#[json(...)]` attribute, the options of the
+-- `ToJSON` and `FromJSON` derivers (design/relational-metaprogramming-proposal.md
 -- section 14.2).
 --
 -- A type's `#[json(...)]` configures how its derived instances encode it,
@@ -29,9 +29,10 @@
 --                                   default)
 --
 -- A flag option is `name`, `name = true` or `name = false`. A record
--- field's `#[json(...)]` takes the one option `flatten`. A request to
--- derive either class over a type whose options do not read is refused
--- with the option named.
+-- field's `#[json(...)]` takes the one option `flatten`. Every use of the
+-- attribute is checked where it is written, whether or not a deriving
+-- clause reads it: one whose options do not read is refused with the
+-- option named.
 
 import data/bool
 import data/char
@@ -40,17 +41,18 @@ import data/list
 import data/option
 import data/result
 import data/string
-import data/symbol
 import data/reflect
-import category/foldable (all)
 import relation/eq ((==))
-import meta/compiler (diag, package)
-import meta/derive (fields-of, unqualified-type-text)
+import meta/compiler (diag)
 
 export Casing, Identity, SnakeCase, CamelCase, KebabCase
 export SumMode, TaggedObject, Untagged, ObjectWithSingleField, TwoElemArray
-export JsonOptions, json-options, json-signature, field-label, constructor-tag
-export Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional
+export JsonOptions, json-options, field-label, constructor-tag
+
+
+-- On a type, the options its derived instances encode it with; on a
+-- record field, how that field is encoded.
+meta attr json: List AttrArg on Type, Field
 
 
 -- How a field label or constructor tag is spelled.
@@ -94,10 +96,6 @@ data OptionError
   | NoFieldOption: OptionError
   | UnknownFieldOption: String -> OptionError
 
-
--- Whether `sig` is one of the two classes these options configure.
-json-signature: Symbol -> Bool
-json-signature sig = sig == 'text/json/types/ToJSON || sig == 'text/json/types/FromJSON
 
 -- The options the `#[json(...)]` attributes among `attrs` set, read in
 -- order over the defaults.
@@ -192,15 +190,19 @@ sum-value key value = case string-value key value of
   Ok "two_elem_array" -> Ok TwoElemArray
   Ok other -> Err (UnknownSum other)
 
--- Why a field's `#[json(...)]` attributes among `attrs` do not read, if
--- they do not: each takes the one option `flatten`.
-field-option-error: List Attr -> Option OptionError
-field-option-error attrs = case attrs of
-  Nil -> None
-  Cons a rest | a.name == "json" -> case a.args of
+-- Why one `#[json(...)]` written with the arguments `args` does not
+-- read, if it does not: on a type (`field` is `None`) as options over the
+-- defaults, on a record field as the one option `flatten`.
+attr-error: Option String -> List AttrArg -> Option OptionError
+attr-error field args = case field of
+  None -> case args of
+    Nil -> Some NoOptions
+    _ -> case apply-args defaults args of
+      Ok _ -> None
+      Err e -> Some e
+  Some _ -> case args of
     Nil -> Some NoFieldOption
-    args -> or-else (find-map not-flatten args) (field-option-error rest)
-  Cons _ rest -> field-option-error rest
+    _ -> find-map not-flatten args
 
 not-flatten: AttrArg -> Option OptionError
 not-flatten arg = case arg of
@@ -242,21 +244,12 @@ message e = case e of
   UnknownFieldOption item -> string-concat-all ["unknown field option `", item, "` in `#[json(...)]` (a record field takes `flatten`)"]
 
 
--- A deriving request for either class over a type whose options do not
--- read is refused on the type, once however many classes it derives.
+-- A `#[json(...)]` whose options do not read is refused where it is
+-- written, on a type or a record field.
 scoped meta rule refuse-json-options = do
-  req <- compiler/DeriveRequest
-  guard (json-signature req.signature)
-  ty <- meta/types { symbol = req.target }
-  e <- errors [json-options ty.attrs]
-  insert compiler/Diagnostic (diag/error "E-DERIVE-JSON-OPTION" ty.span (message e) |> diag/for-symbol req.target)
-
-scoped meta rule refuse-json-field-options = do
-  req <- compiler/DeriveRequest
-  guard (json-signature req.signature)
-  f <- fields-of package req.target
-  e <- option-to-list (field-option-error f.attrs)
-  insert compiler/Diagnostic (diag/error "E-DERIVE-JSON-OPTION" f.span (message e) |> diag/for-symbol req.target)
+  a <- attr/json
+  e <- option-to-list (attr-error a.field a.value)
+  insert compiler/Diagnostic (diag/error "E-JSON-OPTION" a.span (message e) |> diag/for-symbol a.target)
 
 
 -- A field label: `drop_prefix` cut from the field's name, then spelled
@@ -311,44 +304,3 @@ camel cs first raise = case cs of
   Cons c rest | first -> Cons (to-lower-ascii c) (camel rest False False)
   Cons c rest | raise -> Cons (to-upper-ascii c) (camel rest False False)
   Cons c rest -> Cons c (camel rest False False)
-
-
--- How a derived instance encodes each constructor of a type: as its one
--- field (a `#[repr(transparent)]` wrapper, or a one-field record under
--- `unwrap_unary_records`), as its tag string (constructors without
--- fields, under `all_nullary_to_string_tag`), tagged as `sum` says
--- (several constructors, or one under `tag_single_constructors`), or as
--- its fields alone.
-data Layout
-  | Unwrapped: Layout
-  | StringTags: Layout
-  | Tagged: Layout
-  | Plain: Layout
-
-layout: JsonOptions -> MetaTypes -> List MetaCtors -> Layout
-layout opts ty ctors = case ctors of
-  Cons c Nil | one-field c && (has-attr-in ty.attrs "repr-transparent" || (c.is_record_ctor && opts.unwrap_unary_records)) ->
-    Unwrapped
-  _ | opts.all_nullary_to_string_tag && not (is-record ctors) && all-nullary ctors -> StringTags
-  Cons _ (Cons _ _) -> Tagged
-  Cons _ Nil | opts.tag_single_constructors -> Tagged
-  _ -> Plain
-
-one-field: MetaCtors -> Bool
-one-field c = list-length c.arg_types == 1
-
-is-record: List MetaCtors -> Bool
-is-record ctors = case ctors of
-  Cons c Nil -> c.is_record_ctor
-  _ -> False
-
--- Whether there are constructors and none has a field.
-all-nullary: List MetaCtors -> Bool
-all-nullary ctors = case ctors of
-  Nil -> False
-  _ -> all (\c -> is-empty c.arg_types) ctors
-
--- Whether a field's type is an `Option`, which `omit_nothing` and
--- `allow_omitted_fields` treat as one that may be missing.
-is-optional: MetaFields -> Bool
-is-optional f = string-has-prefix "Option " (unqualified-type-text f.field_type)

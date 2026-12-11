@@ -2027,6 +2027,23 @@ impl AttrTargetSite {
             _ => None,
         }
     }
+
+    /// The site in words, as a placement diagnostic names it.
+    pub fn describe(self) -> &'static str {
+        match self {
+            AttrTargetSite::Function => "a function",
+            AttrTargetSite::Type => "a `data` or `record` declaration",
+            AttrTargetSite::Data => "a `data` declaration",
+            AttrTargetSite::Record => "a `record` declaration",
+            AttrTargetSite::Field => "a record field",
+            AttrTargetSite::Ctor => "a constructor",
+            AttrTargetSite::Module => "a module",
+            AttrTargetSite::Effect => "an `effect` declaration",
+            AttrTargetSite::Signature => "a `signature` declaration",
+            AttrTargetSite::Instance => "an instance",
+            AttrTargetSite::Any => "any declaration",
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

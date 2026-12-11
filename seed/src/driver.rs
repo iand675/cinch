@@ -2049,9 +2049,24 @@ fn scan_source_tokens_inner(
                 pending_when = Some(pending_when.unwrap_or(true) && holds);
                 i += 1;
             }
-            lexer::Tok::Attr { .. }
-            | lexer::Tok::InnerAttr { .. }
-            | lexer::Tok::Eof => {
+            // An attribute the base declares with `meta attr` (in the module
+            // `meta/attr/` and its name) loads that module, like a deriving
+            // clause loads its deriver, so the attribute's rules run.
+            lexer::Tok::Attr { name, .. } | lexer::Tok::InnerAttr { name, .. } => {
+                let module = format!("meta/attr/{name}");
+                if base_declares_module(&module) {
+                    let target = if let Some(&(block_idx, _)) = block_stack.last() {
+                        &mut module_blocks[block_idx].derive_imports
+                    } else {
+                        &mut root_derive_imports
+                    };
+                    if !target.contains(&module) {
+                        target.push(module);
+                    }
+                }
+                i += 1;
+            }
+            lexer::Tok::Eof => {
                 i += 1;
             }
             _ => {

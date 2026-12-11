@@ -83,7 +83,6 @@ pub struct MetaAttrDef {
     pub name: String,
     pub module: String,
     pub targets: Vec<AttrTargetSite>,
-    pub raw_targets: Vec<String>,
     pub payload: Option<ast::Type>,
     pub params: Vec<(String, MetaColType)>,
     pub span: Span,
@@ -916,6 +915,7 @@ pub fn parse_attr_arg_for_col(raw: &str, col_name: &str, col_ty: &MetaColType) -
     };
     match col_ty {
         MetaColType::AttrArg => attr_arg_value(val_part),
+        MetaColType::List(item) if matches!(**item, MetaColType::AttrArg) => MetaValue::List(attr_arg_values(Some(raw))),
         MetaColType::String => {
             MetaValue::String(unquote(trimmed).unwrap_or_else(|| trimmed.to_string()))
         }
@@ -963,22 +963,13 @@ pub fn validate_user_attr_attachment(
     attr: &ast::Attribute,
 ) -> Result<()> {
     if !def.targets.is_empty() && !def.targets.contains(&AttrTargetSite::Any) && !def.targets.contains(&site) {
-        let allowed = if def.raw_targets.is_empty() {
-            def.targets
-                .iter()
-                .map(|t| format!("{t:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
+        let form = if def.params.is_empty() && def.payload.is_none() {
+            format!("#[{}]", def.name)
         } else {
-            def.raw_targets.join(", ")
+            format!("#[{}(...)]", def.name)
         };
-        return Err(Error::at(
-            attr.span,
-            format!(
-                "attribute `#[{}]` cannot attach here (allowed targets: {allowed})",
-                def.name
-            ),
-        ));
+        let allowed = def.targets.iter().map(|t| t.describe()).collect::<Vec<_>>().join(" or to ");
+        return Err(Error::at(attr.span, format!("`{form}` attaches to {allowed}")));
     }
 
     let raw_args = attr.args.as_deref().unwrap_or("").trim();
@@ -993,7 +984,9 @@ pub fn validate_user_attr_attachment(
     }
 
     if let Some(payload_ty) = &def.payload {
-        if raw_args.is_empty() {
+        // A list payload may be empty; its attribute's rules judge that.
+        let is_list = matches!(crate::meta_tables::ast_type_to_meta_col_type(payload_ty), MetaColType::List(_));
+        if raw_args.is_empty() && !is_list {
             return Err(Error::at(
                 attr.span,
                 format!("`#[{}]` requires a payload argument", def.name),
