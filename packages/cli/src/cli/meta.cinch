@@ -1,0 +1,208 @@
+-- | The compile-time half of `cli`: the attributes, the options deriver,
+-- and the rule that gathers commands into an `App` (`cli/meta`).
+--
+--   #[command("greet", "Print a greeting")]
+--   greet: Greeting -> [IO r] Int
+--
+--   #[cli-app("greeter", "Friendly greetings")]
+--   main: [IO r] Int
+--   main = cli/main-with cli-app
+--
+-- `#[command(name, summary)]` marks a handler anywhere in the package. Its
+-- name may be several words (`"db migrate"`). `#[cli-app(name, about)]` on one declaration adds
+-- `cli-app: App r` to that declaration's module: every command of the
+-- package, in name order, each reading its options through `CliOptions`.
+--
+-- `deriving (CliOptions)` on a record reads one argument per field, in
+-- field order; the field attributes say how it is spelled:
+--
+--   #[help("...")]     its line in the command's help
+--   #[short("l")]      a one-letter spelling (`-l`)
+--   #[positional]      a positional argument instead of `--name`
+--   #[default("3")]    the text it takes when it is not given
+--
+-- A package whose own code uses these rules from another package grants
+-- them in its manifest:
+--
+--   [[meta_plugins]]
+--   module = "cli/meta"
+--   allow = ["decls", "diagnostics"]
+
+import algebra/semigroup ((<>))
+import category/applicative ((<*>))
+import category/functor ((<$>))
+import data/list (List, Nil, Cons, map, find)
+import data/option (Option, Some, None)
+import data/reflect (ModulePath, Span, symbol-name)
+import data/symbol (intern)
+import meta/compiler (decl, diag, package)
+import meta/derive (fields-of, source-instance)
+import relation/eq ((==))
+import cli/options (FieldInfo, CliOptions, constant, read-field)
+import cli/app (App, app, command)
+
+export CliCommand
+
+
+meta attr command (name: String, summary: String) on Function
+meta attr cli-app (name: String, about: String) on Function
+meta attr help (text: String) on Field
+meta attr short (letter: String) on Field
+meta attr positional () on Field
+meta attr default (text: String) on Field
+
+
+-- =========================================================================
+-- Commands
+-- =========================================================================
+
+-- | Every `#[command]` handler of the package, under the name it answers
+-- to.
+#[key(name, target)]
+meta table CliCommand = {
+  name: String,
+  summary: String,
+  target: Symbol,
+  span: Span,
+}
+
+meta rule collect-commands = do
+  c <- package/attr/command
+  insert CliCommand {
+    name = c.name,
+    summary = c.summary,
+    target = c.target,
+    span = c.span,
+  }
+
+-- | A command answers to its name, so the name cannot be empty.
+meta lint empty-command-names = do
+  c <- CliCommand { name = "" }
+  insert compiler/Diagnostic (diag/error "E-CLI-EMPTY-COMMAND" c.span "a #[command] needs a name")
+
+-- | Two handlers answering to one name would make dispatch pick one.
+meta lint duplicate-commands = do
+  c <- CliCommand
+  d <- CliCommand { name = c.name }
+  guard (symbol-name c.target < symbol-name d.target)
+  insert compiler/Diagnostic (
+    diag/error "E-CLI-DUPLICATE-COMMAND" d.span
+      ("command '" <> c.name <> "' is already handled by " <> symbol-name c.target)
+      |> diag/note c.span "first handler")
+
+-- | One program per package: two `#[cli-app]` declarations would each
+-- get every command.
+#[allow(meta-cartesian)]
+meta lint duplicate-apps = do
+  a <- package/attr/cli-app
+  b <- package/attr/cli-app
+  guard (symbol-name a.target < symbol-name b.target)
+  insert compiler/Diagnostic (
+    diag/error "E-CLI-DUPLICATE-APP" b.span
+      ("the package already has a #[cli-app] on " <> symbol-name a.target)
+      |> diag/note a.span "first #[cli-app]")
+
+-- | `cli-app`, in the module of the `#[cli-app]` declaration.
+meta rule emit-app = do
+  a <- package/attr/cli-app
+  commands <- sort-by command-key (do
+    c <- CliCommand
+    pure (c.name, c.summary, c.target))
+  let entries = map command-entry commands
+  insert compiler/ValueDecl (decl/in a.module a.span (quote-value
+    cli-app: forall r. App r
+    cli-app = app $(quoteString a.name) $(quoteString a.about) $(entries)))
+
+command-key: (String, String, Symbol) -> String
+command-key c = case c of
+  (n, _, _) -> n
+
+-- | `command "name" "summary" handler`.
+meta command-entry: (String, String, Symbol) -> ExprAst
+meta command-entry c = case c of
+  (n, summary, target) -> [| command $(quoteString n) $(quoteString summary) $(quoteRef target) |]
+
+
+-- =========================================================================
+-- Options
+-- =========================================================================
+
+-- | `instance CliOptions T` for `data T deriving (CliOptions) = { ... }`:
+-- the record's constructor applied to one `field` per field.
+meta rule derive-cli-options = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'cli/options/CliOptions)
+  guard (none? (source-instance req.signature req.target))
+  names <- sort-by field-index (do
+    f <- fields-of package req.target
+    pure (f.index, f.name))
+  helps <- to-list (do
+    h <- package/attr/help { target = req.target }
+    pure (h.field, h.text))
+  shorts <- to-list (do
+    s <- package/attr/short { target = req.target }
+    pure (s.field, s.letter))
+  defaults <- to-list (do
+    d <- package/attr/default { target = req.target }
+    pure (d.field, d.text))
+  positionals <- to-list (do
+    p <- package/attr/positional { target = req.target }
+    pure (p.field, ""))
+  let infos = map (field-info helps shorts defaults positionals) names
+  let body = parser-of req.target infos
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (quote-instance
+    instance CliOptions $(req.target)
+      options = $(body)))
+
+field-index: (Nat, String) -> Nat
+field-index f = case f of
+  (i, _) -> i
+
+-- | The value of the attribute rows `rows` give the field `name`.
+attr-of: String -> List (Option String, String) -> Option String
+attr-of name rows = case find (\r -> on-field name r) rows of
+  Some (_, v) -> Some v
+  None -> None
+
+on-field: String -> (Option String, String) -> Bool
+on-field name r = case r of
+  (Some f, _) -> f == name
+  (None, _) -> False
+
+-- | `FieldInfo { ... }` for one field, from its attributes.
+meta field-info: List (Option String, String) -> List (Option String, String) -> List (Option String, String) -> List (Option String, String) -> (Nat, String) -> ExprAst
+meta field-info helps shorts defaults positionals f = case f of
+  (_, name) -> [| FieldInfo {
+    name = $(quoteString name),
+    short = $(optional-string (attr-of name shorts)),
+    help = $(quoteString (text-or-empty (attr-of name helps))),
+    positional = $(quoteBool (is-given (attr-of name positionals))),
+    fallback = $(optional-string (attr-of name defaults)),
+  } |]
+
+meta optional-string: Option String -> ExprAst
+meta optional-string o = case o of
+  Some s -> [| Some $(quoteString s) |]
+  None -> [| None |]
+
+text-or-empty: Option String -> String
+text-or-empty o = case o of
+  Some s -> s
+  None -> ""
+
+is-given: Option String -> Bool
+is-given o = case o of
+  Some _ -> True
+  None -> False
+
+-- | `C <$> read-field i1 <*> read-field i2 ...`, or `constant C` for a record
+-- without fields.
+meta parser-of: Symbol -> List ExprAst -> ExprAst
+meta parser-of ctor infos = case infos of
+  Nil -> quote-value { constant $(quoteRef ctor) }
+  Cons i more -> apply-fields quote-value { $(quoteRef ctor) <$> read-field $(i) } more
+
+meta apply-fields: ExprAst -> List ExprAst -> ExprAst
+meta apply-fields acc infos = case infos of
+  Nil -> acc
+  Cons i more -> apply-fields quote-value { $(acc) <*> read-field $(i) } more

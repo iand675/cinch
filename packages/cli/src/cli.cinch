@@ -1,0 +1,39 @@
+-- | Command-line programs from annotated handlers (`cli`).
+--
+-- Mark handlers anywhere in the package with `#[command(name, summary)]`,
+-- give each an options record that derives `CliOptions`, and put
+-- `#[cli-app(name, about)]` on `main`; the package's commands are gathered
+-- into `cli-app`, which `main` runs:
+--
+--   import cli
+--
+--   data Greeting deriving (CliOptions) = {
+--     #[positional] #[help("Who to greet")]
+--     name: String,
+--     #[short("l")] #[help("Shout it")]
+--     loud: Bool,
+--   }
+--
+--   #[command("greet", "Print a greeting")]
+--   greet: Greeting -> [IO r] Int
+--   greet g = ...
+--
+--   #[cli-app("greeter", "Friendly greetings")]
+--   main: [IO r] Int
+--   main = cli/main-with cli-app
+--
+-- `cli/options` reads words into typed options, `cli/app` routes words to
+-- commands and renders help, and `cli/meta` holds the attributes and the
+-- rules that write the instances and `cli-app`.
+
+import cli/arg
+import cli/options
+import cli/app
+import cli/meta
+
+export FromArg, from-arg
+export FieldInfo, info, Spec, Arity, Switch, Required, Optional, Many
+export Parser, CliError, CliField, field, CliOptions, options, read-field, constant
+export switch, required, optional, many, parse, render-error
+export Command, command, App, app, Route, Dispatch, Print
+export route, run, main-with, app-help, command-help, usage-line

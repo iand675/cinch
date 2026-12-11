@@ -1,0 +1,155 @@
+-- | `cli/options` and `cli/app` without running a command: derived option
+-- records read from words, the parse errors, routing, and the help text.
+-- The exit status is the number of failed checks, each named on stdout.
+
+import cli
+import algebra/semigroup ((<>))
+import data/list
+import data/option
+import data/result
+import data/string
+import relation/eq ((==))
+
+export main
+
+
+data Deploy deriving (CliOptions) = {
+  #[positional]
+  #[help("Service to deploy")]
+  service: String,
+  #[short("r")]
+  #[help("How many replicas")]
+  #[default("1")]
+  replicas: Nat,
+  #[short("n")]
+  #[help("Only print the plan")]
+  dry-run: Bool,
+  #[short("v")]
+  verbose: Bool,
+  #[help("Offset in seconds")]
+  offset: Option Int,
+  #[short("t")]
+  #[help("A tag; repeat for more")]
+  tag: List String,
+  #[positional]
+  #[help("Extra files")]
+  files: List String,
+}
+
+deploy-parser: Parser Deploy
+deploy-parser = options
+
+-- | `Some d` when `words` parse.
+deploy: List String -> Option Deploy
+deploy words = case parse deploy-parser words of
+  Ok d -> Some d
+  Err _ -> None
+
+-- | The error `words` give, rendered.
+deploy-error: List String -> String
+deploy-error words = case parse deploy-parser words of
+  Ok _ -> "parsed"
+  Err e -> render-error e
+
+parses: String -> List String -> (Deploy -> Bool) -> [IO r] Int
+parses name words ok = case deploy words of
+  Some d -> check name (ok d)
+  None -> check (name <> ": " <> deploy-error words) False
+
+fails-with: String -> List String -> String -> [IO r] Int
+fails-with name words expected = check (name <> ": " <> deploy-error words) (deploy-error words == expected)
+
+check: String -> Bool -> [IO r] Int
+check name ok = case ok of
+  True -> 0
+  False -> do
+    _ <- ioWrite (string-to-bytes ("FAIL " <> name <> "\n"))
+    1
+
+-- A small app for routing: handlers are never run here.
+noop: Unit -> [IO r] Int
+noop _ = 0
+
+deploy-cmd: Deploy -> [IO r] Int
+deploy-cmd _ = 0
+
+tool: App r
+tool = app "tool" "Ships things" [
+  command "deploy" "Deploy a service" deploy-cmd,
+  command "db migrate" "Run migrations" noop,
+  command "db seed" "Load fixtures" noop,
+  command "db" "Open a database shell" noop
+]
+
+routes-to: String -> List String -> String -> List String -> [IO r] Int
+routes-to name words command-name rest = case route tool words of
+  Dispatch c left -> check name (c.name == command-name && left == rest)
+  Print text _ -> check (name <> ": printed " <> text) False
+
+prints: String -> List String -> String -> Int -> [IO r] Int
+prints name words expected code = case route tool words of
+  Dispatch c _ -> check (name <> ": dispatched " <> c.name) False
+  Print text status -> check (name <> ":\n" <> text) (text == expected && status == code)
+
+main: [IO r] Int
+main = do
+  a <- parses "positional and defaults" ["api"] (\d ->
+    d.service == "api" && d.replicas == 1 && not d.dry-run && is-none d.offset && d.tag == Nil && d.files == Nil)
+  b <- parses "long forms" ["--replicas", "3", "--dry-run", "--offset=-20", "api"] (\d ->
+    d.replicas == 3 && d.dry-run && d.offset == Some (0 - 20) && d.service == "api")
+  c <- parses "short cluster and attached value" ["-nvr5", "api"] (\d ->
+    d.dry-run && d.verbose && d.replicas == 5)
+  e <- parses "short value as next word" ["-r", "7", "api"] (\d -> d.replicas == 7)
+  f <- parses "repeated option" ["-t", "a", "api", "--tag=b", "-tc"] (\d -> d.tag == ["a", "b", "c"])
+  g <- parses "rest positionals" ["api", "x", "y"] (\d -> d.files == ["x", "y"])
+  h <- parses "end of options" ["api", "--", "--dry-run", "-"] (\d -> not d.dry-run && d.files == ["--dry-run", "-"])
+  i <- parses "last occurrence wins" ["-r", "2", "-r", "4", "api"] (\d -> d.replicas == 4)
+  j <- fails-with "missing positional" [] "missing <service>"
+  k <- fails-with "unknown long option" ["--replica", "2", "api"] "unknown option '--replica'"
+  l <- fails-with "unknown short option" ["-x", "api"] "unknown option '-x'"
+  m <- fails-with "missing value" ["api", "--replicas"] "option '--replicas' needs a value"
+  n <- fails-with "value on a switch" ["--dry-run=yes", "api"] "option '--dry-run' takes no value"
+  o <- fails-with "bad number" ["-r", "many", "api"] "invalid value 'many' for --replicas: expected a non-negative integer"
+  p <- fails-with "help wins" ["--replica", "-h"] "help requested"
+  q <- routes-to "single word" ["deploy", "api"] "deploy" ["api"]
+  r <- routes-to "longest name" ["db", "migrate", "--all"] "db migrate" ["--all"]
+  s <- routes-to "group name alone" ["db"] "db" Nil
+  t <- prints "unknown command" ["deplo"] (string-join [
+    "error: unknown command 'deplo'",
+    "",
+    "Did you mean 'deploy'?",
+    "",
+    "Run 'tool --help' for its commands."
+  ] "\n") 2
+  u <- prints "command help" ["help", "deploy"] (string-join [
+    "Deploy a service",
+    "",
+    "Usage: tool deploy [options] <service> [<files>...]",
+    "",
+    "Arguments:",
+    "  <service>  Service to deploy",
+    "  <files>    Extra files",
+    "",
+    "Options:",
+    "  -r, --replicas <replicas>  How many replicas [default: 1]",
+    "  -n, --dry-run              Only print the plan",
+    "  -v, --verbose              ",
+    "      --offset <offset>      Offset in seconds",
+    "  -t, --tag <tag>            A tag; repeat for more (repeatable)",
+    "  -h, --help                 Show this help"
+  ] "\n") 0
+  v <- prints "app help" ["--help"] (string-join [
+    "tool: Ships things",
+    "",
+    "Usage: tool <command> [options]",
+    "",
+    "Commands:",
+    "  deploy      Deploy a service",
+    "  db migrate  Run migrations",
+    "  db seed     Load fixtures",
+    "  db          Open a database shell",
+    "  help        Show the help of a command",
+    "",
+    "Run 'tool <command> --help' for a command's options."
+  ] "\n") 0
+  a + b + c + e + f + g + h + i + j + k + l + m + n + o + p + q + r + s + t + u + v

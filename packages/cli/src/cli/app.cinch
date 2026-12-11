@@ -1,0 +1,368 @@
+-- | Commands, their dispatch, and help (`cli/app`).
+--
+-- An `App r` is a program name, a line about it, and its commands. `run`
+-- picks the command the first words name, reads the rest of the words into
+-- the command's options, and calls its handler:
+--
+--   greeter greet --loud Ada     runs `greet` with `--loud` and `Ada`
+--   greeter db migrate           a command may be named by several words
+--   greeter --help, greeter help the list of commands
+--   greeter help greet           the help of one command
+--   greeter greet --help         the same
+--
+-- Everything up to the handler call is pure: `route` decides what the
+-- words ask for, and the help and error texts are plain strings, so a test
+-- can assert on them without running a program. Help exits 0, a word the
+-- program does not understand exits 2 with the reason and the usage line.
+-- Output goes to stdout (the runtime has no stderr writer yet).
+
+import algebra/semigroup ((<>))
+import data/bool
+import data/list (List, Nil, Cons, map, reverse, find)
+import data/nat (nat-cmp, saturating-sub)
+import data/option (Option, Some, None)
+import data/result (Result, Ok, Err)
+import data/string (string-join, string-length, string-repeat, string-to-bytes, unpack, pack)
+import effect/process (process-args)
+import relation/eq ((==), (/=))
+import cli/options (
+  Spec, Switch, Required, Optional, Many, Parser, CliError, HelpRequested,
+  CliOptions, options, parse, specs-of, render-error
+)
+
+export Command, command, App, app, Route, Dispatch, Print
+export route, run, main-with, app-help, command-help, usage-line
+
+
+-- | One command: the words that name it (`"db migrate"`), a line saying
+-- what it does, the arguments it reads, and how it runs, given the usage
+-- prefix (`"greeter db migrate"`) its help and errors print.
+data Command (r: Region) = {
+  name: String,
+  summary: String,
+  specs: List Spec,
+  invoke: String -> List String -> [IO r] Int,
+}
+
+-- | The command `name` that reads its options with `CliOptions` and runs
+-- `act` on them. Its exit status is `act`'s.
+command: forall o r. CliOptions o => String -> String -> (o -> [IO r] Int) -> Command r
+command name summary act = Command {
+  name = name,
+  summary = summary,
+  specs = specs-of (parser-of act),
+  invoke = invoke-with (parser-of act) summary act,
+}
+
+-- | Read `words` with `p` and run `act`, or print the help or the
+-- error `usage` names.
+invoke-with: forall o r. Parser o -> String -> (o -> [IO r] Int) -> String -> List String -> [IO r] Int
+invoke-with p summary act usage words = case parse p words of
+  Ok o -> act o
+  Err HelpRequested -> say-then (command-help usage summary (specs-of p)) 0
+  Err e -> say-then (error-text usage e) 2
+
+-- | The options parser a handler takes.
+parser-of: forall o r. CliOptions o => (o -> [IO r] Int) -> Parser o
+parser-of _ = options
+
+data App (r: Region) = {
+  name: String,
+  about: String,
+  commands: List (Command r),
+}
+
+app: forall r. String -> String -> List (Command r) -> App r
+app name about commands = App { name = name, about = about, commands = commands }
+
+-- | What the words ask for: a command and the words after its name, or a
+-- text to print and the exit status to return.
+data Route (r: Region)
+  | Dispatch (Command r) (List String)
+  | Print String Int
+
+route: forall r. App r -> List String -> Route r
+route a words = case words of
+  Nil -> Print (app-help a) 2
+  Cons w more ->
+    if w == "--help" || w == "-h" then Print (app-help a) 0
+    else if w == "help" then help-route a more
+    else case longest-match a.commands words of
+      Some (c, rest) -> Dispatch c rest
+      None -> unmatched a words
+
+-- | `help` and `help <command>`.
+help-route: forall r. App r -> List String -> Route r
+help-route a topic = case topic of
+  Nil -> Print (app-help a) 0
+  _ -> case longest-match a.commands topic of
+    Some (c, Nil) -> Print (command-help (a.name <> " " <> c.name) c.summary c.specs) 0
+    _ -> unmatched a topic
+
+-- | Words that name no command: the start of a command group lists the
+-- group's commands, anything else is an error naming the nearest command.
+unmatched: forall r. App r -> List String -> Route r
+unmatched a words = case words of
+  Nil -> Print (app-help a) 2
+  Cons w _ -> case in-group a.commands w of
+    Nil -> Print (unknown-text a w) 2
+    group -> Print (group-help a w group) 2
+
+-- | The command whose name is the longest run of leading `words`, and the
+-- words after it.
+longest-match: forall r. List (Command r) -> List String -> Option (Command r, List String)
+longest-match commands words = case commands of
+  Nil -> None
+  Cons c more -> case (strip-prefix (name-words c.name) words, longest-match more words) of
+    (Some rest, Some (c2, r2)) -> if word-count c2.name > word-count c.name then Some (c2, r2) else Some (c, rest)
+    (Some rest, None) -> Some (c, rest)
+    (None, other) -> other
+
+strip-prefix: List String -> List String -> Option (List String)
+strip-prefix prefix words = case (prefix, words) of
+  (Nil, _) -> Some words
+  (Cons p ps, Cons w ws) -> if p == w then strip-prefix ps ws else None
+  (Cons _ _, Nil) -> None
+
+-- | The commands whose name starts with the word `w` and goes on.
+in-group: forall r. List (Command r) -> String -> List (Command r)
+in-group commands w = case commands of
+  Nil -> Nil
+  Cons c more -> case name-words c.name of
+    Cons first (Cons _ _) -> if first == w then Cons c (in-group more w) else in-group more w
+    _ -> in-group more w
+
+-- | `"db migrate"` as `["db", "migrate"]`.
+name-words: String -> List String
+name-words s = map pack (split-spaces (unpack s) Nil)
+
+split-spaces: List Char -> List Char -> List (List Char)
+split-spaces cs word = case cs of
+  Nil -> finish-word word Nil
+  Cons c more -> if c == ' ' then finish-word word (split-spaces more Nil) else split-spaces more (Cons c word)
+
+-- | The reversed word `w` in front of `rest`, unless it is empty.
+finish-word: List Char -> List (List Char) -> List (List Char)
+finish-word w rest = case w of
+  Nil -> rest
+  _ -> Cons (reverse w) rest
+
+word-count: String -> Nat
+word-count s = words-in (name-words s)
+
+words-in: List String -> Nat
+words-in ws = case ws of
+  Nil -> 0
+  Cons _ more -> 1 + words-in more
+
+
+-- | The program's help: what it is, and its commands.
+app-help: forall r. App r -> String
+app-help a = lines [
+  header a,
+  "",
+  "Usage: " <> a.name <> " <command> [options]",
+  "",
+  "Commands:",
+  table (map command-row a.commands <> [("help", "Show the help of a command")]),
+  "",
+  "Run '" <> a.name <> " <command> --help' for a command's options."
+]
+
+header: forall r. App r -> String
+header a = if a.about == "" then a.name else a.name <> ": " <> a.about
+
+-- | The commands of the group `w`.
+group-help: forall r. App r -> String -> List (Command r) -> String
+group-help a w group = lines [
+  "Usage: " <> a.name <> " " <> w <> " <command> [options]",
+  "",
+  "Commands:",
+  table (map command-row group)
+]
+
+-- | A command's help: what it does, its usage, its arguments and options.
+command-help: String -> String -> List Spec -> String
+command-help usage summary specs =
+  let
+    positionals = keep (\sp -> sp.arg.positional) specs
+    named = keep (\sp -> not sp.arg.positional) specs
+    intro = if summary == "" then Nil else [summary, ""]
+    arguments = case positionals of
+      Nil -> Nil
+      _ -> ["", "Arguments:", table (map positional-row positionals)]
+  in lines (intro <> ["Usage: " <> usage-line usage specs] <> arguments <> [
+    "",
+    "Options:",
+    table (map option-row named <> [("-h, --help", "Show this help")])
+  ])
+
+-- | `greeter greet [options] <name> [<more>...]`.
+usage-line: String -> List Spec -> String
+usage-line usage specs = string-join (Cons usage (Cons "[options]" (positional-words specs))) " "
+
+positional-words: List Spec -> List String
+positional-words ss = case ss of
+  Nil -> Nil
+  Cons sp more ->
+    if sp.arg.positional then Cons (positional-word sp) (positional-words more)
+    else positional-words more
+
+-- | `<name>`, or `[<name>]` when it may be left out, `[<name>...]` for
+-- the rest.
+positional-word: Spec -> String
+positional-word sp = case sp.arity of
+  Many -> "[<" <> sp.arg.name <> ">...]"
+  Optional -> "[<" <> sp.arg.name <> ">]"
+  Required -> case sp.arg.fallback of
+    Some _ -> "[<" <> sp.arg.name <> ">]"
+    None -> "<" <> sp.arg.name <> ">"
+  Switch -> "<" <> sp.arg.name <> ">"
+
+positional-row: Spec -> (String, String)
+positional-row sp = ("<" <> sp.arg.name <> ">", described sp)
+
+-- | `-l, --loud` or `    --times <times>`, and its description.
+option-row: Spec -> (String, String)
+option-row sp =
+  let
+    short = case sp.arg.short of
+      Some s -> "-" <> s <> ", "
+      None -> "    "
+    value = case sp.arity of
+      Switch -> ""
+      _ -> " <" <> sp.arg.name <> ">"
+  in (short <> "--" <> sp.arg.name <> value, described sp)
+
+-- | The help text with what the arity and the fallback add.
+described: Spec -> String
+described sp =
+  let
+    extra = case (sp.arity, sp.arg.fallback) of
+      (_, Some d) -> " [default: " <> d <> "]"
+      (Required, None) -> if sp.arg.positional then "" else " (required)"
+      (Many, None) -> if sp.arg.positional then "" else " (repeatable)"
+      _ -> ""
+  in sp.arg.help <> extra
+
+-- | What went wrong, the usage line, and where to look.
+error-text: String -> CliError -> String
+error-text usage e = lines [
+  "error: " <> render-error e,
+  "",
+  "Run '" <> usage <> " --help' for its options."
+]
+
+-- | An unknown command, and the nearest one when one is near.
+unknown-text: forall r. App r -> String -> String
+unknown-text a w =
+  let
+    guess = case nearest w (map command-word a.commands) 3 None of
+      Some (name, _) -> ["", "Did you mean '" <> name <> "'?"]
+      None -> Nil
+  in lines (["error: unknown command '" <> w <> "'"] <> guess <> [
+    "",
+    "Run '" <> a.name <> " --help' for its commands."
+  ])
+
+command-row: forall r. Command r -> (String, String)
+command-row c = (c.name, c.summary)
+
+command-word: forall r. Command r -> String
+command-word c = first-word c.name
+
+first-word: String -> String
+first-word s = case name-words s of
+  Cons w _ -> w
+  Nil -> s
+
+-- | The candidate closest to `w` by edit distance, closer than `limit`.
+nearest: String -> List String -> Nat -> Option (String, Nat) -> Option (String, Nat)
+nearest w candidates limit best = case candidates of
+  Nil -> best
+  Cons c more ->
+    let d = edit-distance w c
+    in case best of
+      Some (_, bd) -> if nat-cmp d bd < 0 then nearest w more limit (Some (c, d)) else nearest w more limit best
+      None -> if nat-cmp d limit < 0 then nearest w more limit (Some (c, d)) else nearest w more limit best
+
+-- | Levenshtein distance, one row of the table at a time.
+edit-distance: String -> String -> Nat
+edit-distance a b =
+  let bs = unpack b
+  in last-cell (distance-rows (unpack a) bs (counting bs 0))
+
+-- | `[n, n + 1, ...]`, one more than `cs` has characters.
+counting: List Char -> Nat -> List Nat
+counting cs n = case cs of
+  Nil -> [n]
+  Cons _ more -> Cons n (counting more (n + 1))
+
+-- | The table's last row, from the row `prev` above the characters `xs`.
+distance-rows: List Char -> List Char -> List Nat -> List Nat
+distance-rows xs bs prev = case xs of
+  Nil -> prev
+  Cons x more -> case prev of
+    Cons p0 _ -> distance-rows more bs (Cons (p0 + 1) (distance-row x bs prev (p0 + 1)))
+    Nil -> prev
+
+-- | The cells after `left` of the row for `x`, from the row `prev` above.
+distance-row: Char -> List Char -> List Nat -> Nat -> List Nat
+distance-row x bs prev left = case (bs, prev) of
+  (Cons y ys, Cons diag (Cons up ups)) ->
+    let cell = smallest (up + 1) (smallest (left + 1) (if x == y then diag else diag + 1))
+    in Cons cell (distance-row x ys (Cons up ups) cell)
+  _ -> Nil
+
+smallest: Nat -> Nat -> Nat
+smallest m n = if nat-cmp m n < 0 then m else n
+
+last-cell: List Nat -> Nat
+last-cell ns = case ns of
+  Nil -> 0
+  Cons n Nil -> n
+  Cons _ more -> last-cell more
+
+-- | Rows of two columns, the first padded to the widest.
+table: List (String, String) -> String
+table rows =
+  let width = widest rows 0
+  in lines (map (\r -> padded width r) rows)
+
+padded: Nat -> (String, String) -> String
+padded width r = case r of
+  (left, right) -> "  " <> left <> string-repeat (saturating-sub (width + 2) (string-length left)) " " <> right
+
+widest: List (String, String) -> Nat -> Nat
+widest rs w = case rs of
+  Nil -> w
+  Cons (left, _) more -> widest more (if nat-cmp (string-length left) w > 0 then string-length left else w)
+
+lines: List String -> String
+lines ls = string-join ls "\n"
+
+keep: forall a. (a -> Bool) -> List a -> List a
+keep pick xs = case xs of
+  Nil -> Nil
+  Cons x more -> if pick x then Cons x (keep pick more) else keep pick more
+
+
+-- | Print `text` and a newline, then exit with `code`.
+say-then: forall r. String -> Int -> [IO r] Int
+say-then text code = do
+  _ <- ioWrite (string-to-bytes (text <> "\n"))
+  code
+
+-- | Run the command `words` names.
+run: forall r. App r -> List String -> [IO r] Int
+run a words = case route a words of
+  Dispatch c rest -> c.invoke (a.name <> " " <> c.name) rest
+  Print text code -> say-then text code
+
+-- | `run` on the words this process was started with.
+main-with: forall r. App r -> [IO r] Int
+main-with a = do
+  args <- process-args
+  case args of
+    Ok words -> run a words
+    Err _ -> say-then "error: an argument is not valid UTF-8" 2

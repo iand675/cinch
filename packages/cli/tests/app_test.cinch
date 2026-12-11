@@ -1,0 +1,75 @@
+-- | Commands gathered by `#[command]` and dispatched through the generated
+-- `cli-app`. Each handler's exit status encodes what it was given, so the
+-- checks below see the dispatch and the parsed options. The exit status
+-- is the number of failed checks, each named on stdout.
+
+import cli
+import algebra/semigroup ((<>))
+import data/list
+import data/nat (nat-to-int)
+import data/string
+import relation/eq ((==))
+
+export main
+
+
+data Scale deriving (CliOptions) = {
+  #[positional]
+  #[help("The number to scale")]
+  value: Nat,
+  #[short("b")]
+  #[default("10")]
+  #[help("What to multiply by")]
+  by: Nat,
+}
+
+-- | `value * by`.
+#[command("scale", "Multiply a number")]
+scale: Scale -> [IO r] Int
+scale s = nat-to-int (s.value * s.by)
+
+data Count deriving (CliOptions) = {
+  #[positional]
+  items: List String,
+}
+
+-- | How many items it was given, plus 100.
+#[command("db count", "Count items")]
+db-count: Count -> [IO r] Int
+db-count c = 100 + nat-to-int (list-length c.items)
+
+-- | A command without options.
+#[command("ping", "Answer 42")]
+ping: Unit -> [IO r] Int
+ping _ = 42
+
+#[cli-app("calc", "Numbers on the command line")]
+run-calc: List String -> [IO r] Int
+run-calc words = run cli-app words
+
+check: String -> List String -> Int -> [IO r] Int
+check name words expected = do
+  got <- run-calc words
+  verdict name (got == expected)
+
+verdict: String -> Bool -> [IO r] Int
+verdict name ok = case ok of
+  True -> 0
+  False -> do
+    _ <- ioWrite (string-to-bytes ("FAIL " <> name <> "\n"))
+    1
+
+main: [IO r] Int
+main = do
+  a <- check "default applies" ["scale", "4"] 40
+  b <- check "short option" ["scale", "-b", "3", "4"] 12
+  c <- check "long option after positional" ["scale", "4", "--by=2"] 8
+  d <- check "multi-word command" ["db", "count", "x", "y", "z"] 103
+  e <- check "command without options" ["ping"] 42
+  f <- check "unit options refuse arguments" ["ping", "extra"] 2
+  g <- check "bad value" ["scale", "four"] 2
+  h <- check "help" ["scale", "--help"] 0
+  i <- check "group without command" ["db"] 2
+  j <- check "unknown command" ["scal"] 2
+  k <- check "no words" Nil 2
+  a + b + c + d + e + f + g + h + i + j + k

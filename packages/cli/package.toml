@@ -1,0 +1,17 @@
+schema = 2
+name = "cinch/cli"
+version = "0.1.0"
+
+modules = [
+  { name = "cli/arg", path = "src/cli/arg.cinch" },
+  { name = "cli/options", path = "src/cli/options.cinch" },
+  { name = "cli/app", path = "src/cli/app.cinch" },
+  { name = "cli/meta", path = "src/cli/meta.cinch" },
+  { name = "cli", path = "src/cli.cinch", facade = true },
+]
+
+# The package's own tests derive options and gather commands with
+# `cli/meta`'s rules.
+[[meta_plugins]]
+module = "cli/meta"
+allow = ["decls", "diagnostics"]
