@@ -13157,6 +13157,19 @@ impl Checker {
                                 && (name.starts_with("saturating-sub-")
                                     || name.starts_with("wrapping-sub-")
                                     || name.starts_with("sub-sat-"));
+                            // A wrapping step is exact arithmetic only while it
+                            // stays inside the carrier's range; past the top it
+                            // comes back round and the "step" is not a step at
+                            // all (`up 0 (2^64 - 1)` increments to the maximum,
+                            // then wraps to `0` and never exits). So a wrapping
+                            // step carries a no-wrap obligation,
+                            // `sum <= <carrier max>`, which the loop guard must
+                            // supply. A strict guard does (`lo < hi <= max`
+                            // gives `lo + 1 <= max`); an inclusive one does
+                            // not, and is refused.
+                            let wraps = steps
+                                && (name.starts_with("wrapping-add-")
+                                    || name.starts_with("wrapping-mul-"));
                             let bin = if truncated {
                                 Some(crate::types::IdxOp::Sub)
                             } else {
@@ -13187,7 +13200,22 @@ impl Checker {
                                         Box::new(lhs.clone()),
                                     ));
                                 }
-                                return Some(ITerm::Bin(op, Box::new(lhs), Box::new(rhs)));
+                                let term = ITerm::Bin(op, Box::new(lhs), Box::new(rhs));
+                                if wraps {
+                                    // The carrier's maximum is not a type fact
+                                    // this reader has, but the intrinsic's own
+                                    // name states the width, so the obligation
+                                    // is `sum <= max(u64)` and the proof stage
+                                    // resolves it.
+                                    if let Some(max) = wrap_max_var(name) {
+                                        sides.push(PTerm::Cmp(
+                                            crate::types::IdxCmp::Le,
+                                            Box::new(term.clone()),
+                                            Box::new(max),
+                                        ));
+                                    }
+                                }
+                                return Some(term);
                             }
                             // A step that divides the index (`nat-div n 256`,
                             // `div-u64 n 10`, `wrapping-shr-u64 n 1`) is not
@@ -15084,12 +15112,31 @@ impl Checker {
                                 | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::U128)
                         ) {
                             env.sorts.vars.push((pn.clone(), crate::types::IntSort::Nat));
+                            // The index sort says the carrier is non-negative
+                            // and exact; it does not say how wide it is, and a
+                            // wrapping step's no-wrap obligation needs the
+                            // width. The parameter's own type states it, so it
+                            // joins the branch facts.
+                            if let Some(max) = machine_scalar_bound(&dz) {
+                                env.hyps.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::Var(pn.clone().into())),
+                                    Box::new(ITerm::num(max)),
+                                ));
+                            }
                         } else if matches!(
                             dz,
                             Ty::Int
                                 | Ty::Prim(Scalar::I8 | Scalar::I16 | Scalar::I32 | Scalar::I64 | Scalar::I128)
                         ) {
                             env.sorts.vars.push((pn.clone(), crate::types::IntSort::Int));
+                            if let Some(max) = machine_scalar_bound(&dz) {
+                                env.hyps.push(PTerm::Cmp(
+                                    crate::types::IdxCmp::Le,
+                                    Box::new(ITerm::Var(pn.clone().into())),
+                                    Box::new(ITerm::num(max)),
+                                ));
+                            }
                         }
                     }
                 }
@@ -28330,6 +28377,60 @@ fn bounded_proof(rec: &SafetyRecord) -> Result<(String, Established)> {
             rec.display
         ),
     ))
+}
+
+/// The width a `wrapping-*` intrinsic operates at, from its own name.
+///
+/// `wrapping-add-u64` is a `U64` step whatever the operand's index sort says,
+/// so the intrinsic's suffix is the authority on the carrier and its maximum.
+fn wrap_width_max(suffix: &str) -> Option<i128> {
+    Some(match suffix {
+        "u8" => u8::MAX as i128,
+        "u16" => u16::MAX as i128,
+        "u32" => u32::MAX as i128,
+        "u64" => u64::MAX as i128,
+        "u128" => u128::MAX as i128,
+        "i8" => i8::MAX as i128,
+        "i16" => i16::MAX as i128,
+        "i32" => i32::MAX as i128,
+        "i64" => i64::MAX as i128,
+        "i128" => i128::MAX,
+        _ => return None,
+    })
+}
+
+/// The maximum of a wrapping step's carrier, as a term, from the intrinsic's
+/// name (`wrapping-add-u64` gives `2^64 - 1`).
+fn wrap_max_var(intrinsic: &str) -> Option<ITerm> {
+    let suffix = intrinsic.rsplit_once('-').map(|(_, s)| s)?;
+    Some(ITerm::num(wrap_width_max(suffix)?))
+}
+
+/// The upper bound a machine scalar's own type gives it, as a hypothesis.
+///
+/// The index sorts treat the unsigned carriers as exact `Nat`s, which is right
+/// for arithmetic but loses the width. The width is exactly what a wrapping
+/// step's no-wrap obligation needs, so each machine-scalar parameter also
+/// contributes `p <= max` as a branch fact.
+fn machine_scalar_bound(ty: &Ty) -> Option<i128> {
+    let scalar = match ty {
+        Ty::Prim(s) => *s,
+        Ty::Via(inner, _) | Ty::Mut(_, inner) | Ty::Ref(_, inner) => return machine_scalar_bound(inner),
+        _ => return None,
+    };
+    match scalar {
+        Scalar::U8 => Some(u8::MAX as i128),
+        Scalar::U16 => Some(u16::MAX as i128),
+        Scalar::U32 => Some(u32::MAX as i128),
+        Scalar::U64 => Some(u64::MAX as i128),
+        Scalar::U128 => Some(u128::MAX as i128),
+        Scalar::I8 => Some(i8::MAX as i128),
+        Scalar::I16 => Some(i16::MAX as i128),
+        Scalar::I32 => Some(i32::MAX as i128),
+        Scalar::I64 => Some(i64::MAX as i128),
+        Scalar::I128 => Some(i128::MAX),
+        _ => None,
+    }
 }
 
 /// Does this arithmetic term contain a subtraction anywhere?

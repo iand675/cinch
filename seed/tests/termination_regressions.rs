@@ -955,15 +955,15 @@ fn an_alias_side_condition_is_renamed_with_its_alias() {
 
 #[test]
 fn a_wrapping_stride_past_the_range_is_refused() {
-    // `stride (2^63 - 8) (2^63 - 1)` takes one step to `2^63 + 8`, which wraps
-    // negative, so `off < limit` stays true and the loop runs forever. A
-    // wrapping step needs its next value bounded, which the guard does not
-    // supply.
+    // `stride (2^64 - 8) (2^64 - 1)` takes one step to the maximum word plus
+    // eight, which wraps to `0`, so `off < limit` stays true and the loop runs
+    // forever. A wrapping step needs its next value bounded, which a strict
+    // guard alone does not supply once the step is wider than one.
     rejects(
         "wrapping-stride",
-        "stride: I64 -> I64 -> Unit\n\
+        "stride: U64 -> U64 -> Unit\n\
          stride off limit =\n\
-         \x20 if lt-i64 off limit then stride (wrapping-add-i64 off 16) limit else ()\n\
+         \x20 if lt-u64 off limit then stride (wrapping-add-u64 off 16) limit else ()\n\
          \n\
          main: Int\n\
          main = 0\n",
