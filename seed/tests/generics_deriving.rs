@@ -1,7 +1,7 @@
 //! `deriving (...)` and `#[derive(...)]` with the built-in derivers
 //! (`Generic`, `Eq`, `Show`, `ToJSON`, `FromJSON`), flat `data/generic`
-//! (`DatatypeInfo`), and staged compile-time reflection
-//! (`Syntax.reifyType` + `Syntax.parseDeclarations`) integration tests.
+//! (`DatatypeInfo`), and a custom deriver written as a `meta rule` over
+//! the reflection queries of `meta/derive`: integration tests.
 //! Routed through `common::run_executable`, `common::build_executable`,
 //! and `common::check_diagnostics` so every test runs identically on both
 //! the Rust seed and the self-hosted Stage 3 compiler. The base modules a
@@ -358,125 +358,102 @@ main =
     );
 }
 
+/// A custom deriver written as a `meta rule` over `meta/derive`: it reifies
+/// a type's shape (kind, module, constructors, each field and its type, the
+/// context `derived-constraints` computes) and emits an instance that
+/// records it, and a second rule generates a value from the same reflected
+/// fields. The program runs every generated declaration; `Pair Bool` has no
+/// instance because the derived context asks `Describe a`.
 #[test]
-fn staged_reify_type_and_parse_declarations_custom_deriver() {
+fn custom_deriver_reifies_a_types_shape_into_running_instances() {
     let main = r#"
-import text/json/aeson
+import meta/compiler (decl, package, has-attr)
+import meta/derive (fields-of, ctors-of, derived-constraints, DerivedConstraint)
+import data/string (string-concat, string-join)
+import text/show (int-to-string)
 
-data Account = {
-  acct-id: Int,
-  acct-owner: String,
-  acct-note: Option String,
+signature Describe a
+  describe: a -> String
 
-}
-data Status
+data Account deriving (Describe) = { acct-id: Int, acct-owner: String, acct-note: Option String }
+
+data Status deriving (Describe)
   | Active: Status
   | Paused: String -> Status
 
 #[repr(transparent)]
-data AccountKey = {
-  raw-key: Int,
+data AccountKey deriving (Describe) = { raw-key: Int }
 
-}
-signature Describe a
-  describe: a -> String
+data Pair a deriving (Describe)
+  | Pair: a -> a -> Pair a
 
-stage count-ctors: List ReifiedCtor -> Nat
-stage count-ctors cs = case cs of
-  [] -> 0
-  _ : rest -> 1 + count-ctors rest
+instance Describe Int
+  describe _ = "Int"
 
-stage count-fields: List ReifiedField -> Nat
-stage count-fields fs = case fs of
-  [] -> 0
-  _ : rest -> 1 + count-fields rest
+-- `record`, `newtype` (a `repr(transparent)` record) or `data`.
+kind-of: Bool -> Bool -> String
+kind-of is-record transparent = if transparent then "newtype" else if is-record then "record" else "data"
 
-stage join-field-names: List ReifiedField -> String
-stage join-field-names fs = case fs of
-  [] -> ""
-  (ReifiedField opt-name fty _) : rest ->
-    let label = case opt-name of Some n -> n; None -> "_" in
-    let item = strAppend label (strAppend ":" fty) in
-    case rest of
-      [] -> item
-      _ -> strAppend item (strAppend "," (join-field-names rest))
+-- Each field as `name:type`.
+field-texts: List MetaFields -> List String
+field-texts fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (string-join [f.name, type-expr-text f.field_type] ":") (field-texts rest)
 
-stage derive-describe: Name -> Declarations
-stage derive-describe tname =
-  case Syntax.reifyType tname of
-    ReifiedType dt-name dt-mod is-rec is-nt params ctors ->
-      let kind = if is-nt then "newtype" else if is-rec then "record" else "data" in
-      let nctors = natStr (count-ctors ctors) in
-      let fields-summary = (case ctors of
-            (ReifiedCtor _ _ _ fs) : _ -> join-field-names fs
-            [] -> "") in
-      let desc = strAppend kind (strAppend ":" (strAppend dt-mod (strAppend "." (strAppend dt-name (strAppend ":" (strAppend nctors (strAppend ":" fields-summary))))))) in
-      let src = strAppend "implicit instance Describe_" (strAppend dt-name
-        (strAppend " :: Describe " (strAppend dt-name
-        (strAppend " where\n  describe _ = \"" (strAppend desc "\""))))) in
-      Syntax.parseDeclarations src
+meta describe-inst: TypeExpr -> List DerivedConstraint -> String -> InstanceDeclAst
+meta describe-inst head ctx text = quote-instance
+  instance $(#constraints ctx) => Describe $(head)
+    describe _ = $(quoteString text)
 
-stage derive-prefixed-record-json: String -> Name -> Declarations
-stage derive-prefixed-record-json prefix tname =
-  case Syntax.reifyType tname of
-    ReifiedType dt-name _ _ _ _ ctors ->
-      case ctors of
-        (ReifiedCtor cname _ _ fs) : _ ->
-          let n = count-fields fs in
-          let pat-vars = make-vars "__f" 0 n in
-          let pairs = make-pairs prefix fs 0 in
-          let src = strAppend "encode-prefixed-" (strAppend dt-name
-            (strAppend " :: " (strAppend dt-name
-            (strAppend " -> String\nencode-prefixed-" (strAppend dt-name
-            (strAppend " x = case x of " (strAppend cname (strAppend pat-vars
-            (strAppend " -> encode-string (object [" (strAppend pairs "])")))))))))) in
-          Syntax.parseDeclarations src
-        [] -> Syntax.emptyDeclarations
+-- The deriver reifies the type's shape and writes it into the instance:
+-- kind, module and name, constructor count, then each field and its type.
+meta rule derive-describe = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'main/Describe)
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  let is-record = any? (do c <- ctors-of package ty.symbol; guard c.is_record_ctor; pure c)
+  let text = string-join [
+    kind-of is-record (has-attr ty.symbol "repr"),
+    string-join [module-path-name ty.module, ty.name] ".",
+    int-to-string (length ctors),
+    string-join (field-texts fields) ","] ":"
+  insert compiler/InstanceDecl (decl/here (describe-inst ty.applied_type ctx text))
 
-stage make-vars: String -> Nat -> Nat -> String
-stage make-vars pfx idx total =
-  if idx >= total then ""
-  else strAppend " " (strAppend pfx (strAppend (natStr idx) (make-vars pfx (idx + 1) total)))
+-- Each field name with `prefix` in front.
+prefixed: String -> List MetaFields -> List String
+prefixed prefix fs = case fs of
+  Nil -> Nil
+  Cons f rest -> Cons (string-concat prefix f.name) (prefixed prefix rest)
 
-stage make-pairs: String -> List ReifiedField -> Nat -> String
-stage make-pairs prefix fs idx = case fs of
-  [] -> ""
-  (ReifiedField opt-name _ _) : rest ->
-    let fname = case opt-name of Some n -> n; None -> "_" in
-    let entry = strAppend "\"" (strAppend prefix (strAppend fname (strAppend "\" := __f" (natStr idx)))) in
-    case rest of
-      [] -> entry
-      _ -> strAppend entry (strAppend ", " (make-pairs prefix rest (idx + 1)))
-
-generate do
-  emit (derive-describe (sym-to-name 'Account))
-  emit (derive-describe (sym-to-name 'Status))
-  emit (derive-describe (sym-to-name 'AccountKey))
-  emit (derive-prefixed-record-json "x_" (sym-to-name 'Account))
+-- A value generated from the reified shape: `Account`'s wire keys.
+meta rule account-keys = do
+  ty <- meta/types { name = "Account" }
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  insert compiler/ValueDecl (decl/here (quote-value
+    account-keys: String
+    account-keys = $(quoteString (string-join (prefixed "x_" fields) ","))))
 
 main: Int
 main =
   let a = Account { acct-id = 7, acct-owner = "ian", acct-note = None } in
-  let d-acct = describe a in
-  let d-stat = describe Active in
-  let d-key = describe (AccountKey { raw-key = 1 }) in
-  if d-acct /= "record:Main.Account:1:acct-id:Int,acct-owner:String,acct-note:Option String" then 1
-  else if d-stat /= "data:Main.Status:2:" then 2
-  else if d-key /= "newtype:Main.AccountKey:1:raw-key:Int" then 3
-  else
-    let encoded = encode-prefixed-Account a in
-    case decode-value-string encoded of
-      Err _ -> 4
-      Ok (VObject o) ->
-        case (object-lookup "x_acct-id" o, object-lookup "x_acct-owner" o, object-lookup "x_acct-note" o) of
-          (Some (VNumber _), Some (VString "ian"), Some VNull) -> 0
-          _ -> 5
-      Ok _ -> 6
+  if describe a /= "record:main.Account:1:acct-id:Int,acct-owner:data/string.String,acct-note:data/core.Option data/string.String" then 1
+  else if describe Active /= "data:main.Status:2:" then 2
+  else if describe (AccountKey { raw-key = 1 }) /= "newtype:main.AccountKey:1:raw-key:Int" then 3
+  else if describe (Pair 1 2) /= "data:main.Pair:1:" then 4
+  else if account-keys /= "x_acct-id,x_acct-owner,x_acct-note" then 5
+  else 0
 "#;
-    run_ok(
-        "staged_reify_type_and_parse_declarations_custom_deriver",
-        &[("main.cinch", main)],
-    );
+    run_ok("custom_deriver_reifies_shape", &[("main.cinch", main)]);
+
+    let without_instance = main.replace("describe (Pair 1 2)", "describe (Pair True True)");
+    let dir = write_project("custom_deriver_context", &[("main.cinch", &without_instance)]);
+    let diags = common::check_diagnostics(&dir, "main.cinch");
+    let _ = std::fs::remove_dir_all(&dir);
+    let err = diags.expect_err("Pair Bool has no Describe instance");
+    assert!(err.contains("no instance for Describe Bool"), "{err}");
 }
 
 /// Each refusal names what the deriver cannot do, not a parse error.
