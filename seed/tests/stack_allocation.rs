@@ -270,7 +270,7 @@ fn a_program_with_no_candidate_keeps_byte_identical_ir() {
     const PLAIN: &str = r#"
 import data/list
 
-build: Int -> List Int -> List Int
+build: Nat -> List Nat -> List Nat
 build n acc = case n == 0 of
   True -> acc
   False -> build (n - 1) (Cons n acc)
@@ -755,12 +755,12 @@ fn consuming_callee() -> FnDef {
         vec![Class::Obj],
         Core::Release(Box::new(cinch::core::CoreRelease {
             block: LocalId(0),
-            moved: vec![],
-            rest: vec![],
+            moved: Vec::new().into(),
+            rest: Vec::new().into(),
             // No token: the `Release` finds the block unshared and keeps it
             // alive itself.
             token: None,
-            body: Core::Int(0),
+            body: Box::new(Core::Int(0)),
         })),
     )
 }
