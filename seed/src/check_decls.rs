@@ -13973,11 +13973,20 @@ impl Checker {
                                     Box::new(it),
                                 ));
                             }
+                            // The sides are stated over the *outer* binding of
+                            // the alias's name; after the rebinding they must
+                            // speak of the fresh variable the body reads, or
+                            // the proof would discharge them against the wrong
+                            // value (`let b = a - b in f b c` reading the old
+                            // `b`).
                             if !alias_sides.is_empty() {
-                                let mut renamed = Vec::with_capacity(alias_sides.len());
-                                for side in alias_sides {
-                                    renamed.push(side.subst(&vn.text, &ITerm::Var(vn.text.clone().into())));
-                                }
+                                let renamed: Vec<PTerm> = alias_sides
+                                    .iter()
+                                    .map(|side| side.subst(&vn.text, &fresh_it))
+                                    .collect();
+                                // Keyed like `local_eqs` (the surface name)
+                                // but stated over the fresh variable the
+                                // substituted value carries.
                                 env.alias_sides.push((vn.text.clone(), renamed));
                             }
                             // A call's declared result refinement is a fact
@@ -14056,7 +14065,14 @@ impl Checker {
                                 ));
                             }
                             if !alias_sides.is_empty() {
-                                env.alias_sides.push((name.text.clone(), alias_sides));
+                                let renamed: Vec<PTerm> = alias_sides
+                                    .iter()
+                                    .map(|side| side.subst(&name.text, &fresh_it))
+                                    .collect();
+                                // Keyed like `local_eqs` (the surface name)
+                                // but stated over the fresh variable the
+                                // substituted value carries.
+                                env.alias_sides.push((name.text.clone(), renamed));
                             }
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
