@@ -24,31 +24,25 @@
 //! is no `String -> TypeExpr` builder in the language: text becomes a
 //! `TypeExpr` only through a quotation or the compiler.
 //!
-//! Two identities have no source spelling, because they exist only while
-//! one compilation builds code: the private member of a declaration group
-//! a quotation made (`Name::declaration_binding`), and a reference captured
-//! with its source scope (`Syntax.captureType`, `Name::scoped_reference`).
-//! The text names each by a handle, `⟪member K Choice⟫` or
+//! One identity has no source spelling, because it exists only while one
+//! compilation builds code: a reference captured with its source scope
+//! (`Syntax.capture` code spliced into a `quote-type`,
+//! `Name::scoped_reference`). The text names it by a handle,
 //! `⟪scope K Private⟫`, which no source can spell and which [`read`]
-//! restores to that same binding or scope. A handle is the identity, not
-//! the spelling: the same member or scope always gets the same handle, so
-//! two quotations of it compare equal, and two members that happen to
-//! share a name (two expansions of one template) stay apart, as their
-//! declarations do.
+//! restores to that same scope. A handle is the identity, not the
+//! spelling: the same scope always gets the same handle, so two
+//! quotations of it compare equal.
 //!
 //! The handles belong to one compilation ([`Handles`], held by the meta
 //! state beside the other syntax payloads), and a handle's key comes from
 //! the identity, not from when it was first rendered: a captured scope is
-//! keyed by a hash of its contents (origin, spelling, candidates), and a
-//! group member by the module whose template made it and the source
-//! position of that template declaration, so templates in different files
-//! never share a key. Only identities that share a key (two expansions of
-//! one template, two scopes differing only in dictionary bindings) add an
-//! ordinal, in the order the compilation's rules made them. A handle means
-//! nothing outside its compilation, so a table holding one cannot be
+//! keyed by a hash of its contents (origin, spelling, candidates). Only
+//! scopes that share a key (two differing only in dictionary bindings) add
+//! an ordinal, in the order the compilation's rules made them. A handle
+//! means nothing outside its compilation, so a table holding one cannot be
 //! written into an interface or cache ([`refuse_handles`]).
 
-use crate::ast::{self, ConPath, LocalBinding, Name, Oblig, RefKind, ScopedReference, Span, Type};
+use crate::ast::{self, ConPath, Name, Oblig, RefKind, ScopedReference, Span, Type};
 use crate::meta_tables::MetaValue;
 use crate::parser::FixityTable;
 use crate::{Error, Result};
@@ -57,9 +51,6 @@ use crate::{Error, Result};
 #[derive(Clone, Debug, Default)]
 #[derive(crate::Snap)]
 pub struct Handles {
-    members: Vec<(String, LocalBinding)>,
-    /// The module whose template made each group member (`note_group`).
-    homes: Vec<(LocalBinding, String)>,
     scopes: Vec<(String, ScopedReference)>,
 }
 
@@ -80,24 +71,6 @@ where
 }
 
 impl Handles {
-    /// Record the module whose template made a declaration group, for the
-    /// handles of its members.
-    pub(crate) fn note_group(&mut self, decls: &[ast::Decl], module: &str) {
-        for (_, name) in crate::syntax::declarations::group_members(decls) {
-            if let Some(binding) = name.declaration_binding() {
-                if !self.homes.iter().any(|(b, _)| b == binding) {
-                    self.homes.push((binding.clone(), module.to_string()));
-                }
-            }
-        }
-    }
-
-    fn member(&mut self, binding: &LocalBinding, text: &str, span: Span, render_home: &str) -> String {
-        let home = self.homes.iter().find(|(b, _)| b == binding).map_or(render_home, |(_, m)| m.as_str()).to_string();
-        let key = keyed(&mut self.members, format!("{home}@{}:{}", span.line(), span.col()), binding, |a, b| a == b);
-        format!("⟪member {key} {}⟫", source_name(text))
-    }
-
     fn scope(&mut self, scope: &ScopedReference, text: &str) -> String {
         let base = format!("{:016x}", crate::meta_tables::meta_hash_64(format!("{scope:?}").as_bytes()));
         let key = keyed(&mut self.scopes, base, scope, |a, b| a == b);
@@ -125,25 +98,19 @@ pub(crate) fn refuse_handles(tables: &std::collections::HashMap<String, Vec<Vec<
     for name in names {
         if let Some(text) = tables[name].iter().flatten().find_map(handle_in) {
             return Err(Error::plain(format!(
-                "table `{name}` holds the type `{text}`, which names a generated declaration-group member or captured scope; that identity exists only while this compilation builds code, so the row cannot be written into a package interface or cache"
+                "table `{name}` holds the type `{text}`, which names a captured scope; that identity exists only while this compilation builds code, so the row cannot be written into a package interface or cache"
             )));
         }
     }
     Ok(())
 }
 
-/// A handle's name restored: the identity it stands for, spelled as it was.
-enum Restored {
-    Member(LocalBinding, String),
-    Scope(ScopedReference, String),
-}
+/// A handle's name restored: the scope it stands for, spelled as it was.
+struct Restored(ScopedReference, String);
 
 impl Restored {
     fn name(&self, span: Span) -> Name {
-        match self {
-            Restored::Member(binding, text) => Name::new(text.clone(), span).with_declaration_binding(binding.clone()),
-            Restored::Scope(scope, text) => Name::with_scoped_reference(text.clone(), span, scope.clone()),
-        }
+        Name::with_scoped_reference(self.1.clone(), span, self.0.clone())
     }
 }
 
@@ -160,10 +127,8 @@ fn take_handles(text: &str, span: Span, handles: &Handles) -> Result<(String, Ve
         let mut parts = after[..end].splitn(3, ' ');
         let (kind, key, spelled) = (parts.next(), parts.next(), parts.next());
         let item = match (kind, key, spelled) {
-            (Some("member"), Some(key), Some(s)) => handles.members.iter().find(|(k, _)| k == key)
-                .map(|(_, b)| Restored::Member(b.clone(), s.to_string())),
             (Some("scope"), Some(key), Some(s)) => handles.scopes.iter().find(|(k, _)| k == key)
-                .map(|(_, r)| Restored::Scope(r.clone(), s.to_string())),
+                .map(|(_, r)| Restored(r.clone(), s.to_string())),
             _ => None,
         };
         let item = item.ok_or_else(|| Error::at(span, format!("type `{text}` names an identity this compilation did not make")))?;
@@ -188,8 +153,6 @@ fn take_handles(text: &str, span: Span, handles: &Handles) -> Result<(String, Ve
 struct Writer<'a> {
     text: String,
     handles: &'a mut Handles,
-    /// The module rendering, the home of a member no template recorded.
-    home: &'a str,
 }
 
 impl Writer<'_> {
@@ -206,9 +169,7 @@ impl Writer<'_> {
     /// order is the one type lookup applies (`Checker::lookup_type_path`).
     fn reference(&mut self, path: &ConPath) {
         let Some(last) = path.segments.last() else { return };
-        let text = if let Some(binding) = last.declaration_binding() {
-            self.handles.member(binding, &last.text, last.span, self.home)
-        } else if let Some(binding) = last.resolved_binding() {
+        let text = if let Some(binding) = last.resolved_binding() {
             identity(binding.module(), binding.name())
         } else if let Some(scope) = last.scoped_reference() {
             self.handles.scope(scope, &last.text)
@@ -222,25 +183,21 @@ impl Writer<'_> {
     }
 
     fn variable(&mut self, name: &Name) {
-        let text = if let Some(binding) = name.declaration_binding() {
-            self.handles.member(binding, &name.text, name.span, self.home)
-        } else {
-            match name.resolved_binding() {
-                Some(binding) if binding.module() != "<builtin>" => format!("{}/{}", binding.module(), binding.name()),
-                Some(binding) => binding.name().to_string(),
-                None => match name.scoped_reference() {
-                    Some(scope) => self.handles.scope(scope, &name.text),
-                    None => source_name(&name.text).to_string(),
-                },
-            }
+        let text = match name.resolved_binding() {
+            Some(binding) if binding.module() != "<builtin>" => format!("{}/{}", binding.module(), binding.name()),
+            Some(binding) => binding.name().to_string(),
+            None => match name.scoped_reference() {
+                Some(scope) => self.handles.scope(scope, &name.text),
+                None => source_name(&name.text).to_string(),
+            },
         };
         self.text.push_str(&text);
     }
 }
 
 /// The canonical text of a resolved type tree.
-pub(crate) fn render(ty: &Type, handles: &mut Handles, home: &str) -> Result<String> {
-    let mut out = Writer { text: String::new(), handles, home };
+pub(crate) fn render(ty: &Type, handles: &mut Handles) -> Result<String> {
+    let mut out = Writer { text: String::new(), handles };
     write_type(ty, &mut out)?;
     Ok(out.text)
 }
@@ -674,52 +631,5 @@ fn bind_identities(ty: &mut Type, restored: &[(String, Restored)]) {
         | Type::Unit(_)
         | Type::Num(..)
         | Type::StrLit(..) => {}
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A generated group's member that shares its name with a declaration
-    /// of the receiving module: the text keeps the group member's identity,
-    /// so the type read back names the member, and the receiving module's
-    /// `Choice`, written beside it, stays an ordinary reference.
-    #[test]
-    fn a_group_member_keeps_its_identity_beside_a_same_named_declaration() {
-        let span = Span::new(1, 1);
-        let member = LocalBinding::fresh();
-        let owned = Name::new("Choice", span).with_declaration_binding(member.clone());
-        let ty = Type::App(
-            Box::new(Type::Con(ConPath { segments: vec![owned] }, span)),
-            Box::new(Type::Con(ConPath { segments: vec![Name::new("Choice", span)] }, span)),
-            span,
-        );
-        let mut handles = Handles::default();
-        let text = render(&ty, &mut handles, "Main").unwrap();
-        assert_eq!(text, render(&ty, &mut handles, "Main").unwrap(), "one member renders one way");
-        let Type::App(head, arg, _) = read(&text, &FixityTable::new(), span, &handles).unwrap() else {
-            panic!("an application reads back as one: {text}");
-        };
-        let (Type::Con(head, _), Type::Con(arg, _)) = (*head, *arg) else { panic!("{text}") };
-        assert_eq!(head.segments[0].declaration_binding(), Some(&member), "{text}");
-        assert_eq!(head.segments[0].text, "Choice");
-        assert!(arg.segments[0].declaration_binding().is_none() && arg.segments[0].text == "Choice", "{text}");
-
-        let other = Name::new("Choice", span).with_declaration_binding(LocalBinding::fresh());
-        let other_text = render(&Type::Con(ConPath { segments: vec![other] }, span), &mut handles, "Main").unwrap();
-        assert_ne!(
-            other_text,
-            render(&Type::Con(ConPath { segments: vec![Name::new("Choice", span).with_declaration_binding(member)] }, span), &mut handles, "Main").unwrap(),
-            "two groups' same-named members are different declarations"
-        );
-
-        // The handle belongs to this compilation: another cannot read it,
-        // and no table holding it can be written into an interface.
-        assert!(read(&text, &FixityTable::new(), span, &Handles::default()).is_err(), "{text}");
-        let tables = std::collections::HashMap::from([("user/Main/T".to_string(), vec![vec![MetaValue::TypeExpr(text.clone())]])]);
-        assert!(refuse_handles(&tables).is_err(), "{text}");
-        let plain = std::collections::HashMap::from([("user/Main/T".to_string(), vec![vec![MetaValue::TypeExpr("Main.Choice".into())]])]);
-        assert!(refuse_handles(&plain).is_ok());
     }
 }

@@ -145,7 +145,7 @@ impl Name {
         name
     }
 
-    /// A name carrying a captured source scope, as `Syntax.captureType`
+    /// A name carrying a captured source scope, as `Syntax.capture`
     /// leaves it; `crate::type_expr` restores one it carried through text.
     pub(crate) fn with_scoped_reference(text: impl Into<String>, span: Span, scope: ScopedReference) -> Self {
         let mut name = Self::new(text, span);

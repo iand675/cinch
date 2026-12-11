@@ -476,7 +476,7 @@ fn builtin_type_name(name: &str) -> bool {
     matches!(
         name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Type" | "Prop" | "True" | "False"
-            | "Code" | "Syntax" | "SyntaxBinding" | "PackedCode" | "Declarations" | "Name" | "Secret"
+            | "Code" | "Syntax" | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
             | "Scope" | "Task"
@@ -500,7 +500,7 @@ fn reserved_data_type_name(name: &str) -> bool {
     Scalar::parse(name).is_some() || matches!(name,
         "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol"
             | "Array" | "FixedArray" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell"
-            | "Code" | "Syntax" | "PackedCode"
+            | "Code" | "Syntax"
             | "SyntaxBinding" | "Declarations" | "Name" | "Secret"
             | "ReifiedField" | "ReifiedCtor" | "ReifiedType"
             | "IoCap" | "FileReadCap" | "FileWriteCap" | "ProcCap"
@@ -2194,7 +2194,6 @@ impl Checker {
             ("Code", 1),
             ("Syntax", 0),
             ("SyntaxBinding", 1),
-            ("PackedCode", 0),
             ("Declarations", 0),
             ("Name", 0),
             ("Secret", 0),
@@ -2514,14 +2513,6 @@ impl Checker {
                 Ty::fun(adt("Name", Vec::new()), adt("Code", vec![a.clone()])),
             ),
             (
-                "Name", "suffix", "name-suffix", StageOp::NameSuffix, Vec::new(),
-                Ty::fun(adt("Name", Vec::new()), Ty::fun(str_ty.clone(), adt("Name", Vec::new()))),
-            ),
-            (
-                "Name", "join", "name-join", StageOp::NameJoin, Vec::new(),
-                Ty::fun(str_ty.clone(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()), adt("Name", Vec::new())))),
-            ),
-            (
                 "Syntax",
                 "recordValue",
                 "syntax-record",
@@ -2568,34 +2559,6 @@ impl Checker {
                 Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()),
                     Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))),
             ),
-            ("Syntax", "captureType", "syntax-capture-type", StageOp::SyntaxCaptureType,
-                Vec::new(), Ty::fun(adt("Syntax", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new()))),
-            ("Syntax", "declarationType", "syntax-declaration-type", StageOp::SyntaxDeclarationType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
-            ("Syntax", "signatureType", "syntax-signature-type", StageOp::SyntaxSignatureType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
-            ("Syntax", "declarationReference", "syntax-declaration-reference", StageOp::SyntaxDeclarationReference,
-                vec!["a".into()], Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Code", vec![a.clone()])))),
-            ("Syntax", "functionCode", "syntax-function-code", StageOp::SyntaxFunctionCode,
-                vec!["a".into()], Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Code", vec![a.clone()])))),
-            ("Syntax", "applyType", "syntax-apply-type", StageOp::SyntaxApplyType,
-                Vec::new(), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
-            ("Syntax", "functionType", "syntax-function-type", StageOp::SyntaxFunctionType,
-                Vec::new(), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), adt(crate::known::TYPE_EXPR, Vec::new())))),
-            ("Syntax", "tupleType", "syntax-tuple-type", StageOp::SyntaxTupleType,
-                Vec::new(), Ty::fun(adt(crate::known::LIST, vec![adt(crate::known::TYPE_EXPR, Vec::new())]), adt(crate::known::TYPE_EXPR, Vec::new()))),
-            ("Syntax", "specializeType", "syntax-specialize-type", StageOp::SyntaxSpecializeType,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new()))))),
-            ("Syntax", "addConstructor", "syntax-add-constructor", StageOp::SyntaxAddConstructor,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt(crate::known::TYPE_EXPR, Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))))),
-            ("Syntax", "exportDeclaration", "syntax-export-declaration", StageOp::SyntaxExportDeclaration,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))),
-            ("Syntax", "addEquations", "syntax-add-equations", StageOp::SyntaxAddEquations,
-                Vec::new(), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Name", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), Ty::fun(adt("Declarations", Vec::new()), adt("Declarations", Vec::new())))))),
-            ("Syntax", "packCode", "syntax-pack-code", StageOp::SyntaxPackCode,
-                vec!["a".into()], Ty::fun(adt("Code", vec![a.clone()]), adt("PackedCode", Vec::new()))),
-            ("Syntax", "tupleCode", "syntax-tuple-code", StageOp::SyntaxTupleCode,
-                vec!["a".into()], Ty::fun(adt(crate::known::LIST, vec![adt("PackedCode", Vec::new())]), adt("Code", vec![a.clone()]))),
             (
                 "Syntax",
                 "recordDeclaration",
@@ -39004,7 +38967,6 @@ fn value_kind_name(v: &crate::core::Value) -> &'static str {
         CtorFn { .. } => "a constructor",
         PrimFn { .. } => "a primitive",
         Code(_) => "code",
-        PackedCode(_) => "packed code",
         SyntaxBinding(_) => "a scoped syntax binding",
         Decls(_) => "declarations",
         Syntax { .. } => "syntax",
@@ -39015,21 +38977,6 @@ fn value_kind_name(v: &crate::core::Value) -> &'static str {
         Schema(_) => "a schema snapshot",
         Cap(_) => "a capability",
         StageFn { .. } => "a compile-time operation",
-    }
-}
-
-fn syntax_list<'a>(mut value: &'a crate::core::Value, operation: &str) -> Result<Vec<&'a crate::core::Value>> {
-    use crate::core::Value;
-    let mut items = Vec::new();
-    loop {
-        match value {
-            Value::Adt { tag: 0, fields, .. } if fields.is_empty() => return Ok(items),
-            Value::Adt { tag: 1, fields, .. } if fields.len() == 2 => {
-                items.push(&fields[0]);
-                value = &fields[1];
-            }
-            _ => return Err(Error::plain(format!("{operation} requires a native list"))),
-        }
     }
 }
 
@@ -41663,22 +41610,6 @@ impl Checker {
                 self.syntax_descriptive_name(&spelling, cx.call.unwrap_or(ast::Span::new(0, 0)))?;
                 Ok(Value::Name(spelling))
             }
-            StageOp::NameSuffix => {
-                let (Value::Name(name), Value::Str(suffix)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("Name.suffix takes a descriptive Name and String suffix"));
-                };
-                let spelling = format!("{name}{suffix}");
-                self.syntax_descriptive_name(&spelling, self.syntax_construction_span(cx))?;
-                Ok(Value::Name(spelling))
-            }
-            StageOp::NameJoin => {
-                let (Value::Str(separator), Value::Name(left), Value::Name(right)) = (&args[0], &args[1], &args[2]) else {
-                    return Err(Error::plain("Name.join takes a String separator and two descriptive Names"));
-                };
-                let spelling = format!("{left}{separator}{right}");
-                self.syntax_descriptive_name(&spelling, self.syntax_construction_span(cx))?;
-                Ok(Value::Name(spelling))
-            }
             StageOp::SyntaxDefinition => {
                 let Value::Name(spelling) = &args[0] else {
                     return Err(Error::plain("Syntax.definition takes a descriptive Name"));
@@ -41755,109 +41686,6 @@ impl Checker {
                     }
                 }
                 Ok(Value::Code(ast::Term::Record { con: Some(path), spread, fields, span }))
-            }
-            StageOp::SyntaxCaptureType => {
-                let Value::Syntax { tokens, origin, scope } = &args[0] else {
-                    return Err(Error::plain("Syntax.captureType takes captured Syntax"));
-                };
-                let fixities = cx.fixities.get(origin).cloned().unwrap_or_default();
-                let ty = crate::parser::parse_type_tokens(tokens, &fixities)?;
-                let captured = crate::syntax::CapturedType::capture(&ty, scope.clone())?.into_datum();
-                Ok(crate::type_expr::value(crate::type_expr::render(&captured, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
-            }
-            StageOp::SyntaxDeclarationType | StageOp::SyntaxDeclarationReference => {
-                let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("a declaration reference takes a descriptive Name and possessed declaration group"));
-                };
-                let kind = if matches!(op, StageOp::SyntaxDeclarationType) { ast::RefKind::Type } else { ast::RefKind::Value };
-                let member = crate::syntax::declarations::member(group, name, kind)?;
-                let span = member.span;
-                if kind == ast::RefKind::Type {
-                    Ok(crate::type_expr::value(crate::type_expr::render(&ast::Type::Con(ast::ConPath { segments: vec![member] }, span), &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
-                } else if name.starts_with(|c: char| c.is_ascii_uppercase()) || name.starts_with(':') {
-                    Ok(Value::Code(ast::Term::Con(ast::ConPath { segments: vec![member] })))
-                } else {
-                    Ok(Value::Code(ast::Term::Var(ast::VarPath { quals: Vec::new(), name: member })))
-                }
-            }
-            StageOp::SyntaxApplyType | StageOp::SyntaxFunctionType => {
-                let left = self.staged_type_expr(cx, &args[0], "type construction")?;
-                let right = self.staged_type_expr(cx, &args[1], "type construction")?;
-                let span = self.syntax_construction_span(cx);
-                let ty = if matches!(op, StageOp::SyntaxApplyType) {
-                    ast::Type::App(Box::new(left), Box::new(right), span)
-                } else {
-                    ast::Type::Fun { arg: Box::new(left), mult: None, res: Box::new(right), span }
-                };
-                Ok(crate::type_expr::value(crate::type_expr::render(&ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
-            }
-            StageOp::SyntaxSignatureType => {
-                let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("Syntax.signatureType takes an owned value Name and declaration group"));
-                };
-                Ok(crate::type_expr::value(crate::type_expr::render(&crate::syntax::declarations::signature_type(name, group)?, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
-            }
-            StageOp::SyntaxFunctionCode => {
-                let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("Syntax.functionCode takes an owned function Name and declaration group"));
-                };
-                Ok(Value::Code(crate::syntax::declarations::function_code(name, group)?))
-            }
-            StageOp::SyntaxTupleType => {
-                let mut types = Vec::new();
-                for value in syntax_list(&args[0], "Syntax.tupleType")? {
-                    types.push(self.staged_type_expr(cx, value, "Syntax.tupleType")?);
-                }
-                let span = self.syntax_construction_span(cx);
-                let ty = match types.len() {
-                    0 => ast::Type::Unit(span), 1 => types.pop().unwrap(), _ => ast::Type::Tuple(types, span),
-                };
-                Ok(crate::type_expr::value(crate::type_expr::render(&ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?))
-            }
-            StageOp::SyntaxSpecializeType => {
-                let (Value::Name(slot), Value::Decls(group)) = (&args[0], &args[2]) else {
-                    return Err(Error::plain("Syntax.specializeType takes an owned slot Name, a TypeExpr and declaration group"));
-                };
-                let ty = self.staged_type_expr(cx, &args[1], "Syntax.specializeType")?;
-                Ok(Value::Decls(crate::syntax::declarations::specialize_type(slot, &ty, group)?))
-            }
-            StageOp::SyntaxAddConstructor => {
-                let (Value::Name(data), Value::Name(constructor), Value::Decls(group)) = (&args[0], &args[1], &args[3]) else {
-                    return Err(Error::plain("Syntax.addConstructor takes data/constructor Names, a TypeExpr and declaration group"));
-                };
-                let ty = self.staged_type_expr(cx, &args[2], "Syntax.addConstructor")?;
-                let name = self.syntax_descriptive_name(constructor, self.syntax_construction_span(cx))?;
-                if !constructor.starts_with(|c: char| c.is_ascii_uppercase()) && !constructor.starts_with(':') {
-                    return Err(Error::at(name.span, "a generated constructor needs a constructor identifier"));
-                }
-                Ok(Value::Decls(crate::syntax::declarations::add_constructor(data, name, &ty, group)?))
-            }
-            StageOp::SyntaxExportDeclaration => {
-                let (Value::Name(name), Value::Decls(group)) = (&args[0], &args[1]) else {
-                    return Err(Error::plain("Syntax.exportDeclaration takes an owned Name and declaration group"));
-                };
-                Ok(Value::Decls(crate::syntax::declarations::export_member(name, group)?))
-            }
-            StageOp::SyntaxAddEquations => {
-                let (Value::Name(source), Value::Name(target), Value::Decls(context), Value::Decls(addition)) = (&args[0], &args[1], &args[2], &args[3]) else {
-                    return Err(Error::plain("Syntax.addEquations takes source/target Names, a signed context and equation group"));
-                };
-                Ok(Value::Decls(crate::syntax::declarations::add_equations(source, target, context, addition)?))
-            }
-            StageOp::SyntaxPackCode => {
-                let Value::Code(term) = &args[0] else { return Err(Error::plain("Syntax.packCode takes Code")); };
-                Ok(Value::PackedCode(term.clone()))
-            }
-            StageOp::SyntaxTupleCode => {
-                let mut terms = Vec::new();
-                for value in syntax_list(&args[0], "Syntax.tupleCode")? {
-                    let Value::PackedCode(term) = value else { return Err(Error::plain("Syntax.tupleCode needs PackedCode items")); };
-                    terms.push(term.clone());
-                }
-                let span = self.syntax_construction_span(cx);
-                Ok(Value::Code(match terms.len() {
-                    0 => ast::Term::Unit(span), 1 => terms.pop().unwrap(), _ => ast::Term::Tuple(terms, span),
-                }))
             }
             StageOp::SyntaxEmptyDeclarations => Ok(Value::Decls(Vec::new())),
             StageOp::SyntaxAppendDeclarations => {
@@ -42676,7 +42504,7 @@ impl Checker {
             let captures = self.hole_terms(cx, &vals, &[])?;
             let terms: Vec<_> = captures.iter().map(|c| c.datum().clone()).collect();
             let out_ty = ast::subst_holes_type(&hyg_ty, &terms);
-            return Ok(crate::type_expr::value(crate::type_expr::render(&out_ty, &mut self.meta_state.ast_payloads.type_handles, &cx.def_module)?));
+            return Ok(crate::type_expr::value(crate::type_expr::render(&out_ty, &mut self.meta_state.ast_payloads.type_handles)?));
         }
         let template = self.instantiate_code_template(cx, template);
         let mut prepared = self.hygienic_term(cx, &template, &[], holes.len())?;
@@ -42763,9 +42591,6 @@ impl Checker {
         for d in &mut decls {
             self.expand_macros_in_decl(cx, &module, d)?;
         }
-        // A `TypeExpr` naming one of these members keys its handle by the
-        // module whose template made it (`crate::type_expr::Handles`).
-        self.meta_state.ast_payloads.type_handles.note_group(&decls, &cx.def_module);
         Ok(Value::Decls(decls))
     }
 
@@ -42981,14 +42806,6 @@ impl Checker {
         }
     }
 
-    /// The syntax tree of a `TypeExpr` operand of a staging builder.
-    fn staged_type_expr(&self, cx: &StageCx, v: &Value, builder: &str) -> Result<ast::Type> {
-        let text = crate::type_expr::text_of(v)
-            .ok_or_else(|| Error::plain(format!("{builder} takes `TypeExpr` operands")))?;
-        let fix = cx.fixities.get(&cx.origin).cloned().unwrap_or_default();
-        crate::type_expr::read(&text, &fix, self.syntax_construction_span(cx), &self.meta_state.ast_payloads.type_handles)
-    }
-
     /// Provenance of an AST node constructed at a syntax API invocation.
     /// Child trees keep their own source spans and binding identities.
     fn syntax_construction_span(&self, cx: &StageCx) -> ast::Span {
@@ -43061,11 +42878,11 @@ fn stage_op_arity(op: StageOp) -> usize {
     use StageOp::*;
     match op {
         Snapshot | WithReadFiles | WithWriteFiles | WithProcess | ReadFile | StrAppend
-        | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | NameSuffix | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations | SyntaxDeclarationType | SyntaxSignatureType | SyntaxFunctionCode | SyntaxDeclarationReference | SyntaxApplyType | SyntaxFunctionType | SyntaxExportDeclaration => 2,
-        WriteFile | Run | NameJoin | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType | SyntaxSpecializeType => 3,
-        WithDatabase | SyntaxLinkDeclarations | SyntaxAddConstructor | SyntaxAddEquations => 4,
+        | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations => 2,
+        WriteFile | Run | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType => 3,
+        WithDatabase | SyntaxLinkDeclarations => 4,
         Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | Introspect
-        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxCaptureType | SyntaxTupleType | SyntaxPackCode | SyntaxTupleCode | SyntaxReifyType | SyntaxParseDeclarations => 1,
+        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxReifyType | SyntaxParseDeclarations => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
     }
 }
