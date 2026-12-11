@@ -145,19 +145,18 @@ instance Size Int
 meta table Seen = { ty: Symbol, fields: List String, ctors: List String, ctx: List String }
 meta table Has = { ty: Symbol, has: Bool }
 
-meta plain-inst: Symbol -> Int -> InstanceDeclAst
-meta plain-inst t n = quote-instance
-  instance Size $(t)
+-- The context is the list `derived-constraints` computed, spliced with
+-- `$(#constraints ...)`: `Size a` for `Box a`, nothing for the phantom
+-- `Tag a`. The templates differ only in the head's arity (the derived
+-- types here take at most one parameter, `a`).
+meta size-inst: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta size-inst t ctx n = quote-instance
+  instance $(#constraints ctx) => Size $(t)
     size _ = $(quoteInt n)
 
-meta unconstrained-inst: Symbol -> Int -> InstanceDeclAst
-meta unconstrained-inst t n = quote-instance
-  instance Size ($(t) a)
-    size _ = $(quoteInt n)
-
-meta constrained-inst: Symbol -> Int -> InstanceDeclAst
-meta constrained-inst t n = quote-instance
-  instance Size a => Size ($(t) a)
+meta size-inst-param: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta size-inst-param t ctx n = quote-instance
+  instance $(#constraints ctx) => Size ($(t) a)
     size _ = $(quoteInt n)
 
 -- The value each derived `size` returns records what the deriver read:
@@ -173,9 +172,7 @@ scoped meta rule derive-size = do
   let n = 10 * length fields + 3 * length ctors + length ctx
   insert Seen { ty = ty.symbol, fields = map (.name) fields, ctors = map (.name) ctors, ctx = map (.constraint) ctx }
   insert compiler/InstanceDecl (decl/in req.target_module req.span (
-    if length ctx > 0 then constrained-inst ty.symbol n
-    else if length ty.params > 0 then unconstrained-inst ty.symbol n
-    else plain-inst ty.symbol n))
+    if length ty.params > 0 then size-inst-param ty.symbol ctx n else size-inst ty.symbol ctx n))
 
 scoped meta rule report-has = do
   t <- meta/types
@@ -262,5 +259,73 @@ fn a_deriver_builds_running_instances_from_every_query() {
     assert!(has_rows("Point").contains(&true), "Point's derived instance is an instance:\n{has}");
     assert!(has_rows("Manual").contains(&true), "Manual's written instance is an instance:\n{has}");
     assert_eq!(has_rows("Plain"), vec![false], "Plain has no instance:\n{has}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+const CTX_PLUG_SRC: &str = "\
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, derived-constraints)
+export Size, size
+
+signature Size a
+  size: a -> Int
+
+instance Size Int
+  size _ = 1
+
+meta size-inst: Symbol -> List DerivedConstraint -> InstanceDeclAst
+meta size-inst t ctx = quote-instance
+  instance $(#constraints ctx) => Size ($(t) a)
+    size _ = 7
+
+scoped meta rule derive-size = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'Plug/Size)
+  ctx <- derived-constraints req.signature req.target
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst req.target ctx))
+";
+
+/// The context a `$(#constraints ...)` splice writes is the instance's
+/// context: `Box a` needs `Size a`, so `Box Int` has an instance and
+/// `Box Bool` does not.
+#[test]
+fn a_constraints_splice_is_the_instance_context() {
+    let dir = scratch_dir("ctx");
+    std::fs::write(dir.join("Plug.cinch"), CTX_PLUG_SRC).unwrap();
+    let app = |arg: &str| {
+        format!("import Plug\nuse meta Plug\n\ndata Box a deriving (Size)\n  | Box a\n\nmain: Int\nmain = size (Box {arg})\n")
+    };
+    let exe = dir.join("app");
+    std::fs::write(dir.join("Main.cinch"), app("3")).unwrap();
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(build.status.success(), "build: {}", String::from_utf8_lossy(&build.stderr));
+    let run = std::process::Command::new(&exe).output().expect("run");
+    assert_eq!(run.status.code(), Some(7));
+
+    std::fs::write(dir.join("Main.cinch"), app("True")).unwrap();
+    let check = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    let text = String::from_utf8_lossy(&check.stderr);
+    assert!(!check.status.success() && text.contains("no instance for Size Bool"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `$(#constraints ...)` value that is not a list of constraints is
+/// refused with what the splice takes, not dropped.
+#[test]
+fn a_constraints_splice_refuses_a_list_of_symbols() {
+    let dir = scratch_dir("ctx_bad");
+    let plug = CTX_PLUG_SRC
+        .replace("List DerivedConstraint -> InstanceDeclAst", "List Symbol -> InstanceDeclAst")
+        .replace("(size-inst req.target ctx)", "(size-inst req.target ['Plug/Size])")
+        .replace("  ctx <- derived-constraints req.signature req.target\n", "");
+    std::fs::write(dir.join("Plug.cinch"), plug).unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "import Plug\nuse meta Plug\n\ndata Box a deriving (Size)\n  | Box a\n\nmain: Int\nmain = size (Box 3)\n",
+    )
+    .unwrap();
+    let check = cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    let text = String::from_utf8_lossy(&check.stderr);
+    assert!(!check.status.success() && text.contains("DerivedConstraint"), "{text}");
     let _ = std::fs::remove_dir_all(&dir);
 }

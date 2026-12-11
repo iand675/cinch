@@ -42993,6 +42993,34 @@ impl Checker {
         span: ast::Span,
     ) -> Result<crate::syntax::CapturedTerm> {
         use crate::syntax::{CapturedTerm, SyntaxScope};
+        // A `DerivedConstraint` (what `derived-constraints` returns) in a
+        // `$(#constraints ...)` list: the class its signature names over
+        // the type variable its parameter names, `Size a`.
+        if let Value::Adt { ctor, fields, .. } = v {
+            if ctor == crate::known::DERIVED_CONSTRAINT {
+                let text = |f: Option<&Value>| match f {
+                    Some(Value::Str(s)) => Some(s.clone()),
+                    Some(Value::Adt { fields, .. }) => match fields.first() {
+                        Some(Value::Bytes(b)) => Some(String::from_utf8_lossy(&b.borrow()).into_owned()),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let (Some(Value::Sym(signature)), Some(param)) = (fields.first(), text(fields.get(1))) else {
+                    return Err(Error::at(span, "compiler bug: a `DerivedConstraint` value without its signature and parameter"));
+                };
+                let class = ast::term_to_type_syntax(ast::Term::Sym(signature.clone(), span), span);
+                let constraint = ast::Type::App(Box::new(class), Box::new(ast::Type::Var(ast::Name::new(param, span), span)), span);
+                return Ok(CapturedTerm::new(
+                    ast::Term::QuoteBlock {
+                        kind: ast::QuoteKind::Type,
+                        body: ast::QuoteBody::Type(Box::new(constraint)),
+                        span,
+                    },
+                    SyntaxScope::new(cx.origin.clone()),
+                ));
+            }
+        }
         // A `TypeExpr` spliced into a type position: its text read back as
         // the type it names, bound where it was made.
         if let Some(text) = crate::type_expr::text_of(v) {

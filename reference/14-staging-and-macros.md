@@ -218,12 +218,12 @@ Hand-written deriving logic in compilers often guesses overly strict type constr
 2. Strategy arguments (`deriving (ToJson (json/snake-case))`) and newtype delegation (`deriving newtype` or `#[delegate(Sig)]`) pass straight into `compiler/DeriveRequest`.
 3. Every generated instance enforces the strict orphan rule (either the target type or the signature belongs to the current package, or the declaration is a `named instance`) and registers into `compiler/InstanceIndex` so overlapping instances fail coherence (`E-META-CONFLICT`).
 
-This deriver for a `Size` signature counts each type's fields and constructors, and constrains the instance only where `derived-constraints` says so:
+This deriver for a `Size` signature counts each type's fields and constructors, and splices the context `derived-constraints` computes into the instance with `$(#constraints ...)`, so the instance is constrained only where the type needs it:
 
 <!-- cinch:project group=14-staging-and-macros-derive file=size.cinch -->
 ```cinch
 import meta/compiler (decl, package)
-import meta/derive (source-instance, fields-of, ctors-of, derived-constraints)
+import meta/derive (DerivedConstraint, source-instance, fields-of, ctors-of, derived-constraints)
 export Size, size
 
 signature Size a
@@ -237,9 +237,11 @@ meta plain t n = quote-instance
   instance Size $(t)
     size _ = $(quoteInt n)
 
-meta constrained: Symbol -> Int -> InstanceDeclAst
-meta constrained t n = quote-instance
-  instance Size a => Size ($(t) a)
+-- A type with a parameter: the context is the list `derived-constraints`
+-- gives (`Size a` for `Box a`, nothing for a phantom parameter).
+meta applied: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta applied t ctx n = quote-instance
+  instance $(#constraints ctx) => Size ($(t) a)
     size _ = $(quoteInt n)
 
 -- `size` of a derived type counts its fields and constructors.
@@ -247,12 +249,13 @@ scoped meta rule derive-size = do
   req <- compiler/DeriveRequest
   guard (req.signature == 'size/Size)
   guard (none? (source-instance req.signature req.target))
+  ty <- meta/types { symbol = req.target }
   fields <- sort-by (.index) (fields-of package req.target)
   ctors <- sort-by (.index) (ctors-of package req.target)
   ctx <- derived-constraints req.signature req.target
   let n = length fields + length ctors
   insert compiler/InstanceDecl (decl/in req.target_module req.span (
-    if length ctx > 0 then constrained req.target n else plain req.target n))
+    if length ty.params > 0 then applied req.target ctx n else plain req.target n))
 ```
 
 <!-- cinch:project group=14-staging-and-macros-derive file=main.cinch exit=4 -->

@@ -14458,7 +14458,7 @@ impl Checker {
             ast::Oblig::Splice(_, span) => {
                 return Err(Error::at(
                     *span,
-                    "M1.1 stub: unexpanded `$(#constraints ...)` splice in constraint position",
+                    "`$(#constraints ...)` splices a constraint context into a quotation; its value must be a list of `DerivedConstraint` (what `derived-constraints` returns) or of quoted constraints (`quote-type { Show Int }`), and this one is neither or is outside a quotation",
                 ))
             }
         })
@@ -19005,7 +19005,7 @@ impl Checker {
             }
             ast::Type::SpliceConstraint(_, _, span) | ast::Type::Splice(_, span) => Err(Error::at(
                 *span,
-                "Draft 0.3 type syntax (`$(#constraints)` / `$(...)`) is not yet lowered in M1.1 (deferred to M1.2/M1.4)",
+                "a type splice (`$(...)` or `$(#constraints ...)`) is valid only inside a quotation, where its value becomes the type or constraints it spells; this one was not expanded",
             )),
             ast::Type::DepFun(name, ann, mult, res, span) => {
                 let dom = self.conv_type(ann, vars)?;
@@ -20436,7 +20436,7 @@ impl Checker {
                             ast::Oblig::Splice(_, span) => {
                                 return Err(Error::at(
                                     *span,
-                                    "M1.1 stub: unexpanded `$(#constraints ...)` splice in signature",
+                                    "`$(#constraints ...)` splices a constraint context into a quotation; its value must be a list of `DerivedConstraint` (what `derived-constraints` returns) or of quoted constraints (`quote-type { Show Int }`), and this one is neither or is outside a quotation",
                                 ))
                             }
                         }

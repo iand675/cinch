@@ -232,7 +232,7 @@ Declaration templates (`quote-decls`, `quote-type`, `quote-instance`, `quote-val
 | --- | --- | --- |
 | `$(e)` | `ExprAst` / `Symbol` / `TypeExpr` | Expression, name, field access (`a.$(f.name)`), or type position |
 | `$(quoteRef s)` | `Symbol` (qualified) | Expression position: a reference to the declaration `s` names, whatever the receiving module imports |
-| `$(#constraints cs)` | `List ConstraintAst` | Constraint prefix before `=>` |
+| `$(#constraints cs)` | `List DerivedConstraint` (what `derived-constraints` returns) or a list of quoted constraints | Constraint prefix before `=>` |
 | `$(#alts as)` | `List AltAst` | Alternatives inside `case scrut of $(#alts ...)` |
 | `$(#fields fs)` | `List FieldAst` | Record fields or patterns |
 | `$(#stmts ss)` | `List StmtAst` | Statements inside `do` blocks |

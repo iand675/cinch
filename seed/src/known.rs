@@ -66,6 +66,10 @@ known! {
     /// The capability a rule's closure code runs under: the rule's module
     /// and the span of the code being evaluated.
     RULE_SITE = "data/reflect.RuleSite";
+    /// One constraint of a derived instance's context, as
+    /// `derived-constraints` returns it; a `$(#constraints ...)` splice
+    /// takes a list of them.
+    DERIVED_CONSTRAINT = "meta/derive.DerivedConstraint";
 }
 
 known! {

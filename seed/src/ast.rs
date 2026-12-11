@@ -4961,7 +4961,7 @@ fn subst_holes_field_inits(fields: &[RecordFieldInit], vals: &[Term]) -> Vec<Rec
 }
 
 #[crate::grows_stack]
-fn term_to_type_syntax(t: Term, span: Span) -> Type {
+pub(crate) fn term_to_type_syntax(t: Term, span: Span) -> Type {
     match t {
         Term::QuoteBlock {
             kind: QuoteKind::Type,
@@ -4994,15 +4994,16 @@ fn term_to_type_syntax(t: Term, span: Span) -> Type {
     }
 }
 
+/// The constraints a `$(#constraints ...)` value spells: a list whose every
+/// element is a quoted constraint. `None` when any element is not one, so
+/// the splice stays unexpanded and is reported rather than half-applied.
 #[crate::grows_stack]
 fn term_to_obligs(t: Term, span: Span) -> Option<Vec<Oblig>> {
     match t {
         Term::List(items, _) => {
             let mut out = Vec::new();
             for it in items {
-                if let Some(sub) = term_to_obligs(it, span) {
-                    out.extend(sub);
-                }
+                out.extend(term_to_obligs(it, span)?);
             }
             Some(out)
         }
