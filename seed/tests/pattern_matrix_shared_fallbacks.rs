@@ -87,7 +87,8 @@ impl Shape {
             Core::DictProj(value, ..) | Core::Proj(value, _)
             | Core::Demand(value, _) | Core::LazyInit(_, value)
             | Core::BoxInit(_, value, _) | Core::BoxGet(value, _)
-            | Core::BoxClear(value, _) | Core::RefSet(_, value, _) => {
+            | Core::BoxClear(value, _) | Core::RefSet(_, value, _)
+            | Core::ClosureIs { closure: value, .. } | Core::ClosureEnv { closure: value, .. } => {
                 self.visit(value, false, scope);
             }
             Core::Dup(_, _, body) | Core::Drop(_, _, body) => self.visit(body, tail, scope),
@@ -127,8 +128,8 @@ impl Shape {
 fn choose_shape(source: &str) -> Shape {
     let program = cinch::driver::check_sources(source, "<shared-fallback-core>")
         .expect("the real source checker lowers the covered matrix to Core");
-    let choose = program.fns.iter().find(|unit| unit.id.0 == "Main.choose")
-        .expect("the actual checked Main.choose unit exists");
+    let choose = program.fns.iter().find(|unit| unit.id.0 == "main.choose")
+        .expect("the actual checked main.choose unit exists");
     Shape::of(&choose.body)
 }
 
@@ -143,7 +144,7 @@ fn boolean_matrix(arity: usize) -> String {
             .map(|column| if column == row { "True" } else { "_" }).collect();
         source.push_str(&format!("    ({}) | gate -> {row}\n", patterns.join(", ")));
     }
-    source.push_str(&format!("    _ -> {arity}\n  main: Int\n  main = 0\n"));
+    source.push_str(&format!("    _ -> {arity}\nmain: Int\nmain = 0\n"));
     source
 }
 
@@ -195,7 +196,7 @@ check-flags a b c =
     source.push_str("    ");
     source.push_str(&triples.iter().map(|gates| format!("agrees payload {gates} a b c"))
         .collect::<Vec<_>>().join(" && "));
-    source.push_str("\n  main: Int\n  main = if ");
+    source.push_str("\nmain: Int\nmain = if ");
     source.push_str(&triples.iter().map(|flags| format!("check-flags {flags}"))
         .collect::<Vec<_>>().join(" && "));
     source.push_str(" then 0 else 1\n");
@@ -319,22 +320,22 @@ fn suffix_column_elimination_still_rejects_duplicate_source_binders() {
 
 fn constructor_pair_matrix(constructors: usize) -> String {
     let variants: Vec<_> = (0..constructors)
-        .map(|index| format!("    Variant{index} :: Bool -> Bool -> Shape")).collect();
+        .map(|index| format!("  | Variant{index}: Bool -> Bool -> Shape")).collect();
     let mut source = format!(
-        "  data Shape\n{}\n  choose: Shape -> Shape -> Int\n  choose left right = case (left, right) of\n",
+        "data Shape\n{}\nchoose: Shape -> Shape -> Int\nchoose left right = case (left, right) of\n",
         variants.join("\n"),
     );
     for row in 0..constructors {
-        source.push_str(&format!("    (Variant{row} _ _, Variant{row} _ _) -> {row}\n"));
+        source.push_str(&format!("  (Variant{row} _ _, Variant{row} _ _) -> {row}\n"));
     }
-    source.push_str(&format!("    _ -> {constructors}\n"));
+    source.push_str(&format!("  _ -> {constructors}\n"));
     let checks: Vec<_> = (0..constructors).flat_map(|left| {
         (0..constructors).map(move |right| format!(
             "choose (Variant{left} True False) (Variant{right} False True) == {}",
             if left == right { left } else { constructors },
         ))
     }).collect();
-    source.push_str(&format!("  main: Int\n  main = if {} then 0 else 1\n", checks.join(" && ")));
+    source.push_str(&format!("main: Int\nmain = if {} then 0 else 1\n", checks.join(" && ")));
     source
 }
 
@@ -363,7 +364,7 @@ fn unguarded_prefix_cannot_hide_a_later_explicit_invalid_pattern() {
 #[test]
 fn actual_package_body_scope_keeps_owned_fallback_captures_alive() {
     let source = format!("{}\n{}", include_str!("../../compiler/cinch/body-scope.cinch"), r#"
-import cinch/body-scope (body-scope-from-list, body-slot)
+import data/string (string-concat)
 main: Int
 main =
   let first = string-concat "first" "-owned" in
