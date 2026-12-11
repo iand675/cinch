@@ -207,46 +207,55 @@ function unpack(packageFile, output) {
  * left undocumented rather than failing the run: the reference states
  * which modules it could not read, and the rest still regenerate.
  */
-function collect_interfaces(compiler, saveDirectory) {
+async function collect_interfaces(compiler, saveDirectory) {
   const work = mkdtempSync(path.join(os.tmpdir(), 'cinch-library-'));
   const manifest = readPackageManifest();
   const allSources = sources();
   const orderedNames = manifest.modules.map((module) => module.name).filter((name) => Object.hasOwn(allSources, name));
   const env = { ...process.env, CINCH_STORE: path.join(work, 'store'), CINCH_STDLIB: PRELUDE, RUST_MIN_STACK: '67108864' };
-  const entry = path.join(work, 'Main.cinch');
   const interfaces = saveDirectory ? path.resolve(saveDirectory) : path.join(work, 'interfaces');
   mkdirSync(interfaces, { recursive: true });
   const failures = [];
   const has = (name) => existsSync(interfaceFile(interfaces, name));
-  function checkBatch(names) {
-    writeFileSync(entry, names.map((name, index) => `import ${name} as m${index}\n`).join('') + '\nmain: Int\nmain = 0\n');
-    const result = run(compiler, ['check', entry], { cwd: work, env, timeout: 1800000 });
+  // Each check owns its own entry directory so several run at once; they
+  // share the package store, which is content addressed.
+  const lane = (id) => { const directory = path.join(work, 'lane-' + id); mkdirSync(directory, { recursive: true }); return directory; };
+  function checkBatch(names, id = 0) {
+    const directory = lane(id);
+    writeFileSync(path.join(directory, 'Main.cinch'), names.map((name, index) => `import ${name} as m${index}\n`).join('') + '\nmain: Int\nmain = 0\n');
+    const result = run(compiler, ['check', 'Main.cinch'], { cwd: directory, env, timeout: 1800000 });
     if (result.status) return (result.stderr || `cinch check exited with status ${result.status}`).trim();
-    unpack(path.join(work, 'build/Main.cpk'), interfaces);
-    rmSync(path.join(work, 'build'), { recursive: true, force: true });
+    unpack(path.join(directory, 'build/Main.cpk'), interfaces);
+    rmSync(path.join(directory, 'build'), { recursive: true, force: true });
     return null;
   }
-  try {
-    // The implicit prelude is checked first so its closure is in hand even
-    // if every explicit import were to fail.
-    const preludeError = checkBatch([]);
-    if (preludeError) throw new Error(`Compiler rejected the prelude:\n${preludeError}`);
-    const remaining = orderedNames.filter((name) => !has(name));
-    for (let start = 0; start < remaining.length; start += 32) {
-      const batch = remaining.slice(start, start + 32).filter((name) => !has(name));
-      if (!batch.length) continue;
-      const error = checkBatch(batch);
-      if (error === null) { console.log(`Checked batch (${batch.length} modules: ${batch[0]} .. ${batch.at(-1)})`); continue; }
-      for (const name of batch) {
-        if (has(name)) continue;
-        const singleError = checkBatch([name]);
-        if (singleError) { failures.push({ module: name, error: singleError }); console.log('Could not check ' + name); }
-        else console.log('Checked ' + name);
-      }
+  // The implicit prelude is checked first so its closure is in hand even
+  // if every explicit import were to fail.
+  const preludeError = checkBatch([]);
+  if (preludeError) { rmSync(work, { recursive: true, force: true }); throw new Error(`Compiler rejected the prelude:\n${preludeError}`); }
+  const remaining = orderedNames.filter((name) => !has(name));
+  // Modules are checked one at a time, three at once, because most of this
+  // library is rejected by the current revision's termination checker: a
+  // rejected batch costs a full check and then every member is checked
+  // again alone, which is more work than checking each module directly. A
+  // rejection is reported and left undocumented; the rest of the library
+  // still regenerates, and a module with no interface has no page.
+  const queue = remaining.slice();
+  let next = 0;
+  const lanes = Array.from({ length: 3 }, async (_, id) => {
+    while (next < queue.length) {
+      const name = queue[next];
+      next += 1;
+      if (has(name)) continue;
+      const error = checkBatch([name], id);
+      if (error) { failures.push({ module: name, error }); console.log('Could not check ' + name); }
+      else console.log('Checked ' + name);
     }
-    return { work, interfaces, failures };
-  } catch (error) { rmSync(work, { recursive: true, force: true }); throw error; }
+  });
+  await Promise.all(lanes);
+  return { work, interfaces, failures };
 }
+
 const setdefault = (map, name, value) => { if (!Object.hasOwn(map, name)) map[name] = value; };
 /** Write a generated page, creating the directory its module path needs. */
 function writePage(file, content) {
@@ -338,9 +347,19 @@ export function readRedirects() {
 
 function writeRedirects() {
   const routes = readRedirects();
-  const unknown = Object.keys(routes).filter((from) => !existsSync(path.join(OUTPUT, routes[from].slice('/packages/stdlib/'.length))));
-  writeFileSync(REDIRECTS, asciiJson({ schema: 1, description: 'Permanent routes for standard-library pages published under a retired dotted module name.', routes }, 2) + '\n');
-  return { count: Object.keys(routes).length, unknown };
+  // A redirect is only written when its target has a page. A module the
+  // compiler rejects has no page, so the retired route has nothing to
+  // answer with; the entry stays in the authored table and starts working
+  // again when that module checks.
+  const live = {};
+  const waiting = [];
+  for (const [from, to] of Object.entries(routes)) {
+    const name = to.slice('/packages/stdlib/'.length).replace(/\/$/, '');
+    if (existsSync(path.join(OUTPUT, name + '.md'))) live[from] = to;
+    else waiting.push(from);
+  }
+  writeFileSync(REDIRECTS, asciiJson({ schema: 1, description: 'Permanent routes for standard-library pages published under a retired dotted module name.', routes: live }, 2) + '\n');
+  return { count: Object.keys(live).length, waiting: waiting.length };
 }
 
 function generate(ifaces, compiler, failures = []) {
@@ -552,13 +571,13 @@ function generate(ifaces, compiler, failures = []) {
   index.push('# Regeneration and verification', '', 'Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `node website/scripts/generate-library-reference.mjs --compiler /path/to/cinch` and check for drift with `--check`.', '');
   writeFileSync(path.join(OUTPUT, '00-index.md'), index.join('\n'));
   const redirects = writeRedirects();
-  console.log(`Generated ${entries.length} module pages, ${totalValues} value exports, ${totalMethods} public methods, ${searchEntries.length} Hoogle index entries, ${redirects.count} retired routes`);
+  console.log(`Generated ${entries.length} module pages, ${totalValues} value exports, ${totalMethods} public methods, ${searchEntries.length} Hoogle index entries, ${redirects.count} retired routes (${redirects.waiting} waiting on a module that does not check)`);
   if (undocumented.length) {
     console.log(`\n${undocumented.length} modules have no checked interface and no page:`);
     for (const failure of undocumented) console.log(`  ${failure.module}: ${failure.error.split('\n')[0]}`);
   }
 }
-function main() {
+async function main() {
   const { values } = parseArgs({ options: {
     compiler: { type: 'string' }, interfaces: { type: 'string' }, 'save-interfaces': { type: 'string' }, check: { type: 'boolean' }, 'validate-docs': { type: 'boolean' }, help: { type: 'boolean' },
   } });
@@ -599,9 +618,9 @@ function main() {
   const compiler = compilerPath();
   let collected;
   try {
-    const interfaces = values.interfaces ?? (collected = collect_interfaces(compiler, values['save-interfaces'])).interfaces;
+    const interfaces = values.interfaces ?? (collected = await collect_interfaces(compiler, values['save-interfaces'])).interfaces;
     generate(interfaces, compiler, collected?.failures ?? []);
   } finally { if (collected) rmSync(collected.work, { recursive: true, force: true }); }
   return 0;
 }
-if (process.argv[1] === fileURLToPath(import.meta.url)) process.exitCode = main();
+if (process.argv[1] === fileURLToPath(import.meta.url)) main().then((code) => { process.exitCode = code; }, (error) => { console.error(error.message); process.exitCode = 1; });

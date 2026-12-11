@@ -1,0 +1,155 @@
+-- | Bulk construction of owned mutable byte buffers with exact single-allocation results.
+-- Clone, repetition, concatenation and joining never retain caller input aliases.
+-- Complete copies use the runtime's accelerated checked range-copy operation;
+-- list traversal and repeated-prefix expansion use ordinary bounded-stack loops.
+
+import data/bytes
+import data/bool
+import data/list
+import data/machine
+import data/nat
+import data/option
+
+export bytes-clone, bytes-repeat, bytes-concat, bytes-join
+
+-- | Allocate an independent byte buffer from a checked non-negative signed length.
+alloc-bytes-i64: I64 -> Bytes
+alloc-bytes-i64 n = if 0 <= n then bytes-new (nat-from-i64 n) else bytes-new 0
+
+-- | Allocate an independent byte buffer from a bounded unsigned byte count.
+alloc-bytes-u64: U64 -> Bytes
+alloc-bytes-u64 n = case checked-u64-to-i64 n of
+  Some ni -> alloc-bytes-i64 ni
+  None -> alloc-bytes-i64 9223372036854775807
+
+-- | Add two unsigned sizes while clamping any signed-capacity overflow past the allocation limit.
+add-bounded-u64: U64 -> U64 -> U64
+add-bounded-u64 a b = case checked-add-u64 a b of
+  Some sum -> if le-u64 sum 9223372036854775807 then sum else 9223372036854775808
+  None -> 9223372036854775808
+
+-- | Copy a checked half-open byte slice using non-negative machine offsets and counts.
+copy-slice-i64: Bytes -> Bytes -> I64 -> I64 -> I64 -> Unit
+copy-slice-i64 dst src di si n =
+  if 0 < n && 0 <= di && 0 <= si then
+    let ndi = nat-from-i64 di in
+    let nsi = nat-from-i64 si in
+    let nn = nat-from-i64 n in
+    if ndi + nn <= bytes-len dst && nsi + nn <= bytes-len src then
+      bytes-copy-range dst src ndi nsi nn
+    else ()
+  else ()
+
+-- | Copy a checked half-open byte slice using unsigned machine offsets and counts.
+copy-slice-u64: Bytes -> Bytes -> U64 -> U64 -> U64 -> Unit
+copy-slice-u64 dst src di si n =
+  if gt-u64 n 0 then
+    case (checked-u64-to-i64 di, checked-u64-to-i64 si, checked-u64-to-i64 n) of
+      (Some di-i, Some si-i, Some n-i) -> copy-slice-i64 dst src di-i si-i n-i
+      _ -> ()
+  else ()
+
+-- | Copy every source byte into independent mutable storage, including empty input.
+bytes-clone: Bytes -> Bytes
+bytes-clone input =
+  let size = bytes-len-i64 input in
+  let out = alloc-bytes-i64 size in
+  let _ = copy-slice-i64 out input 0 0 size in out
+
+-- | Fill the remaining repeated output by copying its complete initialized prefix.
+-- Each source/destination interval is checked explicitly; the final fringe is exact.
+#[diverges]
+repeat-prefix: Bytes -> U64 -> Unit
+repeat-prefix out filled =
+  let total = wrapping-i64-to-u64 (bytes-len-i64 out) in
+  if gt-u64 filled 0 && lt-u64 filled total then
+    let left = wrapping-sub-u64 total filled in
+    let count = if lt-u64 filled left then filled else left in
+    let _ = copy-slice-u64 out out filled 0 count in
+    repeat-prefix out (wrapping-add-u64 filled count)
+  else ()
+
+-- | Repeat raw bytes the requested unsigned count into one independent buffer.
+-- Empty inputs and zero counts need no fill traversal; byte values are never decoded.
+bytes-repeat: U64 -> Bytes -> Bytes
+bytes-repeat count input =
+  let size = wrapping-i64-to-u64 (bytes-len-i64 input) in
+  if eq-u64 count 0 || eq-u64 size 0 then bytes-new 0
+  else case checked-mul-u64 count size of
+    None -> alloc-bytes-i64 9223372036854775807
+    Some total ->
+      if gt-u64 total 9223372036854775807 then alloc-bytes-i64 9223372036854775807
+      else
+        let out = alloc-bytes-u64 total in
+        let _ = copy-slice-u64 out input 0 0 size in
+        let _ = repeat-prefix out size in
+        out
+
+-- | Count piece bytes and separators with a bounded-stack accumulator.
+join-size: List Bytes -> U64 -> U64 -> Bool -> U64
+join-size pieces separator total first = case pieces of
+  Nil -> total
+  Cons part rest ->
+    let width = wrapping-i64-to-u64 (bytes-len-i64 part) in
+    let with-sep = if first then total else add-bounded-u64 total separator in
+    let next = add-bounded-u64 with-sep width in
+    join-size rest separator next False
+
+-- | Copy every piece and exactly one separator between adjacent list elements.
+join-copy: Bytes -> Bytes -> U64 -> List Bytes -> Unit
+join-copy out separator at pieces = case pieces of
+  Nil -> ()
+  Cons part rest ->
+    let width = wrapping-i64-to-u64 (bytes-len-i64 part) in
+    let out-len = wrapping-i64-to-u64 (bytes-len-i64 out) in
+    if le-u64 at out-len && le-u64 width (wrapping-sub-u64 out-len at) then
+      let _ = copy-slice-u64 out part at 0 width in
+      let following = wrapping-add-u64 at width in
+      case rest of
+        Nil -> ()
+        Cons _ _ ->
+          let gap = wrapping-i64-to-u64 (bytes-len-i64 separator) in
+          if le-u64 gap (wrapping-sub-u64 out-len following) then
+            let _ = copy-slice-u64 out separator following 0 gap in
+            let start = wrapping-add-u64 following gap in
+            join-copy out separator start rest
+          else ()
+    else ()
+
+-- | Count raw piece lengths without separator state or recursive return frames.
+concat-size: List Bytes -> U64 -> U64
+concat-size pieces total = case pieces of
+  Nil -> total
+  Cons part rest ->
+    let next = add-bounded-u64 total (wrapping-i64-to-u64 (bytes-len-i64 part)) in
+    concat-size rest next
+
+-- | Copy raw pieces once into their checked pre-sized intervals.
+concat-copy: Bytes -> U64 -> List Bytes -> Unit
+concat-copy out at pieces = case pieces of
+  Nil -> ()
+  Cons part rest ->
+    let width = wrapping-i64-to-u64 (bytes-len-i64 part) in
+    let out-len = wrapping-i64-to-u64 (bytes-len-i64 out) in
+    if le-u64 at out-len && le-u64 width (wrapping-sub-u64 out-len at) then
+      let _ = copy-slice-u64 out part at 0 width in
+      let next = wrapping-add-u64 at width in
+      concat-copy out next rest
+    else ()
+
+-- | Concatenate raw byte pieces into one fresh buffer without recursive return frames.
+bytes-concat: List Bytes -> Bytes
+bytes-concat pieces =
+  let size = concat-size pieces 0 in
+  let out = alloc-bytes-u64 size in
+  let _ = concat-copy out 0 pieces in out
+
+-- | Join raw byte pieces in list order with separators, into one fresh exact-size buffer.
+-- Empty pieces still contribute their adjacent separators; caller buffers remain unchanged.
+bytes-join: List Bytes -> Bytes -> Bytes
+bytes-join pieces separator =
+  let sep-len = wrapping-i64-to-u64 (bytes-len-i64 separator) in
+  if eq-u64 sep-len 0 then bytes-concat pieces else
+    let size = join-size pieces sep-len 0 True in
+    let out = alloc-bytes-u64 size in
+    let _ = join-copy out separator 0 pieces in out

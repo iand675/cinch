@@ -1,0 +1,100 @@
+-- Effect.Concurrent: the structured concurrency worked vocabulary.
+--
+-- The worked vocabulary of the concurrency specification's `loadPair`
+-- sketch (section 2). A `Request` names bytes to read from the
+-- runtime's input source; `fetch` performs the read under `[IO r]`
+-- capability and reports a short read as a `LoadError`. `withScope`,
+-- `spawn`, `joinAllOrCancel` and the `IO r` operations (`ioWrite`,
+-- `ioRead`, `ioSleep`, `pollCancel`) are builtin values with
+-- compiler-known schemes, never foreign imports.
+
+import data/list (List, Nil, Cons)
+import data/machine (checked-u64-to-i64, u32-to-nat, wrapping-shr-u64, wrapping-u64-to-u32)
+import data/nat (nat-div, nat-from-i64, nat-add, nat-mul)
+import data/option (Option, Some, None)
+import data/result
+import data/bool (not)
+import relation/eq (Eq, (==), (/=))
+import relation/ord
+export Request, LoadError, fetch
+export par-both-scope, par-map-scope, par-for-each
+
+u64-to-nat: U64 -> Nat
+u64-to-nat w = case checked-u64-to-i64 w of
+  Some i -> if 0 <= i then nat-from-i64 i else 0
+  None ->
+    let hi = u32-to-nat (wrapping-u64-to-u32 (wrapping-shr-u64 w 32)) in
+    let lo = u32-to-nat (wrapping-u64-to-u32 w) in
+    nat-add (nat-mul hi 4294967296) lo
+
+-- Structured concurrency (concurrency specification, section 2): the
+-- worked vocabulary of the spec's `loadPair` sketch. A `Request` names
+-- bytes to read from the runtime's input source; `fetch` performs the
+-- read under `[IO r]` and reports a short read as a
+-- `LoadError`. `withScope`, `spawn`, `joinAllOrCancel` and the `IO r`
+-- operations (`ioWrite`, `ioRead`, `ioSleep`, `pollCancel`) are builtin
+-- values with compiler-known schemes, never foreign
+-- imports.
+data Request
+  | Request: U64 -> Request
+
+data LoadError
+  | LoadError: U64 -> LoadError
+
+
+instance Eq LoadError
+  (==) (LoadError a) (LoadError b) = a == b
+  (/=) a b = not (a == b)
+#[diverges]
+fetch: forall r. Request -> [IO r] Result LoadError Bytes
+fetch (Request n) = case ioRead (u64-to-nat n) of
+  None -> Err (LoadError 1)
+  Some b -> Ok b
+
+-- | Run two effectful computations concurrently inside a structured scope,
+-- cancelling the sibling on `Err` and returning both results on `Ok`.
+-- Unlike pure `parBoth`, `par-both-scope` admits `{MVar}`, `{STM}`, and
+-- `{IO r}` and runs on the Tokio/Go work-stealing fiber scheduler.
+#[diverges]
+par-both-scope: forall r a b err e. (Concurrent e) => ( [..e] Result err a) %1 -> ( [..e] Result err b) %1 -> [Async r, IO r, Cancel r, ..e] Result err (a, b)
+par-both-scope f g = withScope (\s ->
+  let h1 = spawn s f in
+  let h2 = spawn s g in
+  joinAllOrCancel s h1 h2)
+
+-- | Run a list of effectful tasks in parallel under structured concurrency.
+-- Each step spawns the head task beside the walk over the rest, so every
+-- task runs concurrently, results keep the input order, and the first
+-- `Err` cancels the remaining siblings. The walk is structural on `tasks`.
+-- Admits `{MVar}`, `{STM}`, and `{IO r}`.
+par-map-scope: forall r a err e. (Concurrent e) => List ( [..e] Result err a) %1 -> [Async r, IO r, Cancel r, ..e] Result err (List a)
+par-map-scope tasks = case tasks of
+  Nil -> Ok Nil
+  Cons t rest -> par-map-cons t rest
+
+-- The head task and the rest arrive as linear parameters so each is
+-- transferred into exactly one task.
+par-map-cons: forall r a err e. (Concurrent e) => ( [..e] Result err a) %1 -> List ( [..e] Result err a) %1 -> [Async r, IO r, Cancel r, ..e] Result err (List a)
+par-map-cons t rest =
+  case withScope (\s ->
+    let h1 = spawn s t in
+    let h2 = spawn s (\() -> par-map-scope rest) in
+    joinAllOrCancel s h1 h2) of
+    Err err -> Err err
+    Ok (y, ys) -> Ok (Cons y ys)
+
+-- | Execute a list of effectful actions in parallel under structured
+-- concurrency, cancelling siblings on first `Err`.
+par-for-each: forall r err e. (Concurrent e) => List ( [..e] Result err Unit) %1 -> [Async r, IO r, Cancel r, ..e] Result err Unit
+par-for-each tasks = case tasks of
+  Nil -> Ok ()
+  Cons t rest -> par-for-each-cons t rest
+
+par-for-each-cons: forall r err e. (Concurrent e) => ( [..e] Result err Unit) %1 -> List ( [..e] Result err Unit) %1 -> [Async r, IO r, Cancel r, ..e] Result err Unit
+par-for-each-cons t rest =
+  case withScope (\s ->
+    let h1 = spawn s t in
+    let h2 = spawn s (\() -> par-for-each rest) in
+    joinAllOrCancel s h1 h2) of
+    Err err -> Err err
+    Ok (_, _) -> Ok ()

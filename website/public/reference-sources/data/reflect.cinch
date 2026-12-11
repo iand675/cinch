@@ -1,0 +1,375 @@
+-- Data.Reflect: the reflection handles of relational metaprogramming
+-- (design/relational-metaprogramming-proposal.md section 3.1, item 2).
+--
+-- A `meta table` column, a built-in table's row field and a `meta fn`
+-- parameter name these types. The compiler builds and reads the values
+-- when a table row crosses into Cinch code, so the constructors stay
+-- private to this module: a handle names something the compiler
+-- reflected, and source code reads it through the views below and
+-- compares it. The one builder, `module-path`, names a module by its
+-- path text, which is how a rule compares a module column to a module
+-- it knows by name (`m.path == module-path "app/main"`).
+--
+-- A rule's closure code runs where the compiler supplies a `RuleSite`
+-- capability: the rule's module and the span of the expression being
+-- computed. `current-module` and `current-span` read it, so a builder
+-- defined in another module (`decl/here`, `hide/symbol`) records where
+-- the calling rule asked for its row.
+--
+-- `Eq` is structural and `Ord` is the order the relational engine sorts
+-- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
+-- then column, and the numbered handles by number.
+
+import data/bool
+import data/bytes
+import data/core
+import data/int
+import data/nat
+import data/string
+import data/symbol
+import relation/eq
+import relation/ord
+import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
+
+export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
+export CoreExprId, CoreVarId, CoreBlockId, ExprPattern, ExprTemplate
+export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
+export module-path, module-path-name, type-expr-text, symbol-name, span-line, span-column
+export RuleSite, current-module, current-span
+
+
+-- A module path such as `app/main`.
+data ModulePath
+  | ModulePath: String -> ModulePath
+
+-- A resolved nominal type identity.
+data TypeId
+  | TypeId: String -> TypeId
+
+-- A Cinch type as data, as reflection tables give it and `quote-type { T }`
+-- builds it: its canonical text, every type named by its declaration
+-- (`data/string.String`, `Main.Point`) and no source positions, so a quoted
+-- and a reflected type compare equal. A `$(e)` splice in a type position
+-- takes one; no builder turns arbitrary text into one.
+data TypeExpr
+  | TypeExpr: String -> TypeExpr
+
+-- A rendered type scheme.
+data Scheme
+  | Scheme: String -> Scheme
+
+-- A source position: line, then column.
+data Span
+  | Span: Nat -> Nat -> Span
+
+-- A checked expression's identifier.
+data ExpId
+  | ExpId: Nat -> ExpId
+
+-- An attribute argument, held as the canonical text of the relational
+-- value it carries.
+data AttrArg
+  | AttrArg: String -> AttrArg
+
+-- Core IR expression, variable and block identifiers.
+data CoreExprId
+  | CoreExprId: Nat -> CoreExprId
+
+data CoreVarId
+  | CoreVarId: Nat -> CoreVarId
+
+data CoreBlockId
+  | CoreBlockId: Nat -> CoreBlockId
+
+-- The two sides of a kernel-checked lemma's equation, as `meta/lemmas`
+-- reflects them: the left side as the pattern a rewrite matches and the
+-- right side as the template it rewrites to. Each holds the lemma's
+-- symbol; the compiler reads the side's term from the lemma itself, so a
+-- side can only be one a checked proof states.
+data ExprPattern
+  | ExprPattern: String -> ExprPattern
+
+data ExprTemplate
+  | ExprTemplate: String -> ExprTemplate
+
+-- The value of a column whose type the relational vocabulary leaves open
+-- (`MetaDyn`: a wrapper's static meta, a rewrite rule's side conditions
+-- and target, a derive request's options). A rule writes one with the
+-- constructor of the value's kind, and reads one by matching on it.
+data MetaDyn
+  | DynUnit: MetaDyn
+  | DynBool: Bool -> MetaDyn
+  | DynInt: Int -> MetaDyn
+  | DynNat: Nat -> MetaDyn
+  | DynString: String -> MetaDyn
+  | DynSymbol: Symbol -> MetaDyn
+  | DynBytes: Bytes -> MetaDyn
+  | DynList: List MetaDyn -> MetaDyn
+  | DynRecord: List (String, MetaDyn) -> MetaDyn
+
+-- Where a rule's code runs: the module that declares the rule, and the
+-- span of the subterm being evaluated (for `insert T (decl/here d)`, the
+-- builder call). The compiler supplies it with `with` around each piece
+-- of a rule body that runs as Cinch code; a helper that needs it states
+-- `(site: RuleSite) =>`.
+#[capability]
+data RuleSite = { module: ModulePath, span: Span }
+
+current-module: (site: RuleSite) => ModulePath
+current-module = site.module
+
+current-span: (site: RuleSite) => Span
+current-span = site.span
+
+
+module-path: String -> ModulePath
+module-path s = ModulePath s
+
+module-path-name: ModulePath -> String
+module-path-name p = case p of
+  ModulePath s -> s
+
+symbol-name: Symbol -> String
+symbol-name s = sym-name s
+
+span-line: Span -> Nat
+span-line s = case s of
+  Span line _ -> line
+
+span-column: Span -> Nat
+span-column s = case s of
+  Span _ column -> column
+
+
+-- Each handle's three-way comparison, as the raw -1/0/1 immediate the
+-- `string-compare` and `nat-cmp` conventions use.
+compare-module-path: ModulePath -> ModulePath -> I64
+compare-module-path x y = string-compare (module-path-name x) (module-path-name y)
+
+type-id-name: TypeId -> String
+type-id-name t = case t of
+  TypeId s -> s
+
+compare-type-id: TypeId -> TypeId -> I64
+compare-type-id x y = string-compare (type-id-name x) (type-id-name y)
+
+type-expr-text: TypeExpr -> String
+type-expr-text t = case t of
+  TypeExpr s -> s
+
+compare-type-expr: TypeExpr -> TypeExpr -> I64
+compare-type-expr x y = string-compare (type-expr-text x) (type-expr-text y)
+
+scheme-text: Scheme -> String
+scheme-text t = case t of
+  Scheme s -> s
+
+compare-scheme: Scheme -> Scheme -> I64
+compare-scheme x y = string-compare (scheme-text x) (scheme-text y)
+
+attr-arg-text: AttrArg -> String
+attr-arg-text a = case a of
+  AttrArg s -> s
+
+compare-attr-arg: AttrArg -> AttrArg -> I64
+compare-attr-arg x y = string-compare (attr-arg-text x) (attr-arg-text y)
+
+compare-span: Span -> Span -> I64
+compare-span x y = case nat-cmp (span-line x) (span-line y) of
+  0 -> nat-cmp (span-column x) (span-column y)
+  ordered -> ordered
+
+exp-id-number: ExpId -> Nat
+exp-id-number i = case i of
+  ExpId n -> n
+
+compare-exp-id: ExpId -> ExpId -> I64
+compare-exp-id x y = nat-cmp (exp-id-number x) (exp-id-number y)
+
+core-expr-id-number: CoreExprId -> Nat
+core-expr-id-number i = case i of
+  CoreExprId n -> n
+
+compare-core-expr-id: CoreExprId -> CoreExprId -> I64
+compare-core-expr-id x y = nat-cmp (core-expr-id-number x) (core-expr-id-number y)
+
+core-var-id-number: CoreVarId -> Nat
+core-var-id-number i = case i of
+  CoreVarId n -> n
+
+compare-core-var-id: CoreVarId -> CoreVarId -> I64
+compare-core-var-id x y = nat-cmp (core-var-id-number x) (core-var-id-number y)
+
+core-block-id-number: CoreBlockId -> Nat
+core-block-id-number i = case i of
+  CoreBlockId n -> n
+
+compare-core-block-id: CoreBlockId -> CoreBlockId -> I64
+compare-core-block-id x y = nat-cmp (core-block-id-number x) (core-block-id-number y)
+
+expr-pattern-lemma: ExprPattern -> String
+expr-pattern-lemma p = case p of
+  ExprPattern s -> s
+
+compare-expr-pattern: ExprPattern -> ExprPattern -> I64
+compare-expr-pattern x y = string-compare (expr-pattern-lemma x) (expr-pattern-lemma y)
+
+expr-template-lemma: ExprTemplate -> String
+expr-template-lemma t = case t of
+  ExprTemplate s -> s
+
+compare-expr-template: ExprTemplate -> ExprTemplate -> I64
+compare-expr-template x y = string-compare (expr-template-lemma x) (expr-template-lemma y)
+
+
+instance Eq_ModulePath: Eq ModulePath
+  (==) x y = eq-i64 (compare-module-path x y) 0
+  (/=) x y = ne-i64 (compare-module-path x y) 0
+
+instance Ord_ModulePath: Ord ModulePath
+  (<) x y = lt-i64 (compare-module-path x y) 0
+  (<=) x y = le-i64 (compare-module-path x y) 0
+  (>) x y = gt-i64 (compare-module-path x y) 0
+  (>=) x y = ge-i64 (compare-module-path x y) 0
+
+instance Eq_TypeId: Eq TypeId
+  (==) x y = eq-i64 (compare-type-id x y) 0
+  (/=) x y = ne-i64 (compare-type-id x y) 0
+
+instance Ord_TypeId: Ord TypeId
+  (<) x y = lt-i64 (compare-type-id x y) 0
+  (<=) x y = le-i64 (compare-type-id x y) 0
+  (>) x y = gt-i64 (compare-type-id x y) 0
+  (>=) x y = ge-i64 (compare-type-id x y) 0
+
+instance Eq_TypeExpr: Eq TypeExpr
+  (==) x y = eq-i64 (compare-type-expr x y) 0
+  (/=) x y = ne-i64 (compare-type-expr x y) 0
+
+instance Ord_TypeExpr: Ord TypeExpr
+  (<) x y = lt-i64 (compare-type-expr x y) 0
+  (<=) x y = le-i64 (compare-type-expr x y) 0
+  (>) x y = gt-i64 (compare-type-expr x y) 0
+  (>=) x y = ge-i64 (compare-type-expr x y) 0
+
+instance Eq_Scheme: Eq Scheme
+  (==) x y = eq-i64 (compare-scheme x y) 0
+  (/=) x y = ne-i64 (compare-scheme x y) 0
+
+instance Ord_Scheme: Ord Scheme
+  (<) x y = lt-i64 (compare-scheme x y) 0
+  (<=) x y = le-i64 (compare-scheme x y) 0
+  (>) x y = gt-i64 (compare-scheme x y) 0
+  (>=) x y = ge-i64 (compare-scheme x y) 0
+
+instance Eq_AttrArg: Eq AttrArg
+  (==) x y = eq-i64 (compare-attr-arg x y) 0
+  (/=) x y = ne-i64 (compare-attr-arg x y) 0
+
+instance Ord_AttrArg: Ord AttrArg
+  (<) x y = lt-i64 (compare-attr-arg x y) 0
+  (<=) x y = le-i64 (compare-attr-arg x y) 0
+  (>) x y = gt-i64 (compare-attr-arg x y) 0
+  (>=) x y = ge-i64 (compare-attr-arg x y) 0
+
+instance Eq_Span: Eq Span
+  (==) x y = eq-i64 (compare-span x y) 0
+  (/=) x y = ne-i64 (compare-span x y) 0
+
+instance Ord_Span: Ord Span
+  (<) x y = lt-i64 (compare-span x y) 0
+  (<=) x y = le-i64 (compare-span x y) 0
+  (>) x y = gt-i64 (compare-span x y) 0
+  (>=) x y = ge-i64 (compare-span x y) 0
+
+instance Eq_ExpId: Eq ExpId
+  (==) x y = eq-i64 (compare-exp-id x y) 0
+  (/=) x y = ne-i64 (compare-exp-id x y) 0
+
+instance Ord_ExpId: Ord ExpId
+  (<) x y = lt-i64 (compare-exp-id x y) 0
+  (<=) x y = le-i64 (compare-exp-id x y) 0
+  (>) x y = gt-i64 (compare-exp-id x y) 0
+  (>=) x y = ge-i64 (compare-exp-id x y) 0
+
+instance Eq_CoreExprId: Eq CoreExprId
+  (==) x y = eq-i64 (compare-core-expr-id x y) 0
+  (/=) x y = ne-i64 (compare-core-expr-id x y) 0
+
+instance Ord_CoreExprId: Ord CoreExprId
+  (<) x y = lt-i64 (compare-core-expr-id x y) 0
+  (<=) x y = le-i64 (compare-core-expr-id x y) 0
+  (>) x y = gt-i64 (compare-core-expr-id x y) 0
+  (>=) x y = ge-i64 (compare-core-expr-id x y) 0
+
+instance Eq_CoreVarId: Eq CoreVarId
+  (==) x y = eq-i64 (compare-core-var-id x y) 0
+  (/=) x y = ne-i64 (compare-core-var-id x y) 0
+
+instance Ord_CoreVarId: Ord CoreVarId
+  (<) x y = lt-i64 (compare-core-var-id x y) 0
+  (<=) x y = le-i64 (compare-core-var-id x y) 0
+  (>) x y = gt-i64 (compare-core-var-id x y) 0
+  (>=) x y = ge-i64 (compare-core-var-id x y) 0
+
+instance Eq_CoreBlockId: Eq CoreBlockId
+  (==) x y = eq-i64 (compare-core-block-id x y) 0
+  (/=) x y = ne-i64 (compare-core-block-id x y) 0
+
+instance Ord_CoreBlockId: Ord CoreBlockId
+  (<) x y = lt-i64 (compare-core-block-id x y) 0
+  (<=) x y = le-i64 (compare-core-block-id x y) 0
+  (>) x y = gt-i64 (compare-core-block-id x y) 0
+  (>=) x y = ge-i64 (compare-core-block-id x y) 0
+
+instance Eq_ExprPattern: Eq ExprPattern
+  (==) x y = eq-i64 (compare-expr-pattern x y) 0
+  (/=) x y = ne-i64 (compare-expr-pattern x y) 0
+
+instance Ord_ExprPattern: Ord ExprPattern
+  (<) x y = lt-i64 (compare-expr-pattern x y) 0
+  (<=) x y = le-i64 (compare-expr-pattern x y) 0
+  (>) x y = gt-i64 (compare-expr-pattern x y) 0
+  (>=) x y = ge-i64 (compare-expr-pattern x y) 0
+
+instance Eq_ExprTemplate: Eq ExprTemplate
+  (==) x y = eq-i64 (compare-expr-template x y) 0
+  (/=) x y = ne-i64 (compare-expr-template x y) 0
+
+instance Ord_ExprTemplate: Ord ExprTemplate
+  (<) x y = lt-i64 (compare-expr-template x y) 0
+  (<=) x y = le-i64 (compare-expr-template x y) 0
+  (>) x y = gt-i64 (compare-expr-template x y) 0
+  (>=) x y = ge-i64 (compare-expr-template x y) 0
+
+
+-- Structural equality: the same constructor holding equal values.
+meta-dyn-eq: MetaDyn -> MetaDyn -> Bool
+meta-dyn-eq x y = case (x, y) of
+  (DynUnit, DynUnit) -> True
+  (DynBool a, DynBool b) -> a == b
+  (DynInt a, DynInt b) -> a == b
+  (DynNat a, DynNat b) -> a == b
+  (DynString a, DynString b) -> a == b
+  (DynSymbol a, DynSymbol b) -> a == b
+  (DynBytes a, DynBytes b) -> a == b
+  (DynList a, DynList b) -> meta-dyn-list-eq a b
+  (DynRecord a, DynRecord b) -> meta-dyn-fields-eq a b
+  _ -> False
+
+meta-dyn-list-eq: List MetaDyn -> List MetaDyn -> Bool
+meta-dyn-list-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons x xt, Cons y yt) -> if meta-dyn-eq x y then meta-dyn-list-eq xt yt else False
+  _ -> False
+
+meta-dyn-fields-eq: List (String, MetaDyn) -> List (String, MetaDyn) -> Bool
+meta-dyn-fields-eq xs ys = case (xs, ys) of
+  (Nil, Nil) -> True
+  (Cons (kx, x) xt, Cons (ky, y) yt) ->
+    if kx == ky then (if meta-dyn-eq x y then meta-dyn-fields-eq xt yt else False) else False
+  _ -> False
+
+instance Eq_MetaDyn: Eq MetaDyn
+  (==) x y = meta-dyn-eq x y
+  (/=) x y = if meta-dyn-eq x y then False else True

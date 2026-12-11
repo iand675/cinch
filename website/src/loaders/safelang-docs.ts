@@ -177,6 +177,8 @@ function transformBody(
           if (asMarkdown === 'library/00-index.md') {
             return `${open}/packages/stdlib/${hash}${close}`;
           }
+          // Generated pages are named by module path: `library/data/list.md`
+          // is the module `data/list`, whose route keeps those segments.
           if (asMarkdown.startsWith('library/') && asMarkdown.endsWith('.md')) {
             const modName = asMarkdown.slice('library/'.length, -3);
             return `${open}/packages/stdlib/${modName}/${hash}${close}`;

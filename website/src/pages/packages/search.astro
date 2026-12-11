@@ -22,7 +22,7 @@ import PlatformLayout from '../../layouts/PlatformLayout.astro';
           id="hoogle-input"
           name="q"
           type="search"
-          placeholder="Try (a -> b) -> List a -> List b, Result e a -> Option a, or +Data.Map"
+          placeholder="Try (a -> b) -> List a -> List b, Result e a -> Option a, or +data/map"
           autocomplete="off"
           spellcheck="false"
         />
@@ -35,7 +35,7 @@ import PlatformLayout from '../../layouts/PlatformLayout.astro';
       <button type="button" data-example="Result e a -> Option a">Result e a -&gt; Option a</button>
       <button type="button" data-example="Ord a => List a -> List a">Ord a =&gt; List a -&gt; List a</button>
       <button type="button" data-example="Bytes -> Result">Bytes -&gt; Result</button>
-      <button type="button" data-example="+Data.Map">+Data.Map</button>
+      <button type="button" data-example="+data/map">+data/map</button>
       <button type="button" data-example="is:class">is:class</button>
     </div>
     <div class="catalogue-counts mono" id="hoogle-counts">
@@ -75,7 +75,7 @@ import PlatformLayout from '../../layouts/PlatformLayout.astro';
         <p>
           <strong>Type search:</strong> <code>(a -&gt; b) -&gt; List a -&gt; List b</code> matches alpha-renamed type variables, polymorphic generalizations, and reordered arguments.
           <strong>Constraints &amp; effects:</strong> <code>Ord a =&gt; List a -&gt; List a</code> or <code>-&gt;{'{'}IO r{'}'}</code>.
-          <strong>Scope:</strong> <code>+Data.List</code> includes a module prefix, <code>-Crypto</code> excludes one, <code>is:type</code>/<code>is:class</code>/<code>is:value</code> filters by kind, and <code>name :: Type</code> matches both.
+          <strong>Scope:</strong> <code>+data/list</code> includes a module prefix, <code>-crypto</code> excludes one, <code>is:type</code>/<code>is:class</code>/<code>is:value</code> filters by kind, and <code>name :: Type</code> matches both.
         </p>
       </div>
     </aside>
@@ -241,7 +241,7 @@ import PlatformLayout from '../../layouts/PlatformLayout.astro';
   }
 
   function renderSignatureHtml(entry: SearchHit['entry'], typeLinks: Record<string, string>): string {
-    const modHref = `/packages/stdlib/${encodeURIComponent(entry.m)}/#${encodeURIComponent(entry.h)}`;
+    const modHref = `/packages/stdlib/${entry.m}/#${encodeURIComponent(entry.h)}`;
     const sig = entry.s || entry.n;
 
     let prefixHtml = '';
@@ -283,10 +283,10 @@ import PlatformLayout from '../../layouts/PlatformLayout.astro';
 
     resultsEl.innerHTML = shown
       .map(({ entry }) => {
-        const modHref = `/packages/stdlib/${encodeURIComponent(entry.m)}/`;
+        const modHref = `/packages/stdlib/${entry.m}/`;
         const entryHref = `${modHref}#${encodeURIComponent(entry.h)}`;
         const srcMod = entry.sm || entry.m;
-        const srcHref = `/packages/stdlib/${encodeURIComponent(srcMod)}/source/${entry.l > 0 ? `#L${entry.l}` : ''}`;
+        const srcHref = `/packages/stdlib/${srcMod}/source/${entry.l > 0 ? `#L${entry.l}` : ''}`;
         const sigHtml = renderSignatureHtml(entry, typeLinks);
         return `
           <article class="hoogle-hit">

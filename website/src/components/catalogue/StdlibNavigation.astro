@@ -7,7 +7,7 @@ interface Props {
 }
 
 const { modules, activeModule } = Astro.props;
-const activeFamily = activeModule ? activeModule.split('.')[0] : undefined;
+const activeFamily = activeModule ? activeModule.split('/')[0] : undefined;
 const groups = STDLIB_FAMILIES.map((family) => ({
   family,
   items: modules.filter((m) => m.family === family),
@@ -42,7 +42,7 @@ const groups = STDLIB_FAMILIES.map((family) => ({
       {groups.map(({ family, items }) => (
         <details
           class="stdlib-nav-family"
-          open={activeFamily ? family === activeFamily : family === 'Prelude' || family === 'Data'}
+          open={activeFamily ? family === activeFamily : family === 'prelude' || family === 'data'}
           data-stdlib-family={family}
         >
           <summary>

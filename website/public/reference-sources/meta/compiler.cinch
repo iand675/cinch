@@ -1,0 +1,377 @@
+-- Meta.Compiler: the row builders of the writable `compiler/*` sinks
+-- (design/relational-metaprogramming-proposal.md section 2.4).
+--
+-- A rule writes `diag/warning "code" span "message"` instead of spelling
+-- the eight columns of a `compiler/Diagnostic` row, and threads the rest
+-- through `diag/note`, `diag/path`, `diag/for-symbol` and `diag/fix`, each
+-- taking the row last so a pipeline reads in order:
+--
+--   insert compiler/Diagnostic (
+--     diag/warning "no-n-plus-one" rep.span "potential N+1 query"
+--       |> diag/note q.via_span "database query reached here"
+--       |> diag/for-symbol rep.caller)
+--
+-- Each qualifier is a nested module, and a rule imports the ones it uses
+-- by name: `import meta/compiler (diag, decl)` brings `diag/error` and
+-- `decl/here` into scope.
+--
+-- Every builder is ordinary Cinch that returns the sink's row record
+-- (`CompilerDiagnostic`, `CompilerValueDecl`, ...). A builder that records
+-- where it was asked for (`decl/here`, `hide/symbol`, the lint, artifact
+-- and wrap builders) reads the `RuleSite` capability (`data/reflect`): the
+-- calling rule's module and the span of the rule code that called it.
+
+import data/bool
+import data/char
+import data/core
+import data/list
+import data/string
+import data/symbol
+import data/reflect
+import relation/eq ((==))
+
+export Scope, Local, Package, World, local, package, world
+export DeclRow, decl-row
+export FlowStep, flow-step
+export LintTarget, Everywhere, InModule, OnSymbol
+export kebab-case, pascal-case
+export has-attr
+
+
+-- The scope a query reads: the rule's own module, its package, or the
+-- whole program.
+data Scope
+  | Local
+  | Package
+  | World
+
+local: Scope
+local = Local
+
+package: Scope
+package = Package
+
+world: Scope
+world = World
+
+
+-- The three declaration sinks share their columns, `{ module, decl,
+-- origin }`, and differ in the kind of declaration each takes: a
+-- `compiler/TypeDecl` row takes a `TypeDeclAst`, a `compiler/InstanceDecl`
+-- row an `InstanceDeclAst`, a `compiler/ValueDecl` row a `ValueDeclAst`.
+-- `decl/here` builds whichever row the `insert` asks for, and only from
+-- that row's kind of declaration.
+signature DeclRow row payload
+  decl-row: ModulePath -> Span -> payload -> row
+
+instance DeclRow_TypeDecl: DeclRow CompilerTypeDecl TypeDeclAst
+  decl-row target origin d = CompilerTypeDecl { module = target, decl = d, origin = origin }
+
+instance DeclRow_InstanceDecl: DeclRow CompilerInstanceDecl InstanceDeclAst
+  decl-row target origin d = CompilerInstanceDecl { module = target, decl = d, origin = origin }
+
+instance DeclRow_ValueDecl: DeclRow CompilerValueDecl ValueDeclAst
+  decl-row target origin d = CompilerValueDecl { module = target, decl = d, origin = origin }
+
+
+-- One step of a diagnostic's code flow: a span and what happens there.
+-- `diag/path` takes the steps as written, or the provenance path
+-- `shortest-witness` returns.
+signature FlowStep step
+  flow-step: step -> (Span, String)
+
+instance FlowStep_Pair: FlowStep (Span, String)
+  flow-step step = step
+
+instance FlowStep_Witness: FlowStep WitnessStep
+  flow-step step = (step.span, step.message)
+
+
+-- The declarations a `compiler/AllowLint` or `compiler/DenyLint` row
+-- applies to: every declaration, the declarations of one module, or one
+-- declaration.
+data LintTarget
+  | Everywhere
+  | InModule ModulePath
+  | OnSymbol Symbol
+
+lint-target-column: LintTarget -> MetaDyn
+lint-target-column target = case target of
+  Everywhere -> DynString ""
+  InModule m -> DynString (module-path-name m)
+  OnSymbol s -> DynSymbol s
+
+
+-- Whether the declaration `symbol` carries the attribute `name`.
+meta has-attr: Symbol -> String -> Bool
+meta has-attr symbol name = any? (package/meta/attrs { target = symbol, name = name })
+
+
+-- `kebab-case "HttpServer_v2"` is `"http-server-v2"`: words split at
+-- every character that is not an ASCII letter or digit and before an
+-- upper-case letter that follows a lower-case letter or digit, lowered,
+-- joined by `-`.
+kebab-case: String -> String
+kebab-case s = pack (reverse (drop-dash (kebab-chars (unpack s) False Nil)))
+
+-- `pascal-case "http_server"` is `"HttpServer"`: the same words, each
+-- capitalised, joined.
+pascal-case: String -> String
+pascal-case s = pack (reverse (pascal-chars (unpack s) True Nil))
+
+-- The output so far is reversed in `out`; `after-word` says the last
+-- character written was a lower-case letter or a digit.
+kebab-chars: List Char -> Bool -> List Char -> List Char
+kebab-chars cs after-word out = case cs of
+  Nil -> out
+  Cons c rest ->
+    if is-ascii-alpha-numeric c then
+      let split = if is-ascii-upper c && after-word then dash out else out in
+      kebab-chars rest (is-ascii-lower c || is-ascii-digit c) (Cons (to-lower-ascii c) split)
+    else kebab-chars rest False (dash out)
+
+-- A word separator, unless the reversed output is empty or already ends
+-- in one.
+dash: List Char -> List Char
+dash out = case out of
+  Nil -> Nil
+  Cons c _ -> if c == '-' then out else Cons '-' out
+
+drop-dash: List Char -> List Char
+drop-dash out = case out of
+  Nil -> Nil
+  Cons c rest -> if c == '-' then rest else out
+
+pascal-chars: List Char -> Bool -> List Char -> List Char
+pascal-chars cs capital out = case cs of
+  Nil -> out
+  Cons c rest ->
+    if is-ascii-alpha-numeric c then
+      pascal-chars rest False (Cons (if capital then to-upper-ascii c else to-lower-ascii c) out)
+    else pascal-chars rest True out
+
+
+-- `compiler/Diagnostic` rows. A diagnostic starts with a severity builder
+-- (code, span, message) and gains notes, a code flow, a target symbol and
+-- a suggested edit from the modifiers.
+module diag
+  export error, warning, warn, hint, info, note, notes, path, fix, for-symbol
+
+  make: Symbol -> String -> Span -> String -> CompilerDiagnostic
+  make severity code span message = CompilerDiagnostic {
+    severity = severity,
+    code = code,
+    span = span,
+    message = message,
+    notes = Nil,
+    code_flow = Nil,
+    suggest_edit = None,
+    target = None,
+  }
+
+  -- An error fails the build.
+  error: String -> Span -> String -> CompilerDiagnostic
+  error code span message = make 'Error code span message
+
+  warning: String -> Span -> String -> CompilerDiagnostic
+  warning code span message = make 'Warning code span message
+
+  -- `warning`, shorter.
+  warn: String -> Span -> String -> CompilerDiagnostic
+  warn code span message = make 'Warning code span message
+
+  hint: String -> Span -> String -> CompilerDiagnostic
+  hint code span message = make 'Hint code span message
+
+  info: String -> Span -> String -> CompilerDiagnostic
+  info code span message = make 'Info code span message
+
+  -- A note at another span, after the notes already there.
+  note: Span -> String -> CompilerDiagnostic -> CompilerDiagnostic
+  note span message d = CompilerDiagnostic { ..d, notes = append-list d.notes [(span, message)] }
+
+  notes: List (Span, String) -> CompilerDiagnostic -> CompilerDiagnostic
+  notes more d = CompilerDiagnostic { ..d, notes = append-list d.notes more }
+
+  -- The code flow that leads to the diagnostic, rendered as SARIF
+  -- `codeFlows`: written steps, or a `shortest-witness` path.
+  path: FlowStep step => List step -> CompilerDiagnostic -> CompilerDiagnostic
+  path steps d = CompilerDiagnostic { ..d, code_flow = append-list d.code_flow (map flow-step steps) }
+
+  -- A suggested edit: replace the text at `span` with `replacement`,
+  -- described as `description`.
+  fix: Span -> String -> String -> CompilerDiagnostic -> CompilerDiagnostic
+  fix span replacement description d = CompilerDiagnostic { ..d, suggest_edit = Some (span, replacement, description) }
+
+  -- The declaration the diagnostic is about, which `#[allow(code)]` on it
+  -- suppresses.
+  for-symbol: Symbol -> CompilerDiagnostic -> CompilerDiagnostic
+  for-symbol symbol d = CompilerDiagnostic { ..d, target = Some symbol }
+
+
+-- `compiler/TypeDecl`, `compiler/InstanceDecl` and `compiler/ValueDecl`
+-- rows.
+module decl
+  export here, (in)
+
+  -- A declaration added to `target`, its origin `origin`. The keyword
+  -- name is escaped here; a rule writes `decl/in`.
+  (in): DeclRow row payload => ModulePath -> Span -> payload -> row
+  (in) target origin d = decl-row target origin d
+
+  -- `decl/in current-module current-span`: a declaration added to the
+  -- calling rule's module, its origin the span of the rule code that
+  -- asked for it.
+  here: (site: RuleSite) => DeclRow row payload => payload -> row
+  here d = decl-row site.module site.span d
+
+
+-- `compiler/HideSymbol` rows.
+module hide
+  export symbol
+
+  -- Hide `target` from `in-module`'s scope, for `reason`.
+  symbol: (site: RuleSite) => ModulePath -> Symbol -> String -> CompilerHideSymbol
+  symbol in-module target reason = CompilerHideSymbol {
+    in_module = in-module,
+    symbol = target,
+    reason = reason,
+    span = site.span,
+  }
+
+
+-- `compiler/AllowLint` and `compiler/DenyLint` rows.
+module lint
+  export allow, deny
+
+  -- Suppress warnings and hints with `code` on `target`, for `reason`.
+  allow: (site: RuleSite) => LintTarget -> String -> String -> CompilerAllowLint
+  allow target code reason = CompilerAllowLint {
+    target = lint-target-column target,
+    code = code,
+    reason = Some reason,
+    span = site.span,
+  }
+
+  -- Turn warnings with `code` on `target` into errors.
+  deny: (site: RuleSite) => LintTarget -> String -> CompilerDenyLint
+  deny target code = CompilerDenyLint {
+    target = lint-target-column target,
+    code = code,
+    span = site.span,
+  }
+
+
+-- `compiler/Test` rows: a test named `name` that runs the function
+-- `fn-symbol`, declared at `span`, with no tags and no timeout until
+-- `test/tags` and `test/timeout-ms` give them.
+module test
+  export unit, property, guard-mutation, negative-mutation, tags, timeout-ms
+
+  make: Symbol -> String -> Symbol -> Span -> CompilerTest
+  make kind name fn-symbol span = CompilerTest {
+    name = name,
+    fn_symbol = fn-symbol,
+    kind = kind,
+    tags = Nil,
+    timeout_ms = None,
+    span = span,
+  }
+
+  unit: String -> Symbol -> Span -> CompilerTest
+  unit name fn-symbol span = make 'Unit name fn-symbol span
+
+  property: String -> Symbol -> Span -> CompilerTest
+  property name fn-symbol span = make 'Property name fn-symbol span
+
+  -- Every guard of `fn-symbol` is load-bearing: removing one must break a
+  -- check.
+  guard-mutation: String -> Symbol -> Span -> CompilerTest
+  guard-mutation name fn-symbol span = make 'GuardMutation name fn-symbol span
+
+  negative-mutation: String -> Symbol -> Span -> CompilerTest
+  negative-mutation name fn-symbol span = make 'NegativeMutation name fn-symbol span
+
+  tags: List String -> CompilerTest -> CompilerTest
+  tags more t = CompilerTest { ..t, tags = append-list t.tags more }
+
+  timeout-ms: Nat -> CompilerTest -> CompilerTest
+  timeout-ms limit t = CompilerTest { ..t, timeout_ms = Some limit }
+
+
+-- `compiler/Artifact` rows: a file written under `build/artifacts/`.
+module artifact
+  export json, text, binary
+
+  make: (site: RuleSite) => String -> String -> Bytes -> CompilerArtifact
+  make format rel-path content = CompilerArtifact {
+    rel_path = rel-path,
+    content = content,
+    format = format,
+    span = site.span,
+  }
+
+  -- Rendered JSON text.
+  json: (site: RuleSite) => String -> String -> CompilerArtifact
+  json rel-path rendered = make "json" rel-path (string-to-bytes rendered)
+
+  text: (site: RuleSite) => String -> String -> CompilerArtifact
+  text rel-path content = make "text" rel-path (string-to-bytes content)
+
+  binary: (site: RuleSite) => String -> Bytes -> CompilerArtifact
+  binary rel-path content = make "binary" rel-path content
+
+
+-- `compiler/WrapFn` rows (design/relational-aop-and-instrumentation-
+-- proposal.md section 2): wrap `target` with `wrapper`, at priority 0,
+-- not exclusive, woven at package scope, with the target's symbol as the
+-- static metadata the wrapper receives first, until the modifiers say
+-- otherwise.
+module wrap
+  export observe, around, mock, priority, exclusive, scope, (meta)
+
+  make: (site: RuleSite) => Symbol -> Symbol -> Symbol -> CompilerWrapFn
+  make mode target wrapper = CompilerWrapFn {
+    target = target,
+    wrapper = wrapper,
+    mode = mode,
+    priority = 0,
+    exclusive = False,
+    scope = 'Package,
+    static_meta = DynSymbol target,
+    span = site.span,
+  }
+
+  -- The wrapper sees the call and leaves its behaviour alone.
+  observe: (site: RuleSite) => Symbol -> Symbol -> CompilerWrapFn
+  observe target wrapper = make 'Observe target wrapper
+
+  -- The wrapper decides whether and how the target runs.
+  around: (site: RuleSite) => Symbol -> Symbol -> CompilerWrapFn
+  around target wrapper = make 'Around target wrapper
+
+  -- The wrapper replaces the target in test builds.
+  mock: (site: RuleSite) => Symbol -> Symbol -> CompilerWrapFn
+  mock target wrapper = make 'MockReplace target wrapper
+
+  -- Lower priorities run outermost.
+  priority: Int -> CompilerWrapFn -> CompilerWrapFn
+  priority p w = CompilerWrapFn { ..w, priority = p }
+
+  -- The compile-time constant the wrapper receives first (a span name,
+  -- a route, a retry policy). The keyword name is escaped here; a rule
+  -- writes `wrap/meta`.
+  (meta): MetaDyn -> CompilerWrapFn -> CompilerWrapFn
+  (meta) value w = CompilerWrapFn { ..w, static_meta = value }
+
+  -- No other exclusive wrapper may wrap the same target.
+  exclusive: CompilerWrapFn -> CompilerWrapFn
+  exclusive w = CompilerWrapFn { ..w, exclusive = True }
+
+  -- Where the wrapper is woven: into the package (`Local` and `Package`)
+  -- or into the linked program (`World`).
+  scope: Scope -> CompilerWrapFn -> CompilerWrapFn
+  scope s w = CompilerWrapFn { ..w, scope = case s of
+    Local -> 'Package
+    Package -> 'Package
+    World -> 'World }

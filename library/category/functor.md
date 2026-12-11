@@ -1,0 +1,90 @@
+# category/functor
+
+Higher-kinded mapping vocabulary, distinct from the lexical do-sequencing provider mechanism.
+
+<div class="doc-mod-bar"><div class="doc-mod-bar-primary"><span class="support-tag support-tag--current">cinch/stdlib</span> <code>import category/functor</code></div><div class="doc-mod-bar-links"><a href="/packages/stdlib/category/functor/source/">View source</a><a href="/packages/search/?q=%2Bcategory/functor">Search module</a><a href="/reference-sources/category/functor.cinch" download="category/functor.cinch">Download .cinch</a><a href="/packages/stdlib/">All stdlib modules</a></div></div>
+
+**Dependencies:** [function/combinators](function/combinators.md).
+
+<details class="doc-notes"><summary>Module notes</summary>
+
+Category.Functor: the functor class over type constructors.
+
+The method is `map` (not `fmap`; decision D152's lisp-style naming),
+and `<$>` is its operator spelling (decision D2: operators are class
+methods with per-module fixity declarations, so `infixl 4 <$>`
+below is the declaration consumers import). Both methods have the
+same type; a lawful instance defines them identically.
+
+Class shape: `Functor (f :: Type -> Type)` with the methods at the
+applied container `f a` (higher-kinded parameters, modules
+specification section 1).
+
+`do` notation and these classes (decision D22): `do` picks its
+provider lexically per definition, through a `using` binder with a
+DirectSequencing/ResultSequencing/OptionSequencing head (default:
+DirectSequencing). A do-provider is a fixed instance choice: exactly
+one container per definition, no polymorphism. This class abstracts
+over containers for polymorphic code; its methods are ordinary class
+methods resolved per use site. The two mechanisms do not interact:
+`do` never consults the class, and a class constraint never selects
+a do provider.
+
+Instance homes. The ownership rule is "instances live with their
+type; structural instances over functions and tuples live with the
+class module" (design/base-library.md). The function instance below
+is structural and lives here permanently. The List, Option and
+Result instances got theirs at the prelude split: they live in
+Data.List/Data.Option/Data.Result now.
+
+import function/combinators
+
+signature Functor (f: Type -> Type)
+  map: forall a b. (a -> b) -> f a -> f b
+  (<$>): forall a b. (a -> b) -> f a -> f b
+  -- The class laws (primitive operations and inline target IR
+  -- specification section 5): mapping the identity function is the
+  -- identity (a law equation states total function applications, so
+  -- the identity is the named `Function.Combinators.identity`, never
+  -- a lambda). Citable by identity as `Functor.map-identity`; the
+  -- composition law names two functions and lives at the law
+  -- machinery's un-samplable boundary (functions are not samples).
+  law map-identity: forall a. (x: f a) -> Eq (map identity x) x
+  law map-compose: forall a b c. (g: a -> b) -> (h: b -> c) -> (x: f a) -> Eq (map h (map g x)) (map (compose h g) x)
+
+infixl 4 <$>
+
+Structural: map over a function's result (the reader functor).
+instance Functor_Function r: Functor ((->) r)
+  map f g x = f (g x)
+  (<$>) f g x = f (g x)
+
+</details>
+
+<details class="doc-synopsis" open><summary>Synopsis (3 declarations)</summary>
+<ul class="doc-synopsis-list"><li><a class="syn-name" href="#c-Functor">Functor</a><code class="syn-sig"><span class="tok-keyword">signature</span> <strong class="doc-decl-name tok-constructor">Functor</strong> <span class="tok-variable">f</span></code></li><li class="syn-sub"><a class="syn-name" href="#m-Functor-map">map</a><code class="syn-sig"><strong class="tok-variable">map</strong> :: forall (f: <span class="tok-constructor">Type</span> -&gt; <span class="tok-constructor">Type</span>) (a: <span class="tok-constructor">Type</span>) (b: <span class="tok-constructor">Type</span>). (dict: category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> f) =&gt; ((a -&gt; b) -&gt; ((f a) -&gt; (f b)))</code></li><li class="syn-sub"><a class="syn-name" href="#m-Functor-op-3c243e">&lt;$&gt;</a><code class="syn-sig"><strong class="tok-variable">&lt;$&gt;</strong> :: forall (f: <span class="tok-constructor">Type</span> -&gt; <span class="tok-constructor">Type</span>) (a: <span class="tok-constructor">Type</span>) (b: <span class="tok-constructor">Type</span>). (dict: category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> f) =&gt; ((a -&gt; b) -&gt; ((f a) -&gt; (f b)))</code></li></ul>
+</details>
+
+# Signatures
+
+<article class="doc-entry" id="c-Functor">
+<div class="doc-sig-bar"><code class="doc-sig"><span class="tok-keyword">signature</span> <strong class="doc-decl-name tok-constructor">Functor</strong> <span class="tok-variable">f</span></code><span class="doc-sig-links"><a href="#c-Functor" title="Permalink">#</a><a href="/packages/stdlib/category/functor/source/#L32" title="View source at line 32">Source</a></span></div>
+<div class="doc-body">
+<div class="doc-children"><h4>Methods</h4><ul><li id="m-Functor-map"><div class="doc-method-row"><code><strong class="tok-variable">map</strong> :: forall (f: <span class="tok-constructor">Type</span> -&gt; <span class="tok-constructor">Type</span>) (a: <span class="tok-constructor">Type</span>) (b: <span class="tok-constructor">Type</span>). (dict: category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> f) =&gt; ((a -&gt; b) -&gt; ((f a) -&gt; (f b)))</code><span class="doc-sig-links"><a href="#m-Functor-map" title="Permalink">#</a><a href="/packages/stdlib/category/functor/source/#L33">Source</a></span></div></li><li id="m-Functor-op-3c243e"><div class="doc-method-row"><code><strong class="tok-variable">&lt;$&gt;</strong> :: forall (f: <span class="tok-constructor">Type</span> -&gt; <span class="tok-constructor">Type</span>) (a: <span class="tok-constructor">Type</span>) (b: <span class="tok-constructor">Type</span>). (dict: category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> f) =&gt; ((a -&gt; b) -&gt; ((f a) -&gt; (f b)))</code><span class="doc-sig-links"><a href="#m-Functor-op-3c243e" title="Permalink">#</a><a href="/packages/stdlib/category/functor/source/#L34">Source</a></span></div></li></ul></div>
+<details class="doc-instances"><summary>Instances (8)</summary><ul><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> ((-&gt;) r)</code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/category/functor/#instances">category/functor</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> <a class="doc-type-link tok-constructor" href="/packages/stdlib/data/array/" title="Array">Array</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/array/#instances">data/array</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> (data/const.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/const/#t-Const" title="Const">Const</a> m)</code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/const/#instances">data/const</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> data/identity.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/identity/#t-Identity" title="Identity">Identity</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/identity/#instances">data/identity</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> data/core.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/list/#t-List" title="List">List</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/list/#instances">data/list</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> data/core.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/option/#t-Option" title="Option">Option</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/option/#instances">data/option</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> (data/core.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/result/#t-Result" title="Result">Result</a> e)</code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/result/#instances">data/result</a></span></li><li><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> effect/stm.<a class="doc-type-link tok-constructor" href="/packages/stdlib/effect/stm/" title="STM">STM</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/effect/stm/#instances">effect/stm</a></span></li></ul></details>
+</div>
+</article>
+
+# Operator fixities
+
+| Operator | Associativity | Precedence |
+| --- | --- | --- |
+| `<$>` | `infixl` | `4` |
+
+# Instances
+
+Exported checked instances declared in this module. For law checking, see [rewrites and optimization](../reference/12-rewrites-and-optimization.md).
+
+<ul class="doc-module-instances">
+<li id="i-Functor_Function"><code>category/functor.<a class="doc-type-link tok-constructor" href="/packages/stdlib/category/functor/#c-Functor" title="Functor">Functor</a> ((-&gt;) r)</code> <span class="doc-inst-meta">Implicit · <code>category/functor.Functor_Function</code></span><div class="doc-child-prose">Structural: map over a function's result (the reader functor).</div></li>
+</ul>

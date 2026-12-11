@@ -40,6 +40,18 @@ const sources = readJson(path.join(SITE, 'src/data/library-sources.json')).modul
 for (const entry of sources) {
   for (const file of [`packages/stdlib/${entry.module}/index.html`, `packages/stdlib/${entry.module}/source/index.html`, `reference-sources/${entry.module}.cinch`]) assert(existsSync(path.join(DIST, file)), entry.module);
 }
+// Every page a retired dotted name owned must still answer, from the
+// redirect table the generator writes. A destination that differs from the
+// retired route only by case cannot be observed on a case-insensitive
+// filesystem (macOS): the two paths are one directory there, so the target
+// page itself is what lands on disk. Such a pair is skipped; the redirect
+// is written and served on the Linux build.
+for (const [from, to] of Object.entries(readJson(path.join(SITE, 'src/data/stdlib-redirects.json')).routes)) {
+  if (from.toLowerCase() === to.toLowerCase()) continue;
+  const file = path.join(DIST, from.slice(1), 'index.html');
+  assert(existsSync(file), `Missing redirect page: ${from}`);
+  assert(readText(file).includes(`url=${to}`), `Redirect ${from} does not point at ${to}`);
+}
 if (errors.length) {
   for (const error of errors.slice(0, 40)) console.log(error);
   throw new Error(`${errors.length} documentation link/anchor failures`);

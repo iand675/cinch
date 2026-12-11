@@ -1,0 +1,35 @@
+-- | Unaligned little-endian machine-word access to byte buffers.
+-- Bounds are explicit preconditions in the public signatures. Reads and writes
+-- access exactly the proved byte range via Data.Bytes word intrinsics; raw
+-- pointers never enter the public interface. The packed words feed SIMD and
+-- SWAR kernels. Wire order is independent of host endianness. Concurrent
+-- mutation follows the same rules as Data.Bytes.
+
+import data/bytes
+import data/machine
+
+export bytes-read-le32, bytes-read-le64, bytes-read-le128, bytes-write-le32, bytes-write-le64, bytes-write-le128
+
+-- | Read exactly 4 bytes as a little-endian U32. Alignment is unrestricted. The caller must prove 0 <= pos and pos + 4 <= bytes-len-i64 b; no tail bytes are read.
+bytes-read-le32: (0 <= pos, pos + 4 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U32
+bytes-read-le32 b pos = bytes-load-le32-at b pos
+
+-- | Write exactly 4 low-to-high bytes of a U32. The caller must prove 0 <= pos and pos + 4 <= bytes-len-i64 b; bytes outside that range are preserved.
+bytes-write-le32: (0 <= pos, pos + 4 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U32 -> Unit
+bytes-write-le32 b pos x = bytes-store-le32-at b pos x
+
+-- | Read exactly 8 bytes as a little-endian U64. Alignment is unrestricted. The caller must prove 0 <= pos and pos + 8 <= bytes-len-i64 b; no tail bytes are read.
+bytes-read-le64: (0 <= pos, pos + 8 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U64
+bytes-read-le64 b pos = bytes-load-le64-at b pos
+
+-- | Write exactly 8 low-to-high bytes of a U64. The caller must prove 0 <= pos and pos + 8 <= bytes-len-i64 b; bytes outside that range are preserved.
+bytes-write-le64: (0 <= pos, pos + 8 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U64 -> Unit
+bytes-write-le64 b pos x = bytes-store-le64-at b pos x
+
+-- | Read exactly 16 bytes as a little-endian U128. Alignment is unrestricted. The caller must prove 0 <= pos and pos + 16 <= bytes-len-i64 b; no tail bytes are read.
+bytes-read-le128: (0 <= pos, pos + 16 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U128
+bytes-read-le128 b pos = bytes-load-u128-at b pos
+
+-- | Write exactly 16 low-to-high bytes of a U128. The caller must prove 0 <= pos and pos + 16 <= bytes-len-i64 b; bytes outside that range are preserved.
+bytes-write-le128: (0 <= pos, pos + 16 <= bytes-len-i64 b) => (b: Bytes) -> (pos: I64) -> U128 -> Unit
+bytes-write-le128 b pos x = bytes-store-u128-at b pos x

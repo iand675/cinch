@@ -25,22 +25,23 @@ const REPO_ROOT = findRepoRoot();
 
 export const STDLIB_VERSION = '0.1.0';
 export const STDLIB_FAMILIES = [
-  'Prelude',
-  'Algebra',
-  'Category',
-  'Relation',
-  'Function',
-  'Consensus',
-  'Crypto',
-  'Data',
-  'Text',
-  'Effect',
-  'Engine',
-  'Image',
-  'Net',
-  'Store',
-  'Stream',
-  'Prim',
+  'prelude',
+  'algebra',
+  'category',
+  'relation',
+  'function',
+  'consensus',
+  'crypto',
+  'data',
+  'text',
+  'effect',
+  'engine',
+  'image',
+  'meta',
+  'net',
+  'store',
+  'stream',
+  'prim',
 ] as const;
 
 export type StdlibModuleEntry = {
@@ -86,7 +87,7 @@ export async function loadStdlibManifest(): Promise<StdlibManifest> {
       ...parsed,
       modules: parsed.modules.map((m) => ({
         ...m,
-        family: m.family ?? m.module.split('.')[0] ?? 'Other',
+        family: m.family ?? m.module.split('/')[0] ?? 'Other',
         description: m.description ?? `The ${m.module} module.`,
         imports: m.imports ?? [],
         signatures: m.signatures ?? 0,
@@ -129,8 +130,8 @@ export async function loadStdlibPackage(): Promise<LibraryPackage> {
     dependencies: [],
     modules,
     readme: [
-      `cinch/stdlib (${manifest.modules.length} modules, ${searchCount.toLocaleString('en-US')} indexed declarations) ships with the Cinch toolchain as a standard .cinchpkg package with checked .cinchif/.cpk interfaces and linkable module units.`,
-      'Prelude is implicitly in scope in every module unless disabled via "prelude": "none". Every other stdlib module resolves on demand with a plain import (for example, import Data.Rational or import Text.Json).',
+      `cinch/stdlib (${manifest.modules.length} modules, ${searchCount.toLocaleString('en-US')} indexed declarations) ships with the Cinch toolchain as a standard package described by package.toml, with checked .cpk interfaces and linkable module units.`,
+      'The prelude facade is implicitly in scope in every module unless disabled with prelude = "none". Every other stdlib module resolves on demand with a plain import (for example, import data/rational or import text/json).',
     ],
   };
 
@@ -163,7 +164,7 @@ function getMarkdownProcessor(): ReturnType<typeof createMarkdownProcessor> {
 }
 
 /**
- * Rewrite relative Markdown links inside generated `library/<Module>.md` files
+ * Rewrite relative Markdown links inside generated `library/<module>.md` files
  * to canonical `/packages/stdlib/` and `/reference/` routes, demote top-level
  * `#` headings to `##` (the page header owns `<h1>`), and strip the top title
  * / summary / `.doc-mod-bar` rendered natively by the package template.
@@ -220,7 +221,9 @@ function preprocessModuleMarkdown(raw: string, knownModules: Set<string>): strin
           if (pathPart === '00-index.md') {
             return `${open}/packages/stdlib/${hash}${close}`;
           }
-          if (pathPart.endsWith('.md') && !pathPart.includes('/')) {
+          // Generated pages are named by module path, so a sibling link is
+          // `data/list.md` and the route keeps the same segments.
+          if (pathPart.endsWith('.md')) {
             const mod = pathPart.slice(0, -3);
             if (knownModules.has(mod)) {
               return `${open}/packages/stdlib/${mod}/${hash}${close}`;

@@ -1,0 +1,28 @@
+-- data/non-empty: the non-empty list as a refinement of `List`, not a
+-- wrapper.
+--
+-- `NonEmpty a` is the alias `{ xs: List a | NotNull xs }`, so a value
+-- of it IS a `List a` at runtime and every list function and instance
+-- applies to it directly. A list becomes a `NonEmpty` where the checker
+-- can prove `NotNull` of it, for example under the `Yes` witness of a
+-- `decide`; there is no constructor to call and no witness to carry.
+--
+-- `non-empty` is the total entry point: it decides the predicate at
+-- runtime and returns `Option`. Forging is impossible: the refinement is
+-- only accepted where it is proved.
+
+import category/foldable
+import category/traversable
+import category/applicative
+import algebra/semigroup
+
+
+type NonEmpty a = { xs: List a | NotNull xs }
+
+-- The total constructor (refinement types design: the total API):
+-- the runtime decision lives in the `Dec`/`decide` world, and the
+-- `Yes` witness in scope is what proves the refinement of `xs`.
+non-empty: forall a. List a -> Option (NonEmpty a)
+non-empty xs = case decide (NotNull xs) of
+  Yes _ -> Some xs
+  No _ -> None

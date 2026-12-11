@@ -219,7 +219,7 @@ Infix `&&` and `||` short-circuit by desugaring to `if`; parenthesized `(&&)` an
 
 # Floating-point numbers
 
-`F32` and `F64` implement IEEE 754 binary32 and binary64. Because `NaN` violates reflexivity, transitivity, and algebraic laws, floating-point types have no `Eq`, `Ord`, or arithmetic type class instances. Use explicit typed operations from [data/machine](../library/data/machine.md) and [data/float](../library/data/float.md) instead (for example `add-f64`, `feq-f64`, and `checked-f64-to-i32`):
+`F32` and `F64` implement IEEE 754 binary32 and binary64. Because `NaN` violates reflexivity, transitivity, and algebraic laws, floating-point types have no `Eq`, `Ord`, or arithmetic type class instances. Use explicit typed operations from [data/machine](../library/data/machine.md) and data/float instead (for example `add-f64`, `feq-f64`, and `checked-f64-to-i32`):
 
 | Family | Representative operations | Behavior |
 | --- | --- | --- |
@@ -247,7 +247,7 @@ main =
      else 3
 ```
 
-Zero-overhead float refinements (such as `Finite` and `InRange`), `InRange`-guarded float-to-integer conversions, and checked constructors in [data/float](../library/data/float.md) work today; see [floating-point refinements](06-refinements.md#floating-point-refinements) for the full predicate list. <span class="support-tag support-tag--planned">Coming soon</span> General floating-point rounding proofs, error-bound proofs, and opt-in IEEE type class instances remain planned.
+Zero-overhead float refinements (such as `Finite` and `InRange`), `InRange`-guarded float-to-integer conversions, and checked constructors in data/float work today; see [floating-point refinements](06-refinements.md#floating-point-refinements) for the full predicate list. <span class="support-tag support-tag--planned">Coming soon</span> General floating-point rounding proofs, error-bound proofs, and opt-in IEEE type class instances remain planned.
 
 # Characters and UTF-8 text
 
@@ -349,7 +349,7 @@ Symbols are opaque identities: their addresses are never exposed, and they suppo
 
 # Exact Rationals and BigDecimals
 
-[data/rational](../library/data/rational.md) and [data/big-decimal](../library/data/big-decimal.md) provide exact arbitrary-precision fractions and base-10 decimals from `cinch/stdlib`. `Rational` keeps a normalized coprime `Int` pair with a strictly positive denominator (so `rational 1 2` equals `rational 2 4`), while `BigDecimal` pairs an unscaled `Int` mantissa with an `Int` base-10 exponent:
+data/rational and [data/big-decimal](../library/data/big-decimal.md) provide exact arbitrary-precision fractions and base-10 decimals from `cinch/stdlib`. `Rational` keeps a normalized coprime `Int` pair with a strictly positive denominator (so `rational 1 2` equals `rational 2 4`), while `BigDecimal` pairs an unscaled `Int` mantissa with an `Int` base-10 exponent:
 
 | Type | Construction & access | Arithmetic & rounding |
 | --- | --- | --- |

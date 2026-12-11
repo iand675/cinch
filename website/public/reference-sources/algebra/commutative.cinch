@@ -1,0 +1,36 @@
+-- Algebra.Commutative: commutativity and idempotence law witnesses on semigroups.
+--
+-- Declaring `implicit instance Commutative T` or `implicit instance Idempotent T`
+-- asserts that `T`'s `Semigroup` operation `<>` satisfies `x <> y == y <> x`
+-- or `x <> x == x` respectively. Both laws drive:
+--   1. Property-based law verification (`Effect.Test.Property.prop-check-comm` / `prop-check-idempotent`),
+--   2. Rewrite justifications (`Commutative.comm`, `Idempotent.idempotent`), and
+--   3. Law-aware equivalent-mutant filtering in `cinch mutate` (skipping operand-swap
+--      mutants on `Commutative` types while firing them on non-commutative types).
+
+import algebra/semigroup
+
+export Commutative, comm-witness
+export Idempotent, idempotent-witness
+
+-- | Witness that a `Semigroup` carrier's `<>` operation is commutative.
+signature Commutative a
+  comm-witness: a -> Unit
+  comm-witness _ = ()
+  law comm: (s: Semigroup a) => (x: a) -> (y: a) -> Eq (x <> y) (y <> x)
+
+-- | Witness that a `Semigroup` carrier's `<>` operation is idempotent.
+signature Idempotent a
+  idempotent-witness: a -> Unit
+  idempotent-witness _ = ()
+  law idempotent: (s: Semigroup a) => (x: a) -> Eq (x <> x) x
+
+-- | Structural: pairs are commutative when both components are commutative.
+instance Commutative_Pair t u: (st: Semigroup t, su: Semigroup u, ct: Commutative t, cu: Commutative u) => Commutative (t, u)
+  comm-witness p = case p of
+    (a, b) -> let _ = comm-witness a in comm-witness b
+
+-- | Structural: pairs are idempotent when both components are idempotent.
+instance Idempotent_Pair t u: (st: Semigroup t, su: Semigroup u, it: Idempotent t, iu: Idempotent u) => Idempotent (t, u)
+  idempotent-witness p = case p of
+    (a, b) -> let _ = idempotent-witness a in idempotent-witness b

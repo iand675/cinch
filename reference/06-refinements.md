@@ -509,7 +509,7 @@ Refinements over `F32` and `F64` preserve the exact unboxed IEEE-754 representat
 | --- | --- |
 | `data/machine` | `NotNaN`, `Finite` |
 | `algebra/arithmetic` | `NonZero`, `InRange` |
-| [data/float](../library/data/float.md) | `Positive`, `NonNegative`, and checked constructors (`not-nan-f64`, `finite-f64`, `f32` counterparts) |
+| data/float | `Positive`, `NonNegative`, and checked constructors (`not-nan-f64`, `finite-f64`, `f32` counterparts) |
 
 The checker weakens float predicates along these implications (interval containment works on the real line and never tightens `x > 0` to `x >= 1`):
 

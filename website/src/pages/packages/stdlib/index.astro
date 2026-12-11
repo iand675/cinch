@@ -51,7 +51,7 @@ const groups = STDLIB_FAMILIES.map((family) => ({
         </p>
         <div class="stdlib-facts mono">
           <span class="support-tag support-tag--current">{modules.length} Modules</span>
-          <span>.cinchpkg · .cpk interfaces</span>
+          <span>package.toml · .cpk interfaces</span>
         </div>
         <div class="stdlib-actions">
           <a href="/packages/search/">Hoogle API Search ↗</a>
@@ -68,7 +68,7 @@ const groups = STDLIB_FAMILIES.map((family) => ({
             id="stdlib-hoogle-input"
             name="q"
             type="search"
-            placeholder="e.g. (a -> b) -> List a -> List b, Result e a -> Option a, or +Data.Map"
+            placeholder="e.g. (a -> b) -> List a -> List b, Result e a -> Option a, or +data/map"
             autocomplete="off"
           />
           <button type="submit">Search API</button>
@@ -86,10 +86,10 @@ const groups = STDLIB_FAMILIES.map((family) => ({
         <h2>Using <code>cinch/stdlib</code></h2>
         <ul>
           <li>
-            <strong>Direct imports:</strong> Every module in <code>cinch/stdlib</code> resolves automatically through the toolchain’s package manifest (<code>import Data.Rational</code>, <code>import Text.Json</code>, <code>import Crypto.Aes</code>) and checks against its <code>.cinchif</code>/<code>.cpk</code> interface closure.
+            <strong>Direct imports:</strong> Every module in <code>cinch/stdlib</code> resolves automatically through the toolchain’s package manifest (<code>import data/rational</code>, <code>import text/json</code>, <code>import crypto/aes</code>) and checks against its <code>.cpk</code> interface closure.
           </li>
           <li>
-            <strong>Implicit prelude:</strong> <code>Prelude</code> is imported implicitly in every module unless a package sets <code>"prelude": "none"</code> or names a custom prelude in <code>.cinchpkg</code>. Compiler-installed special forms live in <a href="/reference/20-compiler-vocabulary/">compiler vocabulary</a>.
+            <strong>Implicit prelude:</strong> The <code>prelude</code> facade is imported implicitly in every module unless a package sets <code>prelude = "none"</code> or names a custom prelude in <code>package.toml</code>. Compiler-installed special forms live in <a href="/reference/20-compiler-vocabulary/">compiler vocabulary</a>.
           </li>
           <li>
             <strong>Package inspection &amp; linking:</strong> Inspect the resolved target surface with <code>cinch pkg info cinch/stdlib</code>, or link precompiled package objects with <code>cinch emit-object</code> and <code>--package-object</code> (see <a href="/reference/29-package-management/">packages, manifests, and the registry</a>).

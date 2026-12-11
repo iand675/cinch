@@ -802,10 +802,12 @@ export function runHoogleSearch(
 
   for (const entry of entries) {
     const mlc = entry.m.toLowerCase();
-    if (includeModules.length > 0 && !includeModules.some((m) => mlc === m || mlc.startsWith(`${m}.`) || mlc.includes(m))) {
+    // Module names are paths (`data/list`), so a prefix filter matches a
+    // whole segment: `+data` covers `data/list` and `data/mutable/vec`.
+    if (includeModules.length > 0 && !includeModules.some((m) => mlc === m || mlc.startsWith(`${m}/`) || mlc.includes(m))) {
       continue;
     }
-    if (excludeModules.some((m) => mlc === m || mlc.startsWith(`${m}.`))) {
+    if (excludeModules.some((m) => mlc === m || mlc.startsWith(`${m}/`))) {
       continue;
     }
     if (kindFilters.length > 0 && !kindFilters.includes(entry.k)) {

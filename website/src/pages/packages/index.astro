@@ -14,7 +14,7 @@ const categories=[...new Set(packages.map(p=>p.category))].sort();
     <h1>Packages.</h1><p>Browse <code>stdlib</code> and registry releases.<br />Read checked interfaces, search by type signature, and inspect source.</p>
     <form class="catalogue-search" role="search" action="/packages/">
       <label for="package-search" class="mono">SEARCH PACKAGES OR MODULES · <a href="/packages/search/" style="color:#efad78;text-decoration:none">OR SEARCH BY TYPE SIGNATURE (HOOGLE) ↗</a></label>
-      <div><span aria-hidden="true">⌕</span><input id="package-search" name="q" type="search" placeholder="Try stdlib, Data.Result, Crypto.Aes, or json" autocomplete="off" /><button type="reset" aria-label="Clear search">×</button></div>
+      <div><span aria-hidden="true">⌕</span><input id="package-search" name="q" type="search" placeholder="Try stdlib, data/result, crypto/aes, or json" autocomplete="off" /><button type="reset" aria-label="Clear search">×</button></div>
     </form>
     <div class="catalogue-counts mono"><span>{packages.length} {packages.length===1?'PACKAGE':'PACKAGES'}</span><span>{modules.length} {modules.length===1?'MODULE':'MODULES'}</span><span>{totalDeclarations.toLocaleString('en-US')} {totalDeclarations===1?'DECLARATION':'DECLARATIONS'}</span><a href="/packages/search/" style="color:#efad78;text-decoration:none">Hoogle API Search ↗</a></div>
   </section>

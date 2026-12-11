@@ -1,0 +1,32 @@
+-- | Schema evolution between the state records of two code revisions
+-- (runtime evolution specification sections 2, 3 and 10).
+--
+-- An `instance Upgrade Old New` names the checked migration a live update
+-- runs over retained state, an optional authorized rollback, and the
+-- activation strategy. The checker records the instance's field mapping
+-- (added, retyped and removed fields) and the migration and rollback
+-- symbols as interface evidence, which `cinch hotpatch` reads.
+
+import data/option
+
+export Upgrade, migrate, rollback, strategy, Strategy, Drain, Coexist, Checkpoint
+
+-- | How a live update activates against calls already in flight.
+data Strategy
+  -- | Finish in-flight calls on the old code, then switch.
+  | Drain: Strategy
+  -- | Run old and new code side by side until the old frames retire.
+  | Coexist: Strategy
+  -- | Switch at the next checkpoint the program declares.
+  | Checkpoint: Strategy
+
+-- | The evolution of state record `old` into its successor `new`.
+signature Upgrade old new
+  -- | Consume the old state exactly once and produce the new one.
+  migrate: old %1 -> new
+  -- | The reverse migration that authorizes a live rollback, if any.
+  rollback: Option (new %1 -> old)
+  -- | The activation strategy of the update.
+  strategy: Strategy
+  rollback = None
+  strategy = Drain

@@ -1,0 +1,171 @@
+-- Text.Show: rendering values as `String`.
+--
+-- Module scheme (design/base-library.md): `Text.*` is conversion to
+-- and from String/Bytes. The `Show` class is the conversion family's
+-- class; there was no earlier `Show` to move (nothing in `Relation`
+-- or elsewhere carried one), so it lands here in its scheme home,
+-- refined to the bootstrap's minimal shape: `show` renders, with no
+-- `shows`/`showList` zoo.
+--
+-- The concrete conversions below (`nat-to-string`, `int-to-string`,
+-- `char-string`) are the prelude surface's formatting family (their
+-- names are decision D106's dash style and unchanged by the split).
+-- Their digits are raw ASCII bytes (48..=57), so no character
+-- literals are needed.
+--
+-- Instance homes (documented deviation from "instances live with
+-- their type"): the `Show` instances for the primitive carriers live
+-- HERE with the conversion family, not in their Data.* vocabulary
+-- modules. `show`'s result type `String` sits above the bignum and
+-- byte operations in the module order (Data.String's UTF-8 engine
+-- needs the `Nat` operations), so `Show Nat` in Data.Nat would close
+-- an import cycle. `Show` for `Bool`/`Ordering` renders their fixed
+-- text through string literals, which ordinary terms now carry.
+
+import data/nat
+import data/int
+import data/char
+import data/bytes
+import data/bytes-builder (u64-dec-len, write-u64-dec-padded)
+import data/string
+import data/ordering
+import prim/machine (
+  i8-to-i64, i16-to-i64, i32-to-i64,
+  u8-to-u64, u16-to-u64, u32-to-u64,
+  wrapping-i64-to-u64
+)
+
+export Show, show, char-string, nat-digits-into, pow10, nat-digit-count, nat-to-string, int-to-string
+
+signature Show a
+  show: a -> String
+
+-- The decimal rendering agrees with the concrete conversions below
+-- (the class's law shape: `show` is the rendering; asserted over
+-- sample values in seed/tests/prelude_split.rs).
+instance Show_Nat: Show Nat
+  show n = nat-to-string n
+
+instance Show_Int: Show Int
+  show x = int-to-string x
+
+instance Show_Char: Show Char
+  show c = char-string c
+
+-- The raw text: `String` renders as itself (no quoting in the
+-- bootstrap).
+instance Show_String: Show String
+  show s = s
+
+-- The fixed text: each renders as its literal constructor spelling
+-- (probed in seed/tests/string_literals.rs).
+instance Show_Bool: Show Bool
+  show b = if b then "True" else "False"
+
+instance Show_Ordering: Show Ordering
+  show o = case o of
+    LT -> "LT"
+    EQ -> "EQ"
+    GT -> "GT"
+
+-- | Decimal `Show` instance for `I8`.
+instance Show_I8: Show I8
+  show x = string-from-i64 (i8-to-i64 x)
+
+-- | Decimal `Show` instance for `I16`.
+instance Show_I16: Show I16
+  show x = string-from-i64 (i16-to-i64 x)
+
+-- | Decimal `Show` instance for `I32`.
+instance Show_I32: Show I32
+  show x = string-from-i64 (i32-to-i64 x)
+
+-- | Decimal `Show` instance for `I64`.
+instance Show_I64: Show I64
+  show x = string-from-i64 x
+
+-- | Decimal `Show` instance for `U8`.
+instance Show_U8: Show U8
+  show x = string-from-u64 (u8-to-u64 x)
+
+-- | Decimal `Show` instance for `U16`.
+instance Show_U16: Show U16
+  show x = string-from-u64 (u16-to-u64 x)
+
+-- | Decimal `Show` instance for `U32`.
+instance Show_U32: Show U32
+  show x = string-from-u64 (u32-to-u64 x)
+
+-- | Decimal `Show` instance for `U64`.
+instance Show_U64: Show U64
+  show x = string-from-u64 x
+
+-- Wrap a freshly built buffer as a `String`: the safe conversion in
+-- copies (the buffer is ASCII by construction, so the `None` case is
+-- unreachable; the copy keeps the string immutability contract: no
+-- alias of the wrapped buffer survives).
+wrap-bytes: Bytes -> String
+wrap-bytes b = case string-from-bytes b of
+  Some s -> s
+  None -> empty-string
+
+char-string: Char -> String
+char-string c =
+  let cp = char-code c in
+  let b = bytes-new (utf8-encode-width cp) in
+  let u = utf8-encode-into b 0 cp in
+  wrap-bytes b
+
+-- Decimal formatting: digits are raw ASCII bytes (48..=57), so no
+-- character literals are needed. The low `k` digits of `n` fill
+-- `[pos, pos + k)` from the END. Machine-range values (`<= 2^63 - 1`)
+-- write directly in 4-digit SWAR chunks with zero bignum divisions;
+-- larger arbitrary-precision values split off 18-digit (`10^18`) chunks
+-- per bignum division (18x fewer divisions than dividing by 10).
+nat-digits-into: (pos + k <= bytes-len b) => (b: Bytes) -> (pos: Nat) -> Nat -> (k: Nat) -> Unit
+nat-digits-into b pos n k =
+  if k == 0 then ()
+  else if n <= 9223372036854775807 then
+    let end-pos = pos + k in
+    if end-pos <= 9223372036854775807 && k <= 9223372036854775807 then
+      write-u64-dec-padded b (nat-to-i64 end-pos) (nat-to-i64 k) (wrapping-i64-to-u64 (nat-to-i64 n))
+    else
+      let u = bytes-set b (pos + (k - 1)) (48 + nat-rem n 10) in
+      nat-digits-into b pos (nat-div n 10) (k - 1)
+  else if k >= 18 then
+    let end-pos = pos + k in
+    let chunk = nat-rem n 1000000000000000000 in
+    if end-pos <= 9223372036854775807 && chunk <= 9223372036854775807 then
+      let _ = write-u64-dec-padded b (nat-to-i64 end-pos) 18 (wrapping-i64-to-u64 (nat-to-i64 chunk)) in
+      nat-digits-into b pos (nat-div n 1000000000000000000) (k - 18)
+    else
+      let u = bytes-set b (pos + (k - 1)) (48 + nat-rem n 10) in
+      nat-digits-into b pos (nat-div n 10) (k - 1)
+  else
+    let u = bytes-set b (pos + (k - 1)) (48 + nat-rem n 10) in
+    nat-digits-into b pos (nat-div n 10) (k - 1)
+
+pow10: Nat -> Nat
+pow10 k = if k == 0 then 1 else 10 * pow10 (k - 1)
+
+-- | Base-10 digit count of a `Nat`: O(1) `clz` path for machine-range
+-- values (`<= 2^63 - 1`), 10^18-chunked bignum path for larger values.
+nat-digit-count: Nat -> Nat
+nat-digit-count n =
+  if n <= 9223372036854775807 then
+    let d = u64-dec-len (wrapping-i64-to-u64 (nat-to-i64 n)) in
+    if 0 <= d then nat-from-i64 d else 1
+  else
+    18 + nat-digit-count (nat-div n 1000000000000000000)
+
+-- | Render a `Nat` as decimal ASCII.
+nat-to-string: Nat -> String
+nat-to-string n =
+  if n <= 9223372036854775807 then string-from-u64 (wrapping-i64-to-u64 (nat-to-i64 n))
+  else string-from-nat n
+
+-- | Render an `Int` as signed decimal ASCII.
+int-to-string: Int -> String
+int-to-string n =
+  if -9223372036854775808 <= n && n <= 9223372036854775807 then string-from-i64 (int-to-i64 n)
+  else string-from-int n

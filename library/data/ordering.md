@@ -1,0 +1,63 @@
+# data/ordering
+
+The LT, EQ, and GT comparison result vocabulary and its instances.
+
+<div class="doc-mod-bar"><div class="doc-mod-bar-primary"><span class="support-tag support-tag--current">cinch/stdlib</span> <code>import data/ordering</code></div><div class="doc-mod-bar-links"><a href="/packages/stdlib/data/ordering/source/">View source</a><a href="/packages/search/?q=%2Bdata/ordering">Search module</a><a href="/reference-sources/data/ordering.cinch" download="data/ordering.cinch">Download .cinch</a><a href="/packages/stdlib/">All stdlib modules</a></div></div>
+
+**Dependencies:** [algebra/monoid](algebra/monoid.md), [algebra/semigroup](algebra/semigroup.md).
+
+<details class="doc-notes"><summary>Module notes</summary>
+
+Data.Ordering: the three-way comparison result.
+
+Module scheme (design/base-library.md): the type's home carries its
+instance family (the parked-instance deviation of D159 is over).
+
+import algebra/semigroup
+import algebra/monoid
+
+export Ordering, LT, EQ, GT
+
+
+data Ordering
+  | LT: Ordering
+  | EQ: Ordering
+  | GT: Ordering
+
+Lexicographic composition of comparisons: `compare x y <> compare
+y z` gives `compare x z` when the first is not EQ (moved from
+Algebra.Semigroup at the prelude split).
+instance Semigroup_Ordering: Semigroup Ordering
+  (<>) x y = case x of
+    LT -> LT
+    EQ -> y
+    GT -> GT
+
+`EQ` is the identity (moved from Algebra.Monoid).
+instance Monoid_Ordering: Monoid Ordering
+  mempty = EQ
+
+</details>
+
+<details class="doc-synopsis" open><summary>Synopsis (1 declarations)</summary>
+<ul class="doc-synopsis-list"><li><a class="syn-name" href="#t-Ordering">Ordering</a><code class="syn-sig"><span class="tok-keyword">data</span> <strong class="doc-decl-name tok-constructor">Ordering</strong></code></li></ul>
+</details>
+
+# Types
+
+<article class="doc-entry" id="t-Ordering">
+<div class="doc-sig-bar"><code class="doc-sig"><span class="tok-keyword">data</span> <strong class="doc-decl-name tok-constructor">Ordering</strong></code><span class="doc-sig-links"><a href="#t-Ordering" title="Permalink">#</a><a href="/packages/stdlib/data/ordering/source/#L12" title="View source at line 12">Source</a></span></div>
+<div class="doc-body">
+<div class="doc-children"><h4>Constructors</h4><ul><li id="k-LT"><code><strong class="tok-constructor">LT</strong> :: data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code></li><li id="k-EQ"><code><strong class="tok-constructor">EQ</strong> :: data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code></li><li id="k-GT"><code><strong class="tok-constructor">GT</strong> :: data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code></li></ul></div>
+<details class="doc-instances"><summary>Instances (3)</summary><ul><li><code>algebra/monoid.<a class="doc-type-link tok-constructor" href="/packages/stdlib/algebra/monoid/#c-Monoid" title="Monoid">Monoid</a> data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/ordering/#instances">data/ordering</a></span></li><li><code>algebra/semigroup.<a class="doc-type-link tok-constructor" href="/packages/stdlib/algebra/semigroup/#c-Semigroup" title="Semigroup">Semigroup</a> data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/data/ordering/#instances">data/ordering</a></span></li><li><code>text/show.<a class="doc-type-link tok-constructor" href="/packages/stdlib/text/show/#c-Show" title="Show">Show</a> data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code> <span class="doc-inst-meta">implicit · <a href="/packages/stdlib/text/show/#instances">text/show</a></span></li></ul></details>
+</div>
+</article>
+
+# Instances
+
+Exported checked instances declared in this module. For law checking, see [rewrites and optimization](../reference/12-rewrites-and-optimization.md).
+
+<ul class="doc-module-instances">
+<li id="i-Monoid_Ordering"><code>algebra/monoid.<a class="doc-type-link tok-constructor" href="/packages/stdlib/algebra/monoid/#c-Monoid" title="Monoid">Monoid</a> data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code> <span class="doc-inst-meta">Implicit · <code>data/ordering.Monoid_Ordering</code></span><div class="doc-child-prose">EQ is the identity (moved from Algebra.Monoid).</div></li>
+<li id="i-Semigroup_Ordering"><code>algebra/semigroup.<a class="doc-type-link tok-constructor" href="/packages/stdlib/algebra/semigroup/#c-Semigroup" title="Semigroup">Semigroup</a> data/ordering.<a class="doc-type-link tok-constructor" href="/packages/stdlib/data/ordering/" title="Ordering">Ordering</a></code> <span class="doc-inst-meta">Implicit · <code>data/ordering.Semigroup_Ordering</code></span><div class="doc-child-prose">Lexicographic composition of comparisons: compare x y &lt;&gt; compare y z gives compare x z when the first is not EQ (moved from Algebra.Semigroup at the prelude split).</div></li>
+</ul>

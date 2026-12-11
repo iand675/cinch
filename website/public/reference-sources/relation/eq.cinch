@@ -1,0 +1,35 @@
+-- Relation.Eq: value-level equality.
+--
+-- The `Eq` class of the base library scheme (design/base-library.md:
+-- `Relation.*` is value-level comparison and decision). A class
+-- constraint entails nothing (the standing no-superbundle rule):
+-- `Ord` does not extend `Eq`, and every function states the
+-- constraints it uses. Instances live with their type.
+
+infix 3 ==, /=
+
+export Eq, (==), (/=)
+
+
+signature Eq a
+  (==): a -> a -> Bool
+  (/=): a -> a -> Bool
+
+instance Eq_Unit: Eq Unit
+  (==) _ _ = True
+  (/=) _ _ = False
+
+instance Eq_Tuple2 a b: (ea: Eq a, eb: Eq b) => Eq (a, b)
+  (==) x y = case x of
+    (x1, x2) -> case y of
+      (y1, y2) -> if x1 == y1 then x2 == y2 else False
+  (/=) x y = if x == y then False else True
+
+instance Eq_Tuple3 a b c: (ea: Eq a, eb: Eq b, ec: Eq c) => Eq (a, b, c)
+  (==) x y = case x of
+    (x1, x2, x3) -> case y of
+      (y1, y2, y3) ->
+        if x1 == y1 then
+          if x2 == y2 then x3 == y3 else False
+        else False
+  (/=) x y = if x == y then False else True
