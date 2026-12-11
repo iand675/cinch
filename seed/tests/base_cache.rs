@@ -431,6 +431,160 @@ fn separate_processes_emit_identical_ir_interfaces_and_diagnostics() {
     }
 }
 
+/// A project of several modules: each `(path, source)` is a module named by
+/// its path without the `.cinch` extension.
+fn modules_project(files: &[(&str, &str)]) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("project dir");
+    let mut manifest = String::from("schema = 2\nname = \"acme/base-cache\"\nversion = \"0.1.0\"\n");
+    for (path, source) in files {
+        let name = path.strip_suffix(".cinch").unwrap();
+        manifest.push_str(&format!("\n[[modules]]\npath = \"{path}\"\nname = \"{name}\"\nexposed = true\n"));
+        let file = dir.path().join(path);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, source).unwrap();
+    }
+    std::fs::write(dir.path().join("package.toml"), manifest).unwrap();
+    dir
+}
+
+/// Check, and when it checks emit IR and build, `Main.cinch` in `p` three
+/// ways: without the cache, from a cold cache, and from the warm entry.
+/// The cold and warm checks must use the entry rather than check the base
+/// inline, and every output must be byte-identical across the three.
+fn same_with_and_without_the_cache(p: &Path, expect_ok: bool) {
+    let exe = exe();
+    let base = base_dir();
+    let cache = tempfile::tempdir().unwrap();
+    let go = |args: &[&str], cache_on: bool| -> (Outcome, Vec<String>) {
+        let mut cmd = cinch(&exe, p, cache.path(), &base, args);
+        if !cache_on {
+            cmd.env("CINCH_BASE_CACHE", "0");
+        }
+        run(&mut cmd)
+    };
+    let (source, _) = go(&["check", "Main.cinch"], false);
+    let (cold, notes) = go(&["check", "Main.cinch"], true);
+    assert!(has(&notes, "stored") && !has(&notes, "checking"), "{notes:?}");
+    let (warm, notes) = go(&["check", "Main.cinch"], true);
+    assert!(has(&notes, "hit") && !has(&notes, "checking"), "{notes:?}");
+    assert_eq!(cold, source);
+    assert_eq!(warm, source);
+    assert_eq!(source.code == Some(0), expect_ok, "{source:?}");
+    if !expect_ok {
+        return;
+    }
+    let ir = |cache_on: bool| -> Vec<u8> {
+        let out = p.join("out.ll");
+        let (o, _) = go(&["emit-ir", "Main.cinch", "-o", out.to_str().unwrap()], cache_on);
+        assert_eq!(o.code, Some(0), "{o:?}");
+        std::fs::read(out).unwrap()
+    };
+    assert!(ir(true) == ir(false), "IR differs with the cache");
+    let cpk = |cache_on: bool| -> Vec<u8> {
+        let _ = std::fs::remove_dir_all(p.join("build"));
+        let bin = p.join("bin");
+        let (o, _) = go(&["build", "Main.cinch", "-o", bin.to_str().unwrap()], cache_on);
+        assert_eq!(o.code, Some(0), "{o:?}");
+        std::fs::read(p.join("build/Main.cpk")).unwrap()
+    };
+    assert!(cpk(true) == cpk(false), "Main.cpk differs with the cache");
+    let (run_off, _) = go(&["run", "Main.cinch"], false);
+    let (run_on, _) = go(&["run", "Main.cinch"], true);
+    assert_eq!(run_off.code, Some(42), "{run_off:?}");
+    assert_eq!(run_on, run_off);
+}
+
+/// A proof over a program function that unfolds the base's machine
+/// primitives, which brings them into the program's proof cohort.
+const PRIM_PROOF: &str = "\
+import data/machine
+import relation/eq (Eq, (==))
+
+bump: U8 -> U8
+bump x = if lt-u8 x 255 then wrapping-add-u8 x 1 else x
+
+proof bump-saturates:
+  (x: U8) ->
+  (h: Eq x 255) ->
+  Eq (bump x) 255
+bump-saturates x h = by bv_decide
+
+main: Int
+main = if bump 3 == 4 then 42 else 1
+";
+
+#[test]
+fn a_proof_reaching_base_primitives_uses_the_entry() {
+    let good = modules_project(&[("Main.cinch", PRIM_PROOF)]);
+    same_with_and_without_the_cache(good.path(), true);
+    let refuted = PRIM_PROOF.replace("  Eq (bump x) 255\n", "  Eq (bump x) 0\n");
+    assert_ne!(refuted, PRIM_PROOF);
+    let bad = modules_project(&[("Main.cinch", &refuted)]);
+    same_with_and_without_the_cache(bad.path(), false);
+}
+
+/// `app/show` ends like the base's `text/show`, and importing `data/wide`
+/// brings base class instances at base types (`Eq I128`, `Show U128`) into
+/// the program.
+#[test]
+fn a_module_named_like_a_base_module_uses_the_entry() {
+    let project = modules_project(&[
+        (
+            "Main.cinch",
+            "\
+import data/wide
+import text/show (Show, show)
+import app/show (loud)
+
+main: Int
+main = if loud 7 == \"8\" && show 8 == \"8\" then 42 else 1
+",
+        ),
+        (
+            "app/show.cinch",
+            "\
+import text/show (Show, show)
+
+export loud
+
+loud: Int -> String
+loud n = show (n + 1)
+",
+        ),
+    ]);
+    same_with_and_without_the_cache(project.path(), true);
+}
+
+/// A base module outside the prelude's closure (`data/wide`, loaded when a
+/// program imports it) is checked with the program, never into the entry:
+/// editing it changes the program's result while the entry stays valid.
+#[test]
+fn an_edited_module_outside_the_prelude_is_never_served_from_the_entry() {
+    let exe = exe();
+    let cache = tempfile::tempdir().unwrap();
+    let copy = tempfile::tempdir().unwrap();
+    let base = copy.path().join("prelude");
+    copy_dir(&base_dir(), &base);
+    let module = base.join("data/wide.cinch");
+    let original = std::fs::read_to_string(&module).unwrap();
+    let with_probe = |value: i32| {
+        let text = original.replacen("export ArmAes\n", "export ArmAes\nexport cache-probe\n", 1);
+        assert_ne!(text, original);
+        std::fs::write(&module, format!("{text}\ncache-probe: Int\ncache-probe = {value}\n")).unwrap();
+    };
+    let project = Project::new("import data/wide (cache-probe)\n\nmain: Int\nmain = cache-probe + 41\n");
+    let p = project.path();
+
+    with_probe(1);
+    let (cold, notes) = run(&mut cinch(&exe, p, cache.path(), &base, &["run", "Main.cinch"]));
+    assert!(has(&notes, "stored") && !has(&notes, "checking"), "{notes:?}");
+    assert_eq!(cold.code, Some(42), "{cold:?}");
+    with_probe(2);
+    let (warm, notes) = run(&mut cinch(&exe, p, cache.path(), &base, &["run", "Main.cinch"]));
+    assert!(has(&notes, "hit"), "{notes:?}");
+    assert_eq!(warm.code, Some(43), "the edit is seen: {warm:?}");
+}
+
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).unwrap();
     for entry in std::fs::read_dir(from).unwrap().flatten() {

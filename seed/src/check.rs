@@ -7345,6 +7345,13 @@ struct Checker {
     /// dependency that has to invalidate when a matching instance is
     /// added, and it is the only place that fact exists.
     instance_searches: RefCell<Vec<(String, String, String)>>,
+    /// While a base is checked on its own for the base cache: the heads of
+    /// every class's instance buckets its bodies searched (`*` for an
+    /// undetermined head). A program instance landing in one of these
+    /// buckets could have changed a base body's resolution had it existed
+    /// first, so only such an instance sends the check back to the
+    /// combined order. `None` outside a base check.
+    base_instance_buckets: Option<std::sync::Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>>,
     /// The declaration whose check is running, for the rows above.
     current_declaration: String,
     /// Active function symbol (`Module.fn`) during `check_equations`, used when `record_call_spans_demand` is true.
@@ -7627,6 +7634,12 @@ struct Checker {
     /// Proof-only value elaboration does not execute runtime calls.
     ev_erased_depth: usize,
     native_source_cohort: HashSet<GlobalId>,
+    /// Every checked `prim` unit's source shape: its `(module, name)`
+    /// key, scheme and parameter types. A unit that joins the native source
+    /// proof cohort after it was checked (a program proof reaching a
+    /// cached base primitive) takes its capture from here, exactly as
+    /// `check_prims_for` would have recorded it.
+    prim_source_shapes: HashMap<GlobalId, ((String, String), Arc<Scheme>, Vec<Ty>)>,
     native_source_proofs: NativeSourceProofs,
     native_pending_locals: HashMap<LocalId, usize>,
     native_live_evidence_types: HashSet<String>,
@@ -8283,6 +8296,7 @@ impl Checker {
             editor_modules: HashSet::new(),
             record_instance_searches: false,
             instance_searches: RefCell::new(Vec::new()),
+            base_instance_buckets: None,
             current_declaration: String::new(),
             current_check_fn: String::new(),
             record_call_spans_demand: false,
@@ -8392,6 +8406,7 @@ impl Checker {
             tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
             native_source_cohort: HashSet::new(),
+            prim_source_shapes: HashMap::new(),
             native_source_proofs: NativeSourceProofs::default(),
             native_pending_locals: HashMap::new(),
             native_live_evidence_types: HashSet::new(),
@@ -12718,6 +12733,22 @@ impl Checker {
             }
             _ => out.push(CLeaf { offset, size, float: false }),
         }
+    }
+
+    /// File a base-check search at a determined head.
+    pub(crate) fn note_base_bucket(&self, class: &str, head: &str) {
+        if let Some(buckets) = &self.base_instance_buckets {
+            note_base_bucket(buckets, class, head);
+        }
+    }
+
+    /// A base-check search at an undetermined head, filed when it ends: as
+    /// `*` (any new instance of the class could change its outcome) unless
+    /// it ended ambiguous among several plain candidates, which only an
+    /// instance with a head condition or a generic head can change (`*+`).
+    pub(crate) fn base_star_search(&self, class: &str) -> Option<BaseStarSearch> {
+        let buckets = self.base_instance_buckets.as_ref()?;
+        Some(BaseStarSearch { buckets: buckets.clone(), class: class.to_string(), only_conditional: false })
     }
 
     /// Record that the current declaration's check consulted the instance
@@ -23360,5 +23391,49 @@ mod elaborated_join_tests {
         checker.record_ev_use(LocalId(0), &proposition, &Env::default(), span);
         assert_eq!(*checker.pattern_scope_reads.borrow(), vec![true, true]);
         assert!(checker.ev_uses.borrow().is_empty());
+    }
+}
+
+fn note_base_bucket(buckets: &std::sync::Mutex<HashMap<String, HashSet<String>>>, class: &str, head: &str) {
+    let mut buckets = buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    match buckets.get_mut(class) {
+        Some(heads) => {
+            if !heads.contains(head) {
+                heads.insert(head.to_string());
+            }
+        }
+        None => {
+            buckets.insert(class.to_string(), HashSet::from([head.to_string()]));
+        }
+    }
+}
+
+/// The head a base-check instance bucket is filed under: `*` for an
+/// undetermined (metavariable) type, the arity for a tuple, `->` for a
+/// function, `(param)` for a rigid type variable, otherwise the
+/// type's head symbol. A program instance's first target argument is
+/// filed the same way, so the two meet in one bucket.
+pub(crate) fn base_bucket_head(ty: &Ty) -> String {
+    match ty {
+        Ty::Meta(_) => "*".to_string(),
+        Ty::Tuple(fields) => format!("({})", fields.len()),
+        Ty::Fun(..) => "->".to_string(),
+        // Only an instance whose target is itself a parameter matches a
+        // rigid type variable, and such an instance meets every bucket.
+        Ty::Param(_) => "(param)".to_string(),
+        _ => crate::driver::query::head_symbol(&ty.to_string()).unwrap_or_else(|| "*".to_string()),
+    }
+}
+
+/// See [`Checker::base_star_search`].
+pub(crate) struct BaseStarSearch {
+    buckets: std::sync::Arc<std::sync::Mutex<HashMap<String, HashSet<String>>>>,
+    class: String,
+    pub(crate) only_conditional: bool,
+}
+
+impl Drop for BaseStarSearch {
+    fn drop(&mut self) {
+        note_base_bucket(&self.buckets, &self.class, if self.only_conditional { "*+" } else { "*" });
     }
 }

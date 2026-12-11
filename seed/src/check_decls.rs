@@ -18302,6 +18302,21 @@ impl Checker {
         self.check_prims_for(|_| true)
     }
 
+    /// Record a checked primitive's source capture when it is in the native
+    /// source proof cohort.
+    fn capture_prim_source(&mut self, unit: &GlobalId) {
+        if !self.retains_native_source_unit(unit) { return; }
+        let Some((source_key, scheme, arg_tys)) = self.prim_source_shapes.get(unit).cloned() else { return };
+        let parameters = arg_tys.iter().map(|ty| {
+            let local = self.fresh_local();
+            self.note_local_ty(local, ty);
+            local
+        }).collect();
+        self.top_schemes.entry(source_key.clone()).or_insert(scheme);
+        self.source_captures.insert(unit.clone(),
+            crate::source_carriers::SourceCapture::primitive(source_key, parameters));
+    }
+
     fn check_prims_for(&mut self, filter: impl Fn(&str) -> bool) -> Result<()> {
         let mut selected = Vec::new();
         let mut remaining = Vec::new();
@@ -18693,17 +18708,10 @@ impl Checker {
             if selected_required_isa != 0 {
                 prim_hints.required_isa |= selected_required_isa;
             }
-            if self.retains_native_source_unit(&GlobalId(unit.clone())) {
-                let source_key = (module.clone(), p.name.text.clone());
-                let parameters = arg_tys.iter().map(|ty| {
-                    let local = self.fresh_local();
-                    self.note_local_ty(local, ty);
-                    local
-                }).collect();
-                self.top_schemes.entry(source_key.clone()).or_insert(Arc::new(s));
-                self.source_captures.insert(GlobalId(unit.clone()),
-                    crate::source_carriers::SourceCapture::primitive(source_key, parameters));
-            }
+            let source_key = (module.clone(), p.name.text.clone());
+            self.prim_source_shapes
+                .insert(GlobalId(unit.clone()), (source_key, Arc::new(s), arg_tys.clone()));
+            self.capture_prim_source(&GlobalId(unit.clone()));
             self.fns.push(crate::core::FnDef {
                 id: crate::core::GlobalId(unit.clone()),
                 params: (0..arity).map(|i| format!("p{i}")).collect(),
@@ -35092,12 +35100,15 @@ fn base_split_refusal(
     if module_preludes.keys().any(|m| base.contains(m.as_str())) {
         return Some("a package setting names a base module");
     }
+    // A program module only reaches a base module's checking when it is
+    // that module, an ancestor or a child of one: base bodies resolve
+    // module names through their own imports, nested modules and parent
+    // chain, never by a module's last segment, so `data/wide` beside the
+    // base's `prim/wide` changes nothing the base sees.
     for m in modules {
         let name = m.name.text.as_str();
-        let last = name.rsplit('/').next().unwrap_or(name);
         if base.contains(name)
             || base.iter().any(|b| b.starts_with(name) && b.as_bytes().get(name.len()) == Some(&b'/'))
-            || base.iter().any(|b| b.rsplit('/').next() == Some(last))
             || m.parent_module.as_deref().is_some_and(|p| base.contains(p))
         {
             return Some("a program module shares a name with a base module");
@@ -35336,6 +35347,9 @@ fn check_program_multi_full_prepared_core(
             c.editor_modules = modules.iter().map(|module| module.name.text.clone()).collect();
         }
         c.defer_generated_headers = defer_generated_headers;
+        if base_only {
+            c.base_instance_buckets = Some(std::sync::Arc::new(std::sync::Mutex::new(HashMap::new())));
+        }
         c.install_builtins();
         c.allow_eval = profile.allow_eval;
         c.usize_bits = profile.word_size;
@@ -35780,6 +35794,38 @@ fn check_program_multi_full_prepared_core(
                 || c.sigs.contains_key(name)
                 || c.module_views.values().flatten().any(|v| v.alias == name)
         });
+        // Whether the base's bodies searched the bucket a program instance
+        // lands in: its class at its head, or at an undetermined head.
+        // Instance resolution is global, so only such a search could have
+        // found the instance in the combined order.
+        let base_searched = |c: &Checker, inst: &InstanceInfo| {
+            let Some(buckets) = &c.base_instance_buckets else { return true };
+            let buckets = buckets.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(heads) = buckets.get(&inst.target.class) else { return false };
+            let head = inst
+                .target
+                .args
+                .first()
+                .map(|t| match t {
+                    // A named type, tuple or function lands in its own bucket; any
+                    // other target (a parameter, a thunk) may
+                    // meet every search, as if undetermined.
+                    Ty::Adt(..) | Ty::Tuple(_) | Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit
+                    | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Fun(..) => crate::check::base_bucket_head(t),
+                    _ => "*".to_string(),
+                })
+                .unwrap_or_else(|| "*".to_string());
+            // A plain instance: no head condition, no predicate parameters,
+            // no obligation context.
+            let conditional = !inst.prop_params.is_empty()
+                || !Checker::prop_param_names(&inst.params, &inst.target).is_empty()
+                || inst.ctx.iter().any(|item| matches!(item, InstCtx::Oblig(_)))
+                || inst.target.args.iter().any(|t| c.refine_view(t).is_some());
+            head == "*"
+                || heads.contains("*")
+                || (conditional && heads.contains("*+"))
+                || heads.contains(&head)
+        };
         let reaches_base: Option<&'static str> = if alias_clash {
             Some("a program module is named like a base type, class or import alias")
         } else {
@@ -35807,9 +35853,11 @@ fn check_program_multi_full_prepared_core(
                     }) {
                         Some("the program extends an open type of the base")
                     } else if c.instance_list[instances_before..].iter().any(|inst| {
-                        classes_before.contains(&inst.target.class) && !user_head(inst)
+                        classes_before.contains(&inst.target.class)
+                            && !user_head(inst)
+                            && base_searched(&c, inst)
                     }) {
-                        Some("the program declares a base class instance at a base type")
+                        Some("the program declares a base class instance in a bucket the base searched")
                     } else {
                         // Task forwarders found for base definitions before
                         // the base bodies were checked stay as they were;
@@ -35818,17 +35866,30 @@ fn check_program_multi_full_prepared_core(
                         finish_headers(&mut c, &base_names)?;
                         c.task_forwarders.retain(|id| !is_base_unit(&id.0));
                         c.task_forwarders.extend(base_forwarders);
-                        if c.native_source_cohort.iter().any(|id| {
-                            is_base_unit(&id.0) && !cohort_before.contains(id)
-                        }) {
-                            Some("the program's proofs reach base definitions")
+                        // Base units the program's proofs pull into the
+                        // native source proof cohort. A primitive's capture
+                        // is recorded from its checked shape, in unit order;
+                        // a function body has to be checked with its source
+                        // retained, so it sends the check back.
+                        let mut reached: Vec<GlobalId> = c.native_source_cohort.iter()
+                            .filter(|id| is_base_unit(&id.0) && !cohort_before.contains(*id))
+                            .cloned()
+                            .collect();
+                        if reached.iter().any(|id| !c.prim_source_shapes.contains_key(id)) {
+                            Some("the program's proofs reach base function bodies")
                         } else {
+                            reached.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+                            for unit in &reached {
+                                c.capture_prim_source(unit);
+                            }
                             None
                         }
                     }
                 }
             }
         };
+        // The program's own searches are not the base's.
+        c.base_instance_buckets = None;
         match reaches_base {
             None => split = Some((c, completed)),
             Some(reason) => store.note(&format!("checking the base inline: {reason}")),
