@@ -1267,3 +1267,65 @@ fn a_signed_truncating_step_on_an_unknown_width_is_unreadable() {
         "not a decidable arithmetic expression",
     );
 }
+
+
+// ------------------------- round three: locally bound names and group scoping
+
+#[test]
+fn a_parameter_named_for_a_refined_callee_keeps_its_own_meaning() {
+    // `half` is `down`'s second *parameter*, so `half i` is the caller's
+    // function and the top-level `half`'s postcondition `r < n` says nothing
+    // about it. `down 5 (\x -> x)` never moves; only the unshadowed spelling
+    // may rely on the refinement. The control below keeps this from passing
+    // for the wrong reason.
+    let shadowed = "half: (n: { n: Nat | n > 0 }) -> { r: Nat | r < n }\n\
+         half n = n - 1\n\
+         \n\
+         #[decreases(i)]\n\
+         down: Nat -> (Nat -> Nat) -> Nat\n\
+         down i half = if i > 0 then (let j = half i in down j half) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(shadowed, "shadowed-refined-callee.cinch") {
+        Ok(()) => panic!("shadowed-refined-callee: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating") || e.contains("did not"),
+            "shadowed-refined-callee: error {e:?} does not name a termination failure"
+        ),
+    }
+    let unshadowed = "half: (n: { n: Nat | n > 0 }) -> { r: Nat | r < n }\n\
+         half n = n - 1\n\
+         \n\
+         #[decreases(i)]\n\
+         down: Nat -> Nat\n\
+         down i = if i > 0 then (let j = half i in down j) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(unshadowed, "unshadowed-refined-callee.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("unshadowed-refined-callee: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_memo_bound_function_is_not_the_top_level_one() {
+    // A `~` memo binding is in scope for its whole group, so `inc` here is the
+    // memo cell, not the top-level incrementing helper. Reading the top-level
+    // definition made `walk` look like it ascends.
+    rejects(
+        "memo-bound-function",
+        "inc: U64 -> U64\n\
+         inc w = wrapping-add-u64 w 1\n\
+         \n\
+         walk: U64 -> U64 -> U64\n\
+         walk i n =\n\
+         \x20 let ~inc = \\x -> wrapping-sub-u64 x 3 in\n\
+         \x20 if lt-u64 i n then walk (inc i) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}

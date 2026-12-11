@@ -14143,6 +14143,24 @@ impl Checker {
                 }
                 Some((name, args.iter().collect()))
             }
+            // Every lazy binding of this group is in scope for every sibling
+            // body, including its own (hygiene allocates all the memo cells
+            // before elaborating any strict body, ast.rs `hyg_locals`). Record
+            // them all first, so a lazy value named for an arithmetic form is
+            // not read through the name table by a body that runs "before" it.
+            {
+                let mut lazy_env = env.clone();
+                for l in decls {
+                    if let ast::LocalDecl::Lazy { pat, .. } = l {
+                        let mut bound = Vec::new();
+                        collect_pat_bound_vars(pat, &mut bound);
+                        for b in &bound {
+                            lazy_env.shadow_var(b, shadow_seq);
+                        }
+                    }
+                }
+                *env = lazy_env;
+            }
             for l in decls {
                 match l {
                     ast::LocalDecl::Bind { pat, body: rhs, .. } => {
@@ -14229,7 +14247,17 @@ impl Checker {
                             // about the bound value: the callee already
                             // checked it, so a measure may rely on the
                             // callee's postcondition.
-                            if let Some((head, call_args)) = call_head_and_args(rhs) {
+                            //
+                            // The callee has to *be* the top-level
+                            // declaration, though. A head this equation binds
+                            // is a local value (`down i half` calls the
+                            // caller's `half`), so the top-level `half`'s
+                            // refinement says nothing about its result:
+                            // `down 5 (\x -> x)` never moves, yet the
+                            // refinement `r < n` would prove that it does.
+                            let locally_bound =
+                                |head: &str| !head.contains('/') && env.bound_names.contains(head);
+                            if let Some((head, call_args)) = call_head_and_args(rhs).filter(|(h, _)| !locally_bound(h)) {
                                 let mut its = Vec::new();
                                 let mut ok = true;
                                 for a in &call_args {
@@ -15202,14 +15230,23 @@ impl Checker {
                         measures, handler, env, shadow_seq, dec_span,
                     )?;
                 }
-                ast::Term::With { value, body, .. } => {
+                ast::Term::With { name, value, body, .. } => {
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, value, env, shadow_seq, dec_span,
                     )?;
+                    // `with (x = e) in body` binds `x` as a value for the
+                    // body (hygiene binds it too, ast.rs), so a body that
+                    // applies `x` to two arguments is calling the supplied
+                    // value, not a top-level function of that spelling: a
+                    // capability named `add` must not read as `+`. The
+                    // binding is also fresh against the outer `x`, which the
+                    // shadowing does.
+                    let mut with_env = env.clone();
+                    with_env.shadow_var(&name.text, shadow_seq);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
-                        measures, body, env, shadow_seq, dec_span,
+                        measures, body, &with_env, shadow_seq, dec_span,
                     )?;
                 }
                 ast::Term::TableQuery { kind, .. } => match kind {
