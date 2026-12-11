@@ -544,6 +544,50 @@ main =
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A value of a type whose constructors carry no fields is a word at
+/// compile time; drawn into a rule, alone or inside a record, it crosses
+/// back into a `meta fn` as the same constructor, so matching on it finds
+/// its alternative.
+#[test]
+fn constructors_without_fields_cross_a_rule_draw() {
+    let dir = scratch_dir("enum_draw");
+    let main = "\
+import data/string (string-concat)
+
+data Color
+  | Red: Color
+  | Green: Color
+
+data Swatch = { color: Color, size: Nat }
+
+meta table Seen = { what: String }
+
+name: Color -> String
+name c = case c of
+  Red -> \"red\"
+  Green -> \"green\"
+
+meta rule colors = do
+  c <- [Red, Green]
+  insert Seen { what = name c }
+
+meta rule swatches = do
+  s <- [Swatch { color = Green, size = 1 }]
+  insert Seen { what = string-concat \"swatch-\" (name s.color) }
+
+main: Int
+main = 0
+";
+    std::fs::write(dir.join("Main.cinch"), main).unwrap();
+    let out = cinch_cmd(&dir).args(["meta", "inspect", "Seen", "Main.cinch"]).output().unwrap();
+    let seen = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "{seen}{}", String::from_utf8_lossy(&out.stderr));
+    for what in ["\"red\"", "\"green\"", "\"swatch-green\""] {
+        assert!(seen.lines().any(|l| l.trim() == what), "no row {what}:\n{seen}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A reflection read sees the rows of the scope it names (specification
 /// section 3.3): `local` the rule's module, `package` the modules of the
 /// rule's package and of the packages it imports directly, `world` every

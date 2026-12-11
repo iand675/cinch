@@ -46194,9 +46194,14 @@ impl Checker {
                 }
             }
         }
-        self.types
-            .get(type_key)
-            .and_then(|ts| ts.first())
+        // A type no qualified table holds yet (a header still deferred):
+        // the target module's own type of that name before any other
+        // module's.
+        let named = self.types.get(type_key)?;
+        named
+            .iter()
+            .find(|t| t.module == target_mod)
+            .or_else(|| named.first())
             .map(|t| {
                 if self.embedded_modules.contains(&t.module) {
                     "<builtin>".to_string()

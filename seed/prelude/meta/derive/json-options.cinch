@@ -1,0 +1,354 @@
+-- Meta.Derive.JsonOptions: the `#[json(...)]` options of the `ToJSON`
+-- and `FromJSON` derivers (design/relational-metaprogramming-proposal.md
+-- section 14.2).
+--
+-- A type's `#[json(...)]` configures how its derived instances encode it,
+-- every option optional, later attributes overriding earlier ones:
+--
+--   #[json(field_label = "snake_case", drop_prefix = "usr", omit_nothing)]
+--   data User = { usrFirstName: String, usrNick: Option String }
+--     deriving (ToJSON, FromJSON)
+--
+--   field_label, constructor_tag    "identity", "snake_case", "camel_case"
+--                                   or "kebab_case": how a field label or
+--                                   constructor tag is spelled
+--   drop_prefix                     a prefix cut from each field label
+--   sum                             "tagged_object" (the default),
+--                                   "untagged", "object_with_single_field"
+--                                   or "two_elem_array"
+--   tag_field, contents_field       the keys of a tagged object ("tag",
+--                                   "contents")
+--   omit_nothing                    leave out `Option` fields that are `None`
+--   allow_omitted_fields            read a missing `Option` field as `None`
+--                                   (on by default)
+--   reject_unknown                  refuse an object with other keys
+--   unwrap_unary_records            encode a one-field record as its field
+--   tag_single_constructors         tag a type of one constructor too
+--   all_nullary_to_string_tag       encode a type whose constructors have
+--                                   no fields as the tag string (on by
+--                                   default)
+--
+-- A flag option is `name`, `name = true` or `name = false`. A record
+-- field's `#[json(...)]` takes the one option `flatten`. A request to
+-- derive either class over a type whose options do not read is refused
+-- with the option named.
+
+import data/bool
+import data/char
+import data/core
+import data/list
+import data/option
+import data/result
+import data/string
+import data/symbol
+import data/reflect
+import category/foldable (all)
+import relation/eq ((==))
+import meta/compiler (diag, package)
+import meta/derive (fields-of, unqualified-type-text)
+
+export Casing, Identity, SnakeCase, CamelCase, KebabCase
+export SumMode, TaggedObject, Untagged, ObjectWithSingleField, TwoElemArray
+export JsonOptions, json-options, json-signature, field-label, constructor-tag
+export Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional
+
+
+-- How a field label or constructor tag is spelled.
+data Casing
+  | Identity: Casing
+  | SnakeCase: Casing
+  | CamelCase: Casing
+  | KebabCase: Casing
+
+-- How a value of a type with several constructors is encoded.
+data SumMode
+  | TaggedObject: SumMode
+  | Untagged: SumMode
+  | ObjectWithSingleField: SumMode
+  | TwoElemArray: SumMode
+
+data JsonOptions = {
+  field_label: Casing,
+  drop_prefix: String,
+  constructor_tag: Casing,
+  sum: SumMode,
+  tag_field: String,
+  contents_field: String,
+  omit_nothing: Bool,
+  allow_omitted_fields: Bool,
+  reject_unknown: Bool,
+  unwrap_unary_records: Bool,
+  tag_single_constructors: Bool,
+  all_nullary_to_string_tag: Bool,
+}
+
+-- Why a `#[json(...)]` attribute does not read.
+data OptionError
+  | NoOptions: OptionError
+  | MissingValue: String -> OptionError
+  | NotAString: String -> OptionError
+  | NotABool: String -> String -> OptionError
+  | UnknownCasing: String -> String -> OptionError
+  | UnknownSum: String -> OptionError
+  | UnknownOption: String -> OptionError
+  | NoFieldOption: OptionError
+  | UnknownFieldOption: String -> OptionError
+
+
+-- Whether `sig` is one of the two classes these options configure.
+json-signature: Symbol -> Bool
+json-signature sig = sig == 'text/json/types/ToJSON || sig == 'text/json/types/FromJSON
+
+-- The options the `#[json(...)]` attributes among `attrs` set, read in
+-- order over the defaults.
+json-options: List Attr -> Result OptionError JsonOptions
+json-options attrs = apply-attrs defaults attrs
+
+defaults: JsonOptions
+defaults = JsonOptions {
+  field_label = Identity,
+  drop_prefix = "",
+  constructor_tag = Identity,
+  sum = TaggedObject,
+  tag_field = "tag",
+  contents_field = "contents",
+  omit_nothing = False,
+  allow_omitted_fields = True,
+  reject_unknown = False,
+  unwrap_unary_records = False,
+  tag_single_constructors = False,
+  all_nullary_to_string_tag = True,
+}
+
+apply-attrs: JsonOptions -> List Attr -> Result OptionError JsonOptions
+apply-attrs opts attrs = case attrs of
+  Nil -> Ok opts
+  Cons a rest | a.name == "json" -> case a.args of
+    Nil -> Err NoOptions
+    args -> case apply-args opts args of
+      Ok next -> apply-attrs next rest
+      Err e -> Err e
+  Cons _ rest -> apply-attrs opts rest
+
+apply-args: JsonOptions -> List AttrArg -> Result OptionError JsonOptions
+apply-args opts args = case args of
+  Nil -> Ok opts
+  Cons arg rest -> case apply-arg opts arg of
+    Ok next -> apply-args next rest
+    Err e -> Err e
+
+-- One option: `name` or `name = value`.
+apply-arg: JsonOptions -> AttrArg -> Result OptionError JsonOptions
+apply-arg opts arg = case arg of
+  AttrFlag key -> apply-option opts key None
+  AttrKeyed key value -> apply-option opts key (Some value)
+  other -> Err (UnknownOption (arg-text other))
+
+apply-option: JsonOptions -> String -> Option AttrArg -> Result OptionError JsonOptions
+apply-option opts key value = case key of
+  "field_label" -> map-result (\c -> JsonOptions { ..opts, field_label = c }) (casing-value key value)
+  "drop_prefix" -> map-result (\s -> JsonOptions { ..opts, drop_prefix = s }) (string-value key value)
+  "constructor_tag" -> map-result (\c -> JsonOptions { ..opts, constructor_tag = c }) (casing-value key value)
+  "sum" -> map-result (\m -> JsonOptions { ..opts, sum = m }) (sum-value key value)
+  "tag_field" -> map-result (\s -> JsonOptions { ..opts, tag_field = s }) (string-value key value)
+  "contents_field" -> map-result (\s -> JsonOptions { ..opts, contents_field = s }) (string-value key value)
+  "omit_nothing" -> map-result (\b -> JsonOptions { ..opts, omit_nothing = b }) (bool-value key value)
+  "allow_omitted_fields" -> map-result (\b -> JsonOptions { ..opts, allow_omitted_fields = b }) (bool-value key value)
+  "reject_unknown" -> map-result (\b -> JsonOptions { ..opts, reject_unknown = b }) (bool-value key value)
+  "unwrap_unary_records" -> map-result (\b -> JsonOptions { ..opts, unwrap_unary_records = b }) (bool-value key value)
+  "tag_single_constructors" -> map-result (\b -> JsonOptions { ..opts, tag_single_constructors = b }) (bool-value key value)
+  "all_nullary_to_string_tag" -> map-result (\b -> JsonOptions { ..opts, all_nullary_to_string_tag = b }) (bool-value key value)
+  _ -> Err (UnknownOption key)
+
+-- The quoted string `key = "..."` gives.
+string-value: String -> Option AttrArg -> Result OptionError String
+string-value key value = case value of
+  None -> Err (MissingValue key)
+  Some (AttrString s) -> Ok s
+  Some _ -> Err (NotAString key)
+
+-- A bare flag is on; `= true` and `= false` say which.
+bool-value: String -> Option AttrArg -> Result OptionError Bool
+bool-value key value = case value of
+  None -> Ok True
+  Some (AttrBool b) -> Ok b
+  Some other -> Err (NotABool key (arg-text other))
+
+casing-value: String -> Option AttrArg -> Result OptionError Casing
+casing-value key value = case string-value key value of
+  Err e -> Err e
+  Ok "identity" -> Ok Identity
+  Ok "snake_case" -> Ok SnakeCase
+  Ok "camel_case" -> Ok CamelCase
+  Ok "kebab_case" -> Ok KebabCase
+  Ok other -> Err (UnknownCasing key other)
+
+sum-value: String -> Option AttrArg -> Result OptionError SumMode
+sum-value key value = case string-value key value of
+  Err e -> Err e
+  Ok "tagged_object" -> Ok TaggedObject
+  Ok "untagged" -> Ok Untagged
+  Ok "object_with_single_field" -> Ok ObjectWithSingleField
+  Ok "two_elem_array" -> Ok TwoElemArray
+  Ok other -> Err (UnknownSum other)
+
+-- Why a field's `#[json(...)]` attributes among `attrs` do not read, if
+-- they do not: each takes the one option `flatten`.
+field-option-error: List Attr -> Option OptionError
+field-option-error attrs = case attrs of
+  Nil -> None
+  Cons a rest | a.name == "json" -> case a.args of
+    Nil -> Some NoFieldOption
+    args -> or-else (find-map not-flatten args) (field-option-error rest)
+  Cons _ rest -> field-option-error rest
+
+not-flatten: AttrArg -> Option OptionError
+not-flatten arg = case arg of
+  AttrFlag "flatten" -> None
+  other -> Some (UnknownFieldOption (arg-text other))
+
+find-map: (a -> Option b) -> List a -> Option b
+find-map f xs = case xs of
+  Nil -> None
+  Cons x rest -> case f x of
+    Some y -> Some y
+    None -> find-map f rest
+
+-- An attribute argument as the source spells it.
+arg-text: AttrArg -> String
+arg-text arg = case arg of
+  AttrFlag name -> name
+  AttrKeyed key value -> string-concat-all [key, " = ", arg-text value]
+  AttrString s -> string-concat-all ["\"", s, "\""]
+  AttrInt i -> string-from-int i
+  AttrBool b -> if b then "true" else "false"
+  AttrCall name args -> string-concat-all [name, "(", string-join (map arg-text args) ", ", ")"]
+  AttrText text -> text
+
+message: OptionError -> String
+message e = case e of
+  NoOptions -> "`#[json(...)]` requires at least one option"
+  MissingValue key -> string-concat-all ["`#[json(", key, " = \"...\")]` requires a value"]
+  NotAString key -> string-concat-all ["`#[json(", key, " = ...)]` expects a quoted string literal"]
+  NotABool key other -> string-concat-all ["`#[json(", key, " = ", other, ")]` expects `true` or `false`"]
+  UnknownCasing key other -> string-concat-all [
+    "unknown `", key, "` value `", other,
+    "` in `#[json(...)]` (expected `identity`, `snake_case`, `camel_case`, or `kebab_case`)"]
+  UnknownSum other -> string-concat-all [
+    "unknown `sum` mode `", other,
+    "` in `#[json(...)]` (expected `tagged_object`, `untagged`, `object_with_single_field`, or `two_elem_array`)"]
+  UnknownOption key -> string-concat-all ["unknown option `", key, "` in `#[json(...)]`"]
+  NoFieldOption -> "`#[json(...)]` on a field requires an option (`flatten`)"
+  UnknownFieldOption item -> string-concat-all ["unknown field option `", item, "` in `#[json(...)]` (a record field takes `flatten`)"]
+
+
+-- A deriving request for either class over a type whose options do not
+-- read is refused on the type, once however many classes it derives.
+scoped meta rule refuse-json-options = do
+  req <- compiler/DeriveRequest
+  guard (json-signature req.signature)
+  ty <- meta/types { symbol = req.target }
+  e <- errors [json-options ty.attrs]
+  insert compiler/Diagnostic (diag/error "E-DERIVE-JSON-OPTION" ty.span (message e) |> diag/for-symbol req.target)
+
+scoped meta rule refuse-json-field-options = do
+  req <- compiler/DeriveRequest
+  guard (json-signature req.signature)
+  f <- fields-of package req.target
+  e <- option-to-list (field-option-error f.attrs)
+  insert compiler/Diagnostic (diag/error "E-DERIVE-JSON-OPTION" f.span (message e) |> diag/for-symbol req.target)
+
+
+-- A field label: `drop_prefix` cut from the field's name, then spelled
+-- as `field_label` says.
+field-label: JsonOptions -> String -> String
+field-label opts name = spell opts.field_label (without-prefix opts.drop_prefix name)
+
+without-prefix: String -> String -> String
+without-prefix prefix name =
+  if not (prefix == "") && string-has-prefix prefix name
+  then pack (drop (list-length (unpack prefix)) (unpack name))
+  else name
+
+-- A constructor tag: the constructor's name spelled as `constructor_tag`
+-- says.
+constructor-tag: JsonOptions -> String -> String
+constructor-tag opts name = spell opts.constructor_tag name
+
+spell: Casing -> String -> String
+spell casing s = case casing of
+  Identity -> s
+  SnakeCase -> pack (separated '_' (unpack s) False False)
+  KebabCase -> pack (separated '-' (unpack s) False False)
+  CamelCase -> pack (camel (unpack s) True False)
+
+-- Words joined by `sep`, lowered: a word starts at a `-` or `_` (which
+-- becomes `sep`), at a capital after a lower-case letter or digit, and at
+-- the last capital of a run followed by a lower-case letter
+-- (`HTTPServer` is `http_server`). `after-lower` and `after-upper` say
+-- what the previous character was.
+separated: Char -> List Char -> Bool -> Bool -> List Char
+separated sep cs after-lower after-upper = case cs of
+  Nil -> Nil
+  Cons c rest | c == '-' || c == '_' -> Cons sep (separated sep rest False False)
+  Cons c rest | is-ascii-upper c ->
+    let lowered = Cons (to-lower-ascii c) (separated sep rest False True) in
+    if after-lower || (after-upper && starts-lower rest) then Cons sep lowered else lowered
+  Cons c rest -> Cons c (separated sep rest (is-ascii-lower c || is-ascii-digit c) False)
+
+starts-lower: List Char -> Bool
+starts-lower cs = case cs of
+  Cons c _ -> is-ascii-lower c
+  Nil -> False
+
+-- camelCase: the first letter lowered, every letter after a `-` or `_`
+-- raised, the separators dropped. A separator before the first letter
+-- raises nothing.
+camel: List Char -> Bool -> Bool -> List Char
+camel cs first raise = case cs of
+  Nil -> Nil
+  Cons c rest | c == '-' || c == '_' -> camel rest first (raise || not first)
+  Cons c rest | first -> Cons (to-lower-ascii c) (camel rest False False)
+  Cons c rest | raise -> Cons (to-upper-ascii c) (camel rest False False)
+  Cons c rest -> Cons c (camel rest False False)
+
+
+-- How a derived instance encodes each constructor of a type: as its one
+-- field (a `#[repr(transparent)]` wrapper, or a one-field record under
+-- `unwrap_unary_records`), as its tag string (constructors without
+-- fields, under `all_nullary_to_string_tag`), tagged as `sum` says
+-- (several constructors, or one under `tag_single_constructors`), or as
+-- its fields alone.
+data Layout
+  | Unwrapped: Layout
+  | StringTags: Layout
+  | Tagged: Layout
+  | Plain: Layout
+
+layout: JsonOptions -> MetaTypes -> List MetaCtors -> Layout
+layout opts ty ctors = case ctors of
+  Cons c Nil | one-field c && (has-attr-in ty.attrs "repr-transparent" || (c.is_record_ctor && opts.unwrap_unary_records)) ->
+    Unwrapped
+  _ | opts.all_nullary_to_string_tag && not (is-record ctors) && all-nullary ctors -> StringTags
+  Cons _ (Cons _ _) -> Tagged
+  Cons _ Nil | opts.tag_single_constructors -> Tagged
+  _ -> Plain
+
+one-field: MetaCtors -> Bool
+one-field c = list-length c.arg_types == 1
+
+is-record: List MetaCtors -> Bool
+is-record ctors = case ctors of
+  Cons c Nil -> c.is_record_ctor
+  _ -> False
+
+-- Whether there are constructors and none has a field.
+all-nullary: List MetaCtors -> Bool
+all-nullary ctors = case ctors of
+  Nil -> False
+  _ -> all (\c -> is-empty c.arg_types) ctors
+
+-- Whether a field's type is an `Option`, which `omit_nothing` and
+-- `allow_omitted_fields` treat as one that may be missing.
+is-optional: MetaFields -> Bool
+is-optional f = string-has-prefix "Option " (unqualified-type-text f.field_type)

@@ -409,6 +409,25 @@ impl Checker {
         Some((fn_id(&kind.module, name).0.to_string(), info.clone()))
     }
 
+    /// The constructor without fields of the type `identity` that the
+    /// compile-time word `w` is (its niche sentinel, or else its tag): its
+    /// unit and tag.
+    fn nullary_ctor_of_word(&self, identity: &str, w: i64) -> Option<(String, usize)> {
+        let kind = self.known_type(identity)?;
+        kind.ctors.iter().find_map(|(name, _)| {
+            let info = self.qualified.get(&(kind.module.clone(), name.clone()))?;
+            let ValueKind::Ctor { tag, runtime_arity: 0, .. } = &info.kind else {
+                return None;
+            };
+            let unit = fn_id(&kind.module, name);
+            let word = match self.niche_ctors.get(&unit) {
+                Some((_, crate::check::NicheCtorPlan::Nullary { sentinel })) => *sentinel,
+                _ => *tag as i64,
+            };
+            (word == w).then(|| (unit.0.to_string(), *tag))
+        })
+    }
+
     /// The field types of a constructor at the expected type's arguments.
     fn meta_ctor_field_tys(info: &ValueInfo, args: &[Ty]) -> Vec<Ty> {
         let ValueKind::Ctor { field_tys, field_erased, ty_params, .. } = &info.kind else {
@@ -734,13 +753,26 @@ impl Checker {
         match v {
             Value::Unit => MetaValue::Unit,
             Value::Bool(b) => MetaValue::Bool(*b),
-            Value::Word(w) => match ty {
-                Some(Ty::Prim(Scalar::Char)) => char::from_u32(*w as u32).map(MetaValue::Char).unwrap_or(MetaValue::Int(i128::from(*w))),
-                Some(Ty::Nat | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::Usize)) if *w >= 0 => {
-                    MetaValue::Nat(*w as u128)
+            // A constructor without fields is a word at compile time; it
+            // crosses as the constructor of the type it was produced at.
+            Value::Word(w) => {
+                let ctor = match ty {
+                    Some(Ty::Adt(identity, _)) => self.nullary_ctor_of_word(identity, *w),
+                    _ => None,
+                };
+                match (ctor, ty) {
+                    (Some((ctor, tag)), _) => MetaValue::Adt { ctor, tag: tag as u32, fields: Vec::new() },
+                    (None, Some(Ty::Prim(Scalar::Char))) => {
+                        char::from_u32(*w as u32).map(MetaValue::Char).unwrap_or(MetaValue::Int(i128::from(*w)))
+                    }
+                    (None, Some(Ty::Nat | Ty::Prim(Scalar::U8 | Scalar::U16 | Scalar::U32 | Scalar::U64 | Scalar::Usize)))
+                        if *w >= 0 =>
+                    {
+                        MetaValue::Nat(*w as u128)
+                    }
+                    _ => MetaValue::Int(i128::from(*w)),
                 }
-                _ => MetaValue::Int(i128::from(*w)),
-            },
+            }
             Value::Big { nat, digits } => {
                 let parsed = if *nat {
                     digits.parse::<u128>().ok().map(MetaValue::Nat)

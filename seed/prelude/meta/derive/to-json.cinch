@@ -1,0 +1,202 @@
+-- Meta.Derive.ToJson: the deriver behind `deriving (ToJSON)`
+-- (design/relational-metaprogramming-proposal.md section 14.2).
+--
+-- The derived instance builds a value's JSON both as a `Value` and as a
+-- streaming `Encoding`, one alternative per constructor, encoded as the
+-- type's `#[json(...)]` options say (meta/derive/json-options):
+--
+--   #[json(field_label = "snake_case")]
+--   data Point = { coord-x: Int, coord-y: Int } deriving (ToJSON)
+--
+--   instance ToJSON_Point: ToJSON Point
+--     to-json x = case x of
+--       Point g0 g1 -> object (Cons (Pair "coord_x" (to-json g0)) (Cons (Pair "coord_y" (to-json g1)) Nil))
+--     to-encoding x = case x of
+--       Point g0 g1 -> pairs (json-series-cons "coord_x" g0 (json-series-cons "coord_y" g1 SeriesNil))
+--
+-- A record is an object of its fields, a constructor of one field that
+-- field, and one of several fields an array of them. A type of several
+-- constructors tags each (`{"tag": "Circle", "contents": 3}` by default).
+-- The instance context asks `ToJSON` of each parameter a field needs it
+-- of (`derived-constraints`).
+
+import data/core
+import data/list
+import data/result
+import data/symbol
+import data/reflect
+import relation/eq ((==))
+import text/json/types (ToJSON, to-json, to-encoding, Pair, VString, VArray, ArrCons, ArrNil, object, pairs, SeriesCons, SeriesNil, string-encoding, empty-array-encoding, empty-object-encoding)
+import text/json/generic (json-opt-pair-cons, json-opt-series-cons, json-series-cons, json-array-encoding)
+import meta/compiler (decl, package)
+import meta/derive (DerivedConstraint, ctors-of, fields-of, source-instance, derived-constraints, derived-instance-name, erased-fields, erased-field-error)
+import meta/derive/json-options (JsonOptions, json-options, field-label, constructor-tag, SumMode, TaggedObject, Untagged, ObjectWithSingleField, TwoElemArray, Layout, Unwrapped, StringTags, Tagged, Plain, layout, is-optional)
+import meta/ast as ast
+
+export to-json-instance
+
+
+scoped meta rule derive-to-json = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/json/types/ToJSON)
+  guard (none? (source-instance req.signature req.target))
+  guard (none? (erased-fields req.target))
+  ty <- meta/types { symbol = req.target }
+  opts <- results [json-options ty.attrs]
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (to-json-instance opts ty ctors fields ctx))
+
+scoped meta rule refuse-erased-to-json = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'text/json/types/ToJSON)
+  f <- erased-fields req.target
+  insert compiler/Diagnostic (erased-field-error req f)
+
+-- `instance ToJSON_T: ... => ToJSON (T a ...)` for the type `ty` with
+-- the options `opts`, the constructors `ctors` and record fields
+-- `fields`, in declaration order, and the context `ctx`.
+meta to-json-instance: JsonOptions -> MetaTypes -> List MetaCtors -> List MetaFields -> List DerivedConstraint -> InstanceDeclAst
+meta to-json-instance opts ty ctors fields ctx =
+  let shape = Shape { opts = opts, layout = layout opts ty ctors, fields = fields } in
+  quote-instance
+    instance $(derived-instance-name "ToJSON" ty.name): $(#constraints ctx) => ToJSON $(ty.applied_type)
+      to-json x = case x of
+        $(#alts (map (value-alt shape) ctors))
+      to-encoding x = case x of
+        $(#alts (map (encoding-alt shape) ctors))
+
+-- What every alternative reads: the options, the layout they select and
+-- the record fields.
+data Shape = { opts: JsonOptions, layout: Layout, fields: List MetaFields }
+
+-- `C g0 ... gn -> value` for the constructor `c`.
+meta value-alt: Shape -> MetaCtors -> AltAst
+meta value-alt shape c =
+  let vars = ast/vars "g" (list-length c.arg_types) in
+  ast/alt (ast/pat-ctor (intern c.name) vars) (value-of shape c vars)
+
+meta encoding-alt: Shape -> MetaCtors -> AltAst
+meta encoding-alt shape c =
+  let vars = ast/vars "g" (list-length c.arg_types) in
+  ast/alt (ast/pat-ctor (intern c.name) vars) (encoding-of shape c vars)
+
+meta value-of: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta value-of shape c vars = case shape.layout of
+  Unwrapped -> to-value (ast/var "g0")
+  StringTags -> string-value (tag-lit shape c)
+  Tagged -> tagged-value shape c vars
+  Plain -> payload-value shape c vars
+
+meta encoding-of: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta encoding-of shape c vars = case shape.layout of
+  Unwrapped -> to-enc (ast/var "g0")
+  StringTags -> string-enc (tag-lit shape c)
+  Tagged -> tagged-encoding shape c vars
+  Plain -> payload-encoding shape c vars
+
+-- A constructor's fields alone: an object of a record's, the one field,
+-- or an array of several (empty for none).
+meta payload-value: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta payload-value shape c vars = case vars of
+  _ | c.is_record_ctor -> quote-value { object $(field-pairs shape.opts shape.fields vars) }
+  Cons v Nil -> to-value v
+  _ -> value-array (map to-value vars)
+
+meta payload-encoding: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta payload-encoding shape c vars = case vars of
+  Nil | c.is_record_ctor -> quote-value { empty-object-encoding }
+  _ | c.is_record_ctor -> quote-value { pairs $(field-series shape.opts shape.fields vars) }
+  Cons v Nil -> to-enc v
+  _ -> encoding-array (map to-enc vars)
+
+-- A constructor tagged as the `sum` option says.
+meta tagged-value: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta tagged-value shape c vars =
+  let
+    opts = shape.opts
+    tag = tag-lit shape c
+    tag-pair = pair (ast/string-lit opts.tag_field) (string-value tag)
+  in case opts.sum of
+    TaggedObject -> case vars of
+      _ | c.is_record_ctor -> quote-value { object (Cons $(tag-pair) $(field-pairs opts shape.fields vars)) }
+      Nil -> quote-value { object $(ast/list [tag-pair]) }
+      _ -> quote-value { object $(ast/list [tag-pair, pair (ast/string-lit opts.contents_field) (payload-value shape c vars)]) }
+    Untagged -> payload-value shape c vars
+    ObjectWithSingleField -> quote-value { object $(ast/list [pair tag (payload-value shape c vars)]) }
+    TwoElemArray -> value-array [string-value tag, payload-value shape c vars]
+
+meta tagged-encoding: Shape -> MetaCtors -> List ExprAst -> ExprAst
+meta tagged-encoding shape c vars =
+  let
+    opts = shape.opts
+    tag = tag-lit shape c
+    tag-enc = string-enc tag
+    tag-key = ast/string-lit opts.tag_field
+  in case opts.sum of
+    TaggedObject -> case vars of
+      _ | c.is_record_ctor -> quote-value { pairs (SeriesCons $(tag-key) $(tag-enc) $(field-series opts shape.fields vars)) }
+      Nil -> quote-value { pairs (SeriesCons $(tag-key) $(tag-enc) SeriesNil) }
+      _ -> quote-value {
+        pairs (SeriesCons $(tag-key) $(tag-enc) (SeriesCons $(ast/string-lit opts.contents_field) $(payload-encoding shape c vars) SeriesNil))
+      }
+    Untagged -> payload-encoding shape c vars
+    ObjectWithSingleField -> quote-value { pairs (SeriesCons $(tag) $(payload-encoding shape c vars) SeriesNil) }
+    TwoElemArray -> encoding-array [tag-enc, payload-encoding shape c vars]
+
+-- The pairs of a record's fields, onto `Nil`: `Pair "label" (to-json g)`,
+-- or under `omit_nothing` an `Option` field only when it is `Some`.
+meta field-pairs: JsonOptions -> List MetaFields -> List ExprAst -> ExprAst
+meta field-pairs opts fields vars = case (fields, vars) of
+  (Cons f fs, Cons v vs) ->
+    let
+      label = ast/string-lit (field-label opts f.name)
+      rest = field-pairs opts fs vs
+    in if opts.omit_nothing && is-optional f
+      then quote-value { json-opt-pair-cons $(label) $(v) $(rest) }
+      else quote-value { Cons (Pair $(label) (to-json $(v))) $(rest) }
+  _ -> quote-value { Nil }
+
+meta field-series: JsonOptions -> List MetaFields -> List ExprAst -> ExprAst
+meta field-series opts fields vars = case (fields, vars) of
+  (Cons f fs, Cons v vs) ->
+    let
+      label = ast/string-lit (field-label opts f.name)
+      rest = field-series opts fs vs
+    in if opts.omit_nothing && is-optional f
+      then quote-value { json-opt-series-cons $(label) $(v) $(rest) }
+      else quote-value { json-series-cons $(label) $(v) $(rest) }
+  _ -> quote-value { SeriesNil }
+
+-- `VArray (ArrCons e0 (... ArrNil))`.
+meta value-array: List ExprAst -> ExprAst
+meta value-array elems = quote-value { VArray $(array-elems elems) }
+
+meta array-elems: List ExprAst -> ExprAst
+meta array-elems elems = case elems of
+  Nil -> quote-value { ArrNil }
+  Cons e rest -> quote-value { ArrCons $(e) $(array-elems rest) }
+
+meta encoding-array: List ExprAst -> ExprAst
+meta encoding-array encs = case encs of
+  Nil -> quote-value { empty-array-encoding }
+  _ -> quote-value { json-array-encoding $(ast/list encs) }
+
+meta to-value: ExprAst -> ExprAst
+meta to-value v = quote-value { to-json $(v) }
+
+meta to-enc: ExprAst -> ExprAst
+meta to-enc v = quote-value { to-encoding $(v) }
+
+meta tag-lit: Shape -> MetaCtors -> ExprAst
+meta tag-lit shape c = ast/string-lit (constructor-tag shape.opts c.name)
+
+meta pair: ExprAst -> ExprAst -> ExprAst
+meta pair key v = quote-value { Pair $(key) $(v) }
+
+meta string-value: ExprAst -> ExprAst
+meta string-value s = quote-value { VString $(s) }
+
+meta string-enc: ExprAst -> ExprAst
+meta string-enc s = quote-value { string-encoding $(s) }

@@ -2097,11 +2097,15 @@ fn derive_kind_named(class: &str) -> DeriveKind {
 }
 
 /// Returns true if `class_path` names a built-in class whose instance
-/// `derive.rs` still generates when no deriver produced one (`ToJSON`,
-/// `FromJSON`; `Generic`, `Eq` and `Show` are derived by
-/// `meta/derive/generic`, `meta/derive/eq` and `meta/derive/show`).
+/// `derive.rs` still generates when no deriver produced one
+/// (`FromJSON`; `Generic`, `Eq`, `Show` and `ToJSON` are derived by
+/// `meta/derive/generic`, `meta/derive/eq`, `meta/derive/show` and
+/// `meta/derive/to-json`).
 pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
-    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show)
+    !matches!(
+        classify_derive_class(class_path),
+        DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON
+    )
 }
 
 /// Legacy single-declaration derive fallback for a built-in class no
@@ -2133,9 +2137,10 @@ pub fn expand_single_data_derive_fallback(
         .map(|(path, alias)| mk_import(path, alias, span))
         .collect();
     match kind {
-        DeriveKind::ToJSON => decls.push(derive_to_json(&shape, &json_opts)),
         DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
-        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::AnyClass => unreachable!(),
+        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON | DeriveKind::AnyClass => {
+            unreachable!()
+        }
     }
     Ok(Some((decls, imports)))
 }
@@ -2146,10 +2151,6 @@ type DeriveImport = (&'static [&'static str], &'static str);
 /// each is read under.
 fn derive_kind_imports(kind: DeriveKind) -> &'static [DeriveImport] {
     const GENERIC: &[DeriveImport] = &[(&["data", "generic"], GENERIC_ALIAS)];
-    const TO_JSON: &[DeriveImport] = &[
-        (&["text", "json", "types"], JSON_TYPES_ALIAS),
-        (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
-    ];
     const FROM_JSON: &[DeriveImport] = &[
         (&["text", "json", "types"], JSON_TYPES_ALIAS),
         (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
@@ -2157,9 +2158,8 @@ fn derive_kind_imports(kind: DeriveKind) -> &'static [DeriveImport] {
     ];
     match kind {
         DeriveKind::Generic => GENERIC,
-        DeriveKind::ToJSON => TO_JSON,
         DeriveKind::FromJSON => FROM_JSON,
-        DeriveKind::Eq | DeriveKind::Show | DeriveKind::AnyClass => &[],
+        DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON | DeriveKind::AnyClass => &[],
     }
 }
 
