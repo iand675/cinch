@@ -2303,1587 +2303,1587 @@
   "undocumented": [
     {
       "module": "algebra/semilattice",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/algebra/semilattice.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "consensus/vsr/protocol",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/consensus/vsr/protocol.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "consensus/vsr/replica",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/consensus/vsr/replica.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "consensus/vsr/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/consensus/vsr/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/ml-dsa",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/ml-dsa.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/pkix",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/pkix.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/rsa",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/rsa.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/sasl",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/sasl.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/sasl/oauth-bearer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/sasl/oauth-bearer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/sasl/plain",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/sasl/plain.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/sasl/scram",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/sasl/scram.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/sig-v4",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/sig-v4.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/tls",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/tls.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/tls/kernel",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/tls/kernel.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "crypto/x509",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/crypto/x509.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/ad",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/ad.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/array-list",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/array-list.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/array/compute",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/array/compute.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/array/nd",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/array/nd.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/bytes/search",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/bytes/search.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/bytes/split",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/bytes/split.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/chacha8",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/chacha8.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/complex",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/complex.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/concurrent/hash-map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/concurrent/hash-map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/concurrent/interner",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/concurrent/interner.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/concurrent/lru",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/concurrent/lru.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/concurrent/once-cell",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/concurrent/once-cell.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/concurrent/once-cell/kernel",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/concurrent/once-cell/kernel.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/cookie-jar",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/cookie-jar.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/grow-counter",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/grow-counter.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/grow-map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/grow-map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/grow-set",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/grow-set.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/lattice-cell",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/lattice-cell.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/memo-map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/memo-map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/det/promise",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/det/promise.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/device",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/device.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/elf",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/elf.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/finite",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/finite.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/float",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/float.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/generic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/generic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/ip-addr",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/ip-addr.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mach-o",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mach-o.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/map-hash",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/map-hash.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/matrix",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/matrix.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/array",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/array.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/bit-set",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/bit-set.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/btree",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/btree.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/btree-set",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/btree-set.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/bytes",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/bytes.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/deque",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/deque.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/hash-set",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/hash-set.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/hash-table",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/hash-table.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/heap",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/heap.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/heap-view",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/heap-view.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/index-map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/index-map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/linked-list",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/linked-list.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/lru-cache",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/lru-cache.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/map/float",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/map/float.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/map/optional",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/map/optional.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/ring",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/ring.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/union-find",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/union-find.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/mutable/vec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/mutable/vec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/net-ip",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/net-ip.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/pe",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/pe.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/rand",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/rand.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/rational",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/rational.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/scientific",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/scientific.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/sing",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/sing.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/sql",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/sql.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/sql/dialect",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/sql/dialect.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/sql/kernel",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/sql/kernel.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/string-io",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/string-io.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/suffix-array",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/suffix-array.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/tensor",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/tensor.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/arithmetic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/arithmetic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/date",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/date.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/date-time",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/date-time.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/duration",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/duration.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/monotonic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/monotonic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/offset",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/offset.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/span",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/span.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/time-of-day",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/time-of-day.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/timestamp",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/timestamp.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/unit",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/unit.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/weekday",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/weekday.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zone",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zone.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zone/posix",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zone/posix.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zone/types",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zone/types.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zone/tzif",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zone/tzif.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zoned",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zoned.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/time/zoned/arithmetic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/time/zoned/arithmetic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/unicode",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/unicode.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/unicode/names",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/unicode/names.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/unicode/range",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/unicode/range.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/uuid",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/uuid.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/vector",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/vector.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/vector/kernel",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/vector/kernel.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "data/word",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/data/word.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/adler32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/adler32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/allocator",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/allocator.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/ascii85",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/ascii85.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/base32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/base32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/base64",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/base64.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/benchmark",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/benchmark.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/binary",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/binary.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered/core",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered/core.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered/internal/cell",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered/internal/cell.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered/internal/scan",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered/internal/scan.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered/reader",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered/reader.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/buffered/writer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/buffered/writer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/concurrent/atomic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/concurrent/atomic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/concurrent/rwlock",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/concurrent/rwlock.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/coverage",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/coverage.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/crc32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/crc32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/crc64",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/crc64.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/crypto",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/crypto.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/csv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/csv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/det",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/det.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/env",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/env.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/evolution",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/evolution.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/expvar",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/expvar.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/file",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/file.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/file-path",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/file-path.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/file-utils",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/file-utils.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/find",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/find.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/flate",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/flate.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/fnv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/fnv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/gob",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/gob.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/hex",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/hex.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/http",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/http.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/http-test",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/http-test.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/http/server",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/http/server.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/http/util",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/http/util.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/json",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/json.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/log",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/log.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/log/slog",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/log/slog.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/map-hash",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/map-hash.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/md5",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/md5.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/mime",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/mime.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/multipart",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/multipart.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/net",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/net.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/pem",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/pem.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/pty",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/pty.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/quoted-printable",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/quoted-printable.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/rand",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/rand.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/random",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/random.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/resolv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/resolv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/rpc",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/rpc.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/scanner",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/scanner.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/scanner/split",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/scanner/split.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sha1",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sha1.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sha256",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sha256.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sha3",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sha3.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sha512",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sha512.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/signal",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/signal.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/smtp",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/smtp.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sql",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sql.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/sql/backend",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/sql/backend.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/stm/tmap",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/stm/tmap.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/stream",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/stream.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/stream/offset",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/stream/offset.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/stream/section",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/stream/section.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/syslog",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/syslog.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/tar",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/tar.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test/fs",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test/fs.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test/io",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test/io.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test/mutate",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test/mutate.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test/property",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test/property.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/test/quick",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/test/quick.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/text-proto",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/text-proto.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/time",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/time.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/time/zone",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/time/zone.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/tls",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/tls.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/trace",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/trace.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/user",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/user.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/uuid",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/uuid.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/watch",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/watch.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "effect/zip",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/effect/zip.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/audit",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/audit.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/mem/arena",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/mem/arena.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/mem/dma-pool",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/mem/dma-pool.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/mem/slab",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/mem/slab.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/mem/slab/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/mem/slab/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/reactor",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/reactor.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/reactor/darwin",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/reactor/darwin.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/reactor/linux",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/reactor/linux.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/reactor/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/reactor/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/ring/disruptor",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/ring/disruptor.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/ring/shm",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/ring/shm.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/ring/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/ring/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/ring/spsc",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/ring/spsc.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/runtime",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/runtime.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/security/dos",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/security/dos.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/sim",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/sim.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/sim/faults",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/sim/faults.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/simd/crc32c",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/simd/crc32c.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/simd/mask",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/simd/mask.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/simd/scan",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/simd/scan.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/timer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/timer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/timer/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/timer/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "engine/types",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/engine/types.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/color",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/color.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/color/palette",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/color/palette.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/decode",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/decode.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/draw",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/draw.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/geometry",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/geometry.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/gif",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/gif.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/jpeg",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/jpeg.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/png",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/png.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "image/raster",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/image/raster.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/aeron/protocol",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/aeron/protocol.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/aeron/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/aeron/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/aeron/transport",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/aeron/transport.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/client",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/client.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/client/compat",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/client/compat.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/client/policy",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/client/policy.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/client/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/client/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/compat",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/compat.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/grpc",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/grpc.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/hpack/codec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/hpack/codec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/hpack/huffman",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/hpack/huffman.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/hpack/static-table",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/hpack/static-table.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/priority",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/priority.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/proxy/forward",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/proxy/forward.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/proxy/maglev",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/proxy/maglev.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/proxy/pool",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/proxy/pool.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/proxy/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/proxy/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/qpack/codec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/qpack/codec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/qpack/static-table",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/qpack/static-table.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/router",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/router.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/server",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/server.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/static",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/static.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/types",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/types.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v1/conn",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v1/conn.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v1/parser",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v1/parser.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v1/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v1/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v2/conn",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v2/conn.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v2/frame",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v2/frame.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v2/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v2/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v2/stream",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v2/stream.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v3/conn",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v3/conn.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v3/frame",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v3/frame.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/v3/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/v3/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/web-socket/frame",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/web-socket/frame.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/web-socket/hub",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/web-socket/hub.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/http/web-socket/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/http/web-socket/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/ack-map",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/ack-map.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/bbr",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/bbr.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/conn",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/conn.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/endpoint",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/endpoint.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/frame",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/frame.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/pacer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/pacer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/packet",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/packet.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/recovery",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/recovery.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/stream",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/stream.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/types",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/types.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/quic/varint",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/quic/varint.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/tls/fast",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/tls/fast.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/tls/fast/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/tls/fast/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/tls/ktls",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/tls/ktls.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "net/tls/quic-bridge",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/net/tls/quic-bridge.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/atomic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/atomic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/simd-ext",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/simd-ext.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/sys/io",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/sys/io.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/sys/io/darwin",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/sys/io/darwin.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/sys/io/linux",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/sys/io/linux.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/sys/io/portable",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/sys/io/portable.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "prim/sys/io/posix",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/prim/sys/io/posix.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/kv/engine",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/kv/engine.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/kv/resp",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/kv/resp.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/kv/server",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/kv/server.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/kv/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/kv/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/lsm/bloom",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/lsm/bloom.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/lsm/buffer-pool",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/lsm/buffer-pool.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/lsm/compaction",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/lsm/compaction.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/lsm/engine",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/lsm/engine.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/lsm/mem-table",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/lsm/mem-table.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/wal/engine",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/wal/engine.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/wal/format",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/wal/format.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "store/wal/spec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/store/wal/spec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "stream/log/broker",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/stream/log/broker.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "stream/log/partition",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/stream/log/partition.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/adler32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/adler32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/args",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/args.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/ascii85",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/ascii85.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/asn1",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/asn1.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/base32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/base32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/base64",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/base64.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/base64/encoding",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/base64/encoding.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/binary/layout",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/binary/layout.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/builder",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/builder.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/bzip2",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/bzip2.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/checksum",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/checksum.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/cookie",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/cookie.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/crc32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/crc32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/crc64",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/crc64.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/csv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/csv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/csv/record",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/csv/record.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/file-path",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/file-path.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/flate",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/flate.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/fnv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/fnv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/fnv/state",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/fnv/state.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/gob",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/gob.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/gzip",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/gzip.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html-template",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html-template.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html/document",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html/document.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html/rewriter",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html/rewriter.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html/selector",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html/selector.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/html/tokenizer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/html/tokenizer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/http",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/http.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/aeson",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/aeson.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/binary32",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/binary32.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/codec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/codec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/dynamic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/dynamic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/generic",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/generic.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/legacy",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/legacy.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/types",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/types.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/json/value",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/json/value.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/lex",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/lex.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/lex/layout",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/lex/layout.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/lex/token",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/lex/token.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/log/slog",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/log/slog.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/lz4",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/lz4.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/lzw",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/lzw.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/mail",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/mail.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/md5",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/md5.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/mime",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/mime.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/multipart",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/multipart.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/murmur",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/murmur.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/option-parser",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/option-parser.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/otlp",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/otlp.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/parse",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/parse.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/path",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/path.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/pem",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/pem.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/punycode",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/punycode.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/quoted-printable",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/quoted-printable.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/regex",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/regex.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/rpc",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/rpc.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/scan",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/scan.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/sha1",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/sha1.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/sha256",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/sha256.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/shellwords",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/shellwords.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/smtp",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/smtp.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/snappy",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/snappy.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/strconv",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/strconv.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/string-builder",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/string-builder.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/tab-writer",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/tab-writer.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/tar",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/tar.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/template",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/template.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/text-proto",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/text-proto.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/duration",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/duration.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/iso",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/iso.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/rfc2822",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/rfc2822.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/rfc9557",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/rfc9557.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/scan",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/scan.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/strtime",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/strtime.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/time/zoned",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/time/zoned.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/toml",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/toml.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/uri",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/uri.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/codec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/codec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/ip",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/ip.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/model",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/model.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/parser",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/parser.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/query",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/query.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/resolve",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/resolve.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/scan",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/scan.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/url/userinfo",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/url/userinfo.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/user",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/user.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/utf16",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/utf16.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/utf8",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/utf8.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/binary",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/binary.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/code-gen",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/code-gen.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/codec",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/codec.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/derive",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/derive.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/dsl",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/dsl.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/fast-dom",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/fast-dom.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/literal",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/literal.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/path",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/path.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/schema",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/schema.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/stream",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/stream.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/value",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/value.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xml/xslt",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xml/xslt.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/xx-hash",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/xx-hash.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/yaml",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/yaml.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/zip",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/zip.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/zlib",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/zlib.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     },
     {
       "module": "text/zstd",
-      "error": "no checked interface at /tmp/lr-probe/ifaces-full/text/zstd.cinchif"
+      "error": "no checked interface: the compiler rejected this module"
     }
   ]
 }

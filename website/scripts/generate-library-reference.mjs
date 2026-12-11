@@ -342,7 +342,10 @@ export function render_entry_block(id, signature, body, module, line, extra = ''
  */
 export function readRedirects() {
   if (!existsSync(REDIRECTS)) return {};
-  return readJson(REDIRECTS).routes ?? {};
+  // `routes` are served now; `pending` are authored and waiting for the
+  // module they name to check. Both are permanent retired routes.
+  const table = readJson(REDIRECTS);
+  return { ...(table.pending ?? {}), ...(table.routes ?? {}) };
 }
 
 function writeRedirects() {
@@ -352,21 +355,27 @@ function writeRedirects() {
   // answer with; the entry stays in the authored table and starts working
   // again when that module checks.
   const live = {};
-  const waiting = [];
+  const pending = {};
   for (const [from, to] of Object.entries(routes)) {
     const name = to.slice('/packages/stdlib/'.length).replace(/\/$/, '');
     if (existsSync(path.join(OUTPUT, name + '.md'))) live[from] = to;
-    else waiting.push(from);
+    else pending[from] = to;
   }
-  writeFileSync(REDIRECTS, asciiJson({ schema: 1, description: 'Permanent routes for standard-library pages published under a retired dotted module name.', routes: live }, 2) + '\n');
-  return { count: Object.keys(live).length, waiting: waiting.length };
+  const sorted = (map) => Object.fromEntries(Object.entries(map).sort(([a], [b]) => (a < b ? -1 : 1)));
+  writeFileSync(REDIRECTS, asciiJson({
+    schema: 1,
+    description: 'Permanent routes for standard-library pages published under a retired dotted module name.',
+    routes: sorted(live),
+    pending: sorted(pending),
+  }, 2) + '\n');
+  return { count: Object.keys(live).length, waiting: Object.keys(pending).length };
 }
 
 function generate(ifaces, compiler, failures = []) {
   const allSources = sources(), interfaces = {}, documents = {}, docById = new Map(), comments = {}, linesById = new Map(), linesByName = new Map();
   for (const [name, file] of Object.entries(allSources)) {
     const iface = interfaceFile(ifaces, name);
-    if (!existsSync(iface)) { failures.push({ module: name, error: `no checked interface at ${iface}` }); continue; }
+    if (!existsSync(iface)) { failures.push({ module: name, error: 'no checked interface: the compiler rejected this module' }); continue; }
     interfaces[name] = readJson(iface);
     const parsed = documents[name] = doc_json(compiler, file, name, iface);
     // The module header is the file's leading comment block. The extractor
@@ -603,7 +612,12 @@ async function main() {
   }
   if (values.check) {
     const recorded = readJson(MANIFEST), actual = sources();
-    assert.deepEqual(new Set(Object.keys(actual)), new Set(recorded.modules.map((entry) => entry.module)), 'Library source set changed; regenerate reference');
+    // Every module is either documented (a page and a download) or recorded
+    // as undocumented with the compiler's reason. A module that moved
+    // between the two is drift just like a changed source hash.
+    const documented = new Set(recorded.modules.map((entry) => entry.module));
+    const undocumented = new Set((recorded.undocumented ?? []).map((entry) => entry.module));
+    assert.deepEqual(new Set(Object.keys(actual)), new Set([...documented, ...undocumented]), 'Library source set changed; regenerate reference');
     assert.equal(recorded.stdlib_manifest_sha256, digest(MANIFEST_PATH), 'Stdlib manifest changed; regenerate reference');
     for (const entry of recorded.modules) {
       assert.equal(entry.sha256, digest(actual[entry.module]), `${entry.module}: source changed; regenerate reference`);
@@ -612,7 +626,7 @@ async function main() {
       assert(readFileSync(path.join(SITE, 'public/reference-sources', entry.module + '.cinch')).equals(readFileSync(actual[entry.module])), `Stale source download: ${entry.module}`);
     }
     assert(existsSync(SEARCH_INDEX), 'Missing Hoogle search index: website/public/stdlib-search-index.json');
-    console.log(`Standard library (cinch/stdlib) reference matches all ${Object.keys(actual).length} module sources, stdlib manifest, and Hoogle search index`);
+    console.log(`Standard library (cinch/stdlib) reference matches ${documented.size} documented module sources (${undocumented.size} recorded as undocumented by the compiler), the stdlib manifest, and the Hoogle search index`);
     return 0;
   }
   const compiler = compilerPath();
