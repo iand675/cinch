@@ -13,6 +13,19 @@ const REPO_ROOT = fileURLToPath(new URL('..', import.meta.url));
 const cinchGrammar = JSON.parse(readFileSync(path.join(REPO_ROOT, 'tooling/editors/vscode/syntaxes/cinch.tmLanguage.json'), 'utf8'));
 
 /**
+ * Standard-library pages that a retired dotted module name used to own.
+ *
+ * The generator writes `src/data/stdlib-redirects.json`; Astro turns each
+ * entry into a static redirect page, so `/packages/stdlib/Data.List/` keeps
+ * working after the module became `data/list`.
+ *
+ * @type {Record<string, string>}
+ */
+const stdlibRedirects = JSON.parse(
+  readFileSync(path.join(REPO_ROOT, 'website/src/data/stdlib-redirects.json'), 'utf8'),
+).routes;
+
+/**
  * Navigation is derived from the Markdown itself, so a new chapter shows up
  * without editing this file. The page title is the leading `# heading`, the
  * same rule the content loader uses. Filename order is reading order: tutorial
@@ -37,6 +50,7 @@ function pagesIn(dir) {
 export default defineConfig({
   site: 'https://cinch.systems',
   trailingSlash: 'always',
+  redirects: stdlibRedirects,
   markdown: {
     processor: unified({
       remarkPlugins: [remarkMath],

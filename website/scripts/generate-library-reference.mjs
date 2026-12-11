@@ -110,8 +110,17 @@ function doc_json(compiler, file, module, iface, allowOrphans = false) {
   const args = ['doc', 'extract', file, '--module', module, '--legacy'];
   if (iface) args.push('--iface', iface);
   const result = run(compiler, args, { timeout: 120000 });
-  if (!(allowOrphans ? [0, 1, 2] : [0, 2]).includes(result.status) || !result.stdout.trim()) throw new Error(`${file}: cinch doc extract failed\n${result.stderr}`);
-  return JSON.parse(result.stdout);
+  // A module header comment is not attached to a declaration, so the
+  // extractor reports it as an orphan and exits 1 while still writing the
+  // full document. The header is the module's own prose, so it is read from
+  // the orphan list rather than treated as a failure.
+  if (![0, 1, 2].includes(result.status) || !result.stdout.trim()) throw new Error(`${file}: cinch doc extract failed\n${result.stderr}`);
+  const parsed = JSON.parse(result.stdout);
+  if (result.status === 1 && !allowOrphans) {
+    const stray = parsed.orphans.filter((orphan) => orphan.kind !== 'leading');
+    if (stray.length) throw new Error(`${file}: ${stray.length} documentation block(s) attach to no declaration`);
+  }
+  return parsed;
 }
 function highlighted_markdown(compiler, text) {
   if (!text.includes('```cinch')) return text;
@@ -180,9 +189,14 @@ export function readPackage(file) {
   return interfaces;
 }
 
+/** The interface file for a module: a path name nests (`data/list`). */
+const interfaceFile = (directory, name) => path.join(directory, ...name.split('/')) + '.cinchif';
+
 function unpack(packageFile, output) {
   for (const [name, iface] of Object.entries(readPackage(packageFile))) {
-    writeFileSync(path.join(output, name + '.cinchif'), JSON.stringify(iface));
+    const file = interfaceFile(output, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, JSON.stringify(iface));
   }
 }
 /** Check the standard library and return one interface per module.
@@ -203,7 +217,7 @@ function collect_interfaces(compiler, saveDirectory) {
   const interfaces = saveDirectory ? path.resolve(saveDirectory) : path.join(work, 'interfaces');
   mkdirSync(interfaces, { recursive: true });
   const failures = [];
-  const has = (name) => existsSync(path.join(interfaces, name + '.cinchif'));
+  const has = (name) => existsSync(interfaceFile(interfaces, name));
   function checkBatch(names) {
     writeFileSync(entry, names.map((name, index) => `import ${name} as m${index}\n`).join('') + '\nmain: Int\nmain = 0\n');
     const result = run(compiler, ['check', entry], { cwd: work, env, timeout: 1800000 });
@@ -242,7 +256,7 @@ function writePage(file, content) {
 function build_global_maps(allSources, interfaces) {
   const typeLinks = { ...BUILTIN_TYPE_LINKS }, symbolLinks = Object.create(null), byType = Object.create(null), byClass = Object.create(null);
   const priority = (name) => name === FACADE ? 2 : name === 'data/core' ? 1 : 0;
-  const ordered = Object.keys(allSources).sort((a, b) => priority(a) - priority(b) || (a < b ? -1 : a > b ? 1 : 0));
+  const ordered = Object.keys(allSources).filter((name) => Object.hasOwn(interfaces, name)).sort((a, b) => priority(a) - priority(b) || (a < b ? -1 : a > b ? 1 : 0));
   for (const mod of ordered) {
     const exp = interfaces[mod].exports;
     for (const ty of exp.types) {
@@ -273,7 +287,7 @@ function build_global_maps(allSources, interfaces) {
     }
   }
   const seen = new Set();
-  for (const mod of Object.keys(allSources).sort()) {
+  for (const mod of Object.keys(allSources).filter((name) => Object.hasOwn(interfaces, name)).sort()) {
     if (mod === FACADE) continue;
     for (const instance of interfaces[mod].exports.instances) {
       const id = instance.id ?? '', target = instance.target ?? '', key = JSON.stringify([id, target]);
@@ -332,11 +346,15 @@ function writeRedirects() {
 function generate(ifaces, compiler, failures = []) {
   const allSources = sources(), interfaces = {}, documents = {}, docById = new Map(), comments = {}, linesById = new Map(), linesByName = new Map();
   for (const [name, file] of Object.entries(allSources)) {
-    const iface = path.join(ifaces, name + '.cinchif');
+    const iface = interfaceFile(ifaces, name);
     if (!existsSync(iface)) { failures.push({ module: name, error: `no checked interface at ${iface}` }); continue; }
     interfaces[name] = readJson(iface);
     const parsed = documents[name] = doc_json(compiler, file, name, iface);
-    if (parsed.doc?.markdown.trim()) SUMMARIES[name] = summarize(parsed.doc.markdown);
+    // The module header is the file's leading comment block. The extractor
+    // reports it as a leading orphan (it belongs to the module, not to a
+    // declaration), so it is the module's own prose.
+    const header = parsed.doc?.markdown ?? parsed.orphans.find((orphan) => orphan.kind === 'leading')?.text ?? '';
+    if (header.trim()) SUMMARIES[name] = summarize(header);
     comments[name] = {};
     for (const declaration of flatten_decls(parsed.declarations)) {
       docById.set(declaration.id, declaration);
@@ -378,15 +396,18 @@ function generate(ifaces, compiler, failures = []) {
   let totalValues = 0, totalMethods = 0;
   const entries = [], searchEntries = [];
   for (const [name, file] of Object.entries(allSources)) {
+    if (!Object.hasOwn(interfaces, name)) continue;
     const exp = interfaces[name].exports, text = readText(file);
-    writeFileSync(path.join(downloads, name + '.cinch'), text);
+    const download = path.join(downloads, ...name.split('/')) + '.cinch';
+    mkdirSync(path.dirname(download), { recursive: true });
+    writeFileSync(download, text);
     const imports = [...new Set([...text.matchAll(/^import ([\w/-]+)/gm)].map((match) => match[1]))].sort();
     const used = new Set(['synopsis', 'types', 'signatures', 'values', 'operator-fixities', 'instances', 'dependencies']);
     const importNote = name === FACADE ? 'Implicitly in scope.' : `<code>import ${esc_html(name)}</code>`;
     const modBar = `<div class="doc-mod-bar"><div class="doc-mod-bar-primary"><span class="support-tag support-tag--current">cinch/stdlib</span> ${importNote}</div><div class="doc-mod-bar-links"><a href="${STDLIB_BASE}/${esc_html(name)}/source/">View source</a><a href="${SEARCH_URL}?q=%2B${esc_html(name)}">Search module</a><a href="/reference-sources/${esc_html(name)}.cinch" download="${esc_html(name)}.cinch">Download .cinch</a><a href="${STDLIB_BASE}/">All stdlib modules</a></div></div>`;
     const lines = [`# ${name}`, '', describe(name), '', modBar, ''];
     if (imports.length) lines.push(`**Dependencies:** ${imports.map((module) => Object.hasOwn(allSources, module) ? `[${module}](${module}.md)` : `\`${module}\``).join(', ')}.`, '');
-    let header = documents[name].doc?.markdown ?? '';
+    let header = documents[name].doc?.markdown ?? documents[name].orphans.find((orphan) => orphan.kind === 'leading')?.text ?? '';
     if (!header) header = text.split(/^module /m, 1)[0].split(/\r?\n/).map((line) => line.replace(/^-- ?/, '')).join('\n').trim();
     if (header) lines.push('<details class="doc-notes"><summary>Module notes</summary>', '', resolve_symbol_links(header, symbolLinks), '', '</details>', '');
     const synopsis = [], typesMd = [], signaturesMd = [], valuesMd = [];
@@ -524,10 +545,9 @@ function generate(ifaces, compiler, failures = []) {
     const full = path.join(OUTPUT, directory);
     if (existsSync(full) && statSync(full).isDirectory() && readdirSync(full).length === 0) rmdirSync(full);
   }
-  for (const file of readdirSync(downloads)) {
-    if (file.endsWith('.cinch') && !activeNames.has(file.slice(0, -6))) {
-      rmSync(path.join(downloads, file));
-    }
+  const activeDownloads = new Set(entries.map((entry) => entry.module + '.cinch'));
+  for (const file of filesUnder(downloads, '.cinch')) {
+    if (!activeDownloads.has(path.relative(downloads, file).split(path.sep).join('/'))) rmSync(file);
   }
   index.push('# Regeneration and verification', '', 'Every module page is generated from checked `.cinchif` interfaces and source comments, with clickable type links, cross-module instance indices, and line-numbered source views. Regenerate after changing `seed/prelude/` with `node website/scripts/generate-library-reference.mjs --compiler /path/to/cinch` and check for drift with `--check`.', '');
   writeFileSync(path.join(OUTPUT, '00-index.md'), index.join('\n'));
