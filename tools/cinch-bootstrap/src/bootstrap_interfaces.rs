@@ -26,6 +26,21 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
     copy.insert("compiler".into(), Json::Str(String::new()));
     copy.insert("source_hash".into(), Json::Str(String::new()));
     copy.insert("units".into(), Json::Array(Vec::new()));
+    // The seed's contract projection (design/interface-checking.md section
+    // 6.1): provenance is representation, and a native table's function
+    // bodies, their schemes, its unsupported list and source hash are its
+    // implementation, covered by the body hash instead.
+    copy.remove("provenance");
+    if let Some(Json::Object(exports)) = copy.get_mut("exports") {
+        if let Some(Json::Object(table)) = exports.get_mut("native_module") {
+            for key in ["source_hash", "bindings", "unsupported"] {
+                table.remove(key);
+            }
+            if let Some(Json::Array(rows)) = table.get_mut("declarations") {
+                rows.retain(|row| !matches!(row, Json::Array(items) if matches!(items.first(), Some(Json::Str(tag)) if tag == "DFun")));
+            }
+        }
+    }
     Ok(content_hash(canonical(&Json::Object(copy)).as_bytes()))
 }
 

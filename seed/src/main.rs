@@ -535,6 +535,27 @@ fn main() {
     while i < rest.len() {
         match rest[i].as_str() {
             "--interface-package-only" => opts.interface_package_only = true,
+            "--dependency-checking" => {
+                i += 1;
+                opts.dependency_checking = match rest.get(i).map(String::as_str) {
+                    Some("source") => cinch::driver::DependencyChecking::Source,
+                    Some("interface") => cinch::driver::DependencyChecking::Interface,
+                    _ => {
+                        eprintln!("cinch: --dependency-checking needs `source` or `interface`");
+                        exit(2);
+                    }
+                };
+            }
+            "--lowering-scope" => {
+                i += 1;
+                match rest.get(i).and_then(|text| cinch::interface::LoweringScope::parse(text)) {
+                    Some(scope) => opts.lowering_scope = Some(scope),
+                    None => {
+                        eprintln!("cinch: --lowering-scope needs `local`, `module` or `whole`");
+                        exit(2);
+                    }
+                }
+            }
             "--interface-package-private" => {
                 i += 1;
                 let Some(module) = rest.get(i).filter(|name| !name.starts_with('-')) else {

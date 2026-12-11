@@ -1,0 +1,522 @@
+//! Declaration headers in a native table (schema 2): everything a consumer's
+//! checker reads from a module without its bodies. A row keeps every field
+//! of its declaration, so an importer rebuilds the header the source path
+//! collected (design/interface-checking.md section 3.3).
+//!
+//! ```text
+//! DModule [attr] [attr] explicit-name import-count
+//! DImport [segment] alias? [arg] [[name, as?]] [hidden]
+//! DExport [XName name | XMember [segment] | XModule [segment]]
+//! DFixity assoc prec [op]
+//! DSig def modifier? type
+//! DData def [binder] kind? [[def, [attr], type]]
+//! DRecord def [binder] kind? ctor-def? [field]
+//! DCodata def [binder] [field]
+//! DTypeAlias def [binder] kind? type
+//! DOpaque def [binder] kind
+//! DEffect def [[name, kind?]] [[def, type, multishot]]
+//! DAttributed [attr] row
+//! attr  = [[segment], args?]
+//! field = [name, [attr], erased, type]
+//! arg   = MName [qualifier] name | MInt digits | MChar text | MUnit
+//! ```
+use super::types::{params_syntax, type_syntax, Decoder};
+use super::{array, boolean, err, local, node, owned, parts, raw, text, Encoder, R, J};
+use crate::ast::{self, Decl, Name};
+
+impl Encoder<'_> {
+    fn attributes(&self, attrs: &[ast::Attribute]) -> R<J> {
+        Ok(J::Arr(attrs.iter().map(|a| {
+            self.at(a.span);
+            let path = a.path.iter().map(|n| {
+                self.at(n.span);
+                J::from(n.text.as_str())
+            }).collect();
+            Ok(J::Arr(vec![J::Arr(path), a.args.as_deref().map_or(J::Null, J::from)]))
+        }).collect::<R<Vec<_>>>()?))
+    }
+
+    fn named(&self, name: &Name) -> J {
+        self.at(name.span);
+        self.definition(&name.text)
+    }
+
+    fn segments(&self, names: &[Name]) -> J {
+        J::Arr(names.iter().map(|n| {
+            self.at(n.span);
+            J::from(n.text.as_str())
+        }).collect())
+    }
+
+    fn optional_type(&self, ty: &Option<ast::Type>) -> R<J> {
+        match ty { Some(ty) => self.ty(ty), None => Ok(J::Null) }
+    }
+
+    fn fields(&self, fields: &[ast::FieldDecl]) -> R<J> {
+        Ok(J::Arr(fields.iter().map(|field| {
+            let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")) };
+            self.at(field.span);
+            let attrs = self.attributes(&field.attrs)?;
+            self.at(field.name.span);
+            Ok(J::Arr(vec![local(&field.name.text)?.into(), attrs, field.erased.into(), self.ty(&field.ty)?]))
+        }).collect::<R<Vec<_>>>()?))
+    }
+
+    pub(super) fn module_row(&self, module: &ast::Module) -> R<J> {
+        self.at(module.span);
+        self.at(module.name.span);
+        Ok(node("DModule", [
+            self.attributes(&module.inner_attrs)?,
+            self.attributes(&module.attrs)?,
+            module.explicit_name.into(),
+            J::Num(module.imports.len() as u64),
+        ]))
+    }
+
+    pub(super) fn import_row(&self, import: &ast::Import) -> R<J> {
+        self.at(import.span);
+        let path = self.segments(&import.path.segments);
+        let alias = match &import.alias { Some(n) => { self.at(n.span); J::from(n.text.as_str()) } None => J::Null };
+        let args = J::Arr(import.args.iter().map(|arg| match arg {
+            ast::ModuleArg::Name { quals, name } => {
+                let quals = self.segments(quals);
+                self.at(name.span);
+                node("MName", [quals, name.text.as_str().into()])
+            }
+            ast::ModuleArg::Int(digits, span) => { self.at(*span); node("MInt", [digits.as_str().into()]) }
+            ast::ModuleArg::Char(value, span) => { self.at(*span); node("MChar", [value.as_str().into()]) }
+            ast::ModuleArg::Unit(span) => { self.at(*span); node("MUnit", []) }
+        }).collect());
+        let members = J::Arr(import.members.iter().map(|m| {
+            self.at(m.name.span);
+            let as_name = match &m.as_name { Some(n) => { self.at(n.span); J::from(n.text.as_str()) } None => J::Null };
+            J::Arr(vec![m.name.text.as_str().into(), as_name])
+        }).collect());
+        let hidden = self.segments(&import.hidden);
+        Ok(node("DImport", [path, alias, args, members, hidden]))
+    }
+
+    /// The header row of one declaration, or `None` for a declaration with
+    /// no header (an equation: its signature is the header).
+    #[crate::grows_stack]
+    pub(super) fn header_row(&self, decl: &Decl) -> R<Option<J>> {
+        Ok(Some(match decl {
+            Decl::Attributed { attrs, inner } => {
+                let attrs = self.attributes(attrs)?;
+                match self.header_row(inner)? {
+                    Some(row) => node("DAttributed", [attrs, row]),
+                    None => return Ok(None),
+                }
+            }
+            Decl::Equation { .. } => return Ok(None),
+            Decl::Import(import) => self.import_row(import)?,
+            Decl::Export(export) => {
+                self.at(export.span);
+                node("DExport", [J::Arr(export.items.iter().map(|item| match item {
+                    ast::ExportItem::Name(n) => { self.at(n.span); node("XName", [n.text.as_str().into()]) }
+                    ast::ExportItem::Member(path) => node("XMember", [self.segments(&path.segments)]),
+                    ast::ExportItem::Module(path) => node("XModule", [self.segments(&path.segments)]),
+                }).collect())])
+            }
+            Decl::Fixity(fixity) => {
+                self.at(fixity.span);
+                let assoc = match fixity.assoc { ast::Assoc::Left => "left", ast::Assoc::Right => "right", ast::Assoc::None => "none" };
+                node("DFixity", [assoc.into(), J::Num(fixity.prec as u64), self.segments(&fixity.ops)])
+            }
+            Decl::ValueSig { name, modifier, ty, span } => {
+                self.at(*span);
+                let def = self.named(name);
+                let modifier = match modifier { Some(m) => { self.at(m.span); J::from(m.text.as_str()) } None => J::Null };
+                node("DSig", [def, modifier, self.ty(ty)?])
+            }
+            Decl::Data(data) => {
+                if !data.deriving.is_empty() { return Err(err("deriving is imported with classes")); }
+                self.at(data.span);
+                let def = self.named(&data.name);
+                let params = self.params(&data.params)?;
+                let kind = self.optional_type(&data.kind)?;
+                match &data.body {
+                    ast::DataBody::Ctors(ctors) => {
+                        let ctors = ctors.iter().map(|c| {
+                            if c.splice.is_some() { return Err(err("spliced constructors are quotation syntax")); }
+                            self.at(c.span);
+                            let attrs = self.attributes(&c.attrs)?;
+                            let def = self.named(&c.name);
+                            Ok(J::Arr(vec![def, attrs, self.ty(&c.ty)?]))
+                        }).collect::<R<Vec<_>>>()?;
+                        node("DData", [def, params, kind, J::Arr(ctors)])
+                    }
+                    ast::DataBody::Record { ctor, fields } => {
+                        let ctor = match ctor { Some(c) => self.named(c), None => J::Null };
+                        node("DRecord", [def, params, kind, ctor, self.fields(fields)?])
+                    }
+                }
+            }
+            Decl::Codata(codata) => {
+                if !codata.deriving.is_empty() { return Err(err("deriving is imported with classes")); }
+                self.at(codata.span);
+                let def = self.named(&codata.name);
+                node("DCodata", [def, self.params(&codata.params)?, self.fields(&codata.fields)?])
+            }
+            Decl::TypeAlias(alias) => {
+                self.at(alias.span);
+                let def = self.named(&alias.name);
+                let params = self.params(&alias.params)?;
+                let kind = self.optional_type(&alias.kind)?;
+                node("DTypeAlias", [def, params, kind, self.ty(&alias.rhs)?])
+            }
+            Decl::OpaqueType(opaque) => {
+                self.at(opaque.span);
+                let def = self.named(&opaque.name);
+                let params = self.params(&opaque.params)?;
+                node("DOpaque", [def, params, self.ty(&opaque.kind)?])
+            }
+            Decl::Effect(effect) => {
+                self.at(effect.span);
+                let def = self.named(&effect.name);
+                if !effect.param_kinds.is_empty() && effect.param_kinds.len() != effect.params.len() {
+                    return Err(err("effect parameter kinds are not parallel to its parameters"));
+                }
+                let params = J::Arr(effect.params.iter().enumerate().map(|(i, p)| {
+                    self.at(p.span);
+                    let kind = effect.param_kinds.get(i).cloned().flatten().map_or(J::Null, J::from);
+                    J::Arr(vec![p.text.as_str().into(), kind])
+                }).collect());
+                let kinds_given = (!effect.param_kinds.is_empty()).into();
+                if effect.op_multishot.len() != effect.ops.len() {
+                    return Err(err("effect operation flags are not parallel to its operations"));
+                }
+                let ops = effect.ops.iter().zip(&effect.op_multishot).map(|((name, ty), multishot)| {
+                    let def = self.named(name);
+                    Ok(J::Arr(vec![def, self.ty(ty)?, (*multishot).into()]))
+                }).collect::<R<Vec<_>>>()?;
+                node("DEffect", [def, params, kinds_given, J::Arr(ops)])
+            }
+            _ => return Err(err("declaration header is not importable yet")),
+        }))
+    }
+}
+
+fn optional_text(value: &J) -> R<Option<&str>> {
+    match value { J::Null => Ok(None), other => text(other).map(Some) }
+}
+
+#[crate::grows_stack]
+fn attributes_syntax(value: &J) -> R<()> {
+    for attr in array(value)? {
+        let [path, args] = array(attr)? else { return Err(err("invalid attribute")) };
+        let path = array(path)?;
+        if path.is_empty() { return Err(err("attribute without a name")); }
+        for segment in path { text(segment)?; }
+        optional_text(args)?;
+    }
+    Ok(())
+}
+
+fn fields_syntax(value: &J) -> R<()> {
+    let mut seen = std::collections::BTreeSet::new();
+    for field in array(value)? {
+        let [name, attrs, erased, ty] = array(field)? else { return Err(err("invalid field")) };
+        if !seen.insert(local(text(name)?)?) { return Err(err("duplicate field")); }
+        attributes_syntax(attrs)?;
+        boolean(erased)?;
+        type_syntax(ty)?;
+    }
+    Ok(())
+}
+
+fn segments_syntax(value: &J) -> R<()> {
+    for segment in array(value)? { text(segment)?; }
+    Ok(())
+}
+
+/// Validate one header row; returns the identities it defines, with the
+/// namespace each occupies.
+#[crate::grows_stack]
+pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static str, String)>) -> R<()> {
+    let mut define = |namespace: &'static str, def: &J| -> R<()> {
+        let id = raw(text(def)?)?;
+        owned(home, &id)?;
+        defined.push((namespace, id));
+        Ok(())
+    };
+    match parts(value)? {
+        ("DModule", [inner, outer, explicit, imports]) => {
+            attributes_syntax(inner)?; attributes_syntax(outer)?; boolean(explicit)?;
+            if !matches!(imports, J::Num(_)) { return Err(err("invalid import count")); }
+        }
+        ("DImport", [path, alias, args, members, hidden]) => {
+            segments_syntax(path)?;
+            optional_text(alias)?;
+            for arg in array(args)? {
+                match parts(arg)? {
+                    ("MName", [quals, name]) => { segments_syntax(quals)?; text(name)?; }
+                    ("MInt" | "MChar", [value]) => { text(value)?; }
+                    ("MUnit", []) => {}
+                    _ => return Err(err("invalid module argument")),
+                }
+            }
+            for member in array(members)? {
+                let [name, as_name] = array(member)? else { return Err(err("invalid import member")) };
+                text(name)?;
+                optional_text(as_name)?;
+            }
+            segments_syntax(hidden)?;
+        }
+        ("DExport", [items]) => {
+            for item in array(items)? {
+                match parts(item)? {
+                    ("XName", [name]) => { text(name)?; }
+                    ("XMember" | "XModule", [path]) => segments_syntax(path)?,
+                    _ => return Err(err("invalid export item")),
+                }
+            }
+        }
+        ("DFixity", [assoc, prec, ops]) => {
+            if !matches!(text(assoc)?, "left" | "right" | "none") { return Err(err("invalid associativity")); }
+            let J::Num(prec) = prec else { return Err(err("invalid precedence")) };
+            if *prec > u8::MAX as u64 { return Err(err("invalid precedence")); }
+            segments_syntax(ops)?;
+        }
+        ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
+        ("DData", [def, params, kind, ctors]) => {
+            define("type-definition", def)?;
+            params_syntax(params)?;
+            if !matches!(kind, J::Null) { type_syntax(kind)?; }
+            for ctor in array(ctors)? {
+                let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
+                define("ctor", def)?;
+                attributes_syntax(attrs)?;
+                type_syntax(ty)?;
+            }
+        }
+        ("DRecord", [def, params, kind, ctor, fields]) => {
+            define("type-definition", def)?;
+            params_syntax(params)?;
+            if !matches!(kind, J::Null) { type_syntax(kind)?; }
+            if !matches!(ctor, J::Null) { define("ctor", ctor)?; }
+            fields_syntax(fields)?;
+        }
+        ("DCodata", [def, params, fields]) => { define("type-definition", def)?; params_syntax(params)?; fields_syntax(fields)?; }
+        ("DTypeAlias", [def, params, kind, rhs]) => {
+            define("type-definition", def)?;
+            params_syntax(params)?;
+            if !matches!(kind, J::Null) { type_syntax(kind)?; }
+            type_syntax(rhs)?;
+        }
+        ("DOpaque", [def, params, kind]) => { define("type-definition", def)?; params_syntax(params)?; type_syntax(kind)?; }
+        ("DEffect", [def, params, kinds_given, ops]) => {
+            define("effect", def)?;
+            let kinds_given = boolean(kinds_given)?;
+            for param in array(params)? {
+                let [name, kind] = array(param)? else { return Err(err("invalid effect parameter")) };
+                local(text(name)?)?;
+                if !kinds_given && !matches!(kind, J::Null) { return Err(err("effect parameter kind without kinds")); }
+                optional_text(kind)?;
+            }
+            for op in array(ops)? {
+                let [def, ty, multishot] = array(op)? else { return Err(err("invalid effect operation")) };
+                define("value-signature", def)?;
+                type_syntax(ty)?;
+                boolean(multishot)?;
+            }
+        }
+        ("DAttributed", [attrs, row]) => {
+            attributes_syntax(attrs)?;
+            if matches!(parts(row)?, ("DModule" | "DAttributed", _)) { return Err(err("misplaced attribute wrapper")); }
+            header_syntax(row, home, defined)?;
+        }
+        _ => return Err(err("unsupported or malformed header row")),
+    }
+    Ok(())
+}
+
+/// Whether a row is a header row (as opposed to a body or class row).
+pub(super) fn is_header(tag: &str) -> bool {
+    matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
+        | "DCodata" | "DTypeAlias" | "DOpaque" | "DEffect" | "DAttributed")
+}
+
+pub(crate) struct ModuleRow {
+    pub(crate) inner_attrs: Vec<ast::Attribute>,
+    pub(crate) attrs: Vec<ast::Attribute>,
+    pub(crate) explicit_name: bool,
+    pub(crate) name_span: ast::Span,
+    pub(crate) span: ast::Span,
+    pub(crate) imports: usize,
+}
+
+impl Decoder<'_> {
+    fn attributes(&mut self, value: &J) -> R<Vec<ast::Attribute>> {
+        array(value)?.iter().map(|attr| {
+            let [path, args] = array(attr)? else { return Err(err("invalid attribute")) };
+            let span = self.span()?;
+            let path = array(path)?.iter().map(|s| self.name(s)).collect::<R<Vec<_>>>()?;
+            Ok(ast::Attribute { path, args: optional_text(args)?.map(str::to_string), span })
+        }).collect()
+    }
+
+    fn definition(&mut self, home: &str, def: &J) -> R<Name> {
+        let span = self.span()?;
+        let id = raw(text(def)?)?;
+        Ok(Name::new(owned(home, &id)?, span))
+    }
+
+    fn segments(&mut self, value: &J) -> R<Vec<Name>> {
+        array(value)?.iter().map(|s| self.name(s)).collect()
+    }
+
+    fn optional_type(&mut self, value: &J) -> R<Option<ast::Type>> {
+        match value { J::Null => Ok(None), ty => Ok(Some(self.ty(ty)?)) }
+    }
+
+    fn fields(&mut self, value: &J) -> R<Vec<ast::FieldDecl>> {
+        array(value)?.iter().map(|field| {
+            let [name, attrs, erased, ty] = array(field)? else { return Err(err("invalid field")) };
+            let span = self.span()?;
+            let attrs = self.attributes(attrs)?;
+            let name = self.name(name)?;
+            Ok(ast::FieldDecl::Field(ast::FieldItem { attrs, name, ty: self.ty(ty)?, erased: boolean(erased)?, span }))
+        }).collect()
+    }
+
+    /// The module row: its inner and outer attributes, explicit-name flag,
+    /// name span, span, and how many module-level imports follow it.
+    pub(crate) fn module_row(&mut self, value: &J) -> R<ModuleRow> {
+        let ("DModule", [inner, outer, explicit, J::Num(imports)]) = parts(value)? else { return Err(err("expected module row")) };
+        let span = self.span()?;
+        let name_span = self.span()?;
+        Ok(ModuleRow {
+            inner_attrs: self.attributes(inner)?,
+            attrs: self.attributes(outer)?,
+            explicit_name: boolean(explicit)?,
+            name_span,
+            span,
+            imports: usize::try_from(*imports).map_err(|_| err("invalid import count"))?,
+        })
+    }
+
+    pub(crate) fn import(&mut self, value: &J) -> R<ast::Import> {
+        let ("DImport", [path, alias, args, members, hidden]) = parts(value)? else { return Err(err("expected import row")) };
+        let span = self.span()?;
+        let path = ast::ModPath { segments: self.segments(path)? };
+        let alias = match alias { J::Null => None, n => Some(self.name(n)?) };
+        let args = array(args)?.iter().map(|arg| Ok(match parts(arg)? {
+            ("MName", [quals, name]) => {
+                let quals = self.segments(quals)?;
+                ast::ModuleArg::Name { quals, name: self.name(name)? }
+            }
+            ("MInt", [digits]) => ast::ModuleArg::Int(text(digits)?.to_string(), self.span()?),
+            ("MChar", [value]) => ast::ModuleArg::Char(text(value)?.to_string(), self.span()?),
+            ("MUnit", []) => ast::ModuleArg::Unit(self.span()?),
+            _ => return Err(err("invalid module argument")),
+        })).collect::<R<Vec<_>>>()?;
+        let members = array(members)?.iter().map(|member| {
+            let [name, as_name] = array(member)? else { return Err(err("invalid import member")) };
+            let name = self.name(name)?;
+            let as_name = match as_name { J::Null => None, n => Some(self.name(n)?) };
+            Ok(ast::ImportMember { name, as_name })
+        }).collect::<R<Vec<_>>>()?;
+        let hidden = self.segments(hidden)?;
+        Ok(ast::Import { path, alias, args, members, hidden, span })
+    }
+
+    /// Rebuild one header declaration of `home`.
+    #[crate::grows_stack]
+    pub(crate) fn header(&mut self, home: &str, value: &J) -> R<Decl> {
+        Ok(match parts(value)? {
+            ("DAttributed", [attrs, row]) => {
+                let attrs = self.attributes(attrs)?;
+                Decl::Attributed { attrs, inner: Box::new(self.header(home, row)?) }
+            }
+            ("DImport", _) => Decl::Import(self.import(value)?),
+            ("DExport", [items]) => {
+                let span = self.span()?;
+                let items = array(items)?.iter().map(|item| Ok(match parts(item)? {
+                    ("XName", [name]) => ast::ExportItem::Name(self.name(name)?),
+                    ("XMember", [path]) => ast::ExportItem::Member(ast::ConPath { segments: self.segments(path)? }),
+                    ("XModule", [path]) => ast::ExportItem::Module(ast::ModPath { segments: self.segments(path)? }),
+                    _ => return Err(err("invalid export item")),
+                })).collect::<R<Vec<_>>>()?;
+                Decl::Export(ast::ExportDecl { items, span })
+            }
+            ("DFixity", [assoc, prec, ops]) => {
+                let span = self.span()?;
+                let assoc = match text(assoc)? { "left" => ast::Assoc::Left, "right" => ast::Assoc::Right, _ => ast::Assoc::None };
+                let J::Num(prec) = prec else { return Err(err("invalid precedence")) };
+                let prec = u8::try_from(*prec).map_err(|_| err("invalid precedence"))?;
+                Decl::Fixity(ast::FixityDecl { assoc, prec, ops: self.segments(ops)?, span })
+            }
+            ("DSig", [def, modifier, ty]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
+                Decl::ValueSig { name, modifier, ty: self.ty(ty)?, span }
+            }
+            ("DData", [def, params, kind, ctors]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let kind = self.optional_type(kind)?;
+                let ctors = array(ctors)?.iter().map(|ctor| {
+                    let [def, attrs, ty] = array(ctor)? else { return Err(err("invalid constructor")) };
+                    let span = self.span()?;
+                    let attrs = self.attributes(attrs)?;
+                    let name = self.definition(home, def)?;
+                    Ok(ast::CtorDecl { attrs, name, ty: self.ty(ty)?, span, splice: None })
+                }).collect::<R<Vec<_>>>()?;
+                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Ctors(ctors), deriving: Vec::new(), span })
+            }
+            ("DRecord", [def, params, kind, ctor, fields]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let kind = self.optional_type(kind)?;
+                let ctor = match ctor { J::Null => None, c => Some(self.definition(home, c)?) };
+                let fields = self.fields(fields)?;
+                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Record { ctor, fields }, deriving: Vec::new(), span })
+            }
+            ("DCodata", [def, params, fields]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                Decl::Codata(ast::CodataDecl { name, params, fields: self.fields(fields)?, deriving: Vec::new(), span })
+            }
+            ("DTypeAlias", [def, params, kind, rhs]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let kind = self.optional_type(kind)?;
+                Decl::TypeAlias(ast::TypeAliasDecl { name, params, kind, rhs: self.ty(rhs)?, span })
+            }
+            ("DOpaque", [def, params, kind]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                Decl::OpaqueType(ast::OpaqueTypeDecl { name, params, kind: self.ty(kind)?, span })
+            }
+            ("DEffect", [def, params, kinds_given, ops]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let mut names = Vec::new();
+                let mut kinds = Vec::new();
+                for param in array(params)? {
+                    let [label, kind] = array(param)? else { return Err(err("invalid effect parameter")) };
+                    names.push(self.name(label)?);
+                    kinds.push(optional_text(kind)?.map(str::to_string));
+                }
+                if !boolean(kinds_given)? { kinds.clear(); }
+                let mut out_ops = Vec::new();
+                let mut multishot = Vec::new();
+                for op in array(ops)? {
+                    let [def, ty, flag] = array(op)? else { return Err(err("invalid effect operation")) };
+                    let label = self.definition(home, def)?;
+                    out_ops.push((label, self.ty(ty)?));
+                    multishot.push(boolean(flag)?);
+                }
+                Decl::Effect(ast::EffectDecl { name, params: names, param_kinds: kinds, ops: out_ops, op_multishot: multishot, span })
+            }
+            _ => return Err(err("unsupported or malformed header row")),
+        })
+    }
+}

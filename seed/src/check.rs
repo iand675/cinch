@@ -7134,6 +7134,11 @@ struct Checker {
     /// such a program never had those instances (the source module IS
     /// the program's version of that home).
     embedded_modules: std::collections::HashSet<String>,
+    /// Modules checked against a dependency package's compiled interface
+    /// (design/interface-checking.md section 4.1): their headers come from
+    /// the package's declaration table, they have no bodies here, and they
+    /// publish the package's own interface.
+    pub(crate) imported_modules: std::collections::HashSet<String>,
     /// Family modules an explicit source module shadowed: such a
     /// program's version of a home can lack the names the family's
     /// instance bodies expect (a stub replacing a class module), and a
@@ -8313,6 +8318,7 @@ impl Checker {
             instance_defs_pending: HashMap::new(),
             pending_instance_heads: Vec::new(),
             embedded_modules: std::collections::HashSet::new(),
+            imported_modules: std::collections::HashSet::new(),
             shadowed_modules: std::collections::HashSet::new(),
             self_instance: None,
             perf: EffRow::pure(),

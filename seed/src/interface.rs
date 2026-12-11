@@ -212,6 +212,33 @@ pub fn contract_hashes(ifaces: &[Iface]) -> BTreeMap<&str, String> {
     ifaces.iter().map(|f| (f.module.as_str(), f.iface_hash())).collect()
 }
 
+/// How far a build lowers across module boundaries (`LoweringScope` in
+/// `AGENTS.md`), which decides what a consumer's record of each dependency
+/// covers: its contract alone, or under `Whole` its bodies too
+/// (design/interface-checking.md section 3.3, decision 3).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, crate::Snap)]
+pub enum LoweringScope {
+    /// One definition at a time behind a uniform calling convention.
+    Local,
+    /// Module exports are opaque: no body crosses a module boundary.
+    #[default]
+    Module,
+    /// Closed world: inlining and specialization cross module and package
+    /// boundaries.
+    Whole,
+}
+
+impl LoweringScope {
+    pub fn parse(text: &str) -> Option<LoweringScope> {
+        match text {
+            "local" => Some(LoweringScope::Local),
+            "module" => Some(LoweringScope::Module),
+            "whole" => Some(LoweringScope::Whole),
+            _ => None,
+        }
+    }
+}
+
 /// Verify that every import records exactly the interface identity of the
 /// artifact provided for it: the "checked against" chain (design note,
 /// section 2.2). A mismatch means stale metadata.
@@ -1243,6 +1270,9 @@ pub struct Iface {
     /// The module's instantiation units (representation; excluded from
     /// the contract hash).
     pub units: Vec<UnitExport>,
+    /// Where each native table row came from: the display path and the
+    /// row's spans (representation; excluded from the contract hash).
+    pub provenance: Option<JsonValue>,
 }
 
 /// Read the checked contracts in a CINCHPK1 package in manifest order.
@@ -1276,6 +1306,7 @@ impl Iface {
             open_variants: Vec::new(),
             call_summary: CallSummaryExport::default(),
             units: Vec::new(),
+            provenance: None,
         }
     }
 
@@ -1714,7 +1745,14 @@ impl Iface {
         let mut exports = exports;
         if let JsonValue::Obj(map) = &mut exports {
             for (k, v) in &self.exports.extra {
-                map.insert(k.clone(), v.clone());
+                // Non-Transparent bodies are implementation: the contract
+                // hash covers the table's headers (decision 3).
+                let v = if contract && k == "native_module" {
+                    crate::native_wire::split_implementation(v).0
+                } else {
+                    v.clone()
+                };
+                map.insert(k.clone(), v);
             }
         }
 
@@ -1821,6 +1859,13 @@ impl Iface {
                 doc_fields.push(("scc_hash", scc_hash.into()));
             }
         }
+        // Source positions are representation: a declaration moving within
+        // its file changes no contract.
+        if !contract {
+            if let Some(provenance) = &self.provenance {
+                doc_fields.push(("provenance", provenance.clone()));
+            }
+        }
         if !prim_proofs.is_empty() {
             doc_fields.push((
                 "prim_proofs",
@@ -1868,6 +1913,10 @@ impl Iface {
             ("compiler", (&self.compiler).into()),
             ("source_hash", (&self.source_hash).into()),
             ("units", self.unit_document()),
+            ("provenance", self.provenance.clone().unwrap_or(JsonValue::Null)),
+            // Bodies are outside the contract hash; an artifact is still
+            // the artifact of exactly these bodies.
+            ("body", self.body_hash().into()),
         ]).to_canonical_string())
     }
 
@@ -1894,6 +1943,35 @@ impl Iface {
             .write_canonical_to(&mut hash)
             .expect("hashing canonical bytes cannot fail");
         hash.0.to_string()
+    }
+
+    /// The identity of the module's implementation: the bodies of its
+    /// non-Transparent definitions, outside the contract hash. Only a
+    /// build that lowers across module boundaries depends on it.
+    pub fn body_hash(&self) -> String {
+        let body = self
+            .exports
+            .extra
+            .get("native_module")
+            .map_or(JsonValue::Null, |table| crate::native_wire::split_implementation(table).1);
+        content_hash(&body.to_canonical_string())
+    }
+
+    /// What a consumer built in `scope` records for this dependency: the
+    /// contract hash, and under `Whole` the body hash too, so a body edit
+    /// invalidates exactly the builds that lowered across the boundary.
+    pub fn dependency_key(&self, scope: LoweringScope) -> String {
+        match scope {
+            LoweringScope::Whole => self.implementation_key(&self.iface_hash()),
+            LoweringScope::Local | LoweringScope::Module => self.iface_hash(),
+        }
+    }
+
+    /// The identity of this exact implementation, given its contract hash:
+    /// what a whole-program consumer and an optimisation artifact (whose
+    /// unfoldings are bodies) are pinned to.
+    pub fn implementation_key(&self, contract_hash: &str) -> String {
+        format!("{contract_hash}+{}", self.body_hash())
     }
 
     /// Parse a canonical (or at least schema-shaped) interface document.
@@ -2347,6 +2425,14 @@ impl Iface {
         if let Some(table) = extra.get("native_module") {
             validate_native_module(table, get("module")?.as_str()?, get("source_hash")?.as_str()?, &values)?;
         }
+        let provenance = obj.get("provenance").cloned();
+        match (&provenance, extra.get("native_module")) {
+            (Some(document), Some(table)) => {
+                crate::native_wire::validate_provenance(document, table).map_err(ParseError)?;
+            }
+            (Some(_), None) => return Err(ParseError("provenance without a native module table".into())),
+            (None, _) => {}
+        }
         Ok(Iface {
             schema: schema as u32,
             language: get("language")?.as_str()?.to_string(),
@@ -2374,6 +2460,7 @@ impl Iface {
             open_variants,
             call_summary,
             units,
+            provenance,
         })
     }
 }
@@ -3305,9 +3392,9 @@ fn validate_native_module(
     value: &JsonValue, module: &str, source_hash: &str, exports: &[ValueExport],
 ) -> Result<(), ParseError> {
     let table = value.as_object()?;
-    if table.len() != 6 || table.keys().any(|key| !matches!(key.as_str(),
-        "schema" | "module" | "source_hash" | "declarations" | "bindings" | "unsupported"))
-        || field_num(table, "schema")? != 1
+    if table.len() != 7 || table.keys().any(|key| !matches!(key.as_str(),
+        "schema" | "module" | "source_hash" | "declarations" | "bindings" | "unsupported" | "unsupported_headers"))
+        || field_num(table, "schema")? != crate::native_wire::SCHEMA
         || field_str(table, "module")? != module
         || field_str(table, "source_hash")? != source_hash
     {
@@ -3787,16 +3874,20 @@ mod native_module_tests {
         let function = interface_global("NativeWire.answer");
         let secret = interface_global("NativeWire.Secret");
         let declarations = JsonValue::Arr(vec![
-            node("DSig", vec![function.clone().into(), node("TName", vec!["Int".into()])]),
+            node("DSig", vec![function.clone().into(), JsonValue::Null, node("TCon", vec!["T".into(), "Int".into()])]),
             node("DFun", vec![function.into(), JsonValue::Arr(vec![
                 JsonValue::Arr(vec![JsonValue::Arr(Vec::new()), node("ELitInt", vec!["7".into()])]),
             ])]),
-            node("DData", vec![secret.clone().into(), JsonValue::Arr(Vec::new()), JsonValue::Arr(vec![
-                JsonValue::Arr(vec![interface_global("NativeWire.MkSecret").into(), node("TName", vec![secret.into()])]),
+            node("DData", vec![secret.clone().into(), JsonValue::Arr(Vec::new()), JsonValue::Null, JsonValue::Arr(vec![
+                JsonValue::Arr(vec![
+                    interface_global("NativeWire.MkSecret").into(),
+                    JsonValue::Arr(Vec::new()),
+                    node("TCon", vec!["T".into(), secret.into()]),
+                ]),
             ])]),
         ]);
         iface.exports.extra.insert("native_module".into(), JsonValue::obj([
-            ("schema", 1u64.into()),
+            ("schema", crate::native_wire::SCHEMA.into()),
             ("module", iface.module.as_str().into()),
             ("source_hash", iface.source_hash.as_str().into()),
             ("declarations", declarations),
@@ -3806,6 +3897,7 @@ mod native_module_tests {
                 ("mutator", false.into()),
             ])])),
             ("unsupported", JsonValue::Arr(Vec::new())),
+            ("unsupported_headers", JsonValue::Arr(Vec::new())),
         ]));
         iface
     }
@@ -3828,7 +3920,22 @@ mod native_module_tests {
     }
 
     #[test]
-    fn native_body_changes_invalidate_the_admitted_dependency_identity() {
+    fn provenance_is_representation_not_contract() {
+        let original = fixture();
+        let rows = vec![(1, Vec::new()), (2, Vec::new()), (3, vec![crate::lexer::Span::new(4, 3)])];
+        let mut placed = original.clone();
+        placed.provenance = Some(crate::native_wire::provenance_document("native/wire.cinch", &rows));
+        let restored = Iface::from_json(&placed.to_json()).unwrap();
+        assert_eq!(restored.provenance, placed.provenance);
+        assert_eq!(restored.iface_hash(), original.iface_hash());
+        assert_ne!(restored.artifact_projection_hash(), original.artifact_projection_hash());
+        let mut short = original;
+        short.provenance = Some(crate::native_wire::provenance_document("native/wire.cinch", &rows[..2].to_vec()));
+        assert!(Iface::from_json(&short.to_json()).is_err(), "one provenance row per table row");
+    }
+
+    #[test]
+    fn native_body_changes_invalidate_only_whole_program_consumers() {
         let original = fixture();
         let mut importer = Iface::new("Consumer", "source");
         importer.imports.push(IfaceRef { module: original.module.clone(), in_scc: false, iface_hash: original.iface_hash() });
@@ -3838,9 +3945,12 @@ mod native_module_tests {
             JsonValue::Arr(vec![JsonValue::Arr(Vec::new()), node("ELitInt", vec!["8".into()])]),
         ])]);
         let changed = Iface::from_json(&changed.to_json()).unwrap();
-        assert_ne!(original.iface_hash(), changed.iface_hash());
-        assert!(verify_chain(&[importer.clone(), original]).is_ok());
-        assert!(verify_chain(&[importer, changed]).is_err());
+        assert_eq!(original.iface_hash(), changed.iface_hash(), "a body is not part of the contract");
+        assert!(verify_chain(&[importer, changed.clone()]).is_ok(), "the importer's contract edge still holds");
+        for scope in [LoweringScope::Local, LoweringScope::Module] {
+            assert_eq!(original.dependency_key(scope), changed.dependency_key(scope), "{scope:?} cuts off at the contract");
+        }
+        assert_ne!(original.dependency_key(LoweringScope::Whole), changed.dependency_key(LoweringScope::Whole), "a whole-program build depends on bodies");
     }
 
     #[test]

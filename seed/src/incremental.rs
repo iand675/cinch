@@ -296,8 +296,10 @@ fn surface_rows(iface: &Iface, id: &str) -> String {
     let mut out = String::new();
     let module = iface.module.as_str();
     if kind_of_id(id) == ItemKind::Module {
-        // The module node's surface is the whole contract projection.
-        out.push_str(&iface.iface_hash());
+        // The module node's surface is the whole contract projection and
+        // the module's portable bodies: a dependent that evaluates one at
+        // compile time reads it, and the contract hash no longer covers it.
+        out.push_str(&iface.dependency_key(crate::interface::LoweringScope::Whole));
         return out;
     }
     let bare = name_of_id(id);
@@ -1382,6 +1384,8 @@ impl Session {
             crate::driver::Mode::EmitIr,
             &contract_hashes,
             None,
+            // A session lowers module by module: it depends on contracts.
+            &ifaces.iter().map(|iface| (iface.module.clone(), contract_hashes[iface.module.as_str()].clone(), None)).collect::<Vec<_>>(),
         )?;
         report.chain_ok = interface::verify_chain_with(&ifaces, &contract_hashes).is_ok();
 

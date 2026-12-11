@@ -9717,16 +9717,20 @@ impl Checker {
             }
         }
         let equation_names: HashSet<&str> = eqs.iter().map(|(name, _)| name.as_str()).collect();
-        for ((home, name), (declaration, _)) in &self.deferred_headers {
-            if home == &module && name != "main" && !equation_names.contains(name.as_str())
-                && self.top_equation_indices(home, name).is_empty() {
-                return Err(Error::at(match declaration { ast::Decl::ValueSig { span, .. } => *span, _ => unreachable!() },
-                    format!("missing defining equation for {name}")));
+        // An imported module's equations live in its package's object; its
+        // signatures are the contract this program checks against.
+        if !self.imported_modules.contains(&module) {
+            for ((home, name), (declaration, _)) in &self.deferred_headers {
+                if home == &module && name != "main" && !equation_names.contains(name.as_str())
+                    && self.top_equation_indices(home, name).is_empty() {
+                    return Err(Error::at(match declaration { ast::Decl::ValueSig { span, .. } => *span, _ => unreachable!() },
+                        format!("missing defining equation for {name}")));
+                }
             }
-        }
-        for (name, _) in &schemes {
-            if name != "main" && !equation_names.contains(name.as_str()) {
-                return Err(Error::plain(format!("missing defining equation for {name}")));
+            for (name, _) in &schemes {
+                if name != "main" && !equation_names.contains(name.as_str()) {
+                    return Err(Error::plain(format!("missing defining equation for {name}")));
+                }
             }
         }
         for (name, scheme) in &schemes {
@@ -35193,6 +35197,68 @@ fn in_module(file: &str, e: Error) -> Error {
     Error { span: e.span, message: format!("{} (in {})", e.message, file) }
 }
 
+/// An imported module's headers, replayed through this checker, must give
+/// exactly the contract its package published (design/interface-checking.md
+/// section 4.3). A difference is a hard error naming the item: the program
+/// is never checked against a contract this compiler would not produce.
+fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate::interface::Iface) -> Result<()> {
+    let module = &package.module;
+    let disagree = |item: &str, published: &str, replayed: &str| {
+        Error::plain(format!(
+            "{module}: checking against the package's interface disagrees with its contract for {item}: \
+             the package publishes `{published}`, the interface check gives `{replayed}`"
+        ))
+    };
+    let replayed: HashMap<&str, &crate::interface::ValueExport> =
+        checked.exports.values.iter().map(|v| (v.name.as_str(), v)).collect();
+    for value in &package.exports.values {
+        let Some(mine) = replayed.get(value.name.as_str()) else {
+            return Err(disagree(&value.name, &value.scheme, "no such value"));
+        };
+        if mine.scheme != value.scheme {
+            return Err(disagree(&value.name, &value.scheme, &mine.scheme));
+        }
+        if mine.resolved != value.resolved {
+            let show = |r: &Option<crate::interface::ResolvedScheme>| r.as_ref().map_or("no resolved scheme".to_string(), |r| r.scheme.clone());
+            return Err(disagree(&value.name, &show(&value.resolved), &show(&mine.resolved)));
+        }
+    }
+    if checked.exports.values.len() != package.exports.values.len() {
+        return Err(disagree("its exported values", &package.exports.values.len().to_string(), &checked.exports.values.len().to_string()));
+    }
+    let types: HashMap<&str, &crate::interface::TypeExport> =
+        checked.exports.types.iter().map(|t| (t.name.as_str(), t)).collect();
+    for ty in &package.exports.types {
+        let Some(mine) = types.get(ty.name.as_str()) else {
+            return Err(disagree(&ty.name, &ty.identity, "no such type"));
+        };
+        if mine.identity != ty.identity || mine.params != ty.params {
+            return Err(disagree(&ty.name, &format!("{} {:?}", ty.identity, ty.params), &format!("{} {:?}", mine.identity, mine.params)));
+        }
+        let ctors = |t: &crate::interface::TypeExport| t.ctors.iter().map(|c| format!("{} : {}", c.name, c.scheme)).collect::<Vec<_>>().join("; ");
+        if ctors(mine) != ctors(ty) {
+            return Err(disagree(&format!("the constructors of {}", ty.name), &ctors(ty), &ctors(mine)));
+        }
+    }
+    if checked.layouts != package.layouts {
+        return Err(disagree("its type layouts", &format!("{:?}", package.layouts), &format!("{:?}", checked.layouts)));
+    }
+    Ok(())
+}
+
+/// The file a module's interface provenance names: the package-relative
+/// path, never a machine-local one. An embedded base module names its
+/// place in the base package.
+fn provenance_file(c: &Checker, scx: &StagingCx, module: &str) -> String {
+    if let Some(file) = scx.provenance_files.get(module) {
+        return file.clone();
+    }
+    if c.embedded_modules.contains(module) {
+        return crate::driver::base_module_display(module);
+    }
+    c.module_files.get(module).cloned().unwrap_or_else(|| module.to_string())
+}
+
 /// The module-to-file map diagnostics and expansion provenance print:
 /// `files`, with each dependency module's `<package>/<path>` name in place
 /// of the directory its package happens to be installed in.
@@ -35643,6 +35709,7 @@ fn check_program_multi_full_prepared_core(
         c.module_files = diagnostic_files(&scx.files, &scx.display_files);
         c.fold_scx = Some(scx.clone());
         c.module_preludes = module_preludes.clone();
+        c.imported_modules = scx.imported.keys().cloned().collect();
         for dep in &scx.world_ifaces {
             for t in &dep.exports.types {
                 if let Some(scope_s) = &t.open_scope {
@@ -36368,7 +36435,7 @@ fn check_program_multi_full_prepared_core(
     // overlap with the Core Program in RAM.
     let compact_native = COMPACT_NATIVE_TABLES.with(|f| f.get());
     let mut native_decls_spill: Option<std::fs::File> = None;
-    let mut pre_encoded_native: HashMap<String, (u64, usize, std::collections::BTreeSet<String>)> = HashMap::new();
+    let mut pre_encoded_native: HashMap<String, (u64, usize, std::collections::BTreeSet<String>, std::collections::BTreeSet<String>, Vec<(Vec<ast::Span>, usize)>)> = HashMap::new();
     if compact_native
         && probe.is_none()
         && compile_fail_cases.is_empty()
@@ -36383,6 +36450,9 @@ fn check_program_multi_full_prepared_core(
                 let mut json_buf = String::new();
                 for source in prelude_mut.iter_mut().chain(modules_mut.iter_mut()) {
                     let module = source.name.text.clone();
+                    if c.imported_modules.contains(&module) {
+                        continue;
+                    }
                     c.set_scope(&module);
                     let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
                         if parts.is_empty() { return None; }
@@ -36393,6 +36463,9 @@ fn check_program_multi_full_prepared_core(
                                     return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
                                 }
                                 let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+                                if let Some(alias) = c.lookup_type_alias_path(&path) {
+                                    return Some(if alias.module == "<builtin>" { alias.identity } else { interface_global(&alias.identity) });
+                                }
                                 let signature = c.lookup_sig(&path).ok()?;
                                 let identity = c.signature_key(&signature.module, &signature.name);
                                 Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
@@ -36408,7 +36481,7 @@ fn check_program_multi_full_prepared_core(
                             }
                         }
                     };
-                    let (written_len, unsupported) = crate::native_wire::encode_decls_to_writer(
+                    let (written_len, unsupported, headers, provenance) = crate::native_wire::encode_decls_to_writer(
                         source,
                         &module,
                         &resolve,
@@ -36416,7 +36489,7 @@ fn check_program_multi_full_prepared_core(
                         &mut json_buf,
                     )
                     .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
-                    pre_encoded_native.insert(module, (offset, written_len, unsupported));
+                    pre_encoded_native.insert(module, (offset, written_len, unsupported, headers, provenance));
                     offset += written_len as u64;
                     source.decls.retain(|d| matches!(d, ast::Decl::Import(_)));
                     source.decls.shrink_to_fit();
@@ -36447,8 +36520,9 @@ fn check_program_multi_full_prepared_core(
     // The final header pass has now resolved every genuinely deferred
     // declaration. Complete that pending family work as well as new source
     // work; successful groups, headers and instances are consumed only once.
+    let imported_modules = c.imported_modules.clone();
     c.check_module_bodies(family_names.iter().map(String::as_str).chain(modules.iter()
-        .filter(|module| !shadow_names.contains(module.name.text.as_str()))
+        .filter(|module| !shadow_names.contains(module.name.text.as_str()) && !imported_modules.contains(&module.name.text))
         .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers, probe.is_none())?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
     c.propagate_uncancellable_diverges()?;
@@ -36613,10 +36687,15 @@ fn check_program_multi_full_prepared_core(
         schemes_by_owner.entry(owner.clone()).or_default().push(name.clone());
     }
     let mut native_tables = HashMap::new();
+    let mut native_provenance = HashMap::new();
     let mut native_refs = HashMap::new();
     let mut spilled_jobs = Vec::new();
     for source in prelude.iter().chain(modules) {
         let module = source.name.text.as_str();
+        // An imported module publishes its package's interface unchanged.
+        if c.imported_modules.contains(module) {
+            continue;
+        }
         c.set_scope(module);
         let mut bindings = Vec::new();
         if let Some(names) = schemes_by_owner.get(module) {
@@ -36634,10 +36713,10 @@ fn check_program_multi_full_prepared_core(
         }
         bindings.sort_by(|a, b| a.identity.cmp(&b.identity));
         let source_hash = source_hashes.get(module).map(String::as_str).unwrap_or("");
-        if let (Some((off, len, unsupported)), true) =
+        if let (Some((off, len, unsupported, headers, provenance)), true) =
             (pre_encoded_native.remove(module), native_decls_spill.is_some())
         {
-            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, bindings));
+            spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings));
         } else {
             let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
                 if parts.is_empty() { return None; }
@@ -36666,8 +36745,10 @@ fn check_program_multi_full_prepared_core(
                     }
                 }
             };
-            let table = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
+            let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
                 .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
+            let file = provenance_file(&c, scx, module);
+            native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
             let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
                 .map_err(Error::plain)?
                 .into_iter()
@@ -36686,7 +36767,7 @@ fn check_program_multi_full_prepared_core(
     }
     if let Some(mut spill) = native_decls_spill {
         use std::io::{Read, Seek, SeekFrom};
-        for (module, span, source_hash, off, len, unsupported, bindings) in spilled_jobs {
+        for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings) in spilled_jobs {
             spill.seek(SeekFrom::Start(off))
                 .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
             let mut raw = vec![0u8; len];
@@ -36700,8 +36781,10 @@ fn check_program_multi_full_prepared_core(
                 crate::interface::JsonValue::Arr(items) => items,
                 _ => return Err(Error::plain(format!("native decl spill for {module} is not an array"))),
             };
-            let table = crate::native_wire::finish_encode(module, source_hash, declarations, unsupported, &bindings)
+            let (table, provenance) = crate::native_wire::finish_encode(module, source_hash, declarations, provenance, unsupported, headers, &bindings)
                 .map_err(|message| Error::at(span, format!("native interface table for {module}: {message}")))?;
+            let file = provenance_file(&c, scx, module);
+            native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
             let refs: Vec<String> = crate::native_wire::referenced_globals(&table)
                 .map_err(Error::plain)?
                 .into_iter()
@@ -36756,6 +36839,40 @@ fn check_program_multi_full_prepared_core(
                     (iface, deps)
                 }
             };
+            if let Some(package) = scx.imported.get(module) {
+                validate_imported_contract(&iface, package)?;
+                // Import closure (design/interface-checking.md section 4.2):
+                // the package was checked against exactly the interfaces
+                // this build has for its dependencies.
+                for dependency in &package.imports {
+                    if dependency.in_scc || dependency.iface_hash == "intra-family" {
+                        continue;
+                    }
+                    match built.get(&dependency.module) {
+                        Some(hash) if *hash == dependency.iface_hash => {}
+                        found => {
+                            return Err(Error::plain(format!(
+                                "{module}: its package was checked against {} with interface {}, and this build's {} is {}; \
+                                 rebuild the package against this build's dependencies",
+                                dependency.module,
+                                dependency.iface_hash,
+                                dependency.module,
+                                found.map_or("not part of this build", String::as_str),
+                            )))
+                        }
+                    }
+                }
+                // The package's document, unchanged but for the world's
+                // meta tables: those are facts of the compilation that
+                // computes them (the package's own build recorded its
+                // root's), and this build computes them over its own world
+                // exactly as the source path does.
+                let mut published = package.clone();
+                published.meta_schemas = std::mem::take(&mut iface.meta_schemas);
+                published.meta_facts = std::mem::take(&mut iface.meta_facts);
+                scc_ifaces.push(published);
+                continue;
+            }
             iface.source_hash = source_hashes.get(module).cloned().unwrap_or_default();
             let native_table = native_tables.remove(module).ok_or_else(|| {
                 Error::plain(format!(
@@ -36763,6 +36880,7 @@ fn check_program_multi_full_prepared_core(
                 ))
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
+            iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {
                 iface.exports.extra.insert(
                     "parent_module".into(),
@@ -37120,6 +37238,13 @@ pub struct StagingCx {
     /// from `files`: a dependency module prints as
     /// `<package>/<package-relative path>`.
     pub display_files: HashMap<String, String>,
+    /// Module to the package-relative file its interface's provenance
+    /// records (`<package>/<manifest path>`).
+    pub provenance_files: HashMap<String, String>,
+    /// Dependency modules checked against their package's compiled
+    /// interface: module to the package's interface for it. Their syntax
+    /// in the module list is the header module the interface describes.
+    pub imported: HashMap<String, crate::interface::Iface>,
     /// Captured inputs of a previous build (replay mode).
     pub prior_inputs: Vec<StageInput>,
     /// The build's compile-time I/O mode.
@@ -37179,6 +37304,8 @@ impl Default for StagingCx {
             fixities: HashMap::new(),
             files: HashMap::new(),
             display_files: HashMap::new(),
+            provenance_files: HashMap::new(),
+            imported: HashMap::new(),
             prior_inputs: Vec::new(),
             mode: StageMode::Refresh,
             workdir: std::path::PathBuf::new(),

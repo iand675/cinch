@@ -233,6 +233,8 @@ pub fn compute_epoch_key(
         let _ = writeln!(w, "replay_only:{}", opts.replay_only);
         let _ = writeln!(w, "target_cpu_native:{}", opts.target_cpu_native);
         let _ = writeln!(w, "no_runtime_dispatch:{}", opts.no_runtime_dispatch);
+        let _ = writeln!(w, "dependency_checking:{:?}", opts.dependency_checking);
+        let _ = writeln!(w, "lowering_scope:{:?}", opts.lowering_scope);
         let _ = writeln!(w, "adapters:{adapters:?}");
         for var in [
             "CINCH_RECLAIM",

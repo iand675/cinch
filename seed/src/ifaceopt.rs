@@ -11,11 +11,12 @@
 //! build/<entry>.cpk        checked contracts and optional unfoldings
 //! ```
 //!
-//! The optimisation artifact is keyed by the interface identity it was
-//! produced against (`iface_hash`), so a consumer refuses an artifact whose
-//! contract has moved rather than inlining against a stale body. Its own
-//! bytes have a content hash, which the package execution interface records,
-//! so a dependency's unfoldings are as pinned as its object.
+//! The optimisation artifact is keyed by the implementation it was
+//! produced against (its interface's contract hash and body hash), so a
+//! consumer refuses an artifact whose module has moved rather than inlining
+//! a stale body. Its own bytes have a content hash, which the package
+//! execution interface records, so a dependency's unfoldings are as pinned
+//! as its object.
 //!
 //! Only the *unfoldable* class is carried: the bodies the policy copies at a
 //! call site without a size test (a primop wrapper, a field projection, a
@@ -29,7 +30,8 @@
 //! guesses at a body.
 //!
 //! The artifact is not part of any interface identity. A library whose
-//! body changes that preserve the checked contract leave its `iface_hash` stable.
+//! body changes that preserve the checked contract leave its `iface_hash`
+//! stable; its body hash, and so the artifact's pin, moves.
 
 use crate::core::{
     CAlt, CBranch, CPat, Core, FieldAccess, FieldShape, FnDef, GlobalId, LocalId, PrimOp,
@@ -348,7 +350,7 @@ pub fn for_module_in(
     program: &crate::core::Program,
     class: &BTreeSet<String>,
 ) -> Optimisation {
-    let mut out = Optimisation::new(iface.module.clone(), iface.iface_hash());
+    let mut out = Optimisation::new(iface.module.clone(), iface.dependency_key(crate::interface::LoweringScope::Whole));
     let prefix = format!("{}.", iface.module);
     let defined: HashSet<&str> = program.fns.iter().map(|f| f.id.0.as_str()).collect();
     for f in &program.fns {
@@ -419,7 +421,7 @@ impl<'a> ModuleBodyIndex<'a> {
     }
 
     pub fn for_module(&self, iface: &Iface) -> Optimisation {
-        self.for_contract(&iface.module, iface.iface_hash())
+        self.for_contract(&iface.module, iface.dependency_key(crate::interface::LoweringScope::Whole))
     }
 
     pub(crate) fn for_contract(&self, module: &str, contract_hash: String) -> Optimisation {
@@ -1195,7 +1197,15 @@ pub fn load_package(path: &std::path::Path) -> crate::Result<ForeignTable> {
         return Ok(table);
     };
     let error = |message: String| crate::Error::plain(format!("{}: {message}", path.display()));
-    let mut contracts: BTreeMap<_, _> = interfaces.into_iter().map(|(iface, hash)| (iface.module, hash)).collect();
+    // Unfoldings are bodies, so each artifact is pinned to its module's
+    // implementation key (contract and body hash), not the contract alone.
+    let mut contracts: BTreeMap<_, _> = interfaces
+        .into_iter()
+        .map(|(iface, hash)| {
+            let pin = iface.implementation_key(&hash);
+            (iface.module, pin)
+        })
+        .collect();
     // A private compiler-owned module can supply implementation evidence
     // to its object consumer without entering the public module directory.
     if let Some(JsonValue::Arr(rows)) = metadata.get("private_interfaces") {
@@ -1206,7 +1216,7 @@ pub fn load_package(path: &std::path::Path) -> crate::Result<ForeignTable> {
             let document = field(fields, "interface").map_err(|e| error(e.to_string()))?;
             let iface = Iface::from_document(document).map_err(|e| error(e.to_string()))?;
             if iface.module != name || iface.iface_hash() != declared
-                || contracts.insert(name.clone(), declared).is_some()
+                || contracts.insert(name.clone(), iface.implementation_key(&declared)).is_some()
             {
                 return Err(error(format!("invalid private interface for {name}")));
             }

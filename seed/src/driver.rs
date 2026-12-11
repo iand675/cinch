@@ -2062,6 +2062,141 @@ fn scan_source_tokens_inner(
     ScannedFile { modules, nested }
 }
 
+/// The dependency modules a build checks against their packages' compiled
+/// interfaces: each module's interface and the header module it describes.
+#[derive(Default)]
+struct ImportedPackages {
+    ifaces: HashMap<String, crate::interface::Iface>,
+    headers: HashMap<String, crate::ast::Module>,
+}
+
+impl ImportedPackages {
+    /// Each imported module's imports and enclosing module, as its
+    /// interface records them.
+    fn module_imports(&self) -> HashMap<String, (Vec<String>, Option<String>)> {
+        self.headers
+            .iter()
+            .map(|(name, module)| {
+                let imports = module
+                    .imports
+                    .iter()
+                    .map(|import| import.path.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("/"))
+                    .collect();
+                (name.clone(), (imports, module.parent_module.clone()))
+            })
+            .collect()
+    }
+}
+
+/// Admit the package objects' interfaces for checking (design/
+/// interface-checking.md section 4.2) and rebuild each module's headers.
+/// A package this compiler did not build, one built for another target
+/// profile, or a module whose contract the importer cannot validate in
+/// full is refused: the build never falls back to the dependency's source.
+fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetProfile) -> Result<ImportedPackages> {
+    let mut imported = ImportedPackages::default();
+    let expected_profile = checking_profile(profile);
+    for object in objects {
+        let cpk = package_execution_path(object);
+        let provided: HashSet<String> = package_object_modules(object)?.into_iter().collect();
+        let refuse = |message: String| Error::plain(format!("{}: cannot check against this package: {message}", cpk.display()));
+        let execution = read_package_execution(object)?;
+        if execution.get("checking_profile").and_then(serde_json::Value::as_str) != Some(expected_profile.as_str()) {
+            return Err(refuse(format!(
+                "it was built for another target profile than this build's {} ({}); rebuild it for this target",
+                profile.name, profile.triple
+            )));
+        }
+        for (iface, _) in crate::interface::read_package(&cpk)? {
+            if !provided.contains(&iface.module) {
+                continue;
+            }
+            let compiler = env!("CARGO_PKG_VERSION");
+            if iface.compiler != compiler {
+                return Err(refuse(format!("module {} was built by cinch {}, and this is cinch {compiler}", iface.module, iface.compiler)));
+            }
+            // Every value's contract must carry its resolved scheme, or the
+            // replayed header could not be validated against it. The values
+            // without one are proofs (propositions as types), refinement-typed
+            // signatures and numeric preconditions, named evidence and
+            // value-indexed quantifiers: later slices of the importer.
+            if let Some(value) = iface.exports.values.iter().find(|value| value.resolved.is_none()) {
+                return Err(refuse(format!(
+                    "{}.{} : {} has no resolved scheme in its interface, and checking against interfaces \
+                     does not yet import proofs, refinements, named evidence or value-indexed types",
+                    iface.module, value.name, value.scheme
+                )));
+            }
+            let (Some(table), Some(provenance)) = (iface.exports.extra.get("native_module"), iface.provenance.as_ref()) else {
+                return Err(refuse(format!("module {} carries no declaration table", iface.module)));
+            };
+            let parent = match iface.exports.extra.get("parent_module") {
+                Some(crate::interface::JsonValue::Str(parent)) => Some(parent.clone()),
+                _ => None,
+            };
+            let header = crate::native_wire::decode_module(table, provenance, parent).map_err(refuse)?;
+            imported.headers.insert(iface.module.clone(), header.module);
+            imported.ifaces.insert(iface.module.clone(), iface);
+        }
+    }
+    Ok(imported)
+}
+
+/// What a package's checked contracts depend on besides its sources and
+/// the compiler: the target profile and the build profiles derived from
+/// it, which select conditional declarations, `prim` bodies and the word
+/// size. A package records it, and checking against the package's
+/// interface requires the consumer's to be the same.
+pub(crate) fn checking_profile(profile: &crate::core::TargetProfile) -> String {
+    format!("target={profile:?}\nbuild={:?}", crate::core::BuildProfiles::of_target(profile))
+}
+
+/// The build's lowering scope. Linking package objects specializes their
+/// templates and `--interface-optimisations` inlines another package's
+/// bodies, so either one is a whole-program build; anything else is
+/// module-scoped unless `--lowering-scope` says otherwise.
+fn effective_lowering_scope(opts: &DriverOptions) -> Result<crate::interface::LoweringScope> {
+    use crate::interface::LoweringScope;
+    let crosses = opts.interface_optimisations.is_some() || !opts.package_objects.is_empty();
+    match opts.lowering_scope {
+        None if crosses => Ok(LoweringScope::Whole),
+        None => Ok(LoweringScope::Module),
+        Some(scope) if crosses && scope != LoweringScope::Whole => Err(Error::plain(
+            "linked package objects and --interface-optimisations lower across package boundaries and need --lowering-scope whole",
+        )),
+        Some(scope) => Ok(scope),
+    }
+}
+
+/// The fixity table a module exports, as its interface records it.
+fn exported_fixity_table(iface: &crate::interface::Iface) -> Result<FixityTable> {
+    let mut table = FixityTable::default();
+    for fixity in &iface.exports.fixities {
+        let assoc = match fixity.assoc.as_str() {
+            "left" => crate::ast::Assoc::Left,
+            "right" => crate::ast::Assoc::Right,
+            _ => crate::ast::Assoc::None,
+        };
+        let prec = u8::try_from(fixity.prec).map_err(|_| Error::plain(format!("{}: invalid precedence for {}", iface.module, fixity.op)))?;
+        table.insert(&fixity.op, assoc, prec)?;
+    }
+    Ok(table)
+}
+
+/// The file each module's interface records as its provenance: the
+/// package name and the module's manifest path, so an artifact never
+/// carries a machine-local path. A module outside every manifest keeps the
+/// path the driver discovered.
+fn provenance_files(project: &Project) -> HashMap<String, String> {
+    let mut files = project.display.clone();
+    for (_, _, package) in &project.packages {
+        for m in &package.modules {
+            files.entry(m.name.clone()).or_insert_with(|| format!("{}/{}", package.name, m.path));
+        }
+    }
+    files
+}
+
 /// A resolved multi-file project: modules in dependency order (imports
 /// first), with each module's source file and imports.
 struct Project {
@@ -2699,9 +2834,25 @@ fn read_project_source(
 fn load_project_for(
     entry_path: &Path,
     build: &crate::core::BuildProfiles,
+    parse_tokens: Option<&mut HashMap<String, Vec<lexer::Token>>>,
+    edits: Option<&BTreeMap<String, String>>,
+    no_stdlib_discovery: bool,
+) -> Result<Project> {
+    load_project_importing(entry_path, build, parse_tokens, edits, no_stdlib_discovery, &HashMap::new())
+}
+
+/// [`load_project_for`] with some modules checked against their package's
+/// interface (`imported`: module to the modules it imports and the module
+/// it is nested in, as the interface records them). Such a module's file
+/// is never opened: its place in the module graph comes from its package
+/// manifest and its interface (design/interface-checking.md section 4.6).
+fn load_project_importing(
+    entry_path: &Path,
+    build: &crate::core::BuildProfiles,
     mut parse_tokens: Option<&mut HashMap<String, Vec<lexer::Token>>>,
     edits: Option<&BTreeMap<String, String>>,
     no_stdlib_discovery: bool,
+    imported: &HashMap<String, (Vec<String>, Option<String>)>,
 ) -> Result<Project> {
     // Emitted code and its modules are the target: the compilation this
     // project describes is the target's.
@@ -2820,21 +2971,48 @@ fn load_project_for(
     let source_exists = |p: &Path| -> bool {
         p.exists() || edits.is_some_and(|e| e.contains_key(p.to_string_lossy().as_ref()))
     };
+    let mut loaded: HashSet<String> = HashSet::new();
     while let Some(path) = queue.pop() {
         let key = path.display().to_string();
-        if sources.contains_key(&key) {
+        if !loaded.insert(key.clone()) {
             continue;
         }
-        let src = read_project_source(&path, edits)
-            .map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
-        let tokens = source_tokens(&src, &key)?;
-        let default_root = derive_root_module_name(&path, Some(&dir), Some(&manifest_paths));
-        let is_manifest = manifest_paths.contains_key(&path)
-            || std::fs::canonicalize(&path).is_ok_and(|c| manifest_paths.contains_key(&c));
-        let allow_multi_wrapper = !is_manifest && !nested_ancestor_targets.contains(&path);
-        let scanned = scan_source_tokens_opts(&tokens, &default_root, allow_multi_wrapper, profile);
-        file_root.insert(key.clone(), default_root.clone());
-        file_allow_multi.insert(key.clone(), allow_multi_wrapper);
+        let imported_module = manifest_paths.get(&path).filter(|m| imported.contains_key(*m)).cloned();
+        let (scanned, src, tokens, default_root) = if let Some(name) = imported_module {
+            // The file's root module and the modules nested in it, in
+            // declaration order, each with its interface's imports.
+            let mut modules = Vec::new();
+            let mut nested = HashMap::new();
+            let mut stack = vec![name.clone()];
+            while let Some(module) = stack.pop() {
+                let (imports, _) = &imported[&module];
+                modules.push((module.clone(), imports.iter().map(|m| (m.clone(), false)).collect()));
+                let mut children: Vec<&String> = imported
+                    .iter()
+                    .filter(|(_, (_, parent))| parent.as_deref() == Some(module.as_str()))
+                    .map(|(child, _)| child)
+                    .collect();
+                children.sort();
+                for child in children.into_iter().rev() {
+                    let relative = child.strip_prefix(&format!("{module}/")).unwrap_or(child).to_string();
+                    nested.insert(child.clone(), (module.clone(), relative));
+                    stack.push(child.clone());
+                }
+            }
+            (ScannedFile { modules, nested }, None, None, name)
+        } else {
+            let src = read_project_source(&path, edits)
+                .map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
+            let tokens = source_tokens(&src, &key)?;
+            let default_root = derive_root_module_name(&path, Some(&dir), Some(&manifest_paths));
+            let is_manifest = manifest_paths.contains_key(&path)
+                || std::fs::canonicalize(&path).is_ok_and(|c| manifest_paths.contains_key(&c));
+            let allow_multi_wrapper = !is_manifest && !nested_ancestor_targets.contains(&path);
+            let scanned = scan_source_tokens_opts(&tokens, &default_root, allow_multi_wrapper, profile);
+            file_root.insert(key.clone(), default_root.clone());
+            file_allow_multi.insert(key.clone(), allow_multi_wrapper);
+            (scanned, Some(src), Some(tokens), default_root)
+        };
         if scanned.modules.is_empty() {
             return Err(Error::plain(format!("{key}: no `module` declaration")));
         }
@@ -2853,7 +3031,7 @@ fn load_project_for(
                 }
             }
         }
-        for (idx, _) in default_root.match_indices('/') {
+        for (idx, _) in default_root.match_indices('/').filter(|_| src.is_some()) {
             let parent_prefix = &default_root[..idx];
             let child_leaf = &default_root[idx + 1..];
             let parent_file = dir.join(format!("{parent_prefix}.cinch"));
@@ -2920,10 +3098,12 @@ fn load_project_for(
             }
             imports.insert(m.clone(), resolved_imps);
         }
-        if let Some(retained) = parse_tokens.as_deref_mut() {
+        if let (Some(retained), Some(tokens)) = (parse_tokens.as_deref_mut(), tokens) {
             retained.insert(key.clone(), tokens);
         }
-        sources.insert(key, src);
+        if let Some(src) = src {
+            sources.insert(key, src);
+        }
         for (owner_module, imps) in &scanned.modules {
             for (raw_imp, stage) in imps {
                 if matches!(raw_imp.as_str(), "meta/taint" | "meta/dataflow") {
@@ -2993,7 +3173,7 @@ fn load_project_for(
                     }
                 }
                 if let Some(mpath) = manifest_mod_paths.get(imp) {
-                    if source_exists(mpath) {
+                    if imported.contains_key(imp) || source_exists(mpath) {
                         queue.push(mpath.clone());
                         continue;
                     }
@@ -3498,6 +3678,7 @@ fn write_artifacts<'a>(
     mode: Mode,
     contract_hashes: &std::collections::BTreeMap<&str, String>,
     early_iface_assumptions: Option<(Vec<String>, Vec<String>, Vec<String>)>,
+    lowered_against: &[(String, String, Option<String>)],
 ) -> Result<std::collections::BTreeMap<&'a str, crate::interface::JsonValue>> {
     use crate::interface::JsonValue as J;
 
@@ -3521,8 +3702,10 @@ fn write_artifacts<'a>(
     let mut optimisation_metadata = std::collections::BTreeMap::new();
     if let Some(index) = &body_index {
         for iface in ifaces {
-            let contract_hash = contract_hashes[iface.module.as_str()].clone();
-            let optimisation = index.for_contract(&iface.module, contract_hash);
+            // Unfoldings are bodies: the artifact is pinned to the
+            // implementation, not the contract alone.
+            let pin = iface.implementation_key(&contract_hashes[iface.module.as_str()]);
+            let optimisation = index.for_contract(&iface.module, pin);
             if !optimisation.bodies.is_empty() || !optimisation.templates.is_empty() {
                 optimisation_metadata.insert(iface.module.as_str(), optimisation.document());
             }
@@ -4160,6 +4343,7 @@ fn write_artifacts<'a>(
         let bytes = std::fs::read(path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
         Ok(J::obj([("path", path.display().to_string().into()), ("hash", crate::interface::content_hash_bytes(&bytes).into())]))
     }).collect::<Result<Vec<_>>>()?;
+    let lowering_scope = effective_lowering_scope(opts)?;
     let doc = J::obj([
         ("entry", entry.into()),
         ("runtime_abi", crate::interface::RUNTIME_ABI_VERSION.into()),
@@ -4167,6 +4351,19 @@ fn write_artifacts<'a>(
             "modules",
             J::arr(contract_hashes, |(m, h)| {
                 J::obj([("module", (*m).into()), ("iface_hash", h.into())])
+            }),
+        ),
+        // What a consumer keys on per scope (decision 3): the contract
+        // hash of every module, and under `whole` its body hash too.
+        ("lowering_scope", format!("{lowering_scope:?}").to_lowercase().into()),
+        (
+            "lowered_against",
+            J::arr(lowered_against, |(module, contract, body)| {
+                let mut row = BTreeMap::from([("module".to_string(), J::from(module.as_str())), ("iface_hash".to_string(), J::from(contract.as_str()))]);
+                if let Some(body) = body {
+                    row.insert("body_hash".to_string(), J::from(body.as_str()));
+                }
+                J::Obj(row)
             }),
         ),
         (
@@ -4601,6 +4798,8 @@ fn load_project_sources_for(
         fixities: module_fixities,
         files,
         display_files: project.display.clone(),
+        provenance_files: provenance_files(&project),
+        imported: HashMap::new(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -4787,6 +4986,8 @@ pub fn run_meta_tests_for_file(
         fixities: module_fixities,
         files,
         display_files: project.display.clone(),
+        provenance_files: provenance_files(&project),
+        imported: HashMap::new(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -4922,6 +5123,8 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
         fixities: module_fixities,
         files: files.clone(),
         display_files: project.display.clone(),
+        provenance_files: provenance_files(&project),
+        imported: HashMap::new(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -5226,6 +5429,12 @@ fn parse_family_and_user(
                     for m in &parsed.modules {
                         hashes.insert(m.name.text.clone(), digest.clone());
                         files.insert(m.name.text.clone(), file_key.clone());
+                        // A toolchain stdlib module is a dependency: its
+                        // diagnostics and provenance name its place in the
+                        // base package, not this machine's install path.
+                        let display = base_module_display(&m.name.text);
+                        scx.display_files.insert(m.name.text.clone(), display.clone());
+                        scx.provenance_files.insert(m.name.text.clone(), display);
                     }
                     extra_stdlib_modules.extend(parsed.modules);
                 }
@@ -6313,6 +6522,17 @@ pub enum OutputFormat {
     Sarif,
 }
 
+/// How a build checks the dependencies it links as package objects
+/// (design/interface-checking.md section 5.1). `Source` parses and checks
+/// their sources; `Interface` checks the program against the packages'
+/// compiled interfaces and never reads the dependencies' source.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum DependencyChecking {
+    #[default]
+    Source,
+    Interface,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DriverOptions {
     /// Build a native shared library with load-time layout registration.
@@ -6339,6 +6559,14 @@ pub struct DriverOptions {
     /// recorded modules are excluded from emitted IR and resolved from the
     /// object at link time.
     pub package_objects: Vec<PathBuf>,
+    /// Whether `package_objects` are checked from source or from their
+    /// compiled interfaces.
+    pub dependency_checking: DependencyChecking,
+    /// `--lowering-scope`: how far lowering crosses module boundaries.
+    /// Unset, a build that inlines or specializes another module's bodies
+    /// (`--interface-optimisations`, package templates) is `Whole` and
+    /// every other build is `Module`.
+    pub lowering_scope: Option<crate::interface::LoweringScope>,
     /// Objects this build calls into but does not link (a package object's
     /// already-built dependencies): only their published lent conventions
     /// are read (`package_lent_modes`), and the object records the ones it
@@ -8224,7 +8452,22 @@ fn driver_with_profile_opts_impl(
         return Err(Error::plain("--native-object applies to build and run"));
     }
     let mut parse_tokens = HashMap::new();
-    let project = load_project_for(path, &build, Some(&mut parse_tokens), None, opts.no_stdlib_discovery)?;
+    // Interface checking admits the linked packages before the project
+    // loads, so their modules' files are never opened.
+    let mut imported = match opts.dependency_checking {
+        DependencyChecking::Interface => import_package_interfaces(&opts.package_objects, profile)?,
+        DependencyChecking::Source => ImportedPackages::default(),
+    };
+    // Refuse a lowering scope the build's inputs contradict before any work.
+    effective_lowering_scope(opts)?;
+    let project = load_project_importing(
+        path,
+        &build,
+        Some(&mut parse_tokens),
+        None,
+        opts.no_stdlib_discovery,
+        &imported.module_imports(),
+    )?;
     // The final link is built from the closure, not from a string: every
     // contribution is tagged with the package that asked for it, raw
     // words need the root project's consent, and machine-local overrides
@@ -8339,8 +8582,12 @@ fn driver_with_profile_opts_impl(
             (build_out, ir_path)
         };
         let cache_path = crate::query_cache::cache_path_for_ir(&ir_path);
+        // A module checked against its package's interface has no source
+        // tokens here; the package's bytes key it instead (the epoch key
+        // hashes every linked object and its interface package).
+        let source_order: Vec<String> = project.order.iter().filter(|m| !imported.ifaces.contains_key(*m)).cloned().collect();
         if let Some(tokens_hash) = crate::query_cache::compute_tokens_hash(
-            &project.order,
+            &source_order,
             &project.module_file,
             &project.module_preludes,
             &parse_tokens,
@@ -8461,10 +8708,20 @@ fn driver_with_profile_opts_impl(
     let mut parsed_by_file: HashMap<String, HashMap<String, crate::ast::Module>> = HashMap::new();
     let empty_fixities = FixityTable::default();
     let mut modules: Vec<crate::ast::Module> = Vec::new();
+    // Interface checking (design/interface-checking.md section 4.6): a
+    // module a linked package provides is the header module its interface
+    // describes, and its exported fixities come from that interface.
     // Each file parses once, at the position of its last module in
     // dependency order: every module of the file has its dependencies'
     // fixity tables by then.
     for name in &project.order {
+        if let Some(header) = imported.headers.remove(name) {
+            let table = exported_fixity_table(&imported.ifaces[name])?;
+            module_fixities.insert(name.clone(), table.clone());
+            exported_fixities.insert(name.clone(), table);
+            modules.push(header);
+            continue;
+        }
         let file = &project.module_file[name];
         let key = file.display().to_string();
         let parsed = match parsed_by_file.entry(key) {
@@ -8539,10 +8796,14 @@ fn driver_with_profile_opts_impl(
     let mut source_hashes = HashMap::new();
     for name in &project.order {
         let key = project.module_file[name].display().to_string();
-        let digest = source_hashes
-            .entry(key.clone())
-            .or_insert_with(|| crate::interface::content_hash(&project.sources[&key]));
-        hashes.insert(name.clone(), digest.clone());
+        let digest = match imported.ifaces.get(name) {
+            Some(iface) => iface.source_hash.clone(),
+            None => source_hashes
+                .entry(key.clone())
+                .or_insert_with(|| crate::interface::content_hash(&project.sources[&key]))
+                .clone(),
+        };
+        hashes.insert(name.clone(), digest);
         files.insert(name.clone(), key);
     }
     drop(source_hashes);
@@ -8610,6 +8871,8 @@ fn driver_with_profile_opts_impl(
         fixities: module_fixities,
         files,
         display_files: project.display.clone(),
+        provenance_files: provenance_files(&project),
+        imported: imported.ifaces,
         prior_inputs,
         mode: stage_mode,
         workdir: dir.clone(),
@@ -8890,6 +9153,18 @@ fn driver_with_profile_opts_impl(
     // Each interface's contract hash, rendered once for this compile: the
     // chain check and the artifacts written below both read it.
     let dump = CoreDump::new(opts, profile, &project_entry_modules, &out_dir, &entry_stem);
+    // What this build lowered against (design/interface-checking.md
+    // decision 3): each module's contract hash, and in a whole-program
+    // build its body hash too. Recorded before the interfaces are released.
+    let lowering_scope = effective_lowering_scope(opts)?;
+    let lowered_against: Vec<(String, String, Option<String>)> = ifaces
+        .iter()
+        .zip(&hashes)
+        .map(|(iface, hash)| {
+            let body = (lowering_scope == crate::interface::LoweringScope::Whole).then(|| iface.body_hash());
+            (iface.module.clone(), hash.clone(), body)
+        })
+        .collect();
     let (ifaces, hashes, early_iface_assumptions) = {
         let contract_hashes: std::collections::BTreeMap<&str, String> =
             ifaces.iter().map(|iface| iface.module.as_str()).zip(hashes.iter().cloned()).collect();
@@ -9432,6 +9707,7 @@ fn driver_with_profile_opts_impl(
         mode,
         &contract_hashes,
         early_iface_assumptions,
+        &lowered_against,
     )?;
     drop(report);
     drop(checked_templates);
@@ -9873,6 +10149,7 @@ fn write_object(
     };
     if package_execution {
         fields.insert("kind".into(), "package-execution".into());
+        fields.insert("checking_profile".into(), checking_profile(profile).into());
         fields.insert("modules".into(), J::arr(emit_modules, |name| name.as_str().into()));
         let name = out.file_name().and_then(|name| name.to_str())
             .ok_or_else(|| Error::plain("package object needs a UTF-8 file name"))?;
@@ -10118,6 +10395,8 @@ fn load_meta_project(path: &Path) -> Result<LoadedMetaProject> {
         fixities: module_fixities,
         files,
         display_files: project.display.clone(),
+        provenance_files: provenance_files(&project),
+        imported: HashMap::new(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,

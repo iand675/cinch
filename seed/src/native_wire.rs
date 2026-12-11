@@ -1,12 +1,24 @@
-//! Definition-site source syntax for native compile-time execution.
+//! Definition-site source syntax for native compile-time execution, and the
+//! declaration headers a consumer's checker imports instead of the source
+//! (design/interface-checking.md section 3.3).
 //! This interchange format is neither typed Core nor private import authority.
 //! The consuming compiler reconstructs admitted syntax and checks it normally.
 use crate::ast::{self, Decl, Pat, RefKind, Term, Type};
 use crate::interface::{self, JsonValue as J, ResolvedScheme};
+use crate::lexer::Span;
 use std::collections::{BTreeMap, BTreeSet};
+
+mod headers;
+mod types;
+pub(crate) use types::Decoder;
+use types::{params_syntax, type_syntax};
 
 type R<T> = Result<T, String>;
 type Resolver<'a> = &'a dyn Fn(RefKind, &[&str]) -> Option<String>;
+
+/// The table schema: 2 adds the declaration headers and records each row's
+/// spans in the interface's provenance table.
+pub(crate) const SCHEMA: u64 = 2;
 
 #[derive(Clone, Debug)]
 pub(crate) struct NativeBinding {
@@ -134,7 +146,12 @@ fn decision_argument_document(mut value: J) -> J {
     value
 }
 
-struct Encoder<'a> { home: &'a str, resolve: Resolver<'a> }
+struct Encoder<'a> {
+    home: &'a str,
+    resolve: Resolver<'a>,
+    /// Spans recorded while encoding the current row, in visiting order.
+    spans: std::cell::RefCell<Vec<Span>>,
+}
 impl Encoder<'_> {
     fn global(&self, kind: RefKind, p: &ast::ConPath) -> R<String> {
         let parts = p.parts();
@@ -166,155 +183,6 @@ impl Encoder<'_> {
         Ok(result)
     }
     fn definition(&self, member: &str) -> J { interface::interface_global(&format!("{}.{}", self.home, member)).into() }
-    #[crate::grows_stack]
-    fn ty(&self, ty: &Type) -> R<J> {
-        if let Type::Var(n, _) = ty {
-            if n.local_binding().is_some() || n.declaration_binding().is_some() { return Err(err("nonportable lexical type handle")); }
-        }
-        if let Type::App(function, carrier, _) = ty {
-            if let Type::App(head, predicate, _) = &**function {
-                let refined = match &**head {
-                    Type::Var(n, _) => n.text == "refined" && n.resolved_binding().is_none() && n.scoped_reference().is_none(),
-                    Type::Con(path, _) => path.parts().as_slice() == ["refined"],
-                    _ => false,
-                };
-                if refined { return Ok(node("TRefined", [self.predicate_type(predicate)?, self.ty(carrier)?])); }
-            }
-        }
-        Ok(match ty {
-            Type::Var(n, _) => node("TName", [local(&n.text)?.into()]),
-            Type::Con(p, _) => node("TName", [self.global(RefKind::Type, p)?.into()]),
-            Type::Unit(_) => node("TName", ["Unit".into()]),
-            Type::App(..) => {
-                let mut arguments = Vec::new();
-                let mut head = ty;
-                loop {
-                    match head {
-                        Type::App(f, a, _) => { arguments.push(self.ty(a)?); head = f; },
-                        _ => break,
-                    }
-                }
-                arguments.reverse();
-                node("TApp", [self.ty(head)?, spine("TArg", "TArgsEnd", arguments)])
-            },
-            Type::Fun { arg, mult, res, .. } => {
-                let arrow = match res.as_ref() {
-                    Type::Comp(row, inner, _) => node("TFunEff", [self.ty(arg)?, self.row(row)?, self.ty(inner)?]),
-                    _ => node("TFun", [self.ty(arg)?, self.ty(res)?]),
-                };
-                match mult { Some(usage) => node("TUsageArrow", [usage.text.as_str().into(), arrow]), None => arrow }
-            },
-            Type::DepFun(n, arg, mult, res, _) => {
-                let domain = node("TBound", [local(&n.text)?.into(), self.ty(arg)?, node("TBoundsEnd", [])]);
-                let arrow = match res.as_ref() {
-                    Type::Comp(row, inner, _) => node("TFunEff", [domain, self.row(row)?, self.ty(inner)?]),
-                    _ => node("TFun", [domain, self.ty(res)?]),
-                };
-                match mult { Some(usage) => node("TUsageArrow", [usage.text.as_str().into(), arrow]), None => arrow }
-            },
-            Type::Forall(params, body, _) => {
-                let mut rest = node("TQuantifiersEnd", []);
-                for p in params.iter().rev() {
-                    rest = node("TQuantifier", [local(&p.name.text)?.into(), p.is_inferred().into(), match &p.ann { Some(t) => self.ty(t)?, None => node("TNoKind", []) }, rest]);
-                }
-                node("TForall", [rest, self.ty(body)?])
-            },
-            Type::Constraint(bounds, body, _) => node("TUsing", [self.bounds(bounds)?, self.ty(body)?]),
-            Type::Tuple(values, _) => node("TTuple", [spine("TArg", "TArgsEnd", values.iter().map(|v| self.ty(v)).collect::<R<Vec<_>>>()?)]),
-            Type::List(values, _) => node("TList", [spine("TArg", "TArgsEnd", values.iter().map(|v| self.ty(v)).collect::<R<Vec<_>>>()?)]),
-            Type::Num(value, _) => node("TIndex", [value.into()]),
-            Type::StrLit(value, _) => node("TStrLit", [value.into()]),
-            Type::Lam(n, body, _) => node("TIndexLambda", [local(&n.text)?.into(), self.ty(body)?]),
-            Type::Sigma(n, domain, body, _) => node("TSigma", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
-            Type::Exists(n, domain, body, _) => node("TExists", [local(&n.text)?.into(), self.ty(domain)?, self.ty(body)?]),
-            Type::Refine { base, pred, .. } => node("TRefined", [self.predicate_type(pred)?, self.ty(base)?]),
-            Type::Infix(values, ops, _) if values.len() == ops.len() + 1 => {
-                let mut values = values.iter();
-                let mut result = self.ty(values.next().ok_or_else(|| err("empty infix type"))?)?;
-                for (op, rhs) in ops.iter().zip(values) { result = node("TInfix", [self.global(RefKind::Value, &ast::ConPath { segments: vec![op.clone()] })?.into(), result, self.ty(rhs)?]); }
-                result
-            },
-            _ => return Err(err("unsupported native source type")),
-        })
-    }
-    #[crate::grows_stack]
-    fn predicate_type(&self, ty: &Type) -> R<J> {
-        if let Type::Infix(values, operators, _) = ty {
-            if values.len() != operators.len() + 1 || values.is_empty() { return Err(err("invalid predicate infix chain")); }
-            let mut values = values.iter();
-            let mut result = self.predicate_type(values.next().unwrap())?;
-            for (operator, right) in operators.iter().zip(values) {
-                if !predicate_operator(&operator.text) { return Err(err("unsupported kernel predicate operator")); }
-                result = node("TInfix", [operator.text.as_str().into(), result, self.predicate_type(right)?]);
-            }
-            return Ok(result);
-        }
-        if matches!(ty, Type::App(..)) {
-            let mut arguments = Vec::new();
-            let mut head = ty;
-            while let Type::App(function, argument, _) = head { arguments.push(&**argument); head = function; }
-            arguments.reverse();
-            let operator = match head {
-                Type::Var(n, _) if predicate_operator(&n.text) => Some(n.text.as_str()),
-                Type::Con(path, _) if path.segments.len() == 1 && predicate_operator(&path.segments[0].text) => Some(path.segments[0].text.as_str()),
-                _ => None,
-            };
-            if let Some(operator) = operator {
-                if operator == "-" && arguments.len() == 1 {
-                    return Ok(node("TNegate", [self.predicate_type(arguments[0])?]));
-                }
-                let [left, right] = arguments.as_slice() else { return Err(err("kernel predicate operator arity mismatch")); };
-                return Ok(node("TInfix", [operator.into(), self.predicate_type(left)?, self.predicate_type(right)?]));
-            }
-            let head_doc = match head {
-                Type::Var(n, _) => {
-                    let path = ast::ConPath { segments: vec![n.clone()] };
-                    match self.global(RefKind::Value, &path) {
-                        Ok(identity) => node("TName", [identity.into()]),
-                        Err(_) => self.ty(head)?,
-                    }
-                }
-                Type::Con(p, _) => {
-                    match self.global(RefKind::Type, p).or_else(|_| self.global(RefKind::Value, p)) {
-                        Ok(identity) => node("TName", [identity.into()]),
-                        Err(e) => return Err(e),
-                    }
-                }
-                _ => self.ty(head)?,
-            };
-            return Ok(node("TApp", [head_doc, spine("TArg", "TArgsEnd",
-                arguments.into_iter().map(|argument| self.predicate_type(argument)).collect::<R<Vec<_>>>()?)]));
-        }
-        self.ty(ty)
-    }
-    #[crate::grows_stack]
-    fn row(&self, row: &ast::EffectRow) -> R<J> {
-        let mut labels = Vec::new();
-        for (index, (label, args)) in row.labels.iter().enumerate() {
-            let mut ty = node("TName", [self.global(RefKind::Type, label)?.into()]);
-            let argument = row.label_tys.get(index).and_then(Option::as_ref);
-            if let Some(argument) = argument { ty = node("TApp", [ty, spine("TArg", "TArgsEnd", [self.ty(argument)?])]); }
-            else if !args.is_empty() { ty = node("TApp", [ty, spine("TArg", "TArgsEnd", args.iter().map(|n| node("TName", [n.text.as_str().into()])))]); }
-            labels.push(ty);
-        }
-        Ok(node("TRow", [spine("TArg", "TArgsEnd", labels), row.tail.as_ref().map(|n| J::from(&n.text)).unwrap_or(J::Null)]))
-    }
-    #[crate::grows_stack]
-    fn bounds(&self, bounds: &[ast::Oblig]) -> R<J> {
-        let mut rest = node("TBoundsEnd", []);
-        for bound in bounds.iter().rev() {
-            let (label, ty) = match bound {
-                ast::Oblig::Class(c) => {
-                    let head = node("TName", [self.global(RefKind::Type, &c.class)?.into()]);
-                    (c.name.as_ref().map(|n| n.text.as_str()).unwrap_or(""), if c.args.is_empty() { head } else { node("TApp", [head, spine("TArg", "TArgsEnd", c.args.iter().map(|t| self.ty(t)).collect::<R<Vec<_>>>()?)]) })
-                },
-                ast::Oblig::Pred(ty) => ("", self.predicate_type(ty)?),
-                _ => return Err(err("unsupported obligation")),
-            };
-            rest = node("TBound", [label.into(), ty, rest]);
-        }
-        Ok(rest)
-    }
     #[crate::grows_stack]
     fn pat(&self, pattern: &Pat, locals: &mut Vec<String>) -> R<J> {
         if let Pat::Var(n, _) | Pat::As(n, _, _) = pattern {
@@ -478,9 +346,6 @@ impl Encoder<'_> {
         if clauses.is_empty() { return Err(err("empty function clauses")); }
         Ok(J::Arr(clauses))
     }
-    fn params(&self, params: &[ast::TypeBinder]) -> R<J> {
-        Ok(J::Arr(params.iter().map(|p| Ok(J::Arr(vec![local(&p.name.text)?.into(), p.is_inferred().into(), match &p.ann { Some(ty) => self.ty(ty)?, None => J::Null }]))).collect::<R<Vec<_>>>()?))
-    }
 }
 
 impl Encoder<'_> {
@@ -488,19 +353,7 @@ impl Encoder<'_> {
     fn law(&self, ty: &Type, locals: &[String]) -> R<J> {
         Ok(match ty {
             Type::Forall(params, body, _) => node("LawForall", [self.params(params)?, self.law(body, locals)?]),
-            Type::Constraint(bounds, body, _) => {
-                let mut rows = Vec::new();
-                let bounds_doc = self.bounds(bounds)?;
-                let mut cursor = &bounds_doc;
-                loop {
-                    match parts(cursor)? {
-                        ("TBoundsEnd", []) => break,
-                        ("TBound", [label, annotation, rest]) => { rows.push(J::Arr(vec![label.clone(), annotation.clone()])); cursor = rest; },
-                        _ => return Err(err("invalid law bounds")),
-                    }
-                }
-                node("LawUsing", [J::Arr(rows), self.law(body, locals)?])
-            },
+            Type::Constraint(bounds, body, _) => node("LawUsing", [self.bounds(bounds)?, self.law(body, locals)?]),
             Type::DepFun(n, domain, None, body, _) if !matches!(body.as_ref(), Type::Comp(..)) => {
                 let mut bound = locals.to_vec(); bound.push(local(&n.text)?.into());
                 node("LawArrow", [n.text.as_str().into(), self.ty(domain)?, self.law(body, &bound)?])
@@ -582,21 +435,47 @@ impl Encoder<'_> {
         ]))
     }
 
-    fn declarations(&self, declarations: &[Decl], unsupported: &mut BTreeSet<String>) -> R<Vec<J>> {
+    fn declarations(
+        &self,
+        module: &ast::Module,
+        unsupported: &mut BTreeSet<String>,
+        headers: &mut BTreeSet<String>,
+    ) -> R<Vec<(J, Vec<Span>, usize)>> {
         let mut result = Vec::new();
-        self.declarations_stream(declarations, unsupported, |row| {
-            result.push(row);
+        self.declarations_stream(module, unsupported, headers, |row, spans, index| {
+            result.push((row, spans, index));
             Ok(())
         })?;
         Ok(result)
     }
 
+    /// Emit every row with the spans recorded while encoding it and its
+    /// position in the module's source order (the module row, its imports,
+    /// then its declarations). A header that cannot be encoded is named in
+    /// `headers`; a declaration whose portable body cannot be encoded is
+    /// named in `unsupported`.
     fn declarations_stream(
         &self,
-        declarations: &[Decl],
+        module: &ast::Module,
         unsupported: &mut BTreeSet<String>,
-        mut emit: impl FnMut(J) -> R<()>,
+        headers: &mut BTreeSet<String>,
+        mut emit: impl FnMut(J, Vec<Span>, usize) -> R<()>,
     ) -> R<()> {
+        let declarations = &module.decls;
+        self.spans.take();
+        let row = self.module_row(module)?;
+        emit(row, self.spans.take(), 0)?;
+        let mut index = 1;
+        for import in &module.imports {
+            match self.import_row(import) {
+                Ok(row) => emit(row, self.spans.take(), index)?,
+                Err(_) => {
+                    self.spans.take();
+                    headers.insert(format!("{}: import {}", self.home, import.path.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("/")));
+                }
+            }
+            index += 1;
+        }
         let mut functions: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
         let mut mutators = BTreeSet::new();
         for decl in declarations {
@@ -617,51 +496,30 @@ impl Encoder<'_> {
         }
         let declaration_name = |member: &str| self.definition(member);
         for decl in declarations {
+            match self.header_row(decl) {
+                Ok(Some(row)) => emit(row, self.spans.take(), index)?,
+                Ok(None) => { self.spans.take(); }
+                Err(_) => {
+                    self.spans.take();
+                    headers.insert(header_label(self.home, decl));
+                }
+            }
+            let source_index = index;
+            index += 1;
             let mut inner = decl;
             let mut attributes_supported = true;
             while let Decl::Attributed { attrs, inner: next } = inner {
                 attributes_supported &= attrs.iter().all(|a| a.path.len() == 1 && a.path[0].text == "mutator" && a.args.is_none());
                 inner = next;
             }
+            // Body rows: the portable bodies compile-time execution reads.
+            // Their spans are not recorded yet (slice 6 of the design).
             let emitted: R<Option<J>> = (|| Ok(match inner {
-                Decl::ValueSig { name, ty, modifier: None, .. } if attributes_supported =>
-                    Some(node("DSig", [declaration_name(&name.text), self.ty(ty)?])),
+                Decl::ValueSig { modifier: None, .. } | Decl::Data(_) | Decl::Codata(_) if attributes_supported => None,
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {
                         Some(node("DFun", [declaration_name(&eq.name.text), self.clauses(&clauses)?]))
                     } else { None }
-                },
-                Decl::Data(data) if attributes_supported => match &data.body {
-                    ast::DataBody::Ctors(ctors) => {
-                        let mut constructors = Vec::new();
-                        for ctor in ctors {
-                            if !ctor.attrs.is_empty() { return Err(err("unsupported constructor attributes")); }
-                            constructors.push(J::Arr(vec![self.definition(&ctor.name.text), self.ty(&ctor.ty)?]));
-                        }
-                        Some(node("DData", [self.definition(&data.name.text), self.params(&data.params)?, J::Arr(constructors)]))
-                    }
-                    ast::DataBody::Record { fields: raw_fields, .. } => {
-                        let mut fields = Vec::new();
-                        for field in raw_fields {
-                            let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")); };
-                            if !field.attrs.is_empty() { return Err(err("unsupported field attributes")); }
-                            let ty = self.ty(&field.ty)?;
-                            let ty = if field.erased { node("TEvidenceField", [field.name.text.as_str().into(), ty]) } else { ty };
-                            fields.push(J::Arr(vec![local(&field.name.text)?.into(), ty]));
-                        }
-                        Some(node("DRecord", [self.definition(&data.name.text), self.params(&data.params)?, J::Arr(fields)]))
-                    }
-                },
-                Decl::Codata(record) if attributes_supported => {
-                    let mut fields = Vec::new();
-                    for field in &record.fields {
-                        let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")); };
-                        if !field.attrs.is_empty() { return Err(err("unsupported field attributes")); }
-                        let ty = self.ty(&field.ty)?;
-                        let ty = if field.erased { node("TEvidenceField", [field.name.text.as_str().into(), ty]) } else { ty };
-                        fields.push(J::Arr(vec![local(&field.name.text)?.into(), ty]));
-                    }
-                    Some(node("DCodata", [self.definition(&record.name.text), self.params(&record.params)?, J::Arr(fields)]))
                 },
                 Decl::Signature(class) if attributes_supported => {
                     if !class.member_decls.is_empty() || !class.type_members.is_empty() { return Err(err("unsupported associated class declarations")); }
@@ -677,7 +535,11 @@ impl Encoder<'_> {
                 },
                 Decl::Instance(instance) if attributes_supported => {
                     let params = instance.params.iter().map(|n| ast::TypeBinder { name: n.clone(), ann: None, specificity: ast::Specificity::Specified }).collect::<Vec<_>>();
-                    let target = if instance.ctx.is_empty() { self.ty(&instance.target)? } else { node("TUsing", [self.bounds(&instance.ctx)?, self.ty(&instance.target)?]) };
+                    let target = if instance.ctx.is_empty() {
+                        self.ty(&instance.target)?
+                    } else {
+                        node("TUsing", [self.bounds(&instance.ctx)?, self.ty(&instance.target)?])
+                    };
                     let mut members = Vec::new();
                     for (label, ty) in &instance.method_sigs { members.push(node("DSig", [local(&label.text)?.into(), self.ty(ty)?])); }
                     let mut methods: BTreeMap<&str, Vec<&ast::Equation>> = BTreeMap::new();
@@ -695,44 +557,57 @@ impl Encoder<'_> {
                 _ => return Err(err("unsupported native declaration")),
             }))();
             match emitted {
-                Ok(Some(row)) => emit(row)?,
-                Ok(None) => {},
+                Ok(Some(row)) => emit(row, self.spans.take(), source_index)?,
+                Ok(None) => { self.spans.take(); },
                 Err(_) => {
+                    self.spans.take();
                     if let Some(member) = declaration_member(inner) { unsupported.insert(format!("{}.{}", self.home, member)); }
                 },
             }
         }
         for member in mutators {
             if !unsupported.contains(&format!("{}.{}", self.home, member)) {
-                emit(node("DMutator", [declaration_name(&member)]))?;
+                emit(node("DMutator", [declaration_name(&member)]), Vec::new(), index)?;
             }
         }
         Ok(())
     }
 }
-fn predicate_operator(operator: &str) -> bool {
-    matches!(operator, "==" | "/=" | "<" | "<=" | ">" | ">=" | "&&" | "||" | "+" | "-" | "*" | "/" | "%" | "^")
-}
-#[crate::grows_stack]
-fn predicate_type_syntax(value: &J) -> R<()> {
-    match parts(value)? {
-        ("TInfix", [operator, left, right]) => {
-            if !predicate_operator(text(operator)?) { return Err(err("unsupported kernel predicate operator")); }
-            predicate_type_syntax(left)?;
-            predicate_type_syntax(right)?;
-        },
-        ("TNegate", [body]) => {
-            predicate_type_syntax(body)?;
-        },
-        ("TApp", [head, args]) => {
-            type_syntax(head)?;
-            let args = unspine(args, "TArg", "TArgsEnd")?;
-            if args.is_empty() { return Err(err("empty predicate application")); }
-            for argument in args { predicate_type_syntax(argument)?; }
-        },
-        _ => type_syntax(value)?,
+
+/// How a header that could not be encoded is named in `unsupported_headers`.
+fn header_label(home: &str, decl: &Decl) -> String {
+    let mut inner = decl;
+    while let Decl::Attributed { inner: next, .. } = inner { inner = next; }
+    let kind = match inner {
+        Decl::Import(_) => "import",
+        Decl::Export(_) => "export",
+        Decl::Module(_) => "module",
+        Decl::Signature(_) => "class",
+        Decl::Instance(_) => "instance",
+        Decl::Data(_) => "data",
+        Decl::Codata(_) => "codata",
+        Decl::TypeAlias(_) => "type alias",
+        Decl::OpenData(_) => "open data",
+        Decl::Extend(_) => "extend",
+        Decl::Meta(_) => "meta",
+        Decl::ValueSig { .. } => "signature",
+        Decl::Equation { .. } => "equation",
+        Decl::Foreign(_) => "foreign",
+        Decl::Static(_) => "static",
+        Decl::Prim(_) => "prim",
+        Decl::Prop(_) => "prop",
+        Decl::TypeFamily(_) => "type family",
+        Decl::TypeInstance(_) => "type instance",
+        Decl::OpaqueType(_) => "opaque type",
+        Decl::Fixity(_) => "fixity",
+        Decl::Effect(_) => "effect",
+        Decl::Machine(_) => "machine",
+        Decl::Attributed { .. } => "attributed",
+    };
+    match declaration_member(inner) {
+        Some(member) => format!("{home}.{member} ({kind})"),
+        None => format!("{home}: {kind}"),
     }
-    Ok(())
 }
 fn condition_document(term: &Term) -> R<J> {
     crate::core::WhenAtom::lower(term).map_err(|error| err(&error.message))?;
@@ -841,51 +716,70 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
     })
 }
 
+/// One module's encoded rows, each with the spans recorded while encoding it
+/// and its position in source order; the members whose portable bodies could
+/// not be encoded; and the declarations whose headers could not.
+pub(crate) type EncodedRows = (Vec<(J, Vec<Span>, usize)>, BTreeSet<String>, BTreeSet<String>);
+
+/// Each surviving row's source position and spans, aligned with the
+/// table's (sorted) `declarations`.
+pub(crate) type RowProvenance = Vec<(usize, Vec<Span>)>;
+
 /// `resolve` is the ordinary checker's definition-site lookup. It returns
 /// canonical interface-global identities (or an actual builtin spelling).
-pub(crate) fn encode(module: &ast::Module, identity: &str, source_hash: &str, bindings: &[NativeBinding], resolve: Resolver<'_>) -> R<J> {
-    let (declarations, unsupported) = encode_decls(module, identity, resolve)?;
-    finish_encode(identity, source_hash, declarations, unsupported, bindings)
+pub(crate) fn encode(module: &ast::Module, identity: &str, source_hash: &str, bindings: &[NativeBinding], resolve: Resolver<'_>) -> R<(J, RowProvenance)> {
+    let (rows, unsupported, headers) = encode_decls(module, identity, resolve)?;
+    let (declarations, provenance) = rows.into_iter().map(|(row, spans, index)| (row, (spans, index))).unzip();
+    finish_encode(identity, source_hash, declarations, provenance, unsupported, headers, bindings)
+}
+
+fn parameterized(module: &ast::Module, identity: &str, unsupported: &mut BTreeSet<String>, headers: &mut BTreeSet<String>) {
+    for decl in &module.decls {
+        if let Some(member) = declaration_member(decl) { unsupported.insert(format!("{identity}.{member}")); }
+    }
+    headers.insert(format!("{identity}: module parameters"));
 }
 
 /// Phase 1 of [`encode`]: lower `module.decls` into canonical native wire
 /// declaration rows using only header-level name resolution, so the caller may
 /// release `module.decls` before typechecking bodies.
-pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<(Vec<J>, BTreeSet<String>)> {
+pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<EncodedRows> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default() };
     let mut unsupported = BTreeSet::new();
-    let declarations = if module.params.is_empty() {
-        encoder.declarations(&module.decls, &mut unsupported)?
+    let mut headers = BTreeSet::new();
+    let rows = if module.params.is_empty() {
+        encoder.declarations(module, &mut unsupported, &mut headers)?
     } else {
-        for decl in &module.decls {
-            if let Some(member) = declaration_member(decl) { unsupported.insert(format!("{identity}.{member}")); }
-        }
+        parameterized(module, identity, &mut unsupported, &mut headers);
         Vec::new()
     };
-    Ok((declarations, unsupported))
+    Ok((rows, unsupported, headers))
 }
 
 /// Streaming variant of [`encode_decls`] that writes the canonical JSON array
 /// of declaration rows directly to `writer`, encoding and dropping one
 /// declaration at a time so large modules never materialize a whole-module
-/// `Vec<JsonValue>` in RAM.
+/// `Vec<JsonValue>` in RAM. The rows' spans and source positions stay in
+/// memory, in the order the rows were written.
 pub(crate) fn encode_decls_to_writer(
     module: &ast::Module,
     identity: &str,
     resolve: Resolver<'_>,
     writer: &mut impl std::io::Write,
     scratch: &mut String,
-) -> R<(usize, BTreeSet<String>)> {
+) -> R<(usize, BTreeSet<String>, BTreeSet<String>, Vec<(Vec<Span>, usize)>)> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default() };
     let mut unsupported = BTreeSet::new();
+    let mut headers = BTreeSet::new();
+    let mut provenance = Vec::new();
     let mut written: usize = 0;
     writer.write_all(b"[").map_err(|e| err(&format!("spill write failed: {e}")))?;
     written += 1;
     let mut first = true;
     if module.params.is_empty() {
-        encoder.declarations_stream(&module.decls, &mut unsupported, |row| {
+        encoder.declarations_stream(module, &mut unsupported, &mut headers, |row, spans, index| {
             scratch.clear();
             if !first {
                 scratch.push(',');
@@ -895,12 +789,11 @@ pub(crate) fn encode_decls_to_writer(
             let bytes = scratch.as_bytes();
             writer.write_all(bytes).map_err(|e| err(&format!("spill write failed: {e}")))?;
             written += bytes.len();
+            provenance.push((spans, index));
             Ok(())
         })?;
     } else {
-        for decl in &module.decls {
-            if let Some(member) = declaration_member(decl) { unsupported.insert(format!("{identity}.{member}")); }
-        }
+        parameterized(module, identity, &mut unsupported, &mut headers);
     }
     writer.write_all(b"]").map_err(|e| err(&format!("spill write failed: {e}")))?;
     written += 1;
@@ -908,18 +801,23 @@ pub(crate) fn encode_decls_to_writer(
         scratch.clear();
         scratch.shrink_to_fit();
     }
-    Ok((written, unsupported))
+    Ok((written, unsupported, headers, provenance))
 }
 
 /// Phase 2 of [`encode`]: filter pre-encoded declaration rows against the
 /// finalized interface bindings and assemble the validated native module table.
+/// `provenance` is parallel to `declarations`; the result's provenance is
+/// parallel to the table's sorted rows.
 pub(crate) fn finish_encode(
     identity: &str,
     source_hash: &str,
-    mut declarations: Vec<J>,
+    declarations: Vec<J>,
+    provenance: Vec<(Vec<Span>, usize)>,
     mut unsupported: BTreeSet<String>,
+    headers: BTreeSet<String>,
     bindings: &[NativeBinding],
-) -> R<J> {
+) -> R<(J, RowProvenance)> {
+    if declarations.len() != provenance.len() { return Err(err("row provenance is not parallel to the rows")); }
     let portable: BTreeSet<_> = bindings.iter().map(|b| b.identity.as_str()).collect();
     for declaration in &declarations {
         if let ("DFun", [member, _]) = parts(declaration)? {
@@ -927,146 +825,234 @@ pub(crate) fn finish_encode(
             if !portable.contains(id.as_str()) { unsupported.insert(id); }
         }
     }
-    declarations.retain(|row| {
-        let Ok((tag, fields)) = parts(row) else { return false };
-        if matches!(tag, "DFun" | "DSig" | "DMutator") {
-            if let Some(J::Str(member)) = fields.first() {
-                return raw(member).is_ok_and(|id| !unsupported.contains(&id));
+    let mut rows: Vec<(J, (usize, Vec<Span>))> = declarations
+        .into_iter()
+        .zip(provenance)
+        .map(|(row, (spans, index))| (row, (index, spans)))
+        .filter(|(row, _)| {
+            let Ok((tag, fields)) = parts(row) else { return false };
+            if matches!(tag, "DFun" | "DMutator") {
+                if let Some(J::Str(member)) = fields.first() {
+                    return raw(member).is_ok_and(|id| !unsupported.contains(&id));
+                }
             }
-        }
-        true
-    });
-    declarations.sort();
+            true
+        })
+        .collect();
+    rows.sort_by(|a, b| a.0.cmp(&b.0));
+    let (declarations, provenance): (Vec<J>, RowProvenance) = rows.into_iter().unzip();
     let functions: BTreeSet<_> = declarations.iter().filter_map(|row| match parts(row).ok()? {
         ("DFun", [J::Str(member), _]) => raw(member).ok(),
         _ => None,
     }).collect();
-    let mut rows = Vec::new();
+    let mut binding_rows = Vec::new();
     let mut seen = BTreeSet::new();
     for binding in bindings {
         owned(identity, &binding.identity)?;
         if !seen.insert(&binding.identity) { return Err(err("duplicate native binding")); }
         if unsupported.contains(&binding.identity) || !functions.contains(&binding.identity) { continue; }
-        rows.push(J::obj([
+        binding_rows.push(J::obj([
             ("identity", binding.identity.as_str().into()),
             ("resolved", interface::native_resolved_json(&binding.resolved)),
             ("mutator", binding.mutator.into()),
         ]));
     }
-    rows.sort();
+    binding_rows.sort();
     let table = J::obj([
-        ("schema", J::Num(1)), ("module", identity.into()), ("source_hash", source_hash.into()),
-        ("declarations", J::Arr(declarations)), ("bindings", J::Arr(rows)),
+        ("schema", J::Num(SCHEMA)), ("module", identity.into()), ("source_hash", source_hash.into()),
+        ("declarations", J::Arr(declarations)), ("bindings", J::Arr(binding_rows)),
         ("unsupported", J::Arr(unsupported.into_iter().map(J::from).collect())),
+        ("unsupported_headers", J::Arr(headers.into_iter().map(J::from).collect())),
     ]);
     validate_native_module(&table, identity, source_hash)?;
-    Ok(table)
+    Ok((table, provenance))
 }
 
+const TABLE_KEYS: [&str; 7] = ["schema", "module", "source_hash", "declarations", "bindings", "unsupported", "unsupported_headers"];
 
-/// References in the surviving validated syntax, not literals, declaration
-/// labels or discarded unsupported bodies. Returned identities borrow the table.
+/// References to other modules in the surviving validated syntax, not
+/// literals, attributes or the module's own definitions. Returned
+/// identities borrow the table.
 pub(crate) fn referenced_globals(table: &J) -> R<BTreeSet<&str>> {
     #[crate::grows_stack]
-    fn visit<'a>(value: &'a J, references: &mut BTreeSet<&'a str>) {
-        if let J::Arr(items) = value {
-            if let [J::Str(tag), J::Str(identity), ..] = items.as_slice() {
-                if matches!(tag.as_str(), "TName" | "TInfix" | "PCon" | "EVar" | "EBin" | "ECon" | "ERecord")
-                    && identity.starts_with("i.")
-                {
+    fn visit<'a>(value: &'a J, home: &str, references: &mut BTreeSet<&'a str>) {
+        match value {
+            J::Arr(items) => {
+                match items.first() {
+                    Some(J::Str(tag)) if matches!(tag.as_str(),
+                        "ELitStr" | "ELitSym" | "ELitChar" | "PLitStr" | "PLitSym" | "PLitChar" | "TStr" | "DModule") => return,
+                    Some(J::Str(tag)) if tag == "DAttributed" => {
+                        if let Some(row) = items.get(2) { visit(row, home, references); }
+                        return;
+                    }
+                    _ => {}
+                }
+                for item in items { visit(item, home, references); }
+            }
+            J::Str(identity) if identity.starts_with("i.") => {
+                if raw(identity).is_ok_and(|id| id.split_once('.').is_some_and(|(owner, _)| owner != home)) {
                     references.insert(identity);
                 }
             }
-            for child in items { visit(child, references); }
+            _ => {}
         }
     }
-    let fields = object(table, &["schema", "module", "source_hash", "declarations", "bindings", "unsupported"])?;
+    let fields = object(table, &TABLE_KEYS)?;
+    let home = text(&fields["module"])?;
     let mut references = BTreeSet::new();
-    for declaration in array(&fields["declarations"])? { visit(declaration, &mut references); }
+    for declaration in array(&fields["declarations"])? { visit(declaration, home, &mut references); }
     Ok(references)
+}
+
+/// A native table split into its contract part (headers, class, instance,
+/// primitive and mutator rows, schema and module) and its implementation
+/// part: the portable function bodies, their checked schemes, the members
+/// whose bodies are not portable, and the source hash. The contract hash
+/// covers the first, `Iface::body_hash` the second (decision 3).
+pub(crate) fn split_implementation(table: &J) -> (J, J) {
+    let parsed;
+    let table = match table {
+        J::CanonicalBodyRow(text) => {
+            parsed = interface::parse_json(text).unwrap_or(J::Null);
+            &parsed
+        }
+        other => other,
+    };
+    let J::Obj(fields) = table else { return (table.clone(), J::Null) };
+    let mut contract = BTreeMap::new();
+    let mut body = BTreeMap::new();
+    for (key, value) in fields {
+        match (key.as_str(), value) {
+            ("source_hash" | "bindings" | "unsupported", _) => {
+                body.insert(key.clone(), value.clone());
+            }
+            ("declarations", J::Arr(rows)) => {
+                let (bodies, headers): (Vec<J>, Vec<J>) =
+                    rows.iter().cloned().partition(|row| matches!(parts(row), Ok(("DFun", _))));
+                contract.insert(key.clone(), J::Arr(headers));
+                body.insert(key.clone(), J::Arr(bodies));
+            }
+            _ => {
+                contract.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    (J::Obj(contract), J::Obj(body))
+}
+
+/// The interface's provenance table: the module's display path and, for
+/// each row of its native table, the row's source position and the spans
+/// its syntax carries. Outside the contract hash: moving a declaration
+/// changes positions, never meaning.
+pub(crate) fn provenance_document(file: &str, rows: &RowProvenance) -> J {
+    J::obj([
+        ("schema", J::Num(1)),
+        ("file", file.into()),
+        ("rows", J::Arr(rows.iter().map(|(index, spans)| {
+            J::Arr(vec![
+                J::Num(*index as u64),
+                J::Arr(spans.iter().map(|span| J::Arr(vec![J::Num(span.line().into()), J::Num(span.col().into())])).collect()),
+            ])
+        }).collect())),
+    ])
+}
+
+fn provenance_rows(document: &J) -> R<(&str, Vec<(usize, Vec<Span>)>)> {
+    let fields = object(document, &["schema", "file", "rows"])?;
+    if fields["schema"] != J::Num(1) { return Err(err("unsupported provenance schema")); }
+    let number = |value: &J| -> R<u32> {
+        let J::Num(n) = value else { return Err(err("invalid provenance number")) };
+        u32::try_from(*n).map_err(|_| err("invalid provenance number"))
+    };
+    let rows = array(&fields["rows"])?.iter().map(|row| {
+        let [index, spans] = array(row)? else { return Err(err("invalid provenance row")) };
+        let spans = array(spans)?.iter().map(|span| {
+            let [line, col] = array(span)? else { return Err(err("invalid provenance span")) };
+            Ok(Span::new(number(line)?, number(col)?))
+        }).collect::<R<Vec<_>>>()?;
+        Ok((number(index)? as usize, spans))
+    }).collect::<R<Vec<_>>>()?;
+    Ok((text(&fields["file"])?, rows))
+}
+
+/// Called by the interface parser: the provenance table is well formed and
+/// has one row per native table row.
+pub(crate) fn validate_provenance(document: &J, table: &J) -> R<()> {
+    let (_, rows) = provenance_rows(document)?;
+    let fields = object(table, &TABLE_KEYS)?;
+    if rows.len() != array(&fields["declarations"])?.len() { return Err(err("provenance is not parallel to the native table")); }
+    Ok(())
+}
+
+/// A dependency module rebuilt from its interface for checking: its imports
+/// and header declarations in source order, carrying the recorded spans.
+/// Bodies are not rebuilt; the module's contract supplies them.
+pub(crate) struct HeaderModule {
+    pub(crate) module: ast::Module,
+    /// The display path diagnostics name the module by.
+    pub(crate) file: String,
+}
+
+/// Rebuild the header module a native table describes. Fails when any
+/// header of the module could not be recorded: checking against a partial
+/// header set would silently resolve names differently from the source.
+pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<String>) -> R<HeaderModule> {
+    let fields = object(table, &TABLE_KEYS)?;
+    let home = text(&fields["module"])?;
+    let missing = array(&fields["unsupported_headers"])?;
+    if !missing.is_empty() {
+        let names = missing.iter().map(text).collect::<R<Vec<_>>>()?.join(", ");
+        return Err(format!("module {home} cannot be checked from its interface: unsupported declarations {names}"));
+    }
+    let (file, provenance) = provenance_rows(provenance)?;
+    let declarations = array(&fields["declarations"])?;
+    if provenance.len() != declarations.len() { return Err(err("provenance is not parallel to the native table")); }
+    let mut rows: Vec<(usize, &J, &[Span])> = declarations
+        .iter()
+        .zip(&provenance)
+        .map(|(row, (index, spans))| (*index, row, spans.as_slice()))
+        .collect();
+    rows.sort_by_key(|(index, _, _)| *index);
+    let mut rows = rows.into_iter();
+    let Some((0, first, spans)) = rows.next() else { return Err(err("native table has no module row")) };
+    let mut decoder = Decoder::new(spans);
+    let header = decoder.module_row(first)?;
+    decoder.finish()?;
+    let mut imports = Vec::with_capacity(header.imports);
+    let mut decls = Vec::new();
+    for (index, row, spans) in rows {
+        let (tag, _) = parts(row)?;
+        if tag == "DModule" { return Err(err("duplicate module row")); }
+        if !headers::is_header(tag) { continue; }
+        let mut decoder = Decoder::new(spans);
+        if index <= header.imports {
+            imports.push(decoder.import(row)?);
+        } else {
+            decls.push(decoder.header(home, row)?);
+        }
+        decoder.finish()?;
+    }
+    if imports.len() != header.imports { return Err(err("module-level imports differ from the module row")); }
+    Ok(HeaderModule {
+        module: ast::Module {
+            inner_attrs: header.inner_attrs,
+            attrs: header.attrs,
+            name: ast::Name::new(home, header.name_span),
+            explicit_name: header.explicit_name,
+            parent_module,
+            params: Vec::new(),
+            imports,
+            decls,
+            span: header.span,
+        },
+        file: file.to_string(),
+    })
 }
 
 fn global_name(value: &J) -> R<()> {
     let name = text(value)?;
     if !builtin(name) { raw(name)?; }
     Ok(())
-}
-#[crate::grows_stack]
-fn type_syntax(value: &J) -> R<()> {
-    match parts(value)? {
-        ("TName", [value]) => { let n = text(value)?; if !builtin(n) && !n.starts_with("i.") { local(n)?; } else { global_name(value)?; } },
-        ("TIndex", [value]) => { if !integer(text(value)?) { return Err(err("invalid integer index")); } },
-        ("TStrLit", [value]) => { text(value)?; },
-        ("TNegate", [body]) => type_syntax(body)?,
-        ("TTuple" | "TList", [body]) => { for ty in unspine(body, "TArg", "TArgsEnd")? { type_syntax(ty)?; } },
-        ("TApp", [head, args]) => {
-            type_syntax(head)?;
-            let args = unspine(args, "TArg", "TArgsEnd")?;
-            if args.is_empty() { return Err(err("empty type application")); }
-            for arg in args { type_syntax(arg)?; }
-        },
-        ("TFun", [a, b]) => { arrow_domain(a)?; type_syntax(b)?; },
-        ("TFunEff", [a, row, b]) => { arrow_domain(a)?; if parts(row)?.0 != "TRow" { return Err(err("expected effect row")); } type_syntax(row)?; type_syntax(b)?; },
-        ("TForall", [params, body]) => { quantifiers(params)?; type_syntax(body)?; },
-        ("TUsing", [bounds, body]) => { type_bounds(bounds)?; type_syntax(body)?; },
-        ("TRefined", [predicate, carrier]) => { predicate_type_syntax(predicate)?; type_syntax(carrier)?; },
-        ("TSigma", [label, ty, rest]) => { local(text(label)?)?; type_syntax(ty)?; type_syntax(rest)?; },
-        ("TInfix", [op, a, b]) => { if !predicate_operator(text(op)?) { global_name(op)?; } type_syntax(a)?; type_syntax(b)?; },
-        ("TUsageArrow", [usage, arrow]) => {
-            if crate::types::Mult::parse(text(usage)?).is_none() { return Err(err("invalid arrow usage")); }
-            type_syntax(arrow)?;
-        },
-        ("TEvidenceField" | "TIndexLambda", [label, body]) => { local(text(label)?)?; type_syntax(body)?; },
-        ("TUnpackField", [flag, body]) => { boolean(flag)?; type_syntax(body)?; },
-        ("TRow", [labels, tail]) => {
-            for label in unspine(labels, "TArg", "TArgsEnd")? { type_syntax(label)?; }
-            if !matches!(tail, J::Null) { local(text(tail)?)?; }
-        },
-        _ => return Err(err("unsupported or malformed type node")),
-    }
-    Ok(())
-}
-#[crate::grows_stack]
-fn arrow_domain(value: &J) -> R<()> {
-    if let ("TBound", [label, ty, rest]) = parts(value)? {
-        local(text(label)?)?;
-        if !matches!(parts(rest)?, ("TBoundsEnd", [])) { return Err(err("dependent arrow has multiple binders")); }
-        type_syntax(ty)
-    } else { type_syntax(value) }
-}
-#[crate::grows_stack]
-fn type_bounds(value: &J) -> R<()> {
-    let mut cursor = value;
-    let mut seen = BTreeSet::new();
-    loop {
-        match parts(cursor)? {
-            ("TBoundsEnd", []) => return Ok(()),
-            ("TBound", [label, ty, rest]) => {
-                let label = text(label)?;
-                if !label.is_empty() && !seen.insert(local(label)?) { return Err(err("duplicate context binder")); }
-                if label.is_empty() { predicate_type_syntax(ty)?; } else { type_syntax(ty)?; }
-                cursor = rest;
-            },
-            _ => return Err(err("invalid context spine")),
-        }
-    }
-}
-#[crate::grows_stack]
-fn quantifiers(value: &J) -> R<()> {
-    let mut cursor = value;
-    let mut seen = BTreeSet::new();
-    loop {
-        match parts(cursor)? {
-            ("TQuantifiersEnd", []) if !seen.is_empty() => return Ok(()),
-            ("TQuantifier", [label, flag, kind, rest]) => {
-                if !seen.insert(local(text(label)?)?) { return Err(err("duplicate quantifier")); }
-                boolean(flag)?;
-                if !matches!(parts(kind)?, ("TNoKind", [])) { type_syntax(kind)?; }
-                cursor = rest;
-            },
-            _ => return Err(err("invalid quantifier spine")),
-        }
-    }
 }
 fn integer(value: &str) -> bool {
     let digits = value.strip_prefix('-').unwrap_or(value);
@@ -1311,32 +1297,22 @@ fn clauses(value: &J) -> R<()> {
     }
     Ok(())
 }
-fn parameters(value: &J) -> R<()> {
-    let mut seen = BTreeSet::new();
-    for row in array(value)? {
-        let [label, flag, kind] = array(row)? else { return Err(err("invalid parameter arity")) };
-        if !seen.insert(local(text(label)?)?) { return Err(err("duplicate type parameter")); }
-        boolean(flag)?;
-        if !matches!(kind, J::Null) { type_syntax(kind)?; }
-    }
-    Ok(())
-}
 #[crate::grows_stack]
 fn law(value: &J, outer: &BTreeSet<String>) -> R<()> {
     match parts(value)? {
         ("LawForall", [params, body]) => {
-            parameters(params)?;
+            params_syntax(params)?;
             if array(params)?.is_empty() { return Err(err("empty law quantifier")); }
             law(body, outer)?;
         },
         ("LawUsing", [bounds, body]) => {
             let mut scope = outer.clone();
             for bound in array(bounds)? {
-                let [label, ty] = array(bound)? else { return Err(err("invalid law bound arity")) };
-                let label = text(label)?;
-                if !label.is_empty() { if !scope.insert(local(label)?.into()) { return Err(err("duplicate law context binder")); } }
-                type_syntax(ty)?;
+                if let ("OClass", [J::Str(label), ..]) = parts(bound)? {
+                    if !scope.insert(local(label)?.into()) { return Err(err("duplicate law context binder")); }
+                }
             }
+            types::bounds_syntax(bounds)?;
             law(body, &scope)?;
         },
         ("LawArrow", [label, domain, body]) => {
@@ -1362,10 +1338,18 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
     let nested = scope.is_some();
     for row in array(value)? {
         let (tag, fields) = parts(row)?;
+        if !nested && headers::is_header(tag) {
+            let mut defined = Vec::new();
+            headers::header_syntax(row, home, &mut defined)?;
+            for (namespace, identity) in defined {
+                if !state.names.insert((namespace.into(), identity)) { return Err(err("duplicate declaration")); }
+            }
+            continue;
+        }
         let member = match (tag, fields) {
             ("DMutator", [member]) => member,
             ("DSig" | "DFun" | "DLaw", [member, _]) => member,
-            ("DMethod" | "DData" | "DRecord" | "DCodata" | "DClass", [member, _, _]) => member,
+            ("DMethod" | "DClass", [member, _, _]) => member,
             ("DPrim", [member, _, _, _]) => member,
             ("DInstance", [_, member, _, _, _]) => member,
             _ => return Err(err("unsupported or malformed declaration")),
@@ -1374,7 +1358,7 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
         let identity = if nested && !member.starts_with("i.") { local(member)?.to_string() } else { let id = raw(member)?; owned(home, &id)?; id };
         if !state.names.insert((tag.into(), identity.clone())) { return Err(err("duplicate declaration")); }
         let namespace = match tag {
-            "DData" | "DRecord" | "DCodata" | "DClass" => Some("type-definition"),
+            "DClass" => Some("type-definition"),
             "DFun" | "DInstance" | "DPrim" => Some("value-definition"),
             _ => None,
         };
@@ -1382,7 +1366,7 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
             if !state.names.insert((namespace.into(), identity.clone())) { return Err(err("duplicate defining identity")); }
         }
         match (tag, fields) {
-            ("DSig", [_, annotation]) => type_syntax(annotation)?,
+            ("DSig", [_, annotation]) if nested => type_syntax(annotation)?,
             ("DFun", [_, body]) => { clauses(body)?; if !nested { state.functions.insert(identity); } },
             ("DLaw", [_, proposition]) if nested => law(proposition, &BTreeSet::new())?,
             ("DMutator", [_]) if !nested => { state.markers.insert(identity); },
@@ -1399,22 +1383,8 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
                 if bodies.is_empty() { return Err(err("primitive has no target body")); }
                 for body in bodies { primitive_body(body)?; }
             },
-            ("DData" | "DRecord" | "DCodata", [_, params, fields]) => {
-                parameters(params)?;
-                let mut seen = BTreeSet::new();
-                for row in array(fields)? {
-                    let [member, annotation] = array(row)? else { return Err(err("invalid field arity")) };
-                    let member = text(member)?;
-                    if !seen.insert(member) { return Err(err("duplicate constructor or field")); }
-                    if tag == "DData" {
-                        let id = raw(member)?; owned(home, &id)?;
-                        if !state.names.insert(("ctor".into(), id)) { return Err(err("duplicate defining constructor")); }
-                    } else { local(member)?; }
-                    type_syntax(annotation)?;
-                }
-            },
-            ("DClass", [_, params, members]) => { parameters(params)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
-            ("DInstance", [flag, _, params, target, members]) => { boolean(flag)?; parameters(params)?; type_syntax(target)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
+            ("DClass", [_, params, members]) => { params_syntax(params)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
+            ("DInstance", [flag, _, params, target, members]) => { boolean(flag)?; params_syntax(params)?; type_syntax(target)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
             _ => return Err(err("declaration not valid in this scope")),
         }
     }
@@ -1425,8 +1395,8 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
 /// Structural validity is deliberately not a claim that a body typechecks:
 /// the consuming compiler must re-elaborate and compare its actual schemes.
 pub(crate) fn validate_native_module(table: &J, module: &str, source_hash: &str) -> R<()> {
-    let fields = object(table, &["schema", "module", "source_hash", "declarations", "bindings", "unsupported"])?;
-    if fields["schema"] != J::Num(1) || text(&fields["module"])? != module || text(&fields["source_hash"])? != source_hash {
+    let fields = object(table, &TABLE_KEYS)?;
+    if fields["schema"] != J::Num(SCHEMA) || text(&fields["module"])? != module || text(&fields["source_hash"])? != source_hash {
         return Err(err("schema, defining module, or source hash mismatch"));
     }
     let mut state = Declarations::default();
@@ -1436,6 +1406,10 @@ pub(crate) fn validate_native_module(table: &J, module: &str, source_hash: &str)
         let identity = text(identity)?;
         owned(module, identity)?;
         if !unsupported.insert(identity) { return Err(err("duplicate unsupported identity")); }
+    }
+    let mut headers = BTreeSet::new();
+    for label in array(&fields["unsupported_headers"])? {
+        if !headers.insert(text(label)?) { return Err(err("duplicate unsupported header")); }
     }
     let mut bindings = BTreeSet::new();
     let mut marked = BTreeSet::new();
@@ -1465,13 +1439,13 @@ mod tests {
              \x20 import effect/test/mutate\n\
              \x20 export main, plugin\n\
              \x20 data Hidden\n\
-             \x20   Hidden : Bool -> Hidden\n\
-             \x20 helper : Hidden -> Bool\n\
+             \x20   | Hidden Bool\n\
+             \x20 helper: Hidden -> Bool\n\
              \x20 helper value = case value of Hidden answer -> answer\n\
              \x20 #[mutator]\n\
-             \x20 plugin : MutateCtx -> CoreExpr -> List Mutant\n\
+             \x20 plugin: MutateCtx -> CoreExpr -> List Mutant\n\
              \x20 plugin _ expression = if helper (Hidden True) then [mutant \"preserve\" expression] else []\n\
-             \x20 main : Int\n\
+             \x20 main: Int\n\
              \x20 main = 0\n",
             "<native-wire-contract-test>",
         ).expect("real checked native declarations").1
@@ -1543,8 +1517,58 @@ mod tests {
         assert!(!local.exports.values.iter().any(|v| v.name == "helper"));
         assert!(!local.exports.types.iter().any(|t| t.name == "Hidden"));
         let private_declarations = rows(&table("main"), "declarations");
-        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DData", [J::Str(id), _, _])) if raw(id).as_deref() == Ok("main.Hidden"))));
+        assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DData", [J::Str(id), ..])) if raw(id).as_deref() == Ok("main.Hidden"))));
         assert!(private_declarations.iter().any(|d| matches!(parts(d), Ok(("DFun", [J::Str(id), _])) if raw(id).as_deref() == Ok("main.helper"))));
+    }
+
+    /// Every module whose headers were all recorded rebuilds from its table
+    /// and provenance, consuming exactly the recorded spans, with its
+    /// declarations in source order.
+    #[test]
+    fn native_wire_header_modules_rebuild_from_the_base_closure() {
+        #[crate::grows_stack]
+        fn start(decl: &Decl) -> (u32, u32) {
+            let span = match decl {
+                Decl::Attributed { inner, .. } => return start(inner),
+                Decl::ValueSig { span, .. } => *span,
+                Decl::Data(d) => d.span,
+                Decl::Codata(d) => d.span,
+                Decl::TypeAlias(d) => d.span,
+                Decl::OpaqueType(d) => d.span,
+                Decl::Effect(d) => d.span,
+                Decl::Import(d) => d.span,
+                Decl::Export(d) => d.span,
+                Decl::Fixity(d) => d.span,
+                _ => panic!("not a header declaration"),
+            };
+            (span.line(), span.col())
+        }
+        let mut rebuilt = Vec::new();
+        for iface in INTERFACES.iter() {
+            let table = iface.exports.extra.get("native_module").expect("native table");
+            let provenance = iface.provenance.as_ref().expect("every checked module records provenance");
+            let complete = rows(table, "unsupported_headers").is_empty();
+            match decode_module(table, provenance, None) {
+                Ok(header) => {
+                    assert!(complete, "{} decoded despite unsupported headers", iface.module);
+                    assert_eq!(header.module.name.text, iface.module);
+                    let header_rows = rows(table, "declarations").iter()
+                        .filter(|row| parts(row).is_ok_and(|(tag, _)| headers::is_header(tag) && tag != "DModule"))
+                        .count();
+                    assert_eq!(header.module.imports.len() + header.module.decls.len(), header_rows, "{} rebuilds every header row", iface.module);
+                    let positions = header.module.decls.iter().map(start).collect::<BTreeSet<_>>();
+                    assert!(header.module.decls.len() < 2 || positions.len() > 1, "{} keeps its recorded positions", iface.module);
+                    rebuilt.push(header);
+                }
+                Err(error) => assert!(!complete, "{} has every header but failed to decode: {error}", iface.module),
+            }
+        }
+        assert!(rebuilt.iter().any(|header| header.module.name.text == "data/non-zero"), "data/non-zero headers are all supported");
+        let misplaced = rebuilt.iter()
+            .filter(|header| header.module.name.text != "main" && !(header.file.starts_with("cinch/stdlib/") && header.file.ends_with(".cinch")))
+            .map(|header| format!("{} at {}", header.module.name.text, header.file))
+            .collect::<Vec<_>>();
+        assert!(misplaced.is_empty(), "base modules name their package path: {misplaced:?}");
     }
 
     #[test]
@@ -1567,8 +1591,8 @@ mod tests {
         assert!(validate_native_module(&J::Obj(duplicate), "main", &original.source_hash).is_err());
         for malformed in [
             node("DFun", [interface::interface_global("main.untrusted").into(), J::Arr(vec![J::Arr(vec![J::Arr(vec![]), node("EVar", ["not-in-scope".into()])])])]),
-            node("DData", [interface::interface_global("other.Hidden").into(), J::Arr(vec![]), J::Arr(vec![])]),
-            node("DSig", [interface::interface_global("main.bad").into(), node("TFun", [node("TArgsEnd", []), node("TName", ["Int".into()])])]),
+            node("DData", [interface::interface_global("other.Hidden").into(), J::Arr(vec![]), J::Null, J::Arr(vec![])]),
+            node("DSig", [interface::interface_global("main.bad").into(), J::Null, node("TFun", [node("TArgsEnd", []), node("TName", ["Int".into()])])]),
             node("DFun", [interface::interface_global("main.bad").into()]),
         ] {
             let J::Obj(mut bad) = valid.clone() else { unreachable!() };
@@ -1609,9 +1633,17 @@ mod tests {
             assert_eq!(proof, &node("RewriteTerm", [node("EVar", ["verify".into()])]));
             primitive_body(&bodies[0]).unwrap();
             if member == "char-to-u32" {
-                let ("TFun", [_, result]) = parts(annotation).unwrap() else { panic!("dependent source arrow") };
-                let ("TRefined", [predicate, _]) = parts(result).unwrap() else { panic!("actual source refinement") };
-                assert!(matches!(parts(predicate), Ok(("TInfix", [J::Str(operator), _, _])) if operator == "&&"));
+                let ("TDepArrow" | "TArrow", [.., result]) = parts(annotation).unwrap() else { panic!("source arrow") };
+                let ("TRefine", [_, _, predicate]) = parts(result).unwrap() else { panic!("actual source refinement") };
+                #[crate::grows_stack]
+                fn mentions(value: &J, needle: &str) -> bool {
+                    match value {
+                        J::Str(text) => text.ends_with(needle),
+                        J::Arr(items) => items.iter().any(|item| mentions(item, needle)),
+                        _ => false,
+                    }
+                }
+                assert!(mentions(predicate, "&&"), "the refinement keeps its conjunction: {predicate:?}");
             }
         }
         assert!(!original.exports.values.iter().any(|value| value.name == "raw-u32-to-char"));
@@ -1672,16 +1704,16 @@ mod tests {
 
     #[test]
     fn native_wire_flattens_large_sequences_to_constant_json_depth() {
-        let mut src = String::from("module Main where\n  big-list :: List Int\n  big-list = [");
+        let mut src = String::from("module Main\n  big-list: List Int\n  big-list = [");
         for i in 0..500 {
             if i > 0 { src.push_str(", "); }
             src.push_str(&i.to_string());
         }
-        src.push_str("]\n\n  big-case :: Int -> Int\n  big-case x = case x of\n");
+        src.push_str("]\n\n  big-case: Int -> Int\n  big-case x = case x of\n");
         for i in 0..300 {
             src.push_str(&format!("    {i} -> {}\n", i + 1));
         }
-        src.push_str("    _ -> 0\n\n  big-let :: Int -> Int\n  big-let x = let\n");
+        src.push_str("    _ -> 0\n\n  big-let: Int -> Int\n  big-let x = let\n");
         for i in 0..300 {
             if i == 0 {
                 src.push_str("    v0 = x\n");

@@ -89,6 +89,7 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         array_target, array_report_out, array_kernels_out, no_reclaim, prim_verify,
         proof_cache, replay_only, model_fail_on_capped, target_cpu_native,
         no_runtime_dispatch, per_module, no_query_cache, format, program_args, jpl, deny_todo, no_stdlib_discovery,
+        dependency_checking, lowering_scope,
     } = opts;
     for (field, requested) in [
         ("runtime_archive outside executable build", !linking && runtime_archive.is_some()),
@@ -121,6 +122,8 @@ pub(super) fn drive(compiler: &Path, mode: Mode, stage: StageMode, dir: &Path,
         ("format", *format != cinch::driver::OutputFormat::Text),
         ("program_args outside run", mode != Mode::Run && !program_args.is_empty()),
         ("jpl", *jpl), ("deny_todo", *deny_todo), ("no_stdlib_discovery", *no_stdlib_discovery),
+        ("dependency_checking", *dependency_checking != cinch::driver::DependencyChecking::Source),
+        ("lowering_scope", lowering_scope.is_some()),
     ] {
         if requested { lacking.push(field); }
     }
