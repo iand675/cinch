@@ -1,0 +1,18 @@
+-- Derived instances over parameterised types whose context mentions only
+-- some parameters, and over a type with no constructors. The instance
+-- quantifies the type's parameters in declaration order (`tag`, then
+-- `a`), not context first.
+
+data Tagged tag a = { value: a } deriving (Eq, Show, Generic)
+
+data Labelled tag a
+  | Labelled: a -> Labelled tag a
+  | Unlabelled: Int -> Labelled tag a
+  deriving (Eq, Show, Generic)
+
+data Keyed k tag v = { key: k, item: v } deriving (Eq, Show, Generic)
+
+data Never deriving (Eq, Show)
+
+main: Int
+main = 0

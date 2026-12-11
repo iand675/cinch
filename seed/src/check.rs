@@ -21094,12 +21094,19 @@ impl Checker {
         }
         binders.extend(inst.forall_binders.iter().cloned());
         if binders.is_empty() {
-            let scan_ty = if inst.ctx.is_empty() {
-                inst.target.clone()
-            } else {
-                ast::Type::Constraint(inst.ctx.clone(), Box::new(inst.target.clone()), inst.span)
-            };
-            binders = self.collect_free_auto_binders(&scan_ty, &[]);
+            // An instance without a parameter list quantifies the
+            // variables of its head in the order they occur there (the
+            // type's own parameter order for `C (T a b)`), then any the
+            // context alone mentions.
+            binders = self.collect_free_auto_binders(&inst.target, &[]);
+            if !inst.ctx.is_empty() {
+                let whole = ast::Type::Constraint(inst.ctx.clone(), Box::new(inst.target.clone()), inst.span);
+                for b in self.collect_free_auto_binders(&whole, &[]) {
+                    if !binders.iter().any(|h| h.name.text == b.name.text) {
+                        binders.push(b);
+                    }
+                }
+            }
         }
 
         let (parsed_binders, _explicit_rows, explicit_regions, ctx, class, args, head_notes) =
