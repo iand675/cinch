@@ -29160,13 +29160,23 @@ impl Checker {
         }
         // A plugin's rules run for the package that activates them with
         // `use meta` or a manifest grant, so that package's rows, private
-        // ones included, are in the plugin's package scope.
+        // ones included, are in the plugin's package scope. A deriving
+        // clause activates the deriver of the package that declares its
+        // signature the same way (section 7.1, channel 1).
         let mut plugin_users: HashMap<String, HashSet<String>> = HashMap::new();
+        let derive_reqs = self.collect_pending_derive_requests();
+        // The signature's package is the one the active-rule filter reads:
+        // an unowned base module (`relation/eq`) belongs to `cinch/stdlib`.
         let activations = self.meta_state.use_metas.iter()
-            .flat_map(|(importer, uses)| uses.iter().map(move |u| (importer, &u.plugin_module)))
-            .chain(scx.active_meta_uses.iter().flat_map(|(importer, plugins)| plugins.iter().map(move |p| (importer, p))));
-        for (importer, plugin) in activations {
-            let (user, owner) = (package_of(importer), package_of(plugin));
+            .flat_map(|(importer, uses)| uses.iter().map(move |u| (importer.as_str(), package_of(&u.plugin_module))))
+            .chain(scx.active_meta_uses.iter().flat_map(|(importer, plugins)| plugins.iter().map(move |p| (importer.as_str(), package_of(p)))))
+            .chain(derive_reqs.iter().filter_map(|(module, _, sig, ..)| {
+                let (sig_module, _) = sig.rsplit_once('.')?;
+                Some((module.as_str(), scx.module_package(sig_module).map_or_else(|| package_of(sig_module), str::to_string)))
+            }))
+            .collect::<Vec<_>>();
+        for (importer, owner) in activations {
+            let user = package_of(importer);
             if user != owner {
                 package_deps.entry(owner.clone()).or_default().insert(user.clone());
                 plugin_users.entry(owner).or_default().insert(user);

@@ -840,3 +840,32 @@ fn reflection_reads_see_only_another_packages_exports() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A module with an export list derives for a type it keeps private: the
+/// deriving clause activates the base's deriver for the module's
+/// package, so the deriver reads the private type's rows whole.
+#[test]
+fn a_private_type_derives_through_the_base_derivers() {
+    let dir = scratch_dir("private");
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+import relation/eq ((==))
+import text/show (show)
+
+export main
+
+data Hidden = { a: Int } deriving (Eq, Show)
+
+main: Int
+main = if Hidden { a = 1 } == Hidden { a = 1 } && show (Hidden { a = 2 }) == \"Hidden { a = 2 }\" then 7 else 1
+",
+    )
+    .unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(build.status.success(), "build: {}", String::from_utf8_lossy(&build.stderr));
+    let run = std::process::Command::new(&exe).output().expect("run");
+    assert_eq!(run.status.code(), Some(7));
+    let _ = std::fs::remove_dir_all(&dir);
+}
