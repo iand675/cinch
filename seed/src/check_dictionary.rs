@@ -130,6 +130,87 @@ impl DictionaryResolver<'_> {
         res
     }
 
+    /// `HasField "f" r a` (surface syntax v2 section 4.6): undetermined
+    /// while `r` is unknown, so the obligation waits for the binding's
+    /// other constraints to fix it; a record type answers it with its
+    /// field, whose type `a` takes; any other type needs a `HasField`
+    /// constraint in scope. A record's evidence is never guessed from the
+    /// field name, so records may share field names freely.
+    fn solve_has_field<B: Clone>(
+        &mut self,
+        wanted: &ClassApp,
+        scope: &[(B, ClassApp)],
+        span: ast::Span,
+    ) -> Result<SolveOutcome<B>> {
+        let [label, record, result] = wanted.args.as_slice() else {
+            return Err(Error::at(span, crate::diagnostic!("HasField takes a field name, a record and its type, got {}", wanted)));
+        };
+        let field = match label {
+            Ty::Adt(text, args) if args.is_empty() && text.as_str().len() >= 2 && text.as_str().starts_with('"') && text.as_str().ends_with('"') => {
+                text.as_str()[1..text.as_str().len() - 1].to_string()
+            }
+            other => {
+                return Err(Error::at(
+                    span,
+                    crate::diagnostic!("HasField's first argument is a field name, a string literal such as \"name\", not {}", other),
+                ))
+            }
+        };
+        match record {
+            Ty::Meta(_) => Ok(Ambiguous),
+            Ty::Adt(name, args) => {
+                let info = self.checker.lookup_known_type(name).map_err(|e| Error::at(span, e.message))?;
+                let Some(fields) = info.fields.as_ref() else {
+                    return Err(Error::at(
+                        span,
+                        crate::diagnostic!(
+                            "{} is not a record; it has no field {}",
+                            crate::spelling::Nominal(name),
+                            field
+                        ),
+                    ));
+                };
+                let Some(index) = fields.iter().position(|f| f == &field) else {
+                    return Err(Error::at(
+                        span,
+                        crate::diagnostic!("unknown record field {} on {}", field, crate::spelling::Nominal(name)),
+                    ));
+                };
+                let ctor = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
+                let field_ty = match self.checker.qualified.get(&(info.module.clone(), ctor.to_string())).map(|v| &v.kind) {
+                    Some(ValueKind::Ctor { field_tys, ty_params, .. }) => {
+                        let map: HashMap<String, Ty> = ty_params.iter().cloned().zip(args.iter().cloned()).collect();
+                        Checker::subst_ty(&field_tys[index], &map)
+                    }
+                    _ => {
+                        return Err(Error::at(
+                            span,
+                            crate::diagnostic!("{} has no constructor", crate::spelling::Nominal(name)),
+                        ))
+                    }
+                };
+                self.uni.unify(result, &field_ty).map_err(|m| Error::at(span, m))?;
+                Ok(Solved(DictExpr::Field(record.clone(), field, span)))
+            }
+            _ => match self.lexical(wanted, scope) {
+                Some(dictionary) => Ok(Solved(dictionary)),
+                None => {
+                    // A rigid parameter reads as its source name.
+                    let shown = match record {
+                        Ty::Param(name) => name.as_str().split('#').next().unwrap_or(name.as_str()).to_string(),
+                        other => crate::diagnostic!("{}", other),
+                    };
+                    Err(Error::at(
+                        span,
+                        format!(
+                            "{shown} has no field {field} here: a function that reads `.{field}` of a type parameter takes a `HasField \"{field}\" {shown} a` constraint"
+                        ),
+                    ))
+                }
+            },
+        }
+    }
+
     fn solve_inner<B: Clone + From<LocalId>>(
         &mut self,
         wanted: &ClassApp,
@@ -144,6 +225,9 @@ impl DictionaryResolver<'_> {
             ));
         }
         let wanted_z = self.uni.zonk_class(wanted);
+        if wanted_z.class == "HasField" {
+            return self.solve_has_field(&wanted_z, scope, span);
+        }
         // The same lexical matcher serves term calls and law telescopes.
         if let Some(dictionary) = self.lexical(&wanted_z, scope) { return Ok(Solved(dictionary)); }
         // Runtime and user lexical capabilities are lexical evidence only:
@@ -803,6 +887,11 @@ impl DictionaryResolver<'_> {
         // the winner's trial ran (its own last, in the same order, so they
         // get the same ids), and redo its deterministic match.
         self.uni.rollback_to(outer);
+        // The winner's context is solved under this snapshot: a context
+        // want the binding's other obligations have not determined yet
+        // (`Eq a` for `Eq (List a)` while a field access still decides
+        // `a`) undoes the selection and leaves the want to the fixpoint.
+        let selection = self.uni.snapshot();
         let (types_before, props_before, idxs_before, rows_before) = cand.fresh_before;
         for _ in 0..types_before {
             self.uni.fresh();
@@ -893,7 +982,14 @@ impl DictionaryResolver<'_> {
                     continue;
                 }
             };
-            match self.solve(&c, scope, depth + 1, span)? {
+            let outcome = match self.solve(&c, scope, depth + 1, span) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    self.uni.commit(selection);
+                    return Err(error);
+                }
+            };
+            match outcome {
                 Solved(d) => {
                     // A sub-dictionary is applied inside the
                     // outer instance's methods, never at a call
@@ -908,6 +1004,7 @@ impl DictionaryResolver<'_> {
                             .find(|i| i.base_id == *id && !i.method_obligs.is_empty())
                         {
                             let cz = self.uni.zonk_class(&c);
+                            self.uni.commit(selection);
                             return Err(Error::at(
                                 span,
                                 Checker::method_oblig_refusal(si, &cz),
@@ -927,18 +1024,12 @@ impl DictionaryResolver<'_> {
                     subs.push(d);
                 }
                 Ambiguous => {
-                    let cz = self.uni.zonk_class(&c);
-                    return Err(Error::at(
-                        span,
-                        crate::diagnostic!(
-                            "ambiguous instances for {}{}",
-                            cz,
-                            self.uni.with_ref(|u| undetermined_hint(u, &cz))
-                        ),
-                    ));
+                    self.uni.rollback_to(selection);
+                    return Ok(Ambiguous);
                 }
             }
         }
+        self.uni.commit(selection);
         let inst_info = self.checker.resolution_instances()[idx].clone();
         self.transfers.push(DictionaryTransfer {
             instance: idx,

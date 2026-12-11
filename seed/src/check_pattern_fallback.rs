@@ -78,7 +78,7 @@ impl Checker {
             match selected {
                 DictExpr::Instance(_, dictionaries, types) => types.iter().all(|ty| closed(&uni.zonk(ty)))
                     && dictionaries.iter().all(|dictionary| selected_closed(dictionary, uni)),
-                DictExpr::Binder(_) | DictExpr::Marker => false,
+                DictExpr::Binder(_) | DictExpr::Marker | DictExpr::Field(..) | DictExpr::Getter(_) => false,
             }
         }
         if self.collecting_declarations || self.provisional_declarations

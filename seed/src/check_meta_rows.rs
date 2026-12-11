@@ -172,14 +172,6 @@ fn meta_dyn_constant(v: &crate::meta_tables::MetaValue, string_ctor: &str) -> Va
 }
 
 impl Checker {
-    /// Whether `kind` is the built-in row record of a registry table. Those
-    /// records are named by their type (a `meta fn` signature, a row drawn
-    /// from the table) and never answer a bare field name, so a program that
-    /// does not use them resolves its fields exactly as without them.
-    fn is_builtin_row_type(&self, kind: &TypeKind) -> bool {
-        kind.module == "<builtin>" && self.meta_state.row_types.contains(&kind.identity)
-    }
-
     /// The built-in row type of every table the registry declares before
     /// any program is read.
     fn install_meta_row_types(&mut self) {

@@ -328,7 +328,7 @@ move-city new-city = set .user.address.city new-city
 | `Optic`, `IxOptic`, `Optic'` | `optic` | Concrete kind-indexed optic types (with aliases such as `Lens`, `Prism`, `Affine`, `Traversal`, `Getter`, `Fold`, `Setter`). |
 | `>>>` (`Compose`, `Join`, `Append`) | `optic` | Composes optics and plain functions, joining kinds and appending index tuples automatically. |
 | `get`, `preview`, `review`, `to-list` | `optic` | Reads one focus, an optional focus, constructs from a prism, or collects all focuses (checked via `Is` sub-kind constraints). |
-| `set`, `over`, `iover`, `borrow-at`, `mut-at` | `optic`, `optic/mapped` | Writes or maps focuses linearly (`%1`), or projects `Ref`/`Mut` borrows without copying; `HasField` and `HasLens` support generic helpers. |
+| `set`, `over`, `iover`, `borrow-at`, `mut-at` | `optic`, `optic/mapped` | Writes or maps focuses linearly (`%1`), or projects `Ref`/`Mut` borrows without copying; a `HasField "f" r a` constraint lets a generic helper read `.f` of a type parameter (`HasLens` is specified but not yet in the seed). |
 
 ## `decide`
 

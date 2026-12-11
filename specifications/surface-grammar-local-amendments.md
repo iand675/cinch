@@ -50,6 +50,12 @@ decision record in `compiler/CONFORMANCE.md` where applicable.
   `R { x = p }` bind fields by name; fields may be listed in any order.
   `codata` shares the record syntax but is reserved for the codata chapter.
   `erased` fields are parsed and rejected until the erasure slice lands.
+- Field names are overloaded across records: `e.x` reads the field of
+  the record `e`'s type names, never a record chosen by the field name.
+  When that type is not yet known, the access is a compiler-solved
+  `HasField "x" r a` obligation, solved once the definition fixes `r`
+  (surface syntax v2 proposal, native optics, states when it is solved
+  and what an unresolved one reports).
 
 # 4 Reserved words and punctuation
 

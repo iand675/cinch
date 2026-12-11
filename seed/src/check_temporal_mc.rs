@@ -3141,7 +3141,7 @@ impl Checker {
     /// index values, and hoisting lambdas into `cx.fns`) and evaluate it to a `Value`.
     fn eval_checked_ecore(&mut self, cx: &mut StageCx, prefix: &str, mut ec: ECore) -> Result<Value> {
         let sol = self.solve_wants()?;
-        Self::fill_holes(&mut ec, &sol)?;
+        self.fill_evidence(&mut ec, &sol)?;
         let lits = self.resolved_literals()?;
         let idx_pends = std::mem::take(&mut self.idx_pends);
         let mut vals = Vec::with_capacity(idx_pends.len());

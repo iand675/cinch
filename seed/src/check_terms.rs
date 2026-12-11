@@ -1742,6 +1742,237 @@ impl Checker {
         Ok(())
     }
 
+    /// The projection of field `field` from `core`, a value of the record
+    /// type `ty` (or a borrow of a `#[repr(value)]` record).
+    #[crate::grows_stack]
+    pub(crate) fn project_known_field(
+        &mut self,
+        core: ECore,
+        ty: &Ty,
+        field: &str,
+        field_span: ast::Span,
+        span: ast::Span,
+    ) -> Result<(ECore, Ty)> {
+        // In-place field read on `Ref r S` / `Mut r S` where `S` is a
+        // `#[repr(value)]` record: loads the field directly from the place
+        // pointer at its recorded byte offset without copying the struct.
+        let borrow_inner = match &ty {
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) => Some(self.uni.zonk(inner)),
+            _ => None,
+        };
+        if let Some(Ty::Adt(ref rec_name, _)) = borrow_inner {
+            if let Ok(info) = self.lookup_known_type(rec_name) {
+                if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
+                    let fields = info.fields.as_ref().ok_or_else(|| {
+                        Error::at(
+                            span,
+                            crate::diagnostic!(
+                                "{} is not a record; field projection needs a record type",
+                                crate::spelling::Nominal(rec_name)
+                            ),
+                        )
+                    })?;
+                    let idx = fields.iter().position(|f| f == field).ok_or_else(|| {
+                        Error::at(field_span, crate::diagnostic!("unknown record field {} on {}", field, crate::spelling::Nominal(rec_name)))
+                    })?;
+                    let erased = info.field_erased.get(idx).copied().unwrap_or(false);
+                    let runtime_idx = info.field_erased[..idx].iter().filter(|e| !**e).count();
+                    let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
+                    let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
+                        .ok_or_else(|| Error::at(span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(rec_name))))?;
+                    let field_ty = match &v.kind {
+                        ValueKind::Ctor { field_tys, .. } => field_tys[idx].clone(),
+                        _ => return Err(Error::at(span, crate::diagnostic!("{} has no constructor", crate::spelling::Nominal(rec_name)))),
+                    };
+                    if erased {
+                        return Ok((ECore::Unit, field_ty));
+                    }
+                    let vlayout = self.value_layouts[lid as usize].clone();
+                    let crate::core::ValueLayoutKind::Struct { fields: vfields } = &vlayout.kind else {
+                        return Err(Error::at(span, "internal error: value record has non-struct layout".to_string()));
+                    };
+                    let vf = &vfields[runtime_idx];
+                    let flid = self.intern_value_layout(vf.layout.clone());
+                    return Ok((
+                        app_spine(
+                            ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad {
+                                layout: flid,
+                                offset: vf.offset,
+                            })),
+                            vec![core],
+                        ),
+                        field_ty,
+                    ));
+                }
+            }
+        }
+        let (rec_name, args) = match ty {
+            Ty::Adt(n, args) => (n.clone(), args.clone()),
+            other => {
+                return Err(Error::at(
+                    span,
+                    crate::diagnostic!(
+                        "cannot project field {} from a value of type {}",
+                        field, other
+                    ),
+                ));
+            }
+        };
+        let info = self.lookup_known_type(&rec_name).map_err(|e| {
+            Error::at(span, e.message)
+        })?;
+        let fields = info.fields.as_ref().ok_or_else(|| {
+            Error::at(
+                span,
+                crate::diagnostic!(
+                    "{} is not a record; field projection needs a record type",
+                    crate::spelling::Nominal(&rec_name)
+                ),
+            )
+        })?;
+        let idx = fields.iter().position(|f| f == field).ok_or_else(|| {
+            Error::at(field_span, crate::diagnostic!("unknown record field {} on {}", field, crate::spelling::Nominal(&rec_name)))
+        })?;
+        // Erased fields occupy no runtime slot: the block stores
+        // the others in declaration order (core specification
+        // section 3).
+        let erased = info.field_erased.get(idx).copied().unwrap_or(false);
+        let runtime_idx =
+            info.field_erased[..idx].iter().filter(|e| !**e).count();
+        let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
+        let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
+            .ok_or_else(|| Error::at(span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(&rec_name))))?;
+        // The field's type, and the types of the runtime fields
+        // before it: a wide one takes two payload words, so the
+        // projection's offset depends on them (`ProjField::before`).
+        let (field_ty, before_tys) = match &v.kind {
+            ValueKind::Ctor { field_tys, ty_params, field_erased, .. } => {
+                let mut map = HashMap::new();
+                for (p, a) in ty_params.iter().zip(&args) {
+                    map.insert(p.clone(), a.clone());
+                }
+                let before: Vec<Ty> = field_tys[..idx]
+                    .iter()
+                    .zip(field_erased.iter())
+                    .filter(|(_, e)| !**e)
+                    .map(|(t, _)| Self::subst_ty(t, &map))
+                    .collect();
+                (Self::subst_ty(&field_tys[idx], &map), before)
+            }
+            _ => {
+                return Err(Error::at(span, crate::diagnostic!("{} has no constructor", crate::spelling::Nominal(&rec_name))));
+            }
+        };
+        if erased {
+            return Ok((ECore::Unit, field_ty));
+        }
+        if let Some(plan) = self.unpacked_record(&info).cloned() {
+            let local = self.fresh_local();
+            self.note_local_ty(local, &ty);
+            let field = plan.project(runtime_idx, local);
+            return Ok((ECore::Let(local, Box::new(core), Box::new(field)), field_ty));
+        }
+        if self.unboxed_payload(&info).is_some() {
+            return Ok((core, field_ty));
+        }
+        if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
+            let vlayout = self.value_layouts[lid as usize].clone();
+            if let crate::core::ValueLayoutKind::Struct { fields: vfields } = &vlayout.kind {
+                let vf = &vfields[runtime_idx];
+                let flid = self.intern_value_layout(vf.layout.clone());
+                // Fuse chained in-place projection `m.a.b` into one PlaceLoad at `off_a + off_b`.
+                if let ECore::App(ref head, ref pargs) = core {
+                    if let ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad { offset: base_off, .. })) = **head {
+                        if pargs.len() == 1 {
+                            return Ok((
+                                app_spine(
+                                    ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad {
+                                        layout: flid,
+                                        offset: base_off + vf.offset,
+                                    })),
+                                    vec![pargs[0].clone()],
+                                ),
+                                field_ty,
+                            ));
+                        }
+                    }
+                }
+                return Ok((
+                    app_spine(
+                        ECore::Prim(PrimOp::Value(crate::core::ValOp::Proj {
+                            layout: lid,
+                            field_layout: flid,
+                            offset: vf.offset,
+                        })),
+                        vec![core],
+                    ),
+                    field_ty,
+                ));
+            }
+        }
+        if let Some(plan) = self.niche_plan(&info).cloned() {
+            if let Some((_, _, NicheCtorPlan::Packed { fields, .. })) = plan.by_tag.first() {
+                if let Some(pf) = fields.get(runtime_idx) {
+                    let local = self.fresh_local();
+                    self.note_local_ty(local, &ty);
+                    let extracted = decode_packed_field_ecore(pf, local);
+                    return Ok((ECore::Let(local, Box::new(core), Box::new(extracted)), field_ty));
+                }
+            }
+        }
+        if self
+            .codata_types
+            .contains(&(info.module.clone(), info.name.clone()))
+        {
+            // A codata observation runs the field's closure (codata
+            // and guardedness design, section 2).
+            return Ok((
+                app_spine(
+                    ECore::Proj(
+                        Box::new(core),
+                        ProjField {
+                            slot: runtime_idx,
+                            access: self.field_access_plan(
+                                &info.module,
+                                &info.name,
+                                runtime_idx,
+                                &field_ty,
+                            ).map(Box::new),
+                            class: Class::Raw,
+                            mutable: false,
+                            before: crate::core::CompactVec::new(),
+                        },
+                        // The stored observation closure.
+                        Ty::fun(Ty::Unit, field_ty.clone()),
+                        before_tys,
+                    ),
+                    vec![ECore::Unit],
+                ),
+                field_ty,
+            ));
+        }
+        Ok((
+            ECore::Proj(
+                Box::new(core),
+                ProjField {
+                    slot: runtime_idx,
+                    access: self.field_access_plan(
+                        &info.module,
+                        &info.name,
+                        runtime_idx,
+                        &field_ty,
+                    ).map(Box::new),
+                    class: Class::Raw,
+                    mutable: false,
+                    before: crate::core::CompactVec::new(),
+                },
+                field_ty.clone(),
+                before_tys,
+            ),
+            field_ty,
+        ))
+    }
+
     #[crate::grows_stack]
     fn infer(&mut self, env: &mut Env, term: &ast::Term) -> Result<(ECore, Ty)> {
         let (core, ty) = self.infer_raw(env, term)?;
@@ -2996,237 +3227,23 @@ impl Checker {
                     r?
                 };
                 let ty = self.uni.zonk(&ty);
-                // In-place field read on `Ref r S` / `Mut r S` where `S` is a
-                // `#[repr(value)]` record: loads the field directly from the place
-                // pointer at its recorded byte offset without copying the struct.
-                let borrow_inner = match &ty {
-                    Ty::Ref(_, inner) | Ty::Mut(_, inner) => Some(self.uni.zonk(inner)),
-                    _ => None,
-                };
-                if let Some(Ty::Adt(ref rec_name, _)) = borrow_inner {
-                    if let Ok(info) = self.lookup_known_type(rec_name) {
-                        if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
-                            let fields = info.fields.as_ref().ok_or_else(|| {
-                                Error::at(
-                                    *span,
-                                    crate::diagnostic!(
-                                        "{} is not a record; field projection needs a record type",
-                                        crate::spelling::Nominal(rec_name)
-                                    ),
-                                )
-                            })?;
-                            let idx = fields.iter().position(|f| f == &field.text).ok_or_else(|| {
-                                Error::at(field.span, crate::diagnostic!("unknown record field {} on {}", field.text, crate::spelling::Nominal(rec_name)))
-                            })?;
-                            let erased = info.field_erased.get(idx).copied().unwrap_or(false);
-                            let runtime_idx = info.field_erased[..idx].iter().filter(|e| !**e).count();
-                            let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
-                            let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
-                                .ok_or_else(|| Error::at(*span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(rec_name))))?;
-                            let field_ty = match &v.kind {
-                                ValueKind::Ctor { field_tys, .. } => field_tys[idx].clone(),
-                                _ => return Err(Error::at(*span, crate::diagnostic!("{} has no constructor", crate::spelling::Nominal(rec_name)))),
-                            };
-                            if erased {
-                                return Ok((ECore::Unit, field_ty));
-                            }
-                            let vlayout = self.value_layouts[lid as usize].clone();
-                            let crate::core::ValueLayoutKind::Struct { fields: vfields } = &vlayout.kind else {
-                                return Err(Error::at(*span, "internal error: value record has non-struct layout".to_string()));
-                            };
-                            let vf = &vfields[runtime_idx];
-                            let flid = self.intern_value_layout(vf.layout.clone());
-                            return Ok((
-                                app_spine(
-                                    ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad {
-                                        layout: flid,
-                                        offset: vf.offset,
-                                    })),
-                                    vec![core],
-                                ),
-                                field_ty,
-                            ));
-                        }
-                    }
+                // The operand's type names the record. Until it is known
+                // (a lambda parameter whose type a later argument fixes)
+                // or when it is a type parameter, the access is a
+                // compiler-solved `HasField "f" r a` obligation: the
+                // obligation fixpoint projects directly once `r` is a
+                // record, and a `HasField` constraint in scope answers a
+                // type parameter (surface syntax v2 section 4.6).
+                if matches!(ty, Ty::Meta(_) | Ty::Param(_)) {
+                    let result = self.uni.fresh();
+                    let class = ClassApp {
+                        class: "HasField".into(),
+                        args: vec![field_label_ty(&field.text), ty, result.clone()],
+                    };
+                    let want = self.new_want(class, *span, env);
+                    return Ok((ECore::App(Box::new(ECore::Hole(want)), vec![core]), result));
                 }
-                // The operand's type decides the record when it is known;
-                // otherwise the field name must resolve to one record and
-                // the operand is checked against it.
-                let (rec_name, args) = match &ty {
-                    Ty::Adt(n, args) => (n.clone(), args.clone()),
-                    Ty::Meta(_) => {
-                        let (info, _) = self.find_record_field(&field.text, *span)?;
-                        let fresh: Vec<Ty> =
-                            (0..info.arity).map(|_| self.uni.fresh()).collect();
-                        let want = Ty::Adt(info.identity.clone().into(), fresh.clone());
-                        self.uni
-                            .unify(&ty, &want)
-                            .map_err(|m| Error::at(*span, m))?;
-                        (info.identity.as_str().into(), fresh)
-                    }
-                    other => {
-                        return Err(Error::at(
-                            *span,
-                            crate::diagnostic!(
-                                "cannot project field {} from a value of type {}",
-                                field.text, other
-                            ),
-                        ));
-                    }
-                };
-                let info = self.lookup_known_type(&rec_name).map_err(|e| {
-                    Error::at(*span, e.message)
-                })?;
-                let fields = info.fields.as_ref().ok_or_else(|| {
-                    Error::at(
-                        *span,
-                        crate::diagnostic!(
-                            "{} is not a record; field projection needs a record type",
-                            crate::spelling::Nominal(&rec_name)
-                        ),
-                    )
-                })?;
-                let idx = fields.iter().position(|f| f == &field.text).ok_or_else(|| {
-                    Error::at(field.span, crate::diagnostic!("unknown record field {} on {}", field.text, crate::spelling::Nominal(&rec_name)))
-                })?;
-                // Erased fields occupy no runtime slot: the block stores
-                // the others in declaration order (core specification
-                // section 3).
-                let erased = info.field_erased.get(idx).copied().unwrap_or(false);
-                let runtime_idx =
-                    info.field_erased[..idx].iter().filter(|e| !**e).count();
-                let ctor_name = info.ctors.first().map(|(n, _)| n.as_str()).unwrap_or(&info.name);
-                let v = self.qualified.get(&(info.module.clone(), ctor_name.to_string())).cloned()
-                    .ok_or_else(|| Error::at(*span, crate::diagnostic!("unknown constructor for {}", crate::spelling::Nominal(&rec_name))))?;
-                // The field's type, and the types of the runtime fields
-                // before it: a wide one takes two payload words, so the
-                // projection's offset depends on them (`ProjField::before`).
-                let (field_ty, before_tys) = match &v.kind {
-                    ValueKind::Ctor { field_tys, ty_params, field_erased, .. } => {
-                        let mut map = HashMap::new();
-                        for (p, a) in ty_params.iter().zip(&args) {
-                            map.insert(p.clone(), a.clone());
-                        }
-                        let before: Vec<Ty> = field_tys[..idx]
-                            .iter()
-                            .zip(field_erased.iter())
-                            .filter(|(_, e)| !**e)
-                            .map(|(t, _)| Self::subst_ty(t, &map))
-                            .collect();
-                        (Self::subst_ty(&field_tys[idx], &map), before)
-                    }
-                    _ => {
-                        return Err(Error::at(*span, crate::diagnostic!("{} has no constructor", crate::spelling::Nominal(&rec_name))));
-                    }
-                };
-                if erased {
-                    return Ok((ECore::Unit, field_ty));
-                }
-                if let Some(plan) = self.unpacked_record(&info).cloned() {
-                    let local = self.fresh_local();
-                    self.note_local_ty(local, &ty);
-                    let field = plan.project(runtime_idx, local);
-                    return Ok((ECore::Let(local, Box::new(core), Box::new(field)), field_ty));
-                }
-                if self.unboxed_payload(&info).is_some() {
-                    return Ok((core, field_ty));
-                }
-                if let Some(&lid) = self.value_records.get(&(info.module.clone(), info.name.clone())) {
-                    let vlayout = self.value_layouts[lid as usize].clone();
-                    if let crate::core::ValueLayoutKind::Struct { fields: vfields } = &vlayout.kind {
-                        let vf = &vfields[runtime_idx];
-                        let flid = self.intern_value_layout(vf.layout.clone());
-                        // Fuse chained in-place projection `m.a.b` into one PlaceLoad at `off_a + off_b`.
-                        if let ECore::App(ref head, ref pargs) = core {
-                            if let ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad { offset: base_off, .. })) = **head {
-                                if pargs.len() == 1 {
-                                    return Ok((
-                                        app_spine(
-                                            ECore::Prim(PrimOp::Value(crate::core::ValOp::PlaceLoad {
-                                                layout: flid,
-                                                offset: base_off + vf.offset,
-                                            })),
-                                            vec![pargs[0].clone()],
-                                        ),
-                                        field_ty,
-                                    ));
-                                }
-                            }
-                        }
-                        return Ok((
-                            app_spine(
-                                ECore::Prim(PrimOp::Value(crate::core::ValOp::Proj {
-                                    layout: lid,
-                                    field_layout: flid,
-                                    offset: vf.offset,
-                                })),
-                                vec![core],
-                            ),
-                            field_ty,
-                        ));
-                    }
-                }
-                if let Some(plan) = self.niche_plan(&info).cloned() {
-                    if let Some((_, _, NicheCtorPlan::Packed { fields, .. })) = plan.by_tag.first() {
-                        if let Some(pf) = fields.get(runtime_idx) {
-                            let local = self.fresh_local();
-                            self.note_local_ty(local, &ty);
-                            let extracted = decode_packed_field_ecore(pf, local);
-                            return Ok((ECore::Let(local, Box::new(core), Box::new(extracted)), field_ty));
-                        }
-                    }
-                }
-                if self
-                    .codata_types
-                    .contains(&(info.module.clone(), info.name.clone()))
-                {
-                    // A codata observation runs the field's closure (codata
-                    // and guardedness design, section 2).
-                    return Ok((
-                        app_spine(
-                            ECore::Proj(
-                                Box::new(core),
-                                ProjField {
-                                    slot: runtime_idx,
-                                    access: self.field_access_plan(
-                                        &info.module,
-                                        &info.name,
-                                        runtime_idx,
-                                        &field_ty,
-                                    ).map(Box::new),
-                                    class: Class::Raw,
-                                    mutable: false,
-                                    before: crate::core::CompactVec::new(),
-                                },
-                                // The stored observation closure.
-                                Ty::fun(Ty::Unit, field_ty.clone()),
-                                before_tys,
-                            ),
-                            vec![ECore::Unit],
-                        ),
-                        field_ty,
-                    ));
-                }
-                Ok((
-                    ECore::Proj(
-                        Box::new(core),
-                        ProjField {
-                            slot: runtime_idx,
-                            access: self.field_access_plan(
-                                &info.module,
-                                &info.name,
-                                runtime_idx,
-                                &field_ty,
-                            ).map(Box::new),
-                            class: Class::Raw,
-                            mutable: false,
-                            before: crate::core::CompactVec::new(),
-                        },
-                        field_ty.clone(),
-                        before_tys,
-                    ),
-                    field_ty,
-                ))
+                self.project_known_field(core, &ty, &field.text, field.span, *span)
             }
             ast::Term::Record { con, spread, fields, span } => {
                 // The type `check` expects, which instantiates the record's
@@ -17067,6 +17084,7 @@ impl Checker {
             .collect();
         if !metas.is_empty() {
             self.gen_defs.insert(l, def.clone());
+            self.template_wants.extend(parts.wants.iter().copied());
         }
         self.gen_locals.insert(l, metas);
         Scheme {
@@ -26572,4 +26590,10 @@ mod float_literal_equality_tests {
             "x",9_007_199_254_740_992.0),Some(false));
         assert_eq!(eval_float_lit_pred(&proposition(ITerm::num(42)),"x",42.0),Some(true));
     }
+}
+
+/// The type-level string literal naming field `field` in a `HasField`
+/// obligation (`HasField "name" r a`).
+fn field_label_ty(field: &str) -> Ty {
+    Ty::Adt(format!("\"{field}\"").into(), Vec::new())
 }

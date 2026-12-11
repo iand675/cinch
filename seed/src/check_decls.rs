@@ -12105,7 +12105,7 @@ impl Checker {
             let sol = self.solve_wants()?;
             let mut filled: Vec<(ECore, String)> = Vec::new();
             for (mut c, text) in arg_cores.into_iter().zip(&arg_texts) {
-                Self::fill_holes(&mut c, &sol)?;
+                self.fill_evidence(&mut c, &sol)?;
                 filled.push((c, text.clone()));
             }
             // Deferred literal words and index arguments resolve
@@ -18626,14 +18626,14 @@ impl Checker {
         // Definition-recursion recurrence claims (core specification section
         // 10) read the same resolved write log.
         self.check_definition_recurrences(&id)?;
-        Self::fill_holes(&mut body, &sol)?;
+        self.fill_evidence(&mut body, &sol)?;
         for (module, span, mut expression) in std::mem::take(&mut self.pending_erasure_checks) {
-            Self::fill_holes(&mut expression, &sol)?;
+            self.fill_evidence(&mut expression, &sol)?;
             self.erasure_checks.entry(module).or_default().push((span, expression));
         }
         let mut recs: Vec<(GlobalId, ECore)> = Vec::new();
         for (mid, mut core) in std::mem::take(&mut self.pending_rec) {
-            Self::fill_holes(&mut core, &sol)?;
+            self.fill_evidence(&mut core, &sol)?;
             recs.push((mid, core));
         }
         // Deferred literal words and implicit index arguments resolve
@@ -18663,7 +18663,7 @@ impl Checker {
         if self.mutation_capture.as_ref().is_some_and(|(target, _)| target == &id) {
             let (_, mut sites) = self.mutation_capture.take().unwrap();
             for site in &mut sites {
-                Self::fill_holes(&mut site.core, &sol)?;
+                self.fill_evidence(&mut site.core, &sol)?;
                 resolve_lit_words(&mut site.core, &lits);
                 if !erased { resolve_idx_words(&mut site.core, &vals); }
                 site.ty = self.uni.zonk(&site.ty);
@@ -45684,7 +45684,7 @@ impl Checker {
         // hoisting) and run it through the evaluator.
         let id = GlobalId(format!("{}.probe", p.module).into());
         let mut body = ecore;
-        Self::fill_holes(&mut body, &sol)?;
+        self.fill_evidence(&mut body, &sol)?;
         let lits = self.resolved_literals()?;
         let vals = self.resolved_idx_args()?;
         resolve_lit_words(&mut body, &lits);

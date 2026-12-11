@@ -187,6 +187,30 @@ main = sum-x (Point { x = 2, y = 5 })
 
 See [attributes and pragmas](23-attributes-and-pragmas.md) and [type layout](24-type-layout.md) for `erased` fields and representation guarantees.
 
+## Field names shared across records
+
+Any number of records may declare the same field name, in one module or several, the prelude's included. `value.field` reads the record that `value`'s type names, so declaring a `name` field never conflicts with another record's `name`. When the operand's type is not known where the access is written (a lambda parameter whose type a later argument fixes, say), the access waits as a compiler-solved `HasField "field" r a` obligation and is solved once the definition's other constraints fix `r`; the result is the same direct projection a known type gets. An access whose operand's type nothing fixes is an error that names the field: annotate the operand, or constrain the function.
+
+A function that reads a field of a type parameter states it with a `HasField` constraint. At each call with a concrete record the compiler supplies the field itself, so the call projects directly with no dictionary:
+
+<!-- cinch:run exit=0 -->
+```cinch
+data Person = { name: String, age: Int }
+data Pet = { name: String, legs: Int }
+
+name-of: forall r. HasField "name" r String => r -> String
+name-of x = x.name
+
+main: Int
+main =
+  let people = [Person { name = "ada", age = 36 }, Person { name = "bo", age = 7 }] in
+  let ages = map (\p -> p.age) people in
+  if name-of (Person { name = "cy", age = 1 }) == "cy"
+    && name-of (Pet { name = "rex", legs = 4 }) == "rex"
+    && ages == [36, 7]
+  then 0 else 1
+```
+
 ## Native optics
 
 Updating deeply nested records or optional variants by hand requires nested `case` expressions and manual reconstruction. Cinch provides built-in first-class optics starting with a leading `.` (and composed left-to-right with `>>>` from `optic`):

@@ -228,6 +228,14 @@ enum DictExpr<B = LocalId> {
     /// Structural evidence for the compiler-known `Copy` class: a marker
     /// class has no methods, so its dictionary is a plain unit word.
     Marker,
+    /// Compiler-solved `HasField "f" r a` evidence for the record type
+    /// `r` (the obligation's span locates the projection). An access
+    /// applied to its operand projects directly; elsewhere the evidence
+    /// becomes the field's getter ([`Checker::fill_evidence`]).
+    Field(Ty, String, ast::Span),
+    /// `Field` evidence lowered to its getter function `r -> a`, the
+    /// `HasField` dictionary a constrained function takes.
+    Getter(Box<ECore>),
 }
 
 /// One want's resolution: determined now, or several instances still match
@@ -255,12 +263,24 @@ fn dictionary_parameter(name: &str) -> IndexEvidence {
 
 impl<B> DictExpr<B> {
     #[crate::grows_stack]
+    /// Whether compiler-solved `HasField` evidence occurs in this
+    /// dictionary.
+    fn holds_field(&self) -> bool {
+        match self {
+            Self::Field(..) => true,
+            Self::Instance(_, subs, _) => subs.iter().any(Self::holds_field),
+            Self::Binder(_) | Self::Marker | Self::Getter(_) => false,
+        }
+    }
+
     fn index_with(&self, uni: &Unifier, binder: &dyn Fn(&B) -> ITerm) -> ITerm {
         let (head, types, dictionaries) = match self {
             Self::Binder(binding) => return binder(binding),
             Self::Instance(head, dictionaries, types) => (IndexHead::Dictionary(head.0.to_string()),
                 types.iter().map(|ty| uni.zonk(ty)).collect(), dictionaries.iter().map(|dictionary| dictionary.index_with(uni, binder)).collect()),
-            Self::Marker => (IndexHead::Marker, Vec::new(), Vec::new()),
+            Self::Marker | Self::Getter(_) => (IndexHead::Marker, Vec::new(), Vec::new()),
+            Self::Field(record, field, _) => (IndexHead::Dictionary(format!("HasField.{field}")),
+                vec![uni.zonk(record)], Vec::new()),
         };
         ITerm::Inst(Box::new(IndexInstantiation { head, types, dictionaries, arguments: Vec::new() }))
     }
@@ -553,6 +573,68 @@ fn undetermined_hint(uni: &Unifier, wanted: &ClassApp) -> &'static str {
     }
 }
 
+/// Push `node`'s immediate subterms onto `pending`, last child first, so a
+/// worklist visits a tree in source order without recursion.
+fn push_ecore_children<'a>(node: &'a mut ECore, pending: &mut Vec<&'a mut ECore>) {
+    match node {
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
+        | ECore::Lam { body, .. }
+        | ECore::PolyIntro { body, .. }
+        | ECore::DictProj(body, ..)
+        | ECore::Proj(body, ..)
+        | ECore::Demand(body, ..)
+        | ECore::LazyInit(_, body)
+        | ECore::BoxInit(_, body, _)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::RefSet(_, body, _)
+        | ECore::EffCheck(body, _) => pending.push(body),
+        ECore::HandleEvidence { handler, body, .. } => {
+            pending.push(body);
+            pending.push(handler);
+        }
+        ECore::Quote { holes, body, .. } => {
+            pending.push(body);
+            pending.extend(holes.iter_mut().rev());
+        }
+        ECore::DeclsQuote { holes, .. }
+        | ECore::MkClos { env: holes, .. }
+        | ECore::InstDict(_, holes, ..)
+        | ECore::Perform { args: holes, .. } => pending.extend(holes.iter_mut().rev()),
+        ECore::App(head, args) => {
+            pending.extend(args.iter_mut().rev());
+            pending.push(head);
+        }
+        ECore::Let(_, value, body) => {
+            pending.push(body);
+            pending.push(value);
+        }
+        ECore::Join { body, rest, .. } => {
+            pending.push(rest);
+            pending.push(body);
+        }
+        ECore::Jump { args, .. } => pending.extend(args.iter_mut().rev()),
+        ECore::If(cond, yes, no) => {
+            pending.push(&mut no.body);
+            pending.push(&mut yes.body);
+            pending.push(cond);
+        }
+        ECore::Case { scrut, alts } => {
+            pending.extend(alts.iter_mut().rev().map(|alt| alt.body.as_mut()));
+            pending.push(scrut);
+        }
+        ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. }
+        | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
+        | ECore::Lit(_) | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
+        | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_)
+        | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Fault
+        | ECore::SyntaxLit(..) | ECore::StrLit(_) | ECore::BoxAlloc | ECore::LazyAlloc
+        | ECore::Hole(_) => {}
+    }
+}
+
 fn dict_expr_ecore(d: &DictExpr) -> ECore {
     match d {
         DictExpr::Binder(l) => ECore::Var(*l),
@@ -563,6 +645,8 @@ fn dict_expr_ecore(d: &DictExpr) -> ECore {
             false,
         ),
         DictExpr::Marker => ECore::Unit,
+        DictExpr::Getter(getter) => (**getter).clone(),
+        DictExpr::Field(..) => unreachable!("`fill_evidence` lowers field evidence before holes fill"),
     }
 }
 
@@ -7385,6 +7469,11 @@ struct Checker {
     /// so every copy has one concrete representation and the local can
     /// run at a raw type at one use and a counted one at another.
     gen_defs: HashMap<LocalId, ECore>,
+    /// The wants of the definitions in `gen_defs`. Those definitions are
+    /// never emitted (each use is a copy with its own wants), so their
+    /// wants are templates for the copies, not obligations: the solver
+    /// sets them aside instead of reporting them unsolved.
+    template_wants: HashSet<usize>,
     /// Use counts accumulated for the definition being checked.
     uses: HashMap<LocalId, UseNode>,
     /// Enclosing branch `uses` frames saved by `isolate` so abort linearity
@@ -8408,6 +8497,7 @@ impl Checker {
             method_tparams: None,
             gen_locals: HashMap::new(),
             gen_defs: HashMap::new(),
+            template_wants: HashSet::new(),
             uses: HashMap::new(),
             uses_stack: Vec::new(),
             active_abort_labels: Vec::new(),
@@ -12534,46 +12624,6 @@ impl Checker {
         out
     }
 
-    /// Whether the definition `(module, name)` is reachable through the
-    /// checking module's scope (its own, or any import's surface, or ancestor scope).
-    fn def_in_scope(&self, module: &str, name: &str) -> bool {
-        if module == self.current_module
-            || module == "<builtin>"
-            || self.is_ancestor_module(module, &self.current_module)
-            || self.is_ancestor_module(&self.current_module, module)
-        {
-            return true;
-        }
-        let view_hits = |v: &ImportView| -> bool {
-            match &v.members {
-                None => match self.module_surface.get(&v.target) {
-                    Some(m) => m.iter().any(|(local, d)| !v.hides(local) && d.module == module && d.name == name),
-                    None => {
-                        v.target == module && !v.hides(name) && self.surface_def(&v.target, name).is_some()
-                    }
-                },
-                Some(ms) => ms.iter().any(|(_, s)| {
-                    self.surface_def(&v.target, s)
-                        .map(|d| d.module == module && d.name == name)
-                        .unwrap_or(false)
-                }),
-            }
-        };
-        if self.scope_views.iter().any(view_hits) {
-            return true;
-        }
-        for anc in self.parent_chain(&self.current_module) {
-            if self
-                .module_views
-                .get(&anc)
-                .is_some_and(|vs| vs.iter().any(|v| !v.applied && view_hits(v)))
-            {
-                return true;
-            }
-        }
-        false
-    }
-
     fn lookup_value(&self, module: Option<&str>, name: &str) -> Result<ValueInfo> {
         if let Some(m) = module {
             for (dm, dn) in self.scope_qual_candidates(m, name) {
@@ -14045,6 +14095,25 @@ impl Checker {
     }
 
     fn signature_at(&self, owner: &str, name: &str) -> Option<SigInfo> {
+        // `HasField "f" r a`: record `r` has field `f` of type `a`. The
+        // compiler solves it for every record with the field; a function
+        // that projects a field of a type parameter takes it as a
+        // constraint, its dictionary the field's getter.
+        if owner == "<builtin>" && name == "HasField" {
+            return Some(SigInfo {
+                module: "<builtin>".into(),
+                name: name.into(),
+                params: vec!["f".into(), "r".into(), "a".into()],
+                param_kinds: vec![
+                    ParamKind::Data(Ty::Adt(crate::known::STRING.into(), Vec::new())),
+                    ParamKind::Type,
+                    ParamKind::Type,
+                ],
+                methods: Vec::new(),
+                defaults: Vec::new(),
+                laws: Vec::new(),
+            });
+        }
         if owner == "<builtin>"
             && matches!(
                 name,
@@ -14116,7 +14185,7 @@ impl Checker {
                     *name,
                     "Copy" | "Share" | "Kernel" | "Boxed" | "Runtime" | "Direct" | "Concurrent"
                         | "ParSafe" | "Represent" | "Is" | "Compose" | "Each" | "Ix"
-                        | "Nonempty"
+                        | "Nonempty" | "HasField"
                 ) {
                     return Ok(self.signature_at("<builtin>", name).unwrap());
                 }
@@ -14371,42 +14440,6 @@ impl Checker {
             .ok_or_else(|| Error::at(span, format!("unknown constructor {name}")))?;
         v.name = name;
         Ok(v)
-    }
-
-    /// The record type declaring field `name`, when exactly one visible
-    /// record has it.
-    fn find_record_field(&self, name: &str, span: ast::Span) -> Result<(TypeKind, usize)> {
-        let mut hits: Vec<(TypeKind, usize)> = Vec::new();
-        for ts in self.types.values() {
-            for t in ts {
-                if !(t.module == "<builtin>" || self.def_in_scope(&t.module, &t.name)) || self.is_builtin_row_type(t) {
-                    continue;
-                }
-                if let Some(fields) = &t.fields {
-                    if let Some(i) = fields.iter().position(|f| f == name) {
-                        hits.push((t.clone(), i));
-                    }
-                }
-            }
-        }
-        match hits.len() {
-            0 => Err(Error::at(span, format!("unknown record field {name}"))),
-            1 => Ok(hits.pop().expect("one hit")),
-            _ => {
-                let mut names: Vec<String> = hits
-                    .iter()
-                    .map(|(t, _)| t.name.clone())
-                    .collect();
-                names.sort();
-                Err(Error::at(
-                    span,
-                    format!(
-                        "ambiguous record field {name}: records {} all declare it; annotate the operand",
-                        names.join(", ")
-                    ),
-                ))
-            }
-        }
     }
 
     /// The constructor code generation unit for `n`-tuples (tag 0, one
@@ -22326,7 +22359,11 @@ impl Checker {
 
     #[crate::grows_stack]
     fn solve_wants_inner(&mut self, allow_defer: bool) -> Result<Option<HashMap<usize, DictExpr>>> {
-        let mut wants = std::mem::take(&mut self.wants);
+        let (templates, mut wants): (Vec<Want>, Vec<Want>) =
+            std::mem::take(&mut self.wants).into_iter().partition(|want| self.template_wants.contains(&want.id));
+        for template in &templates {
+            self.template_wants.remove(&template.id);
+        }
         let mut solutions = HashMap::new();
         let mut pending: Vec<usize> = (0..wants.len()).collect();
         // Fixpoint: committing one want's unique instance can determine the
@@ -22366,6 +22403,10 @@ impl Checker {
             }
             if !progress {
                 if allow_defer {
+                    for template in templates {
+                        self.template_wants.insert(template.id);
+                        self.wants.push(template);
+                    }
                     for mut w in wants {
                         if let Some(d) = solutions.remove(&w.id) {
                             w.solved = Some(d);
@@ -22434,6 +22475,19 @@ impl Checker {
                 }
                 let w = &wants[pending[0]];
                 let wanted_z = self.uni.zonk_class(&w.class);
+                if let (true, [Ty::Adt(label, _), ..]) = (wanted_z.class == "HasField", wanted_z.args.as_slice()) {
+                    // A field access whose operand's type nothing fixed:
+                    // no record is chosen by its field name.
+                    let field = label.trim_matches('"');
+                    return Err(Error::at(
+                        w.span,
+                        crate::diagnostic!(
+                            "cannot tell which record `.{}` reads: annotate the operand's type, or give the definition a signature with a `HasField \"{}\" r a` constraint",
+                            field,
+                            field
+                        ),
+                    ));
+                }
                 return Err(Error::at(
                     w.span,
                     crate::diagnostic!(
@@ -22968,69 +23022,68 @@ impl Checker {
         // and keep deeply nested constructor spines off the call stack.
         let mut pending = vec![body];
         while let Some(node) = pending.pop() {
-            match node {
-                ECore::Hole(id) => {
-                    let solution = solutions.get(id)
-                        .ok_or_else(|| Error::plain("internal error: unsolved dictionary hole"))?;
-                    *node = dict_expr_ecore(solution);
-                }
-                ECore::LitFold { body, .. }
-                | ECore::WithRepr { body, .. }
-                | ECore::At(_, body)
-                | ECore::Lam { body, .. }
-                | ECore::PolyIntro { body, .. }
-                | ECore::DictProj(body, ..)
-                | ECore::Proj(body, ..)
-                | ECore::Demand(body, ..)
-                | ECore::LazyInit(_, body)
-                | ECore::BoxInit(_, body, _)
-                | ECore::BoxGet(body, _)
-                | ECore::BoxClear(body, _)
-                | ECore::RefSet(_, body, _)
-                | ECore::EffCheck(body, _) => pending.push(body),
-                ECore::HandleEvidence { handler, body, .. } => {
-                    pending.push(body);
-                    pending.push(handler);
-                }
-                ECore::Quote { holes, body, .. } => {
-                    pending.push(body);
-                    pending.extend(holes.iter_mut().rev());
-                }
-                ECore::DeclsQuote { holes, .. }
-                | ECore::MkClos { env: holes, .. }
-                | ECore::InstDict(_, holes, ..)
-                | ECore::Perform { args: holes, .. } => pending.extend(holes.iter_mut().rev()),
-                ECore::App(head, args) => {
-                    pending.extend(args.iter_mut().rev());
-                    pending.push(head);
-                }
-                ECore::Let(_, value, body) => {
-                    pending.push(body);
-                    pending.push(value);
-                }
-                ECore::Join { body, rest, .. } => {
-                    pending.push(rest);
-                    pending.push(body);
-                }
-                ECore::Jump { args, .. } => pending.extend(args.iter_mut().rev()),
-                ECore::If(cond, yes, no) => {
-                    pending.push(&mut no.body);
-                    pending.push(&mut yes.body);
-                    pending.push(cond);
-                }
-                ECore::Case { scrut, alts } => {
-                    pending.extend(alts.iter_mut().rev().map(|alt| alt.body.as_mut()));
-                    pending.push(scrut);
-                }
-                ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. }
-                | ECore::ConstBytes(_) | ECore::ConstString { .. } | ECore::ConstSym(_)
-                | ECore::Lit(_) | ECore::Bool(_) | ECore::Unit | ECore::Var(_)
-                | ECore::Global(..) | ECore::Ctor(..) | ECore::Prim(_) | ECore::Foreign(_)
-                | ECore::QuoteHole(_) | ECore::IdxPending(_) | ECore::Fault
-                | ECore::SyntaxLit(..) | ECore::StrLit(_) | ECore::BoxAlloc | ECore::LazyAlloc => {}
+            if let ECore::Hole(id) = node {
+                let solution = solutions.get(id)
+                    .ok_or_else(|| Error::plain("internal error: unsolved dictionary hole"))?;
+                *node = dict_expr_ecore(solution);
+            } else {
+                push_ecore_children(node, &mut pending);
             }
         }
         Ok(())
+    }
+
+    /// Fill `body`'s dictionary holes from `solutions`, first lowering the
+    /// compiler-solved `HasField` evidence among them: a field access
+    /// applied to its operand becomes the field's projection (no
+    /// dispatch), and evidence passed on as a dictionary becomes the
+    /// field's getter.
+    fn fill_evidence(&mut self, body: &mut ECore, solutions: &HashMap<usize, DictExpr>) -> Result<()> {
+        if !solutions.values().any(DictExpr::holds_field) {
+            return Self::fill_holes(body, solutions);
+        }
+        let mut pending = vec![&mut *body];
+        while let Some(node) = pending.pop() {
+            if let ECore::App(head, args) = node {
+                if let ECore::Hole(id) = **head {
+                    if let Some(DictExpr::Field(record, field, span)) = solutions.get(&id) {
+                        let mut args = std::mem::take(args);
+                        let operand = args.remove(0);
+                        let (projection, _) = self.project_known_field(operand, record, field, *span, *span)?;
+                        *node = if args.is_empty() { projection } else { app_spine(projection, args) };
+                        // The operand may hold further accesses.
+                        pending.push(node);
+                        continue;
+                    }
+                }
+            }
+            push_ecore_children(node, &mut pending);
+        }
+        let mut lowered = HashMap::with_capacity(solutions.len());
+        for (id, dictionary) in solutions {
+            lowered.insert(*id, self.lower_field_dictionary(dictionary)?);
+        }
+        Self::fill_holes(body, &lowered)
+    }
+
+    /// `dictionary` with each `HasField` evidence replaced by its getter
+    /// `\record -> record.field`.
+    #[crate::grows_stack]
+    fn lower_field_dictionary(&mut self, dictionary: &DictExpr) -> Result<DictExpr> {
+        Ok(match dictionary {
+            DictExpr::Field(record, field, span) => {
+                let param = self.fresh_local();
+                self.note_local_ty(param, record);
+                let (projection, _) = self.project_known_field(ECore::Var(param), record, field, *span, *span)?;
+                DictExpr::Getter(Box::new(ECore::Lam { params: vec![param], body: Box::new(projection) }))
+            }
+            DictExpr::Instance(id, subs, tys) => DictExpr::Instance(
+                id.clone(),
+                subs.iter().map(|sub| self.lower_field_dictionary(sub)).collect::<Result<_>>()?,
+                tys.clone(),
+            ),
+            other => other.clone(),
+        })
     }
 }
 
