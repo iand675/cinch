@@ -13197,6 +13197,121 @@ impl Checker {
             term_to_iterm_with(t, sides, true)
         }
 
+        /// Read a call to a tiny same-module helper as the arithmetic step
+        /// it is.
+        ///
+        /// The stdlib spells its countdown steps through local helpers —
+        /// `inc w = wrapping-add-u64 w 1`, `dec w = wrapping-sub-u64 w 1`,
+        /// `minus a b = if b <= a then a - b else 0`, `sub-sat` — so a
+        /// measure that reads the *call* (`f (inc i)`) sees an opaque name and
+        /// cannot relate it to the measure at all. Inlining the helper's own
+        /// single all-variable clause makes the step visible, and it is sound
+        /// because the inlined body is the callee's definition, not a guess.
+        ///
+        /// A clamped difference (`if b <= a then a - b else 0`) reads as
+        /// `a - b` with its guard recorded in `sides`: in the branch where the
+        /// guard holds that is exactly the value, and where it does not the
+        /// helper returns `0`, which is not a descent. `sides` are proved
+        /// against the caller's branch facts, so an unguarded use of a
+        /// clamping helper stays refused.
+        ///
+        /// Anything else about the helper — several clauses, non-variable
+        /// patterns, a body that is not arithmetic, or recursion — reads as
+        /// nothing, leaving the argument opaque as before.
+        #[crate::grows_stack]
+        fn helper_step(
+            checker: &Checker,
+            module: &str,
+            name: &str,
+            args: &[ITerm],
+            sides: &mut Vec<PTerm>,
+            depth: usize,
+        ) -> Option<ITerm> {
+            if depth > 4 || args.is_empty() {
+                return None;
+            }
+            let eqs = checker.top_eqs_by_module.get(module)?;
+            let &group = eqs.by_name.get(name)?;
+            let positions = eqs.groups.get(group)?;
+            if positions.len() != 1 {
+                return None;
+            }
+            let eq = &checker.top_eqs[*positions.first()?].2;
+            let mut formals = Vec::with_capacity(eq.pats.len());
+            for p in &eq.pats {
+                match p {
+                    ast::Pat::Var(n, _) => formals.push(n.text.clone()),
+                    _ => return None,
+                }
+            }
+            if formals.len() != args.len() {
+                return None;
+            }
+            let mut local_sides: Vec<PTerm> = Vec::new();
+            let body = helper_body(checker, module, &eq.body, &mut local_sides, depth + 1)?;
+            let mut out = body;
+            for (formal, actual) in formals.iter().zip(args) {
+                out = out.subst(formal, actual);
+            }
+            // The helper's own guard is stated over its formals
+            // (`b <= a`); the obligation the caller has to discharge is the
+            // same fact at the actual arguments.
+            for side in &local_sides {
+                let mut s = side.clone();
+                for (formal, actual) in formals.iter().zip(args) {
+                    s = s.subst(formal, actual);
+                }
+                sides.push(s);
+            }
+            Some(out)
+        }
+
+        /// The arithmetic reading of a helper's body: its own arithmetic term,
+        /// a clamped difference under its guard, or a chain of further helper
+        /// calls.
+        #[crate::grows_stack]
+        fn helper_body(
+            checker: &Checker,
+            module: &str,
+            body: &ast::Term,
+            sides: &mut Vec<PTerm>,
+            depth: usize,
+        ) -> Option<ITerm> {
+            if depth > 4 {
+                return None;
+            }
+            match body {
+                ast::Term::With { body, .. } | ast::Term::WithRepr { body, .. } => {
+                    helper_body(checker, module, body, sides, depth + 1)
+                }
+                ast::Term::If { cond, then, els, .. } => {
+                    // `if <guard> then <difference> else 0` is the clamp the
+                    // stdlib's `minus`/`sub-sat` helpers are written as.
+                    if matches!(els.as_ref(), ast::Term::Int(d, _) if d == "0") {
+                        let guard = term_to_pterm(cond)?;
+                        let value = term_to_iterm_with(then, sides, true)?;
+                        sides.push(guard);
+                        return Some(value);
+                    }
+                    None
+                }
+                other => {
+                    if let Some(it) = term_to_iterm_with(other, sides, true) {
+                        return Some(it);
+                    }
+                    let (head, args) = flatten_term_app(other)?;
+                    if !head.quals.is_empty() {
+                        return None;
+                    }
+                    let mut actuals = Vec::with_capacity(args.len());
+                    for a in &args {
+                        actuals.push(term_to_iterm_with(a, sides, true)?);
+                    }
+                    helper_step(checker, module, head.name.text.as_str(), &actuals, sides, depth + 1)
+                }
+            }
+        }
+
         #[crate::grows_stack]
         fn term_to_pterm(t: &ast::Term) -> Option<PTerm> {
             match t {
@@ -13936,7 +14051,38 @@ impl Checker {
                     for (idx, pname_opt) in callee_param_names.iter().enumerate() {
                         if let Some(pname) = pname_opt {
                             arg_by_param.insert(pname.clone(), call_args[idx]);
-                            if let Some(mut arg_it) = arg_to_iterm(call_args[idx], &mut step_sides) {
+                            // A step spelled through a same-module helper
+                            // (`f (inc i)`, `f (minus n 1)`) reads as the
+                            // arithmetic the helper's body performs. Each
+                            // reading collects its own side conditions, and
+                            // only the one that supplies the value contributes
+                            // them: a failed attempt must not leave obligations
+                            // the branch never had to discharge.
+                            let mut helper_sides = Vec::new();
+                            let helper_read = flatten_term_app(call_args[idx]).and_then(|(head, hargs)| {
+                                if !head.quals.is_empty() || head.name.text.as_str() == self_name {
+                                    return None;
+                                }
+                                let mut actuals = Vec::with_capacity(hargs.len());
+                                for a in &hargs {
+                                    actuals.push(arg_to_iterm(a, &mut helper_sides)?);
+                                }
+                                helper_step(checker, module, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
+                            });
+                            let mut direct_sides = Vec::new();
+                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides);
+                            let read = match (helper_read, direct_read) {
+                                (Some(it), _) => {
+                                    step_sides.append(&mut helper_sides);
+                                    Some(it)
+                                }
+                                (None, Some(it)) => {
+                                    step_sides.append(&mut direct_sides);
+                                    Some(it)
+                                }
+                                (None, None) => None,
+                            };
+                            if let Some(mut arg_it) = read {
                                 // A recursive argument may be a `let` alias
                                 // for an arithmetic step (`let next =
                                 // wrapping-add-u64 idx 16 in ... f next`).
