@@ -28,7 +28,12 @@
 //! - the checker's own settings for this check
 //!   (`check::base_check_config`): the target and build profiles, the
 //!   staging mode, and the flags that change what checking the base
-//!   records or keeps.
+//!   records or keeps;
+//! - the base modules outside the facade's closure that the program loads
+//!   on demand (a deriver such as `meta/derive/eq`, an imported
+//!   `text/json/types`), by name and source hash: they depend on the base
+//!   alone, so they are checked with it and kept in its entry, one entry
+//!   per set of such modules.
 //!
 //! Entries live in the `base-check` bucket of the shared cache
 //! (`CINCH_SHARED_CACHE`, default `~/.cache/cinch-bootstrap`), where

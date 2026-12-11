@@ -556,10 +556,11 @@ loud n = show (n + 1)
 }
 
 /// A base module outside the prelude's closure (`data/wide`, loaded when a
-/// program imports it) is checked with the program, never into the entry:
-/// editing it changes the program's result while the entry stays valid.
+/// program imports it) is checked into an entry of its own, keyed by its
+/// source: editing it misses that entry and the program sees the edit,
+/// and the edited module's entry serves the next check.
 #[test]
-fn an_edited_module_outside_the_prelude_is_never_served_from_the_entry() {
+fn an_edited_module_outside_the_prelude_is_keyed_by_its_source() {
     let exe = exe();
     let cache = tempfile::tempdir().unwrap();
     let copy = tempfile::tempdir().unwrap();
@@ -580,9 +581,12 @@ fn an_edited_module_outside_the_prelude_is_never_served_from_the_entry() {
     assert!(has(&notes, "stored") && !has(&notes, "checking"), "{notes:?}");
     assert_eq!(cold.code, Some(42), "{cold:?}");
     with_probe(2);
+    let (edited, notes) = run(&mut cinch(&exe, p, cache.path(), &base, &["run", "Main.cinch"]));
+    assert!(has(&notes, "stored") && !has(&notes, "hit"), "{notes:?}");
+    assert_eq!(edited.code, Some(43), "the edit is seen: {edited:?}");
     let (warm, notes) = run(&mut cinch(&exe, p, cache.path(), &base, &["run", "Main.cinch"]));
     assert!(has(&notes, "hit"), "{notes:?}");
-    assert_eq!(warm.code, Some(43), "the edit is seen: {warm:?}");
+    assert_eq!(warm.code, Some(43), "{warm:?}");
 }
 
 fn copy_dir(from: &Path, to: &Path) {

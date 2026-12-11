@@ -5096,6 +5096,7 @@ impl Checker {
                     let scheme = self.collect_value_header(&module, &declaration, &attrs)
                         .map_err(|e| in_named_module(&self.module_files, &module, e))?;
                     self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
+                    self.surface_stale.insert(module.clone());
                     self.deferred_headers.remove(&(module, name));
                     progress = true;
                 }
@@ -5115,7 +5116,10 @@ impl Checker {
                     self.top_schemes.insert((module.clone(), name.clone()), Arc::new(scheme));
                     self.deferred_headers.remove(&(module, name));
                 }
+                // Every surface is checked again now that a missing name is
+                // an error rather than a name still to come.
                 self.defer_generated_headers = false;
+                self.surfaces_settled = false;
                 self.refresh_module_surfaces()?;
             }
             Ok(())
@@ -5124,7 +5128,25 @@ impl Checker {
         result
     }
 
+    /// Bring every module's export surface up to date with its
+    /// declarations. The first refresh visits every module, and so does the
+    /// one after deferred headers end (`surfaces_settled` reset), when a
+    /// missing name becomes an error; otherwise only the modules whose
+    /// declarations changed since the last refresh are visited, then each
+    /// module that imports, encloses or is enclosed by one, transitively
+    /// while surfaces keep changing.
     fn refresh_module_surfaces(&mut self) -> Result<()> {
+        self.surface_names_index = Some(self.declared_names_index());
+        let result = if self.surfaces_settled {
+            self.refresh_stale_module_surfaces()
+        } else {
+            self.refresh_all_module_surfaces()
+        };
+        self.surface_names_index = None;
+        result
+    }
+
+    fn refresh_all_module_surfaces(&mut self) -> Result<()> {
         let mut modules: Vec<_> = self.module_names.iter().cloned().collect();
         modules.sort();
         for _ in 0..=modules.len() {
@@ -5133,9 +5155,67 @@ impl Checker {
                 self.build_scope(module, false);
                 self.finish_module_surface(module)?;
             }
-            if self.module_surface == before { return Ok(()); }
+            if self.module_surface == before {
+                self.surfaces_settled = true;
+                self.surface_stale.clear();
+                return Ok(());
+            }
         }
         Err(Error::plain("module export surfaces did not stabilize"))
+    }
+
+    fn refresh_stale_module_surfaces(&mut self) -> Result<()> {
+        // A module's surface reads its imports' surfaces (or their declared
+        // names), its nested children's surfaces and its parent's names.
+        let mut readers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (module, views) in &self.module_views {
+            for v in views.iter().filter(|v| !v.applied) {
+                readers.entry(v.target.as_str()).or_default().push(module.as_str());
+            }
+        }
+        for (child, parent) in &self.parent_module {
+            readers.entry(child.as_str()).or_default().push(parent.as_str());
+            readers.entry(parent.as_str()).or_default().push(child.as_str());
+        }
+        let readers: HashMap<String, Vec<String>> = readers
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v.into_iter().map(str::to_string).collect()))
+            .collect();
+        let mut queue = std::mem::take(&mut self.surface_stale);
+        for module in queue.clone() {
+            queue.extend(readers.get(&module).into_iter().flatten().cloned());
+        }
+        let limit = self.module_names.len() + 1;
+        let mut visits: HashMap<String, usize> = HashMap::new();
+        while let Some(module) = queue.pop_first() {
+            if !self.module_names.contains(&module) {
+                continue;
+            }
+            let count = visits.entry(module.clone()).or_default();
+            *count += 1;
+            if *count > limit {
+                return Err(Error::plain("module export surfaces did not stabilize"));
+            }
+            let before = self.module_surface.get(&module).cloned();
+            self.build_scope(&module, false);
+            self.finish_module_surface(&module)?;
+            if self.module_surface.get(&module) != before.as_ref() {
+                queue.extend(readers.get(&module).into_iter().flatten().cloned());
+            }
+        }
+        Ok(())
+    }
+
+    /// Every module's declared names, in `declared_names` order.
+    fn declared_names_index(&self) -> HashMap<String, Vec<String>> {
+        let mut seen: HashSet<(&str, &str)> = HashSet::new();
+        let mut index: HashMap<String, Vec<String>> = HashMap::new();
+        for (home, name) in self.declared_name_rows() {
+            if seen.insert((home, name)) {
+                index.entry(home.to_string()).or_default().push(name.to_string());
+            }
+        }
+        index
     }
 
     /// A nominal declaration's parameters and their kinds: a kind
@@ -6428,6 +6508,7 @@ impl Checker {
         let module = m.name.text.clone();
         self.current_module = module.clone();
         self.module_names.insert(module.clone());
+        self.surface_stale.insert(module.clone());
         for d in &m.decls {
             let mut cur = d;
             while let ast::Decl::Attributed { inner, .. } = cur {
@@ -10606,7 +10687,7 @@ impl Checker {
         modules: impl Iterator<Item = &'a str> + Clone,
         phase_trace: Option<std::time::Instant>,
         completed: &mut CheckedModuleBodyHeaders,
-        release_embedded: bool,
+        release: BodyRelease,
     ) -> Result<()> {
         // Staging can add declarations between the embedded and source
         // passes. Snapshot just the headers for each pass in module order.
@@ -10668,7 +10749,12 @@ impl Checker {
                 completed.defaults.entry(signature.module.clone()).or_default()
                     .insert(signature.name.clone());
             }
-            if can_release_user_eqs && (release_embedded || !self.embedded_modules.contains(name)) {
+            let releasable = match release {
+                BodyRelease::None => false,
+                BodyRelease::Program => !self.embedded_modules.contains(name),
+                BodyRelease::All => true,
+            };
+            if can_release_user_eqs && releasable {
                 if let Some(mod_eqs) = self.top_eqs_by_module.get(name) {
                     for group in &mod_eqs.groups {
                         for &pos in group {
@@ -36315,6 +36401,24 @@ fn base_check_config(
 /// adapters installed into the prelude's scope, dependency interfaces that
 /// extend the base's open types, and the editor and probe front ends, which
 /// read state the base check records.
+/// Which checked modules' source equations `check_module_bodies` drops once
+/// their bodies are checked (their Core is kept).
+#[derive(Clone, Copy)]
+enum BodyRelease {
+    /// None: compile-time evaluation still compiles from them.
+    None,
+    /// The program's modules, not the embedded base family's.
+    Program,
+    /// Every module.
+    All,
+}
+
+/// Whether `name` is a base library module the driver loaded on demand
+/// for the program (its diagnostics name its place in the base package).
+fn is_base_library_module(scx: &StagingCx, name: &str) -> bool {
+    scx.display_files.get(name).is_some_and(|display| *display == crate::driver::base_module_display(name))
+}
+
 fn base_split_refusal(
     prelude: &[ast::Module],
     modules: &[ast::Module],
@@ -36446,10 +36550,49 @@ fn check_program_multi_full_prepared_core(
         || modules_buf.as_slice().iter().any(|m| m.decls.iter().any(decl_needs_erasure_bodies))
         || !mutation_targets.is_empty()
         || RETAIN_MUTATION_EQUATIONS.with(|retain| retain.get());
-    let defer_generated_headers = modules_buf
-        .as_slice()
+    // The base modules a program loads on demand (`meta/derive/eq` for a
+    // `deriving (Eq)`, an imported `text/json/types`) depend on the base
+    // alone, so they lead the program's modules (in their own order).
+    // Their rules, like the facade's, only answer requests and never
+    // declare a name a program header waits for, so only the program's
+    // own rules defer generated headers.
+    let library_names: HashSet<String> = {
+        let mut library: HashSet<String> = HashSet::new();
+        for m in modules_buf.as_slice() {
+            // A nested module is the library's when its file is.
+            if is_base_library_module(scx, &m.name.text)
+                || m.parent_module.as_ref().is_some_and(|p| library.contains(p))
+            {
+                library.insert(m.name.text.clone());
+            }
+        }
+        library
+    };
+    let library_len = library_names.len();
+    if !modules_buf.as_slice()[..library_len].iter().all(|m| library_names.contains(&m.name.text)) {
+        let all = match std::mem::replace(&mut modules_buf, ModuleSlice::Owned(Vec::new())) {
+            ModuleSlice::Owned(v) => v,
+            ModuleSlice::Ref(s) => s.to_vec(),
+        };
+        let (mut ordered, rest): (Vec<_>, Vec<_>) =
+            all.into_iter().partition(|m| library_names.contains(&m.name.text));
+        ordered.extend(rest);
+        modules_buf = ModuleSlice::Owned(ordered);
+    }
+    let defer_generated_headers = modules_buf.as_slice()[library_len..]
         .iter()
         .any(|m| m.decls.iter().any(decl_has_meta_rule));
+    // With the cache, those modules are checked with the base and kept in
+    // its entry, keyed by their sources too, unless their checking depends
+    // on the program: a `jpl` profile checks them as program modules.
+    let library_key: Option<String> = (library_len > 0 && !profile.jpl)
+        .then(|| {
+            modules_buf.as_slice()[..library_len]
+                .iter()
+                .map(|m| source_hashes.get(&m.name.text).map(|h| format!("{}={h}\n", m.name.text)))
+                .collect::<Option<String>>()
+        })
+        .flatten();
     // The checked base library cache (`crate::base_cache`): when the driver
     // offers one and the program stays out of the base's own checking, the
     // base is checked on its own first, so its state can come from an entry
@@ -36471,13 +36614,17 @@ fn check_program_multi_full_prepared_core(
                     None
                 }
                 None => {
-                    let config = base_check_config(
+                    let mut config = base_check_config(
                         profile,
                         scx,
                         retain_source_context,
                         retain_user_erasure,
                         defer_generated_headers,
                     );
+                    if let Some(library) = &library_key {
+                        config.push_str("library:\n");
+                        config.push_str(library);
+                    }
                     let key = store.key(&config);
                     Some((store, key))
                 }
@@ -36500,6 +36647,10 @@ fn check_program_multi_full_prepared_core(
     }
     let prelude = prelude_buf.as_slice();
     let modules = modules_buf.as_slice();
+    // The base library modules a separately checked base checks with the
+    // facade family, and the program's own modules checked on top.
+    let (library, program) =
+        modules.split_at(if base_plan.is_some() && library_key.is_some() { library_len } else { 0 });
     let Some(facade) = prelude.iter().find(|m| m.name.text == "prelude") else {
         return Err(Error::plain("internal error: the prelude family has no facade"));
     };
@@ -36529,7 +36680,7 @@ fn check_program_multi_full_prepared_core(
     let base_files: HashMap<String, String> = scx
         .files
         .iter()
-        .filter(|(m, _)| prelude.iter().any(|p| &p.name.text == *m))
+        .filter(|(m, _)| prelude.iter().chain(library).any(|p| &p.name.text == *m))
         .map(|(m, f)| (m.clone(), f.clone()))
         .collect();
     // A separately checked base sees no program: its staging context holds
@@ -36653,8 +36804,8 @@ fn check_program_multi_full_prepared_core(
     let collect_headers = |c: &mut Checker, part: HeaderPart| -> Result<Vec<&ast::Module>> {
         let (prelude, modules): (&[ast::Module], &[ast::Module]) = match part {
             HeaderPart::All => (prelude, modules),
-            HeaderPart::Base => (prelude, &[]),
-            HeaderPart::Program => (&[], modules),
+            HeaderPart::Base => (prelude, library),
+            HeaderPart::Program => (&[], program),
         };
         c.collecting_declarations = true;
         for m in prelude.iter().chain(modules) {
@@ -36921,7 +37072,7 @@ fn check_program_multi_full_prepared_core(
         // this path. Provisional checkers never elaborate bodies or emit
         // interfaces. Every successful result is rebuilt strictly.
         let (prelude, modules): (&[ast::Module], &[ast::Module]) =
-            if base_only { (prelude, &[]) } else { (prelude, modules) };
+            if base_only { (prelude, library) } else { (prelude, modules) };
         let mut seed: Option<Arc<DeclarationInstanceSeed>> = None;
         let mut seen: Vec<Arc<DeclarationInstanceSeed>> = Vec::new();
         let limit = prelude.iter().chain(modules).map(|module| module.decls.len()).sum::<usize>() + 2;
@@ -36986,7 +37137,7 @@ fn check_program_multi_full_prepared_core(
     // headers collected on top. `None` when the program has to be checked
     // together with the base after all.
     let mut split: Option<(Checker, CheckedModuleBodyHeaders)> = None;
-    if let Some((store, key)) = &base_plan {
+    if let Some((store, key)) = &base_plan { 'split: {
         let (mut c, completed) = match restored.take() {
             Some(checkpoint) => {
                 let mut c = checkpoint.checker;
@@ -36995,14 +37146,35 @@ fn check_program_multi_full_prepared_core(
             }
             None => {
                 let expansions = crate::lexer::expansion_count();
-                let (mut c, family) = checked_headers(HeaderPart::Base)?;
-                drop(family);
-                trace_checker_phase(phase_trace, "prepare", "base_layout.begin", None);
-                finish_headers(&mut c, &base_names)?;
-                trace_checker_phase(phase_trace, "prepare", "base_bodies.begin", None);
-                let mut completed = CheckedModuleBodyHeaders::default();
-                c.check_module_bodies(base_names.iter().map(String::as_str), None,
-                    &mut completed, false)?;
+                let checked = (|| -> Result<(Checker, CheckedModuleBodyHeaders)> {
+                    let (mut c, family) = checked_headers(HeaderPart::Base)?;
+                    drop(family);
+                    trace_checker_phase(phase_trace, "prepare", "base_layout.begin", None);
+                    finish_headers(&mut c, &base_names)?;
+                    trace_checker_phase(phase_trace, "prepare", "base_bodies.begin", None);
+                    let mut completed = CheckedModuleBodyHeaders::default();
+                    c.check_module_bodies(
+                        base_names.iter().map(String::as_str).chain(library.iter().map(|m| m.name.text.as_str())),
+                        None,
+                        &mut completed,
+                        // Compile-time evaluation in the program's staging
+                        // compiles the library's meta functions from their
+                        // equations.
+                        BodyRelease::None,
+                    )?;
+                    Ok((c, completed))
+                })();
+                let (mut c, completed) = match checked {
+                    Ok(checked) => checked,
+                    // A library module that does not check is reported
+                    // where the combined check reports it: after the
+                    // program's staging, which can report first.
+                    Err(error) if !library.is_empty() => {
+                        store.note(&format!("checking the base inline: the base library does not check ({error})"));
+                        break 'split;
+                    }
+                    Err(error) => return Err(error),
+                };
                 trace_checker_phase(phase_trace, "prepare", "base_bodies.end", None);
                 // Binder origins are addresses in this binary; a restored
                 // checker has none, so the checker that wrote the entry
@@ -37026,7 +37198,7 @@ fn check_program_multi_full_prepared_core(
         // existed. In the combined check they were checked after, so each
         // way the program's headers can change what a base body sees sends
         // the check back to the combined order.
-        let alias_clash = modules.iter().any(|m| {
+        let alias_clash = program.iter().any(|m| {
             let name = m.name.text.as_str();
             c.types.contains_key(name)
                 || c.sigs.contains_key(name)
@@ -37132,7 +37304,7 @@ fn check_program_multi_full_prepared_core(
             None => split = Some((c, completed)),
             Some(reason) => store.note(&format!("checking the base inline: {reason}")),
         }
-    }
+    } }
     let (mut c, family_names, mut completed_body_headers) = match split {
         Some((c, completed)) => {
             trace_checker_phase(phase_trace, "prepare", "headers.end", None);
@@ -37151,7 +37323,7 @@ fn check_program_multi_full_prepared_core(
             // during compile-time evaluation.
             let mut completed_body_headers = CheckedModuleBodyHeaders::default();
             c.check_module_bodies(family_names.iter().map(String::as_str), None,
-                &mut completed_body_headers, false)?;
+                &mut completed_body_headers, BodyRelease::Program)?;
             trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
             (c, family_names, completed_body_headers)
         }
@@ -37370,7 +37542,8 @@ fn check_program_multi_full_prepared_core(
     let imported_modules = c.imported_modules.clone();
     c.check_module_bodies(family_names.iter().map(String::as_str).chain(modules.iter()
         .filter(|module| !shadow_names.contains(module.name.text.as_str()) && !imported_modules.contains(&module.name.text))
-        .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers, probe.is_none())?;
+        .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers,
+        if probe.is_none() { BodyRelease::All } else { BodyRelease::Program })?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
@@ -38534,13 +38707,30 @@ impl Checker {
             }
             out
         };
+        let mut edges_done: HashSet<UnitKey> = HashSet::new();
         let unit_module = |key: &UnitKey, checker: &Checker| -> String {
             match key {
                 UnitKey::Def(m, _) | UnitKey::Ord(m, _) => m.clone(),
                 UnitKey::Gen(i) => checker.generate_blocks[*i].module.clone(),
             }
         };
-        for key in desc.keys().cloned().collect::<Vec<_>>() {
+        // A stage dependency cycle runs through a stage definition or a
+        // generator, and a generator's order is all the schedule decides,
+        // so with no generators only the units a stage definition reaches
+        // matter: their edges are the ones computed (an ordinary function
+        // nothing compile-time reaches is never a stage dependency).
+        let mut pending: Vec<UnitKey> = if self.generate_blocks.is_empty() {
+            let mut roots: Vec<UnitKey> =
+                desc.keys().filter(|key| matches!(key, UnitKey::Def(..))).cloned().collect();
+            roots.sort_by_key(|key| desc[key].clone());
+            roots
+        } else {
+            desc.keys().cloned().collect()
+        };
+        while let Some(key) = pending.pop() {
+            if !edges_done.insert(key.clone()) {
+                continue;
+            }
             let module = unit_module(&key, self);
             let mut refs = unit_refs(&key, self);
             // A local binder may share a name with a top-level definition;
@@ -38569,8 +38759,11 @@ impl Checker {
                     }
                 }
             }
+            pending.extend(deps.iter().cloned());
             edges.insert(key, deps);
         }
+        desc.retain(|key, _| edges_done.contains(key));
+        edges.retain(|key, _| edges_done.contains(key));
         // Ordinary functions may be mutually recursive. Condense their
         // strongly connected components before scheduling; every component
         // containing a stage/generator cycle is still refused.
@@ -39287,6 +39480,9 @@ impl Checker {
 
     /// The names a module declares (its default export surface).
     fn declared_names(&self, module: &str) -> Vec<String> {
+        if let Some(index) = &self.surface_names_index {
+            return index.get(module).cloned().unwrap_or_default();
+        }
         let mut seen = HashSet::new();
         self.declared_name_rows()
             .filter_map(|(home, name)| (home == module && seen.insert(name)).then(|| name.to_string()))

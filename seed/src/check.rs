@@ -7141,6 +7141,17 @@ struct Checker {
     // source AST, never as provisional checked types or evidence.
     defer_generated_headers: bool,
     deferred_headers: HashMap<(String, String), (ast::Decl, Vec<ast::Attribute>)>,
+    /// Whether every module's export surface has been refreshed once
+    /// (`refresh_module_surfaces`); after that a refresh revisits only the
+    /// modules in `surface_stale` and the modules their surfaces reach.
+    surfaces_settled: bool,
+    /// Modules whose declarations changed since the last surface refresh:
+    /// collected, given generated declarations, or given a deferred header.
+    surface_stale: std::collections::BTreeSet<String>,
+    /// Each module's declared names, built once per surface refresh so a
+    /// module importing another without an export list reads them without
+    /// a scan of every declaration table.
+    surface_names_index: Option<HashMap<String, Vec<String>>>,
     /// Value headers whose scheme Step 2 pre-registered so `signature`
     /// method schemes could resolve them in index position. Step 3
     /// replaces each and removes its row; the row never outlives its
@@ -8418,6 +8429,9 @@ impl Checker {
             collecting_declarations: false,
             defer_generated_headers: false,
             deferred_headers: HashMap::new(),
+            surfaces_settled: false,
+            surface_stale: std::collections::BTreeSet::new(),
+            surface_names_index: None,
             pre_registered_headers: HashSet::new(),
             declaration_bindings: HashMap::new(),
             data_groups: HashMap::new(),
