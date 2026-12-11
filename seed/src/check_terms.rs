@@ -3229,6 +3229,9 @@ impl Checker {
                 ))
             }
             ast::Term::Record { con, spread, fields, span } => {
+                // The type `check` expects, which instantiates the record's
+                // parameters before its fields are checked.
+                let expected = self.app_expected.take();
                 if let Some(spread_expr) = spread {
                     return self.elab_record_update(env, con.as_ref(), spread_expr, fields, None, *span);
                 }
@@ -3337,6 +3340,9 @@ impl Checker {
                             ));
                         }
                     }
+                }
+                if let Some(expected) = &expected {
+                    self.unify_arg(&rest, expected).map_err(|m| Error::at(*span, m))?;
                 }
                 let mut evaluated: HashMap<&str, ECore> = HashMap::new();
                 for (n, t) in &simple_fields {
@@ -4073,6 +4079,19 @@ impl Checker {
                 self.uni
                     .unify(&ty, expected)
                     .map_err(|m| Error::at(*span, m))?;
+                Ok(core)
+            }
+            // A record literal checks its fields against the constructor's
+            // field types at the expected instantiation, as a positional
+            // application does: `R { a = 7 }` at `R ResultCtx` sees the
+            // field type `Col ResultCtx (...)`, which reduces, rather than
+            // `Col ?ctx (...)`.
+            ast::Term::Record { con: Some(_), spread: None, .. } => {
+                let saved = self.app_expected.replace(expected.clone());
+                let res = self.infer(env, term);
+                self.app_expected = saved;
+                let (core, ty) = res?;
+                self.unify_arg(&ty, expected).map_err(|m| Error::at(term.span(), m))?;
                 Ok(core)
             }
             ast::Term::Lam(_, _, _) => self.check_lam(env, term, expected),

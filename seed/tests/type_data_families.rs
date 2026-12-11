@@ -898,3 +898,53 @@ main = 0
         &["promoted constructor", "expected"],
     );
 }
+
+/// A record literal of a higher-kinded record checks its fields at the
+/// expected instantiation, as the positional constructor does: at
+/// `R ResultCtx` the field type `Col ResultCtx (ColSpec NotNull w I32)`
+/// reduces to `I32`, so `R { a = 7 }` checks like `R 7`.
+#[test]
+fn a_record_literal_checks_fields_at_the_expected_context() {
+    run_cinch(
+        "hkd_record_literal",
+        &[],
+        r#"
+data Nullity
+  | NotNull
+  | Null
+
+data WritePolicy
+  | RequiredWrite
+  | DefaultWrite
+
+data ColSpec (n: Nullity) (w: WritePolicy) (a: Type)
+  | MkColSpec
+
+data ResultCtx | ResultCtx
+
+data WriteCtx s | WriteCtx
+
+type family Col (ctx: Type) (cs: Type): Type {
+  Col ResultCtx (ColSpec NotNull w a) = a;
+  Col ResultCtx (ColSpec Null w a) = Option a;
+  Col (WriteCtx s) (ColSpec n w a) = Unit
+}
+
+data R ctx = { a: Col ctx (ColSpec NotNull RequiredWrite I32), b: Col ctx (ColSpec Null DefaultWrite I32) }
+
+by-field: R ResultCtx
+by-field = R { a = 7, b = Some 2 }
+
+positional: R ResultCtx
+positional = R 7 (Some 2)
+
+written: R (WriteCtx Int)
+written = R { a = (), b = () }
+
+main: Int
+main = case by-field of
+  R { a = x, b = _ } -> case positional of
+    R { a = y, b = _ } -> if x == y then 0 else 1
+"#,
+    );
+}
