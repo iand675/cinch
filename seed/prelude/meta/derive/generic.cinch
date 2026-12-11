@@ -1,0 +1,85 @@
+-- Meta.Derive.Generic: the deriver behind `deriving (Generic)`
+-- (design/relational-metaprogramming-proposal.md section 14.2).
+--
+-- The derived instance answers `datatype-info` with the type's flat
+-- `DatatypeInfo`: its name and module, whether it is a record or a
+-- transparent wrapper, its parameters, and each constructor with its
+-- fields' names and types. A `deriving (Generic)` clause loads this
+-- module and activates its rule.
+
+import data/core
+import data/list
+import data/option
+import data/reflect
+import data/generic (Generic, DatatypeInfo, CtorInfo, FieldInfo)
+import relation/eq ((==))
+import meta/compiler (decl, package)
+import meta/derive (fields-of, ctors-of, source-instance, derived-instance-name, unqualified-type-text, erased-fields, erased-field-error)
+import meta/ast as ast
+
+export generic-instance
+
+
+scoped meta rule derive-generic = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'data/generic/Generic)
+  guard (none? (source-instance req.signature req.target))
+  guard (none? (erased-fields req.target))
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  fields <- sort-by (.index) (fields-of package ty.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (generic-instance ty ctors fields))
+
+scoped meta rule refuse-erased-generic = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'data/generic/Generic)
+  f <- erased-fields req.target
+  insert compiler/Diagnostic (erased-field-error req f)
+
+-- `instance Generic_T: Generic (T a ...)` for the type `ty`, its
+-- constructors and its record fields, each in declaration order.
+meta generic-instance: MetaTypes -> List MetaCtors -> List MetaFields -> InstanceDeclAst
+meta generic-instance ty ctors fields =
+  let
+    info = [
+      ast/string-lit ty.name,
+      ast/string-lit (module-path-name ty.module),
+      ast/bool-lit (is-record ctors),
+      ast/bool-lit (has-attr-in ty.attrs "repr-transparent" && is-wrapper ctors),
+      ast/list (map ast/string-lit ty.params),
+      ast/list (map (ctor-info fields) ctors)]
+  in quote-instance
+    instance $(derived-instance-name "Generic" ty.name): Generic $(ty.applied_type)
+      datatype-info _ = DatatypeInfo $(#args info)
+
+-- Whether the constructors are one record constructor.
+is-record: List MetaCtors -> Bool
+is-record ctors = case ctors of
+  Cons c Nil -> c.is_record_ctor
+  _ -> False
+
+-- Whether the constructors are one constructor of one field.
+is-wrapper: List MetaCtors -> Bool
+is-wrapper ctors = case ctors of
+  Cons c Nil -> list-length c.arg_types == 1
+  _ -> False
+
+-- `CtorInfo name index is-record fields` for the constructor `c`; a
+-- record constructor's fields carry their names.
+meta ctor-info: List MetaFields -> MetaCtors -> ExprAst
+meta ctor-info fields c =
+  let names = if c.is_record_ctor then map (\f -> Some f.name) fields else map (\_ -> None) c.arg_types in
+  quote-value {
+    CtorInfo $(ast/string-lit c.name) $(c.index) $(ast/bool-lit c.is_record_ctor) $(ast/list (field-infos names c.arg_types 0))
+  }
+
+-- `FieldInfo name type index` for each field, numbered from `i`.
+meta field-infos: List (Option String) -> List TypeExpr -> Nat -> List ExprAst
+meta field-infos names types i = case (names, types) of
+  (Cons n ns, Cons t ts) -> Cons (field-info n t i) (field-infos ns ts (i + 1))
+  _ -> Nil
+
+meta field-info: Option String -> TypeExpr -> Nat -> ExprAst
+meta field-info name t i =
+  let label = ast/option (map-option ast/string-lit name) in
+  quote-value { FieldInfo $(label) $(ast/string-lit (unqualified-type-text t)) $(i) }

@@ -27,10 +27,11 @@ import data/string
 import data/symbol
 import data/reflect
 import relation/eq ((==))
-import meta/compiler (Scope, Local, Package, World)
+import meta/compiler (Scope, Local, Package, World, diag)
 
 export DerivedConstraint
 export fields-of, ctors-of, source-instance, has-instance, derived-constraints
+export derived-instance-name, unqualified-type-text, erased-fields, erased-field-error
 
 
 -- One parameter of a derived type that the derived instance constrains:
@@ -110,3 +111,61 @@ after-slash: List Char -> List Char -> List Char
 after-slash cs out = case cs of
   Nil -> out
   Cons c rest -> if c == '/' then out else after-slash rest (Cons c out)
+
+
+-- The name of the instance of `class` derived for the type named `ty`:
+-- `Eq_Color`. A character an instance name cannot hold is spelled out
+-- (`-` as `_d_`, `'` as `_p_`, `!` as `_b_`, `?` as `_q_`), any other
+-- one written `_`.
+derived-instance-name: String -> String -> Symbol
+derived-instance-name class ty = intern (string-concat-all [class, "_", pack (spelled (unpack ty))])
+
+spelled: List Char -> List Char
+spelled cs = case cs of
+  Nil -> Nil
+  Cons c rest -> append-list (spell c) (spelled rest)
+
+spell: Char -> List Char
+spell c = case c of
+  _ | c == '_' || is-ascii-alpha-numeric c -> [c]
+  _ | c == '-' -> unpack "_d_"
+  _ | c == '\'' -> unpack "_p_"
+  _ | c == '!' -> unpack "_b_"
+  _ | c == '?' -> unpack "_q_"
+  _ -> ['_']
+
+-- The text of a type with every name unqualified, as a source module
+-- writes it: `data/core.Option (Main.Tree a)` is `Option (Tree a)`.
+unqualified-type-text: TypeExpr -> String
+unqualified-type-text t = pack (reverse (unqualified (unpack (type-expr-text t)) Nil Nil))
+
+-- The characters of `cs` onto `out` (reversed) with each qualifier
+-- dropped: `word` holds the current name's characters, reversed, and a
+-- `.` ends a qualifier rather than a name.
+unqualified: List Char -> List Char -> List Char -> List Char
+unqualified cs word out = case cs of
+  Nil -> append-list word out
+  Cons c rest | c == '.' -> unqualified rest Nil out
+  Cons c rest | ends-name c -> unqualified rest Nil (Cons c (append-list word out))
+  Cons c rest -> unqualified rest (Cons c word) out
+
+ends-name: Char -> Bool
+ends-name c = c == ' ' || c == '(' || c == ')' || c == ',' || c == '[' || c == ']'
+
+
+-- The erased fields of the record type `ty`. A derived instance cannot
+-- read a field that has no runtime value, so a deriver refuses the type
+-- with `erased-field-error`.
+meta erased-fields: Symbol -> Query MetaFields
+meta erased-fields ty = do
+  f <- package/meta/fields { owner = ty }
+  guard f.erased
+  pure f
+
+-- The error refusing the deriving request `req` over the erased field
+-- `f`, reported on the type.
+erased-field-error: CompilerDeriveRequest -> MetaFields -> CompilerDiagnostic
+erased-field-error req f =
+  diag/error "E-DERIVE-ERASED-FIELD" req.span (string-concat-all [
+    "cannot derive for record `", symbol-member (symbol-name req.target), "` with erased field `", f.name, "`"])
+    |> diag/for-symbol req.target

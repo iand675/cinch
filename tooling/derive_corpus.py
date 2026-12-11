@@ -46,6 +46,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DERIVES = re.compile(r"deriving\b|#\[derive\(")
+COMMENT = re.compile(r"--.*")
+
+
+def derives(src):
+    """Whether Cinch source `src` has a deriving clause outside comments."""
+    return bool(DERIVES.search(COMMENT.sub("", src)))
 
 
 def deriving_files(top):
@@ -54,7 +60,7 @@ def deriving_files(top):
         return []
     return sorted(
         p for p in top.rglob("*.cinch")
-        if "build" not in p.parts and DERIVES.search(p.read_text(errors="replace"))
+        if "build" not in p.parts and derives(p.read_text(errors="replace"))
     )
 
 
@@ -90,7 +96,7 @@ def rust_fixtures():
         text = test.read_text(errors="replace")
         bodies = [m.group(2) for m in RAW_STRING.finditer(text)]
         bodies += [unescape_rust(m.group(1)) for m in PLAIN_STRING.finditer(RAW_STRING.sub("", text))]
-        for n, src in enumerate(b for b in bodies if DERIVES.search(b) and "\n" in b):
+        for n, src in enumerate(b for b in bodies if derives(b) and "\n" in b):
             if src in seen:
                 continue
             seen.add(src)
@@ -105,7 +111,7 @@ def doc_fixtures():
     for top in ("learn", "reference"):
         for doc in sorted((ROOT / top).rglob("*.md")):
             for n, m in enumerate(FENCE.finditer(doc.read_text(errors="replace"))):
-                if DERIVES.search(m.group(1)):
+                if derives(m.group(1)):
                     yield f"doc-{doc.stem}-{n}", m.group(1)
 
 

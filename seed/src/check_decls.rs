@@ -38180,6 +38180,23 @@ impl Default for StagingCx {
     }
 }
 
+impl StagingCx {
+    /// The package `module` belongs to: its owner, or `cinch/stdlib` for a
+    /// base prelude module, which loads without one.
+    pub fn module_package(&self, module: &str) -> Option<&str> {
+        self.module_owners
+            .get(module)
+            .map(String::as_str)
+            .or_else(|| crate::driver::is_prelude_module(module).then_some("cinch/stdlib"))
+    }
+
+    /// Whether two modules belong to one package (a module with no
+    /// package shares one with no other module).
+    pub fn same_package(&self, a: &str, b: &str) -> bool {
+        a == b || self.module_package(a).is_some_and(|p| self.module_package(b) == Some(p))
+    }
+}
+
 impl Default for StageMode {
     #[crate::grows_stack]
     fn default() -> Self {
@@ -44192,7 +44209,12 @@ impl Checker {
             }
             // Splice-time reification (D233, extended by D46): a
             // `Symbol` value becomes a symbol constant, a `Name` a
-            // reference to the named binding.
+            // reference to the named binding, a `Nat` or `Int` the
+            // integer literal it is.
+            Value::Big { digits, .. } => Ok(CapturedTerm::new(
+                ast::Term::Int(digits.clone(), span),
+                SyntaxScope::new(cx.origin.clone()),
+            )),
             Value::Sym(s) => Ok(CapturedTerm::new(
                 ast::Term::Sym(s.clone(), span),
                 SyntaxScope::new(cx.origin.clone()),
@@ -47927,13 +47949,11 @@ impl Checker {
                 // `req_sig` and `req_target` are meta symbols; a class path
                 // or head name from an injected declaration is written the
                 // same way (`text/json/ToJson`), or bare.
+                // A rule may write the instances of a signature its own
+                // package declares (a base deriver for `relation/eq/Eq`).
                 let sig_owned = req_sig == rmod
                     || req_sig.starts_with(&format!("{rmod}/"))
-                    || crate::meta_tables::split_meta_symbol(req_sig).is_some_and(|(sm, _)| {
-                        sm == rmod
-                            || (scx.module_owners.get(sm).is_some()
-                                && scx.module_owners.get(sm) == scx.module_owners.get(rmod))
-                    });
+                    || crate::meta_tables::split_meta_symbol(req_sig).is_some_and(|(sm, _)| scx.same_package(sm, rmod));
                 let target_matches =
                     ts == req_target || *req_target == crate::meta_tables::qualified_meta_symbol(req_mod, ts);
                 let class_matches = match class_sym {
@@ -50433,10 +50453,22 @@ impl Checker {
             &self.ifds_dataflow_specs,
         );
         let active_uses = &scx.active_meta_uses;
+        // A scoped rule runs where a module `use meta`s it, or where a
+        // deriving clause asks for a signature its package declares
+        // (section 7.1, channel 1): `deriving (Eq)` activates the base's
+        // deriver for `relation/eq/Eq`.
+        let derived_sig_modules: HashSet<&str> = derive_reqs
+            .iter()
+            .filter_map(|(_, _, sig, ..)| sig.rsplit_once('.').map(|(m, _)| m))
+            .collect();
+        let activated_by_deriving =
+            |rule_mod: &str| derived_sig_modules.iter().any(|sig_mod| scx.same_package(sig_mod, rule_mod));
         let active_rules: Vec<crate::meta_driver::CollectedMetaRule> = eff_meta_state
             .rules
             .iter()
-            .filter(|r| !r.scoped || eff_meta_state.any_uses_plugin(&r.module, active_uses))
+            .filter(|r| {
+                !r.scoped || eff_meta_state.any_uses_plugin(&r.module, active_uses) || activated_by_deriving(&r.module)
+            })
             .cloned()
             .collect();
 
@@ -50941,7 +50973,7 @@ impl Checker {
                 if is_request_handled(&req_mod, &type_sym, &req_sig, &existing_index_entries) {
                     continue;
                 }
-                let registered = has_registered_deriver_for(&req_sig);
+                let registered = !crate::derive::is_legacy_builtin_derive(&cp) && has_registered_deriver_for(&req_sig);
                 if !registered {
                     if let Some(data_decl) = data_opt {
                         if let Some((generated, import_decls)) = crate::derive::expand_single_data_derive_fallback(

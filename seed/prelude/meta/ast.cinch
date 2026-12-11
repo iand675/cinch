@@ -18,12 +18,14 @@
 -- pattern binds them and a body built separately reads them.
 
 import data/core
+import data/option
 import data/list
 import data/string
 import data/symbol
 import relation/eq ((==))
 
 export var, vars, con, app, apply, pat-ctor, tuple, alt
+export string-lit, bool-lit, list, option
 
 
 -- A reference to the binding named `name` where the code lands: a
@@ -69,3 +71,23 @@ meta alt: ExprAst -> ExprAst -> AltAst
 meta alt pat body = quote-value
   case () of
     $(pat) -> $(body)
+
+-- The string literal `s`.
+meta string-lit: String -> ExprAst
+meta string-lit s = quote-value { $(quoteString s) }
+
+-- `True` or `False`.
+meta bool-lit: Bool -> ExprAst
+meta bool-lit b = if b then quote-value { True } else quote-value { False }
+
+-- The list of `xs`, `Cons x1 (... (Cons xn Nil))`.
+meta list: List ExprAst -> ExprAst
+meta list xs = case xs of
+  Nil -> quote-value { Nil }
+  Cons x rest -> quote-value { Cons $(x) $(list rest) }
+
+-- `Some x` or `None`.
+meta option: Option ExprAst -> ExprAst
+meta option o = case o of
+  Some x -> quote-value { Some $(x) }
+  None -> quote-value { None }

@@ -2096,16 +2096,17 @@ fn derive_kind_named(class: &str) -> DeriveKind {
     }
 }
 
-/// Returns true if `class_path` names one of the built-in legacy derive
-/// classes (`Eq`, `Show`, `Generic`, `ToJSON`, `FromJSON`) eligible for
-/// fallback expansion when no relational deriver is registered.
+/// Returns true if `class_path` names a built-in class whose instance
+/// `derive.rs` still generates when no deriver produced one (`Eq`,
+/// `Show`, `ToJSON`, `FromJSON`; `Generic` is derived by
+/// `meta/derive/generic`).
 pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
-    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass)
+    !matches!(classify_derive_class(class_path), DeriveKind::AnyClass | DeriveKind::Generic)
 }
 
-/// Legacy single-declaration derive fallback for M1.3b when NO relational
-/// deriver is registered for `class_path` (scheduled for retirement in M1.3d).
-/// Returns `Ok(None)` for non-builtin classes (`DeriveKind::AnyClass`).
+/// Legacy single-declaration derive fallback for a built-in class no
+/// deriver produced an instance for (scheduled for retirement in M1.3d).
+/// Returns `Ok(None)` for classes it does not generate.
 pub fn expand_single_data_derive_fallback(
     module_name: &str,
     data: &DataDecl,
@@ -2113,10 +2114,10 @@ pub fn expand_single_data_derive_fallback(
     class_path: &ConPath,
     span: Span,
 ) -> Result<Option<(Vec<Decl>, Vec<Decl>)>> {
-    let kind = classify_derive_class(class_path);
-    if matches!(kind, DeriveKind::AnyClass) {
+    if !is_legacy_builtin_derive(class_path) {
         return Ok(None);
     }
+    let kind = classify_derive_class(class_path);
     let is_newtype = has_repr_transparent(attrs);
     let mut json_opts = JsonDeriveOptions::default();
     for attr in attrs {
@@ -2132,12 +2133,11 @@ pub fn expand_single_data_derive_fallback(
         .map(|(path, alias)| mk_import(path, alias, span))
         .collect();
     match kind {
-        DeriveKind::Generic => decls.push(derive_generic(module_name, &shape)),
         DeriveKind::ToJSON => decls.push(derive_to_json(&shape, &json_opts)),
         DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
         DeriveKind::Eq => decls.push(derive_eq(&shape)),
         DeriveKind::Show => decls.push(derive_show(&shape)),
-        DeriveKind::AnyClass => unreachable!(),
+        DeriveKind::Generic | DeriveKind::AnyClass => unreachable!(),
     }
     Ok(Some((decls, imports)))
 }

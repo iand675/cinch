@@ -1275,6 +1275,11 @@ pub fn prelude_module_names() -> Vec<String> {
     base_package().module_names()
 }
 
+/// Whether `name` is a module of the base prelude family.
+pub fn is_prelude_module(name: &str) -> bool {
+    base_package().modules.iter().any(|m| m.name == name)
+}
+
 /// Locate the installed `cinch/stdlib` package root (the directory containing
 /// its `package.toml` manifest and module tree).
 ///
@@ -1617,6 +1622,63 @@ fn parse_source_tokens_with_root_opts(
     .map_err(|e| Error::plain(format!("{file}: {e}")))
 }
 
+/// The modules a deriving clause for the class named `class` (its last
+/// path segment) loads: the deriver the base declares for it, the module
+/// `meta/derive/` and the class name in kebab case (`ToJSON` is
+/// `meta/derive/to-json`). A class with no deriver in the base (a user's
+/// own class, derived by the user's rule) loads nothing.
+fn deriver_modules(class: &str) -> impl Iterator<Item = String> {
+    let module = format!("meta/derive/{}", kebab_case(class));
+    let declared = base_declares_module(&module).then_some(module);
+    crate::derive::builtin_derive_modules(class).chain(declared)
+}
+
+/// `HttpServer_v2` as `http-server-v2`: words split at every character
+/// that is not an ASCII letter or digit and before an upper-case letter
+/// that follows a lower-case letter or digit, lowered, joined by `-`
+/// (`kebab-case` in `meta/compiler`).
+fn kebab_case(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    let mut prev_lower_or_digit = false;
+    for c in s.chars() {
+        if !c.is_ascii_alphanumeric() {
+            if !out.is_empty() && !out.ends_with('-') {
+                out.push('-');
+            }
+            prev_lower_or_digit = false;
+            continue;
+        }
+        if c.is_ascii_uppercase() && prev_lower_or_digit && !out.ends_with('-') {
+            out.push('-');
+        }
+        prev_lower_or_digit = c.is_ascii_lowercase() || c.is_ascii_digit();
+        out.push(c.to_ascii_lowercase());
+    }
+    if out.ends_with('-') {
+        out.pop();
+    }
+    out
+}
+
+/// Whether the base library's manifest declares the module `name`. The
+/// manifest is read once per base directory.
+fn base_declares_module(name: &str) -> bool {
+    static DECLARED: std::sync::Mutex<Option<(PathBuf, HashSet<String>)>> = std::sync::Mutex::new(None);
+    let Some(dir) = stdlib_dir() else {
+        return false;
+    };
+    let mut cache = DECLARED.lock().unwrap_or_else(|e| e.into_inner());
+    if cache.as_ref().is_none_or(|(cached, _)| *cached != dir) {
+        let names = std::fs::read_to_string(dir.join(crate::manifest::PACKAGE_MANIFEST))
+            .ok()
+            .and_then(|text| Package::parse(&text).ok())
+            .map(|pkg| pkg.modules.into_iter().map(|m| m.name).collect())
+            .unwrap_or_default();
+        *cache = Some((dir, names));
+    }
+    cache.as_ref().is_some_and(|(_, names)| names.contains(name))
+}
+
 /// A source file's module headers and their imports, without full parsing.
 pub struct ScannedFile {
     /// `(module name, imports)` in declaration order; an import is
@@ -1906,8 +1968,9 @@ fn scan_source_tokens_inner(
                     target_imps.push((name, false));
                 }
             }
-            // A built-in deriver's declarations carry imports of their
-            // own; their modules load like the module's own imports.
+            // A deriving clause loads the deriver module the base declares
+            // for its class (`meta/derive/to-json` for `ToJSON`), like the
+            // module's own imports, so its rule runs.
             lexer::Tok::VarId(s) if s == "deriving" => {
                 if brace_depth == 1 && block_stack.is_empty() {
                     has_top_level_non_module = true;
@@ -1942,7 +2005,7 @@ fn scan_source_tokens_inner(
                 } else {
                     &mut root_derive_imports
                 };
-                for module in classes.iter().flat_map(|c| crate::derive::builtin_derive_modules(c)) {
+                for module in classes.iter().flat_map(|c| deriver_modules(c)) {
                     if !target.contains(&module) {
                         target.push(module);
                     }
@@ -1955,7 +2018,7 @@ fn scan_source_tokens_inner(
                     &mut root_derive_imports
                 };
                 let classes = args.as_deref().unwrap_or_default().split(|c: char| !c.is_alphanumeric());
-                for module in classes.flat_map(crate::derive::builtin_derive_modules) {
+                for module in classes.flat_map(deriver_modules) {
                     if !target.contains(&module) {
                         target.push(module);
                     }

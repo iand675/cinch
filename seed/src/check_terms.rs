@@ -4983,9 +4983,15 @@ impl Checker {
                 Ok((core, fresh))
             }
             // Splice-time reification (D233, extended by D46): a `Symbol`
-            // reifies to a symbol constant and a `Name` to a reference
-            // to the named binding, both checked where the code lands.
+            // reifies to a symbol constant, a `Name` to a reference to the
+            // named binding, and a `Nat` or `Int` to the integer literal it
+            // is, of whichever numeric type it lands at; each is checked
+            // where the code lands.
             Ty::Sym => Ok((core, ty)),
+            Ty::Nat | Ty::Int => {
+                let fresh = self.uni.fresh();
+                Ok((core, fresh))
+            }
             Ty::Adt(name, args) if name == "Name" && args.is_empty() => Ok((core, ty)),
             Ty::Adt(name, args)
                 if args.is_empty()
