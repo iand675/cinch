@@ -6530,6 +6530,10 @@ impl Unifier {
         self.type_families.contains_key(identity)
     }
 
+    pub fn has_type_families(&self) -> bool {
+        !self.type_families.is_empty()
+    }
+
     pub fn defer_stuck_families(&self) -> bool {
         self.defer_stuck_families
     }

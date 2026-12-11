@@ -127,6 +127,103 @@ main =
     );
 }
 
+/// A record or sum whose field types are type family applications over
+/// its parameters (a higher-kinded-data row) lays out each such field by
+/// the reduced type at the instantiation: `Col ResultCtx Required I32` is a
+/// raw `I32` word, `Col (ExprCtx s) n a` a counted block. The field values
+/// are even, so a raw word the block mistakenly counts is dereferenced as a
+/// pointer when the block is dropped rather than skipped as an immediate.
+#[test]
+fn family_typed_fields_take_their_class_from_the_instantiation() {
+    run_cinch(
+        "tf_family_fields",
+        &[(
+            "Row.cinch",
+            r#"import data/option
+import data/string
+
+data Nullity | Required | Optional
+data ResultCtx | ResultCtx
+data ExprCtx s | ExprCtx
+
+data ColRef s (n: Nullity) a = { column: String }
+
+type family Col (ctx: Type) (n: Nullity) (a: Type): Type {
+  Col ResultCtx Required a = a;
+  Col ResultCtx Optional a = Option a;
+  Col (ExprCtx s) n a = ColRef s n a
+}
+
+data Account ctx = {
+  id: Col ctx Required I32,
+  login: Col ctx Required String,
+  note: Col ctx Optional String,
+  balance: Col ctx Required Int,
+}
+
+data Change ctx
+  | Opened (Col ctx Required I32) (Col ctx Required String)
+  | Closed (Col ctx Required I32)
+
+export Nullity, Required, Optional, ResultCtx, ExprCtx, ColRef, Col, Account, Change, Opened, Closed
+"#,
+        )],
+        r#"import data/option
+import data/string
+import relation/eq ((==), (/=))
+import Row
+
+data Decoder a = { run: U64 -> a }
+
+signature Column a
+  column-at: U64 -> a
+
+instance Column I32
+  column-at i = 900
+
+instance Column String
+  column-at i = "ada"
+
+instance Column Int
+  column-at i = 123456789012345678901234567890
+
+-- The row is built inside a closure: the constructor is checked before
+-- the enclosing type fixes its context.
+decoder: Decoder (Account ResultCtx)
+decoder = Decoder { run = \i -> Account (column-at i) (column-at i) None (column-at i) }
+
+exprs: forall s. Account (ExprCtx s)
+exprs = Account { id = ColRef { column = "id" }, login = ColRef { column = "login" }, note = ColRef { column = "note" }, balance = ColRef { column = "balance" } }
+
+#[noinline]
+login-of: Account ResultCtx -> String
+login-of a = a.login
+
+#[noinline]
+changes: U64 -> List (Change ResultCtx)
+changes i = [Opened (column-at i) (column-at i), Closed (column-at i)]
+
+change-id: Change ResultCtx -> I32
+change-id c = case c of
+  Opened n _ -> n
+  Closed n -> n
+
+main: Int
+main =
+  let
+    row = decoder.run 0
+    e = (exprs: Account (ExprCtx Unit))
+    cs = changes 0
+  in if row.id /= 900 || login-of row /= "ada" || row.note /= None then 1
+  else if row.balance /= 123456789012345678901234567890 then 2
+  else if e.login.column /= "login" then 3
+  else case cs of
+    [Opened n h, c] -> if n == 900 && h == "ada" && change-id c == 900 then 0 else 4
+    _ -> 5
+"#,
+    );
+}
+
 #[test]
 fn type_and_data_family_errors_are_diagnosed() {
     // 1. Adding `type instance` to a closed type family is rejected.

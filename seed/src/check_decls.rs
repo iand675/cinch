@@ -11018,6 +11018,25 @@ impl Checker {
                     });
                     continue;
                 }
+                // A field whose type is an irreducible family application
+                // takes its class from the slot the constructor's class
+                // vector carries for that type (`Checker::ctor_family_slots`).
+                let fields = match self.ctor_family_slots(&fn_id(module, cname)) {
+                    Some((params, slots)) => {
+                        let n = params.len();
+                        let classes: Vec<Class> = fields
+                            .0
+                            .iter()
+                            .zip(&non_erased_tys)
+                            .map(|(class, ty)| match slots.iter().position(|s| s == ty) {
+                                Some(k) => Class::Param((n + k) as u16),
+                                None => *class,
+                            })
+                            .collect();
+                        (classes, n + slots.len())
+                    }
+                    None => fields,
+                };
                 self.fns.push(FnDef {
                     id: fn_id(module, cname),
                     params: (0..runtime_arity).map(|i| format!("f{i}")).collect(),

@@ -427,6 +427,7 @@ impl CheckerUnifier {
     }
     #[crate::grows_stack]
     fn is_type_family(&self, identity: &str) -> bool { self.0.borrow().is_type_family(identity) }
+    fn has_type_families(&self) -> bool { self.0.borrow().has_type_families() }
     #[crate::grows_stack]
     fn is_stuck_family_ty(&self, ty: &Ty) -> bool { self.0.borrow().is_stuck_family_ty(ty) }
     fn defer_stuck_families(&self) -> bool { self.0.borrow().defer_stuck_families() }
@@ -1896,6 +1897,20 @@ impl<'a> LowerCx<'a> {
 
     fn classes(&self, tys: &[Ty]) -> Vec<crate::repr::Class> {
         tys.iter().map(|t| self.class(t)).collect()
+    }
+
+    /// A constructor's class vector at the type arguments `tys`: their
+    /// classes, then the class of each of its data type's family slots
+    /// ([`Checker::ctor_family_slots`]) reduced at `tys`.
+    fn ctor_classes(&self, g: &GlobalId, tys: &[Ty]) -> Vec<crate::repr::Class> {
+        let mut classes = self.classes(tys);
+        if let Some((params, slots)) = self.ck.ctor_family_slots(g) {
+            if params.len() == tys.len() {
+                let map: HashMap<String, Ty> = params.into_iter().zip(tys.iter().cloned()).collect();
+                classes.extend(slots.iter().map(|s| self.class(&Checker::subst_ty(s, &map))));
+            }
+        }
+        classes
     }
 
     /// A binder's recorded class, if the checker recorded its type or
@@ -4599,7 +4614,7 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             C::Int(*sentinel)
         }
         ECore::Ctor(g, tys) if cx.ck.has_constructor_body(g) => C::Global(g.clone(), cx.classes(tys)),
-        ECore::Ctor(g, tys) => C::Ctor(g.clone(), cx.classes(tys)),
+        ECore::Ctor(g, tys) => C::Ctor(g.clone(), cx.ctor_classes(g, tys)),
         ECore::Prim(p) => C::Prim(*p),
         ECore::Foreign(n) => C::Foreign(n.clone()),
         ECore::DictProj(d, i, site, ty) => {
@@ -13125,6 +13140,54 @@ impl Checker {
         self.unboxed_ctors.contains_key(id)
             || self.niche_ctors.contains_key(id)
             || self.unpacked_records.contains_key(id)
+    }
+
+    /// The field types of a constructor's data type that are type family
+    /// applications the declaration cannot reduce, with the constructor's
+    /// type parameters they are written over. Such a field's class depends
+    /// on the instantiation and not only on the classes of the type
+    /// arguments: `Col ctx (ColSpec NotNull w I32)` is a raw `I32` at
+    /// `ResultCtx` and a counted `Expr` at `ExprCtx s`, and both contexts
+    /// are `Obj`. Each such type gets a class slot after the type
+    /// parameters' in the constructor unit's class vector, filled at every
+    /// construction from the reduced instantiated type, so the block's
+    /// layout agrees with what projections and patterns read. The slots
+    /// are the whole data type's, so sibling constructors share one class
+    /// vector. `None` when there are none, or for a constructor with a
+    /// layout of its own (unboxed, niche, unpacked, value record).
+    pub(crate) fn ctor_family_slots(&self, g: &GlobalId) -> Option<(Vec<String>, Vec<Ty>)> {
+        if !self.uni.has_type_families() || self.has_constructor_body(g) || self.poly_niche_ctors.contains_key(g) {
+            return None;
+        }
+        let (module, cname) = g.0.rsplit_once('.')?;
+        let v = self.qualified.get(&(module.to_string(), cname.to_string()))?;
+        let mut result = &v.scheme.ty;
+        while let Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } = result {
+            result = cod;
+        }
+        let Ty::Adt(name, _) = result else { return None };
+        let t = self.known_type(name.as_str())?;
+        if self.is_value_record(&t.module, &t.name) {
+            return None;
+        }
+        let mut slots: Vec<Ty> = Vec::new();
+        for (sibling, _) in &t.ctors {
+            let s = self.ctor_of_type(t, sibling).ok()?;
+            if s.scheme.params != v.scheme.params {
+                return None;
+            }
+            let ValueKind::Ctor { field_tys, field_erased, .. } = &s.kind else { return None };
+            for (ty, erased) in field_tys.iter().zip(field_erased) {
+                if *erased {
+                    continue;
+                }
+                let z = self.uni.zonk(ty);
+                if matches!(&z, Ty::Adt(n, _) if self.uni.is_type_family(n)) && !slots.contains(&z) {
+                    slots.push(z);
+                }
+            }
+        }
+        (!slots.is_empty()).then(|| (v.scheme.params.clone(), slots))
     }
 
     pub(crate) fn niche_plan(&self, kind: &TypeKind) -> Option<&NichePlan> {
