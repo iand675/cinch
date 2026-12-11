@@ -418,6 +418,85 @@ main = case tagged of
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `#[json(...)]` reaches a relational deriver: the type's options as the
+/// request's `options`, and each field's attribute, as written, in the
+/// field's `attrs`. `Outer` carries options and two flattened fields, so
+/// its derived `flat-code` is 1102; `Bare` carries neither and gets 0.
+#[test]
+fn json_attributes_reach_a_relational_deriver() {
+    let dir = scratch_dir("json_attrs");
+    std::fs::write(dir.join("Plug.cinch"), "\
+import meta/compiler (decl, package)
+import meta/derive (fields-of)
+export Flat, flat-code
+
+signature Flat a
+  flat-code: a -> Nat
+
+-- The derived `flat-code` records what the deriver read: one per field
+-- `#[json(flatten)]` marks, plus 100 when the type's `#[json(...)]`
+-- options reached the request, plus 1000 when they are the ones written.
+meta flat-inst: TypeExpr -> Nat -> InstanceDeclAst
+meta flat-inst head n = quote-instance
+  instance Flat $(head)
+    flat-code _ = $(quoteNat n)
+
+options-code: Option MetaDyn -> Nat
+options-code o = case o of
+  Some (DynString s) -> if s == \"field_label = \\\"snake_case\\\"\" then 1100 else 100
+  Some _ -> 100
+  None -> 0
+
+-- An attribute argument crosses as the canonical text of the value it
+-- carries; a field attribute's value is the attribute as written.
+has-flatten: List AttrArg -> Bool
+has-flatten attrs = case attrs of
+  Nil -> False
+  Cons (AttrArg s) rest -> s == \"{\\\"t\\\":\\\"String\\\",\\\"v\\\":\\\"json(flatten)\\\"}\" || has-flatten rest
+
+meta flattened-fields: Symbol -> Query MetaFields
+meta flattened-fields owner = do
+  f <- fields-of package owner
+  guard (has-flatten f.attrs)
+  pure f
+
+scoped meta rule derive-flat = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'Plug/Flat)
+  ty <- meta/types { symbol = req.target }
+  let flattened = count (flattened-fields ty.symbol)
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (flat-inst ty.applied_type (flattened + options-code req.options)))
+
+").unwrap();
+    std::fs::write(dir.join("Main.cinch"), "\
+import Plug
+use meta Plug
+
+data Inner = { a: Int }
+
+#[json(field_label = \"snake_case\")]
+data Outer deriving (Flat) = {
+  #[json(flatten)]
+  inner: Inner,
+  #[json(flatten)]
+  more: Inner,
+  plain: Int,
+}
+
+data Bare deriving (Flat) = { x: Int }
+
+main: Int
+main =
+  let outer = Outer { inner = Inner { a = 1 }, more = Inner { a = 2 }, plain = 3 } in
+  if flat-code outer /= 1102 then 1
+  else if flat-code (Bare { x = 0 }) /= 0 then 2
+  else 0
+").unwrap();
+    let run = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(0), "run: {}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A reflection read sees the rows of the scope it names (specification
 /// section 3.3): `local` the rule's module, `package` the modules of the
 /// rule's package and of the packages it imports directly, `world` every

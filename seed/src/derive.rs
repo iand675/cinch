@@ -284,6 +284,28 @@ fn parse_casing(raw: &str, span: Span, key: &str) -> Result<Casing> {
     }
 }
 
+/// Check a `#[json(...)]` attribute where it is attached: on a type, its
+/// options configure the built-in JSON derivers; on a record field, the
+/// one field option is `flatten`.
+pub fn check_json_attr(attr: &Attribute, on_field: bool) -> Result<()> {
+    if !on_field {
+        return parse_json_attr(attr, &mut JsonDeriveOptions::default());
+    }
+    let items = attr.args.as_deref().map(split_attr_items).unwrap_or_default();
+    if items.is_empty() {
+        return Err(Error::at(attr.span, "`#[json(...)]` on a field requires an option (`flatten`)"));
+    }
+    for item in items {
+        if item.trim() != "flatten" {
+            return Err(Error::at(
+                attr.span,
+                format!("unknown field option `{}` in `#[json(...)]` (a record field takes `flatten`)", item.trim()),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn parse_json_attr(attr: &Attribute, opts: &mut JsonDeriveOptions) -> Result<()> {
     let Some(raw) = &attr.args else {
         return Err(Error::at(

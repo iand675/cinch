@@ -10233,6 +10233,13 @@ impl Checker {
                         return Err(Error::at(a.span, site.placement_error(&name)));
                     }
                 }
+                // The built-in JSON derivers' options: a type's configure
+                // the encoding, a record field's mark it flattened.
+                "json" => match site {
+                    AttrSite::TypeDecl => crate::derive::check_json_attr(a, false)?,
+                    AttrSite::Field => crate::derive::check_json_attr(a, true)?,
+                    _ => return Err(Error::at(a.span, site.placement_error(&name))),
+                },
                 "direct" => {
                     if site != AttrSite::EffectDecl {
                         return Err(Error::at(a.span, site.placement_error(&name)));
@@ -23240,6 +23247,7 @@ impl AttrSite {
                 _ => "`#[repr(...)]` attaches to a `data` or `record` declaration or to a field of a `repr(C)` record (attribute annotations specification section 4.1)".to_string(),
             },
             "derive" => "`#[derive(...)]` attaches to a `data` or `record` declaration".to_string(),
+            "json" => "`#[json(...)]` attaches to a `data` or `record` declaration or to a record field".to_string(),
             "direct" => "`#[direct]` attaches only to an `effect` declaration whose handlers are tail-resumptive".to_string(),
             other => format!("`#[{other}]` is not admitted at this position (attribute annotations specification section 1.1)"),
         }

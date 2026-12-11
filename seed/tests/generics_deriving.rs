@@ -542,9 +542,11 @@ main = 0
     }
 }
 
+/// `#[json(...)]` is checked where it is attached: a type's options and a
+/// field's, each refusal naming the option or the position.
 #[test]
 fn json_attr_negative_diagnostics() {
-    let cases: &[(&str, &str)] = &[
+    let cases: &[(&str, &str, &str)] = &[
         (
             "json_attr_on_function_rejected",
             r#"
@@ -554,6 +556,7 @@ f x = x
 main: Int
 main = f 0
 "#,
+            "`#[json(...)]` attaches to a `data` or `record` declaration or to a record field",
         ),
         (
             "json_attr_unknown_option_rejected",
@@ -564,6 +567,7 @@ data Bad = { x: Int }
 main: Int
 main = 0
 "#,
+            "unknown option `bogus_option` in `#[json(...)]`",
         ),
         (
             "json_attr_invalid_sum_mode_rejected",
@@ -576,16 +580,37 @@ data BadSum
 main: Int
 main = 0
 "#,
+            "unknown `sum` mode `not_a_mode` in `#[json(...)]`",
+        ),
+        (
+            "json_field_option_rejected",
+            r#"
+data Renamed = {
+  #[json(rename = "x")]
+  a: Int,
+}
+main: Int
+main = 0
+"#,
+            "unknown field option `rename = \"x\"` in `#[json(...)]` (a record field takes `flatten`)",
+        ),
+        (
+            "json_flatten_on_type_rejected",
+            r#"
+#[json(flatten)]
+data Flat = { a: Int }
+main: Int
+main = 0
+"#,
+            "unknown option `flatten` in `#[json(...)]`",
         ),
     ];
 
-    for (name, src) in cases {
+    for (name, src, expected) in cases {
         let dir = write_project(name, &[("main.cinch", src)]);
         let diags = common::check_diagnostics(&dir, "main.cinch");
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(
-            diags.is_err(),
-            "{name}: expected compile-time error diagnostic, but compilation succeeded"
-        );
+        let err = diags.expect_err(&format!("{name}: expected a compile-time error"));
+        assert!(err.contains(expected), "{name}: expected `{expected}` in:\n{err}");
     }
 }
