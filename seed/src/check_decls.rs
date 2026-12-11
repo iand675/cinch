@@ -18599,6 +18599,7 @@ impl Checker {
         let source_recursive_closures = self.source_recursive_closures.take();
         let retain_erased_proof = erased && self.native_source_proofs.requests.iter()
             .any(|proof| proof.request.owner == id);
+        self.check_pending_splices()?;
         let mut recs_pre = std::mem::take(&mut self.pending_rec);
         let fallback_span = self.uni.family_eq_span().unwrap_or_else(|| ast::Span::new(0, 0));
         let mut sol_opt = None;
@@ -50456,13 +50457,17 @@ impl Checker {
         // A scoped rule runs where a module `use meta`s it, or where a
         // deriving clause asks for a signature its package declares
         // (section 7.1, channel 1): `deriving (Eq)` activates the base's
-        // deriver for `relation/eq/Eq`.
+        // deriver for `relation/eq/Eq`. A base deriver module is loaded
+        // only for a deriving clause, among them the clauses of types a
+        // rule generates, whose requests appear during the run.
         let derived_sig_modules: HashSet<&str> = derive_reqs
             .iter()
             .filter_map(|(_, _, sig, ..)| sig.rsplit_once('.').map(|(m, _)| m))
             .collect();
-        let activated_by_deriving =
-            |rule_mod: &str| derived_sig_modules.iter().any(|sig_mod| scx.same_package(sig_mod, rule_mod));
+        let activated_by_deriving = |rule_mod: &str| {
+            crate::driver::is_base_deriver_module(rule_mod)
+                || derived_sig_modules.iter().any(|sig_mod| scx.same_package(sig_mod, rule_mod))
+        };
         let active_rules: Vec<crate::meta_driver::CollectedMetaRule> = eff_meta_state
             .rules
             .iter()

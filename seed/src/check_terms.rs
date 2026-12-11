@@ -2382,7 +2382,18 @@ impl Checker {
                         }
                         found
                     }
-                    if ty_has_ty_param_effect(&ty) || matches!(exp, Ty::Prim(Scalar::F32 | Scalar::F64)) {
+                    // A quotation is checked by the type it is expected at
+                    // (`Code t` typed, an AST syntax type untyped), so a
+                    // quotation passed to a call, or built by a lambda
+                    // passed to one (`foldr (\x r -> quote-value { ... })
+                    // z xs`), learns it from the call's expected result.
+                    let quotation_expected = matches!(self.uni.zonk(&exp),
+                        Ty::Adt(name, args) if (name == "Code" && args.len() == 1)
+                            || (args.is_empty() && untyped_syntax_type(&name)));
+                    if ty_has_ty_param_effect(&ty)
+                        || matches!(exp, Ty::Prim(Scalar::F32 | Scalar::F64))
+                        || quotation_expected
+                    {
                         let mut cur = &ty;
                         let mut ok = true;
                         for _ in 0..args.len() {
@@ -4976,23 +4987,39 @@ impl Checker {
             }
         };
         let ty = self.uni.zonk(&ty);
-        match &ty {
-            Ty::Adt(name, args) if name == "Code" && args.len() == 1 => Ok((core, args[0].clone())),
+        // A lambda parameter's type is fixed by the call the lambda is
+        // passed to, after its body is elaborated: the splice is checked
+        // once the definition's unification is complete.
+        if matches!(ty, Ty::Meta(_)) {
+            let slot = self.uni.fresh();
+            self.pending_splices.push(PendingSplice { ty, slot: slot.clone(), span });
+            return Ok((core, slot));
+        }
+        let slot = self.splice_slot(&ty, span)?;
+        Ok((core, slot))
+    }
+
+    /// The type a splice of an expression of type `ty` fills in its
+    /// template: `t` for `Code t`, otherwise a fresh variable, the
+    /// syntax checked where it lands.
+    fn splice_slot(&mut self, ty: &Ty, span: ast::Span) -> Result<Ty> {
+        match ty {
+            Ty::Adt(name, args) if name == "Code" && args.len() == 1 => Ok(args[0].clone()),
             Ty::Adt(name, args) if name == "Syntax" && args.is_empty() => {
                 let fresh = self.uni.fresh();
-                Ok((core, fresh))
+                Ok(fresh)
             }
             // Splice-time reification (D233, extended by D46): a `Symbol`
             // reifies to a symbol constant, a `Name` to a reference to the
             // named binding, and a `Nat` or `Int` to the integer literal it
             // is, of whichever numeric type it lands at; each is checked
             // where the code lands.
-            Ty::Sym => Ok((core, ty)),
+            Ty::Sym => Ok(ty.clone()),
             Ty::Nat | Ty::Int => {
                 let fresh = self.uni.fresh();
-                Ok((core, fresh))
+                Ok(fresh)
             }
-            Ty::Adt(name, args) if name == "Name" && args.is_empty() => Ok((core, ty)),
+            Ty::Adt(name, args) if name == "Name" && args.is_empty() => Ok(ty.clone()),
             Ty::Adt(name, args)
                 if args.is_empty()
                     && matches!(
@@ -5012,7 +5039,7 @@ impl Checker {
                     ) =>
             {
                 let fresh = self.uni.fresh();
-                Ok((core, fresh))
+                Ok(fresh)
             }
             Ty::Adt(name, args)
                 if (name == "List" || name.ends_with(".List")) && args.len() == 1 =>
@@ -5045,7 +5072,7 @@ impl Checker {
                 };
                 if allowed_elem {
                     let fresh = self.uni.fresh();
-                    Ok((core, fresh))
+                    Ok(fresh)
                 } else {
                     Err(Error::at(
                         span,

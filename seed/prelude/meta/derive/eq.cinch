@@ -76,9 +76,7 @@ meta eq-alt c =
 
 -- `if e0 then (if e1 then ... True else False) else False`.
 meta all-equal: List ExprAst -> ExprAst
-meta all-equal checks = case checks of
-  Nil -> quote-value { True }
-  Cons check rest -> quote-value { if $(check) then $(all-equal rest) else False }
+meta all-equal checks = foldr (\check rest -> quote-value { if $(check) then $(rest) else False }) (quote-value { True }) checks
 
 meta field-eq: ExprAst -> ExprAst -> ExprAst
 meta field-eq a b = quote-value { $(a) == $(b) }

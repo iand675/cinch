@@ -1633,6 +1633,13 @@ fn deriver_modules(class: &str) -> impl Iterator<Item = String> {
     crate::derive::builtin_derive_modules(class).chain(declared)
 }
 
+/// Whether `module` is a deriver the base declares (`meta/derive/eq`).
+/// It loads only for a deriving clause, written or generated, so its
+/// scoped rules run wherever it is loaded.
+pub(crate) fn is_base_deriver_module(module: &str) -> bool {
+    module.starts_with("meta/derive/") && base_declares_module(module)
+}
+
 /// `HttpServer_v2` as `http-server-v2`: words split at every character
 /// that is not an ASCII letter or digit and before an upper-case letter
 /// that follows a lower-case letter or digit, lowered, joined by `-`

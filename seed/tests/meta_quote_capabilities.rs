@@ -431,3 +431,43 @@ fn a_quoted_instance_is_named_by_a_splice() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+const LAMBDA_QUOTE_SRC: &str = "\
+import meta/compiler (decl)
+import data/list
+
+meta all-true: List ExprAst -> ExprAst
+meta all-true xs = foldr (\\x r -> quote-value { if $(x) then $(r) else False }) (quote-value { True }) xs
+
+meta all-typed: List (Code Bool) -> Code Bool
+meta all-typed xs = foldr (\\x r -> quote-value { if $(x) then $(r) else False }) (quote-value { True }) xs
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    untyped: Bool
+    untyped = $(all-true (Cons (quote-value { True }) (Cons (quote-value { 1 == 1 }) Nil)))))
+  insert compiler/ValueDecl (decl/here (quote-value
+    typed: Bool
+    typed = $(all-typed (Cons [| True |] (Cons [| 2 == 3 |] Nil)))))
+
+main: Int
+main = if untyped then (if typed then 2 else 0) else 1
+";
+
+/// A lambda that builds a quotation from its parameters, passed to a
+/// combinator: the parameters' types come from the call after the
+/// lambda's body is elaborated, so its splices are checked once they are
+/// known, and the quotation takes its kind (untyped `ExprAst` or typed
+/// `Code Bool`) from the call's expected result. A typed splice of the
+/// wrong type is still refused.
+#[test]
+fn a_lambda_builds_a_quotation_from_its_parameters() {
+    assert_eq!(build_and_run("lambda_quote", &[("Main.cinch", LAMBDA_QUOTE_SRC)]), Ok(0));
+    let wrong = LAMBDA_QUOTE_SRC
+        .replace("meta all-typed: List (Code Bool)", "meta all-typed: List (Code Int)")
+        .replace("Cons [| True |] (Cons [| 2 == 3 |] Nil)", "Cons [| 1 |] Nil");
+    match build_and_run("lambda_quote_wrong", &[("Main.cinch", &wrong)]) {
+        Err(out) => assert!(out.contains("expected Bool, got Int"), "{out}"),
+        Ok(code) => panic!("an Int splice in a Bool position built and exited {code}"),
+    }
+}

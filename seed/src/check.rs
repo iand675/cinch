@@ -5855,6 +5855,19 @@ struct PendLit {
     kind: LitKind,
 }
 
+/// A template splice whose expression's type was not yet known where the
+/// template was elaborated (a lambda's parameter, `\x -> quote-value {
+/// $(x) }`, before the call it is passed to fixes the parameter's type).
+/// The splice fills `slot` in the template; once the definition's
+/// unification is complete, [`Checker::check_pending_splices`] checks
+/// `ty` as a splice and joins the type it fills with `slot`.
+#[derive(crate::Snap)]
+struct PendingSplice {
+    ty: Ty,
+    slot: Ty,
+    span: ast::Span,
+}
+
 /// A deferred implicit index argument (insert-and-solve, dependent core
 /// kernel design, section 2): a `forall`-bound value argument is a runtime
 /// argument, so its solved index term is reified to runtime code once
@@ -7258,6 +7271,8 @@ struct Checker {
     /// arity.
     /// Integer literals awaiting type determination, in creation order.
     literal_pends: Vec<PendLit>,
+    /// Template splices awaiting the type of their expression.
+    pending_splices: Vec<PendingSplice>,
     /// Optic literals whose source type was still unconstrained when visited (e.g. `map .name users`).
     pending_optics: Vec<PendingOptic>,
     pending_optic_combinators: Vec<PendingOpticCombinator>,
@@ -8443,6 +8458,7 @@ impl Checker {
             prelude_default: String::new(),
             module_preludes: std::collections::HashMap::new(),
             literal_pends: Vec::new(),
+            pending_splices: Vec::new(),
             pending_optics: Vec::new(),
             pending_optic_combinators: Vec::new(),
             pending_optic_counter: 0,
@@ -9116,6 +9132,7 @@ impl Checker {
         let saved_next_local = self.next_local;
         let saved_param_counter = self.param_counter;
         let saved_literal_pends_len = self.literal_pends.len();
+        let saved_pending_splices_len = self.pending_splices.len();
         let saved_pending_optics_len = self.pending_optics.len();
         let saved_pending_optic_combinators_len = self.pending_optic_combinators.len();
         let saved_pending_optic_counter = self.pending_optic_counter;
@@ -9207,6 +9224,7 @@ impl Checker {
             m.retain(|_, v| v.0 < saved_next_local);
         }
         self.literal_pends.truncate(saved_literal_pends_len);
+        self.pending_splices.truncate(saved_pending_splices_len);
         self.pending_optics.truncate(saved_pending_optics_len);
         self.pending_optic_combinators.truncate(saved_pending_optic_combinators_len);
         self.pending_optic_counter = saved_pending_optic_counter;
@@ -9423,6 +9441,7 @@ impl Checker {
     fn reset_usage(&mut self) {
         self.cur_def_name.clear();
         self.uses.clear();
+        self.pending_splices.clear();
         self.uses_stack.clear();
         self.active_abort_labels.clear();
         self.active_exact_labels.clear();
@@ -12114,6 +12133,24 @@ impl Checker {
             lits.push(self.literal_const_kind(&t, &p.value, p.kind, p.span)?);
         }
         Ok(lits)
+    }
+
+    /// Check the splices whose expression's type was unknown where their
+    /// template was elaborated ([`PendingSplice`]), now that the
+    /// definition's unification has fixed it.
+    fn check_pending_splices(&mut self) -> Result<()> {
+        for p in std::mem::take(&mut self.pending_splices) {
+            let ty = self.uni.zonk(&p.ty);
+            if matches!(ty, Ty::Meta(_)) {
+                return Err(Error::at(
+                    p.span,
+                    "the type of this splice is not determined by context; add a type annotation",
+                ));
+            }
+            let slot = self.splice_slot(&ty, p.span)?;
+            self.uni.unify(&p.slot, &slot).map_err(|m| Error::at(p.span, m))?;
+        }
+        Ok(())
     }
 
     /// The resolved runtime code of one definition's deferred implicit
