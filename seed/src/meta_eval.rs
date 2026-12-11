@@ -2161,6 +2161,11 @@ pub struct MetaEngine<'a> {
     materialized_plans: HashMap<u32, RelPlan>,
     current_rule_module: String,
     current_rule_span: Span,
+    /// The package that declares each module, for `package`-scoped reads of
+    /// reflection tables.
+    pub module_packages: HashMap<String, String>,
+    /// Each package's direct dependencies: the packages its modules import.
+    pub package_deps: HashMap<String, HashSet<String>>,
     pub limits: MetaLimits,
     /// Delta buffers kept ONLY while inside `eval_stratum`; cleared on return.
     active_deltas_count: usize,
@@ -2196,6 +2201,8 @@ impl<'a> MetaEngine<'a> {
             materialized_plans: HashMap::new(),
             current_rule_module: String::new(),
             current_rule_span: Span::new(1, 1),
+            module_packages: HashMap::new(),
+            package_deps: HashMap::new(),
             limits,
             active_deltas_count: 0,
             closure_memo: HashMap::new(),
@@ -3144,6 +3151,32 @@ impl<'a> MetaEngine<'a> {
         }
 
         self.eval_rule_into(rule, deltas, Some(delta_tid), evaluator, out)
+    }
+
+    /// Whether a reflection row owned by `owner` (its module, or a symbol
+    /// in it) is in `scope` relative to the rule being evaluated
+    /// (specification section 3.3): `local` is the rule's module and the
+    /// modules nested in it, `package` every module of the rule's package
+    /// and of the packages it depends on directly.
+    fn row_in_scope(&self, owner: &MetaValue, scope: MetaScope) -> bool {
+        let module = match owner {
+            MetaValue::ModulePath(m) => m.as_str(),
+            MetaValue::Symbol(s) => crate::meta_tables::split_meta_symbol(s).map_or(s.as_str(), |(m, _)| m),
+            _ => return true,
+        };
+        let rule = self.current_rule_module.as_str();
+        match scope {
+            MetaScope::World => true,
+            MetaScope::Local => {
+                module == rule
+                    || module.strip_prefix(rule).is_some_and(|rest| rest.starts_with('.') || rest.starts_with('/'))
+            }
+            MetaScope::Package => {
+                let (owner, home) = (self.module_packages.get(module), self.module_packages.get(rule));
+                owner == home
+                    || owner.zip(home).is_some_and(|(o, h)| self.package_deps.get(h).is_some_and(|d| d.contains(o)))
+            }
+        }
     }
 
     fn eval_rule_into(
@@ -4692,6 +4725,10 @@ impl<'a> MetaEngine<'a> {
                     ],
                 })
             }
+            MetaExpr::InScope { owner, scope } => {
+                let owner_v = self.eval_expr(owner, env, deltas, evaluator)?;
+                Ok(MetaValue::Bool(self.row_in_scope(&owner_v, *scope)))
+            }
             MetaExpr::LintAllowed { allow, diag } => {
                 let allow_v = env.get(allow).map(|b| self.bindval_to_meta(b)).unwrap_or(MetaValue::Unit);
                 let diag_v = self.eval_expr(diag, env, deltas, evaluator)?;
@@ -5502,8 +5539,9 @@ fn is_parallel_safe_expr(expr: &MetaExpr) -> bool {
         MetaExpr::BinOp { lhs, rhs, .. } => {
             is_parallel_safe_expr(lhs) && is_parallel_safe_expr(rhs)
         }
-        // The read-only evaluator does not build diagnostic rows.
-        MetaExpr::LintRow { .. } | MetaExpr::LintAllowed { .. } => false,
+        // The read-only evaluator does not build diagnostic rows, and a
+        // scope test reads the rule being evaluated.
+        MetaExpr::LintRow { .. } | MetaExpr::LintAllowed { .. } | MetaExpr::InScope { .. } => false,
         MetaExpr::ShortestWitness { .. } => false,
         _ => true,
     }

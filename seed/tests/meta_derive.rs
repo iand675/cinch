@@ -371,3 +371,105 @@ main = if A == B then 1 else size (Box2 3)
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A reflection read sees the rows of the scope it names (specification
+/// section 3.3): `local` the rule's module, `package` the modules of the
+/// rule's package and of the packages it imports directly, `world` every
+/// package. `App` holds `Main` and `Other` and imports `Lib`, which
+/// imports `Base0`; the queries of `meta/derive` read at the scope their
+/// caller passes.
+#[test]
+fn reflection_reads_see_the_rows_of_their_scope() {
+    let dir = scratch_dir("scopes");
+    std::fs::create_dir_all(dir.join("lib")).unwrap();
+    std::fs::create_dir_all(dir.join("app")).unwrap();
+    std::fs::create_dir_all(dir.join("base0")).unwrap();
+    std::fs::write(dir.join("packages.toml"), "[workspace]\nmembers = [\"app\", \"lib\", \"base0\"]\n").unwrap();
+    std::fs::write(
+        dir.join("base0/package.toml"),
+        "schema = 2\nname = \"acme/base0\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Base0.cinch\"\nname = \"Base0\"\nexposed = true\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("base0/Base0.cinch"), "export BaseType, base-val\n\ndata BaseType\n  | BaseType\n\nbase-val: Int\nbase-val = 1\n").unwrap();
+    std::fs::write(
+        dir.join("lib/package.toml"),
+        "schema = 2\nname = \"acme/lib\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Lib.cinch\"\nname = \"Lib\"\nexposed = true\n\n[dependencies]\n\"acme/base0\" = { path = \"../base0\" }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("lib/Lib.cinch"), "import Base0\nexport LibType, lib-val\n\ndata LibType\n  | LibType\n\nlib-val: Int\nlib-val = base-val\n").unwrap();
+    std::fs::write(
+        dir.join("app/package.toml"),
+        "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\n\n[[modules]]\npath = \"Main.cinch\"\nname = \"Main\"\nexposed = true\n\n[[modules]]\npath = \"Other.cinch\"\nname = \"Other\"\nexposed = true\n\n[dependencies]\n\"acme/lib\" = { path = \"../lib\" }\n",
+    )
+    .unwrap();
+    std::fs::write(dir.join("app/Other.cinch"), "export OtherType\n\ndata OtherType\n  | OtherType\n").unwrap();
+    std::fs::write(
+        dir.join("app/Main.cinch"),
+        "\
+import Lib
+import Other
+import meta/compiler (local, package, world)
+import meta/derive (ctors-of)
+
+meta table Seen = { scope: String, ty: Symbol }
+meta table Ctors = { scope: String, ty: Symbol, n: Nat }
+
+data MainType
+  | MainType
+
+meta rule see-local = do
+  t <- local/meta/types
+  guard (t.name == \"MainType\" || t.name == \"OtherType\" || t.name == \"LibType\" || t.name == \"BaseType\")
+  insert Seen { scope = \"local\", ty = t.symbol }
+
+meta rule see-package = do
+  t <- package/meta/types
+  guard (t.name == \"MainType\" || t.name == \"OtherType\" || t.name == \"LibType\" || t.name == \"BaseType\")
+  insert Seen { scope = \"package\", ty = t.symbol }
+
+meta rule see-world = do
+  t <- world/meta/types
+  guard (t.name == \"MainType\" || t.name == \"OtherType\" || t.name == \"LibType\" || t.name == \"BaseType\")
+  insert Seen { scope = \"world\", ty = t.symbol }
+
+meta rule ctors-local = do
+  c <- ctors-of local 'Other/OtherType
+  insert Ctors { scope = \"local\", ty = c.owner, n = c.index }
+
+meta rule ctors-package = do
+  c <- ctors-of package 'Other/OtherType
+  insert Ctors { scope = \"package\", ty = c.owner, n = c.index }
+
+main: Int
+main = lib-val
+",
+    )
+    .unwrap();
+    let inspect = |table: &str| {
+        let out = cinch_cmd(&dir).args(["meta", "inspect", table, "app/Main.cinch"]).output().unwrap();
+        assert!(out.status.success(), "inspect {table}: {}", String::from_utf8_lossy(&out.stderr));
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut rows: Vec<String> = text
+            .lines()
+            .filter(|l| l.starts_with('"'))
+            .map(|l| l.split('|').map(str::trim).collect::<Vec<_>>().join(" "))
+            .collect();
+        rows.sort();
+        rows
+    };
+    assert_eq!(
+        inspect("package/Main/Seen"),
+        vec![
+            "\"local\" 'Main/MainType",
+            "\"package\" 'Lib/LibType",
+            "\"package\" 'Main/MainType",
+            "\"package\" 'Other/OtherType",
+            "\"world\" 'Base0/BaseType",
+            "\"world\" 'Lib/LibType",
+            "\"world\" 'Main/MainType",
+            "\"world\" 'Other/OtherType",
+        ]
+    );
+    assert_eq!(inspect("package/Main/Ctors"), vec!["\"package\" 'Other/OtherType 0"], "Other's constructor is in the package, not in Main");
+    let _ = std::fs::remove_dir_all(&dir);
+}

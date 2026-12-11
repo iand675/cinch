@@ -104,6 +104,15 @@ pub enum MetaExpr {
         allow: VarId,
         diag: Box<MetaExpr>,
     },
+    /// Whether the reflection row whose owning module `owner` reads (a
+    /// `ModulePath`, or a symbol whose module part is the owner) is in the
+    /// scope its read named, relative to the rule's module: `local` is that
+    /// module and its nested modules, `package` the modules of its package
+    /// (relational metaprogramming specification section 3.3).
+    InScope {
+        owner: Box<MetaExpr>,
+        scope: MetaScope,
+    },
     Any(Box<RelPlan>),
     None(Box<RelPlan>),
     Count(Box<RelPlan>),
@@ -2584,6 +2593,91 @@ pub fn lower_meta_rule_decl(
     })
 }
 
+/// The column a reflection table's row names its owning module by: its
+/// `module`, or else the symbol (`owner`, `symbol`) whose module part owns
+/// it. `None` for a table that is not reflection or has no such column.
+fn reflection_owner_col(registry: &TableRegistry, tid: TableId) -> Option<&'static str> {
+    let schema = registry.get_by_id(tid)?;
+    if !schema.canonical_name.starts_with("meta/") || schema.lattice.is_some() {
+        return None;
+    }
+    ["module", "owner", "symbol"].into_iter().find(|name| {
+        schema.col_index(name).is_some_and(|i| {
+            matches!(schema.columns[i].col_type, crate::meta_tables::MetaColType::ModulePath | crate::meta_tables::MetaColType::Symbol)
+        })
+    })
+}
+
+/// Make every `local` and `package` read of a reflection table see only the
+/// rows its scope holds (specification section 3.3): a filter on the row's
+/// owning module, decided by the engine against the rule's module. A
+/// `world` read sees every row. `packages` says whether the build has more
+/// than one package; when it has one, a `package` read sees every row
+/// already, and is left unfiltered.
+#[crate::grows_stack]
+pub fn scope_reflection_reads(plan: &mut RelPlan, registry: &TableRegistry, packages: bool) {
+    let filter = |tid: TableId, scope: MetaScope, bind: VarId| -> Option<MetaExpr> {
+        if scope == MetaScope::World || (scope == MetaScope::Package && !packages) {
+            return None;
+        }
+        let col = reflection_owner_col(registry, tid)?;
+        Some(MetaExpr::InScope {
+            owner: Box::new(MetaExpr::FieldProj { base: Box::new(MetaExpr::Var(bind)), field: col.to_string() }),
+            scope,
+        })
+    };
+    let mut in_exprs = |e: &mut MetaExpr| {
+        if let MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) = e {
+            scope_reflection_reads(p, registry, packages);
+        }
+    };
+    match plan {
+        RelPlan::Scan { table, scope, bind, filters, .. } => {
+            if let Some(f) = filter(*table, *scope, *bind) {
+                if !filters.contains(&f) {
+                    filters.push(f);
+                }
+            }
+            filters.iter_mut().for_each(|e| visit_expr_mut(e, &mut in_exprs));
+        }
+        RelPlan::HashJoin { left, right_table, right_scope, bind_right, right_filters, left_keys, .. } => {
+            scope_reflection_reads(left, registry, packages);
+            if let Some(f) = filter(*right_table, *right_scope, *bind_right) {
+                if !right_filters.contains(&f) {
+                    right_filters.push(f);
+                }
+            }
+            left_keys.iter_mut().chain(right_filters.iter_mut()).for_each(|e| visit_expr_mut(e, &mut in_exprs));
+        }
+        RelPlan::CrossJoin { left, right } => {
+            scope_reflection_reads(left, registry, packages);
+            scope_reflection_reads(right, registry, packages);
+        }
+        RelPlan::Filter { input, pred: e }
+        | RelPlan::Let { input, expr: e, .. }
+        | RelPlan::FlatMap { input, expr: e, .. }
+        | RelPlan::GroupBy { input, key_expr: e, .. }
+        | RelPlan::SortBy { input, key_expr: e, .. }
+        | RelPlan::EmitTable { input, row_expr: e, .. } => {
+            scope_reflection_reads(input, registry, packages);
+            visit_expr_mut(e, &mut in_exprs);
+        }
+        RelPlan::Reach { edge_plan, .. } => scope_reflection_reads(edge_plan, registry, packages),
+        RelPlan::SemiJoin { input, subplan } | RelPlan::AntiJoin { input, subplan, .. } => {
+            scope_reflection_reads(input, registry, packages);
+            scope_reflection_reads(subplan, registry, packages);
+        }
+        RelPlan::ToList { input, .. } => scope_reflection_reads(input, registry, packages),
+        RelPlan::JoinLattice { input, .. } => scope_reflection_reads(input, registry, packages),
+        RelPlan::LatticeProbe { .. }
+        | RelPlan::ShortestWitness { .. }
+        | RelPlan::Empty
+        | RelPlan::UnitRow
+        | RelPlan::WcojJoin { .. }
+        | RelPlan::MaterializeRef { .. } => {}
+    }
+}
+
 #[crate::grows_stack]
 fn plan_uses_world(plan: &RelPlan) -> bool {
     match plan {
@@ -2626,6 +2720,7 @@ fn expr_uses_world(e: &MetaExpr) -> bool {
             expr_uses_world(code) || expr_uses_world(at) || expr_uses_world(message)
         }
         MetaExpr::LintAllowed { diag, .. } => expr_uses_world(diag),
+        MetaExpr::InScope { owner, .. } => expr_uses_world(owner),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_uses_world(row_expr),
         _ => false,
     }
@@ -2669,6 +2764,7 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
             out.insert(*allow);
             free_vars_expr(diag, out);
         }
+        MetaExpr::InScope { owner, .. } => free_vars_expr(owner, out),
         MetaExpr::ShortestWitness { row_expr, .. } => {
             free_vars_expr(row_expr, out);
         }
@@ -2713,6 +2809,7 @@ fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String
             collect_used_cols_expr(message, out);
         }
         MetaExpr::LintAllowed { diag, .. } => collect_used_cols_expr(diag, out),
+        MetaExpr::InScope { owner, .. } => collect_used_cols_expr(owner, out),
         MetaExpr::ShortestWitness { row_expr, .. } => {
             collect_used_cols_expr(row_expr, out);
         }
@@ -3740,6 +3837,7 @@ fn expr_has_closure(e: &MetaExpr) -> bool {
             expr_has_closure(code) || expr_has_closure(at) || expr_has_closure(message)
         }
         MetaExpr::LintAllowed { diag, .. } => expr_has_closure(diag),
+        MetaExpr::InScope { owner, .. } => expr_has_closure(owner),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_has_closure(row_expr),
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_has_closure(p),
         _ => false,
@@ -3812,6 +3910,7 @@ fn visit_expr_mut(e: &mut MetaExpr, f: &mut dyn FnMut(&mut MetaExpr)) {
             visit_expr_mut(message, f);
         }
         MetaExpr::LintAllowed { diag, .. } => visit_expr_mut(diag, f),
+        MetaExpr::InScope { owner, .. } => visit_expr_mut(owner, f),
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => for_each_expr_mut(p, f),
         MetaExpr::ShortestWitness { row_expr, .. } => visit_expr_mut(row_expr, f),
         MetaExpr::Var(_)
@@ -4091,6 +4190,7 @@ fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
             "message": expr_to_serde(message, reg),
         }),
         MetaExpr::LintAllowed { allow, diag } => json!({"k": "LintAllowed", "allow": allow.0, "diag": expr_to_serde(diag, reg)}),
+        MetaExpr::InScope { owner, scope } => json!({"k": "InScope", "owner": expr_to_serde(owner, reg), "scope": scope_to_str(*scope)}),
         MetaExpr::Record { ctor, fields } => json!({
             "k": "Record",
             "ctor": ctor,
@@ -4156,6 +4256,10 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
         "LintAllowed" => Some(MetaExpr::LintAllowed {
             allow: VarId(v.get("allow")?.as_u64()? as u32),
             diag: Box::new(expr_from_serde(v.get("diag")?, reg)?),
+        }),
+        "InScope" => Some(MetaExpr::InScope {
+            owner: Box::new(expr_from_serde(v.get("owner")?, reg)?),
+            scope: scope_from_str(v.get("scope")?.as_str()?),
         }),
         "Any" => Some(MetaExpr::Any(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),
         "None" => Some(MetaExpr::None(Box::new(rel_plan_from_serde(v.get("p")?, reg)?))),

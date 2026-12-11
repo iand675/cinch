@@ -28240,6 +28240,40 @@ impl Checker {
         Ok(())
     }
 
+    /// The package of every module of the build (a module outside every
+    /// manifest belongs to the root package) and the other packages each
+    /// one's `package` scope holds: the packages its modules import, and
+    /// for a plugin the packages that activate it: what a `package`
+    /// reflection read sees (relational metaprogramming specification
+    /// section 3.3).
+    fn meta_scope_packages(&self, scx: &StagingCx) -> (HashMap<String, String>, HashMap<String, HashSet<String>>) {
+        let package_of = |m: &str| scx.module_owners.get(m).cloned().unwrap_or_else(|| scx.root_package.clone());
+        let packages: HashMap<String, String> = self.module_names.iter().map(|m| (m.clone(), package_of(m))).collect();
+        let mut deps: HashMap<String, HashSet<String>> = HashMap::new();
+        for (module, imports) in &self.module_imports {
+            let home = package_of(module);
+            for imported in imports {
+                let owner = package_of(imported);
+                if owner != home {
+                    deps.entry(home.clone()).or_default().insert(owner);
+                }
+            }
+        }
+        // A plugin's rules run for the package that activates them with
+        // `use meta`, so that package's rows are in the plugin's package
+        // scope.
+        let activations = self.meta_state.use_metas.iter()
+            .flat_map(|(importer, uses)| uses.iter().map(move |u| (importer, &u.plugin_module)))
+            .chain(scx.active_meta_uses.iter().flat_map(|(importer, plugins)| plugins.iter().map(move |p| (importer, p))));
+        for (importer, plugin) in activations {
+            let (user, owner) = (package_of(importer), package_of(plugin));
+            if user != owner {
+                deps.entry(owner).or_default().insert(user);
+            }
+        }
+        (packages, deps)
+    }
+
     /// The constant a validated wrap row passes as the wrapper's static
     /// metadata: the symbol a `DynSymbol` holds for a `Symbol` parameter,
     /// and the `MetaDyn` value itself, built with the type's constructors,
@@ -49318,6 +49352,12 @@ impl Checker {
                 self.fold_closed_meta_sites(&mut fold_cx, cr);
             }
         }
+        // Scoped reflection reads see only their scope's rows; a `package`
+        // read needs the filter only when the build has several packages.
+        let several_packages = self.meta_scope_packages(scx).0.values().collect::<HashSet<_>>().len() > 1;
+        for cr in &mut compiled_rules {
+            crate::meta_plan::scope_reflection_reads(&mut cr.plan, &registry, several_packages);
+        }
 
         // Promote rules that read `Step3CoreLint` tables or write post-body compiler sinks
         // (`Artifact`, `OptHint`, `RewriteRule`, `WrapFn`, `ProofObligation`) — plus any rules
@@ -49575,6 +49615,7 @@ impl Checker {
         }
 
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
+        (engine.module_packages, engine.package_deps) = self.meta_scope_packages(scx);
         self.populate_meta_step1(scx, &mut engine);
         crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &self.module_files, &mut engine)?;
         crate::meta_driver::insert_declared_facts(
@@ -52348,6 +52389,7 @@ impl Checker {
         }
 
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
+        (engine.module_packages, engine.package_deps) = self.meta_scope_packages(scx);
         // Replay converged Step 1/2 user tables & base facts into Step 3/4 engine,
         // or populate Step 1/2 compiler tables when `step12` was skipped (e.g. a consumer
         // package with no local `meta` decls importing `Step4World` `.cpk` rules/facts).
