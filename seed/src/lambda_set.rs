@@ -366,6 +366,11 @@ struct FnInfo {
 struct InstInfo {
     subdict_count: usize,
     methods: Vec<String>,
+    /// Per method slot: whether the slot's closure also saves dictionary
+    /// values (`FnDef::repr.dictionary_values`, `crate::dictionary_values`):
+    /// the dictionary computes them when it is built, and the method unit
+    /// takes them ahead of the subdictionaries.
+    valued: Vec<bool>,
     tparams: usize,
     own: Vec<usize>,
 }
@@ -447,6 +452,12 @@ impl Analyzer {
                 external_callable: true,
             });
         }
+        let valued_units: HashSet<&str> = program
+            .fns
+            .iter()
+            .filter(|f| !f.repr.dictionary_values.is_empty())
+            .map(|f| f.id.0.as_str())
+            .collect();
         let mut instances = HashMap::new();
         for inst in &program.instances {
             instances.insert(
@@ -454,6 +465,7 @@ impl Analyzer {
                 InstInfo {
                     subdict_count: inst.subdict_count,
                     methods: inst.methods.iter().map(|m| m.0.to_string()).collect(),
+                    valued: inst.methods.iter().map(|m| valued_units.contains(m.0.as_str())).collect(),
                     tparams: inst.tparams,
                     own: inst.own.clone(),
                 },
@@ -870,9 +882,13 @@ impl Analyzer {
             let Some(inst) = self.instances.get(&dt.inst_id) else {
                 return AbsVal::top();
             };
+            // A slot whose closure saves dictionary values holds words only
+            // the built dictionary has, so it is not the bare method unit
+            // over the subdictionaries.
             if inst.tparams != 0
                 || !dt.classes.is_empty()
                 || inst.own.get(idx).copied().unwrap_or(0) != 0
+                || inst.valued.get(idx).copied().unwrap_or(true)
             {
                 return AbsVal::top();
             }
