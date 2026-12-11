@@ -18774,7 +18774,13 @@ impl Checker {
 
     fn lookup_promoted_ctor_path(&self, path: &ast::ConPath) -> Option<PromotedCtorInfo> {
         let parts = path.parts();
-        let val = if parts.len() == 1 {
+        // A quotation resolved the name where it was written.
+        let resolved = path.segments.last().and_then(|n| n.resolved_binding()).and_then(|binding| {
+            self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
+        });
+        let val = if let Some(val) = resolved {
+            val
+        } else if parts.len() == 1 {
             self.lookup_value(None, parts[0]).ok()?
         } else {
             let qual = parts[..parts.len() - 1].join("/");

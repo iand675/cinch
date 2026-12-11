@@ -1332,10 +1332,16 @@ fn serde_json_to_meta_value(v: &serde_json::Value, col_ty: &MetaColType) -> Meta
     }
 }
 
+/// The provenance column a snapshot fills on every row it populates: the
+/// module that declared the snapshot, so a rule can add declarations to
+/// that module (`decl/in row.snapshot_module ...`).
+pub const SNAPSHOT_MODULE_COLUMN: &str = "snapshot_module";
+
 fn insert_typed_json_rows(
     engine: &mut MetaEngine<'_>,
     target_tid: crate::meta_tables::TableId,
     items: &[serde_json::Value],
+    snapshot_module: &str,
 ) {
     let Some(cols): Option<Vec<(String, MetaColType)>> = engine
         .registry
@@ -1369,6 +1375,10 @@ fn insert_typed_json_rows(
         }
         let mut row = Vec::with_capacity(cols.len());
         for (cname, cty) in &cols {
+            if cname == SNAPSHOT_MODULE_COLUMN && *cty == MetaColType::ModulePath {
+                row.push(MetaValue::ModulePath(snapshot_module.to_string()));
+                continue;
+            }
             let alt_snake = cname.replace('-', "_");
             let alt_kebab = cname.replace('_', "-");
             let cell_json = obj
@@ -1445,9 +1455,9 @@ pub fn populate_snapshot_tables(
                 match jval {
                     serde_json::Value::Array(items) => {
                         if let Some(ttid) = explicit_target_tid {
-                            insert_typed_json_rows(engine, ttid, &items);
+                            insert_typed_json_rows(engine, ttid, &items, &snap.module);
                         } else if let Some(stid) = snap_tid {
-                            insert_typed_json_rows(engine, stid, &items);
+                            insert_typed_json_rows(engine, stid, &items, &snap.module);
                         }
                         continue;
                     }
@@ -1462,7 +1472,7 @@ pub fn populate_snapshot_tables(
                                 .get(target_short)
                                 .or_else(|| map.get("rows"))
                             {
-                                insert_typed_json_rows(engine, ttid, items);
+                                insert_typed_json_rows(engine, ttid, items, &snap.module);
                             }
                         } else {
                             for (k, v) in &map {
@@ -1472,7 +1482,7 @@ pub fn populate_snapshot_tables(
                                         &snap.module,
                                         k,
                                     ) {
-                                        insert_typed_json_rows(engine, ttid, items);
+                                        insert_typed_json_rows(engine, ttid, items, &snap.module);
                                     }
                                 }
                                 if let Some(stid) = snap_tid {

@@ -916,6 +916,7 @@ pub enum SpliceKind {
     Alts,
     Fields,
     Stmts,
+    Ctors,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1735,6 +1736,10 @@ pub struct CtorDecl {
     pub name: Name,
     pub ty: Type,
     pub span: Span,
+    /// `| $(#ctors cs)` in a quotation: the branch stands for the
+    /// constructors of the spliced declarations (`name` and `ty` are a
+    /// placeholder until the quotation is constructed).
+    pub splice: Option<Box<Term>>,
 }
 
 #[derive(crate::StackClone, Debug)]
@@ -3186,13 +3191,22 @@ fn qualify_type_con(cx: &HygCx, path: &ConPath, span: Span) -> Result<ConPath> {
             captured.segments.last().unwrap().record_binding(RefKind::Type, &module, &name);
             Ok(captured)
         }
-        None => Err(Error::at(
-            span,
-            format!(
-                "type `{}` does not resolve where this template was defined; a template may only reference its own declarations and types visible at its definition site",
-                path.segments[0].text
-            ),
-        )),
+        // A data constructor in a type position is the promoted
+        // constructor (`ColSpec NotNull RequiredWrite a`).
+        None => match (cx.resolve)(&ref_of_path(RefKind::Value, &path.segments, span)) {
+            Some((module, name)) => {
+                let captured = path.clone();
+                captured.segments.last().unwrap().record_binding(RefKind::Value, &module, &name);
+                Ok(captured)
+            }
+            None => Err(Error::at(
+                span,
+                format!(
+                    "type `{}` does not resolve where this template was defined; a template may only reference its own declarations and types visible at its definition site",
+                    path.segments[0].text
+                ),
+            )),
+        },
     }
 }
 
@@ -3223,7 +3237,16 @@ fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Nam
         Pat::Str(v, s) => Pat::Str(v.clone(), *s),
         Pat::Sym(v, s) => Pat::Sym(v.clone(), *s),
         Pat::Con(path, pats, s) => {
-            let path = if sc.capture { capture_con(path, RefKind::Value, sc, cx) } else { qualify_con(cx, path, *s)? };
+            // A spliced constructor name is filled when the quotation is
+            // constructed and resolves where the code lands.
+            let spliced = path.segments.iter().any(|n| n.splice_hole().is_some());
+            let path = if spliced {
+                path.clone()
+            } else if sc.capture {
+                capture_con(path, RefKind::Value, sc, cx)
+            } else {
+                qualify_con(cx, path, *s)?
+            };
             let mut out = Vec::new();
             for x in pats {
                 out.push(hyg_pat_named(x, cx, sc, names)?);
@@ -4737,11 +4760,26 @@ fn subst_holes_optic_seg(seg: &OpticSeg, vals: &[Term]) -> OpticSeg {
 #[crate::grows_stack]
 fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
     match p {
-        Pat::Con(cp, ps, s) => Pat::Con(
-            cp.clone(),
-            ps.iter().map(|x| subst_holes_pat(x, vals)).collect(),
-            *s,
-        ),
+        Pat::Con(cp, ps, s) => {
+            // `$( e )` with no arguments may stand for a whole pattern: a
+            // literal (`quoteString`, `quoteInt`) or other code.
+            if ps.is_empty() {
+                if let Some(pat) = cp
+                    .segments
+                    .iter()
+                    .find_map(Name::splice_hole)
+                    .and_then(|i| vals.get(i))
+                    .and_then(|term| spliced_literal_pat(peel_code_annotation(term)))
+                {
+                    return pat;
+                }
+            }
+            Pat::Con(
+                subst_con_splice(cp, vals),
+                ps.iter().map(|x| subst_holes_pat(x, vals)).collect(),
+                *s,
+            )
+        }
         Pat::As(n, inner, s) => Pat::As(n.clone(), Box::new(subst_holes_pat(inner, vals)), *s),
         Pat::Tuple(ps, s) => Pat::Tuple(ps.iter().map(|x| subst_holes_pat(x, vals)).collect(), *s),
         Pat::List(ps, s) => Pat::List(ps.iter().map(|x| subst_holes_pat(x, vals)).collect(), *s),
@@ -4802,6 +4840,53 @@ fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
             }
         }
         _ => p.clone(),
+    }
+}
+
+/// A constructor path whose name was spliced (`$( e )` in a pattern): the
+/// constructor the hole's value names, a `Symbol` spelled `'mod/path/Ctor`
+/// or `'Ctor`, or a `Name`.
+fn subst_con_splice(cp: &ConPath, vals: &[Term]) -> ConPath {
+    let Some(idx) = cp.segments.iter().find_map(Name::splice_hole) else {
+        return cp.clone();
+    };
+    let span = cp.span();
+    match vals.get(idx).map(peel_code_annotation) {
+        Some(Term::Con(path)) => path.clone(),
+        Some(Term::Var(vp)) => {
+            let mut segments = vp.quals.clone();
+            segments.push(vp.name.clone());
+            ConPath { segments }
+        }
+        Some(Term::Sym(text, _)) => ConPath {
+            segments: text
+                .strip_prefix('\'')
+                .unwrap_or(text)
+                .split('/')
+                .map(|seg| Name::new(seg, span))
+                .collect(),
+        },
+        _ => cp.clone(),
+    }
+}
+
+/// Code spliced into a template carries the annotation of the type it
+/// was checked at (`Term::Ann (e, Elaborated ..)`); the term is `e`.
+fn peel_code_annotation(t: &Term) -> &Term {
+    match t {
+        Term::Ann(inner, ty, _) if matches!(**ty, Type::Elaborated(..)) => peel_code_annotation(inner),
+        other => other,
+    }
+}
+
+/// The literal pattern a pattern splice's code stands for (`quoteString`,
+/// `quoteInt`, `()`); `None` for anything else, which names a constructor.
+fn spliced_literal_pat(t: &Term) -> Option<Pat> {
+    match t {
+        Term::Str(s, sp) => Some(Pat::Str(s.clone(), *sp)),
+        Term::Int(s, sp) => Some(Pat::Int(s.clone(), *sp)),
+        Term::Unit(sp) => Some(Pat::Unit(*sp)),
+        _ => None,
     }
 }
 
@@ -5380,8 +5465,26 @@ fn subst_holes_local(d: &LocalDecl, vals: &[Term]) -> LocalDecl {
     }
 }
 
+/// A declaration spliced into another (`$(#fields ...)`, `$(#ctors ...)`)
+/// shares the receiving declaration's parameters: its own parameters,
+/// positionally, become the receiver's in a type it contributes.
+pub fn adopt_params(ty: &mut Type, from: &[TypeBinder], to: &[TypeBinder]) {
+    if from.is_empty() {
+        return;
+    }
+    ty.visit_mut(&mut |t| {
+        if let Type::Var(name, _) = t {
+            if let Some(i) = from.iter().position(|b| b.name.text == name.text) {
+                if let Some(target) = to.get(i) {
+                    *name = target.name.clone();
+                }
+            }
+        }
+    });
+}
+
 #[crate::grows_stack]
-fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
+fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term], params: &[TypeBinder]) -> Vec<FieldDecl> {
     let mut out = Vec::with_capacity(fields.len());
     for f in fields {
         match f {
@@ -5394,15 +5497,19 @@ fn subst_holes_fields(fields: &[FieldDecl], vals: &[Term]) -> Vec<FieldDecl> {
                 let rep = subst_holes(tm, vals);
                 if let Term::List(items, _) = rep {
                     for it in items {
-                        if let Term::QuoteBlock {
-                            kind: QuoteKind::Type,
-                            body: QuoteBody::Decls(ds),
-                            ..
-                        } = it
-                        {
+                        // A data declaration's fields, however the
+                        // declaration value was built (`quote-type`,
+                        // `quote-decls`).
+                        if let Term::QuoteBlock { body: QuoteBody::Decls(ds), .. } = it {
                             for d in ds {
                                 if let Decl::Data(data) = d {
-                                    out.extend(data.fields().iter().cloned());
+                                    for f in data.fields() {
+                                        let mut f = f.clone();
+                                        if let FieldDecl::Field(item) = &mut f {
+                                            adopt_params(&mut item.ty, &data.params, params);
+                                        }
+                                        out.push(f);
+                                    }
                                 }
                             }
                         } else if let Term::Record { fields: rinits, .. } = it {
@@ -5488,7 +5595,7 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
             data.body = match &data.body {
                 DataBody::Record { ctor, fields } => DataBody::Record {
                     ctor: ctor.clone(),
-                    fields: subst_holes_fields(fields, vals),
+                    fields: subst_holes_fields(fields, vals, &data.params),
                 },
                 DataBody::Ctors(cs) => DataBody::Ctors(
                     cs.iter()
@@ -5504,14 +5611,14 @@ pub fn subst_holes_decl(d: &Decl, vals: &[Term]) -> Decl {
         }
         Decl::Codata(c) => {
             let mut c = c.clone();
-            c.fields = subst_holes_fields(&c.fields, vals);
+            c.fields = subst_holes_fields(&c.fields, vals, &c.params);
             Decl::Codata(c)
         }
         Decl::Meta(meta) => {
             let meta = match meta {
                 MetaDecl::Table { name, fields, span } => MetaDecl::Table {
                     name: name.clone(),
-                    fields: subst_holes_fields(fields, vals),
+                    fields: subst_holes_fields(fields, vals, &[]),
                     span: *span,
                 },
                 MetaDecl::Rule { scoped, name, ty, body, span } => MetaDecl::Rule {
@@ -5645,7 +5752,18 @@ fn collect_field_init_holes(fields: &mut [RecordFieldInit], holes: &mut Vec<Hole
 #[crate::grows_stack]
 fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
     match pat {
-        Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
+        Pat::Con(path, ps, _) => {
+            if let [head] = path.segments.as_mut_slice() {
+                if let Some(expr) = head.splice_expr().cloned() {
+                    head.set_splice_hole(holes.len());
+                    holes.push(HoleExpr::Term(Box::new(expr)));
+                }
+            }
+            for p in ps {
+                collect_pat_holes(p, holes);
+            }
+        }
+        Pat::Tuple(ps, _) | Pat::List(ps, _) => {
             for p in ps {
                 collect_pat_holes(p, holes);
             }
@@ -6021,16 +6139,35 @@ fn lift_name_splice(name: &mut Name, holes: &mut Vec<HoleExpr>, name_holes: &mut
     }
 }
 
-fn collect_field_decl_holes(fields: &mut [FieldDecl], holes: &mut Vec<HoleExpr>) {
+fn collect_field_decl_holes(fields: &mut [FieldDecl], holes: &mut Vec<HoleExpr>, name_holes: &mut Vec<usize>) {
     for f in fields {
         match f {
-            FieldDecl::Field(fi) => collect_type_holes(&mut fi.ty, holes),
+            FieldDecl::Field(fi) => {
+                lift_name_splice(&mut fi.name, holes, name_holes);
+                collect_type_holes(&mut fi.ty, holes);
+            }
             FieldDecl::Splice(tm, span) => {
                 let idx = holes.len();
                 holes.push(HoleExpr::Slot { kind: SpliceKind::Fields, body: tm.clone() });
                 **tm = Term::SpliceHole { kind: SpliceKind::Fields, idx, span: *span };
             }
         }
+    }
+}
+
+/// A constructor list's holes: each branch's name and type, and a
+/// `| $(#ctors cs)` branch as one slot.
+fn collect_ctor_holes(ctors: &mut [CtorDecl], holes: &mut Vec<HoleExpr>, name_holes: &mut Vec<usize>) {
+    for c in ctors {
+        if let Some(tm) = &mut c.splice {
+            let idx = holes.len();
+            let span = tm.span();
+            holes.push(HoleExpr::Slot { kind: SpliceKind::Ctors, body: tm.clone() });
+            **tm = Term::SpliceHole { kind: SpliceKind::Ctors, idx, span };
+            continue;
+        }
+        lift_name_splice(&mut c.name, holes, name_holes);
+        collect_type_holes(&mut c.ty, holes);
     }
 }
 
@@ -6057,10 +6194,7 @@ fn collect_decl_holes_inner(d: &mut Decl, holes: &mut Vec<HoleExpr>, name_holes:
         }
         Decl::OpenData(od) => {
             lift_name_splice(&mut od.name, holes, name_holes);
-            for c in &mut od.ctors {
-                lift_name_splice(&mut c.name, holes, name_holes);
-                collect_type_holes(&mut c.ty, holes);
-            }
+            collect_ctor_holes(&mut od.ctors, holes, name_holes);
         }
         Decl::Extend(ex) => {
             for c in &mut ex.ctors {
@@ -6113,24 +6247,19 @@ fn collect_decl_holes_inner(d: &mut Decl, holes: &mut Vec<HoleExpr>, name_holes:
                     if let Some(c) = ctor {
                         lift_name_splice(c, holes, name_holes);
                     }
-                    collect_field_decl_holes(fields, holes);
+                    collect_field_decl_holes(fields, holes, name_holes);
                 }
-                DataBody::Ctors(cs) => {
-                    for c in cs {
-                        lift_name_splice(&mut c.name, holes, name_holes);
-                        collect_type_holes(&mut c.ty, holes);
-                    }
-                }
+                DataBody::Ctors(cs) => collect_ctor_holes(cs, holes, name_holes),
             }
         }
         Decl::Codata(c) => {
             lift_name_splice(&mut c.name, holes, name_holes);
-            collect_field_decl_holes(&mut c.fields, holes);
+            collect_field_decl_holes(&mut c.fields, holes, name_holes);
         }
         Decl::Meta(meta) => match meta {
             MetaDecl::Table { name, fields, .. } => {
                 lift_name_splice(name, holes, name_holes);
-                collect_field_decl_holes(fields, holes);
+                collect_field_decl_holes(fields, holes, name_holes);
             }
             MetaDecl::Rule { name, ty, body, .. } => {
                 lift_name_splice(name, holes, name_holes);

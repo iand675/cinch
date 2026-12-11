@@ -3033,6 +3033,20 @@ impl<'a> Parser<'a> {
         while self.at(&Tok::Pipe) {
             let pspan = self.bump().span;
             let attrs = self.parse_attr_list()?;
+            if self.at_splice_slot("ctors") {
+                let (sspan, body) = self.parse_splice_slot("ctors")?;
+                let mut res = Type::Con(result_head.clone(), sspan);
+                for param in data_params {
+                    res = Type::App(
+                        Box::new(res),
+                        Box::new(Type::Var(param.name.clone(), param.name.span)),
+                        pspan,
+                    );
+                }
+                let name = Name::new(format!("__ctors@{}:{}", sspan.line(), sspan.col()), sspan);
+                ctors.push(CtorDecl { attrs, name, ty: res, span: pspan, splice: Some(Box::new(body)) });
+                continue;
+            }
             let name = self.parse_ctor_name("a constructor name")?;
             let ty = if self.at(&Tok::Colon) {
                 self.bump();
@@ -3071,7 +3085,7 @@ impl<'a> Parser<'a> {
                 }
                 res
             };
-            ctors.push(CtorDecl { attrs, name, ty, span: pspan });
+            ctors.push(CtorDecl { attrs, name, ty, span: pspan, splice: None });
         }
         Ok(ctors)
     }
@@ -4069,7 +4083,7 @@ impl<'a> Parser<'a> {
 
     #[crate::grows_stack]
     fn starts_atomic_pattern(&self) -> bool {
-        matches!(
+        self.at_con_splice() || matches!(
             self.peek_tok(),
             Tok::VarId(_) | Tok::ConId(_) | Tok::Int(_) | Tok::StrLit(_) | Tok::CharLit(_)
                 | Tok::SymLit(_) | Tok::TypeNameLit(_) | Tok::LParen | Tok::LBracket
@@ -4101,8 +4115,33 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// `$( e )` where a constructor pattern's name belongs (a quotation's
+    /// name splice, D46), not a `$(#slot ...)`.
+    fn at_con_splice(&self) -> bool {
+        self.at_splice() && !matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#")
+    }
+
+    /// A constructor name spliced into a pattern: `$( e )`.
+    fn parse_con_splice(&mut self) -> Result<ConPath> {
+        let span = self.peek().span;
+        self.bump(); // Dollar
+        self.bump(); // LParen
+        let expr = self.parse_term()?;
+        self.expect(&Tok::RParen, "`)` closing the constructor name splice")?;
+        Ok(ConPath { segments: vec![Name::with_splice(expr, span)] })
+    }
+
     #[crate::grows_stack]
     fn parse_pattern_app(&mut self) -> Result<Pat> {
+        if self.at_con_splice() {
+            let path = self.parse_con_splice()?;
+            let span = path.span();
+            let mut args = Vec::new();
+            while self.starts_atomic_pattern() {
+                args.push(self.parse_atomic_pattern()?);
+            }
+            return Ok(Pat::Con(path, args, span));
+        }
         if self.starts_slash_con_path() || matches!(self.peek_tok(), Tok::ConId(_)) {
             let path = self.parse_con_path()?;
             let span = path.span();
@@ -4171,6 +4210,10 @@ impl<'a> Parser<'a> {
     #[crate::grows_stack]
     fn parse_atomic_pattern(&mut self) -> Result<Pat> {
         let span = self.peek().span;
+        if self.at_con_splice() {
+            let path = self.parse_con_splice()?;
+            return Ok(Pat::Con(path, Vec::new(), span));
+        }
         if self.starts_slash_con_path() {
             let path = self.parse_con_path()?;
             if self.at(&Tok::LBrace) {
@@ -6127,7 +6170,7 @@ impl<'a> Parser<'a> {
             Tok::Dollar if self.at_splice() => {
                 if matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#") {
                     return Err(self.err(
-                        "typed splice slots (`$(#constraints ...)`, `$(#alts ...)`, `$(#fields ...)`, `$(#stmts ...)`) are only valid in their corresponding AST slot positions",
+                        "typed splice slots (`$(#constraints ...)`, `$(#alts ...)`, `$(#fields ...)`, `$(#stmts ...)`, `$(#ctors ...)`) are only valid in their corresponding AST slot positions",
                     ));
                 }
                 self.bump();
@@ -7618,9 +7661,24 @@ fn resolve_inst_decl(inst: &mut InstDecl, fix: &FixityTable) -> Result<()> {
 fn resolve_field_decls(fields: &mut [FieldDecl], fix: &FixityTable) -> Result<()> {
     for f in fields {
         match f {
-            FieldDecl::Field(fi) => resolve_type(&mut fi.ty, fix)?,
+            FieldDecl::Field(fi) => {
+                resolve_name_splice(&mut fi.name, fix)?;
+                resolve_type(&mut fi.ty, fix)?;
+            }
             FieldDecl::Splice(tm, _) => resolve_term(tm, fix)?,
         }
+    }
+    Ok(())
+}
+
+/// A constructor list's spliced names and `$(#ctors ...)` branches.
+fn resolve_ctor_decls(ctors: &mut [CtorDecl], fix: &FixityTable) -> Result<()> {
+    for c in ctors {
+        resolve_name_splice(&mut c.name, fix)?;
+        if let Some(tm) = &mut c.splice {
+            resolve_term(tm, fix)?;
+        }
+        resolve_type(&mut c.ty, fix)?;
     }
     Ok(())
 }
@@ -7664,7 +7722,15 @@ fn resolve_field_inits(fields: &mut [RecordFieldInit], fix: &FixityTable) -> Res
 #[crate::grows_stack]
 fn resolve_pat(p: &mut Pat, fix: &FixityTable) -> Result<()> {
     match p {
-        Pat::Con(_, ps, _) | Pat::Tuple(ps, _) | Pat::List(ps, _) => {
+        Pat::Con(path, ps, _) => {
+            for seg in &mut path.segments {
+                resolve_name_splice(seg, fix)?;
+            }
+            for sub in ps {
+                resolve_pat(sub, fix)?;
+            }
+        }
+        Pat::Tuple(ps, _) | Pat::List(ps, _) => {
             for sub in ps {
                 resolve_pat(sub, fix)?;
             }
@@ -7777,13 +7843,15 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
             if let Some(k) = &mut data.kind {
                 resolve_type(k, fix)?;
             }
+            resolve_name_splice(&mut data.name, fix)?;
             match &mut data.body {
-                DataBody::Ctors(ctors) => {
-                    for c in ctors {
-                        resolve_type(&mut c.ty, fix)?;
+                DataBody::Ctors(ctors) => resolve_ctor_decls(ctors, fix)?,
+                DataBody::Record { ctor, fields } => {
+                    if let Some(c) = ctor {
+                        resolve_name_splice(c, fix)?;
                     }
+                    resolve_field_decls(fields, fix)?;
                 }
-                DataBody::Record { fields, .. } => resolve_field_decls(fields, fix)?,
             }
             resolve_deriving_items(&mut data.deriving, fix)?;
         }
@@ -7813,9 +7881,8 @@ fn resolve_module_decl(d: &mut Decl, fix: &FixityTable) -> Result<()> {
             if let Some(k) = &mut open.kind {
                 resolve_type(k, fix)?;
             }
-            for c in &mut open.ctors {
-                resolve_type(&mut c.ty, fix)?;
-            }
+            resolve_name_splice(&mut open.name, fix)?;
+            resolve_ctor_decls(&mut open.ctors, fix)?;
             resolve_deriving_items(&mut open.deriving, fix)?;
         }
         Decl::Extend(ext) => {

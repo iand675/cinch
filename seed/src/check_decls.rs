@@ -2390,6 +2390,17 @@ impl Checker {
                 adt("Code", vec![Ty::Bool]),
             ),
         );
+        self.install_stage_value(
+            "quoteString",
+            StageOp::QuoteString,
+            Vec::new(),
+            Ty::fun_mult(
+                str_ty.clone(),
+                Mult::Many,
+                EffRow::pure(),
+                adt("Code", vec![str_ty.clone()]),
+            ),
+        );
         // Scoped AST construction available to Cinch macro libraries. The
         // binding parameter is phantom compile-time metadata; generated code
         // is still checked by the ordinary checker at insertion.
@@ -37363,7 +37374,12 @@ impl Checker {
         let mut refs = Vec::new();
         ast::collect_type_refs(ty, &mut refs);
         for r in refs.iter().filter(|r| r.kind == ast::RefKind::Type) {
-            if self.resolve_top(&self.current_module, r).is_none() {
+            // A data constructor in a type position is the promoted
+            // constructor.
+            let promoted = ast::RefSite { kind: ast::RefKind::Value, ..r.clone() };
+            if self.resolve_top(&self.current_module, r).is_none()
+                && self.resolve_top(&self.current_module, &promoted).is_none()
+            {
                 let spelled = r.quals.iter().map(String::as_str).chain([r.name.as_str()]).collect::<Vec<_>>().join("/");
                 return Err(Error::at(
                     r.span,
@@ -38936,6 +38952,99 @@ fn splice_name_slot(name: &mut ast::Name, terms: &[ast::Term]) -> Result<()> {
     Ok(())
 }
 
+/// A record's field names spliced from data (`{ $(f): T }`).
+fn splice_field_names(fields: &mut [ast::FieldDecl], terms: &[ast::Term]) -> Result<()> {
+    for f in fields {
+        if let ast::FieldDecl::Field(item) = f {
+            splice_name_slot(&mut item.name, terms)?;
+        }
+    }
+    Ok(())
+}
+
+/// A constructor list's names, and its `| $(#ctors cs)` branches: each
+/// spliced data declaration gives its constructors, their result type
+/// naming the receiving declaration (whose parameters the spliced
+/// declaration shares). A constructor's result type was written with the
+/// declaration's name as parsed (`written`), so a spliced declaration name
+/// renames it there too.
+fn splice_ctors(
+    ctors: &mut Vec<ast::CtorDecl>,
+    written: &str,
+    owner: &ast::Name,
+    params: &[ast::TypeBinder],
+    terms: &[ast::Term],
+) -> Result<()> {
+    let mut out = Vec::with_capacity(ctors.len());
+    for mut c in std::mem::take(ctors) {
+        let Some(slot) = c.splice.take() else {
+            splice_name_slot(&mut c.name, terms)?;
+            rename_type_head(&mut c.ty, written, owner);
+            out.push(c);
+            continue;
+        };
+        let ast::Term::SpliceHole { idx, span, .. } = *slot else {
+            return Err(Error::at(c.span, "internal error: an unfilled `$(#ctors ...)` slot"));
+        };
+        let term = terms.get(idx).ok_or_else(|| {
+            Error::at(span, "internal error: missing hole for a `$(#ctors ...)` slot")
+        })?;
+        let items: &[ast::Term] = match term {
+            ast::Term::List(items, _) => items,
+            single => std::slice::from_ref(single),
+        };
+        for item in items {
+            let ast::Term::QuoteBlock { body: ast::QuoteBody::Decls(decls), .. } = item else {
+                return Err(Error::at(span, "a `$(#ctors ...)` splice takes a list of data declarations"));
+            };
+            for d in decls {
+                let mut inner = d;
+                while let ast::Decl::Attributed { inner: next, .. } = inner {
+                    inner = next;
+                }
+                let ast::Decl::Data(data) = inner else {
+                    return Err(Error::at(span, "a `$(#ctors ...)` splice takes a list of data declarations"));
+                };
+                let ast::DataBody::Ctors(spliced) = &data.body else {
+                    return Err(Error::at(data.span, "a `$(#ctors ...)` splice takes constructors, not a record"));
+                };
+                for sc in spliced {
+                    let mut ty = sc.ty.clone();
+                    rename_type_head(&mut ty, &data.name.text, owner);
+                    ast::adopt_params(&mut ty, &data.params, params);
+                    out.push(ast::CtorDecl {
+                        attrs: sc.attrs.clone(),
+                        // The receiving declaration group owns the name.
+                        name: ast::Name::new(sc.name.text.clone(), sc.name.span),
+                        ty,
+                        span: sc.span,
+                        splice: None,
+                    });
+                }
+            }
+        }
+    }
+    *ctors = out;
+    Ok(())
+}
+
+/// Rename references to the declaration `from` in a constructor's type to
+/// `to`.
+fn rename_type_head(ty: &mut ast::Type, from: &str, to: &ast::Name) {
+    if from == to.text {
+        return;
+    }
+    ty.visit_mut(&mut |t| {
+        if let ast::Type::Con(path, _) = t {
+            if let [only] = path.segments.as_slice() {
+                if only.text == from {
+                    path.segments = vec![ast::Name::new(to.text.clone(), only.span)];
+                }
+            }
+        }
+    });
+}
+
 #[crate::grows_stack]
 fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
     match d {
@@ -38961,29 +39070,28 @@ fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
             Ok(())
         }
         ast::Decl::Data(data) => {
+            let written = data.name.text.clone();
             splice_name_slot(&mut data.name, terms)?;
             match &mut data.body {
-                ast::DataBody::Record { ctor, .. } => {
+                ast::DataBody::Record { ctor, fields } => {
                     if let Some(c) = ctor {
                         splice_name_slot(c, terms)?;
                     }
+                    splice_field_names(fields, terms)?;
                 }
-                ast::DataBody::Ctors(cs) => {
-                    for c in cs {
-                        splice_name_slot(&mut c.name, terms)?;
-                    }
-                }
+                ast::DataBody::Ctors(cs) => splice_ctors(cs, &written, &data.name, &data.params, terms)?,
             }
             Ok(())
         }
-        ast::Decl::Codata(c) => splice_name_slot(&mut c.name, terms),
+        ast::Decl::Codata(c) => {
+            splice_name_slot(&mut c.name, terms)?;
+            splice_field_names(&mut c.fields, terms)
+        }
         ast::Decl::TypeAlias(ta) => splice_name_slot(&mut ta.name, terms),
         ast::Decl::OpenData(od) => {
+            let written = od.name.text.clone();
             splice_name_slot(&mut od.name, terms)?;
-            for c in &mut od.ctors {
-                splice_name_slot(&mut c.name, terms)?;
-            }
-            Ok(())
+            splice_ctors(&mut od.ctors, &written, &od.name, &od.params, terms)
         }
         ast::Decl::Extend(ex) => {
             for c in &mut ex.ctors {
@@ -41593,9 +41701,13 @@ impl Checker {
                 cx.emitted.append(&mut decls);
                 Ok(Value::Unit)
             }
-            StageOp::QuoteNat | StageOp::QuoteInt | StageOp::QuoteBool => {
+            StageOp::QuoteNat | StageOp::QuoteInt | StageOp::QuoteBool | StageOp::QuoteString => {
                 let span = cx.call.unwrap_or(ast::Span::new(0, 0));
                 match op {
+                    StageOp::QuoteString => {
+                        let text = str_of(&args[0], "a `String`")?;
+                        Ok(Value::Code(ast::Term::Str(text, span)))
+                    }
                     StageOp::QuoteNat => {
                         let b = big_of(&args[0], "`Nat`")?;
                         Ok(Value::Code(ast::Term::Int(b.to_dec(), span)))
@@ -42945,7 +43057,7 @@ fn stage_op_arity(op: StageOp) -> usize {
         | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations => 2,
         WriteFile | Run | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType => 3,
         WithDatabase | SyntaxLinkDeclarations => 4,
-        Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | Introspect
+        Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | QuoteString | Introspect
         | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxReifyType | SyntaxParseDeclarations => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
     }
@@ -46664,14 +46776,22 @@ impl Checker {
                                 .get(&target_mod)
                                 .map(String::as_str)
                                 .unwrap_or(if target_mod == "<builtin>" { "<prelude>" } else { "<user>" });
-                            let head_mod_owned = spine
+                            let head_mods: Vec<String> = spine
                                 .iter()
                                 .filter_map(|t| crate::meta_driver::type_head_name(t))
                                 .filter_map(|hn| self.resolve_type_module_in_scope(&target_mod, &hn))
-                                .find(|hm| {
+                                .collect();
+                            // A type the target module itself declares
+                            // (`SqlCodec Postgres T` for a generated `T`)
+                            // owns the instance before any other argument.
+                            let head_mod_owned = head_mods
+                                .iter()
+                                .find(|hm| **hm == target_mod)
+                                .or_else(|| head_mods.iter().find(|hm| {
                                     scx.module_owners.get(hm.as_str()).map(String::as_str) == Some(target_owner)
-                                        || (target_owner == "<user>" && hm != "<builtin>")
-                                })
+                                        || (target_owner == "<user>" && hm.as_str() != "<builtin>")
+                                }))
+                                .cloned()
                                 .or_else(|| {
                                     spine
                                         .first()

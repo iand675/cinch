@@ -3637,6 +3637,9 @@ pub enum StageOp {
     QuoteInt,
     /// `Stage.quoteBool b`: approved constant transport.
     QuoteBool,
+    /// `Stage.quoteString s`: approved constant transport; the string
+    /// becomes a string literal.
+    QuoteString,
     /// `Stage.strNat s`: parse decimal digits into a `Nat`.
     StrNat,
     /// `Stage.natStr n`: render a `Nat` as decimal digits.
@@ -3696,6 +3699,7 @@ impl StageOp {
             "quoteNat" => QuoteNat,
             "quoteInt" => QuoteInt,
             "quoteBool" => QuoteBool,
+            "quoteString" => QuoteString,
             "strNat" => StrNat,
             "natStr" => NatStr,
             "strAppend" => StrAppend,
@@ -3748,6 +3752,7 @@ impl StageOp {
             QuoteNat => "quoteNat",
             QuoteInt => "quoteInt",
             QuoteBool => "quoteBool",
+            QuoteString => "quoteString",
             StrNat => "strNat",
             NatStr => "natStr",
             StrAppend => "strAppend",

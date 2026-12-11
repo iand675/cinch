@@ -4149,8 +4149,7 @@ impl Checker {
                         return self.check_quote_template(env, body, &args[0], *span);
                     }
                     if name == "ExprAst" && args.is_empty() {
-                        let t = self.uni.fresh();
-                        return self.check_quote_template(env, body, &t, *span);
+                        return self.untyped_quote_template(env, body);
                     }
                 }
                 let (core, ty) = self.infer_quote(env, body, *span)?;
@@ -4169,8 +4168,7 @@ impl Checker {
                                 return self.check_quote_template(env, tm, &args[0], *span);
                             }
                             if name == "ExprAst" && args.is_empty() {
-                                let t = self.uni.fresh();
-                                return self.check_quote_template(env, tm, &t, *span);
+                                return self.untyped_quote_template(env, tm);
                             }
                         }
                         let (core, ty) = self.infer_quote(env, tm, *span)?;
@@ -4803,6 +4801,23 @@ impl Checker {
             template: Box::new(template),
             holes: hole_cores,
             body: Box::new(body),
+        })
+    }
+
+    /// An `ExprAst` quotation: untyped expression syntax, checked where
+    /// it lands, as a declaration quotation is, so a template may leave a
+    /// constructor name or a type to its splices. Only its holes are
+    /// elaborated here.
+    #[crate::grows_stack]
+    fn untyped_quote_template(&mut self, env: &mut Env, body: &ast::Term) -> Result<ECore> {
+        let mut template = body.clone();
+        let mut holes: Vec<ast::HoleExpr> = Vec::new();
+        ast::collect_template_holes(&mut template, &mut holes);
+        let (hole_cores, _) = self.elaborate_holes(env, &holes)?;
+        Ok(ECore::Quote {
+            template: Box::new(template),
+            holes: hole_cores,
+            body: Box::new(ECore::Unit),
         })
     }
 

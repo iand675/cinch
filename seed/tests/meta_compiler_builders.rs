@@ -547,3 +547,172 @@ main = decl/in (decl/meta 0)
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
+
+/// Build `src` as `Main.cinch` and run it: its exit code.
+fn build_and_run(tag: &str, src: &str) -> i32 {
+    let dir = scratch_dir(tag);
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    assert!(
+        build.status.success(),
+        "{tag}: build failed\n{}{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = std::process::Command::new(&exe).output().expect("run");
+    let _ = std::fs::remove_dir_all(&dir);
+    run.status.code().expect("exit code")
+}
+
+/// An enum built from data: the type name and its constructors are
+/// spliced (`$(#ctors ...)`), and the label maps match the constructors by
+/// spliced constructor patterns and the labels by string literal patterns
+/// (`quoteString` code in a pattern position).
+#[test]
+fn spliced_constructors_and_patterns_build_an_enum_from_data() {
+    let src = "\
+import meta/compiler (decl)
+import data/list
+import data/option
+import relation/eq ((==))
+
+signature Labeled e
+  to-label: e -> String
+  from-label: String -> Option e
+
+meta table Label = { name: String, ctor: Symbol }
+
+fact Label { name = \"red\", ctor = 'Red }
+fact Label { name = \"dark green\", ctor = 'DarkGreen }
+
+meta ctor: Symbol -> TypeDeclAst
+meta ctor c = quote-type
+  data Slot
+    | $(c)
+
+meta to-alt: Label -> ExprAst
+meta to-alt l = quote-value { case () of $(l.ctor) -> $(quoteString l.name) }
+
+meta from-alt: Label -> ExprAst
+meta from-alt l = quote-value { case () of $(quoteString l.name) -> Some $(sym-to-name l.ctor) }
+
+meta rule gen = do
+  ls <- sort-by (.name) Label
+  let ctors = map (\\l -> ctor l.ctor) ls
+  let tos = map to-alt ls
+  let froms = map from-alt ls
+  insert compiler/TypeDecl (decl/here (quote-type
+    data $('Color)
+      | $(#ctors ctors)))
+  insert compiler/InstanceDecl (decl/here (quote-instance
+    instance Labeled $('Color)
+      to-label c = case c of
+        $(#alts tos)
+      from-label s = case s of
+        $(#alts froms)
+        _ -> None))
+
+main: Int
+main = case (from-label \"dark green\", from-label \"blue\": Option Color) of
+  (Some DarkGreen, None) -> if to-label Red == \"red\" then 42 else 1
+  _ -> 2
+";
+    let _ = BASE.as_path();
+    assert_eq!(build_and_run("splice_enum", src), 42);
+}
+
+/// Record fields built from data: each spliced declaration contributes a
+/// field named by a splice, its own type parameter read as the receiving
+/// record's, and a quoted type may name a promoted constructor.
+#[test]
+fn spliced_fields_take_their_names_and_the_receivers_parameters() {
+    let src = "\
+import meta/compiler (decl)
+import data/option
+
+data Mode | Fast | Slow
+
+data Tag (m: Mode) a = { payload: a }
+
+meta field: Symbol -> TypeExpr -> TypeDeclAst
+meta field name t = quote-type
+  data Slot ctx = { $(name): Tag $(t) ctx }
+
+meta rule gen = do
+  let left = field 'left (quote-type { Fast })
+  let right = field 'right (quote-type { Slow })
+  insert compiler/TypeDecl (decl/here (quote-type
+    data Pair ctx = {
+      $(#fields [left, right])
+    }))
+
+pair: Pair Int
+pair = Pair (Tag 40) (Tag 2)
+
+main: Int
+main = pair.left.payload + pair.right.payload
+";
+    let _ = BASE.as_path();
+    assert_eq!(build_and_run("splice_fields", src), 42);
+}
+
+/// Every row a `snapshot` fills records the declaring module in its
+/// `snapshot_module` column, whatever the payload says.
+#[test]
+fn snapshot_rows_record_the_declaring_module() {
+    let src = "\
+import data/reflect (ModulePath)
+
+meta table Item = { snapshot_module: ModulePath, name: String }
+
+snapshot items into Item = \"[{\\\"name\\\": \\\"a\\\", \\\"snapshot_module\\\": \\\"elsewhere\\\"}, {\\\"name\\\": \\\"b\\\"}]\"
+
+main: Int
+main = 0
+";
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the snapshot checks");
+    let rows = table_rows(&rep, "/Item");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for row in &rows {
+        assert!(
+            matches!(row.first(), Some(cinch::meta_tables::MetaValue::ModulePath(m)) if m == "Main"),
+            "{rows:?}"
+        );
+    }
+}
+
+/// An aggregate after a draw reads that draw's row: `to-list` of a keyed
+/// query on `o.id` collects each owner's own items.
+#[test]
+fn an_aggregate_reads_the_rows_drawn_before_it() {
+    let src = "\
+import data/list
+
+meta table Owner = { id: Int }
+meta table Owned = { owner: Int, item: String }
+meta table Holding = { owner: Int, items: Nat }
+
+fact Owner { id = 1 }
+fact Owner { id = 2 }
+fact Owned { owner = 1, item = \"a\" }
+fact Owned { owner = 1, item = \"b\" }
+fact Owned { owner = 2, item = \"c\" }
+
+meta rule tally = do
+  o <- Owner
+  items <- to-list (Owned { owner = o.id })
+  insert Holding { owner = o.id, items = list-length items }
+
+main: Int
+main = 0
+";
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the rule checks");
+    let mut rows: Vec<String> = table_rows(&rep, "/Holding").iter().map(|r| format!("{r:?}")).collect();
+    rows.sort();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(rows[0].contains("Int(1)") && rows[0].contains("Nat(2)"), "{rows:?}");
+    assert!(rows[1].contains("Int(2)") && rows[1].contains("Nat(1)"), "{rows:?}");
+}
