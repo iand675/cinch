@@ -150,7 +150,8 @@ main = 0
 
 /// A fact over a call that reads no buffer contents survives a write to
 /// the buffer: the fact exists and is used. The same shape over a call
-/// that does read the contents, through a function value, is refused.
+/// that does read the contents, through a function value, is refused,
+/// whether the program releases checked bodies or retains them.
 #[test]
 fn a_content_fact_does_not_survive_a_write() {
     expect_checks("record-reader-across-write", &format!("{YSTATE}
@@ -163,13 +164,18 @@ probe s = if y-off s <= 3 then (let u = (if 0 < bytes-len (y-src s) then bytes-s
 main: Int
 main = 0
 "));
-    expect_refused("function-value-reader-across-write", &format!("{HIGHER_ORDER}
+    for (name, retention) in [
+        ("function-value-reader-across-write", ""),
+        ("function-value-reader-retained", RETAIN_BODIES),
+    ] {
+        expect_refused(name, &format!("{HIGHER_ORDER}{retention}
 probe: Bytes -> Nat
 probe b = let rd = at b in if 0 < bytes-len b && ap rd 0 <= 3 then (let u = bytes-set b 0 200 in need (ap rd 0)) else 0
 
 main: Int
 main = 0
-"), &["(higher-order.ap rd 0) <= 3".replace("higher-order", "function-value-reader-across-write").as_str(), "needs `Dec` evidence"]);
+"), &[&format!("({name}.ap rd 0) <= 3"), "needs `Dec` evidence"]);
+    }
 }
 
 /// A byte reader passed as a function value and applied by a pure callee.
@@ -188,13 +194,28 @@ need: (x <= 3) => (x: Nat) -> Nat
 need x = x
 "#;
 
+/// A `proof` declaration makes the program retain every checked body, so
+/// a callee's own scan, not the verdict recorded for a released body,
+/// decides what a call of it reads. That scan covers no more arguments
+/// than the callee takes: `ap f = f` reads nothing, `ap rd 0` reads what
+/// `rd` reads.
+const RETAIN_BODIES: &str = r#"
+proof retained: Eq 3 3
+retained = refl
+"#;
+
 /// A pure callee that applies a function it is given (by returning it to
 /// an over-application, or through another pure callee) reads whatever
 /// that function reads; its own body shows no read.
 #[test]
 fn a_callee_applying_a_function_value_observes_what_it_applies() {
-    for (name, wrap) in [("wrap-ap", "wrap g = ap g 0"), ("wrap-ident", "wrap g = ident g 0")] {
-        expect_refused(name, &format!("{HIGHER_ORDER}
+    for (name, wrap, retention) in [
+        ("wrap-ap", "wrap g = ap g 0", ""),
+        ("wrap-ident", "wrap g = ident g 0", ""),
+        ("wrap-ap-retained", "wrap g = ap g 0", RETAIN_BODIES),
+        ("wrap-ident-retained", "wrap g = ident g 0", RETAIN_BODIES),
+    ] {
+        expect_refused(name, &format!("{HIGHER_ORDER}{retention}
 wrap: (Nat -> Nat) -> Nat
 {wrap}
 
