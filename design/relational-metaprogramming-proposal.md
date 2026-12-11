@@ -549,6 +549,7 @@ All `meta/*` tables are populated exclusively by the compiler. Direct `insert` i
 | `meta/modules` | `{ path: ModulePath, package: String, is_parameterized: Bool, exports: List Symbol, attrs: List Attr, span: Span }` | `path` | Yes (module headers) |
 | `meta/imports` | `{ from_module: ModulePath, to_module: ModulePath, alias: Option String, is_meta: Bool, span: Span }` | `(from_module, to_module, span)` | Yes (public edges) |
 | `meta/attrs` | `{ target: Symbol, name: String, args: List AttrArg, module: ModulePath, span: Span }` | `(target, name, span)` | Yes (for exported targets; typed `meta attr` also populates `attr/<name>`) |
+| `attr/<name>` | `{ target: Symbol, module: ModulePath, span: Span, field: Option String, <one column per declared parameter> }` | `(target, field, span)` | Yes. A typed `meta attr` table; on a record field (`on Field`) `target` is the owning type and `field` the field's name, on a declaration `field` is `None`. Field attributes also appear, as written, in `meta/fields.attrs` (not in `meta/attrs`). |
 | `meta/target` | `{ arch: Arch, os: Os, abi: Abi, word_size: Nat, features: Set TargetFeature }` | singleton | Active compilation target (replaces bespoke `when` / `target rewrite` syntax) |
 
 #### Step 2 tables (Resolved Types, Signatures, Functions, Instances)

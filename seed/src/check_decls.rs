@@ -2401,6 +2401,15 @@ impl Checker {
                 adt("Code", vec![str_ty.clone()]),
             ),
         );
+        // A reference to the declaration a symbol names, resolved by its
+        // identity rather than by any import where the code lands.
+        let referent = Ty::Param("a".into());
+        self.install_stage_value(
+            "quoteRef",
+            StageOp::QuoteRef,
+            vec!["a".into()],
+            Ty::fun_mult(Ty::Sym, Mult::Many, EffRow::pure(), adt("Code", vec![referent])),
+        );
         // Scoped AST construction available to Cinch macro libraries. The
         // binding parameter is phantom compile-time metadata; generated code
         // is still checked by the ordinary checker at insertion.
@@ -41858,6 +41867,21 @@ impl Checker {
                     }
                 }
             }
+            StageOp::QuoteRef => {
+                let span = cx.call.unwrap_or(ast::Span::new(0, 0));
+                let Value::Sym(symbol) = &args[0] else {
+                    return Err(Error::at(span, format!("`quoteRef` takes a `Symbol`, found {}", value_kind_name(&args[0]))));
+                };
+                let (module, member) = crate::meta_tables::split_meta_symbol(symbol).ok_or_else(|| {
+                    Error::at(span, format!("`quoteRef '{symbol}`: a reference needs a qualified symbol (`'module/name`)"))
+                })?;
+                let info = self.qualified.get(&(module.to_string(), member.to_string())).ok_or_else(|| {
+                    Error::at(span, format!("`quoteRef '{symbol}`: no value or constructor `{member}` is declared in module `{module}`"))
+                })?;
+                // Visibility is checked where the code lands (`resolve_var`).
+                let constructor = matches!(info.kind, ValueKind::Ctor { .. });
+                Ok(Value::Code(ast::resolved_reference(module, member, constructor, span)))
+            }
             StageOp::SyntaxNewBinding => {
                 let Value::Name(spelling) = &args[0] else {
                     return Err(Error::plain("Syntax.newBinding takes a descriptive Name"));
@@ -43190,7 +43214,7 @@ fn stage_op_arity(op: StageOp) -> usize {
         | SyntaxCaptureUnder | SyntaxLambda | SyntaxApply | NameAppend | NamePrefix | SyntaxRecord | SyntaxRecordDeclaration | SyntaxAppendDeclarations => 2,
         WriteFile | Run | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType => 3,
         WithDatabase | SyntaxLinkDeclarations => 4,
-        Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | QuoteString | Introspect
+        Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | QuoteString | QuoteRef | Introspect
         | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxReifyType | SyntaxParseDeclarations => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
     }
@@ -44522,6 +44546,41 @@ impl Checker {
         );
     }
 
+    /// The typed `attr/<name>` row of one attribute occurrence, if `meta
+    /// attr name` declared the table: target, module, span, the field the
+    /// attribute sits on (`None` on a declaration), then one column per
+    /// declared parameter, parsed from the attribute's arguments.
+    fn insert_attr_row(
+        engine: &mut crate::meta_eval::MetaEngine<'_>,
+        target: &str,
+        field: Option<&str>,
+        module: &str,
+        a: &ast::Attribute,
+    ) {
+        use crate::meta_tables::MetaValue;
+        let Some(attr_table_id) = engine.registry.id_of(&format!("attr/{}", a.name())) else { return };
+        let raw_arg = a.args.as_deref().unwrap_or("").trim().to_string();
+        let mut row = vec![
+            MetaValue::Symbol(target.to_string()),
+            MetaValue::ModulePath(module.to_string()),
+            MetaValue::Span(a.span.line(), a.span.col()),
+            MetaValue::Option(field.map(|f| Box::new(MetaValue::String(f.to_string())))),
+        ];
+        let parts = crate::meta_driver::split_attr_args(&raw_arg);
+        let param_cols: Vec<(String, crate::meta_tables::MetaColType)> = engine
+            .registry
+            .get_by_id(attr_table_id)
+            .map(|s| s.columns.iter().skip(row.len()).map(|c| (c.name.clone(), c.col_type.clone())).collect())
+            .unwrap_or_default();
+        for (idx, (col_name, col_ty)) in param_cols.iter().enumerate() {
+            row.push(match parts.get(idx) {
+                Some(tok) => crate::meta_driver::parse_attr_arg_for_col(tok, col_name, col_ty),
+                None => MetaValue::String(String::new()),
+            });
+        }
+        engine.insert_fact(attr_table_id, &row);
+    }
+
     fn populate_meta_step1(
         &self,
         scx: &StagingCx,
@@ -44746,34 +44805,20 @@ impl Checker {
                             ],
                         );
                     }
-                    if let Some(attr_table_id) = engine.registry.id_of(&format!("attr/{aname}")) {
-                        let mut row = vec![
-                            MetaValue::Symbol(sym.clone()),
-                            MetaValue::ModulePath(module.clone()),
-                            MetaValue::Span(a.span.line(), a.span.col()),
-                        ];
-                        let parts = crate::meta_driver::split_attr_args(&raw_arg);
-                        let extra_cols: Vec<(String, crate::meta_tables::MetaColType)> = engine
-                            .registry
-                            .get_by_id(attr_table_id)
-                            .map(|s| {
-                                s.columns
-                                    .iter()
-                                    .skip(3)
-                                    .map(|c| (c.name.clone(), c.col_type.clone()))
-                                    .collect()
-                            })
-                            .unwrap_or_default();
-                        for (idx, (col_name, col_ty)) in extra_cols.iter().enumerate() {
-                            let val = match parts.get(idx) {
-                                Some(tok) => crate::meta_driver::parse_attr_arg_for_col(
-                                    tok, col_name, col_ty,
-                                ),
-                                None => MetaValue::String(String::new()),
-                            };
-                            row.push(val);
+                    Self::insert_attr_row(engine, &sym, None, module, a);
+                }
+                // A record field's attributes: the typed `attr/<name>` row
+                // names the owning type as its target and the field in its
+                // `field` column (`meta/fields.attrs` lists them too).
+                if let ast::Decl::Data(data) = d {
+                    if let ast::DataBody::Record { fields, .. } = &data.body {
+                        for f in fields {
+                            if let ast::FieldDecl::Field(fi) = f {
+                                for a in &fi.attrs {
+                                    Self::insert_attr_row(engine, &sym, Some(&fi.name.text), module, a);
+                                }
+                            }
                         }
-                        engine.insert_fact(attr_table_id, &row);
                     }
                 }
             }
@@ -45048,6 +45093,9 @@ impl Checker {
         let mut type_family_names: HashSet<(String, String)> = HashSet::new();
         let mut source_type_params: HashMap<(String, String), Vec<String>> = HashMap::new();
         let mut source_type_field_tys: HashMap<(String, String), Vec<ast::Type>> = HashMap::new();
+        // A record field's attributes as written (`help("...")`), keyed by
+        // module, type and field, for the `meta/fields.attrs` column.
+        let mut source_field_attrs: HashMap<(String, String, String), Vec<MetaValue>> = HashMap::new();
         for (mn, flat) in &self.meta_state.source_decls_snap {
             for (_, d) in flat {
                 match d {
@@ -45083,6 +45131,15 @@ impl Checker {
                                     if let ast::FieldDecl::Field(fi) = f {
                                         if !fi.erased {
                                             ftys.push(fi.ty.clone());
+                                        }
+                                        if !fi.attrs.is_empty() {
+                                            source_field_attrs.insert(
+                                                (mn.clone(), x.name.text.clone(), fi.name.text.clone()),
+                                                fi.attrs.iter().map(|a| MetaValue::String(match &a.args {
+                                                    Some(args) => format!("{}({})", a.name(), args),
+                                                    None => a.name(),
+                                                })).collect(),
+                                            );
                                         }
                                     }
                                 }
@@ -45254,7 +45311,12 @@ impl Checker {
                                 MetaValue::Symbol("Many".into()),
                                 MetaValue::Bool(erased),
                                 MetaValue::List(Vec::new()),
-                                MetaValue::List(Vec::new()),
+                                MetaValue::List(
+                                    source_field_attrs
+                                        .get(&(module.clone(), name.clone(), fname.clone()))
+                                        .cloned()
+                                        .unwrap_or_default(),
+                                ),
                                 MetaValue::Span(1, 1),
                             ],
                         );

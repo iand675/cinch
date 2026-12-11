@@ -2564,10 +2564,13 @@ impl TableRegistry {
         parsed_targets: Vec<AttrTargetSite>,
         span: Span,
     ) -> TableId {
+        // `field` names the record field an attribute sits on; the target
+        // is then the field's owning type. It is `None` on a declaration.
         let mut columns = vec![
             col("target", MetaColType::Symbol, 0, true),
             col("module", MetaColType::ModulePath, 1, false),
             col("span", MetaColType::Span, 2, false),
+            col("field", MetaColType::Option(Box::new(MetaColType::String)), 3, false),
         ];
         if !params.is_empty() {
             for (pname, pty) in params {
@@ -2584,7 +2587,7 @@ impl TableRegistry {
             step: TableStep::Step1Parse,
             pop_mode: PopulationMode::Eager,
             columns,
-            key_columns: vec!["target".into(), "span".into()],
+            key_columns: vec!["target".into(), "field".into(), "span".into()],
             check_constraints: Vec::new(),
             foreign_keys: Vec::new(),
             lattice: None,
@@ -4177,9 +4180,10 @@ mod tests {
         let tid = reg.register_attr_decl("web", &attr_decl).expect("attr/route");
         let schema = reg.get(tid).unwrap();
         assert_eq!(schema.canonical_name, "attr/route");
-        assert_eq!(schema.columns.len(), 5);
-        assert_eq!(schema.columns[3].name, "method");
-        assert_eq!(schema.columns[4].name, "path");
+        assert_eq!(schema.columns.len(), 6);
+        assert_eq!(schema.columns[3].name, "field");
+        assert_eq!(schema.columns[4].name, "method");
+        assert_eq!(schema.columns[5].name, "path");
         assert_eq!(reg.attrs["route"].targets, vec![AttrTargetSite::Function]);
     }
 }

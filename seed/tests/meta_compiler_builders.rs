@@ -736,6 +736,210 @@ fn run_files(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
     result
 }
 
+const LEAF: &str = "\
+export seven
+
+seven: Int
+seven = 7
+";
+
+/// `Mid` imports `Leaf`; `Main` imports only `Mid`.
+const MID: &str = "\
+import Leaf
+export ready
+
+ready: Int
+ready = 0
+";
+
+/// `quoteRef` turns a symbol into code referring to that declaration,
+/// whatever the module the code lands in imports: `Main` never imports
+/// `Leaf`.
+#[test]
+fn quote_ref_reaches_a_declaration_the_target_does_not_import() {
+    let main = "\
+import Mid
+import meta/compiler (decl)
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/seven) * 6))
+
+main: Int
+main = answer
+";
+    let _ = BASE.as_path();
+    assert_eq!(run_files("ref_far", &[("Leaf.cinch", LEAF), ("Mid.cinch", MID), ("Main.cinch", main)]), Ok(42));
+}
+
+/// A rule in a library module may refer to a private declaration of the
+/// module its code lands in: the code sees what that module sees.
+#[test]
+fn quote_ref_reaches_the_landing_modules_own_private_declaration() {
+    let leaf = "\
+export seven
+
+secret: Int
+secret = 6
+
+seven: Int
+seven = from-secret
+";
+    let rules = "\
+import meta/compiler (decl, package)
+export marker
+
+marker: Int
+marker = 0
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path \"Leaf\" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    from-secret: Int
+    from-secret = $(quoteRef 'Leaf/secret) + 1))
+";
+    let main = "\
+import Leaf
+import Rules
+
+main: Int
+main = seven * 6 + marker
+";
+    let _ = BASE.as_path();
+    assert_eq!(run_files("ref_own", &[("Leaf.cinch", leaf), ("Rules.cinch", rules), ("Main.cinch", main)]), Ok(42));
+}
+
+/// A rule cannot hand another module a reference to its own private
+/// declaration: the code lands in `Main`, which could not name it.
+#[test]
+fn quote_ref_refuses_a_private_declaration_of_another_module() {
+    let rules = "\
+import meta/compiler (decl, package)
+export marker
+
+marker: Int
+marker = 0
+
+hidden: Int
+hidden = 1
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path \"Main\" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    leaked: Int
+    leaked = $(quoteRef 'Rules/hidden)))
+";
+    let main = "\
+import Rules
+
+main: Int
+main = leaked + marker
+";
+    let (dir, ok, out) = check_files("ref_private", &[("Rules.cinch", rules), ("Main.cinch", main)]);
+    assert!(!ok, "the reference must be refused:\n{out}");
+    assert!(out.contains("'Rules/hidden") && out.contains("not exported from `Rules`") && out.contains("`Main`"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A symbol naming no declaration is an error where it is spliced.
+#[test]
+fn quote_ref_of_an_unknown_symbol_is_an_error() {
+    let main = "\
+import Leaf
+import meta/compiler (decl)
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/eight)))
+
+main: Int
+main = answer + seven
+";
+    let (dir, ok, out) = check_files("ref_unknown", &[("Leaf.cinch", LEAF), ("Main.cinch", main)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("no value or constructor `eight` is declared in module `Leaf`"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A reference `quoteRef` makes still obeys `compiler/HideSymbol` where it
+/// lands.
+#[test]
+fn quote_ref_of_a_hidden_symbol_is_refused() {
+    let main = "\
+import Leaf
+import meta/compiler (decl, hide)
+
+meta rule hide-seven = do
+  m <- meta/modules { path = module-path \"Main\" }
+  insert compiler/HideSymbol (hide/symbol m.path 'Leaf/seven \"use eight\")
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(quoteRef 'Leaf/seven)))
+
+main: Int
+main = answer
+";
+    let (dir, ok, out) = check_files("ref_hidden", &[("Leaf.cinch", LEAF), ("Main.cinch", main)]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("E-META-HIDDEN-SYMBOL") && out.contains("use eight"), "{out}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A record field's attributes reach the typed `attr/<name>` table (the
+/// owning type as target, the field in `field`) and `meta/fields.attrs`;
+/// a declaration's attribute has no field.
+#[test]
+fn field_attributes_reach_the_attribute_tables() {
+    let src = "\
+meta attr help (text: String) on Field
+meta attr note (text: String) on Function
+
+data Opts = {
+  #[help(\"who to greet\")]
+  name: String,
+  loud: Bool,
+}
+
+#[note(\"entry\")]
+main: Int
+main = 0
+
+meta table Seen = { what: String }
+
+meta rule read-them = do
+  h <- attr/help
+  n <- attr/note
+  f <- meta/fields { owner = 'Main/Opts }
+  insert Seen { what = f.name }
+";
+    use cinch::meta_tables::MetaValue::{List, Option as Opt, String as Str, Symbol};
+    let _ = BASE.as_path();
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("field attributes check");
+    let help = table_rows(&rep, "attr/help");
+    assert_eq!(help.len(), 1, "{help:?}");
+    assert!(
+        matches!(help[0].as_slice(), [Symbol(t), _, _, Opt(Some(f)), Str(text)]
+            if t == "Main/Opts" && **f == Str("name".into()) && text == "who to greet"),
+        "{help:?}"
+    );
+    let note = table_rows(&rep, "attr/note");
+    assert!(matches!(note[0].as_slice(), [Symbol(t), _, _, Opt(None), Str(text)] if t == "Main/main" && text == "entry"), "{note:?}");
+    let fields = table_rows(&rep, "meta/fields");
+    let attrs_of = |name: &str| {
+        fields
+            .iter()
+            .find(|row| matches!(&row[0], Symbol(o) if o == "Main/Opts") && row[2] == Str(name.into()))
+            .map(|row| row[8].clone())
+            .unwrap_or_else(|| panic!("field {name}: {fields:?}"))
+    };
+    assert_eq!(attrs_of("name"), List(vec![Str("help(\"who to greet\")".into())]));
+    assert_eq!(attrs_of("loud"), List(Vec::new()));
+}
+
 /// `quoteString` takes a string an ordinary function computed at compile
 /// time, empty or not ASCII, as well as one written in the rule.
 #[test]

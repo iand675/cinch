@@ -14157,6 +14157,21 @@ impl Checker {
         Ok(())
     }
 
+    /// A symbol `quoteRef` turned into code is visible where the code lands
+    /// as an import would make it: declared in this module, or on its own
+    /// module's export surface.
+    fn check_symbol_reference_visible(&self, module: &str, name: &str, span: ast::Span) -> Result<()> {
+        if module == self.current_module
+            || self.surface_def(module, name).is_some_and(|d| d.module == module && d.name == name)
+        {
+            return Ok(());
+        }
+        Err(Error::at(span, format!(
+            "generated code refers to `'{module}/{name}`, which is not exported from `{module}` and so is not visible in `{}`",
+            self.current_module
+        )))
+    }
+
     fn resolve_var(&self, p: &ast::VarPath, span: ast::Span) -> Result<ValueInfo> {
         if let Some(binding) = p.name.declaration_binding() {
             let key = self.declaration_bindings.get(&(binding.clone(), ast::RefKind::Value))
@@ -14176,6 +14191,7 @@ impl Checker {
             let value = self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
                 .ok_or_else(|| Error::at(span, "resolved syntax value is no longer available"))?;
             self.check_symbol_not_hidden(&value.module, &value.name, "symbol", span)?;
+            if p.name.is_symbol_reference() { self.check_symbol_reference_visible(&value.module, &value.name, span)?; }
             return Ok(value);
         }
         if let Some(scope) = p.name.scoped_reference() {
@@ -14236,6 +14252,9 @@ impl Checker {
             let value = self.qualified.get(&(binding.module().into(), binding.name().into())).cloned()
                 .ok_or_else(|| Error::at(span, "resolved syntax constructor is no longer available"))?;
             self.check_symbol_not_hidden(&value.module, &value.name, "constructor", span)?;
+            if p.segments.last().is_some_and(|n| n.is_symbol_reference()) {
+                self.check_symbol_reference_visible(&value.module, &value.name, span)?;
+            }
             return Ok(value);
         }
         if let Some(scope) = p.segments.last().and_then(|name| name.scoped_reference()) {

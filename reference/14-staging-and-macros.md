@@ -35,7 +35,7 @@ main = old-hash 0 - 1
 | --- | --- |
 | `meta table Name = { ... }` | Defines a set of typed rows populated by `fact` or `meta rule`. |
 | `meta lattice Name (k: K): L` | Defines a key-indexed map whose values combine monotonically using a `Lattice`. |
-| `meta attr name (params) on Target` | Registers a typed `#[name(...)]` attribute validated by the compiler and editor autocomplete. |
+| `meta attr name (params) on Target` | Registers a typed `#[name(...)]` attribute validated by the compiler and editor autocomplete, and its table `attr/name`: one row per use, with `target`, `module`, `span`, `field` (the record field it sits on, `None` on a declaration, whose owning type is then the `target`) and one column per parameter. |
 | `fact Table { ... }` / `fact Lattice[k] = v` | Inserts a fixed row or lattice cell directly from source code. |
 | `meta rule name = do ...` | Fixed-point derivation rule reading tables and inserting rows or compiler outputs. |
 | `meta lint name = do ...` | Convenience rule checked across every module in scope (suppressible via `#[allow(...)]`). |
@@ -158,6 +158,7 @@ Code-generating rules construct typed AST fragments using quotation blocks or `m
 | `quote-type`, `quote-instance`, `quote-value` | Typed declaration templates (`TypeDeclAst`, `InstanceDeclAst`, `ValueDeclAst`) for `compiler/*Decl` sinks. |
 | `quote-decls`, `[| ... |]` | Multi-declaration block (`List DeclAst`) and typed expression quotation (`ExprAst` / `Code a`). |
 | `$(expr)` | Splices a single expression, type, or identifier. |
+| `quoteRef sym` | Code referring to the declaration the qualified symbol `sym` names (`quoteRef 'app/commands/greet`), bound by its identity rather than by the imports where the code lands. The declaration must be visible there as an import would make it (exported from its module, or in that module), and `compiler/HideSymbol` still applies. A spliced `Symbol` itself (`$(sym)`) is a symbol constant. |
 | `$(#constraints cs)`, `$(#alts as)`, `$(#fields fs)`, `$(#stmts ss)` | Splices lists of constraints, `case` arms, record fields, or `do` statements. |
 
 **Lexical hygiene and provenance.** Free names inside a quotation always resolve in the macro's defining module (`GlobalScope`), and local bindings rename apart from caller identifiers automatically so generated code never captures user variables. Every generated AST node also carries a `DerivationTrace` (`ExpSite`) linking the rule back to the target declaration. When generated code fails typechecking, the compiler reports both the template location and the generating site:

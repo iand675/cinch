@@ -3640,6 +3640,9 @@ pub enum StageOp {
     /// `Stage.quoteString s`: approved constant transport; the string
     /// becomes a string literal.
     QuoteString,
+    /// `Stage.quoteRef s`: code referring to the declaration the qualified
+    /// symbol `s` names, resolved by identity.
+    QuoteRef,
     /// `Stage.strNat s`: parse decimal digits into a `Nat`.
     StrNat,
     /// `Stage.natStr n`: render a `Nat` as decimal digits.
@@ -3700,6 +3703,7 @@ impl StageOp {
             "quoteInt" => QuoteInt,
             "quoteBool" => QuoteBool,
             "quoteString" => QuoteString,
+            "quoteRef" => QuoteRef,
             "strNat" => StrNat,
             "natStr" => NatStr,
             "strAppend" => StrAppend,
@@ -3753,6 +3757,7 @@ impl StageOp {
             QuoteInt => "quoteInt",
             QuoteBool => "quoteBool",
             QuoteString => "quoteString",
+            QuoteRef => "quoteRef",
             StrNat => "strNat",
             NatStr => "natStr",
             StrAppend => "strAppend",

@@ -14,6 +14,10 @@ struct NameExtra {
     declaration: Option<LocalBinding>,
     splice: Option<Box<Term>>,
     splice_hole: Option<usize>,
+    /// Made by `quoteRef` from a symbol: unlike a name a template resolved
+    /// at its definition site, it carries no authority of the rule's
+    /// module, so where it lands it must be visible as an import would be.
+    by_symbol: bool,
 }
 
 #[derive(crate::StackClone, Debug)]
@@ -82,6 +86,7 @@ impl Name {
                 declaration: None,
                 splice: Some(Box::new(expr)),
                 splice_hole: None,
+                by_symbol: false,
             })),
         }
     }
@@ -131,6 +136,10 @@ impl Name {
 
     pub fn scoped_reference(&self) -> Option<&ScopedReference> {
         self.extra.as_deref().and_then(|e| e.scoped.as_deref())
+    }
+    /// A reference `quoteRef` made from a symbol (see `NameExtra::by_symbol`).
+    pub(crate) fn is_symbol_reference(&self) -> bool {
+        self.extra.as_deref().is_some_and(|e| e.by_symbol)
     }
 
     /// A member of a native declaration group. Its printed name is descriptive;
@@ -3123,6 +3132,22 @@ fn qualify_value(cx: &HygCx, path: &VarPath, span: Span) -> Result<VarPath> {
                 path.name.text
             ),
         )),
+    }
+}
+
+/// The code `quoteRef` makes of a symbol: a reference to the declaration
+/// `module`/`name`, bound by identity the way a name a template resolved
+/// at its definition site is, so no import where the code lands can
+/// rebind it. A constructor is referenced as a constructor path.
+pub(crate) fn resolved_reference(module: &str, name: &str, constructor: bool, span: Span) -> Term {
+    let mut segments: Vec<Name> = module.split('/').map(|s| Name::new(s, span)).collect();
+    let mut member = Name::resolved(name.into(), span, RefKind::Value, module.into(), name.into());
+    member.extra.get_or_insert_with(Default::default).by_symbol = true;
+    if constructor {
+        segments.push(member);
+        Term::Con(ConPath { segments })
+    } else {
+        Term::Var(VarPath { quals: segments, name: member })
     }
 }
 
