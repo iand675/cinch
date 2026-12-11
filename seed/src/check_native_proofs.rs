@@ -172,6 +172,7 @@ impl Checker {
             ancestor = entry.parent;
         }
         let Some((_, body)) = self.erasure_bodies.get(id) else {
+            if self.byte_free_units.contains(id) { return false; }
             let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
                 && self.qualified_by_head.get(id.0.as_str()).is_some_and(|keys| {
                     keys.iter().any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
@@ -185,6 +186,18 @@ impl Checker {
         };
         let path = NativeEffectPath { unit: id, parent: visiting };
         self.native_core_effect(body, Some(&path), missing, defer_missing)
+    }
+
+    /// A checked pure unit whose body is released keeps the verdict of the
+    /// scan a retained body would get. Only a complete scan counts: a
+    /// callee not yet checked leaves the unit unrecorded, so it stays an
+    /// observer exactly as before. A recursive call is a backedge.
+    fn note_released_byte_free(&mut self, id: &GlobalId, body: &ECore) {
+        let path = NativeEffectPath { unit: id, parent: None };
+        let mut missing = false;
+        if !self.native_core_effect(body, Some(&path), &mut missing, true) && !missing {
+            self.byte_free_units.insert(id.clone());
+        }
     }
 
     #[crate::grows_stack]

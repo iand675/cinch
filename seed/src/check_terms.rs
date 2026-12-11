@@ -4565,7 +4565,13 @@ impl Checker {
                 None => {
                     let reading = reading
                         .or_else(|| self.checked_term_index(argument, env, Some(&expected_z)).ok());
-                    return Ok((checked, reading));
+                    // A refined argument with no index reading (machine
+                    // arithmetic inside it, say) keeps its checked refinement
+                    // on its captured value rather than losing both.
+                    match self.refine_view(&actual).filter(|r| index_required && reading.is_none() && r.base.is_some()) {
+                        Some(refinement) => refinement,
+                        None => return Ok((checked, reading)),
+                    }
                 }
             };
             (checked, refinement)

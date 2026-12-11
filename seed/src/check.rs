@@ -7321,6 +7321,11 @@ struct Checker {
     /// Checked bodies retained for termination checks of computations inside
     /// erased evidence. A pure arrow alone grants no termination authority.
     erasure_bodies: HashMap<GlobalId, (Vec<LocalId>, ECore)>,
+    /// Checked pure units whose body was not retained but was scanned at
+    /// definition time and observes no byte contents (the same
+    /// `native_core_effect` scan a retained body gets at each query).
+    /// Without it a released user body reads as a byte observer.
+    byte_free_units: HashSet<GlobalId>,
     /// When false (no user module uses proofs, refinements, rewrites, machines,
     /// contracts, or mutation laws), large non-prelude user functions skip
     /// retaining full `ECore` clones in `erasure_bodies`.
@@ -8455,6 +8460,7 @@ impl Checker {
             logical_call_sites: HashMap::new(),
             logical_refs_dirty: false,
             erasure_bodies: HashMap::new(),
+            byte_free_units: HashSet::new(),
             retain_all_user_erasure_bodies: true,
             native_no_byte_debts: RefCell::new(Vec::new()),
             erasure_type_params: HashMap::new(),
@@ -10124,10 +10130,15 @@ impl Checker {
             if !fv.iter().all(|x| *x == rv.binder || avs.contains(x)) {
                 continue;
             }
+            // A live observer elsewhere in the fact requires a strict
+            // binding's captured ev_* origin; a syntactic application has no
+            // such epoch. The subject itself may observe: the callee states
+            // its refinement of every result it returns, so a fact over the
+            // subject (still the binder in `rv.pred`) and stable readings
+            // holds of each evaluation of it (`nat-rem (instr-op i) 256 <
+            // 256` whatever `instr-op` reads).
+            if self.ev_prop_observes_bytes(&rv.pred, &Env::default()) { continue; }
             let f = rv.pred.subst(&rv.binder, term);
-            // A live observer result requires a strict binding's captured
-            // ev_* origin; a syntactic application has no such epoch.
-            if self.ev_prop_observes_bytes(&f, &Env::default()) { continue; }
             if !out.contains(&f) {
                 out.push(f);
             }
