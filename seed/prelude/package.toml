@@ -297,6 +297,7 @@ modules = [
   { path = "meta/attr/json.cinch" },
   { path = "meta/derive/json-layout.cinch" },
   { path = "meta/derive/to-json.cinch" },
+  { path = "meta/derive/from-json.cinch" },
   { path = "text/json/dynamic.cinch" },
   { path = "text/json/legacy.cinch" },
   { path = "text/text-proto.cinch" },

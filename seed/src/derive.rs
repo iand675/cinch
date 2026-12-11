@@ -284,28 +284,6 @@ fn parse_casing(raw: &str, span: Span, key: &str) -> Result<Casing> {
     }
 }
 
-/// Check a `#[json(...)]` attribute where it is attached: on a type, its
-/// options configure the built-in JSON derivers; on a record field, the
-/// one field option is `flatten`.
-pub fn check_json_attr(attr: &Attribute, on_field: bool) -> Result<()> {
-    if !on_field {
-        return parse_json_attr(attr, &mut JsonDeriveOptions::default());
-    }
-    let items = attr.args.as_deref().map(split_attr_items).unwrap_or_default();
-    if items.is_empty() {
-        return Err(Error::at(attr.span, "`#[json(...)]` on a field requires an option (`flatten`)"));
-    }
-    for item in items {
-        if item.trim() != "flatten" {
-            return Err(Error::at(
-                attr.span,
-                format!("unknown field option `{}` in `#[json(...)]` (a record field takes `flatten`)", item.trim()),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn parse_json_attr(attr: &Attribute, opts: &mut JsonDeriveOptions) -> Result<()> {
     let Some(raw) = &attr.args else {
         return Err(Error::at(
@@ -2097,14 +2075,18 @@ fn derive_kind_named(class: &str) -> DeriveKind {
 }
 
 /// Returns true if `class_path` names a built-in class whose instance
-/// `derive.rs` still generates when no deriver produced one
-/// (`FromJSON`; `Generic`, `Eq`, `Show` and `ToJSON` are derived by
-/// `meta/derive/generic`, `meta/derive/eq`, `meta/derive/show` and
-/// `meta/derive/to-json`).
+/// `derive.rs` still generates when no deriver produced one (none:
+/// `Generic`, `Eq`, `Show`, `ToJSON` and `FromJSON` are derived by the
+/// rules in `meta/derive`).
 pub fn is_legacy_builtin_derive(class_path: &ConPath) -> bool {
     !matches!(
         classify_derive_class(class_path),
-        DeriveKind::AnyClass | DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON
+        DeriveKind::AnyClass
+            | DeriveKind::Generic
+            | DeriveKind::Eq
+            | DeriveKind::Show
+            | DeriveKind::ToJSON
+            | DeriveKind::FromJSON
     )
 }
 
@@ -2123,12 +2105,6 @@ pub fn expand_single_data_derive_fallback(
     }
     let kind = classify_derive_class(class_path);
     let is_newtype = has_repr_transparent(attrs);
-    let mut json_opts = JsonDeriveOptions::default();
-    for attr in attrs {
-        if attr.name() == "json" {
-            parse_json_attr(attr, &mut json_opts)?;
-        }
-    }
     let shape = shape_from_data(data, is_newtype)?;
     let mut decls = Vec::new();
     let imports = derive_kind_imports(kind)
@@ -2137,10 +2113,12 @@ pub fn expand_single_data_derive_fallback(
         .map(|(path, alias)| mk_import(path, alias, span))
         .collect();
     match kind {
-        DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
-        DeriveKind::Generic | DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON | DeriveKind::AnyClass => {
-            unreachable!()
-        }
+        DeriveKind::Generic
+        | DeriveKind::Eq
+        | DeriveKind::Show
+        | DeriveKind::ToJSON
+        | DeriveKind::FromJSON
+        | DeriveKind::AnyClass => unreachable!(),
     }
     Ok(Some((decls, imports)))
 }
@@ -2151,15 +2129,9 @@ type DeriveImport = (&'static [&'static str], &'static str);
 /// each is read under.
 fn derive_kind_imports(kind: DeriveKind) -> &'static [DeriveImport] {
     const GENERIC: &[DeriveImport] = &[(&["data", "generic"], GENERIC_ALIAS)];
-    const FROM_JSON: &[DeriveImport] = &[
-        (&["text", "json", "types"], JSON_TYPES_ALIAS),
-        (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
-        (&["data", "string"], STRING_ALIAS),
-    ];
     match kind {
         DeriveKind::Generic => GENERIC,
-        DeriveKind::FromJSON => FROM_JSON,
-        DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON | DeriveKind::AnyClass => &[],
+        DeriveKind::Eq | DeriveKind::Show | DeriveKind::ToJSON | DeriveKind::FromJSON | DeriveKind::AnyClass => &[],
     }
 }
 

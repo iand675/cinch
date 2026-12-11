@@ -24,7 +24,7 @@ import data/string
 import data/symbol
 import relation/eq ((==))
 
-export var, vars, con, app, apply, pat-ctor, tuple, alt
+export var, vars, con, app, apply, pat-ctor, tuple, lam, alt
 export string-lit, bool-lit, list, option
 
 
@@ -65,6 +65,10 @@ meta pat-ctor ctor ps = apply (con ctor) ps
 -- The pair `(a, b)`, an expression or a pattern.
 meta tuple: ExprAst -> ExprAst -> ExprAst
 meta tuple a b = quote-value { ($(a), $(b)) }
+
+-- The function `\pat -> body`.
+meta lam: ExprAst -> ExprAst -> ExprAst
+meta lam pat body = quote-value { \$(pat) -> $(body) }
 
 -- The alternative `pat -> body`.
 meta alt: ExprAst -> ExprAst -> AltAst
