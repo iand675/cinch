@@ -14241,13 +14241,17 @@ impl Checker {
                     // Build callee formal -> actual ITerm substitution map (for simultaneous substitution).
                     let mut subst_map: HashMap<String, ITerm> = HashMap::new();
                     let mut arg_by_param: HashMap<String, &ast::Term> = HashMap::new();
-                    // Exactness side conditions the argument readings assume
-                    // (`saturating-sub-u64 n 1` reads as `n - 1` only under
-                    // `1 <= n`). They join the hypotheses the measure proof
-                    // runs under, so an argument whose guard the branch does
-                    // not supply stays unreadable and the proof is refused.
-                    let mut step_sides: Vec<PTerm> = Vec::new();
+                    // Exactness and no-wrap side conditions each argument's
+                    // reading assumes (`saturating-sub-u64 n 1` reads as `n -
+                    // 1` only under `1 <= n`; `wrapping-add-u64 idx 1` is
+                    // `idx + 1` only below the carrier's maximum). They are
+                    // kept per argument: only the arguments a measure actually
+                    // reads contribute obligations, so an accumulator that no
+                    // measure mentions (`f (dec n) (wrapping-add-u64 acc 2)`)
+                    // does not have to justify its own step.
+                    let mut arg_sides: Vec<Vec<PTerm>> = vec![Vec::new(); callee_param_names.len()];
                     for (idx, pname_opt) in callee_param_names.iter().enumerate() {
+                        let step_sides = &mut arg_sides[idx];
                         if let Some(pname) = pname_opt {
                             arg_by_param.insert(pname.clone(), call_args[idx]);
                             // A step spelled through a same-module helper
@@ -14380,15 +14384,34 @@ impl Checker {
                         // unguarded step fails here, which is what keeps
                         // `f n = f (saturating-sub-u64 n 0)` and its
                         // guard-mutated variants refused.
+                        // The obligations this measure carries: those of the
+                        // arguments its own callee-side term reads. An
+                        // argument no measure mentions contributes none.
+                        let mut measure_sides: Vec<PTerm> = Vec::new();
+                        if let Some(callee_it) = &callee_measure_iterms[j] {
+                            let mut formals_used = Vec::new();
+                            callee_it.free_vars(&mut formals_used);
+                            for (idx, pname_opt) in callee_param_names.iter().enumerate() {
+                                if let Some(pn) = pname_opt {
+                                    if formals_used.iter().any(|f| f == pn) {
+                                        for side in &arg_sides[idx] {
+                                            if !measure_sides.contains(side) {
+                                                measure_sides.push(side.clone());
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let mut sides_ok = true;
-                        for side in &step_sides {
+                        for side in &measure_sides {
                             if omega_entails(&env.hyps, side, &env.sorts).is_none() {
                                 sides_ok = false;
                                 break;
                             }
                         }
                         if !sides_ok {
-                            last_reason = format!("the recursive argument at `{callee_name}` is a truncating step whose exactness (`{}`) is not proved in this branch, so it is not arithmetic on the measure", step_sides.first().map(|p| format!("{p:?}")).unwrap_or_default());
+                            last_reason = format!("the recursive argument at `{callee_name}` is a truncating step whose exactness (`{}`) is not proved in this branch, so it is not arithmetic on the measure", measure_sides.first().map(|p| format!("{p:?}")).unwrap_or_default());
                             break;
                         }
                         // The measure goals run under the branch's facts and
@@ -14397,7 +14420,7 @@ impl Checker {
                             .hyps
                             .iter()
                             .cloned()
-                            .chain(step_sides.iter().cloned())
+                            .chain(measure_sides.iter().cloned())
                             .collect();
                         // Well-foundedness: the measure must be a natural
                         // number at every call that recurses, and strictly
