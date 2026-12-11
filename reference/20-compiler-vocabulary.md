@@ -243,7 +243,7 @@ Standard-library `meta/*` modules provide ergonomic row builders and reusable an
 | `meta/compiler` | Smart builders (`diag/*`, `decl/*`, `test/*`, `artifact/*`, `wrap/*`) for `compiler/*` inserts. |
 | `meta/ast` | Structural constructors (`ast/alt`, `ast/pat-ctor`, `ast/field-pat`, `ast/field-init`, `ast/stmt`, `type-ref`). |
 | `meta/lattice` | `Lattice` signature (`bottom`, `join`, `widen`) and combinators (`BoolOr`, `BoolAnd`, `Max`, `Min`, `Set`, `Map`, `Const`, `Priority`). |
-| `meta/derive`, `meta/derive/eq`, `meta/derive/show` | Computes minimal constraint bounds across recursive types (`ParamNeeds`, `derived-constraints`, `fields-of`, `ctors-of`) and provides standard `Eq`/`Show` derivers. |
+| `meta/derive` | The queries a deriver asks: `fields-of`, `ctors-of`, `source-instance`, `has-instance`, and `derived-constraints`, which reads the minimal constraint bounds the compiler computes across recursive types (`meta/ParamNeeds`). |
 | `meta/delegate` | `deriving newtype` and `#[delegate(Sig)]` forwarding rules. |
 | `meta/std` | Pre-indexed call-graph and scope recipes (`calls/reaches-attr`, `calls/reaches-effect`, `calls/repeated`, `scope/forbid-attr-in`, `scope/forbid-module-in`, `taint/check`). |
 | `meta/dataflow`, `meta/taint` | Context-sensitive interprocedural dataflow summaries (`FlowSummary`, `Source`, `Sink`, `Sanitizer`) and field-sensitive taint tracking with branch guards (`TaintConfig`, `Node`). |
@@ -258,7 +258,7 @@ meta identity-code: ExprAst -> ExprAst
 meta identity-code x = [| let v = $(x) in v |]
 
 meta rule emit-answer = do
-  m <- package/meta/modules { path = "main" }
+  m <- package/meta/modules { path = module-path "Main" }
   insert compiler/ValueDecl (
     decl/in m.path m.span (quote-value
       answer: Int

@@ -12,7 +12,7 @@ Here is a complete custom lint that catches any call to a function tagged `#[leg
 
 <!-- cinch:run exit=0 -->
 ```cinch
-import meta/compiler
+import meta/compiler (diag)
 
 meta attr legacy () on Function
 
@@ -21,12 +21,12 @@ old-hash: Int -> Int
 old-hash x = x + 1
 
 meta lint no-legacy-calls = do
-  site <- meta/calls { callee = fn }
-  meta/attrs { target = fn, name = "legacy" }
+  site <- meta/calls
+  a <- meta/attrs { target = site.callee, name = "legacy" }
   insert compiler/Diagnostic (diag/warning "no-legacy-calls" site.span "avoid #[legacy] helpers")
 
 main: Int
-main = 0
+main = old-hash 0 - 1
 ```
 
 # Core declarations and table constraints
@@ -164,13 +164,13 @@ Code-generating rules construct typed AST fragments using quotation blocks or `m
 
 <!-- cinch:run exit=42 -->
 ```cinch
-import meta/compiler
+import meta/compiler (decl)
 
 meta identity-code: ExprAst -> ExprAst
 meta identity-code x = [| let v = $(x) in v |]
 
 meta rule emit-answer = do
-  m <- package/meta/modules { path = "main" }
+  m <- package/meta/modules { path = module-path "Main" }
   insert compiler/ValueDecl (
     decl/in m.path m.span (quote-value
       answer: Int
@@ -185,13 +185,13 @@ When generated code fails typechecking, the compiler reports both the template l
 
 <!-- cinch:project group=14-staging-and-macros-provenance file=macros.cinch -->
 ```cinch
-import meta/compiler
+import meta/compiler (decl)
 
 wrong: Bool
 wrong = True
 
 meta rule emit-bad = do
-  m <- package/meta/modules { path = "main" }
+  m <- package/meta/modules { path = module-path "Main" }
   insert compiler/ValueDecl (
     decl/in m.path m.span (quote-value
       broken: Int
@@ -211,22 +211,82 @@ main = 0
 
 ## Relational deriving (`meta/derive`)
 
-Hand-written deriving logic in compilers often guesses overly strict type constraints on recursive or mutually recursive types. Cinch implements `deriving (...)` as ordinary prelude rules in `meta/derive` (covering standard instances such as `Eq` and `Show`):
+Hand-written deriving logic in compilers often guesses overly strict type constraints on recursive or mutually recursive types. In Cinch a `deriving (Sig)` clause adds a `compiler/DeriveRequest` row, and a deriver is an ordinary rule over those rows. The base module `meta/derive` provides the queries a deriver asks: `fields-of` and `ctors-of` read a type's fields and constructors, `source-instance` finds a hand-written instance (so the deriver can skip the type), `has-instance` asks whether any instance exists, and `derived-constraints` gives the instance context.
 
-1. When mutually recursive types reference each other (such as a tree and forest pair), deciding whether `Eq (Tree a)` needs `Eq a` requires iterating across both definitions together. `meta/derive` models that reachability question as a boolean lattice (`ParamNeeds`), propagating reachability until both types settle.
+1. When mutually recursive types reference each other (such as a tree and forest pair), deciding whether `Eq (Tree a)` needs `Eq a` requires iterating across both definitions together. The compiler models that reachability question as a boolean lattice (`meta/ParamNeeds`), propagating reachability until both types settle; `derived-constraints` reads the settled lattice, so `Box a` with a field of type `a` gets `Size a =>` and a phantom parameter gets nothing.
 2. Strategy arguments (`deriving (ToJson (json/snake-case))`) and newtype delegation (`deriving newtype` or `#[delegate(Sig)]`) pass straight into `compiler/DeriveRequest`.
 3. Every generated instance enforces the strict orphan rule (either the target type or the signature belongs to the current package, or the declaration is a `named instance`) and registers into `compiler/InstanceIndex` so overlapping instances fail coherence (`E-META-CONFLICT`).
+
+This deriver for a `Size` signature counts each type's fields and constructors, and constrains the instance only where `derived-constraints` says so:
+
+<!-- cinch:project group=14-staging-and-macros-derive file=size.cinch -->
+```cinch
+import meta/compiler (decl, package)
+import meta/derive (source-instance, fields-of, ctors-of, derived-constraints)
+export Size, size
+
+signature Size a
+  size: a -> Int
+
+instance Size Int
+  size n = n
+
+meta plain: Symbol -> Int -> InstanceDeclAst
+meta plain t n = quote-instance
+  instance Size $(t)
+    size _ = $(quoteInt n)
+
+meta constrained: Symbol -> Int -> InstanceDeclAst
+meta constrained t n = quote-instance
+  instance Size a => Size ($(t) a)
+    size _ = $(quoteInt n)
+
+-- `size` of a derived type counts its fields and constructors.
+scoped meta rule derive-size = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'size/Size)
+  guard (none? (source-instance req.signature req.target))
+  fields <- sort-by (.index) (fields-of package req.target)
+  ctors <- sort-by (.index) (ctors-of package req.target)
+  ctx <- derived-constraints req.signature req.target
+  let n = length fields + length ctors
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (
+    if length ctx > 0 then constrained req.target n else plain req.target n))
+```
+
+<!-- cinch:project group=14-staging-and-macros-derive file=main.cinch exit=4 -->
+```cinch
+import size
+use meta size
+
+data Point deriving (Size) = { x: Int, y: Int }
+
+data Box a deriving (Size)
+  | Box a
+
+main: Int
+main = size (Point 1 2) + size (Box 7)
+```
 
 ## Extensible sums (`open data` and `extend`)
 
 Closed `data` sums require every constructor to live in one file. When plugins, AST nodes, or domain events need new variants added downstream without breaking pattern-match exhaustiveness, declare an `open data` type and add variants with `extend`:
 
+<!-- cinch:run exit=42 -->
 ```cinch
 open data Event (scope = package)
   | Started
 
 extend Event
   | Stopped Int
+
+code: Event -> Int
+code e = case e of
+  Started -> 0
+  Stopped n -> n
+
+main: Int
+main = code (Stopped 42)
 ```
 
 A `scope = package` sum seals at the end of Step 2b after all modules in the package contribute their `extend` rows; a `scope = world` sum seals at Step 4 link time using linker-assigned tag symbols (`__cinch_open_tag_*`), keeping downstream pattern matches exhaustive without recompiling upstream packages.
@@ -258,27 +318,49 @@ Wrappers target ordinary functions, type-class method implementations, or effect
 
 For example, these two rules attach OpenTelemetry spans to every `#[db-query]` function and retry middleware to every `#[idempotent-rpc]` without modifying the wrapped functions:
 
+<!-- cinch:run exit=42 -->
 ```cinch
-import meta/compiler
+import meta/compiler (wrap)
 
 meta attr db-query () on Function
 meta attr idempotent-rpc () on Function
 
+-- An `Observe` wrapper receives the wrapped function's symbol.
+observe-span: Symbol -> Unit
+observe-span _ = ()
+
+-- An `Around` wrapper receives the wrapped function's symbol, the
+-- wrapped call, and its argument, and decides how the call runs: here it
+-- retries a zero result once.
+with-retry: Symbol -> (Int -> Int) -> Int -> Int
+with-retry _ proceed x = case proceed x of
+  0 -> proceed (x + 1)
+  r -> r
+
+#[db-query]
+load-order: Int -> Int
+load-order id = id + 1
+
+#[idempotent-rpc]
+charge: Int -> Int
+charge amount = if amount == 0 then 0 else amount
+
 meta rule trace-db-queries = do
   a <- package/meta/attrs { name = "db-query" }
   insert compiler/WrapFn (
-    wrap/observe a.target 'otel/observe-span
+    wrap/observe a.target 'Main/observe-span
       |> wrap/priority 10
-      |> wrap/meta (symbol-name a.target)
   )
 
 meta rule retry-rpcs = do
   a <- package/meta/attrs { name = "idempotent-rpc" }
   insert compiler/WrapFn (
-    wrap/around a.target 'resilience/with-retry
+    wrap/around a.target 'Main/with-retry
       |> wrap/priority 20
-      |> wrap/meta 3
   )
+
+main: Int
+main = load-order 20 + charge 0 + 20
 ```
 
 Each mode enforces a strict soundness tier:
@@ -331,10 +413,11 @@ Attempting to write to an ungranted sink fails with `E-META-CAPABILITY`.
 
 When a compile-time rule needs external schemas or configuration data, `snapshot` invokes an external tool or source, populates a `meta table`, and pins its content digest in the build's lockfile snapshot receipt:
 
+<!-- cinch:reject contains="SQL column is missing from snapshot" -->
 ```cinch
-import meta/compiler
+import meta/compiler (diag)
 
-meta attr sql-column (col: String) on Function
+meta attr sql-column (table: String, col: String) on Function
 
 meta table DbColumn = { table_name: String, col_name: String, sql_type: String, nullable: Bool }
 
@@ -342,10 +425,19 @@ snapshot "postgres-schema" (env = "CINCH_SCHEMA_TOOL") into DbColumn
 
 meta lint check-sql-column-refs = do
   a <- package/attr/sql-column
-  let (tbl, col) = split-dot a.col
-  guard (none? (package/DbColumn { table_name = tbl, col_name = col }))
-  error-at a.span ("SQL column `" <> tbl <> "." <> col <> "` is missing from snapshot `postgres-schema`")
+  guard (none? (package/DbColumn { table_name = a.table, col_name = a.col }))
+  insert compiler/Diagnostic (
+    diag/error "sql-column" a.span "SQL column is missing from snapshot `postgres-schema`")
+
+#[sql-column("orders", "total")]
+order-total: Int -> Int
+order-total id = id
+
+main: Int
+main = 0
 ```
+
+With no schema tool configured the snapshot is empty, so checking this example reports the missing column.
 
 Control replay via `CINCH_STAGE_MODE`: `refresh` (default) captures external sources and updates the lockfile snapshot receipt, `replay` reads strictly from recorded receipts without invoking external tools (for reproducible CI builds), and `live` reads external sources directly without recording.
 
