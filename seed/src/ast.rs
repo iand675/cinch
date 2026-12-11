@@ -539,6 +539,10 @@ pub enum Pat {
         rest: bool,
         span: Span,
     },
+    /// `$(#args ps)` among a constructor pattern's arguments in a
+    /// quotation: a list of patterns, written as expression syntax, that
+    /// become that many arguments where the quotation lands.
+    Splice(Box<Term>, Span),
 }
 
 #[derive(crate::StackClone, Debug)]
@@ -561,6 +565,7 @@ impl Pat {
             | Pat::Tuple(_, s)
             | Pat::List(_, s)
             | Pat::Cons(_, _, s)
+            | Pat::Splice(_, s)
             | Pat::Record { span: s, .. } => *s,
         }
     }
@@ -926,6 +931,9 @@ pub enum SpliceKind {
     Fields,
     Stmts,
     Ctors,
+    /// `$(#args xs)` among an application's or a constructor pattern's
+    /// arguments: a list spliced as that many arguments.
+    Args,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3325,6 +3333,7 @@ fn hyg_pat_named(p: &Pat, cx: &mut HygCx, sc: &mut HygScope, names: &[(Name, Nam
             }
             Pat::Record { con, fields: out, rest: *rest, span: *span }
         }
+        Pat::Splice(tm, sp) => Pat::Splice(Box::new(hyg_term(tm, cx, sc)?), *sp),
     })
 }
 
@@ -4786,24 +4795,16 @@ fn subst_holes_optic_seg(seg: &OpticSeg, vals: &[Term]) -> OpticSeg {
 fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
     match p {
         Pat::Con(cp, ps, s) => {
-            // `$( e )` with no arguments may stand for a whole pattern: a
-            // literal (`quoteString`, `quoteInt`) or other code.
-            if ps.is_empty() {
-                if let Some(pat) = cp
-                    .segments
-                    .iter()
-                    .find_map(Name::splice_hole)
-                    .and_then(|i| vals.get(i))
-                    .and_then(|term| spliced_literal_pat(peel_code_annotation(term)))
-                {
-                    return pat;
-                }
+            let args = subst_pat_args(ps, vals);
+            match cp.segments.iter().find_map(Name::splice_hole).and_then(|i| vals.get(i)) {
+                // `$( e )` stands for the pattern its code names: a
+                // constructor (a `Symbol`, a `Name` or constructor code)
+                // taking the written arguments, or with none written, any
+                // pattern the code is written as (`Seg a0 a1`, a literal,
+                // a variable).
+                Some(value) => spliced_pat(peel_code_annotation(value), args, *s),
+                None => Pat::Con(cp.clone(), args, *s),
             }
-            Pat::Con(
-                subst_con_splice(cp, vals),
-                ps.iter().map(|x| subst_holes_pat(x, vals)).collect(),
-                *s,
-            )
         }
         Pat::As(n, inner, s) => Pat::As(n.clone(), Box::new(subst_holes_pat(inner, vals)), *s),
         Pat::Tuple(ps, s) => Pat::Tuple(ps.iter().map(|x| subst_holes_pat(x, vals)).collect(), *s),
@@ -4864,34 +4865,51 @@ fn subst_holes_pat(p: &Pat, vals: &[Term]) -> Pat {
                 span: *span,
             }
         }
+        Pat::Splice(tm, s) => Pat::Splice(Box::new(subst_holes(tm, vals)), *s),
         _ => p.clone(),
     }
 }
 
-/// A constructor path whose name was spliced (`$( e )` in a pattern): the
-/// constructor the hole's value names, a `Symbol` spelled `'mod/path/Ctor`
-/// or `'Ctor`, or a `Name`.
-fn subst_con_splice(cp: &ConPath, vals: &[Term]) -> ConPath {
-    let Some(idx) = cp.segments.iter().find_map(Name::splice_hole) else {
-        return cp.clone();
-    };
-    let span = cp.span();
-    match vals.get(idx).map(peel_code_annotation) {
-        Some(Term::Con(path)) => path.clone(),
-        Some(Term::Var(vp)) => {
-            let mut segments = vp.quals.clone();
-            segments.push(vp.name.clone());
-            ConPath { segments }
+/// A constructor pattern's arguments, with each `$(#args ps)` slot
+/// replaced by the patterns its list holds.
+#[crate::grows_stack]
+fn subst_pat_args(ps: &[Pat], vals: &[Term]) -> Vec<Pat> {
+    let mut out = Vec::with_capacity(ps.len());
+    for p in ps {
+        match p {
+            Pat::Splice(tm, s) => match subst_holes(tm, vals) {
+                Term::List(items, _) => out.extend(items.iter().map(term_to_pat)),
+                other => out.push(Pat::Splice(Box::new(other), *s)),
+            },
+            other => out.push(subst_holes_pat(other, vals)),
         }
-        Some(Term::Sym(text, _)) => ConPath {
-            segments: text
-                .strip_prefix('\'')
-                .unwrap_or(text)
-                .split('/')
-                .map(|seg| Name::new(seg, span))
-                .collect(),
+    }
+    out
+}
+
+/// The pattern a pattern splice's code stands for, given the arguments
+/// written after it. A `Symbol` spelled `'mod/path/Ctor` or `'Ctor`, a
+/// capitalized `Name` and constructor code name a constructor; with no
+/// arguments written, any other code is read as the pattern it spells
+/// (`term_to_pat`), and applied constructor code takes the written
+/// arguments after its own.
+fn spliced_pat(value: &Term, args: Vec<Pat>, span: Span) -> Pat {
+    match value {
+        Term::Sym(text, _) => Pat::Con(
+            ConPath {
+                segments: text.strip_prefix('\'').unwrap_or(text).split('/').map(|seg| Name::new(seg, span)).collect(),
+            },
+            args,
+            span,
+        ),
+        other => match term_to_pat(other) {
+            Pat::Con(path, mut own, s) => {
+                own.extend(args);
+                Pat::Con(path, own, s)
+            }
+            Pat::Var(name, s) if !args.is_empty() => Pat::Con(ConPath { segments: vec![name] }, args, s),
+            pat => pat,
         },
-        _ => cp.clone(),
     }
 }
 
@@ -4904,20 +4922,27 @@ fn peel_code_annotation(t: &Term) -> &Term {
     }
 }
 
-/// The literal pattern a pattern splice's code stands for (`quoteString`,
-/// `quoteInt`, `()`); `None` for anything else, which names a constructor.
-fn spliced_literal_pat(t: &Term) -> Option<Pat> {
-    match t {
-        Term::Str(s, sp) => Some(Pat::Str(s.clone(), *sp)),
-        Term::Int(s, sp) => Some(Pat::Int(s.clone(), *sp)),
-        Term::Unit(sp) => Some(Pat::Unit(*sp)),
-        _ => None,
-    }
+/// Whether a name spells a constructor: its first letter is uppercase.
+fn names_constructor(name: &Name) -> bool {
+    name.text.chars().next().is_some_and(char::is_uppercase)
 }
 
+/// The pattern expression syntax spells: a variable, a literal, `_`, a
+/// tuple or list, or a constructor applied to argument patterns, however
+/// the application nests (`$(f) $(x)` builds `(Seg a0) a1`).
+#[crate::grows_stack]
 fn term_to_pat(t: &Term) -> Pat {
-    match t {
-        Term::Var(vp) if vp.quals.is_empty() => Pat::Var(vp.name.clone(), vp.name.span),
+    match peel_code_annotation(t) {
+        Term::Hole(sp) => Pat::Wild(*sp),
+        Term::Var(vp) if vp.quals.is_empty() && vp.name.text == "_" => Pat::Wild(vp.name.span),
+        Term::Var(vp) if vp.quals.is_empty() && !names_constructor(&vp.name) => {
+            Pat::Var(vp.name.clone(), vp.name.span)
+        }
+        Term::Var(vp) if names_constructor(&vp.name) => {
+            let mut segments = vp.quals.clone();
+            segments.push(vp.name.clone());
+            Pat::Con(ConPath { segments }, Vec::new(), vp.name.span)
+        }
         Term::Unit(sp) => Pat::Unit(*sp),
         Term::Int(s, sp) => Pat::Int(s.clone(), *sp),
         Term::Str(s, sp) => Pat::Str(s.clone(), *sp),
@@ -4925,11 +4950,14 @@ fn term_to_pat(t: &Term) -> Pat {
         Term::Con(cp) => Pat::Con(cp.clone(), Vec::new(), cp.span()),
         Term::Tuple(xs, sp) => Pat::Tuple(xs.iter().map(term_to_pat).collect(), *sp),
         Term::List(xs, sp) => Pat::List(xs.iter().map(term_to_pat).collect(), *sp),
-        Term::App(h, args, sp) => match h.as_ref() {
-            Term::Con(cp) => Pat::Con(cp.clone(), args.iter().map(term_to_pat).collect(), *sp),
+        Term::App(h, args, sp) => match term_to_pat(h) {
+            Pat::Con(cp, mut own, _) => {
+                own.extend(args.iter().map(term_to_pat));
+                Pat::Con(cp, own, *sp)
+            }
             _ => Pat::Wild(*sp),
         },
-        _ => Pat::Wild(t.span()),
+        other => Pat::Wild(other.span()),
     }
 }
 
@@ -5220,11 +5248,27 @@ pub fn subst_holes(t: &Term, vals: &[Term]) -> Term {
         Term::SpliceHole { idx, .. } => vals[*idx].clone(),
         Term::Var(_) | Term::Con(_) | Term::Int(_, _) | Term::Float(_, _) | Term::Str(_, _) | Term::Char(_, _) | Term::Sym(_, _)
         | Term::Unit(_) | Term::Hole(_) | Term::SeqOp(_, _) => t.clone(),
-        Term::App(f, args, s) => Term::App(
-            Box::new(subst_holes(f, vals)),
-            args.iter().map(|a| subst_holes(a, vals)).collect(),
-            *s,
-        ),
+        Term::App(f, args, s) => {
+            // A spliced head that is itself an application takes the
+            // written arguments after its own, and `$(#args xs)` stands
+            // for as many arguments as `xs` holds: `$(f) $(#args xs)`
+            // builds one flat application, and with no arguments at all,
+            // the head alone.
+            let (head, mut out) = match subst_holes(f, vals) {
+                Term::App(g, own, _) if matches!(**f, Term::SpliceHole { .. }) => (*g, own),
+                head => (head, Vec::with_capacity(args.len())),
+            };
+            for a in args {
+                match a {
+                    Term::SpliceHole { kind: SpliceKind::Args, idx, .. } => match &vals[*idx] {
+                        Term::List(items, _) => out.extend(items.iter().cloned()),
+                        other => out.push(other.clone()),
+                    },
+                    _ => out.push(subst_holes(a, vals)),
+                }
+            }
+            if out.is_empty() { head } else { Term::App(Box::new(head), out, *s) }
+        }
         Term::Lam(pats, body, s) => Term::Lam(
             pats.iter().map(|p| subst_holes_pat(p, vals)).collect(),
             Box::new(subst_holes(body, vals)),
@@ -5798,6 +5842,11 @@ fn collect_pat_holes(pat: &mut Pat, holes: &mut Vec<HoleExpr>) {
         Pat::Cons(h, t, _) => {
             collect_pat_holes(h, holes);
             collect_pat_holes(t, holes);
+        }
+        Pat::Splice(tm, span) => {
+            let idx = holes.len();
+            holes.push(HoleExpr::Slot { kind: SpliceKind::Args, body: tm.clone() });
+            **tm = Term::SpliceHole { kind: SpliceKind::Args, idx, span: *span };
         }
         Pat::Record { fields, .. } => {
             for f in fields {

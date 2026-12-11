@@ -1,0 +1,71 @@
+-- Meta.Ast: builders for the pieces of syntax a deriver assembles
+-- (design/relational-metaprogramming-proposal.md section 2.4).
+--
+-- Each builder returns untyped syntax, checked where it lands: an
+-- `ExprAst` is an expression or, spliced where a pattern belongs, the
+-- pattern it spells, and an `AltAst` is one `case` alternative for a
+-- `$(#alts ...)` slot. A rule imports the module under its qualifier:
+--
+--   import meta/ast as ast
+--
+--   meta eq-alt: MetaCtors -> AltAst
+--   meta eq-alt c =
+--     let n = list-length c.arg_types in
+--     ast/alt (ast/tuple (ast/pat-ctor (intern c.name) (ast/vars "a" n)) (ast/pat-ctor (intern c.name) (ast/vars "b" n)))
+--       (quote-value { True })
+--
+-- Names a builder makes (`ast/var "x"`) are not renamed by hygiene: a
+-- pattern binds them and a body built separately reads them.
+
+import data/core
+import data/list
+import data/string
+import data/symbol
+import relation/eq ((==))
+
+export var, vars, con, app, apply, pat-ctor, tuple, alt
+
+
+-- A reference to the binding named `name` where the code lands: a
+-- variable, or with a capitalized name, a constructor. In a pattern, a
+-- lowercase name binds a variable.
+meta var: String -> ExprAst
+meta var name = quote-value { $(sym-to-name (intern name)) }
+
+-- The `n` names `prefix0`, `prefix1`, ... as `var`s.
+meta vars: String -> Nat -> List ExprAst
+meta vars prefix n = vars-from prefix 0 n
+
+meta vars-from: String -> Nat -> Nat -> List ExprAst
+meta vars-from prefix i n =
+  if i == n then Nil
+  else Cons (var (string-concat prefix (string-from-nat i))) (vars-from prefix (i + 1) n)
+
+-- The constructor `ctor` names, written by its bare name (`'Seg`), read
+-- where the code lands.
+meta con: Symbol -> ExprAst
+meta con ctor = quote-value { $(sym-to-name ctor) }
+
+-- `f` applied to `x`.
+meta app: ExprAst -> ExprAst -> ExprAst
+meta app f x = quote-value { $(f) $(x) }
+
+-- `f` applied to every argument of `xs`, one flat application, or `f`
+-- itself when `xs` is empty.
+meta apply: ExprAst -> List ExprAst -> ExprAst
+meta apply f xs = quote-value { $(f) $(#args xs) }
+
+-- The constructor pattern `ctor p1 ... pn`, as syntax a pattern splice
+-- reads.
+meta pat-ctor: Symbol -> List ExprAst -> ExprAst
+meta pat-ctor ctor ps = apply (con ctor) ps
+
+-- The pair `(a, b)`, an expression or a pattern.
+meta tuple: ExprAst -> ExprAst -> ExprAst
+meta tuple a b = quote-value { ($(a), $(b)) }
+
+-- The alternative `pat -> body`.
+meta alt: ExprAst -> ExprAst -> AltAst
+meta alt pat body = quote-value
+  case () of
+    $(pat) -> $(body)

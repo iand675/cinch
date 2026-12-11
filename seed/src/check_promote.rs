@@ -407,6 +407,7 @@ impl Checker {
             ast::Pat::Record { .. } => {
                 Err("record field patterns are not yet supported in promoted functions".into())
             }
+            ast::Pat::Splice(..) => Err("a `$(#args ...)` pattern splice is only valid inside a quotation".into()),
         }
     }
 

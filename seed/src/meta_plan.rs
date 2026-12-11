@@ -792,7 +792,7 @@ fn lower_pat_constraints_inner(
             let _ = cx.push_var(&n.text);
             lower_pat_constraints(cx, inner, bound_expr, preds);
         }
-        Pat::Unit(_) | Pat::List(..) | Pat::Cons(..) => {}
+        Pat::Unit(_) | Pat::List(..) | Pat::Cons(..) | Pat::Splice(..) => {}
     }
 }
 

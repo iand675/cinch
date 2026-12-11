@@ -656,7 +656,8 @@ fn pat_names(p: &ast::Pat, out: &mut Vec<String>) {
                 }
             }
         }
-        ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _) => {}
+        ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _)
+        | ast::Pat::Splice(..) => {}
     }
 }
 
@@ -13881,7 +13882,8 @@ impl Checker {
                 | ast::Pat::Unit(_)
                 | ast::Pat::Int(_, _)
                 | ast::Pat::Str(_, _)
-                | ast::Pat::Sym(_, _) => {}
+                | ast::Pat::Sym(_, _)
+                | ast::Pat::Splice(..) => {}
                 ast::Pat::Con(_, subs, _)
                 | ast::Pat::Tuple(subs, _)
                 | ast::Pat::List(subs, _) => {

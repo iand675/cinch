@@ -274,3 +274,130 @@ main = to-label Green
     .replace("$(#alts [both-alts 3 4])", "$(#alts alts)");
     assert_eq!(build_and_run("meta_fn_hole_let", &[("Main.cinch", &bound)]), Ok(4));
 }
+
+const ARGS_SRC: &str = "\
+import meta/compiler (decl, package)
+import meta/derive (ctors-of, derived-constraints)
+import meta/ast as ast
+import data/list
+import data/symbol (intern)
+import relation/eq ((==))
+
+signature Same a
+  same: a -> a -> Bool
+  copy: a -> a
+
+instance Same Int
+  same a b = a == b
+  copy a = a
+
+data Shape deriving (Same)
+  | Dot: Shape
+  | Seg: Int -> Int -> Shape
+
+data Box a deriving (Same)
+  | Box: a -> Box a
+
+meta same-field: ExprAst -> ExprAst -> ExprAst
+meta same-field a b = quote-value { same $(a) $(b) }
+
+meta all-of: List ExprAst -> ExprAst
+meta all-of es = case es of
+  Nil -> quote-value { True }
+  Cons e Nil -> e
+  Cons e rest -> quote-value { $(e) && $(all-of rest) }
+
+-- `f x1 ... xn` as nested single applications, `((f x1) x2) ...`.
+meta apps: ExprAst -> List ExprAst -> ExprAst
+meta apps f xs = case xs of
+  Nil -> f
+  Cons x rest -> apps (ast/app f x) rest
+
+-- Both sides' patterns take one `$(#args ...)` list each.
+meta same-alt: MetaCtors -> AltAst
+meta same-alt c =
+  let n = list-length c.arg_types in
+  ast/alt (ast/tuple (ast/pat-ctor (intern c.name) (ast/vars \"a\" n)) (ast/pat-ctor (intern c.name) (ast/vars \"b\" n)))
+    (all-of (zip-with same-field (ast/vars \"a\" n) (ast/vars \"b\" n)))
+
+-- The pattern is a chain of nested applications, the body one flat
+-- `$(#args ...)` application.
+meta copy-alt: MetaCtors -> AltAst
+meta copy-alt c =
+  let n = list-length c.arg_types in
+  ast/alt (apps (ast/con (intern c.name)) (ast/vars \"a\" n)) (ast/apply (ast/con (intern c.name)) (ast/vars \"a\" n))
+
+meta rule derive-same = do
+  req <- compiler/DeriveRequest
+  guard (req.signature == 'Main/Same)
+  ty <- meta/types { symbol = req.target }
+  ctors <- sort-by (.index) (ctors-of package ty.symbol)
+  ctx <- derived-constraints req.signature ty.symbol
+  insert compiler/InstanceDecl (decl/here (quote-instance
+    instance $(#constraints ctx) => Same $(ty.applied_type)
+      same x y = case (x, y) of
+        $(#alts (map same-alt ctors))
+        _ -> False
+      copy x = case x of
+        $(#alts (map copy-alt ctors))))
+
+main: Int
+main =
+  if same Dot (Seg 1 2) then 1
+  else if same (Seg 1 2) (Seg 1 3) then 2
+  else if not (same (copy (Seg 3 4)) (Seg 3 4)) then 3
+  else if not (same (copy (Box 5)) (Box 5)) then 4
+  else if same (Box 5) (Box 6) then 5
+  else 0
+";
+
+/// A deriver built from `meta/ast` (section 2.4): constructor patterns
+/// whose arguments are a `$(#args ...)` list, in a tuple pattern of an
+/// alternative quoted apart from any scrutinee, a pattern written as
+/// nested applications, and a flat applied constructor. Every derived
+/// instance tells its constructors and their fields apart.
+#[test]
+fn an_args_splice_builds_constructor_patterns_and_applications() {
+    assert_eq!(build_and_run("args", &[("Main.cinch", ARGS_SRC)]), Ok(0));
+}
+
+/// A quoted alternative is checked where it lands, against the
+/// scrutinee it lands under: a `Box` pattern in a `case` over `Shape`
+/// is a type error there.
+#[test]
+fn a_quoted_alternative_is_checked_where_it_lands() {
+    let src = ARGS_SRC.replace(
+        "        $(#alts (map copy-alt ctors))))",
+        "        $(#alts (map copy-alt ctors))\n        $(#alts [ast/alt (ast/pat-ctor 'Box [ast/var \"v\"]) (ast/con 'Dot)])))",
+    );
+    match build_and_run("alt_lands", &[("Main.cinch", &src)]) {
+        Err(out) => assert!(out.contains("Box") && out.contains("Shape"), "{out}"),
+        Ok(code) => panic!("a Box pattern over Shape built and exited {code}"),
+    }
+}
+
+/// `$(#args ...)` builds untyped syntax; a quotation checked as typed
+/// code refuses it.
+#[test]
+fn an_args_splice_is_refused_in_typed_code() {
+    refuses(
+        "\
+import meta/compiler (decl)
+
+meta call: List (Code Int) -> Code Int
+meta call xs = quote-value { add $(#args xs) }
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    answer: Int
+    answer = $(call [[| 1 |], [| 2 |]])))
+
+add: Int -> Int -> Int
+add a b = a + b
+
+main: Int
+main = answer
+",
+        "`$(#args ...)` splices a list of syntax as arguments",
+    );
+}

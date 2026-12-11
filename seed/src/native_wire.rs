@@ -201,6 +201,7 @@ impl Encoder<'_> {
             Pat::List(args, _) => node("PList", [J::Arr(args.iter().map(|p| self.pat(p, locals)).collect::<R<Vec<_>>>()?)]),
             Pat::Cons(a, b, _) => node("PCons", [self.pat(a, locals)?, self.pat(b, locals)?]),
             Pat::Record { .. } => return Err(err("unsupported record pattern")),
+            Pat::Splice(..) => return Err(err("unsupported pattern splice")),
         })
     }
     #[crate::grows_stack]

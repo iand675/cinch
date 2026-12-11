@@ -4131,15 +4131,29 @@ impl<'a> Parser<'a> {
         Ok(ConPath { segments: vec![Name::with_splice(expr, span)] })
     }
 
+    /// A constructor pattern's arguments: atomic patterns and
+    /// `$(#args ps)` slots.
+    #[crate::grows_stack]
+    fn parse_pattern_args(&mut self) -> Result<Vec<Pat>> {
+        let mut args = Vec::new();
+        loop {
+            if self.at_splice_slot("args") {
+                let (span, body) = self.parse_splice_slot("args")?;
+                args.push(Pat::Splice(Box::new(body), span));
+            } else if self.starts_atomic_pattern() {
+                args.push(self.parse_atomic_pattern()?);
+            } else {
+                return Ok(args);
+            }
+        }
+    }
+
     #[crate::grows_stack]
     fn parse_pattern_app(&mut self) -> Result<Pat> {
         if self.at_con_splice() {
             let path = self.parse_con_splice()?;
             let span = path.span();
-            let mut args = Vec::new();
-            while self.starts_atomic_pattern() {
-                args.push(self.parse_atomic_pattern()?);
-            }
+            let args = self.parse_pattern_args()?;
             return Ok(Pat::Con(path, args, span));
         }
         if self.starts_slash_con_path() || matches!(self.peek_tok(), Tok::ConId(_)) {
@@ -4149,10 +4163,7 @@ impl<'a> Parser<'a> {
                 let (fields, rest) = self.parse_pattern_fields()?;
                 return Ok(Pat::Record { con: path, fields, rest, span });
             }
-            let mut args = Vec::new();
-            while self.starts_atomic_pattern() {
-                args.push(self.parse_atomic_pattern()?);
-            }
+            let args = self.parse_pattern_args()?;
             Ok(Pat::Con(path, args, span))
         } else {
             self.parse_atomic_pattern()
@@ -5573,6 +5584,9 @@ impl<'a> Parser<'a> {
                     let span = cur.span();
                     cur = Term::TypeApp(Box::new(cur), arg, span);
                 }
+            } else if self.at_splice_slot("args") {
+                let (span, body) = self.parse_splice_slot("args")?;
+                args.push(Term::Splice { kind: SpliceKind::Args, body: Box::new(body), span });
             } else if self.starts_postfix() {
                 args.push(self.parse_postfix()?);
             } else {
@@ -6170,7 +6184,7 @@ impl<'a> Parser<'a> {
             Tok::Dollar if self.at_splice() => {
                 if matches!(self.peek_tok_at(2), Some(Tok::Op(s)) if s == "#") {
                     return Err(self.err(
-                        "typed splice slots (`$(#constraints ...)`, `$(#alts ...)`, `$(#fields ...)`, `$(#stmts ...)`, `$(#ctors ...)`) are only valid in their corresponding AST slot positions",
+                        "typed splice slots (`$(#constraints ...)`, `$(#alts ...)`, `$(#fields ...)`, `$(#stmts ...)`, `$(#ctors ...)`, `$(#args ...)`) are only valid in their corresponding AST slot positions",
                     ));
                 }
                 self.bump();

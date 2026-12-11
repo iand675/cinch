@@ -2184,6 +2184,10 @@ impl Checker {
                 *span,
                 "a splice `$( ... )` is only valid inside a quotation",
             )),
+            ast::Term::SpliceHole { kind: ast::SpliceKind::Args, span, .. } => Err(Error::at(
+                *span,
+                "`$(#args ...)` splices a list of syntax as arguments; quote the code as `ExprAst`, whose syntax is checked where it lands",
+            )),
             ast::Term::SpliceHole { idx, span, .. } => match self.hole_tys.get(*idx) {
                 Some(t) => Ok((ECore::QuoteHole(*idx), t.clone())),
                 None => Err(Error::at(
@@ -4178,13 +4182,15 @@ impl Checker {
             ast::Term::Float(v, span) => self.float_lit_check(expected, v, *span),
             ast::Term::Quote { body, span } => {
                 self.note_pattern_scope_read();
-                // Against a known `Code t` (or `ExprAst`), check the template at `t`
-                // directly (better errors than infer-and-unify).
+                // Against a known `Code t`, check the template at `t`
+                // directly (better errors than infer-and-unify); against an
+                // AST syntax type, the template is syntax checked where it
+                // lands.
                 if let Ty::Adt(name, args) = self.uni.zonk(expected) {
                     if name == "Code" && args.len() == 1 {
                         return self.check_quote_template(env, body, &args[0], *span);
                     }
-                    if name == "ExprAst" && args.is_empty() {
+                    if args.is_empty() && untyped_syntax_type(&name) {
                         return self.untyped_quote_template(env, body);
                     }
                 }
@@ -4203,7 +4209,7 @@ impl Checker {
                             if name == "Code" && args.len() == 1 {
                                 return self.check_quote_template(env, tm, &args[0], *span);
                             }
-                            if name == "ExprAst" && args.is_empty() {
+                            if args.is_empty() && untyped_syntax_type(name) {
                                 return self.untyped_quote_template(env, tm);
                             }
                         }
@@ -24623,7 +24629,8 @@ fn check_row_binders(pats: &[ast::Pat]) -> Result<()> {
                     }
                 }
             }
-            ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _) => {}
+            ast::Pat::Wild(_) | ast::Pat::Unit(_) | ast::Pat::Int(_, _) | ast::Pat::Str(_, _) | ast::Pat::Sym(_, _)
+            | ast::Pat::Splice(..) => {}
         }
         Ok(())
     }
@@ -26596,4 +26603,10 @@ mod float_literal_equality_tests {
 /// obligation (`HasField "name" r a`).
 fn field_label_ty(field: &str) -> Ty {
     Ty::Adt(format!("\"{field}\"").into(), Vec::new())
+}
+
+/// The AST syntax types a `quote-value` builds without checking it: the
+/// syntax is checked where it lands.
+fn untyped_syntax_type(name: &str) -> bool {
+    matches!(name, "ExprAst" | "AltAst" | "FieldAst" | "StmtAst")
 }

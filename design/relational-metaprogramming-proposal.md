@@ -227,6 +227,9 @@ Two standard-library ergonomics prevent metaprogramming code from drowning in bo
    | `$(#alts as)` | `List AltAst` | Inside `case scrut of $(#alts ...)` |
    | `$(#fields fs)` | `List FieldAst` | Inside record literals, patterns, or `data` record definitions |
    | `$(#stmts ss)` | `List StmtAst` | Inside `do` blocks |
+   | `$(#args xs)` | `List ExprAst` | Among an application's arguments (`$(f) $(#args xs)`) or a constructor pattern's (`Seg $(#args ps)`): as many arguments as `xs` holds |
+
+   A quotation checked as `ExprAst`, `AltAst`, `FieldAst` or `StmtAst` is untyped syntax, checked where it lands: a quoted alternative's pattern is checked against the scrutinee it lands under, never a placeholder. An `ExprAst` spliced where a pattern belongs is the pattern it spells (`Seg a0 a1`, however the application nests). The `meta/ast` builders are ordinary `meta` functions over these quotations: `ast/var "a0"` (a name hygiene leaves alone, so a pattern and a separately built body agree on it), `ast/vars "a" n`, `ast/con 'Seg`, `ast/app f x`, `ast/apply f xs`, `ast/pat-ctor 'Seg ps`, `ast/tuple a b` and `ast/alt pat body`.
 
    This turns a complete, flat $O(N)$, type-aware `Eq` deriver into 3 readable lines:
    ```cinch
@@ -287,7 +290,7 @@ use_meta_decl   = "use", "meta", module_path,
 deriving_item   = con_path, [ atom_expr ] ;             (* optional strategy value *)
 
 quote_expr      = ("quote-decls" | "quote-type" | "quote-instance" | "quote-value"), decl_block ;
-splice_slot     = "$(", [ "#", ("constraints" | "alts" | "fields" | "stmts") ], expr, ")" ;
+splice_slot     = "$(", [ "#", ("constraints" | "alts" | "fields" | "stmts" | "ctors" | "args") ], expr, ")" ;
 ```
 
 Lexer / layout notes:
