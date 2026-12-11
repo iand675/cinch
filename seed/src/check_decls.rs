@@ -12911,9 +12911,9 @@ impl Checker {
                 // side may be the one that moves: a loop that ascends `lo`
                 // toward `hi` decreases `hi - lo`, and one that descends `hi`
                 // toward `lo` decreases `lo - hi`. The recursion may sit under
-                // the guard or under its negation — `if lo > hi then Nil else
+                // the guard or under its negation (`if lo > hi then Nil else
                 // recur (lo + 1)` is the exit-guard spelling of the ascending
-                // loop, whose negated fact is `lo <= hi` — so both
+                // loop, whose negated fact is `lo <= hi`), so both
                 // orientations are offered. Each is offered in both the strict
                 // (`hi - lo`) and inclusive (`hi + 1 - lo`) reading, because
                 // which one is non-negative at every call depends on that
@@ -13173,10 +13173,64 @@ impl Checker {
                                 }
                                 return Some(ITerm::Bin(op, Box::new(lhs), Box::new(rhs)));
                             }
+                            // A step that divides the index (`nat-div n 256`,
+                            // `div-u64 n 10`, `wrapping-shr-u64 n 1`) is not
+                            // linear, so it is not arithmetic the difference
+                            // solver can read. It is still a descent, and a
+                            // sharp one, so it is kept as its own term: the
+                            // measure proof recognises `div(x, k)` at `k >= 2`
+                            // as strictly below `x` once `x >= 1`. The
+                            // carriers these names divide are non-negative by
+                            // their types, so the quotient is too. Signed
+                            // shifts are deliberately absent: their operand may
+                            // be negative, where the quotient is not below it.
+                            if steps {
+                                if let Some(divisor) = division_step(name, &args[1]) {
+                                    let lhs = term_to_iterm_with(&args[0], sides, steps)?;
+                                    return Some(ITerm::App(
+                                        Box::new(ITerm::Fn("<builtin>.div".into())),
+                                        vec![lhs, divisor],
+                                    ));
+                                }
+                            }
                         }
                     }
                     None
                 }
+                _ => None,
+            }
+        }
+
+        /// The divisor of a step that divides the index, if the call is one.
+        ///
+        /// Only the unsigned families are here. `wrapping-shr-u64 x 1` is
+        /// `x / 2` because the shift amount is below the width, which the
+        /// width itself bounds; a shift by `>= 64` is undefined behaviour in
+        /// the source language and not a step anyone writes. `nat-div` and
+        /// `div-u64` take their divisor as an argument, and their declared
+        /// refinements (`NonZero Nat`, `b /= 0`) make a zero divisor
+        /// unreachable, so a literal divisor is read as written.
+        #[crate::grows_stack]
+        fn division_step(name: &str, rhs: &ast::Term) -> Option<ITerm> {
+            let literal = |t: &ast::Term| match t {
+                ast::Term::Int(d, _) => d.parse::<i128>().ok().filter(|k| *k >= 2).map(|k| {
+                    ITerm::Num(k.to_string().into())
+                }),
+                _ => None,
+            };
+            match name {
+                // `x >> k` is `x / 2^k`; the stdlib's only shift steps are
+                // halvings (`wrapping-shr-u64 n 1`), and `2^k` for a literal
+                // `k` is a literal.
+                "wrapping-shr-u64" | "shr-u64" => match rhs {
+                    ast::Term::Int(d, _) => d
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|k| *k >= 1 && *k < 63)
+                        .map(|k| ITerm::Num((1i128 << k).to_string().into())),
+                    _ => None,
+                },
+                "nat-div" | "div-u64" | "raw-div-u64" => literal(rhs),
                 _ => None,
             }
         }
@@ -13200,9 +13254,9 @@ impl Checker {
         /// Read a call to a tiny same-module helper as the arithmetic step
         /// it is.
         ///
-        /// The stdlib spells its countdown steps through local helpers —
-        /// `inc w = wrapping-add-u64 w 1`, `dec w = wrapping-sub-u64 w 1`,
-        /// `minus a b = if b <= a then a - b else 0`, `sub-sat` — so a
+        /// The stdlib spells its countdown steps through local helpers
+        /// (`inc w = wrapping-add-u64 w 1`, `dec w = wrapping-sub-u64 w 1`,
+        /// `minus a b = if b <= a then a - b else 0`, `sub-sat`), so a
         /// measure that reads the *call* (`f (inc i)`) sees an opaque name and
         /// cannot relate it to the measure at all. Inlining the helper's own
         /// single all-variable clause makes the step visible, and it is sound
@@ -13215,8 +13269,8 @@ impl Checker {
         /// against the caller's branch facts, so an unguarded use of a
         /// clamping helper stays refused.
         ///
-        /// Anything else about the helper — several clauses, non-variable
-        /// patterns, a body that is not arithmetic, or recursion — reads as
+        /// Anything else about the helper (several clauses, non-variable
+        /// patterns, a body that is not arithmetic, or recursion) reads as
         /// nothing, leaving the argument opaque as before.
         #[crate::grows_stack]
         fn helper_step(
@@ -14199,7 +14253,9 @@ impl Checker {
                             break;
                         }
                         let strict_lt = PTerm::Cmp(IdxCmp::Lt, Box::new(m_next.clone()), Box::new(m_cur.clone()));
-                        if omega_entails(&hyps, &strict_lt, &env.sorts).is_some() {
+                        if omega_entails(&hyps, &strict_lt, &env.sorts).is_some()
+                            || division_descends(&m_cur, &m_next, &hyps, &env.sorts)
+                        {
                             decreased = true;
                             break;
                         }
@@ -28162,12 +28218,73 @@ fn iterm_has_sub(t: &ITerm) -> bool {
 /// that makes the subtraction exact, which arrives as a hypothesis.
 /// `Int` is unbounded below and keeps the obligation.
 fn nonneg_by_sort(t: &ITerm, sorts: &crate::types::Sorts) -> bool {
-    match sorts.term(t) {
+    let by_own_sort = match sorts.term(t) {
         Some(crate::types::IntSort::Nat) => !iterm_has_sub(t),
         Some(crate::types::IntSort::WideUnsigned) => !iterm_has_sub(t),
         Some(crate::types::IntSort::Bounded(lo, _)) => lo >= 0 && !iterm_has_sub(t),
         _ => false,
+    };
+    if by_own_sort {
+        return true;
     }
+    // A quotient of a non-negative dividend by a positive literal is
+    // non-negative: `x / k` for `x >= 0`, `k >= 1` lies in `[0, x]`. This is
+    // the reading a halving measure takes (`x / 2`), and the dividend's own
+    // non-negativity is what supplies it.
+    match t {
+        ITerm::App(head, args)
+            if matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") && args.len() == 2 =>
+        {
+            let dividend_ok = nonneg_by_sort(&args[0], sorts);
+            let divisor_ok =
+                matches!(&args[1], ITerm::Num(k) if k.parse::<i128>().is_ok_and(|k| k >= 1));
+            dividend_ok && divisor_ok
+        }
+        _ => false,
+    }
+}
+
+/// Whether `next` is strictly below `cur` because it is `cur` divided by a
+/// constant `k >= 2` under `cur >= 1`.
+///
+/// `x / k < x` holds for every non-negative `x` once `k >= 2` (the quotient
+/// is at most `x/2`), and at `x = 0` it is `0 < 0`, false. So the descent
+/// needs `1 <= x`, which the loop guard supplies: a halving loop runs while
+/// its counter is positive, and an unguarded one is refused. The divisor is
+/// a literal and the carriers here are non-negative by type, so the quotient
+/// cannot be negative either.
+#[crate::grows_stack]
+fn division_descends(
+    cur: &ITerm,
+    next: &ITerm,
+    hyps: &[PTerm],
+    sorts: &crate::types::Sorts,
+) -> bool {
+    let ITerm::App(head, args) = next else { return false };
+    if !matches!(&**head, ITerm::Fn(h) if h == "<builtin>.div") || args.len() != 2 {
+        return false;
+    }
+    let [lhs, divisor] = args.as_slice() else { return false };
+    let ITerm::Num(k) = divisor else { return false };
+    let Ok(k) = k.parse::<i128>() else { return false };
+    if k < 2 || lhs != cur {
+        return false;
+    }
+    // The dividend is non-negative by its sort, and the loop is in the branch
+    // where it is positive.
+    let non_negative = matches!(
+        sorts.term(cur),
+        Some(crate::types::IntSort::Nat | crate::types::IntSort::WideUnsigned)
+    ) || nonneg_by_sort(cur, sorts);
+    if !non_negative {
+        return false;
+    }
+    let positive = PTerm::Cmp(
+        crate::types::IdxCmp::Ge,
+        Box::new(cur.clone()),
+        Box::new(ITerm::Num("1".into())),
+    );
+    crate::omega::omega_entails(hyps, &positive, sorts).is_some()
 }
 
 #[crate::grows_stack]

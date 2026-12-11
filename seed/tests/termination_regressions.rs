@@ -52,7 +52,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64, wrapping-shr-u64, wrapping-shr-u64
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -79,6 +79,7 @@ foreign import ccall \"cinch.prim.saturatingSubU64\" saturating-sub-u64: U64 -> 
 foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 -> U64
 foreign import ccall \"cinch.prim.wrappingAddU64\" wrapping-add-u64: U64 -> U64 -> U64
 foreign import ccall \"cinch.prim.ltU64\" lt-u64: U64 -> U64 -> Bool
+foreign import ccall \"cinch.prim.wrappingShrU64\" wrapping-shr-u64: U64 -> U32 -> U64
 ",
         )
         .expect("write fixture prelude");
@@ -677,4 +678,70 @@ fn a_multi_clause_helper_is_not_unfolded() {
          main = 0\n",
         "not proved terminating",
     );
+}
+
+// ---------------------------------------------------- halving and division steps
+
+#[test]
+fn a_guarded_halving_loop_is_total_without_annotation() {
+    // `wrapping-shr-u64 k 1` is `k / 2`, and `k / 2 < k` holds for every
+    // positive `k`, which the guard supplies. The measure is the counter
+    // itself, and the quotient is non-negative because `k` is.
+    accepts(
+        "halving-guarded",
+        "halve: U64 -> U64\n\
+         halve k = if gt-u64 k 0 then halve (wrapping-shr-u64 k 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_unguarded_halving_loop_is_refused() {
+    // At `k = 0` the quotient is `0` again, so the loop sticks; without a
+    // guard there is no positivity fact and the descent is not proved.
+    rejects(
+        "halving-unguarded",
+        "halve: U64 -> U64\n\
+         halve k = halve (wrapping-shr-u64 k 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_zero_shift_step_is_refused() {
+    // `k >> 0` is `k`, so the guard does not make the step a descent.
+    rejects(
+        "halving-zero-shift",
+        "halve: U64 -> U64\n\
+         halve k = if gt-u64 k 0 then halve (wrapping-shr-u64 k 0) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_division_by_one_step_is_refused() {
+    // `nat-div n 1` is `n`; a divisor of one is not a descent.
+    let source = "#[decreases(n)]\n\
+         same: Nat -> Nat\n\
+         same n = if n > 0 then same (nat-div n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "div-by-one.cinch") {
+        Ok(()) => panic!("div-by-one: expected the measure to be refused"),
+        Err(e) => assert!(
+            e.contains("did not strictly decrease")
+                || e.contains("not provably non-negative")
+                || e.contains("not a decidable arithmetic expression"),
+            "div-by-one: error {e:?} does not name a failed measure relation"
+        ),
+    }
 }
