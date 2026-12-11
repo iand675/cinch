@@ -2485,6 +2485,20 @@ fn ecore_node_count_bounded(e: &ECore, limit: usize) -> usize {
     count
 }
 
+/// Whether `t` names no type parameter or metavariable: the types a
+/// family-layout dependent definition is specialized at.
+#[crate::grows_stack]
+pub(crate) fn ty_is_closed(t: &Ty) -> bool {
+    match t {
+        Ty::Param(_) | Ty::Meta(_) => false,
+        _ => {
+            let mut closed = true;
+            t.visit_shallow(&mut |s| closed &= ty_is_closed(s));
+            closed
+        }
+    }
+}
+
 /// A node or an embedded type that [`ecore_walk`] meets.
 pub(crate) enum ESeen<'a> {
     Node(&'a ECore),
@@ -13498,8 +13512,8 @@ impl Checker {
             }
             if let Some((g, reason)) = find(&f.body, &used) {
                 return Err(Error::plain(format!(
-                    "E-FAMILY-LAYOUT: `{}` uses `{}`, which {reason}; its generic code cannot know how such a value is laid out or counted",
-                    f.id.0, g.0
+                    "E-FAMILY-LAYOUT: `{}` uses the generic form of `{}` (through an instance dictionary, or at types that leave its type parameters open), and `{}` {reason}; its generic code cannot know how such a value is laid out or counted",
+                    f.id.0, g.0, g.0
                 )));
             }
         }

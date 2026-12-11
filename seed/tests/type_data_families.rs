@@ -33,6 +33,7 @@ fn run_cinch(tag: &str, extra_modules: &[(&str, &str)], main_src: &str) {
         "tag={tag}\nstdout:\n{stdout}\nstderr:\n{stderr}\ndir: {}",
         dir.display()
     );
+    assert!(stderr.contains("leaked=0"), "tag={tag}: blocks leaked\nstderr:\n{stderr}");
     common::cleanup(&dir);
 }
 
@@ -228,14 +229,83 @@ main =
     );
 }
 
-/// Generic code over the context cannot lay out a field whose type the
-/// context decides: reading it at a context the function does not fix is
-/// refused, naming the field and the family, instead of reading a raw
-/// word as a counted one.
+/// Generic code over the context runs as a copy specialized at each
+/// instantiation, which reduces the family: a reader at `ResultCtx` (a raw
+/// `I32`) and at `ExprCtx s` (a counted column reference), a generic
+/// constructor wrapper, a generic function mapped over a list from another
+/// generic function, one held in a record, and one used before it is
+/// defined. The values drop without leaks.
 #[test]
-fn a_generic_read_of_a_family_typed_field_is_refused() {
+fn generic_code_over_family_typed_fields_runs_at_each_instantiation() {
+    run_cinch(
+        "tf_family_generic",
+        &[("Row.cinch", ROW_FAMILY_MODULE)],
+        r#"import data/list
+import data/option
+import data/string
+import relation/eq ((==), (/=))
+import Row
+
+-- Generic over the context: read at ResultCtx (a raw I32) and at
+-- ExprCtx (a counted column reference).
+account-id: forall ctx. Account ctx -> Col ctx Required I32
+account-id a = a.id
+
+account-login: forall ctx. Account ctx -> Col ctx Required String
+account-login a = a.login
+
+-- Generic construction.
+account: forall ctx. Col ctx Required I32 -> Col ctx Required String -> Col ctx Optional String -> Col ctx Required Int -> Account ctx
+account i l n b = Account i l n b
+
+-- Generic over the context through another generic function.
+ids: forall ctx. List (Account ctx) -> List (Col ctx Required I32)
+ids rows = map account-id rows
+
+-- Generic construction used at each context.
+result-account: I32 -> String -> Option String -> Int -> Account ResultCtx
+result-account i l n b = account i l n b
+
+expr-account: forall s. String -> Account (ExprCtx s)
+expr-account t = account (ColRef { column = "id" }) (ColRef { column = "login" }) (ColRef { column = t }) (ColRef { column = "balance" })
+
+-- A generic function held in a record at one instantiation.
+data Reader = { read: Account ResultCtx -> I32 }
+
+reader: Reader
+reader = Reader { read = account-id }
+
+main: Int
+main =
+  let
+    row = result-account 900 "ada" (Some "note") 123456789012345678901234567890
+    e = (expr-account "note": Account (ExprCtx Unit))
+    rows = [row, result-account 902 "grace" None 4]
+  in if account-id row /= 900 || account-login row /= "ada" then 1
+  else if (account-id e).column /= "id" || (account-login e).column /= "login" then 2
+  else if ids rows /= [900, 902] then 3
+  else if reader.read row /= 900 then 4
+  else late-id row
+    
+-- Defined after its use.
+late-id: forall ctx. Account ctx -> Int
+late-id a = case later-read a of
+  _ -> 0
+
+later-read: forall ctx. Account ctx -> Col ctx Optional String
+later-read a = a.note
+"#,
+    );
+}
+
+/// An instance method is not specialized by the types of the dictionary
+/// that carries it, so one whose code reads a family-typed field at the
+/// instance's own parameters is refused where the dictionary is used,
+/// naming the field and the family, rather than run in its generic form.
+#[test]
+fn a_family_layout_dependent_instance_method_is_refused() {
     expect_build_error(
-        "tf_family_generic_read",
+        "tf_family_instance",
         &[("Row.cinch", ROW_FAMILY_MODULE)],
         r#"import data/string
 import relation/eq ((==), (/=))
@@ -244,10 +314,18 @@ import Row
 account-id: forall ctx. Account ctx -> Col ctx Required I32
 account-id a = a.id
 
+signature Width a
+  width: a -> Int
+
+instance Width (Account ctx)
+  width a = case account-id a of
+    _ -> 4
+
+result-row: Account ResultCtx
+result-row = Account 900 "ada" None 7
+
 main: Int
-main =
-  let row = (Account 900 "ada" None 7: Account ResultCtx)
-  in if account-id row == 900 then 0 else 1
+main = if width result-row == 4 then 0 else 1
 "#,
         &["E-FAMILY-LAYOUT", "field `id`", "type family `Col`"],
     );

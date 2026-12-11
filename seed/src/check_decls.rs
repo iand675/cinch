@@ -10686,10 +10686,10 @@ impl Checker {
             self.check_instance(module, &inst)?;
         }
 
-        // Groups are appended in the order of their first equation.
-        let group_count = self.top_eqs_by_module.get(module)
-            .map_or(0, |equations| equations.groups.len());
-        for group in 0..group_count {
+        // Groups are appended in the order of their first equation, and
+        // checked in that order but for the generic definitions each one
+        // refers to, which are checked first (`top_group_check_order`).
+        for group in self.top_group_check_order(module) {
             let positions = &self.top_eqs_by_module[module].groups[group];
             let key = (module.to_owned(), self.top_eqs[positions[0]].1.clone());
             let name = &key.1;
@@ -14812,6 +14812,78 @@ impl Checker {
 
     // ------------------------------------------------------------ productivity (P8)
 
+    /// The order this module's top-level definitions are checked in:
+    /// source order, except that the generic definitions a definition
+    /// refers to (and theirs, in turn) are checked before it. A use of a
+    /// generic definition specializes it at the use's types when the
+    /// definition needs that (an effect-polymorphic or family-layout
+    /// dependent one, see `specialize_ev_poly_ecore`), which the use can
+    /// only know once the definition is checked.
+    fn top_group_check_order(&self, module: &str) -> Vec<usize> {
+        let Some(equations) = self.top_eqs_by_module.get(module) else {
+            return Vec::new();
+        };
+        let index = &equations.by_name;
+        let generic: Vec<bool> = equations.groups.iter()
+            .map(|group| {
+                let key = (module.to_string(), self.top_eqs[group[0]].1.clone());
+                self.top_schemes.get(&key).is_some_and(|scheme| !scheme.params.is_empty())
+            })
+            .collect();
+        let mut callees = vec![Vec::new(); equations.groups.len()];
+        for (node, group) in equations.groups.iter().enumerate() {
+            for &position in group {
+                let eq = &self.top_eqs[position].2;
+                let local_bodies = eq.locals.iter().filter_map(|l| match l {
+                    ast::LocalDecl::Eq { body, .. }
+                    | ast::LocalDecl::Bind { body, .. }
+                    | ast::LocalDecl::Lazy { body, .. } => Some(body),
+                    ast::LocalDecl::Sig { .. } => None,
+                });
+                for term in eq.terms().chain(local_bodies) {
+                    for_each_subterm(term, &mut |term| match term {
+                        ast::Term::Var(path) if path.quals.is_empty() => {
+                            callees[node].extend(index.get(path.name.text.as_str()).copied().filter(|&c| generic[c]));
+                        }
+                        ast::Term::Infix(_, operators, _) => {
+                            callees[node].extend(
+                                operators.iter().filter_map(|op| index.get(op.text.as_str()).copied()).filter(|&c| generic[c]),
+                            );
+                        }
+                        _ => {}
+                    });
+                }
+            }
+        }
+        // Post-order depth-first walk from each group in source order; a
+        // group met again while it is on the walk (recursion) keeps its
+        // place.
+        let mut order = Vec::with_capacity(callees.len());
+        let mut seen = vec![false; callees.len()];
+        for root in 0..callees.len() {
+            if seen[root] {
+                continue;
+            }
+            seen[root] = true;
+            let mut stack = vec![(root, 0usize)];
+            while let Some(&(node, next)) = stack.last() {
+                if let Some(&callee) = callees[node].get(next) {
+                    if let Some(top) = stack.last_mut() {
+                        top.1 += 1;
+                    }
+                    if !seen[callee] {
+                        seen[callee] = true;
+                        stack.push((callee, 0));
+                    }
+                } else {
+                    order.push(node);
+                    stack.pop();
+                }
+            }
+        }
+        order
+    }
+
     /// Build the syntactic call graph once per module. The guard walk still
     /// checks lexical binders and reports references in source order.
     fn build_recursion_groups(&self, module: &str) -> RecursionGroups {
@@ -17951,7 +18023,11 @@ impl Checker {
                 }
             }
             if !self.compile_time && !tparams.is_empty() {
-                let uses_poly_ev = ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
+                // A family-layout dependent definition runs as a copy
+                // specialized at the types of each use, which reduce its
+                // family applications, as an effect-polymorphic one does.
+                let uses_poly_ev = self.family_layout_defs.contains_key(&id)
+                    || ecore_uses_poly_ev(&body, &tparams, &self.ev_poly_defs, &self.uni.borrow())
                     || hoisted.iter().any(|h| ecore_uses_poly_ev(&h.body, &tparams, &self.ev_poly_defs, &self.uni.borrow()));
                 if uses_poly_ev {
                     let mut needed: HashSet<LocalId> = param_ids.iter().copied().collect();
@@ -18084,8 +18160,16 @@ impl Checker {
                 let zonked: Vec<Ty> = tys.iter().map(|t| self.uni.zonk(t)).collect();
                 let def = Arc::clone(self.ev_poly_defs.get(g).unwrap());
                 // Only specialize when every effect-parameter type is concrete (no Param/Meta).
+                // A family-layout dependent definition needs every type
+                // closed, so its family applications reduce; a use at types
+                // mentioning the user's own parameters makes the user
+                // dependent in turn, and its own copies specialize this use.
                 let all_concrete = def.tparams.len() == zonked.len()
-                    && zonked.iter().any(|t| !matches!(t, Ty::Param(_) | Ty::Meta(_)));
+                    && if self.family_layout_defs.contains_key(g) {
+                        zonked.iter().all(ty_is_closed)
+                    } else {
+                        zonked.iter().any(|t| !matches!(t, Ty::Param(_) | Ty::Meta(_)))
+                    };
                 if !all_concrete {
                     return Ok(());
                 }
