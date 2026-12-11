@@ -60,6 +60,8 @@ known! {
     CORE_EXPR_ID = "data/reflect.CoreExprId";
     CORE_VAR_ID = "data/reflect.CoreVarId";
     CORE_BLOCK_ID = "data/reflect.CoreBlockId";
+    EXPR_PATTERN = "data/reflect.ExprPattern";
+    EXPR_TEMPLATE = "data/reflect.ExprTemplate";
     META_DYN = "data/reflect.MetaDyn";
 }
 

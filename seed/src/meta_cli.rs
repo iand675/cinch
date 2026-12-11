@@ -800,6 +800,8 @@ fn render_value_json(value: &MetaValue) -> serde_json::Value {
         | MetaValue::Scheme(s)
         | MetaValue::DeclAst(s)
         | MetaValue::ExprAst(s) => Json::String(s.clone()),
+        MetaValue::ExprPattern(s) => Json::String(format!("lhs of {s}")),
+        MetaValue::ExprTemplate(s) => Json::String(format!("rhs of {s}")),
         MetaValue::Bytes(bytes) => Json::String(String::from_utf8_lossy(bytes).into_owned()),
         MetaValue::Span(line, col) => Json::String(format!("{line}:{col}")),
         MetaValue::ExpId(id)
@@ -1423,6 +1425,8 @@ pub(crate) fn render_value(value: &MetaValue) -> String {
         | MetaValue::Scheme(s)
         | MetaValue::DeclAst(s)
         | MetaValue::ExprAst(s) => s.clone(),
+        MetaValue::ExprPattern(s) => format!("lhs of '{s}"),
+        MetaValue::ExprTemplate(s) => format!("rhs of '{s}"),
         MetaValue::Span(line, col) => format!("{line}:{col}"),
         MetaValue::ExpId(id)
         | MetaValue::CoreExprId(id)

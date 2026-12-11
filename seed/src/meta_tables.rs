@@ -200,6 +200,11 @@ pub enum MetaValue {
     AttrArg(Box<MetaValue>),
     DeclAst(String),
     ExprAst(String),
+    /// A side of a kernel-checked lemma's equation, named by the lemma's
+    /// symbol: its left side as a rewrite pattern, its right side as the
+    /// template the pattern rewrites to.
+    ExprPattern(String),
+    ExprTemplate(String),
     // Finite containers & products
     Option(Option<Box<MetaValue>>),
     List(Vec<MetaValue>),
@@ -290,6 +295,8 @@ impl MetaValue {
             MetaValue::Record { .. } => 26,
             MetaValue::Bottom => 27,
             MetaValue::Conflict(_, _) => 28,
+            MetaValue::ExprPattern(_) => 29,
+            MetaValue::ExprTemplate(_) => 30,
         }
     }
 
@@ -300,6 +307,8 @@ impl MetaValue {
             | MetaValue::ModulePath(s)
             | MetaValue::TypeId(s)
             | MetaValue::TypeExpr(s)
+            | MetaValue::ExprPattern(s)
+            | MetaValue::ExprTemplate(s)
             | MetaValue::Scheme(s)
             | MetaValue::DeclAst(s)
             | MetaValue::ExprAst(s) => Some(s.as_str()),
@@ -470,6 +479,8 @@ impl MetaData for MetaValue {
             | (MetaValue::ModulePath(a), MetaValue::ModulePath(b))
             | (MetaValue::TypeId(a), MetaValue::TypeId(b))
             | (MetaValue::TypeExpr(a), MetaValue::TypeExpr(b))
+            | (MetaValue::ExprPattern(a), MetaValue::ExprPattern(b))
+            | (MetaValue::ExprTemplate(a), MetaValue::ExprTemplate(b))
             | (MetaValue::Scheme(a), MetaValue::Scheme(b))
             | (MetaValue::DeclAst(a), MetaValue::DeclAst(b))
             | (MetaValue::ExprAst(a), MetaValue::ExprAst(b)) => a.cmp(b),
@@ -565,6 +576,8 @@ impl MetaData for MetaValue {
             | MetaValue::ModulePath(s)
             | MetaValue::TypeId(s)
             | MetaValue::TypeExpr(s)
+            | MetaValue::ExprPattern(s)
+            | MetaValue::ExprTemplate(s)
             | MetaValue::Scheme(s)
             | MetaValue::DeclAst(s)
             | MetaValue::ExprAst(s) => enc_str(s, out),
@@ -676,6 +689,8 @@ impl MetaData for MetaValue {
             17 => MetaValue::AttrArg(Box::new(MetaValue::decode_canonical_bytes(input, cursor)?)),
             18 => MetaValue::DeclAst(dec_str(input, cursor)?),
             19 => MetaValue::ExprAst(dec_str(input, cursor)?),
+            29 => MetaValue::ExprPattern(dec_str(input, cursor)?),
+            30 => MetaValue::ExprTemplate(dec_str(input, cursor)?),
             20 => {
                 let present = dec_u8(input, cursor)?;
                 if present == 0 {
@@ -765,6 +780,8 @@ impl MetaData for MetaValue {
             MetaValue::AttrArg(inner) => json!({"t": "AttrArg", "v": inner.to_canonical_json()}),
             MetaValue::DeclAst(s) => json!({"t": "DeclAst", "v": s}),
             MetaValue::ExprAst(s) => json!({"t": "ExprAst", "v": s}),
+            MetaValue::ExprPattern(s) => json!({"t": "ExprPattern", "v": s}),
+            MetaValue::ExprTemplate(s) => json!({"t": "ExprTemplate", "v": s}),
             MetaValue::Option(None) => json!({"t": "Option", "v": null}),
             MetaValue::Option(Some(v)) => json!({"t": "Option", "v": v.to_canonical_json()}),
             MetaValue::List(xs) => {
@@ -885,6 +902,8 @@ impl MetaData for MetaValue {
             }
             "DeclAst" => MetaValue::DeclAst(get_str("v")?),
             "ExprAst" => MetaValue::ExprAst(get_str("v")?),
+            "ExprPattern" => MetaValue::ExprPattern(get_str("v")?),
+            "ExprTemplate" => MetaValue::ExprTemplate(get_str("v")?),
             "Option" => match obj.get("v") {
                 Some(JsonValue::Null) | None => MetaValue::Option(None),
                 Some(inner) => MetaValue::Option(Some(Box::new(MetaValue::from_canonical_json(inner)?))),
@@ -1031,6 +1050,8 @@ pub fn is_metadata_ty(
                     | "AttrArg"
                     | "DeclAst"
                     | "ExprAst"
+                    | "ExprPattern"
+                    | "ExprTemplate"
                     | "TypeAst"
                     | "InstanceDeclAst"
                     | "ValueDeclAst"
@@ -1417,6 +1438,8 @@ pub enum MetaColType {
     AttrArg,
     DeclAst,
     ExprAst,
+    ExprPattern,
+    ExprTemplate,
     Option(Box<MetaColType>),
     List(Box<MetaColType>),
     Set(Box<MetaColType>),
@@ -1450,6 +1473,8 @@ impl MetaColType {
             MetaColType::AttrArg => "AttrArg".into(),
             MetaColType::DeclAst => "DeclAst".into(),
             MetaColType::ExprAst => "ExprAst".into(),
+            MetaColType::ExprPattern => "ExprPattern".into(),
+            MetaColType::ExprTemplate => "ExprTemplate".into(),
             MetaColType::Option(inner) => format!("Option ({})", inner.display_name()),
             MetaColType::List(inner) => format!("List ({})", inner.display_name()),
             MetaColType::Set(inner) => format!("Set ({})", inner.display_name()),
@@ -2143,6 +2168,8 @@ pub fn ast_type_to_meta_col_type(ty: &AstType) -> MetaColType {
             "AttrArg" => MetaColType::AttrArg,
             "DeclAst" | "TypeDeclAst" | "InstanceDeclAst" | "ValueDeclAst" => MetaColType::DeclAst,
             "ExprAst" => MetaColType::ExprAst,
+        "ExprPattern" => MetaColType::ExprPattern,
+        "ExprTemplate" => MetaColType::ExprTemplate,
             other => MetaColType::Named(other.to_string()),
         },
         AstType::App(head, arg, _) => {
@@ -2998,6 +3025,10 @@ impl TableRegistry {
                 col("is_eq", MetaColType::Bool, 4, false),
                 col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 5, false),
                 col("span", MetaColType::Span, 6, false),
+                // A kernel-checked equation's two sides, the pattern and
+                // template a `compiler/RewriteRule` row draws.
+                col("lhs", MetaColType::Option(Box::new(MetaColType::ExprPattern)), 7, false),
+                col("rhs", MetaColType::Option(Box::new(MetaColType::ExprTemplate)), 8, false),
             ],
             &["symbol"],
             true,
@@ -3469,7 +3500,18 @@ impl TableRegistry {
                 col("message", MetaColType::String, 3, false),
                 col("notes", MetaColType::List(Box::new(MetaColType::Tuple(vec![MetaColType::Span, MetaColType::String]))), 4, false),
                 col("code_flow", MetaColType::List(Box::new(MetaColType::Tuple(vec![MetaColType::Span, MetaColType::String]))), 5, false),
-                col("suggest_edit", MetaColType::Option(Box::new(MetaColType::MetaDyn)), 6, false),
+                // A text edit: the span it replaces, the replacement text and
+                // a description, as `diag/fix` writes it.
+                col(
+                    "suggest_edit",
+                    MetaColType::Option(Box::new(MetaColType::Tuple(vec![
+                        MetaColType::Span,
+                        MetaColType::String,
+                        MetaColType::String,
+                    ]))),
+                    6,
+                    false,
+                ),
                 col("target", MetaColType::Option(Box::new(MetaColType::Symbol)), 7, true),
             ],
             &["code", "span", "message"],
@@ -3626,8 +3668,8 @@ impl TableRegistry {
             vec![
                 col("name", MetaColType::Symbol, 0, true),
                 col("lemma", MetaColType::Symbol, 1, true),
-                col("lhs", MetaColType::ExprAst, 2, false),
-                col("rhs", MetaColType::ExprAst, 3, false),
+                col("lhs", MetaColType::ExprPattern, 2, false),
+                col("rhs", MetaColType::ExprTemplate, 3, false),
                 col("side_conditions", MetaColType::List(Box::new(MetaColType::MetaDyn)), 4, false),
                 col("direction", MetaColType::Enum("RewriteDir"), 5, false),
                 col("cost_delta", MetaColType::Int, 6, false),
@@ -4097,6 +4139,8 @@ pub fn parse_meta_col_type_str(s: &str) -> MetaColType {
         "AttrArg" => MetaColType::AttrArg,
         "DeclAst" => MetaColType::DeclAst,
         "ExprAst" => MetaColType::ExprAst,
+        "ExprPattern" => MetaColType::ExprPattern,
+        "ExprTemplate" => MetaColType::ExprTemplate,
         _ => MetaColType::MetaDyn,
     }
 }

@@ -119,7 +119,7 @@ meta rule emit-pg-builtin-oid-defs = do
   let kname = kebab-case t.type_name
   let fn-name = "oid-" <> kname
   insert PgOidDef {
-    symbol = sym-to-name fn-name,
+    symbol = intern fn-name,
     oid = t.oid,
     array_oid = t.array_oid,
     schema_name = t.schema_name,

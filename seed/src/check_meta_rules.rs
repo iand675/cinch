@@ -499,7 +499,11 @@ impl Checker {
     /// The type of a closure site's lambda, checked against the types its
     /// parameters, the rule binders of the same names, already have, so
     /// the subterm types in its context: `__meta-site 'tag (\b1 .. bn ->
-    /// e)`. The lambda type is recorded for the site's argument and result
+    /// e)`. When the site's application is checked against a known type
+    /// (a row field's column type), the lambda's body is checked against
+    /// it, so a form that needs its type from context (a `quote-decls`
+    /// block for a `DeclAst` column, a quotation for an `ExprAst`) gets
+    /// it. The lambda type is recorded for the site's argument and result
     /// crossings.
     fn infer_meta_site(
         &mut self,
@@ -525,7 +529,10 @@ impl Checker {
             };
             param_tys.push(ty);
         }
-        let result = self.uni.fresh();
+        // The site is the head of its own application to the binders, and
+        // `app_expected` holds that application's expected type while the
+        // head is inferred.
+        let result = self.app_expected.take().unwrap_or_else(|| self.uni.fresh());
         let want = Ty::funs(&param_tys, result);
         Some((|| {
             let core = self.check(env, &args[1], &want)?;

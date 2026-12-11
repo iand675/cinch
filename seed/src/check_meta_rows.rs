@@ -43,6 +43,8 @@ fn meta_col_ty(col: &crate::meta_tables::MetaColType) -> Ty {
         C::AttrArg => adt(known::ATTR_ARG, Vec::new()),
         C::DeclAst => adt("DeclAst", Vec::new()),
         C::ExprAst => adt("ExprAst", Vec::new()),
+        C::ExprPattern => adt(known::EXPR_PATTERN, Vec::new()),
+        C::ExprTemplate => adt(known::EXPR_TEMPLATE, Vec::new()),
         C::Option(inner) => adt(known::OPTION, vec![meta_col_ty(inner)]),
         C::List(inner) => adt(known::LIST, vec![meta_col_ty(inner)]),
         C::Set(inner) => adt(known::SET, vec![meta_col_ty(inner)]),
@@ -71,6 +73,8 @@ fn meta_vocabulary_type(name: &str) -> Option<&'static str> {
         "CoreExprId" => known::CORE_EXPR_ID,
         "CoreVarId" => known::CORE_VAR_ID,
         "CoreBlockId" => known::CORE_BLOCK_ID,
+        "ExprPattern" => known::EXPR_PATTERN,
+        "ExprTemplate" => known::EXPR_TEMPLATE,
         _ => return None,
     })
 }
@@ -593,6 +597,10 @@ impl Checker {
                     meta_handle(own, vec![Value::Str(s.clone())])
                 }
             }
+            // A lemma side crosses only as its own handle: no text value
+            // stands for one.
+            MetaValue::ExprPattern(s) => meta_handle(known::EXPR_PATTERN, vec![Value::Str(s.clone())]),
+            MetaValue::ExprTemplate(s) => meta_handle(known::EXPR_TEMPLATE, vec![Value::Str(s.clone())]),
             MetaValue::Span(line, col) => match ty {
                 Some(Ty::Tuple(_)) => Value::Adt {
                     ctor: "Tuple.2".to_string(),
@@ -825,6 +833,8 @@ impl Checker {
             Some(known::TYPE_ID) => MetaValue::TypeId(text(fields)),
             Some(known::TYPE_EXPR) => MetaValue::TypeExpr(text(fields)),
             Some(known::SCHEME) => MetaValue::Scheme(text(fields)),
+            Some(known::EXPR_PATTERN) => MetaValue::ExprPattern(text(fields)),
+            Some(known::EXPR_TEMPLATE) => MetaValue::ExprTemplate(text(fields)),
             Some(known::SPAN) => MetaValue::Span(small(fields.first()), small(fields.get(1))),
             Some(known::EXP_ID) => MetaValue::ExpId(small(fields.first())),
             Some(known::CORE_EXPR_ID) => MetaValue::CoreExprId(small(fields.first())),

@@ -304,6 +304,8 @@ fn meta_spelling(v: &crate::meta_tables::MetaValue) -> String {
         MetaValue::Symbol(s) | MetaValue::ModulePath(s) | MetaValue::TypeId(s)
         | MetaValue::TypeExpr(s) | MetaValue::Scheme(s) | MetaValue::DeclAst(s)
         | MetaValue::ExprAst(s) => s.clone(),
+        MetaValue::ExprPattern(s) => format!("lhs of {s}"),
+        MetaValue::ExprTemplate(s) => format!("rhs of {s}"),
         MetaValue::Span(l, c) => format!("{l}:{c}"),
         MetaValue::Option(None) => "None".to_string(),
         MetaValue::Option(Some(x)) => format!("Some({})", meta_spelling(x)),

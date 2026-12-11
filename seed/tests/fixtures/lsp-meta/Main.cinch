@@ -39,8 +39,8 @@ meta rule warn-alpha-body = do
   insert compiler/Diagnostic (
     diag/warning "alpha-body" d.span
       "`alpha`'s body could name a helper"
-      |> diag/path (d.span, "the body is defined here")
-      |> diag/fix (d.span, "gamma: Int\ngamma = 2\n\nalpha", "add a gamma helper")
+      |> diag/path [(d.span, "the body is defined here")]
+      |> diag/fix d.span "gamma: Int\ngamma = 2\n\nalpha" "add a gamma helper"
   )
 
 meta rule warn-alpha-unverified = do
@@ -48,8 +48,8 @@ meta rule warn-alpha-unverified = do
   insert compiler/Diagnostic (
     diag/warning "alpha-unverified" d.span
       "this fix is expected to fail its re-check"
-      |> diag/path (d.span, "the body is defined here")
-      |> diag/fix (d.span, "gamma", "rename the body without its signature")
+      |> diag/path [(d.span, "the body is defined here")]
+      |> diag/fix d.span "gamma" "rename the body without its signature"
   )
 
 meta attr route (method: String, path: String) on Function

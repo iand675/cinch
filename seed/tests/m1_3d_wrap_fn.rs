@@ -16,77 +16,24 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::LazyLock;
 
-fn draft03_base_dir() -> &'static Path {
-    static BASE: LazyLock<PathBuf> = LazyLock::new(|| {
-        let p = std::env::temp_dir().join(format!("cinch_m13d_base_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(p.join("data")).expect("create temp base dir");
-        std::fs::write(
-            p.join("package.toml"),
-            r#"schema = 2
-name = "cinch/stdlib"
-version = "0.1.0"
-
-[[modules]]
-name = "data/string"
-path = "data/string.cinch"
-exposed = true
-
-[[modules]]
-name = "prelude"
-path = "prelude.cinch"
-facade = true
-exposed = true
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            p.join("data").join("string.cinch"),
-            "\
-export String, StrBuf
-data String | StrBuf Bytes
-",
-        )
-        .unwrap();
-        std::fs::write(
-            p.join("prelude.cinch"),
-            "\
-import data/string (String, StrBuf)
-export id-base, (+), (==), String, StrBuf, Option, None, Some
-infixl 6 +
-infix 4 ==
-data Option a | None | Some a
-id-base: a -> a
-id-base x = x
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-",
-        )
-        .unwrap();
-        unsafe {
-            std::env::set_var("CINCH_BASE", &p);
-            std::env::set_var("CINCH_STDLIB", &p);
-        }
-        p
-    });
-    BASE.as_path()
+/// The real base package. The rules write `compiler/WrapFn` rows whose
+/// `static_meta` column is a `data/reflect` `MetaDyn` value, so they need
+/// the base's reflection module.
+fn base_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude")
 }
 
 fn cinch_cmd(cwd: &Path) -> std::process::Command {
-    let base = draft03_base_dir();
+    let base = base_dir();
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"));
     cmd.current_dir(cwd)
-        .env("CINCH_BASE", base)
-        .env("CINCH_STDLIB", base);
+        .env("CINCH_BASE", &base)
+        .env("CINCH_STDLIB", &base);
     cmd
 }
 
 fn scratch_dir(tag: &str) -> PathBuf {
-    let _ = draft03_base_dir();
     static CTR: AtomicU64 = AtomicU64::new(0);
     let n = CTR.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("cinch_m13d_{}_{tag}_{n}", std::process::id()));
@@ -95,13 +42,12 @@ fn scratch_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
+fn base_manifest(name: &str, modules_json: &str) -> String {
     let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
     let val = serde_json::json!({
         "schema": 2,
         "name": name,
         "version": "0.1.0",
-        "prelude": "none",
         "modules": modules,
     });
     cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
@@ -114,7 +60,6 @@ fn manifest_with_plugins(name: &str, modules_json: &str, plugins_json: &str) -> 
         "schema": 2,
         "name": name,
         "version": "0.1.0",
-        "prelude": "none",
         "modules": modules,
         "meta_plugins": plugins,
     });
@@ -160,15 +105,15 @@ compute x = x
 
 meta rule instrument-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 10,
     exclusive = False,
-    scope = Package,
-    static_meta = f.symbol,
+    scope = 'Package,
+    static_meta = DynSymbol f.symbol,
     span = f.span
   })
 
@@ -187,7 +132,7 @@ fn observe_wrap_runs_and_leaves_the_result_unchanged() {
     let dir = project(
         "observe",
         OBSERVE_MAIN,
-        no_prelude_manifest("acme/observe", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/observe", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     std::fs::write(dir.join("probe.c"), OBSERVE_PROBE).unwrap();
     let exe = dir.join("app");
@@ -240,15 +185,15 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/with-bump",
-    mode = Around,
+    target = 'Main/compute,
+    wrapper = 'Main/with-bump,
+    mode = 'Around,
     priority = 20,
     exclusive = False,
-    scope = Package,
-    static_meta = f.symbol,
+    scope = 'Package,
+    static_meta = DynSymbol f.symbol,
     span = f.span
   })
 
@@ -261,7 +206,7 @@ fn around_wrap_changes_behaviour() {
     let dir = project(
         "around",
         AROUND_MAIN,
-        no_prelude_manifest("acme/around", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/around", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let exe = dir.join("app");
     let build = cinch_cmd(&dir)
@@ -297,15 +242,15 @@ real-thing x = x
 
 meta rule mock-real-thing = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/real-thing")
+  guard (f.symbol == 'Main/real-thing)
   insert (compiler/WrapFn {
-    target = "Main/real-thing",
-    wrapper = "Main/stubbed",
-    mode = MockReplace,
+    target = 'Main/real-thing,
+    wrapper = 'Main/stubbed,
+    mode = 'MockReplace,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -318,7 +263,7 @@ fn mock_replace_is_refused_in_a_build() {
     let dir = project(
         "mock_prod",
         MOCK_MAIN,
-        no_prelude_manifest("acme/mock-prod", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/mock-prod", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "a MockReplace row must be refused in a non-test build:\n{text}");
@@ -334,7 +279,7 @@ fn mock_replace_is_accepted_under_cinch_test() {
     let dir = project(
         "mock_test",
         MOCK_MAIN,
-        no_prelude_manifest("acme/mock-test", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/mock-test", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let out = cinch_cmd(&dir)
         .args(["test", "Main.cinch"])
@@ -375,15 +320,15 @@ observe-span m = case m of
 
 meta rule wrap-prim = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/bump")
+  guard (f.symbol == 'Main/bump)
   insert (compiler/WrapFn {
-    target = "Main/bump",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/bump,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -393,7 +338,7 @@ main = 0
     let dir = project(
         "forbid_prim",
         src,
-        no_prelude_manifest("acme/forbid-prim", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/forbid-prim", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "wrapping a prim must fail:\n{text}");
@@ -425,15 +370,15 @@ with-bump m proceed x = proceed x
 
 meta rule wrap-inc = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/inc")
+  guard (f.symbol == 'Main/inc)
   insert (compiler/WrapFn {
-    target = "Main/inc",
-    wrapper = "Main/with-bump",
-    mode = Around,
+    target = 'Main/inc,
+    wrapper = 'Main/with-bump,
+    mode = 'Around,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -446,7 +391,7 @@ fn around_on_a_verified_target_is_refused() {
     let dir = project(
         "verified",
         VERIFIED_MAIN,
-        no_prelude_manifest("acme/verified", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/verified", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "an Around wrap on a verified kernel action must fail:\n{text}");
@@ -466,7 +411,7 @@ fn allow_wrap_permits_around_on_a_verified_target() {
     let dir = project(
         "allow_wrap",
         &src,
-        no_prelude_manifest("acme/allow-wrap", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/allow-wrap", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(ok, "`#[allow-wrap]` must permit the Around wrap:\n{text}");
@@ -484,15 +429,15 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/wrong",
-    mode = Around,
+    target = 'Main/compute,
+    wrapper = 'Main/wrong,
+    mode = 'Around,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -502,7 +447,7 @@ main = compute 1
     let dir = project(
         "wrap_type",
         src,
-        no_prelude_manifest("acme/wrap-type", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/wrap-type", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "an Around wrapper without `proceed` must fail:\n{text}");
@@ -528,25 +473,25 @@ compute x = x
 
 meta rule wrap-twice = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-a",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-a,
+    mode = 'Observe,
     priority = 10,
     exclusive = True,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-b",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-b,
+    mode = 'Observe,
     priority = 20,
     exclusive = True,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -556,7 +501,7 @@ main u = compute 1
     let dir = project(
         "conflict",
         src,
-        no_prelude_manifest("acme/conflict", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/conflict", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "two exclusive wrappers must conflict:\n{text}");
@@ -575,15 +520,15 @@ const PLUGIN_SOURCE: &str = r#"
 export instrument
 meta rule instrument = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 "#;
@@ -605,7 +550,7 @@ fn grant_project(tag: &str, plugins_json: &str) -> PathBuf {
     std::fs::create_dir_all(dir.join("vendor/wp")).unwrap();
     std::fs::write(
         dir.join("vendor/wp/package.toml"),
-        no_prelude_manifest("acme/wp", r#"[{ "path": "Plugin.cinch", "name": "plugin", "exposed": true }]"#),
+        base_manifest("acme/wp", r#"[{ "path": "Plugin.cinch", "name": "plugin", "exposed": true }]"#),
     )
     .unwrap();
     std::fs::write(dir.join("vendor/wp/Plugin.cinch"), PLUGIN_SOURCE).unwrap();
@@ -661,15 +606,15 @@ consume h = case h of
 
 meta rule wrap-consume = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/consume")
+  guard (f.symbol == 'Main/consume)
   insert (compiler/WrapFn {
-    target = "Main/consume",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/consume,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -679,7 +624,7 @@ main = 0
     let dir = project(
         "linear_observe",
         src,
-        no_prelude_manifest("acme/linear-observe", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/linear-observe", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "observing a %1 parameter must be refused:\n{text}");
@@ -707,15 +652,15 @@ consume h = case h of
 
 meta rule wrap-consume = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/consume")
+  guard (f.symbol == 'Main/consume)
   insert (compiler/WrapFn {
-    target = "Main/consume",
-    wrapper = "Main/bad",
-    mode = Around,
+    target = 'Main/consume,
+    wrapper = 'Main/bad,
+    mode = 'Around,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -725,7 +670,7 @@ main = 0
     let dir = project(
         "linear_around",
         src,
-        no_prelude_manifest("acme/linear-around", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/linear-around", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(!ok, "an Around wrapper whose proceed is not exactly-once must fail:\n{text}");
@@ -753,15 +698,15 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 0,
     exclusive = False,
-    scope = Package,
-    static_meta = "",
+    scope = 'Package,
+    static_meta = DynString "",
     span = f.span
   })
 
@@ -771,7 +716,7 @@ main u = compute 1
     let dir = project(
         "no_instrument",
         src,
-        no_prelude_manifest("acme/no-instrument", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/no-instrument", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     );
     let (ok, text) = run_check(&dir);
     assert!(ok, "`#[no-instrument]` must exclude the target, not fail:\n{text}");
@@ -796,7 +741,7 @@ fn a_world_scoped_row_is_refused_not_silently_dropped() {
     std::fs::create_dir_all(dir.join("vendor/world-wrap")).unwrap();
     std::fs::write(
         dir.join("vendor/world-wrap/package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/world-wrap",
             r#"[{ "path": "Plugin.cinch", "name": "world-wrap", "exposed": true }]"#,
         ),
@@ -808,15 +753,15 @@ fn a_world_scoped_row_is_refused_not_silently_dropped() {
 export world-wrap
 meta rule world-wrap = do
   f <- package/meta/functions
-  guard (f.symbol == "Main/compute")
+  guard (f.symbol == 'Main/compute)
   insert (compiler/WrapFn {
-    target = "Main/compute",
-    wrapper = "Main/observe-span",
-    mode = Observe,
+    target = 'Main/compute,
+    wrapper = 'Main/observe-span,
+    mode = 'Observe,
     priority = 0,
     exclusive = False,
-    scope = World,
-    static_meta = "",
+    scope = 'World,
+    static_meta = DynString "",
     span = f.span
   })
 "#,

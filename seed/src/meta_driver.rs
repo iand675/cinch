@@ -1604,8 +1604,8 @@ pub fn eval_meta_dsl_builtin(
                     ("message".into(), MetaValue::String(msg)),
                     ("notes".into(), MetaValue::List(Vec::new())),
                     ("code_flow".into(), MetaValue::List(Vec::new())),
-                    ("suggest_edit".into(), MetaValue::Unit),
-                    ("target".into(), MetaValue::Unit),
+                    ("suggest_edit".into(), MetaValue::Option(None)),
+                    ("target".into(), MetaValue::Option(None)),
                 ],
             }))
         }

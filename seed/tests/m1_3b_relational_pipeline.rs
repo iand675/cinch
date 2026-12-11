@@ -11,51 +11,23 @@ use cinch::interface::{Iface, IfaceRef, SCHEMA_VERSION};
 use cinch::meta_tables::{MetaScope, TableId};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
+
+/// The real base package, set as `CINCH_BASE` before `driver::loaded_base()`
+/// initializes in this test process. Rules use the base's reflection
+/// builders (`module-path`), `string-to-bytes` for an artifact's `Bytes`
+/// content, and list literals.
+static BASE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    unsafe {
+        std::env::set_var("CINCH_BASE", &p);
+        std::env::set_var("CINCH_STDLIB", &p);
+    }
+    p
+});
 
 fn draft03_base_dir() -> &'static Path {
-    static BASE: OnceLock<PathBuf> = OnceLock::new();
-    let dir = BASE.get_or_init(|| {
-        let p = std::env::temp_dir().join(format!("cinch_m13b_base_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(&p).expect("create temp base dir");
-        std::fs::write(
-            p.join("package.toml"),
-            r#"schema = 2
-name = "cinch/stdlib"
-version = "0.1.0"
-
-[[modules]]
-name = "prelude"
-path = "prelude.cinch"
-facade = true
-exposed = true
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            p.join("prelude.cinch"),
-            "\
-export id-base, (+), (==)
-infixl 6 +
-infix 4 ==
-id-base: a -> a
-id-base x = x
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-",
-        )
-        .unwrap();
-        // Set before `driver::loaded_base()` `LazyLock` initializes in this test process.
-        unsafe {
-            std::env::set_var("CINCH_BASE", &p);
-            std::env::set_var("CINCH_STDLIB", &p);
-        }
-        p
-    });
-    dir.as_path()
+    BASE.as_path()
 }
 
 fn cinch_cmd(cwd: &Path) -> std::process::Command {
@@ -97,14 +69,26 @@ fn find_files_with_ext(root: &Path, ext: &str) -> Vec<PathBuf> {
 }
 
 fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
+    manifest(name, modules_json, Some("none"))
+}
+
+/// A package that imports the base prelude, for fixtures whose rules use
+/// its names.
+fn base_manifest(name: &str, modules_json: &str) -> String {
+    manifest(name, modules_json, None)
+}
+
+fn manifest(name: &str, modules_json: &str, prelude: Option<&str>) -> String {
     let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
-    let val = serde_json::json!({
+    let mut val = serde_json::json!({
         "schema": 2,
         "name": name,
         "version": "0.1.0",
-        "prelude": "none",
         "modules": modules,
     });
+    if let Some(p) = prelude {
+        val["prelude"] = serde_json::Value::String(p.to_string());
+    }
     cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
@@ -255,7 +239,6 @@ fn m1_3b_cinchpk1_v11_no_cinchif_and_cross_package_world_union_artifacts_cli() {
         r#"schema = 2
 name = "acme/dep-world"
 version = "0.1.0"
-prelude = "none"
 meta_plugins = []
 
 [[modules]]
@@ -268,17 +251,13 @@ exposed = true
     std::fs::write(
         dir.join("dep_pkg/plugin.cinch"),
         "\
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-
 meta helper-tag: Int
 meta helper-tag = 42
 
 meta rule emit-world-artifact = do
   m <- world/meta/modules
-  guard (m.path == \"app\")
-  insert (compiler/Artifact { rel_path = \"manifests/world.txt\", content = \"world-ok\", format = \"text\", span = m.span })
+  guard (m.path == module-path \"app\")
+  insert (compiler/Artifact { rel_path = \"manifests/world.txt\", content = string-to-bytes \"world-ok\", format = \"text\", span = m.span })
 
 export entry-unused
 entry-unused: Int
@@ -406,7 +385,7 @@ allow = ["artifacts", "world"]
         std::os::unix::fs::symlink(&outside_dir, sym_dir.join("build/artifacts/symdir/escape")).unwrap();
         std::fs::write(
             sym_dir.join("package.toml"),
-            no_prelude_manifest(
+            base_manifest(
                 "acme/sym-test",
                 r#"[{ "path": "main.cinch", "name": "main", "exposed": true }]"#,
             ),
@@ -417,7 +396,7 @@ allow = ["artifacts", "world"]
             "\
 meta rule try-symlink = do
   m <- meta/modules
-  insert (compiler/Artifact { rel_path = \"symdir/escape/pwned.txt\", content = \"PWNED\", format = \"text\", span = m.span })
+  insert (compiler/Artifact { rel_path = \"symdir/escape/pwned.txt\", content = string-to-bytes \"PWNED\", format = \"text\", span = m.span })
 main: Int
 main = 0
 ",
@@ -447,7 +426,7 @@ fn m1_3b_sarif_codeflows_fixes_and_cinch_meta_graph_diff_cli() {
     let dir = scratch_dir("sarif_cli");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest("acme/sarif-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/sarif-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     )
     .unwrap();
     let src_v1 = "\
@@ -561,10 +540,6 @@ main = keep-call 1
     std::fs::write(
         dir.join("Main.cinch"),
         "\
-infixl 1 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-
 helper: Int -> Int
 helper x = x
 
@@ -677,19 +652,19 @@ fn m1_3b_incremental_session_cinchpk1_no_cinchif_and_salsa_query_memory() {
     let dir = scratch_dir("incr_no_prelude");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest("acme/incr-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
+        base_manifest("acme/incr-demo", r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#),
     )
     .unwrap();
     std::fs::write(
         dir.join("Main.cinch"),
         "\
 meta table Tag = { sym: Symbol, score: Nat }
-fact Tag { sym = 'Main.helper, score = 7 }
+fact Tag { sym = 'Main/helper, score = 7 }
 
 meta rule emit-gen = do
   t <- meta/modules
-  guard (t.path == \"Main\")
-  insert (compiler/ValueDecl { module = \"Main\", decl = \"gen-id: Int -> Int\\ngen-id x = x\", span = t.span })
+  guard (t.path == module-path \"Main\")
+  insert (compiler/ValueDecl { module = module-path \"Main\", decl = quote-decls { gen-id: Int -> Int; gen-id x = x }, origin = t.span })
 
 helper: Int -> Int
 helper x = x
@@ -767,7 +742,7 @@ fn m1_3b_transitive_hidesymbol_and_param_needs_unconstrained_source_instance_cli
     std::fs::create_dir_all(dir.join("vendor/dep")).unwrap();
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/app-hide",
             r#"[{ "path": "app.cinch", "name": "app", "exposed": true }]"#,
         ),
@@ -798,8 +773,8 @@ wrapper-fn x = secret-fn x
 import dep
 meta rule hide-secret = do
   m <- meta/modules
-  guard (m.path == \"app\")
-  insert (compiler/HideSymbol { in_module = \"app\", symbol = \"dep/secret-fn\", reason = \"forbidden secret\", span = m.span })
+  guard (m.path == module-path \"app\")
+  insert (compiler/HideSymbol { in_module = module-path \"app\", symbol = 'dep/secret-fn, reason = \"forbidden secret\", span = m.span })
 main: Int
 main = wrapper-fn 1
 ",
@@ -812,8 +787,8 @@ main = wrapper-fn 1
     assert!(!hide_out.status.success(), "transitive call to hidden symbol must fail");
     let hide_err = String::from_utf8_lossy(&hide_out.stderr);
     assert!(
-        hide_err.contains("E-META-HIDDEN-SYMBOL") && hide_err.contains("dep.secret-fn"),
-        "expected E-META-HIDDEN-SYMBOL for dep.secret-fn, got:\n{hide_err}"
+        hide_err.contains("E-META-HIDDEN-SYMBOL") && hide_err.contains("dep/secret-fn"),
+        "expected E-META-HIDDEN-SYMBOL for dep/secret-fn, got:\n{hide_err}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 
@@ -853,12 +828,14 @@ meta inst-rose = quote-instance
 meta rule report-param-needs = do
   pn <- meta/ParamNeeds
   guard (pn.needed)
-  insert compiler/Diagnostic (diag/warning \"W-PN-TRUE\" pn.span (show pn.type_name))
+  t <- meta/types { symbol = pn.type_name }
+  insert compiler/Diagnostic (diag/warning \"W-PN-TRUE\" t.span (show pn.type_name))
 
 meta rule report-param-false = do
   pn <- meta/ParamNeeds
   guard (not pn.needed)
-  insert compiler/Diagnostic (diag/warning \"W-PN-FALSE\" pn.span (show pn.type_name))
+  t <- meta/types { symbol = pn.type_name }
+  insert compiler/Diagnostic (diag/warning \"W-PN-FALSE\" t.span (show pn.type_name))
 
 meta rule derive-box = do
   req <- compiler/DeriveRequest
@@ -901,16 +878,16 @@ main = 0
     );
     let pn_stderr = String::from_utf8_lossy(&pn_out.stderr);
     assert!(
-        pn_stderr.contains("W-PN-FALSE") && pn_stderr.contains("app.Box"),
-        "expected W-PN-FALSE for app.Box (unconstrained Ptr a), got:\n{pn_stderr}"
+        pn_stderr.contains("W-PN-FALSE") && pn_stderr.contains("app/Box"),
+        "expected W-PN-FALSE for app/Box (unconstrained Ptr a), got:\n{pn_stderr}"
     );
     assert!(
-        pn_stderr.contains("W-PN-TRUE") && pn_stderr.contains("app.Rose"),
-        "expected W-PN-TRUE for app.Rose, got:\n{pn_stderr}"
+        pn_stderr.contains("W-PN-TRUE") && pn_stderr.contains("app/Rose"),
+        "expected W-PN-TRUE for app/Rose, got:\n{pn_stderr}"
     );
     assert!(
-        !pn_stderr.lines().any(|l| l.contains("W-PN-TRUE") && l.contains("app.Box")),
-        "app.Box must NOT emit W-PN-TRUE:\n{pn_stderr}"
+        !pn_stderr.lines().any(|l| l.contains("W-PN-TRUE") && l.contains("app/Box")),
+        "app/Box must NOT emit W-PN-TRUE:\n{pn_stderr}"
     );
     let _ = std::fs::remove_dir_all(&pn_dir);
 }
@@ -922,7 +899,7 @@ fn m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli() {
     let dir = scratch_dir("multi_diag_lint");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/multi-diag",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -931,10 +908,6 @@ fn m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli() {
     std::fs::write(
         dir.join("Main.cinch"),
         "\
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-
 helper: Int -> Int
 helper x = x
 
@@ -1005,14 +978,6 @@ main = keep-call 1
     std::fs::write(
         dir.join("Main.cinch"),
         "\
-infixl 1 |>
-(|>): a -> (a -> b) -> b
-(|>) x f = f x
-
-infix 4 ==
-(==): a -> a -> Bool
-(==) _ _ = True
-
 helper: Int -> Int
 helper x = x
 
@@ -1068,7 +1033,7 @@ main = keep-call 1
     let rdir = scratch_dir("rule_before_none_hashjoin");
     std::fs::write(
         rdir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/rule-sink",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -1091,15 +1056,15 @@ keep-call n = helper n
 
 meta rule insert-then-none = do
   m <- meta/modules
-  insert (compiler/Artifact { rel_path = \"before_none.txt\", content = \"ok-before-none\", format = \"text\", span = m.span })
+  insert (compiler/Artifact { rel_path = \"before_none.txt\", content = string-to-bytes \"ok-before-none\", format = \"text\", span = m.span })
   guard (none? (do b <- Block; pure b))
-  insert (compiler/Artifact { rel_path = \"after_none.txt\", content = \"ok-after-none\", format = \"text\", span = m.span })
+  insert (compiler/Artifact { rel_path = \"after_none.txt\", content = string-to-bytes \"ok-after-none\", format = \"text\", span = m.span })
 
 meta rule insert-then-hashjoin = do
   f <- meta/functions { name = \"helper\" }
-  insert (compiler/Artifact { rel_path = \"before_hj.txt\", content = \"ok-before-hj\", format = \"text\", span = f.span })
+  insert (compiler/Artifact { rel_path = \"before_hj.txt\", content = string-to-bytes \"ok-before-hj\", format = \"text\", span = f.span })
   c <- meta/calls { callee = f.symbol }
-  insert (compiler/Artifact { rel_path = \"after_hj.txt\", content = \"ok-after-hj\", format = \"text\", span = c.span })
+  insert (compiler/Artifact { rel_path = \"after_hj.txt\", content = string-to-bytes \"ok-after-hj\", format = \"text\", span = c.span })
 
 meta rule self-join-with-side-insert = do
   h1 <- Hop

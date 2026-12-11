@@ -55,7 +55,7 @@ meta rule emit-live-user-type-oids = do
   guard (t.schema_name /= "pg_catalog" && not (str-starts-with t.type_name "_"))
   let fn-name = kebab-case t.schema_name <> "-" <> kebab-case t.type_name <> "-oid"
   insert PgOidDef {
-    symbol = sym-to-name fn-name,
+    symbol = intern fn-name,
     oid = t.oid,
     array_oid = t.array_oid,
     schema_name = t.schema_name,
@@ -78,7 +78,7 @@ meta rule emit-live-column-oid-defs = do
   guard (c.table_schema == "public" && (c.table_name == "accounts" || c.table_name == "custom_showcase"))
   let fn-name = "col-" <> kebab-case c.table_name <> "-" <> kebab-case c.column_name <> "-oid"
   insert PgColumnDef {
-    symbol = sym-to-name fn-name,
+    symbol = intern fn-name,
     table_schema = c.table_schema,
     table_name = c.table_name,
     column_name = c.column_name,

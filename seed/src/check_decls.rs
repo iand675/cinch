@@ -47092,7 +47092,8 @@ impl Checker {
                 }
                 // Resolve the open type by qualified identity only. Picking a same-named
                 // type out of another module would extend the wrong declaration.
-                let Some(tk) = self.known_type(&open_type).cloned() else {
+                let open_identity = crate::meta_tables::global_of_meta_symbol(&open_type);
+                let Some(tk) = self.known_type(&open_identity).cloned() else {
                     return Err(Error::at(
                         sp,
                         format!("E-OPEN-NOT-OPEN: `compiler/OpenVariant` targets unknown type `{open_type}`"),
@@ -47276,8 +47277,16 @@ impl Checker {
                     resolve_row_owner(engine, tid, rid);
                 let rule_name = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
                 let lemma_sym = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
-                let lhs_str = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
-                let rhs_str = row.get(3).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                // The sides are lemma side handles: each names the checked lemma
+                // whose left (pattern) or right (template) side it reflects.
+                let lhs_src = match row.get(2) {
+                    Some(MetaValue::ExprPattern(s)) => s.clone(),
+                    _ => String::new(),
+                };
+                let rhs_src = match row.get(3) {
+                    Some(MetaValue::ExprTemplate(s)) => s.clone(),
+                    _ => String::new(),
+                };
                 let side_conds: Vec<String> = match row.get(4) {
                     Some(MetaValue::List(xs)) => xs.iter().filter_map(|x| x.as_str_like().map(str::to_string)).collect(),
                     _ => Vec::new(),
@@ -47328,25 +47337,41 @@ impl Checker {
                         ),
                     ));
                 };
-                // The row's textual sides may restate the lemma's equation, but they may
-                // not contradict it: a rule whose `lhs`/`rhs` disagree with the checked
-                // scheme would rewrite by an unproved equation.
-                let lemma_sides = Self::extract_law_eq_sides(&lemma_scheme.ty);
-                if !lhs_str.trim().is_empty() || !rhs_str.trim().is_empty() {
-                    let sides = lemma_sides.clone();
-                    let agrees = sides.as_ref().is_some_and(|(sl, sr)| {
-                        let (sl, sr) = if reverse { (sr, sl) } else { (sl, sr) };
-                        Self::law_side_text_eq(&lhs_str, sl) && Self::law_side_text_eq(&rhs_str, sr)
-                    });
-                    if !agrees {
-                        return Err(Error::at(
-                            sp,
-                            format!(
-                                "E-REWRITE-UNVERIFIED: `compiler/RewriteRule` `{rule_name}` states `{lhs_str} == {rhs_str}`, which is not the checked equation of `{lemma_sym}` ({})",
-                                sides.as_ref().map(|(a, b)| format!("`{a} == {b}`")).unwrap_or_else(|| "not an equality".to_string())
-                            ),
-                        ));
-                    }
+                // The row's sides are read back from the lemmas they reflect and
+                // must be the cited lemma's own equation, term for term: a rule
+                // whose pattern or template is another equation's side would
+                // rewrite by an unproved equation. `direction` says which way the
+                // equation is used; the sides are always the lemma's as stated.
+                let agrees = {
+                    let side_scheme = |sym: &str| -> Option<Scheme> {
+                        let mut schemes = self
+                            .checked_proofs
+                            .iter()
+                            .filter(|(pm, pn)| crate::meta_tables::qualified_meta_symbol(pm, pn) == sym)
+                            .filter_map(|(pm, pn)| self.top_schemes.get(&(pm.clone(), pn.clone())));
+                        let first = schemes.next()?;
+                        schemes.next().is_none().then(|| (**first).clone())
+                    };
+                    (|| {
+                        let (cited_lhs, cited_rhs) = Self::extract_law_eq_iterms(&lemma_scheme.ty)?;
+                        let pattern_scheme = side_scheme(&lhs_src)?;
+                        let template_scheme = side_scheme(&rhs_src)?;
+                        let (pattern, _) = Self::extract_law_eq_iterms(&pattern_scheme.ty)?;
+                        let (_, template) = Self::extract_law_eq_iterms(&template_scheme.ty)?;
+                        Some(pattern == cited_lhs && template == cited_rhs)
+                    })()
+                    .unwrap_or(false)
+                };
+                if !agrees {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-REWRITE-UNVERIFIED: `compiler/RewriteRule` `{rule_name}` takes its pattern from `{lhs_src}` and its template from `{rhs_src}`, which are not the sides of `{lemma_sym}` ({})",
+                            Self::extract_law_eq_sides(&lemma_scheme.ty)
+                                .map(|(a, b)| format!("`{a} == {b}`"))
+                                .unwrap_or_else(|| "not an equality".to_string())
+                        ),
+                    ));
                 }
                 // The rule is program-global, so its capability is authorized against every
                 // module named by a global head in its pattern (and the lemma's own module).
@@ -47584,7 +47609,11 @@ impl Checker {
                 let (_has_rule_prov, rmod, _rname, _rscoped, rspan, _is_world) =
                     resolve_row_owner(engine, tid, rid);
                 let test_name = row.first().and_then(|v| v.as_str_like()).unwrap_or("").to_string();
-                let fn_sym = row.get(1).and_then(|v| v.as_str_like()).unwrap_or("").to_string();
+                let fn_sym = row
+                    .get(1)
+                    .and_then(|v| v.as_str_like())
+                    .map(crate::meta_tables::global_of_meta_symbol)
+                    .unwrap_or_default();
                 let kind = row.get(2).and_then(|v| v.as_str_like()).unwrap_or("Unit").to_string();
                 let sp = match row.get(5) {
                     Some(MetaValue::Span(l, c)) => ast::Span::new(*l, *c),
@@ -47786,94 +47815,6 @@ impl Checker {
                 }
             }
         }
-    }
-
-    /// Compare a rule row's written side with the lemma's rendered side. The two
-    /// spellings differ only in redundant parentheses, whitespace, module
-    /// qualification and explicit type/dictionary instantiation, so those are
-    /// normalized away; the remaining token sequence must be identical.
-    fn law_side_text_eq(written: &str, rendered: &str) -> bool {
-        fn strip_outer_parens(mut s: &str) -> &str {
-            loop {
-                s = s.trim();
-                if !(s.starts_with('(') && s.ends_with(')')) {
-                    return s;
-                }
-                let mut depth = 0usize;
-                let mut wraps = true;
-                for (i, ch) in s.char_indices() {
-                    match ch {
-                        '(' => depth += 1,
-                        ')' => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 && i + 1 < s.len() {
-                                wraps = false;
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-                if wraps && depth == 0 {
-                    s = &s[1..s.len() - 1];
-                } else {
-                    return s;
-                }
-            }
-        }
-        fn tokens(src: &str) -> Vec<String> {
-            let s = strip_outer_parens(src);
-            let chars: Vec<char> = s.chars().collect();
-            let mut out: Vec<String> = Vec::new();
-            let mut cur = String::new();
-            let mut i = 0usize;
-            while i < chars.len() {
-                let c = chars[i];
-                if c == '@' {
-                    // `@(...)` / `@{...}`: an explicit instantiation group carries no
-                    // term structure the written side can spell.
-                    let mut j = i + 1;
-                    while j < chars.len() && chars[j].is_whitespace() {
-                        j += 1;
-                    }
-                    if j < chars.len() && (chars[j] == '(' || chars[j] == '{') {
-                        let close = if chars[j] == '(' { ')' } else { '}' };
-                        let mut depth = 0usize;
-                        while j < chars.len() {
-                            if chars[j] == '(' || chars[j] == '{' {
-                                depth += 1;
-                            } else if chars[j] == ')' || chars[j] == '}' {
-                                depth -= 1;
-                                if depth == 0 {
-                                    j += 1;
-                                    break;
-                                }
-                            }
-                            j += 1;
-                        }
-                        let _ = close;
-                        i = j;
-                        continue;
-                    }
-                }
-                if c.is_whitespace() || c == '(' || c == ')' || c == '{' || c == '}' {
-                    if !cur.is_empty() {
-                        out.push(std::mem::take(&mut cur));
-                    }
-                    i += 1;
-                    continue;
-                }
-                cur.push(c);
-                i += 1;
-            }
-            if !cur.is_empty() {
-                out.push(cur);
-            }
-            out.iter()
-                .map(|t| t.rsplit(['.', '/']).next().unwrap_or(t).to_string())
-                .collect()
-        }
-        tokens(written) == tokens(rendered)
     }
 
     fn collect_scheme_binders(ty: &Ty, out: &mut HashSet<String>) {
@@ -50348,6 +50289,8 @@ impl Checker {
                             MetaValue::Bool(is_eq),
                             MetaValue::List(Vec::new()),
                             MetaValue::Span(1, 1),
+                            MetaValue::Option(None),
+                            MetaValue::Option(None),
                         ],
                     );
                 }
@@ -50362,16 +50305,29 @@ impl Checker {
                     .map(|vi| format!("{}", vi.scheme.ty))
                     .unwrap_or_else(|| "Prop".to_string());
                 let is_eq = goal.contains(" = ") || goal.contains(" == ");
+                let symbol = crate::meta_tables::qualified_meta_symbol(pm, pn);
+                // An equation's sides are reflected as handles naming the
+                // lemma; the rewrite consumer reads each side's term back
+                // from the lemma's checked scheme.
+                let equation = self
+                    .top_schemes
+                    .get(&(pm.clone(), pn.clone()))
+                    .is_some_and(|sc| Self::extract_law_eq_iterms(&sc.ty).is_some());
+                let side = |make: fn(String) -> MetaValue| {
+                    MetaValue::Option(equation.then(|| Box::new(make(symbol.clone()))))
+                };
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(pm, pn)),
+                        MetaValue::Symbol(symbol.clone()),
                         MetaValue::Symbol(goal),
                         MetaValue::Option(None),
                         MetaValue::Option(None),
                         MetaValue::Bool(is_eq),
                         MetaValue::List(Vec::new()),
                         MetaValue::Span(1, 1),
+                        side(MetaValue::ExprPattern),
+                        side(MetaValue::ExprTemplate),
                     ],
                 );
             }

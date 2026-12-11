@@ -4696,7 +4696,7 @@ impl<'a> MetaEngine<'a> {
                         ("message".into(), message_v),
                         ("notes".into(), MetaValue::List(Vec::new())),
                         ("code_flow".into(), MetaValue::List(Vec::new())),
-                        ("suggest_edit".into(), MetaValue::Unit),
+                        ("suggest_edit".into(), MetaValue::Option(None)),
                         ("target".into(), target_v),
                     ],
                 })

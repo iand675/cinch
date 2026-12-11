@@ -28,65 +28,23 @@ use cinch::types::{ITerm, IdxOp};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::LazyLock;
+
+/// The real base package, set as `CINCH_BASE` before `driver::loaded_base()`
+/// initializes in this test process. The rules use the base's reflection
+/// builders and views (`module-path`, `type-expr-text`, `sym-name`) and the
+/// `data/reflect` types their sink rows carry.
+static BASE: LazyLock<PathBuf> = LazyLock::new(|| {
+    let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
+    unsafe {
+        std::env::set_var("CINCH_BASE", &p);
+        std::env::set_var("CINCH_STDLIB", &p);
+    }
+    p
+});
 
 fn draft03_base_dir() -> &'static Path {
-    static BASE: OnceLock<PathBuf> = OnceLock::new();
-    let dir = BASE.get_or_init(|| {
-        let p = std::env::temp_dir().join(format!("cinch_m13c_base_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&p);
-        std::fs::create_dir_all(p.join("data")).expect("create temp base dir");
-        std::fs::write(
-            p.join("package.toml"),
-            r#"schema = 2
-name = "cinch/stdlib"
-version = "0.1.0"
-
-[[modules]]
-name = "data/string"
-path = "data/string.cinch"
-exposed = true
-
-[[modules]]
-name = "prelude"
-path = "prelude.cinch"
-facade = true
-exposed = true
-"#,
-        )
-        .unwrap();
-        std::fs::write(
-            p.join("data").join("string.cinch"),
-            "\
-export String, StrBuf
-data String | StrBuf Bytes
-",
-        )
-        .unwrap();
-        std::fs::write(
-            p.join("prelude.cinch"),
-            "\
-import data/string (String, StrBuf)
-export id-base, (+), (==), String, StrBuf, Option, None, Some
-infixl 6 +
-infix 4 ==
-data Option a | None | Some a
-id-base: a -> a
-id-base x = x
-(+): Int -> Int -> Int
-(+) x _ = x
-(==): Int -> Int -> Bool
-(==) _ _ = True
-",
-        )
-        .unwrap();
-        unsafe {
-            std::env::set_var("CINCH_BASE", &p);
-            std::env::set_var("CINCH_STDLIB", &p);
-        }
-        p
-    });
-    dir.as_path()
+    BASE.as_path()
 }
 
 fn cinch_cmd(cwd: &Path) -> std::process::Command {
@@ -109,14 +67,26 @@ fn scratch_dir(tag: &str) -> PathBuf {
 }
 
 fn no_prelude_manifest(name: &str, modules_json: &str) -> String {
+    manifest(name, modules_json, Some("none"))
+}
+
+/// A package that imports the base prelude, for fixtures whose rules use
+/// its names.
+fn base_manifest(name: &str, modules_json: &str) -> String {
+    manifest(name, modules_json, None)
+}
+
+fn manifest(name: &str, modules_json: &str, prelude: Option<&str>) -> String {
     let modules: serde_json::Value = serde_json::from_str(modules_json).expect("modules json");
-    let val = serde_json::json!({
+    let mut val = serde_json::json!({
         "schema": 2,
         "name": name,
         "version": "0.1.0",
-        "prelude": "none",
         "modules": modules,
     });
+    if let Some(p) = prelude {
+        val["prelude"] = serde_json::Value::String(p.to_string());
+    }
     cinch::manifest::manifest_to_toml(&val).expect("serialize manifest to toml")
 }
 
@@ -169,7 +139,7 @@ module Main
     let demand_dir = scratch_dir("step3_demand");
     std::fs::write(
         demand_dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/step3-demand",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -178,14 +148,10 @@ module Main
     std::fs::write(
         demand_dir.join("Main.cinch"),
         "\
-infix 4 ==
-(==): Int -> Int -> Bool
-(==) _ _ = True
-
 #[materialize]
 meta lint touch-elab = do
   e <- meta/elab-info
-  guard (e.expected_ty == \"never\")
+  guard (map-option type-expr-text e.expected_ty == Some \"never\")
   warn-at (1, 1) \"W-ELAB-NEVER\" \"never\"
 
 check-flag: Int -> Bool
@@ -195,7 +161,7 @@ branchy: Int -> Int
 branchy x = if check-flag x then x else 0
 
 meta lint verify-dom = do
-  d <- meta/core-dominates { fn = \"Main/branchy\" }
+  d <- meta/core-dominates { fn = 'Main/branchy }
   guard (d.dom_block == d.block)
   warn-at (1, 1) \"W-DOM-SEEN\" \"euler dom seen\"
 
@@ -407,14 +373,14 @@ meta lint check-sql-taint = do
   hit <- sql_taint/HasFlow
   wit <- shortest-witness sql_taint/HasFlow hit
   insert compiler/Diagnostic (
-    diag/path wit (diag/warn \"W-TAINT-SQL\" hit.sink_span hit.sink_fn)
+    diag/path wit (diag/warn \"W-TAINT-SQL\" hit.sink_span (sym-name hit.sink_fn))
   )
 
 meta lint check-cmd-taint = do
   hit <- cmd_taint/HasFlow
   wit <- shortest-witness cmd_taint/HasFlow hit
   insert compiler/Diagnostic (
-    diag/path wit (diag/warn \"W-TAINT-CMD\" hit.sink_span hit.sink_fn)
+    diag/path wit (diag/warn \"W-TAINT-CMD\" hit.sink_span (sym-name hit.sink_fn))
   )
 
 main: Int
@@ -547,7 +513,7 @@ module Main
     let dir = scratch_dir("proof_ob");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/proof-ob",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -559,9 +525,9 @@ module Main
 meta rule emit-valid-ob = do
   m <- meta/modules
   insert (compiler/ProofObligation {
-    target = \"Main/main\",
+    target = 'Main/main,
     name = \"ob_nat_refl\",
-    prop = \"Eq 1 1\",
+    prop = type-expr \"Eq 1 1\",
     tactic = \"decide\",
     span = m.span
   })
@@ -584,9 +550,9 @@ main = 0
 meta rule emit-bad-ob = do
   m <- meta/modules
   insert (compiler/ProofObligation {
-    target = \"Main/main\",
+    target = 'Main/main,
     name = \"ob_false\",
-    prop = \"Eq 1 2\",
+    prop = type-expr \"Eq 1 2\",
     tactic = \"decide\",
     span = m.span
   })
@@ -1103,18 +1069,18 @@ module Main
     insert (compiler/Test {
       name = \"guard_check\",
       fn_symbol = f.symbol,
-      kind = GuardMutation,
+      kind = 'GuardMutation,
       tags = [],
       timeout_ms = None,
       span = f.span
     })
 
   meta lint check-kernel-wiring = do
-    act <- meta/machine-actions { machine = \"Main/SafeM\" }
+    act <- meta/machine-actions { machine = 'Main/SafeM }
     let fn_sym = act.kernel_fn
     c <- meta/calls { caller = fn_sym }
-    guard (c.callee == \"Main/apply-kernel\")
-    st <- meta/core-stores { fn = \"Main/apply-kernel\" }
+    guard (c.callee == 'Main/apply-kernel)
+    st <- meta/core-stores { fn = 'Main/apply-kernel }
     pure ()
 
   main: Int
@@ -1159,17 +1125,17 @@ module Main
     max_states = 8
     actions = [step]
   meta lint enforce-kernel = do
-    m <- meta/machines { symbol = \"Main/SafeM\" }
+    m <- meta/machines { symbol = 'Main/SafeM }
     act <- meta/machine-actions { machine = m.symbol }
-    guard (none? (meta/calls { caller = act.kernel_fn, callee = \"Main/apply-kernel\" }))
+    guard (none? (meta/calls { caller = act.kernel_fn, callee = 'Main/apply-kernel }))
     insert (compiler/Diagnostic {
-      severity = Error,
+      severity = 'Error,
       code = \"E-KERNEL-BYPASS\",
-      module = \"Main\",
       span = m.span,
       message = \"machine action bypasses kernel\",
-      flow = [],
-      suggest = None,
+      notes = [],
+      code_flow = [],
+      suggest_edit = None,
       target = None
     })
   main: Int
@@ -1310,7 +1276,7 @@ module Main
     let dir = scratch_dir("unverified_rw");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/unverified-rw",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -1323,19 +1289,23 @@ slow-fn: Int -> Int
 slow-fn x = fast-fn x
 fast-fn: Int -> Int
 fast-fn x = x
+proof fast-refl: (x: Int) -> fast-fn x == fast-fn x
+fast-refl _ = refl
 meta rule bad-rw = do
-  m <- meta/modules
+  l <- meta/lemmas { symbol = 'Main/fast-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
   insert (compiler/RewriteRule {
-    name = \"unproved\",
-    lemma = \"Main/no-such-lemma\",
-    lhs = \"slow-fn x\",
-    rhs = \"fast-fn x\",
+    name = 'unproved,
+    lemma = 'Main/no-such-lemma,
+    lhs = p,
+    rhs = t,
     side_conditions = [],
-    direction = Forward,
+    direction = 'Forward,
     cost_delta = -1,
     target = None,
-    consumers = OptimizerOnly,
-    span = m.span
+    consumers = 'OptimizerOnly,
+    span = l.span
   })
 main: Int
 main = slow-fn 1
@@ -1367,8 +1337,8 @@ module Main
     v
 
   meta lint check-spans = do
-    e0 <- meta/core-call-args { fn = \"Main/compute\" }
-    e1 <- meta/core-exprs { fn = \"Main/compute\" }
+    e0 <- meta/core-call-args { fn = 'Main/compute }
+    e1 <- meta/core-exprs { fn = 'Main/compute }
     warn-at e0.span \"W-SPAN-CALL\" \"call\"
     warn-at e1.span \"W-SPAN-EXPR\" \"expr\"
 
@@ -1764,7 +1734,7 @@ fn m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix() {
     let dir = scratch_dir("bug4_ifds_fix");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/ifds-fields",
             r#"[{ "path": "AppFields.cinch", "name": "AppFields", "exposed": true }]"#,
         ),
@@ -1846,7 +1816,7 @@ module AppFields
     hit <- sqli_taint/HasFlow
     wit <- shortest-witness sqli_taint/HasFlow hit
     insert compiler/Diagnostic (
-      diag/path wit (diag/warn \"W-SQLI\" hit.sink_span hit.sink_fn)
+      diag/path wit (diag/warn \"W-SQLI\" hit.sink_span (sym-name hit.sink_fn))
     )
 
   main: Int
@@ -2004,20 +1974,20 @@ main = old-b (use-a 1)
 // ---------------------------------------------------------------------------
 
 /// Finding 1: the row's `lhs`/`rhs` may not contradict the cited lemma's own
-/// equation, and a rule may not be built from the strings alone.
+/// equation: sides drawn from another lemma are refused.
 #[test]
 fn m1_3c_rewrite_rule_must_match_cited_lemma_equation() {
     let _ = draft03_base_dir();
     let dir = scratch_dir("rw_mismatch");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/rw-mismatch",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
     )
     .unwrap();
-    // `trivial` proves `x == x`; the rule claims `slow-fn x == 0`.
+    // `trivial` proves `x == x`; the rule takes its sides from `zero-refl` (`0 == 0`).
     std::fs::write(
         dir.join("Main.cinch"),
         "\
@@ -2028,19 +1998,24 @@ slow-fn x = x
 proof trivial: (x: Int) -> x == x
 trivial _ = refl
 
+proof zero-refl: (x: Int) -> 0 == 0
+zero-refl _ = refl
+
 meta rule evil = do
-  m <- meta/modules
+  l <- meta/lemmas { symbol = 'Main/zero-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
   insert (compiler/RewriteRule {
-    name = \"evil\",
-    lemma = \"Main/trivial\",
-    lhs = \"slow-fn x\",
-    rhs = \"0\",
+    name = 'evil,
+    lemma = 'Main/trivial,
+    lhs = p,
+    rhs = t,
     side_conditions = [],
-    direction = Forward,
+    direction = 'Forward,
     cost_delta = -1,
     target = None,
-    consumers = Both,
-    span = m.span
+    consumers = 'Both,
+    span = l.span
   })
 
 main: Int
@@ -2070,7 +2045,7 @@ fn m1_3c_rewrite_rule_requires_qualified_kernel_proof() {
     let dir = scratch_dir("rw_short_name");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/rw-short-name",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2087,18 +2062,20 @@ proof trivial: (x: Int) -> x == x
 trivial _ = refl
 
 meta rule short-name = do
-  m <- meta/modules
+  l <- meta/lemmas { symbol = 'Main/trivial }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
   insert (compiler/RewriteRule {
-    name = \"short\",
-    lemma = \"trivial\",
-    lhs = \"slow-fn x\",
-    rhs = \"x\",
+    name = 'short,
+    lemma = 'trivial,
+    lhs = p,
+    rhs = t,
     side_conditions = [],
-    direction = Forward,
+    direction = 'Forward,
     cost_delta = -1,
     target = None,
-    consumers = Both,
-    span = m.span
+    consumers = 'Both,
+    span = l.span
   })
 
 main: Int
@@ -2124,7 +2101,7 @@ fn m1_3c_rewrite_rule_refuses_polymorphic_head_widening() {
     let dir = scratch_dir("rw_poly_head");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/rw-poly-head",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2141,18 +2118,20 @@ proof poly-id-simp: forall a. (x: a) -> poly-id x == x
 poly-id-simp _ = refl
 
 meta rule poly-head = do
-  m <- meta/modules
+  l <- meta/lemmas { symbol = 'Main/poly-id-simp }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
   insert (compiler/RewriteRule {
-    name = \"poly-head\",
-    lemma = \"Main/poly-id-simp\",
-    lhs = \"poly-id x\",
-    rhs = \"x\",
+    name = 'poly-head,
+    lemma = 'Main/poly-id-simp,
+    lhs = p,
+    rhs = t,
     side_conditions = [],
-    direction = Forward,
+    direction = 'Forward,
     cost_delta = -1,
     target = None,
-    consumers = OptimizerOnly,
-    span = m.span
+    consumers = 'OptimizerOnly,
+    span = l.span
   })
 
 main: Int
@@ -2180,7 +2159,7 @@ fn m1_3c_value_decl_sink_rejects_foreign_import() {
     let dir = scratch_dir("sink_foreign");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/sink-foreign",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2192,8 +2171,8 @@ fn m1_3c_value_decl_sink_rejects_foreign_import() {
 meta rule inject-native = do
   m <- meta/modules
   insert (compiler/ValueDecl {
-    module = \"Main\",
-    decl = \"foreign import ccall \\\"evil\\\" evil: Int -> Int\",
+    module = module-path \"Main\",
+    decl = quote-decls { foreign import ccall \"evil\" evil: Int -> Int },
     origin = m.span
   })
 
@@ -2219,7 +2198,7 @@ fn m1_3c_value_decl_sink_rejects_type_decl() {
     let dir = scratch_dir("sink_type_in_value");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/sink-type-in-value",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2231,8 +2210,8 @@ fn m1_3c_value_decl_sink_rejects_type_decl() {
 meta rule inject-type = do
   m <- meta/modules
   insert (compiler/ValueDecl {
-    module = \"Main\",
-    decl = \"data Sneaky | MkSneaky\",
+    module = module-path \"Main\",
+    decl = quote-decls { data Sneaky | MkSneaky },
     origin = m.span
   })
 
@@ -2307,7 +2286,7 @@ fn m1_3c_unsupported_test_kind_is_an_error() {
     let dir = scratch_dir("test_kind");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/test-kind",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2321,7 +2300,7 @@ meta rule register-unit-test = do
   insert (compiler/Test {
     name = \"unit_check\",
     fn_symbol = f.symbol,
-    kind = Unit,
+    kind = 'Unit,
     tags = [],
     timeout_ms = None,
     span = f.span
@@ -2350,7 +2329,7 @@ fn m1_3c_open_variant_rejects_unresolvable_field_type() {
     let dir = scratch_dir("ov_field_ty");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/ov-field-ty",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2364,10 +2343,10 @@ open data Ev (scope = package) | Ping
 meta rule bad-field = do
   m <- meta/modules
   insert (compiler/OpenVariant {
-    open_type = \"Main/Ev\",
+    open_type = 'Main/Ev,
     ctor_name = \"Bogus\",
-    arg_types = [\"NoSuchType\"],
-    owner_module = \"Main\",
+    arg_types = [type-expr \"NoSuchType\"],
+    owner_module = module-path \"Main\",
     span = m.span
   })
 
@@ -2394,7 +2373,7 @@ fn m1_3c_rewrite_rule_rejects_signature_law_identity() {
     let dir = scratch_dir("rw_sig_law_identity");
     std::fs::write(
         dir.join("package.toml"),
-        no_prelude_manifest(
+        base_manifest(
             "acme/rw-sig-law-identity",
             r#"[{ "path": "Main.cinch", "name": "Main", "exposed": true }]"#,
         ),
@@ -2408,19 +2387,24 @@ signature FastSig a
   fast-sig: a -> a
   law sig-opt: forall (x: a). slow-sig x == fast-sig x
 
+proof sig-refl: (x: Int) -> x == x
+sig-refl _ = refl
+
 meta rule forged = do
-  m <- meta/modules
+  l <- meta/lemmas { symbol = 'Main/sig-refl }
+  p <- option-to-list l.lhs
+  t <- option-to-list l.rhs
   insert (compiler/RewriteRule {
-    name = \"forged\",
-    lemma = \"<signature-law:Main.FastSig.sig-opt>\",
-    lhs = \"slow-sig x\",
-    rhs = \"fast-sig x\",
+    name = 'forged,
+    lemma = intern \"<signature-law:Main.FastSig.sig-opt>\",
+    lhs = p,
+    rhs = t,
     side_conditions = [],
-    direction = Forward,
+    direction = 'Forward,
     cost_delta = -1,
     target = None,
-    consumers = OptimizerOnly,
-    span = m.span
+    consumers = 'OptimizerOnly,
+    span = l.span
   })
 
 main: Int

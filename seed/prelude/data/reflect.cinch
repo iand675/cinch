@@ -27,9 +27,9 @@ import relation/ord
 import prim/machine (eq-i64, ne-i64, lt-i64, le-i64, gt-i64, ge-i64)
 
 export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
-export CoreExprId, CoreVarId, CoreBlockId
+export CoreExprId, CoreVarId, CoreBlockId, ExprPattern, ExprTemplate
 export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
-export module-path, module-path-name, symbol-name, span-line, span-column
+export module-path, module-path-name, type-expr-text, symbol-name, span-line, span-column
 
 
 -- A module path such as `app/main`.
@@ -70,6 +70,17 @@ data CoreVarId
 
 data CoreBlockId
   | CoreBlockId: Nat -> CoreBlockId
+
+-- The two sides of a kernel-checked lemma's equation, as `meta/lemmas`
+-- reflects them: the left side as the pattern a rewrite matches and the
+-- right side as the template it rewrites to. Each holds the lemma's
+-- symbol; the compiler reads the side's term from the lemma itself, so a
+-- side can only be one a checked proof states.
+data ExprPattern
+  | ExprPattern: String -> ExprPattern
+
+data ExprTemplate
+  | ExprTemplate: String -> ExprTemplate
 
 -- The value of a column whose type the relational vocabulary leaves open
 -- (`MetaDyn`: a wrapper's static meta, a rewrite rule's side conditions
@@ -172,6 +183,20 @@ core-block-id-number i = case i of
 compare-core-block-id: CoreBlockId -> CoreBlockId -> I64
 compare-core-block-id x y = nat-cmp (core-block-id-number x) (core-block-id-number y)
 
+expr-pattern-lemma: ExprPattern -> String
+expr-pattern-lemma p = case p of
+  ExprPattern s -> s
+
+compare-expr-pattern: ExprPattern -> ExprPattern -> I64
+compare-expr-pattern x y = string-compare (expr-pattern-lemma x) (expr-pattern-lemma y)
+
+expr-template-lemma: ExprTemplate -> String
+expr-template-lemma t = case t of
+  ExprTemplate s -> s
+
+compare-expr-template: ExprTemplate -> ExprTemplate -> I64
+compare-expr-template x y = string-compare (expr-template-lemma x) (expr-template-lemma y)
+
 
 instance Eq_ModulePath: Eq ModulePath
   (==) x y = eq-i64 (compare-module-path x y) 0
@@ -272,6 +297,26 @@ instance Ord_CoreBlockId: Ord CoreBlockId
   (<=) x y = le-i64 (compare-core-block-id x y) 0
   (>) x y = gt-i64 (compare-core-block-id x y) 0
   (>=) x y = ge-i64 (compare-core-block-id x y) 0
+
+instance Eq_ExprPattern: Eq ExprPattern
+  (==) x y = eq-i64 (compare-expr-pattern x y) 0
+  (/=) x y = ne-i64 (compare-expr-pattern x y) 0
+
+instance Ord_ExprPattern: Ord ExprPattern
+  (<) x y = lt-i64 (compare-expr-pattern x y) 0
+  (<=) x y = le-i64 (compare-expr-pattern x y) 0
+  (>) x y = gt-i64 (compare-expr-pattern x y) 0
+  (>=) x y = ge-i64 (compare-expr-pattern x y) 0
+
+instance Eq_ExprTemplate: Eq ExprTemplate
+  (==) x y = eq-i64 (compare-expr-template x y) 0
+  (/=) x y = ne-i64 (compare-expr-template x y) 0
+
+instance Ord_ExprTemplate: Ord ExprTemplate
+  (<) x y = lt-i64 (compare-expr-template x y) 0
+  (<=) x y = le-i64 (compare-expr-template x y) 0
+  (>) x y = gt-i64 (compare-expr-template x y) 0
+  (>=) x y = ge-i64 (compare-expr-template x y) 0
 
 
 -- Structural equality: the same constructor holding equal values.
