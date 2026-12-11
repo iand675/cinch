@@ -232,16 +232,12 @@ signature Size a
 instance Size Int
   size n = n
 
-meta plain: Symbol -> Int -> InstanceDeclAst
-meta plain t n = quote-instance
-  instance Size $(t)
-    size _ = $(quoteInt n)
-
--- A type with a parameter: the context is the list `derived-constraints`
--- gives (`Size a` for `Box a`, nothing for a phantom parameter).
-meta applied: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
-meta applied t ctx n = quote-instance
-  instance $(#constraints ctx) => Size ($(t) a)
+-- The head is the type applied to its own parameters (`ty.applied_type`:
+-- `Point`, `Box a`); the context is the list `derived-constraints` gives
+-- (`Size a` for `Box a`, nothing for a phantom parameter).
+meta size-inst: TypeExpr -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta size-inst head ctx n = quote-instance
+  instance $(#constraints ctx) => Size $(head)
     size _ = $(quoteInt n)
 
 -- `size` of a derived type counts its fields and constructors.
@@ -254,8 +250,7 @@ scoped meta rule derive-size = do
   ctors <- sort-by (.index) (ctors-of package req.target)
   ctx <- derived-constraints req.signature req.target
   let n = length fields + length ctors
-  insert compiler/InstanceDecl (decl/in req.target_module req.span (
-    if length ty.params > 0 then applied req.target ctx n else plain req.target n))
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst ty.applied_type ctx n))
 ```
 
 <!-- cinch:project group=14-staging-and-macros-derive file=main.cinch exit=4 -->

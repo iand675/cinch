@@ -2825,6 +2825,9 @@ impl TableRegistry {
                 col("is_exported", MetaColType::Bool, 7, false),
                 col("attrs", MetaColType::List(Box::new(MetaColType::AttrArg)), 8, false),
                 col("span", MetaColType::Span, 9, false),
+                // The type applied to its own parameters (`Main.Box a`), the
+                // head a deriver's instance is written over.
+                col("applied_type", MetaColType::TypeExpr, 10, false),
             ]
         };
         add_set(&mut r, "meta/source-types", TableStep::Step2ResolveDerive, PopulationMode::Eager, type_cols(), &["symbol"], true);

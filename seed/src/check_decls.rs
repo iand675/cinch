@@ -45346,6 +45346,12 @@ impl Checker {
                 MetaValue::Bool(true),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(ty_span.line(), ty_span.col()),
+                MetaValue::TypeExpr(
+                    std::iter::once(tk.identity.clone())
+                        .chain(params.iter().filter_map(|p| p.as_str_like().map(str::to_string)))
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                ),
             ];
             for &tid in &type_targets {
                 engine.insert_fact(tid, &row);

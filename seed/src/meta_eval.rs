@@ -7388,6 +7388,7 @@ meta rule r2 = do
                 MetaValue::Bool(true),
                 MetaValue::List(Vec::new()),
                 MetaValue::Span(5, 1),
+                MetaValue::TypeExpr("App.User".into()),
             ],
         );
         engine.insert_fact(

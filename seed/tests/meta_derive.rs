@@ -145,18 +145,14 @@ instance Size Int
 meta table Seen = { ty: Symbol, fields: List String, ctors: List String, ctx: List String }
 meta table Has = { ty: Symbol, has: Bool }
 
--- The context is the list `derived-constraints` computed, spliced with
--- `$(#constraints ...)`: `Size a` for `Box a`, nothing for the phantom
--- `Tag a`. The templates differ only in the head's arity (the derived
--- types here take at most one parameter, `a`).
-meta size-inst: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
-meta size-inst t ctx n = quote-instance
-  instance $(#constraints ctx) => Size $(t)
-    size _ = $(quoteInt n)
-
-meta size-inst-param: Symbol -> List DerivedConstraint -> Int -> InstanceDeclAst
-meta size-inst-param t ctx n = quote-instance
-  instance $(#constraints ctx) => Size ($(t) a)
+-- One template for every derived instance: the head is the type applied
+-- to its own parameters (`ty.applied_type`: `Main.Point`, `Main.Box a`),
+-- and the context is the list `derived-constraints` computed, spliced
+-- with `$(#constraints ...)` (`Size a` for `Box a`, nothing for the
+-- phantom `Tag a` or a type without parameters).
+meta size-inst: TypeExpr -> List DerivedConstraint -> Int -> InstanceDeclAst
+meta size-inst head ctx n = quote-instance
+  instance $(#constraints ctx) => Size $(head)
     size _ = $(quoteInt n)
 
 -- The value each derived `size` returns records what the deriver read:
@@ -171,8 +167,7 @@ scoped meta rule derive-size = do
   ctx <- derived-constraints req.signature ty.symbol
   let n = 10 * length fields + 3 * length ctors + length ctx
   insert Seen { ty = ty.symbol, fields = map (.name) fields, ctors = map (.name) ctors, ctx = map (.constraint) ctx }
-  insert compiler/InstanceDecl (decl/in req.target_module req.span (
-    if length ty.params > 0 then size-inst-param ty.symbol ctx n else size-inst ty.symbol ctx n))
+  insert compiler/InstanceDecl (decl/in req.target_module req.span (size-inst ty.applied_type ctx n))
 
 scoped meta rule report-has = do
   t <- meta/types

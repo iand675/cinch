@@ -193,7 +193,7 @@ The compiler populates `meta/*` tables automatically across the four compilation
 | Step 1 | `meta/source-decls`, `meta/target` | Raw parsed items and the active `--target` profile (`arch`, `os`, `word_size`, `features`). |
 | Step 1 | `meta/tables`, `meta/columns` | Catalog of all declared `meta` tables and column schemas. |
 | Step 2 | `meta/source-types`, `meta/source-instances`, `meta/source-functions` | Frozen source-only snapshots queried safely without stratification cycles. |
-| Step 2 | `meta/types`, `meta/fields`, `meta/ctors`, `meta/type-aliases` | Resolved data types, record fields, constructors, and type aliases. |
+| Step 2 | `meta/types`, `meta/fields`, `meta/ctors`, `meta/type-aliases` | Resolved data types (a type's `applied_type` is the type over its own parameters, `Box a`, the head a derived instance is written over), record fields, constructors, and type aliases. |
 | Step 2 | `meta/functions`, `meta/signatures`, `meta/instances`, `meta/effects`, `meta/open-types` | Resolved signatures, instances (with provenance), effect declarations, and `open data` heads. |
 | Step 3 | `meta/calls`, `meta/method-calls`, `meta/effect-ops`, `meta/handler-bindings` | Call graph, typeclass dispatch, algebraic effect operations, and handlers. |
 | Step 3 | `meta/param-calls`, `meta/arg-fns`, `meta/fn-effects`, `meta/fn-allocs` | Higher-order flow, inferred effect rows, and allocation counts. |
