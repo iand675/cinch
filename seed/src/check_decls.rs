@@ -2599,14 +2599,6 @@ impl Checker {
                 Vec::new(),
                 Ty::fun(adt("Name", Vec::new()), adt("ReifiedType", Vec::new())),
             ),
-            (
-                "Syntax",
-                "parseDeclarations",
-                "syntax-parse-declarations",
-                StageOp::SyntaxParseDeclarations,
-                Vec::new(),
-                Ty::fun(str_ty.clone(), adt("Declarations", Vec::new())),
-            ),
         ] {
             self.install_stage_value(internal, op, params, ty);
             let value = self
@@ -43446,25 +43438,6 @@ impl Checker {
                     ],
                 })
             }
-            StageOp::SyntaxParseDeclarations => {
-                let Value::Str(source) = &args[0] else {
-                    return Err(Error::plain("Syntax.parseDeclarations takes a Cinch source String"));
-                };
-                let span = self.syntax_construction_span(cx);
-                let raw_tokens = crate::lexer::lex(source).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations lex error: {e}"))
-                })?;
-                let tokens = crate::layout::layout(raw_tokens).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations layout error: {e}"))
-                })?;
-                let fixities = cx.fixities.get(&cx.def_module).cloned().unwrap_or_default();
-                let parsed = crate::parser::parse_module_raw(&tokens, &fixities).map_err(|e| {
-                    Error::at(span, format!("Syntax.parseDeclarations parse error: {e}"))
-                })?;
-                let decls = crate::derive::expand_deriving(&cx.def_module, parsed.module.decls)
-                    .map_err(|e| Error::at(span, format!("Syntax.parseDeclarations derive error: {e}")))?;
-                Ok(Value::Decls(decls))
-            }
             StageOp::SyntaxApply => {
                 let (Value::Code(function), Value::Code(argument)) = (&args[0], &args[1]) else {
                     return Err(Error::plain("Syntax.apply takes two Code values"));
@@ -44444,6 +44417,29 @@ fn big_cmp_word(a: &Big, b: &Big) -> i64 {
     }
 }
 
+/// The classes `#[derive(A, b/C)]` names, or `None` when its argument is
+/// missing or names no class.
+fn parse_derive_attr_classes(attr: &ast::Attribute) -> Option<Vec<ast::ConPath>> {
+    let mut out = Vec::new();
+    for part in attr.args.as_deref()?.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let segments: Vec<ast::Name> = trimmed
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| ast::Name::new(s, attr.span))
+            .collect();
+        if segments.is_empty() {
+            return None;
+        }
+        out.push(ast::ConPath { segments });
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn stage_op_arity(op: StageOp) -> usize {
     use StageOp::*;
     match op {
@@ -44452,7 +44448,7 @@ fn stage_op_arity(op: StageOp) -> usize {
         WriteFile | Run | SyntaxLetIn | SyntaxRenameDeclarations | SyntaxSpecializeDeclarationType => 3,
         WithDatabase | SyntaxLinkDeclarations => 4,
         Secret | Emit | StrNat | NatStr | StrLen | QuoteNat | QuoteInt | QuoteBool | QuoteString | QuoteRef | Introspect
-        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxReifyType | SyntaxParseDeclarations => 1,
+        | CodecDerive | NameToSym | SymToName | SyntaxNewBinding | SyntaxCapture | SyntaxReference | SyntaxDefinition | SyntaxItems | SyntaxName | SyntaxError | SyntaxReifyType => 1,
         ReadSchema | SyntaxEmptyDeclarations => 0,
     }
 }
@@ -46295,8 +46291,10 @@ impl Checker {
     }
 
     /// Every `deriving (...)` and `#[derive(...)]` request on a source type
-    /// or a type a `compiler/TypeDecl` row generated.
-    fn collect_pending_derive_requests(&self) -> Vec<(String, String, String, ast::ConPath, Option<ast::DataDecl>, Vec<ast::Attribute>, ast::Span)> {
+    /// or a type a `compiler/TypeDecl` row generated: the requesting
+    /// module, the type's symbol, the class's canonical signature, the
+    /// type's attributes and the clause's span.
+    fn collect_pending_derive_requests(&self) -> Vec<(String, String, String, Vec<ast::Attribute>, ast::Span)> {
         let mut out = Vec::new();
         let declared = self.meta_state.source_decls_snap.iter().chain(&self.meta_state.generated_type_decls);
         for (mn, flat) in declared {
@@ -46304,60 +46302,29 @@ impl Checker {
                 continue;
             }
             for (decl_attrs, d) in flat {
-                let mut attr_derives: Vec<ast::ConPath> = Vec::new();
-                for a in decl_attrs {
-                    if a.name() == "derive" {
-                        if let Ok(cs) = crate::derive::parse_derive_attr_classes(a) {
-                            attr_derives.extend(cs);
-                        }
-                    }
-                }
-                match d {
-                    ast::Decl::Data(dd) => {
-                        let type_sym = format!("{mn}.{}", dd.name.text);
-                        for di in &dd.deriving {
-                            let sig = self.resolve_sig_canonical(mn, &di.class);
-                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), Some(dd.clone()), decl_attrs.clone(), di.span));
-                        }
-                        for cp in attr_derives {
-                            let sig = self.resolve_sig_canonical(mn, &cp);
-                            let sp = cp.span();
-                            out.push((mn.clone(), type_sym.clone(), sig, cp, Some(dd.clone()), decl_attrs.clone(), sp));
-                        }
-                    }
-                    ast::Decl::OpenData(od) => {
-                        let type_sym = format!("{mn}.{}", od.name.text);
-                        for di in &od.deriving {
-                            let sig = self.resolve_sig_canonical(mn, &di.class);
-                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), None, decl_attrs.clone(), di.span));
-                        }
-                        for cp in attr_derives {
-                            let sig = self.resolve_sig_canonical(mn, &cp);
-                            let sp = cp.span();
-                            out.push((mn.clone(), type_sym.clone(), sig, cp, None, decl_attrs.clone(), sp));
-                        }
-                    }
-                    ast::Decl::Codata(cd) => {
-                        let type_sym = format!("{mn}.{}", cd.name.text);
-                        for di in &cd.deriving {
-                            let sig = self.resolve_sig_canonical(mn, &di.class);
-                            out.push((mn.clone(), type_sym.clone(), sig, di.class.clone(), None, decl_attrs.clone(), di.span));
-                        }
-                        for cp in attr_derives {
-                            let sig = self.resolve_sig_canonical(mn, &cp);
-                            let sp = cp.span();
-                            out.push((mn.clone(), type_sym.clone(), sig, cp, None, decl_attrs.clone(), sp));
-                        }
-                    }
-                    _ => {}
+                let (name, deriving) = match d {
+                    ast::Decl::Data(dd) => (&dd.name, &dd.deriving),
+                    ast::Decl::OpenData(od) => (&od.name, &od.deriving),
+                    ast::Decl::Codata(cd) => (&cd.name, &cd.deriving),
+                    _ => continue,
+                };
+                let type_sym = format!("{mn}.{}", name.text);
+                let attr_derives = decl_attrs
+                    .iter()
+                    .filter(|a| a.name() == "derive")
+                    .filter_map(parse_derive_attr_classes)
+                    .flatten()
+                    .map(|cp| {
+                        let sp = cp.span();
+                        (cp, sp)
+                    });
+                for (class, sp) in deriving.iter().map(|di| (di.class.clone(), di.span)).chain(attr_derives) {
+                    let sig = self.resolve_sig_canonical(mn, &class);
+                    out.push((mn.clone(), type_sym.clone(), sig, decl_attrs.clone(), sp));
                 }
             }
         }
         out
-    }
-
-    fn has_any_derive_requests(&self) -> bool {
-        !self.collect_pending_derive_requests().is_empty()
     }
 
     fn populate_meta_step2_tables(
@@ -46981,7 +46948,7 @@ impl Checker {
         // Seed `compiler/DeriveRequest` from un-erased AST `deriving(...)` & `#[derive(...)]`
         let derive_reqs = self.collect_pending_derive_requests();
         if let Some(tid) = engine.registry.id_of("compiler/DeriveRequest") {
-            for (mn, type_sym, sig, cp, _data_opt, attrs, sp) in &derive_reqs {
+            for (mn, type_sym, sig, attrs, sp) in &derive_reqs {
                 let mut opt_list = Vec::new();
                 for a in attrs {
                     if a.name() == "json" {
@@ -46993,7 +46960,6 @@ impl Checker {
                 } else {
                     MetaValue::Option(Some(Box::new(MetaValue::String(opt_list.join(",")))))
                 };
-                let _ = cp;
                 engine.insert_fact(
                     tid,
                     &[
@@ -47442,7 +47408,7 @@ impl Checker {
                             break;
                         }
                     }
-                    for (_mn, type_sym, req_sig, _cp, _d, _attrs, sp) in &derive_reqs {
+                    for (_mn, type_sym, req_sig, _attrs, sp) in &derive_reqs {
                         if req_sig != &sig {
                             continue;
                         }
@@ -48413,8 +48379,7 @@ impl Checker {
                 // A generated type's `deriving` clauses are requests like a
                 // source type's: `collect_pending_derive_requests` reads them
                 // from here, so the next round seeds their
-                // `compiler/DeriveRequest` rows and the Step 2b completion
-                // runs the built-in derivers for the ones no rule handled.
+                // `compiler/DeriveRequest` rows for the derivers to answer.
                 if sink_name == "compiler/TypeDecl" {
                     let generated = &mut self.meta_state.generated_type_decls;
                     match generated.iter_mut().find(|(m, _)| m == &target_mod) {
@@ -50381,91 +50346,6 @@ struct MetaStep12Artifact {
 }
 
 impl Checker {
-    fn inject_meta_decls_into_module(
-        &mut self,
-        target_mod: &str,
-        mut decls: Vec<ast::Decl>,
-        origin_span: ast::Span,
-        rname: &str,
-        rmod: &str,
-        deriv_id: Option<u32>,
-        report: &mut StageReport,
-    ) -> Result<()> {
-        let origin_file = self
-            .module_files
-            .get(rmod)
-            .cloned()
-            .unwrap_or_else(|| rmod.to_string());
-        for d in &mut decls {
-            crate::meta_driver::stamp_meta_generated_decl(
-                d,
-                rname,
-                rmod,
-                deriv_id,
-                &origin_file,
-            );
-        }
-        let mut flat_emitted = Vec::new();
-        for d in &decls {
-            self.flatten_attributes(d, &mut flat_emitted)?;
-        }
-        let mut ns = Vec::new();
-        for d in &decls {
-            declaration_binding_names(d, &mut ns);
-        }
-        for n in &ns {
-            self.meta_state
-                .derived_names
-                .insert((target_mod.to_string(), n.clone()));
-        }
-        self.stage_emitted
-            .entry(target_mod.to_string())
-            .or_default()
-            .extend(decls.iter().cloned().map(|d| (d, origin_span)));
-        let m = ast::Module {
-            attrs: Vec::new(),
-            inner_attrs: Vec::new(),
-            name: ast::Name::new(target_mod, origin_span),
-            explicit_name: false,
-            parent_module: None,
-            params: Vec::new(),
-            imports: Vec::new(),
-            decls,
-            span: origin_span,
-        };
-        let prelude_name = self.prelude_module.clone();
-        let save_current = self.current_module.clone();
-        let save_visible = self.visible.clone();
-        let save_views = self.scope_views.clone();
-        let collect_res = self
-            .collect_module(&m, &prelude_name, &[])
-            .and_then(|_| self.finish_deferred_headers(false));
-        self.current_module = save_current;
-        self.visible = save_visible;
-        self.scope_views = save_views;
-        collect_res?;
-
-        if !ns.is_empty() {
-            if let Some((_, existing)) = report.generated.iter_mut().find(|(gm, _)| gm == target_mod) {
-                for n in ns {
-                    if !existing.contains(&n) {
-                        existing.push(n);
-                    }
-                }
-            } else {
-                report.generated.push((target_mod.to_string(), ns));
-            }
-            if let Some((_, existing_syn)) = report.generated_syntax.iter_mut().find(|(gm, _)| gm == target_mod) {
-                if let Some(items) = self.stage_emitted.get(target_mod) {
-                    *existing_syn = items.clone();
-                }
-            } else if let Some(items) = self.stage_emitted.get(target_mod) {
-                report.generated_syntax.push((target_mod.to_string(), items.clone()));
-            }
-        }
-        Ok(())
-    }
-
     fn run_meta_step12_pipeline(
         &mut self,
         scx: &StagingCx,
@@ -50928,48 +50808,13 @@ impl Checker {
             ));
         }
 
-        // Check `compiler/DeriveRequest` completion at Step 2b end:
-        // - If an instance already exists in `compiler/InstanceIndex` -> handled.
-        // - Else if NO relational deriver is registered for that signature AND `derive.rs`
-        //   has a legacy builtin fallback -> run single-item `derive.rs` fallback until M1.3d.
-        // - Else emit `E-META-UNHANDLED-DERIVE`.
+        // Check `compiler/DeriveRequest` completion at Step 2b end: a
+        // request is handled once `compiler/InstanceIndex` has an instance
+        // of its signature for its type; otherwise `E-META-UNHANDLED-DERIVE`.
         // The requests are read again: a type a `compiler/TypeDecl` row
         // generated during the fixpoint requests its derived instances too.
         let derive_reqs = self.collect_pending_derive_requests();
         if !derive_reqs.is_empty() {
-            let inst_decl_tid = registry.id_of("compiler/InstanceDecl");
-            let derive_req_tid = registry.id_of("compiler/DeriveRequest");
-            let has_registered_deriver_for = |req_sig: &str| -> bool {
-                let req_short = req_sig.rsplit(['.', '/']).next().unwrap_or(req_sig);
-                compiled_rules.iter().enumerate().any(|(idx, cr)| {
-                    if cr.step == crate::meta_tables::TableStep::Step4World {
-                        return false;
-                    }
-                    let writes_inst = inst_decl_tid.is_some_and(|tid| cr.writes.iter().any(|&(w, _)| w == tid));
-                    let reads_req = derive_req_tid.is_some_and(|tid| cr.reads.iter().any(|&(r, ..)| r == tid));
-                    if !writes_inst {
-                        return false;
-                    }
-                    let rule_mod = active_rules.get(idx).map(|r| r.module.as_str()).unwrap_or("");
-                    let mod_owns_sig = req_sig == rule_mod
-                        || req_sig.starts_with(&format!("{rule_mod}."))
-                        || req_sig.starts_with(&format!("{rule_mod}/"))
-                        || req_sig
-                            .rsplit_once('.')
-                            .or_else(|| req_sig.rsplit_once('/'))
-                            .is_some_and(|(sm, _)| {
-                                sm == rule_mod
-                                    || (scx.module_owners.get(sm).is_some()
-                                        && scx.module_owners.get(sm) == scx.module_owners.get(rule_mod))
-                            });
-                    if reads_req && mod_owns_sig {
-                        return true;
-                    }
-                    let rname = active_rules.get(idx).map(|r| r.name.as_str()).unwrap_or("");
-                    mod_owns_sig && rname.to_ascii_lowercase().contains(&req_short.to_ascii_lowercase())
-                })
-            };
-
             let mut existing_index_entries: HashSet<(String, String)> = HashSet::new();
             if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
                 if let Some(lat) = engine.lattices.get(&idx_tid) {
@@ -51047,68 +50892,15 @@ impl Checker {
                 })
             };
 
-            for (req_mod, type_sym, req_sig, cp, data_opt, attrs, sp) in derive_reqs {
-                if is_request_handled(&req_mod, &type_sym, &req_sig, &existing_index_entries) {
-                    continue;
+            for (req_mod, type_sym, req_sig, _attrs, sp) in derive_reqs {
+                if !is_request_handled(&req_mod, &type_sym, &req_sig, &existing_index_entries) {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-META-UNHANDLED-DERIVE: unhandled deriving clause `{req_sig}` on `{type_sym}` in `{req_mod}`"
+                        ),
+                    ));
                 }
-                let registered = !crate::derive::is_legacy_builtin_derive(&cp) && has_registered_deriver_for(&req_sig);
-                if !registered {
-                    if let Some(data_decl) = data_opt {
-                        if let Some((generated, import_decls)) = crate::derive::expand_single_data_derive_fallback(
-                            &req_mod, &data_decl, &attrs, &cp, sp,
-                        )? {
-                            // The deriver's imports travel with its
-                            // declarations, so the injected fragment's
-                            // collection scopes them like source imports.
-                            let mut decls = import_decls;
-                            decls.extend(generated);
-                            let inst_sym = decls
-                                .iter()
-                                .find_map(|d| match d {
-                                    ast::Decl::Instance(inst) => {
-                                        Some(format!("{req_mod}.{}", inst_decl_name(inst)))
-                                    }
-                                    _ => None,
-                                })
-                                .unwrap_or_else(|| format!("{req_mod}.__derive"));
-                            self.inject_meta_decls_into_module(
-                                &req_mod,
-                                decls,
-                                sp,
-                                "<derive-fallback>",
-                                &req_mod,
-                                None,
-                                report,
-                            )?;
-                            if self.defer_generated_headers {
-                                self.finish_deferred_headers(false)?;
-                            }
-                            self.convert_instance_heads()?;
-                            self.compute_layouts()?;
-                            if let Some(idx_tid) = engine.registry.id_of("compiler/InstanceIndex") {
-                                engine
-                                    .join_lattice_fact(
-                                        idx_tid,
-                                        &[
-                                            crate::meta_tables::MetaValue::Symbol(req_sig.clone()),
-                                            crate::meta_tables::MetaValue::Symbol(type_sym.clone()),
-                                        ],
-                                        &crate::meta_tables::MetaValue::Symbol(inst_sym),
-                                        sp,
-                                    )
-                                    .map_err(|e| Error::at(sp, e.to_string()))?;
-                            }
-                            existing_index_entries.insert((req_sig, type_sym));
-                            continue;
-                        }
-                    }
-                }
-                return Err(Error::at(
-                    sp,
-                    format!(
-                        "E-META-UNHANDLED-DERIVE: unhandled deriving clause `{req_sig}` on `{type_sym}` in `{req_mod}`"
-                    ),
-                ));
             }
         }
 

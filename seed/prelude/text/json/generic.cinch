@@ -3,8 +3,8 @@
 --
 -- Direct `deriving (ToJSON, FromJSON)` with `#[json(...)]` attributes emits
 -- flat O(N) instances calling these compact helpers directly (zero `M1`/`Sum`/`Prod`/`K1`
--- generic representation overhead). Programmatic `Options` and custom codecs can
--- also be generated at compile time via `Syntax.reifyType` + `Syntax.parseDeclarations`.
+-- generic representation overhead). Custom codecs can also be generated at
+-- compile time by a `meta rule` over the reflection queries of `meta/derive`.
 
 import data/bool
 import data/char

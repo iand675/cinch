@@ -3679,7 +3679,6 @@ pub enum StageOp {
     SyntaxName,
     SyntaxError,
     SyntaxReifyType,
-    SyntaxParseDeclarations,
 }
 
 impl StageOp {
@@ -3731,7 +3730,6 @@ impl StageOp {
             "syntax-append-declarations" => SyntaxAppendDeclarations,
             "syntax-empty-declarations" => SyntaxEmptyDeclarations,
             "syntax-reify-type" => SyntaxReifyType,
-            "syntax-parse-declarations" => SyntaxParseDeclarations,
 
             _ => return None,
         })
@@ -3785,7 +3783,6 @@ impl StageOp {
             SyntaxAppendDeclarations => "syntax-append-declarations",
             SyntaxEmptyDeclarations => "syntax-empty-declarations",
             SyntaxReifyType => "syntax-reify-type",
-            SyntaxParseDeclarations => "syntax-parse-declarations",
 
         };
         GlobalId(format!("<builtin>.Stage.{n}").into())

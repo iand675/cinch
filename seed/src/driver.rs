@@ -1622,15 +1622,14 @@ fn parse_source_tokens_with_root_opts(
     .map_err(|e| Error::plain(format!("{file}: {e}")))
 }
 
-/// The modules a deriving clause for the class named `class` (its last
+/// The module a deriving clause for the class named `class` (its last
 /// path segment) loads: the deriver the base declares for it, the module
 /// `meta/derive/` and the class name in kebab case (`ToJSON` is
 /// `meta/derive/to-json`). A class with no deriver in the base (a user's
 /// own class, derived by the user's rule) loads nothing.
-fn deriver_modules(class: &str) -> impl Iterator<Item = String> {
+fn deriver_module(class: &str) -> Option<String> {
     let module = format!("meta/derive/{}", kebab_case(class));
-    let declared = base_declares_module(&module).then_some(module);
-    crate::derive::builtin_derive_modules(class).chain(declared)
+    base_declares_module(&module).then_some(module)
 }
 
 /// Whether `module` is a deriver the base declares (`meta/derive/eq`).
@@ -1784,7 +1783,8 @@ fn scan_source_tokens_inner(
         local_path: String,
         parent_block: Option<usize>,
         imports: Vec<(String, bool)>,
-        /// The modules its built-in derivers' declarations import.
+        /// The deriver and attribute modules its deriving clauses and
+        /// attributes load.
         derive_imports: Vec<String>,
     }
 
@@ -2012,7 +2012,7 @@ fn scan_source_tokens_inner(
                 } else {
                     &mut root_derive_imports
                 };
-                for module in classes.iter().flat_map(|c| deriver_modules(c)) {
+                for module in classes.iter().filter_map(|c| deriver_module(c)) {
                     if !target.contains(&module) {
                         target.push(module);
                     }
@@ -2025,7 +2025,7 @@ fn scan_source_tokens_inner(
                     &mut root_derive_imports
                 };
                 let classes = args.as_deref().unwrap_or_default().split(|c: char| !c.is_alphanumeric());
-                for module in classes.flat_map(deriver_modules) {
+                for module in classes.filter_map(deriver_module) {
                     if !target.contains(&module) {
                         target.push(module);
                     }

@@ -20,7 +20,6 @@ pub mod coalesce;
 pub mod codegen;
 pub mod core_facts;
 pub mod coretext;
-pub mod derive;
 pub mod discr_tree;
 pub mod doc_html;
 pub mod doc_search;

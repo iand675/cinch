@@ -115,11 +115,10 @@ pub struct ParsedModules {
     pub exported_fixities: std::collections::HashMap<String, FixityTable>,
 }
 
-/// Parse one module from a layout-processed token stream without expanding
-/// `deriving` clauses yet (allowing callers like `SyntaxParseDeclarations` to
-/// supply the enclosing module path).
+/// Parse one module from a layout-processed token stream (preserving `deriving` clauses
+/// for relational Step 2 deriving).
 #[crate::grows_stack]
-pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
+pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
     let mut p = Parser::new(tokens);
     let mut module = p.parse_file_module()?;
     p.expect_eof()?;
@@ -138,16 +137,7 @@ pub(crate) fn parse_module_raw(tokens: &[Token], imported: &FixityTable) -> Resu
     let own = owned_fixities(&module, &p.own_fixities)?;
     let fixities = imported.merge(&own);
     resolve_module(&mut module, &fixities)?;
-    Ok(ParsedModule { module, fixities })
-}
-
-/// Parse one module from a layout-processed token stream (preserving `deriving` clauses
-/// for relational Step 2 deriving).
-#[crate::grows_stack]
-pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedModule> {
-    let mut parsed = parse_module_raw(tokens, imported)?;
-    parsed.module.imports = parsed
-        .module
+    module.imports = module
         .decls
         .iter()
         .filter_map(|d| match d {
@@ -155,7 +145,7 @@ pub fn parse_module(tokens: &[Token], imported: &FixityTable) -> Result<ParsedMo
             _ => None,
         })
         .collect();
-    Ok(parsed)
+    Ok(ParsedModule { module, fixities })
 }
 
 /// Parse a whole source file.
@@ -9855,9 +9845,6 @@ module core/io
             }
             other => panic!("expected data decl, got {other:?}"),
         }
-        // Legacy fallback helper `derive::expand_deriving` still expands on demand.
-        let expanded = crate::derive::expand_deriving("M", p.module.decls.clone()).expect("expand");
-        assert!(expanded.iter().any(|d| matches!(d, Decl::Instance(_))));
 
         // 10. `named instance` must require a name.
         let e = err("named instance Eq Int\n  (==) a b = True\n");
@@ -10042,7 +10029,7 @@ module data/bytes
     }
 
     #[test]
-    fn m1_2a_derive_generic_inside_implicit_root_and_nested_child_uses_full_slash_path() {
+    fn derive_attributes_survive_parsing_in_an_implicit_root_and_its_nested_child() {
         let src = "\
 #[derive(Generic, Show)]
 data TopModel
@@ -10067,8 +10054,7 @@ module child
         assert_eq!(top.name.text, "parent");
         assert_eq!(child.name.text, "parent/child");
 
-        // Verify parser preserves `#[derive(Generic, Show)]` for Step 2 (instead of eager erasure),
-        // and fallback `derive::expand_deriving` emits lowercase Draft 0.3 imports and full paths.
+        // The parser keeps `#[derive(Generic, Show)]` for Step 2 deriving.
         assert!(
             top.decls.iter().any(|d| matches!(
                 d,
@@ -10082,43 +10068,6 @@ module child
                 Decl::Attributed { attrs, inner } if matches!(inner.as_ref(), Decl::Data(_)) && attrs.iter().any(|a| a.name() == "derive")
             ) || matches!(d, Decl::Data(dt) if !dt.deriving.is_empty())),
             "expected DataDecl deriving preserved on parent/child"
-        );
-        let top_expanded = crate::derive::expand_deriving(&top.name.text, top.decls.clone()).unwrap();
-        let child_expanded =
-            crate::derive::expand_deriving(&child.name.text, child.decls.clone()).unwrap();
-
-        let top_imps: Vec<String> = top_expanded
-            .iter()
-            .filter_map(|d| match d {
-                Decl::Import(i) => Some(i.path.parts().join("/")),
-                _ => None,
-            })
-            .collect();
-        assert!(top_imps.contains(&"data/generic".to_string()), "{top_imps:?}");
-        assert!(top_imps.contains(&"text/show".to_string()), "{top_imps:?}");
-        assert!(top_imps.contains(&"data/string".to_string()), "{top_imps:?}");
-
-        let child_imps: Vec<String> = child_expanded
-            .iter()
-            .filter_map(|d| match d {
-                Decl::Import(i) => Some(i.path.parts().join("/")),
-                _ => None,
-            })
-            .collect();
-        assert!(child_imps.contains(&"data/generic".to_string()), "{child_imps:?}");
-        assert!(child_imps.contains(&"text/show".to_string()), "{child_imps:?}");
-        assert!(child_imps.contains(&"data/string".to_string()), "{child_imps:?}");
-
-        // Verify `derive_generic` recorded `"parent"` and `"parent/child"` (not `""` or `"child"`).
-        let child_rendered = format!("{child_expanded:?}");
-        assert!(
-            child_rendered.contains("\"parent/child\""),
-            "expected DatatypeInfo to embed \"parent/child\", got: {child_rendered}"
-        );
-        let top_rendered = format!("{top_expanded:?}");
-        assert!(
-            top_rendered.contains("\"parent\""),
-            "expected DatatypeInfo to embed \"parent\", got: {top_rendered}"
         );
     }
 

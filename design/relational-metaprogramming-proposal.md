@@ -59,7 +59,7 @@ You do **not** need to think about Datalog theory or SCCs to write lints, derive
 | **Order-dependent macros** | Template Haskell top-to-bottom splice barriers; Zig/Nim imperative `comptime` order sensitivity | Monotone fixed-point evaluation across the whole module/package/world graph—order-independent by construction |
 | **Mutually recursive modules** | Haskell `.hs-boot` files | Package-wide declaration header indexing + SCC interface hashing (§4.2); mutually recursive modules and mutually recursive generated code work natively |
 | **Cross-module discovery** | Rust `inventory`/`linkme` linker-section hacks; manual route/test registries; out-of-band `build.rs` | Typed `package`- and `world`-scoped fact tables serialized canonically in `.cinchif` |
-| **Slow `GHC.Generics` vs hardcoded deriving** | `GHC.Generics` `M1`/`Sum`/`Prod`/`K1`/`Rep` quadratic compile times, or 2,197 lines of hardcoded [`seed/src/derive.rs`](../seed/src/derive.rs) | Delete `derive.rs`; every library writes a ~30-line `meta rule` emitting flat $O(N)$ instances with full type, instance, and cross-module field knowledge |
+| **Slow `GHC.Generics` vs hardcoded deriving** | `GHC.Generics` `M1`/`Sum`/`Prod`/`K1`/`Rep` quadratic compile times, or 2,197 lines of hardcoded `seed/src/derive.rs` | Delete `derive.rs`; every library writes a ~30-line `meta rule` emitting flat $O(N)$ instances with full type, instance, and cross-module field knowledge |
 | **Separate static-analysis / CodeQL pipelines** | Out-of-band CodeQL DB extraction + YAML Models-as-Data + read-only CI alerts | Full CodeQL parity (parameterized `meta/taint` IFDS libraries, demand-driven AST/SSA/Store-Read/Guard/Dominator tables, `widen` abstract interpretation, `shortest-witness` SARIF `codeFlows`) running incrementally live in the compiler & LSP |
 | **Hardcoded safe subsets (`Safe Haskell`)** | Special-purpose compiler flags (`-XSafe`, `-XTrustworthy`) unable to express domain subsets | Monotone `compiler/HideSymbol` turns Safe Cinch, `#![no-alloc]`, and architectural layering into 10-line user queries |
 | **Syntactic-only fusion `rewrite` rules** | Unconditional function-composition fusion disconnected from proofs and analyses | `compiler/RewriteRule` backed by kernel-checked lemmas with conditional guard/lattice/effect side conditions shared by both tactics and optimizer |
@@ -723,7 +723,7 @@ Writing to a `compiler/*` table requires the rule's package to hold the correspo
 
 ## 6. Generics, Deriving, and Instance Generation
 
-This section specifies how Cinch retires the hardcoded 2,197-line [`seed/src/derive.rs`](../seed/src/derive.rs) and replaces both hardcoded deriving and `GHC.Generics` with type-aware, $O(N)$ flat relational deriving.
+This section specifies how Cinch retires the hardcoded 2,197-line `seed/src/derive.rs` and replaces both hardcoded deriving and `GHC.Generics` with type-aware, $O(N)$ flat relational deriving.
 
 ### 6.1 How `deriving (...)` works end-to-end
 
@@ -762,7 +762,7 @@ Unrestricted instance injection across packages would destroy typeclass coherenc
 
 ### 6.3 Exact, minimal constraint inference via a monotone 2-stratum lattice (`meta/derive`)
 
-Parse-time derivers (like Rust `#[derive]` and legacy [`seed/src/derive.rs`](../seed/src/derive.rs)) guess constraints syntactically—emitting broken `Eq a => Eq (Node a)` bounds for phantom parameters or `Ptr a` fields that don't actually require `Eq a`.
+Parse-time derivers (like Rust `#[derive]` and legacy `seed/src/derive.rs`) guess constraints syntactically—emitting broken `Eq a => Eq (Node a)` bounds for phantom parameters or `Ptr a` fields that don't actually require `Eq a`.
 
 **Why naive constraint minimization breaks stratification (and how Cinch avoids it):**
 If a deriver directly queries the *growing* `meta/instances` table to decide *"omit `ToJson a` if `Box a` has an unconstrained `ToJson` instance, else add `ToJson a`"* and emits `compiler/InstanceDecl` in the same stratum, it is **non-monotone**: `Node a` could emit `ToJson a => ToJson (Node a)` on iteration 1 and `ToJson (Node a)` on iteration 2 after `Box a`'s derived instance lands—causing a spurious `E-META-CONFLICT`!
@@ -802,13 +802,15 @@ If a deriver directly queries the *growing* `meta/instances` table to decide *"o
 5. **Optic derivation (connecting to [`surface-syntax-v2-proposal.md`](surface-syntax-v2-proposal.md) §5.3):**
    Built-in `.field` / `.Ctor` optics and user-requested derived optics (`Iso` for `SingleCtorWrapper`, `Traversal` for recursive containers, `Prism` helpers) all read the exact same `meta/fields` and `meta/ctors` tables.
 
-### 6.5 Retiring [`seed/src/derive.rs`](../seed/src/derive.rs)
+### 6.5 Retiring `seed/src/derive.rs`
 
 Migration path once the meta engine lands:
-1. Move `Generic`, `Eq`, `Show`, `ToJson`, `FromJson` derivers from [`seed/src/derive.rs`](../seed/src/derive.rs) into `seed/prelude/meta/derive/*.cinch` (`meta/derive/eq.cinch`, `meta/derive/show.cinch`, `text/json/derive.cinch`, etc.).
+1. Move `Generic`, `Eq`, `Show`, `ToJson`, `FromJson` derivers from `seed/src/derive.rs` into `seed/prelude/meta/derive/*.cinch` (`meta/derive/eq.cinch`, `meta/derive/show.cinch`, `text/json/derive.cinch`, etc.).
 2. Keep `deriving (...)` surface syntax 100% source-compatible (desugaring to `compiler/DeriveRequest`).
 3. Verify Stage 3 fixed point produces identical Core/LLVM IR for existing derived benchmarks (`to-encoding` streaming throughput, zero allocations).
-4. Delete [`seed/src/derive.rs`](../seed/src/derive.rs) and its self-hosted mirror—removing >2,000 lines of duplicated compiler code from both `seed/` and `compiler/`.
+4. Delete `seed/src/derive.rs` and its self-hosted mirror—removing >2,000 lines of duplicated compiler code from both `seed/` and `compiler/`.
+
+Status: the seed's half is done. `Generic`, `Eq`, `Show`, `ToJSON` and `FromJSON` are `scoped meta rule`s in `seed/prelude/meta/derive/` (`generic`, `eq`, `show`, `to-json`, `from-json`), `#[json(...)]` is the `meta attr` of `seed/prelude/meta/attr/json`, and `seed/src/derive.rs` is deleted: a deriving clause the base's rules and the program's own rules leave unanswered is `E-META-UNHANDLED-DERIVE`. The self-hosted mirror in `compiler/` remains.
 
 ---
 
@@ -1445,7 +1447,7 @@ Removing symbols from a module's scope ("Safe Haskell", `#![no-alloc]` crypto mo
 
 ### Walkthrough 1: Flat $O(N)$ `ToJson` deriver with cross-module `#[json(flatten)]`, sound minimal constraints, and auto-generated roundtrip tests
 
-This replaces [`seed/src/derive.rs`](../seed/src/derive.rs#L1113-L1473) with pure, readable user-space Cinch:
+This replaces `seed/src/derive.rs` with pure, readable user-space Cinch:
 
 ```cinch
 -- text/json/derive.cinch (library package `text-json`)
@@ -2062,7 +2064,7 @@ Per [`AGENTS.md`](../AGENTS.md), every milestone requires parity between `seed/`
 | Milestone | Scope | Acceptance gate |
 | --- | --- | --- |
 | **M1: Core Engine, Typed Sinks & Mutually Recursive Modules** | Surface syntax (`meta table/lattice/attr/rule/test`, `fact`, `scoped` facts/rules, `#[key]`/`#[check]`/`#[foreign-key]`, keyed `Table { k = v }` / `Lattice[k]`, multi-slot `quote-*`, `reach+`/`reach*`), `MetaData` + certified `Lattice` combinators (with optional `widen`), Module SCC interface hashing (`scc_hash`), Step-2a/2b mutually recursive resolution, `meta_stratify`, `RelPlan` optimizer (dense `u32` interning, `FlatTable` + `DenseCsrIndex` + `IntrusiveHashIndex`, cardinality-driven join reordering, native register fast path, `#[materialize]`, `W-META-CARTESIAN`), semi-naive `meta_eval`, Step-1/2 `meta/*` (incl. `meta/target`, `meta/tables`, `meta/columns`, `meta/deps`) & `meta/source-*` tables, `compiler/{Type,Instance,Value}Decl` + `compiler/Diagnostic` + `compiler/AllowLint` + `compiler/HideSymbol`, `.cinchpkg` `"meta_plugins"`, `cinch meta schema/query/inspect/explain/stats`, inline `meta test`. | Mutually recursive 2-module package builds per-module `.o`s without `.hs-boot`; Step-2 `compiler/HideSymbol` hides symbols from scope & LSP; `meta attr` rejects typos & ill-typed args; `#[check]`/`#[foreign-key]` catch malformed rows; `cinch meta query` executes ad-hoc queries in <20ms; `meta test` executes in-memory in <50ms; 50k-row join completes in <20ms; Stage 3 fixed point green. |
-| **M2: Relational Deriving & `derive.rs` Retirement** | `compiler/DeriveRequest`, `E-META-UNHANDLED-DERIVE`, `compiler/InstanceIndex` coherence + orphan check, `meta/derive` 2-stratum `ParamNeeds` lattice + `derived-constraints`, move `Generic`/`Eq`/`Show`/`ToJson`/`FromJson` into `seed/prelude/`, `compiler/Test`, delete [`seed/src/derive.rs`](../seed/src/derive.rs). | All existing deriving tests & JSON streaming benchmarks pass with identical or better runtime/compile-time numbers; mutually recursive parameterized `deriving` produces zero spurious conflicts; `derive.rs` deleted from both `seed/` and `compiler/`. |
+| **M2: Relational Deriving & `derive.rs` Retirement** | `compiler/DeriveRequest`, `E-META-UNHANDLED-DERIVE`, `compiler/InstanceIndex` coherence + orphan check, `meta/derive` 2-stratum `ParamNeeds` lattice + `derived-constraints`, move `Generic`/`Eq`/`Show`/`ToJson`/`FromJson` into `seed/prelude/`, `compiler/Test`, delete `seed/src/derive.rs`. | All existing deriving tests & JSON streaming benchmarks pass with identical or better runtime/compile-time numbers; mutually recursive parameterized `deriving` produces zero spurious conflicts; `derive.rs` deleted from both `seed/` and `compiler/`. |
 | **M3: Step-3 Call/Dispatch/Verification Graph, `.cinchif` v11, & `world` Scope** | `meta/calls`, `meta/method-calls`, `meta/effect-ops`, `meta/handler-bindings`, `meta/param-calls`, `meta/arg-fns`, `meta/fn-effects`, `meta/fn-allocs`, `meta/lemmas`, `meta/proofs`, `meta/assumptions`, `meta/machines*`, `meta/refinements`, `meta/compile-stats`, `meta/rule-stats`, `meta/std` recipes (`calls/reaches-attr`, `calls/repeated`, `scope/forbid-*`) with cross-rule CSE, `.cinchif` `SCHEMA_VERSION = 11` (`scc_hash`, `meta_schemas`, `meta_facts`, `meta_rules`, `.cpk` `meta_reachable` Core units, `call_summary` + `flow_summary`), [`seed/src/query.rs`](../seed/src/query.rs) `MetaTable`/`MetaTableBucket` early cutoff, Step-4 `world` link execution, transitive `compiler/HideSymbol` (Safe Cinch `#![safe]`/`#[trustworthy]`), `compiler/Artifact`, `snapshot` leaf integration. | 4-line N+1 lint catches direct, HOF, and `[Db r]` effect queries across 3 files + precompiled dep package; Safe Cinch rejects transitive `prim`/`foreign` calls while allowing `#[trustworthy]` wrappers; `machine-actions-wired-to-runtime` & `no-unverified-assumptions` pass; HTTP router + `openapi.json` across mutually recursive modules; incremental body edit hits 100% Step-2 early cutoff. |
 | **M4: CodeQL Parity, Proof-Guided Rewrites & Phase 2 Power Features** | Parameterized `meta` modules (`use meta mod (cfg) as alias`), demand-driven Core AST/SSA/Store-Read/CFG/Euler-tour `DomTree`/Guards tables (`meta/core-*`), `DiscrTree` flat `u32` discrimination tree index for `compiler/RewriteRule`/`meta/lemmas`/`meta/instances`, demand-driven `meta/elab-info` (`InfoTree`), `meta/dataflow` & `meta/taint` IFDS standard libraries, `shortest-witness` + SARIF 2.1.0 `--format sarif`, `compiler/RewriteRule` (conditional `%0` side conditions, law harvesting, effect-aware rewrites for `seed/src/simp.rs` + `Cinch.Simp`), `compiler/WrapFn` (companion AOP spec), `open data` + `extend` + `compiler/OpenVariant` (linker-resolved self-describing ABI for `scope = world`), `compiler/OptHint` → `Cinch.PartialEval`, `compiler/ProofObligation`, `meta-count`/`meta-witness` type-level bridge, `suggest_edit` verified quick-fixes, `Cinch.Lsp` `#[lsp-badge]` / CodeLenses / Infoview & live rule row-count hover / virtual AST expand, `cinch meta diff`. | End-to-end SQL injection taint test passes with field sensitivity, `BarrierGuard` barrier, and valid SARIF 2.1.0 `codeFlows`; conditional `#[rewrite]` fires via $O(\text{depth})$ `DiscrTree` lookup from dominating guard & `Interval` lattice; `Interval` widening converges in <10 iterations; `world`-sealed `open data` links without library `.o` rebuilds; verified quick-fix rejects ill-typed patches; `cinch meta diff` CI gate green. |
 
@@ -2087,7 +2089,7 @@ In tandem with [`surface-syntax-v2-proposal.md`](surface-syntax-v2-proposal.md),
 ### 14.2 Retired hardcoded compiler passes & `.cinchif` special fields
 
 The following hardcoded passes in `seed/` & `compiler/` (and bespoke fields on [`Iface`](../seed/src/interface.rs#L888-L934)) collapse into ordinary prelude `meta rule`s and standard `meta_facts` exports:
-- [`seed/src/derive.rs`](../seed/src/derive.rs) (2,197 lines + self-hosted mirror) → `seed/prelude/meta/derive/*.cinch`
+- `seed/src/derive.rs` (2,197 lines + self-hosted mirror) → `seed/prelude/meta/derive/*.cinch`
 - `#[profile "jpl"]` → prelude `meta` ruleset inserting into `compiler/HideSymbol` + `compiler/Diagnostic`
 - `#[must-use]` (`Iface.must_use`) → 5-line prelude `meta lint` over `meta/core-exprs`
 - `#[deny-warnings]` → 3-line prelude rule inserting into `compiler/DenyLint`
