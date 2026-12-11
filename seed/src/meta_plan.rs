@@ -111,11 +111,6 @@ pub enum MetaExpr {
         table: TableId,
         row_expr: Box<MetaExpr>,
     },
-    /// Query `meta/ParamNeeds` (`(signature, type_name, param_index)`) across Stratum A -> B.
-    DerivedConstraints {
-        sig_expr: Box<MetaExpr>,
-        type_expr: Box<MetaExpr>,
-    },
 }
 
 /// A subterm of a rule body that runs as compiled Cinch code. The checker
@@ -126,6 +121,10 @@ pub enum MetaExpr {
 pub struct ClosureSite {
     pub span: Span,
     pub params: Vec<String>,
+    /// The module whose code the subterm is: the rule's own, or the module
+    /// of a query function the rule inlined. The subterm's names resolve
+    /// there.
+    pub module: String,
 }
 
 /// The row type the checker gives a table, for the typed translation: the
@@ -472,6 +471,11 @@ struct LowerCx<'a> {
     agg_counter: u32,
     /// Query functions being inlined, to refuse recursion through them.
     inlining: Vec<String>,
+    /// The parameters of the query function being inlined that the call
+    /// passed a scope constant (`local`, `package`, `world`): a `case` on
+    /// one picks its branch while the rule plans, so a query function
+    /// taking a `Scope` reads the table at the scope the caller named.
+    static_scopes: Vec<(String, MetaScope)>,
 }
 
 impl<'a> LowerCx<'a> {
@@ -503,6 +507,7 @@ impl<'a> LowerCx<'a> {
             pending: Vec::new(),
             agg_counter: 0,
             inlining: Vec::new(),
+            static_scopes: Vec::new(),
         }
     }
 
@@ -799,7 +804,6 @@ pub const PRIM_GROUP_BY: &str = "__meta-group-by";
 pub const PRIM_SORT_BY: &str = "__meta-sort-by";
 pub const PRIM_TO_LIST: &str = "__meta-to-list";
 pub const PRIM_WITNESS: &str = "__meta-shortest-witness";
-pub const PRIM_DERIVED: &str = "__meta-derived-constraints";
 pub const PRIM_LINT: &str = "__meta-lint";
 pub const PRIM_LINT_HERE: &str = "__meta-lint-here";
 pub const PRIM_RULE: &str = "__meta-rule";
@@ -1045,6 +1049,9 @@ fn lower_fast(cx: &LowerCx<'_>, term: &Term) -> Option<(MetaExpr, Term)> {
 #[crate::grows_stack]
 fn lower_expr(cx: &mut LowerCx<'_>, term: &Term) -> Result<(MetaExpr, Term), PlanError> {
     let term = peel_parens(term);
+    if let Some(branch) = static_scope_branch(cx, term)? {
+        return lower_expr(cx, branch);
+    }
     if let Some(fast) = lower_fast(cx, term) {
         return Ok(fast);
     }
@@ -1106,8 +1113,8 @@ fn lower_indexable_eq(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaE
     Ok(Some((MetaExpr::BinOp { op: bop, lhs: Box::new(le), rhs: Box::new(re) }, t_prim(prim, vec![lt, rt], span))))
 }
 
-/// `any? q`, `none? q`, `count q`, `shortest-witness` and
-/// `derived-constraints`: relational reads in an expression position.
+/// `any? q`, `none? q`, `count q` and `shortest-witness`: relational
+/// reads in an expression position.
 #[crate::grows_stack]
 fn lower_aggregate(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr, Term)>, PlanError> {
     let Term::App(head, args, span) = peel_parens(term) else {
@@ -1138,17 +1145,6 @@ fn lower_aggregate(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr
             (
                 MetaExpr::ShortestWitness { table: tid, row_expr: Box::new(row) },
                 t_prim(PRIM_WITNESS, vec![cx.t_table(tid, span), typed_row], span),
-            )
-        }
-        ("derived-constraints", 2) => {
-            if let Some(pn_id) = cx.registry.id_of("meta/ParamNeeds") {
-                cx.reads.push((pn_id, EdgePolarity::Positive, span, "derived-constraints".into()));
-            }
-            let (s, ts) = lower_expr(cx, &args[0])?;
-            let (t, tt) = lower_expr(cx, &args[1])?;
-            (
-                MetaExpr::DerivedConstraints { sig_expr: Box::new(s), type_expr: Box::new(t) },
-                t_prim(PRIM_DERIVED, vec![ts, tt], span),
             )
         }
         _ => return Ok(None),
@@ -1296,7 +1292,11 @@ fn lower_site(cx: &mut LowerCx<'_>, term: &Term) -> Result<(MetaExpr, Term), Pla
     }
     params.reverse();
     let site = cx.site_base + cx.sites.len() as u32;
-    cx.sites.push(ClosureSite { span, params: params.iter().map(|(n, _)| n.clone()).collect() });
+    cx.sites.push(ClosureSite {
+        span,
+        params: params.iter().map(|(n, _)| n.clone()).collect(),
+        module: cx.module.clone(),
+    });
     let (lam_params, applied): (Vec<Pat>, Vec<Term>) = if params.is_empty() {
         (vec![Pat::Wild(span)], vec![Term::Unit(span)])
     } else {
@@ -1357,23 +1357,22 @@ fn lower_key_fn(cx: &mut LowerCx<'_>, key: &Term, row: VarId) -> Result<(MetaExp
 
 /// Plan the scan of `tid` bound to `bind` with the keyed probe `fields`
 /// (`T { k = e, ... }`), and the typed equalities the probe stands for.
+/// The scan joins onto `input`, so a key can read the variables `input`
+/// binds (the parameters of an inlined query function).
 #[crate::grows_stack]
 fn lower_keyed_scan_filters(
     cx: &mut LowerCx<'_>,
+    input: RelPlan,
     tid: TableId,
     scope: MetaScope,
     bind: VarId,
     bind_name: &str,
     fields: &[RecordFieldInit],
 ) -> Result<(RelPlan, Vec<Term>), PlanError> {
-    let mut plan = RelPlan::Scan {
-        table: tid,
-        scope,
-        delta: false,
-        bind,
-        filters: Vec::new(),
-        used_cols: Vec::new(),
-    };
+    let mut plan = join_plan(
+        input,
+        RelPlan::Scan { table: tid, scope, delta: false, bind, filters: Vec::new(), used_cols: Vec::new() },
+    );
     let mut typed = Vec::new();
     for (pred, cond) in lower_keyed_preds(cx, bind, bind_name, fields)? {
         plan = RelPlan::Filter { input: Box::new(plan), pred };
@@ -1493,6 +1492,82 @@ fn t_lets(lets: Vec<(String, Term)>, body: Term, span: Span) -> Term {
     })
 }
 
+/// The scope a query function's argument names when it is a constant the
+/// planner can read: `local`, `package` or `world` (the `meta/compiler`
+/// values), a `Local`, `Package` or `World` constructor, or a parameter of
+/// the function being inlined that was itself passed one.
+fn static_scope_arg(cx: &LowerCx<'_>, term: &Term) -> Option<MetaScope> {
+    let scope_of = |name: &str| match name {
+        "local" | "Local" => Some(MetaScope::Local),
+        "package" | "Package" => Some(MetaScope::Package),
+        "world" | "World" => Some(MetaScope::World),
+        _ => None,
+    };
+    match peel_parens(term) {
+        Term::Var(vp) => {
+            let name = vp.name.text.as_str();
+            if vp.quals.is_empty() {
+                if let Some(&(_, scope)) = cx.static_scopes.iter().rev().find(|(p, _)| p == name) {
+                    return Some(scope);
+                }
+                if cx.lookup_var(name).is_some() {
+                    return None;
+                }
+            }
+            scope_of(name).filter(|_| !name.starts_with(char::is_uppercase))
+        }
+        Term::Con(cp) => cp.segments.last().and_then(|s| scope_of(&s.text)).filter(|_| {
+            cp.segments.last().is_some_and(|s| s.text.starts_with(char::is_uppercase))
+        }),
+        _ => None,
+    }
+}
+
+/// The branch a `case scope of ...` takes when `scope` is a parameter the
+/// call passed a scope constant: the arm whose constructor is that scope,
+/// or a wildcard arm. A query function that reads a table at its caller's
+/// scope dispatches this way, and the rule plans only the branch it reads.
+fn static_scope_branch<'t>(cx: &LowerCx<'_>, term: &'t Term) -> Result<Option<&'t Term>, PlanError> {
+    let Term::Case(scrut, alts, span) = term else {
+        return Ok(None);
+    };
+    let Term::Var(vp) = peel_parens(scrut) else {
+        return Ok(None);
+    };
+    if !vp.quals.is_empty() {
+        return Ok(None);
+    }
+    let Some(&(_, scope)) = cx.static_scopes.iter().rev().find(|(p, _)| *p == vp.name.text) else {
+        return Ok(None);
+    };
+    let ctor = match scope {
+        MetaScope::Local => "Local",
+        MetaScope::Package => "Package",
+        MetaScope::World => "World",
+    };
+    for alt in alts {
+        let Some(arm) = alt.as_arm() else { continue };
+        let matches = match &arm.pat {
+            Pat::Wild(_) => true,
+            Pat::Con(cp, args, _) => args.is_empty() && cp.segments.last().is_some_and(|s| s.text == ctor),
+            _ => false,
+        };
+        if matches && arm.guard.is_none() {
+            return Ok(Some(&arm.body));
+        }
+    }
+    Err(PlanError { span: *span, message: format!("no arm of this `case` reads the scope `{}`", scope.as_str()) })
+}
+
+/// The scope constants a query function call passes, by parameter name.
+fn static_scope_params(cx: &LowerCx<'_>, params: &[String], args: &[Term]) -> Vec<(String, MetaScope)> {
+    params
+        .iter()
+        .zip(args)
+        .filter_map(|(p, a)| static_scope_arg(cx, a).map(|s| (p.clone(), s)))
+        .collect()
+}
+
 /// Inline a call of a function whose body computes a value from relations
 /// (`n-ctors 'Shape` where `n-ctors t = count (ctors-of package t)`) in an
 /// expression position. Only a rule reads relations, so the body cannot
@@ -1510,6 +1585,7 @@ fn inline_expr_fn(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr,
     if f.returns_query {
         return Ok(None);
     }
+    let statics = static_scope_params(cx, &f.params, args);
     let mut bound = Vec::with_capacity(args.len());
     let mut lets = Vec::with_capacity(args.len());
     for (p, a) in f.params.iter().zip(args) {
@@ -1523,10 +1599,12 @@ fn inline_expr_fn(cx: &mut LowerCx<'_>, term: &Term) -> Result<Option<(MetaExpr,
     }
     let mark = cx.pending.len();
     let saved_env = std::mem::replace(&mut cx.env, bound);
+    let saved_statics = std::mem::replace(&mut cx.static_scopes, statics);
     let saved_module = std::mem::replace(&mut cx.module, f.module);
     cx.inlining.push(name);
     let lowered = lower_expr(cx, &f.body);
     cx.inlining.pop();
+    cx.static_scopes = saved_statics;
     cx.module = saved_module;
     cx.env = saved_env;
     let (expr, typed_body) = lowered?;
@@ -1553,6 +1631,7 @@ fn inline_query_fn(
     let Some((name, f, args, span)) = query_fn_call(cx, term)? else {
         return Ok(None);
     };
+    let statics = static_scope_params(cx, &f.params, args);
     let mut plan = input.clone();
     let mut lets = Vec::new();
     let mut bound = Vec::new();
@@ -1563,19 +1642,24 @@ fn inline_query_fn(
         lets.push((p.clone(), t));
         bound.push((p.clone(), v));
     }
-    let saved_env = std::mem::replace(&mut cx.env, bound.clone());
+    let saved_env = std::mem::replace(&mut cx.env, bound);
+    let saved_statics = std::mem::replace(&mut cx.static_scopes, statics);
     let saved_module = std::mem::replace(&mut cx.module, f.module);
     cx.inlining.push(name);
     let lowered = lower_query_term(cx, &f.body, plan.clone(), polarity, op_label);
     cx.inlining.pop();
+    cx.static_scopes = saved_statics;
     cx.module = saved_module;
     cx.env = saved_env;
     let (mut sub, typed_body) = lowered?;
-    // A scan ignores its input, so the parameters must stay joined in.
-    if let Some(&(_, first)) = bound.first() {
+    // A scan ignores its input, so the input and the parameters must stay
+    // joined in.
+    let mut input_vars = Vec::new();
+    collect_bound_vars(&plan, &mut input_vars);
+    if let Some(first) = input_vars.first() {
         let mut vars = Vec::new();
         collect_bound_vars(&sub, &mut vars);
-        if !vars.contains(&first) {
+        if !vars.contains(first) {
             sub = RelPlan::CrossJoin { left: Box::new(plan), right: Box::new(sub) };
         }
     }
@@ -1598,6 +1682,9 @@ fn lower_query_term(
     op_label: &str,
 ) -> Result<(RelPlan, Term), PlanError> {
     let term = peel_parens(term);
+    if let Some(branch) = static_scope_branch(cx, term)? {
+        return lower_query_term(cx, branch, input, polarity, op_label);
+    }
     match term {
         Term::Do { stmts, span, .. } => lower_do_stmts(cx, stmts, input, *span),
         Term::TableQuery { table, kind, span } => {
@@ -1606,7 +1693,7 @@ fn lower_query_term(
             match kind {
                 TableQueryKind::Keyed(fields) => {
                     let bind = cx.fresh_var("row");
-                    let (plan, conds) = lower_keyed_scan_filters(cx, tid, scope, bind, ROW_BINDER, fields)?;
+                    let (plan, conds) = lower_keyed_scan_filters(cx, input, tid, scope, bind, ROW_BINDER, fields)?;
                     Ok((plan, t_keyed(cx, tid, ROW_BINDER, conds, *span)))
                 }
                 TableQueryKind::LatticeIndex(keys) => {
@@ -1623,7 +1710,7 @@ fn lower_query_term(
             if let Some((tid, scope)) = cx.resolve_con_path_table(cp) {
                 cx.reads.push((tid, polarity, *span, op_label.to_string()));
                 let bind = cx.fresh_var("row");
-                let (plan, conds) = lower_keyed_scan_filters(cx, tid, scope, bind, ROW_BINDER, fields)?;
+                let (plan, conds) = lower_keyed_scan_filters(cx, input, tid, scope, bind, ROW_BINDER, fields)?;
                 Ok((plan, t_keyed(cx, tid, ROW_BINDER, conds, *span)))
             } else if let Some(err) = unknown_qualified_table(cp) {
                 Err(err)
@@ -2080,8 +2167,13 @@ fn lower_bind_stmt(
         return Ok(());
     }
     // A query function call keeps its row shape: it plans as a sub-query
-    // joined in, whose projected row the pattern binds.
-    if let Some((sub, typed)) = inline_query_fn(cx, rhs, &RelPlan::UnitRow, EdgePolarity::Positive, "<-")? {
+    // over the rows so far, so its arguments read the rule's binders, and
+    // the pattern binds its projected row.
+    if query_fn_call(cx, rhs)?.is_some() {
+        cx.flush_pending(plan, tstmts);
+        let input = std::mem::replace(plan, RelPlan::UnitRow);
+        let (sub, typed) = inline_query_fn(cx, rhs, &input, EdgePolarity::Positive, "<-")?
+            .expect("a query function call inlines");
         cx.flush_pending(plan, tstmts);
         let row = projected_var(&sub).unwrap_or_else(|| cx.fresh_var("row"));
         cx.env.push((bind_pat_name(pat).to_string(), row));
@@ -2535,9 +2627,6 @@ fn expr_uses_world(e: &MetaExpr) -> bool {
         }
         MetaExpr::LintAllowed { diag, .. } => expr_uses_world(diag),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_uses_world(row_expr),
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            expr_uses_world(sig_expr) || expr_uses_world(type_expr)
-        }
         _ => false,
     }
 }
@@ -2583,10 +2672,6 @@ fn free_vars_expr(e: &MetaExpr, out: &mut BTreeSet<VarId>) {
         MetaExpr::ShortestWitness { row_expr, .. } => {
             free_vars_expr(row_expr, out);
         }
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            free_vars_expr(sig_expr, out);
-            free_vars_expr(type_expr, out);
-        }
         MetaExpr::Any(_) | MetaExpr::None(_) | MetaExpr::Count(_) => {}
         MetaExpr::LitBool(_)
         | MetaExpr::LitInt(_)
@@ -2630,10 +2715,6 @@ fn collect_used_cols_expr(e: &MetaExpr, out: &mut HashMap<VarId, BTreeSet<String
         MetaExpr::LintAllowed { diag, .. } => collect_used_cols_expr(diag, out),
         MetaExpr::ShortestWitness { row_expr, .. } => {
             collect_used_cols_expr(row_expr, out);
-        }
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            collect_used_cols_expr(sig_expr, out);
-            collect_used_cols_expr(type_expr, out);
         }
         _ => {}
     }
@@ -3660,9 +3741,6 @@ fn expr_has_closure(e: &MetaExpr) -> bool {
         }
         MetaExpr::LintAllowed { diag, .. } => expr_has_closure(diag),
         MetaExpr::ShortestWitness { row_expr, .. } => expr_has_closure(row_expr),
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            expr_has_closure(sig_expr) || expr_has_closure(type_expr)
-        }
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => plan_has_closure(p),
         _ => false,
     }
@@ -3736,10 +3814,6 @@ fn visit_expr_mut(e: &mut MetaExpr, f: &mut dyn FnMut(&mut MetaExpr)) {
         MetaExpr::LintAllowed { diag, .. } => visit_expr_mut(diag, f),
         MetaExpr::Any(p) | MetaExpr::None(p) | MetaExpr::Count(p) => for_each_expr_mut(p, f),
         MetaExpr::ShortestWitness { row_expr, .. } => visit_expr_mut(row_expr, f),
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-            visit_expr_mut(sig_expr, f);
-            visit_expr_mut(type_expr, f);
-        }
         MetaExpr::Var(_)
         | MetaExpr::LitBool(_)
         | MetaExpr::LitInt(_)
@@ -4027,7 +4101,6 @@ fn expr_to_serde(e: &MetaExpr, reg: &TableRegistry) -> serde_json::Value {
         MetaExpr::None(p) => json!({"k": "None", "p": rel_plan_to_serde(p, reg)}),
         MetaExpr::Count(p) => json!({"k": "Count", "p": rel_plan_to_serde(p, reg)}),
         MetaExpr::ShortestWitness { table, row_expr } => json!({"k": "ShortestWitness", "table": table_name_or_id(reg, *table), "row": expr_to_serde(row_expr, reg)}),
-        MetaExpr::DerivedConstraints { sig_expr, type_expr } => json!({"k": "DerivedConstraints", "sig": expr_to_serde(sig_expr, reg), "ty": expr_to_serde(type_expr, reg)}),
     }
 }
 
@@ -4090,10 +4163,6 @@ fn expr_from_serde(v: &serde_json::Value, reg: &TableRegistry) -> Option<MetaExp
         "ShortestWitness" => Some(MetaExpr::ShortestWitness {
             table: resolve_table_name_or_id(reg, v.get("table")?.as_str()?)?,
             row_expr: Box::new(expr_from_serde(v.get("row")?, reg)?),
-        }),
-        "DerivedConstraints" => Some(MetaExpr::DerivedConstraints {
-            sig_expr: Box::new(expr_from_serde(v.get("sig")?, reg)?),
-            type_expr: Box::new(expr_from_serde(v.get("ty")?, reg)?),
         }),
         _ => None,
     }

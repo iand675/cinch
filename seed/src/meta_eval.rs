@@ -3898,7 +3898,14 @@ impl<'a> MetaEngine<'a> {
                     seed_env,
                     out_sink.as_mut().map(|(r, o)| (*r, &mut **o)),
                 )?;
-                if matches!(&**right, RelPlan::ShortestWitness { .. }) {
+                // A witness search or an aggregate boundary (`sort-by`, `to-list`,
+                // `group-by`) may read the variables the left side binds (a
+                // query function's parameters, an outer row), so it runs once per
+                // left row with that row's bindings.
+                if matches!(
+                    &**right,
+                    RelPlan::ShortestWitness { .. } | RelPlan::SortBy { .. } | RelPlan::ToList { .. } | RelPlan::GroupBy { .. }
+                ) {
                     let mut out = Vec::with_capacity(ls.len());
                     for (ld, le) in &ls {
                         let mut merged_seed = seed_env.cloned().unwrap_or_default();
@@ -4716,75 +4723,6 @@ impl<'a> MetaEngine<'a> {
                     })
                     .collect();
                 Ok(MetaValue::List(step_vals))
-            }
-            MetaExpr::DerivedConstraints { sig_expr, type_expr } => {
-                let sig_v = self.eval_expr(sig_expr, env, deltas, evaluator)?;
-                let ty_v = self.eval_expr(type_expr, env, deltas, evaluator)?;
-                let sig_str = sig_v.as_str_like().unwrap_or("").to_string();
-                let ty_str = ty_v.as_str_like().unwrap_or("").to_string();
-                let mut param_names: Vec<String> = Vec::new();
-                if let Some(types_tid) = self.registry.id_of("meta/types") {
-                    for row in self.table_rows_decoded(types_tid) {
-                        let sym = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
-                        if sym == ty_str {
-                            if let Some(MetaValue::List(ps)) = row.get(3) {
-                                param_names = ps
-                                    .iter()
-                                    .filter_map(|p| p.as_str_like().map(str::to_string))
-                                    .collect();
-                                break;
-                            }
-                        }
-                    }
-                }
-                let mut needed_indices: Vec<usize> = Vec::new();
-                if let Some(pn_tid) = self.registry.id_of("meta/ParamNeeds") {
-                    if let Some(lat) = self.lattices.get(&pn_tid) {
-                        for r in 0..lat.key_count() {
-                            let kw = lat.keys_table.row(r);
-                            let val = lat.lookup_val(&self.interner, kw);
-                            if !matches!(val, MetaValue::Bool(true)) {
-                                continue;
-                            }
-                            let ks: Vec<Option<MetaValue>> = kw
-                                .iter()
-                                .map(|&w| self.interner.resolve_value(w).cloned())
-                                .collect();
-                            let row_sig = ks.first().and_then(|o| o.as_ref()).and_then(|v| v.as_str_like()).unwrap_or("");
-                            let row_ty = ks.get(1).and_then(|o| o.as_ref()).and_then(|v| v.as_str_like()).unwrap_or("");
-                            let idx = match ks.get(2).and_then(|o| o.as_ref()) {
-                                Some(MetaValue::Nat(n)) => *n as usize,
-                                _ => continue,
-                            };
-                            let sig_matches = row_sig == sig_str;
-                            let ty_matches = row_ty == ty_str;
-                            if sig_matches && ty_matches {
-                                needed_indices.push(idx);
-                            }
-                        }
-                    }
-                }
-                needed_indices.sort_unstable();
-                needed_indices.dedup();
-                let sig_short = crate::meta_tables::split_meta_symbol(&sig_str).map_or(sig_str.as_str(), |(_, m)| m);
-                let out: Vec<MetaValue> = needed_indices
-                    .into_iter()
-                    .map(|idx| {
-                        let pname = param_names
-                            .get(idx)
-                            .cloned()
-                            .unwrap_or_else(|| format!("a{idx}"));
-                        MetaValue::Record {
-                            fields: vec![
-                                ("constraint".into(), MetaValue::String(format!("{sig_short} {pname}"))),
-                                ("param".into(), MetaValue::Symbol(pname)),
-                                ("param_index".into(), MetaValue::Nat(idx as u128)),
-                                ("signature".into(), MetaValue::Symbol(sig_str.clone())),
-                            ],
-                        }
-                    })
-                    .collect();
-                Ok(MetaValue::List(out))
             }
             MetaExpr::Any(sub) => {
                 let rows =

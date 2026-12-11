@@ -3891,6 +3891,14 @@ fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Inst
         sc.types.push((b.name.text.clone(), f.clone()));
         b.name = Name::new(f, b.name.span);
     }
+    // The type variables an instance head names without a `forall` are the
+    // instance's own parameters, bound for its context, head and method
+    // signatures as written.
+    let mut implicit = Vec::new();
+    instance_head_vars(&i.target, &mut implicit);
+    implicit.retain(|v| sc.lookup_type(v).is_none());
+    let implicit_count = implicit.len();
+    sc.types.extend(implicit.into_iter().map(|v| (v.clone(), v)));
     let mut out_ctx = Vec::with_capacity(i.ctx.len());
     for c in &i.ctx {
         out_ctx.push(match c.clone() {
@@ -3916,9 +3924,6 @@ fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Inst
     }
     i.ctx = out_ctx;
     i.target = hyg_type(&i.target, cx, sc)?;
-    for _ in 0..pushed {
-        sc.types.pop();
-    }
     let mut methods = Vec::new();
     for m in &i.methods {
         methods.push(hyg_equation(m, cx, sc)?);
@@ -3927,7 +3932,37 @@ fn hyg_inst_decl(i: &InstDecl, cx: &mut HygCx, sc: &mut HygScope) -> Result<Inst
     for (_, t) in &mut i.method_sigs {
         *t = hyg_type(t, cx, sc)?;
     }
+    sc.types.truncate(sc.types.len() - implicit_count);
+    for _ in 0..pushed {
+        sc.types.pop();
+    }
     Ok(i)
+}
+
+/// The type variables written in an instance head, once each, in order.
+#[crate::grows_stack]
+fn instance_head_vars(t: &Type, out: &mut Vec<String>) {
+    match t {
+        Type::Var(n, _) => {
+            if !out.contains(&n.text) {
+                out.push(n.text.clone());
+            }
+        }
+        Type::App(a, b, _) => {
+            instance_head_vars(a, out);
+            instance_head_vars(b, out);
+        }
+        Type::Fun { arg, res, .. } => {
+            instance_head_vars(arg, out);
+            instance_head_vars(res, out);
+        }
+        Type::Tuple(ts, _) | Type::List(ts, _) => {
+            for t in ts {
+                instance_head_vars(t, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 #[crate::grows_stack]

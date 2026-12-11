@@ -50,6 +50,7 @@ modules = [
   { path = "data/symbol.cinch" },
   { path = "data/reflect.cinch" },
   { path = "meta/compiler.cinch" },
+  { path = "meta/derive.cinch" },
   { name = "prelude", path = "prelude.cinch", facade = true },
   { path = "algebra/semigroup.cinch" },
   { path = "algebra/commutative.cinch" },

@@ -61,7 +61,6 @@ fn meta_builtin_specs() -> &'static [(&'static str, usize)] {
         (PRIM_SORT_BY, 2),
         (PRIM_TO_LIST, 1),
         (PRIM_WITNESS, 2),
-        (PRIM_DERIVED, 2),
         (PRIM_LINT, 3),
         (PRIM_LINT_HERE, 2),
         (PRIM_RULE, 1),
@@ -174,9 +173,8 @@ fn lattice_value_col(kind: &crate::meta_tables::LatticeKind) -> Option<crate::me
 
 impl Checker {
     /// The builtin types and values of typed rule bodies: `Table row`,
-    /// `Lat key value`, the `WitnessStep` row `shortest-witness` returns and
-    /// the `DerivedConstraint` row `derived-constraints` returns, and the
-    /// relational primitives of the typed translation with their
+    /// `Lat key value`, the `WitnessStep` row `shortest-witness` returns, and
+    /// the relational primitives of the typed translation with their
     /// specification types.
     fn install_meta_rule_api(&mut self) {
         for (n, arity) in [("Table", 1usize), ("Lat", 2)] {
@@ -211,15 +209,6 @@ impl Checker {
                     col("rule", C::String, 2),
                     col("span", C::Span, 3),
                     col("message", C::String, 4),
-                ],
-            );
-            self.install_builtin_row_type(
-                "derived-constraint",
-                &[
-                    col("constraint", C::String, 0),
-                    col("param", C::Symbol, 1),
-                    col("param_index", C::Nat, 2),
-                    col("signature", C::Symbol, 3),
                 ],
             );
         }
@@ -268,7 +257,6 @@ impl Checker {
             (PRIM_SORT_BY, &["a", "k"], f(&[query(p("a")), Ty::fun(p("a"), p("k"))], query(list(p("a"))))),
             (PRIM_TO_LIST, &["a"], f(&[query(p("a"))], query(list(p("a"))))),
             (PRIM_WITNESS, &["r"], f(&[table(p("r")), p("r")], query(list(row("WitnessStep"))))),
-            (PRIM_DERIVED, &[], f(&[Ty::Sym, Ty::Sym], list(row("DerivedConstraint")))),
             (PRIM_LINT, &["t"], f(&[p("t"), string(), string()], rule())),
             (PRIM_LINT_HERE, &["t"], f(&[p("t"), string()], rule())),
             (PRIM_RULE, &["m"], f(&[p("m")], Ty::Unit)),
@@ -476,8 +464,20 @@ impl Checker {
         } else {
             want.clone()
         };
+        // A site from a query function the rule inlined is that function's
+        // code, so its names resolve in the function's module.
+        let home = self.meta_state.site_modules.get(tag).cloned();
         Some((|| {
-            let core = self.check(env, &lam, &lam_ty)?;
+            let core = match home {
+                Some(module) => {
+                    let rule_module = self.current_module.clone();
+                    self.set_scope(&module);
+                    let core = self.check(env, &lam, &lam_ty);
+                    self.set_scope(&rule_module);
+                    core?
+                }
+                None => self.check(env, &lam, &lam_ty)?,
+            };
             self.meta_state.site_types.push((tag.clone(), lam_ty, context));
             let marker = app_spine(
                 ECore::Foreign(format!("{META_UNIT_PREFIX}{}", crate::meta_plan::PRIM_SITE)),
@@ -507,6 +507,13 @@ impl Checker {
         let before = self.fns.len();
         let saved_compile_time = std::mem::replace(&mut self.compile_time, true);
         self.meta_state.site_types.clear();
+        self.meta_state.site_modules = rule
+            .sites
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.module != rule.module)
+            .map(|(k, s)| (crate::meta_plan::site_tag(rule.site_base + k as u32), s.module.clone()))
+            .collect();
         let checked = self.check_equations(&name, &id, &Scheme::mono(Ty::Unit), &[&eq], Vec::new());
         self.compile_time = saved_compile_time;
         let fns: Vec<crate::core::FnDef> = self.fns.drain(before..).collect();

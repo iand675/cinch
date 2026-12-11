@@ -477,6 +477,11 @@ pub struct MetaState {
     /// being checked, by site tag, and whether each takes a `RuleSite`;
     /// read once the body is checked.
     pub site_types: Vec<(String, crate::types::Ty, bool)>,
+    /// The module each site of the rule body being checked was written in,
+    /// by site tag, where it is not the rule's own: a site from a query
+    /// function the rule inlined resolves its names in that function's
+    /// module.
+    pub site_modules: HashMap<String, String>,
 }
 
 /// One rule site's compiled closure: the hoisted lambda, its parameter

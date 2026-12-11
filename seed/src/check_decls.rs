@@ -46670,6 +46670,24 @@ impl Checker {
                 else {
                     continue;
                 };
+                // An instance a template builds carries the template's span,
+                // and an unnamed instance is named by its span, so the
+                // instances one template builds for several rows would all
+                // share a name. Each unnamed generated instance is named by
+                // its row instead.
+                let mut unnamed = 0usize;
+                for d in &mut decls {
+                    let mut inner: &mut ast::Decl = d;
+                    while let ast::Decl::Attributed { inner: next, .. } = inner {
+                        inner = &mut **next;
+                    }
+                    if let ast::Decl::Instance(inst) = inner {
+                        if inst.name.is_none() {
+                            inst.name = Some(ast::Name::new(format!("_inst_{row_hash:016x}_{unnamed}"), inst.span));
+                            unnamed += 1;
+                        }
+                    }
+                }
                 // The sink's capability is per declaration kind: a rule holding only
                 // `values` must not smuggle in a type, an instance, or a native
                 // `foreign import`. Every sink refuses the compiler-internal kinds.
@@ -56101,16 +56119,22 @@ fn check_meta_on_base(
     let mut fixities = prelude.fixities.clone();
     let mut modules = Vec::new();
     let mut hashes = HashMap::new();
-    // `meta/compiler` is a base module outside the prelude's closure; the
-    // driver loads it on demand for a program that imports it, and so does
-    // this harness, ahead of the sources.
-    let compiler_src;
-    let mut sources: Vec<(&str, &str)> = Vec::with_capacity(modules_src.len() + 1);
-    if modules_src.iter().any(|(_, src)| src.contains("import meta/compiler")) {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude/meta/compiler.cinch");
-        compiler_src = std::fs::read_to_string(&path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
-        sources.push(("meta/compiler", compiler_src.as_str()));
+    // `meta/compiler` and `meta/derive` are base modules outside the
+    // prelude's closure; the driver loads them on demand for a program that
+    // imports them, and so does this harness, ahead of the sources.
+    // `meta/derive` imports `meta/compiler`.
+    let uses = |module: &str| modules_src.iter().any(|(_, src)| src.contains(&format!("import {module}")));
+    let derive = uses("meta/derive");
+    let mut base_srcs: Vec<(&str, String)> = Vec::new();
+    for (module, wanted) in [("meta/compiler", derive || uses("meta/compiler")), ("meta/derive", derive)] {
+        if wanted {
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("prelude/{module}.cinch"));
+            let src = std::fs::read_to_string(&path).map_err(|e| Error::plain(format!("{}: {e}", path.display())))?;
+            base_srcs.push((module, src));
+        }
     }
+    let mut sources: Vec<(&str, &str)> = Vec::with_capacity(modules_src.len() + base_srcs.len());
+    sources.extend(base_srcs.iter().map(|(m, s)| (*m, s.as_str())));
     sources.extend(modules_src.iter().copied());
     for (name, src) in &sources {
         let toks = crate::layout::layout(crate::lexer::lex(src)?)?;
@@ -59656,6 +59680,7 @@ main =
         // Also test `derived-constraints` across Stratum A -> Stratum B!
         let plug_pn = "\
 import meta/compiler (decl)
+import meta/derive (derived-constraints)
 import Main
 export EqSig
 signature EqSig a
@@ -59676,7 +59701,7 @@ meta inst-phan = quote-instance
 scoped meta rule inspect-param-needs = do
   req <- compiler/DeriveRequest
   pn <- meta/ParamNeeds { signature = req.signature, type_name = req.target, param_index = 0 }
-  let cs = derived-constraints req.signature req.target
+  cs <- derived-constraints req.signature req.target
   insert (NeedsReport { ty = req.target, needs = [pn.needed, length cs > 0] })
 
 scoped meta rule derive-EqSig = do
