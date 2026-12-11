@@ -716,3 +716,47 @@ main = 0
     assert!(rows[0].contains("Int(1)") && rows[0].contains("Nat(2)"), "{rows:?}");
     assert!(rows[1].contains("Int(2)") && rows[1].contains("Nat(1)"), "{rows:?}");
 }
+
+/// Write `files` into a fresh directory, build `Main.cinch` and run it:
+/// the exit status, or the build's output when it fails.
+fn run_files(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
+    let dir = scratch_dir(tag);
+    for (name, src) in files {
+        std::fs::write(dir.join(name), src).unwrap();
+    }
+    let exe = dir.join("app");
+    let build = cinch_cmd(&dir).args(["build", "Main.cinch", "-o", exe.to_str().unwrap()]).output().unwrap();
+    let result = if build.status.success() {
+        let run = std::process::Command::new(&exe).output().expect("run");
+        Ok(run.status.code().expect("exit status"))
+    } else {
+        Err(format!("{}{}", String::from_utf8_lossy(&build.stdout), String::from_utf8_lossy(&build.stderr)))
+    };
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+/// `quoteString` takes a string an ordinary function computed at compile
+/// time, empty or not ASCII, as well as one written in the rule.
+#[test]
+fn quote_string_takes_a_computed_string() {
+    let main = "\
+import meta/compiler (decl)
+
+pick: Bool -> String
+pick b = if b then \"\" else \"h\u{e9}llo \u{2713}\"
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    empty: String
+    empty = $(quoteString (pick True))))
+  insert compiler/ValueDecl (decl/here (quote-value
+    greeting: String
+    greeting = $(quoteString (pick False))))
+
+main: Int
+main = if empty == \"\" && greeting == \"h\u{e9}llo \u{2713}\" then 0 else 1
+";
+    let _ = BASE.as_path();
+    assert_eq!(run_files("computed_string", &[("Main.cinch", main)]), Ok(0));
+}

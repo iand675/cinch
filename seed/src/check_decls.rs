@@ -39938,6 +39938,16 @@ fn word_of(v: &Value, what: &str) -> Result<i64> {
 fn str_of(v: &Value, what: &str) -> Result<String> {
     match v {
         Value::Str(s) => Ok(s.clone()),
+        // A string an ordinary function computed at compile time is the
+        // base library's representation, `StrBuf` over its UTF-8 bytes.
+        Value::Adt { ctor, fields, .. } if ctor == crate::known::STRING_BUFFER && fields.len() == 1 => match &fields[0] {
+            Value::Bytes(b) => String::from_utf8(b.borrow().clone())
+                .map_err(|_| Error::plain(format!("expected {what} at compile time, found bytes that are not UTF-8"))),
+            other => Err(Error::plain(format!(
+                "expected {what} at compile time, found a string over {}",
+                value_kind_name(other)
+            ))),
+        },
         Value::Secret { .. } => Err(Error::plain(
             "a secret value must not be embedded in generated source, logs, or snapshots (modules specification section 10)",
         )),
