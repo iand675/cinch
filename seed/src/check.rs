@@ -9975,8 +9975,14 @@ impl Checker {
     }
 
     /// Gather hypotheses (scoped items, local refinements, callee result facts)
-    /// and integer sorts for linear / Presburger arithmetic discharge.
-    fn linear_context(&self, ev: &Evidence, obl: &PTerm) -> (Vec<PTerm>, Sorts) {
+    /// and integer sorts for linear / Presburger arithmetic discharge, with
+    /// the evidence items each hypothesis rests on: an item rests on itself,
+    /// a refinement and an unconditional result fact on nothing, and a
+    /// result fact admitted by its callee's preconditions on the items that
+    /// proved them. A proof citing such a fact reads those items, so the
+    /// staleness check over mutable places must see them
+    /// (`linear_items_used`).
+    fn linear_context(&self, ev: &Evidence, obl: &PTerm) -> (Vec<PTerm>, Sorts, Vec<Vec<usize>>) {
         let mut hyps: Vec<PTerm> = ev.items.iter().map(|(_, q, _, _)| q.clone()).collect();
         hyps.extend(ev.refined.iter().cloned());
         // Every application the facts and the goal mention holds its
@@ -10003,42 +10009,74 @@ impl Checker {
             .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
             .collect();
         let sorts = Sorts { vars: ev.sorts.clone(), values: ev.value_sorts.clone(), fns };
+        let mut rests_on: Vec<Vec<usize>> =
+            (0..hyps.len()).map(|i| if i < ev.items.len() { vec![i] } else { Vec::new() }).collect();
         // Unconditional result facts may establish a precondition (`count
         // <= bytes-len b` with the length's range gives `count <= 2^63 -
-        // 1`), and an admitted fact may establish another's.
+        // 1`), and an admitted fact may establish another's. A fact admitted
+        // rests on the items its preconditions' proofs cite, through any
+        // admitted fact they cite. The innermost entailing fact is preferred,
+        // as `linear_entails` prefers it: a fact re-derived after a write is
+        // the fresh one.
         let mut known: Vec<PTerm> = hyps.iter().chain(&facts).cloned().collect();
+        let mut known_rests: Vec<Vec<usize>> =
+            rests_on.iter().cloned().chain(facts.iter().map(|_| Vec::new())).collect();
+        let mut admitted: Vec<(PTerm, Vec<usize>)> = Vec::new();
         let mut pending = gated;
         loop {
             let before = pending.len();
             pending.retain(|(sides, fact)| {
-                let holds = sides.iter().all(|side| known.iter().any(|h| pred_entails(h, side))
-                    || linear_entails(&known, side, &sorts).is_some());
-                if holds { known.push(fact.clone()); facts.push(fact.clone()); }
+                let mut rests: Vec<usize> = Vec::new();
+                let holds = sides.iter().all(|side| {
+                    let cited = match known.iter().rposition(|h| pred_entails(h, side)) {
+                        Some(position) => vec![position],
+                        None => match linear_entails(&known, side, &sorts) {
+                            Some(proofs) => proofs.iter().flat_map(|p| p.hyps_used()).collect(),
+                            None => return false,
+                        },
+                    };
+                    for item in Self::linear_items_used(&known_rests, cited) {
+                        if !rests.contains(&item) { rests.push(item); }
+                    }
+                    true
+                });
+                if holds {
+                    known.push(fact.clone());
+                    known_rests.push(rests.clone());
+                    admitted.push((fact.clone(), rests));
+                }
                 !holds
             });
             if pending.is_empty() || pending.len() == before { break; }
         }
-        for f in facts {
+        for (f, rests) in facts.into_iter().map(|f| (f, Vec::new())).chain(admitted) {
             if !hyps.contains(&f) {
                 hyps.push(f);
+                rests_on.push(rests);
             }
         }
-        (hyps, sorts)
+        (hyps, sorts, rests_on)
+    }
+
+    /// The evidence items a proof over `linear_context`'s hypotheses reads:
+    /// those that the hypotheses it cites rest on.
+    fn linear_items_used(rests_on: &[Vec<usize>], cited: impl IntoIterator<Item = usize>) -> Vec<usize> {
+        let mut used = Vec::new();
+        for hyp in cited {
+            for &item in &rests_on[hyp] {
+                if !used.contains(&item) { used.push(item); }
+            }
+        }
+        used
     }
 
     /// Every fact in scope together, by the linear procedure (`types.rs`,
     /// "linear facts over variables"): the evidence items its checked
-    /// proof cites, when it proves the obligation.
+    /// proof reads, when it proves the obligation.
     fn linear_discharge(&self, ev: &Evidence, obl: &PTerm) -> Option<Vec<usize>> {
-        let (hyps, sorts) = self.linear_context(ev, obl);
+        let (hyps, sorts, rests_on) = self.linear_context(ev, obl);
         let proofs = linear_entails(&hyps, obl, &sorts)?;
-        let mut used = Vec::new();
-        for i in proofs.iter().flat_map(|p| p.hyps_used()) {
-            if i < ev.items.len() && !used.contains(&i) {
-                used.push(i);
-            }
-        }
-        Some(used)
+        Some(Self::linear_items_used(&rests_on, proofs.iter().flat_map(|p| p.hyps_used())))
     }
 
     /// Whether an index term denotes one value wherever it is read: a

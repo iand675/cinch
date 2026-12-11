@@ -278,3 +278,25 @@ main = 0
 "), &["the obligation `0 < n`", "needs `Dec` evidence"]);
     }
 }
+
+/// A precondition that admits a callee's result fact is read like any
+/// other evidence. Stated about a mutable cell before a write, it admits
+/// nothing after it: with `m = 5` and `p = q = 0` the write passes `0`.
+#[test]
+fn a_result_fact_admitted_by_stale_evidence_is_refused() {
+    let source = |write: &str| format!("pos-witness: (x: {{ v: Nat | 0 < v }}) -> {{ r: Nat | r < x }}
+pos-witness x = 0
+
+need-pos: (0 < x) => (x: Nat) -> Nat
+need-pos x = x
+
+probe: forall region. Mut region Nat -> Nat -> Nat -> Nat
+probe m p q = if q + 1 <= copyOut m + p && p <= q && pos-witness (copyOut m) <= 5 then (let u = {write} in need-pos (copyOut m)) else 0
+
+main: Int
+main = 0
+");
+    expect_checks("precondition-without-write", &source("()"));
+    expect_refused("precondition-across-write", &source("refSet m 0"), &["stale evidence", "invalidated by the write"]);
+}
+

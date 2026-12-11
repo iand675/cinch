@@ -13017,30 +13017,18 @@ impl Checker {
         if let Some(used) = self.linear_discharge(evidence, goal) {
             return Some(used);
         }
-        let (hyps, sorts) = self.linear_context(evidence, goal);
+        let (hyps, sorts, rests_on) = self.linear_context(evidence, goal);
         if let Some(proof) = crate::omega::omega_entails(&hyps, goal, &sorts) {
-            return Some(
-                proof
-                    .hyps_used()
-                    .into_iter()
-                    .filter(|&i| i < evidence.items.len())
-                    .collect(),
-            );
+            return Some(Self::linear_items_used(&rests_on, proof.hyps_used()));
         }
         let reduced_hyps: Vec<PTerm> = hyps.iter().map(|h| self.reduce_prop(h)).collect();
         if reduced_goal != goal || reduced_hyps != hyps {
             if let Some(used) = self.linear_discharge(evidence, reduced_goal) {
                 return Some(used);
             }
-            let (_, reduced_sorts) = self.linear_context(evidence, reduced_goal);
+            let (_, reduced_sorts, _) = self.linear_context(evidence, reduced_goal);
             if let Some(proof) = crate::omega::omega_entails(&reduced_hyps, reduced_goal, &reduced_sorts) {
-                return Some(
-                    proof
-                        .hyps_used()
-                        .into_iter()
-                        .filter(|&i| i < evidence.items.len())
-                        .collect(),
-                );
+                return Some(Self::linear_items_used(&rests_on, proof.hyps_used()));
             }
         }
         None
