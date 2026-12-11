@@ -235,3 +235,42 @@ main = answer
 fn a_quoted_declaration_keeps_its_definition_site_names() {
     assert_eq!(build_and_run("scope", &[("Lib.cinch", LIB_SRC), ("Main.cinch", MAIN_SRC)]), Ok(42));
 }
+
+/// A `meta` function of the rule's module called inside a quotation hole
+/// runs at compile time, directly or through a `let`: its code is kept for
+/// every evaluation that needs it, not only the one that compiled it first.
+#[test]
+fn a_meta_function_runs_inside_a_quotation_hole() {
+    let src = "\
+import meta/compiler (decl)
+
+signature Labeled a
+  to-label: a -> Int
+
+data Color
+  | Red
+  | Green
+
+meta both-alts: Int -> Int -> ExprAst
+meta both-alts r g = quote-value
+  case Red of
+    Red -> $(quoteInt r)
+    Green -> $(quoteInt g)
+
+meta rule direct = do
+  insert compiler/InstanceDecl (decl/here (quote-instance
+    instance Labeled Color
+      to-label v = case v of
+        $(#alts [both-alts 3 4])))
+
+main: Int
+main = to-label Green
+";
+    assert_eq!(build_and_run("meta_fn_hole", &[("Main.cinch", src)]), Ok(4));
+    let bound = src.replace(
+        "meta rule direct = do\n",
+        "meta rule direct = do\n  let alts = [both-alts 3 4]\n",
+    )
+    .replace("$(#alts [both-alts 3 4])", "$(#alts alts)");
+    assert_eq!(build_and_run("meta_fn_hole_let", &[("Main.cinch", &bound)]), Ok(4));
+}

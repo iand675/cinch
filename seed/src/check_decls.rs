@@ -37781,6 +37781,15 @@ impl Checker {
         if cx.fns.contains_key(id.0.as_str()) {
             return Ok(());
         }
+        // Compiled already, for another evaluation context (a literal fold
+        // or a quotation hole checked while the rule was typed): its units
+        // are kept, so this context gets the same code.
+        if let Some(units) = self.staging_fns.get(id.0.as_str()) {
+            for f in units {
+                cx.fns.insert(f.id.0.to_string(), f.clone());
+            }
+            return Ok(());
+        }
         let equations: Vec<_> = self.top_equations(module, name).cloned().collect();
         let eqs: Vec<_> = equations.iter().map(Arc::as_ref).collect();
         let scheme = self
@@ -37794,9 +37803,11 @@ impl Checker {
         let r = self.check_equations(name, &id, &scheme, &eqs, Vec::new());
         self.compile_time = false;
         r?;
-        for f in self.fns.drain(before..) {
-            cx.fns.insert(f.id.0.to_string(), f);
+        let units: Vec<crate::core::FnDef> = self.fns.drain(before..).collect();
+        for f in &units {
+            cx.fns.insert(f.id.0.to_string(), f.clone());
         }
+        self.staging_fns.insert(id.0.to_string(), units);
         self.checked_early.insert((module.to_string(), name.to_string()));
         Ok(())
     }
@@ -40142,11 +40153,14 @@ impl Checker {
         name: &str,
     ) -> Result<()> {
         let key = (module.to_string(), name.to_string());
-        if self.checked_early.contains(&key) {
-            return Ok(());
-        }
+        // A compile-time-only definition's units live in `staging_fns`,
+        // not the program, so every evaluation context takes them from
+        // there, whichever context compiled them first.
         if self.staging.contains(&key) {
             return self.compile_unit(cx, module, name);
+        }
+        if self.checked_early.contains(&key) {
+            return Ok(());
         }
         let id = fn_id(module, name);
         // The definition is being checked further up this stack (a literal
