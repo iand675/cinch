@@ -372,6 +372,52 @@ main = if A == B then 1 else size (Box2 3)
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A rule's generated declarations read names through the rule module's
+/// aliased imports, in a target module that imports neither module:
+/// `Main` names no `data/generic` and no `text/show`, yet the declarations
+/// `Plug` adds to it use `G/Proxy` and `S/show`, and `data/generic`, which
+/// is outside the prelude, loads because `Plug` imports it.
+#[test]
+fn generated_declarations_use_the_rule_modules_aliased_imports() {
+    let dir = scratch_dir("alias");
+    std::fs::write(
+        dir.join("Plug.cinch"),
+        "\
+import meta/compiler (decl, package)
+import data/generic as G
+import text/show as S
+export marker
+
+marker: Int
+marker = 0
+
+meta rule emit = do
+  m <- package/meta/modules { path = module-path \"Main\" }
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    tagged: G/Proxy Int
+    tagged = G/Proxy))
+  insert compiler/ValueDecl (decl/in m.path m.span (quote-value
+    shown: String
+    shown = S/show 42))
+",
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("Main.cinch"),
+        "\
+import Plug
+
+main: Int
+main = case tagged of
+  _ -> if shown == \"42\" then 7 + marker else 1
+",
+    )
+    .unwrap();
+    let run = cinch_cmd(&dir).args(["run", "Main.cinch"]).output().unwrap();
+    assert_eq!(run.status.code(), Some(7), "run: {}", String::from_utf8_lossy(&run.stderr));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A reflection read sees the rows of the scope it names (specification
 /// section 3.3): `local` the rule's module, `package` the modules of the
 /// rule's package and of the packages it imports directly, `world` every

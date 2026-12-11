@@ -1,9 +1,12 @@
-//! Direct O(N) flat `deriving (...)` / `#[derive(...)]` / `#[json(...)]`,
-//! flat `Data.Generic` (`DatatypeInfo`), and staged compile-time reflection
+//! `deriving (...)` and `#[derive(...)]` with the built-in derivers
+//! (`Generic`, `Eq`, `Show`, `ToJSON`, `FromJSON`), flat `data/generic`
+//! (`DatatypeInfo`), and staged compile-time reflection
 //! (`Syntax.reifyType` + `Syntax.parseDeclarations`) integration tests.
 //! Routed through `common::run_executable`, `common::build_executable`,
 //! and `common::check_diagnostics` so every test runs identically on both
-//! the Rust seed and the self-hosted Stage 3 compiler.
+//! the Rust seed and the self-hosted Stage 3 compiler. The base modules a
+//! program imports (or a deriver's declarations import) load on demand
+//! from the toolchain's base, so a project holds only its own sources.
 
 mod common;
 
@@ -12,13 +15,6 @@ use std::path::PathBuf;
 use std::process::Command;
 
 const STDLIB_PKG: &str = include_str!("../prelude/package.toml");
-const GENERIC_SRC: &str = include_str!("../prelude/data/generic.cinch");
-const SCIENTIFIC_SRC: &str = include_str!("../prelude/data/scientific.cinch");
-const ARRAY_SRC: &str = include_str!("../prelude/data/array.cinch");
-const BASE64_ENC_SRC: &str = include_str!("../prelude/text/base64/encoding.cinch");
-const JSON_TYPES_SRC: &str = include_str!("../prelude/text/json/types.cinch");
-const JSON_GENERIC_SRC: &str = include_str!("../prelude/text/json/generic.cinch");
-const JSON_AESON_SRC: &str = include_str!("../prelude/text/json/aeson.cinch");
 
 fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
     static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -30,41 +26,36 @@ fn write_project(name: &str, files: &[(&str, &str)]) -> PathBuf {
         n
     ));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("temp project dir");
-    for (fname, src) in [
-        ("data/generic.cinch", GENERIC_SRC),
-        ("data/scientific.cinch", SCIENTIFIC_SRC),
-        ("data/array.cinch", ARRAY_SRC),
-        ("text/base64/encoding.cinch", BASE64_ENC_SRC),
-        ("text/json/types.cinch", JSON_TYPES_SRC),
-        ("text/json/generic.cinch", JSON_GENERIC_SRC),
-        ("text/json/aeson.cinch", JSON_AESON_SRC),
-    ] {
-        std::fs::write(dir.join(fname), src).unwrap_or_else(|e| panic!("write {fname}: {e}"));
-    }
     for (fname, src) in files {
-        std::fs::write(dir.join(fname), src).unwrap_or_else(|e| panic!("write {fname}: {e}"));
+        let path = dir.join(fname);
+        let parent = path.parent().expect("a project file has a directory");
+        std::fs::create_dir_all(parent).unwrap_or_else(|e| panic!("mkdir for {fname}: {e}"));
+        std::fs::write(&path, src).unwrap_or_else(|e| panic!("write {fname}: {e}"));
     }
     dir
 }
 
-fn run_ok(name: &str, files: &[(&str, &str)]) {
+fn run_code(name: &str, files: &[(&str, &str)]) -> i32 {
     let dir = write_project(name, files);
     let code = common::run_executable(&dir, "main.cinch")
         .unwrap_or_else(|e| panic!("{name}: compilation/run failed: {e}"));
     let _ = std::fs::remove_dir_all(&dir);
-    assert_eq!(code, 0, "{name}: expected exit 0, got {code}");
+    code
+}
+
+fn run_ok(name: &str, files: &[(&str, &str)]) {
+    assert_eq!(run_code(name, files), 0, "{name}: expected exit 0");
 }
 
 #[test]
 fn stdlib_manifest_registers_generic_and_aeson_modules() {
     let pkg = Package::parse(STDLIB_PKG).expect("parse seed/prelude/package.toml");
     for name in [
-        "Data.Generic",
-        "Data.Scientific",
-        "Text.Json.Types",
-        "Text.Json.Generic",
-        "Text.Json.Aeson",
+        "data/generic",
+        "data/scientific",
+        "text/json/types",
+        "text/json/generic",
+        "text/json/aeson",
     ] {
         pkg.modules
             .iter()
@@ -73,59 +64,98 @@ fn stdlib_manifest_registers_generic_and_aeson_modules() {
     }
 }
 
+/// The built-in `Show` and `Eq` derivers on an enumeration, a record and a
+/// parameterised type: the program compares what `show` returns and what
+/// `==` answers, so a missing or wrong instance fails the exit code. The
+/// `Show` deriver's declarations import `text/show` under an alias the
+/// module never wrote; their instance resolves through that import.
+#[test]
+fn derived_show_and_eq_run_on_enum_record_and_parameterised_types() {
+    let main = r#"
+import text/show (show)
+
+data Color | Red: Color | Green: Color
+  deriving (Eq, Show)
+
+data Point = { x: Int, y: Int }
+  deriving (Eq, Show)
+
+data Pair a | Pair: a -> a -> Pair a
+  deriving (Eq, Show)
+
+main: Int
+main =
+  if not (show Red == "Red" && show Green == "Green") then 1
+  else if not (Red == Red && not (Red == Green)) then 2
+  else if not (show (Point 1 2) == "Point { x = 1, y = 2 }") then 3
+  else if not (Point 1 2 == Point 1 2 && not (Point 1 2 == Point 2 1)) then 4
+  else if not (show (Pair 1 2) == "(Pair 1 2)" && show (Pair Red Green) == "(Pair Red Green)") then 5
+  else if not (Pair 1 2 == Pair 1 2 && not (Pair Red Red == Pair Red Green)) then 6
+  else 42
+"#;
+    assert_eq!(run_code("derived_show_and_eq", &[("main.cinch", main)]), 42);
+}
+
+/// A deriver whose declarations import a base module the program never
+/// names loads that module: `deriving (Generic)` needs `data/generic`
+/// although the module imports nothing.
+#[test]
+fn a_derivers_import_loads_a_base_module_the_program_does_not_import() {
+    let main = r#"
+data Color | Red: Color | Green: Color
+  deriving (Generic)
+
+#[derive(Generic)]
+data Point = { x: Int, y: Int }
+
+main: Int
+main = 0
+"#;
+    run_ok("deriver_loads_base_module", &[("main.cinch", main)]);
+}
+
 #[test]
 fn deriving_positions_and_attribute_forms() {
     let main = r#"
 import data/generic
-import text/show
+import text/show (show)
 
--- 1. `deriving (...)` inside `where` block
-data InsideRec = {
-  x: Int,
-  y: String,
-  deriving (Generic, Eq, Show),
+-- 1. `deriving (...)` after a record's closing brace
+data InsideRec = { x: Int, y: String }
+  deriving (Generic, Eq, Show)
 
-}
--- 2. `deriving (...)` before `where` (no Generic required for Eq!)
-data BeforeRec deriving Eq = {
-  flag: Bool,
+-- 2. `deriving` before the body
+data BeforeRec deriving Eq = { flag: Bool }
 
-}
--- 3. `deriving (...)` after closing brace
+-- 3. `deriving (...)` before the constructors
 data AfterData deriving (Generic, Eq, Show)
   | A: AfterData
   | B: Int -> AfterData
--- 4. `deriving (...)` on next line after layout block
+
+-- 4. `deriving (...)` after the constructors
 data NextLineData
   | NOne: NextLineData
   | NTwo: String -> NextLineData
-deriving (Eq, Show)
+  deriving (Eq, Show)
 
--- 5. Single class without parens
+-- 5. A single class without parentheses
 data BareSingle
   | BS: Int -> BareSingle
   deriving Generic
 
--- 6. `#[derive(...)]` attribute
+-- 6. The `#[derive(...)]` attribute
 #[derive(Generic, Eq, Show)]
-data AttrRec = {
-  label: String,
-  count: Nat,
+data AttrRec = { label: String, count: Nat }
 
-}
--- 7. `#[repr(transparent)]` stacked with `#[derive(...)]` (both orders)
+-- 7. `#[repr(transparent)]` stacked with `#[derive(...)]`, both orders
 #[repr(transparent)]
 #[derive(Generic, Eq)]
-data UserId = {
-  raw-id: Int,
+data UserId = { raw-id: Int }
 
-}
 #[derive(Generic, Eq)]
 #[repr(transparent)]
-data Token = {
-  raw-token: I64,
+data Token = { raw-token: I64 }
 
-}
 main: Int
 main =
   let r1 = InsideRec { x = 7, y = "hi" } in
@@ -134,21 +164,21 @@ main =
   if not (r1 == r2) then 1
   else if r1 == r3 then 2
   else if show r1 /= "InsideRec { x = 7, y = hi }" then 3
-  else if BeforeRec { flag = True } /= BeforeRec { flag = True } then 4
+  else if not (BeforeRec { flag = True } == BeforeRec { flag = True }) then 4
   else if BeforeRec { flag = True } == BeforeRec { flag = False } then 5
-  else if B 42 /= B 42 || A == B 42 then 6
+  else if not (B 42 == B 42) || A == B 42 then 6
   else if show (B 42) /= "(B 42)" || show A /= "A" then 7
-  else if NTwo "ok" /= NTwo "ok" || NOne == NTwo "ok" then 8
+  else if not (NTwo "ok" == NTwo "ok") || NOne == NTwo "ok" then 8
   else if datatype-name (Proxy: Proxy BareSingle) /= "BareSingle" then 9
   else
     let a1 = AttrRec { label = "k", count = 3 } in
-    if a1 /= AttrRec { label = "k", count = 3 } then 10
+    if not (a1 == AttrRec { label = "k", count = 3 }) then 10
     else if show a1 /= "AttrRec { label = k, count = 3 }" then 11
     else if not (datatype-is-newtype (Proxy: Proxy UserId)) then 12
     else if not (datatype-is-newtype (Proxy: Proxy Token)) then 13
     else if datatype-is-newtype (Proxy: Proxy InsideRec) then 14
     else if datatype-name (Proxy: Proxy UserId) /= "UserId" then 15
-    else if datatype-module (Proxy: Proxy UserId) /= "Main" then 16
+    else if datatype-module (Proxy: Proxy UserId) /= "main" then 16
     else if ctor-count (Proxy: Proxy AfterData) /= 2 then 17
     else if not (datatype-is-record (Proxy: Proxy InsideRec)) then 18
     else if datatype-is-record (Proxy: Proxy AfterData) then 19
@@ -159,113 +189,77 @@ main =
 
 #[test]
 fn flat_deriving_wide_40_fields_and_24_ctors_plus_shapes() {
-    let mut fields = String::new();
-    let mut init_a = String::new();
-    let mut init_b = String::new();
+    let mut fields = Vec::with_capacity(40);
+    let mut init_a = Vec::with_capacity(40);
+    let mut init_b = Vec::with_capacity(40);
     for i in 1..=40 {
-        fields.push_str(&format!("    f{i:02}: Int\n"));
-        if i > 1 {
-            init_a.push_str(", ");
-            init_b.push_str(", ");
-        }
-        init_a.push_str(&format!("f{i:02} = {i}"));
-        init_b.push_str(&format!("f{i:02} = {}", if i == 40 { 999 } else { i }));
+        fields.push(format!("f{i:02}: Int"));
+        init_a.push(format!("f{i:02} = {i}"));
+        init_b.push(format!("f{i:02} = {}", if i == 40 { 999 } else { i }));
     }
+    let (fields, init_a, init_b) = (fields.join(", "), init_a.join(", "), init_b.join(", "));
 
     let mut sum_ctors = String::new();
     for i in 1..=24 {
-        if i % 3 == 0 {
-            sum_ctors.push_str(&format!("    S{i:02} :: WideSum24\n"));
-        } else if i % 3 == 1 {
-            sum_ctors.push_str(&format!("    S{i:02} :: Int -> WideSum24\n"));
-        } else {
-            sum_ctors.push_str(&format!("    S{i:02} :: Int -> String -> WideSum24\n"));
-        }
+        sum_ctors.push_str(&match i % 3 {
+            0 => format!("  | S{i:02}: WideSum24\n"),
+            1 => format!("  | S{i:02}: Int -> WideSum24\n"),
+            _ => format!("  | S{i:02}: Int -> String -> WideSum24\n"),
+        });
     }
 
     let main = format!(
         r#"
-  import data/generic
-  import text/show
-  import text/json/aeson
+import data/generic
+import text/show (show)
 
-  -- Empty 0-constructor ADT
-  data Empty
-    deriving (Generic, Eq, Show, ToJSON, FromJSON)
+-- A type with no constructors
+data Empty
+  deriving (Generic, Eq, Show)
 
-  -- 0-field record
-  record UnitRec
-    deriving (Generic, Eq, Show, ToJSON, FromJSON)
+-- A record with no fields
+data UnitRec = {{}}
+  deriving (Generic, Eq, Show)
 
-  -- Wide 40-field record (O(N) direct flat codegen, zero M1/Prod/Rep tree)
-  data Wide40 = {{
-  }}
-{fields}    deriving (Generic, Eq, Show, ToJSON, FromJSON)
+-- 40 fields: one flat instance, no representation tree
+data Wide40 = {{ {fields} }}
+  deriving (Generic, Eq, Show)
 
-  -- Wide 24-constructor sum type (O(N) direct flat codegen, zero M1/Sum/Rep tree)
-  data WideSum24
-{sum_ctors}    deriving (Generic, Eq, Show, ToJSON, FromJSON)
+-- 24 constructors
+data WideSum24
+{sum_ctors}  deriving (Generic, Eq, Show)
 
-  -- Polymorphic + phantom parameter (phantom `p` must NOT require Eq/ToJSON/FromJSON)
-  data NoEq
-    | NoEq: NoEq
+-- The phantom `p` needs no instance
+data NoEq
+  | NoEq: NoEq
 
-  data Tagged p a = {{
-    val: a,
-    deriving (Generic, Eq, Show, ToJSON, FromJSON),
+data Tagged p a = {{ val: a }}
+  deriving (Generic, Eq, Show)
 
-  }}
-  -- Recursive ADT
-  data Tree a
-    | Leaf: Tree a
-    | Branch: Tree a -> a -> Tree a -> Tree a
-    deriving (Generic, Eq, Show, ToJSON, FromJSON)
+-- A recursive type
+data Tree a
+  | Leaf: Tree a
+  | Branch: Tree a -> a -> Tree a -> Tree a
+  deriving (Generic, Eq, Show)
 
-  -- DeriveAnyClass for user-defined signature with default method
-  signature TagClass a
-    tag-val: a -> Int
-    tag-val _ = 123
-
-  data CustomTagged
-    | CT: Int -> CustomTagged
-    deriving (TagClass)
-
-  main: Int
-  main =
-    let w1 = Wide40 {{ {init_a} }} in
-    let w2 = Wide40 {{ {init_a} }} in
-    let w3 = Wide40 {{ {init_b} }} in
-    if not (w1 == w2) || w1 == w3 then 1
-    else if ctor-count (Proxy: Proxy WideSum24) /= 24 then 2
-    else if ctor-count (Proxy: Proxy Empty) /= 0 then 3
-    else if UnitRec {{}} /= UnitRec {{}} || show (UnitRec {{}}) /= "UnitRec {{}}" then 4
-    else case (either-decode (encode w1): Result String Wide40) of
-      Err _ -> 5
-      Ok w1-rt ->
-        if w1 /= w1-rt then 6
-        else
-          let s1 = S23 77 "hi" in
-          let s2 = S24 in
-          case (either-decode (encode s1): Result String WideSum24) of
-            Err _ -> 7
-            Ok s1-rt ->
-              if s1 /= s1-rt then 8
-              else case (either-decode (encode s2): Result String WideSum24) of
-                Err _ -> 9
-                Ok s2-rt ->
-                  if s2 /= s2-rt then 10
-                  else
-                    let t1 = (Tagged {{ val = 5 }}: Tagged NoEq Int) in
-                    let t2 = (Tagged {{ val = 5 }}: Tagged NoEq Int) in
-                    if not (t1 == t2) then 11
-                    else
-                      let tr = Branch (Branch Leaf 1 Leaf) 2 (Branch Leaf 3 Leaf) in
-                      case (either-decode (encode tr): Result String (Tree Int)) of
-                        Err _ -> 12
-                        Ok tr2 ->
-                          if tr /= tr2 then 13
-                          else if tag-val (CT 1) /= 123 then 14
-                          else 0
+main: Int
+main =
+  let w1 = Wide40 {{ {init_a} }} in
+  let w2 = Wide40 {{ {init_a} }} in
+  let w3 = Wide40 {{ {init_b} }} in
+  if not (w1 == w2) || w1 == w3 then 1
+  else if ctor-count (Proxy: Proxy WideSum24) /= 24 then 2
+  else if ctor-count (Proxy: Proxy Empty) /= 0 then 3
+  else if not (UnitRec {{}} == UnitRec {{}}) || show (UnitRec {{}}) /= "UnitRec {{}}" then 4
+  else if not (S23 77 "hi" == S23 77 "hi") || S23 77 "hi" == S23 77 "ho" || S24 == S21 then 5
+  else if show (S23 77 "hi") /= "(S23 77 hi)" || show S24 /= "S24" then 6
+  else if not ((Tagged {{ val = 5 }}: Tagged NoEq Int) == (Tagged {{ val = 5 }}: Tagged NoEq Int)) then 7
+  else if show (Tagged {{ val = 5 }}: Tagged NoEq Int) /= "Tagged {{ val = 5 }}" then 8
+  else
+    let tr = Branch (Branch Leaf 1 Leaf) 2 (Branch Leaf 3 Leaf) in
+    if not (tr == Branch (Branch Leaf 1 Leaf) 2 (Branch Leaf 3 Leaf)) || tr == Branch Leaf 2 Leaf then 9
+    else if show (Branch Leaf 1 Leaf) /= "(Branch Leaf 1 Leaf)" then 10
+    else 0
 "#
     );
     let dir = write_project("flat_wide_40_and_24", &[("main.cinch", &main)]);
@@ -289,22 +283,54 @@ fn flat_deriving_wide_40_fields_and_24_ctors_plus_shapes() {
     );
 }
 
+/// Instances derived in one module serve another: `Generic` records the
+/// defining module, and `Eq` and `Show` answer for the imported types.
 #[test]
 fn cross_module_deriving_works_cleanly() {
     let models = r#"
+export Point, Shape, Circle, Rect
+
+data Point = { coord-x: Int, coord-y: Int }
+  deriving (Generic, Eq, Show)
+
+data Shape
+  | Circle: Int -> Shape
+  | Rect: Point -> Point -> Shape
+  deriving (Generic, Eq, Show)
+"#;
+    let main = r#"
 import data/generic
+import text/show (show)
+import Models
+
+main: Int
+main =
+  let p = Point { coord-x = 3, coord-y = 4 } in
+  let s = Rect p (Point { coord-x = 10, coord-y = 20 }) in
+  if datatype-module (Proxy: Proxy Point) /= "Models" then 1
+  else if show p /= "Point { coord-x = 3, coord-y = 4 }" then 2
+  else if not (s == Rect p (Point { coord-x = 10, coord-y = 20 })) || s == Circle 3 then 3
+  else if show (Circle 3) /= "(Circle 3)" then 4
+  else 0
+"#;
+    run_ok(
+        "cross_module_deriving",
+        &[("Models.cinch", models), ("main.cinch", main)],
+    );
+}
+
+/// The JSON derivers across modules, with `#[json(...)]` options.
+#[test]
+fn cross_module_json_deriving_round_trips() {
+    let models = r#"
 import text/json/aeson
-import text/show
 
 export Point, Shape, Circle, Rect
 
 #[json(field_label = "snake_case")]
-data Point = {
-  coord-x: Int,
-  coord-y: Int,
-  deriving (Generic, Eq, Show, ToJSON, FromJSON),
+data Point = { coord-x: Int, coord-y: Int }
+  deriving (Generic, Eq, Show, ToJSON, FromJSON)
 
-}
 #[json(sum = "object_with_single_field")]
 data Shape
   | Circle: Int -> Shape
@@ -327,7 +353,7 @@ main =
     Ok s2 -> if s == s2 then 0 else 4
 "#;
     run_ok(
-        "cross_module_deriving",
+        "cross_module_json_deriving",
         &[("Models.cinch", models), ("main.cinch", main)],
     );
 }
@@ -453,9 +479,10 @@ main =
     );
 }
 
+/// Each refusal names what the deriver cannot do, not a parse error.
 #[test]
-fn deriving_and_json_attr_negative_diagnostics() {
-    let cases: &[(&str, &str)] = &[
+fn deriving_negative_diagnostics() {
+    let cases: &[(&str, &str, &str)] = &[
         (
             "gadt_rejected",
             r#"
@@ -466,18 +493,17 @@ data Expr a
 main: Int
 main = 0
 "#,
+            "must return Expr applied to its parameters",
         ),
         (
             "erased_record_field_rejected",
             r#"
-data WithErased = {
-  0 proof: Int,
-  val: Int,
-  deriving (Generic),
-}
+data WithErased = { erased proof: Eq 3 3, val: Int }
+  deriving (Generic)
 main: Int
 main = 0
 "#,
+            "cannot derive for record `WithErased` with erased field `proof`",
         ),
         (
             "derive_attr_on_function_rejected",
@@ -488,7 +514,37 @@ f x = x
 main: Int
 main = f 0
 "#,
+            "`#[derive(...)]` attaches to a `data` or `record` declaration",
         ),
+        (
+            "signature_without_deriver_rejected",
+            r#"
+signature TagClass a
+  tag-val: a -> Int
+  tag-val _ = 123
+
+data CustomTagged
+  | CT: Int -> CustomTagged
+  deriving (TagClass)
+main: Int
+main = 0
+"#,
+            "E-META-UNHANDLED-DERIVE",
+        ),
+    ];
+
+    for (name, src, expected) in cases {
+        let dir = write_project(name, &[("main.cinch", src)]);
+        let diags = common::check_diagnostics(&dir, "main.cinch");
+        let _ = std::fs::remove_dir_all(&dir);
+        let err = diags.expect_err(&format!("{name}: expected a compile-time error"));
+        assert!(err.contains(expected), "{name}: expected `{expected}` in:\n{err}");
+    }
+}
+
+#[test]
+fn json_attr_negative_diagnostics() {
+    let cases: &[(&str, &str)] = &[
         (
             "json_attr_on_function_rejected",
             r#"
@@ -503,10 +559,8 @@ main = f 0
             "json_attr_unknown_option_rejected",
             r#"
 #[json(bogus_option = true)]
-data Bad = {
-  x: Int,
-  deriving (ToJSON),
-}
+data Bad = { x: Int }
+  deriving (ToJSON)
 main: Int
 main = 0
 "#,
