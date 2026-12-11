@@ -69,8 +69,8 @@ const HEADER_LEN: usize = MAGIC.len() + KEY_LEN + 8 + 8;
 ///
 /// - `CINCH_SHARED_CACHE`, `CINCH_BASE_CACHE`, `CINCH_DEBUG_BASE_CACHE`:
 ///   this cache's own location, switch and log.
-/// - `CINCH_DEBUG_BASE_ARTIFACT`: the base artifact's log
-///   (`crate::base_artifact`).
+/// - `CINCH_BASE_ARTIFACT`, `CINCH_DEBUG_BASE_ARTIFACT`: whether a build
+///   links the base artifact (`crate::base_artifact`), after checking.
 /// - `CINCH_BASE`, `CINCH_STDLIB`: where the base is found; its bytes are
 ///   hashed instead, so two copies of one base share entries.
 /// - `CINCH_TRACE_DRIVER_PHASES`, `CINCH_MEM_PROFILE`,
@@ -85,6 +85,7 @@ const KEY_FREE_VARIABLES: &[&str] = &[
     "CINCH_SHARED_CACHE",
     "CINCH_BASE_CACHE",
     "CINCH_DEBUG_BASE_CACHE",
+    "CINCH_BASE_ARTIFACT",
     "CINCH_DEBUG_BASE_ARTIFACT",
     "CINCH_BASE",
     "CINCH_STDLIB",

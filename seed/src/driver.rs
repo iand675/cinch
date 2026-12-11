@@ -5566,6 +5566,10 @@ struct LinkTarget<'a> {
     /// `-O<n>` for clang; 0 is clang's own default and is not spelled.
     opt_level: u8,
     shared: bool,
+    /// Drop the unreferenced code of linked objects even when the program
+    /// is not optimized: set when the base artifact's object is linked, so
+    /// an executable keeps only the base units it reaches.
+    dead_strip: bool,
 }
 
 /// Does this target have a C library and start files under it? A target
@@ -5596,6 +5600,7 @@ fn link_target<'a>(
         archive: opts.runtime_archive.as_deref(),
         opt_level,
         shared: opts.shared,
+        dead_strip: false,
     }
 }
 
@@ -5680,6 +5685,8 @@ fn link_for(
 
     if target.opt_level > 0 {
         cmd.arg(format!("-O{}", target.opt_level));
+    }
+    if target.opt_level > 0 || target.dead_strip {
         if !target.shared {
             let darwin = match target.flavor {
                 LinkFlavor::Cross(triple) => triple.contains("darwin"),
@@ -7559,6 +7566,82 @@ pub trait ProductionProofAttachment {
     fn after_count(&mut self, view: CountedProgramView<'_>) -> Result<()>;
 }
 
+/// Whether this compile links the base library from its artifact
+/// (`crate::base_artifact`) instead of emitting the base units it reaches.
+/// That is a native build or run of an ordinary program: one that links no
+/// other package objects, installs no WIT adapters into the prelude,
+/// shadows no base module, and asks for no inspection output (core dumps,
+/// per-module IR, interface optimisations, proof attachments) that reads
+/// the whole closed program. `CINCH_BASE_ARTIFACT=0` (or `no`, `off`,
+/// `false`) switches it off.
+#[allow(clippy::too_many_arguments)]
+fn base_artifact_eligible(
+    mode: Mode,
+    opts: &DriverOptions,
+    profile: &crate::core::TargetProfile,
+    adapters: &[crate::interface::WitAdapter],
+    order: &[String],
+    module_preludes: &HashMap<String, String>,
+    proof_attachment: bool,
+) -> bool {
+    let switched_off = std::env::var("CINCH_BASE_ARTIFACT").is_ok_and(|v| {
+        matches!(v.trim().to_ascii_lowercase().as_str(), "0" | "no" | "off" | "false")
+    });
+    if switched_off
+        || !matches!(mode, Mode::Build | Mode::Run)
+        || proof_attachment
+        || opts.shared
+        || !opts.emit_modules.is_empty()
+        || !opts.package_objects.is_empty()
+        || !opts.lent_objects.is_empty()
+        || !opts.object_roots.is_empty()
+        || opts.interface_optimisations.is_some()
+        || opts.emit_interface_optimisations
+        || opts.dump_core.is_some()
+        || opts.per_module
+        || !adapters.is_empty()
+        || profile.artifact != crate::core::ArtifactProfile::Native
+        || is_foreign(profile)
+    {
+        return false;
+    }
+    let base: HashSet<&str> = base_package().modules.iter().map(|m| m.name.as_str()).collect();
+    !order.iter().any(|m| base.contains(m.as_str()))
+        && !module_preludes.keys().any(|m| base.contains(m.as_str()))
+}
+
+/// The units a program linking the base artifact defines itself, as
+/// private copies (`Program::private_modules` takes symbols as well as
+/// modules): every unit outside the program's own modules that the
+/// artifact's object does not define. Those are the program's own
+/// specialisations and representations of base code, the units whole-
+/// program passes generate (lambda-set constructors such as
+/// `#Defunc$0$0`), and the compiler's own `Tuple.N` and `<builtin>` units.
+fn base_private_units(program: &crate::core::Program, shipped: &[String]) -> Vec<String> {
+    let shipped: HashSet<&str> = shipped.iter().map(String::as_str).collect();
+    let provided = |symbol: &str| program.imported_units.contains_key(symbol);
+    let defined_elsewhere = |symbol: &str| crate::core::symbol_in_modules(symbol, &shipped) || provided(symbol);
+    let mut private = vec!["Tuple".to_string(), "<builtin>".to_string()];
+    for f in &program.fns {
+        if !defined_elsewhere(&f.id.0) {
+            private.push(f.id.0.to_string());
+        }
+    }
+    for instance in &program.instances {
+        if !crate::core::symbol_in_modules(&instance.id.0, &shipped)
+            && !provided(&format!("{}.mk", instance.id.0))
+        {
+            private.push(instance.id.0.to_string());
+        }
+    }
+    for plan in &program.prims {
+        if !defined_elsewhere(&plan.unit) {
+            private.push(plan.unit.clone());
+        }
+    }
+    private
+}
+
 /// Apply the same ownership boundary to dumps and code generation.
 fn count_program(
     program: crate::core::Program,
@@ -8131,6 +8214,22 @@ fn driver_with_profile_opts_impl(
             .collect();
     }
     let adapters = wit_for_source(path)?;
+    // A native build or run links the base library from its artifact
+    // (`crate::base_artifact`): the program's own modules are the ones this
+    // compile defines, and the base units the artifact's object defines are
+    // declared and linked from it instead of being emitted again.
+    let use_base_artifact = base_artifact_eligible(
+        mode,
+        opts,
+        profile,
+        &adapters,
+        &project.order,
+        &project.module_preludes,
+        proof_attachment.is_some(),
+    );
+    if use_base_artifact {
+        emit_modules = project.order.clone();
+    }
     let query_cache_eligible = matches!(mode, Mode::Build | Mode::EmitIr)
         && (mode == Mode::Build || (out.is_some() && !opts.per_module))
         && !opts.no_query_cache
@@ -8216,6 +8315,10 @@ fn driver_with_profile_opts_impl(
                             eprintln!("cinch: query-cache hit (ir-only)");
                         }
                         let mut objects = object_paths(&opts.package_objects);
+                        if use_base_artifact {
+                            let artifact = crate::base_artifact::ensure(profile)?;
+                            objects.push(artifact.object.display().to_string());
+                        }
                         objects.extend(
                             opts.native_objects
                                 .iter()
@@ -8227,7 +8330,7 @@ fn driver_with_profile_opts_impl(
                             &build_out,
                             &refs,
                             &link_plan,
-                            &link_target(profile, opts),
+                            &LinkTarget { dead_strip: use_base_artifact, ..link_target(profile, opts) },
                         )?;
                         let link_key = crate::query_cache::compute_link_key(
                             &ir_sha256,
@@ -8261,6 +8364,11 @@ fn driver_with_profile_opts_impl(
         } else {
             None
         }
+    } else {
+        None
+    };
+    let base_artifact = if use_base_artifact {
+        Some(crate::base_artifact::ensure(profile)?)
     } else {
         None
     };
@@ -8403,6 +8511,21 @@ fn driver_with_profile_opts_impl(
     if let Some(cpk) = &opts.interface_optimisations {
         push_world_cpk(cpk);
     }
+    // The base artifact's object is a lent dependency from here on: its
+    // unit ABI, lent conventions and higher-order summaries are imported
+    // exactly as a vendored package object's are. The base is checked from
+    // source in this same compile, so its interfaces are not world
+    // interfaces above.
+    let base_object_opts;
+    let opts = match &base_artifact {
+        Some(artifact) => {
+            let mut with_base = opts.clone();
+            with_base.lent_objects.push(artifact.object.clone());
+            base_object_opts = with_base;
+            &base_object_opts
+        }
+        None => opts,
+    };
     let sarif_files = files.clone();
     let sarif_cap = Some(std::sync::Arc::new(std::sync::Mutex::new(Vec::<
         crate::meta_driver::MetaDiagnosticRecord,
@@ -8855,7 +8978,7 @@ fn driver_with_profile_opts_impl(
     // root, since driving may introduce what it names. The sweep after
     // inlining still runs, with the full rules.
     let closed_build = matches!(mode, Mode::Build | Mode::Run | Mode::EmitIr)
-        && emit_modules.is_empty()
+        && (emit_modules.is_empty() || base_artifact.is_some())
         && opts.package_objects.is_empty()
         && opts.interface_optimisations.is_none();
     if closed_build && std::env::var_os("CINCH_NO_PRUNE").is_none() {
@@ -9105,8 +9228,21 @@ fn driver_with_profile_opts_impl(
     // artifact uses) are private copies too: no package defines them, so
     // an object that only declared them would need every consumer to reach
     // the same representations.
+    //
+    // A program linking the base artifact keeps the closed program's
+    // shape and splits the base by unit instead: a unit the artifact's
+    // object defines is declared and linked from it, and any other base
+    // unit (a specialisation or representation this program made) is a
+    // private copy.
+    let base_modules: HashSet<String> = if base_artifact.is_some() {
+        prelude_module_names.iter().cloned().collect()
+    } else {
+        HashSet::new()
+    };
     program.private_modules = if emit_modules.is_empty() {
         Vec::new()
+    } else if base_artifact.is_some() {
+        base_private_units(&program, &emit_modules)
     } else {
         prelude_module_names
             .into_iter()
@@ -9174,6 +9310,9 @@ fn driver_with_profile_opts_impl(
         let pruned = if mode == Mode::EmitObject || !program.private_modules.is_empty() {
             let mut excluded = unselected.clone();
             excluded.extend(program.private_modules.iter().cloned());
+            // The base artifact's own units are no roots here either: its
+            // object defines what it exports.
+            excluded.extend(base_modules.iter().cloned());
             crate::simplify::prune_excluding(&mut program, &roots, &excluded)
         } else {
             crate::simplify::prune(&mut program, &roots)
@@ -9188,6 +9327,14 @@ fn driver_with_profile_opts_impl(
             program.foreigns.retain(|unit, _| !owned_by_unselected(unit));
             program.fns.retain(|f| !owned_by_unselected(&f.id.0));
         }
+    }
+    // The base object's ABI rows the pruned program still names. The rest
+    // would only become declarations of units nothing here calls.
+    if base_artifact.is_some() {
+        let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
+        present.extend(program.instances.iter().map(|i| format!("{}.mk", i.id.0)));
+        present.extend(program.prims.iter().map(|p| p.unit.clone()));
+        program.imported_units.retain(|symbol, _| present.contains(symbol));
     }
     trace_driver_phase(phase_trace, "artifacts.begin");
     let optimisation_metadata = write_artifacts(
@@ -9496,9 +9643,11 @@ fn driver_with_profile_opts_impl(
             std::fs::write(&ir_path, &ir)
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
+            objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
-            link_for(&ir_path, &out, &refs, &link_plan, &link_target(profile, opts))?;
+            let target = LinkTarget { dead_strip: base_artifact.is_some(), ..link_target(profile, opts) };
+            link_for(&ir_path, &out, &refs, &link_plan, &target)?;
             if array_target.is_webgpu()
                 && (is_freestanding(profile)
                     || out.extension().and_then(|e| e.to_str()) == Some("wasm"))
@@ -9541,6 +9690,7 @@ fn driver_with_profile_opts_impl(
             std::fs::write(&ir_path, ir)
                 .map_err(|e| Error::plain(format!("{}: {e}", ir_path.display())))?;
             let mut objects = object_paths(&opts.package_objects);
+            objects.extend(base_artifact.iter().map(|a| a.object.display().to_string()));
             objects.extend(opts.native_objects.iter().map(|p| p.to_string_lossy().into_owned()));
             let refs: Vec<&str> = objects.iter().map(String::as_str).collect();
             if is_freestanding(profile) {
@@ -9549,7 +9699,11 @@ fn driver_with_profile_opts_impl(
                 let _ = std::fs::remove_dir_all(&tmp);
                 return Ok(code);
             }
-            link_for(&ir_path, &exe, &refs, &link_plan, &LinkTarget { opt_level: opts.opt_level.unwrap_or(0), ..LinkTarget::default() })?;
+            link_for(&ir_path, &exe, &refs, &link_plan, &LinkTarget {
+                opt_level: opts.opt_level.unwrap_or(0),
+                dead_strip: base_artifact.is_some(),
+                ..LinkTarget::default()
+            })?;
             // The program's own command line (the CLI's forwarded
             // words): the entry glue captures them, so the built
             // program reads them with `process-args`.

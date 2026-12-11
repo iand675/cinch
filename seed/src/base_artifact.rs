@@ -61,7 +61,8 @@ pub const ENTRY_SOURCE: &str = concat!(
 /// list does not name costs a separate artifact, never a wrong one.
 ///
 /// - `CINCH_SHARED_CACHE`, `CINCH_BASE_CACHE`, `CINCH_DEBUG_BASE_CACHE`,
-///   `CINCH_DEBUG_BASE_ARTIFACT`: cache locations, switches and logs.
+///   `CINCH_DEBUG_BASE_ARTIFACT`, `CINCH_BASE_ARTIFACT`: cache locations,
+///   switches and logs.
 /// - `CINCH_BASE`, `CINCH_STDLIB`: where the base is found; its bytes are
 ///   hashed instead, so two copies of one base share an artifact.
 /// - `CINCH_TRACE_DRIVER_PHASES`, `CINCH_MEM_PROFILE`,
@@ -79,6 +80,7 @@ const KEY_FREE_VARIABLES: &[&str] = &[
     "CINCH_BASE_CACHE",
     "CINCH_DEBUG_BASE_CACHE",
     "CINCH_DEBUG_BASE_ARTIFACT",
+    "CINCH_BASE_ARTIFACT",
     "CINCH_BASE",
     "CINCH_STDLIB",
     "CINCH_TRACE_DRIVER_PHASES",
