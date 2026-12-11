@@ -133,6 +133,36 @@ fn ddl_reflection_migrations_and_lints() {
     run_suite("ddl_migrations_lints_test", 0);
 }
 
+/// `postgres/reflect` turns `snapshots/reflection_fixture.json` into an enum,
+/// its instances, and a row record and descriptor for `orders`, which the
+/// suite uses.
+#[test]
+fn schema_reflection_generates_typed_bindings() {
+    run_suite("schema_reflection_test", 0);
+}
+
+/// The fixture's `shapes` table has a `circle` column, which no Cinch type
+/// maps: it gets no bindings, and the build says which column stopped it.
+#[test]
+fn schema_reflection_reports_an_unmapped_table() {
+    setup_env();
+    let dir = package_copy("reflection_unmapped");
+    let out = Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .args(["check", "tests/schema_reflection_test.cinch"])
+        .output()
+        .expect("run cinch check");
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    assert!(out.status.success(), "{text}");
+    let note = text
+        .lines()
+        .find(|l| l.contains("I-PG-UNMAPPED-COLUMN"))
+        .unwrap_or_else(|| panic!("no unmapped-column note: {text}"));
+    assert!(note.contains("public.shapes") && note.contains("outline") && note.contains("circle"), "{note}");
+    assert!(!text.contains("public.orders"), "orders is mapped: {text}");
+    common::cleanup(&dir);
+}
+
 #[test]
 fn parser_accepts_pg19_regression_corpus() {
     run_suite("parser_corpus_test", 200);

@@ -16,6 +16,10 @@
 --   5. `PgOidDef` & `PgColumnDef`: derived relational fact tables recording every
 --      Cinch OID / column definition synthesized by `meta rule`s from a snapshot.
 --
+-- Every snapshot row carries `snapshot_module`, the module that declared the
+-- `snapshot`, which the compiler fills; `postgres/reflect` adds the typed
+-- bindings it generates from a snapshot to that module.
+--
 -- `packages/postgres` dogfoods this pipeline directly: all builtin PostgreSQL
 -- `oid-*` and `array-oid-*` `U32` definitions are synthesized at compile time from
 -- `snapshots/pg19_catalog_oids.json` (captured from real PostgreSQL 19.0 `pg_catalog`)
@@ -25,6 +29,7 @@ import algebra/semigroup ((<>))
 import data/bool
 import data/int
 import data/machine
+import data/reflect (ModulePath, module-path)
 import data/string
 import meta/compiler (decl, kebab-case)
 import relation/eq ((==), (/=))
@@ -34,8 +39,9 @@ import relation/ord ((<), (<=), (>), (>=))
 -- 1. Relational Snapshot `meta table` Schemas (`pg_catalog` & `information_schema`)
 -- =========================================================================
 
-#[key(oid)]
+#[key(snapshot_module, oid)]
 meta table PgTypeFact = {
+  snapshot_module: ModulePath,
   oid: Int,
   array_oid: Int,
   base_oid: Int,
@@ -47,8 +53,9 @@ meta table PgTypeFact = {
   extension_name: String,
 }
 
-#[key(type_oid, sort_order)]
+#[key(snapshot_module, type_oid, sort_order)]
 meta table PgEnumFact = {
+  snapshot_module: ModulePath,
   type_oid: Int,
   schema_name: String,
   type_name: String,
@@ -56,8 +63,9 @@ meta table PgEnumFact = {
   label: String,
 }
 
-#[key(table_schema, table_name, ordinal)]
+#[key(snapshot_module, table_schema, table_name, ordinal)]
 meta table PgColumnFact = {
+  snapshot_module: ModulePath,
   table_schema: String,
   table_name: String,
   ordinal: Int,
@@ -72,8 +80,9 @@ meta table PgColumnFact = {
   table_type: String,
 }
 
-#[key(table_schema, table_name, constraint_name)]
+#[key(snapshot_module, table_schema, table_name, constraint_name)]
 meta table PgConstraintFact = {
+  snapshot_module: ModulePath,
   table_schema: String,
   table_name: String,
   constraint_name: String,
@@ -122,7 +131,7 @@ oid-u32 n = case checked-int-to-i64 n of
 -- | Synthesize `oid-<type>: U32` definitions and `PgOidDef` facts for every
 -- builtin PostgreSQL `pg_catalog` type in `snapshots/pg19_catalog_oids.json`.
 meta rule emit-pg-builtin-oid-defs = do
-  t <- PgTypeFact
+  t <- PgTypeFact { snapshot_module = module-path "postgres/catalog" }
   guard (t.schema_name == "pg_catalog" && not (string-has-prefix "_" t.type_name))
   let kname = kebab-case t.type_name
   let fn-name = "oid-" <> kname
@@ -142,7 +151,7 @@ meta rule emit-pg-builtin-oid-defs = do
 -- | Synthesize `array-oid-<type>: U32` definitions for every builtin PostgreSQL
 -- `pg_catalog` type that carries a companion 1-D array `typarray` OID (`array_oid > 0`).
 meta rule emit-pg-builtin-array-oid-defs = do
-  t <- PgTypeFact
+  t <- PgTypeFact { snapshot_module = module-path "postgres/catalog" }
   guard (t.schema_name == "pg_catalog" && not (string-has-prefix "_" t.type_name) && t.array_oid > 0)
   let arr-fn = intern ("array-oid-" <> kebab-case t.type_name)
   insert compiler/ValueDecl (decl/here (quote-value

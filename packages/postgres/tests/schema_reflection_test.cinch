@@ -1,0 +1,60 @@
+-- | Typed bindings generated from a catalog snapshot (`postgres/reflect`),
+-- checked offline against `snapshots/reflection_fixture.json`: an enum, a
+-- table using it with a range, an array, an enum array and a keyword-named
+-- column, and a table with an unmapped `circle` column, which gets no
+-- bindings.
+
+import algebra/semigroup ((<>))
+import data/array (array-get, array-length)
+import data/bool
+import data/bytes-builder (bb-finish, bb-new)
+import data/list
+import data/option
+import data/result (Ok, Err)
+import data/sql/dialect (EnumType)
+import data/string
+import effect/sql/backend (bytes-view, codec-decode, codec-encode, codec-type-ident, codec-wire-format, data-cell)
+import postgres/catalog
+import postgres/query (PgColumnMeta, ResultCtx)
+import postgres/reflect
+import postgres/types (PgArray, PgRange, EmptyRange, Postgres, enum-from-label, enum-name, enum-to-label)
+import relation/eq ((==), (/=))
+
+export main
+
+snapshot fixture = "snapshots/reflection_fixture.json"
+
+-- | `status` through its binary wire form and back.
+roundtrip: OrderStatus -> Bool
+roundtrip status =
+  let
+    raw = bb-finish (codec-encode Postgres status (bb-new ()))
+    cell = data-cell (bytes-view raw) 0 -1 (codec-wire-format Postgres status)
+  in case codec-decode Postgres 0 cell of
+    Ok decoded -> decoded == status
+    Err _ -> False
+
+-- | A row as a query decodes it.
+sample: OrdersRow ResultCtx
+sample = OrdersRow 7 OnHold (Some EmptyRange) None None "retail" (Some 2)
+
+-- | The descriptor's column names, in order.
+column-names: List String
+column-names = map (\i -> case array-get orders-table.columns i of
+  Some c -> c.name
+  None -> "") [0, 1, 2, 3, 4, 5, 6]
+
+main: Int
+main =
+  if list-length (orders-table.full-projection (orders-table.mk-expr-row "o")).targets /= 7 then 30
+  else if enum-to-label Pending /= "pending" || enum-to-label OnHold /= "on_hold" then 10
+  else if enum-from-label "paid" /= Some Paid then 11
+  else if is-some (enum-from-label "lost": Option OrderStatus) then 19
+  else if not (roundtrip Pending && roundtrip Paid && roundtrip OnHold) then 12
+  else if enum-name Paid /= "order_status" then 13
+  else if sample.type-col /= "retail" || sample.status /= OnHold || sample.line2 /= Some 2 then 14
+  else if orders-table.table-name /= "orders" || array-length orders-table.columns /= 7 then 15
+  else if column-names /= ["id", "status", "valid_during", "tags", "history", "type", "line_2"] then 16
+  else case array-get orders-table.columns 1 of
+    Some status -> if status.sql-type == "order_status" && status.not-null && status.has-default then 0 else 17
+    None -> 18

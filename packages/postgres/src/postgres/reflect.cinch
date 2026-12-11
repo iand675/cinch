@@ -1,0 +1,506 @@
+-- | Typed schema bindings generated from a catalog snapshot
+-- (`postgres/reflect`).
+--
+-- A module that declares a `snapshot` of `postgres/catalog`'s fact tables
+-- and imports this module gets, from the snapshot alone:
+--
+--   * for every enum type: a `data` type with one constructor per label,
+--     in `pg_enum` sort order, and its `Eq`, `PgEnum` and
+--     `SqlCodec Postgres` instances (the wire labels are the snapshot's);
+--   * for every table or view whose columns all have a Cinch type: an HKD
+--     row record (`Col ctx (ColSpec n w a)` fields) and a `PgTable`
+--     descriptor value;
+--   * for every other table: an `I-PG-UNMAPPED-COLUMN` info diagnostic
+--     naming the first column without a Cinch type, and no declarations.
+--
+-- The rules read `snapshot_module`, the module whose `snapshot` produced a
+-- row, and add the declarations there with `decl/in`. A package that uses
+-- these rules from another package grants them in its manifest:
+--
+--   [[meta_plugins]]
+--   module = "postgres/reflect"
+--   allow = ["decls", "diagnostics"]
+--
+-- Names. A type name is the PascalCase of the SQL name (`order_state` is
+-- `OrderState`), prefixed with the PascalCase schema outside `public`
+-- (`audit.events` is `AuditEvents`), and with `Pg` when it would start with
+-- a digit. A table's row record is its type name with `Row` appended, and
+-- its descriptor the kebab-case name with `-table` appended
+-- (`accounts-row`, `accounts-table`). An enum constructor is the PascalCase
+-- of its label; a label whose constructor name is not usable alone (empty,
+-- leading digit, or shared with a label of any enum in the snapshot) gets
+-- its type's name in front, and the label's position after it when two
+-- labels of one enum still share it. A field is the kebab-case of its
+-- column with no dash before a digit (`line_2` is `line2`), `col` in front
+-- of a leading digit, `-col` after a keyword, and `-c` with the column's
+-- position after a name an earlier column of the table already took.
+--
+-- Types. `pg-host-type` maps a column's type: `bool` `Bool`; `int2` `I16`;
+-- `int4` `I32`; `int8` `I64`; `float4` `F32`; `float8` `F64`; `numeric`
+-- `PgNumeric`; `text`, `varchar`, `bpchar` and `name` `String`; `bytea`
+-- `Bytes`; `uuid` `Uuid`; `date` `PgDate`; `time` `PgTime`; `timestamp`
+-- `PgTimestamp`; `timestamptz` `PgTimestamptz`; `interval` `PgInterval`;
+-- `json` `PgJson`; `jsonb` `PgJsonb`; `inet` and `cidr` `PgInet`;
+-- `int4range`, `int8range`, `daterange` and `tstzrange` `PgRange` of
+-- `I32`, `I64`, `PgDate` and `PgTimestamptz`; an array `_t` `PgArray` of
+-- `t`'s type; `pgvector`'s `vector` `Vector`; PostGIS's `geometry`
+-- `Geometry`; an enum its generated type. Every mapped type has a
+-- `SqlCodec Postgres` instance, so a generated descriptor can decode it.
+
+import algebra/semigroup ((<>))
+import category/applicative (pure, (<*>))
+import category/functor ((<$>))
+import category/foldable (any)
+import data/array (array-from-list)
+import data/bool
+import data/char (is-ascii-digit, eq-char)
+import data/int
+import data/list
+import data/option
+import data/reflect (ModulePath, TypeExpr, module-path-name)
+import data/sql/dialect (EnumType, Expr, NotNull, Null, Nullity)
+import data/string
+import function/combinators (fst, snd)
+import effect/sql/backend (BinaryFormat, SqlCodec, codec-decode, codec-encode, codec-type-ident, codec-wire-format)
+import meta/compiler (decl, diag, kebab-case, pascal-case)
+import postgres/catalog
+import postgres/ext/pgvector (Vector)
+import postgres/ext/postgis (Geometry)
+import postgres/query (
+  Col, ColSpec, DefaultWrite, ExprCtx, GeneratedNeverWrite, NullExprCtx,
+  PgColumnMeta, PgProjection, PgTable, RequiredWrite, ResultCtx,
+  col-expr, col-null-expr, proj-col, proj-nullable
+)
+import postgres/types (
+  PgArray, PgDate, PgEnum, PgInet, PgInterval, PgJson, PgJsonb, PgNumeric,
+  PgRange, PgTime, PgTimestamp, PgTimestamptz, Postgres, Uuid,
+  decode-pg-enum, enum-from-label, enum-name, enum-schema, enum-to-label,
+  encode-pg-enum
+)
+import relation/eq ((==), (/=))
+import text/show (show)
+
+export PgRelationFact
+export pg-host-type, type-name, field-name, field-names, enum-ctor-name
+export alias-pure, alias-ap, col-at, null-col-at, project-start, project-first, project-ap
+
+
+-- =========================================================================
+-- Relations
+-- =========================================================================
+
+-- | Every table and view a snapshot describes.
+#[key(snapshot_module, table_schema, table_name)]
+meta table PgRelationFact = {
+  snapshot_module: ModulePath,
+  table_schema: String,
+  table_name: String,
+}
+
+meta rule collect-pg-relations = do
+  c <- PgColumnFact
+  insert PgRelationFact {
+    snapshot_module = c.snapshot_module,
+    table_schema = c.table_schema,
+    table_name = c.table_name,
+  }
+
+
+-- =========================================================================
+-- Names
+-- =========================================================================
+
+-- | The type name of the SQL object `name` in `schema`.
+type-name: String -> String -> String
+type-name schema name =
+  let
+    base = pascal-case name
+    qualified = if schema == "public" then base else pascal-case schema <> base
+  in if starts-with-letter qualified then qualified else "Pg" <> qualified
+
+starts-with-letter: String -> Bool
+starts-with-letter s = case unpack s of
+  Nil -> False
+  Cons c _ -> not (is-ascii-digit c)
+
+-- | The field name of the column `column`, before de-duplication.
+field-name: String -> String
+field-name column =
+  let base = pack (join-digits (unpack (kebab-case column)))
+  in case unpack base of
+    Nil -> "column"
+    Cons c _ ->
+      if is-ascii-digit c then "col" <> base
+      else if is-keyword base then base <> "-col"
+      else base
+
+-- | `x-1` as `x1`: a dash never comes right before a digit.
+join-digits: List Char -> List Char
+join-digits cs = case cs of
+  Cons c (Cons d rest) ->
+    if c == '-' && is-ascii-digit d then Cons d (join-digits rest)
+    else Cons c (join-digits (Cons d rest))
+  _ -> cs
+
+is-keyword: String -> Bool
+is-keyword s = any (\k -> k == s) keywords
+
+-- | The words Cinch reserves, which a field cannot be named.
+keywords: List String
+keywords = [
+  "module", "where", "data", "codata", "effect", "signature", "instance",
+  "import", "as", "type", "opaque", "forall", "in", "let", "letrec", "if",
+  "then", "else", "case", "of", "do", "handle", "with", "prim", "law",
+  "foreign", "export", "ccall", "component", "proof", "spec", "corec",
+  "infix", "infixl", "infixr", "erased", "own", "return", "resume", "meta",
+  "fact"
+]
+
+-- | The field names of a table's columns, in ordinal order: a name an
+-- earlier column took gets `-c` and the column's position.
+field-names: List PgColumnFact -> List String
+field-names cols = reverse (name-fields cols Nil)
+
+name-fields: List PgColumnFact -> List String -> List String
+name-fields cols taken = case cols of
+  Nil -> taken
+  Cons c rest ->
+    let
+      base = field-name c.column_name
+      name = if any (\t -> t == base) taken then base <> "-c" <> show c.ordinal else base
+    in name-fields rest (Cons name taken)
+
+-- | The constructor of `label` in the enum named `owner`, among `labels`,
+-- every enum label of the snapshot.
+enum-ctor-name: String -> List PgEnumFact -> PgEnumFact -> String
+enum-ctor-name owner labels label =
+  let
+    base = pascal-case label.label
+    others = filter-out (same-label label) labels
+    shared = any (same-ctor base) others
+    within = any (same-ctor base) (filter-in (same-enum label) others)
+  in if starts-with-letter base && not shared then base
+  else if within then owner <> base <> show label.sort_order
+  else owner <> base
+
+same-label: PgEnumFact -> PgEnumFact -> Bool
+same-label a b = a.type_oid == b.type_oid && a.sort_order == b.sort_order
+
+same-enum: PgEnumFact -> PgEnumFact -> Bool
+same-enum a b = a.type_oid == b.type_oid
+
+-- | Whether `label`'s constructor name, before qualification, is `base`.
+same-ctor: String -> PgEnumFact -> Bool
+same-ctor base label = pascal-case label.label == base
+
+filter-in: forall a. (a -> Bool) -> List a -> List a
+filter-in keep xs = fst (partition keep xs)
+
+filter-out: forall a. (a -> Bool) -> List a -> List a
+filter-out drop-it xs = snd (partition drop-it xs)
+
+
+-- =========================================================================
+-- Types
+-- =========================================================================
+
+-- | The Cinch type of the PostgreSQL type `name` in `schema`, looked up
+-- among `types`, the snapshot's types; `None` when it has none.
+meta pg-host-type: List PgTypeFact -> String -> String -> Option TypeExpr
+meta pg-host-type types schema name =
+  if string-has-prefix "_" name then
+    case pg-host-type types schema (pack (drop 1 (unpack name))) of
+      Some t -> Some (quote-type { PgArray $(t) })
+      None -> None
+  else if schema == "pg_catalog" then builtin-host-type name
+  else case find (named schema name) types of
+    Some t -> user-host-type t
+    None -> None
+
+-- | Whether `t` is the type `name` in `schema`.
+named: String -> String -> PgTypeFact -> Bool
+named schema name t = t.schema_name == schema && t.type_name == name
+
+meta builtin-host-type: String -> Option TypeExpr
+meta builtin-host-type name = case name of
+  "bool" -> Some (quote-type { Bool })
+  "int2" -> Some (quote-type { I16 })
+  "int4" -> Some (quote-type { I32 })
+  "int8" -> Some (quote-type { I64 })
+  "float4" -> Some (quote-type { F32 })
+  "float8" -> Some (quote-type { F64 })
+  "numeric" -> Some (quote-type { PgNumeric })
+  "text" -> Some (quote-type { String })
+  "varchar" -> Some (quote-type { String })
+  "bpchar" -> Some (quote-type { String })
+  "name" -> Some (quote-type { String })
+  "bytea" -> Some (quote-type { Bytes })
+  "uuid" -> Some (quote-type { Uuid })
+  "date" -> Some (quote-type { PgDate })
+  "time" -> Some (quote-type { PgTime })
+  "timestamp" -> Some (quote-type { PgTimestamp })
+  "timestamptz" -> Some (quote-type { PgTimestamptz })
+  "interval" -> Some (quote-type { PgInterval })
+  "json" -> Some (quote-type { PgJson })
+  "jsonb" -> Some (quote-type { PgJsonb })
+  "inet" -> Some (quote-type { PgInet })
+  "cidr" -> Some (quote-type { PgInet })
+  "int4range" -> Some (quote-type { PgRange I32 })
+  "int8range" -> Some (quote-type { PgRange I64 })
+  "daterange" -> Some (quote-type { PgRange PgDate })
+  "tstzrange" -> Some (quote-type { PgRange PgTimestamptz })
+  _ -> None
+
+-- | A user or extension type: an enum is the type generated for it.
+meta user-host-type: PgTypeFact -> Option TypeExpr
+meta user-host-type t = case (t.type_kind, t.extension_name, t.type_name) of
+  ("e", _, _) -> Some (quote-type { $(enum-type-symbol t) })
+  (_, "vector", "vector") -> Some (quote-type { Vector })
+  (_, "postgis", "geometry") -> Some (quote-type { Geometry })
+  _ -> None
+
+-- | The generated enum type, named in the module that declared the
+-- snapshot.
+enum-type-symbol: PgTypeFact -> Symbol
+enum-type-symbol t = intern (module-path-name t.snapshot_module <> "/" <> type-name t.schema_name t.type_name)
+
+
+-- =========================================================================
+-- Descriptor building blocks
+-- =========================================================================
+
+-- A descriptor builds its rows from the table alias without naming the
+-- alias: `alias-ap (alias-ap (alias-pure Row) (col-at "a")) (col-at "b")`
+-- is `\alias -> Row (col-expr alias "a") (col-expr alias "b")`. The
+-- projection is built the same way from the expression row.
+
+alias-pure: forall a. a -> String -> a
+alias-pure x _ = x
+
+alias-ap: forall a b. (String -> a -> b) -> (String -> a) -> String -> b
+alias-ap f x alias = f alias (x alias)
+
+-- | The column `column` of the table aliased `alias`.
+col-at: forall (n: Nullity) a s. String -> String -> Expr Postgres s n a
+col-at column alias = col-expr alias column
+
+-- | The column `column` of the outer-joined table aliased `alias`.
+null-col-at: forall a s. String -> String -> Expr Postgres s Null a
+null-col-at column alias = col-null-expr alias column
+
+-- | `pure x` for every expression row `rows` builds: the row builder fixes
+-- which record the fields after it are read from.
+project-start: forall row s a. (String -> row) -> a -> row -> PgProjection s a
+project-start _ x _ = pure x
+
+-- | `f <$> x row`, for every expression row `rows` builds.
+project-first:
+  forall row s a b.
+  (String -> row) ->
+  (a -> b) ->
+  (row -> PgProjection s a) ->
+  row ->
+  PgProjection s b
+project-first _ f x row = f <$> x row
+
+project-ap:
+  forall row s a b.
+  (row -> PgProjection s (a -> b)) ->
+  (row -> PgProjection s a) ->
+  row ->
+  PgProjection s b
+project-ap f x row = f row <*> x row
+
+
+-- =========================================================================
+-- Templates
+-- =========================================================================
+
+meta enum-ctor: Symbol -> TypeDeclAst
+meta enum-ctor c = quote-type
+  data Label
+    | $(c)
+
+meta to-label-alt: Symbol -> String -> ExprAst
+meta to-label-alt c label = quote-value { case () of $(c) -> $(quoteString label) }
+
+meta from-label-alt: Symbol -> String -> ExprAst
+meta from-label-alt c label = quote-value { case () of $(quoteString label) -> Some $(sym-to-name c) }
+
+-- | One field of a row record.
+meta row-field: Symbol -> TypeExpr -> TypeExpr -> TypeExpr -> TypeDeclAst
+meta row-field name nullity policy host = quote-type
+  data Row ctx = { $(name): Col ctx (ColSpec $(nullity) $(policy) $(host)) }
+
+meta nullity-type: PgColumnFact -> TypeExpr
+meta nullity-type c = if c.is_nullable then quote-type { Null } else quote-type { NotNull }
+
+meta write-policy-type: PgColumnFact -> TypeExpr
+meta write-policy-type c =
+  if c.is_generated then quote-type { GeneratedNeverWrite }
+  else if c.has_default then quote-type { DefaultWrite }
+  else quote-type { RequiredWrite }
+
+meta column-meta: PgColumnFact -> ExprAst
+meta column-meta c = quote-value {
+  PgColumnMeta {
+    name = $(quoteString c.column_name),
+    sql-type = $(quoteString c.udt_name),
+    not-null = $(quoteBool (not c.is_nullable)),
+    has-default = $(quoteBool c.has_default),
+    is-virtual-generated = $(quoteBool c.is_generated),
+  }
+}
+
+-- | The row `row` of a table's columns, from the table alias.
+meta expr-row: Symbol -> List PgColumnFact -> ExprAst
+meta expr-row row cols = expr-columns (quote-value { alias-pure $(sym-to-name row) }) cols
+
+meta expr-columns: ExprAst -> List PgColumnFact -> ExprAst
+meta expr-columns acc cols = case cols of
+  Nil -> acc
+  Cons c rest -> expr-columns (quote-value { alias-ap $(acc) (col-at $(quoteString c.column_name)) }) rest
+
+-- | The row `row` of an outer-joined table's columns.
+meta null-row: Symbol -> List PgColumnFact -> ExprAst
+meta null-row row cols = null-columns (quote-value { alias-pure $(sym-to-name row) }) cols
+
+meta null-columns: ExprAst -> List PgColumnFact -> ExprAst
+meta null-columns acc cols = case cols of
+  Nil -> acc
+  Cons c rest -> null-columns (quote-value { alias-ap $(acc) (null-col-at $(quoteString c.column_name)) }) rest
+
+-- | The projection decoding the row `row` from its fields, a nullable
+-- column to an `Option`. `expr` builds the expression row, which names
+-- the record each field is read from.
+meta projection: Symbol -> ExprAst -> List (PgColumnFact, Symbol) -> ExprAst
+meta projection row expr fields = case fields of
+  Nil -> quote-value { project-start $(expr) $(sym-to-name row) }
+  Cons (c, f) rest -> project-fields (quote-value { project-first $(expr) $(sym-to-name row) $(project-column c f) }) rest
+
+meta project-fields: ExprAst -> List (PgColumnFact, Symbol) -> ExprAst
+meta project-fields acc fields = case fields of
+  Nil -> acc
+  Cons (c, f) rest -> project-fields (quote-value { project-ap $(acc) $(project-column c f) }) rest
+
+-- | The projection of one field `f` of the expression row.
+meta project-column: PgColumnFact -> Symbol -> ExprAst
+meta project-column c f =
+  if c.is_nullable then quote-value { \r -> proj-nullable r.$(f) }
+  else quote-value { \r -> proj-col r.$(f) }
+
+-- | The first column without a Cinch type, with its type's name.
+meta unmapped-column: List PgTypeFact -> List PgColumnFact -> Option PgColumnFact
+meta unmapped-column types cols = find (unmapped types) cols
+
+meta unmapped: List PgTypeFact -> PgColumnFact -> Bool
+meta unmapped types c = is-none (pg-host-type types c.udt_schema c.udt_name)
+
+meta column-host-type: List PgTypeFact -> PgColumnFact -> TypeExpr
+meta column-host-type types c = case pg-host-type types c.udt_schema c.udt_name of
+  Some t -> t
+  None -> quote-type { Unit }
+
+meta row-fields: List PgTypeFact -> List PgColumnFact -> List String -> List TypeDeclAst
+meta row-fields types cols names = zip-with
+  (\c f -> row-field (intern f) (nullity-type c) (write-policy-type c) (column-host-type types c))
+  cols
+  names
+
+meta skipped-message: PgRelationFact -> PgColumnFact -> String
+meta skipped-message r c =
+  "no typed binding for " <> r.table_schema <> "." <> r.table_name
+    <> ": column " <> c.column_name <> " has type " <> c.udt_schema <> "." <> c.udt_name
+    <> ", which has no Cinch type"
+
+
+-- =========================================================================
+-- Rules
+-- =========================================================================
+
+-- | An enum type: its `data` type, and its `Eq`, `PgEnum` and `SqlCodec`
+-- instances.
+meta rule emit-pg-enums = do
+  t <- PgTypeFact { type_kind = "e" }
+  labels <- sort-by (.sort_order) (PgEnumFact { snapshot_module = t.snapshot_module, type_oid = t.oid })
+  every <- to-list (PgEnumFact { snapshot_module = t.snapshot_module })
+  let name = type-name t.schema_name t.type_name
+  let ty = intern name
+  let ctors = map (\l -> intern (enum-ctor-name name every l)) labels
+  let ctor-decls = map enum-ctor ctors
+  let to-alts = zip-with (\c l -> to-label-alt c l.label) ctors labels
+  let from-alts = zip-with (\c l -> from-label-alt c l.label) ctors labels
+  insert compiler/TypeDecl (decl/in t.snapshot_module current-span (quote-type
+    data $(ty)
+      | $(#ctors ctor-decls)))
+  insert compiler/InstanceDecl (decl/in t.snapshot_module current-span (quote-instance
+    instance PgEnum $(ty)
+      enum-schema _ = $(quoteString t.schema_name)
+      enum-name _ = $(quoteString t.type_name)
+      enum-to-label v = case v of
+        $(#alts to-alts)
+      enum-from-label s = case s of
+        $(#alts from-alts)
+        _ -> None))
+  insert compiler/InstanceDecl (decl/in t.snapshot_module current-span (quote-instance
+    instance Eq $(ty)
+      (==) a b = enum-to-label a == enum-to-label b
+      (/=) a b = enum-to-label a /= enum-to-label b))
+  insert compiler/InstanceDecl (decl/in t.snapshot_module current-span (quote-instance
+    instance SqlCodec Postgres $(ty)
+      codec-type-ident _ _ = EnumType $(quoteString t.schema_name) $(quoteString t.type_name)
+      codec-wire-format _ _ = BinaryFormat
+      codec-encode _ v bb = encode-pg-enum v bb
+      codec-decode _ col cell = decode-pg-enum col cell))
+
+-- | A table whose every column has a Cinch type: its row record and its
+-- descriptor.
+meta rule emit-pg-tables = do
+  r <- PgRelationFact
+  cols <- sort-by (.ordinal) (PgColumnFact {
+    snapshot_module = r.snapshot_module,
+    table_schema = r.table_schema,
+    table_name = r.table_name,
+  })
+  types <- to-list (PgTypeFact { snapshot_module = r.snapshot_module })
+  guard (is-none (unmapped-column types cols))
+  let base = type-name r.table_schema r.table_name
+  let row = intern (base <> "Row")
+  let desc = intern (kebab-case base <> "-table")
+  let names = field-names cols
+  let fields = row-fields types cols names
+  let metas = map column-meta cols
+  let expr = expr-row row cols
+  let nulls = null-row row cols
+  let project = projection row expr (zip cols (map intern names))
+  insert compiler/TypeDecl (decl/in r.snapshot_module current-span (quote-type
+    data $(row) ctx = {
+      $(#fields fields)
+    }))
+  insert compiler/ValueDecl (decl/in r.snapshot_module current-span (quote-value
+    $(desc): forall s. PgTable s ($(row) (ExprCtx s)) ($(row) (NullExprCtx s)) ($(row) ResultCtx)
+    $(desc) = PgTable {
+      schema-name = Some $(quoteString r.table_schema),
+      table-name = $(quoteString r.table_name),
+      columns = array-from-list $(metas),
+      mk-expr-row = $(expr),
+      mk-null-row = $(nulls),
+      full-projection = $(project),
+    }))
+
+-- | A table with a column no Cinch type maps: no declarations, and a note
+-- naming the column.
+meta rule report-unmapped-pg-tables = do
+  r <- PgRelationFact
+  cols <- sort-by (.ordinal) (PgColumnFact {
+    snapshot_module = r.snapshot_module,
+    table_schema = r.table_schema,
+    table_name = r.table_name,
+  })
+  types <- to-list (PgTypeFact { snapshot_module = r.snapshot_module })
+  let missing = unmapped-column types cols
+  guard (is-some missing)
+  insert compiler/Diagnostic (
+    diag/info "I-PG-UNMAPPED-COLUMN" current-span (case missing of
+      Some c -> skipped-message r c
+      None -> ""))

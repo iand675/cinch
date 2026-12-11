@@ -16,8 +16,10 @@
 #     Feeds the captured live `pg_catalog` + `information_schema` JSON snapshot into
 #     Cinch's compile-time `snapshot` + `meta table` + `meta rule` engine
 #     (`CINCH_SNAPSHOT_LIVE_DB`), compiles synthesized OID/enum/column/constraint
-#     definitions + `PgOidDef`/`PgColumnDef` facts into a native binary, and runs it
-#     against the live cluster to prove compile-time snapshot OID parity on the wire.
+#     definitions + `PgOidDef`/`PgColumnDef` facts and the `postgres/reflect` typed
+#     bindings (enum ADTs, row records, `PgTable` descriptors) into a native binary,
+#     and runs it against the live cluster to prove snapshot OID parity and use the
+#     generated bindings on the wire.
 #
 # Usage:
 #   ./scripts/run-live-matrix.sh                     # run full PG 15, 16, 17, 18, 19 matrix
@@ -209,7 +211,7 @@ EOF
     printf "%s\n" "$SNAP_OUT" >&2
     exit "${SNAP_RC:-98}"
   fi
-  echo "  [PG ${EXPECTED_NUM}] PASS 12: Compile-time snapshot -> meta table facts (PgTypeFact/PgEnumFact/PgColumnFact/PgConstraintFact) -> emitted OID & column defs verified on live wire (leaked=0)"
+  echo "  [PG ${EXPECTED_NUM}] PASS 12: Compile-time snapshot -> meta table facts (PgTypeFact/PgEnumFact/PgColumnFact/PgConstraintFact) -> emitted OID & column defs + postgres/reflect typed bindings (OrderState, accounts-table) verified on live wire (leaked=0)"
 
   T1="$(date +%s)"
   ELAPSED=$((T1 - T0))
