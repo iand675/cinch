@@ -26,6 +26,7 @@ import data/bool
 import data/int
 import data/machine
 import data/string
+import meta/compiler (decl, kebab-case)
 import relation/eq ((==), (/=))
 import relation/ord ((<), (<=), (>), (>=))
 
@@ -111,11 +112,18 @@ meta table PgColumnDef = {
 
 snapshot pg-builtin-types into PgTypeFact = "snapshots/pg19_catalog_oids.json"
 
+-- | An OID column's value as the `U32` PostgreSQL stores it. Every OID
+-- fits, so the fallback is never taken.
+oid-u32: Int -> U32
+oid-u32 n = case checked-int-to-i64 n of
+  Some w -> wrapping-i64-to-u32 w
+  None -> 0
+
 -- | Synthesize `oid-<type>: U32` definitions and `PgOidDef` facts for every
 -- builtin PostgreSQL `pg_catalog` type in `snapshots/pg19_catalog_oids.json`.
 meta rule emit-pg-builtin-oid-defs = do
   t <- PgTypeFact
-  guard (t.schema_name == "pg_catalog" && not (str-starts-with t.type_name "_"))
+  guard (t.schema_name == "pg_catalog" && not (string-has-prefix "_" t.type_name))
   let kname = kebab-case t.type_name
   let fn-name = "oid-" <> kname
   insert PgOidDef {
@@ -127,12 +135,16 @@ meta rule emit-pg-builtin-oid-defs = do
     type_kind = t.type_kind,
     extension_name = t.extension_name,
   }
-  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str t.oid))
+  insert compiler/ValueDecl (decl/here (quote-value
+    $(intern fn-name): U32
+    $(intern fn-name) = oid-u32 $(quoteInt t.oid)))
 
 -- | Synthesize `array-oid-<type>: U32` definitions for every builtin PostgreSQL
 -- `pg_catalog` type that carries a companion 1-D array `typarray` OID (`array_oid > 0`).
 meta rule emit-pg-builtin-array-oid-defs = do
   t <- PgTypeFact
-  guard (t.schema_name == "pg_catalog" && not (str-starts-with t.type_name "_") && t.array_oid > 0)
-  let arr-fn = "array-oid-" <> kebab-case t.type_name
-  insert compiler/ValueDecl (decl/here (arr-fn <> ": U32\n" <> arr-fn <> " = " <> to-str t.array_oid))
+  guard (t.schema_name == "pg_catalog" && not (string-has-prefix "_" t.type_name) && t.array_oid > 0)
+  let arr-fn = intern ("array-oid-" <> kebab-case t.type_name)
+  insert compiler/ValueDecl (decl/here (quote-value
+    $(arr-fn): U32
+    $(arr-fn) = oid-u32 $(quoteInt t.array_oid)))

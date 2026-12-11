@@ -540,6 +540,8 @@ main = keep-call 1
     std::fs::write(
         dir.join("Main.cinch"),
         "\
+import meta/compiler (diag)
+
 helper: Int -> Int
 helper x = x
 
@@ -810,6 +812,9 @@ main = wrapper-fn 1
         pn_dir.join("eqsig.cinch"),
         "\
 import app
+import data/bool (not)
+import meta/compiler (diag, decl)
+import text/show (show)
 export EqSig, eq-sig, List, Nil, Cons
 data List a | Nil | Cons a (List a)
 signature EqSig a
@@ -908,6 +913,8 @@ fn m1_3b_multi_insert_meta_lint_and_rule_before_antijoin_hashjoin_cli() {
     std::fs::write(
         dir.join("Main.cinch"),
         "\
+import meta/compiler (diag)
+
 helper: Int -> Int
 helper x = x
 
@@ -978,6 +985,8 @@ main = keep-call 1
     std::fs::write(
         dir.join("Main.cinch"),
         "\
+import meta/compiler (diag)
+
 helper: Int -> Int
 helper x = x
 

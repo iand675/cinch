@@ -6536,6 +6536,29 @@ impl Checker {
                     });
                     continue;
                 }
+                // A selected member that names a nested module of the source
+                // (`import meta/compiler (diag)`, `meta/compiler/diag`)
+                // imports that module under its name, so its members read
+                // qualified (`diag/error`); the other members select names
+                // from the source's surface as usual.
+                let mut selected: Vec<(String, String)> = Vec::with_capacity(i.members.len());
+                for member in &i.members {
+                    let local = member.as_name.as_ref().map_or_else(|| member.name.text.clone(), |a| a.text.clone());
+                    let nested = format!("{target}/{}", member.name.text);
+                    if self.module_names.contains(&nested) {
+                        views.push(ImportView {
+                            target: nested,
+                            alias: local,
+                            stage: false,
+                            applied: false,
+                            alias_only: true,
+                            members: None,
+                            hidden: Vec::new(),
+                        });
+                    } else {
+                        selected.push((local, member.name.text.clone()));
+                    }
+                }
                 views.push(ImportView {
                     alias: i
                         .alias
@@ -6543,24 +6566,7 @@ impl Checker {
                         .map(|a| a.text.clone())
                         .unwrap_or_else(|| short.clone()),
                     alias_only: i.alias.is_some() && i.members.is_empty(),
-                    members: if i.members.is_empty() {
-                        None
-                    } else {
-                        Some(
-                            i.members
-                                .iter()
-                                .map(|m| {
-                                    (
-                                        m.as_name
-                                            .as_ref()
-                                            .map(|a| a.text.clone())
-                                            .unwrap_or_else(|| m.name.text.clone()),
-                                        m.name.text.clone(),
-                                    )
-                                })
-                                .collect(),
-                        )
-                    },
+                    members: if i.members.is_empty() { None } else { Some(selected) },
                     hidden: i.hidden.iter().map(|h| h.text.clone()).collect(),
                     target,
                     stage: false,
@@ -36544,9 +36550,6 @@ struct StageCx {
     derivation: Option<u32>,
     /// True while evaluating a `meta rule` / `meta lint` / `meta test` (disables I/O/network/fs/time/rand).
     in_meta_rule: bool,
-    /// The module and span of the rule whose closure site is running: the
-    /// context functions (`decl/here`, `diag/*`) read the current rule.
-    meta_rule: Option<(String, ast::Span)>,
     /// Fresh-name counter for generated binders (deterministic per build).
     fresh: usize,
     /// The generator's emitted declarations.
@@ -36587,7 +36590,6 @@ impl StageCx {
             parent: None,
             derivation: None,
             in_meta_rule: false,
-            meta_rule: None,
             fresh: 0,
             emitted: Vec::new(),
             snapshot: Vec::new(),
@@ -40032,7 +40034,7 @@ impl Checker {
                 }
                 let (now, rest) = acc.split_at(arity);
                 if meta_builtin_arity(&fn_id.0).is_some() {
-                    let r = self.eval_meta_builtin(cx, &fn_id.0, now)?;
+                    let r = self.eval_meta_builtin(&fn_id.0)?;
                     return if rest.is_empty() {
                         Ok(r)
                     } else {
@@ -45580,59 +45582,6 @@ impl Checker {
         None
     }
 
-    #[crate::grows_stack]
-    fn eval_meta_function_by_name(
-        &mut self,
-        cx: &mut StageCx,
-        current_module: &str,
-        fn_name: &str,
-        args: &[crate::meta_tables::MetaValue],
-        call_span: ast::Span,
-    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-        if let Some(res) = crate::meta_driver::eval_meta_dsl_builtin(
-            fn_name,
-            args,
-            current_module,
-            call_span,
-        ) {
-            return res;
-        }
-        let Some((target_mod, target_name)) = self.resolve_meta_fn_target(current_module, fn_name) else {
-            return Err(format!("unknown meta function `{fn_name}`"));
-        };
-        // Each argument crosses at the parameter type the `meta fn`
-        // declares (a row as a record of its row type, field by name), and
-        // the result crosses back at the declared result type.
-        let (param_tys, result_ty) = self.meta_fn_signature(&target_mod, &target_name, args.len());
-        let core_args: Vec<Value> = args
-            .iter()
-            .enumerate()
-            .map(|(i, a)| self.meta_to_value(a, param_tys.get(i)))
-            .collect::<std::result::Result<_, _>>()
-            .map_err(|e| format!("meta function `{fn_name}`: {e}"))?;
-        self.compile_ordinary_on_demand(cx, &target_mod, &target_name)
-            .map_err(|e| e.message)?;
-        let id = fn_id(&target_mod, &target_name);
-        let save_rule = cx.in_meta_rule;
-        let save_def = cx.def_module.clone();
-        let save_origin = cx.origin.clone();
-        cx.in_meta_rule = true;
-        cx.def_module = target_mod.clone();
-        cx.origin = current_module.to_string();
-        let clos = Value::Clos {
-            fn_id: id,
-            env: Vec::new(),
-            args: Vec::new(),
-            arity: usize::MAX,
-        };
-        let result = self.apply_value(cx, clos, core_args);
-        cx.in_meta_rule = save_rule;
-        cx.def_module = save_def;
-        cx.origin = save_origin;
-        let val = result.map_err(|e| e.message)?;
-        Ok(self.value_to_meta(&val, result_ty.as_ref()))
-    }
-
     /// Decode a sink row's declaration payload. `Ok(None)` means the row carries no
     /// declaration at all; a payload that is present but does not parse is an error,
     /// never a silent drop (a dropped row would look like a successful injection).
@@ -48896,59 +48845,17 @@ impl Checker {
         }
         let materialized_subs = crate::meta_plan::deduplicate_subplans(&mut compiled_rules);
 
-        struct StageMetaBridge<'a, 'b> {
+        struct StageMetaBridge<'a> {
             checker: &'a mut Checker,
             stage_cx: &'a mut StageCx,
-            current_module: &'b str,
-            call_span: ast::Span,
         }
-        impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for StageMetaBridge<'a, 'b> {
+        impl crate::meta_eval::MetaFnEvaluator for StageMetaBridge<'_> {
             fn eval_closure(
                 &mut self,
                 site: u32,
                 args: &[crate::meta_tables::MetaValue],
             ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
                 self.checker.eval_meta_site(self.stage_cx, site, args)
-            }
-            #[crate::grows_stack]
-            fn eval_fn(
-                &mut self,
-                fn_name: &str,
-                args: &[crate::meta_tables::MetaValue],
-            ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-                self.checker.eval_meta_function_by_name(
-                    self.stage_cx,
-                    self.current_module,
-                    fn_name,
-                    args,
-                    self.call_span,
-                )
-            }
-
-            fn eval_fn_with_context(
-                &mut self,
-                rule_module: &str,
-                rule_span: ast::Span,
-                fn_name: &str,
-                args: &[crate::meta_tables::MetaValue],
-            ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-                let mod_name = if rule_module.is_empty() {
-                    self.current_module
-                } else {
-                    rule_module
-                };
-                let sp = if rule_span.line() > 0 {
-                    rule_span
-                } else {
-                    self.call_span
-                };
-                self.checker.eval_meta_function_by_name(
-                    self.stage_cx,
-                    mod_name,
-                    fn_name,
-                    args,
-                    sp,
-                )
             }
         }
 
@@ -48967,12 +48874,6 @@ impl Checker {
         self.populate_meta_step2_tables(&mut engine, true)?;
         let mut stage_cx = StageCx::new(scx);
         stage_cx.in_meta_rule = true;
-        let bridge_mod = scx
-            .entry_modules
-            .first()
-            .cloned()
-            .or_else(|| active_rules.first().map(|r| r.module.clone()))
-            .unwrap_or_default();
         let bridge_span = active_rules
             .first()
             .map(|r| r.span)
@@ -48984,12 +48885,7 @@ impl Checker {
         for _round in 0..max_step2_rounds {
             self.populate_meta_step2_tables(&mut engine, false)?;
             if !step12_strata.is_empty() {
-                let mut bridge = StageMetaBridge {
-                    checker: self,
-                    stage_cx: &mut stage_cx,
-                    current_module: &bridge_mod,
-                    call_span: bridge_span,
-                };
+                let mut bridge = StageMetaBridge { checker: self, stage_cx: &mut stage_cx };
                 engine
                     .eval_program(
                         &step12_strata,
@@ -51932,16 +51828,7 @@ impl Checker {
             struct IfdsBridge<'a> {
                 _phantom: std::marker::PhantomData<&'a ()>,
             }
-            impl<'a> crate::meta_eval::MetaFnEvaluator for IfdsBridge<'a> {
-                #[crate::grows_stack]
-                fn eval_fn(
-                    &mut self,
-                    _fn_name: &str,
-                    _args: &[crate::meta_tables::MetaValue],
-                ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-                    Ok(crate::meta_tables::MetaValue::Unit)
-                }
-            }
+            impl<'a> crate::meta_eval::MetaFnEvaluator for IfdsBridge<'a> {}
             let mut ifds_bridge = IfdsBridge { _phantom: std::marker::PhantomData };
             crate::meta_dataflow::run_ifds_dataflow_instances(
                 &self.ifds_dataflow_specs,
@@ -52140,13 +52027,11 @@ impl Checker {
                 if materialized_subs.is_empty() {
                     materialized_subs = crate::meta_plan::deduplicate_subplans(&mut compiled_rules);
                 }
-                struct Step34Bridge<'a, 'b> {
+                struct Step34Bridge<'a> {
                     checker: &'a mut Checker,
                     stage_cx: &'a mut StageCx,
-                    current_module: &'b str,
-                    call_span: ast::Span,
                 }
-                impl<'a, 'b> crate::meta_eval::MetaFnEvaluator for Step34Bridge<'a, 'b> {
+                impl crate::meta_eval::MetaFnEvaluator for Step34Bridge<'_> {
                     fn eval_closure(
                         &mut self,
                         site: u32,
@@ -52154,46 +52039,10 @@ impl Checker {
                     ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
                         self.checker.eval_meta_site(self.stage_cx, site, args)
                     }
-                    #[crate::grows_stack]
-                    fn eval_fn(
-                        &mut self,
-                        fn_name: &str,
-                        args: &[crate::meta_tables::MetaValue],
-                    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-                        self.checker.eval_meta_function_by_name(
-                            self.stage_cx,
-                            self.current_module,
-                            fn_name,
-                            args,
-                            self.call_span,
-                        )
-                    }
-                    fn eval_fn_with_context(
-                        &mut self,
-                        rule_module: &str,
-                        rule_span: ast::Span,
-                        fn_name: &str,
-                        args: &[crate::meta_tables::MetaValue],
-                    ) -> std::result::Result<crate::meta_tables::MetaValue, String> {
-                        let mod_name = if rule_module.is_empty() { self.current_module } else { rule_module };
-                        let sp = if rule_span.line() > 0 { rule_span } else { self.call_span };
-                        self.checker.eval_meta_function_by_name(self.stage_cx, mod_name, fn_name, args, sp)
-                    }
                 }
                 let mut stage_cx = StageCx::new(scx);
                 stage_cx.in_meta_rule = true;
-                let bridge_mod = scx
-                    .entry_modules
-                    .first()
-                    .cloned()
-                    .or_else(|| active_rules.first().map(|r| r.module.clone()))
-                    .unwrap_or_default();
-                let mut bridge = Step34Bridge {
-                    checker: self,
-                    stage_cx: &mut stage_cx,
-                    current_module: &bridge_mod,
-                    call_span: err_span,
-                };
+                let mut bridge = Step34Bridge { checker: self, stage_cx: &mut stage_cx };
                 engine
                     .eval_program(
                         &step34_strata,
@@ -57422,6 +57271,7 @@ main = f
     #[test]
     fn m1_3a_quotes_decl_mode_name_splice_proj_splice_and_derivation() {
         let src = "\
+import meta/compiler (decl)
 data Boxed = Boxed { val: Int }
 
 meta make-fn: Symbol -> Name -> ValueDeclAst
@@ -57440,7 +57290,7 @@ main = read-val (Boxed 42)
 ";
         let mut scx = StagingCx::default();
         scx.entry_modules = vec!["Main".into()];
-        let (_prog, report, _diags) = check_d03_meta(&[("Main", src)], scx).expect("quote/splice generation must succeed");
+        let (_prog, report, _diags) = check_meta_on_base(&[("Main", src)], scx).expect("quote/splice generation must succeed");
         assert!(report.generated.iter().any(|(m, ns)| m == "Main" && ns.contains(&"read-val".to_string())));
 
         // Verify ExpSite carries Option<u32> derivation provenance when stamped
@@ -57466,6 +57316,7 @@ main = read-val (Boxed 42)
     fn m1_3a_step2_rule_emits_value_and_hide_symbol_and_orphan_and_capability() {
         // 1. Step 2 rule deriving a ValueDecl via quote-value + compiler/ValueDecl
         let derive_src = "\
+import meta/compiler (decl)
 data User | MkUser Int
 
 meta derive-answer: Name -> ValueDeclAst
@@ -57493,6 +57344,7 @@ main = user-answer
 
         // 2. Step 2 HideSymbol lexical subtraction => E-META-HIDDEN-SYMBOL
         let hide_src = "\
+import meta/compiler (hide)
 secret-api: Int -> Int
 secret-api x = x
 
@@ -57511,6 +57363,7 @@ main = secret-api 5
 
         // 3. Cross-package capability check => E-META-CAPABILITY with TOML snippet
         let cap_src_plugin = "\
+import meta/compiler (decl)
 meta gen-val: ValueDeclAst
 meta gen-val = quote-value
   injected: Int
@@ -57547,6 +57400,7 @@ export Box
 data Box | MkBox Int
 ";
         let bad_derive_src = "\
+import meta/compiler (decl)
 import ext-class
 import ext-type
 meta bad-inst: InstanceDeclAst
@@ -57642,6 +57496,7 @@ meta test \"passes when #[tag] is attached\" =
     fn m1_3a_reg_per_rule_capability_attribution_world_and_bridge_mod() {
         // (a) App rule FIRST + ungranted dep plugin rule SECOND writing ValueDecl => E-META-CAPABILITY.
         let app_first = "\
+import meta/compiler (decl)
 use meta plugin
 meta gen-app: ValueDeclAst
 meta gen-app = quote-value
@@ -57656,6 +57511,7 @@ main: Int
 main = 0
 ";
         let plugin_second = "\
+import meta/compiler (decl)
 meta gen-bad: ValueDeclAst
 meta gen-bad = quote-value
   injected-bad: Int
@@ -57698,6 +57554,7 @@ meta rule warn-first = do
   warn-at m \"plugin-note\" \"note from plugin\"
 ";
         let app_here_second = "\
+import meta/compiler (decl)
 use meta plugin
 meta gen-app: ValueDeclAst
 meta gen-app = quote-value
@@ -57778,6 +57635,7 @@ ok-api: Int -> Int
 ok-api x = x
 ";
         let unqual_main = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -57793,6 +57651,7 @@ main = secret-api 5
         assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "unexpected err1: {err1}");
 
         let qual_main = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -58316,6 +58175,8 @@ main = 0
         use crate::meta_tables::MetaValue as V;
         let report = meta_typed_rows_check(
             "\
+import meta/compiler (Scope, package)
+
 data Shape
   | Circle Int
   | Square Int
@@ -58327,7 +58188,7 @@ meta table Item = { name: String, n: Nat }
 fact Item { name = \"b\", n = 2 }
 fact Item { name = \"a\", n = 1 }
 
-meta ctors-of: MetaScope -> Symbol -> Query MetaCtors
+meta ctors-of: Scope -> Symbol -> Query MetaCtors
 meta ctors-of sc owner = do
   c <- package/meta/ctors { owner = owner }
   pure c
@@ -58377,6 +58238,7 @@ main = 0
         // (d) A `$(expr)` splice inside a quotation in the rule body splices
         // the code the rule computed.
         let src = "\
+import meta/compiler (decl)
 meta rule emit = do
   m <- meta/modules { path = module-path \"Main\" }
   let body = [| 40 + 2 |]
@@ -58540,6 +58402,7 @@ unsecret s = case s of
   MkSecret n -> n
 ";
         let expr_qual = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -58555,6 +58418,7 @@ main = Helper/unsecret (Helper/MkSecret 5)
         assert!(err1.contains("E-META-HIDDEN-SYMBOL"), "got err1: {err1}");
 
         let expr_unqual = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -58570,6 +58434,7 @@ main = Helper/unsecret (MkSecret 5)
         assert!(err2.contains("E-META-HIDDEN-SYMBOL"), "got err2: {err2}");
 
         let pat_qual = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -58588,6 +58453,7 @@ main = 0
         assert!(err3.contains("E-META-HIDDEN-SYMBOL"), "got err3: {err3}");
 
         let pat_unqual = "\
+import meta/compiler (hide)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
@@ -58664,6 +58530,7 @@ secret-api x = x
         let main_with = |hidden: &str, body: &str| {
             format!(
                 "\
+import meta/compiler (hide)
 import Helper
 import Other (secret-api as other-api)
 meta rule hide-it = do
@@ -58719,6 +58586,7 @@ main = 0
     #[test]
     fn m1_3a_reg_r3_step4_world_plugin_values_world_without_diagnostics() {
         let plug_src = "\
+import meta/compiler (decl)
 meta gen-world: ValueDeclAst
 meta gen-world = quote-value
   world-generated: Int
@@ -59341,6 +59209,7 @@ main =
         // 1. Recursive `Rose a` has `ParamNeeds[0] == true`; `Phantom a` has `ParamNeeds[0] == false`.
         // Also test `derived-constraints` across Stratum A -> Stratum B!
         let plug_pn = "\
+import meta/compiler (decl)
 import Main
 export EqSig
 signature EqSig a
@@ -59424,6 +59293,7 @@ main = 0
         // 2. `is_derive_authorized` class-mismatch rejection: deriver owning `SigA`
         // cannot emit an `InstanceDecl` for `SigB` (`E-META-CAPABILITY`).
         let plug_mismatch = "\
+import meta/compiler (decl)
 import app
 export SigA, SigB
 signature SigA a
@@ -59463,6 +59333,7 @@ main = 0
 
         // 3. `compiler/InstanceIndex` `E-META-CONFLICT` on duplicate implicit instances.
         let conflict_src = "\
+import meta/compiler (decl)
 signature Marker a
   mark: a -> Int
 data Item

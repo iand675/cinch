@@ -4,6 +4,8 @@
 -- publishes a `code_flow` and a `suggest_edit`, and a call graph for the
 -- call hierarchy.
 
+import meta/compiler (diag)
+
 #[lsp-badge("Hits")]
 meta lattice Touches (fn: Symbol): Max Nat
 fact Touches 'alpha = 3

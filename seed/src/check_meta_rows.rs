@@ -42,6 +42,9 @@ fn meta_col_ty(col: &crate::meta_tables::MetaColType) -> Ty {
         C::CoreBlockId => adt(known::CORE_BLOCK_ID, Vec::new()),
         C::AttrArg => adt(known::ATTR_ARG, Vec::new()),
         C::DeclAst => adt("DeclAst", Vec::new()),
+        C::TypeDeclAst => adt("TypeDeclAst", Vec::new()),
+        C::InstanceDeclAst => adt("InstanceDeclAst", Vec::new()),
+        C::ValueDeclAst => adt("ValueDeclAst", Vec::new()),
         C::ExprAst => adt("ExprAst", Vec::new()),
         C::ExprPattern => adt(known::EXPR_PATTERN, Vec::new()),
         C::ExprTemplate => adt(known::EXPR_TEMPLATE, Vec::new()),
@@ -338,31 +341,6 @@ impl Checker {
             }
             _ => ty.clone(),
         }
-    }
-
-    /// The parameter types of a `meta fn` for `arity` arguments, and its
-    /// result type once they are applied.
-    fn meta_fn_signature(&self, module: &str, name: &str, arity: usize) -> (Vec<Ty>, Option<Ty>) {
-        let Some(info) = self.qualified.get(&(module.to_string(), name.to_string())) else {
-            return (Vec::new(), None);
-        };
-        let mut params = Vec::with_capacity(arity);
-        let mut current = &info.scheme.ty;
-        while params.len() < arity {
-            match current {
-                Ty::Fun(param, _, _, rest) => {
-                    params.push(param.as_ref().clone());
-                    current = rest;
-                }
-                Ty::Pi { dom, cod, .. } => {
-                    params.push(dom.as_ref().clone());
-                    current = cod;
-                }
-                Ty::Qual(_, inner) => current = inner,
-                _ => return (params, None),
-            }
-        }
-        (params, Some(current.clone()))
     }
 
     /// The checked constructor a `Value::Adt` or `MetaValue::Adt` names: a

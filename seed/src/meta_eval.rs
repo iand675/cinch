@@ -24,7 +24,7 @@ use crate::meta_plan::{
 };
 use crate::meta_stratify::{RuleId, Stratum, StratumId};
 use crate::meta_tables::{
-    meta_hash_128, meta_hash_64, CanonicalRows, LatticeKind, LatticeSpec, MetaColType, MetaData,
+    meta_hash_128, CanonicalRows, LatticeKind, LatticeSpec, MetaColType, MetaData,
     MetaScope, MetaValue, TableId, TableRegistry,
 };
 use std::cmp::Ordering;
@@ -1351,19 +1351,8 @@ pub struct BytecodeProgram {
     pub total_slot: TableId,
 }
 
-/// The checker side of rule evaluation: user-defined `meta fn` calls by name,
-/// and the compiled closures of rule sites.
+/// The checker side of rule evaluation: the compiled closures of rule sites.
 pub trait MetaFnEvaluator {
-    fn eval_fn(&mut self, fn_name: &str, args: &[MetaValue]) -> Result<MetaValue, String>;
-    fn eval_fn_with_context(
-        &mut self,
-        _rule_module: &str,
-        _rule_span: Span,
-        fn_name: &str,
-        args: &[MetaValue],
-    ) -> Result<MetaValue, String> {
-        self.eval_fn(fn_name, args)
-    }
     /// Run the compiled closure of rule site `site` on `args`, the values of
     /// the binders the site reads, in its parameter order.
     fn eval_closure(&mut self, site: u32, args: &[MetaValue]) -> Result<MetaValue, String> {
@@ -1377,15 +1366,7 @@ pub trait MetaFnEvaluator {
 #[derive(Default)]
 pub struct NoopMetaFnEvaluator;
 
-impl MetaFnEvaluator for NoopMetaFnEvaluator {
-    fn eval_fn(&mut self, fn_name: &str, args: &[MetaValue]) -> Result<MetaValue, String> {
-        Ok(MetaValue::Adt {
-            ctor: fn_name.to_string(),
-            tag: meta_hash_64(fn_name.as_bytes()) as u32,
-            fields: args.to_vec(),
-        })
-    }
-}
+impl MetaFnEvaluator for NoopMetaFnEvaluator {}
 
 /// Attempt to compile pure relational `Scan`/`HashJoin`/`Filter`/`EmitTable` plans
 /// into the flat register-bytecode VM (`BytecodeProgram`), bypassing AST/Core interpretation.
@@ -5467,130 +5448,6 @@ fn eval_binop(op: MetaBinOp, l: MetaValue, r: MetaValue) -> MetaValue {
     }
 }
 
-/// The value constructors and collection helpers a rule reached through the
-/// engine before rule bodies were typed. A typed rule reaches the ones its
-/// program has no ordinary definition for through their typed bindings
-/// (`Checker::install_meta_context_api`).
-pub(crate) fn eval_builtin_meta_fn(name: &str, args: &[MetaValue]) -> Option<MetaValue> {
-    match name {
-        "length" if args.len() == 1 => match &args[0] {
-            MetaValue::List(xs) => Some(MetaValue::Nat(xs.len() as u128)),
-            MetaValue::Set(xs) => Some(MetaValue::Nat(xs.len() as u128)),
-            MetaValue::String(s) => Some(MetaValue::Nat(s.len() as u128)),
-            MetaValue::Bytes(bs) => Some(MetaValue::Nat(bs.len() as u128)),
-            _ => None,
-        },
-        "null" if args.len() == 1 => match &args[0] {
-            MetaValue::List(xs) => Some(MetaValue::Bool(xs.is_empty())),
-            MetaValue::Set(xs) => Some(MetaValue::Bool(xs.is_empty())),
-            MetaValue::String(s) => Some(MetaValue::Bool(s.is_empty())),
-            MetaValue::Bytes(bs) => Some(MetaValue::Bool(bs.is_empty())),
-            _ => None,
-        },
-        "Some" if args.len() == 1 => Some(MetaValue::Option(Some(Box::new(args[0].clone())))),
-        "None" | "Nothing" if args.is_empty() => Some(MetaValue::Option(None)),
-        "TrueBranch" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "TrueBranch".into(),
-            tag: 0,
-            fields: Vec::new(),
-        }),
-        "FalseBranch" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "FalseBranch".into(),
-            tag: 1,
-            fields: Vec::new(),
-        }),
-        "CtorBranch" if args.len() == 1 => Some(MetaValue::Adt {
-            ctor: "CtorBranch".into(),
-            tag: 2,
-            fields: vec![args[0].clone()],
-        }),
-        "FieldContent" if args.len() == 2 => Some(MetaValue::Adt {
-            ctor: "FieldContent".into(),
-            tag: 0,
-            fields: args.to_vec(),
-        }),
-        "CtorArgContent" if args.len() == 2 => Some(MetaValue::Adt {
-            ctor: "CtorArgContent".into(),
-            tag: 1,
-            fields: args.to_vec(),
-        }),
-        "ListElem" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "ListElem".into(),
-            tag: 2,
-            fields: Vec::new(),
-        }),
-        "MapKey" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "MapKey".into(),
-            tag: 3,
-            fields: Vec::new(),
-        }),
-        "MapValue" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "MapValue".into(),
-            tag: 4,
-            fields: Vec::new(),
-        }),
-        "ClosureCapture" if args.len() == 1 => Some(MetaValue::Adt {
-            ctor: "ClosureCapture".into(),
-            tag: 5,
-            fields: args.to_vec(),
-        }),
-        "MutCell" if args.is_empty() => Some(MetaValue::Adt {
-            ctor: "MutCell".into(),
-            tag: 6,
-            fields: Vec::new(),
-        }),
-        "Node.Expr" | "Node/Expr" if args.len() == 1 => Some(MetaValue::Adt {
-            ctor: "Node.Expr".into(),
-            tag: 0,
-            fields: args.to_vec(),
-        }),
-        "Node.ReturnOf" | "Node/ReturnOf" if args.len() == 1 => Some(MetaValue::Adt {
-            ctor: "Node.ReturnOf".into(),
-            tag: 1,
-            fields: args.to_vec(),
-        }),
-        "Node.CallResult" | "Node/CallResult" if args.len() == 1 => Some(MetaValue::Adt {
-            ctor: "Node.CallResult".into(),
-            tag: 2,
-            fields: args.to_vec(),
-        }),
-        "Node.Param" | "Node/Param" if args.len() == 2 => Some(MetaValue::Adt {
-            ctor: "Node.Param".into(),
-            tag: 3,
-            fields: args.to_vec(),
-        }),
-        "singleton" | "set-singleton" if args.len() == 1 => Some(MetaValue::set(vec![args[0].clone()])),
-        "empty-set" => Some(MetaValue::Set(Vec::new())),
-        "set-union" if args.len() == 2 => {
-            if let (MetaValue::Set(a), MetaValue::Set(b)) = (&args[0], &args[1]) {
-                let mut combined = a.clone();
-                combined.extend(b.iter().cloned());
-                Some(MetaValue::set(combined))
-            } else {
-                None
-            }
-        }
-        "bool-or" if args.len() == 2 => Some(MetaValue::Bool(
-            matches!(args[0], MetaValue::Bool(true)) || matches!(args[1], MetaValue::Bool(true)),
-        )),
-        "min" if args.len() == 2 => {
-            if args[0].meta_compare(&args[1]) != Ordering::Greater {
-                Some(args[0].clone())
-            } else {
-                Some(args[1].clone())
-            }
-        }
-        "max" if args.len() == 2 => {
-            if args[0].meta_compare(&args[1]) != Ordering::Less {
-                Some(args[0].clone())
-            } else {
-                Some(args[1].clone())
-            }
-        }
-        _ => None,
-    }
-}
-
 fn collect_scanned_tables_with_mats(
     plan: &RelPlan,
     mats: &HashMap<u32, RelPlan>,
@@ -6884,9 +6741,6 @@ meta rule inf = do
         // Stands in for the checked program: site 0 is `x.n + 1`.
         struct Succ;
         impl MetaFnEvaluator for Succ {
-            fn eval_fn(&mut self, name: &str, _: &[MetaValue]) -> Result<MetaValue, String> {
-                Err(format!("no function {name}"))
-            }
             fn eval_closure(&mut self, site: u32, args: &[MetaValue]) -> Result<MetaValue, String> {
                 match (site, args) {
                     (0, [MetaValue::Record { fields }]) => match fields.iter().find(|(f, _)| f == "n") {

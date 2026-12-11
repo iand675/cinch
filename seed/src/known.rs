@@ -63,6 +63,9 @@ known! {
     EXPR_PATTERN = "data/reflect.ExprPattern";
     EXPR_TEMPLATE = "data/reflect.ExprTemplate";
     META_DYN = "data/reflect.MetaDyn";
+    /// The capability a rule's closure code runs under: the rule's module
+    /// and the span of the code being evaluated.
+    RULE_SITE = "data/reflect.RuleSite";
 }
 
 known! {

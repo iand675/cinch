@@ -11,16 +11,21 @@
 // hidden definition compiles each site into a hoisted lambda, which the
 // engine calls through the compile-time interpreter once per row.
 //
-// The relational primitives and the context functions (`decl/here`,
-// `diag/*`, `hide/symbol`, the name and string helpers) are builtins of the
-// compile-time interpreter with their specification types. A context
-// function runs its existing implementation
-// (`meta_driver::eval_meta_dsl_builtin`, `meta_eval::eval_builtin_meta_fn`)
-// with its arguments and result crossing at those types.
+// The relational primitives are builtins with their specification types;
+// they are not code, since a query runs as part of the rule that reads it.
+// Everything else a rule calls is ordinary Cinch: the row builders of
+// `meta/compiler` (`diag/*`, `decl/*`, `hide/symbol`, ...) are library
+// definitions. Each closure site runs inside `with (site) in ...`, where
+// `site` is the `RuleSite` capability (`data/reflect`) the engine passes
+// as the site's first argument: the rule's module and the site's span, which
+// `current-module` and `current-span` read.
 
 /// The unit prefix of the relational builtins: a `Foreign` unit the
 /// compile-time interpreter applies itself and runtime code never names.
 const META_UNIT_PREFIX: &str = "<builtin>.Meta.";
+
+/// The parameter a closure site binds its `RuleSite` to.
+const META_SITE_PARAM: &str = "__meta-site-context";
 
 /// The parameter count of a relational builtin's unit, `None` for any other
 /// unit.
@@ -66,46 +71,8 @@ fn meta_builtin_specs() -> &'static [(&'static str, usize)] {
         ("any?", 1),
         ("none?", 1),
         ("count", 1),
-        // Scopes, the argument a query function's scope parameter takes.
-        ("local", 0),
-        ("package", 0),
-        ("world", 0),
-        // Context functions.
-        ("decl/here", 1),
-        ("decl/in", 3),
-        ("hide/symbol", 3),
-        ("diag/error", 3),
-        ("diag/warning", 3),
-        ("diag/warn", 3),
-        ("diag/hint", 3),
-        ("diag/info", 3),
-        ("diag/note", 3),
-        ("diag/path", 2),
-        ("diag/fix", 4),
-        ("diag/for-symbol", 2),
-        ("lint/allow", 3),
-        ("lint/deny", 2),
-        ("kebab-case", 1),
-        ("pascal-case", 1),
-        ("snake-to-kebab", 1),
-        ("snake-to-pascal", 1),
-        ("str-lower", 1),
-        ("str-upper", 1),
-        ("str-starts-with", 2),
-        ("str-ends-with", 2),
-        ("str-contains", 2),
-        ("str-replace", 3),
-        ("to-str", 1),
-        ("show", 1),
-        ("not", 1),
-        ("meta-hash", 1),
     ]
 }
-
-/// The context functions whose implementation reads the diagnostic first,
-/// while their Cinch type takes it last (so `d |> diag/note s m` reads in
-/// order).
-const META_DIAG_MODIFIERS: [&str; 4] = ["diag/note", "diag/path", "diag/fix", "diag/for-symbol"];
 
 /// What the planner asks the checker while lowering a rule: the row types
 /// the checker installed, and the query functions it resolves.
@@ -207,13 +174,12 @@ fn lattice_value_col(kind: &crate::meta_tables::LatticeKind) -> Option<crate::me
 
 impl Checker {
     /// The builtin types and values of typed rule bodies: `Table row`,
-    /// `Lat key value`, the `MetaScope` of a query function's scope
-    /// argument, the `WitnessStep` row `shortest-witness` returns and the
-    /// `DerivedConstraint` row `derived-constraints` returns, the
-    /// relational primitives of the typed translation, and the context
-    /// functions with their specification types.
+    /// `Lat key value`, the `WitnessStep` row `shortest-witness` returns and
+    /// the `DerivedConstraint` row `derived-constraints` returns, and the
+    /// relational primitives of the typed translation with their
+    /// specification types.
     fn install_meta_rule_api(&mut self) {
-        for (n, arity) in [("Table", 1usize), ("Lat", 2), ("MetaScope", 0)] {
+        for (n, arity) in [("Table", 1usize), ("Lat", 2)] {
             self.types.entry(n.to_string()).or_default().push(TypeKind {
                 strict_positive_payload: None,
                 data_family: false,
@@ -267,9 +233,6 @@ impl Checker {
         let list = |t: Ty| adt(crate::known::LIST, vec![t]);
         let string = || adt(crate::known::STRING, Vec::new());
         let rule = || adt("Rule", Vec::new());
-        let span = || adt(crate::known::SPAN, Vec::new());
-        let module = || adt(crate::known::MODULE_PATH, Vec::new());
-        let diag = || row("CompilerDiagnostic");
         let f = Ty::funs;
         let prims: Vec<(&str, &[&str], Ty)> = vec![
             (PRIM_TABLE, &["r"], table(p("r"))),
@@ -313,37 +276,6 @@ impl Checker {
             ("any?", &["a"], f(&[query(p("a"))], Ty::Bool)),
             ("none?", &["a"], f(&[query(p("a"))], Ty::Bool)),
             ("count", &["a"], f(&[query(p("a"))], Ty::Nat)),
-            ("local", &[], row("MetaScope")),
-            ("package", &[], row("MetaScope")),
-            ("world", &[], row("MetaScope")),
-            ("decl/here", &["d", "r"], f(&[p("d")], p("r"))),
-            ("decl/in", &["d", "r"], f(&[module(), span(), p("d")], p("r"))),
-            ("hide/symbol", &[], f(&[module(), Ty::Sym, string()], row("CompilerHideSymbol"))),
-            ("diag/error", &[], f(&[string(), span(), string()], diag())),
-            ("diag/warning", &[], f(&[string(), span(), string()], diag())),
-            ("diag/warn", &[], f(&[string(), span(), string()], diag())),
-            ("diag/hint", &[], f(&[string(), span(), string()], diag())),
-            ("diag/info", &[], f(&[string(), span(), string()], diag())),
-            ("diag/note", &[], f(&[span(), string(), diag()], diag())),
-            ("diag/path", &["s"], f(&[list(p("s")), diag()], diag())),
-            ("diag/fix", &[], f(&[span(), string(), string(), diag()], diag())),
-            ("diag/for-symbol", &[], f(&[Ty::Sym, diag()], diag())),
-            ("lint/allow", &["t"], f(&[p("t"), string(), string()], row("CompilerAllowLint"))),
-            ("lint/deny", &["t"], f(&[p("t"), string()], row("CompilerDenyLint"))),
-            ("kebab-case", &[], f(&[string()], string())),
-            ("pascal-case", &[], f(&[string()], string())),
-            ("snake-to-kebab", &[], f(&[string()], string())),
-            ("snake-to-pascal", &[], f(&[string()], string())),
-            ("str-lower", &[], f(&[string()], string())),
-            ("str-upper", &[], f(&[string()], string())),
-            ("str-starts-with", &[], f(&[string(), string()], Ty::Bool)),
-            ("str-ends-with", &[], f(&[string(), string()], Ty::Bool)),
-            ("str-contains", &[], f(&[string(), string()], Ty::Bool)),
-            ("str-replace", &[], f(&[string(), string(), string()], string())),
-            ("to-str", &["a"], f(&[p("a")], string())),
-            ("show", &["a"], f(&[p("a")], string())),
-            ("not", &[], f(&[Ty::Bool], Ty::Bool)),
-            ("meta-hash", &["a"], f(&[p("a")], Ty::Nat)),
         ];
         for (name, params, ty) in prims {
             let arity = meta_builtin_specs()
@@ -363,28 +295,11 @@ impl Checker {
                 scheme: Arc::new(scheme),
                 kind: ValueKind::Foreign { unit: format!("{META_UNIT_PREFIX}{name}"), arity },
             };
-            // A qualified context function (`diag/error`) resolves through
-            // its qualifier; a bare one is a fallback every scope reaches
-            // after its own and imported names.
-            match name.split_once('/') {
-                Some((qual, member)) => {
-                    self.insert_qualified((qual.to_string(), member.to_string()), info);
-                }
-                None => {
-                    self.values.entry(name.to_string()).or_default().push(info.clone());
-                    self.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
-                }
-            }
+            // A fallback every scope reaches after its own and imported
+            // names.
+            self.values.entry(name.to_string()).or_default().push(info.clone());
+            self.insert_qualified(("<builtin>".to_string(), name.to_string()), info);
         }
-    }
-
-    /// The scheme of the relational builtin `name`.
-    fn meta_builtin_scheme(&self, name: &str) -> Option<Arc<Scheme>> {
-        let key = match name.split_once('/') {
-            Some((qual, member)) => (qual.to_string(), member.to_string()),
-            None => ("<builtin>".to_string(), name.to_string()),
-        };
-        self.qualified.get(&key).map(|v| v.scheme.clone())
     }
 
     /// The row type of every table in `registry`, for the typed
@@ -517,7 +432,29 @@ impl Checker {
             return None;
         }
         let ast::Term::Sym(tag, _) = &args[0] else { return None };
-        let ast::Term::Lam(pats, _, _) = &args[1] else { return None };
+        let ast::Term::Lam(pats, body, lam_span) = &args[1] else { return None };
+        // Where the program declares `RuleSite`, the site's lambda takes it
+        // as its first parameter and runs its subterm inside `with (site)
+        // in ...`, so `current-module`, `current-span` and the builders that
+        // read them see the rule's module and the site's span. The engine
+        // supplies it when it runs the site; the hidden definition, which
+        // only types the rule, applies the site to its binders alone.
+        let context = self.known_type(crate::known::RULE_SITE).is_some();
+        let lam = if context {
+            let site = ast::Name::new(META_SITE_PARAM, *lam_span);
+            let mut site_pats = Vec::with_capacity(pats.len() + 1);
+            site_pats.push(ast::Pat::Var(site.clone(), *lam_span));
+            site_pats.extend(pats.iter().cloned());
+            let with = ast::Term::With {
+                name: ast::Name::new("_", *lam_span),
+                value: Box::new(ast::Term::Var(ast::VarPath { quals: Vec::new(), name: site })),
+                body: body.clone(),
+                span: *lam_span,
+            };
+            ast::Term::Lam(site_pats, Box::new(with), *lam_span)
+        } else {
+            args[1].clone()
+        };
         let mut param_tys = Vec::with_capacity(pats.len());
         for pat in pats {
             let ty = match pat {
@@ -534,9 +471,14 @@ impl Checker {
         // head is inferred.
         let result = self.app_expected.take().unwrap_or_else(|| self.uni.fresh());
         let want = Ty::funs(&param_tys, result);
+        let lam_ty = if context {
+            Ty::fun(Ty::Adt(crate::known::RULE_SITE.to_string().into(), Vec::new()), want.clone())
+        } else {
+            want.clone()
+        };
         Some((|| {
-            let core = self.check(env, &args[1], &want)?;
-            self.meta_state.site_types.push((tag.clone(), want.clone()));
+            let core = self.check(env, &lam, &lam_ty)?;
+            self.meta_state.site_types.push((tag.clone(), lam_ty, context));
             let marker = app_spine(
                 ECore::Foreign(format!("{META_UNIT_PREFIX}{}", crate::meta_plan::PRIM_SITE)),
                 vec![ECore::ConstSym(tag.clone()), core],
@@ -575,11 +517,11 @@ impl Checker {
         for f in &fns {
             collect_meta_site_lambdas(&f.body, &mut lambdas);
         }
-        let types: HashMap<String, Ty> = std::mem::take(&mut self.meta_state.site_types)
+        let types: HashMap<String, (Ty, bool)> = std::mem::take(&mut self.meta_state.site_types)
             .into_iter()
-            .map(|(tag, ty)| {
+            .map(|(tag, ty, context)| {
                 let ty = self.uni.zonk(&ty);
-                (tag, ty)
+                (tag, (ty, context))
             })
             .collect();
         for f in fns {
@@ -599,9 +541,15 @@ impl Checker {
                 Error::at(site.span, "internal error: a rule site has no compiled closure")
             })?;
             let arity = site.params.len().max(1);
-            let (params, result) = match types.get(&tag) {
-                Some(ty) => meta_fn_parts(ty, arity),
-                None => (Vec::new(), None),
+            let (params, result, context) = match types.get(&tag) {
+                Some((ty, context)) => {
+                    let (mut params, result) = meta_fn_parts(ty, arity + usize::from(*context));
+                    if *context && !params.is_empty() {
+                        params.remove(0);
+                    }
+                    (params, result, *context)
+                }
+                None => (Vec::new(), None, false),
             };
             if let Some(r) = &result {
                 if matches!(r, Ty::Fun(..) | Ty::Pi { .. }) {
@@ -624,6 +572,7 @@ impl Checker {
                 result: result.and_then(concrete),
                 module: rule.module.clone(),
                 span: site.span,
+                context,
             });
         }
         Ok(())
@@ -685,7 +634,8 @@ impl Checker {
     }
 
     /// Run rule site `site`'s closure on the relational values of the
-    /// binders it reads.
+    /// binders it reads, after the `RuleSite` naming the rule's module and
+    /// the site's span when the site takes one.
     #[crate::grows_stack]
     fn eval_meta_site(
         &mut self,
@@ -705,17 +655,27 @@ impl Checker {
                 cx.fns.entry(k.clone()).or_insert_with(|| f.clone());
             }
         }
-        let values: Vec<Value> = if args.is_empty() {
-            vec![Value::Unit]
+        let mut values: Vec<Value> = Vec::with_capacity(args.len() + 1);
+        if s.context {
+            use crate::meta_tables::MetaValue;
+            let site_row = MetaValue::Record {
+                fields: vec![
+                    ("module".to_string(), MetaValue::ModulePath(s.module.clone())),
+                    ("span".to_string(), MetaValue::Span(s.span.line() as u32, s.span.col() as u32)),
+                ],
+            };
+            let site_ty = Ty::Adt(crate::known::RULE_SITE.to_string().into(), Vec::new());
+            values.push(self.meta_to_value(&site_row, Some(&site_ty))?);
+        }
+        if args.is_empty() {
+            values.push(Value::Unit);
         } else {
-            args.iter()
-                .enumerate()
-                .map(|(i, a)| self.meta_to_value(a, s.params.get(i).and_then(Option::as_ref)))
-                .collect::<std::result::Result<_, _>>()?
-        };
+            for (i, a) in args.iter().enumerate() {
+                values.push(self.meta_to_value(a, s.params.get(i).and_then(Option::as_ref))?);
+            }
+        }
         let saved = (
             cx.in_meta_rule,
-            cx.meta_rule.replace((s.module.clone(), s.span)),
             std::mem::replace(&mut cx.def_module, s.module.clone()),
             std::mem::replace(&mut cx.origin, s.module.clone()),
         );
@@ -723,52 +683,20 @@ impl Checker {
         let closure = Value::Clos { fn_id: s.fn_id.clone(), env: Vec::new(), args: Vec::new(), arity: usize::MAX };
         let result = self.apply_value(cx, closure, values);
         cx.in_meta_rule = saved.0;
-        cx.meta_rule = saved.1;
-        cx.def_module = saved.2;
-        cx.origin = saved.3;
+        cx.def_module = saved.1;
+        cx.origin = saved.2;
         let value = result.map_err(|e| e.message)?;
         Ok(self.value_to_meta(&value, s.result.as_ref()))
     }
 
-    /// Apply a relational builtin in the compile-time interpreter: a scope
-    /// value, or a context function running its existing implementation
-    /// with arguments and result crossing at its specification type. The
-    /// relational primitives themselves are not code: a query runs as part
-    /// of the rule that reads it.
-    #[crate::grows_stack]
-    fn eval_meta_builtin(&mut self, cx: &mut StageCx, unit: &str, args: &[Value]) -> Result<Value> {
+    /// Apply a relational builtin in the compile-time interpreter. The
+    /// relational primitives are not code: a query runs as part of the rule
+    /// that reads it, so reaching one here is an error.
+    fn eval_meta_builtin(&mut self, unit: &str) -> Result<Value> {
         let name = unit.strip_prefix(META_UNIT_PREFIX).unwrap_or(unit);
-        if matches!(name, "local" | "package" | "world") {
-            return Ok(Value::Sym(name.to_string()));
-        }
-        if name.starts_with("__meta-") || matches!(name, "any?" | "none?" | "count") {
-            return Err(Error::plain(format!(
-                "`{name}` reads a relation: it runs only as part of a rule, where a query function is inlined into the rule that calls it"
-            )));
-        }
-        let scheme = self
-            .meta_builtin_scheme(name)
-            .ok_or_else(|| Error::plain(format!("internal error: no type for `{name}`")))?;
-        let (param_tys, result_ty) = meta_fn_parts(&scheme.ty, args.len());
-        let mut margs: Vec<crate::meta_tables::MetaValue> = args
-            .iter()
-            .zip(param_tys.iter())
-            .map(|(a, t)| self.value_to_meta(a, Some(t)))
-            .collect();
-        if META_DIAG_MODIFIERS.contains(&name) {
-            if let Some(d) = margs.pop() {
-                margs.insert(0, d);
-            }
-        }
-        let (module, span) = cx
-            .meta_rule
-            .clone()
-            .unwrap_or_else(|| (cx.origin.clone(), ast::Span::new(1, 1)));
-        let res = crate::meta_driver::eval_meta_dsl_builtin(name, &margs, &module, span)
-            .or_else(|| crate::meta_eval::eval_builtin_meta_fn(name, &margs).map(Ok))
-            .ok_or_else(|| Error::plain(format!("internal error: `{name}` has no implementation")))?
-            .map_err(Error::plain)?;
-        self.meta_to_value(&res, result_ty.as_ref()).map_err(Error::plain)
+        Err(Error::plain(format!(
+            "`{name}` reads a relation: it runs only as part of a rule, where a query function is inlined into the rule that calls it"
+        )))
     }
 }
 

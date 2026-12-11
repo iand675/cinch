@@ -10,6 +10,12 @@
 -- path text, which is how a rule compares a module column to a module
 -- it knows by name (`m.path == module-path "app/main"`).
 --
+-- A rule's closure code runs where the compiler supplies a `RuleSite`
+-- capability: the rule's module and the span of the expression being
+-- computed. `current-module` and `current-span` read it, so a builder
+-- defined in another module (`decl/here`, `hide/symbol`) records where
+-- the calling rule asked for its row.
+--
 -- `Eq` is structural and `Ord` is the order the relational engine sorts
 -- rows by: text handles order by their UTF-8 bytes, a `Span` by line and
 -- then column, and the numbered handles by number.
@@ -29,6 +35,7 @@ export ModulePath, TypeId, TypeExpr, Scheme, Span, ExpId, AttrArg
 export CoreExprId, CoreVarId, CoreBlockId, ExprPattern, ExprTemplate
 export MetaDyn, DynUnit, DynBool, DynInt, DynNat, DynString, DynSymbol, DynBytes, DynList, DynRecord
 export module-path, module-path-name, type-expr-text, symbol-name, span-line, span-column
+export RuleSite, current-module, current-span
 
 
 -- A module path such as `app/main`.
@@ -99,6 +106,20 @@ data MetaDyn
   | DynBytes: Bytes -> MetaDyn
   | DynList: List MetaDyn -> MetaDyn
   | DynRecord: List (String, MetaDyn) -> MetaDyn
+
+-- Where a rule's code runs: the module that declares the rule, and the
+-- span of the subterm being evaluated (for `insert T (decl/here d)`, the
+-- builder call). The compiler supplies it with `with` around each piece
+-- of a rule body that runs as Cinch code; a helper that needs it states
+-- `(site: RuleSite) =>`.
+#[capability]
+data RuleSite = { module: ModulePath, span: Span }
+
+current-module: (site: RuleSite) => ModulePath
+current-module = site.module
+
+current-span: (site: RuleSite) => Span
+current-span = site.span
 
 
 module-path: String -> ModulePath

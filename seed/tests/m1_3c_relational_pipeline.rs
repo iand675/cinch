@@ -305,6 +305,8 @@ exposed = true
     std::fs::write(
         dir.join("app_pkg/App.cinch"),
         "\
+import meta/compiler (diag)
+
 data BoxPair a b | BoxPair a b
 
 read-secret: Int -> Int
@@ -907,6 +909,7 @@ module Main
     )
     .unwrap();
     let src_with_valid_fix = "\
+import meta/compiler (diag)
 infixl 1 |>
 (|>): a -> (a -> b) -> b
 (|>) x f = f x
@@ -1736,6 +1739,7 @@ fn m1_3c_bug4_ifds_field_sensitivity_summary_sarif_and_multifile_fix() {
         "\
 module AppFields
   import data/string (String)
+  import meta/compiler (diag)
   data Pair = { a: String, b: String }
   data Box a | BoxVal a
   data TaintCfg = TaintCfg { source: String, sink: String, barrier: String }
@@ -1878,6 +1882,7 @@ module AppFields
     )
     .unwrap();
     let mod_a_src = "\
+import meta/compiler (diag)
 infixl 1 |>
 (|>): a -> (a -> b) -> b
 (|>) x f = f x
@@ -1901,6 +1906,7 @@ use-a x = old-a x
 export use-a, new-a
 ";
     let mod_b_src = "\
+import meta/compiler (diag)
 import ModA
 infixl 1 |>
 (|>): a -> (a -> b) -> b

@@ -4099,6 +4099,16 @@ impl Checker {
                 ))
             }
             ast::Term::Let(..) => self.check_let_chain(env, term, expected),
+            // A capability supply is transparent to the expected type: its
+            // body is checked against it, as the body of a `let` is.
+            ast::Term::With { name, value, body, span } => {
+                let (vc, vty) = self.infer(env, value)?;
+                let mut env2 = env.clone();
+                let (l, bind, region) = self.bind_capability(&mut env2, name, vc, vty, *span)?;
+                let bcore = self.check(&mut env2, body, expected)?;
+                self.check_cap_escape(&region, expected, *span)?;
+                Ok(wrap_lets(vec![(l, bind)], bcore))
+            }
             ast::Term::Letrec(decls, body, span) => {
                 let mut env2 = env.clone();
                 let recursive = self.elab_letrec(&mut env2, decls)?;

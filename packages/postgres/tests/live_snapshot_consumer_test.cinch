@@ -33,6 +33,7 @@ import data/sql/dialect (
 import data/string
 import effect/env (env-get-or)
 import effect/stm
+import meta/compiler (decl, kebab-case)
 import postgres/catalog
 import postgres/conn (
   pg-v14, connect-pg-rw, close-pg, refresh-oid-registry
@@ -52,7 +53,7 @@ snapshot live-db = ""
 --    user/extension type in `PgTypeFact`!
 meta rule emit-live-user-type-oids = do
   t <- PgTypeFact
-  guard (t.schema_name /= "pg_catalog" && not (str-starts-with t.type_name "_"))
+  guard (t.schema_name /= "pg_catalog" && not (string-has-prefix "_" t.type_name))
   let fn-name = kebab-case t.schema_name <> "-" <> kebab-case t.type_name <> "-oid"
   insert PgOidDef {
     symbol = intern fn-name,
@@ -63,13 +64,17 @@ meta rule emit-live-user-type-oids = do
     type_kind = t.type_kind,
     extension_name = t.extension_name,
   }
-  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str t.oid))
+  insert compiler/ValueDecl (decl/here (quote-value
+    $(intern fn-name): U32
+    $(intern fn-name) = oid-u32 $(quoteInt t.oid)))
 
 -- 2. Emit `enum-<type>-has-<label>: Bool` witnesses from `PgEnumFact` (`pg_catalog.pg_enum`)!
 meta rule emit-live-enum-label-defs = do
   e <- PgEnumFact
   let fn-name = "enum-" <> kebab-case e.type_name <> "-has-" <> kebab-case e.label
-  insert compiler/ValueDecl (decl/here (fn-name <> ": Bool\n" <> fn-name <> " = True"))
+  insert compiler/ValueDecl (decl/here (quote-value
+    $(intern fn-name): Bool
+    $(intern fn-name) = True))
 
 -- 3. Emit `col-<table>-<column>-oid: U32` definitions + `PgColumnDef` facts from
 --    `PgColumnFact` (`information_schema.columns` + `pg_attribute.atttypid`)!
@@ -86,13 +91,17 @@ meta rule emit-live-column-oid-defs = do
     type_oid = c.type_oid,
     is_nullable = c.is_nullable,
   }
-  insert compiler/ValueDecl (decl/here (fn-name <> ": U32\n" <> fn-name <> " = " <> to-str c.type_oid))
+  insert compiler/ValueDecl (decl/here (quote-value
+    $(intern fn-name): U32
+    $(intern fn-name) = oid-u32 $(quoteInt c.type_oid)))
 
 -- 4. Emit `con-<table>-<type>-enforced: Bool` witnesses from `PgConstraintFact`!
 meta rule emit-live-constraint-defs = do
   k <- PgConstraintFact
   guard (k.table_schema == "public" && k.table_name == "accounts" && k.constraint_type == "PRIMARY KEY")
-  insert compiler/ValueDecl (decl/here ("con-accounts-pk-enforced: Bool\ncon-accounts-pk-enforced = " <> (if k.is_enforced then "True" else "False")))
+  insert compiler/ValueDecl (decl/here (quote-value
+    con-accounts-pk-enforced: Bool
+    con-accounts-pk-enforced = $(quoteBool k.is_enforced)))
 
 #[diverges]
 parse-port-digits: Bytes -> I64 -> Nat -> Nat
