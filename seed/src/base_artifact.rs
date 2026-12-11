@@ -24,8 +24,11 @@
 //! writes into a private directory beside its entry and renames it into
 //! place, so a reader sees a whole artifact or none; two processes racing
 //! on one key each build, the first rename wins and the loser discards its
-//! own copy. When the shared cache is switched off, the artifact is built
-//! into a scratch directory for this process alone.
+//! own copy. A published artifact carries a record (`published`) of the
+//! files it was verified with; a lookup compares their lengths and
+//! modification times against it and verifies the artifact in full only
+//! when they differ. When the shared cache is switched off, the artifact is
+//! built into a scratch directory for this process alone.
 //!
 //! The entry module is the one the Stage 3 library provider roots its base
 //! artifact with (`tools/cinch-bootstrap/src/bootstrap_objects.rs`,
@@ -228,25 +231,102 @@ impl BaseArtifact {
         self.object.with_extension("ll")
     }
 
-    /// Open the artifact in `dir`: its execution metadata must verify
-    /// against the object's bytes and the interfaces it packs
-    /// (`driver::package_object_modules`), and its module list must be the
-    /// loaded base's.
+    /// Open the artifact in `dir`. An entry whose `published` record still
+    /// names the object's and the interface package's length and
+    /// modification time is the one that was verified when it was
+    /// published (the content key names its inputs), so only those are
+    /// compared. Otherwise the artifact is verified in full ([`verify`]):
+    /// its execution metadata must match the object's bytes and the
+    /// interfaces it packs, and its module list must be the loaded base's;
+    /// a verified artifact gets a fresh record.
     pub fn open(dir: &Path) -> Result<BaseArtifact> {
         let object = dir.join("base.o");
-        let modules = crate::driver::package_object_modules(&object)?;
-        let mut expected = base_module_names();
-        expected.sort();
-        let mut found = modules.clone();
-        found.sort();
-        if found != expected {
-            return Err(Error::plain(format!(
-                "{}: base artifact modules differ from the loaded base",
-                dir.display()
-            )));
+        if let Some(modules) = published_modules(dir) {
+            return Ok(BaseArtifact { dir: dir.to_path_buf(), object, modules });
         }
-        Ok(BaseArtifact { dir: dir.to_path_buf(), object, modules })
+        let artifact = verify(dir)?;
+        publish_record(&artifact)?;
+        Ok(artifact)
     }
+}
+
+/// Verify the artifact in `dir` in full: `driver::package_object_modules`
+/// checks the execution metadata against the object's bytes, the runtime
+/// ABI and every packed interface, and the modules must be the loaded
+/// base's.
+pub fn verify(dir: &Path) -> Result<BaseArtifact> {
+    let object = dir.join("base.o");
+    let modules = crate::driver::package_object_modules(&object)?;
+    let mut expected = base_module_names();
+    expected.sort();
+    let mut found = modules.clone();
+    found.sort();
+    if found != expected {
+        return Err(Error::plain(format!(
+            "{}: base artifact modules differ from the loaded base",
+            dir.display()
+        )));
+    }
+    Ok(BaseArtifact { dir: dir.to_path_buf(), object, modules })
+}
+
+/// The record of a verified artifact (`published`): its modules, and the
+/// length and modification time of each file a lookup trusts. A lookup
+/// refreshes the record's own modification time, which `cache gc` reads
+/// as the artifact's last use.
+pub const RECORD: &str = "published";
+
+fn file_stamp(path: &Path) -> Option<String> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    Some(format!("{} {modified}", meta.len()))
+}
+
+fn record_lines(artifact: &BaseArtifact) -> Option<String> {
+    let mut text = format!(
+        "object {}\ninterfaces {}\n",
+        file_stamp(&artifact.object)?,
+        file_stamp(&artifact.interfaces())?
+    );
+    for module in &artifact.modules {
+        text.push_str("module ");
+        text.push_str(module);
+        text.push('\n');
+    }
+    Some(text)
+}
+
+fn publish_record(artifact: &BaseArtifact) -> Result<()> {
+    let text = record_lines(artifact)
+        .ok_or_else(|| Error::plain(format!("{}: unreadable artifact files", artifact.dir.display())))?;
+    let tmp = artifact.dir.join(format!(
+        "{RECORD}.{}.{}.tmp",
+        std::process::id(),
+        TMP_SEQ.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::write(&tmp, text)
+        .and_then(|()| std::fs::rename(&tmp, artifact.dir.join(RECORD)))
+        .map_err(|e| Error::plain(format!("{}: {e}", artifact.dir.display())))
+}
+
+/// The modules a still-valid `published` record names, or `None` when the
+/// record is missing or any trusted file changed since it was written.
+fn published_modules(dir: &Path) -> Option<Vec<String>> {
+    let text = std::fs::read_to_string(dir.join(RECORD)).ok()?;
+    let mut lines = text.lines();
+    let object = lines.next()?.strip_prefix("object ")?;
+    let interfaces = lines.next()?.strip_prefix("interfaces ")?;
+    if file_stamp(&dir.join("base.o"))? != object
+        || file_stamp(&crate::driver::package_execution_path(&dir.join("base.o")))? != interfaces
+    {
+        return None;
+    }
+    let modules: Vec<String> = lines.map(|l| l.strip_prefix("module ").map(str::to_string)).collect::<Option<_>>()?;
+    let mut sorted = modules.clone();
+    sorted.sort();
+    let mut expected = base_module_names();
+    expected.sort();
+    (sorted == expected).then_some(modules)
 }
 
 /// The loaded base's module names, in its dependency order.
@@ -297,7 +377,7 @@ pub fn ensure(profile: &crate::core::TargetProfile) -> Result<BaseArtifact> {
             Ok(artifact) => {
                 note(&format!("hit {key}"));
                 // Least recently used artifacts go first in `cache gc`.
-                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(&artifact.object) {
+                if let Ok(file) = std::fs::OpenOptions::new().write(true).open(dir.join(RECORD)) {
                     let _ = file.set_modified(std::time::SystemTime::now());
                 }
                 return Ok(artifact);

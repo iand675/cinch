@@ -7706,7 +7706,7 @@ fn count_program_impl(
 fn package_non_escape_modes(objects: &[PathBuf]) -> Result<std::collections::BTreeMap<String, Vec<bool>>> {
     let mut out = std::collections::BTreeMap::new();
     for object in objects {
-        let abi = read_package_execution(object)?;
+        let abi = read_package_execution_shared(object)?;
         for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
             let (Some(symbol), Some(non_esc)) = (
                 unit.get("symbol").and_then(serde_json::Value::as_str),
@@ -7745,7 +7745,7 @@ fn package_lss_and_units(
     let mut lss_out = std::collections::BTreeMap::new();
     let mut unit_out = std::collections::BTreeMap::new();
     for object in objects {
-        let abi = read_package_execution(object)?;
+        let abi = read_package_execution_shared(object)?;
         for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
             let Some(symbol) = unit.get("symbol").and_then(serde_json::Value::as_str) else {
                 continue;
@@ -7826,7 +7826,7 @@ fn package_lss_and_units(
 fn package_lent_modes(objects: &[PathBuf]) -> Result<std::collections::BTreeMap<String, (Vec<bool>, usize)>> {
     let mut out = std::collections::BTreeMap::new();
     for object in objects {
-        let abi = read_package_execution(object)?;
+        let abi = read_package_execution_shared(object)?;
         for unit in abi.get("units").and_then(serde_json::Value::as_array).into_iter().flatten() {
             let (Some(symbol), Some(lent), Some(width)) = (
                 unit.get("symbol").and_then(serde_json::Value::as_str),
@@ -7856,7 +7856,7 @@ fn check_lent_imports(
     published: &std::collections::BTreeMap<String, (Vec<bool>, usize)>,
 ) -> Result<()> {
     for object in objects {
-        let abi = read_package_execution(object)?;
+        let abi = read_package_execution_shared(object)?;
         for row in abi.get("lent_imports").and_then(serde_json::Value::as_array).into_iter().flatten() {
             let symbol = row.get("symbol").and_then(serde_json::Value::as_str).unwrap_or("");
             let modes: Option<Vec<bool>> = row
@@ -7880,9 +7880,32 @@ fn check_lent_imports(
 }
 
 pub(crate) fn read_package_execution(path: &Path) -> Result<serde_json::Value> {
+    read_package_execution_shared(path).map(|abi| (*abi).clone())
+}
+
+/// [`read_package_execution`], read once per process: one build consults a
+/// package object's execution interface several times (unit ABI, lent
+/// modes, escape summaries, lent imports), and the base artifact's is large.
+/// An entry is reused while the interface file keeps its length and
+/// modification time.
+fn read_package_execution_shared(path: &Path) -> Result<std::sync::Arc<serde_json::Value>> {
+    type Memo = HashMap<PathBuf, (u64, Option<std::time::SystemTime>, std::sync::Arc<serde_json::Value>)>;
+    static MEMO: std::sync::LazyLock<std::sync::Mutex<Memo>> = std::sync::LazyLock::new(Default::default);
     let abi_path = package_execution_path(path);
+    let stamp = std::fs::metadata(&abi_path).ok().map(|meta| (meta.len(), meta.modified().ok()));
+    if let Some((len, modified)) = stamp {
+        if let Some((l, m, abi)) = MEMO.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+            if *l == len && *m == modified {
+                return Ok(abi.clone());
+            }
+        }
+    }
     let document = crate::package_interfaces::read_abi(&abi_path)?;
-    checked_package_execution(path, &abi_path, document)
+    let abi = std::sync::Arc::new(checked_package_execution(path, &abi_path, document)?);
+    if let Some((len, modified)) = stamp {
+        MEMO.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (len, modified, abi.clone()));
+    }
+    Ok(abi)
 }
 
 fn checked_package_execution(
@@ -7908,6 +7931,15 @@ fn checked_package_execution(
         })
     }
 
+    // The optimisation templates are read by `ifaceopt::load_package`; no
+    // reader of this form uses them, and they are most of a large package.
+    let document = match document {
+        Contract::Obj(mut fields) => {
+            fields.remove("optimisations");
+            Contract::Obj(fields)
+        }
+        other => other,
+    };
     let abi = metadata(document)?;
     let object = path.file_name().and_then(|name| name.to_str());
     if abi.get("schema").and_then(serde_json::Value::as_u64) != Some(1)

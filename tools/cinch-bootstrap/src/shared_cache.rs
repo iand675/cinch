@@ -395,7 +395,7 @@ pub fn gc(
 
     // 2c''. Base library artifacts: each directory is self-contained and
     // keyed by its compiler and base, so any of them can go, least recently
-    // used first (a lookup refreshes its object's modification time).
+    // used first (a lookup refreshes its `published` record's time).
     if let Ok(entries) = fs::read_dir(cache_root.join("base-artifact")) {
         for entry in entries.flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -403,7 +403,11 @@ pub fn gc(
             if p.is_dir() && !is_temp_artifact(&name) {
                 candidates.push(PruneCandidate {
                     bytes: entry_size_bytes(&p),
-                    mtime: if p.join("base.o").is_file() { entry_mtime(&p.join("base.o")) } else { entry_mtime(&p) },
+                    mtime: ["published", "base.o"]
+                        .iter()
+                        .map(|f| p.join(f))
+                        .find(|f| f.is_file())
+                        .map_or_else(|| entry_mtime(&p), |f| entry_mtime(&f)),
                     path: p,
                     extra_paths: Vec::new(),
                     kind: "base-artifact",
