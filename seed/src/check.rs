@@ -7340,6 +7340,9 @@ struct Checker {
     mutation_plugin_ids: HashSet<GlobalId>,
     comparison_facts: HashMap<LocalId, Vec<ComparisonCertificate>>,
     used_comparisons: RefCell<Vec<(ComparisonCertificate, ast::Span, String)>>,
+    /// Set by a comparison reading that reached a `prim` whose plan is not
+    /// validated yet; `checked_comparison_method` then defers to finish.
+    comparison_awaits_prim: Cell<bool>,
     pending_erasure_checks: Vec<(String, ast::Span, ECore)>,
     erasure_checks: HashMap<String, Vec<(ast::Span, ECore)>>,
     /// Top-level bindings recorded for the eager-reference-cycle check
@@ -8454,6 +8457,7 @@ impl Checker {
             mutation_plugin_ids: HashSet::new(),
             comparison_facts: HashMap::new(),
             used_comparisons: RefCell::new(Vec::new()),
+            comparison_awaits_prim: Cell::new(false),
             pending_erasure_checks: Vec::new(),
             erasure_checks: HashMap::new(),
             top_binds: Vec::new(),

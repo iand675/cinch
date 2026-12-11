@@ -94,7 +94,16 @@ impl Checker {
         // anticipated reading is a proof obligation, never a trusted axiom:
         // only cited facts are checked against actual bodies before finish.
         let comparison = if self.instance_defs.iter().any(|d| d.id == *id) {
-            self.read_selected_comparison(id, slot, ty)?
+            self.comparison_awaits_prim.set(false);
+            match self.read_selected_comparison(id, slot, ty) {
+                Some(comparison) => comparison,
+                // The selected body reaches a `prim` whose plan is validated
+                // only after every body (`check_prims`), so its fragment
+                // cannot be read yet. That is a forward body too: the same
+                // anticipated obligation, checked against the plan at finish.
+                None if self.comparison_awaits_prim.replace(false) => anticipated,
+                None => return None,
+            }
         } else { anticipated };
         Some(ComparisonCertificate { dictionary: id.clone(), slot, carrier: ty.clone(), comparison, arithmetic: Vec::new() })
     }
@@ -328,7 +337,10 @@ impl Checker {
     fn read_comparison_prim_plan(&self, unit: &str, args: &[ComparisonReading])
         -> Option<ComparisonReading> {
         let mut plans = self.prims.iter().filter(|plan| plan.unit == unit);
-        let plan = plans.next()?;
+        let Some(plan) = plans.next() else {
+            if self.is_prim_unit(unit) { self.comparison_awaits_prim.set(true); }
+            return None;
+        };
         if plans.next().is_some() || plan.args.len() != args.len() { return None }
         if let Some((ty, op)) = prim_plan_cmp_op(plan) {
             return comparison_primitive(PrimOp::Cmp { ty, op }, args);
