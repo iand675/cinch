@@ -16,6 +16,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::Arc;
 
+/// 12: the schema the seed and the self-hosted compiler share for checking
+///     against compiled interfaces (design/interface-checking.md section 3):
+///     schema 11's tables, joined by the declaration, provenance and sealed
+///     fact tables as their slices land, each versioned by its own `schema`.
+///     Generated unit names are numbered per definition or module.
 /// 11: relational metaprogramming v11 (.cpk `CINCHPK1` format 1): intra-package
 ///     SCCs (`IfaceRef.in_scc`, `Iface.scc_hash`), `meta_schemas`, `meta_facts`,
 ///     `meta_rules`, `open_variants`, `call_summary` (with `flow_summary`),
@@ -24,7 +29,7 @@ use std::sync::Arc;
 /// 5: definition-site class contexts, method slots and resolved method schemes.
 /// 4: occurrence-resolved pure schemes and their private nominal contracts.
 /// 3: declaration kinds, constructor schemes and class export names.
-pub const SCHEMA_VERSION: u32 = 11;
+pub const SCHEMA_VERSION: u32 = 12;
 /// 5: negative counts are atomic (mark-on-spawn, `cinch_mark_mt`,
 /// `cinch_dup_mt`/`cinch_drop_mt`); joins hand results out once;
 /// `cinch_reclaim_enable`; the quote encoder gains `SET`/`DUP`/`DROP`; one

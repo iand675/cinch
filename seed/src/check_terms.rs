@@ -14447,7 +14447,7 @@ impl Checker {
     /// as a recursive unit over the byte words (the `Bytes` prim ABI
     /// speaks boxed `Nat` indices and byte values).
     fn install_ascii_test(&mut self) -> GlobalId {
-        let gid = GlobalId(format!("<builtin>.refine-ascii-{}", self.fns.len()).into());
+        let gid = self.refinement_test_unit_id("ascii");
         // Params: the bytes word, the boxed `Nat` index.
         let b = Core::Var(LocalId(0));
         let i = Core::Var(LocalId(1));
@@ -14537,7 +14537,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-ascii-chars-{}", self.fns.len()).into());
+        let gid = self.refinement_test_unit_id("ascii-chars");
         // Params: the list word (LocalId 0). Inner binders: head and
         // tail of the cons (1, 2).
         let elem_ok = Core::App(
@@ -14609,7 +14609,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-ordered-{}", self.fns.len()).into());
+        let gid = self.refinement_test_unit_id("ordered");
         // Params: the list word (LocalId 0). Inner binders: head and
         // tail of the outer cons (1, 2), head and tail of the inner
         // cons (3, 4).
@@ -14699,7 +14699,7 @@ impl Checker {
                 ),
             ));
         };
-        let gid = GlobalId(format!("<builtin>.refine-length-{}", self.fns.len()).into());
+        let gid = self.refinement_test_unit_id("length");
         // Params: the list word (LocalId 0); the cons binders (1, 2).
         let recur = Core::App(
             Box::new(Core::Global(gid.clone(), Vec::new())),
@@ -16741,11 +16741,7 @@ impl Checker {
         let mut unit_ids: Vec<Option<GlobalId>> = Vec::new();
         for (i, m) in mems.iter().enumerate() {
             if m.is_fun {
-                let id = GlobalId(format!(
-                    "{}.letrec#{}",
-                    self.current_module, self.lam_counter
-                ).into());
-                self.lam_counter += 1;
+                let id = self.letrec_unit_id();
                 subs.insert(m.l, RecSub::Fun(id.clone(), captured[i].clone()));
                 unit_ids.push(Some(id));
             } else {

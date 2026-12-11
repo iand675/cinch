@@ -7057,7 +7057,13 @@ struct Checker {
     declaration_needs_headers: Cell<bool>,
     declaration_pending: Cell<usize>,
     fns: Vec<FnDef>,
-    lam_counter: usize,
+    /// The next index per generated-name stem (`Main.f` for `Main.f.lam3`,
+    /// `Main.letrec#` for `Main.letrec#0`). A stem always contains the
+    /// definition or module that owns the name, so a generated name never
+    /// depends on how many names another module generated: checking a
+    /// dependency from its interface instead of its source leaves this
+    /// program's names unchanged.
+    name_counters: HashMap<String, usize>,
     /// `letrec` member lambdas awaiting their code generation unit:
     /// elaborated with their final unit id already chosen, finalized in
     /// `finish_fn` beside the enclosing definition's hoisted lambdas
@@ -8277,7 +8283,7 @@ impl Checker {
             declaration_needs_headers: Cell::new(false),
             declaration_pending: Cell::new(0),
             fns: Vec::new(),
-            lam_counter: 0,
+            name_counters: HashMap::new(),
             pending_rec: Vec::new(),
             next_local: 0,
             param_counter: 0,
@@ -8649,6 +8655,49 @@ impl Checker {
         let n = self.region_counter.get();
         self.region_counter.set(n + 1);
         format!("r#{n}")
+    }
+
+    /// The next index for a generated name with this stem (see
+    /// `name_counters`).
+    fn next_name_index(&mut self, stem: &str) -> usize {
+        if let Some(slot) = self.name_counters.get_mut(stem) {
+            let index = *slot;
+            *slot += 1;
+            return index;
+        }
+        self.name_counters.insert(stem.to_string(), 1);
+        0
+    }
+
+    /// The counter for lambdas hoisted out of the definition `hint`.
+    fn hoist_counter(&mut self, hint: &str) -> &mut usize {
+        if !self.name_counters.contains_key(hint) {
+            self.name_counters.insert(hint.to_string(), 0);
+        }
+        self.name_counters.get_mut(hint).expect("inserted above")
+    }
+
+    /// The unit identity of a `letrec` member of the module being checked.
+    fn letrec_unit_id(&mut self) -> GlobalId {
+        let stem = format!("{}.letrec#", self.current_module);
+        let index = self.next_name_index(&stem);
+        GlobalId(format!("{stem}{index}").into())
+    }
+
+    /// The unit identity of a helper an optic in the current definition
+    /// lowers to: `{definition}$optic_{kind}_{n}`, numbered per definition.
+    pub(crate) fn optic_unit_id(&mut self, kind: &str) -> GlobalId {
+        let stem = format!("{}$optic", self.cur_def_name);
+        let index = self.next_name_index(&stem);
+        GlobalId(format!("{}$optic_{kind}_{index}", self.cur_def_name).into())
+    }
+
+    /// The unit identity of a refinement test the module being checked
+    /// installs: `<builtin>.refine-{kind}-{module}#{n}`.
+    fn refinement_test_unit_id(&mut self, kind: &str) -> GlobalId {
+        let stem = format!("<builtin>.refine-{kind}-{}#", self.current_module);
+        let index = self.next_name_index(&stem);
+        GlobalId(format!("{stem}{index}").into())
     }
 
     pub(crate) fn is_opaque_diverging_id(&self, id: &str) -> bool {
@@ -21893,8 +21942,7 @@ impl Checker {
         }
         let mut ids = HashMap::new();
         for &i in &units {
-            let id = GlobalId(format!("{}.letrec#{}", self.current_module, self.lam_counter).into());
-            self.lam_counter += 1;
+            let id = self.letrec_unit_id();
             ids.insert(self.pending_rec[i].0.clone(), id);
         }
         let first_call = self.stage_calls.borrow().len();

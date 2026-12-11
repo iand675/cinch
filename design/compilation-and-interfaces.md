@@ -8,7 +8,7 @@ Normative module rules live in [`specifications/modules-and-compilation-specific
 
 ## 1. Compiled interfaces (`.cinchif` and `.cpk`)
 
-Both `seed/` and `compiler/` speak **interface schema 10** and **runtime ABI 10**.
+The seed (`seed/`) writes and reads **interface schema 12**; the self-hosted compiler (`compiler/`) still writes **schema 10** until its side of schema 12 lands ([`interface-checking.md`](interface-checking.md) section 3.1), so neither reads the other's interface packages in the meantime. Both use **runtime ABI 10**.
 
 ### Contract vs implementation separation
 A `.cinchif` file records a module's complete checked public contract in canonical JSON:

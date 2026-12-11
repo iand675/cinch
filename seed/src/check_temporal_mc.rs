@@ -3151,7 +3151,7 @@ impl Checker {
         resolve_lit_words(&mut ec, &lits);
         resolve_idx_words(&mut ec, &vals);
         let mut hoisted = Vec::new();
-        hoist_lambdas(&mut ec, prefix, &mut self.lam_counter, &mut hoisted);
+        hoist_lambdas(&mut ec, prefix, self.hoist_counter(prefix), &mut hoisted);
         let own: HashSet<GlobalId> = hoisted.iter().map(|h| h.id.clone()).collect();
         let mut lcx = LowerCx::compile_time(self, &[], &own);
         for h in hoisted {

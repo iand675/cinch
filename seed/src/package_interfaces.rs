@@ -512,7 +512,6 @@ mod m1_3b_tests {
 
     #[test]
     fn cinchpk1_v11_binary_roundtrip_quantifiers_meta_units_and_scc() {
-        assert_eq!(SCHEMA_VERSION, 11);
         let dir = tempfile::tempdir().unwrap();
         let cpk_path = dir.path().join("test_v11.cpk");
 
@@ -649,7 +648,7 @@ mod m1_3b_tests {
         assert_eq!(ifaces.len(), 1);
         let (back, hash_back) = &ifaces[0];
         assert_eq!(hash_back, &h_a);
-        assert_eq!(back.schema, 11);
+        assert_eq!(back.schema, SCHEMA_VERSION);
         assert_eq!(back.scc_hash.as_deref(), Some("scc_ab_digest"));
         assert_eq!(back.imports.len(), 1);
         assert!(back.imports[0].in_scc);

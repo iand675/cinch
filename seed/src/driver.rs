@@ -310,6 +310,16 @@ pub fn family_source_hashes() -> Vec<(String, String)> {
     HASHES.clone()
 }
 
+/// How a diagnostic names a base module's file: `<package>/<path>`, the
+/// same form as every other dependency module's.
+pub fn base_module_display(name: &str) -> String {
+    let base = base_package();
+    match base.modules.iter().find(|m| m.name == name) {
+        Some(m) => format!("{}/{}", base.name, m.path),
+        None => format!("{}/{name}.cinch", base.name),
+    }
+}
+
 /// A parsed package manifest (`package.toml`): the module list and
 /// package metadata a package ships as data, instead of the compiler
 /// holding them in code (design/base-library.md, "Packages and the
@@ -2093,6 +2103,9 @@ struct Project {
     /// module graph, so which refusal they deserve is decided once the
     /// build knows which modules are compile-time code.
     host_only: Vec<HostOnlyImport>,
+    /// Dependency module to the file name diagnostics print for it
+    /// (`<package>/<package-relative path>`).
+    display: HashMap<String, String>,
 }
 
 /// An `import M` that names a module the host resolution contains and the
@@ -2580,8 +2593,11 @@ fn discover_manifests(dir: &Path) -> Result<Vec<DiscoveredManifest>> {
 /// Every manifest a project contains, parsed once. Both profiles of the
 /// build resolve these, and a refusal reads the declarations they carry,
 /// so the discovery and the parse happen here rather than per profile.
-fn project_manifests(dir: &Path) -> Result<Vec<(PathBuf, Package)>> {
+/// Also returns the directories of the vendored manifests: the project's
+/// dependencies, as opposed to its own packages.
+fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<PathBuf>)> {
     let mut out: Vec<(PathBuf, Package)> = Vec::new();
+    let mut vendored: HashSet<PathBuf> = HashSet::new();
     let mut local_names: HashSet<String> = HashSet::new();
     for entry in discover_manifests(dir)? {
         let pkg = Package::parse(&entry.text).map_err(|e| {
@@ -2591,12 +2607,13 @@ fn project_manifests(dir: &Path) -> Result<Vec<(PathBuf, Package)>> {
             if local_names.contains(&pkg.name) {
                 continue;
             }
+            vendored.insert(entry.package_dir.clone());
         } else {
             local_names.insert(pkg.name.clone());
         }
         out.push((entry.package_dir, pkg));
     }
-    Ok(out)
+    Ok((out, vendored))
 }
 
 /// Resolve every package in a project for one profile, and refuse two
@@ -2715,7 +2732,7 @@ fn load_project_for(
     } else {
         stdlib_module_map(&target_facts)?
     };
-    let manifests = project_manifests(&manifest_root)?;
+    let (manifests, vendored_dirs) = project_manifests(&manifest_root)?;
     let packages = resolve_project_packages(&manifests, &target_facts)?;
     let (host, host_os_version_from_target) = host_facts(build);
     let (host_packages, host_unresolved) = match resolve_project_packages(&manifests, &host) {
@@ -2773,6 +2790,29 @@ fn load_project_for(
                 let path = package_dir.join(&m.path);
                 if path.exists() {
                     queue.push(path);
+                }
+            }
+        }
+    }
+    // How a diagnostic names a dependency module's file:
+    // `<package>/<package-relative path>`, whichever directory the package
+    // was installed in, so a check from source and a check from the
+    // package's interface print the same location.
+    let mut display: HashMap<String, String> = HashMap::new();
+    for (package_dir, _, package) in &packages {
+        if vendored_dirs.contains(package_dir) {
+            for m in &package.modules {
+                display.insert(m.name.clone(), format!("{}/{}", package.name, m.path));
+            }
+        }
+    }
+    if !stdlib_modules.is_empty() {
+        if let Some((dir, stdlib)) = stdlib_package()? {
+            for (name, path) in &stdlib_modules {
+                if let Ok(relative) = path.strip_prefix(&dir) {
+                    display
+                        .entry(name.clone())
+                        .or_insert_with(|| format!("{}/{}", stdlib.name, relative.display()));
                 }
             }
         }
@@ -3133,6 +3173,7 @@ fn load_project_for(
         module_preludes,
         availability,
         host_only,
+        display,
     })
 }
 
@@ -4546,7 +4587,7 @@ fn load_project_sources_for(
         files.insert(name.clone(), key);
     }
     for (name, hash) in family_source_hashes() {
-        let file = format!("prelude/{name}.cinch");
+        let file = base_module_display(&name);
         hashes.entry(name.clone()).or_insert(hash);
         files.entry(name).or_insert(file);
     }
@@ -4559,6 +4600,7 @@ fn load_project_sources_for(
     let scx = StagingCx {
         fixities: module_fixities,
         files,
+        display_files: project.display.clone(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -4731,7 +4773,7 @@ pub fn run_meta_tests_for_file(
         files.insert(name.clone(), key);
     }
     for (name, hash) in family_source_hashes() {
-        let file = format!("prelude/{name}.cinch");
+        let file = base_module_display(&name);
         hashes.entry(name.clone()).or_insert(hash);
         files.entry(name).or_insert(file);
     }
@@ -4744,6 +4786,7 @@ pub fn run_meta_tests_for_file(
     let scx = StagingCx {
         fixities: module_fixities,
         files,
+        display_files: project.display.clone(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -4864,7 +4907,7 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
         files.insert(name.clone(), key);
     }
     for (name, hash) in family_source_hashes() {
-        let file = format!("prelude/{name}.cinch");
+        let file = base_module_display(&name);
         hashes.entry(name.clone()).or_insert(hash);
         files.entry(name).or_insert(file);
     }
@@ -4878,6 +4921,7 @@ pub fn run_fix_for_file(path: &Path, strict: bool) -> Result<FixSummary> {
     let scx = StagingCx {
         fixities: module_fixities,
         files: files.clone(),
+        display_files: project.display.clone(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,
@@ -5209,7 +5253,7 @@ fn parse_family_and_user(
     }
     // The base prelude witnesses its own sources as well.
     for (name, hash) in family_source_hashes() {
-        let file = format!("prelude/{name}.cinch");
+        let file = base_module_display(&name);
         hashes.entry(name.clone()).or_insert(hash);
         files.entry(name).or_insert(file);
     }
@@ -8506,7 +8550,7 @@ fn driver_with_profile_opts_impl(
     // sources. A source module beside the entry shadows a family copy of
     // the same name and keeps its own hash (the insert above).
     for (name, hash) in family_source_hashes() {
-        let file = format!("prelude/{name}.cinch");
+        let file = base_module_display(&name);
         hashes.entry(name.clone()).or_insert(hash);
         files.entry(name).or_insert(file);
     }
@@ -8565,6 +8609,7 @@ fn driver_with_profile_opts_impl(
     let scx = StagingCx {
         fixities: module_fixities,
         files,
+        display_files: project.display.clone(),
         prior_inputs,
         mode: stage_mode,
         workdir: dir.clone(),
@@ -10061,7 +10106,7 @@ fn load_meta_project(path: &Path) -> Result<LoadedMetaProject> {
     }
     for (name, hash) in family_source_hashes() {
         hashes.entry(name.clone()).or_insert(hash);
-        files.entry(name.clone()).or_insert_with(|| format!("prelude/{name}.cinch"));
+        files.entry(name.clone()).or_insert_with(|| base_module_display(&name));
     }
     let dir = path.parent().map(|p| p.to_path_buf()).unwrap_or_default();
     let (meta_plugins, root_package) = project
@@ -10072,6 +10117,7 @@ fn load_meta_project(path: &Path) -> Result<LoadedMetaProject> {
     let scx = StagingCx {
         fixities: module_fixities,
         files,
+        display_files: project.display.clone(),
         prior_inputs: Vec::new(),
         mode: StageMode::Refresh,
         workdir: dir,

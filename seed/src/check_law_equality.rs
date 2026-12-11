@@ -45,7 +45,7 @@ impl Checker {
         }
         if identities.len() >= 64 { return Ok(None); }
         if let Ty::Tuple(fields) = &carrier {
-            let name = format!("$law-equality-{}", self.lam_counter); self.lam_counter += 1;
+            let name = format!("$law-equality-{}", self.next_name_index(&format!("{}.$law-equality-", self.current_module)));
             let id = fn_id(&self.current_module, &name);
             let scheme = Scheme::mono(Ty::fun(carrier.clone(), Ty::fun(carrier.clone(), Ty::Bool)));
             self.add_value(ValueInfo { module: self.current_module.clone(), name: name.clone(), scheme: Arc::new(scheme.clone()), kind: ValueKind::TopFn }, span)?;
@@ -78,7 +78,7 @@ impl Checker {
                     let map: HashMap<_, _> = ty_params.iter().cloned().zip(args.iter().cloned()).collect();
                     constructors.push((fn_id(&kind.module, name), field_tys.iter().map(|ty| Self::subst_ty(ty, &map)).collect::<Vec<_>>(), field_erased.clone()));
                 }
-                let name = format!("$law-equality-{}", self.lam_counter); self.lam_counter += 1;
+                let name = format!("$law-equality-{}", self.next_name_index(&format!("{}.$law-equality-", self.current_module)));
                 let id = fn_id(&self.current_module, &name);
                 let ty = Ty::fun(carrier.clone(), Ty::fun(carrier.clone(), Ty::Bool));
                 let scheme = Scheme::mono(ty);

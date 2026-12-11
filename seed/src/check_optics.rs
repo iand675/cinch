@@ -2032,8 +2032,7 @@ impl Checker {
                 ..
             } => {
                 // Build a recursive `pending_rec` loop that traverses the list and appends sub-sequences.
-                self.lam_counter += 1;
-                let append_gid = GlobalId(format!("{}$optic_seq_app_{}", self.cur_def_name, self.lam_counter).into());
+                let append_gid = self.optic_unit_id("seq_app");
                 let box_pair_ty = Ty::Tuple(vec![Ty::Unit, Ty::Unit]);
                 let box_seq_ty = Ty::Adt("OpticSeq".into(), vec![box_pair_ty.clone()]);
                 let p_xs = self.fresh_local();
@@ -2069,8 +2068,7 @@ impl Checker {
                     },
                 ));
 
-                self.lam_counter += 1;
-                let loop_gid = GlobalId(format!("{}$optic_each_col_{}", self.cur_def_name, self.lam_counter).into());
+                let loop_gid = self.optic_unit_id("each_col");
                 let idx_l = self.fresh_local();
                 let list_l = self.fresh_local();
                 let hd_l = self.fresh_local();
@@ -2132,8 +2130,7 @@ impl Checker {
                 s_ty,
                 ..
             } => {
-                self.lam_counter += 1;
-                let loop_gid = GlobalId(format!("{}$optic_ix_col_{}", self.cur_def_name, self.lam_counter).into());
+                let loop_gid = self.optic_unit_id("ix_col");
                 let rem_l = self.fresh_local();
                 let list_l = self.fresh_local();
                 let hd_l = self.fresh_local();
@@ -2224,8 +2221,7 @@ impl Checker {
                     self.emit_optic_collect_seq_steps(rest, inner_ix, ECore::Var(a_l), span)?
                 };
                 // Cons/append into acc
-                self.lam_counter += 1;
-                let append_gid = GlobalId(format!("{}$optic_cls_app_{}", self.cur_def_name, self.lam_counter).into());
+                let append_gid = self.optic_unit_id("cls_app");
                 let p_xs = self.fresh_local();
                 let p_ys = self.fresh_local();
                 let p_h = self.fresh_local();
@@ -2612,8 +2608,7 @@ impl Checker {
                 s_ty,
                 ..
             } => {
-                self.lam_counter += 1;
-                let loop_gid = GlobalId(format!("{}$optic_each_ov_{}", self.cur_def_name, self.lam_counter).into());
+                let loop_gid = self.optic_unit_id("each_ov");
                 let idx_l = self.fresh_local();
                 let list_l = self.fresh_local();
                 let hd_l = self.fresh_local();
@@ -2679,8 +2674,7 @@ impl Checker {
                 s_ty,
                 ..
             } => {
-                self.lam_counter += 1;
-                let loop_gid = GlobalId(format!("{}$optic_ix_ov_{}", self.cur_def_name, self.lam_counter).into());
+                let loop_gid = self.optic_unit_id("ix_ov");
                 let rem_l = self.fresh_local();
                 let list_l = self.fresh_local();
                 let hd_l = self.fresh_local();
@@ -3816,8 +3810,7 @@ impl Checker {
                 let opt_l = args[0];
                 let s_l = args[1];
                 unpack_optic(self, opt_l, &arg_tys[0], &mut |this, f_col, _, _| {
-                    this.lam_counter += 1;
-                    let conv_gid = GlobalId(format!("{}$optic_seq2list_{}", this.cur_def_name, this.lam_counter).into());
+                    let conv_gid = this.optic_unit_id("seq2list");
                     let seq_l = this.fresh_local();
                     let p_l = this.fresh_local();
                     let t_l = this.fresh_local();
@@ -3879,8 +3872,7 @@ impl Checker {
                 let p_pair_ty = Ty::Tuple(vec![p_ix_ty.clone(), p_a_ty.clone()]);
                 let p_seq_ty = Ty::Adt("OpticSeq".into(), vec![p_pair_ty.clone()]);
                 unpack_optic(self, opt_l, &arg_tys[0], &mut |this, f_col, _, _| {
-                    this.lam_counter += 1;
-                    let fold_gid = GlobalId(format!("{}$optic_seqfold_{}", this.cur_def_name, this.lam_counter).into());
+                    let fold_gid = this.optic_unit_id("seqfold");
                     let seq_l = this.fresh_local();
                     let p_l = this.fresh_local();
                     let t_l = this.fresh_local();
@@ -4031,8 +4023,7 @@ impl Checker {
                 unpack_optic(self, opt_l, &arg_tys[0], &mut |this, f_col, f_ov, f_rev| {
                     let s_l = this.fresh_local();
                     this.note_local_ty(s_l, &s);
-                    this.lam_counter += 1;
-                    let map_gid = GlobalId(format!("{}$optic_noix_{}", this.cur_def_name, this.lam_counter).into());
+                    let map_gid = this.optic_unit_id("noix");
                     let seq_l = this.fresh_local();
                     let p_l = this.fresh_local();
                     let t_l = this.fresh_local();
@@ -4125,8 +4116,7 @@ impl Checker {
                 unpack_optic(self, opt_l, &arg_tys[1], &mut |this, f_col, f_ov, f_rev| {
                     let s_l = this.fresh_local();
                     this.note_local_ty(s_l, &s);
-                    this.lam_counter += 1;
-                    let map_gid = GlobalId(format!("{}$optic_reix_{}", this.cur_def_name, this.lam_counter).into());
+                    let map_gid = this.optic_unit_id("reix");
                     let seq_l = this.fresh_local();
                     let p_l = this.fresh_local();
                     let t_l = this.fresh_local();
@@ -4246,8 +4236,7 @@ impl Checker {
                                 let out_pair_ty = Ty::Tuple(vec![combined_ix_ty.clone(), c2_ty.clone()]);
                                 let out_seq_ty = Ty::Adt("OpticSeq".into(), vec![out_pair_ty.clone()]);
                                 // fold
-                                this.lam_counter += 1;
-                                let app_gid = GlobalId(format!("{}$optic_capp_{}", this.cur_def_name, this.lam_counter).into());
+                                let app_gid = this.optic_unit_id("capp");
                                 let ap_x = this.fresh_local();
                                 let ap_y = this.fresh_local();
                                 let ap_h = this.fresh_local();
@@ -4280,8 +4269,7 @@ impl Checker {
                                     ECore::Lam { params: vec![ap_x, ap_y], body: Box::new(app_body) },
                                 ));
 
-                                this.lam_counter += 1;
-                                let inner_map_gid = GlobalId(format!("{}$optic_cmap_{}", this.cur_def_name, this.lam_counter).into());
+                                let inner_map_gid = this.optic_unit_id("cmap");
                                 let m_ix1 = this.fresh_local();
                                 let m_seq = this.fresh_local();
                                 let m_p = this.fresh_local();
@@ -4324,8 +4312,7 @@ impl Checker {
                                     ECore::Lam { params: vec![m_seq], body: Box::new(m_body) },
                                 ));
 
-                                this.lam_counter += 1;
-                                let flat_gid = GlobalId(format!("{}$optic_cflat_{}", this.cur_def_name, this.lam_counter).into());
+                                let flat_gid = this.optic_unit_id("cflat");
                                 let fl_seq = this.fresh_local();
                                 let fl_p = this.fresh_local();
                                 let fl_t = this.fresh_local();
@@ -4439,8 +4426,7 @@ impl Checker {
                         unpack_optic(self, f_l, &f_ty, &mut |this, f1_col, _, _| {
                             let s_l = this.fresh_local();
                             this.note_local_ty(s_l, &s1);
-                            this.lam_counter += 1;
-                            let map_gid = GlobalId(format!("{}$optic_fmap_{}", this.cur_def_name, this.lam_counter).into());
+                            let map_gid = this.optic_unit_id("fmap");
                             let seq_l = this.fresh_local();
                             let p_l = this.fresh_local();
                             let t_l = this.fresh_local();
@@ -4738,10 +4724,7 @@ impl Checker {
                         };
                         let seq_core =
                             self.emit_optic_collect_seq_steps(&plan.steps, Vec::new(), s_core, span)?;
-                        self.lam_counter += 1;
-                        let conv_gid = GlobalId(
-                            format!("{}$optic_s2l_{}", self.cur_def_name, self.lam_counter).into(),
-                        );
+                        let conv_gid = self.optic_unit_id("s2l");
                         let seq_l = self.fresh_local();
                         let p_l = self.fresh_local();
                         let t_l = self.fresh_local();
@@ -4814,10 +4797,7 @@ impl Checker {
                         let seq_core =
                             self.emit_optic_collect_seq_steps(&plan.steps, Vec::new(), s_core, span)?;
                         let (_, _, seq_nil_tag, seq_cons_tag) = self.resolved_opticseq_ctors();
-                        self.lam_counter += 1;
-                        let fold_gid = GlobalId(
-                            format!("{}$optic_sfold_{}", self.cur_def_name, self.lam_counter).into(),
-                        );
+                        let fold_gid = self.optic_unit_id("sfold");
                         let seq_l = self.fresh_local();
                         let p_l = self.fresh_local();
                         let t_l = this_val_local(self, &Ty::Adt("OpticSeq".into(), vec![Ty::Unit]));

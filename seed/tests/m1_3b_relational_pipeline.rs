@@ -1,6 +1,6 @@
 //! End-to-end integration tests for M1.3b:
 //! 1. Intra-package 2-module mutually recursive SCC (`A <-> B`) parallel `.o` emission & link + cross-package cycle rejection.
-//! 2. `CINCHPK1` (v1) `.cpk` (`SCHEMA_VERSION = 11`) binary artifacts (zero `.cinchif` on disk) + cross-package `world` union (`Artifact` under `build/artifacts/`).
+//! 2. `CINCHPK1` (v1) `.cpk` binary artifacts (zero `.cinchif` on disk) + cross-package `world` union (`Artifact` under `build/artifacts/`).
 //! 3. `incremental::Session` with `CINCHPK1` `.cpk`, zero `.cinchif`, and Salsa `query::Engine` memory/demand checks.
 //! 4. SARIF 2.1.0 `--format sarif` (`codeFlows`, `fixes`) + `cinch meta graph` / `cinch meta diff` CLI subcommands.
 
@@ -284,7 +284,6 @@ entry-unused = 0
         find_files_with_ext(&dir, "cinchif").is_empty(),
         "zero .cinchif files may be created"
     );
-    assert_eq!(SCHEMA_VERSION, 11);
 
     // Consumer `app.cinch` has NO local `meta` declarations at all.
     std::fs::write(

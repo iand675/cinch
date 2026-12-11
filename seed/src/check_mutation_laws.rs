@@ -356,7 +356,8 @@ impl Checker {
         let mut lower_cx = LowerCx::compile_time(self, &[], &own);
         lower_cx.orig = numbering.into_iter().map(|(old, new)| (new, old)).collect();
         let body = lower(&body, &lower_cx);
-        let identity = GlobalId(format!("<law-predicate>.{}", self.lam_counter).into()); self.lam_counter += 1;
+        let stem = format!("<law-predicate>.{}.", self.current_module);
+        let identity = GlobalId(format!("{stem}{}", self.next_name_index(&stem)).into());
         let arity = arguments.len() + 1;
         cx.fns.insert(identity.0.to_string(), FnDef { id: identity.clone(), params: (0..arity).map(|index| format!("p{index}")).collect(), body, prim: None, ctor: None, hints: Default::default(), meta: Default::default(), repr: Default::default() });
         let predicate = Value::Clos { fn_id: identity, env: Vec::new(), args: arguments, arity };

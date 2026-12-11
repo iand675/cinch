@@ -1,6 +1,6 @@
 # Checking against compiled interfaces
 
-Status: design, awaiting the integration owner's approval. Nothing here is implemented yet.
+Status: approved by the integration owner (decisions in section 8). Slice 0 is implemented; slices 1 to 8 are not.
 
 This document specifies how the seed compiler (`seed/`) checks a program against a dependency's compiled interface package instead of re-reading, re-parsing and re-checking that dependency's `.cinch` source. The base library is the first dependency it applies to; every vendored package follows the same path. It replaces the checked-checker snapshot in `seed/src/base_cache.rs`, and it makes the seed read the same structured interface content that the self-hosted compiler (`compiler/`, Stage 3) already writes and reads.
 
@@ -144,9 +144,10 @@ Each row names the checker state the source path derives from the dependency's s
 ### 3.1 One schema, versioned inside CINCHPK1 v1
 
 - The file format stays CINCHPK1 format 1: the nine sections (`strings`, `modules`, `values`, `bodies`, `edges`, `nodes`, `operands`, `documents`, `abi`; `package_interfaces.rs:140-178`) and the tagged document encoding (`package_interfaces.rs:217-310`) do not change. Everything below is new keys inside each module's document.
-- The document's `schema` becomes 12 in both compilers at once. Schema 12 is schema 11 plus the tables in sections 3.3 to 3.6. Stage 3 parity: Stage 3 moves from 10 to 12, writes `meta_schemas`, `meta_facts`, `meta_rules`, `open_variants` and `call_summary` (empty where it has no meta implementation) and stops writing top-level `upgrades`/`hotpatch`. Both readers reject any other version; there is no compatibility shim.
+- The document's `schema` is 12. The seed writes and requires 12 from slice 0 (`seed/src/interface.rs`). Stage 3's move from 10 to 12 is on the integration owner's Stage 3 parity list: it writes `meta_schemas`, `meta_facts`, `meta_rules`, `open_variants` and `call_summary` (empty where it has no meta implementation), stops writing top-level `upgrades`/`hotpatch`, and produces and consumes the sealed facts (section 3.5) and Transparent bodies (section 3.3) the seed defines. The library-provider pin does not move in this lane. Both readers reject any other version; there is no compatibility shim.
+- Schema 12 carries `item_sealed_fact` and Transparent bodies as required tables. The seed starts writing them in slices 3 and 4; until then a seed-written schema 12 document lacks them, which is safe because nothing imports a package before slice 7 except the opt-in, refusing importer.
 - Each new table carries its own `schema` integer, as `native_module` already does (`native_wire.rs:1428-1430`), so a table can evolve without renumbering the document.
-- `compilation-and-interfaces.md` section 1 is corrected when schema 12 lands.
+- `compilation-and-interfaces.md` section 1 records the skew until Stage 3 lands its half.
 
 ### 3.2 Contract rows (existing, made total)
 
@@ -166,6 +167,7 @@ native_module = { schema: 2, module, source_hash,
 - Syntax is identity-resolved and span-free, as today: every global reference is an `i.`-spelled identity (`interface.rs:80-95`), every binder is local, so a reader needs no scope and definition-site resolution holds by construction (spec section 8).
 - Coverage grows from `DSig DFun DData DRecord DCodata DClass DInstance DPrim DMutator` (`native_wire.rs:626-707`) to every `ast::Decl` variant (`ast.rs:2190-2220`): `DTypeAlias`, `DOpaque`, `DRefine`/`DProp`, `DTypeFamily` with equations, `DDataFamily`, `DTypeInstance`, `DDataInstance`, `DOpenData`, `DExtend`, `DEffect` with operations, `DStatic`, `DForeign`, `DMachine`, `DContract`, `DProof`/`DSpec`/`DLaw`/`DRewrite`/`DCorec` (statement and body), class associated members, `stage`- and `macro`-modified `DSig`/`DFun`, every `meta` declaration (`MetaDecl` variants at `ast.rs:1924-1965`), module parameter blocks, and a generic `DAttributed [attr] decl` wrapper so attributes travel with the declaration. Tags follow Stage 3's existing spellings in `compiler/cinch/mutation-wire.cinch:205-222` and `compiler/cinch/incremental.cinch:100-170` (`DEffect`, `DForeign`, `DStatic`, `DOpaque`, `DRefine`, `DFixity`, ...). Stage 3 parity: its `declaration-document` gains the same tags and its `native-module-valid` (`mutation-wire.cinch:424-440`) the same schema.
 - Declaration order is source order within the module. The table is the only carrier of a declaration's syntax; there is no second encoding of the same declaration.
+- Two hashes (decision 3). The **contract hash** (`iface_hash`) covers signatures, nominal contracts, layouts, sealed facts and the bodies of Transparent items (`total`, `refine`, `spec`, `type family`, `stage`, `machine`); it drives early cutoff. The bodies of every other declaration move to an implementation part of the table covered by a separate **body hash**. Only consumers that lower across module boundaries (`LoweringWhole` in `AGENTS.md`; in the seed: cross-module inlining through `--interface-optimisations` and `Val`-template specialization of `--package-object` templates, `driver.rs:8654-8724`) depend on the body hash, so a whole-program build invalidates on a body edit while module-scope and local-scope builds cut off. The seed has no `LoweringScope` value yet; slice 1 introduces the build-scope choice that selects which hash a consumer keys on, with one test per scope. Compile-time evaluation of an imported definition reads its body, so a consumer that evaluated one at compile time records that definition's body hash among its inputs.
 
 ### 3.4 Provenance table (`provenance`, outside the contract hash)
 
@@ -189,7 +191,7 @@ sealed = [{ name: <identity>, kind, statement_hash, sealed: Bool,
 ```
 
 - `statement_hash` is the FNV hash of the item's canonical, span-free statement (its portable declaration row minus the body for opaque proofs).
-- `prim_proofs`, the law `status` strings and `ContractFact` become projections of `sealed`; they are kept as views for readers, not as second sources.
+- The table is required in schema 12 (decision 6). `prim_proofs`, the law `status` strings and `ContractFact` become projections of `sealed`; they are kept as views for readers, not as second sources.
 - The importer never re-runs a verification the receipt covers; a consumer that needs a stronger tier than the receipt names re-verifies from the portable row and reports it as its own receipt.
 
 ### 3.6 Instance ordinals and derived provenance
@@ -212,7 +214,7 @@ The checker gets one new input: the mapped packages a build checks against. Ever
 - are never passed to `check_module_bodies`, never produce `FnDef`s in `fns`, never get `fns` removed afterwards;
 - answer every header query (`lookup_type`, `resolve_var`, `lookup_sig`, instance search) from the same tables a source module fills, so no consumer-side reader needs to know where an item came from;
 - publish their interface by passing the package's own document through unchanged, so `build/Main.cpk` is byte-identical to the source path's (`seed/tests/base_cache.rs:166-189` pins this for the cache);
-- keep `embedded_modules` semantics for the base (reflection exclusions at `check_decls.rs:44305`, `44390`, `44834`, `45160` are unchanged).
+- keep the base's `embedded_modules` membership, whose reflection exclusions (`check_decls.rs:44305`, `44390`, `44834`, `45160`) slice 5 removes on both paths (section 4.5).
 
 ### 4.2 Admission
 
@@ -229,7 +231,7 @@ Before any table is touched, per package, in manifest order:
 The importer decodes each imported module's declaration table into header syntax (signatures, type, class, instance, effect, family and meta declarations; bodies stay undecoded rows) with names pre-bound to their identities and spans restored from provenance, then runs the checker's own header passes over it: Steps 1 to 5 (`check_decls.rs:35466-35625`), `convert_instance_heads`, `validate_scheme_and_type_opacity`, `finish_headers` minus verification. This is the "base only" half of today's split path (`HeaderPart::Base`, `check_decls.rs:35629-35672`), fed from the artifact instead of the parser.
 
 - Identical tables by construction: the same conversion code runs over the same identity-resolved syntax, in the same module order (the package's SCC order, `interface.rs:425-468`), so schemes, kinds, instance ordinals and layout plans match the source path's.
-- Validation, not a second source: after import, each imported value, constructor, method and instance's scheme is rendered canonically and compared with its contract row's `resolved.scheme`; `compute_layouts` results are compared with `abi.layouts`. A mismatch refuses the artifact as corrupt.
+- Validation, not a second source: after import, each imported value, constructor, method and instance's scheme is rendered canonically and compared with its contract row's `resolved.scheme`; `compute_layouts` results are compared with `abi.layouts`. A mismatch is a hard error naming the item and both spellings (decision 1); the importer never falls back to checking the dependency from source.
 - `prim` plans are built from `DPrim` rows; `check_prims_for` admits the `sealed` receipt instead of verifying (`check_decls.rs:18302`, `18860-18880`). Laws, temporal contracts, safety assertions and divergence facts install from `sealed` and `assertions` (generalizing `import_iface_assertions`, `check_decls.rs:12683-12700`).
 - Cost: header collection was 0.43 s of a 3.6 s base check in the measurement of section 1.5; verification and body checking, the rest, do not run.
 
@@ -253,18 +255,24 @@ A body checked on demand for an imported module is checked under that module's s
 ### 4.5 Meta tables and reflection
 
 - Imported `meta` declarations decode into `meta_state` as Step 5 collects them from source (`check_decls.rs:6945-7075`), with spans from provenance.
-- `source_decls_snap` (`check_decls.rs:6624-6626`) is filled from the decoded declaration table, attributes included, so `populate_meta_step1`/`step2` (`check_decls.rs:44216`, `44717`) produce the same `meta/source-decls`, `meta/types`, `meta/fields`, `meta/ctors`, `meta/source-instances`, `meta/ParamNeeds` rows and derive requests for vendored packages as today, and still none for the base.
+- `source_decls_snap` (`check_decls.rs:6624-6626`) is filled from the decoded declaration table, attributes included, so `populate_meta_step1`/`step2` (`check_decls.rs:44216`, `44717`) produce the reflection rows from imported declarations with the same code that produces them from source.
+- Reflection scope (user decision): reflection covers the program, the base and every dependency package. For declarations it covers each package's exported declarations; for instances it covers every instance, exported or not. Today the base is excluded (`check_decls.rs:44305`, `44390`, `44834`, `45160`); slice 5 removes those exclusions on both paths, so the change lands on the source path first and the differential runner compares the new behaviour.
+- Instances are global, as in Haskell: every instance of the base and of every dependency is visible to resolution without an export, and appears in `meta/instances`, `meta/source-instances` and `has-instance`. Named instances may share a name across modules, so reflection identifies an instance by its fully qualified identity (module and name), never by the bare name.
 - `world_ifaces` stops being a separate list: imported modules are the world. `apply_program`'s open-scope install (`check_decls.rs:35308-35320`) and Step 3 demand (`check_decls.rs:35887-35960`) read the imported modules.
 
 ### 4.6 Driver
 
 - The base package's exported fixities are read from its artifact before the program is parsed, replacing the facade parse in `parse_prelude_package` (`driver.rs:1415-1450`).
 - Modules covered by a mapped package are removed from `project.order` before parsing, not only from `emit_modules` (`driver.rs:8040-8051`).
-- WIT adapters: today their vocabulary is spliced into the facade text before parsing (`driver.rs:4320-4337`) and forces an inline base (`check_decls.rs:35082-35084`). Under this design the adapter vocabulary is a synthesized source module importing the base, checked as source.
+- WIT adapters (decision 7): today their vocabulary is spliced into the facade text before parsing (`driver.rs:4320-4337`) and forces an inline base (`check_decls.rs:35082-35084`). They become a generated source module that imports the base and is checked as source.
 
 ### 4.7 Diagnostics
 
-A diagnostic located in an imported module (a default method body failing at the consumer's instance, a compile-time evaluation error inside a dependency function, a macro expansion) renders with the span from provenance and the file the source path would print. Today that file is `module_files[module]`, the path the driver discovered (`driver.rs:8272-8281`), which depends on where the source sits. Section 6 slice 0 makes both paths print `<package>/<package-relative path>`; the provenance `file` is that string.
+A diagnostic located in an imported module (a default method body failing at the consumer's instance, a compile-time evaluation error inside a dependency function, a macro expansion) renders with the span from provenance and the file the source path would print. Slice 0 makes the source path print `<package>/<package-relative path>` for every dependency module (decision 5): a base module prints as `cinch/stdlib/data/list.cinch` (`base_module_display`, `seed/src/driver.rs`), a vendored module as its package name followed by its manifest path, a toolchain `CINCH_STDLIB` module likewise. The project's own modules and single-file programs keep the path the driver discovered. The checker's `module_files`, which diagnostics and expansion provenance print, takes these names (`diagnostic_files`, `seed/src/check_decls.rs`); file reads such as meta snapshots keep the real paths in `StagingCx.files`. The provenance `file` of slice 1 is the same string.
+
+### 4.8 Closed dependencies and open-type templates
+
+Dependencies, the base included, are checked once and are closed (user decision): a dependency's bodies never see a consumer's instances, declarations or module names, and everything a dependency checked is final. One exception: library code that uses an open type a program can extend (`open data` and its variants, and the other extension points `seal_package_open_data` closes, `check_decls.rs:49397`) must stay compatible with the program's extensions. For such code the artifact carries a body-level template (the portable declaration row of each definition that matches on, constructs from or dispatches over an open type, with spans) and the consumer finalizes it at program compile time against the closed set of extensions: the program's variants and every dependency's `open_variants`. Finalization runs the ordinary checker over the template, after the program's open-type extensions are collected, and is the only case in which a dependency body is checked during a consumer's build. Which definitions need templates is decided when the package is checked: every definition whose checked body references an open type's constructors, match or dispatch table.
 
 ---
 
@@ -275,26 +283,26 @@ Every slice is gated on byte-identical outputs between the source path and the i
 1. **Modes.** `DriverOptions` gains `dependency_checking: Source | Interface`. `Source` is today's behaviour; `Interface` maps the packages the build names (`--package-object`, and the base artifact from slice 8). Both modes run in one binary.
 2. **Corpus runner** (`seed/tests/interface_differential.rs`): for each program, build the dependency artifacts once (`cinch emit-object` / `pkg::materialize`), then run `check`, `emit-ir`, `build` and `core emit --stage=checked` in both modes and compare exit status, stdout, stderr, SARIF, the `.ll`, `build/<entry>.cpk` and the Core dump byte for byte. Corpus: `seed/tests` programs (`package_link`, `pkg_postgres`, `m1_3b_relational_pipeline`, `m1_3c_relational_pipeline`, the `meta_*` suites, `termination_regressions`), `examples/`, the checked reference examples, a set of deliberately failing programs (one per diagnostic family that can point into a dependency), and the `compiler/` module graph as the largest consumer of the base.
 3. **Table digest.** A debug-only `Checker::import_digest()` renders, sorted, every table section 2 lists for the imported modules. In `Interface` mode under `CINCH_INTERFACE_CHECK=verify`, the driver also runs the source path in-process and reports the first differing table and key. End-output diffs say that something differs; the digest says which table.
-4. **Self-consistency first.** Slice 0 lands the runner comparing `Source` against `Source` (two runs, cold) so nondeterminism is found before any importer code exists.
-5. **Reference path.** The reference is the split path (base checked alone, program on top), not the combined check: section 7, risk 2.
+4. **Self-consistency first.** Slice 0 lands the runner comparing the source path against itself (two cold runs; `seed/tests/interface_differential.rs`) so nondeterminism is found before any importer code exists, plus a test that a program's own generated names do not move when a dependency's body changes.
+5. **Reference path.** The reference is the split path (base checked alone, program on top), not the combined check: dependencies are closed (section 4.8).
 
 ---
 
 ## 6. Slice plan
 
-Each slice lands green on the full gates (`cargo test --lib` against the recorded failure baseline, `package_link`, `pkg_postgres`, `m1_3b_relational_pipeline`, `m1_3c_relational_pipeline`, the `meta_*` suites, the differential runner). Until slice 7 the importer runs only under `dependency_checking = Interface`, which nothing selects by default; it refuses a package it cannot fully import with a diagnostic naming the declaration, and never mixes source and imported checking within one package.
+Each slice lands green on the full gates (`cargo test --lib` against the recorded failure baseline, `package_link`, `pkg_postgres`, `m1_3b_relational_pipeline`, `m1_3c_relational_pipeline`, `m1_3d_wrap_fn`, `lib_sql_v2`, `base_cache`, the `meta_*` suites, `lsp_meta`, `termination_regressions`, `temporal_attrs`, the differential runner). Until slice 7 the importer runs only under `dependency_checking = Interface`, which nothing selects by default; it refuses a package it cannot fully import with a diagnostic naming the declaration, and never falls back to source or mixes source and imported checking within one package (decision 8). After slice 8 there is no source path for dependencies at all.
 
 | Slice | Content | Stage 3 parity | Rough size |
 |---|---|---|---|
-| 0. Determinism and schema | Per-definition name counters (`lam`, `letrec#`, `$law-equality-`, `<law-predicate>.`, optic names); structural keys for `value_layout_intern` and region names; diagnostic file display `<package>/<path>`; schema 12 in both compilers (seed requires it, Stage 3 writes meta tables); differential runner `Source` vs `Source`. Goldens change once. | schema 12 writer and reader | M, about 1000 lines plus golden updates |
-| 1. Types, values, effects | Declaration table schema 2 for `DSig`, data/record/codata/opaque, aliases, effects and operations, fixities; provenance table; decoder to header syntax; header import Steps 1 to 5 for these kinds; `resolved` made total for values and constructors (the 141); scheme and layout validation; `Checker.imported`; `.cpk` passthrough. | same tags in `declaration-document`; `provenance` written | L, about 3000 lines |
+| 0. Determinism and schema (done) | Generated names counted per stem, every stem naming its definition or module: hoisted `{definition}.lam{n}`/`.poly{n}`, optic helpers `{definition}$optic_{kind}_{n}`, and per module `{module}.letrec#{n}`, `$law-equality-{n}`, `<law-predicate>.{module}.{n}`, `<builtin>.refine-{kind}-{module}#{n}` (the last was numbered by the checker's whole `fns` length); dependency diagnostics print `<package>/<path>`; seed schema 12; differential runner, source against source. | schema 12 on the parity list | M |
+| 1. Types, values, effects | Declaration table schema 2 for `DSig`, data/record/codata/opaque, aliases, effects and operations, fixities; provenance table; decoder to header syntax; header import Steps 1 to 5 for these kinds; `resolved` made total for values and constructors (the 141); scheme and layout validation as hard errors; `Checker.imported`; `.cpk` passthrough; contract hash and body hash split with a build-scope choice and one test per scope; `DriverOptions.dependency_checking`. | same tags in `declaration-document`; `provenance` written; two hashes | L, about 3000 lines |
 | 2. Classes, instances, coherence | `DClass` with associated members, defaults with spans, laws; `DInstance` with `ordinal` and `derived`; `DeclarationInstanceSeed` over imported heads; coherence; derived instances. | `ordinal`, `derived` | L, about 2000 lines |
-| 3. Families and Transparent bodies | `DTypeFamily`/`DDataFamily`/instances with span-free equations (replacing Stage 3's `extra.type_families` tables with declaration rows); `refine`, `spec`, `total`, `stage`, `machine` bodies; on-demand body check for unfolding and `native_source_cohort`. | move family tables into declaration rows | L, about 2000 lines |
+| 3. Families, Transparent bodies, open-type templates | `DTypeFamily`/`DDataFamily`/instances with span-free equations (replacing Stage 3's `extra.type_families` tables with declaration rows); `refine`, `spec`, `total`, `stage`, `machine` bodies; on-demand body check for unfolding and `native_source_cohort`; open-type templates and their finalization against the program's extensions (section 4.8). | move family tables into declaration rows; Transparent bodies | L, about 2500 lines |
 | 4. Sealed facts | `sealed` table; `prim` plans from `DPrim` with receipt admission; laws, temporal contracts, machines, safety and divergence facts; simp lemmas and rewrites; proof records. | write `SealedFact` rows | M-L, about 1500 lines |
-| 5. Meta and reflection | All `MetaDecl` rows; `meta_state` and `source_decls_snap` from imported declarations; reflection projections; `world_ifaces` folded into imported modules. | carry meta declaration rows (Stage 3 has no meta engine; it validates and passes them through) | M-L, about 1500 lines |
+| 5. Meta and reflection | All `MetaDecl` rows; `meta_state` and `source_decls_snap` from imported declarations; reflection over the base and all dependencies (exported declarations, every instance, fully qualified instance identities); `world_ifaces` folded into imported modules. | carry meta declaration rows (Stage 3 has no meta engine; it validates and passes them through) | M-L, about 1500 lines |
 | 6. Compile-time evaluation | Stage- and macro-modified rows, `MacroInfo` spans, expansion provenance; lazy `top_equations` decoding for `compile_ordinary_on_demand`, `ensure_instance`, `compile_unit`. | stage rows in `declaration-document` | L, about 1500 lines |
 | 7. Vendored packages | `--package-object` and installed dependencies check through the importer by default; their modules are not parsed; `world_ifaces` path deleted. | none | M, about 800 lines |
-| 8. The base | Base artifact (BaseAsLibrary lane) checked through the importer; fixities from the artifact; WIT adapters as a synthesized module; delete `base_cache.rs`, `BaseCheckpoint`, `base_split_refusal`, `#[derive(Snap)]` on `Checker` and the `snap` machinery it alone needs; migrate the ten tests that mutate a private `CINCH_BASE` copy to build a base artifact from that copy; LSP reads provenance (or shipped sources) for go-to-definition. | Stage 3 reads the seed-built base artifact unchanged | L, about 2500 lines, mostly deletions |
+| 8. The base | Base artifact (BaseAsLibrary lane) checked through the importer; fixities from the artifact; WIT adapters as a generated module; delete `base_cache.rs`, `BaseCheckpoint`, `base_split_refusal`, `#[derive(Snap)]` on `Checker` and the `snap` machinery it alone needs; migrate the ten tests that mutate a private `CINCH_BASE` copy to build a base artifact from that copy; go-to-definition into a dependency from the recorded spans plus the shipped source (decision 9). | Stage 3 reads the seed-built base artifact unchanged | L, about 2500 lines, mostly deletions |
 
 ---
 
@@ -302,28 +310,29 @@ Each slice lands green on the full gates (`cargo test --lib` against the recorde
 
 Ordered by how hard byte identity will be.
 
-1. **Global counters.** User symbol names depend on dependency checking today (`{hint}.lam{n}` with a checker-wide counter, `check.rs:790-860`, `21399`). Without slice 0 no imported dependency can produce identical IR. Slice 0 changes every golden that contains a hoisted lambda name, once.
-2. **Program headers that change dependency bodies.** In the combined check a program's headers can alter how base bodies check: an instance of a base class at a base type, an extension of a base open type, a proof that reaches a base definition, a module named like a base type (`check_decls.rs:35766-35831`). A precompiled dependency cannot see its consumers, so for these programs the interface path matches the split path and not the combined one. The decision needed is in section 8, question 2.
+1. **Global counters.** Before slice 0, user symbol names depended on dependency checking (`{hint}.lam{n}` with a checker-wide counter). Slice 0 scopes every generated-name counter to its definition or module. Other first-seen numbering remains and is watched by the differential runner: `value_layout_intern` ids, memo region names `r#{n}`, `<checked-stage-call:{n}>` placeholders and `?m{n}` meta display.
+2. **Program headers that change dependency bodies.** Resolved: dependencies are closed (section 4.8). Programs that relied on the combined check (an instance of a base class at a base type changing how a base body resolves, a proof reaching a base definition) get the split path's results, except for open-type code, which is finalized against the program.
 3. **Instance order and the declaration-evidence fixpoint.** Resolution and ambiguity messages follow `instance_list` order; headers that need global evidence iterate provisional checkers to a fixpoint (`check_decls.rs:35631-35672`). Importing in the package's SCC order with recorded ordinals must reproduce the order exactly.
 4. **Spans.** Unnamed instance identities, `meta/source-decls` spans and every diagnostic inside a dependency need exact `(line, col)`. Expansion spans index a thread-local arena by position (`lexer.rs:160-170`), so a dependency with macro expansions shifts the consumer's expansion indices; provenance must record expansions and the importer must replay them in order.
-5. **File paths in diagnostics** (section 4.7): changing the source path's rendering is a visible output change.
-6. **Per-profile artifacts.** Conditional declarations, `prim` body selection, word size, `jpl`, `deny_todo`, `allow_eval` and staging mode are fixed when a package is checked (`check_decls.rs:35036-35060`, `35150-35155`). One artifact per profile; a mismatch refuses.
-7. **Contract hash includes every body.** `exports.native_module` is part of `iface_hash` (`interface.rs:1709-1713`), and it holds every portable function body plus `source_hash`, so any edit changes the hash and early cutoff never fires for seed-built modules. Not a byte-identity risk; an invalidation one (section 8, question 3).
-8. **Schema skew with Stage 3.** Stage 3 writes 10, the seed reads 11 only. Slice 0 moves both; a Stage 3 change can require moving bootstrap pins, which this lane may not do.
-9. **Compiler identity.** `.cpk` passthrough is identical only when the producer and the consumer are the same compiler build; admission refuses otherwise.
+5. **Per-profile artifacts.** Conditional declarations, `prim` body selection, word size, `jpl`, `deny_todo`, `allow_eval` and staging mode are fixed when a package is checked (`check_decls.rs:35036-35060`, `35150-35155`). One artifact per profile; a mismatch refuses.
+6. **Open-type templates.** Finalizing library code against the program's extensions is the one place a dependency body is checked in a consumer build; its diagnostics point into the dependency and must render exactly as the source path's.
+7. **Schema skew with Stage 3.** The seed writes and reads 12; Stage 3 writes 10 until its parity work lands, so neither reads the other's packages in the meantime.
+8. **Compiler identity.** `.cpk` passthrough is identical only when the producer and the consumer are the same compiler build; admission refuses otherwise.
 
 ---
 
-## 8. Open questions
+## 8. Decisions
 
-For the integration owner unless marked for the user.
+Recorded on approval. "User" marks the user's own answers; the rest are the integration owner's.
 
-1. **Header replay.** Approve section 4.3: the importer rebuilds headers from the shared declaration table and validates them against the contract rows, instead of deserializing checked tables or elaborating only contract rows.
-2. **Program headers that reach into a dependency (user).** For the cases in risk 2, choose: (a) the dependency is closed, its bodies never see a consumer's instances or open-type extensions, and the combined-check results for such programs change (the split path already behaves this way); or (b) such programs are refused with a diagnostic (an orphan rule for instances of a dependency's class at a dependency's type). (a) is the recommendation; the spec's coherent default resolution (`interface.rs:120-127`) is satisfied by link-time coherence over the closed set.
-3. **Hash policy for opaque bodies.** Keep every portable body in the contract hash (today), or split `native_module` into a hashed part (signatures, Transparent bodies, statements of sealed items) and an unhashed implementation part (opaque function bodies, read only for compile-time evaluation), restoring early cutoff. A compile-time evaluation result then depends on an unhashed body, so the consumer's cache key must include the implementation digest when it evaluated one.
-4. **Reflection scope (user).** Keep today's behaviour (vendored packages appear in `meta/types` and friends, the base does not), or make both appear, or neither.
-5. **Diagnostic file display.** Approve `<package>/<package-relative path>` for both paths.
-6. **Stage 3 parity ownership and pins.** Who lands the Stage 3 half of slice 0 and later slices, and whether moving the library-provider pin for schema 12 is allowed under "no lockfile bumps".
-7. **WIT adapters.** Approve the synthesized-module design (section 4.6) in place of facade splicing.
-8. **Fallback before slice 7.** Confirm that until slice 7 the importer is opt-in and a package it cannot import fully is refused in `Interface` mode (never silently checked from source), while `Source` stays the default.
-9. **LSP.** Go-to-definition into a dependency from provenance plus the shipped source, or from the artifact alone (no source text, location only).
+1. **Header replay.** The importer rebuilds headers from the declaration table with the checker's own header code and cross-checks them against the contract rows' schemes. A mismatch is a hard error, never a fallback (section 4.3).
+2. **Closed dependencies (user).** Dependencies, the base included, are checked once and are final, except library code over open types the program can extend, which carries a template finalized at program compile time (section 4.8).
+3. **Two hashes.** A contract hash (signatures, sealed facts, Transparent bodies, layouts) drives early cutoff; non-Transparent bodies have a separate body hash that only cross-module lowering consumers depend on (section 3.3). One test per scope.
+4. **Reflection and instances (user).** Instances are global and all appear in reflection, identified by module and name; reflection covers the base and every dependency's exported declarations (section 4.5).
+5. **Diagnostic file paths.** `<package>/<package-relative path>` for dependency modules in both paths (section 4.7).
+6. **Stage 3 parity.** Stage 3's side of schema 12 is on the integration owner's parity list; the library-provider pin does not move in this lane. Schema 12 carries `item_sealed_fact` and Transparent bodies so Stage 3 only has to produce and consume them.
+7. **WIT adapters.** A generated module (section 4.6).
+8. **No fallback.** The importer is opt-in and refusing until slice 7; after slice 8 there is no source path for dependencies.
+9. **Go-to-definition.** Recorded spans plus the shipped source.
+
+Open: whether reflection should also list a dependency's non-exported declarations (decision 4 covers exported declarations and all instances).

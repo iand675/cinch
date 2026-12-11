@@ -17967,7 +17967,7 @@ impl Checker {
         }
         let mut hoisted = Vec::new();
         let definition_tparams = self.cur_tparams.clone();
-        hoist_lambdas_in(&mut body, &id.0, &mut self.lam_counter, &mut hoisted, &definition_tparams, &mut Vec::new());
+        hoist_lambdas_in(&mut body, &id.0, self.hoist_counter(&id.0), &mut hoisted, &definition_tparams, &mut Vec::new());
         // `letrec` member units (surface grammar local amendments
         // section 9): their bodies arrive with their final unit ids, so
         // only their nested lambdas hoist like any others.
@@ -17981,7 +17981,7 @@ impl Checker {
                 }
             };
             let mut mbody = mbody;
-            hoist_lambdas_in(&mut mbody, &id.0, &mut self.lam_counter, &mut hoisted, &definition_tparams, &mut Vec::new());
+            hoist_lambdas_in(&mut mbody, &id.0, self.hoist_counter(&id.0), &mut hoisted, &definition_tparams, &mut Vec::new());
             let mut free = Vec::new();
             free_locals(&mbody, &mut Vec::new(), &mut free);
             let mut env: Vec<LocalId> =
@@ -35193,6 +35193,22 @@ fn in_module(file: &str, e: Error) -> Error {
     Error { span: e.span, message: format!("{} (in {})", e.message, file) }
 }
 
+/// The module-to-file map diagnostics and expansion provenance print:
+/// `files`, with each dependency module's `<package>/<path>` name in place
+/// of the directory its package happens to be installed in.
+fn diagnostic_files(
+    files: &HashMap<String, String>,
+    display: &HashMap<String, String>,
+) -> HashMap<String, String> {
+    let mut out = files.clone();
+    for (module, name) in display {
+        if let Some(slot) = out.get_mut(module) {
+            slot.clone_from(name);
+        }
+    }
+    out
+}
+
 /// [`in_module`] resolved against the checker's module-to-file map.
 fn in_named_module(
     files: &std::collections::HashMap<String, String>,
@@ -35624,7 +35640,7 @@ fn check_program_multi_full_prepared_core(
         c.entry_modules = scx.entry_modules.iter().cloned().collect();
         c.allow_world_root_scope = scx.is_root_target;
         c.jpl_user_modules = modules.iter().map(|m| m.name.text.clone()).collect();
-        c.module_files = scx.files.clone();
+        c.module_files = diagnostic_files(&scx.files, &scx.display_files);
         c.fold_scx = Some(scx.clone());
         c.module_preludes = module_preludes.clone();
         for dep in &scx.world_ifaces {
@@ -35683,7 +35699,7 @@ fn check_program_multi_full_prepared_core(
         c.prelude_default = prelude_name.clone();
         c.prelude_module = prelude_name.clone();
         if base_only {
-            c.module_files = base_files.clone();
+            c.module_files = diagnostic_files(&base_files, &scx.display_files);
             c.fold_scx = Some(base_scx.clone());
         } else {
             apply_program(&mut c);
@@ -37100,6 +37116,10 @@ pub struct StagingCx {
     pub fixities: HashMap<String, crate::parser::FixityTable>,
     /// Module to source file, for expansion provenance.
     pub files: HashMap<String, String>,
+    /// Module to the file name diagnostics print for it, where that differs
+    /// from `files`: a dependency module prints as
+    /// `<package>/<package-relative path>`.
+    pub display_files: HashMap<String, String>,
     /// Captured inputs of a previous build (replay mode).
     pub prior_inputs: Vec<StageInput>,
     /// The build's compile-time I/O mode.
@@ -37158,6 +37178,7 @@ impl Default for StagingCx {
         StagingCx {
             fixities: HashMap::new(),
             files: HashMap::new(),
+            display_files: HashMap::new(),
             prior_inputs: Vec::new(),
             mode: StageMode::Refresh,
             workdir: std::path::PathBuf::new(),
@@ -44661,7 +44682,7 @@ impl Checker {
         resolve_idx_words(&mut body, &vals);
         self.fold_pass(&mut body, &id.0.clone(), true);
         let mut hoisted = Vec::new();
-        hoist_lambdas(&mut body, &id.0, &mut self.lam_counter, &mut hoisted);
+        hoist_lambdas(&mut body, &id.0, self.hoist_counter(&id.0), &mut hoisted);
         if hoisted.iter().any(|h| h.poly.is_some()) {
             return Err(Error::plain(format!(
                 "{} builds a polymorphic value at compile time, which staging does not support yet (design/rank-n-polymorphism.md section 7)", id.0)));
@@ -49729,7 +49750,7 @@ impl Checker {
         let mut engine = crate::meta_eval::MetaEngine::new(&registry, crate::meta_eval::MetaLimits::default());
         engine.visibility = self.meta_visibility(scx);
         self.populate_meta_step1(scx, &mut engine);
-        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &self.module_files, &mut engine)?;
+        crate::meta_driver::populate_snapshot_tables(&eff_meta_state, &scx.workdir, &scx.files, &mut engine)?;
         crate::meta_driver::insert_declared_facts(
             &eff_meta_state,
             &mut engine,
@@ -54658,7 +54679,6 @@ main = 0
 
     #[test]
     fn iface_hash_reflects_quantifier_order_and_specificity_at_v10() {
-        assert_eq!(crate::interface::SCHEMA_VERSION, 11);
         let src_a = "id-fn: forall a b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
         let src_b = "id-fn: forall b a. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
         let src_c = "id-fn: forall {a} b. a -> b -> a\nid-fn x _ = x\nmain: Int\nmain = 0\n";
@@ -55736,7 +55756,6 @@ main: Int
 main = 0
 ";
         let (_, ifaces) = check_d03_m12c(ok_src).unwrap();
-        assert_eq!(crate::interface::SCHEMA_VERSION, 11);
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
             iface.assertions.iter().any(|a| a.name == "spin" && a.facts.iter().any(|f| f == "diverges")),
@@ -56789,7 +56808,6 @@ main = span-len (MkSpan { start = 2, end = 10 })
         assert!(prog.fns.iter().any(|f| f.id.0 == "Main.make-span"));
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert_eq!(iface.schema, crate::interface::SCHEMA_VERSION);
-        assert_eq!(iface.schema, 11);
         let doc = iface.artifact_document();
         crate::interface::Iface::from_document(&doc).unwrap();
 
@@ -56924,7 +56942,7 @@ main = get-id (42, True) + use-opt (mk-wrap 1)
         ];
         let (_prog, ifaces) = check_d03_m12d_units(&units, "Main").unwrap();
         let defs_iface = ifaces.iter().find(|i| i.module == "Defs").unwrap();
-        assert_eq!(defs_iface.schema, 11);
+        assert_eq!(defs_iface.schema, crate::interface::SCHEMA_VERSION);
         assert!(
             defs_iface.exports.extra.contains_key("type_aliases"),
             "missing type_aliases in exports.extra: {:?}",
