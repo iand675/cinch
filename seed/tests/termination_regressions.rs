@@ -52,7 +52,7 @@ infix 4 ==
 infix 4 <
 infix 4 <=
 infixl 3 &&
-export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, saturating-sub-u64, wrapping-sub-u64
+export (+), (-), (==), (<), (<=), (&&), not, length, bytes-len, eq-u64, gt-u64, le-u64, lt-u64, saturating-sub-u64, wrapping-sub-u64, wrapping-add-u64
 (+): Nat -> Nat -> Nat
 (+) x _ = x
 (-): Nat -> Nat -> Nat
@@ -77,6 +77,8 @@ foreign import ccall \"cinch.prim.gtU64\" gt-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.leU64\" le-u64: U64 -> U64 -> Bool
 foreign import ccall \"cinch.prim.saturatingSubU64\" saturating-sub-u64: U64 -> U64 -> U64
 foreign import ccall \"cinch.prim.wrappingSubU64\" wrapping-sub-u64: U64 -> U64 -> U64
+foreign import ccall \"cinch.prim.wrappingAddU64\" wrapping-add-u64: U64 -> U64 -> U64
+foreign import ccall \"cinch.prim.ltU64\" lt-u64: U64 -> U64 -> Bool
 ",
         )
         .expect("write fixture prelude");
@@ -491,4 +493,188 @@ fn a_case_fallthrough_supplies_the_guard() {
         Ok(()) => {}
         Err(e) => panic!("case-fallthrough-guard: expected the module to check, got: {e}"),
     }
+}
+
+// ------------------------------------- both guard orientations, bare counters
+
+#[test]
+fn an_exit_guarded_ascending_loop_is_total_without_annotation() {
+    // The stdlib's most common bound spelling puts the recursion under the
+    // *negated* guard: `if lo > hi then Nil else recur (lo + 1)`. The negated
+    // fact is `lo <= hi`, so the measure that stays non-negative and descends
+    // is `hi + 1 - lo`. Both orientations of the gap are candidates now, and
+    // the verifier keeps the one the branch facts justify.
+    let source = "up: Nat -> Nat -> List Nat\n\
+         up lo hi = if lo > hi then Nil else Cons lo (up (lo + 1) hi)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "exit-guarded-up.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("exit-guarded-up: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn an_entry_guarded_ascending_loop_is_total_without_annotation() {
+    // The same loop with the bound written the other way round; here the
+    // recursion sits under the guard itself and `hi + 1 - lo` again holds.
+    let source = "up: Nat -> Nat -> List Nat\n\
+         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "entry-guarded-up.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("entry-guarded-up: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_counter_against_a_literal_is_its_own_measure() {
+    // `if n < 1 then 0 else f (n - 1)` bounds a *counter*, not a gap: the
+    // counter is the measure and the literal is its floor. Reading only the
+    // gap (`1 - n`) gives nothing.
+    let source = "down: Nat -> Nat\n\
+         down n = if n < 1 then 0 else down (n - 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "counter-literal.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("counter-literal: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn an_unguarded_nat_loop_is_still_refused() {
+    // The wider candidate set must not admit a loop with no bound at all.
+    let source = "spin: Nat -> Nat\n\
+         spin n = spin (n + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "unguarded-nat.cinch") {
+        Ok(()) => panic!("unguarded-nat: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "unguarded-nat: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_mutated_gap_orientation_is_refused() {
+    // The strict gap is the wrong reading for the ascending loop: at
+    // `lo = hi` the next measure `hi - (lo + 1)` is `-1`, so the candidate
+    // is not well founded and must be refused rather than read as
+    // non-negative because the operands are `Nat`s.
+    let source = "#[decreases(hi - lo)]\n\
+         up: Nat -> Nat -> List Nat\n\
+         up lo hi = if hi < lo then Nil else Cons lo (up (lo + 1) hi)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "mutated-gap.cinch") {
+        Ok(()) => panic!("mutated-gap: expected the measure to be refused"),
+        Err(e) => assert!(
+            e.contains("not provably non-negative"),
+            "mutated-gap: error {e:?} does not name the non-negativity obligation"
+        ),
+    }
+}
+
+#[test]
+fn a_negated_counter_measure_is_refused() {
+    // `0 - n` is `-n`. Reading it as non-negative because `n` is a `Nat`
+    // would accept a measure that appears to descend while the loop runs
+    // away, so a subtraction must earn non-negativity from the branch facts.
+    let source = "#[decreases(0 - n)]\n\
+         spin: Nat -> Nat\n\
+         spin n = spin (n + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "negated-counter.cinch") {
+        Ok(()) => panic!("negated-counter: expected the measure to be refused"),
+        Err(e) => assert!(
+            e.contains("not provably non-negative"),
+            "negated-counter: error {e:?} does not name the non-negativity obligation"
+        ),
+    }
+}
+
+// ------------------------------------------------- helper-spelled countdown steps
+
+#[test]
+fn a_step_spelled_through_a_helper_is_read_as_arithmetic() {
+    // `inc w = wrapping-add-u64 w 1` is how the stdlib spells its step, so
+    // the measure reader inlines the helper's single all-variable clause and
+    // sees `i + 1` rather than an opaque call.
+    accepts(
+        "helper-inc-step",
+        "inc: U64 -> U64\n\
+         inc w = wrapping-add-u64 w 1\n\
+         \n\
+         walk: U64 -> U64 -> U64\n\
+         walk i n = if lt-u64 i n then walk (inc i) n else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn a_clamping_helper_step_needs_its_guard() {
+    // `minus a b = if b <= a then a - b else 0` reads as `a - b` only where
+    // the guard holds; under `gt-u64 n 0` it does, so the countdown proves.
+    accepts(
+        "helper-clamp-guarded",
+        "minus: U64 -> U64 -> U64\n\
+         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
+         \n\
+         down: U64 -> U64\n\
+         down n = if gt-u64 n 0 then down (minus n 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_unguarded_clamping_helper_step_is_refused() {
+    // Without a branch fact giving `1 <= n` the clamp may engage and the
+    // loop sticks, so the helper's guard obligation fails.
+    rejects(
+        "helper-clamp-unguarded",
+        "minus: U64 -> U64 -> U64\n\
+         minus a b = if le-u64 b a then wrapping-sub-u64 a b else 0\n\
+         \n\
+         down: U64 -> U64\n\
+         down n = down (minus n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_multi_clause_helper_is_not_unfolded() {
+    // Only a single all-variable clause is a definitional identity. A helper
+    // with two clauses is left opaque, so a loop stepping through it has no
+    // readable descent.
+    rejects(
+        "helper-multi-clause",
+        "step: U64 -> U64\n\
+         step 0 = 0\n\
+         step k = wrapping-sub-u64 k 1\n\
+         \n\
+         down: U64 -> U64\n\
+         down n = if gt-u64 n 0 then down (step n) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
 }
