@@ -5132,6 +5132,11 @@ pub struct Program {
     /// package objects so devirtualization can emit direct external calls and
     /// `ClosureIs` checks against imported targets.
     pub imported_units: std::collections::BTreeMap<String, ImportedUnitAbi>,
+    /// Instance dictionaries a linked `.cpk` package object defines
+    /// (`"dictionaries"` in its ABI), for an instance this program knows
+    /// only by its header: code generation builds or reads the dictionary
+    /// from these rows instead of the method units' definitions.
+    pub imported_dictionaries: std::collections::BTreeMap<String, ImportedDictionaryAbi>,
     /// Module names owned by external `.cpk` package objects in this build:
     /// `lambda_set` treats units in these modules as external boundaries fed by
     /// `imported_lss` rather than peeking at their checked bodies.
@@ -5272,6 +5277,17 @@ pub struct ImportedUnitAbi {
     pub result: Option<Class>,
 }
 
+/// An instance dictionary published per `"dictionaries"` row in `.cpk`
+/// metadata: each method unit with its arity, the stored word classes, and
+/// the value slots captured ahead of the factory context.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImportedDictionaryAbi {
+    pub context_arity: usize,
+    pub methods: Vec<(String, usize)>,
+    pub fields: Vec<Class>,
+    pub values: Vec<Vec<usize>>,
+}
+
 /// Where a unit with lent parameters takes them ([`Program::lent_entries`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LentEntry {
@@ -5306,6 +5322,7 @@ impl Program {
             imported_non_escape: Default::default(),
             imported_lss: Default::default(),
             imported_units: Default::default(),
+            imported_dictionaries: Default::default(),
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
@@ -5362,6 +5379,7 @@ impl Program {
             imported_non_escape: self.imported_non_escape.clone(),
             imported_lss: self.imported_lss.clone(),
             imported_units: self.imported_units.clone(),
+            imported_dictionaries: self.imported_dictionaries.clone(),
             external_modules: self.external_modules.clone(),
             lent_entries: self.lent_entries.clone(),
             private_modules: self.private_modules.clone(),
@@ -12367,6 +12385,7 @@ mod tests {
             imported_non_escape: Default::default(),
             imported_lss: Default::default(),
             imported_units: Default::default(),
+            imported_dictionaries: Default::default(),
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),
@@ -12442,6 +12461,7 @@ mod tests {
             imported_non_escape: Default::default(),
             imported_lss: Default::default(),
             imported_units: Default::default(),
+            imported_dictionaries: Default::default(),
             external_modules: Vec::new(),
             lent_entries: Default::default(),
             private_modules: Vec::new(),

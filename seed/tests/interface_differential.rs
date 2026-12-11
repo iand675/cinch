@@ -288,9 +288,20 @@ fn build_util(package: &Path, profile: &cinch::core::TargetProfile) -> std::path
     object
 }
 
-/// `check`, `emit-ir` and `build` of `main.cinch` linking `object`, with
-/// its dependencies checked the given way, and what they leave behind.
-fn linked_outputs(dir: &Path, object: &Path, checking: &str) -> Vec<(String, Vec<u8>)> {
+/// `check`, `emit-ir` and `build` of `main.cinch` linking `object` at the
+/// given lowering scope, with its dependencies checked the given way, and
+/// what they leave behind.
+///
+/// At `module` scope the package's exports are opaque in both ways of
+/// checking, so everything is compared: the emitted IR, the published
+/// interfaces, the whole build manifest and behaviour. At `whole` scope a
+/// dependency checked from source has its bodies simplified, inlined and
+/// specialised into the program, while checked from its interface the
+/// program holds only the package's templates: there the IR and the
+/// manifest's optimiser reports differ until slice 6 carries every body
+/// as a template, and only what the program checks, publishes and does
+/// is compared.
+fn linked_outputs(dir: &Path, object: &Path, checking: &str, scope: &str) -> Vec<(String, Vec<u8>)> {
     let object = object.to_str().unwrap();
     let caches = tempfile::tempdir().expect("cache dir");
     let mut out = Vec::new();
@@ -302,7 +313,8 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str) -> Vec<(String, Vec
             std::fs::remove_file(&path).unwrap();
         }
     }
-    let flags = ["--package-object", object, "--dependency-checking", checking];
+    let whole = scope == "whole";
+    let flags = ["--package-object", object, "--dependency-checking", checking, "--lowering-scope", scope];
     for (label, args) in [
         ("check", vec!["check", "main.cinch"]),
         ("emit-ir", vec!["emit-ir", "main.cinch", "-o", "out.ll"]),
@@ -314,20 +326,14 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str) -> Vec<(String, Vec
         out.push((format!("{label} stdout"), result.stdout));
         out.push((format!("{label} stderr"), result.stderr));
     }
-    for file in ["out.ll", "build/main.cpk"] {
+    let files: &[&str] = if whole { &["build/main.cpk"] } else { &["out.ll", "build/main.cpk"] };
+    for file in files {
         out.push((file.to_string(), std::fs::read(dir.join(file)).unwrap_or_default()));
     }
-    // The build manifest, without its optimiser reports. Checked from
-    // source, the dependency's checked bodies stay in the program and the
-    // simplifier, specializer, stack analysis and trust recheck visit them
-    // before the package boundary prunes them; checked from its interface
-    // the program holds only the package's templates. The emitted IR and
-    // every published interface are identical; the reports converge when
-    // the dependency's bodies come from its artifact (slices 3 and 6).
     let mut manifest: serde_json::Value =
         serde_json::from_slice(&std::fs::read(dir.join("build/main.manifest.json")).unwrap_or_default()).unwrap_or_default();
-    if let Some(fields) = manifest.as_object_mut() {
-        for report in ["simplifier", "specialization", "stack", "trust"] {
+    if let Some(fields) = manifest.as_object_mut().filter(|_| whole) {
+        for report in ["simplifier", "specialization", "stack", "trust", "inlining"] {
             fields.remove(report);
         }
     }
@@ -335,6 +341,12 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str) -> Vec<(String, Vec
     let run = Command::new(dir.join("bin")).output();
     out.push(("run status".to_string(), format!("{:?}", run.ok().and_then(|r| r.status.code())).into_bytes()));
     out
+}
+
+/// The program at `module` scope checks, lowers and runs identically with
+/// its dependency checked from source and from its interface.
+fn assert_same_at_module_scope(dir: &Path, object: &Path) {
+    assert_same(&linked_outputs(dir, object, "source", "module"), &linked_outputs(dir, object, "interface", "module"));
 }
 
 /// Every path at which two JSON documents differ, with both values.
@@ -360,6 +372,15 @@ fn json_differences(a: &serde_json::Value, b: &serde_json::Value, path: &str, ou
 }
 
 fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
+    // A command that succeeds one way and fails the other is reported
+    // with what each run said.
+    for ((label, a), (_, b)) in source.iter().zip(interface) {
+        if let Some(command) = label.strip_suffix(" status").filter(|_| a != b) {
+            let stderr = |side: &[(String, Vec<u8>)]| side.iter().find(|(l, _)| *l == format!("{command} stderr")).map(|(_, s)| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
+            panic!("{command} exits {} from source and {} from the interface\n--- source stderr\n{}\n--- interface stderr\n{}",
+                String::from_utf8_lossy(a), String::from_utf8_lossy(b), stderr(source), stderr(interface));
+        }
+    }
     for ((label, a), (_, b)) in source.iter().zip(interface) {
         if a != b && label.ends_with(".json") {
             if let (Ok(x), Ok(y)) = (serde_json::from_slice(a), serde_json::from_slice(b)) {
@@ -400,19 +421,21 @@ fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
 #[test]
 fn a_vendored_dependency_checks_identically_from_its_interface() {
     let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = bump (area (Square 2))\n");
-    let source = linked_outputs(dir.path(), &object, "source");
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
     assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
-    assert_same(&source, &linked_outputs(dir.path(), &object, "interface"));
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
 }
 
 #[test]
 fn a_program_error_against_a_vendored_interface_reports_identically() {
     let (dir, object) = linked("module main\n\nimport text/util\n\nmain: Int\nmain = area (Circle True)\n");
-    let source = linked_outputs(dir.path(), &object, "source");
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
     let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
     assert_ne!(status, b"Some(0)", "the program is refused: {source:?}");
-    assert_same(&source, &linked_outputs(dir.path(), &object, "interface"));
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
 }
 
 #[test]
@@ -440,14 +463,15 @@ fn interface_checking_never_reads_the_dependency_s_source() {
 
 #[test]
 fn a_contract_the_importer_cannot_validate_is_refused_naming_the_value() {
-    // A named evidence context: its contract has no resolved scheme yet.
-    let util = format!("{UTIL}\npick: forall b. (ne: Nonempty b) => b -> b\npick x = x\n").replace("export bump,", "export pick, bump,");
+    // A proposition-typed value: its contract has no resolved scheme yet
+    // (slice 4).
+    let util = format!("{UTIL}\nflip-flip: (b: Bool) -> (not (not b)) == b\nflip-flip b = not-not b\n").replace("export bump,", "export flip-flip, bump,");
     let (dir, object) = linked_with("module main\n\nimport text/util\n\nmain: Int\nmain = bump 1\n", &util);
     let caches = tempfile::tempdir().expect("cache dir");
     let result = cinch(dir.path(), caches.path(), &["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"]);
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert_ne!(result.status.code(), Some(0));
-    assert!(stderr.contains("text/util.pick") && stderr.contains("no resolved scheme"), "{stderr}");
+    assert!(stderr.contains("text/util.flip-flip") && stderr.contains("no resolved scheme"), "{stderr}");
 }
 
 /// What the build of `Main` in `scope` records that it depends on in
@@ -571,4 +595,250 @@ fn a_package_checked_against_another_base_contract_is_refused() {
     let stderr = String::from_utf8_lossy(&result.stderr);
     assert_ne!(result.status.code(), Some(0));
     assert!(stderr.contains("its package was checked against") && stderr.contains("rebuild the package"), "{stderr}");
+}
+
+/// A dependency with a class (a method with a default), an anonymous and a
+/// named instance, a derived instance and a value taking named evidence.
+const UTIL_CLASSES: &str = "\
+export Pretty, pretty, pretty-twice, Shape, Circle, Square, Colour, Red, Blue, area, Loud, total, loudest, pick, pick3
+
+data Shape
+  | Circle Int
+  | Square Int
+
+data Colour
+  | Red
+  | Blue
+  deriving (Eq)
+
+signature Pretty a
+  pretty: a -> Int
+  pretty-twice: a -> Int
+  pretty-twice x = case pretty x of
+    0 -> 0
+    n -> n + pretty x
+
+instance Pretty Shape
+  pretty s = area s
+
+instance Loud: Pretty Int
+  pretty n = n * 10
+
+area: Shape -> Int
+area s = case s of
+  Circle r -> r * r * 3
+  Square w -> w * w
+
+total: forall a. (p: Pretty a) => a -> Int
+total x = pretty-twice x + 1
+
+loudest: Int -> Int
+loudest n = total n
+
+pick: forall b. (ne: Nonempty b) => b -> b
+pick x = x
+
+pick3: forall a b c. a -> b -> c -> a
+pick3 x y z = x
+";
+
+/// A program that uses the dependency's class through its own instance
+/// (taking the imported default), the imported instances and the derived
+/// equality.
+const MAIN_CLASSES: &str = "\
+module main
+
+import text/util
+
+data Point
+  | Point Int Int
+
+instance Pretty Point
+  pretty p = case p of
+    Point x y -> x + y
+
+main: Int
+main = if Red == Blue then 0 else pretty (Square 2) + pretty-twice (Point 1 2) + loudest 1
+";
+
+#[test]
+fn classes_and_instances_check_identically_from_their_interface() {
+    let (dir, object) = linked_with(MAIN_CLASSES, UTIL_CLASSES);
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
+    let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
+    assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+#[test]
+fn a_missing_method_against_an_imported_class_reports_identically() {
+    let main = MAIN_CLASSES.replace("instance Pretty Point\n  pretty p = case p of\n    Point x y -> x + y\n", "instance Pretty Point\n");
+    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
+    let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
+    assert_ne!(status, b"Some(0)", "the instance is refused: {source:?}");
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+#[test]
+fn an_instance_overlapping_an_imported_one_reports_identically() {
+    let main = MAIN_CLASSES.replace("instance Pretty Point", "instance Pretty Shape\n  pretty s = 0\n\ninstance Pretty Point");
+    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
+    let status = &source.iter().find(|(label, _)| label == "check status").unwrap().1;
+    assert_ne!(status, b"Some(0)", "the overlap is refused: {source:?}");
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+/// A program calling the dependency's polymorphic functions through the
+/// templates the package carries (`pick3`, `pick` with its named
+/// `Nonempty` evidence), and `loudest`, which calls the class-polymorphic
+/// `total` inside the package.
+const MAIN_POLYMORPHIC: &str = "\
+module main
+
+import text/util
+
+data Point
+  | Point Int Int
+
+instance Pretty Point
+  pretty p = case p of
+    Point x y -> x + y
+
+main: Int
+main = pick (pick3 7 (Square 1) Red + loudest 1)
+";
+
+#[test]
+fn a_class_polymorphic_dependency_function_runs_identically_from_its_interface() {
+    let (dir, object) = linked_with(MAIN_POLYMORPHIC, UTIL_CLASSES);
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
+    let interface = linked_outputs(dir.path(), &object, "interface", "whole");
+    // Checked from source the program copies `pick` and `pick3` itself
+    // and may inline them; checked from the interface it copies them from
+    // their templates. What the program checks and does is the same.
+    let behaviour = |outputs: &[(String, Vec<u8>)]| -> Vec<(String, Vec<u8>)> {
+        outputs.iter()
+            .filter(|(label, _)| matches!(label.as_str(), "check status" | "check stdout" | "check stderr" | "build status" | "run status"))
+            .cloned()
+            .collect()
+    };
+    let source = behaviour(&source);
+    assert!(source.iter().any(|(label, value)| label == "run status" && value == b"Some(28)"), "the program runs from source: {source:?}");
+    assert_same(&source, &behaviour(&interface));
+    // At `module` scope no template is instantiated, from either side.
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+/// Two records of the dependency sharing a field name, built and read by
+/// the program at concrete types: field resolution needs every imported
+/// record's field names, types and order.
+const UTIL_RECORDS: &str = "\
+export Box, Crate
+
+data Box = {
+  size: Int,
+  label: Int,
+}
+
+data Crate = {
+  count: Int,
+  size: Int,
+}
+";
+
+#[test]
+fn records_sharing_a_field_name_check_identically_from_their_interface() {
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = let b = Box { size = 2, label = 5 } in let c = Crate { count = 7, size = 3 } in b.size * 10 + c.size + b.label * 100 + c.count * 1000\n";
+    let (dir, object) = linked_with(main, UTIL_RECORDS);
+    let source = linked_outputs(dir.path(), &object, "source", "whole");
+    let status = &source.iter().find(|(label, _)| label == "build status").unwrap().1;
+    assert_eq!(status, b"Some(0)", "the program builds against the package: {source:?}");
+    assert_same(&source, &linked_outputs(dir.path(), &object, "interface", "whole"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+#[test]
+fn a_program_s_own_specialisations_of_linked_code_are_its_own_units() {
+    // Checked from source, the program value-specialises the package's
+    // derived equality and the package's copies (`Eq_Colour.==.sp…`).
+    // Those copies are the program's: emitted privately
+    // with every entry point their callers use, never left for the
+    // package object to define.
+    let main = MAIN_POLYMORPHIC.replace(
+        "main = pick (pick3 7 (Square 1) Red + loudest 1)",
+        "main = if Red == Blue then 0 else pick (pick3 7 (Square 1) Red + loudest 1) + pretty-twice (Point 1 2) + loudest 1",
+    );
+    let (dir, object) = linked_with(&main, UTIL_CLASSES);
+    let run = |checking: &str| -> Vec<(String, Vec<u8>)> {
+        linked_outputs(dir.path(), &object, checking, "whole").into_iter()
+            .filter(|(label, _)| matches!(label.as_str(), "build status" | "build stderr" | "run status"))
+            .collect()
+    };
+    let source = run("source");
+    assert!(source.iter().any(|(label, value)| label == "run status" && value == b"Some(55)"), "the program links and runs from source: {source:?}");
+    assert_same(&source, &run("interface"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+#[test]
+fn a_three_parameter_function_runs_at_wide_and_word_classes_from_its_interface() {
+    // `pick3` at (Wide, Raw, Obj) and (TObj, Obj, TObj), copied from the
+    // template the package carries.
+    let main = "module main\n\nimport text/util\nimport data/wide\n\nmain: Int\nmain = let w = (170141183460469231731687303715884105000: I128) in if pick3 w True (Square 1) == w then pick3 7 Red 3 else 0\n";
+    let (dir, object) = linked_with(main, UTIL_CLASSES);
+    let run = |checking: &str| -> Vec<(String, Vec<u8>)> {
+        linked_outputs(dir.path(), &object, checking, "whole").into_iter()
+            .filter(|(label, _)| matches!(label.as_str(), "check status" | "check stderr" | "build status" | "run status"))
+            .collect()
+    };
+    let source = run("source");
+    assert!(source.iter().any(|(label, value)| label == "run status" && value == b"Some(7)"), "the program runs from source: {source:?}");
+    assert_same(&source, &run("interface"));
+    assert_same_at_module_scope(dir.path(), &object);
+}
+
+#[test]
+fn a_class_vector_with_no_copy_and_no_template_is_refused_naming_the_function() {
+    // `total` at `Obj`: the package's object defines no copy of it (its
+    // own use in `loudest` is specialised away), and its dictionary-taking
+    // body has no template yet (slice 2b), so nothing can instantiate it.
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let (dir, object) = linked_with(main, UTIL_CLASSES);
+    let caches = tempfile::tempdir().expect("cache dir");
+    // With the query cache on: a source-checked result stored under the
+    // same output must not answer an interface-checked compile.
+    let run = |args: &[&str], checking: &str| -> Output {
+        Command::new(env!("CARGO_BIN_EXE_cinch"))
+            .current_dir(dir.path())
+            .args(args)
+            .args(["--package-object", object.to_str().unwrap(), "--dependency-checking", checking])
+            .env_remove("CINCH_BASE")
+            .env_remove("CINCH_STDLIB")
+            .env_remove("CINCH_NO_QUERY_CACHE")
+            .env("CINCH_BASE_CACHE", "0")
+            .env("CINCH_SHARED_CACHE", caches.path().join("shared"))
+            .env("CINCH_STORE", caches.path().join("store"))
+            .output()
+            .expect("run cinch")
+    };
+    let refused = |result: &Output, what: &str| -> String {
+        let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+        assert_ne!(result.status.code(), Some(0), "{what} is refused");
+        assert!(stderr.contains("text/util.total is called at representation classes `O`") && stderr.contains("does not carry its body as a template"), "{what}: {stderr}");
+        stderr
+    };
+    let emit = ["emit-ir", "main.cinch", "-o", "out.ll"];
+    let build = ["build", "main.cinch", "-o", "bin"];
+    let cold = refused(&run(&emit, "interface"), "a cold emit-ir");
+    assert_eq!(cold, refused(&run(&build, "interface"), "a cold build"), "emit-ir and build refuse alike");
+    // Checked from source the program has `total`'s body and copies it.
+    assert_eq!(run(&emit, "source").status.code(), Some(0));
+    assert_eq!(run(&build, "source").status.code(), Some(0));
+    assert_eq!(cold, refused(&run(&emit, "interface"), "a warm emit-ir"));
+    assert_eq!(cold, refused(&run(&build, "interface"), "a warm build"));
 }

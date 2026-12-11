@@ -25,7 +25,7 @@ use super::{array, boolean, err, local, node, owned, parts, raw, text, Encoder, 
 use crate::ast::{self, Decl, Name};
 
 impl Encoder<'_> {
-    fn attributes(&self, attrs: &[ast::Attribute]) -> R<J> {
+    pub(super) fn attributes(&self, attrs: &[ast::Attribute]) -> R<J> {
         Ok(J::Arr(attrs.iter().map(|a| {
             self.at(a.span);
             let path = a.path.iter().map(|n| {
@@ -59,6 +59,24 @@ impl Encoder<'_> {
             let attrs = self.attributes(&field.attrs)?;
             self.at(field.name.span);
             Ok(J::Arr(vec![local(&field.name.text)?.into(), attrs, field.erased.into(), self.ty(&field.ty)?]))
+        }).collect::<R<Vec<_>>>()?))
+    }
+
+    /// Deriving clauses without strategies: the consumer's own deriver
+    /// regenerates the instance headers from the type, as the source path
+    /// does. A strategy is a compile-time expression (slice 6).
+    fn deriving(&self, items: &[ast::DerivingItem]) -> R<J> {
+        Ok(J::Arr(items.iter().map(|item| {
+            if item.strategy.is_some() { return Err(err("deriving strategies are imported with compile-time evaluation")); }
+            self.at(item.span);
+            self.reference(ast::RefKind::Type, &item.class)
+        }).collect::<R<Vec<_>>>()?))
+    }
+
+    fn typed_names(&self, rows: &[(Name, ast::Type)]) -> R<J> {
+        Ok(J::Arr(rows.iter().map(|(name, ty)| {
+            self.at(name.span);
+            Ok(J::Arr(vec![name.text.as_str().into(), self.ty(ty)?]))
         }).collect::<R<Vec<_>>>()?))
     }
 
@@ -130,7 +148,6 @@ impl Encoder<'_> {
                 node("DSig", [def, modifier, self.ty(ty)?])
             }
             Decl::Data(data) => {
-                if !data.deriving.is_empty() { return Err(err("deriving is imported with classes")); }
                 self.at(data.span);
                 let def = self.named(&data.name);
                 let params = self.params(&data.params)?;
@@ -144,19 +161,18 @@ impl Encoder<'_> {
                             let def = self.named(&c.name);
                             Ok(J::Arr(vec![def, attrs, self.ty(&c.ty)?]))
                         }).collect::<R<Vec<_>>>()?;
-                        node("DData", [def, params, kind, J::Arr(ctors)])
+                        node("DData", [def, params, kind, J::Arr(ctors), self.deriving(&data.deriving)?])
                     }
                     ast::DataBody::Record { ctor, fields } => {
                         let ctor = match ctor { Some(c) => self.named(c), None => J::Null };
-                        node("DRecord", [def, params, kind, ctor, self.fields(fields)?])
+                        node("DRecord", [def, params, kind, ctor, self.fields(fields)?, self.deriving(&data.deriving)?])
                     }
                 }
             }
             Decl::Codata(codata) => {
-                if !codata.deriving.is_empty() { return Err(err("deriving is imported with classes")); }
                 self.at(codata.span);
                 let def = self.named(&codata.name);
-                node("DCodata", [def, self.params(&codata.params)?, self.fields(&codata.fields)?])
+                node("DCodata", [def, self.params(&codata.params)?, self.fields(&codata.fields)?, self.deriving(&codata.deriving)?])
             }
             Decl::TypeAlias(alias) => {
                 self.at(alias.span);
@@ -192,6 +208,31 @@ impl Encoder<'_> {
                 }).collect::<R<Vec<_>>>()?;
                 node("DEffect", [def, params, kinds_given, J::Arr(ops)])
             }
+            Decl::Signature(class) => {
+                if !class.type_members.is_empty() || !class.member_decls.is_empty() {
+                    return Err(err("associated class members are imported with families"));
+                }
+                self.at(class.span);
+                let def = self.named(&class.name);
+                let params = self.params(&class.params)?;
+                let methods = self.typed_names(&class.methods)?;
+                let defaults = J::Arr(class.defaults.iter().map(|eq| self.equation(eq)).collect::<R<Vec<_>>>()?);
+                let laws = self.typed_names(&class.laws)?;
+                node("DSignature", [def, params, methods, defaults, laws])
+            }
+            Decl::Instance(inst) => {
+                if !inst.repr_builders.is_empty() || !inst.repr_justifies.is_empty() || !inst.repr_specializes.is_empty() {
+                    return Err(err("representation instances are imported with sealed facts"));
+                }
+                self.at(inst.span);
+                let name = match &inst.name { Some(n) => self.named(n), None => J::Null };
+                let params = self.segments(&inst.params);
+                let binders = self.params(&inst.forall_binders)?;
+                let ctx = self.bounds(&inst.ctx)?;
+                let target = self.ty(&inst.target)?;
+                let sigs = self.typed_names(&inst.method_sigs)?;
+                node("DInstanceHead", [inst.named.into(), name, params, binders, ctx, target, sigs])
+            }
             _ => return Err(err("declaration header is not importable yet")),
         }))
     }
@@ -202,7 +243,7 @@ fn optional_text(value: &J) -> R<Option<&str>> {
 }
 
 #[crate::grows_stack]
-fn attributes_syntax(value: &J) -> R<()> {
+pub(super) fn attributes_syntax(value: &J) -> R<()> {
     for attr in array(value)? {
         let [path, args] = array(attr)? else { return Err(err("invalid attribute")) };
         let path = array(path)?;
@@ -279,7 +320,8 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
-        ("DData", [def, params, kind, ctors]) => {
+        ("DData", [def, params, kind, ctors, deriving]) => {
+            deriving_syntax(deriving)?;
             define("type-definition", def)?;
             params_syntax(params)?;
             if !matches!(kind, J::Null) { type_syntax(kind)?; }
@@ -290,14 +332,33 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
                 type_syntax(ty)?;
             }
         }
-        ("DRecord", [def, params, kind, ctor, fields]) => {
+        ("DRecord", [def, params, kind, ctor, fields, deriving]) => {
+            deriving_syntax(deriving)?;
             define("type-definition", def)?;
             params_syntax(params)?;
             if !matches!(kind, J::Null) { type_syntax(kind)?; }
             if !matches!(ctor, J::Null) { define("ctor", ctor)?; }
             fields_syntax(fields)?;
         }
-        ("DCodata", [def, params, fields]) => { define("type-definition", def)?; params_syntax(params)?; fields_syntax(fields)?; }
+        ("DCodata", [def, params, fields, deriving]) => {
+            define("type-definition", def)?; params_syntax(params)?; fields_syntax(fields)?; deriving_syntax(deriving)?;
+        }
+        ("DSignature", [def, params, methods, defaults, laws]) => {
+            define("class-header", def)?;
+            params_syntax(params)?;
+            typed_names_syntax(methods)?;
+            for eq in array(defaults)? { super::terms::equation_syntax(eq)?; }
+            typed_names_syntax(laws)?;
+        }
+        ("DInstanceHead", [named, name, params, binders, ctx, target, sigs]) => {
+            boolean(named)?;
+            if !matches!(name, J::Null) { define("instance-header", name)?; }
+            segments_syntax(params)?;
+            params_syntax(binders)?;
+            super::types::bounds_syntax(ctx)?;
+            type_syntax(target)?;
+            typed_names_syntax(sigs)?;
+        }
         ("DTypeAlias", [def, params, kind, rhs]) => {
             define("type-definition", def)?;
             params_syntax(params)?;
@@ -334,7 +395,21 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 /// Whether a row is a header row (as opposed to a body or class row).
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
-        | "DCodata" | "DTypeAlias" | "DOpaque" | "DEffect" | "DAttributed")
+        | "DCodata" | "DTypeAlias" | "DOpaque" | "DEffect" | "DAttributed" | "DSignature" | "DInstanceHead")
+}
+
+fn deriving_syntax(value: &J) -> R<()> {
+    for class in array(value)? { super::types::reference_syntax(class)?; }
+    Ok(())
+}
+
+fn typed_names_syntax(value: &J) -> R<()> {
+    for row in array(value)? {
+        let [name, ty] = array(row)? else { return Err(err("invalid typed name")) };
+        text(name)?;
+        type_syntax(ty)?;
+    }
+    Ok(())
 }
 
 pub(crate) struct ModuleRow {
@@ -347,7 +422,7 @@ pub(crate) struct ModuleRow {
 }
 
 impl Decoder<'_> {
-    fn attributes(&mut self, value: &J) -> R<Vec<ast::Attribute>> {
+    pub(super) fn attributes(&mut self, value: &J) -> R<Vec<ast::Attribute>> {
         array(value)?.iter().map(|attr| {
             let [path, args] = array(attr)? else { return Err(err("invalid attribute")) };
             let span = self.span()?;
@@ -377,6 +452,21 @@ impl Decoder<'_> {
             let attrs = self.attributes(attrs)?;
             let name = self.name(name)?;
             Ok(ast::FieldDecl::Field(ast::FieldItem { attrs, name, ty: self.ty(ty)?, erased: boolean(erased)?, span }))
+        }).collect()
+    }
+
+    fn deriving(&mut self, value: &J) -> R<Vec<ast::DerivingItem>> {
+        array(value)?.iter().map(|class| {
+            let span = self.span()?;
+            Ok(ast::DerivingItem { class: self.reference(ast::RefKind::Type, class)?, strategy: None, span })
+        }).collect()
+    }
+
+    fn typed_names(&mut self, value: &J) -> R<Vec<(Name, ast::Type)>> {
+        array(value)?.iter().map(|row| {
+            let [name, ty] = array(row)? else { return Err(err("invalid typed name")) };
+            let name = self.name(name)?;
+            Ok((name, self.ty(ty)?))
         }).collect()
     }
 
@@ -453,7 +543,7 @@ impl Decoder<'_> {
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 Decl::ValueSig { name, modifier, ty: self.ty(ty)?, span }
             }
-            ("DData", [def, params, kind, ctors]) => {
+            ("DData", [def, params, kind, ctors, deriving]) => {
                 let span = self.span()?;
                 let name = self.definition(home, def)?;
                 let params = self.params(params)?;
@@ -465,22 +555,25 @@ impl Decoder<'_> {
                     let name = self.definition(home, def)?;
                     Ok(ast::CtorDecl { attrs, name, ty: self.ty(ty)?, span, splice: None })
                 }).collect::<R<Vec<_>>>()?;
-                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Ctors(ctors), deriving: Vec::new(), span })
+                let deriving = self.deriving(deriving)?;
+                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Ctors(ctors), deriving, span })
             }
-            ("DRecord", [def, params, kind, ctor, fields]) => {
+            ("DRecord", [def, params, kind, ctor, fields, deriving]) => {
                 let span = self.span()?;
                 let name = self.definition(home, def)?;
                 let params = self.params(params)?;
                 let kind = self.optional_type(kind)?;
                 let ctor = match ctor { J::Null => None, c => Some(self.definition(home, c)?) };
                 let fields = self.fields(fields)?;
-                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Record { ctor, fields }, deriving: Vec::new(), span })
+                let deriving = self.deriving(deriving)?;
+                Decl::Data(ast::DataDecl { name, params, kind, body: ast::DataBody::Record { ctor, fields }, deriving, span })
             }
-            ("DCodata", [def, params, fields]) => {
+            ("DCodata", [def, params, fields, deriving]) => {
                 let span = self.span()?;
                 let name = self.definition(home, def)?;
                 let params = self.params(params)?;
-                Decl::Codata(ast::CodataDecl { name, params, fields: self.fields(fields)?, deriving: Vec::new(), span })
+                let fields = self.fields(fields)?;
+                Decl::Codata(ast::CodataDecl { name, params, fields, deriving: self.deriving(deriving)?, span })
             }
             ("DTypeAlias", [def, params, kind, rhs]) => {
                 let span = self.span()?;
@@ -515,6 +608,30 @@ impl Decoder<'_> {
                     multishot.push(boolean(flag)?);
                 }
                 Decl::Effect(ast::EffectDecl { name, params: names, param_kinds: kinds, ops: out_ops, op_multishot: multishot, span })
+            }
+            ("DSignature", [def, params, methods, defaults, laws]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let methods = self.typed_names(methods)?;
+                let defaults = array(defaults)?.iter().map(|eq| self.equation(eq)).collect::<R<Vec<_>>>()?;
+                let laws = self.typed_names(laws)?;
+                Decl::Signature(ast::SigDecl { name, params, type_members: Vec::new(), member_decls: Vec::new(), methods, defaults, laws, span })
+            }
+            ("DInstanceHead", [named, name, params, binders, ctx, target, sigs]) => {
+                let span = self.span()?;
+                let name = match name { J::Null => None, n => Some(self.definition(home, n)?) };
+                let params = self.segments(params)?;
+                let forall_binders = self.params(binders)?;
+                let ctx = self.bounds(ctx)?;
+                let target = self.ty(target)?;
+                let method_sigs = self.typed_names(sigs)?;
+                Decl::Instance(ast::InstDecl {
+                    named: boolean(named)?, name, params, forall_binders, ctx, target,
+                    methods: Vec::new(), method_sigs,
+                    repr_builders: Vec::new(), repr_justifies: Vec::new(), repr_specializes: Vec::new(),
+                    span,
+                })
             }
             _ => return Err(err("unsupported or malformed header row")),
         })

@@ -10703,6 +10703,30 @@ impl Checker {
         self.scope_views = views;
     }
 
+    /// An imported module's bodies were checked when its package was
+    /// built and are not checked again. What its headers still owe this
+    /// program, in the module's place among the others: each class
+    /// default's portable body (the interface names the default by it, and
+    /// the replayed header yields it unchanged), and each instance's
+    /// header work (method schemes, units and dictionary shape).
+    fn admit_imported_module(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
+        self.build_scope(module, true);
+        for signature in &headers.defaults {
+            for (method, equations) in &signature.defaults {
+                let body = self.portable_default_body(equations).ok_or_else(|| {
+                    Error::at(equations[0].span, format!("class default `{method}` uses unsupported interface syntax"))
+                })?;
+                self.method_defaults.insert((module.to_string(), signature.name.clone(), method.clone()), body);
+            }
+        }
+        let pending = self.instance_defs_pending.get(module).cloned().unwrap_or_default();
+        for inst in pending {
+            self.check_instance(module, &inst)?;
+            self.discard_pending_instance(module, &inst_decl_name(&inst));
+        }
+        Ok(())
+    }
+
     fn check_module_bodies<'a>(
         &mut self,
         modules: impl Iterator<Item = &'a str> + Clone,
@@ -10761,7 +10785,11 @@ impl Checker {
             let work = headers.get(name).unwrap_or(&empty);
             let prev_world_scope = self.in_world_root_scope;
             self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(name);
-            let body_res = self.check_bodies(name, work)
+            let body_res = if self.imported_modules.contains(name) {
+                self.admit_imported_module(name, work)
+            } else {
+                self.check_bodies(name, work)
+            }
                 .map_err(|error| in_named_module(&self.module_files, name, error));
             self.in_world_root_scope = prev_world_scope;
             body_res?;
@@ -11374,19 +11402,28 @@ impl Checker {
     fn check_instance(&mut self, module: &str, inst: &ast::InstDecl) -> Result<()> {
         let declaration = fn_id(module, &inst_decl_name(inst));
         let saved_declaration = self.enter_declaration(&declaration.0);
-        let result = self.check_instance_inner(module, inst, &declaration);
+        let imported = self.imported_modules.contains(module);
+        let result = self.check_instance_inner(module, inst, &declaration, imported);
         self.current_declaration = saved_declaration;
         result
     }
 
     #[crate::grows_stack]
-    fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId) -> Result<()> {
+    /// Check one instance. An `imported` instance's method bodies were
+    /// checked when its package was built and live in its object: only its
+    /// header work runs (method schemes, units and dictionary shape).
+    fn check_instance_inner(&mut self, module: &str, inst: &ast::InstDecl, declaration: &GlobalId, imported: bool) -> Result<()> {
         let inst_name = inst_decl_name(inst);
         let resolved = self.resolve_instance_header(inst)?;
         let params = resolved.params;
         let class = resolved.class;
         let args = resolved.args;
         if class == "Represent" {
+            if imported {
+                return Err(Error::at(inst.span, format!(
+                    "instance {inst_name} of Represent in module {module} is imported with its sealed facts, which this interface does not carry yet; check this dependency from source"
+                )));
+            }
             return self.check_represent_instance(module, inst, declaration);
         }
         if class == UPGRADE_CLASS {
@@ -11450,11 +11487,15 @@ impl Checker {
             defaults
         });
         for (mname, mscheme) in &sig.methods {
-            let mut eqs: Vec<ast::Equation> = match &equations {
-                Some(by_method) => by_method.get(mname.as_str()).into_iter().flatten().copied().cloned().collect(),
-                None => inst.methods.iter().filter(|equation| equation.name.text == mname.as_str()).cloned().collect(),
+            let mut eqs: Vec<ast::Equation> = if imported {
+                Vec::new()
+            } else {
+                match &equations {
+                    Some(by_method) => by_method.get(mname.as_str()).into_iter().flatten().copied().cloned().collect(),
+                    None => inst.methods.iter().filter(|equation| equation.name.text == mname.as_str()).cloned().collect(),
+                }
             };
-            let from_default = eqs.is_empty();
+            let from_default = !imported && eqs.is_empty();
             if from_default {
                 let default = match &default_equations {
                     Some(defaults) => defaults.get(mname.as_str()).copied(),
@@ -11801,31 +11842,33 @@ impl Checker {
             method_own.push(own_names.len());
             let mut tparams = params.clone();
             tparams.extend(own_names);
-            self.method_tparams = Some(tparams);
-            let saved_aliases = self.method_annotation_aliases.take();
-            if from_default {
-                self.method_annotation_aliases = Some(body_map.clone());
-            }
-            let equation_refs: Vec<_> = eqs.iter().collect();
-            let checked = self.check_equations(mname, &gid, &scheme, &equation_refs, Vec::new());
-            self.method_annotation_aliases = saved_aliases;
-            self.method_tparams = None;
-            if from_default {
-                self.build_scope(module, true);
-            }
-            checked.map_err(|e| {
+            if !imported {
+                self.method_tparams = Some(tparams);
+                let saved_aliases = self.method_annotation_aliases.take();
                 if from_default {
-                    Error {
-                        span: e.span,
-                        message: format!(
-                            "{} (in the default of {}.{mname}, module {}, taken by instance {inst_name})",
-                            e.message, sig.name, sig.module
-                        ),
-                    }
-                } else {
-                    e
+                    self.method_annotation_aliases = Some(body_map.clone());
                 }
-            })?;
+                let equation_refs: Vec<_> = eqs.iter().collect();
+                let checked = self.check_equations(mname, &gid, &scheme, &equation_refs, Vec::new());
+                self.method_annotation_aliases = saved_aliases;
+                self.method_tparams = None;
+                if from_default {
+                    self.build_scope(module, true);
+                }
+                checked.map_err(|e| {
+                    if from_default {
+                        Error {
+                            span: e.span,
+                            message: format!(
+                                "{} (in the default of {}.{mname}, module {}, taken by instance {inst_name})",
+                                e.message, sig.name, sig.module
+                            ),
+                        }
+                    } else {
+                        e
+                    }
+                })?;
+            }
             // Retain this exact checked callable declaration, rather than
             // reconstructing a scheme from its class or method spelling.
             if !transfer && mscheme.idx_params.is_empty() && mscheme.val_params.is_empty()
@@ -11848,7 +11891,7 @@ impl Checker {
         // Class laws (primitive operations and inline target IR
         // specification section 5): this instance owes its class's laws,
         // checked sample-wise after every module's bodies are known.
-        if !sig.laws.is_empty() {
+        if !sig.laws.is_empty() && !imported {
             let subdicts: Vec<(String, Vec<Ty>)> =
                 InstCtx::dicts(&self.instance_list[self_idx].ctx)
                     .into_iter()
@@ -11872,7 +11915,7 @@ impl Checker {
 
         // Preservation (refinement types design): the transfer's
         // validity condition, checked sample-wise beside the class laws.
-        if transfer {
+        if transfer && !imported {
             let subdicts: Vec<(String, Vec<Ty>)> =
                 InstCtx::dicts(&self.instance_list[self_idx].ctx)
                     .into_iter()
@@ -36202,11 +36245,112 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
         if ctors(mine) != ctors(ty) {
             return Err(disagree(&format!("the constructors of {}", ty.name), &ctors(ty), &ctors(mine)));
         }
+        if mine.fields != ty.fields {
+            return Err(disagree(&format!("the fields of {}", ty.name), &ty.fields.join(", "), &mine.fields.join(", ")));
+        }
+    }
+    let show = |r: &Option<crate::interface::ResolvedScheme>| r.as_ref().map_or("no resolved scheme".to_string(), |r| r.scheme.clone());
+    // A class is its parameters, its methods' slots, schemes and defaults,
+    // and its laws.
+    let classes: HashMap<&str, &crate::interface::SigExport> =
+        checked.exports.signatures.iter().map(|s| (s.identity.as_str(), s)).collect();
+    for class in &package.exports.signatures {
+        let Some(mine) = classes.get(class.identity.as_str()) else {
+            return Err(disagree(&format!("class {}", class.name), &class.identity, "no such class"));
+        };
+        if mine.params != class.params || mine.parameters != class.parameters {
+            return Err(disagree(&format!("the parameters of class {}", class.name), &format!("{:?}", class.parameters), &format!("{:?}", mine.parameters)));
+        }
+        let methods = |s: &crate::interface::SigExport| s.methods.iter()
+            .map(|m| format!("{}@{} : {} [{}]{}", m.name, m.slot, m.scheme, show(&m.resolved), if m.default.is_some() { " with default" } else { "" }))
+            .collect::<Vec<_>>().join("; ");
+        if methods(mine) != methods(class) {
+            return Err(disagree(&format!("the methods of class {}", class.name), &methods(class), &methods(mine)));
+        }
+        if let Some((theirs, _)) = class.methods.iter().zip(&mine.methods).find(|(theirs, ours)| theirs.default != ours.default) {
+            return Err(disagree(&format!("the default of {}.{}", class.name, theirs.name), "its published default", "a different default"));
+        }
+        if mine.laws != class.laws {
+            return Err(disagree(&format!("the laws of class {}", class.name), &format!("{:?}", class.laws), &format!("{:?}", mine.laws)));
+        }
+    }
+    if checked.exports.signatures.len() != package.exports.signatures.len() {
+        return Err(disagree("its exported classes", &package.exports.signatures.len().to_string(), &checked.exports.signatures.len().to_string()));
+    }
+    // An instance is its class, head, context, method units and whether
+    // resolution may select it; its method bodies stay in the package.
+    let instances: HashMap<&str, &crate::interface::InstanceExport> =
+        checked.exports.instances.iter().map(|i| (i.id.as_str(), i)).collect();
+    let header = |i: &crate::interface::InstanceExport| format!(
+        "{} {} given ({}) by [{}]{} : {}",
+        i.class, i.target, i.ctx.join(", "), i.methods.join(", "), if i.implicit { "" } else { " (explicit)" }, show(&i.resolved),
+    );
+    for instance in &package.exports.instances {
+        let Some(mine) = instances.get(instance.id.as_str()) else {
+            return Err(disagree(&format!("instance {}", instance.id), &header(instance), "no such instance"));
+        };
+        if header(mine) != header(instance) {
+            return Err(disagree(&format!("instance {}", instance.id), &header(instance), &header(mine)));
+        }
+        if mine.method_contracts != instance.method_contracts {
+            return Err(disagree(&format!("the method contracts of instance {}", instance.id), &format!("{:?}", instance.method_contracts), &format!("{:?}", mine.method_contracts)));
+        }
+    }
+    if checked.exports.instances.len() != package.exports.instances.len() {
+        return Err(disagree("its exported instances", &package.exports.instances.len().to_string(), &checked.exports.instances.len().to_string()));
     }
     if checked.layouts != package.layouts {
         return Err(disagree("its type layouts", &format!("{:?}", package.layouts), &format!("{:?}", checked.layouts)));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod imported_contract_tests {
+    use super::validate_imported_contract;
+    use crate::interface::{Iface, InstanceExport, MethodExport, SigExport};
+
+    fn package() -> Iface {
+        let mut iface = Iface::new("text/util", "hash");
+        iface.exports.signatures.push(SigExport {
+            name: "Pretty".into(), identity: "text/util.Pretty".into(), exports: vec!["Pretty".into()],
+            params: vec!["a".into()], parameters: Vec::new(),
+            methods: vec![MethodExport {
+                name: "pretty".into(), slot: 0, exports: vec!["pretty".into()],
+                scheme: "forall a. (text/util.Pretty a) => a -> Int".into(), resolved: None, default: None,
+            }],
+            laws: Vec::new(),
+        });
+        iface.exports.instances.push(InstanceExport {
+            id: "text/util.Loud".into(), class: "text/util.Pretty".into(), target: "Int".into(), resolved: None,
+            method_contracts: Vec::new(), method_bodies: Vec::new(), ctx: Vec::new(),
+            methods: vec!["text/util.Loud.pretty".into()], implicit: false,
+        });
+        iface
+    }
+
+    #[test]
+    fn an_instance_header_that_disagrees_with_its_contract_is_refused_by_name() {
+        assert!(validate_imported_contract(&package(), &package()).is_ok());
+        let mut replayed = package();
+        replayed.exports.instances[0].target = "Nat".into();
+        let error = validate_imported_contract(&replayed, &package()).unwrap_err().message;
+        assert!(error.contains("instance text/util.Loud") && error.contains("Pretty Int"), "{error}");
+        let mut implicit = package();
+        implicit.exports.instances[0].implicit = true;
+        assert!(validate_imported_contract(&implicit, &package()).unwrap_err().message.contains("instance text/util.Loud"));
+    }
+
+    #[test]
+    fn a_class_header_that_disagrees_with_its_contract_is_refused_by_name() {
+        let mut replayed = package();
+        replayed.exports.signatures[0].methods[0].slot = 1;
+        let error = validate_imported_contract(&replayed, &package()).unwrap_err().message;
+        assert!(error.contains("the methods of class Pretty"), "{error}");
+        let mut missing = package();
+        missing.exports.signatures.clear();
+        assert!(validate_imported_contract(&missing, &package()).unwrap_err().message.contains("class Pretty"));
+    }
 }
 
 /// The file a module's interface provenance names: the package-relative
@@ -36509,6 +36653,37 @@ fn encode_base_checkpoint(
         module.put(&mut w);
     }
     w.finish()
+}
+
+/// How the native table names a source reference, resolved in the
+/// checker's current module scope: an `i.` identity for a declaration, a
+/// builtin spelling, or `None` when nothing in scope answers.
+fn native_reference(c: &Checker, kind: ast::RefKind, parts: &[&str]) -> Option<String> {
+    if parts.is_empty() { return None; }
+    let span = ast::Span::new(1, 1);
+    match kind {
+        ast::RefKind::Type => {
+            if let Ok(ty) = c.lookup_type(parts) {
+                return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
+            }
+            let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+            if let Some(alias) = c.lookup_type_alias_path(&path) {
+                return Some(if alias.module == "<builtin>" { alias.identity } else { interface_global(&alias.identity) });
+            }
+            let signature = c.lookup_sig(&path).ok()?;
+            let identity = c.signature_key(&signature.module, &signature.name);
+            Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
+        }
+        ast::RefKind::Value => {
+            let (name, qualifiers) = parts.split_last()?;
+            let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
+            c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
+        }
+        ast::RefKind::Effect => {
+            let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
+            c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
+        }
+    }
 }
 
 #[crate::grows_stack]
@@ -37504,33 +37679,7 @@ fn check_program_multi_full_prepared_core(
                         continue;
                     }
                     c.set_scope(&module);
-                    let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
-                        if parts.is_empty() { return None; }
-                        let span = ast::Span::new(1, 1);
-                        match kind {
-                            ast::RefKind::Type => {
-                                if let Ok(ty) = c.lookup_type(parts) {
-                                    return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
-                                }
-                                let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                                if let Some(alias) = c.lookup_type_alias_path(&path) {
-                                    return Some(if alias.module == "<builtin>" { alias.identity } else { interface_global(&alias.identity) });
-                                }
-                                let signature = c.lookup_sig(&path).ok()?;
-                                let identity = c.signature_key(&signature.module, &signature.name);
-                                Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
-                            }
-                            ast::RefKind::Value => {
-                                let (name, qualifiers) = parts.split_last()?;
-                                let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
-                                c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
-                            }
-                            ast::RefKind::Effect => {
-                                let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                                c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
-                            }
-                        }
-                    };
+                    let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
                     let (written_len, unsupported, headers, provenance) = crate::native_wire::encode_decls_to_writer(
                         source,
                         &module,
@@ -37570,9 +37719,10 @@ fn check_program_multi_full_prepared_core(
     // The final header pass has now resolved every genuinely deferred
     // declaration. Complete that pending family work as well as new source
     // work; successful groups, headers and instances are consumed only once.
-    let imported_modules = c.imported_modules.clone();
+    // An interface-imported module takes its place here with header work
+    // only (`admit_imported_module`).
     c.check_module_bodies(family_names.iter().map(String::as_str).chain(modules.iter()
-        .filter(|module| !shadow_names.contains(module.name.text.as_str()) && !imported_modules.contains(&module.name.text))
+        .filter(|module| !shadow_names.contains(module.name.text.as_str()))
         .map(|module| module.name.text.as_str())), phase_trace, &mut completed_body_headers,
         if probe.is_none() { BodyRelease::All } else { BodyRelease::Program })?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
@@ -37769,33 +37919,7 @@ fn check_program_multi_full_prepared_core(
         {
             spilled_jobs.push((module, source.span, source_hash, off, len, unsupported, headers, provenance, bindings));
         } else {
-            let resolve = |kind: ast::RefKind, parts: &[&str]| -> Option<String> {
-                if parts.is_empty() { return None; }
-                let span = ast::Span::new(1, 1);
-                match kind {
-                    ast::RefKind::Type => {
-                        if let Ok(ty) = c.lookup_type(parts) {
-                            return Some(if ty.module == "<builtin>" { ty.identity } else { interface_global(&ty.identity) });
-                        }
-                        let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                        if let Some(alias) = c.lookup_type_alias_path(&path) {
-                            return Some(if alias.module == "<builtin>" { alias.identity } else { interface_global(&alias.identity) });
-                        }
-                        let signature = c.lookup_sig(&path).ok()?;
-                        let identity = c.signature_key(&signature.module, &signature.name);
-                        Some(if signature.module == "<builtin>" { identity } else { interface_global(&identity) })
-                    }
-                    ast::RefKind::Value => {
-                        let (name, qualifiers) = parts.split_last()?;
-                        let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
-                        c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
-                    }
-                    ast::RefKind::Effect => {
-                        let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
-                        c.effect_head(&path, true).ok().map(|identity| if identity.contains('.') { interface_global(&identity) } else { identity })
-                    }
-                }
-            };
+            let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
             let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
                 .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
             let file = provenance_file(&c, scx, module);

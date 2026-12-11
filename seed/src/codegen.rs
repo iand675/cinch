@@ -1736,7 +1736,10 @@ fn emit_module_cow(
     }
     for mut u in units {
         let primitive = primitive_symbols.contains(&u.name);
-        if !emitted_symbol(&u.name, emit_modules) && !primitive {
+        // A unit's tail worker (`name#tail`) is defined, and private, with
+        // its unit: a private copy named by symbol covers its worker too.
+        let owner = u.name.strip_suffix("#tail").unwrap_or(&u.name).to_string();
+        if !emitted_symbol(&owner, emit_modules) && !primitive {
             continue;
         }
         if let Some(reachable) = &reachable {
@@ -1762,7 +1765,7 @@ fn emit_module_cow(
             &mut out,
             &u,
             group,
-            if private(&u.name) {
+            if private(&owner) {
                 Some("internal")
             } else if !shared && reg.elfv1_tail_groups.as_ref().is_some_and(|groups| {
                 groups.contains_key(u.name.strip_suffix("#tail").unwrap_or(&u.name))
@@ -2070,6 +2073,24 @@ fn canonical_instance_info<'a>(instance: &crate::core::InstanceDef,
     }
     Ok(InstInfo { subdict_count: instance.subdict_count, method_count: instance.method_count,
         methods, fields, values })
+}
+
+/// [`canonical_instance_info`] for an instance whose method units a linked
+/// package object defines: its published dictionary row, which must name
+/// the units the instance's header gives.
+fn imported_instance_info(instance: &crate::core::InstanceDef, row: &crate::core::ImportedDictionaryAbi) -> Result<InstInfo> {
+    let names_agree = row.methods.len() == instance.methods.len()
+        && row.methods.iter().zip(&instance.methods).all(|((name, _), id)| name.as_str() == &*id.0);
+    if !names_agree || row.context_arity != instance.subdict_count || instance.methods.len() != instance.method_count {
+        return err(format!("instance {} does not match the dictionary its package object publishes", instance.id));
+    }
+    Ok(InstInfo {
+        subdict_count: instance.subdict_count,
+        method_count: instance.method_count,
+        methods: row.methods.clone(),
+        fields: row.fields.clone(),
+        values: row.values.clone(),
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -2560,6 +2581,18 @@ impl Registry {
                         ),
                     ),
                     ("fields", classes(&info.fields)?),
+                    // What a program that knows this instance only by its
+                    // header needs to build or read the dictionary.
+                    (
+                        "arities",
+                        J::Arr(info.methods.iter().map(|(_, arity)| J::from(*arity as u64)).collect()),
+                    ),
+                    (
+                        "values",
+                        J::Arr(info.values.iter()
+                            .map(|slots| J::Arr(slots.iter().map(|slot| J::from(*slot as u64)).collect()))
+                            .collect()),
+                    ),
                 ]),
             );
         }
@@ -2836,10 +2869,17 @@ impl Registry {
             if reg.insts.contains_key(inst.id.0.as_str()) {
                 return err(format!("duplicate instance {}", inst.id));
             }
-            let info = canonical_instance_info(inst, |method| {
-                fn_definitions.get(method.0.as_str()).copied().ok_or_else(||
-                    crate::Error::plain(format!("instance {} method {} is not a defined function", inst.id, method)))
-            })?;
+            // An instance checked against its package's interface has no
+            // method units here; its object published the dictionary.
+            let imported = p.imported_dictionaries.get(inst.id.0.as_str())
+                .filter(|_| inst.methods.iter().any(|method| !fn_definitions.contains_key(method.0.as_str())));
+            let info = match imported {
+                Some(row) => imported_instance_info(inst, row)?,
+                None => canonical_instance_info(inst, |method| {
+                    fn_definitions.get(method.0.as_str()).copied().ok_or_else(||
+                        crate::Error::plain(format!("instance {} method {} is not a defined function", inst.id, method)))
+                })?,
+            };
             let name = format!("{}.mk", inst.id.0);
             reg.add_unit(&name, inst.subdict_count)?;
             reg.insts.insert(inst.id.0.to_string(), info);

@@ -476,6 +476,12 @@ impl Checker {
                         .then(|| format!("{} {}", class.name, row_var.text));
                 }
             }
+            // Compiler-known obligations over one type (`Nonempty b`,
+            // `Copy a`): the checker reads the bare name, so does the reader.
+            if matches!(class.name.as_str(), "Nonempty" | "Copy" | "Share" | "Kernel" | "Boxed") {
+                let argument = self.resolved_source_type(&arguments[0], scheme, vars, references, false)?;
+                return Some(format!("{} {argument}", class.name));
+            }
             return None;
         }
         if class.param_kinds.iter()

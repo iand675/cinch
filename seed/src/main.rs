@@ -85,7 +85,7 @@ flags:
   --object-roots <path>  concrete library variants demanded by a consumer
   --interface-package-only   omit optional unfoldings from the packed object
   --interface-package-private <module>  keep one object-only module in the packed ABI
-  --package-object <path>  link an installed package object in build/run
+  --package-object <path>  link an installed package object in check/emit-ir/build/run
   --shared              build a native shared library (without main)
   --native-object <path> link a native object/archive (repeatable)
   --opt-level <0|1|2|3>  clang's optimization level for build, run and
@@ -869,7 +869,7 @@ fn main() {
                     }
                 }
             }
-            "--package-object" if matches!(mode, Mode::Check | Mode::EmitObject | Mode::Build | Mode::Run) => {
+            "--package-object" if matches!(mode, Mode::Check | Mode::EmitIr | Mode::EmitObject | Mode::Build | Mode::Run) => {
                 i += 1;
                 match rest.get(i) {
                     Some(path) => opts.package_objects.push(PathBuf::from(path)),

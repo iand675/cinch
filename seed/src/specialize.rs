@@ -1005,6 +1005,7 @@ fn specialize_with_roots(program: &Program, report: &mut OptReport, roots: &[Obj
     if let Some(origins) = origins.as_deref_mut() {
         origins.entries.sort_unstable_by(|left, right| left.residual.0.cmp(&right.residual.0));
     }
+    bind_imported_copies(&mut out);
     out
 }
 
@@ -1318,7 +1319,90 @@ fn specialize_with_roots_owned(mut program: Program, report: &mut OptReport) -> 
     program.fns = new_fns;
     report.versions.sort();
     report.unrecorded = unrecorded;
+    bind_imported_copies(&mut program);
     program
+}
+
+/// A polymorphic unit a linked package object defines, which this program
+/// knows only by its interface, has no body here to copy (unless its
+/// template came with the package and was copied above). Each remaining
+/// reference at a concrete class vector names the copy the object defines
+/// for its own use at that vector, as a copy made here would be named. A
+/// vector the object has no copy for stays as written, and
+/// [`unbound_imported_copies`] names it.
+fn bind_imported_copies(program: &mut Program) {
+    if program.imported_units.is_empty() {
+        return;
+    }
+    let defined: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
+    let imported = &program.imported_units;
+    let copy = |unit: &GlobalId, classes: &[Class]| -> Option<GlobalId> {
+        if classes.is_empty() || classes.iter().any(|c| c.is_param()) || defined.contains(&*unit.0) {
+            return None;
+        }
+        let name = spec_name(&unit.0, classes);
+        imported.contains_key(&name).then(|| GlobalId(name.into()))
+    };
+    #[crate::grows_stack]
+    fn walk(e: &mut Core, copy: &dyn Fn(&GlobalId, &[Class]) -> Option<GlobalId>) {
+        match e {
+            Core::Global(g, v) => {
+                if let Some(named) = copy(g, v) { *g = named; }
+            }
+            Core::Lam { fn_id, classes, .. } => {
+                if let Some(named) = copy(fn_id, classes) { *fn_id = named; }
+            }
+            Core::Quote { body: Some(b), .. } => walk(b, copy),
+            Core::App(f, _) => walk(f, copy),
+            _ => {}
+        }
+        for k in child_slots(e) {
+            walk(k, copy);
+        }
+    }
+    let mut fns = std::mem::take(&mut program.fns);
+    for f in &mut fns {
+        walk(&mut f.body, &copy);
+    }
+    program.fns = fns;
+}
+
+/// The references to a polymorphic unit a linked package object owns at a
+/// class vector neither its object defines nor this program could copy
+/// (it has no template), each with that vector. Instantiating such a copy
+/// from the package's template is slice 2b (design/interface-checking.md
+/// section 4.9).
+pub fn unbound_imported_copies(program: &Program) -> Vec<(String, Vec<Class>)> {
+    if program.external_modules.is_empty() {
+        return Vec::new();
+    }
+    let packages: HashSet<&str> = program.external_modules.iter().map(String::as_str).collect();
+    let defined: HashSet<&str> = program.fns.iter().map(|f| &*f.id.0).collect();
+    let mut out = BTreeSet::new();
+    #[crate::grows_stack]
+    fn walk(e: &Core, check: &mut dyn FnMut(&GlobalId, &[Class])) {
+        match e {
+            Core::Global(g, v) => check(g, v),
+            Core::Lam { fn_id, classes, .. } => check(fn_id, classes),
+            Core::Quote { body: Some(b), .. } => walk(b, check),
+            Core::App(f, _) => walk(f, check),
+            _ => {}
+        }
+        for k in child_slots_imm(e) {
+            walk(k, check);
+        }
+    }
+    let mut check = |unit: &GlobalId, classes: &[Class]| {
+        if !classes.is_empty() && !defined.contains(&*unit.0) && !program.imported_units.contains_key(&*unit.0)
+            && crate::core::symbol_in_modules(&unit.0, &packages)
+        {
+            out.insert((unit.0.to_string(), classes.to_vec()));
+        }
+    };
+    for f in &program.fns {
+        walk(&f.body, &mut check);
+    }
+    out.into_iter().collect()
 }
 
 pub fn optimize_with_foreign_owned(

@@ -2157,19 +2157,67 @@ struct ImportedPackages {
 
 impl ImportedPackages {
     /// Each imported module's imports and enclosing module, as its
-    /// interface records them.
+    /// interface records them, with the deriver and `meta attr` modules
+    /// its deriving clauses and attributes load, as the source scan adds
+    /// them (`deriver_module`), so their rules run for it.
     fn module_imports(&self) -> HashMap<String, (Vec<String>, Option<String>)> {
         self.headers
             .iter()
             .map(|(name, module)| {
-                let imports = module
+                let mut imports: Vec<String> = module
                     .imports
                     .iter()
                     .map(|import| import.path.segments.iter().map(|s| s.text.as_str()).collect::<Vec<_>>().join("/"))
                     .collect();
+                let mut implicit = Vec::new();
+                for decl in &module.decls {
+                    implicit_rule_imports(decl, &mut implicit);
+                }
+                for derived in implicit {
+                    if derived != *name && !imports.contains(&derived) {
+                        imports.push(derived);
+                    }
+                }
                 (name.clone(), (imports, module.parent_module.clone()))
             })
             .collect()
+    }
+}
+
+/// The modules a declaration loads without an `import`, as the source scan
+/// finds them: the deriver of each class its deriving clause or
+/// `#[derive(..)]` names, and the `meta/attr/<name>` module of each
+/// attribute the base declares.
+#[crate::grows_stack]
+fn implicit_rule_imports(decl: &crate::ast::Decl, out: &mut Vec<String>) {
+    use crate::ast::Decl;
+    fn class_name(path: &crate::ast::ConPath) -> String {
+        let last = path.segments.last().map(|s| s.text.as_str()).unwrap_or_default();
+        last.rsplit(['/', '.']).next().unwrap_or_default().to_string()
+    }
+    let mut push = |module: Option<String>| {
+        if let Some(module) = module.filter(|m| !out.contains(m)) {
+            out.push(module);
+        }
+    };
+    match decl {
+        Decl::Data(data) => data.deriving.iter().for_each(|item| push(deriver_module(&class_name(&item.class)))),
+        Decl::Codata(codata) => codata.deriving.iter().for_each(|item| push(deriver_module(&class_name(&item.class)))),
+        Decl::OpenData(open) => open.deriving.iter().for_each(|item| push(deriver_module(&class_name(&item.class)))),
+        Decl::Attributed { attrs, inner } => {
+            for attr in attrs {
+                let name = attr.name();
+                if name == "derive" {
+                    for class in attr.args.as_deref().unwrap_or_default().split(|c: char| !c.is_alphanumeric()) {
+                        push(deriver_module(class));
+                    }
+                }
+                let module = format!("meta/attr/{name}");
+                push(base_declares_module(&module).then_some(module));
+            }
+            implicit_rule_imports(inner, out);
+        }
+        _ => {}
     }
 }
 
@@ -2236,18 +2284,18 @@ pub(crate) fn checking_profile(profile: &crate::core::TargetProfile) -> String {
     format!("target={profile:?}\nbuild={:?}", crate::core::BuildProfiles::of_target(profile))
 }
 
-/// The build's lowering scope. Linking package objects specializes their
-/// templates and `--interface-optimisations` inlines another package's
-/// bodies, so either one is a whole-program build; anything else is
+/// The build's lowering scope. Linking package objects defaults to a
+/// whole-program build, which specializes their templates; a narrower scope
+/// keeps the packages' exports opaque. `--interface-optimisations` inlines
+/// another package's bodies, so it is whole-program only. Anything else is
 /// module-scoped unless `--lowering-scope` says otherwise.
 fn effective_lowering_scope(opts: &DriverOptions) -> Result<crate::interface::LoweringScope> {
     use crate::interface::LoweringScope;
-    let crosses = opts.interface_optimisations.is_some() || !opts.package_objects.is_empty();
     match opts.lowering_scope {
-        None if crosses => Ok(LoweringScope::Whole),
+        None if opts.interface_optimisations.is_some() || !opts.package_objects.is_empty() => Ok(LoweringScope::Whole),
         None => Ok(LoweringScope::Module),
-        Some(scope) if crosses && scope != LoweringScope::Whole => Err(Error::plain(
-            "linked package objects and --interface-optimisations lower across package boundaries and need --lowering-scope whole",
+        Some(scope) if opts.interface_optimisations.is_some() && scope != LoweringScope::Whole => Err(Error::plain(
+            "--interface-optimisations lowers across package boundaries and needs --lowering-scope whole",
         )),
         Some(scope) => Ok(scope),
     }
@@ -7968,36 +8016,37 @@ fn base_artifact_eligible(
         && !module_preludes.keys().any(|m| base.contains(m.as_str()))
 }
 
-/// The units a program linking the base artifact defines itself, as
-/// private copies (`Program::private_modules` takes symbols as well as
-/// modules): every unit outside the program's own modules that the
-/// artifact's object does not define. Those are the program's own
-/// specialisations and representations of base code, the units whole-
-/// program passes generate (lambda-set constructors such as
-/// `#Defunc$0$0`), and the compiler's own `Tuple.N` and `<builtin>` units.
-fn base_private_units(program: &crate::core::Program, shipped: &[String]) -> Vec<String> {
-    let shipped: HashSet<&str> = shipped.iter().map(String::as_str).collect();
+/// The units a program linking objects defines itself, as private copies
+/// (`Program::private_modules` takes symbols as well as modules): every
+/// unit `foreign` claims that no linked object defines. Those are the
+/// program's own specialisations (by type, `name@OO`, or by value,
+/// `name.sp121`) and representations of the linked code, the units
+/// whole-program passes generate (lambda-set constructors such as
+/// `#Defunc$0$0`), and the compiler's own `Tuple.N` and `<builtin>`
+/// units. A copy keeps its dependency-derived name with internal linkage,
+/// so every pass that decides how it is called (ownership's lent entries,
+/// code generation's emission) sees one program-owned unit, and nothing
+/// refers to an entry point only the dependency could define.
+fn linked_private_units(program: &crate::core::Program, foreign: impl Fn(&str) -> bool) -> Vec<String> {
     let provided = |symbol: &str| program.imported_units.contains_key(symbol);
-    let defined_elsewhere = |symbol: &str| crate::core::symbol_in_modules(symbol, &shipped) || provided(symbol);
+    let owned = |symbol: &str| foreign(symbol) && !provided(symbol);
     let mut private = vec!["Tuple".to_string(), "<builtin>".to_string()];
     for f in &program.fns {
-        if !defined_elsewhere(&f.id.0) {
+        if owned(&f.id.0) {
             private.push(f.id.0.to_string());
         }
     }
     for instance in &program.instances {
-        if !crate::core::symbol_in_modules(&instance.id.0, &shipped)
-            && !provided(&format!("{}.mk", instance.id.0))
-        {
+        if foreign(&instance.id.0) && !provided(&format!("{}.mk", instance.id.0)) {
             private.push(instance.id.0.to_string());
         }
     }
     for plan in &program.prims {
-        if !defined_elsewhere(&plan.unit) {
+        if owned(&plan.unit) {
             private.push(plan.unit.clone());
         }
     }
-    private.extend(statically_named_units(program, &shipped, &private));
+    private.extend(statically_named_units(program, &foreign, &private));
     private
 }
 
@@ -8017,28 +8066,23 @@ fn base_private_units(program: &crate::core::Program, shipped: &[String]) -> Vec
 /// unit through its symbol or its accessor and need no copy.
 fn statically_named_units(
     program: &crate::core::Program,
-    shipped: &HashSet<&str>,
+    foreign: &impl Fn(&str) -> bool,
     private: &[String],
 ) -> Vec<String> {
     let mut quoted = Vec::new();
     for f in &program.fns {
         crate::simplify::units_quoted(&f.body, &mut quoted);
     }
-    let mut out: Vec<String> = quoted
-        .into_iter()
-        .filter(|unit| !crate::core::symbol_in_modules(unit, shipped))
-        .collect();
+    let mut out: Vec<String> = quoted.into_iter().filter(|unit| foreign(unit)).collect();
     let copied: HashSet<&str> = private.iter().chain(out.iter()).map(String::as_str).collect();
     let mut methods = Vec::new();
     for instance in &program.instances {
-        if crate::core::symbol_in_modules(&instance.id.0, shipped)
-            || crate::core::symbol_in_modules(&instance.id.0, &copied)
-        {
+        if !foreign(&instance.id.0) || crate::core::symbol_in_modules(&instance.id.0, &copied) {
             methods.extend(
                 instance
                     .methods
                     .iter()
-                    .filter(|m| !crate::core::symbol_in_modules(&m.0, shipped))
+                    .filter(|m| foreign(&m.0))
                     .map(|m| m.0.to_string()),
             );
         }
@@ -8224,6 +8268,43 @@ fn package_lss_and_units(
         }
     }
     Ok((lss_out, unit_out))
+}
+
+/// The instance dictionaries the package objects define (`"dictionaries"`
+/// in each ABI): for an instance a program checked against a package's
+/// interface, code generation has its header but not its method units.
+fn package_dictionaries(
+    objects: &[PathBuf],
+) -> Result<std::collections::BTreeMap<String, crate::core::ImportedDictionaryAbi>> {
+    let mut out = std::collections::BTreeMap::new();
+    for object in objects {
+        let abi = read_package_execution_shared(object)?;
+        let Some(rows) = abi.get("dictionaries").and_then(serde_json::Value::as_object) else { continue };
+        for (symbol, row) in rows {
+            let malformed = || Error::plain(format!("{}: malformed dictionary row for {symbol}", object.display()));
+            let numbers = |value: &serde_json::Value| -> Option<Vec<usize>> {
+                value.as_array()?.iter().map(|n| n.as_u64().map(|n| n as usize)).collect()
+            };
+            let names = row.get("methods").and_then(serde_json::Value::as_array).ok_or_else(malformed)?;
+            let arities = row.get("arities").and_then(numbers).ok_or_else(malformed)?;
+            let fields = row.get("fields").and_then(serde_json::Value::as_array)
+                .and_then(|fields| fields.iter().map(parse_abi_class).collect::<Option<Vec<_>>>())
+                .ok_or_else(malformed)?;
+            let values = row.get("values").and_then(serde_json::Value::as_array)
+                .and_then(|values| values.iter().map(numbers).collect::<Option<Vec<_>>>())
+                .ok_or_else(malformed)?;
+            let context_arity = row.get("context_arity").and_then(serde_json::Value::as_u64).ok_or_else(malformed)? as usize;
+            if names.len() != arities.len() || values.len() != arities.len() || fields.len() != arities.len() {
+                return Err(malformed());
+            }
+            let methods = names.iter().zip(arities)
+                .map(|(name, arity)| name.as_str().map(|name| (name.to_string(), arity)))
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(malformed)?;
+            out.insert(symbol.clone(), crate::core::ImportedDictionaryAbi { context_arity, methods, fields, values });
+        }
+    }
+    Ok(out)
 }
 
 /// The lent conventions the package objects publish: each unit row with a
@@ -8560,9 +8641,6 @@ fn driver_with_profile_opts_impl(
         && (mode != Mode::EmitObject || !opts.emit_modules.is_empty() || !opts.package_objects.is_empty())
     {
         return Err(Error::plain("--interface-package-only requires a packed standalone object"));
-    }
-    if mode != Mode::EmitObject && !opts.package_objects.is_empty() && mode == Mode::EmitIr {
-        return Err(Error::plain("package objects require build or run mode"));
     }
     check_execution_target(mode, profile, &opts.program_args)?;
     let mut emit_modules = opts.emit_modules.clone();
@@ -9351,7 +9429,7 @@ fn driver_with_profile_opts_impl(
     // for. A unit of a module this compilation defines keeps its own body:
     // a source module shadows the external one.
     let mut program = program;
-    if !opts.package_objects.is_empty() {
+    if !opts.package_objects.is_empty() && lowering_scope == crate::interface::LoweringScope::Whole {
         let mut present: HashSet<String> = program.fns.iter().map(|f| f.id.0.to_string()).collect();
         for object in &opts.package_objects {
             let pkg_cpk = package_execution_path(object);
@@ -9363,6 +9441,34 @@ fn driver_with_profile_opts_impl(
                 }
             }
         }
+    } else if !opts.package_objects.is_empty() {
+        // At `local` and `module` scope a linked package's exports are
+        // opaque: no body of its crosses into this program, so no template
+        // is instantiated and a dependency checked from source gives up the
+        // checked bodies of its own definitions here, after every check has
+        // run: every unit its object defines, every value it exports and
+        // every class default it declares, with their lifted parts. A copy
+        // made for this program under the package's name stays: the object
+        // cannot define it, and it is the program's private unit. The
+        // program then lowers against the package's object exactly as it
+        // does checked from the interface.
+        let (_, provided) = package_lss_and_units(&opts.package_objects)?;
+        let mut packages = HashSet::new();
+        let mut own: HashSet<String> = provided.into_keys().collect();
+        for object in &opts.package_objects {
+            packages.extend(package_object_modules(object)?);
+            for (iface, _) in crate::interface::read_package(&package_execution_path(object))? {
+                own.extend(iface.exports.values.iter().map(|value| value.symbol.clone()));
+                for class in &iface.exports.signatures {
+                    own.extend(class.methods.iter().map(|method| format!("{}.{}.{}.default", iface.module, class.name, method.name)));
+                }
+            }
+        }
+        program.fns.retain(|f| {
+            let unit = f.id.0.as_ref();
+            !crate::core::symbol_in_modules(unit, &packages)
+                || !crate::core::symbol_in_modules(unit.strip_suffix("#tail").unwrap_or(unit), &own)
+        });
     }
     let (mut program, foreign) = if let Some(package) = &opts.interface_optimisations {
         let table = crate::ifaceopt::load_package(package)?;
@@ -9430,6 +9536,7 @@ fn driver_with_profile_opts_impl(
         ext_list.sort();
         program.imported_lss = imported_lss;
         program.imported_units = imported_units;
+        program.imported_dictionaries = package_dictionaries(&opts.package_objects)?;
         program.external_modules = ext_list;
     }
     // Core dumps (design/core-output.md section 2): the checked program
@@ -9643,6 +9750,19 @@ fn driver_with_profile_opts_impl(
     };
     trim_allocator();
     trace_driver_phase(phase_trace, "optimization.end");
+    // A linked package's polymorphic function called at a class vector its
+    // object has no copy for and whose body did not come as a template:
+    // say which, rather than leave the linker to report a missing symbol.
+    // A check has not specialised the program, so its references still
+    // name the polymorphic units themselves.
+    let unbound = if mode == Mode::Check { Vec::new() } else { crate::specialize::unbound_imported_copies(&program) };
+    if let Some((unit, classes)) = unbound.into_iter().next() {
+        return Err(Error::plain(format!(
+            "{unit} is called at representation classes `{}`; its package object defines no copy at those classes \
+             and does not carry its body as a template, and instantiating it from the package is not supported yet",
+            crate::repr::spec_name("", &classes).trim_start_matches('@'),
+        )));
+    }
     // Core-IR forward-mode (JVP) and reverse-mode (VJP) automatic differentiation
     // (`seed/src/ad.rs`). Runs before Typed Array IR optimization so differentiated
     // array programs participate in fusion, scheduling, and storage planning.
@@ -9729,13 +9849,21 @@ fn driver_with_profile_opts_impl(
     program.private_modules = if emit_modules.is_empty() {
         Vec::new()
     } else if base_artifact.is_some() {
-        base_private_units(&program, &emit_modules)
+        let shipped: HashSet<&str> = emit_modules.iter().map(String::as_str).collect();
+        linked_private_units(&program, |symbol| !crate::core::symbol_in_modules(symbol, &shipped))
     } else {
-        prelude_module_names
+        let mut private: Vec<String> = prelude_module_names
             .into_iter()
             .filter(|m| !emit_modules.contains(m))
             .chain(["Tuple".to_string(), "<builtin>".to_string()])
-            .collect()
+            .collect();
+        // A linked package's units the program copied (a specialisation by
+        // type or value) are the program's own, as with the base artifact.
+        let packages: HashSet<&str> = program.external_modules.iter().map(String::as_str).collect();
+        if !packages.is_empty() {
+            private.extend(linked_private_units(&program, |symbol| crate::core::symbol_in_modules(symbol, &packages)));
+        }
+        private
     };
     if mode != Mode::Check && std::env::var_os("CINCH_NO_PRUNE").is_none() {
         let mut roots: Vec<String> = if mode == Mode::EmitObject {
@@ -9797,9 +9925,13 @@ fn driver_with_profile_opts_impl(
         let pruned = if mode == Mode::EmitObject || !program.private_modules.is_empty() {
             let mut excluded = unselected.clone();
             excluded.extend(program.private_modules.iter().cloned());
-            // The base artifact's own units are no roots here either: its
-            // object defines what it exports.
+            // The base artifact's and the linked packages' own units are no
+            // roots here either: their objects define what they export. A
+            // dependency checked from source otherwise keeps its instances,
+            // constructors and the primitives their bodies use, which its
+            // interface leaves out.
             excluded.extend(base_modules.iter().cloned());
+            excluded.extend(program.external_modules.iter().cloned());
             crate::simplify::prune_excluding(&mut program, &roots, &excluded)
         } else {
             crate::simplify::prune(&mut program, &roots)

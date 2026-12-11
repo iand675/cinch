@@ -9,6 +9,7 @@ use crate::lexer::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod headers;
+mod terms;
 mod types;
 pub(crate) use types::Decoder;
 use types::{params_syntax, type_syntax};
@@ -151,6 +152,11 @@ struct Encoder<'a> {
     resolve: Resolver<'a>,
     /// Spans recorded while encoding the current row, in visiting order.
     spans: std::cell::RefCell<Vec<Span>>,
+    /// Set while a header row is encoded. A header may name a type or
+    /// effect by the spelling the checker reads directly (`Type`, `IO`);
+    /// body rows stay limited to identities and the kernel builtins the
+    /// native evaluator implements.
+    header: std::cell::Cell<bool>,
 }
 impl Encoder<'_> {
     fn global(&self, kind: RefKind, p: &ast::ConPath) -> R<String> {
@@ -162,9 +168,27 @@ impl Encoder<'_> {
         let refinement_constructor = kind == RefKind::Value
             && (ordinary.is_none() || ordinary.as_deref() == Some(NONZERO_REFINEMENT))
             && (self.resolve)(RefKind::Type, &parts).as_deref() == Some(NONZERO_REFINEMENT);
+        // A header may keep a spelling the checker reads without a scope
+        // lookup: a type the checker registers as builtin, an intrinsic
+        // type (`Type`, `Ref`, `->`), or an effect label no declared effect
+        // answers, which the checker treats as a symbolic label (`IO`).
+        let spelled = (self.header.get() && ordinary.is_none() && kernel.is_none() && !refinement_constructor)
+            .then_some(())
+            .and_then(|()| match (kind, parts.as_slice()) {
+                (RefKind::Type, [name]) if crate::check::intrinsic_type_spelling(name) => Some(name.to_string()),
+                (RefKind::Effect, [name]) => Some(name.to_string()),
+                _ => None,
+            });
         let result = ordinary.or_else(|| kernel.map(String::from))
             .or_else(|| refinement_constructor.then(|| NONZERO_REFINEMENT.into()))
+            .or(spelled)
             .ok_or_else(|| err(&format!("unresolved source reference {}", parts.join("/"))))?;
+        // A header decodes a non-identity reference as a bare name, which
+        // reads back the same only when it is the spelling the source wrote.
+        let spelling = self.header.get() && !result.starts_with("i.");
+        if spelling && (parts.len() != 1 || result != parts[0]) {
+            return Err(err("a builtin reference whose identity is not its spelling"));
+        }
         let matches_binding = |binding: &ast::ResolvedName| -> bool {
             if binding.kind() != kind && !(refinement_constructor && binding.kind() == RefKind::Type) { return false; }
             if binding.module() == "<builtin>" { return result == binding.name() || kernel == Some(result.as_str()); }
@@ -176,10 +200,10 @@ impl Encoder<'_> {
         }
         if last.scoped_reference().is_some_and(|scope| !scope.candidates(kind).iter().any(matches_binding)
             && !(refinement_constructor && scope.candidates(RefKind::Type).iter().any(matches_binding))
-            && !(kernel.is_some() && scope.candidates(kind).is_empty())) {
+            && !((kernel.is_some() || spelling) && scope.candidates(kind).is_empty())) {
             return Err(err("captured reference has no portable defining authority"));
         }
-        if !builtin(&result) { raw(&result)?; }
+        if spelling { local(&result)?; } else if !builtin(&result) { raw(&result)?; }
         Ok(result)
     }
     fn definition(&self, member: &str) -> J { interface::interface_global(&format!("{}.{}", self.home, member)).into() }
@@ -497,7 +521,10 @@ impl Encoder<'_> {
         }
         let declaration_name = |member: &str| self.definition(member);
         for decl in declarations {
-            match self.header_row(decl) {
+            self.header.set(true);
+            let header = self.header_row(decl);
+            self.header.set(false);
+            match header {
                 Ok(Some(row)) => emit(row, self.spans.take(), index)?,
                 Ok(None) => { self.spans.take(); }
                 Err(_) => {
@@ -746,7 +773,7 @@ fn parameterized(module: &ast::Module, identity: &str, unsupported: &mut BTreeSe
 /// release `module.decls` before typechecking bodies.
 pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<EncodedRows> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default() };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let rows = if module.params.is_empty() {
@@ -771,7 +798,7 @@ pub(crate) fn encode_decls_to_writer(
     scratch: &mut String,
 ) -> R<(usize, BTreeSet<String>, BTreeSet<String>, Vec<(Vec<Span>, usize)>)> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default() };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let mut provenance = Vec::new();
@@ -1540,6 +1567,8 @@ mod tests {
                 Decl::Import(d) => d.span,
                 Decl::Export(d) => d.span,
                 Decl::Fixity(d) => d.span,
+                Decl::Signature(d) => d.span,
+                Decl::Instance(d) => d.span,
                 _ => panic!("not a header declaration"),
             };
             (span.line(), span.col())

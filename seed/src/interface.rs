@@ -3884,7 +3884,7 @@ mod native_module_tests {
                     JsonValue::Arr(Vec::new()),
                     node("TCon", vec!["T".into(), secret.into()]),
                 ]),
-            ])]),
+            ]), JsonValue::Arr(Vec::new())]),
         ]);
         iface.exports.extra.insert("native_module".into(), JsonValue::obj([
             ("schema", crate::native_wire::SCHEMA.into()),

@@ -5046,6 +5046,17 @@ fn former_of(name: &str) -> Option<crate::types::Former> {
     None
 }
 
+/// Whether a single-segment type spelling is read by the checker itself
+/// (`conv_raw`, `conv_spine`, `binder_kind`, `former_of`) rather than
+/// looked up in scope: universes and kinds, kernel scalars and the
+/// type formers that must be fully applied.
+pub(crate) fn intrinsic_type_spelling(name: &str) -> bool {
+    former_of(name).is_some() || matches!(name,
+        "Nat" | "Int" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Type" | "Prop" | "Region" | "Row"
+        | "True" | "False" | "CVoid" | "Thunk" | "Lazy" | "Later" | "Ref" | "Mut" | "RawPtr" | "Borrowed"
+        | "Retained" | "Owned" | "Out" | "MaybeNull" | "Sing" | "Same" | "Task" | "Scope" | "Runtime")
+}
+
 // ---------------------------------------------------------------- info tables
 
 /// A declared parameter's kind: a type parameter, an index value with its

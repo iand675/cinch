@@ -39,7 +39,7 @@ impl Encoder<'_> {
         self.spans.borrow_mut().push(span);
     }
 
-    fn reference(&self, kind: RefKind, path: &ast::ConPath) -> R<J> {
+    pub(super) fn reference(&self, kind: RefKind, path: &ast::ConPath) -> R<J> {
         self.at(path.span());
         Ok(self.global(kind, path)?.into())
     }
@@ -448,6 +448,12 @@ pub(crate) fn bound_name(kind: RefKind, reference: &str, span: Span) -> R<Name> 
     }
     let identity = raw(reference)?;
     let (module, member) = identity.split_once('.').ok_or_else(|| err("identity has no member"))?;
+    // A class method's identity is `module.Class.method`; the value it
+    // names is the method, declared in its class's module.
+    let member = match kind {
+        RefKind::Value => member.rsplit('.').next().unwrap_or(member),
+        _ => member,
+    };
     let name = Name::new(member, span);
     name.record_binding(kind, module, member);
     Ok(name)

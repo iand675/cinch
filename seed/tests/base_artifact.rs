@@ -467,6 +467,28 @@ fn generic_base_functions_and_refinements_run_against_the_artifact() {
     assert_eq!(agrees_with_the_closed_program(LISTS).0.code, Some(27));
 }
 
+/// A program that value-specialises base functions the artifact defines
+/// (a known function passed to `map` and `foldr`): the specialisations are
+/// the program's own units, defined privately with every entry point its
+/// calls use, and the program links and runs.
+const SPECIALISED: &str = "\
+import data/list
+
+step: List Int -> Int
+step xs = foldr (\\a acc -> a + acc) 0 (map (\\x -> x * 2) xs)
+
+main: Int
+main = step [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] - 80
+";
+
+#[test]
+fn a_program_s_specialisations_of_artifact_units_are_its_own() {
+    let (ran, ir) = agrees_with_the_closed_program(SPECIALISED);
+    assert_eq!(ran.code, Some(30));
+    assert!(ir.lines().any(|line| line.starts_with("define internal") && line.contains("@\"data/list.map@") && line.contains(".sp")),
+        "the program defines its own value specialisation of `map` privately");
+}
+
 #[test]
 fn diagnostics_do_not_depend_on_the_artifact() {
     let (refused, _) = agrees_with_the_closed_program(BROKEN);
