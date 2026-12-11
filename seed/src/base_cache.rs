@@ -12,7 +12,7 @@
 //! The key is a SHA-256 over:
 //!
 //! - the base's bytes: the manifest and every module source the facade
-//!   reaches, with their paths ([`BASE_DIGEST`]); these are what the base
+//!   reaches, with their paths (`crate::base_artifact::BASE_DIGEST`); these are what the base
 //!   check reads, and hashing bytes rather than a location lets every copy
 //!   of one base share entries;
 //! - the compiler's identity ([`COMPILER_IDENTITY`]): `CINCH_BUILD_ID` (a
@@ -69,6 +69,8 @@ const HEADER_LEN: usize = MAGIC.len() + KEY_LEN + 8 + 8;
 ///
 /// - `CINCH_SHARED_CACHE`, `CINCH_BASE_CACHE`, `CINCH_DEBUG_BASE_CACHE`:
 ///   this cache's own location, switch and log.
+/// - `CINCH_DEBUG_BASE_ARTIFACT`: the base artifact's log
+///   (`crate::base_artifact`).
 /// - `CINCH_BASE`, `CINCH_STDLIB`: where the base is found; its bytes are
 ///   hashed instead, so two copies of one base share entries.
 /// - `CINCH_TRACE_DRIVER_PHASES`, `CINCH_MEM_PROFILE`,
@@ -83,6 +85,7 @@ const KEY_FREE_VARIABLES: &[&str] = &[
     "CINCH_SHARED_CACHE",
     "CINCH_BASE_CACHE",
     "CINCH_DEBUG_BASE_CACHE",
+    "CINCH_DEBUG_BASE_ARTIFACT",
     "CINCH_BASE",
     "CINCH_STDLIB",
     "CINCH_TRACE_DRIVER_PHASES",
@@ -135,24 +138,6 @@ pub fn shared_cache_root() -> Option<PathBuf> {
     }
     None
 }
-
-/// The base's bytes: the manifest and every module source the facade
-/// reaches, with their paths. Checking reads nothing else of the base.
-static BASE_DIGEST: LazyLock<String> = LazyLock::new(|| {
-    let mut h = Sha256::new();
-    let manifest = crate::driver::base_package_manifest();
-    h.update(b"manifest\0");
-    h.update((manifest.len() as u64).to_le_bytes());
-    h.update(manifest.as_bytes());
-    for (path, source) in crate::driver::base_sources() {
-        h.update(b"module\0");
-        h.update((path.len() as u64).to_le_bytes());
-        h.update(path.as_bytes());
-        h.update((source.len() as u64).to_le_bytes());
-        h.update(source.as_bytes());
-    }
-    hex(h)
-});
 
 /// The compiler's identity: its source build id (every Rust source it is
 /// built from) and the executable's path, size and modification time, so
@@ -221,7 +206,7 @@ impl Store {
         let mut h = Sha256::new();
         h.update(COMPILER_IDENTITY.as_bytes());
         h.update(b"base\0");
-        h.update(BASE_DIGEST.as_bytes());
+        h.update(crate::base_artifact::BASE_DIGEST.as_bytes());
         let mut vars: Vec<(String, String)> = std::env::vars_os()
             .filter_map(|(k, v)| Some((k.into_string().ok()?, v.to_string_lossy().into_owned())))
             .filter(|(k, _)| k.starts_with("CINCH_") && !KEY_FREE_VARIABLES.contains(&k.as_str()))

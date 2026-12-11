@@ -32602,7 +32602,7 @@ fn imports_of(m: &ast::Module) -> Vec<String> {
 
 /// Does this module carry any `when` clause on an import or a declaration?
 /// The common program has none, and the target's view of it is itself.
-fn module_has_conditions(m: &ast::Module) -> bool {
+pub(crate) fn module_has_conditions(m: &ast::Module) -> bool {
     #[crate::grows_stack]
     fn decl_has(d: &ast::Decl) -> bool {
         match d {
@@ -32631,7 +32631,7 @@ fn module_has_conditions(m: &ast::Module) -> bool {
 /// The duplicate-name rule is checked over the source, before anything is
 /// dropped: two definitions of one name are accepted only when no target
 /// profile can satisfy both conditions.
-fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile) -> Result<ast::Module> {
+pub(crate) fn target_view(m: &ast::Module, profile: &crate::core::TargetProfile) -> Result<ast::Module> {
     check_definition_disjointness(m)?;
     let mut dropped: Vec<String> = Vec::new();
     let mut decls: Vec<ast::Decl> = Vec::new();

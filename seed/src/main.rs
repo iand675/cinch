@@ -14,6 +14,8 @@ usage:
   cinch fix <file.cinch> [--strict]            verify and apply meta suggest_edit quickfixes
   cinch emit-ir <file.cinch> [--per-module] [-o <out.ll|out-dir>] [--rebuild]
   cinch emit-object <library.cinch> [-o <out.o>] [--object-roots <roots.json>] [--rebuild]
+  cinch base-artifact [--out <dir>]  build (or find) the content-keyed base library
+                                   artifact for the host and print its directory
   cinch build <file.cinch> [-o <out>] [--rebuild]
   cinch run <file.cinch> [args...] [--rebuild] compile and run; exit code is the program's
   cinch cxx <bindings.json> --out-dir <dir>  generate C++ bindings
@@ -213,6 +215,7 @@ fn main() {
         Some("build") => (Mode::Build, &args[1..]),
         Some("run") => (Mode::Run, &args[1..]),
         Some("core") => exit(cinch::driver::core_cli(&args[1..])),
+        Some("base-artifact") => exit(cinch::base_artifact::cli(&args[1..])),
         Some("verify-prims") => exit(cinch::prim_verify::cli(&args[1..])),
         Some("verify-codegen") => exit(cinch::prim_verify::cli_verify_codegen(&args[1..])),
         Some("model") => exit(cinch::model_cli::cli(&args[1..])),

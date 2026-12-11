@@ -3191,28 +3191,39 @@ fn compile_time_roots(
 /// this target must not root them: their units name that target's
 /// symbols (Darwin's `__error`), which this target's linker cannot
 /// resolve, and no code this target runs can reach them.
-fn unselected_backends<'a>(modules: impl Iterator<Item = &'a crate::ast::Module>, build: &crate::core::BuildProfiles) -> HashSet<String> {
-    let _profile = crate::core::condition_context(build, crate::core::BuildContext::Emitted);
+fn unselected_backends<'a>(
+    modules: impl Iterator<Item = &'a crate::ast::Module>,
+    build: &crate::core::BuildProfiles,
+) -> Result<HashSet<String>> {
+    let profile = crate::core::condition_context(build, crate::core::BuildContext::Emitted);
     #[crate::grows_stack]
-    fn walk(d: &crate::ast::Decl, holds: bool,
-            selected: &mut HashSet<String>, gated: &mut HashSet<String>) {
+    fn imports(d: &crate::ast::Decl, out: &mut HashSet<String>) {
         match d {
-            crate::ast::Decl::Attributed { inner, .. } => walk(inner, holds, selected, gated),
+            crate::ast::Decl::Attributed { inner, .. } => imports(inner, out),
             crate::ast::Decl::Import(i) => {
-                let name = i.path.parts().join("/");
-                if holds { selected.insert(name); } else { gated.insert(name); }
+                out.insert(i.path.parts().join("/"));
             }
             _ => {}
         }
     }
     let (mut selected, mut gated) = (HashSet::new(), HashSet::new());
     for m in modules {
+        if !crate::check::module_has_conditions(m) {
+            for d in &m.decls {
+                imports(d, &mut selected);
+            }
+            continue;
+        }
         for d in &m.decls {
-            walk(d, true, &mut selected, &mut gated);
+            imports(d, &mut gated);
+        }
+        // The target's view keeps exactly the imports whose `when` holds.
+        for d in &crate::check::target_view(m, profile)?.decls {
+            imports(d, &mut selected);
         }
     }
     gated.retain(|module| !selected.contains(module));
-    gated
+    Ok(gated)
 }
 
 fn refuse_unavailable_modules(
@@ -6217,7 +6228,7 @@ fn link_with(ir_path: &Path, out: &Path, objects: &[&str], plan: &LinkPlan) -> R
 }
 
 /// Create a fresh directory for one compiled test or run.
-fn scratch_dir(tag: &str) -> Result<std::path::PathBuf> {
+pub(crate) fn scratch_dir(tag: &str) -> Result<std::path::PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let root = std::env::temp_dir();
@@ -6510,7 +6521,7 @@ impl DriverOptions {
 
 /// The compile-time I/O mode from `CINCH_STAGE_MODE` (`refresh`,
 /// `replay`, or `live`; default `refresh`).
-fn stage_mode_from_env() -> StageMode {
+pub(crate) fn stage_mode_from_env() -> StageMode {
     match std::env::var("CINCH_STAGE_MODE").as_deref() {
         Ok("replay") => StageMode::Replay,
         Ok("live") => StageMode::Live,
@@ -8335,7 +8346,7 @@ fn driver_with_profile_opts_impl(
     // The embedded family is parsed apart from the project's modules, and
     // its `Prim.Sys` facade is where the target-conditional imports live.
     let unselected = if mode == Mode::EmitObject {
-        unselected_backends(prelude.modules.iter().chain(modules.iter()), &build)
+        unselected_backends(prelude.modules.iter().chain(modules.iter()), &build)?
     } else {
         HashSet::new()
     };
@@ -9089,13 +9100,18 @@ fn driver_with_profile_opts_impl(
     // artifact needs nothing from another one for it, and two artifacts'
     // copies never meet at link time (`Program::private_modules`). A
     // prelude module this project shadows with its own source is an
-    // ordinary emitted module.
+    // ordinary emitted module. The compiler's own units (`Tuple.N`
+    // constructors and `<builtin>` helpers, in each representation this
+    // artifact uses) are private copies too: no package defines them, so
+    // an object that only declared them would need every consumer to reach
+    // the same representations.
     program.private_modules = if emit_modules.is_empty() {
         Vec::new()
     } else {
         prelude_module_names
             .into_iter()
             .filter(|m| !emit_modules.contains(m))
+            .chain(["Tuple".to_string(), "<builtin>".to_string()])
             .collect()
     };
     if mode != Mode::Check && std::env::var_os("CINCH_NO_PRUNE").is_none() {
@@ -9600,6 +9616,12 @@ fn write_object(
     // out of line.
     let opt_level = opts.opt_level.unwrap_or(2);
     assemble.arg(format!("-O{opt_level}")).arg("-c").arg(&ir_path).arg("-o").arg(&out);
+    // Each unit in its own section on ELF, so a consumer's
+    // `--gc-sections` keeps only what it reaches (Mach-O's subsections do
+    // the same by default).
+    if profile.os != "darwin" && profile.artifact == crate::core::ArtifactProfile::Native {
+        assemble.args(["-ffunction-sections", "-fdata-sections"]);
+    }
     // An object for a foreign target is assembled for that target: the
     // triple decides which instruction set the body's `asm` is, and the
     // emitted module says so in its own header.

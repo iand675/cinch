@@ -7,6 +7,7 @@
 
 pub mod ad;
 pub mod analysis;
+pub mod base_artifact;
 pub mod base_cache;
 mod applications;
 pub mod arrays;

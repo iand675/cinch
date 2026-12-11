@@ -127,6 +127,15 @@ fn count_bucket_entries(name: &str, dir: &Path) -> usize {
                     .count()
             })
             .unwrap_or(0),
+        // The seed's base library artifacts (`seed/src/base_artifact.rs`):
+        // one directory per content key.
+        "base-artifact" => fs::read_dir(dir)
+            .map(|it| {
+                it.flatten()
+                    .filter(|e| e.path().is_dir() && !is_temp_artifact(&e.file_name().to_string_lossy()))
+                    .count()
+            })
+            .unwrap_or(0),
         _ => fs::read_dir(dir)
             .map(|it| it.flatten().count())
             .unwrap_or(0),
@@ -136,7 +145,7 @@ fn count_bucket_entries(name: &str, dir: &Path) -> usize {
 pub fn inspect(cache_root: &Path) -> CacheSummary {
     let mut buckets = Vec::new();
     let mut total = 0u64;
-    for name in ["pins", "shard-cache", "module-cache", "pgo", "stage3-seed", "base-check"] {
+    for name in ["pins", "shard-cache", "module-cache", "pgo", "stage3-seed", "base-check", "base-artifact"] {
         let p = cache_root.join(name);
         let bytes = entry_size_bytes(&p);
         let entries = count_bucket_entries(name, &p);
@@ -254,6 +263,7 @@ pub fn gc(
         cache_root.join("pgo"),
         cache_root.join("stage3-seed"),
         cache_root.join("base-check"),
+        cache_root.join("base-artifact"),
     ];
     for sub in ["stage0", "seed-sources", "library-sources", "library-provider"] {
         scan_dirs.push(cache_root.join("pins").join(sub));
@@ -378,6 +388,25 @@ pub fn gc(
                     path: p,
                     extra_paths: Vec::new(),
                     kind: "base-check",
+                });
+            }
+        }
+    }
+
+    // 2c''. Base library artifacts: each directory is self-contained and
+    // keyed by its compiler and base, so any of them can go, least recently
+    // used first (a lookup refreshes its object's modification time).
+    if let Ok(entries) = fs::read_dir(cache_root.join("base-artifact")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let p = entry.path();
+            if p.is_dir() && !is_temp_artifact(&name) {
+                candidates.push(PruneCandidate {
+                    bytes: entry_size_bytes(&p),
+                    mtime: if p.join("base.o").is_file() { entry_mtime(&p.join("base.o")) } else { entry_mtime(&p) },
+                    path: p,
+                    extra_paths: Vec::new(),
+                    kind: "base-artifact",
                 });
             }
         }
@@ -751,6 +780,40 @@ mod tests {
         assert!(!old.exists(), "an entry past the age limit is pruned");
         assert!(!torn.exists(), "an abandoned temporary file is pruned");
         assert!(new.is_file(), "a recent entry is kept");
+    }
+
+    #[test]
+    fn status_counts_and_gc_prunes_base_artifacts() {
+        let dir = sys::TempDir::new("shared-cache-base-artifact-").unwrap();
+        let cache = dir.path().join("cache");
+        let mut ctx = BootstrapContext::from_env();
+        ctx.root = sys::find_repo_root();
+        ctx.build = dir.path().join("build");
+        ctx.shared_cache = Some(cache.clone());
+
+        let bucket = cache.join("base-artifact");
+        let old = bucket.join("old");
+        let new = bucket.join("new");
+        let torn = bucket.join("old.123.0.tmp");
+        for artifact in [&old, &new, &torn] {
+            fs::create_dir_all(artifact).unwrap();
+            fs::write(artifact.join("base.o"), vec![b'o'; 1024]).unwrap();
+        }
+        set_age_days(&old.join("base.o"), 20);
+
+        let summary = inspect(&cache);
+        let base = summary.buckets.iter().find(|b| b.name == "base-artifact").unwrap();
+        assert_eq!(base.entries, 2, "a build in progress is not an entry");
+
+        gc(
+            &ctx,
+            &cache,
+            &GcOptions { max_bytes: None, max_age_days: Some(14), dry_run: false },
+        )
+        .unwrap();
+        assert!(!old.exists(), "an artifact past the age limit is pruned");
+        assert!(torn.is_dir(), "a build in progress is not an age candidate");
+        assert!(new.is_dir(), "a recent artifact is kept");
     }
 
     #[test]
