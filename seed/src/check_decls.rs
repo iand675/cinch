@@ -6714,7 +6714,9 @@ impl Checker {
                 ) => Some(name.text.as_str()),
                 _ => None,
             };
-            let target = dname_opt.map(|dn| format!("{module}.{dn}")).or_else(|| Some(module.clone()));
+            let target = dname_opt
+                .map(|dn| crate::meta_tables::qualified_meta_symbol(&module, dn))
+                .or_else(|| Some(module.clone()));
             for a in decl_attrs {
                 let an = a.name();
                 if an == "allow" || an == "deny" {
@@ -28160,8 +28162,9 @@ impl Checker {
             return Vec::new();
         };
         rows.iter()
-            .filter_map(|row| row.get(2).and_then(|v| v.as_str_like()).map(str::to_string))
-            .filter(|id| !id.is_empty())
+            .filter_map(|row| row.get(2).and_then(|v| v.as_str_like()))
+            .filter(|sym| !sym.is_empty())
+            .map(crate::meta_tables::global_of_meta_symbol)
             .collect()
     }
 
@@ -44147,7 +44150,7 @@ impl Checker {
             }
             for (decl_attrs, d) in flat {
                 let (dname, dkind, dspan) = decl_name_and_kind(d);
-                let sym = format!("{module}.{dname}");
+                let sym = crate::meta_tables::qualified_meta_symbol(module, &dname);
                 let attr_vals: Vec<MetaValue> = decl_attrs
                     .iter()
                     .map(|a| {
@@ -44598,7 +44601,7 @@ impl Checker {
             })
             .collect();
         for (module, name, tk) in &all_types {
-            let sym = format!("{module}.{name}");
+            let sym = crate::meta_tables::qualified_meta_symbol(module, name);
             let is_open = self.open_data_families.contains(&tk.identity);
             let is_single_ctor_wrapper = tk.fields.is_none()
                 && !tk.opaque
@@ -44739,7 +44742,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{module}.{}", ta.name)),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(module, &ta.name)),
                         MetaValue::ModulePath(module.clone()),
                         MetaValue::List(
                             ta.params
@@ -44782,7 +44785,7 @@ impl Checker {
                 .copied()
                 .unwrap_or_else(|| ast::Span::new(1, 1));
             let row = vec![
-                MetaValue::Symbol(sym),
+                MetaValue::global_symbol(&sym),
                 MetaValue::ModulePath(module.clone()),
                 MetaValue::String(name.clone()),
                 MetaValue::String(format!("{}", vi.scheme.ty)),
@@ -44838,7 +44841,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{module}.{name}")),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(module, name)),
                         MetaValue::ModulePath(module.clone()),
                         MetaValue::List(
                             sig.params
@@ -44880,7 +44883,7 @@ impl Checker {
                     engine.insert_fact(
                         ov_tid,
                         &[
-                            MetaValue::Symbol(ov.type_identity.clone()),
+                            MetaValue::global_symbol(&ov.type_identity),
                             MetaValue::String(ov.ctor_name.clone()),
                             MetaValue::List(vec![MetaValue::TypeExpr(payload_sig)]),
                             MetaValue::ModulePath(owner_mod),
@@ -44904,13 +44907,13 @@ impl Checker {
             if inst.base || self.embedded_modules.contains(&inst.module) {
                 continue;
             }
-            let sym = format!("{}.{}", inst.module, inst.name);
+            let sym = crate::meta_tables::qualified_meta_symbol(&inst.module, &inst.name);
             let head_ctor = inst
                 .target
                 .args
                 .first()
                 .map(|a| match a {
-                    Ty::Adt(n, _) => n.to_string(),
+                    Ty::Adt(n, _) => crate::meta_tables::meta_symbol(&n.to_string()),
                     other => format!("{other}"),
                 })
                 .unwrap_or_default();
@@ -44924,7 +44927,7 @@ impl Checker {
                 let mut row = vec![
                     MetaValue::Symbol(sym.clone()),
                     MetaValue::ModulePath(inst.module.clone()),
-                    MetaValue::Symbol(inst.target.class.clone()),
+                    MetaValue::global_symbol(&inst.target.class),
                     MetaValue::String(head_ty.clone()),
                     MetaValue::Symbol(head_ctor.clone()),
                     MetaValue::List(
@@ -44986,7 +44989,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{}.{}", eff.module, eff.name)),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(&eff.module, &eff.name)),
                         MetaValue::ModulePath(eff.module.clone()),
                         MetaValue::List(
                             eff.ops
@@ -45023,8 +45026,8 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(type_sym.clone()),
-                        MetaValue::Symbol(sig.clone()),
+                        MetaValue::global_symbol(type_sym),
+                        MetaValue::global_symbol(sig),
                         opt_val,
                         MetaValue::ModulePath(mn.clone()),
                         MetaValue::Span(sp.line(), sp.col()),
@@ -45477,8 +45480,8 @@ impl Checker {
                                 let _ = engine.join_lattice_fact(
                                     pn_tid,
                                     &[
-                                        MetaValue::Symbol(sig.clone()),
-                                        MetaValue::Symbol(type_sym.clone()),
+                                        MetaValue::global_symbol(&sig),
+                                        MetaValue::global_symbol(type_sym),
                                         MetaValue::Nat(idx as u128),
                                     ],
                                     &MetaValue::Bool(needed),
@@ -45957,8 +45960,10 @@ impl Checker {
         hint_kind: &str,
         payload: &str,
     ) {
-        let qualified = if target_fn.contains('.') {
-            target_fn.to_string()
+        // `target_fn` is the row's meta symbol (`Main/compute`); a bare name
+        // means a function of the rule's own module.
+        let qualified = if crate::meta_tables::split_meta_symbol(target_fn).is_some() {
+            crate::meta_tables::global_of_meta_symbol(target_fn)
         } else {
             format!("{rmod}.{target_fn}")
         };
@@ -46081,31 +46086,29 @@ impl Checker {
                 if req_mod != target_mod {
                     return false;
                 }
+                // `req_sig` and `req_target` are meta symbols; a class path
+                // or head name from an injected declaration is written the
+                // same way (`text/json/ToJson`), or bare.
                 let sig_owned = req_sig == rmod
-                    || req_sig.starts_with(&format!("{rmod}."))
                     || req_sig.starts_with(&format!("{rmod}/"))
-                    || req_sig
-                        .rsplit_once('.')
-                        .or_else(|| req_sig.rsplit_once('/'))
-                        .is_some_and(|(sm, _)| {
-                            sm == rmod
-                                || (scx.module_owners.get(sm).is_some()
-                                    && scx.module_owners.get(sm) == scx.module_owners.get(rmod))
-                        });
-                let target_matches = ts == req_target
-                    || ts == &format!("{req_mod}.{req_target}")
-                    || req_target == &format!("{req_mod}.{ts}");
+                    || crate::meta_tables::split_meta_symbol(req_sig).is_some_and(|(sm, _)| {
+                        sm == rmod
+                            || (scx.module_owners.get(sm).is_some()
+                                && scx.module_owners.get(sm) == scx.module_owners.get(rmod))
+                    });
+                let target_matches =
+                    ts == req_target || *req_target == crate::meta_tables::qualified_meta_symbol(req_mod, ts);
                 let class_matches = match class_sym {
                     None => true,
                     Some(cs) => {
-                        let cs_norm = cs.replace('/', ".");
-                        let req_norm = req_sig.replace('/', ".");
-                        let cs_short = cs_norm.rsplit('.').next().unwrap_or(&cs_norm);
-                        let req_short = req_norm.rsplit('.').next().unwrap_or(&req_norm);
-                        cs_short == req_short
-                            && (cs_norm == req_norm
-                                || !cs_norm.contains('.')
-                                || !req_norm.contains('.'))
+                        let cs_split = crate::meta_tables::split_meta_symbol(cs);
+                        let req_split = crate::meta_tables::split_meta_symbol(req_sig);
+                        match (cs_split, req_split) {
+                            (Some(_), Some(_)) => cs == req_sig,
+                            (None, Some((_, req_member))) => cs == req_member,
+                            (Some((_, cs_member)), None) => cs_member == req_sig,
+                            (None, None) => cs == req_sig,
+                        }
                     }
                 };
                 sig_owned && target_matches && class_matches
@@ -46122,7 +46125,7 @@ impl Checker {
             if known_modules.contains(target_str) {
                 return Some(target_str.to_string());
             }
-            target_str.rsplit_once('.').map(|(m, _)| m.to_string())
+            crate::meta_tables::split_meta_symbol(target_str).map(|(m, _)| m.to_string())
         };
 
         // 1. AllowLint / DenyLint
@@ -46225,6 +46228,18 @@ impl Checker {
                             .unwrap_or(rspan),
                     )
                 };
+                // A hidden symbol is compared exactly, so it must name one
+                // declaration: a bare `'secret-api` would either hide every
+                // member of that name or none, and both are surprises.
+                if crate::meta_tables::split_meta_symbol(&sym).is_none() {
+                    return Err(Error::at(
+                        sp,
+                        format!(
+                            "E-META-HIDE-UNQUALIFIED: rule `{rname}` in `{rmod}` hides the bare name `'{sym}` in `{in_mod}`; \
+                             name the declaration by its qualified symbol, `'<module>/{sym}`"
+                        ),
+                    ));
+                }
                 if has_rule_prov {
                     self.authorize_meta_sink_write(
                         scx,
@@ -46726,7 +46741,7 @@ impl Checker {
                 let mut lint_targets: Vec<String> = vec![target_mod.clone()];
                 if let Some(ts) = &target_sym_opt {
                     lint_targets.push(ts.clone());
-                    if let Some((_, short)) = ts.rsplit_once('.') {
+                    if let Some((_, short)) = crate::meta_tables::split_meta_symbol(ts) {
                         lint_targets.push(short.to_string());
                     }
                 } else {
@@ -46737,7 +46752,7 @@ impl Checker {
                         for (_, d) in flat {
                             let (dn, (start_line, end_line)) = Self::decl_name_and_line_range(d);
                             if !dn.is_empty() && sp.line() >= start_line && sp.line() <= end_line {
-                                lint_targets.push(format!("{mn}.{dn}"));
+                                lint_targets.push(crate::meta_tables::qualified_meta_symbol(mn, &dn));
                                 lint_targets.push(dn.to_string());
                             }
                         }
@@ -47282,13 +47297,12 @@ impl Checker {
                 if rule_name.is_empty() || lemma_sym.is_empty() {
                     continue;
                 }
-                // A lemma is identified by its fully qualified `Module.name` and must be a
-                // kernel-checked proof. Exactly one may answer to the name; a signature
-                // law (an axiom of the signature) and an ambiguous name both refuse.
-                let norm_lemma = lemma_sym.replace('/', ".");
+                // A lemma is identified by its fully qualified symbol (`'Module/name`) and
+                // must be a kernel-checked proof. Exactly one may answer to the name; a
+                // signature law (an axiom of the signature) and an ambiguous name both refuse.
                 let mut found = Vec::new();
                 for (pm, pn) in &self.checked_proofs {
-                    if format!("{pm}.{pn}") == norm_lemma {
+                    if crate::meta_tables::qualified_meta_symbol(pm, pn) == lemma_sym {
                         if let Some(sc) = self.top_schemes.get(&(pm.clone(), pn.clone())) {
                             found.push((pm.clone(), (**sc).clone()));
                         }
@@ -47900,7 +47914,7 @@ impl Checker {
         if raw.contains('.') {
             raw.to_string()
         } else if raw.contains('/') {
-            raw.replace('/', ".")
+            crate::meta_tables::global_of_meta_symbol(raw)
         } else if self.qualified.contains_key(&(module.to_string(), raw.to_string())) {
             format!("{module}.{raw}")
         } else if let Some(vi) = self.values.get(raw).and_then(|vs| vs.first()) {
@@ -48859,7 +48873,7 @@ impl Checker {
         let stats = crate::meta_plan::TableStats::default();
         let mut demand = crate::meta_plan::IndexDemand::default();
         for cr in &mut compiled_rules {
-            let rule_sym = format!("{}.{}", cr.module, cr.name);
+            let rule_sym = crate::meta_tables::qualified_meta_symbol(&cr.module, &cr.name);
             let warnings = crate::meta_plan::optimize_plan(cr, &stats, &registry, &mut demand);
             for w in warnings {
                 let suppressed = self.meta_state.allow_lints.contains(&("meta-cartesian".into(), None))
@@ -49486,8 +49500,8 @@ impl Checker {
                         cx.engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::global_symbol(cx.caller_sym),
+                                MetaValue::global_symbol(gid.0.as_str()),
                                 MetaValue::Symbol("Ctor".to_string()),
                                 sp.clone(),
                             ],
@@ -49509,8 +49523,8 @@ impl Checker {
                         cx.engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                MetaValue::Symbol(fn_id.0.to_string()),
+                                MetaValue::global_symbol(cx.caller_sym),
+                                MetaValue::global_symbol(fn_id.0.as_str()),
                                 MetaValue::Bool(cx.in_loop),
                                 MetaValue::Bool(false),
                                 call_sp,
@@ -49528,8 +49542,8 @@ impl Checker {
                             cx.engine.insert_fact(
                                 tid,
                                 &[
-                                    MetaValue::Symbol(cx.caller_sym.to_string()),
-                                    MetaValue::Symbol(eff_sym.clone()),
+                                    MetaValue::global_symbol(cx.caller_sym),
+                                    MetaValue::global_symbol(eff_sym),
                                     MetaValue::String(op_name.clone()),
                                     MetaValue::Bool(cx.in_loop),
                                     sp.clone(),
@@ -49541,8 +49555,8 @@ impl Checker {
                         cx.engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::global_symbol(cx.caller_sym),
+                                MetaValue::global_symbol(gid.0.as_str()),
                                 MetaValue::Symbol("Call".to_string()),
                                 sp.clone(),
                             ],
@@ -49554,8 +49568,8 @@ impl Checker {
                         cx.engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                MetaValue::Symbol(gid.0.to_string()),
+                                MetaValue::global_symbol(cx.caller_sym),
+                                MetaValue::global_symbol(gid.0.as_str()),
                                 MetaValue::Symbol("Instance".to_string()),
                                 sp.clone(),
                             ],
@@ -49573,10 +49587,10 @@ impl Checker {
                         cx.engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                MetaValue::Symbol(sig.clone()),
+                                MetaValue::global_symbol(cx.caller_sym),
+                                MetaValue::global_symbol(&sig),
                                 MetaValue::String(method_name.clone()),
-                                MetaValue::Option(head_opt.clone().map(|h| Box::new(MetaValue::Symbol(h)))),
+                                MetaValue::Option(head_opt.as_deref().map(|h| Box::new(MetaValue::global_symbol(h)))),
                                 MetaValue::Bool(cx.in_loop),
                                 sp.clone(),
                             ],
@@ -49605,8 +49619,8 @@ impl Checker {
                                 cx.engine.insert_fact(
                                     tid,
                                     &[
-                                        MetaValue::Symbol(cx.caller_sym.to_string()),
-                                        MetaValue::Symbol(gid.0.to_string()),
+                                        MetaValue::global_symbol(cx.caller_sym),
+                                        MetaValue::global_symbol(gid.0.as_str()),
                                         MetaValue::Bool(target_in_loop),
                                         MetaValue::Bool(is_tail),
                                         call_sp,
@@ -49617,8 +49631,8 @@ impl Checker {
                                 cx.engine.insert_fact(
                                     tid,
                                     &[
-                                        MetaValue::Symbol(cx.caller_sym.to_string()),
-                                        MetaValue::Symbol(gid.0.to_string()),
+                                        MetaValue::global_symbol(cx.caller_sym),
+                                        MetaValue::global_symbol(gid.0.as_str()),
                                         MetaValue::Symbol("Call".to_string()),
                                         sp.clone(),
                                     ],
@@ -49630,8 +49644,8 @@ impl Checker {
                                     cx.engine.insert_fact(
                                         tid,
                                         &[
-                                            MetaValue::Symbol(cx.caller_sym.to_string()),
-                                            MetaValue::Symbol(eff_sym.clone()),
+                                            MetaValue::global_symbol(cx.caller_sym),
+                                            MetaValue::global_symbol(eff_sym),
                                             MetaValue::String(op_name.clone()),
                                             MetaValue::Bool(target_in_loop),
                                             sp.clone(),
@@ -49646,10 +49660,10 @@ impl Checker {
                                         cx.engine.insert_fact(
                                             tid,
                                             &[
-                                                MetaValue::Symbol(cx.caller_sym.to_string()),
-                                                MetaValue::Symbol(gid.0.to_string()),
+                                                MetaValue::global_symbol(cx.caller_sym),
+                                                MetaValue::global_symbol(gid.0.as_str()),
                                                 MetaValue::Nat(arg_idx as u128),
-                                                MetaValue::Symbol(passed.clone()),
+                                                MetaValue::global_symbol(&passed),
                                                 sp.clone(),
                                             ],
                                         );
@@ -49665,10 +49679,10 @@ impl Checker {
                                             cx.engine.insert_fact(
                                                 tid,
                                                 &[
-                                                    MetaValue::Symbol(cx.caller_sym.to_string()),
-                                                    MetaValue::Symbol(gid.0.to_string()),
+                                                    MetaValue::global_symbol(cx.caller_sym),
+                                                    MetaValue::global_symbol(gid.0.as_str()),
                                                     MetaValue::String(format!("arg_{arg_idx}")),
-                                                    MetaValue::Symbol(passed.clone()),
+                                                    MetaValue::global_symbol(&passed),
                                                     sp.clone(),
                                                 ],
                                             );
@@ -49688,7 +49702,7 @@ impl Checker {
                                     cx.engine.insert_fact(
                                         tid,
                                         &[
-                                            MetaValue::Symbol(cx.caller_sym.to_string()),
+                                            MetaValue::global_symbol(cx.caller_sym),
                                             MetaValue::Nat(pidx as u128),
                                             MetaValue::Bool(cx.in_loop),
                                             MetaValue::Symbol(if is_tail { "Tail" } else { "Once" }.into()),
@@ -49704,7 +49718,7 @@ impl Checker {
                                 cx.engine.insert_fact(
                                     tid,
                                     &[
-                                        MetaValue::Symbol(cx.caller_sym.to_string()),
+                                        MetaValue::global_symbol(cx.caller_sym),
                                         MetaValue::Symbol(target.clone()),
                                         MetaValue::Bool(cx.in_loop),
                                         MetaValue::Bool(is_tail),
@@ -49725,8 +49739,8 @@ impl Checker {
                                                 cx.engine.insert_fact(
                                                     tid,
                                                     &[
-                                                        MetaValue::Symbol(cx.caller_sym.to_string()),
-                                                        MetaValue::Symbol(eff_sym.clone()),
+                                                        MetaValue::global_symbol(cx.caller_sym),
+                                                        MetaValue::global_symbol(eff_sym),
                                                         MetaValue::String(op_name.clone()),
                                                         MetaValue::Bool(cx.in_loop),
                                                         sp.clone(),
@@ -49750,10 +49764,10 @@ impl Checker {
                                                 cx.engine.insert_fact(
                                                     tid,
                                                     &[
-                                                        MetaValue::Symbol(cx.caller_sym.to_string()),
-                                                        MetaValue::Symbol(eff_sym.clone()),
+                                                        MetaValue::global_symbol(cx.caller_sym),
+                                                        MetaValue::global_symbol(eff_sym),
                                                         MetaValue::String(op_name),
-                                                        MetaValue::Symbol(handler_sym.clone()),
+                                                        MetaValue::global_symbol(&handler_sym),
                                                         sp.clone(),
                                                     ],
                                                 );
@@ -50193,7 +50207,7 @@ impl Checker {
                         engine.insert_fact(
                             df_sum_tid,
                             &[
-                                MetaValue::Symbol(f.id.0.to_string()),
+                                MetaValue::global_symbol(f.id.0.as_str()),
                                 MetaValue::String(in_p),
                                 MetaValue::String(out_p),
                                 MetaValue::Symbol(fe.kind.clone()),
@@ -50209,7 +50223,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(f.id.0.to_string()),
+                        MetaValue::global_symbol(f.id.0.as_str()),
                         MetaValue::Bool(allocates),
                         MetaValue::Nat(alloc_sites as u128),
                     ],
@@ -50219,7 +50233,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(f.id.0.to_string()),
+                        MetaValue::global_symbol(f.id.0.as_str()),
                         MetaValue::Nat(core_nodes as u128),
                         MetaValue::Nat((core_nodes * 16) as u128),
                         MetaValue::Nat(0),
@@ -50268,8 +50282,8 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(fn_sym.clone()),
-                            MetaValue::Symbol(eff_name),
+                            MetaValue::global_symbol(&fn_sym),
+                            MetaValue::global_symbol(&eff_name),
                             MetaValue::Bool(is_direct),
                         ],
                     );
@@ -50297,7 +50311,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{pm}.{pn}")),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(pm, pn)),
                         MetaValue::String(goal),
                         MetaValue::Symbol(if is_admitted { "Admitted" } else { "Verified" }.into()),
                         MetaValue::List(Vec::new()),
@@ -50327,7 +50341,7 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(format!("{pm}.lemma_{i}")),
+                            MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(pm, &format!("lemma_{i}"))),
                             MetaValue::Symbol(head),
                             MetaValue::Option(lhs_h.map(|s| Box::new(MetaValue::Symbol(s)))),
                             MetaValue::Option(rhs_h.map(|s| Box::new(MetaValue::Symbol(s)))),
@@ -50351,7 +50365,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{pm}.{pn}")),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(pm, pn)),
                         MetaValue::Symbol(goal),
                         MetaValue::Option(None),
                         MetaValue::Option(None),
@@ -50371,7 +50385,7 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(format!("{pm}.__todo")),
+                        MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(pm, "__todo")),
                         MetaValue::Symbol(kind.into()),
                         MetaValue::String(detail.clone()),
                         MetaValue::Span(1, 1),
@@ -50386,7 +50400,7 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(format!("{fmod}.{}", fexp.symbol)),
+                            MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(fmod, &fexp.symbol)),
                             MetaValue::Symbol("Foreign".into()),
                             MetaValue::String(fexp.notes.clone()),
                             MetaValue::Span(1, 1),
@@ -50401,7 +50415,7 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(pp.unit.clone()),
+                            MetaValue::global_symbol(&pp.unit),
                             MetaValue::Symbol("PrimAssumed".into()),
                             MetaValue::String(format!("unverified prim body `{}`", pp.unit)),
                             MetaValue::Span(1, 1),
@@ -50414,7 +50428,7 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(format!("{}.{}", mr.module, mr.name)),
+                            MetaValue::Symbol(crate::meta_tables::qualified_meta_symbol(&mr.module, &mr.name)),
                             MetaValue::Symbol("CappedModel".into()),
                             MetaValue::String(format!(
                                 "machine exploration capped at {} states (explored {})",
@@ -50436,9 +50450,9 @@ impl Checker {
                 engine.insert_fact(
                     tid,
                     &[
-                        MetaValue::Symbol(mr_sym.clone()),
-                        MetaValue::Symbol(mr.state_type.clone()),
-                        MetaValue::Symbol(format!("{mr_sym}.init")),
+                        MetaValue::global_symbol(&mr_sym),
+                        MetaValue::global_symbol(&mr.state_type),
+                        MetaValue::global_symbol(&format!("{mr_sym}.init")),
                         MetaValue::Nat(mr.states.len() as u128),
                         MetaValue::Nat(mr.edge_count() as u128),
                         MetaValue::Bool(mr.capped),
@@ -50476,9 +50490,9 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(mr_sym.clone()),
+                            MetaValue::global_symbol(&mr_sym),
                             MetaValue::String(act.name.clone()),
-                            MetaValue::Symbol(kernel_sym),
+                            MetaValue::global_symbol(&kernel_sym),
                             MetaValue::List(reads),
                             MetaValue::List(writes),
                             MetaValue::Symbol(fairness.into()),
@@ -50491,7 +50505,7 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(mr_sym.clone()),
+                            MetaValue::global_symbol(&mr_sym),
                             MetaValue::String(mc.name.clone()),
                             MetaValue::Symbol(mc.kind.clone()),
                             MetaValue::Bool(mc.passed),
@@ -50506,9 +50520,9 @@ impl Checker {
                     engine.insert_fact(
                         tid,
                         &[
-                            MetaValue::Symbol(mr_sym.clone()),
-                            MetaValue::Symbol(r.abstract_target.clone()),
-                            MetaValue::Symbol(format!("{mr_sym}.view")),
+                            MetaValue::global_symbol(&mr_sym),
+                            MetaValue::global_symbol(&r.abstract_target),
+                            MetaValue::global_symbol(&format!("{mr_sym}.view")),
                             MetaValue::Bool(r.passed),
                             MetaValue::Span(r.span.line(), r.span.col()),
                         ],
@@ -50568,7 +50582,7 @@ impl Checker {
                         engine.insert_fact(
                             df_sum_tid,
                             &[
-                                MetaValue::Symbol(fn_name.clone()),
+                                MetaValue::global_symbol(fn_name),
                                 MetaValue::String(in_p),
                                 MetaValue::String(out_p),
                                 MetaValue::Symbol(fe.kind.clone()),
@@ -50583,8 +50597,8 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(caller.clone()),
-                                MetaValue::Symbol(callee.clone()),
+                                MetaValue::global_symbol(caller),
+                                MetaValue::global_symbol(callee),
                                 MetaValue::Bool(false),
                                 MetaValue::Bool(*is_tail),
                                 MetaValue::Span(1, 1),
@@ -50598,13 +50612,13 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(caller.clone()),
-                                MetaValue::Symbol(sig.clone()),
+                                MetaValue::global_symbol(caller),
+                                MetaValue::global_symbol(sig),
                                 MetaValue::String(method.clone()),
                                 MetaValue::Option(if head_ty.is_empty() {
                                     None
                                 } else {
-                                    Some(Box::new(MetaValue::Symbol(head_ty.clone())))
+                                    Some(Box::new(MetaValue::global_symbol(head_ty)))
                                 }),
                                 MetaValue::Bool(false),
                                 MetaValue::Span(1, 1),
@@ -50617,8 +50631,8 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(caller.clone()),
-                                MetaValue::Symbol(eff.clone()),
+                                MetaValue::global_symbol(caller),
+                                MetaValue::global_symbol(eff),
                                 MetaValue::String(op.clone()),
                                 MetaValue::Bool(false),
                                 MetaValue::Span(1, 1),
@@ -50631,10 +50645,10 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(hfn.clone()),
-                                MetaValue::Symbol(eff.clone()),
+                                MetaValue::global_symbol(hfn),
+                                MetaValue::global_symbol(eff),
                                 MetaValue::String("op".into()),
-                                MetaValue::Symbol(impl_fn.clone()),
+                                MetaValue::global_symbol(impl_fn),
                                 MetaValue::Span(1, 1),
                             ],
                         );
@@ -50645,7 +50659,7 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(f.clone()),
+                                MetaValue::global_symbol(f),
                                 MetaValue::Nat(*pidx as u128),
                                 MetaValue::Bool(*in_loop),
                                 MetaValue::Symbol("Once".into()),
@@ -50658,10 +50672,10 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(caller.clone()),
-                                MetaValue::Symbol(callee.clone()),
+                                MetaValue::global_symbol(caller),
+                                MetaValue::global_symbol(callee),
                                 MetaValue::Nat(*aidx as u128),
-                                MetaValue::Symbol(passed.clone()),
+                                MetaValue::global_symbol(passed),
                                 MetaValue::Span(1, 1),
                             ],
                         );
@@ -50672,7 +50686,7 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                MetaValue::Symbol(f.clone()),
+                                MetaValue::global_symbol(f),
                                 MetaValue::Bool(*allocs),
                                 MetaValue::Nat(u128::from(*allocs)),
                             ],
@@ -50740,8 +50754,10 @@ impl Checker {
                 if caller.is_empty() {
                     continue;
                 }
-                if !sig.is_empty() && !method.is_empty() {
-                    adj.entry(caller.to_string()).or_default().insert(format!("{sig}.{method}"));
+                if let (Some((sig_mod, _)), false) = (crate::meta_tables::split_meta_symbol(sig), method.is_empty()) {
+                    adj.entry(caller.to_string())
+                        .or_default()
+                        .insert(crate::meta_tables::qualified_meta_symbol(sig_mod, method));
                 }
                 if let Some(crate::meta_tables::MetaValue::Option(Some(inner))) = row.get(3) {
                     if let Some(head) = inner.as_str_like() {
@@ -50754,8 +50770,7 @@ impl Checker {
         }
 
         for caller in adj.keys() {
-            let caller_mod = caller.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
-            let caller_short = caller.rsplit_once('.').map(|(_, n)| n).unwrap_or(caller);
+            let (caller_mod, caller_short) = crate::meta_tables::split_meta_symbol(caller).unwrap_or(("", caller));
             if caller_mod.is_empty()
                 || !self.meta_state.hidden_symbols.contains_key(caller_mod)
                 || self.meta_state.derived_names.contains(&(caller_mod.to_string(), caller_short.to_string()))
@@ -51611,7 +51626,7 @@ impl Checker {
                         engine.insert_fact(
                             tid,
                             &[
-                                crate::meta_tables::MetaValue::Symbol(open_type.clone()),
+                                crate::meta_tables::MetaValue::global_symbol(&open_type),
                                 crate::meta_tables::MetaValue::String(ov.ctor_name.clone()),
                                 crate::meta_tables::MetaValue::List(vec![
                                     crate::meta_tables::MetaValue::TypeExpr(payload_sig),
@@ -51760,7 +51775,7 @@ impl Checker {
                         .exports
                         .values
                         .iter()
-                        .map(|v| crate::meta_tables::MetaValue::Symbol(v.symbol.clone()))
+                        .map(|v| crate::meta_tables::MetaValue::global_symbol(&v.symbol))
                         .collect();
                     let dep_pkg = scx
                         .module_owners
@@ -51815,7 +51830,7 @@ impl Checker {
                 post_dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
                 out_rows: &mut Vec<(crate::meta_tables::TableId, Vec<Vec<crate::meta_tables::MetaValue>>)>,
             ) {
-                let norm = fn_sym.replace('/', ".");
+                let norm = crate::meta_tables::global_of_meta_symbol(fn_sym);
                 if self.extracted.contains(&norm) {
                     return;
                 }
@@ -51832,13 +51847,13 @@ impl Checker {
                     .unwrap_or_else(|| ast::Span::new(1, 1));
                 let extracted = crate::core_facts::extract_fn_core_facts(
                     fndef,
-                    &fndef.id.0,
+                    fn_sym,
                     def_sp,
                     sidecar,
                     &self.demand,
                     interner,
                 );
-                let sym_id = interner.intern_symbol(&fndef.id.0);
+                let sym_id = interner.intern_symbol(fn_sym);
                 if let Some(dt) = extracted.dom_tree {
                     dom_trees.insert(sym_id, dt);
                 }
@@ -51883,7 +51898,8 @@ impl Checker {
                 post_dom_trees: &mut HashMap<u32, crate::core_facts::DomTree>,
                 out_rows: &mut Vec<(crate::meta_tables::TableId, Vec<Vec<crate::meta_tables::MetaValue>>)>,
             ) {
-                let all_syms: Vec<String> = self.fns_by_sym.keys().cloned().collect();
+                let all_syms: Vec<String> =
+                    self.fns_by_sym.keys().map(|id| crate::meta_tables::meta_symbol(id)).collect();
                 for sym in all_syms {
                     self.extract_one(&sym, registry, interner, dom_trees, post_dom_trees, out_rows);
                 }
@@ -57481,7 +57497,7 @@ secret-api x = x
 
 meta rule hide-secret = do
   m <- meta/modules
-  insert compiler/HideSymbol (hide/symbol m.path 'secret-api \"internal only\")
+  insert compiler/HideSymbol (hide/symbol m.path 'Main/secret-api \"internal only\")
 
 main: Int
 main = secret-api 5
@@ -57879,11 +57895,11 @@ main = good-fn
             .map(|d| d.target.clone())
             .collect();
         assert!(
-            !targets.contains(&Some("Main.good-fn".into())),
+            !targets.contains(&Some("Main/good-fn".into())),
             "good-fn must be suppressed by #[allow], got {targets:?}"
         );
         assert!(
-            targets.contains(&Some("Main.bad-fn".into())),
+            targets.contains(&Some("Main/bad-fn".into())),
             "bad-fn must NOT be suppressed by #[allow] on good-fn, got {targets:?}"
         );
     }
@@ -57943,21 +57959,21 @@ main = 0
         let out1 = report.meta_tables.get("user/Main/Out1").expect("Out1");
         assert!(
             out1.iter().any(|r| {
-                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Color".into())
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main/Color".into())
                     && r[1] == crate::meta_tables::MetaValue::Symbol("Sum".into())
             }),
             "Color must have TypeShape Sum: {out1:?}"
         );
         assert!(
             out1.iter().any(|r| {
-                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Wrapper".into())
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main/Wrapper".into())
                     && r[1] == crate::meta_tables::MetaValue::Symbol("SingleCtorWrapper".into())
             }),
             "Wrapper must have TypeShape SingleCtorWrapper: {out1:?}"
         );
         assert!(
             out1.iter().any(|r| {
-                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Rec".into())
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main/Rec".into())
                     && r[1] == crate::meta_tables::MetaValue::Symbol("Record".into())
             }),
             "Rec must have TypeShape Record: {out1:?}"
@@ -57976,7 +57992,7 @@ main = 0
             1,
             "expected exactly 1 W-META-CARTESIAN (suppressed-warn must be allowed), got {cart_warns:?}"
         );
-        assert_eq!(cart_warns[0].target.as_deref(), Some("Main.unjoined-warn"));
+        assert_eq!(cart_warns[0].target.as_deref(), Some("Main/unjoined-warn"));
     }
 
     #[test]
@@ -58541,7 +58557,7 @@ main = Helper/unsecret (Helper/MkSecret 5)
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
 
 main: Int
 main = Helper/unsecret (MkSecret 5)
@@ -58574,7 +58590,7 @@ main = 0
 import Helper
 meta rule hide-it = do
   m <- meta/modules { path = module-path \"Main\" }
-  insert compiler/HideSymbol (hide/symbol m.path 'MkSecret \"internal ctor\")
+  insert compiler/HideSymbol (hide/symbol m.path 'Helper/MkSecret \"internal ctor\")
 
 f: Vault -> Int
 f (MkSecret x) = x
@@ -58587,6 +58603,91 @@ main = 0
             .expect_err("unqualified hidden ctor in pattern must fail E-META-HIDDEN-SYMBOL")
             .message;
         assert!(err4.contains("E-META-HIDDEN-SYMBOL"), "got err4: {err4}");
+    }
+
+    #[test]
+    fn meta_symbol_literal_equals_the_stored_qualified_symbol() {
+        // `meta/functions` stores `Main.compute` as `'Main/compute` and a
+        // function of the nested module `app/util` as `'app/util/compute`,
+        // the spelling a tick literal has, so a guard against the literal
+        // selects exactly that row.
+        let util_src = "\
+compute: Int -> Int
+compute x = x
+";
+        let main_src = "\
+meta table Seen = { symbol: Symbol }
+
+meta rule seen-main = do
+  f <- meta/functions
+  guard (f.symbol == 'Main/compute)
+  insert Seen { symbol = f.symbol }
+
+meta rule seen-nested = do
+  f <- meta/functions
+  guard (f.symbol == 'app/util/compute)
+  insert Seen { symbol = f.symbol }
+
+compute: Int -> Int
+compute x = x
+
+main: Int
+main = compute 0
+";
+        let (_prog, report, _diags) =
+            check_meta_on_base(&[("app/util", util_src), ("Main", main_src)], StagingCx::default())
+                .expect("rules over qualified symbol literals check");
+        let mut seen = report.meta_tables.get("user/Main/Seen").cloned().expect("Seen rows");
+        seen.sort();
+        assert_eq!(
+            seen,
+            vec![
+                vec![crate::meta_tables::MetaValue::Symbol("Main/compute".into())],
+                vec![crate::meta_tables::MetaValue::Symbol("app/util/compute".into())],
+            ]
+        );
+    }
+
+    #[test]
+    fn hide_symbol_hides_only_the_named_module_member() {
+        // Two modules declare `secret-api`; hiding `'Helper/secret-api`
+        // hides that declaration and leaves `Other/secret-api` usable.
+        let helper_src = "\
+secret-api: Int -> Int
+secret-api x = x
+";
+        let other_src = "\
+secret-api: Int -> Int
+secret-api x = x
+";
+        let main_with = |hidden: &str, body: &str| {
+            format!(
+                "\
+import Helper
+import Other (secret-api as other-api)
+meta rule hide-it = do
+  m <- meta/modules {{ path = module-path \"Main\" }}
+  insert compiler/HideSymbol (hide/symbol m.path {hidden} \"internal\")
+
+main: Int
+main = {body}
+"
+            )
+        };
+        let check = |main_src: &str| {
+            check_meta_on_base(&[("Helper", helper_src), ("Other", other_src), ("Main", main_src)], StagingCx::default())
+                .map(|_| ())
+        };
+        check(&main_with("'Helper/secret-api", "other-api 1"))
+            .expect("the same-named member of another module stays visible");
+        let hidden = check(&main_with("'Helper/secret-api", "Helper/secret-api 1"))
+            .expect_err("the hidden member is refused")
+            .message;
+        assert!(hidden.contains("E-META-HIDDEN-SYMBOL"), "got: {hidden}");
+        let bare = check(&main_with("'secret-api", "other-api 1"))
+            .expect_err("a bare name names no single declaration")
+            .message;
+        assert!(bare.contains("E-META-HIDE-UNQUALIFIED"), "got: {bare}");
     }
 
     #[test]
@@ -59298,7 +59399,7 @@ main = 0
         let rows = report.meta_tables.get("user/EqSigPlug/NeedsReport").expect("NeedsReport");
         assert!(
             rows.iter().any(|r| {
-                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Rose".into())
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main/Rose".into())
                     && r[1]
                         == crate::meta_tables::MetaValue::List(vec![
                             crate::meta_tables::MetaValue::Bool(true),
@@ -59309,7 +59410,7 @@ main = 0
         );
         assert!(
             rows.iter().any(|r| {
-                r[0] == crate::meta_tables::MetaValue::Symbol("Main.Phantom".into())
+                r[0] == crate::meta_tables::MetaValue::Symbol("Main/Phantom".into())
                     && r[1]
                         == crate::meta_tables::MetaValue::List(vec![
                             crate::meta_tables::MetaValue::Bool(false),

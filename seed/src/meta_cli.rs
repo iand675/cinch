@@ -1156,7 +1156,7 @@ fn render_stats(inspection: &MetaInspection) -> String {
             let Some(rule) = inspection.rules.iter().find(|r| r.id == rid) else {
                 continue;
             };
-            let symbol = format!("{}.{}", rule.module, rule.name);
+            let symbol = crate::meta_tables::qualified_meta_symbol(&rule.module, &rule.name);
             let stat = stats_rows.iter().find(|row| {
                 row.first().and_then(|v| v.as_str_like()) == Some(symbol.as_str())
                     && row.get(1).and_then(nat_of) == Some(stratum.id.0 as u128)

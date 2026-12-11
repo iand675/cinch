@@ -2967,7 +2967,7 @@ impl<'a> MetaEngine<'a> {
             if rule.writes.iter().any(|(wt, _)| *wt == stats_tid) {
                 continue;
             }
-            let sym = format!("{}.{}", rule.module, rule.name);
+            let sym = crate::meta_tables::qualified_meta_symbol(&rule.module, &rule.name);
             let emitted = emitted_by_rule.get(&rid).copied().unwrap_or(0) as u128;
             self.insert_fact(
                 stats_tid,
@@ -3426,17 +3426,7 @@ impl<'a> MetaEngine<'a> {
             self.ensure_core_table_all(table);
         }
         let target_fn_ids: Vec<(u32, String)> = if let Some(fn_sym) = fn_sym_opt {
-            let mut v = Vec::new();
-            let id = self.interner.intern_symbol(fn_sym);
-            v.push((id, fn_sym.to_string()));
-            if let Some((m, n)) = fn_sym.rsplit_once('/') {
-                let dotted = format!("{m}.{n}");
-                let did = self.interner.intern_symbol(&dotted);
-                if did != id {
-                    v.push((did, dotted));
-                }
-            }
-            v
+            vec![(self.interner.intern_symbol(fn_sym), fn_sym.to_string())]
         } else {
             let keys: Vec<u32> = if is_post {
                 self.post_dom_trees.keys().copied().collect()
@@ -4752,7 +4742,7 @@ impl<'a> MetaEngine<'a> {
                 if let Some(types_tid) = self.registry.id_of("meta/types") {
                     for row in self.table_rows_decoded(types_tid) {
                         let sym = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
-                        if sym == ty_str || sym.ends_with(&format!(".{ty_str}")) {
+                        if sym == ty_str {
                             if let Some(MetaValue::List(ps)) = row.get(3) {
                                 param_names = ps
                                     .iter()
@@ -4782,10 +4772,8 @@ impl<'a> MetaEngine<'a> {
                                 Some(MetaValue::Nat(n)) => *n as usize,
                                 _ => continue,
                             };
-                            let sig_matches = row_sig == sig_str
-                                || row_sig.rsplit('.').next() == sig_str.rsplit('.').next();
-                            let ty_matches = row_ty == ty_str
-                                || row_ty.rsplit('.').next() == ty_str.rsplit('.').next();
+                            let sig_matches = row_sig == sig_str;
+                            let ty_matches = row_ty == ty_str;
                             if sig_matches && ty_matches {
                                 needed_indices.push(idx);
                             }
@@ -4794,7 +4782,7 @@ impl<'a> MetaEngine<'a> {
                 }
                 needed_indices.sort_unstable();
                 needed_indices.dedup();
-                let sig_short = sig_str.rsplit(['.', '/']).next().unwrap_or(&sig_str);
+                let sig_short = crate::meta_tables::split_meta_symbol(&sig_str).map_or(sig_str.as_str(), |(_, m)| m);
                 let out: Vec<MetaValue> = needed_indices
                     .into_iter()
                     .map(|idx| {
@@ -5114,23 +5102,15 @@ fn probe_ids_for_col(
     push_if(kv);
     match kv {
         MetaValue::String(s) | MetaValue::ModulePath(s) | MetaValue::Symbol(s) => {
-            let mut alts = vec![s.clone()];
-            if let Some((m, n)) = s.rsplit_once('/') {
-                alts.push(format!("{m}.{n}"));
-            }
-            if let Some((m, n)) = s.rsplit_once('.') {
-                alts.push(format!("{m}/{n}"));
-            }
-            for alt in alts {
-                match col_ty {
-                    Some(MetaColType::ModulePath) => push_if(&MetaValue::ModulePath(alt)),
-                    Some(MetaColType::String) => push_if(&MetaValue::String(alt)),
-                    Some(MetaColType::Symbol) => push_if(&MetaValue::Symbol(alt)),
-                    _ => {
-                        push_if(&MetaValue::ModulePath(alt.clone()));
-                        push_if(&MetaValue::String(alt.clone()));
-                        push_if(&MetaValue::Symbol(alt));
-                    }
+            let alt = s.clone();
+            match col_ty {
+                Some(MetaColType::ModulePath) => push_if(&MetaValue::ModulePath(alt)),
+                Some(MetaColType::String) => push_if(&MetaValue::String(alt)),
+                Some(MetaColType::Symbol) => push_if(&MetaValue::Symbol(alt)),
+                _ => {
+                    push_if(&MetaValue::ModulePath(alt.clone()));
+                    push_if(&MetaValue::String(alt.clone()));
+                    push_if(&MetaValue::Symbol(alt));
                 }
             }
         }
@@ -5256,16 +5236,12 @@ fn eval_meta_allow_matches(allow_val: &MetaValue, diag_val: &MetaValue) -> bool 
         if dt == allow_str {
             return true;
         }
-        let dt_short = dt.rsplit('.').next().unwrap_or(&dt);
-        let dt_mod = dt.rsplit_once('.').map(|(m, _)| m);
-        let allow_short = allow_str.rsplit('.').next().unwrap_or(&allow_str);
-        if allow_str == dt_short || dt_mod == Some(allow_str.as_str()) {
-            return true;
-        }
-        if !allow_str.contains('.') && !allow_str.contains('/') && allow_short == dt_short {
-            return true;
-        }
-        false
+        // A bare allow target names the member, a module path the module.
+        let (dt_mod, dt_member) = match crate::meta_tables::split_meta_symbol(&dt) {
+            Some((m, n)) => (Some(m), n),
+            None => (None, dt.as_str()),
+        };
+        allow_str == dt_member || dt_mod == Some(allow_str.as_str())
     } else if let MetaValue::Span(al, ac) = allow_target_val {
         if let MetaValue::Record { fields: dfields } = diag_val {
             if let Some((_, MetaValue::Span(dl, dc))) = dfields.iter().find(|(k, _)| k == "span") {
@@ -5440,24 +5416,6 @@ fn eval_check_expr_text(expr_text: &str, col_env: &HashMap<String, MetaValue>) -
     }
 }
 
-#[inline]
-fn sym_slash_dot_eq(a: &str, b: &str) -> bool {
-    if a == b {
-        return true;
-    }
-    if let Some((m, n)) = a.rsplit_once('.') {
-        if b.len() == a.len() && b.starts_with(m) && b.as_bytes().get(m.len()) == Some(&b'/') && &b[m.len() + 1..] == n {
-            return true;
-        }
-    }
-    if let Some((m, n)) = b.rsplit_once('.') {
-        if a.len() == b.len() && a.starts_with(m) && a.as_bytes().get(m.len()) == Some(&b'/') && &a[m.len() + 1..] == n {
-            return true;
-        }
-    }
-    false
-}
-
 #[crate::grows_stack]
 fn rel_meta_eq(l: &MetaValue, r: &MetaValue) -> bool {
     if l.meta_eq(r) {
@@ -5470,7 +5428,7 @@ fn rel_meta_eq(l: &MetaValue, r: &MetaValue) -> bool {
         | (MetaValue::String(a), MetaValue::Symbol(b))
         | (MetaValue::Symbol(a), MetaValue::ModulePath(b))
         | (MetaValue::ModulePath(a), MetaValue::Symbol(b))
-        | (MetaValue::Symbol(a), MetaValue::Symbol(b)) => sym_slash_dot_eq(a, b),
+        | (MetaValue::Symbol(a), MetaValue::Symbol(b)) => a == b,
         (MetaValue::Option(Some(a)), MetaValue::Option(Some(b))) => rel_meta_eq(a, b),
         (MetaValue::Adt { ctor: ca, fields: fa, .. }, MetaValue::Adt { ctor: cb, fields: fb, .. }) => {
             ca == cb && fa.len() == fb.len() && fa.iter().zip(fb.iter()).all(|(x, y)| rel_meta_eq(x, y))
@@ -7625,7 +7583,7 @@ meta rule r2 = do
         engine.insert_fact(
             tys_tid,
             &[
-                MetaValue::Symbol("App.User".into()),
+                MetaValue::Symbol("App/User".into()),
                 MetaValue::ModulePath("App".into()),
                 MetaValue::String("User".into()),
                 MetaValue::List(Vec::new()),
@@ -7716,7 +7674,7 @@ meta rule r2 = do
         engine.insert_fact(
             fns_id,
             &[
-                MetaValue::Symbol("App.run".into()),
+                MetaValue::Symbol("App/run".into()),
                 MetaValue::String("App".into()),
                 MetaValue::String("run".into()),
                 MetaValue::Scheme("Unit".into()),

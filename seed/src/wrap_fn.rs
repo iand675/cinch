@@ -217,10 +217,13 @@ pub fn collect_rows(
             }
             row.get(index).cloned()
         };
-        let Some(target) = field("target", 0).and_then(|v| v.as_str_like().map(str::to_string)) else {
+        // The row names its target and wrapper by meta symbol
+        // (`'Main/compute`); the lowering works on unit identities.
+        let unit_of = |v: MetaValue| v.as_str_like().map(crate::meta_tables::global_of_meta_symbol);
+        let Some(target) = field("target", 0).and_then(unit_of) else {
             continue;
         };
-        let Some(wrapper) = field("wrapper", 1).and_then(|v| v.as_str_like().map(str::to_string)) else {
+        let Some(wrapper) = field("wrapper", 1).and_then(unit_of) else {
             continue;
         };
         let mode = field("mode", 2)

@@ -133,7 +133,7 @@ mod tests {
             span: Span::new(10, 3),
             message: "unused capability".into(),
             notes: vec![],
-            target: Some("Main.f".into()),
+            target: Some("Main/f".into()),
             derivation: Some(0),
             code_flow: vec![(Span::new(12, 5), "flows into sink".into())],
             suggest_edit: Some(SuggestEdit {

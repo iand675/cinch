@@ -222,7 +222,7 @@ fn rule_lens(inspection: &MetaInspection, short: &str) -> Option<String> {
         let Some(name) = row.first().and_then(as_str) else {
             continue;
         };
-        if name.rsplit('.').next() != Some(short) {
+        if member_of(name) != short {
             continue;
         }
         found = true;
@@ -249,7 +249,7 @@ fn open_data_lens(inspection: &MetaInspection, short: &str) -> String {
         let Some(owner) = row.first().and_then(as_str) else {
             continue;
         };
-        if owner.rsplit('.').next() != Some(short) && owner != short {
+        if member_of(owner) != short && owner != short {
             continue;
         }
         variants += 1;
@@ -270,7 +270,7 @@ fn machine_lens(inspection: &MetaInspection, short: &str) -> Option<String> {
     let rows = inspection.tables.get("meta/machines")?;
     let row = rows
         .iter()
-        .find(|row| row.first().and_then(as_str).and_then(|s| s.rsplit('.').next()) == Some(short))?;
+        .find(|row| row.first().and_then(as_str).map(member_of) == Some(short))?;
     let states = row.get(3).and_then(as_nat).unwrap_or(0);
     let edges = row.get(4).and_then(as_nat).unwrap_or(0);
     let capped = matches!(row.get(5), Some(MetaValue::Bool(true)));
@@ -278,14 +278,14 @@ fn machine_lens(inspection: &MetaInspection, short: &str) -> Option<String> {
     let mut refinements = 0usize;
     if let Some(crows) = inspection.tables.get("meta/machine-contracts") {
         for c in crows {
-            if c.first().and_then(as_str).and_then(|s| s.rsplit('.').next()) == Some(short) {
+            if c.first().and_then(as_str).map(member_of) == Some(short) {
                 contracts += 1;
             }
         }
     }
     if let Some(rrows) = inspection.tables.get("meta/refinements") {
         for r in rrows {
-            if r.first().and_then(as_str).and_then(|s| s.rsplit('.').next()) == Some(short) {
+            if r.first().and_then(as_str).map(member_of) == Some(short) {
                 refinements += 1;
             }
         }
@@ -309,7 +309,7 @@ fn rule_elapsed_for(inspection: &MetaInspection, table: &str) -> Option<u128> {
         if !rule.writes.iter().any(|(t, _)| *t == target) {
             continue;
         }
-        let symbol = format!("{}.{}", rule.module, rule.name);
+        let symbol = crate::meta_tables::qualified_meta_symbol(&rule.module, &rule.name);
         for row in rows {
             if row.first().and_then(as_str) == Some(symbol.as_str()) {
                 total += row.get(4).and_then(as_nat).unwrap_or(0);
@@ -554,6 +554,12 @@ fn as_str(v: &MetaValue) -> Option<&str> {
         | MetaValue::TypeId(s) => Some(s),
         _ => None,
     }
+}
+
+/// The member of a qualified meta symbol (`Main/compute` is `compute`),
+/// or the symbol itself when it is unqualified.
+fn member_of(sym: &str) -> &str {
+    crate::meta_tables::split_meta_symbol(sym).map_or(sym, |(_, member)| member)
 }
 
 fn as_nat(v: &MetaValue) -> Option<u128> {

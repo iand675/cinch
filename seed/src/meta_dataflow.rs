@@ -9,8 +9,8 @@ use crate::interface::FlowEdgeExport;
 use crate::meta_driver::{CollectedMetaFact, CollectedMetaRule, MetaState, UseMetaEntry};
 use crate::meta_eval::{FactRef, MetaEngine, MetaFnEvaluator};
 use crate::meta_tables::{
-    ColumnSchema, MetaColType, MetaScope, MetaValue, PopulationMode, TableId, TableKind,
-    TableSchema, TableStep,
+    meta_symbol, split_meta_symbol, ColumnSchema, MetaColType, MetaScope, MetaValue, PopulationMode,
+    TableId, TableKind, TableSchema, TableStep,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 
@@ -914,24 +914,18 @@ fn collect_term_hints(term: &ast::Term, hints: &mut ConfigHints, role: &str) {
     }
 }
 
+/// Whether two meta symbols name the same function: equal, or one of them
+/// is a bare name (a taint configuration may write `'exec-raw`) equal to
+/// the other's member.
 fn sym_matches(a: &str, b: &str) -> bool {
     if a == b {
         return true;
     }
-    let norm = |s: &str| {
-        if let Some((m, n)) = s.rsplit_once('.') {
-            format!("{m}/{n}")
-        } else {
-            s.to_string()
-        }
-    };
-    if norm(a) == norm(b) {
-        return true;
+    match (split_meta_symbol(a), split_meta_symbol(b)) {
+        (Some((_, member)), None) => member == b,
+        (None, Some((_, member))) => member == a,
+        _ => false,
     }
-    fn short(s: &str) -> &str {
-        s.rsplit(['.', '/']).next().unwrap_or(s)
-    }
-    (!a.contains(['.', '/']) || !b.contains(['.', '/'])) && short(a) == short(b)
 }
 
 /// Evaluate IFDS `meta/dataflow` & `meta/taint` instances with two-stage pruning,
@@ -986,7 +980,8 @@ pub fn run_ifds_dataflow_instances(
     }
 
     // Collect `dataflow/Summary` rows + `dep_flow_summaries`
-    let mut fn_summaries: HashMap<String, Vec<FlowEdgeExport>> = dep_flow_summaries.clone();
+    let mut fn_summaries: HashMap<String, Vec<FlowEdgeExport>> =
+        dep_flow_summaries.iter().map(|(f, edges)| (meta_symbol(f), edges.clone())).collect();
     if let Some(sum_tid) = engine.registry.id_of("dataflow/Summary") {
         for row in engine.table_rows_decoded(sum_tid) {
             let f = row.first().and_then(|v| v.as_str_like()).unwrap_or("");
@@ -1138,7 +1133,7 @@ pub fn run_ifds_dataflow_instances(
                 } else {
                     named_instance_methods
                         .keys()
-                        .find(|k| sym_matches(k, &cfg_name) || k.ends_with(&format!(".{cfg_name}")))
+                        .find(|k| sym_matches(&meta_symbol(k), &cfg_name))
                         .cloned()
                 };
                 if let Some(k) = lookup_key {

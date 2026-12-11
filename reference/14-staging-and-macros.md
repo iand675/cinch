@@ -134,7 +134,7 @@ Build compiler extensions by inserting rows into these built-in sinks, or use he
 | `compiler/TypeDecl` | `{ module, decl: TypeDeclAst, origin: Span }` | Step 2b (acyclic) |
 | `compiler/InstanceDecl` | `{ module, decl: InstanceDeclAst, origin: Span }` | Step 2b |
 | `compiler/ValueDecl` | `{ module, decl: ValueDeclAst, origin: Span }` | Step 2b |
-| `compiler/HideSymbol` | `{ in_module, symbol, reason, span }` | Step 2b / LSP completion |
+| `compiler/HideSymbol` | `{ in_module, symbol, reason, span }`; `symbol` is qualified (`'Helper/secret-api`) and hides exactly that declaration | Step 2b / LSP completion |
 | `compiler/DeriveRequest` | `{ target, signature, options, target_module, span }` | Step 1 -> 2b |
 | `compiler/Diagnostic` | `{ severity, code, span, message, notes, code_flow, suggest_edit, target }` | Step 1 to 4 / SARIF / `cinch fix` |
 | `compiler/AllowLint` | `{ target: LintTarget, code, reason, span }` | Step 1 to 4 |
@@ -391,6 +391,7 @@ The engine interns symbols deterministically and sorts emitted rows canonically,
 | `E-META-ORPHAN` | `compiler/InstanceDecl` violates the orphan rule (neither type nor signature owned). |
 | `E-META-UNHANDLED-DERIVE` | `compiler/DeriveRequest` left unhandled after Step 2b fixed point. |
 | `E-META-HIDDEN-SYMBOL` | Reference to a symbol hidden via `compiler/HideSymbol`. |
+| `E-META-HIDE-UNQUALIFIED` | A `compiler/HideSymbol` row names a bare `'name`; write the qualified symbol `'module/name`. |
 | `E-META-CAPABILITY` | Rule writes to a `compiler/*` sink not listed in `.cinchpkg` `meta_plugins`. |
 | `E-META-GEN-CYCLE` | `compiler/TypeDecl` depends cyclically on type introspection tables. |
 | `E-META-NONCONVERGENT` | Fixed point exceeded `#[meta-limit]` iterations or row bounds without widening. |

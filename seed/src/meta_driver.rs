@@ -499,44 +499,25 @@ pub struct MetaSiteFn {
 }
 
 impl MetaState {
+    /// The `compiler/HideSymbol` entry hiding the qualified meta symbol
+    /// `symbol` (`Helper/secret-api`) in `module`. The comparison is exact: a
+    /// same-named member of another module is a different symbol. Every
+    /// entry is qualified, because the sink refuses a bare name.
     pub fn is_symbol_hidden(&self, module: &str, symbol: &str) -> Option<&HiddenSymbolEntry> {
-        let short = symbol
-            .rsplit('.')
-            .next()
-            .unwrap_or(symbol)
-            .rsplit('/')
-            .next()
-            .unwrap_or(symbol);
-        let prefix_mod = symbol
-            .rsplit_once('.')
-            .or_else(|| symbol.rsplit_once('/'))
-            .map(|(m, _)| m);
-        self.hidden_symbols.get(module).and_then(|entries| {
-            entries.iter().find(|e| {
-                e.symbol == symbol
-                    || e.symbol == short
-                    || e.symbol == format!("{module}.{short}")
-                    || e.symbol == format!("{module}/{short}")
-                    || prefix_mod.is_some_and(|dm| {
-                        e.symbol == format!("{dm}.{short}") || e.symbol == format!("{dm}/{short}")
-                    })
-            })
-        })
+        self.hidden_symbols
+            .get(module)
+            .and_then(|entries| entries.iter().find(|e| e.symbol == symbol))
     }
 
+    /// `is_symbol_hidden` for the declaration `name` of `def_module` that a
+    /// reference in `in_module` resolved to.
     pub fn is_symbol_hidden_resolved(
         &self,
         in_module: &str,
         def_module: &str,
         name: &str,
     ) -> Option<&HiddenSymbolEntry> {
-        let dot_name = format!("{def_module}.{name}");
-        let slash_name = format!("{def_module}/{name}");
-        self.hidden_symbols.get(in_module).and_then(|entries| {
-            entries.iter().find(|e| {
-                e.symbol == name || e.symbol == dot_name || e.symbol == slash_name
-            })
-        })
+        self.is_symbol_hidden(in_module, &crate::meta_tables::qualified_meta_symbol(def_module, name))
     }
 
     pub fn active_plugins_for(&self, module: &str, scx_uses: &HashMap<String, Vec<String>>) -> Vec<String> {
@@ -2381,12 +2362,7 @@ pub fn evaluate_meta_test_body(
                 }
             }
             ParsedTestAssertion::ExpectHidden { symbol } => {
-                if !outcome.hidden_symbols.contains(&symbol)
-                    && !outcome
-                        .hidden_symbols
-                        .iter()
-                        .any(|s| s == &symbol || s.ends_with(&format!(".{symbol}")) || s.ends_with(&format!("/{symbol}")))
-                {
+                if !outcome.hidden_symbols.contains(&symbol) {
                     failures.push(format!(
                         "expected symbol `{symbol}` to be hidden, hidden={:?}",
                         outcome.hidden_symbols

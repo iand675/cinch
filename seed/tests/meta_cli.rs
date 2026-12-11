@@ -253,8 +253,8 @@ fn meta_stats_reports_per_stratum_counts_and_join_order() {
     assert!(reach.contains("[recursive]"), "{reach}");
     assert!(reach.contains("rules=2"), "{reach}");
     assert!(reach.contains("iters=4"), "{reach}");
-    assert!(text.contains("Main.reach-base: iters="), "{text}");
-    assert!(text.contains("Main.reach-step: iters="), "{text}");
+    assert!(text.contains("Main/reach-base: iters="), "{text}");
+    assert!(text.contains("Main/reach-step: iters="), "{text}");
     assert!(text.contains("user/Main/Hop=3"), "row counts missing:\n{text}");
 
     // `--explain-plan` prints the access path and join order for one rule.

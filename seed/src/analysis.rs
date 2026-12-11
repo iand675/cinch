@@ -131,6 +131,9 @@ pub struct Completion {
     pub kind: SymKind,
     /// The rendered scheme or type, when one is known.
     pub detail: String,
+    /// The module that declares the candidate, so a hidden symbol is
+    /// matched by its qualified name rather than by its label.
+    pub module: String,
 }
 
 /// One semantic token in workspace coordinates (1-based line and column,
@@ -1824,6 +1827,7 @@ impl Analysis {
                     label: d.name.clone(),
                     kind: d.kind,
                     detail,
+                    module: module.to_string(),
                 });
             }
         };

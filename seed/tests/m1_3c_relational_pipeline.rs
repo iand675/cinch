@@ -195,7 +195,7 @@ branchy: Int -> Int
 branchy x = if check-flag x then x else 0
 
 meta lint verify-dom = do
-  d <- meta/core-dominates { fn = \"Main.branchy\" }
+  d <- meta/core-dominates { fn = \"Main/branchy\" }
   guard (d.dom_block == d.block)
   warn-at (1, 1) \"W-DOM-SEEN\" \"euler dom seen\"
 
@@ -559,7 +559,7 @@ module Main
 meta rule emit-valid-ob = do
   m <- meta/modules
   insert (compiler/ProofObligation {
-    target = \"Main.main\",
+    target = \"Main/main\",
     name = \"ob_nat_refl\",
     prop = \"Eq 1 1\",
     tactic = \"decide\",
@@ -584,7 +584,7 @@ main = 0
 meta rule emit-bad-ob = do
   m <- meta/modules
   insert (compiler/ProofObligation {
-    target = \"Main.main\",
+    target = \"Main/main\",
     name = \"ob_false\",
     prop = \"Eq 1 2\",
     tactic = \"decide\",
@@ -1110,11 +1110,11 @@ module Main
     })
 
   meta lint check-kernel-wiring = do
-    act <- meta/machine-actions { machine = \"Main.SafeM\" }
+    act <- meta/machine-actions { machine = \"Main/SafeM\" }
     let fn_sym = act.kernel_fn
     c <- meta/calls { caller = fn_sym }
-    guard (c.callee == \"Main.apply-kernel\")
-    st <- meta/core-stores { fn = \"Main.apply-kernel\" }
+    guard (c.callee == \"Main/apply-kernel\")
+    st <- meta/core-stores { fn = \"Main/apply-kernel\" }
     pure ()
 
   main: Int
@@ -1159,9 +1159,9 @@ module Main
     max_states = 8
     actions = [step]
   meta lint enforce-kernel = do
-    m <- meta/machines { symbol = \"Main.SafeM\" }
+    m <- meta/machines { symbol = \"Main/SafeM\" }
     act <- meta/machine-actions { machine = m.symbol }
-    guard (none? (meta/calls { caller = act.kernel_fn, callee = \"Main.apply-kernel\" }))
+    guard (none? (meta/calls { caller = act.kernel_fn, callee = \"Main/apply-kernel\" }))
     insert (compiler/Diagnostic {
       severity = Error,
       code = \"E-KERNEL-BYPASS\",
@@ -1327,7 +1327,7 @@ meta rule bad-rw = do
   m <- meta/modules
   insert (compiler/RewriteRule {
     name = \"unproved\",
-    lemma = \"Main.no-such-lemma\",
+    lemma = \"Main/no-such-lemma\",
     lhs = \"slow-fn x\",
     rhs = \"fast-fn x\",
     side_conditions = [],
@@ -1367,8 +1367,8 @@ module Main
     v
 
   meta lint check-spans = do
-    e0 <- meta/core-call-args { fn = \"Main.compute\" }
-    e1 <- meta/core-exprs { fn = \"Main.compute\" }
+    e0 <- meta/core-call-args { fn = \"Main/compute\" }
+    e1 <- meta/core-exprs { fn = \"Main/compute\" }
     warn-at e0.span \"W-SPAN-CALL\" \"call\"
     warn-at e1.span \"W-SPAN-EXPR\" \"expr\"
 
@@ -1390,7 +1390,7 @@ module Main
         });
     let lines: BTreeSet<u32> = exprs
         .iter()
-        .filter_map(|r| r.first().and_then(|v| v.as_str_like()).filter(|s| *s == "Main.compute").and_then(|_| r.last()))
+        .filter_map(|r| r.first().and_then(|v| v.as_str_like()).filter(|s| *s == "Main/compute").and_then(|_| r.last()))
         .filter_map(|v| match v {
             cinch::meta_tables::MetaValue::Span(l, _) => Some(*l),
             _ => None,
@@ -2032,7 +2032,7 @@ meta rule evil = do
   m <- meta/modules
   insert (compiler/RewriteRule {
     name = \"evil\",
-    lemma = \"Main.trivial\",
+    lemma = \"Main/trivial\",
     lhs = \"slow-fn x\",
     rhs = \"0\",
     side_conditions = [],
@@ -2144,7 +2144,7 @@ meta rule poly-head = do
   m <- meta/modules
   insert (compiler/RewriteRule {
     name = \"poly-head\",
-    lemma = \"Main.poly-id-simp\",
+    lemma = \"Main/poly-id-simp\",
     lhs = \"poly-id x\",
     rhs = \"x\",
     side_conditions = [],
@@ -2364,7 +2364,7 @@ open data Ev (scope = package) | Ping
 meta rule bad-field = do
   m <- meta/modules
   insert (compiler/OpenVariant {
-    open_type = \"Main.Ev\",
+    open_type = \"Main/Ev\",
     ctor_name = \"Bogus\",
     arg_types = [\"NoSuchType\"],
     owner_module = \"Main\",

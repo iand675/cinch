@@ -497,7 +497,7 @@ main = keep-call 1
         span: cinch::ast::Span::new(10, 8),
         message: "suggest fix".into(),
         notes: vec![],
-        target: Some("Main.main".into()),
+        target: Some("Main/main".into()),
         derivation: None,
         code_flow: vec![
             (cinch::ast::Span::new(2, 1), "entry".into()),
@@ -799,7 +799,7 @@ import dep
 meta rule hide-secret = do
   m <- meta/modules
   guard (m.path == \"app\")
-  insert (compiler/HideSymbol { in_module = \"app\", symbol = \"dep.secret-fn\", reason = \"forbidden secret\", span = m.span })
+  insert (compiler/HideSymbol { in_module = \"app\", symbol = \"dep/secret-fn\", reason = \"forbidden secret\", span = m.span })
 main: Int
 main = wrapper-fn 1
 ",

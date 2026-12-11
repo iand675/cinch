@@ -160,10 +160,10 @@ compute x = x
 
 meta rule instrument-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-span",
+    target = "Main/compute",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 10,
     exclusive = False,
@@ -240,10 +240,10 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.with-bump",
+    target = "Main/compute",
+    wrapper = "Main/with-bump",
     mode = Around,
     priority = 20,
     exclusive = False,
@@ -297,10 +297,10 @@ real-thing x = x
 
 meta rule mock-real-thing = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.real-thing")
+  guard (f.symbol == "Main/real-thing")
   insert (compiler/WrapFn {
-    target = "Main.real-thing",
-    wrapper = "Main.stubbed",
+    target = "Main/real-thing",
+    wrapper = "Main/stubbed",
     mode = MockReplace,
     priority = 0,
     exclusive = False,
@@ -375,10 +375,10 @@ observe-span m = case m of
 
 meta rule wrap-prim = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.bump")
+  guard (f.symbol == "Main/bump")
   insert (compiler/WrapFn {
-    target = "Main.bump",
-    wrapper = "Main.observe-span",
+    target = "Main/bump",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 0,
     exclusive = False,
@@ -425,10 +425,10 @@ with-bump m proceed x = proceed x
 
 meta rule wrap-inc = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.inc")
+  guard (f.symbol == "Main/inc")
   insert (compiler/WrapFn {
-    target = "Main.inc",
-    wrapper = "Main.with-bump",
+    target = "Main/inc",
+    wrapper = "Main/with-bump",
     mode = Around,
     priority = 0,
     exclusive = False,
@@ -484,10 +484,10 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.wrong",
+    target = "Main/compute",
+    wrapper = "Main/wrong",
     mode = Around,
     priority = 0,
     exclusive = False,
@@ -528,10 +528,10 @@ compute x = x
 
 meta rule wrap-twice = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-a",
+    target = "Main/compute",
+    wrapper = "Main/observe-a",
     mode = Observe,
     priority = 10,
     exclusive = True,
@@ -540,8 +540,8 @@ meta rule wrap-twice = do
     span = f.span
   })
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-b",
+    target = "Main/compute",
+    wrapper = "Main/observe-b",
     mode = Observe,
     priority = 20,
     exclusive = True,
@@ -575,10 +575,10 @@ const PLUGIN_SOURCE: &str = r#"
 export instrument
 meta rule instrument = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-span",
+    target = "Main/compute",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 0,
     exclusive = False,
@@ -661,10 +661,10 @@ consume h = case h of
 
 meta rule wrap-consume = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.consume")
+  guard (f.symbol == "Main/consume")
   insert (compiler/WrapFn {
-    target = "Main.consume",
-    wrapper = "Main.observe-span",
+    target = "Main/consume",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 0,
     exclusive = False,
@@ -707,10 +707,10 @@ consume h = case h of
 
 meta rule wrap-consume = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.consume")
+  guard (f.symbol == "Main/consume")
   insert (compiler/WrapFn {
-    target = "Main.consume",
-    wrapper = "Main.bad",
+    target = "Main/consume",
+    wrapper = "Main/bad",
     mode = Around,
     priority = 0,
     exclusive = False,
@@ -753,10 +753,10 @@ compute x = x
 
 meta rule wrap-compute = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-span",
+    target = "Main/compute",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 0,
     exclusive = False,
@@ -808,10 +808,10 @@ fn a_world_scoped_row_is_refused_not_silently_dropped() {
 export world-wrap
 meta rule world-wrap = do
   f <- package/meta/functions
-  guard (f.symbol == "Main.compute")
+  guard (f.symbol == "Main/compute")
   insert (compiler/WrapFn {
-    target = "Main.compute",
-    wrapper = "Main.observe-span",
+    target = "Main/compute",
+    wrapper = "Main/observe-span",
     mode = Observe,
     priority = 0,
     exclusive = False,

@@ -605,7 +605,7 @@ impl LspServer {
                         self.analysis
                             .completions(&key, line, col)
                             .iter()
-                            .filter(|c| !hidden.contains(&c.label))
+                            .filter(|c| !hidden.contains(&crate::meta_tables::qualified_meta_symbol(&c.module, &c.label)))
                             .map(completion_json)
                             .collect()
                     }
@@ -1126,13 +1126,13 @@ impl LspServer {
         let modules = self.analysis.modules_in(key);
         let module = modules.first()?;
         let name = self.analysis.name_at(key, line, col)?;
-        Some(format!("{module}.{name}"))
+        Some(crate::meta_tables::qualified_meta_symbol(module, &name))
     }
 
-    /// The definition site of `symbol` (`Module.name`) in workspace
-    /// coordinates.
+    /// The definition site of `symbol` (the meta symbol `Module/name`) in
+    /// workspace coordinates.
     fn symbol_location(&self, symbol: &str) -> Option<(String, u32, u32)> {
-        let (module, name) = symbol.rsplit_once('.')?;
+        let (module, name) = crate::meta_tables::split_meta_symbol(symbol)?;
         let file = self.analysis.file_of_module(module)?;
         let (line, col) = self.analysis.def_position(module, name)?;
         Some((file, line, col))

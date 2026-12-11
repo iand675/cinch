@@ -12,7 +12,7 @@ use crate::core::{CPat, Core, FnDef, PrimOp};
 use crate::interface::MetaRuleExport;
 use crate::meta_eval::{CoreSlice, TwoTierInterner};
 use crate::meta_plan::CompiledRulePlan;
-use crate::meta_tables::{MetaValue, TableId, TableRegistry};
+use crate::meta_tables::{meta_symbol, qualified_meta_symbol, MetaValue, TableId, TableRegistry};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 // ============================================================================
@@ -867,7 +867,7 @@ impl<'a> FnExtractCx<'a> {
                 eid
             }
             Core::Global(gid, _) => {
-                let gid_s = gid.0.to_string();
+                let gid_s = meta_symbol(gid.0.as_str());
                 self.alloc_expr(
                     parent,
                     block,
@@ -877,7 +877,7 @@ impl<'a> FnExtractCx<'a> {
                 )
             }
             Core::Ctor(gid, _) => {
-                let gid_s = gid.0.to_string();
+                let gid_s = meta_symbol(gid.0.as_str());
                 self.alloc_expr(
                     parent,
                     block,
@@ -936,7 +936,7 @@ impl<'a> FnExtractCx<'a> {
                 eid
             }
             Core::Lam { fn_id, env, .. } => {
-                let fid_s = fn_id.0.to_string();
+                let fid_s = meta_symbol(fn_id.0.as_str());
                 let eid = self.alloc_expr(
                     parent,
                     block,
@@ -955,12 +955,12 @@ impl<'a> FnExtractCx<'a> {
             }
             Core::App(head, args) => {
                 let (callee_kind, callee_sym, is_ctor) = match head.as_ref() {
-                    Core::Global(gid, _) => ("Direct", Some(gid.0.to_string()), false),
-                    Core::Ctor(gid, _) => ("Direct", Some(gid.0.to_string()), true),
+                    Core::Global(gid, _) => ("Direct", Some(meta_symbol(gid.0.as_str())), false),
+                    Core::Ctor(gid, _) => ("Direct", Some(meta_symbol(gid.0.as_str())), true),
                     Core::DictProj(_, idx, site, _) => {
                         let s = site
                             .as_ref()
-                            .map(|ms| format!("{}.method#{idx}", ms.class))
+                            .map(|ms| meta_symbol(&format!("{}.method#{idx}", ms.class)))
                             .unwrap_or_else(|| format!("dict.method#{idx}"));
                         ("Method", Some(s), false)
                     }
@@ -1014,14 +1014,14 @@ impl<'a> FnExtractCx<'a> {
                     }
                     if let Some(dv) = ctor_dst {
                         let cs = callee_sym.as_deref().unwrap_or("Ctor");
-                        let content = if cs.ends_with(".Cons") || cs.ends_with("::") {
+                        let content = if cs.ends_with("/Cons") || cs.ends_with("::") {
                             flow_content_list_elem()
                         } else {
                             flow_content_ctor_arg(cs, arg_idx)
                         };
                         self.record_store(aeid, dv, content);
                     } else if let Some(cs) = callee_sym.as_deref() {
-                        if cs.contains("map/insert") || cs.contains("Map.insert") {
+                        if cs.contains("map/insert") || cs.contains("Map/insert") {
                             let dv = self.alloc_fresh_var();
                             self.record_ssa_def(dv, "map_store", eid, block, "CallOut");
                             let content = if arg_idx == 1 {
@@ -1030,7 +1030,7 @@ impl<'a> FnExtractCx<'a> {
                                 flow_content_map_val()
                             };
                             self.record_store(aeid, dv, content);
-                        } else if (cs.contains("map/lookup") || cs.contains("Map.lookup")) && arg_idx == 0 {
+                        } else if (cs.contains("map/lookup") || cs.contains("Map/lookup")) && arg_idx == 0 {
                             if let Some(sv) = avar {
                                 let dv = self.alloc_fresh_var();
                                 produced_var = Some(dv);
@@ -1054,7 +1054,7 @@ impl<'a> FnExtractCx<'a> {
                 eid
             }
             Core::Reuse { ctor, args, .. } => {
-                let ctor_s = ctor.0.to_string();
+                let ctor_s = meta_symbol(ctor.0.as_str());
                 let eid = self.alloc_expr(
                     parent,
                     block,
@@ -1362,7 +1362,7 @@ pub fn extract_machine_graph_rows(
     let mut state_rows = Vec::new();
     let mut trans_rows = Vec::new();
     for mr in reports {
-        let mr_sym = format!("{}.{}", mr.module, mr.name);
+        let mr_sym = qualified_meta_symbol(&mr.module, &mr.name);
         if demand.machine_states || demand.materialize_all {
             let deadlocks: HashSet<usize> = mr.deadlocks.iter().copied().collect();
             for sid in 0..mr.states.len() {
@@ -1536,7 +1536,7 @@ mod tests {
         full_demand.core_returns = true;
         let extracted = extract_fn_core_facts(
             &fn_def,
-            "app.test_fn",
+            "app/test_fn",
             Span::new(10, 1),
             None,
             &full_demand,

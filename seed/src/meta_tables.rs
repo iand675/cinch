@@ -118,6 +118,64 @@ pub fn deterministic_synthetic_symbol(
     format!("{defining_module}/{target_symbol}${rule_symbol}#{hi:016x}")
 }
 
+// Qualified symbol spelling.
+//
+// The compiler names a declaration by its global identity, the declaring
+// module and the member joined by a dot (`Main.compute`,
+// `data/reflect.module-path`). That spelling stays inside the compiler. A
+// meta `Symbol` spells the same declaration the way a tick literal does,
+// module path segments then the member, all slash separated
+// (`'Main/compute`, `'data/reflect/module-path`), so a rule can compare a
+// table column against a literal.
+//
+// The conversion happens at two points and nowhere else: `meta_symbol`
+// where a compiler identity becomes a meta value (the fact producers), and
+// `global_of_meta_symbol` where a meta symbol is resolved back to a
+// compiler identity (the sink consumers). It cannot happen at table
+// insertion keyed on the column type: a Symbol column also carries kind
+// tags and rule-made symbols, and the forward map is not idempotent for a
+// member that itself contains a dot (an instance method
+// `Main.ShowInt.show` is `Main/ShowInt.show`, which a second pass would
+// turn into `Main/ShowInt/show`).
+
+/// The meta symbol of a compiler global identity. A module name never
+/// contains a dot, so the first dot separates the module from the member.
+/// An identity with no module (a builtin type, a local) is its own symbol.
+pub fn meta_symbol(global: &str) -> String {
+    match global.split_once('.') {
+        Some((module, member)) if !module.is_empty() && !member.is_empty() => format!("{module}/{member}"),
+        _ => global.to_string(),
+    }
+}
+
+/// The meta symbol of `member` declared in `module`.
+pub fn qualified_meta_symbol(module: &str, member: &str) -> String {
+    format!("{module}/{member}")
+}
+
+/// Split a qualified meta symbol into its module path and member. The
+/// member starts after the last slash that ends a module segment, which is
+/// a slash preceded by a name character: an operator member made of
+/// symbol characters may itself contain slashes (`'Main//` is the operator
+/// `/` of `Main`). `None` for an unqualified symbol.
+pub fn split_meta_symbol(sym: &str) -> Option<(&str, &str)> {
+    let bytes = sym.as_bytes();
+    let is_name_byte = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'\'') || b >= 0x80;
+    let cut = (1..bytes.len().saturating_sub(1))
+        .rev()
+        .find(|&i| bytes[i] == b'/' && is_name_byte(bytes[i - 1]))?;
+    Some((&sym[..cut], &sym[cut + 1..]))
+}
+
+/// The compiler global identity a meta symbol names: the inverse of
+/// `meta_symbol`. An unqualified symbol is returned unchanged.
+pub fn global_of_meta_symbol(sym: &str) -> String {
+    match split_meta_symbol(sym) {
+        Some((module, member)) => format!("{module}.{member}"),
+        None => sym.to_string(),
+    }
+}
+
 /// Runtime value universe for relational `meta table` and `meta lattice` cells.
 #[derive(crate::StackClone, Debug)]
 pub enum MetaValue {
@@ -162,6 +220,12 @@ pub enum MetaValue {
 }
 
 impl MetaValue {
+    /// The `Symbol` of a compiler global identity (`Main.compute` is
+    /// `'Main/compute`), see `meta_symbol`.
+    pub fn global_symbol(global: &str) -> Self {
+        MetaValue::Symbol(meta_symbol(global))
+    }
+
     /// Construct a canonically sorted and deduplicated `MetaValue::Set`.
     pub fn set(mut elems: Vec<MetaValue>) -> Self {
         elems.sort_by(MetaValue::meta_compare);

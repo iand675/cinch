@@ -1819,8 +1819,8 @@ mod tests {
         let mut meta_engine = MetaEngine::new(&reg, MetaLimits::default());
         let tid = *reg.by_name.get("meta/calls").expect("builtin table");
         let row = [
-            MetaValue::Symbol("Main.a".into()),
-            MetaValue::Symbol("Main.b".into()),
+            MetaValue::Symbol("Main/a".into()),
+            MetaValue::Symbol("Main/b".into()),
             MetaValue::Bool(false),
             MetaValue::Bool(false),
             MetaValue::Span(1, 1),
