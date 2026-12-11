@@ -10628,6 +10628,7 @@ pub fn run_meta_diff(old_cpk: &Path, new_cpk: &Path) -> Result<String> {
                         oi.call_summary.summary_digest, ni.call_summary.summary_digest
                     ));
                 }
+                instance_diffs(m, oi, ni, &mut diffs);
             }
         }
     }
@@ -10640,6 +10641,44 @@ pub fn run_meta_diff(old_cpk: &Path, new_cpk: &Path) -> Result<String> {
         Ok("no metadata differences".to_string())
     } else {
         Ok(diffs.join("\n"))
+    }
+}
+
+/// The instance exports two interfaces of module `m` disagree on, keyed
+/// by class and head rather than by the instance's generated name: one
+/// line per instance added, removed, or changed in context, methods or
+/// implicitness.
+fn instance_diffs(m: &str, old: &crate::interface::Iface, new: &crate::interface::Iface, diffs: &mut Vec<String>) {
+    type Row<'a> = (Vec<&'a str>, Vec<&'a str>, bool);
+    fn rows(iface: &crate::interface::Iface) -> std::collections::BTreeMap<(String, String), Row<'_>> {
+        iface
+            .exports
+            .instances
+            .iter()
+            .map(|inst| {
+                let mut ctx: Vec<&str> = inst.ctx.iter().map(String::as_str).collect();
+                ctx.sort_unstable();
+                let mut methods: Vec<&str> = inst.methods.iter().map(String::as_str).collect();
+                methods.sort_unstable();
+                ((inst.class.clone(), inst.target.clone()), (ctx, methods, inst.implicit))
+            })
+            .collect()
+    }
+    let (old_rows, new_rows) = (rows(old), rows(new));
+    for ((class, target), before) in &old_rows {
+        match new_rows.get(&(class.clone(), target.clone())) {
+            None => diffs.push(format!("- module {m}: instance {class} {target} removed")),
+            Some(after) if after != before => diffs.push(format!(
+                "~ module {m}: instance {class} {target}: context {:?} -> {:?}, methods {:?} -> {:?}, implicit {} -> {}",
+                before.0, after.0, before.1, after.1, before.2, after.2
+            )),
+            Some(_) => {}
+        }
+    }
+    for ((class, target), after) in &new_rows {
+        if !old_rows.contains_key(&(class.clone(), target.clone())) {
+            diffs.push(format!("+ module {m}: instance {class} {target} added, context {:?}", after.0));
+        }
     }
 }
 

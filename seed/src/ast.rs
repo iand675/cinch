@@ -6314,7 +6314,12 @@ fn collect_decl_holes_inner(d: &mut Decl, holes: &mut Vec<HoleExpr>, name_holes:
                 }
             }
         }
-        Decl::Instance(i) => collect_inst_holes(i, holes),
+        Decl::Instance(i) => {
+            if let Some(name) = &mut i.name {
+                lift_name_splice(name, holes, name_holes);
+            }
+            collect_inst_holes(i, holes)
+        }
         Decl::Data(data) => {
             lift_name_splice(&mut data.name, holes, name_holes);
             match &mut data.body {

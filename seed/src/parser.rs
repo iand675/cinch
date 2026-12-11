@@ -2676,6 +2676,14 @@ impl<'a> Parser<'a> {
         let (name, params, mut forall_binders) = if has_explicit_name {
             let nspan = self.peek().span;
             let n = match self.peek_tok().clone() {
+                // A quoted instance's name computed by a splice (D46).
+                Tok::Dollar if self.at_splice() => {
+                    self.bump(); // Dollar
+                    self.bump(); // LParen
+                    let expr = self.parse_term()?;
+                    self.expect(&Tok::RParen, "`)` closing the instance name splice")?;
+                    Name::with_splice(expr, nspan)
+                }
                 Tok::VarId(s) | Tok::ConId(s) if s != "_" => {
                     self.bump();
                     Name::new(s, nspan)

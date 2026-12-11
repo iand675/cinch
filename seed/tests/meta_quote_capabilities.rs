@@ -401,3 +401,33 @@ main = answer
         "`$(#args ...)` splices a list of syntax as arguments",
     );
 }
+
+/// A quoted instance's name is a splice (D46): the derived instances of
+/// `ARGS_SRC`, named `Same_` and the type's name, are the units the Core
+/// dump holds under those names.
+#[test]
+fn a_quoted_instance_is_named_by_a_splice() {
+    let base = BASE.as_path();
+    let src = ARGS_SRC
+        .replace("import data/symbol (intern)\n", "import data/symbol (intern)\nimport data/string (string-concat)\n")
+        .replace(
+            "    instance $(#constraints ctx) => Same $(ty.applied_type)",
+            "    instance $(intern (string-concat \"Same_\" ty.name)): $(#constraints ctx) => Same $(ty.applied_type)",
+        );
+    let dir = scratch_dir("inst_name");
+    std::fs::write(dir.join("Main.cinch"), src).unwrap();
+    let out = dir.join("main.core");
+    let emit = std::process::Command::new(env!("CARGO_BIN_EXE_cinch"))
+        .current_dir(&dir)
+        .env("CINCH_BASE", base)
+        .env("CINCH_STDLIB", base)
+        .args(["core", "emit", "Main.cinch", "--stage=elaborated", "-o", out.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(emit.status.success(), "{}", String::from_utf8_lossy(&emit.stderr));
+    let core = std::fs::read_to_string(&out).unwrap();
+    for unit in ["unit Main.Same_Shape :: Main.Same", "unit Main.Same_Box :: Main.Same", "unit Main.Same_Shape.copy ::"] {
+        assert!(core.contains(unit), "no `{unit}` in:\n{core}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

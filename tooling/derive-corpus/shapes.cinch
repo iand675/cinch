@@ -1,0 +1,44 @@
+-- Every shape the built-in derivers take: an enumeration, a record, an
+-- empty record, positional constructors, a parameterised record and sum,
+-- a phantom parameter, a recursive type, an optional field and a
+-- transparent wrapper, each deriving every built-in class.
+import text/json/types
+
+data Color | Red: Color | Green: Color | Blue: Color
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Point = { x: Int, y: Int } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Marker = {} deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Shape
+  | Dot: Shape
+  | Circle: Int -> Shape
+  | Seg: Int -> Int -> Shape
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Pair a = { first: a, second: Int } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Either2 a b
+  | Left2: a -> Either2 a b
+  | Right2: b -> Either2 a b
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Tagged tag a = { value: a } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Tree a
+  | Leaf: Tree a
+  | Node: Tree a -> a -> Tree a -> Tree a
+  deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+data Profile = { name: String, nick: Option String, age: Nat } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+#[repr(transparent)]
+data UserId = { raw: Int } deriving (Eq, Show, Generic, ToJSON, FromJSON)
+
+#[derive(Eq, Show)]
+data Single
+  | Single: Int -> Single
+
+main: Int
+main = 0

@@ -1,0 +1,54 @@
+-- Every `#[json(...)]` option of the built-in JSON derivers.
+import text/json/types
+
+#[json(field_label = "snake_case", drop_prefix = "usr")]
+data User = { usrFirstName: String, usrAge: Int, usrNick: Option String } deriving (ToJSON, FromJSON)
+
+#[json(field_label = "camel_case", omit_nothing, reject_unknown)]
+data Settings = { dark_mode: Bool, font_size: Option Int } deriving (ToJSON, FromJSON)
+
+#[json(field_label = "kebab_case", allow_omitted_fields = false)]
+data Strict = { someField: Option Int, other: Int } deriving (ToJSON, FromJSON)
+
+#[json(constructor_tag = "snake_case", tag_field = "kind", contents_field = "body")]
+data Event
+  | UserCreated: String -> Event
+  | UserDeleted: Event
+  | Moved: Int -> Int -> Event
+  | Renamed: String -> String -> Event
+  deriving (ToJSON, FromJSON)
+
+#[json(sum = "untagged")]
+data Loose
+  | AsInt: Int -> Loose
+  | AsText: String -> Loose
+  deriving (ToJSON, FromJSON)
+
+#[json(sum = "object_with_single_field", constructor_tag = "kebab_case")]
+data Command
+  | StartJob: Int -> Command
+  | StopAll: Command
+  deriving (ToJSON, FromJSON)
+
+#[json(sum = "two_elem_array", reject_unknown)]
+data Pairish
+  | First: Int -> Pairish
+  | Second: String -> Bool -> Pairish
+  deriving (ToJSON, FromJSON)
+
+#[json(all_nullary_to_string_tag = false)]
+data Level | Low: Level | High: Level deriving (ToJSON, FromJSON)
+
+#[json(constructor_tag = "camel_case")]
+data Mode | ReadOnly: Mode | ReadWrite: Mode deriving (ToJSON, FromJSON)
+
+#[json(tag_single_constructors)]
+data Only | Only: Int -> Only deriving (ToJSON, FromJSON)
+
+#[json(unwrap_unary_records)]
+data Wrapper = { inner: Int } deriving (ToJSON, FromJSON)
+
+data Empty deriving (ToJSON, FromJSON)
+
+main: Int
+main = 0

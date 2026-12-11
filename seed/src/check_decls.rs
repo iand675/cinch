@@ -40443,6 +40443,10 @@ fn splice_decl_names(d: &mut ast::Decl, terms: &[ast::Term]) -> Result<()> {
             }
             Ok(())
         }
+        ast::Decl::Instance(inst) => match &mut inst.name {
+            Some(name) => splice_name_slot(name, terms),
+            None => Ok(()),
+        },
         ast::Decl::Signature(sig) => {
             splice_name_slot(&mut sig.name, terms)?;
             for eq in &mut sig.defaults {
