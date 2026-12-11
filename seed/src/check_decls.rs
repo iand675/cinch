@@ -13224,7 +13224,7 @@ impl Checker {
                                         Box::new(lhs.clone()),
                                     ));
                                 }
-                                let term = ITerm::Bin(op, Box::new(lhs), Box::new(rhs));
+                                let term = ITerm::Bin(op, Box::new(lhs.clone()), Box::new(rhs.clone()));
                                 // A wrapping step is exact arithmetic only
                                 // while it stays inside the carrier's range;
                                 // past either end it comes back round and the
@@ -13247,11 +13247,44 @@ impl Checker {
                                         Box::new(term.clone()),
                                         Box::new(ITerm::num(max)),
                                     ));
+                                    // The lower end, for a signed carrier. The
+                                    // machine arithmetic is opaque to the
+                                    // solver (`Bounded` sorts stay atoms), so
+                                    // `min <= a + b` is not derivable from
+                                    // `min <= a` and `0 <= b` even though it
+                                    // holds. State the weaker sufficient pair
+                                    // instead: a non-negative operand added to
+                                    // an in-range one cannot go below `min`.
+                                    // The upper bound above plus these two
+                                    // leave the sum in range, which is what the
+                                    // step needs; the pair is exactly what the
+                                    // operand sorts and the loop guard supply.
                                     if signed {
+                                        let (non_negative, in_range) = match op {
+                                            crate::types::IdxOp::Add => (&rhs, &lhs),
+                                            // A product is below `min` only
+                                            // when its operands differ in
+                                            // sign; requiring both
+                                            // non-negative rules that out.
+                                            crate::types::IdxOp::Mul => {
+                                                sides.push(PTerm::Cmp(
+                                                    crate::types::IdxCmp::Le,
+                                                    Box::new(ITerm::num(0)),
+                                                    Box::new(lhs.clone()),
+                                                ));
+                                                (&rhs, &lhs)
+                                            }
+                                            _ => (&rhs, &lhs),
+                                        };
+                                        sides.push(PTerm::Cmp(
+                                            crate::types::IdxCmp::Le,
+                                            Box::new(ITerm::num(0)),
+                                            Box::new(non_negative.clone()),
+                                        ));
                                         sides.push(PTerm::Cmp(
                                             crate::types::IdxCmp::Le,
                                             Box::new(ITerm::num(min)),
-                                            Box::new(term.clone()),
+                                            Box::new(in_range.clone()),
                                         ));
                                     }
                                 }
@@ -13272,12 +13305,12 @@ impl Checker {
                                         .or_else(|| name.strip_prefix("saturating-sub-"))
                                     {
                                         if wrap_suffix_signed(suffix) == Some(true) {
-                                            if let Some((min, max, _)) = wrap_width(suffix) {
-                                                sides.push(PTerm::Cmp(
-                                                    crate::types::IdxCmp::Le,
-                                                    Box::new(ITerm::num(min)),
-                                                    Box::new(term.clone()),
-                                                ));
+                                            if let Some((_, max, _)) = wrap_width(suffix) {
+                                                // Only the top needs stating:
+                                                // the exactness side above is
+                                                // `b <= a`, so the difference is
+                                                // non-negative and already above
+                                                // `min`.
                                                 sides.push(PTerm::Cmp(
                                                     crate::types::IdxCmp::Le,
                                                     Box::new(term.clone()),
