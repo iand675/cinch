@@ -9990,13 +9990,20 @@ impl Checker {
             .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
             .collect();
         let sorts = Sorts { vars: ev.sorts.clone(), values: ev.value_sorts.clone(), fns };
-        let base = hyps.clone();
-        for (sides, fact) in gated {
-            if sides.iter().all(|side| base.iter().any(|h| pred_entails(h, side))
-                || linear_entails(&base, side, &sorts).is_some())
-            {
-                facts.push(fact);
-            }
+        // Unconditional result facts may establish a precondition (`count
+        // <= bytes-len b` with the length's range gives `count <= 2^63 -
+        // 1`), and an admitted fact may establish another's.
+        let mut known: Vec<PTerm> = hyps.iter().chain(&facts).cloned().collect();
+        let mut pending = gated;
+        loop {
+            let before = pending.len();
+            pending.retain(|(sides, fact)| {
+                let holds = sides.iter().all(|side| known.iter().any(|h| pred_entails(h, side))
+                    || linear_entails(&known, side, &sorts).is_some());
+                if holds { known.push(fact.clone()); facts.push(fact.clone()); }
+                !holds
+            });
+            if pending.is_empty() || pending.len() == before { break; }
         }
         for f in facts {
             if !hyps.contains(&f) {
