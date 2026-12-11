@@ -2060,12 +2060,16 @@ enum DeriveKind {
 }
 
 fn classify_derive_class(path: &ConPath) -> DeriveKind {
-    match path.segments.last().map(|s| s.text.as_str()) {
-        Some("Generic") => DeriveKind::Generic,
-        Some("ToJSON") => DeriveKind::ToJSON,
-        Some("FromJSON") => DeriveKind::FromJSON,
-        Some("Eq") => DeriveKind::Eq,
-        Some("Show") => DeriveKind::Show,
+    path.segments.last().map_or(DeriveKind::AnyClass, |s| derive_kind_named(&s.text))
+}
+
+fn derive_kind_named(class: &str) -> DeriveKind {
+    match class {
+        "Generic" => DeriveKind::Generic,
+        "ToJSON" => DeriveKind::ToJSON,
+        "FromJSON" => DeriveKind::FromJSON,
+        "Eq" => DeriveKind::Eq,
+        "Show" => DeriveKind::Show,
         _ => DeriveKind::AnyClass,
     }
 }
@@ -2100,36 +2104,52 @@ pub fn expand_single_data_derive_fallback(
     }
     let shape = shape_from_data(data, is_newtype)?;
     let mut decls = Vec::new();
-    let mut imports = Vec::new();
+    let imports = derive_kind_imports(kind)
+        .iter()
+        .filter(|(path, _)| path.join("/") != module_name)
+        .map(|(path, alias)| mk_import(path, alias, span))
+        .collect();
     match kind {
-        DeriveKind::Generic => {
-            if module_name != "data/generic" {
-                imports.push(mk_import(&["data", "generic"], GENERIC_ALIAS, span));
-            }
-            decls.push(derive_generic(module_name, &shape));
-        }
-        DeriveKind::ToJSON => {
-            imports.push(mk_import(&["text", "json", "types"], JSON_TYPES_ALIAS, span));
-            imports.push(mk_import(&["text", "json", "generic"], JSON_GENERIC_ALIAS, span));
-            decls.push(derive_to_json(&shape, &json_opts));
-        }
-        DeriveKind::FromJSON => {
-            imports.push(mk_import(&["text", "json", "types"], JSON_TYPES_ALIAS, span));
-            imports.push(mk_import(&["text", "json", "generic"], JSON_GENERIC_ALIAS, span));
-            imports.push(mk_import(&["data", "string"], STRING_ALIAS, span));
-            decls.push(derive_from_json(&shape, &json_opts));
-        }
-        DeriveKind::Eq => {
-            decls.push(derive_eq(&shape));
-        }
-        DeriveKind::Show => {
-            imports.push(mk_import(&["text", "show"], SHOW_ALIAS, span));
-            imports.push(mk_import(&["data", "string"], STRING_ALIAS, span));
-            decls.push(derive_show(&shape));
-        }
+        DeriveKind::Generic => decls.push(derive_generic(module_name, &shape)),
+        DeriveKind::ToJSON => decls.push(derive_to_json(&shape, &json_opts)),
+        DeriveKind::FromJSON => decls.push(derive_from_json(&shape, &json_opts)),
+        DeriveKind::Eq => decls.push(derive_eq(&shape)),
+        DeriveKind::Show => decls.push(derive_show(&shape)),
         DeriveKind::AnyClass => unreachable!(),
     }
     Ok(Some((decls, imports)))
+}
+
+type DeriveImport = (&'static [&'static str], &'static str);
+
+/// The modules a built-in deriver's declarations import, with the alias
+/// each is read under.
+fn derive_kind_imports(kind: DeriveKind) -> &'static [DeriveImport] {
+    const GENERIC: &[DeriveImport] = &[(&["data", "generic"], GENERIC_ALIAS)];
+    const TO_JSON: &[DeriveImport] = &[
+        (&["text", "json", "types"], JSON_TYPES_ALIAS),
+        (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
+    ];
+    const FROM_JSON: &[DeriveImport] = &[
+        (&["text", "json", "types"], JSON_TYPES_ALIAS),
+        (&["text", "json", "generic"], JSON_GENERIC_ALIAS),
+        (&["data", "string"], STRING_ALIAS),
+    ];
+    const SHOW: &[DeriveImport] = &[(&["text", "show"], SHOW_ALIAS), (&["data", "string"], STRING_ALIAS)];
+    match kind {
+        DeriveKind::Generic => GENERIC,
+        DeriveKind::ToJSON => TO_JSON,
+        DeriveKind::FromJSON => FROM_JSON,
+        DeriveKind::Show => SHOW,
+        DeriveKind::Eq | DeriveKind::AnyClass => &[],
+    }
+}
+
+/// The modules the built-in deriver for the class named `class` (its
+/// last path segment) imports into the deriving module, so a loader
+/// resolves them like the module's own imports before the deriver runs.
+pub fn builtin_derive_modules(class: &str) -> impl Iterator<Item = String> {
+    derive_kind_imports(derive_kind_named(class)).iter().map(|(path, _)| path.join("/"))
 }
 
 /// Expand all `deriving (...)`, `#[derive(...)]`, and `#[json(...)]` clauses

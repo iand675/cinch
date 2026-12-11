@@ -1705,6 +1705,8 @@ fn scan_source_tokens_inner(
         local_path: String,
         parent_block: Option<usize>,
         imports: Vec<(String, bool)>,
+        /// The modules its built-in derivers' declarations import.
+        derive_imports: Vec<String>,
     }
 
     let path_at = |i: &mut usize| -> Option<String> {
@@ -1765,6 +1767,7 @@ fn scan_source_tokens_inner(
     let mut has_root_params = false;
     let mut has_top_level_non_module = false;
     let mut root_imports: Vec<(String, bool)> = Vec::new();
+    let mut root_derive_imports: Vec<String> = Vec::new();
     let mut module_blocks: Vec<ScannedBlock> = Vec::new();
     let mut block_stack: Vec<(usize, usize)> = Vec::new();
     // The `#[when(...)]` conditions of the attributes immediately
@@ -1842,6 +1845,7 @@ fn scan_source_tokens_inner(
                     local_path,
                     parent_block,
                     imports: Vec::new(),
+                    derive_imports: Vec::new(),
                 });
                 if matches!(tokens.get(i).map(|t| &t.tok), Some(lexer::Tok::LBrace)) {
                     block_stack.push((block_idx, open_depth));
@@ -1892,6 +1896,62 @@ fn scan_source_tokens_inner(
                     target_imps.push((name, false));
                 }
             }
+            // A built-in deriver's declarations carry imports of their
+            // own; their modules load like the module's own imports.
+            lexer::Tok::VarId(s) if s == "deriving" => {
+                if brace_depth == 1 && block_stack.is_empty() {
+                    has_top_level_non_module = true;
+                }
+                i += 1;
+                let mut classes: Vec<String> = Vec::new();
+                if matches!(tokens.get(i).map(|t| &t.tok), Some(lexer::Tok::LParen)) {
+                    let mut depth = 0usize;
+                    while let Some(t) = tokens.get(i) {
+                        i += 1;
+                        match &t.tok {
+                            lexer::Tok::LParen => depth += 1,
+                            lexer::Tok::RParen => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            lexer::Tok::ConId(c)
+                                if !matches!(tokens.get(i).map(|n| &n.tok), Some(lexer::Tok::QualSlash)) =>
+                            {
+                                classes.push(c.clone());
+                            }
+                            _ => {}
+                        }
+                    }
+                } else if let Some(path) = path_at(&mut i) {
+                    classes.push(path.rsplit('/').next().unwrap_or_default().to_string());
+                }
+                let target = if let Some(&(block_idx, _)) = block_stack.last() {
+                    &mut module_blocks[block_idx].derive_imports
+                } else {
+                    &mut root_derive_imports
+                };
+                for module in classes.iter().flat_map(|c| crate::derive::builtin_derive_modules(c)) {
+                    if !target.contains(&module) {
+                        target.push(module);
+                    }
+                }
+            }
+            lexer::Tok::Attr { name, args } if name == "derive" => {
+                let target = if let Some(&(block_idx, _)) = block_stack.last() {
+                    &mut module_blocks[block_idx].derive_imports
+                } else {
+                    &mut root_derive_imports
+                };
+                let classes = args.as_deref().unwrap_or_default().split(|c: char| !c.is_alphanumeric());
+                for module in classes.flat_map(crate::derive::builtin_derive_modules) {
+                    if !target.contains(&module) {
+                        target.push(module);
+                    }
+                }
+                i += 1;
+            }
             lexer::Tok::Semicolon => {
                 if in_export.is_some_and(|d| brace_depth == d) {
                     in_export = None;
@@ -1931,6 +1991,14 @@ fn scan_source_tokens_inner(
     let mut nested: HashMap<String, (String, String)> = HashMap::new();
     let mut full_names: Vec<String> = Vec::with_capacity(module_blocks.len());
     let mut local_rels: Vec<String> = Vec::with_capacity(module_blocks.len());
+    let with_derived = |module: &str, mut imports: Vec<(String, bool)>, derived: Vec<String>| {
+        for name in derived {
+            if name != module && !imports.iter().any(|(n, _)| *n == name) {
+                imports.push((name, false));
+            }
+        }
+        imports
+    };
 
     if is_multi_wrapper {
         for block in module_blocks {
@@ -1950,11 +2018,12 @@ fn scan_source_tokens_inner(
             };
             full_names.push(full.clone());
             local_rels.push(rel);
-            modules.push((full, block.imports));
+            let imports = with_derived(&full, block.imports, block.derive_imports);
+            modules.push((full, imports));
         }
     } else {
         if !default_root.is_empty() {
-            modules.push((default_root.to_string(), root_imports));
+            modules.push((default_root.to_string(), with_derived(default_root, root_imports, root_derive_imports)));
         }
         for block in module_blocks {
             let (parent_full, rel) = match block.parent_block {
@@ -1975,7 +2044,8 @@ fn scan_source_tokens_inner(
             }
             full_names.push(full.clone());
             local_rels.push(rel);
-            modules.push((full, block.imports));
+            let imports = with_derived(&full, block.imports, block.derive_imports);
+            modules.push((full, imports));
         }
     }
 
