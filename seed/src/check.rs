@@ -7325,7 +7325,9 @@ struct Checker {
     /// definition time and observes no byte contents (the same
     /// `native_core_effect` scan a retained body gets at each query).
     /// Without it a released user body reads as a byte observer. The value
-    /// is the unit's parameter count: the verdict covers no more arguments.
+    /// is the unit's runtime parameter count (dictionaries and implicit
+    /// values included), as a retained body's parameter list counts them:
+    /// the verdict covers no more arguments.
     byte_free_units: HashMap<GlobalId, usize>,
     /// When false (no user module uses proofs, refinements, rewrites, machines,
     /// contracts, or mutation laws), large non-prelude user functions skip
@@ -9597,7 +9599,11 @@ impl Checker {
         self.ev_index_observes_bytes_with_pending(term, env, &mut None)
     }
 
-    fn ev_index_call_observes_bytes(&self, name: Option<&str>, arity: usize,
+    /// `arity` leading parameters of `name` are searched for a `Bytes`
+    /// domain. `visible` of the supplied arguments are the source
+    /// application's own: only those can apply a function the callee
+    /// returns (an instantiation's dictionaries and implicit values never do).
+    fn ev_index_call_observes_bytes(&self, name: Option<&str>, arity: usize, visible: usize,
         argument_bytes: bool, pending: &mut Option<Vec<String>>) -> bool {
         let value = name.and_then(|name| self.lookup_qualified_by_head(name));
         let immutable_measure = name == Some(BYTE_LENGTH_INDEX)
@@ -9621,9 +9627,9 @@ impl Checker {
         });
         if takes_bytes || argument_bytes { return true; }
         name.is_none_or(|head| match self.native_callable_byte_observation(head) {
-            NativeByteObservation::Immutable => self.native_over_applied(head, arity),
+            NativeByteObservation::Immutable => self.native_over_applied(head, visible),
             NativeByteObservation::Observes => true,
-            NativeByteObservation::Deferred(_) if self.native_over_applied(head, arity) => true,
+            NativeByteObservation::Deferred(_) if self.native_over_applied(head, visible) => true,
             NativeByteObservation::Deferred(callee) => {
                 if let Some(locations) = pending {
                     let location = format!("{NATIVE_PENDING_BYTE_PREFIX}{}", callee.0);
@@ -9634,21 +9640,28 @@ impl Checker {
         })
     }
 
-    /// Whether an index application supplies more arguments than its
-    /// callee's definition takes, so it applies a returned function whose
-    /// reads no scan of the callee covers. An unknown parameter count is
-    /// treated as over-application.
-    fn native_over_applied(&self, head: &str, arity: usize) -> bool {
-        if self.native_known_leaf_observes_bytes(head).is_some() { return false; }
+    /// Whether an index application supplies more visible arguments than
+    /// its callee's definition takes, so it applies a returned function
+    /// whose reads no scan of the callee covers. An index application
+    /// spells only visible arguments (its `Inst` carries the dictionaries
+    /// and implicit values), so the count it is compared with is the
+    /// definition's visible parameters, not the runtime parameters of its
+    /// unit. An unknown count is treated as over-application.
+    fn native_over_applied(&self, head: &str, visible: usize) -> bool {
+        if visible == 0 || self.native_known_leaf_observes_bytes(head).is_some() { return false; }
         let id = GlobalId(head.to_owned().into());
-        let declared = self.native_unit_arity(&id).or_else(|| {
-            let (module, name) = head.rsplit_once('.')?;
-            self.top_eqs_by_module.get(module)?.groups.iter().flatten()
-                .map(|&position| &self.top_eqs[position])
-                .find(|(_, equation_name, _)| equation_name == name)
-                .map(|(_, _, equation)| equation.pats.len())
-        });
-        declared.is_none_or(|declared| arity > declared)
+        let declared = match self.native_unit_arity(&id) {
+            Some(runtime) => self.native_visible_arity(&id, runtime),
+            // Not yet checked: its equations' patterns are its visible
+            // parameters.
+            None => head.rsplit_once('.').and_then(|(module, name)| {
+                self.top_eqs_by_module.get(module)?.groups.iter().flatten()
+                    .map(|&position| &self.top_eqs[position])
+                    .find(|(_, equation_name, _)| equation_name == name)
+                    .map(|(_, _, equation)| equation.pats.len())
+            }),
+        };
+        declared.is_none_or(|declared| visible > declared)
     }
 
     #[crate::grows_stack]
@@ -9664,7 +9677,7 @@ impl Checker {
                     },
                     _ => None,
                 };
-                self.ev_index_call_observes_bytes(name, arguments.len(),
+                self.ev_index_call_observes_bytes(name, arguments.len(), arguments.len(),
                     arguments.iter().any(|argument| self.ev_index_is_bytes(argument, env)), pending)
                     || self.ev_index_observes_bytes_with_pending(head, env, pending)
                     || arguments.iter().any(|argument| self.ev_index_observes_bytes_with_pending(argument, env, pending))
@@ -9679,7 +9692,7 @@ impl Checker {
                     IndexHead::Function(name) => Some(name.as_str()),
                     _ => None,
                 };
-                (arity != 0 && self.ev_index_call_observes_bytes(name, arity,
+                (arity != 0 && self.ev_index_call_observes_bytes(name, arity, 0,
                     values.clone().any(|value| self.ev_index_is_bytes(value, env)), pending))
                     || call.arguments.iter().any(|argument| match argument {
                         IndexArgument::Value { value, .. } | IndexArgument::Evidence(value) =>

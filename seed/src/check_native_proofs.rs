@@ -189,13 +189,27 @@ impl Checker {
         self.native_core_effect(body, Some(&path), missing, defer_missing)
     }
 
-    /// The parameter count of a scanned unit: a call that supplies more
-    /// arguments applies the function value the unit returns, which the
-    /// unit's own scan never saw (`ap f = f` makes `ap rd 0` a call of
+    /// The runtime parameter count of a scanned unit: a call that supplies
+    /// more arguments applies the function value the unit returns, which
+    /// the unit's own scan never saw (`ap f = f` makes `ap rd 0` a call of
     /// `rd`).
     fn native_unit_arity(&self, id: &GlobalId) -> Option<usize> {
         self.erasure_bodies.get(id).map(|(params, _)| params.len())
             .or_else(|| self.byte_free_units.get(id).copied())
+    }
+
+    /// The visible parameters among a unit's `runtime` ones. A definition's
+    /// leading runtime parameters are its module's parameters, its class
+    /// dictionaries and its implicit values, none of which a source
+    /// application spells: `ap2: forall a. (eq: Eq a) => (a -> Nat) -> a
+    /// -> Nat` with `ap2 f = f` takes two runtime parameters and one
+    /// visible one. `None` for a unit that is no checked global definition.
+    fn native_visible_arity(&self, id: &GlobalId, runtime: usize) -> Option<usize> {
+        let value = self.lookup_qualified_by_head(&id.0)?;
+        if !matches!(value.kind, ValueKind::TopFn) { return None; }
+        let implicit = self.module_params.get(&value.module).map_or(0, Vec::len)
+            + value.scheme.ctx.len() + value.scheme.val_params.len();
+        runtime.checked_sub(implicit)
     }
 
     /// A checked pure unit whose body is released keeps the verdict of the
@@ -204,11 +218,13 @@ impl Checker {
     /// observer exactly as before. A recursive call is a backedge. A unit
     /// that returns a function, or a value of a type variable (which may be
     /// one), is never recorded: what its result does when applied is not in
-    /// its body.
+    /// its body. Its result is what remains of its type after its visible
+    /// parameters; `arity` counts its runtime ones.
     fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
+        let Some(visible) = self.native_visible_arity(id, arity) else { return };
         let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
         let mut result = &value.scheme.ty;
-        for _ in 0..arity {
+        for _ in 0..visible {
             match result {
                 Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
                 _ => return,

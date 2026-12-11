@@ -228,6 +228,34 @@ main = 0
     }
 }
 
+/// A class dictionary is a runtime parameter of its callee but never a
+/// visible argument of an index application: `ap2 rd 0` over `ap2 f = f`
+/// supplies one argument more than the definition takes, and `ap2`'s
+/// result after its one visible parameter is a function.
+#[test]
+fn a_constrained_callee_counts_only_its_visible_parameters() {
+    for (name, retention) in [("constrained-over-applied", ""), ("constrained-over-applied-retained", RETAIN_BODIES)] {
+        expect_refused(name, &format!("import data/bytes
+import data/nat
+{retention}
+ap2: forall a. (eq: Eq a) => (a -> Nat) -> a -> Nat
+ap2 f = f
+
+at: Bytes -> Nat -> Nat
+at b i = if i < bytes-len b then bytes-get b i else 0
+
+need: (x <= 3) => (x: Nat) -> Nat
+need x = x
+
+probe: Bytes -> Nat
+probe b = let rd = at b in if 0 < bytes-len b && ap2 rd 0 <= 3 then (let u = bytes-set b 0 200 in need (ap2 rd 0)) else 0
+
+main: Int
+main = 0
+"), &[&format!("({name}.ap2 @(Nat)"), "rd 0) <= 3", "needs `Dec` evidence"]);
+    }
+}
+
 /// A callee's result refinement holds only of calls that ran under its
 /// preconditions: not of a call the other side of `&&` or `||` skipped.
 #[test]
