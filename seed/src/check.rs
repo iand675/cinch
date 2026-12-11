@@ -7952,7 +7952,7 @@ pub struct DataImport {
 
 /// One import as the importing module sees it (surface grammar local
 /// amendments section 11).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 #[derive(crate::Snap)]
 struct ImportView {
     /// The imported module's real name.

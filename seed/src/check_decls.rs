@@ -6559,15 +6559,33 @@ impl Checker {
                 });
             }
         }
-        // A module re-collected with generated declarations keeps its
-        // import views: the synthetic module fragment has no imports.
-        self.module_views.entry(module.clone()).or_insert(views);
+        // A module re-collected with generated declarations (a derive, a
+        // meta rule's declaration sink, a stage generator) keeps its import
+        // views and gains the fragment's: a generated declaration's imports
+        // scope it as a source import does.
+        let recollected = self.module_views.contains_key(&module);
+        let fragment_imports: Vec<String> = if recollected {
+            views.iter().filter(|v| !v.applied).map(|v| v.target.clone()).collect()
+        } else {
+            Vec::new()
+        };
+        let known_views = self.module_views.entry(module.clone()).or_default();
+        for v in views {
+            if !known_views.contains(&v) {
+                known_views.push(v);
+            }
+        }
+        let known_imports = self.module_imports.entry(module.clone()).or_insert_with(||
+            imports.iter().filter(|i| !applied.contains(i)).cloned().collect());
+        for target in fragment_imports {
+            if !known_imports.contains(&target) {
+                known_imports.push(target);
+            }
+        }
         // Visibility: the module's own names, then its imports, then the
         // prelude (design note: compiled interface metadata, section 3).
         self.build_scope(&module, false);
         self.module_stage_imports.entry(module.clone()).or_insert(stage_imports);
-        self.module_imports.entry(module.clone()).or_insert_with(||
-            imports.iter().filter(|i| !applied.contains(i)).cloned().collect());
 
         // Attributes are validated at their attachment position as the
         // position's owner is collected, so the annotated declaration is
@@ -49158,7 +49176,6 @@ impl Checker {
         &mut self,
         target_mod: &str,
         mut decls: Vec<ast::Decl>,
-        extra_imports: Vec<ast::Import>,
         origin_span: ast::Span,
         rname: &str,
         rmod: &str,
@@ -49203,7 +49220,7 @@ impl Checker {
             explicit_name: false,
             parent_module: None,
             params: Vec::new(),
-            imports: extra_imports,
+            imports: Vec::new(),
             decls,
             span: origin_span,
         };
@@ -49803,16 +49820,14 @@ impl Checker {
                 let registered = has_registered_deriver_for(&req_sig);
                 if !registered {
                     if let Some(data_decl) = data_opt {
-                        if let Some((decls, import_decls)) = crate::derive::expand_single_data_derive_fallback(
+                        if let Some((generated, import_decls)) = crate::derive::expand_single_data_derive_fallback(
                             &req_mod, &data_decl, &attrs, &cp, sp,
                         )? {
-                            let imports: Vec<ast::Import> = import_decls
-                                .into_iter()
-                                .filter_map(|d| match d {
-                                    ast::Decl::Import(imp) => Some(imp),
-                                    _ => None,
-                                })
-                                .collect();
+                            // The deriver's imports travel with its
+                            // declarations, so the injected fragment's
+                            // collection scopes them like source imports.
+                            let mut decls = import_decls;
+                            decls.extend(generated);
                             let inst_sym = decls
                                 .iter()
                                 .find_map(|d| match d {
@@ -49825,7 +49840,6 @@ impl Checker {
                             self.inject_meta_decls_into_module(
                                 &req_mod,
                                 decls,
-                                imports,
                                 sp,
                                 "<derive-fallback>",
                                 &req_mod,
