@@ -12900,6 +12900,22 @@ impl Checker {
         #[crate::grows_stack]
         fn visit(t: &ast::Term, params: &HashSet<String>, out: &mut Vec<ast::Term>) {
             let mut cmp = |a: &ast::Term, op: &str, b: &ast::Term, span: ast::Span| {
+                // `i == 0` is the other spelling of a countdown's exit test
+                // (`if eq-u64 i 0 then acc else f (dec i)`), so a parameter
+                // compared for equality with a literal is a counter too.
+                if matches!(op, "==" | "eq") {
+                    for (side, other) in [(a, b), (b, a)] {
+                        if let (Some(n), ast::Term::Int(..)) = (var_name(side), other) {
+                            if params.contains(n) {
+                                out.push(ast::Term::Var(ast::VarPath {
+                                    quals: Vec::new(),
+                                    name: ast::Name::new(n, span),
+                                }));
+                            }
+                        }
+                    }
+                    return;
+                }
                 let (lo, hi, inclusive) = match op {
                     "<" | "lt" => (a, b, false),
                     "<=" | "le" => (a, b, true),
@@ -13366,6 +13382,34 @@ impl Checker {
             }
         }
 
+        /// A local binding's arithmetic value: its own term, or the
+        /// arithmetic a same-module helper call performs.
+        #[crate::grows_stack]
+        fn local_binding_iterm_sided(
+            checker: &Checker,
+            module: &str,
+            rhs: &ast::Term,
+            sides: &mut Vec<PTerm>,
+        ) -> Option<ITerm> {
+            // A binding that is a *step* (`let j = wrapping-sub-u64 i 1`) is
+            // read through the step reader, which records the exactness
+            // condition the truncating forms assume. Reading it as a plain
+            // measure instead would silently drop that condition, and an
+            // unguarded countdown would then look like a descent.
+            if let Some(it) = arg_to_iterm(rhs, sides) {
+                return Some(it);
+            }
+            let (head, args) = flatten_term_app(rhs)?;
+            if !head.quals.is_empty() {
+                return None;
+            }
+            let mut actuals = Vec::with_capacity(args.len());
+            for a in &args {
+                actuals.push(arg_to_iterm(a, sides)?);
+            }
+            helper_step(checker, module, head.name.text.as_str(), &actuals, sides, 0)
+        }
+
         #[crate::grows_stack]
         fn term_to_pterm(t: &ast::Term) -> Option<PTerm> {
             match t {
@@ -13618,6 +13662,11 @@ impl Checker {
             /// `let`-bound arithmetic aliases, innermost last: the step a
             /// bounded loop passes to its recursive call.
             local_eqs: Vec<(String, ITerm)>,
+            /// The exactness conditions an alias's own reading assumes
+            /// (`let j = wrapping-sub-u64 i 1` is `i - 1` only under
+            /// `1 <= i`). They are obligations at the point the alias is used
+            /// as a step, where the branch facts apply, not at the binding.
+            alias_sides: Vec<(String, Vec<PTerm>)>,
             hyps: Vec<PTerm>,
             subterms: HashMap<String, String>,
             sorts: crate::types::Sorts,
@@ -13852,7 +13901,12 @@ impl Checker {
                         let mut bound = Vec::new();
                         collect_pat_bound_vars(pat, &mut bound);
                         if let ast::Pat::Var(vn, _) = pat {
-                            let mut rhs_it = term_to_iterm(rhs);
+                            // The right-hand side may be a step spelled
+                            // through a helper (`let j = dec i`), so the
+                            // alias records the arithmetic the helper
+                            // performs, not an opaque call.
+                            let mut alias_sides = Vec::new();
+                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides);
                             // The binding's own arithmetic value carries its
                             // sort (`let m = n - 1` over a `Nat` binds a
                             // `Nat`), and a measure over the alias reads it.
@@ -13882,6 +13936,13 @@ impl Checker {
                                     Box::new(ITerm::Var(vn.text.clone().into())),
                                     Box::new(it),
                                 ));
+                            }
+                            if !alias_sides.is_empty() {
+                                let mut renamed = Vec::with_capacity(alias_sides.len());
+                                for side in alias_sides {
+                                    renamed.push(side.subst(&vn.text, &ITerm::Var(vn.text.clone().into())));
+                                }
+                                env.alias_sides.push((vn.text.clone(), renamed));
                             }
                             // A call's declared result refinement is a fact
                             // about the bound value: the callee already
@@ -13941,7 +14002,8 @@ impl Checker {
                         // does. Without this a measure over `m` sees an
                         // opaque name.
                         if pats.is_empty() {
-                            let mut rhs_it = term_to_iterm(rhs);
+                            let mut alias_sides = Vec::new();
+                            let mut rhs_it = local_binding_iterm_sided(checker, module, rhs, &mut alias_sides);
                             if let Some(it) = &rhs_it {
                                 env.record_sort_from(&name.text, it);
                             }
@@ -13956,6 +14018,9 @@ impl Checker {
                                     Box::new(ITerm::Var(name.text.clone().into())),
                                     Box::new(it),
                                 ));
+                            }
+                            if !alias_sides.is_empty() {
+                                env.alias_sides.push((name.text.clone(), alias_sides));
                             }
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
@@ -14150,6 +14215,15 @@ impl Checker {
                                     for (name, rhs) in &env.local_eqs {
                                         if names.iter().any(|n| n == name) {
                                             arg_it = arg_it.subst(name, rhs);
+                                            if let Some((_, sides)) =
+                                                env.alias_sides.iter().find(|(a, _)| a == name)
+                                            {
+                                                for side in sides {
+                                                    if !step_sides.contains(side) {
+                                                        step_sides.push(side.clone());
+                                                    }
+                                                }
+                                            }
                                             replaced = true;
                                         }
                                     }
@@ -14923,6 +14997,7 @@ impl Checker {
                 measure_struct_vars: init_measure_struct_vars.clone(),
                 measure_iterms: init_measure_iterms.clone(),
                 local_eqs: Vec::new(),
+                alias_sides: Vec::new(),
                 hyps: Vec::new(),
                 subterms: HashMap::new(),
                 sorts: crate::types::Sorts::default(),

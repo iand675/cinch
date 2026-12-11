@@ -773,3 +773,84 @@ fn a_division_by_one_step_is_refused() {
         ),
     }
 }
+
+#[test]
+fn a_local_alias_of_a_helper_step_is_read_through() {
+    // `let j = dec i in f j` binds the helper's arithmetic, not an opaque
+    // call, so the measure sees the step the alias stands for.
+    accepts(
+        "let-alias-helper-step",
+        "dec: U64 -> U64\n\
+         dec w = wrapping-sub-u64 w 1\n\
+         \n\
+         down: U64 -> U64\n\
+         down i =\n\
+         \x20 if eq-u64 i 0 then 0\n\
+         \x20 else let j = dec i in down j\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_equality_guarded_counter_is_its_own_measure() {
+    // `if eq-u64 i 0 then acc else f (i - 1)` is the stdlib's other countdown
+    // spelling; the equality test against a literal names the counter just as
+    // an ordering does.
+    accepts(
+        "eq-guarded-counter",
+        "down: U64 -> U64\n\
+         down i = if eq-u64 i 0 then 0 else down (wrapping-sub-u64 i 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_equality_guarded_counter_whose_step_does_not_descend_is_refused() {
+    // The equality test alone is not a bound: `i + 1` never reaches `0`.
+    rejects(
+        "eq-guarded-runaway",
+        "up: U64 -> U64\n\
+         up i = if eq-u64 i 0 then 0 else up (wrapping-add-u64 i 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn an_alias_carries_the_exactness_of_its_step() {
+    // `let j = wrapping-sub-u64 i 1` is `i - 1` only under `1 <= i`; the
+    // binding records that obligation and the use site discharges it from the
+    // `eq-u64 i 0` else-branch, so the alias is a real descent.
+    accepts(
+        "alias-step-sides",
+        "#[decreases(i)]\n\
+         down: U64 -> U64\n\
+         down i =\n\
+         \x20 if eq-u64 i 0 then 0\n\
+         \x20 else let j = wrapping-sub-u64 i 1 in down j\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+#[test]
+fn an_alias_without_its_guard_is_refused() {
+    // The same alias with no branch fact giving `1 <= i` is not a descent.
+    rejects(
+        "alias-step-unguarded",
+        "#[decreases(i)]\n\
+         spin: U64 -> U64\n\
+         spin i = let j = wrapping-sub-u64 i 1 in spin j\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "exactness",
+    );
+}
