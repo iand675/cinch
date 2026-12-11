@@ -148,26 +148,84 @@ main = 0
 "), &["(y-line-end s) <=", "needs `Dec` evidence"]);
 }
 
-/// A fact about a call that reads a buffer's contents goes stale when the
-/// buffer is written before the obligation that would use it.
+/// A fact over a call that reads no buffer contents survives a write to
+/// the buffer: the fact exists and is used. The same shape over a call
+/// that does read the contents, through a function value, is refused.
 #[test]
 fn a_content_fact_does_not_survive_a_write() {
-    expect_refused("byte-write", r#"import data/bytes
-
-first: Bytes -> Nat
-first b = if 0 < bytes-len b then bytes-get b 0 else 0
-
+    expect_checks("record-reader-across-write", &format!("{YSTATE}
 need: (x <= 3) => (x: Nat) -> Nat
 need x = x
 
-probe: Bytes -> Nat
-probe b =
-  if 0 < bytes-len b && first b <= 3 then
-    let u = bytes-set b 0 200 in
-    need (first b)
-  else 0
+probe: YState -> Nat
+probe s = if y-off s <= 3 then (let u = (if 0 < bytes-len (y-src s) then bytes-set (y-src s) 0 200 else ()) in need (y-off s)) else 0
 
 main: Int
 main = 0
-"#, &["(byte-write.first b) <= 3", "needs `Dec` evidence"]);
+"));
+    expect_refused("function-value-reader-across-write", &format!("{HIGHER_ORDER}
+probe: Bytes -> Nat
+probe b = let rd = at b in if 0 < bytes-len b && ap rd 0 <= 3 then (let u = bytes-set b 0 200 in need (ap rd 0)) else 0
+
+main: Int
+main = 0
+"), &["(higher-order.ap rd 0) <= 3".replace("higher-order", "function-value-reader-across-write").as_str(), "needs `Dec` evidence"]);
+}
+
+/// A byte reader passed as a function value and applied by a pure callee.
+const HIGHER_ORDER: &str = r#"import data/bytes
+
+ap: (Nat -> Nat) -> Nat -> Nat
+ap f = f
+
+ident: forall a. a -> a
+ident x = x
+
+at: Bytes -> Nat -> Nat
+at b i = if i < bytes-len b then bytes-get b i else 0
+
+need: (x <= 3) => (x: Nat) -> Nat
+need x = x
+"#;
+
+/// A pure callee that applies a function it is given (by returning it to
+/// an over-application, or through another pure callee) reads whatever
+/// that function reads; its own body shows no read.
+#[test]
+fn a_callee_applying_a_function_value_observes_what_it_applies() {
+    for (name, wrap) in [("wrap-ap", "wrap g = ap g 0"), ("wrap-ident", "wrap g = ident g 0")] {
+        expect_refused(name, &format!("{HIGHER_ORDER}
+wrap: (Nat -> Nat) -> Nat
+{wrap}
+
+probe: Bytes -> Nat
+probe b = let rd = at b in if 0 < bytes-len b && wrap rd <= 3 then (let u = bytes-set b 0 200 in need (wrap rd)) else 0
+
+main: Int
+main = 0
+"), &[&format!("({name}.wrap rd) <= 3"), "needs `Dec` evidence"]);
+    }
+}
+
+/// A callee's result refinement holds only of calls that ran under its
+/// preconditions: not of a call the other side of `&&` or `||` skipped.
+#[test]
+fn a_result_refinement_needs_the_call_to_have_run() {
+    for (name, body) in [
+        ("skipped-by-and", "probe n = if 0 < n && pos-witness n <= 3 then 0 else need-pos n"),
+        ("skipped-by-or", "probe n = if n == 0 || pos-witness n <= 3 then need-pos n else 0"),
+    ] {
+        expect_refused(name, &format!("pos-witness: (n: {{ x: Nat | 0 < x }}) -> {{ r: Nat | r < n }}
+pos-witness n = 0
+
+need-pos: (0 < x) => (x: Nat) -> Nat
+need-pos x = x
+
+probe: Nat -> Nat
+{body}
+
+main: Int
+main = 0
+"), &["the obligation `0 < n`", "needs `Dec` evidence"]);
+    }
 }

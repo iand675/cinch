@@ -18771,7 +18771,7 @@ impl Checker {
             self.erasure_bodies.remove(&id);
             self.erasure_type_params.remove(&id);
             if !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
-                self.note_released_byte_free(&id, &body);
+                self.note_released_byte_free(&id, param_ids.len(), &body);
             }
         }
         if let Some(calls) = source_calls {

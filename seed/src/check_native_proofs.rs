@@ -25,6 +25,7 @@ enum NativeByteObservation {
 
 struct NativeEffectPath<'a> {
     unit: &'a GlobalId,
+    arity: usize,
     parent: Option<&'a NativeEffectPath<'a>>,
 }
 
@@ -171,8 +172,8 @@ impl Checker {
             if entry.unit == id { return false; }
             ancestor = entry.parent;
         }
-        let Some((_, body)) = self.erasure_bodies.get(id) else {
-            if self.byte_free_units.contains(id) { return false; }
+        let Some((params, body)) = self.erasure_bodies.get(id) else {
+            if self.byte_free_units.contains_key(id) { return false; }
             let ordinary_forward = !self.fns.iter().any(|unit| unit.id == *id)
                 && self.qualified_by_head.get(id.0.as_str()).is_some_and(|keys| {
                     keys.iter().any(|k| self.qualified.get(k).is_some_and(|v| matches!(v.kind, ValueKind::TopFn)))
@@ -184,19 +185,41 @@ impl Checker {
             }
             return true;
         };
-        let path = NativeEffectPath { unit: id, parent: visiting };
+        let path = NativeEffectPath { unit: id, arity: params.len(), parent: visiting };
         self.native_core_effect(body, Some(&path), missing, defer_missing)
+    }
+
+    /// The parameter count of a scanned unit: a call that supplies more
+    /// arguments applies the function value the unit returns, which the
+    /// unit's own scan never saw (`ap f = f` makes `ap rd 0` a call of
+    /// `rd`).
+    fn native_unit_arity(&self, id: &GlobalId) -> Option<usize> {
+        self.erasure_bodies.get(id).map(|(params, _)| params.len())
+            .or_else(|| self.byte_free_units.get(id).copied())
     }
 
     /// A checked pure unit whose body is released keeps the verdict of the
     /// scan a retained body would get. Only a complete scan counts: a
     /// callee not yet checked leaves the unit unrecorded, so it stays an
-    /// observer exactly as before. A recursive call is a backedge.
-    fn note_released_byte_free(&mut self, id: &GlobalId, body: &ECore) {
-        let path = NativeEffectPath { unit: id, parent: None };
+    /// observer exactly as before. A recursive call is a backedge. A unit
+    /// that returns a function, or a value of a type variable (which may be
+    /// one), is never recorded: what its result does when applied is not in
+    /// its body.
+    fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
+        let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
+        let mut result = &value.scheme.ty;
+        for _ in 0..arity {
+            match result {
+                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
+                _ => return,
+            }
+        }
+        if matches!(self.uni.zonk(result), Ty::Fun(..) | Ty::Pi { .. } | Ty::Param(_) | Ty::Meta(_)
+            | Ty::App(..) | Ty::Forall(_) | Ty::Qual(..)) { return; }
+        let path = NativeEffectPath { unit: id, arity, parent: None };
         let mut missing = false;
         if !self.native_core_effect(body, Some(&path), &mut missing, true) && !missing {
-            self.byte_free_units.insert(id.clone());
+            self.byte_free_units.insert(id.clone(), arity);
         }
     }
 
@@ -206,11 +229,36 @@ impl Checker {
         match core {
             ECore::Prim(operation) => Self::native_primitive_observes_bytes(*operation),
             ECore::Global(id, _) => self.native_callable_effect(id, visiting, missing, defer_missing),
-            ECore::App(head, arguments) => {
-                if matches!(&**head, ECore::Var(_)) { return true; }
-                self.native_core_effect(head, visiting, missing, defer_missing)
-                    || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing))
-            }
+            ECore::App(head, arguments) => match &**head {
+                // Only a known callee's own scan covers the call, and only
+                // up to its parameter count: a local, a chosen (`if`/`case`)
+                // or computed function, and an over-application all run
+                // code no scan saw.
+                ECore::Global(id, _) => {
+                    let over_applied = match self.native_known_leaf_observes_bytes(&id.0) {
+                        Some(_) => false,
+                        None => match self.native_unit_arity(id).or_else(|| {
+                            let mut ancestor = visiting;
+                            while let Some(entry) = ancestor {
+                                if entry.unit == id { return Some(entry.arity); }
+                                ancestor = entry.parent;
+                            }
+                            None
+                        }) {
+                            Some(arity) => arguments.len() > arity,
+                            None if defer_missing => { *missing = true; false }
+                            None => true,
+                        },
+                    };
+                    over_applied
+                        || self.native_core_effect(head, visiting, missing, defer_missing)
+                        || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing))
+                }
+                ECore::Prim(_) | ECore::Ctor(..) | ECore::DictProj(..) =>
+                    self.native_core_effect(head, visiting, missing, defer_missing)
+                        || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing)),
+                _ => true,
+            },
             ECore::Let(_, value, body) | ECore::Join { body: value, rest: body, .. } =>
                 self.native_core_effect(value, visiting, missing, defer_missing)
                     || self.native_core_effect(body, visiting, missing, defer_missing),

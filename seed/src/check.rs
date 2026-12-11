@@ -7324,8 +7324,9 @@ struct Checker {
     /// Checked pure units whose body was not retained but was scanned at
     /// definition time and observes no byte contents (the same
     /// `native_core_effect` scan a retained body gets at each query).
-    /// Without it a released user body reads as a byte observer.
-    byte_free_units: HashSet<GlobalId>,
+    /// Without it a released user body reads as a byte observer. The value
+    /// is the unit's parameter count: the verdict covers no more arguments.
+    byte_free_units: HashMap<GlobalId, usize>,
     /// When false (no user module uses proofs, refinements, rewrites, machines,
     /// contracts, or mutation laws), large non-prelude user functions skip
     /// retaining full `ECore` clones in `erasure_bodies`.
@@ -8460,7 +8461,7 @@ impl Checker {
             logical_call_sites: HashMap::new(),
             logical_refs_dirty: false,
             erasure_bodies: HashMap::new(),
-            byte_free_units: HashSet::new(),
+            byte_free_units: HashMap::new(),
             retain_all_user_erasure_bodies: true,
             native_no_byte_debts: RefCell::new(Vec::new()),
             erasure_type_params: HashMap::new(),
@@ -9620,8 +9621,9 @@ impl Checker {
         });
         if takes_bytes || argument_bytes { return true; }
         name.is_none_or(|head| match self.native_callable_byte_observation(head) {
-            NativeByteObservation::Immutable => false,
+            NativeByteObservation::Immutable => self.native_over_applied(head, arity),
             NativeByteObservation::Observes => true,
+            NativeByteObservation::Deferred(_) if self.native_over_applied(head, arity) => true,
             NativeByteObservation::Deferred(callee) => {
                 if let Some(locations) = pending {
                     let location = format!("{NATIVE_PENDING_BYTE_PREFIX}{}", callee.0);
@@ -9630,6 +9632,23 @@ impl Checker {
                 } else { true }
             }
         })
+    }
+
+    /// Whether an index application supplies more arguments than its
+    /// callee's definition takes, so it applies a returned function whose
+    /// reads no scan of the callee covers. An unknown parameter count is
+    /// treated as over-application.
+    fn native_over_applied(&self, head: &str, arity: usize) -> bool {
+        if self.native_known_leaf_observes_bytes(head).is_some() { return false; }
+        let id = GlobalId(head.to_owned().into());
+        let declared = self.native_unit_arity(&id).or_else(|| {
+            let (module, name) = head.rsplit_once('.')?;
+            self.top_eqs_by_module.get(module)?.groups.iter().flatten()
+                .map(|&position| &self.top_eqs[position])
+                .find(|(_, equation_name, _)| equation_name == name)
+                .map(|(_, _, equation)| equation.pats.len())
+        });
+        declared.is_none_or(|declared| arity > declared)
     }
 
     #[crate::grows_stack]
@@ -9952,17 +9971,18 @@ impl Checker {
         // `u32-to-i64 :: U32 -> InRange 0 4294967295 I64`), one more
         // fact. A range holds of every result, so this is sound whatever
         // the arguments are and however often the term is evaluated.
+        // A callee's result refinement holds only where its parameter
+        // refinements and obligations hold: such a fact enters when the
+        // facts in scope (not the result facts) entail its preconditions.
         let mut facts = Vec::new();
+        let mut gated = Vec::new();
         for p in hyps.iter().chain(std::iter::once(obl)) {
-            self.app_result_facts(p, &mut facts);
-        }
-        for f in facts {
-            if !hyps.contains(&f) {
-                hyps.push(f);
-            }
+            self.app_result_facts_gated(p, &mut facts, &mut gated);
         }
         let mut heads: Vec<(String, usize)> = Vec::new();
-        for p in hyps.iter().chain(std::iter::once(obl)) {
+        for p in hyps.iter().chain(std::iter::once(obl)).chain(&facts)
+            .chain(gated.iter().flat_map(|(sides, fact): &(Vec<PTerm>, PTerm)| sides.iter().chain(std::iter::once(fact))))
+        {
             index_heads(p, &mut heads);
         }
         let fns = heads
@@ -9970,6 +9990,19 @@ impl Checker {
             .filter_map(|(h, k)| self.fn_int_sort(&h, k).map(|s| (h, k, s)))
             .collect();
         let sorts = Sorts { vars: ev.sorts.clone(), values: ev.value_sorts.clone(), fns };
+        let base = hyps.clone();
+        for (sides, fact) in gated {
+            if sides.iter().all(|side| base.iter().any(|h| pred_entails(h, side))
+                || linear_entails(&base, side, &sorts).is_some())
+            {
+                facts.push(fact);
+            }
+        }
+        for f in facts {
+            if !hyps.contains(&f) {
+                hyps.push(f);
+            }
+        }
         (hyps, sorts)
     }
 
@@ -10040,6 +10073,14 @@ impl Checker {
     /// intrinsic applied to them: such a reading denotes the same value
     /// at the call and in the fact.
     fn app_result_facts(&self, p: &PTerm, out: &mut Vec<PTerm>) {
+        self.app_result_facts_gated(p, out, &mut Vec::new());
+    }
+
+    /// `app_result_facts`, with the facts of callees that state
+    /// preconditions returned in `gated` beside those preconditions over
+    /// the call's arguments. A precondition that holds outright (`NonZero
+    /// 256`) admits its fact here.
+    fn app_result_facts_gated(&self, p: &PTerm, out: &mut Vec<PTerm>, gated: &mut Vec<(Vec<PTerm>, PTerm)>) {
         let simple = |t: &ITerm| self.stable_reading(t);
         #[crate::grows_stack]
         fn terms<'a>(t: &'a ITerm, out: &mut Vec<(&'a str, &'a [ITerm], &'a ITerm)>) {
@@ -10074,12 +10115,20 @@ impl Checker {
                     terms(a, out);
                     terms(b, out);
                 }
-                PTerm::Not(q) => preds(q, out),
-                PTerm::And(a, b) | PTerm::Or(a, b) | PTerm::Implies(a, b) | PTerm::Iff(a, b) => {
+                // Only applications every evaluation of the fact reached:
+                // the operands of a conjunction and a negated atom. A
+                // disjunct, an implication's sides, a negated conjunction
+                // (`not (a && f x)` holds when `a` fails) and a quantified
+                // body may name calls that never ran.
+                PTerm::Not(q) => if matches!(&**q, PTerm::Cmp(..) | PTerm::Eq(..) | PTerm::Pred(..) | PTerm::App(..)) {
+                    preds(q, out)
+                },
+                PTerm::And(a, b) => {
                     preds(a, out);
                     preds(b, out);
                 }
-                PTerm::Forall(_, _, body) | PTerm::Exists(_, _, body) => preds(body, out),
+                PTerm::Or(..) | PTerm::Implies(..) | PTerm::Iff(..)
+                | PTerm::Forall(..) | PTerm::Exists(..) => {}
                 PTerm::App(_, args) => {
                     for a in args {
                         terms(a, out);
@@ -10104,7 +10153,15 @@ impl Checker {
             let Some(v) = self.qualified.get(&(module.to_string(), name.to_string())) else { continue };
             let mut ty = v.scheme.ty.clone();
             let mut ok = true;
+            let mut sides: Vec<PTerm> = Vec::new();
             for a in args {
+                let domain = match &ty {
+                    Ty::Fun(dom, ..) | Ty::Pi { dom, .. } => (**dom).clone(),
+                    _ => Ty::Unit,
+                };
+                if let Some(RefineView { pred, binder, .. }) = self.refine_view(&domain) {
+                    sides.push(pred.subst(&binder, a));
+                }
                 ty = match ty {
                     Ty::Fun(_, _, _, cod) => *cod,
                     Ty::Pi { var, cod, .. } => cod.subst_idx(&var, a),
@@ -10117,6 +10174,15 @@ impl Checker {
             if !ok || matches!(ty, Ty::Fun(..) | Ty::Pi { .. }) {
                 continue;
             }
+            for obligation in &v.scheme.obligs {
+                let (crate::types::PropOblig::Pred(pred) | crate::types::PropOblig::Preserves { pred, .. }) = obligation;
+                let mut side = pred.clone();
+                for (index, a) in args.iter().enumerate() {
+                    side = side.subst(&format!("$a{index}"), a);
+                }
+                sides.push(side);
+            }
+            sides.retain(|side| !matches!(self.static_obligation(side), Ok(ObligStatus::Checked)));
             let readings: Vec<Option<ITerm>> =
                 args.iter().map(|a| simple(a).then(|| a.clone())).collect();
             let ty = Self::resolve_positional_result(&ty, &readings);
@@ -10139,7 +10205,9 @@ impl Checker {
             // 256` whatever `instr-op` reads).
             if self.ev_prop_observes_bytes(&rv.pred, &Env::default()) { continue; }
             let f = rv.pred.subst(&rv.binder, term);
-            if !out.contains(&f) {
+            if !sides.is_empty() {
+                gated.push((sides, f));
+            } else if !out.contains(&f) {
                 out.push(f);
             }
         }
