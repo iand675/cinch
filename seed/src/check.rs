@@ -6950,6 +6950,25 @@ struct PresObligation {
 
 /// One outgoing call site from a checked `logical` definition to another
 /// `logical` definition, recorded for mutual-SCC size-change termination.
+/// One dictionary parameter a definition dispatches through: the binder, its
+/// position in the definition's signature order, the class it is a dictionary
+/// for, and per dispatched method slot the *actual* structural origins of the
+/// arguments passed at the dispatch site (in the definition's own parameter
+/// columns). A caller composes those with the origins it supplies; an identity
+/// relation is never assumed, so a helper that rebuilds, permutes, drops or
+/// duplicates its arguments is read as it actually behaves.
+#[derive(Clone, Debug)]
+#[derive(crate::Snap)]
+pub(crate) struct ParamDispatch {
+    pub binder: LocalId,
+    /// The binder's index in the definition's signature parameter order
+    /// (`param_dictionary_order`), which is the position a caller's actual
+    /// list is indexed by.
+    pub position: usize,
+    pub class: String,
+    pub slots: Vec<(usize, Vec<(usize, crate::sct::SizeRel)>)>,
+}
+
 /// One dictionary a call passes at a parameterized position: a concrete
 /// instance, or a binder the caller forwards from its own parameter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7282,7 +7301,14 @@ struct Checker {
     /// `propagate_param_dispatches` turns into real edges at each resolved
     /// call. Interior mutability because the termination collector reads the
     /// body with `&self`.
-    param_dispatch: std::cell::RefCell<HashMap<(String, String), Vec<(LocalId, String, Vec<usize>)>>>,
+    /// Per definition, per dictionary parameter: the class, the method slots
+    /// dispatched through it, and for each slot the *actual* structural origins
+    /// of the arguments passed at the dispatch site (column -> relation in the
+    /// definition's own parameter space). A caller composes these with its own
+    /// origins; an identity relation is never assumed.
+    param_dispatch: std::cell::RefCell<
+        HashMap<(String, String), Vec<ParamDispatch>>,
+    >,
     /// The method wants the termination walk resolved to a concrete instance
     /// unit (it recorded the call with its arguments). Solve time must not add
     /// a second, descent-less site for these, but must add one for every other

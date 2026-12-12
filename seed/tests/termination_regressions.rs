@@ -2621,3 +2621,28 @@ main = 0
         "not proved terminating",
     );
 }
+
+// ---- a helper that rewraps its argument before dispatching
+
+#[test]
+fn a_helper_that_rewraps_its_argument_before_dispatch_is_a_cycle() {
+    // `poly` passes `Ps p` to `run`, not `p`: the argument grows, so the
+    // dispatch edge is not an identity mapping and the cycle has no descent.
+    // An identity relation assumed by position would wrongly accept this.
+    rejects(
+        "dispatch-rewrap-argument",
+        r#"
+data Peano | Pz | Ps Peano
+signature Run a
+  run: a -> Peano -> Int
+poly: Run a => a -> Peano -> Int
+poly x p = run x (Ps p)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> poly t q
+main: Int
+main = run T0 (Ps Pz)
+"#,
+        "not proved terminating",
+    );
+}

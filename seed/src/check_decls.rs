@@ -13072,19 +13072,33 @@ impl Checker {
                 .collect();
             let mut arities = Vec::with_capacity(members.len());
             for &m in &members {
-                let Some((arity, _)) = self.runtime_call_sites.get(&names[m]) else {
-                    return Err(Error::plain(format!(
-                        "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
-                        names[first].1
-                    )));
+                // An imported callee reached only through a propagated
+                // dictionary edge has no row of its own; it is a node of the
+                // cycle, so give it the arity of the method unit it names (or
+                // the arity the edge records). Without a node the cycle is
+                // aborted here before its graph is built.
+                let arity = match self.runtime_call_sites.get(&names[m]) {
+                    Some((arity, _)) => *arity,
+                    None => match self.method_unit_arity(&names[m]) {
+                        Some(arity) => arity,
+                        None => {
+                            return Err(Error::plain(format!(
+                                "mutually recursive definitions `{}` are not proved terminating; add structural/size-change descent, `#[decreases(...)]`, or mark `#[diverges]`",
+                                names[first].1
+                            )))
+                        }
+                    },
                 };
-                arities.push(*arity);
+                arities.push(arity);
             }
             let mut graphs = Vec::new();
             let mut sct_ok = true;
             'collect: for (src_idx, &m) in members.iter().enumerate() {
                 let src_arity = arities[src_idx];
-                let sites = &self.runtime_call_sites[&names[m]].1;
+                let sites: &[LogicalCallSite] = match self.runtime_call_sites.get(&names[m]) {
+                    Some((_, sites)) => sites,
+                    None => &[],
+                };
                 for site in sites {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
@@ -13237,18 +13251,24 @@ impl Checker {
     pub(crate) fn import_iface_dispatch(&mut self, iface: &crate::interface::Iface) {
         for fact in &iface.dispatch {
             let key = (iface.module.clone(), fact.name.clone());
-            let slots: Vec<usize> = fact.slots.iter().map(|s| *s as usize).collect();
             let mut table = self.param_dispatch.borrow_mut();
             let entry = table.entry(key).or_default();
-            match entry.iter_mut().find(|(_, class, _)| *class == fact.class) {
-                Some((_, _, existing)) => {
-                    for slot in slots {
-                        if !existing.contains(&slot) {
-                            existing.push(slot);
+            match entry.iter_mut().find(|d| d.position == fact.position as usize && d.class == fact.class) {
+                Some(d) => {
+                    for slot in &fact.slots {
+                        if !d.slots.iter().any(|(s, _)| *s == *slot as usize) {
+                            // An imported summary carries no origins: the
+                            // mapping is unknown, never an assumed identity.
+                            d.slots.push((*slot as usize, Vec::new()));
                         }
                     }
                 }
-                None => entry.push((LocalId(usize::MAX), fact.class.clone(), slots)),
+                None => entry.push(crate::check::ParamDispatch {
+                    binder: LocalId(usize::MAX),
+                    position: fact.position as usize,
+                    class: fact.class.clone(),
+                    slots: fact.slots.iter().map(|s| (*s as usize, Vec::new())).collect(),
+                }),
             }
         }
     }
@@ -18448,7 +18468,7 @@ impl Checker {
                 return;
             }
             let mut changed = false;
-            let mut added: Vec<((String, String), (String, String), usize)> = Vec::new();
+            let mut added: Vec<((String, String), (String, String), Vec<(usize, crate::sct::SizeRel)>)> = Vec::new();
             // Every supplied call, from the row when present and from the
             // transported actuals otherwise: a rowless supplier's call is
             // still a call whose callee dispatches through the dictionary.
@@ -18477,87 +18497,132 @@ impl Checker {
                     None => sites_owned[0].clone(),
                 };
                 {
-                    let Some(dispatch) = summary.get(&site.callee) else {
-                        // The callee's body is not here (an imported package
-                        // object), so its dispatch is unknown. If the call
-                        // supplies a concrete instance at a dictionary
-                        // position, fail closed: every method of that
-                        // instance's class is reached.
-                        if !self.imported_modules.contains(&site.callee.0) {
-                            continue;
+                    let actuals = self.site_actuals(caller, &site);
+                    let dispatch = summary.get(&site.callee);
+                    // The callee's summary, if any, keyed by the binder's
+                    // *signature* position, so the actual list (in signature
+                    // order) indexes it correctly.
+                    let mut by_position: Vec<Option<&crate::check::ParamDispatch>> = Vec::new();
+                    if let Some(dispatch) = dispatch {
+                        for d in dispatch {
+                            if by_position.len() <= d.position {
+                                by_position.resize(d.position + 1, None);
+                            }
+                            by_position[d.position] = Some(d);
                         }
-                        let actuals = self.site_actuals(caller, &site);
-                        // An imported callee that declared its dispatch in its
-                        // interface names exactly the methods it reaches; bind
-                        // each to the supplied instance's checked method rather
-                        // than refusing every method of the class.
-                        let imported_dispatch = summary.get(&site.callee);
-                        for (position, actual) in actuals.iter().enumerate() {
-                            match imported_dispatch.and_then(|d| d.get(position)) {
-                                Some((_, class, slots)) => {
-                                    for (owner, member) in self.instance_methods_at(actual, class, slots) {
-                                        let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
-                                        added.push((site.callee.clone(), (owner, member), arity));
+                    }
+                    for (position, actual) in actuals.iter().enumerate() {
+                        let entry = dispatch.and_then(|_| by_position.get(position).copied().flatten());
+                        let Some(entry) = entry else {
+                            // No summary for this position. An imported callee
+                            // whose dispatch is unknown fails closed on the
+                            // concrete instance (or on the class of a
+                            // forwarded binder); an in-program callee with no
+                            // dispatch through this parameter reaches nothing.
+                            let imported = self.imported_modules.contains(&site.callee.0);
+                            if !imported {
+                                continue;
+                            }
+                            match actual {
+                                DictActual::Instance(_, _) => {
+                                    for (owner, member) in self.instance_methods(actual) {
+                                        added.push((site.callee.clone(), (owner, member), Vec::new()));
                                     }
                                 }
-                                None => {
-                                    for (owner, member) in self.instance_methods(actual) {
-                                        let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
-                                        added.push((site.callee.clone(), (owner, member), arity));
+                                DictActual::Binder(local) => {
+                                    // A binder forwarded to a summary-less
+                                    // imported callee: the forwarder dispatches
+                                    // every slot of the binder's own class.
+                                    let mut table = self.param_dispatch.borrow_mut();
+                                    let target = table.entry(caller.clone()).or_default();
+                                    if let Some(own) = target.iter().find(|d| d.binder == *local) {
+                                        let class = own.class.clone();
+                                        let every = self.every_slot(&class);
+                                        let own = target.iter_mut().find(|d| d.binder == *local).unwrap();
+                                        for slot in every {
+                                            if !own.slots.iter().any(|(s, _)| *s == slot) {
+                                                own.slots.push((slot, Vec::new()));
+                                                changed = true;
+                                            }
+                                        }
                                     }
                                 }
                             }
-                        }
-                        continue;
-                    };
-                    let actuals = self.site_actuals(caller, &site);
-                    for (position, (binder, class, slots)) in dispatch.iter().enumerate() {
-                        let _ = binder;
-                        // The actual this call supplies at the binder's own
-                        // position. A forwarded binder inherits the callee's
-                        // slots under *this* class only.
-                        let Some(actual) = actuals.get(position) else { continue };
+                            continue;
+                        };
                         match actual {
                             DictActual::Binder(local) => {
                                 // A forwarded binder inherits the callee's
-                                // slots under the class it was recorded with,
-                                // never another class of the same callee.
+                                // slots, with their origins, under the class
+                                // the callee recorded them with.
                                 let mut table = self.param_dispatch.borrow_mut();
-                                let entry = table.entry(caller.clone()).or_default();
-                                match entry.iter_mut().find(|(l, _, _)| l == local) {
-                                    Some((_, _, own_slots)) => {
-                                        for slot in slots {
-                                            if !own_slots.contains(slot) {
-                                                own_slots.push(*slot);
+                                let target = table.entry(caller.clone()).or_default();
+                                let position_here = self
+                                    .param_dictionary_order
+                                    .get(caller)
+                                    .and_then(|order| order.iter().position(|(l, _)| l == local))
+                                    .unwrap_or(0);
+                                match target.iter_mut().find(|d| d.binder == *local) {
+                                    Some(d) => {
+                                        for (slot, origins) in &entry.slots {
+                                            if !d.slots.iter().any(|(s, _)| s == slot) {
+                                                d.slots.push((*slot, origins.clone()));
                                                 changed = true;
                                             }
                                         }
                                     }
                                     None => {
-                                        entry.push((*local, class.clone(), slots.clone()));
+                                        target.push(crate::check::ParamDispatch {
+                                            binder: *local,
+                                            position: position_here,
+                                            class: entry.class.clone(),
+                                            slots: entry.slots.clone(),
+                                        });
                                         changed = true;
                                     }
                                 }
                             }
                             DictActual::Instance(_, _) => {
-                                for (owner, member) in self.instance_methods_at(actual, class, slots) {
-                                    let arity = self.method_unit_arity(&(owner.clone(), member.clone())).unwrap_or(0);
-                                    added.push((site.callee.clone(), (owner, member), arity));
+                                for (slot, origins) in &entry.slots {
+                                    for (owner, member) in
+                                        self.instance_methods_at(actual, &entry.class, &[(*slot, origins.clone())])
+                                    {
+                                        // The edge carries the callee's actual
+                                        // argument origins. A summary with
+                                        // none (an imported one) uses the
+                                        // *call site's* real argument origins:
+                                        // what the supplier actually passes to
+                                        // the dictionary-taking parameter,
+                                        // never an assumed identity.
+                                        let mapped = if origins.is_empty() {
+                                            site.args
+                                                .iter()
+                                                .skip(1)
+                                                .flat_map(|(_, o)| o.iter().copied())
+                                                .collect()
+                                        } else {
+                                            origins.clone()
+                                        };
+                                        added.push((site.callee.clone(), (owner, member), mapped));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
-            for (caller, callee, arity) in added {
+            for (caller, callee, origins) in added {
                 if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
                     if !sites.iter().any(|site| site.callee == callee) {
                         // The propagated edge maps each of the callee's
                         // parameters to itself (`Le`), so a supplier's own
                         // strict descent on that parameter composes through
                         // it to a strict descent on the cycle.
-                        let args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)> =
-                            (0..arity).map(|i| (false, vec![(i, crate::sct::SizeRel::Le)])).collect();
+                        // The edge carries the callee's *actual* argument
+                        // origins: what it really passes to the method, never
+                        // an assumed identity. An empty vector is unknown,
+                        // which fails closed.
+                        let args = vec![(false, origins)];
                         sites.push(LogicalCallSite { callee, args, dict_actuals: Vec::new(), span: None });
                         changed = true;
                     }
@@ -18607,13 +18672,22 @@ impl Checker {
         site.dict_actuals.iter().take(prefix).cloned().collect()
     }
 
+    /// Every method slot of `class`, for the fail-closed binder case.
+    fn every_slot(&self, class: &str) -> Vec<usize> {
+        let Some((module, name)) = class.rsplit_once('.') else { return Vec::new() };
+        self.qualified_sigs
+            .get(&(module.to_string(), name.to_string()))
+            .map(|sig| (0..sig.methods.len()).collect())
+            .unwrap_or_default()
+    }
+
     /// The methods of the instance `actual` names, when its class matches
     /// `class`, with the slots `slots` picked from that class.
     fn instance_methods_at(
         &self,
         actual: &DictActual,
         class: &str,
-        slots: &[usize],
+        slots: &[(usize, Vec<(usize, crate::sct::SizeRel)>)],
     ) -> Vec<(String, String)> {
         let DictActual::Instance(instance, _) = actual else { return Vec::new() };
         let Some(info) = self.instance_header(instance) else { return Vec::new() };
@@ -18626,8 +18700,8 @@ impl Checker {
         };
         slots
             .iter()
-            .filter_map(|&slot| {
-                let (method, _) = sig.methods.get(slot)?;
+            .filter_map(|(slot, _)| {
+                let (method, _) = sig.methods.get(*slot)?;
                 let unit = format!("{}.{}.{}", info.module, info.name, method);
                 unit.rsplit_once('.').map(|(o, m)| (o.to_string(), m.to_string()))
             })
@@ -18657,21 +18731,48 @@ impl Checker {
     /// The definition's own graph cannot name the concrete method: the
     /// instance is chosen by whoever supplies the dictionary. This summary is
     /// what `propagate_param_dispatches` reads at each resolved call.
-    fn record_param_dispatch(&self, local: LocalId, class: &str, slot: usize) {
+    /// Record that the definition being checked dispatches method `slot` of
+    /// `class` through the dictionary parameter `local`, with the actual
+    /// structural origins of the arguments passed at the dispatch site.
+    ///
+    /// The origins are in this definition's own parameter columns: `args[i]`
+    /// says where the i-th argument to the dispatched method came from. A
+    /// caller composes these with the origins it supplies; it never assumes
+    /// the arguments are the parameters themselves (a helper may rebuild,
+    /// permute, drop or duplicate them).
+    fn record_param_dispatch(
+        &self,
+        local: LocalId,
+        class: &str,
+        slot: usize,
+        args: Vec<(usize, crate::sct::SizeRel)>,
+    ) {
         let (module, name) = match self.cur_def_name.rsplit_once('.') {
             Some(parts) => parts,
             None => return,
         };
         let key = (module.to_string(), name.to_string());
+        // The binder's *signature* position, which is what a caller's actual
+        // list is indexed by: not the order the binder was first dispatched.
+        let position = self
+            .param_dictionary_order
+            .get(&key)
+            .and_then(|order| order.iter().position(|(l, _)| *l == local))
+            .unwrap_or(0);
         let mut table = self.param_dispatch.borrow_mut();
         let entry = table.entry(key).or_default();
-        match entry.iter_mut().find(|(l, _, _)| *l == local) {
-            Some((_, _, slots)) => {
-                if !slots.contains(&slot) {
-                    slots.push(slot);
+        match entry.iter_mut().find(|d| d.binder == local) {
+            Some(d) => {
+                if !d.slots.iter().any(|(s, _)| *s == slot) {
+                    d.slots.push((slot, args));
                 }
             }
-            None => entry.push((local, class.to_string(), vec![slot])),
+            None => entry.push(crate::check::ParamDispatch {
+                binder: local,
+                position,
+                class: class.to_string(),
+                slots: vec![(slot, args)],
+            }),
         }
     }
 
@@ -19555,6 +19656,15 @@ impl Checker {
         }
 
         fn selected_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
+            selected_method_unit_with(checker, dict, slot, None)
+        }
+
+        fn selected_method_unit_with(
+            checker: &Checker,
+            dict: &ECore,
+            slot: usize,
+            origins: Option<&[Vec<(usize, SizeRel)>]>,
+        ) -> Option<GlobalId> {
             let instance = match dict {
                 ECore::InstDict(id, ..) => id.clone(),
                 ECore::Hole(want_id) => {
@@ -19565,14 +19675,20 @@ impl Checker {
                     // definition dispatches through that parameter, so the
                     // caller's edge can be added where the instance is known.
                     if let Some(DictExpr::Binder(local)) = &want.solved {
-                        checker.record_param_dispatch(*local, &want.class.class, slot);
+                        checker.record_param_dispatch(
+                            *local, &want.class.class, slot,
+                            origins.unwrap_or_default().iter().flat_map(|o| o.iter().copied()).collect(),
+                        );
                         return None;
                     }
                     match checker.live_dispatch(&want) {
                         Some(selected) => selected.base_id.clone(),
                         None => {
                             if let Some(local) = checker.live_dispatch_dict(&want) {
-                                checker.record_param_dispatch(local, &want.class.class, slot);
+                                checker.record_param_dispatch(
+                                    local, &want.class.class, slot,
+                                    origins.unwrap_or_default().iter().flat_map(|o| o.iter().copied()).collect(),
+                                );
                             }
                             return None;
                         }
@@ -19907,7 +20023,14 @@ impl Checker {
                         // instance's unit. Record it as a call with this
                         // call's own arguments, so a back edge through the
                         // method is an edge in the cycle the graph checks.
-                        if let Some(unit) = selected_method_unit(checker, dict, *slot) {
+                        // The actual origins of this call's arguments, in
+                        // this definition's parameter columns. Recorded with
+                        // the dispatch so a caller composes a real relation.
+                        let dispatch_origins: Vec<Vec<(usize, SizeRel)>> = arguments
+                            .iter()
+                            .map(|arg| term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0))
+                            .collect();
+                        if let Some(unit) = selected_method_unit_with(checker, dict, *slot, Some(&dispatch_origins)) {
                             if let ECore::Hole(want_id) = &**dict {
                                 checker.walk_resolved_wants.borrow_mut().insert(*want_id);
                             }
@@ -36333,14 +36456,15 @@ impl Checker {
                         // dependency needs it so a caller can tell a descending
                         // instance from a diverging one.
                         if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
-                            for (position, (_, class, slots)) in dispatch.iter().enumerate() {
-                                let mut slots = slots.clone();
+                            for entry in dispatch.iter() {
+                                let (position, class, slots) = (entry.position, &entry.class, &entry.slots);
+                                let mut slots: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
                                 slots.sort_unstable();
                                 iface.dispatch.push(crate::interface::DispatchFact {
                                     name: local.clone(),
                                     position: position as u32,
                                     class: class.clone(),
-                                    slots: slots.into_iter().map(|s| s as u32).collect(),
+                                    slots,
                                 });
                             }
                         }
