@@ -355,10 +355,15 @@ fn adding_and_removing_an_import_refreshes_the_session_graph() {
 fn staging_rechecks_a_body_it_executed_in_another_module() {
     let base = "pick: Int -> Bool\npick n = n == 1\n";
     let main = r#"import Base
-stage enabled: Bool
-stage enabled = pick 1
-generate do
-  if enabled then emit (quote-decls { answer: Int; answer = 42 }) else emit (quote-decls { answer: Int; answer = 17 })
+import meta/compiler (decl)
+
+meta answer-decl: ValueDeclAst
+meta answer-decl = if pick 1 then quote-value { answer: Int; answer = 42 } else quote-value { answer: Int; answer = 17 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "Main" }
+  insert compiler/ValueDecl (decl/here answer-decl)
+
 main: Int
 main = answer
 "#;
@@ -369,8 +374,8 @@ main = answer
     session.set_source(&key(&dir, "Base.cinch"), &edited);
     let report = session.rebuild_edits().expect("re-evaluate the generator");
     assert!(report.typed_modules.iter().any(|m| m == "Main"), "{report:?}");
-    let cold = write_project(&[("Base.cinch", &edited), ("Main.cinch", main)]);
-    let (fresh, _) = open(&cold);
+    std::fs::write(dir.join("Base.cinch"), edited).unwrap();
+    let (fresh, _) = open(&dir);
     assert_ne!(fresh.ir_artifact(), Some(before.as_str()));
     assert_eq!(session.ir_artifact(), fresh.ir_artifact());
 }

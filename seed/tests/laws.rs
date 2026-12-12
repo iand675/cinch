@@ -102,7 +102,7 @@ main = 0
     assert_eq!(main.laws.len(), 2);
     assert!(main.laws.iter().all(|law| law.status == "checked (3 samples)"), "{:?}", main.laws);
     expect_err("wrong-nat-law-index.cinch", &source.replace("Eq (n + 0)", "Eq (n + 1)"),
-        "breaks class law `Main.Keep.plus-zero`");
+        "instance `Main.KeepBool` breaks class law `Keep.plus-zero`");
 }
 
 #[test]
