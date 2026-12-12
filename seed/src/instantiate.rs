@@ -159,6 +159,8 @@ impl Instantiator {
         let object = dir.join(OBJECT);
         if object.is_file() && crate::driver::package_execution_path(&object).is_file() {
             note(&format!("hit {name} ({key})"));
+            // Least recently used objects go first in `cache gc`.
+            touch(&object);
             return Ok(object);
         }
         note(&format!("miss {name} ({key})"));
@@ -235,6 +237,24 @@ fn referenced_units<'a>(e: &'a Core, out: &mut Vec<&'a str>) {
     }
     for child in crate::core::child_slots_imm(e) {
         referenced_units(child, out);
+    }
+}
+
+/// A cache hit is a use: `cache gc` evicts an instantiation object by the
+/// modification time of its `instantiation.o`, the same convention the
+/// base artifact's `published` record follows, so a hit refreshes it.
+fn touch(path: &Path) {
+    if let Ok(file) = std::fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(std::time::SystemTime::now());
+    }
+}
+
+/// Refresh the recorded objects' times. A build that reused its cached IR
+/// linked them again, so they are as recently used as the build itself,
+/// and a consumer-cache hit keeps them from ageing out of the cache.
+pub fn touch_objects(objects: &[PathBuf]) {
+    for object in objects {
+        touch(object);
     }
 }
 

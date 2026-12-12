@@ -351,6 +351,13 @@ pub struct Package {
     /// metadata. Applied last, excluded from the lock, and recorded in
     /// the build so a reproducibility check can refuse the artifact.
     pub local_link: LinkSpec,
+    /// The `[dependencies]` entries whose source is a path: the declared
+    /// package name and the directory holding it. The project loader
+    /// follows them, so a dependent's manifest is found where its package
+    /// lives, not only under a `vendor/` directory
+    /// (`design/package-management.md`, "Sources"), and the package found
+    /// there must be the one the entry names.
+    pub path_dependencies: Vec<(String, PathBuf)>,
     /// The manifest bytes' content hash, recorded by [`Package::parse`].
     /// The package store keys on it (see `crate::store::package_key`), so
     /// an edit to the manifest that changes the module set or paths moves
@@ -439,6 +446,25 @@ impl Package {
                 }
             }
         }
+        let mut path_dependencies: Vec<(String, PathBuf)> = Vec::new();
+        if let Some(deps) = obj.get("dependencies") {
+            for dep in deps.as_array().map_err(wrap)? {
+                let dep = dep.as_object().map_err(wrap)?;
+                if dep.get("source").and_then(|s| s.as_str().ok()) != Some("path") {
+                    continue;
+                }
+                let declared = str_of(dep.get("name").ok_or_else(|| {
+                    Error::plain("package manifest: a dependency has no name")
+                })?, "a dependency `name`")?;
+                let path = dep
+                    .get("path")
+                    .and_then(|p| p.as_str().ok())
+                    .ok_or_else(|| {
+                        Error::plain("package manifest: a path dependency needs `path`")
+                    })?;
+                path_dependencies.push((declared, PathBuf::from(path)));
+            }
+        }
         let mut meta_plugins: Vec<crate::pkg::MetaPluginGrant> = Vec::new();
         if let Some(raw_plugins) = obj.get("meta_plugins") {
             for (i, entry) in raw_plugins.as_array().map_err(wrap)?.iter().enumerate() {
@@ -475,6 +501,7 @@ impl Package {
             link,
             raw_link,
             local_link,
+            path_dependencies,
             manifest_hash: crate::interface::content_hash(text),
             meta_plugins,
         })
@@ -2871,13 +2898,34 @@ fn discover_manifests(dir: &Path) -> Result<Vec<DiscoveredManifest>> {
 /// Every manifest a project contains, parsed once. Both profiles of the
 /// build resolve these, and a refusal reads the declarations they carry,
 /// so the discovery and the parse happen here rather than per profile.
-/// Also returns the directories of the vendored manifests: the project's
+/// Also returns the directories of the dependency manifests: the project's
 /// dependencies, as opposed to its own packages.
+///
+/// A `[dependencies]` entry with a path source names a package wherever it
+/// lives, so the loader follows it from the manifest that declares it, the
+/// way the source path does (`design/package-management.md`, "Sources"),
+/// instead of requiring the package to be vendored under the project. A
+/// followed package is a dependency of the whole project, so it joins the
+/// vendored set: its modules are dependency modules, and its sources are
+/// checked the way a vendored dependency's are.
 fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<PathBuf>)> {
     let mut out: Vec<(PathBuf, Package)> = Vec::new();
     let mut vendored: HashSet<PathBuf> = HashSet::new();
     let mut local_names: HashSet<String> = HashSet::new();
+    // Every package name the project already has, from its own manifests or
+    // an installed `vendor/` copy: a path dependency that names one of these
+    // is the copy already loaded, not a second one. Names reached by path
+    // are kept apart (`followed`) so that a second path for the same name is
+    // compared with the first instead of being taken for the installed copy.
+    let mut names: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut pending: Vec<PathDependency> = Vec::new();
     for entry in discover_manifests(dir)? {
+        let canonical = std::fs::canonicalize(&entry.package_dir)
+            .unwrap_or_else(|_| entry.package_dir.clone());
+        if !seen.insert(canonical) {
+            continue;
+        }
         let pkg = Package::parse(&entry.text).map_err(|e| {
             Error::plain(format!("{}: {e}", entry.manifest_path.display()))
         })?;
@@ -2889,9 +2937,134 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
         } else {
             local_names.insert(pkg.name.clone());
         }
+        names.insert(pkg.name.clone());
+        // The project's own manifests are the ones a build resolves from:
+        // their path dependencies must exist. A vendored manifest's paths
+        // describe the project it was installed from, so it contributes no
+        // directory of its own; the packages it names are reached from the
+        // project's manifests.
+        if !entry.is_vendor {
+            queue_path_dependencies(&entry, &pkg, true, &mut pending)?;
+        }
         out.push((entry.package_dir, pkg));
     }
+    // Then the packages those manifests reach by path, in directory order,
+    // so discovery does not depend on the order the declarations appear in.
+    let mut dependencies: Vec<(PathBuf, Package)> = Vec::new();
+    let mut pending = pending;
+    // The directory each followed name resolved to: one version per package
+    // name, as `pkg::LocalPlanner` enforces, so two paths that disagree are
+    // refused instead of the first one silently winning.
+    let mut followed: HashMap<String, PathBuf> = HashMap::new();
+    while let Some(dependency) = pending.pop() {
+        let declared = &dependency.declared;
+        let canonical = std::fs::canonicalize(&dependency.dir)
+            .unwrap_or_else(|_| dependency.dir.clone());
+        // The same name reached twice by path: one directory is one package,
+        // two are two contents for one name, which `pkg::LocalPlanner`
+        // refuses and so does this.
+        if let Some(previous) = followed.get(declared) {
+            if *previous == canonical {
+                continue;
+            }
+            return Err(Error::plain(format!(
+                "one version per package name: {declared} resolves to two different directories ({} and {}); keep one release of a package name in a closure",
+                previous.display(),
+                canonical.display()
+            )));
+        }
+        // An installed copy of the same package is already loaded: its
+        // manifest is the one `cinch pkg install` wrote, and the origin
+        // path it was installed from may not exist here any more. The name
+        // decides, before the path is touched.
+        if names.contains(declared) {
+            continue;
+        }
+        let manifest_path = dependency.dir.join(crate::manifest::PACKAGE_MANIFEST);
+        if !manifest_path.is_file() {
+            if dependency.strict {
+                return Err(Error::plain(format!(
+                    "{}: package {} declares path dependency `{}`, and {} has no {}",
+                    dependency.declared_by.0.display(),
+                    dependency.declared_by.1,
+                    dependency.path.display(),
+                    dependency.dir.display(),
+                    crate::manifest::PACKAGE_MANIFEST
+                )));
+            }
+            continue;
+        }
+        if !seen.insert(canonical.clone()) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| Error::plain(format!("{}: {e}", manifest_path.display())))?;
+        let pkg = Package::parse(&text).map_err(|e| {
+            Error::plain(format!("{}: {e}", manifest_path.display()))
+        })?;
+        // The package found at the path must be the one the entry names,
+        // which is the check the source resolver makes too
+        // (`pkg::Planner::check_dependency`).
+        if &pkg.name != declared {
+            return Err(Error::plain(format!(
+                "{}: declares a dependency on {declared}, but {} provides package {}",
+                manifest_path.display(),
+                dependency.dir.display(),
+                pkg.name
+            )));
+        }
+        let entry = DiscoveredManifest {
+            package_dir: dependency.dir,
+            manifest_path,
+            text,
+            is_vendor: true,
+        };
+        queue_path_dependencies(&entry, &pkg, false, &mut pending)?;
+        followed.insert(pkg.name.clone(), canonical);
+        vendored.insert(entry.package_dir.clone());
+        dependencies.push((entry.package_dir, pkg));
+    }
+    dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+    out.extend(dependencies);
     Ok((out, vendored))
+}
+
+/// A `[dependencies]` path entry the loader has yet to resolve: the name it
+/// declares, the directory the declaring manifest points at, the path as
+/// written (for a diagnostic), whether the declaring manifest is one of the
+/// project's own, and the manifest that declared it.
+struct PathDependency {
+    declared: String,
+    dir: PathBuf,
+    path: PathBuf,
+    strict: bool,
+    declared_by: (PathBuf, String),
+}
+
+/// Queue the package directories `pkg` names as path dependencies, resolved
+/// from the manifest that declares them. With `strict` a declared path that
+/// is not a package is an error; otherwise a dependency this project already
+/// has another way is simply not followed from here.
+fn queue_path_dependencies(
+    entry: &DiscoveredManifest,
+    pkg: &Package,
+    strict: bool,
+    pending: &mut Vec<PathDependency>,
+) -> Result<()> {
+    for (declared, path) in &pkg.path_dependencies {
+        let dir = crate::pkg::resolve_dependency_dir(
+            &entry.package_dir,
+            &path.to_string_lossy(),
+        );
+        pending.push(PathDependency {
+            declared: declared.clone(),
+            dir,
+            path: path.clone(),
+            strict,
+            declared_by: (entry.manifest_path.clone(), pkg.name.clone()),
+        });
+    }
+    Ok(())
 }
 
 /// Resolve every package in a project for one profile, and refuse two
@@ -8872,14 +9045,23 @@ fn driver_with_profile_opts_impl(
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache hit (up-to-date)");
                         }
+                        // The recorded objects are this build's inputs, and
+                        // a reused build is a use of them: `cache gc` keeps
+                        // them as long as a consumer keeps building.
+                        crate::instantiate::touch_objects(&instantiated.unwrap_or_default());
                         return Ok(0);
                     }
                     crate::query_cache::CacheLookup::IrHit { ir_sha256 } if instantiated.is_some() => {
                         if std::env::var_os("CINCH_DEBUG_QUERY_CACHE").is_some() {
                             eprintln!("cinch: query-cache hit (ir-only)");
                         }
+                        // The build reuses objects it linked before: that
+                        // is a use of them, so `cache gc` does not age out
+                        // an instantiation a consumer keeps asking for.
+                        let instantiated = instantiated.unwrap_or_default();
+                        crate::instantiate::touch_objects(&instantiated);
                         let mut objects = object_paths(&opts.package_objects);
-                        objects.extend(object_paths(&instantiated.unwrap_or_default()));
+                        objects.extend(object_paths(&instantiated));
                         if use_base_artifact {
                             let artifact = crate::base_artifact::ensure(profile)?;
                             objects.push(artifact.object.display().to_string());
@@ -12030,6 +12212,193 @@ modules = [{ path = "main.cinch" }]
         )
         .unwrap();
         assert_eq!(pkg.name, "acme/shorthand");
+        assert_eq!(
+            pkg.path_dependencies,
+            vec![("ns/local".to_string(), PathBuf::from("../local"))],
+            "only the path entry is a directory to follow, with the name it declares"
+        );
+    }
+
+    /// A package declares its dependency by path: the loader follows it from
+    /// that manifest, so the dependency's modules are in the project without
+    /// being vendored under it (`design/package-management.md`, "Sources").
+    #[test]
+    fn path_dependencies_are_followed_from_the_declaring_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("libs/util")).unwrap();
+        std::fs::write(
+            root.join("libs/util/package.toml"),
+            "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("libs/util/util.cinch"), "export answer\nanswer = 42\n").unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/util\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import util\nmain = answer\n").unwrap();
+        let loaded = load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(loaded.order.contains(&"util".to_string()), "the dependency's module is in the project: {:?}", loaded.order);
+        assert!(loaded.order.contains(&"main".to_string()));
+        assert_eq!(loaded.packages.len(), 2, "the project and its dependency");
+        // The dependency is a dependency, not a project package: a
+        // diagnostic names it `<package>/<path>`.
+        assert_eq!(loaded.display.get("util").map(String::as_str), Some("acme/util/util.cinch"));
+
+        // A path that names no package is refused, not silently skipped.
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/absent\" }\n",
+        )
+        .unwrap();
+        let err = match load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        ) {
+            Ok(_) => panic!("a path dependency without a manifest must be refused"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("libs/absent"), "{err}");
+    }
+
+    /// `cinch pkg install` materialises a path dependency under `vendor/`,
+    /// and the project manifest keeps the `path` entry that names it. The
+    /// installed copy is the package the project has; following the origin
+    /// path would load a second copy of the same name and collide on its
+    /// modules. The name decides before the path is touched, so a project
+    /// installed from a path that is gone still builds.
+    #[test]
+    fn an_installed_vendor_copy_supersedes_the_path_dependency_that_named_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/util\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import util\nmain = answer\n").unwrap();
+        // What the installer wrote, at the path the project declares (which
+        // does not exist here: the origin was removed after installing).
+        std::fs::create_dir_all(root.join("app/vendor/acme/util/0.1.0")).unwrap();
+        std::fs::write(
+            root.join("app/vendor/acme/util/0.1.0/package.toml"),
+            "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/vendor/acme/util/0.1.0/util.cinch"), "export answer\nanswer = 42\n").unwrap();
+        let loaded = load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(loaded.order.contains(&"util".to_string()));
+        assert_eq!(loaded.packages.len(), 2, "the project and one copy of its dependency");
+        assert!(
+            loaded.packages.iter().any(|(dir, _, _)| dir.ends_with("vendor/acme/util/0.1.0")),
+            "the installed copy is the one loaded: {:?}",
+            loaded.packages.iter().map(|(dir, _, _)| dir.display().to_string()).collect::<Vec<_>>()
+        );
+    }
+
+    /// The package at a declared path must be the one the entry names: the
+    /// source resolver refuses a mismatch, and so does the loader rather
+    /// than admitting whatever package sits there.
+    #[test]
+    fn a_path_dependency_whose_manifest_declares_another_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("libs/util")).unwrap();
+        std::fs::write(
+            root.join("libs/util/package.toml"),
+            "schema = 2\nname = \"acme/other\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("libs/util/util.cinch"), "export answer\nanswer = 42\n").unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/util\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import util\nmain = answer\n").unwrap();
+        let err = match load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        ) {
+            Ok(_) => panic!("a dependency that declares another name must be refused"),
+            Err(e) => e,
+        };
+        let text = err.to_string();
+        assert!(text.contains("acme/util") && text.contains("acme/other"), "{text}");
+    }
+
+    /// One version per package name: two traversed paths that name the same
+    /// package but resolve to different directories are refused, as
+    /// `pkg::LocalPlanner` refuses two contents for one name, instead of
+    /// whichever the traversal reached first winning.
+    #[test]
+    fn two_paths_naming_one_package_in_different_directories_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/a\" = { path = \"../libs/a\" }\n\"acme/b\" = { path = \"../libs/b\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import a\nmain = one\n").unwrap();
+        // `a` and `b` both depend on `acme/util`, at two different packages.
+        for (name, other) in [("a", "util-one"), ("b", "util-two")] {
+            std::fs::create_dir_all(root.join(format!("libs/{name}"))).unwrap();
+            std::fs::write(
+                root.join(format!("libs/{name}/package.toml")),
+                format!("schema = 2\nname = \"acme/{name}\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{{ path = \"{name}.cinch\", exposed = true }}]\n\n[dependencies]\n\"acme/util\" = {{ path = \"../{other}\" }}\n"),
+            )
+            .unwrap();
+            std::fs::write(root.join(format!("libs/{name}/{name}.cinch")), format!("export one\none: Int\none = 1\n")).unwrap();
+        }
+        for other in ["util-one", "util-two"] {
+            std::fs::create_dir_all(root.join(format!("libs/{other}"))).unwrap();
+            std::fs::write(
+                root.join(format!("libs/{other}/package.toml")),
+                "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+            )
+            .unwrap();
+            std::fs::write(root.join(format!("libs/{other}/util.cinch")), "export answer\nanswer = 42\n").unwrap();
+        }
+        let err = match load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        ) {
+            Ok(_) => panic!("two directories for one package name must be refused"),
+            Err(e) => e,
+        };
+        let text = err.to_string();
+        assert!(text.contains("one version per package name") && text.contains("acme/util"), "{text}");
+        assert!(text.contains("util-one") && text.contains("util-two"), "both directories are named: {text}");
     }
 }
 
