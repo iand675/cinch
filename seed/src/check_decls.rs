@@ -18000,10 +18000,14 @@ impl Checker {
                         match self.check_termination_with_group(id, &term_params, term_body, eqs[0].span, name, false, &local_rec_members) {
                             Ok(calls) => {
                                 if let Some((owner, member)) = id.0.rsplit_once('.') {
-                                    self.runtime_call_sites
-                                        .insert((owner.to_owned(), member.to_owned()), (term_params.len(), calls));
+                                    self.runtime_call_sites.insert(
+                                        (owner.to_owned(), member.to_owned()),
+                                        (term_params.len(), calls.clone()),
+                                    );
                                 }
-                                self.check_local_recursion_group(id, name, &local_rec_members, eqs[0].span)?;
+                                self.check_local_recursion_group(
+                                    id, name, term_params.len(), &calls, &local_rec_members, eqs[0].span,
+                                )?;
                             }
                             Err(err) => {
                                 let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
@@ -18190,6 +18194,8 @@ impl Checker {
         &self,
         id: &GlobalId,
         name: &str,
+        arity: usize,
+        own_calls: &[LogicalCallSite],
         members: &[(GlobalId, ECore)],
         span: ast::Span,
     ) -> Result<()> {
@@ -18217,8 +18223,8 @@ impl Checker {
         }
         // The component is the definition plus its members, in that order.
         let mut ids: Vec<GlobalId> = vec![id.clone()];
-        let mut arities: Vec<usize> = vec![0];
-        let mut sites: Vec<Vec<LogicalCallSite>> = vec![Vec::new()];
+        let mut arities: Vec<usize> = vec![arity];
+        let mut sites: Vec<Vec<LogicalCallSite>> = vec![own_calls.to_vec()];
         let mut graphs: Vec<crate::sct::SizeGraph> = Vec::new();
         for (mid, params, member_graphs, member_sites) in component {
             let idx = ids.len();
@@ -18232,14 +18238,6 @@ impl Checker {
                 g.edges = graph.edges;
                 graphs.push(g);
             }
-        }
-        // The definition's own sites join the component when it has any.
-        if let Some((arity, own)) = self.runtime_call_sites.get(&(
-            id.0.rsplit_once('.').map(|(m, _)| m.to_string()).unwrap_or_default(),
-            id.0.rsplit_once('.').map(|(_, n)| n.to_string()).unwrap_or_default(),
-        )) {
-            arities[0] = *arity;
-            sites[0] = own.clone();
         }
         let index: HashMap<(String, String), usize> = ids
             .iter()
@@ -18319,6 +18317,22 @@ impl Checker {
         logical: bool,
         members: &[(GlobalId, ECore)],
     ) -> Result<Vec<LogicalCallSite>> {
+        // The body reaches a `letrec` member through the local its binding
+        // introduces (`let go = MkClos { fn_id } in go n`). Rewriting those
+        // calls to the member's own unit is what lets the walk see them as
+        // peer calls; without it a loop that alternates between the body and
+        // the group has no edge.
+        let resolved_body;
+        let body = if members.is_empty() {
+            body
+        } else {
+            let mut units: HashMap<LocalId, GlobalId> = HashMap::new();
+            collect_local_units(body, &mut units);
+            let mut rewritten = body.clone();
+            rewrite_local_units(&mut rewritten, &units);
+            resolved_body = rewritten;
+            &resolved_body
+        };
         let mut bad = Vec::new();
         let mut peers: Vec<(GlobalId, usize, Vec<LogicalCallSite>)> = Vec::new();
         for (mid, core) in members {

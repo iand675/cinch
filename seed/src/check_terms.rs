@@ -26109,6 +26109,151 @@ fn rec_collect_refs(e: &ECore, by_local: &HashMap<LocalId, usize>, out: &mut Vec
     }
 }
 
+/// Map each local a `letrec` binding introduces to the unit its value is
+/// (`let go = MkClos { fn_id } in ...`), so a call through the local can be
+/// read as a call into that unit.
+#[crate::grows_stack]
+fn collect_local_units(e: &ECore, out: &mut HashMap<LocalId, GlobalId>) {
+    match e {
+        ECore::Let(l, v, body) => {
+            if let ECore::MkClos { fn_id, .. } = &**v {
+                out.insert(*l, fn_id.clone());
+            }
+            collect_local_units(v, out);
+            collect_local_units(body, out);
+        }
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
+        | ECore::DictProj(body, ..)
+        | ECore::Proj(body, ..)
+        | ECore::Demand(body, _)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::PolyIntro { body, .. }
+        | ECore::EffCheck(body, _)
+        | ECore::Lam { body, .. } => collect_local_units(body, out),
+        ECore::App(f, args) => {
+            collect_local_units(f, out);
+            for a in args {
+                collect_local_units(a, out);
+            }
+        }
+        ECore::InstDict(_, args, _, _)
+        | ECore::MkClos { env: args, .. }
+        | ECore::DeclsQuote { holes: args, .. }
+        | ECore::Perform { args, .. }
+        | ECore::Jump { args, .. } => {
+            for a in args {
+                collect_local_units(a, out);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                collect_local_units(h, out);
+            }
+            collect_local_units(body, out);
+        }
+        ECore::Join { body, rest, .. } => {
+            collect_local_units(body, out);
+            collect_local_units(rest, out);
+        }
+        ECore::If(c, t, f) => {
+            collect_local_units(c, out);
+            collect_local_units(&t.body, out);
+            collect_local_units(&f.body, out);
+        }
+        ECore::Case { scrut, alts } => {
+            collect_local_units(scrut, out);
+            for alt in alts {
+                collect_local_units(&alt.body, out);
+            }
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            collect_local_units(handler, out);
+            collect_local_units(body, out);
+        }
+        ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
+            collect_local_units(v, out)
+        }
+        _ => {}
+    }
+}
+
+/// Rewrite a call through a local bound to a `MkClos` into a call into that
+/// unit, leaving the closure value itself intact.
+#[crate::grows_stack]
+fn rewrite_local_units(e: &mut ECore, units: &HashMap<LocalId, GlobalId>) {
+    if let ECore::App(f, _) = e {
+        if let ECore::Var(l) = &**f {
+            if let Some(unit) = units.get(l) {
+                **f = ECore::Global(unit.clone(), Vec::new());
+            }
+        }
+    }
+    match e {
+        ECore::LitFold { body, .. }
+        | ECore::WithRepr { body, .. }
+        | ECore::At(_, body)
+        | ECore::DictProj(body, ..)
+        | ECore::Proj(body, ..)
+        | ECore::Demand(body, _)
+        | ECore::BoxGet(body, _)
+        | ECore::BoxClear(body, _)
+        | ECore::PolyIntro { body, .. }
+        | ECore::EffCheck(body, _)
+        | ECore::Lam { body, .. } => rewrite_local_units(body, units),
+        ECore::App(f, args) => {
+            rewrite_local_units(f, units);
+            for a in args {
+                rewrite_local_units(a, units);
+            }
+        }
+        ECore::InstDict(_, args, _, _)
+        | ECore::MkClos { env: args, .. }
+        | ECore::DeclsQuote { holes: args, .. }
+        | ECore::Perform { args, .. }
+        | ECore::Jump { args, .. } => {
+            for a in args {
+                rewrite_local_units(a, units);
+            }
+        }
+        ECore::Quote { holes, body, .. } => {
+            for h in holes {
+                rewrite_local_units(h, units);
+            }
+            rewrite_local_units(body, units);
+        }
+        ECore::Join { body, rest, .. } => {
+            rewrite_local_units(body, units);
+            rewrite_local_units(rest, units);
+        }
+        ECore::If(c, t, f) => {
+            rewrite_local_units(c, units);
+            rewrite_local_units(&mut t.body, units);
+            rewrite_local_units(&mut f.body, units);
+        }
+        ECore::Case { scrut, alts } => {
+            rewrite_local_units(scrut, units);
+            for alt in alts {
+                rewrite_local_units(&mut alt.body, units);
+            }
+        }
+        ECore::HandleEvidence { handler, body, .. } => {
+            rewrite_local_units(handler, units);
+            rewrite_local_units(body, units);
+        }
+        ECore::BoxInit(_, v, _) | ECore::LazyInit(_, v) | ECore::RefSet(_, v, _) => {
+            rewrite_local_units(v, units)
+        }
+        ECore::Let(_, v, body) => {
+            rewrite_local_units(v, units);
+            rewrite_local_units(body, units);
+        }
+        _ => {}
+    }
+}
+
 /// The top-level counterpart of [`rec_walk`] (the D302 check): every
 /// use of a top-level name in one recorded binding's body is an
 /// `(owner index, referenced, guarded)` edge, where `guard` counts the

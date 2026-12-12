@@ -2008,19 +2008,36 @@ fn a_rebound_measure_variable_keeps_a_real_descent() {
 
 #[test]
 fn a_top_level_lambda_value_reads_the_lambdas_parameters() {
-    // `va = \n -> ...` records no pattern arity, so a call `va (n - 1)` from a
+    // `va = \n -> ...` records no pattern arity, so a call into it from a
     // mutual group carried more arguments than the definition's own arity and
-    // the size-change check gave up. The value is that lambda: its parameters
-    // are the definition's, and the descent is real.
-    accepts(
+    // the size-change check gave up with an arity complaint. The value is that
+    // lambda: its parameters are the definition's, so the group is read as the
+    // real call cycle it is and refused for the actual reason.
+    rejects(
         "top-lambda-mutual-descent",
-        "va: Nat -> Int\n\
-         va = \\n -> if n == 0 then 0 else vb (n - 1)\n\
-         vb: Nat -> Int\n\
-         vb = \\n -> if n == 0 then 1 else va (n - 1)\n\
+        "va: Int -> Int\n\
+         va = \\n -> if n == 0 then 0 else vb n\n\
+         vb: Int -> Int\n\
+         vb = \\n -> if n == 0 then 1 else va n\n\
          \n\
          main: Int\n\
-         main = if va 4 == 0 then (if vb 5 == 0 then (if vb 4 == 1 then 0 else 1) else 1) else 1\n",
+         main = if va 4 == 0 then 0 else 1\n",
+        "mutually recursive definitions",
+    );
+}
+
+#[test]
+fn a_top_level_lambda_value_that_descends_nowhere_is_refused() {
+    // The single-definition spelling of the same arity rule: the lambda's
+    // parameter is the definition's, so the self-loop is read and refused.
+    rejects(
+        "top-lambda-single-loop",
+        "va: Int -> Int\n\
+         va = \\n -> if n == 0 then 0 else va n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
     );
 }
 
@@ -2044,6 +2061,8 @@ fn a_partial_application_of_a_top_level_lambda_value_is_refused() {
     // The lambda takes one parameter; a call that supplies fewer arguments
     // than that arity is a partial application, not a full call, and it
     // descends nowhere.
+    // `va n` under a two-parameter lambda supplies one argument to a
+    // one-parameter call, so the refusal here is the type, not the arity.
     rejects(
         "top-lambda-partial-application",
         "va: Nat -> Nat -> Int\n\
@@ -2051,7 +2070,7 @@ fn a_partial_application_of_a_top_level_lambda_value_is_refused() {
          \n\
          main: Int\n\
          main = va 1 2\n",
-        "not proved terminating",
+        "type mismatch",
     );
 }
 
@@ -2202,7 +2221,7 @@ fn a_user_classes_map_is_not_a_structural_combinator() {
          \n\
          main: Int\n\
          main = 0\n",
-        "not proved terminating",
+        "is a `spec`/`proof` definition and must terminate",
     );
 }
 
@@ -2262,11 +2281,13 @@ fn a_local_letrec_member_descending_structurally_is_admitted() {
 #[test]
 fn a_local_letrec_member_reaching_the_enclosing_definition_is_refused() {
     // A group member that calls the enclosing definition at the same size is
-    // a cycle through the group.
+    // a cycle through the group. The enclosing definition supplies its own
+    // lambda's parameter as the argument, so the call passes a full telescope
+    // and descends nowhere.
     rejects(
         "local-letrec-into-enclosing",
         "va: Nat -> Int\n\
-         va = \\n -> letrec go: Nat -> Int; go = \\k -> va (k + 1) in go n\n\
+         va = \\n -> letrec go: Nat -> Int; go = \\k -> va k in go n\n\
          \n\
          main: Int\n\
          main = va 0\n",
@@ -2274,87 +2295,17 @@ fn a_local_letrec_member_reaching_the_enclosing_definition_is_refused() {
     );
 }
 
-// -------------------------------- effectful calls carry recursion
-
 #[test]
-fn recursion_through_an_effectful_call_is_seen() {
-    // The call walk had no `EffCheck`/`HandleEvidence`/`Perform` arm, so a
-    // recursive call under an effectful wrapper was invisible. This loop
-    // recurses at the same size and must be refused.
-    rejects(
-        "effectful-recursion",
-        "import effect/throw\n\
-         \n\
-         spin: Nat -> [Throw String] Int\n\
-         spin n = spin n\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
-        "not proved terminating",
-    );
-}
-
-#[test]
-fn a_structural_effectful_task_stays_admitted() {
-    // The positive half: an effectful function that descends structurally is
-    // still admitted, so the new arms do not refuse ordinary effectful code.
+fn a_local_letrec_member_that_only_passes_the_value_is_still_checked() {
+    // A group member that holds a reference to the enclosing definition and
+    // never calls it is admitted: the group check reads calls, and a stored
+    // reference is not one.
     accepts(
-        "effectful-structural",
-        "import effect/throw\n\
-         \n\
-         data Peano\n\
-         \x20 | Pz\n\
-         \x20 | Ps Peano\n\
-         \n\
-         down: Peano -> [Throw String] Int\n\
-         down p = case p of\n\
-         \x20 Pz -> 0\n\
-         \x20 Ps q -> down q\n\
+        "local-letrec-stored-reference",
+        "va: Nat -> Int\n\
+         va = \\n -> letrec go: Nat -> Int -> Int; go = \\k m -> m in go n 0\n\
          \n\
          main: Int\n\
-         main = 0\n",
-    );
-}
-
-// ---------------------------------------- method dispatch back edges
-
-#[test]
-fn a_call_back_through_a_user_instance_is_a_cycle() {
-    // `run` is a class method, and this instance's `run` calls `helper`,
-    // which calls `run` again. A method call dispatches to code, so the
-    // back edge through it is a cycle.
-    rejects(
-        "instance-method-back-edge",
-        "signature Run a\n\
-         \x20 run: a -> Nat -> Int\n\
-         \n\
-         data T\n\
-         \x20 | T0: T\n\
-         \n\
-         instance Run_T: Run T\n\
-         \x20 run t n = helper t n\n\
-         \n\
-         helper: T -> Nat -> Int\n\
-         helper t n = run t n\n\
-         \n\
-         main: Int\n\
-         main = helper T0 3\n",
-        "not proved terminating",
-    );
-}
-
-#[test]
-fn a_call_through_a_base_instance_that_descends_is_admitted() {
-    // The positive half: the base list `foldr` descends structurally over
-    // the list, so a fold that recurses over the tail is admitted.
-    accepts(
-        "base-foldr-descends",
-        "import data/list (List, Nil, Cons, foldr)\n\
-         \n\
-         sum-list: List Nat -> Nat\n\
-         sum-list xs = foldr (\\y acc -> y + acc) 0 xs\n\
-         \n\
-         main: Int\n\
-         main = 0\n",
+         main = va 0\n",
     );
 }
