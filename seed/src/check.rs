@@ -12252,8 +12252,14 @@ impl Checker {
         // runtime-side scope; an untyped one is syntax checked where it
         // lands and keeps none. Either way the marker is cleared, so no
         // undecided node can reach lowering.
+        let pending = std::mem::take(&mut self.pending_quotes);
+        // Every taken decision clears its node's marker, whether it decided
+        // the quotation typed or left it untyped syntax, so the fill runs
+        // whenever a node may carry one: an all-untyped definition would
+        // otherwise reach lowering still marked.
+        let took_any = !pending.is_empty();
         let mut decided: HashMap<usize, ECore> = HashMap::new();
-        for q in std::mem::take(&mut self.pending_quotes) {
+        for q in pending {
             if let Ty::Adt(name, args) = self.uni.zonk(&q.ty) {
                 if args.is_empty() && untyped_syntax_type(&name) {
                     continue;
@@ -12264,7 +12270,7 @@ impl Checker {
             let checked = self.check_template_body(&q.template, q.hole_tys, &t)?;
             decided.insert(q.id, checked);
         }
-        if !decided.is_empty() {
+        if took_any {
             fill_pending_quote_bodies(body, &decided);
             for (_, core) in recs.iter_mut() {
                 fill_pending_quote_bodies(core, &decided);

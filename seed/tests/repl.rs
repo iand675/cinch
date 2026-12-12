@@ -15,6 +15,15 @@ fn out(r: ReplOutcome) -> String {
     }
 }
 
+/// The compiler the session's runtime-backed probes run through: the one
+/// the harness selected (`CINCH_TEST_COMPILER`), or this build's own binary
+/// when no selection was made.
+fn selected_compiler() -> std::path::PathBuf {
+    std::env::var_os("CINCH_TEST_COMPILER")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_BIN_EXE_cinch")))
+}
+
 #[test]
 fn definition_and_expression_evaluation_persist_across_inputs() {
     let mut repl = Repl::with_root(std::env::temp_dir());
@@ -331,9 +340,9 @@ fn a_probe_quotation_keeps_the_body_its_uses_select() {
     let dir = std::env::temp_dir().join(format!("cinch-repl-quote-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
     // `eval` of a quotation runs the reified program in the runtime probe,
-    // so the session needs the built compiler, as the runtime-backed probe
-    // test does.
-    let mut repl = Repl::with_compiler(&dir, env!("CARGO_BIN_EXE_cinch"));
+    // so the session needs a compiler, chosen the way every other probe
+    // test chooses one.
+    let mut repl = Repl::with_compiler(&dir, selected_compiler());
     let evaluated = out(repl.eval("let q = quote-value { 2 } in eval q"));
     assert!(evaluated.contains('2'), "{evaluated}");
     let refused = out(repl.eval("let q = quote-value { True } in eval q + 1"));

@@ -567,30 +567,115 @@ fn a_list_element_quote_is_checked_where_it_lands() {
     }
 }
 
-const UNDECIDED_EVAL_SRC: &str = "\
+const DEFERRED_TYPED_SRC: &str = "\
+import meta/compiler (decl)
+
+meta idc: Code Int -> Code Int
+meta idc c = c
+
+meta mk: Code Int
+meta mk = let q = quote-value { 2 } in idc q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    got: Int
+    got = $(mk) + 40))
+
 main: Int
-main = eval (let q = quote-value { 2 } in q) + 40
+main = got
 ";
 
-/// A quotation whose kind its uses leave undecided is checked as `Code`
-/// and keeps its reified body: evaluating it yields the value its template
-/// describes rather than a code block with no program.
+/// A `quote-value` in a meta definition, bound by a `let` and decided typed
+/// by its uses, is checked as `Code Int` and keeps the reified body its
+/// template describes: splicing it into a definition and running the
+/// program observes 42, not a code value with no program.
 #[test]
-fn an_undecided_quotation_keeps_its_reified_body() {
-    assert_eq!(build_and_run("undecided_eval", &[("Main.cinch", UNDECIDED_EVAL_SRC)]), Ok(42));
+fn a_deferred_typed_quotation_keeps_its_reified_body() {
+    assert_eq!(build_and_run("deferred_typed", &[("Main.cinch", DEFERRED_TYPED_SRC)]), Ok(42));
 }
 
-const UNDECIDED_EVAL_NEG_SRC: &str = "\
+const DEFERRED_TYPED_NEG_SRC: &str = "\
+import meta/compiler (decl)
+
+meta idc: Code Int -> Code Int
+meta idc c = c
+
+meta mk: Code Int
+meta mk = let q = quote-value { True } in idc q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    got: Int
+    got = $(mk) + 40))
+
 main: Int
-main = eval (let q = quote-value { True } in q) + 40
+main = got
 ";
 
-/// The reified body is the checked template, so a quotation whose body is
-/// not an `Int` is still refused where it is evaluated as one.
+/// The reified body is the checked template, so a deferred quotation whose
+/// body is not its `Code` type's payload is still refused where the code
+/// lands.
 #[test]
-fn an_undecided_quotation_body_is_checked_as_its_code_type() {
-    match build_and_run("undecided_eval_neg", &[("Main.cinch", UNDECIDED_EVAL_NEG_SRC)]) {
+fn a_deferred_typed_quotation_body_is_checked_as_its_code_type() {
+    match build_and_run("deferred_typed_neg", &[("Main.cinch", DEFERRED_TYPED_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool deferred quotation built and exited {code}"),
+    }
+}
+
+const DEFERRED_UNTYPED_SRC: &str = "\
+import meta/compiler (decl)
+
+meta wrap: ExprAst -> ExprAst
+meta wrap c = quote-value { $(c) + 0 }
+
+meta picked-syntax: ExprAst
+meta picked-syntax = let q = quote-value { 2 } in wrap q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(picked-syntax)))
+
+main: Int
+main = picked
+";
+
+/// A quotation whose uses decide it untyped syntax (`ExprAst`) keeps no
+/// reified body and is checked where it lands: the whole-definition path
+/// clears its decision marker even when no pending quotation was decided
+/// typed, so it reaches lowering and runs (2), rather than tripping the
+/// lowering assertion.
+#[test]
+fn a_deferred_untyped_quotation_is_checked_where_it_lands() {
+    assert_eq!(build_and_run("deferred_untyped", &[("Main.cinch", DEFERRED_UNTYPED_SRC)]), Ok(2));
+}
+
+const DEFERRED_UNTYPED_NEG_SRC: &str = "\
+import meta/compiler (decl)
+
+meta wrap: ExprAst -> ExprAst
+meta wrap c = quote-value { $(c) + 0 }
+
+meta picked-syntax: ExprAst
+meta picked-syntax = let q = quote-value { True } in wrap q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(picked-syntax)))
+
+main: Int
+main = picked
+";
+
+/// The untyped syntax a quotation becomes is still checked where it lands:
+/// a `True` spliced at an `Int` position is a type error, not accepted
+/// because its kind was undecided.
+#[test]
+fn a_deferred_untyped_quotation_is_type_checked_where_it_lands() {
+    match build_and_run("deferred_untyped_neg", &[("Main.cinch", DEFERRED_UNTYPED_NEG_SRC)]) {
         Err(out) => assert!(out.contains("cannot have type Bool"), "{out}"),
-        Ok(code) => panic!("a Bool quotation added to an Int built and exited {code}"),
+        Ok(code) => panic!("a Bool untyped quotation built and exited {code}"),
     }
 }
