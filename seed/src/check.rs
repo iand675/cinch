@@ -17079,15 +17079,12 @@ impl Checker {
             }
             value_index_id(&value)
         } else {
-            // A qualified name resolves through the same qualifier
-            // machinery as term position (`List.map` is `Data.List`'s
-            // `map` through the import's short qualifier).
-            let found = self
-                .lookup_value(None, name)
-                .or_else(|e| match name.rsplit_once('.') {
-                    Some((qual, base)) => self.lookup_value(Some(qual), base),
-                    None => Err(e),
-                });
+            // Type syntax joins source path segments with `/`. Resolve
+            // the qualifier before comparing the resulting global identity.
+            let found = match name.rsplit_once('/') {
+                Some((qual, base)) => self.lookup_value(Some(qual), base),
+                None => self.lookup_value(None, name),
+            };
             // Collection registers signatures before bodies, so a
             // signature's own method scheme is converted while the
             // module's values are not yet in `values`/`qualified`
