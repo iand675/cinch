@@ -40,10 +40,9 @@
 --     converts `I64 -> U64 -> I64` via `clock-word` (`checked-u64-to-i64`,
 --     saturating at `max-bound-i64`). A reading above `I64` cannot occur
 --     (the runtime's clamp) and would saturate.
---   - killing a timed-out computation, and work rows wider than
---     `{IO r, Cancel r}`: `timeout-after` is `Effect.Clock.timeout`
---     with the deadline given as a `Duration`, and inherits both
---     boundaries.
+--   - killing a timed-out computation: `timeout-after` is
+--     `Effect.Clock.timeout` with the deadline given as a `Duration`,
+--     and inherits that boundary and its `Concurrent` work row.
 --   - the system time zone and zoned "now": `Effect.Time.Zone`.
 --
 -- Naming. The readers keep the short names the specification gives
@@ -191,7 +190,9 @@ sleep-until dl = sleep-for (deadline-remaining dl)
 -- `Effect.Clock.timeout` with the limit as a `Duration` (rounded up
 -- to a millisecond; zero for a negative one). The result type is
 -- `Effect.Clock`'s `Timeout` (`TimedOut`, `Finished`), re-exported
--- from this module so a caller needs no `Effect.Clock` import.
+-- from this module so a caller needs no `Effect.Clock` import. The
+-- computation runs on another task, so what it captures must be
+-- shareable across tasks: the `Concurrent` tail of its row says so.
 #[diverges]
-timeout-after: forall r a. Duration -> ( [IO r, Cancel r] a) %1 -> [Async r, IO r, Cancel r] Clock/Timeout a
+timeout-after: forall r a e. Concurrent e => Duration -> ( [IO r, Cancel r, ..e] a) %1 -> [Async r, IO r, Cancel r, ..e] Clock/Timeout a
 timeout-after d work = Clock/timeout (to-clock-duration d) work
