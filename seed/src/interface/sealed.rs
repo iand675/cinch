@@ -111,7 +111,19 @@ impl Iface {
             statements.insert(id, hash(statement));
         })?;
         let name = |n: &str| format!("{}.{n}", self.module);
+        let mut asserted = BTreeSet::new();
         for fact in &self.assertions {
+            if !asserted.insert(&fact.name) || !self.exports.values.iter().any(|v| v.name == fact.name) {
+                return Err(format!("{}: missing or duplicate assertion subject", name(&fact.name)));
+            }
+            let mut status = None;
+            for field in &fact.facts {
+                if let Some(value) = field.strip_prefix("diverges=") {
+                    if !matches!(value, "cancellable" | "uncancellable") || status.replace(value).is_some() {
+                        return Err(format!("{}: invalid divergence status", name(&fact.name)));
+                    }
+                }
+            }
             let mut assertions = fact.facts.clone();
             assertions.sort();
             let statement = J::Arr(vec![name(&fact.name).into(), assertions.into()]);

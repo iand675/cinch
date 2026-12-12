@@ -740,6 +740,44 @@ prim double: U32 -> U32 spec double-spec
 }
 
 #[test]
+fn transitive_divergence_is_opaque_in_consumer_headers_without_source() {
+    let main = "\
+module main
+import text/util (wrap as indirect, safe)
+main: Int
+main = safe 42
+";
+    let (dir, object) = linked_with(main, "\
+export wrap, safe
+#[diverges]
+spin: Nat -> Nat
+spin n = spin n
+wrap: Nat -> Nat
+wrap n = spin n
+safe: Int -> Int
+safe n = n
+");
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert!(iface.assertions.iter().any(|row| row.name == "wrap"
+        && row.facts.iter().any(|fact| fact == "diverges=uncancellable")));
+    assert!(iface.sealed.iter().any(|row| row.kind == "assertion" && row.name == "text/util.wrap" && row.sealed));
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let check = |source: &str| {
+        std::fs::write(dir.path().join("main.cinch"), source).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+            object.to_str().unwrap(), "--dependency-checking", "interface"])
+    };
+    let ok = check(main);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    let bad = check(&format!("{main}\nproof wrong: Eq (indirect 0) (indirect 0)\nwrong = by refl\n"));
+    let diagnostic = String::from_utf8_lossy(&bad.stderr);
+    assert!(!bad.status.success() && diagnostic.contains("diverges"), "{diagnostic}");
+}
+
+#[test]
 fn an_assumed_proof_does_not_supply_a_seal() {
     let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = bump 1\n",
         &format!("{UTIL}\naxiom not-a-lemma: (x: Nat) -> x == 0\n"));

@@ -13273,7 +13273,14 @@ impl Checker {
     /// module interface (M1.2c cross-module `"diverges=uncancellable"` opacity).
     pub(crate) fn import_iface_assertions(&mut self, iface: &crate::interface::Iface) {
         for fact in &iface.assertions {
+            // A re-export cannot grant properties to another module's
+            // definition. Read its defining interface instead. In
+            // particular, do not make a shadowed private value opaque.
             let id = fn_id(&iface.module, &fact.name);
+            if !iface.exports.values.iter().any(|v| v.name == fact.name && v.symbol == id.0.as_str()) {
+                continue;
+            }
+            self.safety_facts.insert(id.0.to_string(), fact.facts.clone());
             let has_diverges = fact.facts.iter().any(|f| f == "diverges" || f.starts_with("diverges="));
             if has_diverges {
                 self.diverges_defs.insert(id.0.to_string());
@@ -36849,6 +36856,13 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
             return Err(disagree("declared assumption", "missing", assumption));
         }
     }
+    let mut expected = checked.assertions.iter().collect::<Vec<_>>();
+    let mut published = package.assertions.iter().collect::<Vec<_>>();
+    expected.sort_unstable();
+    published.sort_unstable();
+    if expected != published {
+        return Err(Error::plain(format!("{module}: safety assertions disagree with the defining values")));
+    }
     // A seal authenticates neither the checker nor the input graph.
     // Compare the claims against this checker's completed exploration.
     let machine_claims = |iface: &crate::interface::Iface| {
@@ -37656,6 +37670,9 @@ fn check_program_multi_full_prepared_core(
         // A generator can demand an instance before the ordinary body
         // pass. Install its world slots before any dictionary can be built.
         for iface in scx.imported.values() {
+            // Header conversion can itself demand a value in an index.
+            // Make transitive opacity visible before that first use.
+            c.import_iface_assertions(iface);
             let methods = crate::native_wire::world_methods(iface).map_err(Error::plain)?;
             if !methods.is_empty() { c.world_methods.insert(iface.module.clone(), methods); }
         }
@@ -38496,7 +38513,6 @@ fn check_program_multi_full_prepared_core(
     for module in prelude.iter().chain(modules) {
         if let Some(iface) = scx.imported.get(&module.name.text) {
             c.import_templates(iface)?;
-            c.import_iface_assertions(iface);
             for fact in &iface.sealed {
                 if !matches!(fact.kind.as_str(), "proof" | "corec proof") { continue; }
                 let name = fact.name.strip_prefix(&iface.module).and_then(|s| s.strip_prefix('.'))
