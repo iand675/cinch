@@ -43,19 +43,19 @@ impl Encoder<'_> {
         }).collect::<R<Vec<_>>>()?))
     }
 
-    fn named(&self, name: &Name) -> J {
+    pub(super) fn named(&self, name: &Name) -> J {
         self.at(name.span);
         self.definition(&name.text)
     }
 
-    fn segments(&self, names: &[Name]) -> J {
+    pub(super) fn segments(&self, names: &[Name]) -> J {
         J::Arr(names.iter().map(|n| {
             self.at(n.span);
             J::from(n.text.as_str())
         }).collect())
     }
 
-    fn optional_type(&self, ty: &Option<ast::Type>) -> R<J> {
+    pub(super) fn optional_type(&self, ty: &Option<ast::Type>) -> R<J> {
         match ty { Some(ty) => self.ty(ty), None => Ok(J::Null) }
     }
 
@@ -73,7 +73,7 @@ impl Encoder<'_> {
         }).collect::<R<Vec<_>>>()?))
     }
 
-    fn fields(&self, fields: &[ast::FieldDecl]) -> R<J> {
+    pub(super) fn fields(&self, fields: &[ast::FieldDecl]) -> R<J> {
         Ok(J::Arr(fields.iter().map(|field| {
             let ast::FieldDecl::Field(field) = field else { return Err(err("unsupported spliced field")) };
             self.at(field.span);
@@ -155,6 +155,16 @@ impl Encoder<'_> {
                 *count += 1;
                 let modifier = match modifier { Some(m) => { self.at(m.span); J::from(m.text.as_str()) } None => J::Null };
                 node("DTransparent", [self.definition(&eq.name.text), J::Num(ordinal), modifier, self.equation(eq)?])
+            }
+            Decl::Meta(decl) => {
+                self.meta_body.set(true);
+                let result = self.meta_decl(decl);
+                self.meta_body.set(false);
+                result?
+            }
+            Decl::Foreign(f) => {
+                self.at(f.span);
+                node("DForeign", [f.is_import.into(), (&f.abi).into(), (&f.symbol).into(), self.named(&f.name), self.ty(&f.ty)?])
             }
             Decl::Prim(primitive) => {
                 self.at(primitive.span);
@@ -350,7 +360,7 @@ fn constructors_syntax(ctors: &J, mut define: impl FnMut(&'static str, &J) -> R<
     Ok(())
 }
 
-fn fields_syntax(value: &J) -> R<()> {
+pub(super) fn fields_syntax(value: &J) -> R<()> {
     let mut seen = std::collections::BTreeSet::new();
     for field in array(value)? {
         let [name, attrs, erased, ty] = array(field)? else { return Err(err("invalid field")) };
@@ -362,7 +372,7 @@ fn fields_syntax(value: &J) -> R<()> {
     Ok(())
 }
 
-fn segments_syntax(value: &J) -> R<()> {
+pub(super) fn segments_syntax(value: &J) -> R<()> {
     for segment in array(value)? { text(segment)?; }
     Ok(())
 }
@@ -423,6 +433,13 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             super::terms::equation_syntax(equation)?;
             let ("Eq", [_, name, ..]) = parts(equation)? else { return Err(err("invalid transparent equation")) };
             if text(name)? != member { return Err(err("transparent equation has the wrong head")); }
+        }
+        ("DMeta", [row]) => super::meta::declaration_syntax(row, define)?,
+        ("DForeign", [import, abi, symbol, def, ty]) => {
+            define(if boolean(import)? { "value-definition" } else { "foreign-export" }, def)?;
+            text(abi)?;
+            text(symbol)?;
+            type_syntax(ty)?;
         }
         ("DPrim", [def, ty, spec, bodies]) => {
             define("value-definition", def)?;
@@ -534,7 +551,8 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
         | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
-        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp" | "DPrim")
+        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp"
+        | "DPrim" | "DMeta" | "DForeign")
 }
 
 fn deriving_syntax(value: &J) -> R<()> {
@@ -570,17 +588,17 @@ impl Decoder<'_> {
         }).collect()
     }
 
-    fn definition(&mut self, home: &str, def: &J) -> R<Name> {
+    pub(super) fn definition(&mut self, home: &str, def: &J) -> R<Name> {
         let span = self.span()?;
         let id = raw(text(def)?)?;
         Ok(Name::new(owned(home, &id)?, span))
     }
 
-    fn segments(&mut self, value: &J) -> R<Vec<Name>> {
+    pub(super) fn segments(&mut self, value: &J) -> R<Vec<Name>> {
         array(value)?.iter().map(|s| self.name(s)).collect()
     }
 
-    fn optional_type(&mut self, value: &J) -> R<Option<ast::Type>> {
+    pub(super) fn optional_type(&mut self, value: &J) -> R<Option<ast::Type>> {
         match value { J::Null => Ok(None), ty => Ok(Some(self.ty(ty)?)) }
     }
 
@@ -626,7 +644,7 @@ impl Decoder<'_> {
         }).collect()
     }
 
-    fn fields(&mut self, value: &J) -> R<Vec<ast::FieldDecl>> {
+    pub(super) fn fields(&mut self, value: &J) -> R<Vec<ast::FieldDecl>> {
         array(value)?.iter().map(|field| {
             let [name, attrs, erased, ty] = array(field)? else { return Err(err("invalid field")) };
             let span = self.span()?;
@@ -728,6 +746,13 @@ impl Decoder<'_> {
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 let eq = std::sync::Arc::new(self.equation(equation)?);
                 Decl::Equation { eq, modifier }
+            }
+            ("DMeta", [row]) => Decl::Meta(self.meta_decl(home, row)?),
+            ("DForeign", [import, abi, symbol, def, ty]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                Decl::Foreign(ast::ForeignDecl { is_import: boolean(import)?, abi: text(abi)?.into(),
+                    symbol: text(symbol)?.into(), name, ty: self.ty(ty)?, span })
             }
             ("DPrim", [def, ty, spec, bodies]) => {
                 let span = self.span()?;

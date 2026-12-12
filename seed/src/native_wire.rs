@@ -9,6 +9,7 @@ use crate::lexer::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
 mod headers;
+mod meta;
 mod terms;
 mod types;
 pub(crate) use types::Decoder;
@@ -157,6 +158,8 @@ struct Encoder<'a> {
     /// body rows stay limited to identities and the kernel builtins the
     /// native evaluator implements.
     header: std::cell::Cell<bool>,
+    /// Only meta syntax has contextual query and sink operators.
+    meta_body: std::cell::Cell<bool>,
 }
 impl Encoder<'_> {
     fn global(&self, kind: RefKind, p: &ast::ConPath) -> R<String> {
@@ -570,7 +573,7 @@ impl Encoder<'_> {
             let emitted: R<Option<J>> = (|| Ok(match inner {
                 Decl::ValueSig { name, .. } if transparent.contains(name.text.as_str()) => None,
                 Decl::Equation { eq, .. } if transparent.contains(eq.name.text.as_str()) => None,
-                Decl::Prop(_) => None,
+                Decl::Prop(_) | Decl::Meta(_) | Decl::Foreign(_) => None,
                 Decl::ValueSig { modifier: None, .. } | Decl::Data(_) | Decl::Codata(_) if attributes_supported => None,
                 Decl::Equation { eq, modifier: None } if attributes_supported => {
                     if let Some(clauses) = functions.remove(eq.name.text.as_str()) {
@@ -605,7 +608,7 @@ impl Encoder<'_> {
                     Some(node("DInstance", [(!instance.named).into(), self.definition(&inst_name), self.params(&params)?, target, J::Arr(members)]))
                 },
                 Decl::Prim(_) => None,
-                Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::Foreign(_)
+                Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_)
                 | Decl::TypeFamily(_) | Decl::TypeInstance(_) | Decl::OpenData(_) | Decl::Extend(_) => None,
                 _ => return Err(err("unsupported native declaration")),
             }))();
@@ -768,6 +771,12 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
         Decl::OpaqueType(d) => &d.name.text,
         Decl::TypeFamily(d) => &d.name.text,
         Decl::Prop(d) => &d.name.text,
+        Decl::Meta(ast::MetaDecl::Table { name, .. } | ast::MetaDecl::Lattice { name, .. }
+            | ast::MetaDecl::Attr { name, .. } | ast::MetaDecl::Rule { name, .. }
+            | ast::MetaDecl::Lint { name, .. } | ast::MetaDecl::Snapshot { name, .. }
+            | ast::MetaDecl::FnSig { name, .. }) => &name.text,
+        Decl::Meta(ast::MetaDecl::FnEq { eq }) => &eq.name.text,
+        Decl::Foreign(d) => &d.name.text,
         Decl::Attributed { inner, .. } => return declaration_member(inner),
         _ => return None,
     })
@@ -802,7 +811,7 @@ fn parameterized(module: &ast::Module, identity: &str, unsupported: &mut BTreeSe
 /// release `module.decls` before typechecking bodies.
 pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<EncodedRows> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default() };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let rows = if module.params.is_empty() {
@@ -827,7 +836,7 @@ pub(crate) fn encode_decls_to_writer(
     scratch: &mut String,
 ) -> R<(usize, BTreeSet<String>, BTreeSet<String>, Vec<(Vec<Span>, usize)>)> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default() };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let mut provenance = Vec::new();
@@ -1633,6 +1642,8 @@ mod tests {
                 Decl::TypeInstance(d) => d.span,
                 Decl::OpenData(d) => d.span,
                 Decl::Extend(d) => d.span,
+                Decl::Meta(d) => d.span(),
+                Decl::Foreign(d) => d.span,
                 _ => panic!("not a header declaration"),
             };
             (span.line(), span.col())

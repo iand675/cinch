@@ -36001,6 +36001,13 @@ fn native_interface_dependencies(
         }
         for signature in checker.qualified_sigs.values().filter(|signature| signature.module != "<builtin>") {
             insert(interface_global(&checker.signature_key(&signature.module, &signature.name)), &signature.module)?;
+            // Several classes in one module may declare the same method
+            // (for example `pure`). The value table has only one entry
+            // per spelling; the declaration table owns every method slot.
+            for (method, _) in &signature.methods {
+                let id = format!("{}.{}.{}", signature.module, signature.name, method);
+                insert(interface_global(&id), &signature.module)?;
+            }
         }
         for (head, effect) in checker.effects.iter().filter(|(_, effect)| effect.module != "<builtin>") {
             insert(interface_global(head), &effect.module)?;

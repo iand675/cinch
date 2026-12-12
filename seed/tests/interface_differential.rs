@@ -471,6 +471,39 @@ fn interface_checking_never_reads_the_dependency_s_source() {
 }
 
 #[test]
+fn meta_tables_facts_and_rules_survive_removing_the_dependency_source() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+
+main: Int
+main = bump 41
+", r#"export bump
+
+meta table SeedRow = { label: String }
+meta table DerivedRow = { label: String }
+fact SeedRow { label = "from-artifact" }
+
+meta rule copy-row = do
+  r <- local/SeedRow { label = "from-artifact" }
+  insert DerivedRow { label = r.label }
+
+bump: Int -> Int
+bump x = x + 1
+"#);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let field = |key| &actual.iter().find(|(k, _)| k == key).unwrap().1;
+    assert_eq!(field("run status"), b"Some(42)", "{}", String::from_utf8_lossy(field("build stderr")));
+    let interfaces = cinch::interface::read_package(&dir.path().join("build/main.cpk")).unwrap();
+    assert!(interfaces.iter().flat_map(|(i, _)| &i.meta_facts)
+        .any(|fact| fact.table.ends_with("DerivedRow") && fact.rows_serde().iter()
+            .any(|row| row.to_string().contains("from-artifact"))), "missing derived row");
+}
+
+#[test]
 fn verified_primitive_checks_and_links_from_the_package() {
     let (dir, object) = linked_with("\
 module main

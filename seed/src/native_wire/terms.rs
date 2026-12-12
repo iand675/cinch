@@ -133,6 +133,54 @@ impl Encoder<'_> {
     #[crate::grows_stack]
     pub(super) fn carried_term(&self, term: &Term, scope: &[String]) -> R<J> {
         Ok(match term {
+            Term::TableQuery { table, kind, span } => {
+                self.at(*span);
+                self.query(table, kind, scope)?
+            }
+            Term::Record { con, spread: None, fields, span } if self.meta_body.get() => {
+                self.at(*span);
+                let path = con.as_ref().map_or(J::Null, |cp| self.segments(&cp.segments));
+                node("ERecord", [path, self.row_fields(fields, scope)?])
+            }
+            Term::Do { provider: None, stmts, span } => {
+                self.at(*span);
+                let mut inner = scope.to_vec();
+                let mut rows = Vec::with_capacity(stmts.len());
+                for stmt in stmts {
+                    rows.push(match stmt {
+                        ast::DoStmt::Bind { pat, term, fallible, span } => {
+                            self.at(*span);
+                            let term = self.carried_term(term, &inner)?;
+                            node("Bind", [term, self.pattern(pat, &mut inner)?, (*fallible).into()])
+                        }
+                        ast::DoStmt::Expr { term, span } => {
+                            self.at(*span);
+                            node("Expr", [self.carried_term(term, &inner)?])
+                        }
+                        ast::DoStmt::Let { decls, span } => {
+                            self.at(*span);
+                            let mut items = Vec::new();
+                            for decl in decls {
+                                items.push(self.local_decl(decl, &mut inner)?);
+                                match decl {
+                                    ast::LocalDecl::Eq { name, .. } => inner.push(name.text.clone()),
+                                    ast::LocalDecl::Bind { pat, .. } | ast::LocalDecl::Lazy { pat, .. } => pattern_binders(pat, &mut inner),
+                                    ast::LocalDecl::Sig { .. } => {}
+                                }
+                            }
+                            node("Let", [J::Arr(items)])
+                        }
+                        ast::DoStmt::Splice { .. } => return Err(err("a spliced statement in a carried body")),
+                    });
+                }
+                node("EDo", [J::Arr(rows)])
+            }
+            Term::Var(path) if self.meta_body.get() && path.quals.is_empty()
+                && matches!(path.name.text.as_str(), "insert" | "guard" | "count" | "any?" | "none?" | "join" | "pure")
+                && path.name.resolved_binding().is_none() => {
+                self.at(path.name.span);
+                node("EL", [path.name.text.as_str().into()])
+            }
             Term::Var(path) => {
                 if path.name.local_binding().is_some() || path.name.declaration_binding().is_some() {
                     return Err(err("nonportable lexical expression handle"));
@@ -322,6 +370,21 @@ fn local_syntax(value: &J) -> R<()> {
 #[crate::grows_stack]
 pub(super) fn term_syntax(value: &J) -> R<()> {
     match parts(value)? {
+        (tag @ ("EQuery" | "EProbe"), [table, args]) => super::meta::query_syntax(tag, table, args)?,
+        ("ERecord", [path, fields]) => {
+            if !matches!(path, J::Null) { super::meta::path_syntax(path)?; }
+            super::meta::fields_syntax(fields)?;
+        }
+        ("EDo", [stmts]) => {
+            for stmt in array(stmts)? {
+                match parts(stmt)? {
+                    ("Bind", [rhs, pat, flag]) => { term_syntax(rhs)?; pattern_syntax(pat)?; super::boolean(flag)?; }
+                    ("Expr", [term]) => term_syntax(term)?,
+                    ("Let", [decls]) => { for decl in array(decls)? { local_syntax(decl)?; } }
+                    _ => return Err(err("malformed carried do statement")),
+                }
+            }
+        }
         ("EL", [name]) => { text(name)?; }
         ("EG" | "EC", [reference]) => reference_syntax(reference)?,
         ("ELit", [kind, v]) => {
@@ -444,13 +507,35 @@ impl Decoder<'_> {
         })
     }
 
-    fn terms(&mut self, items: &J) -> R<Vec<Term>> {
+    pub(super) fn terms(&mut self, items: &J) -> R<Vec<Term>> {
         array(items)?.iter().map(|t| self.term(t)).collect()
     }
 
     #[crate::grows_stack]
     pub(crate) fn term(&mut self, value: &J) -> R<Term> {
         Ok(match parts(value)? {
+            (tag @ ("EQuery" | "EProbe"), [table, args]) => self.query(tag, table, args)?,
+            ("ERecord", [path, fields]) => {
+                let span = self.span()?;
+                let con = match path { J::Null => None, _ => Some(ast::ConPath { segments: self.segments(path)? }) };
+                Term::Record { con, spread: None, fields: self.row_fields(fields)?, span }
+            }
+            ("EDo", [rows]) => {
+                let span = self.span()?;
+                let stmts = array(rows)?.iter().map(|row| {
+                    let span = self.span()?;
+                    Ok(match parts(row)? {
+                        ("Bind", [term, pat, flag]) => ast::DoStmt::Bind {
+                            term: self.term(term)?, pat: self.pattern(pat)?, fallible: super::boolean(flag)?, span,
+                        },
+                        ("Expr", [term]) => ast::DoStmt::Expr { term: self.term(term)?, span },
+                        ("Let", [items]) => ast::DoStmt::Let { decls: array(items)?.iter()
+                            .map(|item| self.local_decl(item)).collect::<R<_>>()?, span },
+                        _ => return Err(err("malformed carried do statement")),
+                    })
+                }).collect::<R<Vec<_>>>()?;
+                Term::Do { provider: None, stmts, span }
+            }
             ("EL", [name]) => Term::Var(ast::VarPath { quals: Vec::new(), name: self.name(name)? }),
             ("EG", [reference]) => {
                 let span = self.span()?;
