@@ -58,20 +58,20 @@ export term-exec-foreground
 -- Environment & TTY basics
 -- ------------------------------------------------------------------
 
-term-env: forall r. (io: Io r) => String -> [IO r] Option String
+term-env: forall r. String -> [IO r] Option String
 term-env name = os-getenv name
 
-term-is-tty: forall r. (io: Io r) => I32 -> [IO r] Bool
+term-is-tty: forall r. I32 -> [IO r] Bool
 term-is-tty fd = os-isatty fd
 
-term-stdin-is-tty: forall r. (io: Io r) => [IO r] Bool
+term-stdin-is-tty: forall r. [IO r] Bool
 term-stdin-is-tty = os-isatty 0
 
-term-stdout-is-tty: forall r. (io: Io r) => [IO r] Bool
+term-stdout-is-tty: forall r. [IO r] Bool
 term-stdout-is-tty = os-isatty 1
 
 -- | Auto-detect the terminal's color capability from stdout TTY state and env vars.
-term-detect-profile: forall r. (io: Io r) => [IO r] ColorProfile
+term-detect-profile: forall r. [IO r] ColorProfile
 term-detect-profile =
   let tty = term-stdout-is-tty in
   let nc = term-env "NO_COLOR" in
@@ -262,7 +262,7 @@ merge-terminfo-capabilities base ti =
 
 -- | Detect full terminal capabilities from the live process environment AND
 -- compiled local `terminfo` binary database (`/usr/share/terminfo`, `$TERMINFO`, etc.).
-term-detect-capabilities: forall r. (io: Io r) => [IO r] TermCapabilities
+term-detect-capabilities: forall r. [IO r] TermCapabilities
 term-detect-capabilities =
   let tty = term-stdout-is-tty in
   let nc = term-env "NO_COLOR" in
@@ -461,7 +461,7 @@ merge-probed-capabilities base reply =
     , tc-in-screen = base.tc-in-screen
     }
 
-probe-read-loop: forall r. (io: Io r) => Nat -> String -> [IO r] String
+probe-read-loop: forall r. Nat -> String -> [IO r] String
 probe-read-loop iters acc =
   if iters == 0 then acc
   else if has-da1-reply-at (string-to-bytes acc) 0 (string-byte-length acc) then acc
@@ -477,7 +477,7 @@ probe-read-loop iters acc =
 -- Kitty keyboard, DECRQM 2026 sync output, OSC 11 background theme, and DA1 Sixel).
 -- Uses DA1 as a sentinel so local terminals finish in <1ms; caps timeout at ~80ms.
 -- Safe on non-TTYs (returns `term-detect-capabilities` unchanged).
-term-probe-capabilities: forall r. (io: Io r) => [IO r] TermCapabilities
+term-probe-capabilities: forall r. [IO r] TermCapabilities
 term-probe-capabilities =
   let base = term-detect-capabilities in
   if not (term-stdin-is-tty) || not (term-stdout-is-tty) then base
@@ -596,7 +596,7 @@ theme-from-colorfgbg opt = case opt of
 -- | Query the live terminal's background RGB color via OSC 11 (`\x1b]11;?\x07`)
 -- with a short 60ms timeout. Automatically wraps in tmux/screen DCS passthrough
 -- when `$TMUX` or `$STY` is set. Safe on non-TTYs (returns `None`).
-term-query-bg: forall r. (io: Io r) => [IO r] Option (Nat, Nat, Nat)
+term-query-bg: forall r. [IO r] Option (Nat, Nat, Nat)
 term-query-bg =
   if not (term-stdin-is-tty) || not (term-stdout-is-tty) then None
   else
@@ -622,7 +622,7 @@ term-query-bg =
 
 -- | Auto-detect dark vs. light terminal background (`COLORFGBG` first, then
 -- OSC 11 probe when attached to a TTY, defaulting to `theme-dark-bg`).
-term-detect-theme: forall r. (io: Io r) => [IO r] ColorTheme
+term-detect-theme: forall r. [IO r] ColorTheme
 term-detect-theme =
   case theme-from-colorfgbg (term-env "COLORFGBG") of
     Some th -> th
@@ -648,13 +648,13 @@ parse-nat-str s =
   parse-bytes-nat bs 0 (bytes-len bs) 0 False
 
 -- | Query terminal `(width, height)` in columns and rows.
-term-size: forall r. (io: Io r) => [IO r] TermSize
+term-size: forall r. [IO r] TermSize
 term-size =
   case os-winsize () of
     Some (cols, rows) -> TermSize { ts-width = cols, ts-height = rows }
     None -> term-size-from-env
 
-term-size-from-env: forall r. (io: Io r) => [IO r] TermSize
+term-size-from-env: forall r. [IO r] TermSize
 term-size-from-env =
   let w = case term-env "COLUMNS" of
         Some s -> case parse-nat-str s of Some n -> if n > 0 then n else 80; None -> 80
@@ -673,10 +673,10 @@ term-size-from-env =
 data RawState
   | RawStateWrap: OsRawState -> RawState
 
-term-enter-raw: forall r. (io: Io r) => [IO r] RawState
+term-enter-raw: forall r. [IO r] RawState
 term-enter-raw = RawStateWrap (os-enter-raw ())
 
-term-exit-raw: forall r. (io: Io r) => RawState -> [IO r] Unit
+term-exit-raw: forall r. RawState -> [IO r] Unit
 term-exit-raw st = case st of
   RawStateWrap inner -> os-exit-raw inner
 
@@ -709,21 +709,21 @@ signal-from-code code =
 -- | Start watching OS terminal signals (`SIGWINCH`, `SIGTERM`, `SIGINT`,
 -- `SIGTSTP`, `SIGCONT` via Linux `signalfd4` or Darwin `kqueue`). Safe no-op
 -- on targets without POSIX signals.
-term-watch-winch: forall r. (io: Io r) => [IO r] WinchWatcher
+term-watch-winch: forall r. [IO r] WinchWatcher
 term-watch-winch = WinchFd (os-winch-open ())
 
 -- | Stop watching OS terminal signals and restore default signal dispositions.
-term-unwatch-winch: forall r. (io: Io r) => WinchWatcher -> [IO r] Unit
+term-unwatch-winch: forall r. WinchWatcher -> [IO r] Unit
 term-unwatch-winch w = case w of
   WinchFd fd -> os-winch-close fd
 
 -- | Stop the current process (`raise(SIGSTOP)`) for job-control suspend (`Ctrl+Z`).
 -- Caller MUST restore terminal state before calling and re-enter raw mode after resume.
-term-suspend-self: forall r. (io: Io r) => [IO r] Unit
+term-suspend-self: forall r. [IO r] Unit
 term-suspend-self = os-suspend-self ()
 
 -- | Wait up to `timeout-ms` for stdin bytes or an instant `SIGWINCH` resize.
-term-poll-wait: forall r. (io: Io r) => WinchWatcher -> Nat -> [IO r] PollResult
+term-poll-wait: forall r. WinchWatcher -> Nat -> [IO r] PollResult
 term-poll-wait w timeout-ms = case w of
   WinchFd fd ->
     let mask = os-poll-fds fd timeout-ms in
@@ -738,21 +738,21 @@ term-poll-wait w timeout-ms = case w of
 -- Output, stdin reads, streaming input, and foreground TTY exec
 -- ------------------------------------------------------------------
 
-term-write-bytes: forall r. (io: Io r) => Bytes -> [IO r] Unit
+term-write-bytes: forall r. Bytes -> [IO r] Unit
 term-write-bytes b = os-write-bytes b
 
-term-write-str: forall r. (io: Io r) => String -> [IO r] Unit
+term-write-str: forall r. String -> [IO r] Unit
 term-write-str s = os-write-bytes (string-to-bytes s)
 
-term-poll-stdin: forall r. (io: Io r) => Nat -> [IO r] Bool
+term-poll-stdin: forall r. Nat -> [IO r] Bool
 term-poll-stdin timeout-ms =
   let mask = os-poll-fds (wrapping-i64-to-i32 (-1)) timeout-ms in
   mask == 1 || mask == 3
 
-term-read-stdin: forall r. (io: Io r) => Nat -> [IO r] Bytes
+term-read-stdin: forall r. Nat -> [IO r] Bytes
 term-read-stdin max-bytes = os-read-stdin max-bytes
 
-term-read-events: forall r. (io: Io r) => Nat -> [IO r] Option (List Event)
+term-read-events: forall r. Nat -> [IO r] Option (List Event)
 term-read-events timeout-ms =
   if term-poll-stdin timeout-ms then
     let bs = term-read-stdin 1024 in
@@ -761,7 +761,7 @@ term-read-events timeout-ms =
 
 -- | Wait up to `timeout-ms` for either stdin input or an instant `SIGWINCH`.
 -- Returns `(winch-fired, events-or-eof)` where `None` means EOF on stdin.
-term-wait-events: forall r. (io: Io r) => WinchWatcher -> Nat -> [IO r] (Bool, Option (List Event))
+term-wait-events: forall r. WinchWatcher -> Nat -> [IO r] (Bool, Option (List Event))
 term-wait-events watcher timeout-ms =
   case term-poll-wait watcher timeout-ms of
     PollTimeout -> (False, Some Nil)
@@ -777,8 +777,7 @@ term-wait-events watcher timeout-ms =
 -- feeding raw stdin chunks through `InputParser` so cross-chunk UTF-8, CSI/mouse sequences,
 -- arbitrarily large bracketed pastes, and split SSH ESC sequences are never corrupted.
 -- Returns `(signal, events-or-eof, updated-parser)`.
-term-wait-stream: forall r. (io: Io r)
-  => WinchWatcher
+term-wait-stream: forall r. WinchWatcher
   -> InputParser
   -> Nat
   -> [IO r] (TermSignal, Option (List Event), InputParser)
@@ -800,5 +799,5 @@ term-wait-stream w parser timeout-ms = case w of
 
 -- | Execute `prog args` attached to the live foreground TTY (e.g. `$EDITOR`,
 -- `git`, `less`), returning the process exit code (or `-1` on spawn error).
-term-exec-foreground: forall r. (io: Io r) => String -> List String -> [IO r] Int
+term-exec-foreground: forall r. String -> List String -> [IO r] Int
 term-exec-foreground prog args = os-exec-foreground prog args

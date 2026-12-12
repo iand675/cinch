@@ -290,6 +290,6 @@ showcase-app = app-new
 
 #[diverges]
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let _final = run-program showcase-app in
   0

@@ -204,7 +204,7 @@ view-model m =
 
 #[diverges]
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let app = app-new
         (init-model, cmd-set-title "Glamour Markdown Viewer")
         update-model

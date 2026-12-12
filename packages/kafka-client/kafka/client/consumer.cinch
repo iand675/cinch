@@ -84,7 +84,7 @@ data ConsumerState = {
 data Consumer (r: Region)
   | MkConsumer: ConsumerConfig -> BrokerPool r -> Var r ConsumerState -> Consumer r
 
-consumer-from-connection: forall (r: Region). (io: Io r) => ConsumerConfig -> BrokerConnection r -> [Mut r] Result KafkaError (Consumer r)
+consumer-from-connection: forall (r: Region). ConsumerConfig -> BrokerConnection r -> [Mut r] Result KafkaError (Consumer r)
 consumer-from-connection cfg conn =
   consumer-create cfg (pool-from-connection cfg.connection conn) True
 
@@ -107,7 +107,7 @@ consumer-create cfg pool owns-pool =
       } in
       Ok (MkConsumer cfg pool (var-new st))
 
-consumer-new: forall (r: Region). (io: Io r) => BrokerAddress -> ConsumerConfig -> [IO r, Mut r, Cancel r] Result KafkaError (Consumer r)
+consumer-new: forall (r: Region). BrokerAddress -> ConsumerConfig -> [IO r, Mut r, Cancel r] Result KafkaError (Consumer r)
 consumer-new addr cfg =
   case validate-consumer-config cfg of
     Err e -> Err e
@@ -210,7 +210,7 @@ consumer-group-service c = case c of
 -- | Subscribe through the coordinator; explicit consumer-assign remains the
 -- manual-assignment API. A subscription resumes broker-committed offsets.
 #[diverges]
-consumer-subscribe: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> List String -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
+consumer-subscribe: forall (r: Region). GroupService -> Consumer r -> List String -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe service c topics = consumer-subscribe-group service c (GroupConfig {
   consumer = consumer-config c, topics = topics, assignor-name = "range",
   commit-mode = CommitSync, on-error = LogAndRaise, poll-timeout-ms = 1000, close-timeout-ms = 30000
@@ -241,7 +241,7 @@ subscription-state st subscription assigned positions = ConsumerState {
   subscription = subscription
 }
 
-initialize-subscription: forall (r: Region). (io: Io r) => Consumer r -> OffsetReset -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+initialize-subscription: forall (r: Region). Consumer r -> OffsetReset -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 initialize-subscription c reset partitions = case partitions of
   Nil -> Ok ()
   Cons tp rest -> case consumer-committed c tp of
@@ -256,7 +256,7 @@ initialize-subscription c reset partitions = case partitions of
       case seek of Err e -> Err e; Ok _ -> initialize-subscription c reset rest
 
 #[diverges]
-consumer-subscribe-group: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
+consumer-subscribe-group: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe-group service c group = case service-event service of
   Some (ServiceFailed error) -> Err error
   Some (ReprepareRequired error) -> Err error
@@ -275,7 +275,7 @@ retained-positions keep positions = case positions of
     else retained-positions keep rest
 
 #[diverges]
-cooperative-release: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
+cooperative-release: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
 cooperative-release service c group strategy counts hooks previous membership =
   case service-set-membership service membership of
     Err error -> Err error
@@ -304,7 +304,7 @@ checked-subscription-hook service outcome = case outcome of
     _ -> outcome
 
 #[diverges]
-subscribe-with-hooks: forall (r: Region). (io: Io r) => GroupService -> Consumer r -> GroupConfig -> ConsumerRebalanceHooks r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
+subscribe-with-hooks: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> ConsumerRebalanceHooks r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 subscribe-with-hooks service c group hooks lost = case c of
   MkConsumer cfg pool st-var ->
     let st = var-read st-var in
@@ -449,7 +449,7 @@ consumer-paused c = case c of
     st.paused
 
 -- | Seek via ListOffsets RPC (timestamp -2 = earliest, -1 = latest).
-seek-by-timestamp: forall (r: Region). (io: Io r) => Consumer r -> List TopicPartition -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+seek-by-timestamp: forall (r: Region). Consumer r -> List TopicPartition -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 seek-by-timestamp c tps ts = case tps of
   Nil -> Ok ()
   Cons tp rest -> case c of
@@ -498,10 +498,10 @@ extract-lo-partition partition parts = case parts of
     else if lt-i64 part.offset 0 then Err (mk-kafka-error NetworkError "ListOffsets returned invalid negative offset")
     else Ok part.offset
 
-consumer-seek-to-beginning: forall (r: Region). (io: Io r) => Consumer r -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+consumer-seek-to-beginning: forall (r: Region). Consumer r -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 consumer-seek-to-beginning c tps = seek-by-timestamp c tps -2
 
-consumer-seek-to-end: forall (r: Region). (io: Io r) => Consumer r -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+consumer-seek-to-end: forall (r: Region). Consumer r -> List TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 consumer-seek-to-end c tps = seek-by-timestamp c tps -1
 
 -- The broker supplies aborted transaction starts, not prefiltered data.
@@ -614,7 +614,7 @@ extract-fetch-topic isolation tp topics positions = case topics of
     if eq-i64 (string-compare tp.topic (kafka-string-or "" topic.topic)) 0 then extract-fetch-partition isolation tp (kafka-array-items topic.partitions) positions
     else extract-fetch-topic isolation tp rest positions
 
-poll-partitions: forall (r: Region). (io: Io r) => ConsumerConfig -> BrokerPool r -> IsolationLevel -> List TopicPartition -> List PartitionPos -> List TopicPartition -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError (List ConsumerRecord, List PartitionPos)
+poll-partitions: forall (r: Region). ConsumerConfig -> BrokerPool r -> IsolationLevel -> List TopicPartition -> List PartitionPos -> List TopicPartition -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError (List ConsumerRecord, List PartitionPos)
 poll-partitions cfg pool isolation assigned positions paused timeout-ms = case assigned of
   Nil -> Ok (Nil, positions)
   Cons tp rest ->
@@ -646,11 +646,11 @@ poll-partitions cfg pool isolation assigned positions paused timeout-ms = case a
                 Ok (more, final-positions) -> Ok (list-append records more, final-positions)
 
 #[diverges]
-consumer-poll: forall (r: Region). (io: Io r) => Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
+consumer-poll: forall (r: Region). Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll c timeout-ms = consumer-poll-with-hooks default-consumer-rebalance-hooks c timeout-ms
 
 #[diverges]
-consumer-poll-with-hooks: forall (r: Region). (io: Io r) => ConsumerRebalanceHooks r -> Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
+consumer-poll-with-hooks: forall (r: Region). ConsumerRebalanceHooks r -> Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll-with-hooks hooks c timeout-ms =
   let ready = (case c of
     MkConsumer _ _ state -> case (var-read state).subscription of
@@ -664,7 +664,7 @@ consumer-poll-with-hooks hooks c timeout-ms =
           MembershipLost _ -> case subscribe-with-hooks subscription.service c subscription.config hooks True of Err error -> Err error; Ok _ -> Ok ()) in
   case ready of Err error -> Err error; Ok _ -> consumer-fetch c timeout-ms
 
-consumer-fetch: forall (r: Region). (io: Io r) => Consumer r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError (List ConsumerRecord)
+consumer-fetch: forall (r: Region). Consumer r -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError (List ConsumerRecord)
 consumer-fetch c timeout-ms = case c of
   MkConsumer cfg pool st-var ->
     let st = var-read st-var in
@@ -698,7 +698,7 @@ rewind-unreturned records positions = case records of
 
 -- | Commit explicit `(TopicPartition, offset)` pairs to the consumer group coordinator.
 #[diverges]
-consumer-commit-offsets: forall (r: Region). (io: Io r) => Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
+consumer-commit-offsets: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-offsets c offs =
   let permit = (case c of
     MkConsumer _ _ state -> case (var-read state).subscription of
@@ -706,7 +706,7 @@ consumer-commit-offsets c offs =
       Some subscription -> service-guard-generation subscription.service subscription.membership) in
   case permit of Err error -> Err error; Ok _ -> commit-permitted-offsets c offs
 
-commit-permitted-offsets: forall (r: Region). (io: Io r) => Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r] Result KafkaError Unit
+commit-permitted-offsets: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r] Result KafkaError Unit
 commit-permitted-offsets c offs = case c of
   MkConsumer cfg pool st-var ->
     let state = var-read st-var in
@@ -733,7 +733,7 @@ pos-to-pairs xs = case xs of
 
 -- | Commit current positions for all assigned partitions synchronously.
 #[diverges]
-consumer-commit-sync: forall (r: Region). (io: Io r) => Consumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
+consumer-commit-sync: forall (r: Region). Consumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-sync c = case c of
   MkConsumer _ _ st-var ->
     let st = var-read st-var in
@@ -747,7 +747,7 @@ assigned-positions assigned positions = case positions of
     else assigned-positions assigned rest
 
 -- | Fetch the last committed offset for a `TopicPartition` from the coordinator.
-consumer-committed: forall (r: Region). (io: Io r) => Consumer r -> TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError (Option I64)
+consumer-committed: forall (r: Region). Consumer r -> TopicPartition -> [IO r, Mut r, Cancel r] Result KafkaError (Option I64)
 consumer-committed c tp = case c of
   MkConsumer cfg pool _ ->
     let bav = conn-api-versions (pool-bootstrap pool) in
@@ -792,7 +792,7 @@ extract-committed-part partition parts = case parts of
     else if lt-i64 part.committed-offset 0 then Err (mk-kafka-error NetworkError "OffsetFetch returned invalid negative offset")
     else Ok (Some part.committed-offset)
 
-consumer-close: forall (r: Region). (io: Io r) => Consumer r -> [IO r, Mut r, Cancel r] Unit
+consumer-close: forall (r: Region). Consumer r -> [IO r, Mut r, Cancel r] Unit
 consumer-close c = case c of
   MkConsumer _ pool st-var ->
     let st = var-read st-var in

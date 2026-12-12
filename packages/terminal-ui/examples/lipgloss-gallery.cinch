@@ -47,7 +47,7 @@ profile-card label prof =
   style-render-with prof theme-dark-bg s label
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   -- 1. Hero banner
   let hero = style-new
         |> style-fg (color-hex-or "#FAFAFA")

@@ -1,5 +1,5 @@
 -- Surface 0.2. Ordinary functions; no async/await function category.
-loadPair: forall r. (io: Io r) =>
+loadPair: forall r. 
             Request -> Request
             -> [Async r, IO r, Cancel r] 
               Result LoadError (Bytes, Bytes)

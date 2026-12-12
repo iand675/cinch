@@ -36,7 +36,7 @@ data RoutingFixture (r: Region) = {
   immutable-retry: Var r Bool,
 
 }
-println: forall (r: Region). (io: Io r) => String -> [IO r] Unit
+println: forall (r: Region). String -> [IO r] Unit
 println message =
   let _ = ioWrite (string-to-bytes (string-concat message "\n")) in
   ()
@@ -145,13 +145,13 @@ route-frame fixture address frame = case decode-request frame of
       else delegate fixture frame
     else delegate fixture frame
 
-connect-endpoint: forall (r: Region). (io: Io r) => RoutingFixture r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
+connect-endpoint: forall (r: Region). RoutingFixture r -> BrokerAddress -> [IO r, Mut r, Cancel r] Result KafkaError (BrokerConnection r)
 connect-endpoint fixture address =
   let _ = var-write fixture.connects (wrapping-add-i32 (var-read fixture.connects) 1) in
   conn-from-transport address default-connection-config (transport-loopback (\frame -> route-frame fixture address frame))
 
 #[diverges]
-run-routing: forall (r: Region). (io: Io r) => RoutingFixture r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
+run-routing: forall (r: Region). RoutingFixture r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-routing fixture pool =
   and-then (producer-from-pool default-producer-config pool) (\producer ->
   and-then (producer-send producer "routing" None (Some (string-to-bytes "partition-zero")) Nil) (\first ->
@@ -185,7 +185,7 @@ record-count records = case records of Nil -> 0; Cons _ rest -> wrapping-add-i64
 
 #[diverges]
 main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
-main = with (io = newIO ()) in
+main =
   let cluster = mock-cluster-new (mock-cluster-add-topic "routing" 2 (mock-cluster-state-new "native-routing")) in
   let fixture = RoutingFixture {
     cluster = cluster, moved = var-new False, coordinator = var-new 9093,

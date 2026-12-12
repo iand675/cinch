@@ -159,7 +159,7 @@ update-model msg m = case msg of
 
 #[diverges]
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let app = app-new
         (init-model, cmd-batch [cmd-set-title "Ratatui BrailleCanvas Gallery", cmd-tick 90 (\t -> OnTick t)])
         update-model

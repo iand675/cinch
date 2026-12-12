@@ -401,7 +401,7 @@ terminfo-search-paths term-name env-terminfo env-home env-dirs =
     let all-dirs = ti-append-list d-env (ti-append-list d-home (ti-append-list d-extra d-sys)) in
     ti-expand-dirs term-name first-ch first-hex all-dirs
 
-ti-try-paths: forall r. (io: Io r) => List String -> [IO r] Option Terminfo
+ti-try-paths: forall r. List String -> [IO r] Option Terminfo
 ti-try-paths paths = case paths of
   Nil -> None
   Cons p rest ->
@@ -414,6 +414,6 @@ ti-try-paths paths = case paths of
 
 -- | Locate and parse the compiled `terminfo` entry for `term-name` from the
 -- local filesystem (returns `None` cleanly on Wasm/Windows or unknown `TERM`).
-terminfo-load-term: forall r. (io: Io r) => String -> Option String -> Option String -> Option String -> [IO r] Option Terminfo
+terminfo-load-term: forall r. String -> Option String -> Option String -> Option String -> [IO r] Option Terminfo
 terminfo-load-term term-name env-terminfo env-home env-dirs =
   ti-try-paths (terminfo-search-paths term-name env-terminfo env-home env-dirs)

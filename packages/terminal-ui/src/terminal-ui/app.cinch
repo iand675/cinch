@@ -619,7 +619,7 @@ rt-push-msg m st = RuntimeState
   , rs-needs-redraw = True
   }
 
-now-ms: forall r. (io: Io r) => [IO r] Nat
+now-ms: forall r. [IO r] Nat
 now-ms = case checked-u64-to-i64 (div-u64 (clock-monotonic-ns ()) 1000000) of
   Some i -> if 0 <= i then nat-from-i64 i else 0
   None -> 0
@@ -647,7 +647,7 @@ format-fs-err e = case e of
   IoError -> "filesystem I/O error"
 
 #[diverges]
-run-shell-io: forall r. (io: Io r) => String -> List String -> [IO r] Result String (Int, String)
+run-shell-io: forall r. String -> List String -> [IO r] Result String (Int, String)
 run-shell-io prog args =
   case process-run (command (path-from-string prog) args) "" of
     Err e -> Err (format-proc-err e)
@@ -657,7 +657,7 @@ run-shell-io prog args =
             None -> ""
       in Ok (int-from-i64 (wrapping-u64-to-i64 code), txt)
 
-run-read-file-io: forall r. (io: Io r) => String -> [IO r] Result String String
+run-read-file-io: forall r. String -> [IO r] Result String String
 run-read-file-io path =
   case fs-read (path-from-string path) of
     Err e -> Err (format-fs-err e)
@@ -666,7 +666,7 @@ run-read-file-io path =
       None -> Err "invalid UTF-8"
 
 #[diverges]
-default-request-handler: forall r. (io: Io r) => String -> String -> [IO r] Result String String
+default-request-handler: forall r. String -> String -> [IO r] Result String String
 default-request-handler tag payload =
   if tag == "env" then
     case term-env payload of
@@ -775,7 +775,7 @@ term-leave-seq cfg use-alt final-newline = string-concat-all
 
 -- Clean final teardown: exits alt-screen if active, flushes any queued scrollback lines,
 -- and either erases ephemeral inline chrome (`pc-clear-on-exit`) or advances safely below it.
-term-teardown-final: forall r model msg. (io: Io r) => ProgramConfig -> RuntimeState model msg -> [IO r] Unit
+term-teardown-final: forall r model msg. ProgramConfig -> RuntimeState model msg -> [IO r] Unit
 term-teardown-final cfg st =
   if st.rs-alt-screen then
     let flushed = format-scroll-lines st.rs-pending-scroll in
@@ -797,7 +797,7 @@ term-teardown-final cfg st =
 -- Erases inline chrome on the primary screen BEFORE switching buffers, then enters
 -- alt-screen and enables mode-scoped mouse tracking. Gracefully stays inline if the
 -- terminal lacks alt-screen support (`not tc-alt-screen`).
-enter-framebuffer: forall r model msg. (io: Io r) => RuntimeState model msg -> [IO r] RuntimeState model msg
+enter-framebuffer: forall r model msg. RuntimeState model msg -> [IO r] RuntimeState model msg
 enter-framebuffer st =
   if st.rs-alt-screen then st
   else if not st.rs-caps.tc-alt-screen then
@@ -837,7 +837,7 @@ enter-framebuffer st =
 -- Atomically transition from the fullscreen 2D framebuffer back to inline scrolling mode.
 -- Disables mode-scoped mouse capture, restores the primary screen, and flushes any
 -- scrollback lines queued while in framebuffer mode in exact arrival order.
-exit-framebuffer: forall r model msg. (io: Io r) => RuntimeState model msg -> [IO r] RuntimeState model msg
+exit-framebuffer: forall r model msg. RuntimeState model msg -> [IO r] RuntimeState model msg
 exit-framebuffer st =
   if not st.rs-alt-screen then st
   else
@@ -867,7 +867,7 @@ exit-framebuffer st =
 
 -- Commit lines to native primary scrollback (erasing inline chrome first in inline mode,
 -- or buffering in arrival order while in framebuffer mode to flush atomically on exit).
-commit-scroll-lines: forall r model msg. (io: Io r) => List String -> RuntimeState model msg -> [IO r] RuntimeState model msg
+commit-scroll-lines: forall r model msg. List String -> RuntimeState model msg -> [IO r] RuntimeState model msg
 commit-scroll-lines ls st = case ls of
   Nil -> st
   _ ->
@@ -901,7 +901,7 @@ commit-scroll-lines ls st = case ls of
         }
 
 -- Suspend the TUI, hand the foreground TTY to `prog args`, and restore cleanly.
-run-exec-foreground: forall r model msg. (io: Io r) => String -> List String -> (Int -> msg) -> RuntimeState model msg -> [IO r] RuntimeState model msg
+run-exec-foreground: forall r model msg. String -> List String -> (Int -> msg) -> RuntimeState model msg -> [IO r] RuntimeState model msg
 run-exec-foreground prog args on-done st =
   let pre-erase = if st.rs-alt-screen then "" else inline-erase-seq st in
   let _leave = term-write-str (string-concat pre-erase (term-leave-seq st.rs-cfg st.rs-alt-screen False)) in
@@ -926,7 +926,7 @@ run-exec-foreground prog args on-done st =
     }
 
 -- Cleanly leave the TUI, stop the process (`SIGSTOP`), and restore on `SIGCONT` / `fg`.
-run-suspend-self: forall r model msg. (io: Io r) => App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
+run-suspend-self: forall r model msg. App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
 run-suspend-self app st =
   let pre-erase = if st.rs-alt-screen then "" else inline-erase-seq st in
   let _leave = term-write-str (string-concat pre-erase (term-leave-seq st.rs-cfg st.rs-alt-screen False)) in
@@ -954,7 +954,7 @@ run-suspend-self app st =
 -- ------------------------------------------------------------------
 
 #[diverges]
-exec-cmd: forall r model msg. (io: Io r) => App model msg -> Cmd msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
+exec-cmd: forall r model msg. App model msg -> Cmd msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
 exec-cmd app cmd cur-ms st = case cmd of
   CmdNone -> st
   CmdQuit -> rt-set-quit True st
@@ -1016,7 +1016,7 @@ exec-cmd app cmd cur-ms st = case cmd of
     rt-push-msg (on-done res) st
 
 #[diverges]
-drain-msgs: forall r model msg. (io: Io r) => Nat -> App model msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
+drain-msgs: forall r model msg. Nat -> App model msg -> Nat -> RuntimeState model msg -> [IO r] RuntimeState model msg
 drain-msgs fuel app cur-ms st =
   if fuel == 0 || st.rs-quit then st
   else case st.rs-queued-msgs of
@@ -1077,7 +1077,7 @@ effective-wait-ms t0 frame-ms st =
       let esc-rem = if elapsed >= 30 then 1 else saturating-sub 30 elapsed in
       if esc-rem < base-wait then esc-rem else base-wait
 
-dispatch-events: forall r model msg. (io: Io r) => App model msg -> List Event -> RuntimeState model msg -> [IO r] RuntimeState model msg
+dispatch-events: forall r model msg. App model msg -> List Event -> RuntimeState model msg -> [IO r] RuntimeState model msg
 dispatch-events app evs st = case evs of
   Nil -> st
   Cons ev rest ->
@@ -1093,7 +1093,7 @@ render-cursor-seq hide-when-none cur = case cur of
 
 -- Render one frame to stdout (diffed buffer in alt-screen, in-place rewrite in inline mode),
 -- placing and shaping the real hardware cursor whenever the `View` carries a `CursorSpec`.
-render-frame: forall r model msg. (io: Io r) => App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
+render-frame: forall r model msg. App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
 render-frame app st =
   let vw = app.app-view st.rs-model in
   case view-unwrap vw of
@@ -1167,7 +1167,7 @@ render-frame app st =
               , rs-needs-redraw = False
               }
 
-resolve-startup-theme: forall r. (io: Io r) => ProgramConfig -> [IO r] ColorTheme
+resolve-startup-theme: forall r. ProgramConfig -> [IO r] ColorTheme
 resolve-startup-theme cfg =
   if cfg.pc-detect-bg then term-detect-theme
   else if cfg.pc-auto-theme then
@@ -1191,7 +1191,7 @@ resolve-esc-timeout t1 prev-since raw-evs p1 =
 
 -- Shared streaming input + signal + resize step for both sync and async event loops.
 -- Returns `(should-continue, now-ms, updated-state)`.
-poll-stream-step: forall r model msg. (io: Io r) => Nat -> App model msg -> RuntimeState model msg -> [IO r] (Bool, Nat, RuntimeState model msg)
+poll-stream-step: forall r model msg. Nat -> App model msg -> RuntimeState model msg -> [IO r] (Bool, Nat, RuntimeState model msg)
 poll-stream-step frame-ms app st =
   let t0 = now-ms in
   let wait-ms = effective-wait-ms t0 frame-ms st in
@@ -1238,7 +1238,7 @@ poll-stream-step frame-ms app st =
 
 -- Main synchronous event loop with streaming input, 30ms ESC disambiguation, and instant OS signals.
 #[diverges]
-event-loop: forall r model msg. (io: Io r) => Nat -> App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
+event-loop: forall r model msg. Nat -> App model msg -> RuntimeState model msg -> [IO r] RuntimeState model msg
 event-loop frame-ms app st =
   if st.rs-quit then st
   else
@@ -1264,7 +1264,7 @@ event-loop frame-ms app st =
 
 -- | Run a Bubble Tea / Ratatui app with custom `ProgramConfig`, returning the final model.
 #[diverges]
-run-program-with: forall r model msg. (io: Io r) => ProgramConfig -> App model msg -> [IO r] model
+run-program-with: forall r model msg. ProgramConfig -> App model msg -> [IO r] model
 run-program-with cfg app =
   let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
   let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
@@ -1316,7 +1316,7 @@ run-program-with cfg app =
 
 -- | Run a Bubble Tea / Ratatui app with default fullscreen settings.
 #[diverges]
-run-program: forall r model msg. (io: Io r) => App model msg -> [IO r] model
+run-program: forall r model msg. App model msg -> [IO r] model
 run-program app = run-program-with config-default app
 
 -- ------------------------------------------------------------------
@@ -1351,8 +1351,7 @@ data AsyncRuntimeState model msg = {
 
 }
 #[diverges]
-async-io-worker: forall r. (io: Io r)
-  => TQueue BgTask
+async-io-worker: forall r. TQueue BgTask
   -> TQueue BgReply
   -> [IO r, STM] Unit
 async-io-worker io-q reply-q =
@@ -1368,8 +1367,7 @@ async-io-worker io-q reply-q =
       async-io-worker io-q reply-q
 
 #[diverges]
-async-req-worker: forall r. (io: Io r)
-  => (String -> String -> [IO r] Result String String)
+async-req-worker: forall r. (String -> String -> [IO r] Result String String)
   -> TQueue BgReqTask
   -> TQueue BgReply
   -> [IO r, STM] Unit
@@ -1409,8 +1407,7 @@ resolve-bg-replies replies cbs acc = case replies of
       (_, rem-cbs) -> resolve-bg-replies rest rem-cbs acc
 
 #[diverges]
-exec-cmd-async: forall r model msg. (io: Io r)
-  => App model msg -> TQueue BgTask -> TQueue BgReqTask -> Cmd msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
+exec-cmd-async: forall r model msg. App model msg -> TQueue BgTask -> TQueue BgReqTask -> Cmd msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 exec-cmd-async app io-q req-q cmd cur-ms ast = case cmd of
   CmdBatch a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
   CmdSequence a b -> exec-cmd-async app io-q req-q b cur-ms (exec-cmd-async app io-q req-q a cur-ms ast)
@@ -1443,8 +1440,7 @@ exec-cmd-async app io-q req-q cmd cur-ms ast = case cmd of
     AsyncRuntimeState { ars-rt = rt1, ars-next-id = ast.ars-next-id, ars-callbacks = ast.ars-callbacks }
 
 #[diverges]
-drain-msgs-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> Nat -> App model msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
+drain-msgs-async: forall r model msg. TQueue BgTask -> TQueue BgReqTask -> Nat -> App model msg -> Nat -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 drain-msgs-async io-q req-q fuel app cur-ms ast =
   let st = ast.ars-rt in
   if fuel == 0 || st.rs-quit then ast
@@ -1480,8 +1476,7 @@ drain-msgs-async io-q req-q fuel app cur-ms ast =
           drain-msgs-async io-q req-q (fuel - 1) app cur-ms ast2
 
 #[diverges]
-event-loop-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> Nat -> App model msg -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
+event-loop-async: forall r model msg. TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> Nat -> App model msg -> AsyncRuntimeState model msg -> [IO r, STM] AsyncRuntimeState model msg
 event-loop-async io-q req-q reply-q frame-ms app ast =
   let st = ast.ars-rt in
   if st.rs-quit then ast
@@ -1514,8 +1509,7 @@ event-loop-async io-q req-q reply-q frame-ms app ast =
                 event-loop-async io-q req-q reply-q frame-ms app ast-ren
 
 #[diverges]
-run-ui-loop-async: forall r model msg. (io: Io r)
-  => TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg -> [IO r, STM] model
+run-ui-loop-async: forall r model msg. TQueue BgTask -> TQueue BgReqTask -> TQueue BgReply -> ProgramConfig -> App model msg -> [IO r, STM] model
 run-ui-loop-async io-q req-q reply-q cfg app =
   let caps = if cfg.pc-probe-caps then term-probe-capabilities else term-detect-capabilities in
   let eff-cfg = if cfg.pc-auto-caps then config-from-capabilities caps cfg else cfg in
@@ -1579,8 +1573,7 @@ run-ui-loop-async io-q req-q reply-q cfg app =
 -- worker pool (`CmdShell` and `CmdReadFile` run across 4 parallel workers;
 -- `CmdRequest` runs on a dedicated concurrent worker owning `req-handler`).
 #[diverges]
-run-program-async-with-handler: forall r model msg. (io: Io r)
-  => ProgramConfig
+run-program-async-with-handler: forall r model msg. ProgramConfig
   -> (String -> String -> [IO r] Result String String) %1
   -> App model msg
   -> [Async r, Cancel r, IO r, STM] model
@@ -1604,6 +1597,5 @@ run-program-async-with-handler cfg req-handler app =
 
 -- | Run a Bubble Tea / Ratatui app with non-blocking concurrent background workers.
 #[diverges]
-run-program-async: forall r model msg. (io: Io r)
-  => ProgramConfig -> App model msg -> [Async r, Cancel r, IO r, STM] model
+run-program-async: forall r model msg. ProgramConfig -> App model msg -> [Async r, Cancel r, IO r, STM] model
 run-program-async cfg app = run-program-async-with-handler cfg default-request-handler app

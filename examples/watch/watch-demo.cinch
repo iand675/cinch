@@ -57,7 +57,7 @@ main =
           let _ = println ("[clock0] " <> watch-clock-text c0) in
           -- Enter a Watchman deferral state while writing a file.
           let _ = ignore (watch-state-enter w "demo.batch") in
-          let _ = (with (io = newIO ()) in
+          let _ = (
             ignore (fs-write (path-from-string ".demo_scratch.cinch") (string-to-bytes "module DemoScratch where\n  v = 1\n"))) in
           let _ = ignore (watch-state-leave w "demo.batch") in
           case watch-sync w 2000 of

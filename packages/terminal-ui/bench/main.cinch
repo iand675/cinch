@@ -163,12 +163,12 @@ bench-sixel-dither-loop i iters src acc =
     let out = image-encode-sixel-dithered src in
     bench-sixel-dither-loop (i + 1) iters src (acc + string-byte-length out)
 
-write-line: forall r. (io: Io r) => String -> [IO r] Unit
+write-line: forall r. String -> [IO r] Unit
 write-line s =
   let _w = ioWrite (string-to-bytes (string-concat s "\n")) in ()
 
 main: [IO r] Int
-main = with (io = newIO ()) in
+main =
   let _h0 = write-line "=== cinch/terminal-ui Throughput Benchmark Suite ===" in
 
   -- 1. Sparse 200x60 buffer diff (100 cells mutated per frame)

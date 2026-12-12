@@ -777,7 +777,7 @@ run-all = do
   test-topic-configs ()
 
 main: forall (r: Region). [IO r] Int
-main = with (io = newIO ()) in
+main =
   case run-all of
     Ok _ -> 0
     Err message -> let _ = ioWrite (string-to-bytes (string-concat message "\n")) in 1

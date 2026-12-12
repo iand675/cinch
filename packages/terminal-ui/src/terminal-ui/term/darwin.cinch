@@ -207,10 +207,10 @@ copy-cstr-loop ptr out i n =
     copy-cstr-loop ptr out (i + 1) n
   else ()
 
-darwin-isatty: forall r. (io: Io r) => I32 -> [IO r] Bool
+darwin-isatty: forall r. I32 -> [IO r] Bool
 darwin-isatty fd = ne-i32 (d-isatty fd) 0
 
-darwin-getenv: forall r. (io: Io r) => String -> [IO r] Option String
+darwin-getenv: forall r. String -> [IO r] Option String
 darwin-getenv name =
   let cpath = to-cstr name in
   let ptr = hold-bytes cpath (d-getenv (bytes-data cpath)) in
@@ -227,7 +227,7 @@ read-u16-le b off =
     bytes-get b off + bytes-get b (off + 1) * 256
   else 0
 
-darwin-winsize: forall r. (io: Io r) => [IO r] Option (Nat, Nat)
+darwin-winsize: forall r. [IO r] Option (Nat, Nat)
 darwin-winsize =
   let ws = bytes-new 8 in
   let r = hold-bytes ws (darwin-ioctl-winsize 1 (bytes-data ws)) in
@@ -241,7 +241,7 @@ data DarwinRawState
   | DarwinRawSaved: Bytes -> DarwinRawState
   | DarwinRawNotTty: DarwinRawState
 
-darwin-enter-raw: forall r. (io: Io r) => [IO r] DarwinRawState
+darwin-enter-raw: forall r. [IO r] DarwinRawState
 darwin-enter-raw =
   if not (darwin-isatty 0) then DarwinRawNotTty
   else
@@ -255,13 +255,13 @@ darwin-enter-raw =
       let r2 = hold-bytes raw (d-tcsetattr 0 2 (bytes-data raw)) in
       if eq-i32 r2 0 then DarwinRawSaved orig else DarwinRawNotTty
 
-darwin-exit-raw: forall r. (io: Io r) => DarwinRawState -> [IO r] Unit
+darwin-exit-raw: forall r. DarwinRawState -> [IO r] Unit
 darwin-exit-raw st = case st of
   DarwinRawNotTty -> ()
   DarwinRawSaved orig ->
     let _r = hold-bytes orig (d-tcsetattr 0 2 (bytes-data orig)) in ()
 
-write-all-loop: forall r. (io: Io r) => Bytes -> Nat -> Nat -> [IO r] Unit
+write-all-loop: forall r. Bytes -> Nat -> Nat -> [IO r] Unit
 write-all-loop b off len =
   if off >= len then ()
   else
@@ -276,10 +276,10 @@ write-all-loop b off len =
       write-all-loop b (off + adv) len
     else ()
 
-darwin-write-bytes: forall r. (io: Io r) => Bytes -> [IO r] Unit
+darwin-write-bytes: forall r. Bytes -> [IO r] Unit
 darwin-write-bytes b = write-all-loop b 0 (bytes-len b)
 
-darwin-read-stdin: forall r. (io: Io r) => Nat -> [IO r] Bytes
+darwin-read-stdin: forall r. Nat -> [IO r] Bytes
 darwin-read-stdin max-bytes =
   let cap = if max-bytes == 0 then 256 else max-bytes in
   let buf = bytes-new cap in
@@ -295,7 +295,7 @@ darwin-read-stdin max-bytes =
   else bytes-new 0
 
 -- Register one Darwin EVFILT_SIGNAL (-6) kevent for `signo` on `kq`.
-register-darwin-sig: forall r. (io: Io r) => I32 -> InRange 0 255 Nat -> I32 -> [IO r] Unit
+register-darwin-sig: forall r. I32 -> InRange 0 255 Nat -> I32 -> [IO r] Unit
 register-darwin-sig kq signo-u8 signo-i32 =
   let _ign = d-signal signo-i32 1 in
   let kev = bytes-new 32 in
@@ -307,7 +307,7 @@ register-darwin-sig kq signo-u8 signo-i32 =
   ()
 
 -- Darwin struct kevent (32 bytes): watch SIGWINCH(28), SIGTERM(15), SIGINT(2), SIGTSTP(18), SIGCONT(19).
-darwin-winch-open: forall r. (io: Io r) => [IO r] I32
+darwin-winch-open: forall r. [IO r] I32
 darwin-winch-open =
   let kq = d-kqueue 0 in
   if lt-i32 kq 0 then wrapping-i64-to-i32 (-1)
@@ -320,7 +320,7 @@ darwin-winch-open =
     kq
 
 -- Drain one kevent and classify: 0=none, 1=WINCH, 2=TERM/INT, 3=TSTP, 4=CONT
-darwin-winch-drain: forall r. (io: Io r) => I32 -> [IO r] Nat
+darwin-winch-drain: forall r. I32 -> [IO r] Nat
 darwin-winch-drain kq =
   if lt-i32 kq 0 then 0
   else
@@ -336,7 +336,7 @@ darwin-winch-drain kq =
       else 0
     else 0
 
-darwin-winch-close: forall r. (io: Io r) => I32 -> [IO r] Unit
+darwin-winch-close: forall r. I32 -> [IO r] Unit
 darwin-winch-close kq =
   if lt-i32 kq 0 then ()
   else
@@ -356,7 +356,7 @@ prim d-raise: I32 -> I32
   llvm { ret i32 0 }
 
 -- Send SIGSTOP (17 on Darwin) to suspend process until shell `fg` sends SIGCONT.
-darwin-suspend-self: forall r. (io: Io r) => [IO r] Unit
+darwin-suspend-self: forall r. [IO r] Unit
 darwin-suspend-self =
   let _r = d-raise 17 in ()
 
@@ -367,7 +367,7 @@ store-i32-le b off v =
     let _u = bytes-store-le32 b off u in ()
   else ()
 
-darwin-poll-fds: forall r. (io: Io r) => I32 -> Nat -> [IO r] Nat
+darwin-poll-fds: forall r. I32 -> Nat -> [IO r] Nat
 darwin-poll-fds winch-fd timeout-ms =
   let ms = case checked-nat-to-i64 timeout-ms of
         Some v -> if gt-i64 v 2147483647 then 2147483647 else wrapping-i64-to-i32 v
@@ -400,7 +400,7 @@ fill-argv-ptrs arr off cstrs = case cstrs of
       fill-argv-ptrs arr (off + 8) rest
     else ()
 
-darwin-exec-foreground: forall r. (io: Io r) => String -> List String -> [IO r] Int
+darwin-exec-foreground: forall r. String -> List String -> [IO r] Int
 darwin-exec-foreground prog args =
   let prog-c = to-cstr prog in
   let arg-cs = Cons prog-c (map to-cstr args) in

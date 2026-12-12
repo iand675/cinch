@@ -23,7 +23,7 @@ import text/show
 -- Test harness helpers
 -- ---------------------------------------------------------------------------
 
-println: forall (r: Region). (io: Io r) => String -> [IO r] Unit
+println: forall (r: Region). String -> [IO r] Unit
 println s =
   let _ = ioWrite (string-to-bytes (string-concat s "\n")) in
   ()
@@ -169,7 +169,7 @@ total-assigned-parts xs = case xs of
   Nil -> 0
   Cons ma rest -> wrapping-add-i64 (list-len-i64 ma.partitions 0) (total-assigned-parts rest)
 
-test-producer-buffer-recovery: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
+test-producer-buffer-recovery: forall (r: Region). [IO r, Mut r, Cancel r] Result String Unit
 test-producer-buffer-recovery =
   let cluster = mock-cluster-new (mock-cluster-add-topic "buffered" 1 (mock-cluster-state-new "buffered")) in
   case connect-mock-pool cluster "buffered" of
@@ -270,7 +270,7 @@ test-assignors _ =
 
 -- The fixture owns the pool; clients borrow it. Reconnects stay on the same
 -- task-local cluster and retain the initial connection's client identity.
-connect-mock-pool: forall (r: Region). (io: Io r) => MockCluster r -> String -> [IO r, Mut r, Cancel r] Result String (BrokerPool r)
+connect-mock-pool: forall (r: Region). MockCluster r -> String -> [IO r, Mut r, Cancel r] Result String (BrokerPool r)
 connect-mock-pool cluster client-id =
   let tr = mock-cluster-transport cluster in
   let addr = BrokerAddress { host = "127.0.0.1", port = 9092 } in
@@ -285,7 +285,7 @@ connect-mock-pool cluster client-id =
     Ok conn -> Ok (pool-with-connector conn (\address _ _ ->
       conn-from-transport address cfg (mock-cluster-transport cluster)))
 
-test-produce-codec: forall (r: Region). (io: Io r) => MockCluster r -> String -> CompressionCodec -> [IO r, Mut r, Cancel r] Result String Unit
+test-produce-codec: forall (r: Region). MockCluster r -> String -> CompressionCodec -> [IO r, Mut r, Cancel r] Result String Unit
 test-produce-codec cluster label codec =
   case connect-mock-pool cluster (string-concat "prod-" label) of
     Err e -> Err e
@@ -316,7 +316,7 @@ test-produce-codec cluster label codec =
           res
 
 #[diverges]
-test-e2e-mock-cluster: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+test-e2e-mock-cluster: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 test-e2e-mock-cluster =
   let st0 = mock-cluster-state-new "mock-cluster-1" in
   let cluster = mock-cluster-new st0 in
@@ -563,7 +563,7 @@ assert-transaction-batch pid epoch batches = case batches of
       assert-true "transactional batch uses coordinator epoch" (eq-i16 batch.producer-epoch epoch))
     else assert-transaction-batch pid epoch rest
 
-test-producer-recovery: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
+test-producer-recovery: forall (r: Region). [IO r, Mut r, Cancel r] Result String Unit
 test-producer-recovery =
   let cluster = mock-cluster-new (mock-cluster-add-topic "recover" 1 (mock-cluster-state-new "recover")) in
   case connect-mock-pool cluster "recover" of
@@ -595,7 +595,7 @@ test-producer-recovery =
           let _ = pool-close pool in
           res
 
-test-producer-uncertain: forall (r: Region). (io: Io r) => [IO r, Mut r, Cancel r] Result String Unit
+test-producer-uncertain: forall (r: Region). [IO r, Mut r, Cancel r] Result String Unit
 test-producer-uncertain =
   let cluster = mock-cluster-new (mock-cluster-add-topic "uncertain" 1 (mock-cluster-state-new "uncertain")) in
   case connect-mock-pool cluster "uncertain" of
@@ -714,7 +714,7 @@ test-streams-dsl =
     Nil -> Err "ss-join empty")))))))))))))))
 
 #[diverges]
-test-streams-live-bridge: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+test-streams-live-bridge: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 test-streams-live-bridge =
   let st0 = mock-cluster-add-topic "stream-out" 1 (mock-cluster-add-topic "stream-in" 1 (mock-cluster-state-new "streams-cluster")) in
   let cluster = mock-cluster-new st0 in
@@ -805,7 +805,7 @@ test-streams-live-bridge =
           let _ = pool-close pool in
           res))
 
-run-named: forall (r: Region). (io: Io r) => String -> Result String Unit -> [IO r] Result String Unit
+run-named: forall (r: Region). String -> Result String Unit -> [IO r] Result String Unit
 run-named name res = case res of
   Ok _ ->
     let _ = println (string-concat "  [ok] " name) in
@@ -815,7 +815,7 @@ run-named name res = case res of
     Err msg
 
 #[diverges]
-run-all: forall (r: Region). (io: Io r) => [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
+run-all: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 run-all =
   let _ = println "Running kafka/client + Kafka.Streams test suite..." in
   and-then (run-named "murmur2 JVM vectors" (test-murmur2 ())) (\_ ->
@@ -833,7 +833,7 @@ run-all =
 
 #[diverges]
 main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
-main = with (io = newIO ()) in
+main =
   case run-all of
     Ok _ ->
       let _ = println "ALL KAFKA CLIENT & STREAMS TESTS PASSED!" in
