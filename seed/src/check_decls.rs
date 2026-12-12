@@ -58261,7 +58261,9 @@ main = with-background (let _ = spin-cancel 10 in ()) 42
         let (_, ifaces) = check_d03_m12c(ok_cancel).unwrap();
         let iface = ifaces.iter().find(|i| i.module == "Main").unwrap();
         assert!(
-            iface.assertions.iter().any(|a| a.name == "spin-cancel" && a.facts.iter().any(|f| f == "diverges=cancellable")),
+            iface.assertions.iter().any(|a| a.name == "spin-cancel"
+                && a.facts.iter().filter(|f| f.starts_with("diverges=")).map(String::as_str)
+                    .eq(["diverges=cancellable"])),
             "{:?}",
             iface.assertions
         );

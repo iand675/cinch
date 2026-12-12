@@ -15951,22 +15951,20 @@ impl Checker {
                         .any(|pt| !Self::is_scalar_idx_ty(pt));
                     if pfn.returns_idx || has_non_scalar_param {
                         let arg_owned: Vec<ast::Type> = args.iter().map(|a| (*a).clone()).collect();
-                        if has_non_scalar_param && self.scoped_type_env.borrow().is_empty() {
-                            let res = self.conv_promoted_fn_call(&pfn, &arg_owned, vars, n.span)?;
-                            if let Ty::Idx(it) = self.uni.zonk(&res) {
+                        let promoted = self.conv_promoted_fn_call(&pfn, &arg_owned, vars, n.span);
+                        let result = if has_non_scalar_param && self.scoped_type_env.borrow().is_empty() {
+                            Some(promoted?)
+                        } else {
+                            promoted.ok()
+                        };
+                        if let Some(Ty::Idx(it)) = result.map(|ty| self.uni.zonk(&ty)) {
+                            // A stuck promoted call is not a reduction.
+                            // Reconstruct its full index telescope just as
+                            // for a call decoded from a package header.
+                            if !matches!(it.as_ref(), ITerm::TyFamily(head, _)
+                                if head.as_str().starts_with(crate::promote::PROMOTED_FN_PREFIX))
+                            {
                                 return Ok(*it);
-                            }
-                        } else if let Ok(res) = self.conv_promoted_fn_call(&pfn, &arg_owned, vars, n.span) {
-                            let z = self.uni.zonk(&res);
-                            if let Ty::Idx(it) = z {
-                                let is_stuck_fn = matches!(
-                                    it.as_ref(),
-                                    ITerm::TyFamily(head, _)
-                                        if head.as_str().starts_with(crate::promote::PROMOTED_FN_PREFIX)
-                                );
-                                if !is_stuck_fn {
-                                    return Ok(*it);
-                                }
                             }
                         }
                     }
