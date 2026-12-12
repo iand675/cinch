@@ -371,7 +371,9 @@ mutable-fact-write gamma writes claim = case writes of
   (sp, region) : rest -> if fact-written (gamma.types) region claim then Some sp else mutable-fact-write gamma rest claim
 borrow-index-regions: UType -> List UType
 borrow-index-regions ty = case ty of
-  UIndexBorrowRead (UIndex borrow (IRigid id name level)) -> (case mutable-borrow borrow of Some (region, carrier) -> [region]; None -> [])
+  UIndexBorrowRead inner -> (case inner of
+    UIndex borrow _ -> (case mutable-borrow borrow of Some (region, carrier) -> [region]; None -> [UError])
+    other -> [UError]) <> borrow-index-regions inner
   UCompare relation a b -> (if core-index-byte-observer a || core-index-byte-observer b then [UError] else []) <> borrow-index-regions a <> borrow-index-regions b
   UPropAnd a b -> borrow-index-regions a <> borrow-index-regions b
   UPropOr a b -> borrow-index-regions a <> borrow-index-regions b
@@ -379,25 +381,25 @@ borrow-index-regions ty = case ty of
   UPropIff a b -> borrow-index-regions a <> borrow-index-regions b
   UPropForall _ domain body -> borrow-index-regions domain <> borrow-index-regions body
   UPropExists _ domain body -> borrow-index-regions domain <> borrow-index-regions body
-  UPropApp _ args -> borrow-index-regions args
+  UPropApp _ args -> (if core-index-has-byte-input args then [UError] else []) <> borrow-index-regions args
   UPropNot a -> borrow-index-regions a
-  UPropNonZero a -> borrow-index-regions a
-  UPropNonZeroPending a -> borrow-index-regions a
-  UPropNotNull a -> borrow-index-regions a
-  UPropAscii a -> borrow-index-regions a
-  UPropNotNaN a -> borrow-index-regions a
-  UPropFinite a -> borrow-index-regions a
-  UPropPositive a -> borrow-index-regions a
-  UPropNonNegative a -> borrow-index-regions a
-  UPropOrdered a -> borrow-index-regions a
+  UPropNonZero a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropNonZeroPending a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropNotNull a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropAscii a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropOrdered a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropNotNaN a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropFinite a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropPositive a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
+  UPropNonNegative a -> (if core-index-byte-observer a then [UError] else []) <> borrow-index-regions a
   UIndexForget a -> borrow-index-regions a
   UIndexByteLength a -> borrow-index-regions a
   UIndexMeasure measure a -> borrow-index-regions a
   UIndexStringLength a -> borrow-index-regions a
   UIndexPromote a -> borrow-index-regions a
   UIndexMath op a b -> borrow-index-regions a <> borrow-index-regions b
-  UIndexCall function args -> borrow-index-regions args
-  UIndexStructural function actuals args -> borrow-index-regions actuals <> borrow-index-regions args
+  UIndexCall function args -> (if core-index-has-byte-input args then [UError] else []) <> borrow-index-regions args
+  UIndexStructural function actuals args -> (if core-index-has-byte-input actuals || core-index-has-byte-input args then [UError] else []) <> borrow-index-regions actuals <> borrow-index-regions args
   UIndexConstructor name arrow input -> borrow-index-regions input
   UIndexList element args -> borrow-index-regions args
   UIndexTuple element args -> borrow-index-regions args
@@ -1196,8 +1198,12 @@ proof-lemma-subterms ty = case ty of
   UCompare relation a b -> [a, b]
   UPropAnd a b -> [a, b]
   UPropOr a b -> [a, b]
+  UPropImplies a b -> [a, b]
+  UPropIff a b -> [a, b]
+  UPropApp _ args -> [args]
   UPropNot a -> [a]
   UPropNonZero a -> [a]
+  UPropNonZeroPending a -> [a]
   UPropNotNull a -> [a]
   UPropAscii a -> [a]
   UPropOrdered a -> [a]
@@ -1205,6 +1211,7 @@ proof-lemma-subterms ty = case ty of
   UPropFinite a -> [a]
   UPropPositive a -> [a]
   UPropNonNegative a -> [a]
+  UTuple fields -> [fields]
   UApp a b -> [a, b]
   UArg a b -> [a, b]
   UIndexMath operation a b -> [a, b]
@@ -1519,8 +1526,17 @@ core-index-byte-observer value = case value of
   UIndexByteLength input -> False
   UIndexStringLength input -> False
   UIndex carrier index -> False
+  UIndexBorrowRead input -> True
   UIndexForget input -> core-index-byte-observer input
+  UIndexPromote input -> core-index-byte-observer input
+  UIndexMeasure _ input -> core-index-byte-observer input
   UIndexCall function arguments -> core-index-has-byte-input arguments
+  UIndexStructural function actuals arguments -> core-index-has-byte-input actuals || core-index-has-byte-input arguments
+  UIndexConstructor name arrow input -> core-index-byte-observer input
+  UIndexList element args -> core-index-byte-observer args
+  UIndexTuple element args -> core-index-byte-observer args
+  UTuple fields -> core-index-byte-observer fields
+  UArg first rest -> core-index-byte-observer first || core-index-byte-observer rest
   UApp head argument -> core-index-has-byte-input value
   UIndexMath operation left right -> core-index-byte-observer left || core-index-byte-observer right
   other -> False

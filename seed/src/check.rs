@@ -2696,6 +2696,51 @@ pub(crate) fn ecore_walk<'a>(e: &'a ECore, seen: &mut dyn FnMut(ESeen<'a>)) {
     }
 }
 
+/// The direct subterms of `e`: the nodes [`ecore_walk`] recurses into.
+pub(crate) fn ecore_each_child<'a>(e: &'a ECore, child: &mut dyn FnMut(&'a ECore)) {
+    match e {
+        ECore::MkClos { env, .. } => env.iter().for_each(|a| child(a)),
+        ECore::HandleEvidence { handler, body, .. } => {
+            child(handler);
+            child(body);
+        }
+        ECore::Perform { args, .. } | ECore::Jump { args, .. } => args.iter().for_each(|a| child(a)),
+        ECore::EffCheck(inner, _) | ECore::Demand(inner, _) | ECore::BoxGet(inner, _) | ECore::BoxClear(inner, _) => child(inner),
+        ECore::LitFold { body, .. } | ECore::At(_, body) | ECore::WithRepr { body, .. }
+            | ECore::Lam { body, .. } | ECore::PolyIntro { body, .. } => child(body),
+        ECore::DictProj(d, ..) | ECore::Proj(d, ..) => child(d),
+        ECore::InstDict(_, args, ..) => args.iter().for_each(|a| child(a)),
+        ECore::App(f, args) => {
+            child(f);
+            args.iter().for_each(|a| child(a));
+        }
+        ECore::Let(_, v, b) => {
+            child(v);
+            child(b);
+        }
+        ECore::Join { body, rest, .. } => {
+            child(body);
+            child(rest);
+        }
+        ECore::If(c, t, f) => {
+            child(c);
+            child(&t.body);
+            child(&f.body);
+        }
+        ECore::Case { scrut, alts } => {
+            child(scrut);
+            alts.iter().for_each(|a| child(&a.body));
+        }
+        ECore::LazyInit(_, v) | ECore::BoxInit(_, v, _) | ECore::RefSet(_, v, _) => child(v),
+        ECore::Quote { holes, body, .. } => {
+            holes.iter().for_each(|h| child(h));
+            child(body);
+        }
+        ECore::DeclsQuote { holes, .. } => holes.iter().for_each(|h| child(h)),
+        _ => {}
+    }
+}
+
 #[crate::grows_stack]
 fn zonk_ecore(e: &mut ECore, uni: &Unifier) {
     match e {
@@ -5078,6 +5123,20 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
 /// Group adjacent runtime binders so ordinary saturated calls keep their
 /// existing ABI. The erased stage itself is a zero-parameter lambda.
 #[crate::grows_stack]
+fn erased_parameter_stage_count(mut parameters: &[Option<LocalId>]) -> usize {
+    let mut stages = 0;
+    while let Some((first, rest)) = parameters.split_first() {
+        stages += 1;
+        parameters = if first.is_some() {
+            let k = rest.iter().take_while(|parameter| parameter.is_some()).count();
+            &rest[k..]
+        } else {
+            rest
+        };
+    }
+    stages
+}
+
 fn erased_parameter_stages(parameters: &[Option<LocalId>], body: ECore) -> ECore {
     match parameters.split_first() {
         None => body,
@@ -6059,6 +6118,13 @@ pub(crate) struct EvWrite {
     /// The callee's identity and its index arguments at a call's
     /// potential write.
     pub call: Option<(GlobalId, Vec<Option<ITerm>>)>,
+    /// Tentative deferred write from a collection literal (`LitFold`)
+    /// whose container type / dictionary was not settled yet; ignored once
+    /// resolved to a clean `List` or clean `FromList` method.
+    pub lit_fold: Option<(usize, bool, Option<(usize, usize)>)>,
+    /// Marked true when a tentative `LitFold` write resolves to a clean
+    /// container (such as `List` / `FromList_List`) or a dropped template.
+    pub inactive: bool,
 }
 
 #[derive(crate::StackClone, Default)]
@@ -6218,6 +6284,21 @@ struct HandlerExtent {
     flexible: bool,
     /// Lambda and memo depths when the extent opened: an operation
     /// dispatches here only outside nested lambda and memo bodies.
+    lam: usize,
+    memo: usize,
+}
+
+/// An inline evidence handler around the body being checked. An operation
+/// performed directly in that body runs one of its clauses before the
+/// code after the perform resumes, so the perform is a byte write unless
+/// every clause, up to its tail resumption, touches no byte content.
+#[derive(crate::Snap)]
+struct HandlerBytes {
+    label: crate::types::EffLabel,
+    byte_free: bool,
+    /// Whether a clause writes a `Mut` region: a perform answered here
+    /// runs that write at the perform point.
+    writes_region: bool,
     lam: usize,
     memo: usize,
 }
@@ -7588,6 +7669,14 @@ struct DefinitionRecurrenceClaim {
     def_span: ast::Span,
 }
 
+#[derive(Default)]
+struct EvCallClosures {
+    writes: Option<HashMap<GlobalId, bool>>,
+    closure_writes: Option<HashMap<GlobalId, bool>>,
+    post_write_formals: Option<HashMap<GlobalId, std::collections::HashSet<usize>>>,
+    post_param_calls: Option<HashMap<GlobalId, Vec<(usize, usize)>>>,
+}
+
 #[derive(crate::Snap)]
 struct Checker {
     uni: CheckerUnifier,
@@ -8053,6 +8142,28 @@ struct Checker {
     proof_pattern_values: HashSet<LocalId>,
     /// Runtime forall parameters already represented by identity in types.
     quantified_value_locals: HashSet<LocalId>,
+    /// Locals holding deferred code (a memo cell, a `delay`ed thunk, a
+    /// codata literal) whose bodies the byte scan found touch no byte
+    /// content, so running it cannot write a buffer (`note_deferred_run`).
+    byte_free_deferred: HashSet<LocalId>,
+    /// Memo cells whose cached value can hold byte evidence: their body
+    /// runs once, at the first demand, so the value it derives is dated
+    /// there and every later demand reuses that age (`note_memo_demand`).
+    memo_cells: HashSet<LocalId>,
+    /// Deferred bodies (a memo body, a `delay` thunk) that write a `Mut`
+    /// region: running one is an opaque write, which invalidates region
+    /// evidence even though the body's own write was journaled where it
+    /// was checked.
+    region_writing_deferred: HashSet<LocalId>,
+    /// Locals bound to a lambda whose body touches no byte content, with
+    /// its parameter count: a saturated call of one writes nothing.
+    byte_free_closures: HashMap<LocalId, usize>,
+    /// The inline evidence handlers around the body being checked,
+    /// innermost last.
+    handler_bytes: Vec<HandlerBytes>,
+    /// Set while a `decide` is elaborated, so only the outermost one
+    /// attaches the origin of its evaluation (`infer_builtin_app`).
+    decide_origin_pending: bool,
     /// Binders whose class is fixed without a type: dictionaries,
     /// capability evidence and markers.
     local_cls: HashMap<LocalId, crate::repr::Class>,
@@ -8520,6 +8631,70 @@ struct Checker {
     /// length at its derivation and the derivation span (the site an
     /// invalidation error names).
     ev_derivs: HashMap<LocalId, (usize, ast::Span)>,
+    /// The mutable locations a carrier's evidence is about: the regions a
+    /// `Dec (copyOut m < 5)` or a refined value observes, plus the global
+    /// byte-content epoch when it reads buffer content. A use of the
+    /// carrier is invalidated by a write to any of them. Absent means the
+    /// byte-content epoch alone, the conservative default.
+    ev_footprints: HashMap<LocalId, Vec<String>>,
+    /// Call-result origin markers inserted by `age_call_result`: `ev_oldest_in`
+    /// stops at these markers rather than walking into the callee head.
+    ev_call_origins: HashSet<LocalId>,
+    /// For locals bound directly to constructor/tuple/record applications (or
+    /// aliases thereof), maps `(local, runtime_slot_index)` to the carrier
+    /// local for that specific runtime field so fresh fields are not tainted
+    /// by stale sibling fields.
+    local_field_carriers: HashMap<(LocalId, usize), LocalId>,
+    /// Per definition, the formal parameter indices used after a write in
+    /// its checked body (directly, or by being forwarded at a callee formal
+    /// that is itself used after a write). A call passes an argument at such
+    /// an index to code that reads it after the write, so the argument's
+    /// evidence is stale there (tv1).
+    /// Current top-level definition being checked (`None` outside equation checks).
+    cur_def_id: Option<GlobalId>,
+    /// Maps each local in the current definition to the visible formal
+    /// parameter indices (`0..n_pats`) whose value/evidence it carries or aliases.
+    formal_origins: HashMap<LocalId, Vec<usize>>,
+    /// Per-runtime-field formal origins for constructor/tuple/record bindings.
+    local_field_formal_origins: HashMap<(LocalId, usize), Vec<usize>>,
+    /// Call-head identity `(callee_id, visible_args_applied, has_dirty_closure_arg)`
+    /// for locals bound to functions or partial applications.
+    call_head_origins: HashMap<LocalId, (GlobalId, usize, bool)>,
+    /// Per-runtime-field call-head origins for records/tuples/constructors.
+    local_field_call_origins: HashMap<(LocalId, usize), (GlobalId, usize, bool)>,
+    /// Transient call-head identity returned by `infer_inner` for partial apps.
+    recent_call_head: Option<(GlobalId, usize, bool)>,
+    /// Transient per-field call-head identities returned by record/tuple literals.
+    recent_field_call_heads: Vec<(usize, (GlobalId, usize, bool))>,
+    /// Formal/proof local reads recorded during elaboration alongside `ev_writes.len()`.
+    ev_formal_reads: RefCell<Vec<(LocalId, usize)>>,
+    /// Forwarding edges recorded directly at `Term::App` in the current definition:
+    /// `(callee_id, callee_visible_pos, caller_formal)`.
+    cur_def_formal_edges: Vec<(GlobalId, usize, usize)>,
+    pending_fn_formals: HashMap<GlobalId, (HashMap<LocalId, Vec<usize>>, Vec<(LocalId, usize)>, Vec<(GlobalId, usize, usize)>, usize)>,
+    /// Visible parameter count (`value_params.len()`) recorded per checked definition.
+    def_visible_arity: HashMap<GlobalId, usize>,
+    /// Per definition, whether its checked body may directly write memory (or call an unknown closure).
+    def_direct_write: HashMap<GlobalId, bool>,
+    /// Per definition, all `GlobalId`s called directly in its body.
+    def_calls: HashMap<GlobalId, Vec<GlobalId>>,
+    /// Per definition, `(callee_id, caller_formal)` pairs read after calling `callee_id`.
+    def_post_call_formals: HashMap<GlobalId, Vec<(GlobalId, usize)>>,
+    /// Per definition, `(closure_param, used_formal)` pairs where `used_formal`
+    /// is passed to or read after calling closure parameter `closure_param`.
+    def_post_param_calls: HashMap<GlobalId, Vec<(usize, usize)>>,
+    /// Per definition, whether its body (including nested lambdas) may write directly.
+    def_closure_direct_write: HashMap<GlobalId, bool>,
+    /// Per definition, all `GlobalId`s referenced inside its body or nested lambdas.
+    def_closure_callees: HashMap<GlobalId, Vec<GlobalId>>,
+    def_post_write_formals: HashMap<GlobalId, std::collections::HashSet<usize>>,
+    /// Per definition, its recorded forwarding edges `(callee, callee_pos, caller_formal)`.
+    /// Drives the forwarding fixpoint for `def_post_write_formals`.
+    def_formal_edges: HashMap<GlobalId, Vec<(GlobalId, usize, usize)>>,
+    /// Per-function memoized fixpoints for the `def_*` tables above,
+    /// cleared whenever a definition finishes (`finish_fn`).
+    #[snap(skip)]
+    ev_closure_cache: RefCell<EvCallClosures>,
     /// Evidence uses recorded during elaboration (a stale check is deferred
     /// until regions unify, since a call's effect-row region may only
     /// resolve during constraint solving). Each is the evidence local, the
@@ -8542,6 +8717,12 @@ struct Checker {
     native_source_proofs: NativeSourceProofs,
     native_pending_locals: HashMap<LocalId, usize>,
     native_live_evidence_types: HashSet<String>,
+    /// Data types none of whose fields can hold evidence or a closure,
+    /// their type arguments aside (`ty_may_hold_evidence`).
+    evidence_free_types: HashSet<String>,
+    /// Data types none of whose fields can hold a closure, their type
+    /// arguments aside (`ty_may_hold_closure`).
+    closure_free_types: HashSet<String>,
     /// Nested suffix checks observing whether ambient proof/refinement scope
     /// was consulted. This records dependencies, never proof decisions.
     pattern_scope_reads: RefCell<Vec<bool>>,
@@ -9210,6 +9391,12 @@ impl Checker {
             proof_pattern_equalities: HashMap::new(),
             proof_pattern_values: HashSet::new(),
             quantified_value_locals: HashSet::new(),
+            byte_free_deferred: HashSet::new(),
+            memo_cells: HashSet::new(),
+            region_writing_deferred: HashSet::new(),
+            byte_free_closures: HashMap::new(),
+            handler_bytes: Vec::new(),
+            decide_origin_pending: false,
             local_cls: HashMap::new(),
             capability_types: HashSet::new(),
             local_origin: HashMap::new(),
@@ -9376,6 +9563,29 @@ impl Checker {
             rewrites: Vec::new(),
             ev_writes: Vec::new(),
             ev_derivs: HashMap::new(),
+            ev_footprints: HashMap::new(),
+            ev_call_origins: HashSet::new(),
+            local_field_carriers: HashMap::new(),
+            cur_def_id: None,
+            formal_origins: HashMap::new(),
+            local_field_formal_origins: HashMap::new(),
+            call_head_origins: HashMap::new(),
+            local_field_call_origins: HashMap::new(),
+            recent_call_head: None,
+            recent_field_call_heads: Vec::new(),
+            ev_formal_reads: RefCell::new(Vec::new()),
+            cur_def_formal_edges: Vec::new(),
+            pending_fn_formals: HashMap::new(),
+            def_visible_arity: HashMap::new(),
+            def_direct_write: HashMap::new(),
+            def_calls: HashMap::new(),
+            def_post_call_formals: HashMap::new(),
+            def_post_param_calls: HashMap::new(),
+            def_closure_direct_write: HashMap::new(),
+            def_closure_callees: HashMap::new(),
+            def_post_write_formals: HashMap::new(),
+            def_formal_edges: HashMap::new(),
+            ev_closure_cache: RefCell::new(EvCallClosures::default()),
             ev_uses: RefCell::new(Vec::new()),
             tactic_memo: RefCell::new(HashMap::new()),
             ev_erased_depth: 0,
@@ -9384,6 +9594,8 @@ impl Checker {
             native_source_proofs: NativeSourceProofs::default(),
             native_pending_locals: HashMap::new(),
             native_live_evidence_types: HashSet::new(),
+            evidence_free_types: HashSet::new(),
+            closure_free_types: HashSet::new(),
             pattern_scope_reads: RefCell::new(Vec::new()),
             declaration_trace: checker_phase_clock(),
             ev_pre: HashMap::new(),
@@ -9850,7 +10062,12 @@ impl Checker {
         let saved_runtime_index_readings_len = self.runtime_index_readings.len();
         let saved_ev_writes_len = self.ev_writes.len();
         let saved_ev_uses_len = self.ev_uses.borrow().len();
+        let saved_ev_formal_reads_len = self.ev_formal_reads.borrow().len();
+        let saved_cur_def_edges_len = self.cur_def_formal_edges.len();
+        let saved_recent_call_head = self.recent_call_head.clone();
+        let saved_recent_field_call_heads = self.recent_field_call_heads.clone();
         let saved_ev_derivs = self.ev_derivs.clone();
+        let saved_ev_footprints = self.ev_footprints.clone();
         let saved_ev_pre = self.ev_pre.clone();
         let saved_task_captures_len = self.task_captures.len();
         let saved_par_captures_len = self.par_captures.len();
@@ -9931,6 +10148,10 @@ impl Checker {
         self.proof_pattern_equalities.retain(|k, _| k.0 < saved_next_local);
         self.proof_pattern_values.retain(|k| k.0 < saved_next_local);
         self.quantified_value_locals.retain(|k| k.0 < saved_next_local);
+        self.byte_free_deferred.retain(|k| k.0 < saved_next_local);
+        self.memo_cells.retain(|k| k.0 < saved_next_local);
+        self.region_writing_deferred.retain(|k| k.0 < saved_next_local);
+        self.byte_free_closures.retain(|k, _| k.0 < saved_next_local);
         self.native_pending_locals.retain(|k, _| k.0 < saved_next_local);
         if let Some(m) = self.source_primitive_calls.as_mut() {
             m.retain(|k, _| k.0 < saved_next_local);
@@ -9952,7 +10173,18 @@ impl Checker {
         self.runtime_index_readings.truncate(saved_runtime_index_readings_len);
         self.ev_writes.truncate(saved_ev_writes_len);
         self.ev_uses.borrow_mut().truncate(saved_ev_uses_len);
+        self.ev_formal_reads.borrow_mut().truncate(saved_ev_formal_reads_len);
+        self.cur_def_formal_edges.truncate(saved_cur_def_edges_len);
+        self.recent_call_head = saved_recent_call_head;
+        self.recent_field_call_heads = saved_recent_field_call_heads;
         self.ev_derivs = saved_ev_derivs;
+        self.ev_footprints = saved_ev_footprints;
+        self.ev_call_origins.retain(|k| k.0 < saved_next_local);
+        self.local_field_carriers.retain(|(k, _), _| k.0 < saved_next_local);
+        self.formal_origins.retain(|k, _| k.0 < saved_next_local);
+        self.local_field_formal_origins.retain(|(k, _), _| k.0 < saved_next_local);
+        self.call_head_origins.retain(|k, _| k.0 < saved_next_local);
+        self.local_field_call_origins.retain(|(k, _), _| k.0 < saved_next_local);
         self.ev_pre = saved_ev_pre;
         self.task_captures.truncate(saved_task_captures_len);
         self.par_captures.truncate(saved_par_captures_len);
@@ -10169,10 +10401,27 @@ impl Checker {
         self.obligations.clear();
         self.ev_writes.clear();
         self.ev_derivs.clear();
+        self.ev_footprints.clear();
+        self.ev_call_origins.clear();
+        self.local_field_carriers.clear();
+        self.formal_origins.clear();
+        self.local_field_formal_origins.clear();
+        self.call_head_origins.clear();
+        self.local_field_call_origins.clear();
+        self.recent_call_head = None;
+        self.recent_field_call_heads.clear();
+        self.ev_formal_reads.get_mut().clear();
+        self.cur_def_formal_edges.clear();
+        self.pending_fn_formals.clear();
         self.ev_uses.get_mut().clear();
         self.tactic_memo.get_mut().clear();
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
+        self.byte_free_deferred.clear();
+        self.memo_cells.clear();
+        self.region_writing_deferred.clear();
+        self.byte_free_closures.clear();
+        self.handler_bytes.clear();
         self.col_readings.clear();
         self.inline_cols.clear();
         self.lam_depth = 0;
@@ -10238,9 +10487,12 @@ impl Checker {
         let function = matches!(binding_ty, Ty::Fun(..) | Ty::Pi { .. });
         let original = self.value_aliases.get(&l).unwrap_or(&l);
         let known_closure = self.local_closure_captures.contains_key(original);
-        if matches!(binding_ty, Ty::Prp(_)) || live_refinement
-            || (self.native_type_carries_byte_evidence(&binding_ty) && (!function || !known_closure)) {
+        let carries = self.native_type_carries_byte_evidence(&binding_ty)
+            || !self.ty_evidence_footprint(&binding_ty, env).is_empty();
+        if matches!(binding_ty, Ty::Prp(_)) || live_refinement || (carries && (!function || !known_closure)) {
             self.ev_derivs.entry(l).or_insert((self.ev_writes.len(), span));
+            let footprint = self.ty_evidence_footprint(&binding_ty, env);
+            if !footprint.is_empty() { self.ev_footprints.entry(l).or_insert(footprint); }
             let origin = self.value_aliases.get(&l)
                 .and_then(|original| self.proof_value_scopes.get(original)).cloned()
                 .unwrap_or_else(|| env.locals.iter().map(|(n, local, _)| (n.clone(), *local)).collect());
@@ -10256,57 +10508,604 @@ impl Checker {
         let source = self.value_aliases.get(&source).copied().unwrap_or(source);
         if let Some(derivation) = self.ev_derivs.get(&source).copied() {
             self.ev_derivs.insert(target, derivation);
+            if let Some(footprint) = self.ev_footprints.get(&source).cloned() {
+                self.ev_footprints.insert(target, footprint);
+            }
+        }
+        if let Some(formals) = self.formal_origins.get(&source).cloned() {
+            self.merge_formal_origins(target, &formals);
         }
     }
 
+    fn merge_formal_origins(&mut self, target: LocalId, formals: &[usize]) {
+        if formals.is_empty() { return; }
+        let entry = self.formal_origins.entry(target).or_default();
+        for &f in formals {
+            if !entry.contains(&f) { entry.push(f); }
+        }
+    }
+
+    fn record_formal_read(&self, local: LocalId) {
+        let resolved = self.value_aliases.get(&local).copied().unwrap_or(local);
+        self.ev_formal_reads.borrow_mut().push((resolved, self.ev_writes.len()));
+    }
+
     #[crate::grows_stack]
-    fn ev_carrier_local(&self, core: &ECore, byte_branches: bool) -> Option<LocalId> {
-        let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
-            (Some(left), Some(right)) =>
-                Some(if self.ev_derivs[&left].0 <= self.ev_derivs[&right].0 { left } else { right }),
-            (left, right) => left.or(right),
-        };
+    fn collect_core_formal_origins(&self, core: &ECore, out: &mut Vec<usize>) {
+        if self.formal_origins.is_empty() { return; }
         match core {
             ECore::Var(local) => {
-                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
-                self.ev_derivs.contains_key(&local).then_some(local)
+                let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                if let Some(fs) = self.formal_origins.get(&resolved) {
+                    for &f in fs {
+                        if !out.contains(&f) { out.push(f); }
+                    }
+                }
             }
-            ECore::Let(local, _, body) => self.ev_derivs.contains_key(local).then_some(*local)
-                .or_else(|| self.ev_carrier_local(body, byte_branches)),
-            ECore::App(head, arguments) => std::iter::once(&**head).chain(arguments)
-                .filter_map(|argument| self.ev_carrier_local(argument, byte_branches))
-                .fold(None, |left, right| oldest(left, Some(right))),
-            // Only the global byte epoch can conservatively merge branch
-            // carriers this way; independent region evidence keeps its
-            // existing derivation path.
-            ECore::If(condition, yes, no) if byte_branches =>
-                oldest(self.ev_carrier_local(condition, true),
-                    oldest(self.ev_carrier_local(&yes.body, true), self.ev_carrier_local(&no.body, true))),
-            ECore::Case { scrut, alts } if byte_branches => alts.iter()
-                .filter_map(|alt| self.ev_carrier_local(&alt.body, true))
-                .fold(self.ev_carrier_local(scrut, true), |left, right| oldest(left, Some(right))),
+            ECore::Proj(base, pf, ..) => {
+                let mut inner = &**base;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+                    inner = next;
+                }
+                if let ECore::Var(src) = inner {
+                    let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                    if let Some(fs) = self.local_field_formal_origins.get(&(src, pf.slot)) {
+                        for &f in fs {
+                            if !out.contains(&f) { out.push(f); }
+                        }
+                        return;
+                    }
+                }
+                self.collect_core_formal_origins(base, out);
+            }
+            ECore::Let(origin, value, body) => {
+                if matches!(**value, ECore::Unit) {
+                    if let Some(fs) = self.formal_origins.get(origin) {
+                        for &f in fs {
+                            if !out.contains(&f) { out.push(f); }
+                        }
+                    }
+                    if self.ev_call_origins.contains(origin) {
+                        return;
+                    }
+                } else {
+                    self.collect_core_formal_origins(value, out);
+                }
+                self.collect_core_formal_origins(body, out);
+            }
+            ECore::App(..) => {
+                let mut cur = core;
+                while let ECore::App(head, args) = cur {
+                    for arg in args {
+                        self.collect_core_formal_origins(arg, out);
+                    }
+                    let mut next = &**head;
+                    while let ECore::At(_, inner) | ECore::EffCheck(inner, _) = next {
+                        next = inner;
+                    }
+                    cur = next;
+                }
+                self.collect_core_formal_origins(cur, out);
+            }
+            _ => ecore_each_child(core, &mut |child| self.collect_core_formal_origins(child, out)),
+        }
+    }
+
+    fn resolve_core_call_head(&self, core: &ECore) -> Option<(GlobalId, usize, bool)> {
+        let mut cur = core;
+        loop {
+            match cur {
+                ECore::At(_, inner) | ECore::EffCheck(inner, _) => cur = inner,
+                ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => cur = body,
+                ECore::Let(b, val, body) if matches!(&**body, ECore::Var(v) if v == b) => cur = val,
+                _ => break,
+            }
+        }
+        match cur {
+            ECore::Global(id, _) => Some((id.clone(), 0, false)),
+            ECore::App(head, app_args) if matches!(&**head, ECore::Global(..)) => {
+                if let ECore::Global(id, _) = &**head {
+                    let dirty = if app_args.is_empty() {
+                        false
+                    } else {
+                        let cw = self.closure_writes_closure();
+                        app_args.iter().any(|a| self.scan_closure_writes(a, Some(&cw), None, &[]))
+                    };
+                    Some((id.clone(), 0, dirty))
+                } else {
+                    None
+                }
+            }
+            ECore::Var(local) => {
+                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+                self.call_head_origins.get(&local).cloned()
+            }
+            ECore::Proj(base, pf, ..) => {
+                let mut inner = &**base;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+                    inner = next;
+                }
+                if let ECore::Var(src) = inner {
+                    let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                    return self.local_field_call_origins.get(&(src, pf.slot)).cloned();
+                }
+                None
+            }
             _ => None,
         }
     }
 
-    fn ev_carrier_derivation(&self, core: &ECore) -> Option<(usize, ast::Span)> {
-        self.ev_carrier_local(core, false).map(|local| self.ev_derivs[&local])
-    }
-
-    /// No metadata is allocated for ordinary data or immutable scalar lets.
-    fn note_ev_carrier(&mut self, local: LocalId, core: &ECore) {
-        if let Some(derivation) = self.ev_carrier_derivation(core) {
-            self.ev_derivs.insert(local, derivation);
+    /// A runtime field that can hold evidence keeps the derivation of the
+    /// value it is taken from, as an erased proof field does: a tuple,
+    /// record or constructor holding a decision or a closure is as old as
+    /// the value, not as fresh as the pattern that opens it.
+    fn inherit_ev_fields(&mut self, scrutinee: &ECore, fields: &[LocalId], types: &[Ty]) {
+        let package = self.ev_carrier_local(scrutinee);
+        let mut inner = scrutinee;
+        while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+            inner = next;
+        }
+        let scrut_local = match inner {
+            ECore::Var(src) => Some(self.value_aliases.get(src).copied().unwrap_or(*src)),
+            _ => None,
+        };
+        let mut fallback_formals = Vec::new();
+        self.collect_core_formal_origins(scrutinee, &mut fallback_formals);
+        for (i, (field, ty)) in fields.iter().zip(types).enumerate() {
+            if let Some(formals) = scrut_local
+                .and_then(|src| self.local_field_formal_origins.get(&(src, i)).cloned())
+            {
+                self.merge_formal_origins(*field, &formals);
+            } else {
+                self.merge_formal_origins(*field, &fallback_formals);
+            }
+            if let Some(call_head) = scrut_local
+                .and_then(|src| self.local_field_call_origins.get(&(src, i)).cloned())
+            {
+                self.call_head_origins.insert(*field, call_head);
+            }
+            if self.ty_may_hold_evidence(&self.uni.zonk(ty)) {
+                let source = scrut_local
+                    .and_then(|src| self.local_field_carriers.get(&(src, i)).copied())
+                    .or(package);
+                if let Some(source) = source {
+                    self.inherit_ev_derivation(*field, source);
+                    let nested: Vec<(usize, LocalId)> = self.local_field_carriers.iter()
+                        .filter_map(|((l, k), v)| (*l == source).then_some((*k, *v)))
+                        .collect();
+                    for (k, v) in nested {
+                        self.local_field_carriers.insert((*field, k), v);
+                    }
+                    let nested_formals: Vec<(usize, Vec<usize>)> = self.local_field_formal_origins.iter()
+                        .filter_map(|((l, k), v)| (*l == source).then_some((*k, v.clone())))
+                        .collect();
+                    for (k, v) in nested_formals {
+                        self.local_field_formal_origins.insert((*field, k), v);
+                    }
+                }
+            }
         }
     }
 
-    /// Keep a live observation's origin in the actual strict constructor
-    /// expression, even though its proof field itself is erased.
-    fn capture_ev_carrier(&mut self, core: ECore, span: ast::Span) -> ECore {
+    /// Whether a value of this type can hold evidence: a proof, a decision,
+    /// or a closure or deferred computation that may capture one. Only
+    /// scalars (refined ones included) and data whose fields are all
+    /// evidence free, judged with its type arguments, cannot.
+    #[crate::grows_stack]
+    fn ty_may_hold_evidence(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) => false,
+            Ty::Tuple(items) => items.iter().any(|item| self.ty_may_hold_evidence(item)),
+            Ty::Adt(head, arguments) => {
+                if let Some(RefineView { base: Some(base), pred, .. }) = self.refine_view(ty) {
+                    // A refinement whose predicate observes buffer content
+                    // or a `Mut` region (`{ r: Nat | rd0 b <= r }` / `copyOut m <= r`)
+                    // is evidence as surely as a `Prop` is: holding the value
+                    // holds that evidence, which a write invalidates.
+                    if !self.ev_footprint(&pred, &Env::default()).0.is_empty() {
+                        return true;
+                    }
+                    return self.ty_may_hold_evidence(&self.uni.zonk(&base));
+                }
+                !self.evidence_free_types.contains(head.as_str())
+                    || arguments.iter().any(|argument| self.ty_may_hold_evidence(argument))
+            }
+            _ => true,
+        }
+    }
+
+    /// Whether a value of this type can hold a closure or deferred
+    /// computation, which a callee it is handed to may run.
+    #[crate::grows_stack]
+    fn ty_may_hold_closure(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) | Ty::Prp(_) => false,
+            Ty::Tuple(items) => items.iter().any(|item| self.ty_may_hold_closure(item)),
+            Ty::Adt(head, arguments) => {
+                if let Some(RefineView { base: Some(base), .. }) = self.refine_view(ty) {
+                    return self.ty_may_hold_closure(&self.uni.zonk(&base));
+                }
+                !self.closure_free_types.contains(head.as_str())
+                    || arguments.iter().any(|argument| self.ty_may_hold_closure(argument))
+            }
+            _ => true,
+        }
+    }
+
+    /// The mutable locations a value of this type carries evidence about:
+    /// the regions its refinement, `Dec`, or contained evidence fields observe,
+    /// plus the byte-content epoch when it reads buffer content.
+    #[crate::grows_stack]
+    fn ty_evidence_footprint(&self, ty: &Ty, env: &Env) -> Vec<String> {
+        let mut out = Vec::new();
+        self.collect_ty_evidence_footprint(&self.uni.zonk(ty), env, &mut out);
+        out
+    }
+
+    #[crate::grows_stack]
+    fn collect_ty_evidence_footprint(&self, ty: &Ty, env: &Env, out: &mut Vec<String>) {
+        let mut extend_unique = |mut items: Vec<String>| {
+            for item in items.drain(..) {
+                if !out.contains(&item) { out.push(item); }
+            }
+        };
+        let ty = self.uni.zonk(ty);
+        match &ty {
+            Ty::Prp(p) => extend_unique(self.ev_footprint(p, env).0),
+            Ty::Adt(name, args) if name == "Dec" => {
+                if let [Ty::Prp(p)] = args.as_slice() {
+                    extend_unique(self.ev_footprint(p, env).0);
+                }
+            }
+            Ty::Adt(_, args) => {
+                if let Some(RefineView { base, pred, .. }) = self.refine_view(&ty) {
+                    extend_unique(self.ev_footprint(&pred, env).0);
+                    if let Some(base) = base {
+                        self.collect_ty_evidence_footprint(&base, env, out);
+                    }
+                    return;
+                }
+                for a in args {
+                    self.collect_ty_evidence_footprint(a, env, out);
+                }
+            }
+            Ty::App(head, args) => {
+                self.collect_ty_evidence_footprint(head, env, out);
+                for a in args {
+                    self.collect_ty_evidence_footprint(a, env, out);
+                }
+            }
+            Ty::Tuple(fields) => {
+                for f in fields {
+                    self.collect_ty_evidence_footprint(f, env, out);
+                }
+            }
+            Ty::Sigma { dom, cod, .. } => {
+                self.collect_ty_evidence_footprint(dom, env, out);
+                self.collect_ty_evidence_footprint(cod, env, out);
+            }
+            Ty::Forall(scheme) => self.collect_ty_evidence_footprint(&scheme.ty, env, out),
+            Ty::Qual(_, body) => self.collect_ty_evidence_footprint(body, env, out),
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _)
+            | Ty::Later { inner, .. } | Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } => {
+                self.collect_ty_evidence_footprint(inner, env, out);
+            }
+            Ty::Fun(_, _, _, result) | Ty::Pi { cod: result, .. } => {
+                self.collect_ty_evidence_footprint(result, env, out);
+            }
+            Ty::Idx(term) => {
+                let eq = PTerm::Eq(term.clone(), term.clone());
+                extend_unique(self.ev_footprint(&eq, env).0);
+            }
+            _ => {}
+        }
+    }
+
+    fn local_may_hold_evidence(&self, local: LocalId) -> bool {
+        self.local_tys.get(&local).is_none_or(|ty| self.ty_may_hold_evidence(&self.uni.zonk(ty)))
+    }
+
+    /// The oldest evidence carrier a value holds or captures. Every node
+    /// counts, whatever the value's type: each local it mentions that may
+    /// hold evidence, and every origin a producer or a caller attached, so
+    /// a fresher origin never hides an older carrier inside it. A closure
+    /// counts only what it captures, the locals bound before its
+    /// parameters: what its body binds is derived again each time it runs.
+    fn ev_carrier_local(&self, core: &ECore) -> Option<LocalId> {
+        self.ev_carrier_below(core, LocalId(self.next_local))
+    }
+
+    /// [`Self::ev_carrier_local`] counting only the locals bound before
+    /// `floor`: what a deferred body checked from there captures.
+    fn ev_carrier_below(&self, core: &ECore, floor: LocalId) -> Option<LocalId> {
+        if self.ev_derivs.is_empty() { return None; }
+        let mut oldest = None;
+        self.ev_oldest_in(core, floor, &mut oldest);
+        oldest
+    }
+
+    #[crate::grows_stack]
+    fn ev_oldest_in(&self, core: &ECore, floor: LocalId, oldest: &mut Option<LocalId>) {
+        let consider = |local: LocalId, oldest: &mut Option<LocalId>| {
+            if local.0 >= floor.0 { return; }
+            let Some(&(epoch, _)) = self.ev_derivs.get(&local) else { return };
+            if oldest.is_none_or(|current| epoch < self.ev_derivs[&current].0) {
+                *oldest = Some(local);
+            }
+        };
+        match core {
+            ECore::Var(local) => {
+                let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+                if self.local_may_hold_evidence(local) { consider(local, oldest); }
+            }
+            // A `let` whose bound value is not the result: only the body is
+            // the value. A dead binding's origin (`let d0 = decide ...` whose
+            // `d0` the body never mentions) is not part of what the
+            // expression returns, so it must not age it. An origin wrapped
+            // around a body (`capture_ev_carrier`) annotates that body and
+            // does count.
+            ECore::Let(origin, value, body) => {
+                if matches!(**value, ECore::Unit) {
+                    consider(*origin, oldest);
+                    if self.ev_call_origins.contains(origin) {
+                        return;
+                    }
+                }
+                self.ev_oldest_in(body, floor, oldest);
+            }
+            ECore::Proj(base, pf, ..) => {
+                let mut inner = &**base;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+                    inner = next;
+                }
+                if let ECore::Var(src) = inner {
+                    let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                    if src.0 < floor.0 {
+                        if let Some(&field_carrier) = self.local_field_carriers.get(&(src, pf.slot)) {
+                            if self.local_may_hold_evidence(field_carrier) {
+                                consider(field_carrier, oldest);
+                                return;
+                            }
+                        }
+                    }
+                }
+                self.ev_oldest_in(base, floor, oldest);
+            }
+            ECore::Lam { params, body } => {
+                let floor = match params.iter().min_by_key(|param| param.0) {
+                    Some(first) if first.0 < floor.0 => *first,
+                    _ => floor,
+                };
+                self.ev_oldest_in(body, floor, oldest);
+            }
+            _ => ecore_each_child(core, &mut |child| self.ev_oldest_in(child, floor, oldest)),
+        }
+    }
+
+    fn ev_carrier_derivation(&self, core: &ECore) -> Option<(usize, ast::Span)> {
+        self.ev_carrier_local(core).map(|local| self.ev_derivs[&local])
+    }
+
+    /// A local bound to a value that holds or captures evidence is as old
+    /// as that evidence. A local whose type cannot hold any (a scalar)
+    /// carries none, whatever it was computed from.
+    fn note_ev_carrier(&mut self, local: LocalId, core: &ECore) {
+        if !self.local_may_hold_evidence(local) { return; }
+        if let Some(source) = self.ev_carrier_local(core) {
+            self.ev_derivs.insert(local, self.ev_derivs[&source]);
+            if let Some(footprint) = self.ev_footprints.get(&source).cloned() {
+                self.ev_footprints.insert(local, footprint);
+            }
+        }
+        let mut inner = core;
+        loop {
+            match inner {
+                ECore::At(_, next) | ECore::EffCheck(next, _) => inner = next,
+                ECore::Let(_, _, next) => inner = next,
+                _ => break,
+            }
+        }
+        match inner {
+            ECore::Var(src) => {
+                let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                let nested: Vec<(usize, LocalId)> = self.local_field_carriers.iter()
+                    .filter_map(|((l, k), v)| (*l == src).then_some((*k, *v)))
+                    .collect();
+                for (k, v) in nested {
+                    self.local_field_carriers.insert((local, k), v);
+                }
+            }
+            ECore::Proj(base, pf, ..) => {
+                let mut b = &**base;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = b {
+                    b = next;
+                }
+                if let ECore::Var(src) = b {
+                    let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                    if let Some(&field_carrier) = self.local_field_carriers.get(&(src, pf.slot)) {
+                        let nested: Vec<(usize, LocalId)> = self.local_field_carriers.iter()
+                            .filter_map(|((l, k), v)| (*l == field_carrier).then_some((*k, *v)))
+                            .collect();
+                        for (k, v) in nested {
+                            self.local_field_carriers.insert((local, k), v);
+                        }
+                    }
+                }
+            }
+            ECore::App(head, args) if matches!(
+                &**head,
+                ECore::Ctor(..) | ECore::Prim(PrimOp::Value(crate::core::ValOp::Construct { .. }))
+            ) => {
+                for (i, arg) in args.iter().enumerate() {
+                    if let Some(field_carrier) = self.ev_carrier_local(arg) {
+                        self.local_field_carriers.insert((local, i), field_carrier);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Attach an origin marker dated at `epoch` (with optional mutable-location
+    /// footprint) to a strict constructor/record expression whose proof field is
+    /// erased, so a value whose evidence was made before its later parts ran
+    /// keeps that earlier age.
+    fn capture_ev_carrier_at_footprint(
+        &mut self,
+        core: ECore,
+        span: ast::Span,
+        epoch: usize,
+        footprint: Vec<String>,
+    ) -> ECore {
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
-        self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
+        self.ev_derivs.insert(origin, (epoch, span));
+        if !footprint.is_empty() {
+            self.ev_footprints.insert(origin, footprint);
+        }
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
+    }
+
+    /// [`Self::capture_ev_carrier_at_footprint`] recording the evidence footprint
+    /// the value's type states (`Dec (copyOut m < 5)` observes `region#m`), so a
+    /// use of the carrier is invalidated by a region write, not only a
+    /// byte-content one.
+    fn capture_ev_carrier_typed(&mut self, core: ECore, span: ast::Span, ty: &Ty, env: &Env) -> ECore {
+        let footprint = self.ty_evidence_footprint(ty, env);
+        let epoch = self.ev_writes.len();
+        self.capture_ev_carrier_at_footprint(core, span, epoch, footprint)
+    }
+
+    /// The oldest byte evidence passed into a call: the uses recorded while
+    /// checking each argument whose type is a proof, can carry evidence, or
+    /// is not known yet. The elaborated call names its runtime carriers
+    /// itself (`ev_carrier_local`), but an erased proof argument is absent
+    /// from it, and a constructor checked at a type only the call's own
+    /// unification fixes captured no origin.
+    fn passed_byte_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)]) -> Option<(usize, ast::Span)> {
+        let uses = self.ev_uses.borrow();
+        windows.iter()
+            .filter(|(_, _, domain, _, _)| {
+                let domain = self.uni.zonk(domain);
+                matches!(domain, Ty::Prp(_)) || self.ty_may_hold_evidence(&domain)
+            })
+            .flat_map(|(start, end, _, _, _)| {
+                let end = (*end).min(uses.len());
+                uses[(*start).min(end)..end].iter()
+            })
+            .filter_map(|(local, _, _, _)| self.ev_derivs.get(local).copied())
+            .min_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// The union of the footprints of the uses in `windows`: what a call's
+    /// result is about, regions included (a `Dec (copyOut m < 5)` passed in
+    /// makes the result as old as that region evidence).
+    fn passed_footprint(&self, windows: &[(usize, usize, Ty, usize, usize)]) -> Vec<String> {
+        let uses = self.ev_uses.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for (start, end, _, _, _) in windows {
+            let end = (*end).min(uses.len());
+            for (_, footprint, _, _) in &uses[(*start).min(end)..end] {
+                for f in footprint {
+                    if !out.contains(f) { out.push(f.clone()); }
+                }
+            }
+        }
+        out
+    }
+
+    /// A call's result holds nothing but what the call was given and what
+    /// its body derived, so where it can carry byte evidence it is no
+    /// fresher than the oldest evidence passed in: `relay b w` returns the
+    /// `w` it was handed, after every write the call made. Evidence the
+    /// callee derived itself is only made older, never fresher.
+    fn age_call_result(&mut self, call: ECore, result: &Ty, windows: &[(usize, usize, Ty, usize, usize)], callee_wrote: bool, env: &Env, passed_formals: &[usize], span: ast::Span) -> ECore {
+        if !self.ty_may_hold_evidence(&self.uni.zonk(result)) {
+            return call;
+        }
+        let derivation = match self.passed_byte_evidence(windows) {
+            Some(passed) => {
+                if !callee_wrote && self.ev_carrier_derivation(&call).is_some_and(|(epoch, _)| epoch <= passed.0) {
+                    return call;
+                }
+                passed
+            }
+            // A decision is evidence made where it is evaluated, and only
+            // the `decide` builtin used to say so. A call returning a `Dec`
+            // (`check-it b`, `relay b w`) makes it too: the result is as
+            // old as this point in the caller, so a later argument's write
+            // or a clause after a resumption invalidates it. The origin is
+            // attached after the call's own write record, so the call is
+            // not stale by its own execution.
+            // A call's result that can hold byte evidence (a decision, a
+            // refinement that observes a buffer, a record or tuple or
+            // option holding one, a closure capturing one) is evidence
+            // made where the call runs: the result is as old as this point
+            // in the caller, so a later argument's write, a clause after a
+            // resumption, or a pattern binding the value after a write
+            // leaves it stale.
+            None => {
+                let carries = self.result_carries_evidence(result, env);
+                if !carries || (!callee_wrote && self.ev_carrier_derivation(&call).is_some()) {
+                    return call;
+                }
+                (self.ev_writes.len(), span)
+            }
+        };
+        let mut footprint = self.passed_footprint(windows);
+        if footprint.is_empty() {
+            let ty = self.uni.zonk(result);
+            footprint = self.ty_evidence_footprint(&ty, env);
+        }
+        let origin = self.fresh_local();
+        self.note_local_ty(origin, &Ty::Unit);
+        self.ev_derivs.insert(origin, derivation);
+        self.ev_call_origins.insert(origin);
+        self.merge_formal_origins(origin, passed_formals);
+        if !footprint.is_empty() { self.ev_footprints.insert(origin, footprint); }
+        ECore::Let(origin, Box::new(ECore::Unit), Box::new(call))
+    }
+
+    /// Whether a call result carries evidence about a buffer or a `Mut`
+    /// region: a decision, a byte-observing refinement, or a container of
+    /// one, or a refinement whose predicate observes a region.
+    fn result_carries_evidence(&self, result: &Ty, env: &Env) -> bool {
+        let ty = self.uni.zonk(result);
+        self.native_type_carries_byte_evidence(&ty) || !self.ty_evidence_footprint(&ty, env).is_empty()
+    }
+
+    /// Every argument's evidence is used again where the call runs: a later
+    /// argument that writes (`use-p b w (refSet m 0)`) invalidates the
+    /// earlier proof/decision argument before the callee reads it. Each
+    /// argument's recorded uses are replayed at the current epoch so the
+    /// staleness check sees that write.
+    fn reuse_passed_evidence(&self, windows: &[(usize, usize, Ty, usize, usize)], callee_post_write: &std::collections::HashSet<usize>) {
+        let uses = self.ev_uses.borrow();
+        let at = self.ev_writes.len();
+        // An argument wrote iff its own check advanced the write epoch:
+        // its exact `[writes_start, writes_end)` range, so a provider
+        // `bind` between arguments does not count as an argument's write.
+        let wrote = |index: usize| windows[index].4 > windows[index].3;
+        let mut fresh: Vec<(LocalId, Vec<String>, usize, ast::Span)> = Vec::new();
+        for (index, (start, end, arg_ty, _, _)) in windows.iter().enumerate() {
+            if !self.ty_may_hold_evidence(&self.uni.zonk(arg_ty)) { continue; }
+            // An earlier argument's evidence is used again at the call
+            // point only when a later argument actually wrote: the callee
+            // then reads the earlier argument after that write.
+            // A later argument wrote, or the callee uses this argument's
+            // formal after its own write (tv1's `pass2 b x f = write; f x`
+            // uses formal `x` after the write). A formal the callee drops
+            // (`go b w = run-later (\v -> 0) b` never reads `w`) is not
+            // replayed, so that control stays accepted.
+            let callee_uses_after_write = callee_post_write.contains(&index);
+            if !(index + 1..windows.len()).any(wrote) && !callee_uses_after_write { continue; }
+            let end = (*end).min(uses.len());
+            for (local, footprint, _, span) in &uses[(*start).min(end)..end] {
+                fresh.push((*local, footprint.clone(), at, *span));
+            }
+        }
+        drop(uses);
+        self.ev_uses.borrow_mut().extend(fresh);
     }
 
     /// Register the binding carried by syntax, alongside the ordinary source
@@ -10560,8 +11359,11 @@ impl Checker {
         let mut locals = Vec::new();
         q.local_values(&mut locals);
         let bindings = vars.iter().filter_map(|name| env.lookup(name))
-            .chain(locals.iter().filter_map(|id| env.locals.iter().find(|(_, local, _)| local == id)
-                .map(|(_, local, scheme)| (*local, scheme.clone()))));
+            .chain(locals.iter().filter_map(|id| {
+                env.locals.iter().find(|(_, local, _)| local == id)
+                    .map(|(_, local, scheme)| (*local, scheme.clone()))
+                    .or_else(|| self.local_tys.get(id).map(|ty| (*id, Scheme::mono(ty.clone()))))
+            }));
         for (_, scheme) in bindings {
             match self.uni.zonk(&scheme.ty) {
                 Ty::Mut(region, _) => { if !muts.iter().any(|r| r.as_str() == region.as_str()) { muts.push(region.to_string()); } }
@@ -10585,7 +11387,13 @@ impl Checker {
             span,
             value: None,
             call: None,
+            lit_fold: None,
+            inactive: false,
         });
+    }
+
+    fn note_ev_write_opaque(&mut self, span: ast::Span) {
+        self.note_ev_write(None, span);
     }
 
     /// Record a direct write through a `Mut` borrow of region `loc`. The
@@ -10598,6 +11406,8 @@ impl Checker {
             span,
             value,
             call: None,
+            lit_fold: None,
+            inactive: false,
         });
     }
 
@@ -10609,11 +11419,15 @@ impl Checker {
     fn record_ev_use(&self, l: LocalId, prop: &PTerm, env: &Env, use_span: ast::Span) {
         self.note_pattern_scope_read();
         self.note_comparison_use(l, use_span);
+        self.record_formal_read(l);
         if !self.ev_derivs.contains_key(&l) {
             return;
         }
         let (muts, _refs) = self.ev_footprint(prop, env);
         if muts.is_empty() {
+            if self.ev_footprints.contains_key(&l) {
+                self.record_ev_carrier_use(l, use_span);
+            }
             return;
         }
         self.ev_uses.borrow_mut().push((l, muts, self.ev_writes.len(), use_span));
@@ -11300,6 +12114,36 @@ impl Checker {
     /// invalidation over mutable state), now that regions have unified.
     /// A use whose evidence a later write invalidated is rejected, naming
     /// the derivation site and the invalidating mutation.
+    fn resolve_lit_fold_writes(&mut self, sol: &HashMap<usize, DictExpr>) {
+        let len = self.ev_writes.len();
+        for i in 0..len {
+            let Some((idx, map, hole)) = self.ev_writes[i].lit_fold else { continue };
+            if !map && matches!(self.uni.zonk(&self.literal_folds[idx].result_ty), Ty::Adt(name, _) if name == crate::known::LIST) {
+                self.ev_writes[i].inactive = true;
+                continue;
+            }
+            if let Some((want_id, slot)) = hole {
+                if let Some(selected) = sol.get(&want_id) {
+                    let mut missing = false;
+                    if !self.dict_proj_observes_bytes(&dict_expr_ecore(selected), slot, None, None, &mut missing, true) && !missing {
+                        self.ev_writes[i].inactive = true;
+                    }
+                } else if !self.wants.iter().any(|want| want.id == want_id) {
+                    self.ev_writes[i].inactive = true;
+                } else {
+                    let mut missing = false;
+                    if !self.dict_proj_observes_bytes(&ECore::Hole(want_id), slot, None, None, &mut missing, true) && !missing {
+                        self.ev_writes[i].inactive = true;
+                    }
+                }
+            }
+        }
+    }
+
+    fn ev_write_is_active(&self, w: &EvWrite) -> bool {
+        !w.inactive
+    }
+
     fn check_ev_uses(&mut self) -> Result<()> {
         let uses = std::mem::take(self.ev_uses.get_mut());
         for (l, muts, use_end, use_span) in uses {
@@ -11308,6 +12152,9 @@ impl Checker {
             };
             let pre = self.ev_pre.get(&l).map(|&(a, b)| &self.ev_writes[a..b]).unwrap_or(&[]);
             for w in pre.iter().chain(&self.ev_writes[deriv_len..use_end]) {
+                if !self.ev_write_is_active(w) {
+                    continue;
+                }
                 let hits = muts.iter().any(|location| location == BYTE_CONTENT_EPOCH)
                     || match &w.loc {
                         None => muts.iter().any(|location| !location.starts_with(NATIVE_PENDING_BYTE_PREFIX)),
@@ -11328,7 +12175,9 @@ impl Checker {
                     ));
                 }
             }
-            if !pre.is_empty() || deriv_len < use_end {
+            if pre.iter().any(|w| self.ev_write_is_active(w))
+                || self.ev_writes[deriv_len..use_end].iter().any(|w| self.ev_write_is_active(w))
+            {
                 for location in &muts {
                     self.record_native_no_byte_debt(l, location, use_span)?;
                 }
@@ -11388,6 +12237,11 @@ impl Checker {
         span: ast::Span,
         callee: &ECore,
     ) {
+        // A lambda whose body writes nothing writes nothing, whatever its
+        // still open effect row would allow.
+        if self.callee_runs_clean(callee) {
+            return;
+        }
         // The steps this call can perform, computed before any push.
         let mut targets: Vec<Option<String>> = Vec::new();
         if let Ty::Mut(r, _) = self.uni.zonk(dom) {
@@ -11420,6 +12274,8 @@ impl Checker {
                 span,
                 value: None,
                 call: call.clone(),
+                lit_fold: None,
+                inactive: false,
             });
         }
     }
@@ -11435,6 +12291,8 @@ impl Checker {
                 span,
                 value: None,
                 call: None,
+                lit_fold: None,
+                inactive: false,
             });
         }
     }
@@ -11442,9 +12300,41 @@ impl Checker {
     /// Pure effects are not a frame theorem for aliased Bytes. Unclassified
     /// runtime calls advance only the byte-content epoch; ordinary immutable
     /// values and borrow-region evidence keep their existing rules.
+    /// Whether the value a call returns is a closure whose checked body
+    /// writes memory: unknown (no erasure body) counts as writing, so an
+    /// application of it stays a barrier.
+    fn returned_closure_writes(&self, inner: &ECore) -> bool {
+        let mut head = inner;
+        loop {
+            match head {
+                ECore::At(_, i) | ECore::EffCheck(i, _) => head = i,
+                ECore::App(f, _) => head = f,
+                _ => break,
+            }
+        }
+        let ECore::Global(id, _) = head else { return true };
+        match self.erasure_bodies.get(id) {
+            Some((_, body)) => {
+                let closure_writes = self.closure_writes_closure();
+                self.scan_closure_writes(body, Some(&closure_writes), None, &[])
+            }
+            None => true,
+        }
+    }
+
     fn call_needs_byte_epoch(&self, callee: &ECore) -> bool {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0
             || self.current_logical.is_some() { return false; }
+        // Applying a value returned by a call whose result carries a
+        // call-point origin (`(mk b) ()`): the closure's body was checked
+        // in another definition, so it is a write exactly when that body
+        // writes. A clean returned closure (`\u -> d`) is not a barrier;
+        // a returned closure that writes (`\u -> refSet/bytes-set ..`) is.
+        if let ECore::Let(origin, value, inner) = callee {
+            if matches!(**value, ECore::Unit) && self.ev_derivs.contains_key(origin) {
+                return self.returned_closure_writes(inner);
+            }
+        }
         match callee {
             ECore::Prim(op) => !op.is_pure_arith() && !matches!(op,
                 PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Get
@@ -11457,6 +12347,969 @@ impl Checker {
             ECore::Ctor(..) => false,
             _ => true,
         }
+    }
+
+    /// Deferred code runs where it is forced, demanded, observed, performed
+    /// into or called by a desugaring, not where its body was checked: the
+    /// writes that body recorded sit where it was checked, so running it is
+    /// a write here. Callers skip this only for a body known to touch no
+    /// byte content.
+    fn note_deferred_run(&mut self, span: ast::Span) {
+        if self.ev_derivs.is_empty() || self.ev_erased_depth != 0 || self.current_logical.is_some() {
+            return;
+        }
+        // Deferred code runs where it is forced, demanded, observed,
+        // performed or called by a desugaring. Its body may write a `Mut`
+        // region (directly, through a callee, or through a closure
+        // parameter), which the body's own journal recorded where it was
+        // checked, not here. An opaque write invalidates every mutable
+        // fact derived before the run, region evidence included, which is
+        // the same conservatism the byte epoch already applied to buffers.
+        self.note_ev_write_opaque(span);
+    }
+
+    fn note_lit_fold_write(&mut self, idx: usize, map: bool, method: &ECore, span: ast::Span) {
+        if self.ev_derivs.is_empty() || self.ev_erased_depth != 0 || self.current_logical.is_some() {
+            return;
+        }
+        let mut inner = method;
+        while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+            inner = next;
+        }
+        let hole = match inner {
+            ECore::DictProj(dict, slot, ..) => match &**dict {
+                ECore::Hole(want_id) => Some((*want_id, *slot)),
+                _ => None,
+            },
+            _ => None,
+        };
+        self.ev_writes.push(EvWrite {
+            loc: None,
+            span,
+            value: None,
+            call: None,
+            lit_fold: Some((idx, map, hole)),
+            inactive: false,
+        });
+    }
+
+    #[crate::grows_stack]
+    fn note_copied_lit_fold_writes(&mut self, core: &ECore, span: ast::Span) {
+        match core {
+            ECore::LitFold { idx, body } => {
+                let mut inner = &**body;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner {
+                    inner = next;
+                }
+                if let ECore::App(method, _) = inner {
+                    if !self.method_runs_clean(method) {
+                        let map = self.literal_folds.get(*idx).is_some_and(|lf| lf.kind == "map");
+                        self.note_lit_fold_write(*idx, map, method, span);
+                    }
+                }
+                self.note_copied_lit_fold_writes(body, span);
+            }
+            _ => ecore_each_child(core, &mut |child| self.note_copied_lit_fold_writes(child, span)),
+        }
+    }
+
+    /// [`Self::note_deferred_run`] for running the deferred code `local`
+    /// names: a body that writes a `Mut` region is replayed here as an
+    /// opaque write, so region evidence derived before the run is stale
+    /// (`let ~x = (refSet m 9 in 7)` demanded after `decide (copyOut m < 5)`).
+    fn note_deferred_run_of_core(&mut self, core: &ECore, span: ast::Span) {
+        if let ECore::Var(local) = core {
+            self.note_deferred_run_of(*local, span);
+        } else {
+            self.note_deferred_run(span);
+        }
+    }
+
+    fn note_deferred_run_of(&mut self, _local: LocalId, span: ast::Span) {
+        self.note_deferred_run(span);
+    }
+
+    /// Whether deferred code touches no byte content (the scan footprints
+    /// trust): running it from `cell` then cannot write a buffer.
+    fn note_deferred_body(&mut self, cell: LocalId, body: &ECore) {
+        let mut missing = false;
+        if !self.native_core_effect(body, None, &mut missing, true) && !missing {
+            self.byte_free_deferred.insert(cell);
+        }
+        if Self::core_writes_region(body) {
+            self.region_writing_deferred.insert(cell);
+        }
+    }
+
+    fn callee_writes_bytes_or_region(&self, callee: &GlobalId, writes_closure: &HashMap<GlobalId, bool>) -> bool {
+        if let Some(&w) = writes_closure.get(callee) {
+            return w;
+        }
+        if let Some(observes) = self.native_known_leaf_observes_bytes(&callee.0) {
+            return observes;
+        }
+        if let Some((_, body)) = self.erasure_bodies.get(callee) {
+            let mut missing = false;
+            return Self::core_has_write(body)
+                || self.native_callable_effect(callee, None, &mut missing, false)
+                || missing;
+        }
+        if self.byte_free_units.contains_key(callee) {
+            if let Some(v) = self.lookup_qualified_by_head(&callee.0) {
+                let mut regions = Vec::new();
+                borrow_regions(&v.scheme.ty, &mut regions);
+                if !regions.iter().any(|(_, is_mut)| *is_mut) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    fn writes_closure_from(
+        &self,
+        direct: &HashMap<GlobalId, bool>,
+        calls: &HashMap<GlobalId, Vec<GlobalId>>,
+    ) -> HashMap<GlobalId, bool> {
+        let mut writes = direct.clone();
+        loop {
+            let mut flipped = Vec::new();
+            for (caller, callees) in calls {
+                if writes.get(caller).copied().unwrap_or(false) { continue; }
+                if callees.iter().any(|g| self.callee_writes_bytes_or_region(g, &writes)) {
+                    flipped.push(caller.clone());
+                }
+            }
+            if flipped.is_empty() { break; }
+            for caller in flipped {
+                writes.insert(caller, true);
+            }
+        }
+        writes
+    }
+
+    fn writes_closure(&self) -> HashMap<GlobalId, bool> {
+        if let Some(cached) = &self.ev_closure_cache.borrow().writes {
+            return cached.clone();
+        }
+        let computed = self.writes_closure_from(&self.def_direct_write, &self.def_calls);
+        self.ev_closure_cache.borrow_mut().writes = Some(computed.clone());
+        computed
+    }
+
+    fn closure_writes_closure(&self) -> HashMap<GlobalId, bool> {
+        if let Some(cached) = &self.ev_closure_cache.borrow().closure_writes {
+            return cached.clone();
+        }
+        let computed = self.writes_closure_from(&self.def_closure_direct_write, &self.def_closure_callees);
+        self.ev_closure_cache.borrow_mut().closure_writes = Some(computed.clone());
+        computed
+    }
+
+    fn collect_delayed_formal_captures(
+        &self,
+        core: &ECore,
+        local_captures: &HashMap<LocalId, Vec<usize>>,
+        out: &mut Vec<usize>,
+    ) {
+        let mut push_local = |local: LocalId| {
+            let resolved = self.value_aliases.get(&local).copied().unwrap_or(local);
+            if let Some(fs) = self.formal_origins.get(&resolved) {
+                for &f in fs { if !out.contains(&f) { out.push(f); } }
+            }
+            if let Some(caps) = local_captures.get(&resolved) {
+                for &f in caps { if !out.contains(&f) { out.push(f); } }
+            }
+        };
+        let mut cur = core;
+        loop {
+            match cur {
+                ECore::At(_, next) | ECore::EffCheck(next, _) => cur = next,
+                ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => cur = body,
+                _ => break,
+            }
+        }
+        match cur {
+            ECore::Var(v) => push_local(*v),
+            ECore::Lam { params, body } => {
+                let mut free = Vec::new();
+                free_locals(body, &mut Vec::new(), &mut free);
+                for l in free {
+                    if !params.contains(&l) {
+                        push_local(l);
+                    }
+                }
+            }
+            _ => {
+                ecore_walk(cur, &mut |seen| {
+                    if let ESeen::Node(ECore::Lam { params, body }) = seen {
+                        let mut free = Vec::new();
+                        free_locals(body, &mut Vec::new(), &mut free);
+                        for l in free {
+                            if !params.contains(&l) {
+                                push_local(l);
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    }
+
+    fn emit_formals_at_scan_state(
+        fs: &[usize],
+        wd: bool,
+        sc: &HashSet<GlobalId>,
+        sp: &HashSet<usize>,
+        post: &mut HashSet<usize>,
+        post_calls: &mut Vec<(GlobalId, usize)>,
+        param_post_calls: &mut Vec<(usize, usize)>,
+    ) {
+        if wd {
+            for &f in fs { post.insert(f); }
+        } else {
+            for g in sc {
+                for &f in fs {
+                    let pair = (g.clone(), f);
+                    if !post_calls.contains(&pair) { post_calls.push(pair); }
+                }
+            }
+            for &p in sp {
+                for &f in fs {
+                    let pair = (p, f);
+                    if !param_post_calls.contains(&pair) { param_post_calls.push(pair); }
+                }
+            }
+        }
+    }
+
+    #[crate::grows_stack]
+    fn scan_body_post_write(
+        &self,
+        core: &ECore,
+        wrote_direct: bool,
+        seen_callees: &HashSet<GlobalId>,
+        seen_params: &HashSet<usize>,
+        local_captures: &mut HashMap<LocalId, Vec<usize>>,
+        post: &mut HashSet<usize>,
+        post_calls: &mut Vec<(GlobalId, usize)>,
+        param_post_calls: &mut Vec<(usize, usize)>,
+        all_callees: &mut Vec<GlobalId>,
+    ) -> (bool, HashSet<GlobalId>, HashSet<usize>) {
+        let mut wd = wrote_direct;
+        let mut sc = seen_callees.clone();
+        let mut sp = seen_params.clone();
+        match core {
+            ECore::Var(local) => {
+                let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                if let Some(fs) = self.formal_origins.get(&resolved) {
+                    Self::emit_formals_at_scan_state(fs, wd, &sc, &sp, post, post_calls, param_post_calls);
+                }
+                if let Some(caps) = local_captures.get(&resolved) {
+                    Self::emit_formals_at_scan_state(caps, wd, &sc, &sp, post, post_calls, param_post_calls);
+                }
+            }
+            ECore::RefSet(..) | ECore::Foreign(_) => {
+                ecore_each_child(core, &mut |child| {
+                    let (cwd, csc, csp) = self.scan_body_post_write(child, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                    wd = cwd;
+                    sc = csc;
+                    sp = csp;
+                });
+                wd = true;
+            }
+            ECore::Perform { args, .. } => {
+                for arg in args {
+                    (wd, sc, sp) = self.scan_body_post_write(arg, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                }
+                wd = true;
+            }
+            ECore::Prim(PrimOp::Bytes(op)) if !matches!(op,
+                BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New) => {
+                wd = true;
+            }
+            ECore::Let(local, value, body) => {
+                (wd, sc, sp) = self.scan_body_post_write(value, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                let mut caps = Vec::new();
+                self.collect_delayed_formal_captures(value, local_captures, &mut caps);
+                if !caps.is_empty() {
+                    local_captures.insert(*local, caps);
+                }
+                (wd, sc, sp) = self.scan_body_post_write(body, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+            }
+            ECore::Join { body: value, rest: body, .. } => {
+                (wd, sc, sp) = self.scan_body_post_write(value, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                (wd, sc, sp) = self.scan_body_post_write(body, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+            }
+            ECore::If(cond, yes, no) => {
+                let (cwd, csc, csp) = self.scan_body_post_write(cond, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                let mut caps_y = local_captures.clone();
+                let (wd_y, sc_y, sp_y) = self.scan_body_post_write(&yes.body, cwd, &csc, &csp, &mut caps_y, post, post_calls, param_post_calls, all_callees);
+                let mut caps_n = local_captures.clone();
+                let (wd_n, sc_n, sp_n) = self.scan_body_post_write(&no.body, cwd, &csc, &csp, &mut caps_n, post, post_calls, param_post_calls, all_callees);
+                wd = wd_y || wd_n;
+                sc = sc_y;
+                sc.extend(sc_n);
+                sp = sp_y;
+                sp.extend(sp_n);
+            }
+            ECore::Case { scrut, alts } => {
+                let (cwd, csc, csp) = self.scan_body_post_write(scrut, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                if alts.is_empty() {
+                    wd = cwd;
+                    sc = csc;
+                    sp = csp;
+                } else {
+                    let mut any_wd = false;
+                    let mut all_sc = HashSet::new();
+                    let mut all_sp = HashSet::new();
+                    for alt in alts {
+                        let mut alt_caps = local_captures.clone();
+                        let (awd, asc, asp) = self.scan_body_post_write(&alt.body, cwd, &csc, &csp, &mut alt_caps, post, post_calls, param_post_calls, all_callees);
+                        any_wd |= awd;
+                        all_sc.extend(asc);
+                        all_sp.extend(asp);
+                    }
+                    wd = any_wd;
+                    sc = all_sc;
+                    sp = all_sp;
+                }
+            }
+            ECore::Lam { params, body } => {
+                let mut free = Vec::new();
+                free_locals(body, &mut Vec::new(), &mut free);
+                for l in free {
+                    if params.contains(&l) { continue; }
+                    let resolved = self.value_aliases.get(&l).copied().unwrap_or(l);
+                    if let Some(fs) = self.formal_origins.get(&resolved) {
+                        Self::emit_formals_at_scan_state(fs, wd, &sc, &sp, post, post_calls, param_post_calls);
+                    }
+                    if let Some(caps) = local_captures.get(&resolved) {
+                        Self::emit_formals_at_scan_state(caps, wd, &sc, &sp, post, post_calls, param_post_calls);
+                    }
+                }
+            }
+            ECore::Demand(inner, _) => {
+                (wd, sc, sp) = self.scan_body_post_write(inner, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                if !self.deferred_runs_clean(inner) { wd = true; }
+            }
+            ECore::App(head, args) => {
+                let mut callee = &**head;
+                loop {
+                    match callee {
+                        ECore::At(_, next) | ECore::EffCheck(next, _) => callee = next,
+                        ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => callee = body,
+                        _ => break,
+                    }
+                }
+                // Scan `head` under the state BEFORE this call so calling a
+                // formal `f arg` records prior writes against `f` without
+                // self-pairing `(f, f)`, then propagate `callee`'s call effect
+                // across `args` (preserving `(g, x)` in `g x f`).
+                match callee {
+                    ECore::Var(_) => {
+                        (wd, sc, sp) = self.scan_body_post_write(head, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                    }
+                    ECore::Global(..) | ECore::Prim(..) | ECore::Ctor(..) | ECore::DictProj(..) | ECore::Lam { .. } => {}
+                    _ => {
+                        (_, sc, sp) = self.scan_body_post_write(head, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                        wd = true;
+                    }
+                }
+                let mut pre_arg_wd = wd;
+                let mut pre_arg_sc = sc.clone();
+                let mut pre_arg_sp = sp.clone();
+                if let ECore::Var(local) = callee {
+                    let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                    if !self.byte_free_closures.get(&resolved).is_some_and(|arity| args.len() == *arity) {
+                        if let Some((g, _, dirty_prefix)) = self.call_head_origins.get(&resolved) {
+                            if *dirty_prefix {
+                                pre_arg_wd = true;
+                            } else {
+                                pre_arg_sc.insert(g.clone());
+                                if !all_callees.contains(g) { all_callees.push(g.clone()); }
+                            }
+                        } else if let Some(fs) = self.formal_origins.get(&resolved) {
+                            for &f in fs { pre_arg_sp.insert(f); }
+                        } else {
+                            pre_arg_wd = true;
+                        }
+                    }
+                }
+                for arg in args {
+                    (pre_arg_wd, pre_arg_sc, pre_arg_sp) = self.scan_body_post_write(
+                        arg, pre_arg_wd, &pre_arg_sc, &pre_arg_sp, local_captures, post, post_calls, param_post_calls, all_callees,
+                    );
+                }
+                wd = pre_arg_wd;
+                sc = pre_arg_sc;
+                sp = pre_arg_sp;
+                match callee {
+                    ECore::Global(g, _) => {
+                        let param_pairs = self.post_param_calls_for(g);
+                        for (g_pos, x_pos) in param_pairs {
+                            if g_pos >= args.len() || x_pos >= args.len() { continue; }
+                            let mut x_formals = Vec::new();
+                            self.collect_ecore_delayed_or_formal(&args[x_pos], local_captures, &mut x_formals);
+                            if x_formals.is_empty() { continue; }
+                            let mut calls_lam_param = false;
+                            let g_formals = self.record_closure_arg_post_writes(
+                                &args[g_pos],
+                                &x_formals,
+                                local_captures,
+                                post,
+                                post_calls,
+                                param_post_calls,
+                                all_callees,
+                                Some(&mut calls_lam_param),
+                            );
+                            if calls_lam_param || !g_formals.is_empty() {
+                                for pos in 0..args.len() {
+                                    if pos == g_pos || pos == x_pos { continue; }
+                                    if !self.core_may_hold_closure(&args[pos]) { continue; }
+                                    self.record_closure_arg_post_writes(
+                                        &args[pos],
+                                        &x_formals,
+                                        local_captures,
+                                        post,
+                                        post_calls,
+                                        param_post_calls,
+                                        all_callees,
+                                        None,
+                                    );
+                                }
+                            }
+                        }
+                        if self.native_known_leaf_observes_bytes(&g.0) != Some(false) {
+                            sc.insert(g.clone());
+                            if !all_callees.contains(g) { all_callees.push(g.clone()); }
+                        }
+                    }
+                    ECore::Prim(PrimOp::Force) => {
+                        if args.first().is_none_or(|arg| !self.deferred_runs_clean(arg)) {
+                            wd = true;
+                        }
+                    }
+                    ECore::Prim(PrimOp::Bytes(op)) => {
+                        if !matches!(op,
+                            BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                            | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                            | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                            | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New) {
+                            wd = true;
+                        }
+                    }
+                    ECore::Prim(op) => {
+                        if !op.is_pure_arith() && !matches!(op, PrimOp::Value(..)) {
+                            wd = true;
+                        }
+                    }
+                    ECore::Ctor(..) => {}
+                    ECore::DictProj(d, slot, _, _) => {
+                        let mut missing = false;
+                        if self.dict_proj_observes_bytes(d, *slot, Some(args.len()), None, &mut missing, true) || missing {
+                            wd = true;
+                        }
+                    }
+                    ECore::Lam { params, body } if args.len() == params.len() => {
+                        (wd, sc, sp) = self.scan_body_post_write(body, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                    }
+                    ECore::Var(_) => {}
+                    _ => {
+                        wd = true;
+                    }
+                }
+            }
+            _ => {
+                ecore_each_child(core, &mut |child| {
+                    let (cwd, csc, csp) = self.scan_body_post_write(child, wd, &sc, &sp, local_captures, post, post_calls, param_post_calls, all_callees);
+                    wd = cwd;
+                    sc = csc;
+                    sp = csp;
+                });
+            }
+        }
+        (wd, sc, sp)
+    }
+
+    fn collect_ecore_delayed_or_formal(
+        &self,
+        core: &ECore,
+        local_captures: &HashMap<LocalId, Vec<usize>>,
+        out: &mut Vec<usize>,
+    ) {
+        self.collect_delayed_formal_captures(core, local_captures, out);
+        ecore_walk(core, &mut |seen| {
+            if let ESeen::Node(ECore::Var(l)) = seen {
+                let resolved = self.value_aliases.get(l).copied().unwrap_or(*l);
+                if let Some(fs) = self.formal_origins.get(&resolved) {
+                    for &f in fs { if !out.contains(&f) { out.push(f); } }
+                }
+                if let Some(caps) = local_captures.get(&resolved) {
+                    for &f in caps { if !out.contains(&f) { out.push(f); } }
+                }
+            }
+        });
+    }
+
+    #[crate::grows_stack]
+    #[crate::grows_stack]
+    fn core_may_hold_closure(&self, core: &ECore) -> bool {
+        let mut cur = core;
+        loop {
+            match cur {
+                ECore::At(_, next) | ECore::EffCheck(next, _) | ECore::Let(_, _, next) => cur = next,
+                _ => break,
+            }
+        }
+        match cur {
+            ECore::Var(local) => {
+                let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                self.local_tys.get(&resolved).is_none_or(|ty| self.ty_may_hold_closure(&self.uni.zonk(ty)))
+            }
+            ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
+            | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_) | ECore::Lit(_)
+            | ECore::Unit | ECore::StrLit(_) | ECore::Prim(_) => false,
+            ECore::Lam { .. } => true,
+            ECore::Global(g, _) | ECore::Ctor(g, _) => g.0.rsplit_once('.').and_then(|(m, n)| {
+                self.qualified.get(&(m.to_string(), n.to_string()))
+            }).is_none_or(|v| self.ty_may_hold_closure(&self.uni.zonk(&v.scheme.ty))),
+            ECore::App(head, args) => {
+                let mut h = &**head;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = h { h = next; }
+                match h {
+                    ECore::Ctor(..) => args.iter().any(|a| self.core_may_hold_closure(a)),
+                    ECore::Global(g, _) => g.0.rsplit_once('.').and_then(|(m, n)| {
+                        self.qualified.get(&(m.to_string(), n.to_string()))
+                    }).is_none_or(|v| {
+                        let mut ty = &v.scheme.ty;
+                        if let Ty::Forall(scheme) = ty { ty = &scheme.ty; }
+                        let mut remaining = args.len().saturating_sub(v.scheme.ctx.len());
+                        while let Ty::Qual(_, inner) = ty { ty = inner; }
+                        while remaining > 0 {
+                            match ty {
+                                Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => {
+                                    ty = cod;
+                                    remaining -= 1;
+                                }
+                                _ => return true,
+                            }
+                        }
+                        self.ty_may_hold_closure(&self.uni.zonk(ty))
+                    }),
+                    _ => true,
+                }
+            }
+            _ => true,
+        }
+    }
+
+    fn record_closure_arg_post_writes(
+        &self,
+        arg: &ECore,
+        x_formals: &[usize],
+        local_captures: &HashMap<LocalId, Vec<usize>>,
+        post: &mut HashSet<usize>,
+        post_calls: &mut Vec<(GlobalId, usize)>,
+        param_post_calls: &mut Vec<(usize, usize)>,
+        all_callees: &mut Vec<GlobalId>,
+        mut lam_param_called: Option<&mut bool>,
+    ) -> Vec<usize> {
+        let mut lam_callees = Vec::new();
+        let mut closure_direct = self.scan_closure_writes_inner(
+            arg,
+            None,
+            Some(&mut lam_callees),
+            &[],
+            lam_param_called.as_deref_mut(),
+        );
+        let mut g_formals = Vec::new();
+        self.collect_ecore_delayed_or_formal(arg, local_captures, &mut g_formals);
+        let mut inner = arg;
+        loop {
+            match inner {
+                ECore::At(_, next) | ECore::EffCheck(next, _) => inner = next,
+                ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => inner = body,
+                _ => break,
+            }
+        }
+        if let ECore::Var(local) = inner {
+            let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+            if let Some((cg, _, dirty_prefix)) = self.call_head_origins.get(&resolved) {
+                if *dirty_prefix {
+                    closure_direct = true;
+                } else if !lam_callees.contains(cg) {
+                    lam_callees.push(cg.clone());
+                }
+            } else if !self.byte_free_closures.contains_key(&resolved)
+                && g_formals.is_empty()
+                && !self.formal_origins.contains_key(&resolved)
+                && !local_captures.contains_key(&resolved)
+            {
+                closure_direct = true;
+            }
+        }
+        if closure_direct {
+            for f in x_formals { post.insert(*f); }
+        }
+        for cg in &lam_callees {
+            if !all_callees.contains(cg) { all_callees.push(cg.clone()); }
+            for &xf in x_formals {
+                let pair = (cg.clone(), xf);
+                if !post_calls.contains(&pair) { post_calls.push(pair); }
+            }
+        }
+        for &gf in &g_formals {
+            for &xf in x_formals {
+                let pair = (gf, xf);
+                if !param_post_calls.contains(&pair) { param_post_calls.push(pair); }
+            }
+        }
+        g_formals
+    }
+
+    pub(crate) fn scan_closure_writes(
+        &self,
+        core: &ECore,
+        writes: Option<&HashMap<GlobalId, bool>>,
+        callees: Option<&mut Vec<GlobalId>>,
+        lam_bound: &[LocalId],
+    ) -> bool {
+        self.scan_closure_writes_inner(core, writes, callees, lam_bound, None)
+    }
+
+    #[crate::grows_stack]
+    fn scan_closure_writes_inner(
+        &self,
+        core: &ECore,
+        writes: Option<&HashMap<GlobalId, bool>>,
+        mut callees: Option<&mut Vec<GlobalId>>,
+        lam_bound: &[LocalId],
+        mut lam_param_called: Option<&mut bool>,
+    ) -> bool {
+        match core {
+            ECore::RefSet(..) | ECore::Foreign(_) | ECore::Perform { .. } => true,
+            ECore::Prim(PrimOp::Bytes(op)) => !matches!(op,
+                BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New),
+            ECore::Prim(PrimOp::Force) => true,
+            ECore::Prim(op) => !op.is_pure_arith() && !matches!(op, PrimOp::Value(..)),
+            ECore::Global(g, _) => {
+                if let Some(ref mut out) = callees {
+                    if !out.contains(g) { out.push(g.clone()); }
+                }
+                writes.is_some_and(|w| self.callee_writes_bytes_or_region(g, w))
+            }
+            ECore::Demand(inner, _) => !self.deferred_runs_clean(inner)
+                || self.scan_closure_writes_inner(inner, writes, callees, lam_bound, lam_param_called),
+            ECore::DictProj(d, slot, _, _) => {
+                let mut missing = false;
+                self.dict_proj_observes_bytes(d, *slot, None, None, &mut missing, true) || missing
+            }
+            ECore::App(head, args) => {
+                for a in args {
+                    if self.scan_closure_writes_inner(a, writes, callees.as_deref_mut(), lam_bound, lam_param_called.as_deref_mut()) {
+                        return true;
+                    }
+                }
+                let mut callee = &**head;
+                loop {
+                    match callee {
+                        ECore::At(_, next) | ECore::EffCheck(next, _) => callee = next,
+                        ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => callee = body,
+                        _ => break,
+                    }
+                }
+                match callee {
+                    ECore::Global(g, _) => {
+                        if let Some(ref mut out) = callees {
+                            if !out.contains(g) { out.push(g.clone()); }
+                        }
+                        writes.is_some_and(|w| self.callee_writes_bytes_or_region(g, w))
+                    }
+                    ECore::Ctor(..) => false,
+                    ECore::Prim(op) => self.scan_closure_writes_inner(&ECore::Prim(*op), writes, callees, lam_bound, lam_param_called),
+                    ECore::DictProj(d, slot, _, _) => {
+                        let mut missing = false;
+                        self.dict_proj_observes_bytes(d, *slot, Some(args.len()), None, &mut missing, true) || missing
+                    }
+                    ECore::Lam { params, body } => {
+                        let mut inner_bound = lam_bound.to_vec();
+                        inner_bound.extend(params);
+                        self.scan_closure_writes_inner(body, writes, callees, &inner_bound, lam_param_called)
+                    }
+                    ECore::Var(local) => {
+                        let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                        if self.byte_free_closures.get(&resolved).is_some_and(|arity| args.len() == *arity) {
+                            return false;
+                        }
+                        if lam_bound.contains(local) || lam_bound.contains(&resolved) {
+                            if let Some(flag) = lam_param_called.as_deref_mut() {
+                                *flag = true;
+                            }
+                            return false;
+                        }
+                        if let Some((g, _, dirty_prefix)) = self.call_head_origins.get(&resolved) {
+                            if *dirty_prefix {
+                                return true;
+                            }
+                            if let Some(ref mut out) = callees {
+                                if !out.contains(g) { out.push(g.clone()); }
+                            }
+                            writes.is_some_and(|w| self.callee_writes_bytes_or_region(g, w))
+                        } else if callees.is_some() && self.formal_origins.contains_key(&resolved) {
+                            // Calling this definition's own formal parameter is checked
+                            // at each call site against the actual closure argument(s).
+                            false
+                        } else {
+                            // Calling an unknown local (or an outer variable inside a
+                            // closure argument) may write when invoked.
+                            true
+                        }
+                    }
+                    _ => true,
+                }
+            }
+            ECore::Lam { params, body } => {
+                let mut inner_bound = lam_bound.to_vec();
+                inner_bound.extend(params);
+                self.scan_closure_writes_inner(body, writes, callees, &inner_bound, lam_param_called)
+            }
+            _ => {
+                let mut writes_any = false;
+                ecore_each_child(core, &mut |child| {
+                    writes_any |= self.scan_closure_writes_inner(child, writes, callees.as_deref_mut(), lam_bound, lam_param_called.as_deref_mut());
+                });
+                writes_any
+            }
+        }
+    }
+
+    fn closure_arg_is_write_free(&self, arg: &Option<ECore>, closure_writes: &HashMap<GlobalId, bool>) -> bool {
+        let Some(mut cur) = arg.as_ref() else { return false };
+        loop {
+            match cur {
+                ECore::At(_, next) | ECore::EffCheck(next, _) => cur = next,
+                ECore::Let(_, val, body) if matches!(**val, ECore::Unit) => cur = body,
+                _ => break,
+            }
+        }
+        match cur {
+            ECore::Lam { params, body } => !self.scan_closure_writes(body, Some(closure_writes), None, params),
+            ECore::Global(g, _) => !self.callee_writes_bytes_or_region(g, closure_writes),
+            ECore::App(_, app_args) => self.resolve_core_call_head(cur)
+                .is_some_and(|(g, _, dirty_prefix)| !dirty_prefix && !self.callee_writes_bytes_or_region(&g, closure_writes))
+                && app_args.iter().all(|a| !self.scan_closure_writes(a, Some(closure_writes), None, &[])),
+            ECore::Var(local) => {
+                let resolved = self.value_aliases.get(local).copied().unwrap_or(*local);
+                self.byte_free_closures.contains_key(&resolved)
+                    || self.call_head_origins.get(&resolved)
+                        .is_some_and(|(g, _, dirty_prefix)| !dirty_prefix && !self.callee_writes_bytes_or_region(g, closure_writes))
+            }
+            ECore::Proj(base, pf, ..) => {
+                let mut inner = &**base;
+                while let ECore::At(_, next) | ECore::EffCheck(next, _) = inner { inner = next; }
+                if let ECore::Var(src) = inner {
+                    let src = self.value_aliases.get(src).copied().unwrap_or(*src);
+                    return self.local_field_call_origins.get(&(src, pf.slot))
+                        .is_some_and(|(g, _, dirty_prefix)| !dirty_prefix && !self.callee_writes_bytes_or_region(g, closure_writes));
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Transitive forwarding of `(closure_param, used_formal)` pairs across
+    /// `def_formal_edges`: if `fwd` forwards `g` and `x` to `callee`'s pair,
+    /// `fwd` inherits `(g, x)` as well.
+    fn post_param_calls_for(&self, id: &GlobalId) -> Vec<(usize, usize)> {
+        if self.def_post_param_calls.is_empty() {
+            return Vec::new();
+        }
+        if let Some(cached) = &self.ev_closure_cache.borrow().post_param_calls {
+            return cached.get(id).cloned().unwrap_or_default();
+        }
+        let mut closure = self.def_post_param_calls.clone();
+        loop {
+            let mut additions: Vec<(GlobalId, (usize, usize))> = Vec::new();
+            for (caller, edges) in &self.def_formal_edges {
+                for (callee_id, g_callee, g_caller) in edges {
+                    let Some(callee_pairs) = closure.get(callee_id) else { continue };
+                    for &(pair_g, pair_x) in callee_pairs {
+                        if pair_g != *g_callee { continue; }
+                        for (c2, x_callee, x_caller) in edges {
+                            if c2 == callee_id && *x_callee == pair_x {
+                                additions.push((caller.clone(), (*g_caller, *x_caller)));
+                            }
+                        }
+                    }
+                }
+            }
+            let mut grew = false;
+            for (caller, pair) in additions {
+                let list = closure.entry(caller).or_default();
+                if !list.contains(&pair) {
+                    list.push(pair);
+                    grew = true;
+                }
+            }
+            if !grew { break; }
+        }
+        let res = closure.get(id).cloned().unwrap_or_default();
+        self.ev_closure_cache.borrow_mut().post_param_calls = Some(closure);
+        res
+    }
+
+    /// The per-definition post-write formal sets, closed over indirect writes
+    /// and forwarding: a formal used after an indirect writing call, or
+    /// forwarded at a callee formal that is itself used after a write, is
+    /// itself used after a write.
+    fn post_write_formals_for(&self, id: &GlobalId) -> Option<std::collections::HashSet<usize>> {
+        if let Some(cached) = &self.ev_closure_cache.borrow().post_write_formals {
+            return cached.get(id).cloned();
+        }
+        let writes = self.writes_closure();
+        let mut closure = self.def_post_write_formals.clone();
+        for (caller, post_calls) in &self.def_post_call_formals {
+            for (callee_id, formal) in post_calls {
+                if self.callee_writes_bytes_or_region(callee_id, &writes) {
+                    closure.entry(caller.clone()).or_default().insert(*formal);
+                }
+            }
+        }
+        loop {
+            let mut additions: Vec<(GlobalId, usize)> = Vec::new();
+            for (caller, edges) in &self.def_formal_edges {
+                for (callee_id, callee_pos, caller_formal) in edges {
+                    if closure.get(callee_id).is_some_and(|s| s.contains(callee_pos)) {
+                        additions.push((caller.clone(), *caller_formal));
+                    }
+                }
+            }
+            let mut grew = false;
+            for (caller, formal) in additions {
+                if closure.entry(caller).or_default().insert(formal) { grew = true; }
+            }
+            if !grew { break; }
+        }
+        let res = closure.get(id).cloned();
+        self.ev_closure_cache.borrow_mut().post_write_formals = Some(closure);
+        res
+    }
+
+    /// Whether a checked body writes memory (a `Bytes` set or a `refSet`),
+    /// descending closure bodies.
+    pub(crate) fn core_has_write(core: &ECore) -> bool {
+        let mut writes = false;
+        ecore_walk(core, &mut |seen| {
+            if let ESeen::Node(node) = seen {
+                match node {
+                    ECore::RefSet(..) => writes = true,
+                    ECore::Prim(PrimOp::Bytes(op)) if !matches!(op,
+                        BytesOp::Len | BytesOp::LenI64 | BytesOp::Get | BytesOp::GetU8
+                        | BytesOp::GetU8At | BytesOp::LoadLe32 | BytesOp::LoadLe32At
+                        | BytesOp::LoadLe64 | BytesOp::LoadLe64At | BytesOp::LoadU128
+                        | BytesOp::LoadU128At | BytesOp::Data | BytesOp::Compare | BytesOp::New) => writes = true,
+                    _ => {}
+                }
+            }
+        });
+        writes
+    }
+
+    fn core_writes_region(core: &ECore) -> bool {
+        let mut found = false;
+        ecore_walk(core, &mut |seen| {
+            if let ESeen::Node(node) = seen {
+                if matches!(node, ECore::RefSet(..)) {
+                    found = true;
+                }
+            }
+        });
+        found
+    }
+
+    /// A local bound to a `delay`ed closure or a codata literal holds code
+    /// that runs when it is forced or observed. Its bodies are known here.
+    fn note_deferred_value(&mut self, local: LocalId, core: &ECore) {
+        let mut value = core;
+        loop {
+            match value {
+                ECore::Let(_, bound, body) if matches!(**bound, ECore::Unit) => value = body,
+                ECore::Let(bound, inner, body) if matches!(&**body, ECore::Var(v) if v == bound) => value = inner,
+                _ => break,
+            }
+        }
+        if let ECore::Lam { params, body } = value {
+            let mut missing = false;
+            if !params.is_empty() && !self.native_core_effect(body, None, &mut missing, true) && !missing {
+                self.byte_free_closures.insert(local, params.len());
+            }
+            if Self::core_writes_region(body) {
+                self.region_writing_deferred.insert(local);
+            }
+            return;
+        }
+        let ECore::App(head, arguments) = value else { return };
+        let deferred = match &**head {
+            ECore::Prim(PrimOp::Delay) | ECore::Ctor(..) => arguments.iter()
+                .map(|argument| {
+                    // A closure's capture origin wraps it.
+                    let mut argument = argument;
+                    while let ECore::Let(_, value, body) = argument {
+                        if !matches!(**value, ECore::Unit) { break; }
+                        argument = body;
+                    }
+                    match argument {
+                        ECore::Lam { params, body } if params.len() == 1 => Some(&**body),
+                        _ => None,
+                    }
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let Some(bodies) = deferred.filter(|bodies| !bodies.is_empty()) else { return };
+        let mut missing = false;
+        if bodies.iter().all(|body| !self.native_core_effect(body, None, &mut missing, true)) && !missing {
+            self.byte_free_deferred.insert(local);
+        }
+        if bodies.iter().any(|body| Self::core_writes_region(body)) {
+            self.region_writing_deferred.insert(local);
+        }
+    }
+
+    /// Whether running the deferred code `core` names is known to touch no
+    /// byte content: a local recorded by `note_deferred_body` or
+    /// `note_deferred_value`, under any alias.
+    fn deferred_runs_clean(&self, core: &ECore) -> bool {
+        let ECore::Var(local) = core else { return false };
+        let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+        self.byte_free_deferred.contains(&local)
+    }
+
+    /// Whether a desugaring's call of a class method touches no byte
+    /// content: the method's dictionary is settled now when its types are
+    /// closed, and the selected instance method, already checked, is then
+    /// scanned. A method of an instance that takes no dictionaries cannot
+    /// run code of its type parameters, so its own body is all it runs.
+    /// An instance of the module being checked is checked after its
+    /// definitions, so its literals stay barriers.
+    fn method_runs_clean(&mut self, method: &ECore) -> bool {
+        let mut probe = method.clone();
+        self.settle_closed_method_dictionary(&mut probe, None);
+        let ECore::DictProj(dictionary, slot, ..) = &probe else { return false };
+        let ECore::InstDict(instance, contexts, _, _) = &**dictionary else { return false };
+        let Some(def) = self.instance_defs.iter().find(|def| def.id == *instance) else { return false };
+        if !contexts.is_empty() || def.subdict_count != 0 || def.own.get(*slot) != Some(&0) { return false }
+        let Some(unit) = def.methods.get(*slot) else { return false };
+        let mut missing = false;
+        !self.native_callable_effect(unit, None, &mut missing, true) && !missing
     }
 
     /// Register a binder's usage obligation (first registration for a

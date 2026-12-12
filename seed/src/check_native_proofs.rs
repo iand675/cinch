@@ -39,6 +39,32 @@ struct NativeNoByteDebt {
     scope: Vec<LocalId>,
 }
 
+/// The data types of `fields_of` all of whose fields are free of evidence
+/// and closures, or of closures alone when `proofs_allowed`. A type
+/// parameter field is free here: the type's arguments are judged where it
+/// is used. A greatest fixpoint, so recursive types qualify.
+fn free_data_types(fields_of: &HashMap<String, Vec<Ty>>, proofs_allowed: bool) -> HashSet<String> {
+    #[crate::grows_stack]
+    fn field_free(ty: &Ty, free: &HashSet<String>, proofs_allowed: bool) -> bool {
+        match ty {
+            Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) | Ty::Param(_) => true,
+            Ty::Prp(_) => proofs_allowed,
+            Ty::Tuple(items) => items.iter().all(|item| field_free(item, free, proofs_allowed)),
+            Ty::Adt(head, arguments) => free.contains(head.as_str())
+                && arguments.iter().all(|argument| field_free(argument, free, proofs_allowed)),
+            _ => false,
+        }
+    }
+    let mut free: HashSet<String> = fields_of.keys().cloned().collect();
+    loop {
+        let next: HashSet<String> = free.iter()
+            .filter(|identity| fields_of[*identity].iter().all(|field| field_free(field, &free, proofs_allowed)))
+            .cloned()
+            .collect();
+        if next.len() == free.len() { return free; }
+        free = next;
+    }
+}
 
 impl Checker {
     fn retains_native_source_unit(&self, id: &GlobalId) -> bool {
@@ -49,10 +75,39 @@ impl Checker {
     fn native_type_carries_byte_evidence(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Prp(prop) => self.ev_prop_observes_bytes(prop, &Env::default()),
-            Ty::Adt(head, arguments) => self.native_live_evidence_types.contains(head.as_str())
-                || arguments.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
+            // An index that reads a buffer can be what a proof field of
+            // the type is about (`Pkg (rd0 b)` holding `rd0 b <= 3`), or a
+            // refinement synonym whose predicate observes a buffer.
+            Ty::Adt(head, arguments) => {
+                if let Some(RefineView { base, pred, .. }) = self.refine_view(ty) {
+                    if self.ev_prop_observes_bytes(&pred, &Env::default()) {
+                        return true;
+                    }
+                    return base.is_some_and(|b| self.native_type_carries_byte_evidence(&self.uni.zonk(&b)));
+                }
+                self.native_live_evidence_types.contains(head.as_str())
+                    || arguments.iter().any(|ty| match ty {
+                        Ty::Idx(term) => self.ev_index_observes_bytes(term, &Env::default()),
+                        ty => self.native_type_carries_byte_evidence(ty),
+                    })
+            }
+            Ty::App(head, arguments) => self.native_type_carries_byte_evidence(head)
+                || arguments.iter().any(|ty| match ty {
+                    Ty::Idx(term) => self.ev_index_observes_bytes(term, &Env::default()),
+                    ty => self.native_type_carries_byte_evidence(ty),
+                }),
             Ty::Tuple(fields) => fields.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
-            Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.native_type_carries_byte_evidence(inner),
+            Ty::Sigma { dom, cod, .. } => {
+                self.native_type_carries_byte_evidence(dom) || self.native_type_carries_byte_evidence(cod)
+            }
+            Ty::Ref(_, inner) | Ty::Mut(_, inner) | Ty::Via(inner, _) => {
+                self.native_type_carries_byte_evidence(inner)
+            }
+            Ty::Forall(scheme) => self.native_type_carries_byte_evidence(&scheme.ty),
+            Ty::Qual(_, body) => self.native_type_carries_byte_evidence(body),
+            // Deferred code hands over what it holds when it runs.
+            Ty::Later { inner, .. } | Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } =>
+                self.native_type_carries_byte_evidence(inner),
             Ty::Fun(_, _, _, result) | Ty::Pi { cod: result, .. } =>
                 self.native_type_carries_byte_evidence(result),
             _ => false,
@@ -132,10 +187,6 @@ impl Checker {
         NativeByteObservation::Deferred(callee)
     }
 
-    fn native_live_byte_location(location: &str) -> bool {
-        location == BYTE_CONTENT_EPOCH || location.starts_with(NATIVE_PENDING_BYTE_PREFIX)
-    }
-
     fn record_native_no_byte_debt(&mut self, local: LocalId, location: &str, span: ast::Span) -> Result<()> {
         let Some(name) = location.strip_prefix(NATIVE_PENDING_BYTE_PREFIX) else { return Ok(()) };
         let callee = GlobalId(name.to_owned().into());
@@ -198,6 +249,134 @@ impl Checker {
             .or_else(|| self.byte_free_units.get(id).copied())
     }
 
+    /// Whether an argument passed to `callee` (a lambda written in place or
+    /// a local bound to one, applied to fewer arguments than it has
+    /// parameters) lands in that lambda's own body, which the byte scan
+    /// found writes nothing. An argument past its parameters goes to the
+    /// function the body returns, which no scan saw.
+    fn unwrap_call_spine(mut head: &ECore) -> (&ECore, usize) {
+        let mut supplied = 0;
+        loop {
+            match head {
+                ECore::EffCheck(inner, _) | ECore::At(_, inner) => head = inner,
+                ECore::App(inner, arguments) => {
+                    supplied += arguments.len();
+                    head = inner;
+                }
+                ECore::Let(_, value, body) if matches!(**value, ECore::Unit) => head = body,
+                _ => break,
+            }
+        }
+        (head, supplied)
+    }
+
+    fn callee_runs_clean(&self, callee: &ECore) -> bool {
+        let (head, supplied) = Self::unwrap_call_spine(callee);
+        match head {
+            ECore::Lam { params, body } => {
+                let mut missing = false;
+                supplied < params.len() && !self.native_core_effect(body, None, &mut missing, true) && !missing
+            }
+            ECore::Var(local) => {
+                let local = self.value_aliases.get(local).unwrap_or(local);
+                self.byte_free_closures.get(local).is_some_and(|arity| supplied < *arity)
+            }
+            _ => false,
+        }
+    }
+
+    /// A saturated call of a checked unit whose actual body, with every
+    /// body it calls, observes no byte content (the scan footprints trust)
+    /// cannot write a buffer either, so it advances no byte epoch. Any
+    /// other head, an over-application (it runs the function the unit
+    /// returns), a callee not checked yet and a body the scan cannot close
+    /// all stay barriers. Arguments already recorded their own writes.
+    fn checked_call_leaves_bytes(&self, call: &ECore) -> bool {
+        let (head, supplied) = Self::unwrap_call_spine(call);
+        // A lambda whose body touches no buffer, written in place or bound
+        // to a local, applied to exactly its parameters (an over-application
+        // runs what it returns).
+        let mut missing = false;
+        match head {
+            ECore::Lam { params, body } => {
+                return supplied == params.len() && !self.native_core_effect(body, None, &mut missing, true) && !missing;
+            }
+            ECore::Var(local) => {
+                let local = self.value_aliases.get(local).unwrap_or(local);
+                return self.byte_free_closures.get(local).is_some_and(|arity| supplied == *arity);
+            }
+            ECore::DictProj(dictionary, slot, _, _) => {
+                return !self.dict_proj_observes_bytes(dictionary, *slot, Some(supplied), None, &mut missing, true)
+                    && !missing;
+            }
+            _ => {}
+        }
+        let ECore::Global(global_id, _) = head else { return false };
+        if let Some(observes) = self.native_known_leaf_observes_bytes(&global_id.0) {
+            return !observes;
+        }
+        if self.native_unit_arity(global_id).is_some_and(|arity| supplied > 0 && supplied < arity) {
+            return true;
+        }
+        if !self.native_unit_arity(global_id).is_some_and(|arity| supplied <= arity) {
+            return false;
+        }
+        !self.native_callable_effect(global_id, None, &mut missing, true) && !missing
+    }
+
+    fn dict_proj_observes_bytes(&self, dictionary: &ECore, slot: usize, supplied: Option<usize>,
+        visiting: Option<&NativeEffectPath<'_>>, missing: &mut bool, defer_missing: bool) -> bool {
+        let resolved: GlobalId;
+        let instance_id = match dictionary {
+            ECore::InstDict(instance, contexts, _types, _) => {
+                if !contexts.is_empty() { return true; }
+                instance
+            }
+            ECore::Hole(id) => {
+                let Some(want) = self.wants.iter().find(|want| want.id == *id) else { return true };
+                let wanted = self.uni.zonk_class(&want.class);
+                if wanted.args.iter().any(|ty| !self.uni.free_metas(ty).is_empty()) { return true; }
+                if let Some(selected) = &want.solved {
+                    let DictExpr::Instance(instance, contexts, _types) = selected else { return true };
+                    if !contexts.is_empty() { return true; }
+                    instance
+                } else {
+                    let (_, _guard) = self.uni.enter_snapshot();
+                    let mut resolver = DictionaryResolver {
+                        checker: self,
+                        uni: ResolverUni::Shared(&self.uni),
+                        transfers: Vec::new(),
+                    };
+                    let Ok(Solved(DictExpr::Instance(instance, contexts, _types))) =
+                        resolver.solve(&wanted, &want.scope, 0, want.span)
+                    else { return true };
+                    if !contexts.is_empty()
+                        || resolver.transfers.iter().any(|t| !t.obligs.is_empty() || t.container.is_some() || !t.subdicts.is_empty())
+                    {
+                        return true;
+                    }
+                    resolved = instance;
+                    &resolved
+                }
+            }
+            _ => return true,
+        };
+        let Some(def) = self.instance_defs.iter().find(|def| def.id == *instance_id) else { return true };
+        if def.subdict_count != 0 || def.own.get(slot) != Some(&0) { return true; }
+        let Some(method) = def.methods.get(slot) else { return true };
+        if let Some(supplied) = supplied {
+            if let Some(observes) = self.native_known_leaf_observes_bytes(&method.0) {
+                return observes;
+            }
+            if let Some(arity) = self.native_unit_arity(method) {
+                if supplied > arity {
+                    return true;
+                }
+            }
+        }
+        self.native_callable_effect(method, visiting, missing, defer_missing)
+    }
+
     /// The visible parameters among a unit's `runtime` ones. A definition's
     /// leading runtime parameters are its module's parameters, its class
     /// dictionaries and its implicit values, none of which a source
@@ -220,12 +399,21 @@ impl Checker {
     /// `Lazy`) or a value of a type variable (which may be either) is never
     /// recorded: what its result does when applied or forced is not in its
     /// body (`pass t = t`). Its result is what remains of its type after
-    /// its visible parameters; `arity` counts its runtime ones.
+    /// its visible parameters and the proof and type binders among and
+    /// after them, which take no runtime word; `arity` counts its runtime
+    /// ones.
     fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
         let Some(visible) = self.native_visible_arity(id, arity) else { return };
         let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
+        let transparent = |ty: &Ty| matches!(ty, Ty::Fun(domain, ..) | Ty::Pi { dom: domain, .. }
+            if matches!(self.uni.zonk(domain), Ty::Prp(_) | Ty::Sort(_)));
         let mut result = &value.scheme.ty;
-        for _ in 0..visible {
+        for position in 0..=visible {
+            while transparent(result) {
+                let (Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. }) = result else { return };
+                result = cod;
+            }
+            if position == visible { break; }
             match result {
                 Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
                 _ => return,
@@ -271,7 +459,10 @@ impl Checker {
                         || self.native_core_effect(head, visiting, missing, defer_missing)
                         || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing))
                 }
-                ECore::Prim(_) | ECore::Ctor(..) | ECore::DictProj(..) =>
+                ECore::DictProj(dictionary, slot, _, _) =>
+                    self.dict_proj_observes_bytes(dictionary, *slot, Some(arguments.len()), visiting, missing, defer_missing)
+                        || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing)),
+                ECore::Prim(_) | ECore::Ctor(..) =>
                     self.native_core_effect(head, visiting, missing, defer_missing)
                         || arguments.iter().any(|argument| self.native_core_effect(argument, visiting, missing, defer_missing)),
                 _ => true,
@@ -286,14 +477,18 @@ impl Checker {
                 || self.native_core_effect(&no.body, visiting, missing, defer_missing),
             ECore::Case { scrut, alts } => self.native_core_effect(scrut, visiting, missing, defer_missing)
                 || alts.iter().any(|alt| self.native_core_effect(&alt.body, visiting, missing, defer_missing)),
-            ECore::DictProj(dictionary, slot, _, _) => {
-                let ECore::InstDict(instance, contexts, types, _) = &**dictionary else { return true };
-                if !contexts.is_empty() || !types.is_empty() { return true; }
-                self.closed_comparison_method(instance, *slot).is_none_or(|method|
-                    self.native_callable_effect(method, visiting, missing, defer_missing))
-            }
+            // A record field read touches no buffer (a codata observation
+            // applies the closure it reads, an application scanned above).
+            ECore::Proj(base, ..) => self.native_core_effect(base, visiting, missing, defer_missing),
+            // Source positions (meta lints, `#[materialize]`) and effect
+            // checks wrap a term without running anything of their own.
+            ECore::At(_, inner) | ECore::EffCheck(inner, _) =>
+                self.native_core_effect(inner, visiting, missing, defer_missing),
+            ECore::DictProj(dictionary, slot, _, _) =>
+                self.dict_proj_observes_bytes(dictionary, *slot, None, visiting, missing, defer_missing),
+            // A pending literal (`Lit`) resolves to one of these constants.
             ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
-                | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_)
+                | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_) | ECore::Lit(_)
                 | ECore::Unit | ECore::Var(_) | ECore::Ctor(..) | ECore::StrLit(_) => false,
             _ => true,
         }
@@ -314,34 +509,91 @@ impl Checker {
     }
 
     fn record_ev_carrier_use(&self, local: LocalId, span: ast::Span) {
+        self.record_formal_read(local);
         if self.ev_derivs.contains_key(&local) {
             self.note_pattern_scope_read();
-            self.ev_uses.borrow_mut().push((local, vec![BYTE_CONTENT_EPOCH.to_owned()], self.ev_writes.len(), span));
+            // The footprint the carrier's evidence is about: the regions a
+            // `Dec (copyOut m < 5)` or a refined value observes, else the
+            // byte-content epoch. A region write then invalidates it.
+            let mut footprint = self.ev_footprints.get(&local).cloned().unwrap_or_default();
+            if footprint.is_empty() {
+                footprint.push(BYTE_CONTENT_EPOCH.to_owned());
+            }
+            self.ev_uses.borrow_mut().push((local, footprint, self.ev_writes.len(), span));
         }
     }
 
-    fn ev_callee_carrier(&self, core: &ECore) -> Option<LocalId> {
-        self.ev_carrier_local(core, true)
+    /// A value handed on (an argument, a constructor field, a literal
+    /// element, a definition's result) is taken as fresh where it lands, so
+    /// handing it on is a use of the oldest evidence it holds or captures,
+    /// however it is spelled. Only a type that cannot hold evidence at all
+    /// exempts it.
+    fn record_ev_value_use(&self, value: &ECore, ty: &Ty, span: ast::Span) {
+        if !self.ty_may_hold_evidence(&self.uni.zonk(ty)) {
+            return;
+        }
+        if let Some(local) = self.ev_carrier_local(value) {
+            self.record_ev_carrier_use(local, span);
+        }
     }
 
-    /// Only actual uses of an outer observation are captured. A proof first
-    /// derived inside the lambda is checked at invocation, not its creation.
-    fn capture_ev_closure(&mut self, core: ECore, env: &Env, uses_start: usize) -> ECore {
-        let captured = {
-            let uses = self.ev_uses.borrow();
-            uses[uses_start..].iter()
-                .filter(|(_, footprint, _, _)| footprint.iter().any(|item| Self::native_live_byte_location(item)))
-                .filter_map(|(local, _, _, _)| self.ev_derivs.get(local).copied())
-                .filter(|derivation| env.locals.iter().any(|(_, local, _)| {
-                    let local = self.value_aliases.get(local).unwrap_or(local);
-                    self.ev_derivs.get(local) == Some(derivation)
-                }))
-                .min_by_key(|(epoch, _)| *epoch)
-        };
-        let Some(derivation) = captured else { return core };
+    /// A definition's result goes to its caller, who takes it as made at
+    /// the call: returning it is a use, after every write the body made.
+    fn record_ev_result_use(&self, body: &ECore, result: &Ty, span: ast::Span) {
+        self.record_ev_value_use(body, result, span);
+    }
+
+    fn ev_callee_carrier(&self, core: &ECore) -> Option<LocalId> {
+        self.ev_carrier_local(core)
+    }
+
+    /// The oldest evidence a deferred body checked from `uses_start` and
+    /// `locals_start` uses from outside it: a local bound before the body
+    /// (a parameter, a `case`-bound proof) or one that inherited the
+    /// derivation of a local in scope there. What the body derives itself
+    /// is checked each time it runs, not where it is made.
+    fn captured_ev_derivation(&self, env: &Env, uses_start: usize, locals_start: LocalId) -> Option<(usize, ast::Span)> {
+        let uses = self.ev_uses.borrow();
+        uses[uses_start.min(uses.len())..].iter()
+            .filter_map(|(local, _, _, _)| {
+                let derivation = *self.ev_derivs.get(local)?;
+                let resolved = self.value_aliases.get(local).unwrap_or(local);
+                let outer = local.0 < locals_start.0 || resolved.0 < locals_start.0
+                    || env.locals.iter().any(|(_, scoped, _)| self.ev_derivs.get(scoped) == Some(&derivation));
+                outer.then_some(derivation)
+            })
+            .min_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// A closure is as old as the evidence its body uses from outside:
+    /// that evidence is used again whenever the closure runs.
+    /// The union of the footprints of the uses captured since `uses_start`
+    /// from outside the deferred body: what a closure or memo cell is about,
+    /// regions included (a `Dec (copyOut m < 5)` captured by a closure makes
+    /// the closure as old as that region evidence).
+    fn captured_footprint(&self, env: &Env, uses_start: usize, locals_start: LocalId) -> Vec<String> {
+        let uses = self.ev_uses.borrow();
+        let mut out: Vec<String> = Vec::new();
+        for (local, footprint, _, _) in uses[uses_start.min(uses.len())..].iter() {
+            let Some(derivation) = self.ev_derivs.get(local) else { continue };
+            let resolved = self.value_aliases.get(local).unwrap_or(local);
+            let outer = local.0 < locals_start.0 || resolved.0 < locals_start.0
+                || env.locals.iter().any(|(_, scoped, _)| self.ev_derivs.get(scoped) == Some(derivation));
+            if !outer { continue; }
+            for f in footprint {
+                if !out.contains(f) { out.push(f.clone()); }
+            }
+        }
+        out
+    }
+
+    fn capture_ev_closure(&mut self, core: ECore, env: &Env, uses_start: usize, locals_start: LocalId) -> ECore {
+        let Some(derivation) = self.captured_ev_derivation(env, uses_start, locals_start) else { return core };
+        let footprint = self.captured_footprint(env, uses_start, locals_start);
         let origin = self.fresh_local();
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, derivation);
+        if !footprint.is_empty() { self.ev_footprints.insert(origin, footprint); }
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
@@ -371,6 +623,43 @@ impl Checker {
         helpers
     }
 
+    /// A memo cell is as old as the oldest evidence its body holds or uses
+    /// from outside: forcing it hands that over.
+    fn note_deferred_age(&mut self, cell: LocalId, body: &ECore, env: &Env, uses_start: usize, locals_start: LocalId) {
+        let held = self.ev_carrier_below(body, locals_start).map(|local| self.ev_derivs[&local]);
+        let used = self.captured_ev_derivation(env, uses_start, locals_start);
+        if let Some(derivation) = held.into_iter().chain(used).min_by_key(|(epoch, _)| *epoch) {
+            let footprint = self.captured_footprint(env, uses_start, locals_start);
+            self.ev_derivs.insert(cell, derivation);
+            if !footprint.is_empty() { self.ev_footprints.insert(cell, footprint); }
+            return;
+        }
+        // The body derives its own byte or region evidence (a `decide` or a
+        // call) and runs once, at the first demand. The value it hands over
+        // is dated there; every later demand reuses that age.
+        let carries = self.local_tys.get(&cell).is_none_or(|ty| {
+            let ty = self.uni.zonk(ty);
+            self.native_type_carries_byte_evidence(&ty) || !self.ty_evidence_footprint(&ty, env).is_empty()
+        });
+        if carries {
+            self.memo_cells.insert(cell);
+        }
+    }
+
+    /// A memo cell's cached value is dated at its first demand: the body
+    /// ran then, so evidence it derived is that old at every later demand.
+    fn note_memo_demand(&mut self, cell: LocalId, span: ast::Span) {
+        if self.memo_cells.remove(&cell) {
+            self.ev_derivs.insert(cell, (self.ev_writes.len(), span));
+            let footprint = self.local_tys.get(&cell).map(|ty| {
+                let ty = self.uni.zonk(ty);
+                self.ty_evidence_footprint(&ty, &Env::default())
+            }).unwrap_or_default();
+            if !footprint.is_empty() {
+                self.ev_footprints.insert(cell, footprint);
+            }
+        }
+    }
     /// Run after ordinary global headers/layouts exist, before any body is
     /// finalized. Syntax references select necessary temporary retention;
     /// they never supply an equation, readonly fact, or proof authority.
@@ -390,6 +679,23 @@ impl Checker {
             }
             if !changed { break; }
         }
+        // Data types no field of which can hold evidence (or, for the second
+        // set, a closure), their type arguments aside: those are judged where
+        // the type is used. A greatest fixpoint, so `List` qualifies.
+        let mut fields_of: HashMap<String, Vec<Ty>> = HashMap::new();
+        for value in self.qualified.values() {
+            let ValueKind::Ctor { field_tys, .. } = &value.kind else { continue };
+            let mut result = &value.scheme.ty;
+            while let Ty::Fun(_, _, _, next) | Ty::Pi { cod: next, .. } = result { result = next; }
+            if let Ty::Adt(identity, _) = result {
+                fields_of.entry(identity.to_string()).or_default().extend(field_tys.iter().cloned());
+            }
+        }
+        for (module, name) in &self.codata_types {
+            fields_of.remove(&format!("{module}.{name}"));
+        }
+        self.evidence_free_types = free_data_types(&fields_of, false);
+        self.closure_free_types = free_data_types(&fields_of, true);
         #[crate::grows_stack]
         fn prop_heads(prop: &PTerm, heads: &mut Vec<(String, usize)>) {
             match prop {

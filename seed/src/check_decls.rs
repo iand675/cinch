@@ -18770,6 +18770,7 @@ impl Checker {
         }
         let erased_suffix = source_params.iter().position(Option::is_none)
             .map(|first| &source_params[first..]);
+        let erased_stages = erased_suffix.map_or(0, erased_parameter_stage_count);
         // Usage obligations for the parameters: the arrow's declared
         // multiplicity, with the parameter's source name for diagnostics
         // (ownership and usage design, section 2).
@@ -18901,6 +18902,20 @@ impl Checker {
         let outer_facts = std::mem::replace(&mut self.param_facts, own_facts);
         let outer_result_params = std::mem::replace(&mut self.result_params, value_params.clone());
         let outer_def_name = std::mem::replace(&mut self.cur_def_name, id.0.to_string());
+        let outer_def_id = std::mem::replace(&mut self.cur_def_id, Some(id.clone()));
+        let mut init_formal_origins: HashMap<LocalId, Vec<usize>> = HashMap::new();
+        for (i, &param) in value_params.iter().enumerate() {
+            init_formal_origins.insert(param, vec![i]);
+        }
+        self.def_visible_arity.insert(id.clone(), n_pats);
+        let outer_formal_origins = std::mem::replace(&mut self.formal_origins, init_formal_origins);
+        let outer_field_formal_origins = std::mem::take(&mut self.local_field_formal_origins);
+        let outer_call_head_origins = std::mem::take(&mut self.call_head_origins);
+        let outer_field_call_origins = std::mem::take(&mut self.local_field_call_origins);
+        let outer_recent_call_head = self.recent_call_head.take();
+        let outer_recent_field_call_heads = std::mem::take(&mut self.recent_field_call_heads);
+        let outer_formal_reads = std::mem::take(&mut *self.ev_formal_reads.borrow_mut());
+        let outer_def_edges = std::mem::take(&mut self.cur_def_formal_edges);
         let outer_diverges_span = std::mem::replace(
             &mut self.cur_def_diverges_span,
             self.safety_attrs.get(id.0.as_str()).and_then(|s| s.diverges),
@@ -18973,11 +18988,22 @@ impl Checker {
             self.defs_with_cancel_checkpoint.insert(id.0.to_string());
         }
         self.cur_def_name = outer_def_name;
+        self.cur_def_id = outer_def_id;
+        let my_formal_origins = std::mem::replace(&mut self.formal_origins, outer_formal_origins);
+        self.local_field_formal_origins = outer_field_formal_origins;
+        self.call_head_origins = outer_call_head_origins;
+        self.local_field_call_origins = outer_field_call_origins;
+        self.recent_call_head = outer_recent_call_head;
+        self.recent_field_call_heads = outer_recent_field_call_heads;
+        let my_formal_reads = std::mem::replace(&mut *self.ev_formal_reads.borrow_mut(), outer_formal_reads);
+        let my_def_edges = std::mem::replace(&mut self.cur_def_formal_edges, outer_def_edges);
         self.cur_def_diverges_span = outer_diverges_span;
         self.cur_scc_peers = outer_scc_peers;
         self.param_facts = outer_facts;
         self.result_params = outer_result_params;
         let mut body = body?;
+        self.pending_fn_formals.insert(id.clone(), (my_formal_origins, my_formal_reads, my_def_edges, erased_stages));
+        self.record_ev_result_use(&body, &body_rest, eqs[0].span);
         if let Some(rt_local) = main_root_rt_local {
             body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
         }
@@ -22541,7 +22567,9 @@ impl Checker {
             self.pending_rec.push(r);
         }
         // Evidence invalidation over mutable state: regions unify during
-        // constraint solving, so the deferred staleness check runs here.
+        // constraint solving, so resolve tentative literal-fold writes and
+        // run the deferred staleness check here.
+        self.resolve_lit_fold_writes(&sol);
         self.check_ev_uses()?;
         // Definition-recursion recurrence claims (core specification section
         // 10) read the same resolved write log.
@@ -22644,6 +22672,59 @@ impl Checker {
             }
         }
         let is_diverges = self.is_opaque_diverging_id(id.0.as_str());
+        if !is_diverges && prim.is_none() && ctor.is_none() {
+            let (my_formal_origins, my_formal_reads, my_def_edges, erased_stages) =
+                self.pending_fn_formals.remove(&id).unwrap_or_default();
+            // Record post-write formals and indirect call dependencies BEFORE
+            // `hoist_lambdas_in` moves nested lambdas out of `body`.
+            let saved_fo = std::mem::replace(&mut self.formal_origins, my_formal_origins);
+            let mut post: std::collections::HashSet<usize> = std::collections::HashSet::new();
+            let mut post_calls: Vec<(GlobalId, usize)> = Vec::new();
+            let mut param_post_calls: Vec<(usize, usize)> = Vec::new();
+            let mut all_callees: Vec<GlobalId> = Vec::new();
+            let mut scan_body = &body;
+            for _ in 0..erased_stages {
+                if let ECore::Lam { body: inner, .. } = scan_body {
+                    scan_body = inner;
+                } else {
+                    break;
+                }
+            }
+            let mut scan_local_captures: HashMap<LocalId, Vec<usize>> = HashMap::new();
+            let (final_wrote_direct, _, _) = self.scan_body_post_write(
+                scan_body,
+                false,
+                &HashSet::new(),
+                &HashSet::new(),
+                &mut scan_local_captures,
+                &mut post,
+                &mut post_calls,
+                &mut param_post_calls,
+                &mut all_callees,
+            );
+            for (local, writes_at_read) in my_formal_reads {
+                if self.ev_writes[..writes_at_read].iter().any(|w| self.ev_write_is_active(w))
+                    && self.local_tys.get(&local).is_some_and(|ty| matches!(self.uni.zonk(ty), Ty::Prp(_)))
+                {
+                    let resolved = self.value_aliases.get(&local).copied().unwrap_or(local);
+                    if let Some(fs) = self.formal_origins.get(&resolved) {
+                        for &f in fs { post.insert(f); }
+                    }
+                }
+            }
+            let mut closure_callees: Vec<GlobalId> = Vec::new();
+            let closure_direct = self.scan_closure_writes(scan_body, None, Some(&mut closure_callees), &[]);
+            self.formal_origins = saved_fo;
+            self.def_direct_write.insert(id.clone(), final_wrote_direct);
+            self.def_calls.insert(id.clone(), all_callees);
+            self.def_post_write_formals.insert(id.clone(), post);
+            self.def_post_call_formals.insert(id.clone(), post_calls);
+            self.def_post_param_calls.insert(id.clone(), param_post_calls);
+            self.def_closure_direct_write.insert(id.clone(), closure_direct);
+            self.def_closure_callees.insert(id.clone(), closure_callees);
+            self.def_formal_edges.insert(id.clone(), my_def_edges);
+            *self.ev_closure_cache.borrow_mut() = EvCallClosures::default();
+        }
         if !erased && !is_diverges && prim.is_none() && ctor.is_none() && meta.pure && !meta.prim_body {
             if let Some(result) = total_result { self.remember_total_body(&id, &param_ids, result, &body); }
         }
