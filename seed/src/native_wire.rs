@@ -1693,6 +1693,23 @@ mod tests {
     }
 
     #[test]
+    fn native_wire_base_contracts_keep_checked_alias_bounds_and_borrow_indices() {
+        let scheme = |module: &str, name: &str| {
+            let value = iface(module).exports.values.iter().find(|v| v.name == name).unwrap();
+            value.resolved.as_ref().unwrap_or_else(|| panic!("{module}.{name}: {}", value.scheme)).scheme.as_str()
+        };
+        let rem = scheme("data/nat", "nat-rem");
+        assert!(rem.contains("NonZero cinch-result") && rem.contains("cinch-result < d"), "{rem}");
+        let get = scheme("data/bytes", "bytes-get");
+        assert!(get.contains("b.bytesLen b") && get.contains("cinch-result <= 255"), "{get}");
+        let div = scheme("prim/machine", "raw-sdiv-i16");
+        assert!(div.contains("Not") && div.contains("-32768") && div.contains("-1") && div.contains("/= 0"), "{div}");
+        let stream = scheme("data/producer", "vec-stream");
+        assert!(stream.contains("n: Nat") && stream.contains("region: Region")
+            && stream.contains("Ref region") && stream.contains("Vec n"), "{stream}");
+    }
+
+    #[test]
     fn native_wire_meta_order_cannot_be_changed_by_provenance() {
         let reflect = iface("data/reflect");
         let native = table("data/reflect");

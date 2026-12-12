@@ -526,7 +526,7 @@ impl Checker {
                 let name = parts.join("/");
                 if parts.len() == 1 && vars.contains(&name) { name }
                 else if parts.as_slice() == ["->"] { "(->)".to_string() }
-                else if parts.as_slice() == ["Runtime"] { "Runtime".to_string() }
+                else if matches!(parts.as_slice(), ["Runtime"] | ["Ref"] | ["Mut"]) { name }
                 else if parts.len() == 1 && (Scalar::parse(&name).is_some()
                     || matches!(name.as_str(), "Int" | "Nat" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Later")) { name }
                 else {
@@ -543,7 +543,7 @@ impl Checker {
                     // the actual declaration before recognizing them, so a
                     // source type with the same spelling retains its owner.
                     if info.module == "<builtin>" {
-                        if matches!(info.name.as_str(), "Scope" | "Task" | "Dec") { info.name.clone() }
+                        if matches!(info.name.as_str(), "Scope" | "Task" | "Dec" | "Vec" | "Fin") { info.name.clone() }
                         else { return None }
                     } else {
                         references.insert((info.module.clone(), info.name.clone()));
@@ -867,42 +867,11 @@ impl Checker {
         let mut source_args = Vec::new();
         while let ast::Type::App(f, x, _) = head { source_args.push(&**x); head = f; }
         source_args.reverse();
-        if matches!(source, ast::Type::Refine { .. })
-            || matches!(head, ast::Type::Con(path, _) if path.parts().as_slice() == ["refined"])
-            || matches!(head, ast::Type::Var(name, _) if name.text == "refined")
-        {
-            let Ty::Adt(name, args) = checked else { return None };
-            let [Ty::Prp(original), carrier] = args.as_slice() else { return None };
-            let carrier_src = match source {
-                ast::Type::Refine { base, .. } => base.as_ref(),
-                _ if name == "refined" && source_args.len() == 2 => source_args[1],
-                _ => return None,
-            };
-            if name != "refined" { return None }
-            let carrier_text = self.resolved_checked_source_type(carrier_src, carrier, scheme, vars, references, arguments, display)?;
-            let binder = crate::types::pred_binder(original);
-            let mut free = Vec::new();
-            original.free_vars(&mut free);
-            let mut result = "cinch-result".to_string();
-            while vars.contains(&result) || free.contains(&result)
-                || arguments.iter().any(|(name, _)| name.as_ref() == Some(&result)) {
-                result.push_str("-r");
+        if let Ty::Adt(name, args) = checked {
+            if name == "refined" {
+                return self.resolved_refinement_use(source, head, &source_args, args, scheme,
+                    vars, references, arguments, display);
             }
-            let mut predicate = original.subst(&binder, &ITerm::Var(result.clone().into()));
-            // A refined argument retains its contract at the boundary,
-            // while its checked projection may still be mathematical.
-            // Follow actual definition-site views, never a printed name,
-            // and do not read through borrows or mutable byte contents.
-            let mut scope = InterfaceIndexScope::default();
-            self.bind_interface_index(&mut scope, &result, carrier);
-            for (position, (name, ty)) in arguments.iter().enumerate() {
-                if let Some(name) = name {
-                    predicate = predicate.subst(&format!("$a{position}"), &ITerm::Var(name.clone().into()));
-                    self.bind_interface_index(&mut scope, name, ty);
-                }
-            }
-            let predicate = self.portable_predicate(&predicate, &scope, false)?;
-            return Some(format!("{{ {result}: {carrier_text} | {predicate} }}"));
         }
         match (source, checked) {
             (ast::Type::Fun { arg, res, mult, .. }, Ty::Fun(domain, usage, actual_row, codomain)) => {
@@ -1000,6 +969,47 @@ impl Checker {
             _ if Self::interface_type_mentions_cell_effect(checked) => None,
             _ => self.resolved_source_type(source, scheme, vars, references, display),
         }
+    }
+
+    fn resolved_refinement_use(
+        &self, source: &ast::Type, head: &ast::Type, source_args: &[&ast::Type], checked: &[Ty],
+        scheme: &Scheme, vars: &[String], references: &mut std::collections::BTreeSet<(String, String)>,
+        arguments: &[(Option<String>, Ty)], display: bool,
+    ) -> Option<String> {
+        let [Ty::Prp(original), carrier] = checked else { return None };
+        // An alias like InRange lo hi a has three source arguments. Its
+        // checked pair is the substituted predicate and a, not lo and hi.
+        let carrier_text = match source {
+            ast::Type::Refine { base, .. } =>
+                self.resolved_checked_source_type(base, carrier, scheme, vars, references, arguments, display)?,
+            _ if source_args.len() == 2 && (
+                matches!(head, ast::Type::Con(path, _) if path.parts().as_slice() == ["refined"])
+                || matches!(head, ast::Type::Var(n, _) if n.text == "refined")
+            ) => self.resolved_checked_source_type(source_args[1], carrier, scheme, vars, references, arguments, display)?,
+            _ => match carrier {
+                Ty::Nat | Ty::Int | Ty::Bytes | Ty::Prim(_) => carrier.to_string(),
+                _ => return None,
+            },
+        };
+        let binder = crate::types::pred_binder(original);
+        let mut free = Vec::new();
+        original.free_vars(&mut free);
+        let mut result = "cinch-result".to_string();
+        while vars.contains(&result) || free.contains(&result)
+            || arguments.iter().any(|(name, _)| name.as_ref() == Some(&result)) {
+            result.push_str("-r");
+        }
+        let mut predicate = original.subst(&binder, &ITerm::Var(result.clone().into()));
+        let mut scope = InterfaceIndexScope::default();
+        self.bind_interface_index(&mut scope, &result, carrier);
+        for (position, (name, ty)) in arguments.iter().enumerate() {
+            if let Some(name) = name {
+                predicate = predicate.subst(&format!("$a{position}"), &ITerm::Var(name.clone().into()));
+                self.bind_interface_index(&mut scope, name, ty);
+            }
+        }
+        let predicate = self.portable_predicate(&predicate, &scope, true)?;
+        Some(format!("{{ {result}: {carrier_text} | {predicate} }}"))
     }
 
     // Use the checked predicates, whose argument positions are normalized
