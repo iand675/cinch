@@ -18145,12 +18145,20 @@ impl Checker {
     /// The result refinement a named function's declaration states, with
     /// its parameter names substituted by the given argument terms and its
     /// refined binder by the bound name. `None` when the callee has no
-    /// result refinement or the arity does not match.
+    /// result refinement, the call does not supply every parameter, or the
+    /// refinement names something other than the parameters (an implicit
+    /// `forall` value, a global) that the caller cannot state.
     ///
     /// The refinement is already checked at the callee, so reading it as a
     /// fact about the call's result is sound (a caller's measure may rely
     /// on a callee's postcondition, exactly as it may rely on an
     /// argument's precondition).
+    ///
+    /// A refinement that names a parameter (`(i: Nat) -> { r: Nat | i <= r }`)
+    /// states it positionally (`$a0 <= $it`; an arrow that stays dependent
+    /// keeps its own variable), so the parameters are read off the arrows in
+    /// order and substituted all at once: an argument that mentions another
+    /// parameter's name is not rewritten again.
     pub(crate) fn call_result_refinement(
         &self,
         callee: &str,
@@ -18165,22 +18173,41 @@ impl Checker {
             .qualified
             .get(&(module.to_string(), name.to_string()))
             .or_else(|| self.values.get(name).and_then(|vs| vs.iter().find(|v| v.module == module)))?;
-        let scheme = &value.scheme;
-        if args.len() != scheme.params.len().max(0) + arity_of_arrows(&scheme.ty) - scheme.params.len() {
-            // Fall through to the length check below; the count of arrows is
-            // what the substitution needs.
+        let mut params: Vec<String> = Vec::new();
+        let mut result = &value.scheme.ty;
+        loop {
+            match result {
+                Ty::Fun(_, _, _, cod) => {
+                    params.push(format!("$a{}", params.len()));
+                    result = cod;
+                }
+                Ty::Pi { var, cod, .. } => {
+                    params.push(var.to_string());
+                    result = cod;
+                }
+                _ => break,
+            }
         }
-        let (plain, rv) = self.split_result_refinement(&scheme.ty);
-        let _ = plain;
-        let rv = rv?;
-        // The declaration's parameters, in the order the arrows take them.
-        let mut params: Vec<String> = scheme.params.clone();
-        params.extend(scheme.val_params.iter().map(|(n, _)| n.clone()));
-        let mut pred = rv.pred.clone();
-        for (param, arg) in params.iter().zip(args) {
-            pred = pred.subst(param, arg);
+        if params.len() != args.len() {
+            return None;
         }
-        pred = pred.subst(&rv.binder, &ITerm::Var(binder.to_string().into()));
+        let RefineView { base: Some(_), pred, binder: refined } = self.refine_view(result)? else {
+            return None;
+        };
+        let mut actuals: Vec<(String, ITerm)> = params.into_iter().zip(args.iter().cloned()).collect();
+        actuals.push((refined, ITerm::Var(binder.to_string().into())));
+        let mut mentioned = Vec::new();
+        pred.free_vars(&mut mentioned);
+        if !mentioned.iter().all(|v| actuals.iter().any(|(formal, _)| formal == v)) {
+            return None;
+        }
+        let mut pred = pred;
+        for (i, (formal, _)) in actuals.iter().enumerate() {
+            pred = pred.subst(formal, &ITerm::Var(format!("$__result_ref_{i}").into()));
+        }
+        for (i, (_, actual)) in actuals.iter().enumerate() {
+            pred = pred.subst(&format!("$__result_ref_{i}"), actual);
+        }
         Some(pred)
     }
 

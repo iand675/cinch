@@ -15,7 +15,13 @@
 //!                   (`case i < bytes-len b of`) needs no annotation, and
 //!                   an unbounded one is refused;
 //!   guard hypotheses   `case i < n of` supplies the branch fact an
-//!                   explicit `#[decreases(n - i)]` needs.
+//!                   explicit `#[decreases(n - i)]` needs;
+//!   short-circuit guards  a true `&&` and a false `||` state each side on
+//!                   its own, and a partly unreadable chain is never
+//!                   negated;
+//!   callee postconditions  a dependent result refinement is a fact about
+//!                   the value a `let` binds, stated over the arguments the
+//!                   call passed.
 
 mod common;
 
@@ -1328,4 +1334,139 @@ fn a_memo_bound_function_is_not_the_top_level_one() {
          main = 0\n",
         "not proved terminating",
     );
+}
+
+// ------------------------------------------------- short-circuit guards
+
+#[test]
+fn a_true_conjunction_states_each_conjunct() {
+    // `&&` reaches the verifier desugared to `if A then B else False`. A true
+    // conjunction states both sides on their own, so the bound `i < n` holds
+    // beside a conjunct the arithmetic cannot read, and the loop needs no
+    // annotation.
+    let source = "keep: Nat -> Bool\n\
+         keep i = True\n\
+         \n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n && keep i then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "true-conjunction.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("true-conjunction: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_false_disjunction_states_each_negation() {
+    // `A || B` is `if A then True else B`. A false disjunction is `not A` and
+    // `not B`, each on its own, so the exit guard's first disjunct bounds the
+    // measure whatever the second one reads.
+    let source = "stop: Nat -> Bool\n\
+         stop i = False\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i >= n || stop i then i else walk n (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "false-disjunction.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("false-disjunction: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_partly_unreadable_conjunction_is_not_negated() {
+    // The else branch of `A && B && C` knows only `not (A && B && C)`. Reading
+    // the chain as its first two conjuncts and negating them claimed `n >= 1`
+    // here, which admitted `f 0`, a loop: `minus 0 1` is `0`.
+    let source = "minus: Nat -> Nat -> Nat\n\
+         minus a b = if b <= a then a - b else 0\n\
+         \n\
+         stop: Nat -> Bool\n\
+         stop n = False\n\
+         \n\
+         f: Nat -> Nat\n\
+         f n = if n < 1 && n < 1 && stop n then 0 else f (minus n 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "partial-conjunction.cinch") {
+        Ok(()) => panic!("partial-conjunction: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "partial-conjunction: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_true_disjunction_states_no_single_disjunct() {
+    // A true `A || B` is only the disjunction, and with `B` unreadable nothing
+    // is known: this loop runs forever once `i` reaches `n`.
+    let source = "again: Nat -> Bool\n\
+         again i = True\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = if i < n || again i then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "true-disjunction.cinch") {
+        Ok(()) => panic!("true-disjunction: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "true-disjunction: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+// ------------------------------------------------- callee postconditions
+
+#[test]
+fn a_dependent_result_refinement_is_a_fact_at_the_call() {
+    // `skip`'s result is at least its argument, which its declaration states
+    // and its body proves. The refinement names a parameter, so its arrow is
+    // dependent; the caller reads it with the actual arguments substituted,
+    // and `j < n` with `i <= j` bounds the measure.
+    let source = "skip: (lim: Nat) -> (i: Nat) -> { r: Nat | i <= r }\n\
+         skip lim i = if i < lim then skip lim (i + 1) else i\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: Nat -> Nat -> Nat\n\
+         walk n i = let j = skip 10 i in if j < n then walk n (j + 1) else j\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "dependent-result-refinement.cinch") {
+        Ok(()) => {}
+        Err(e) => panic!("dependent-result-refinement: expected the module to check, got: {e}"),
+    }
+}
+
+#[test]
+fn a_rebound_argument_is_the_outer_value_in_a_result_refinement() {
+    // `let i = up i` passes the outer `i`. Reading the argument as the new
+    // binding states `i < i`, a contradiction that proves any measure, and
+    // `walk 1` climbs forever.
+    let source = "up: (i: Nat) -> { r: Nat | i < r }\n\
+         up i = if i < 5 then i + 1 else i + 2\n\
+         \n\
+         #[decreases(i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = if i > 0 then (let i = up i in walk i) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "rebound-refinement-argument.cinch") {
+        Ok(()) => panic!("rebound-refinement-argument: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "rebound-refinement-argument: error {e:?} does not name the termination failure"
+        ),
+    }
 }

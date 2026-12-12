@@ -13908,6 +13908,80 @@ impl Checker {
             }
         }
 
+        /// The shape of a boolean condition built from the short-circuit
+        /// operators. The fixity pass desugars them to `if` (parser.rs
+        /// `reduce`): `A && B` is `if A then B else False` and `A || B` is
+        /// `if A then True else B`. `not x` is the prelude's negation unless
+        /// this equation binds the name `not` itself.
+        enum BoolShape<'a> {
+            And(&'a ast::Term, &'a ast::Term),
+            Or(&'a ast::Term, &'a ast::Term),
+            Not(&'a ast::Term),
+        }
+
+        fn bool_shape<'a>(t: &'a ast::Term, locals: &std::collections::HashSet<String>) -> Option<BoolShape<'a>> {
+            let bool_con = |t: &ast::Term, name: &str| {
+                matches!(t, ast::Term::Con(c) if c.segments.last().is_some_and(|s| s.text == name))
+            };
+            match t {
+                ast::Term::If { cond, then, els, .. } if bool_con(els, "False") => Some(BoolShape::And(cond, then)),
+                ast::Term::If { cond, then, els, .. } if bool_con(then, "True") => Some(BoolShape::Or(cond, els)),
+                ast::Term::App(f, args, _) if args.len() == 1 => match f.as_ref() {
+                    ast::Term::Var(p) if p.quals.is_empty() && p.name.text == "not" && !locals.contains("not") => {
+                        Some(BoolShape::Not(&args[0]))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            }
+        }
+
+        /// A condition read as one proposition through `&&`, `||` and `not`;
+        /// `None` when any part of it is unreadable.
+        #[crate::grows_stack]
+        fn cond_prop(t: &ast::Term, locals: &std::collections::HashSet<String>) -> Option<PTerm> {
+            match bool_shape(t, locals) {
+                Some(BoolShape::And(a, b)) => {
+                    Some(PTerm::And(Box::new(cond_prop(a, locals)?), Box::new(cond_prop(b, locals)?)))
+                }
+                Some(BoolShape::Or(a, b)) => {
+                    Some(PTerm::Or(Box::new(cond_prop(a, locals)?), Box::new(cond_prop(b, locals)?)))
+                }
+                Some(BoolShape::Not(x)) => Some(PTerm::Not(Box::new(cond_prop(x, locals)?))),
+                None => term_to_pterm(t, locals),
+            }
+        }
+
+        /// The facts a condition establishes in the branch where it evaluated
+        /// to `holds`.
+        ///
+        /// A true `A && B` and a false `A || B` state each side on its own,
+        /// so a side the arithmetic cannot read (`is-space (at s i)`) leaves
+        /// the other side's fact standing: `i < bytes-len s` still holds
+        /// whatever the other conjunct says. A false `A && B` and a true
+        /// `A || B` state only a disjunction, which is kept when both sides
+        /// are readable and dropped otherwise: dropping one side would turn
+        /// "`A` or something" into "`A`". `not` flips the polarity.
+        #[crate::grows_stack]
+        fn cond_facts(t: &ast::Term, holds: bool, locals: &std::collections::HashSet<String>, out: &mut Vec<PTerm>) {
+            match bool_shape(t, locals) {
+                Some(BoolShape::And(a, b)) if holds => {
+                    cond_facts(a, true, locals, out);
+                    cond_facts(b, true, locals, out);
+                }
+                Some(BoolShape::Or(a, b)) if !holds => {
+                    cond_facts(a, false, locals, out);
+                    cond_facts(b, false, locals, out);
+                }
+                Some(BoolShape::Not(x)) => cond_facts(x, !holds, locals, out),
+                _ => {
+                    if let Some(p) = cond_prop(t, locals) {
+                        push_pterm_hyps(&if holds { p } else { PTerm::Not(Box::new(p)) }, out);
+                    }
+                }
+            }
+        }
+
         /// Simultaneous substitution on a proposition: every key is replaced
         /// by its value in one pass, so an actual naming another key is not
         /// rewritten again.
@@ -14283,23 +14357,40 @@ impl Checker {
             shadow_seq: &mut usize,
             dec_span: ast::Span,
         ) -> Result<()> {
-            fn call_head_and_args<'a>(t: &'a ast::Term) -> Option<(String, Vec<&'a ast::Term>)> {
-                #[crate::grows_stack]
-                fn unwrap_value(t: &ast::Term) -> &ast::Term {
-                    match t {
-                        ast::Term::Ann(inner, _, _) | ast::Term::Proj(inner, _, _) => unwrap_value(inner),
-                        other => other,
-                    }
+            /// A call's declared result refinement as a fact about the value
+            /// a `let` binds: the callee already checked it, so a measure may
+            /// rely on the callee's postcondition (`let j = space s i` with
+            /// `space: (s: Bytes) -> (i: Nat) -> { j: Nat | i <= j }` knows
+            /// `i <= j`).
+            ///
+            /// The callee has to *be* the top-level declaration, though. A
+            /// head this equation binds is a local value (`down i half` calls
+            /// the caller's `half`), so the top-level `half`'s refinement says
+            /// nothing about its result: `down 5 (\x -> x)` never moves, yet
+            /// the refinement `r < n` would prove that it does.
+            ///
+            /// `outer` is the fresh name the rebinding gave the bound name's
+            /// previous meaning. The arguments speak of that meaning: `let i =
+            /// space s i` passes the outer `i`, and reading it as the new one
+            /// would state `i <= i`, or `i < i` for a strict refinement.
+            fn push_call_refinement(checker: &Checker, rhs: &ast::Term, bound: &str, outer: &ITerm, env: &mut DecEnv) {
+                let call = match rhs {
+                    ast::Term::Ann(inner, _, _) => inner.as_ref(),
+                    other => other,
+                };
+                let ast::Term::App(f, args, _) = call else { return };
+                let ast::Term::Var(p) = f.as_ref() else { return };
+                if !p.quals.is_empty() || env.bound_names.contains(p.name.text.as_str()) {
+                    return;
                 }
-                let ast::Term::App(f, args, _) = unwrap_value(t) else { return None };
-                let ast::Term::Var(p) = unwrap_value(f) else { return None };
-                let mut name = p.name.text.clone();
-                if !p.quals.is_empty() {
-                    let mut parts: Vec<&str> = p.quals.iter().map(|q| q.text.as_str()).collect();
-                    parts.push(p.name.text.as_str());
-                    name = parts.join("/");
+                let mut its = Vec::with_capacity(args.len());
+                for a in args {
+                    let Some(t) = term_to_iterm(a, &env.bound_names) else { return };
+                    its.push(t.subst(bound, outer));
                 }
-                Some((name, args.iter().collect()))
+                if let Some(pred) = checker.call_result_refinement(&p.name.text, &its, bound) {
+                    env.hyps.push(pred);
+                }
             }
             // Every lazy binding of this group is in scope for every sibling
             // body, including its own (hygiene allocates all the memo cells
@@ -14401,37 +14492,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((vn.text.clone(), renamed));
                             }
-                            // A call's declared result refinement is a fact
-                            // about the bound value: the callee already
-                            // checked it, so a measure may rely on the
-                            // callee's postcondition.
-                            //
-                            // The callee has to *be* the top-level
-                            // declaration, though. A head this equation binds
-                            // is a local value (`down i half` calls the
-                            // caller's `half`), so the top-level `half`'s
-                            // refinement says nothing about its result:
-                            // `down 5 (\x -> x)` never moves, yet the
-                            // refinement `r < n` would prove that it does.
-                            let locally_bound =
-                                |head: &str| !head.contains('/') && env.bound_names.contains(head);
-                            if let Some((head, call_args)) = call_head_and_args(rhs).filter(|(h, _)| !locally_bound(h)) {
-                                let mut its = Vec::new();
-                                let mut ok = true;
-                                for a in &call_args {
-                                    match term_to_iterm(a, &env.bound_names) {
-                                        Some(t) => its.push(t),
-                                        None => { ok = false; break; }
-                                    }
-                                }
-                                if ok {
-                                    if let Some(pred) =
-                                        checker.call_result_refinement(&head, &its, &vn.text)
-                                    {
-                                        env.hyps.push(pred);
-                                    }
-                                }
-                            }
+                            push_call_refinement(checker, rhs, &vn.text, &fresh_it, env);
                             if let Some(parent) = rhs_vp {
                                 let anc = env.subterms.get(&parent).cloned().unwrap_or(parent);
                                 env.subterms.insert(vn.text.clone(), anc);
@@ -14501,6 +14562,7 @@ impl Checker {
                                 // substituted value carries.
                                 env.alias_sides.push((name.text.clone(), renamed));
                             }
+                            push_call_refinement(checker, rhs, &name.text, &fresh_it, env);
                         } else {
                             env.shadow_var(&name.text, shadow_seq);
                         }
@@ -14887,64 +14949,20 @@ impl Checker {
                         checker, module, self_name, group, param_names,
                         measures, cond, env, shadow_seq, dec_span,
                     )?;
-                    // `A && B` desugars to nested `if`s in one of two
-                    // shapes, and either way the then-branch's hypotheses
-                    // are both `A` and `B`:
-                    //   if (if A then B else E) then X else E
-                    //   if A then (if B then X else E) else E
-                    // Without this the guard contributes nothing and a
-                    // measure bound it states cannot be proved.
-                    fn conjuncts<'a>(t: &'a ast::Term, out: &mut Vec<&'a ast::Term>) {
-                        if let ast::Term::If { cond, then, els, .. } = t {
-                            // Shape 1: the condition is itself an `if`.
-                            if let ast::Term::If { cond: c, then: b, els: e, .. } = cond.as_ref() {
-                                if e.span() == els.span() {
-                                    out.push(c.as_ref());
-                                    out.push(b.as_ref());
-                                    return;
-                                }
-                            }
-                            // Shape 2: the then-branch is itself an `if`
-                            // whose else is the outer else.
-                            if let ast::Term::If { cond: c, then: x, els: e, .. } = then.as_ref() {
-                                if e.span() == els.span() {
-                                    out.push(cond.as_ref());
-                                    out.push(c.as_ref());
-                                    let _ = x;
-                                    return;
-                                }
-                            }
-                        }
-                        out.push(t);
-                    }
-                    let mut parts: Vec<&ast::Term> = Vec::new();
-                    conjuncts(cond, &mut parts);
-                    let mut cond_p = if parts.len() > 1 {
-                        let mut acc: Option<PTerm> = None;
-                        for part in &parts {
-                            if let Some(p) = term_to_pterm(part, &env.bound_names) {
-                                acc = Some(match acc {
-                                    Some(a) => PTerm::And(Box::new(a), Box::new(p)),
-                                    None => p,
-                                });
-                            }
-                        }
-                        acc
-                    } else {
-                        term_to_pterm(cond, &env.bound_names)
-                    };
+                    // The condition's facts in each branch, read through the
+                    // desugared `&&`/`||`/`not` with their polarity: a true
+                    // `A && B && C` states all three conjuncts, and only a
+                    // fully readable conjunction is negated in the else
+                    // branch. Without this the guard contributes nothing and
+                    // a measure bound it states cannot be proved.
                     let mut then_env = env.clone();
-                    if let Some(ref cp) = cond_p {
-                        push_pterm_hyps(cp, &mut then_env.hyps);
-                    }
+                    cond_facts(cond, true, &env.bound_names, &mut then_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, then, &then_env, shadow_seq, dec_span,
                     )?;
                     let mut else_env = env.clone();
-                    if let Some(cp) = cond_p {
-                        push_pterm_hyps(&PTerm::Not(Box::new(cp)), &mut else_env.hyps);
-                    }
+                    cond_facts(cond, false, &env.bound_names, &mut else_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, els, &else_env, shadow_seq, dec_span,
@@ -14959,9 +14977,6 @@ impl Checker {
                         ast::Term::Var(p) if p.quals.is_empty() => Some(p.name.text.as_str()),
                         _ => None,
                     };
-                    // `case c of True -> .. ; False -> ..` on a comparison
-                    // carries `c` (or its negation) into the arm, as `if` does.
-                    let scrut_prop = term_to_pterm(scrut, &env.bound_names);
                     // An arm's pattern excludes the earlier arms' patterns
                     // (matching is first-match). A catch-all after a literal
                     // is the literal's negation, which is the branch fact a
@@ -14987,11 +15002,14 @@ impl Checker {
                                     }
                                 }
                             }
-                            if let (Some(p), ast::Pat::Con(c, args, _)) = (&scrut_prop, &arm.pat) {
+                            // `case c of True -> .. ; False -> ..` on a
+                            // condition carries `c` (or its negation) into
+                            // the arm, as `if` does.
+                            if let ast::Pat::Con(c, args, _) = &arm.pat {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
-                                        Some("True") => push_pterm_hyps(p, &mut alt_env.hyps),
-                                        Some("False") => push_pterm_hyps(&PTerm::Not(Box::new(p.clone())), &mut alt_env.hyps),
+                                        Some("True") => cond_facts(scrut, true, &env.bound_names, &mut alt_env.hyps),
+                                        Some("False") => cond_facts(scrut, false, &env.bound_names, &mut alt_env.hyps),
                                         _ => {}
                                     }
                                 }
@@ -15001,9 +15019,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                if let Some(gp) = term_to_pterm(g, &alt_env.bound_names) {
-                                    push_pterm_hyps(&gp, &mut alt_env.hyps);
-                                }
+                                cond_facts(g, true, &alt_env.bound_names, &mut alt_env.hyps);
                             }
                             walk_decreases(
                                 checker, module, self_name, group, param_names,
@@ -15618,9 +15634,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                if let Some(gp) = term_to_pterm(g, &env.bound_names) {
-                    push_pterm_hyps(&gp, &mut env.hyps);
-                }
+                cond_facts(g, true, &env.bound_names, &mut env.hyps);
             }
             walk_decreases(
                 self,
