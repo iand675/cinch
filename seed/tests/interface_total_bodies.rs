@@ -40,7 +40,12 @@ module main
     let measure = facade.exports.values.iter().find(|v| v.name == "measure").unwrap();
     assert_eq!(measure.symbol, "A.width");
     assert_eq!(measure.total_body.as_ref(), Some(body));
-    assert_eq!(Iface::from_json(&a.to_json()).unwrap(), *a);
+    // Interface serialization orders imports canonically, independently
+    // of the dependency traversal order used while checking.
+    let document = a.to_json();
+    let decoded = Iface::from_json(&document).unwrap();
+    assert_eq!(decoded.to_json(), document);
+    assert_eq!(decoded.exports.values.iter().find(|v| v.name == "width").unwrap().total_body.as_ref(), Some(body));
     let changed = check_source_interfaces(&source.replace("then 1 else 4", "then 2 else 4"), "body-interfaces.cinch").unwrap();
     let changed = changed.iter().find(|i| i.module == "A").unwrap();
     assert_ne!(a.iface_hash(), changed.iface_hash(), "actual body changes invalidate semantic consumers despite identical value schemes");
@@ -70,7 +75,7 @@ module main
     let mut wrong_root = a.clone();
     wrong_root.exports.values.iter_mut().find(|v| v.name == "width").unwrap().symbol = "A.different".into();
     assert!(Iface::from_json(&wrong_root.to_json()).is_err());
-    let forged = a.to_json().replace("\"NatCmp\"", "\"AssumeClassSlot\"");
-    assert_ne!(forged, a.to_json(), "the forged operation must replace a checked comparison");
+    let forged = document.replace("\"NatCmp\"", "\"AssumeClassSlot\"");
+    assert_ne!(forged, document, "the forged operation must replace a checked comparison");
     assert!(Iface::from_json(&forged).is_err());
 }
