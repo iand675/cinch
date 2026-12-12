@@ -374,6 +374,8 @@ The consumer builds its own numeric `total_body` graphs against the checked clos
 
 `DOpenData` and `DExtend` carry constructors and extensions. A world type's nominal contract lists the defining module's constructors, not the consumer's extensions. The final link assigns world tags. Replayed variants must agree with the package on every field except the world tag. Local and package extension restrictions apply on both paths.
 
+`DWorld` carries the ordered clauses of an ordinary top-level definition that constructs or matches a world variant. The producer selects the definition from its own checked units, including hoisted lambdas, rather than from its public signature. The consumer checks the clauses in the defining scope after collecting extensions. The package still supplies the callable entry. Unsupported clauses prevent interface import by name, not source compilation.
+
 `DTransparent` carries an equation and its ordinal within the definition. Moving the definition does not affect its hash, but reordering overlapping clauses does. Proofs can unfold imported specifications using the checked definition-site names. A retained logical unit is erased after proof checking and supplies neither runtime templates nor runtime call summaries.
 
 ### 6.4 Slice 4: proof admission
@@ -381,6 +383,8 @@ The consumer builds its own numeric `total_body` graphs against the checked clos
 The `sealed` table (schema 1) records the defining checker's acceptance of an identity-qualified statement, or its assumed status. Receipt hashes protect consistency, not authenticity. Law sampling remains a report, never a kernel proof. An axiom may be cited explicitly, but the citing proof inherits its assumption. A forward citation that would have registered a checked rule before its assumption became known is refused. A package with unfinished proofs cannot supply trusted proofs. The same registration step installs a checked simp lemma from source or from a validated interface.
 
 A packaged primitive must supply evidence for the obligation the consumer reconstructs. A matching receipt is insufficient. The importer replays LRAT with the local checker and refuses solver attestations and unsupported certificates. A named specification binds the receipt to its equations in the defining scope, not to source locations or resolution caches. A conditional instance method retains its guard: the importer reconstructs the supported natural-number clauses at the dictionary slot and compares the resulting contract.
+
+The verifier lowers the same resolved equation the receipt names, including across package modules. Inline specifications include the lambda binders in their hash. A consumer hashes the admitted syntax directly: a decoded reference has a binding, but not necessarily the alias the author used. A verified or law-justified target fragment enters the implementation hash. Replacing it with an equivalent implementation does not change the contract. An assumed primitive, including one downgraded by verification policy, retains its body digest in the contract.
 
 ### 6.5 Reflection and executable rules
 

@@ -10,8 +10,8 @@ State of the work when the previous set of agents stopped, and what to do next. 
   - Suites: `interface_differential`, `base_artifact`, `base_cache`, `package_link`, `pkg_postgres`, `pkg_cli`, `family_layout_instances`, `meta_derive`, `generics_deriving`, `m1_3c_relational_pipeline`, `default_methods`, `instantiation_objects`, `meta_compiler_builders`, plus `tools/cinch-bootstrap` `cargo test --lib`.
   - Doc examples: `node website/scripts/verify-doc-examples.mjs --compiler seed/target/release/cinch --match <prefix> --jobs 4`.
 - **Process discipline on this machine:** at most 3 heavy processes at once, never `cargo test --tests`, never `pkill`. Do not use `lldb`.
-- **Whole-base probe:** `cd seed && ./target/debug/cinch check ../build/probe/all.cinch` exits 0 (every base module except `text/xml/stream`).
-- **Known failures that are not regressions:** `lib_csv_record` 0/8; `concurrent_stdlib` 3/10; `type_data_families` 8 (fixed names); learn/03-functions examples 2 and 7 (7's doc is stale); reference/20 blocks 4, 5, 11, 14, 16; reference/23 blocks 6, 10, 14; `text/xml/stream` waits on termination proofs.
+- **Whole-base probe:** `cd seed && ./target/debug/cinch check ../build/probe/all.cinch` exits 0 including `text/xml/stream`.
+- **Known failures that are not regressions:** `lib_csv_record` 0/8; `concurrent_stdlib` 3/10; `type_data_families` 8 (fixed names); learn/03-functions examples 2 and 7 (7's doc is stale); reference/20 blocks 4, 5, 11, 14, 16; reference/23 blocks 6, 10, 14.
 - **Performance bar:** artifact and cache changes must not make builds slower. Measure against a binary built from the integrate head, not an older baseline binary. On this machine a trivial `cinch run` takes about 1.8 s, and a cold base artifact build takes about 15 s.
 
 ## Top priority: the base is a proper library
@@ -26,8 +26,8 @@ This is done through the interface importer, specified in [`design/interface-che
 | 1 types, values, effects | done |
 | 2 classes, instances, coherence | done |
 | 2b templates + instantiation objects (deduped across the link, cached in `<shared>/instantiation/`) | done |
-| 3 families, Transparent bodies, open-type templates | Family equations, checked specializations, proof-demanded spec unfolding, open headers and world-tag linking work. General template finalization and broader body coverage remain. |
-| 4 sealed facts | Checked proof and spec seals, assumption rejection, assertion and simp replay, class laws, conditional Nat methods and packaged LRAT replay work. Other primitive strategies, inline specs, machines and full receipt coverage remain. |
+| 3 families, Transparent bodies, open-type templates | Family equations, checked specializations, proof-demanded spec unfolding, open headers and world-tag linking work. Top-level constructor and match templates are rechecked in the defining scope. Cover instance methods and the remaining body forms. |
+| 4 sealed facts | Checked proof and spec seals, assumption rejection, assertion and simp replay, class laws, conditional Nat methods and packaged LRAT replay for named and inline specs work. Other primitive strategies, machines and full receipt coverage remain. |
 | 5 meta and reflection | Base reflection includes concrete instances and exported rows. A packaged rule produces facts without its source. Finish reflection and instance parity, frozen snapshots, activation of derivers and executable meta coverage. |
 | 6 compile-time evaluation | todo |
 | 7 vendored packages check through the importer by default | todo |
