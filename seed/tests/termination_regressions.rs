@@ -2542,3 +2542,51 @@ main =
         "not proved terminating",
     );
 }
+
+// ---- a dictionary forwarded through a chain of definitions
+
+#[test]
+fn a_dictionary_forwarded_through_two_definitions_is_a_cycle() {
+    // `Run_T.run` supplies the `Run T` dictionary to `poly`, which forwards it
+    // to `poly2`, which dispatches `run` through it. The summary has to follow
+    // the forwarded binder, or the chain from the instance back to itself is
+    // invisible.
+    rejects(
+        "dispatch-forwarded-chain",
+        r#"
+signature Run a
+  run: a -> Nat -> Int
+data T | T0: T
+instance Run_T: Run T
+  run t n = poly t n
+poly: Run a => a -> Nat -> Int
+poly x n = poly2 x n
+poly2: Run a => a -> Nat -> Int
+poly2 x n = run x n
+main: Int
+main = poly T0 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_local_letrec_member_calling_out_to_a_mutual_helper_is_a_cycle() {
+    // The member's call to `other` is the definition's call: a descent on the
+    // body's own `other q` must not hide the member's `other k`.
+    rejects(
+        "letrec-member-outside-mutual",
+        r#"
+data Peano | Pz | Ps Peano
+helper: Peano -> Int
+helper p = case p of
+  Ps q -> other q
+  Pz -> letrec go: Peano -> Int; go = \k -> other k in go p
+other: Peano -> Int
+other p = helper p
+main: Int
+main = helper Pz
+"#,
+        "not proved terminating",
+    );
+}

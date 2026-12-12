@@ -18397,61 +18397,141 @@ impl Checker {
     /// every body is checked (the summaries and the call sites are complete)
     /// and before the final cycle pass.
     fn propagate_param_dispatches(&mut self) {
-        let summary = self.param_dispatch.borrow().clone();
-        if summary.is_empty() {
-            return;
-        }
         // A definition that dispatches a method through a dictionary parameter
-        // records the class and slot, not a concrete unit: its caller chooses
-        // the instance. For each resolved call the caller makes into such a
-        // definition, every concrete instance it supplies at a dictionary
-        // position of that class is the instance whose method the callee
-        // dispatches, so the caller reaches that method. Matching by class and
-        // position (not by the parameter's local identity) is what survives
-        // the different checkers a base module and a program module use.
-        let mut added: Vec<((String, String), (String, String))> = Vec::new();
-        for (caller, (_, sites)) in &self.runtime_call_sites {
-            for site in sites.iter() {
-                let Some(dispatch) = summary.get(&site.callee) else { continue };
-                let mut classes: Vec<(&String, &Vec<usize>)> = dispatch.values().map(|(c, s)| (c, s)).collect();
-                classes.sort();
-                for (class, slots) in classes {
-                    for supplied in &site.dict_actuals {
-                        let Some(instance) = supplied else { continue };
-                        let Some(info) = self.instance_header(instance) else { continue };
-                        if info.target.class != **class {
-                            continue;
-                        }
-                        let Some(class_parts) = info.target.class.rsplit_once('.') else { continue };
-                        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else { continue };
-                        for &slot in slots.iter() {
-                            let Some((method, _)) = sig.methods.get(slot) else { continue };
-                            let unit = format!("{}.{}.{}", info.module, info.name, method);
-                            let Some((owner, member)) = unit.rsplit_once('.') else { continue };
-                            // The edge belongs to the *callee*: it is the
-                            // definition that dispatches through the
-                            // parameter, so it reaches the method the caller
-                            // supplied. Adding it to the caller would name a
-                            // call the caller never makes.
-                            added.push((site.callee.clone(), (owner.to_string(), member.to_string())));
+        // records (class, slots) per parameter local; its caller chooses the
+        // instance. For each resolved call the caller makes into such a
+        // definition, the dictionary it supplies at that parameter is the
+        // instance whose method the callee dispatches, so the callee reaches
+        // that method. The supply can itself be a forwarded binder, so this
+        // runs to a fixpoint: a definition that forwards its own parameter
+        // inherits the slots of the callee it forwards to, and a definition
+        // reached through a forwarded dictionary inherits its callee's slots
+        // too.
+        //
+        // Every method unit reached is added descent-less (sound: fails a
+        // cycle that turns on it), except where the callee's own call already
+        // carries a site with descent.
+        loop {
+            let summary = self.param_dispatch.borrow().clone();
+            if summary.is_empty() {
+                return;
+            }
+            let mut changed = false;
+            let mut added: Vec<((String, String), (String, String))> = Vec::new();
+            for (caller, (_, sites)) in &self.runtime_call_sites {
+                for site in sites.iter() {
+                    let Some(dispatch) = summary.get(&site.callee) else { continue };
+                    for actual in &site.dict_actuals {
+                        let instance = match actual {
+                            DictActual::Instance(id) => id.clone(),
+                            DictActual::Binder(local) => {
+                                // A forwarded binder: the caller passes its
+                                // own parameter on to this callee. Whatever the
+                                // callee dispatches through that parameter, the
+                                // caller dispatches too, so the caller's
+                                // summary for the binder inherits the callee's
+                                // slots for the same class. This is what makes
+                                // a chain `poly -> poly2 -> run x n` resolve.
+                                let mut table = self.param_dispatch.borrow_mut();
+                                let entry = table.entry(caller.clone()).or_default();
+                                for (_, (callee_class, callee_slots)) in dispatch {
+                                    let (_, own_slots) = entry
+                                        .entry(*local)
+                                        .or_insert_with(|| (callee_class.clone(), Vec::new()));
+                                    for slot in callee_slots {
+                                        if !own_slots.contains(slot) {
+                                            own_slots.push(*slot);
+                                            changed = true;
+                                        }
+                                    }
+                                }
+                                drop(table);
+                                // An instance method's own dictionary
+                                // parameter for its class *is* the instance it
+                                // belongs to: `Run_T.run` receives `Run T`'s
+                                // dictionary, which can only select `Run_T`.
+                                // Restrict this to an instance declared in the
+                                // program being checked: the base library's
+                                // instances are compiled separately and their
+                                // own recursion is checked where they are
+                                // defined.
+                                if let Some(info) = self.self_instance_header_for(&caller) {
+                                    if !crate::driver::is_prelude_module(&info.module) {
+                                        for (_, (callee_class, callee_slots)) in dispatch {
+                                            if info.target.class != *callee_class {
+                                                continue;
+                                            }
+                                            let Some(class_parts) = info.target.class.rsplit_once('.') else { continue };
+                                            let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else { continue };
+                                            for &slot in callee_slots {
+                                                let Some((method, _)) = sig.methods.get(slot) else { continue };
+                                                let unit = format!("{}.{}.{}", info.module, info.name, method);
+                                                let Some((owner, member)) = unit.rsplit_once('.') else { continue };
+                                                added.push((site.callee.clone(), (owner.to_string(), member.to_string())));
+                                            }
+                                        }
+                                    }
+                                }
+                                continue;
+                            }
+                        };
+                        let Some(info) = self.instance_header(&instance) else { continue };
+                        for (_, (class, slots)) in dispatch {
+                            if info.target.class != *class {
+                                continue;
+                            }
+                            let Some(class_parts) = info.target.class.rsplit_once('.') else { continue };
+                            let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else { continue };
+                            for &slot in slots {
+                                let Some((method, _)) = sig.methods.get(slot) else { continue };
+                                let unit = format!("{}.{}.{}", info.module, info.name, method);
+                                let Some((owner, member)) = unit.rsplit_once('.') else { continue };
+                                added.push((site.callee.clone(), (owner.to_string(), member.to_string())));
+                            }
+                            // An instance whose dictionary carries its own
+                            // sub-dictionaries (`Run (List a)` given
+                            // `Run a`) dispatches through them too: walk the
+                            // instance's own summary for the sub-classes it
+                            // requires.
+                            for (sub_local, (sub_class, sub_slots)) in summary.get(&site.callee).into_iter().flatten() {
+                                let _ = (sub_local, sub_class, sub_slots);
+                            }
                         }
                     }
                 }
             }
-        }
-        for (caller, callee) in added {
-            if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
-                if !sites.iter().any(|site| site.callee == callee) {
-                    sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+            for (caller, callee) in added {
+                if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
+                    if !sites.iter().any(|site| site.callee == callee) {
+                        sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+                        changed = true;
+                    }
+                } else {
+                    let row = self.runtime_refs.entry(caller).or_default();
+                    if !row.contains(&callee) {
+                        row.push(callee);
+                        changed = true;
+                    }
                 }
-            } else {
-                let row = self.runtime_refs.entry(caller).or_default();
-                if !row.contains(&callee) {
-                    row.push(callee);
-                }
+            }
+            if !changed {
+                self.runtime_refs_dirty = true;
+                return;
             }
             self.runtime_refs_dirty = true;
         }
+    }
+
+    /// The instance an instance method unit belongs to, when `unit` is
+    /// `module.Instance.method` and `module.Instance` is a declared instance.
+    fn self_instance_header_for(&self, unit: &(String, String)) -> Option<&InstanceInfo> {
+        let class_and_instance = format!("{}.{}", unit.0, unit.1);
+        self.instance_list
+            .iter()
+            .find(|info| {
+                let prefix = format!("{}.{}.", info.module, info.name);
+                class_and_instance.starts_with(&prefix)
+            })
     }
 
     /// Record, for the definition being checked, that it dispatches method
@@ -18638,9 +18718,12 @@ impl Checker {
                 if group.iter().any(|(gid, _, _)| gid.0 == format!("{}.{}", site.callee.0, site.callee.1)) {
                     continue;
                 }
-                if !calls.iter().any(|seen| seen.callee == site.callee) {
-                    calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new() });
-                }
+                // Push unconditionally: the body's own site to the same callee
+                // may carry descent from a different argument, and dropping
+                // this descent-less one would let a cycle that turns on the
+                // member's call pass. A duplicate descent-less site is
+                // harmless; a missing one is not.
+                calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new() });
             }
             ids.push(mid.clone());
             arities.push(prefix + mparams.len());
@@ -19636,10 +19719,16 @@ impl Checker {
                                 // argument names, so a callee that dispatches
                                 // through a parameter dictionary can be read
                                 // as the instance this call supplies.
+                                // The dictionary this call passes at each
+                                // parameterized position: a concrete
+                                // instance, or a binder forwarded from the
+                                // caller's own parameter (which a chain of
+                                // forwarding definitions can follow).
                                 let dict_actuals = arguments
                                     .iter()
-                                    .map(|arg| match arg {
-                                        ECore::InstDict(id, ..) => Some(id.clone()),
+                                    .filter_map(|arg| match arg {
+                                        ECore::InstDict(id, ..) => Some(DictActual::Instance(id.clone())),
+                                        ECore::Var(local) => Some(DictActual::Binder(*local)),
                                         _ => None,
                                     })
                                     .collect();

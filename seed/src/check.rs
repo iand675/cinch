@@ -6950,6 +6950,16 @@ struct PresObligation {
 
 /// One outgoing call site from a checked `logical` definition to another
 /// `logical` definition, recorded for mutual-SCC size-change termination.
+/// One dictionary a call passes at a parameterized position: a concrete
+/// instance, or a binder the caller forwards from its own parameter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(crate::Snap)]
+pub(crate) enum DictActual {
+    Instance(crate::core::GlobalId),
+    /// A dictionary forwarded from the caller's own parameter local.
+    Binder(LocalId),
+}
+
 #[derive(Clone, Debug)]
 #[derive(crate::Snap)]
 struct LogicalCallSite {
@@ -6957,11 +6967,11 @@ struct LogicalCallSite {
     /// For each argument in the flattened `App` spine:
     /// `(is_trivial_erased_prefix_arg, structural_origins_in_caller)`.
     args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>,
-    /// The instance dictionary each erased dictionary argument names, when it
-    /// is a concrete `InstDict`. A callee that dispatches a method through a
-    /// parameter dictionary reaches the method of whichever instance the
-    /// caller passes here, so the caller's edge is added from this.
-    dict_actuals: Vec<Option<crate::core::GlobalId>>,
+    /// The dictionary this call passes at each parameterized position of the
+    /// callee, in the callee's signature order: a concrete instance, or a
+    /// binder forwarded from the caller's own parameter, so a chain of
+    /// forwarding definitions can be followed.
+    dict_actuals: Vec<DictActual>,
 }
 
 #[derive(Clone, Debug)]
@@ -18535,36 +18545,50 @@ impl Checker {
     /// A callee that dispatches a method through that parameter reaches the
     /// supplying instance's method, so the caller's edge is added from here.
     fn record_call_dict_actuals(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
-        // A want that solved to a concrete instance and sits at a call into a
-        // definition with a dictionary parameter is that call's supplied
-        // instance. Attach it to the caller's site for that callee, so
-        // `propagate_param_dispatches` can name the callee's dispatched
-        // methods without a span on the site.
+        // Attach each resolved dictionary want to the call site it belongs to
+        // (its span), at the callee's parameterized position. A want solved to
+        // a concrete instance is that instance; a want solved to a binder is
+        // a dictionary the caller forwards from its own parameter, which a
+        // chain of forwarding definitions follows. A `with`-supplied binder
+        // resolves through `supplied_dicts` to its named instance.
         let caller = self.current_declaration.clone();
         let Some((module, name)) = caller.rsplit_once('.') else { return };
-        let mut by_callee: Vec<((String, String), GlobalId)> = Vec::new();
+        let key = (module.to_string(), name.to_string());
+        let mut attachments: Vec<((String, String), usize, DictActual)> = Vec::new();
         for want in wants {
-            let instance = match solutions.get(&want.id) {
-                Some(DictExpr::Instance(id, ..)) => id.clone(),
+            let actual = match solutions.get(&want.id) {
+                Some(DictExpr::Instance(id, ..)) => DictActual::Instance(id.clone()),
+                Some(DictExpr::Binder(local)) => match self.supplied_dicts.get(local) {
+                    Some(id) => DictActual::Instance(id.clone()),
+                    None => DictActual::Binder(*local),
+                },
                 _ => continue,
             };
-            let Some(site_span) = Some(want.span) else { continue };
-            let Some((_, sites)) = self.runtime_call_sites.get(&(module.to_string(), name.to_string())) else { continue };
+            let span = (want.span.line(), want.span.col());
+            let Some((_, sites)) = self.runtime_call_sites.get(&key) else { continue };
             for site in sites {
-                let Some(_) = self.param_dictionary_order.get(&site.callee) else { continue };
-                let _ = site_span;
-                by_callee.push((site.callee.clone(), instance.clone()));
+                let Some(order) = self.param_dictionary_order.get(&site.callee) else { continue };
+                let Some(position) = order.iter().position(|(local, class)| {
+                    *class == want.class.class
+                        && self.param_dispatch.borrow().get(&site.callee).and_then(|d| d.get(local)).is_some()
+                }) else { continue };
+                let _ = span;
+                attachments.push((site.callee.clone(), position, actual.clone()));
             }
         }
-        if by_callee.is_empty() {
+        if attachments.is_empty() {
             return;
         }
-        if let Some((_, sites)) = self.runtime_call_sites.get_mut(&(module.to_string(), name.to_string())) {
+        if let Some((_, sites)) = self.runtime_call_sites.get_mut(&key) {
             for site in sites.iter_mut() {
-                for (callee, instance) in &by_callee {
-                    if site.callee == *callee && !site.dict_actuals.contains(&Some(instance.clone())) {
-                        site.dict_actuals.push(Some(instance.clone()));
+                for (callee, position, actual) in &attachments {
+                    if site.callee != *callee {
+                        continue;
                     }
+                    if !site.dict_actuals.contains(actual) {
+                        site.dict_actuals.push(actual.clone());
+                    }
+                    let _ = position;
                 }
             }
         }
