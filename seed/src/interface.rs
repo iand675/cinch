@@ -958,6 +958,20 @@ pub struct AssertionFact {
     pub facts: Vec<String>,
 }
 
+/// One definition's dictionary-parameter dispatch summary: the method slots it
+/// dispatches through the dictionary at `position` of its parameter order. A
+/// callee whose body is not present (an imported package object) still
+/// declares which methods it reaches through each parameter, so a caller that
+/// supplies a descending instance is not refused as if it diverged.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(crate::Snap)]
+pub struct DispatchFact {
+    pub name: String,
+    pub position: u32,
+    pub class: String,
+    pub slots: Vec<u32>,
+}
+
 /// One definition's verified temporal contract (core specification
 /// section 10): the contract's kind and formula as verified at the
 /// definition, and the assumptions it states. Contract facts land in the
@@ -1248,6 +1262,9 @@ pub struct Iface {
     /// contract facts recorded exactly like `repr` facts and hashed into
     /// `iface_hash`.
     pub assertions: Vec<AssertionFact>,
+    /// Per-definition dictionary-parameter dispatch summaries: which method
+    /// slots a definition dispatches through each dictionary parameter.
+    pub dispatch: Vec<DispatchFact>,
     /// The temporal contracts verified at each exported definition
     /// (core specification section 10): contract facts recorded exactly
     /// like `repr` facts and hashed into `iface_hash`.
@@ -1303,6 +1320,7 @@ impl Iface {
             assumptions: Assumptions::default(),
             layouts: Vec::new(),
             assertions: Vec::new(),
+            dispatch: Vec::new(),
             contracts: Vec::new(),
             laws: Vec::new(),
             prim_proofs: Vec::new(),
@@ -2475,6 +2493,7 @@ impl Iface {
             },
             layouts,
             assertions,
+            dispatch: Vec::new(),
             contracts,
             laws,
             prim_proofs,
