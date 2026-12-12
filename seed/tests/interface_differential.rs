@@ -1250,7 +1250,7 @@ hidden = 40
 meta answer-decl: Code Int -> ValueDeclAst
 meta answer-decl n = quote-value
   answer: Int -> Int
-  answer n = hidden + $(n) + n
+  answer n = hidden + $([| $(n) |]) + n
 ");
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();

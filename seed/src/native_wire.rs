@@ -164,7 +164,7 @@ struct Encoder<'a> {
     meta_body: std::cell::Cell<bool>,
     /// A splice reads the surrounding meta expression, not binders in
     /// the syntax being constructed.
-    splice_scope: Option<&'a [String]>,
+    splice_scope: Option<(&'a Encoder<'a>, &'a [String])>,
 }
 impl Encoder<'_> {
     fn global(&self, kind: RefKind, p: &ast::ConPath) -> R<String> {
@@ -1187,7 +1187,7 @@ pub(crate) fn quoted_values(table: &J) -> R<BTreeSet<String>> {
     for row in array(&fields["declarations"])? {
         let mut inner = row;
         while let ("DAttributed", [_, next]) = parts(inner)? { inner = next; }
-        if matches!(parts(inner)?.0, "DMeta" | "DTransparent") {
+        if matches!(parts(inner)?.0, "DMeta" | "DTransparent" | "DWorld" | "DSignature") {
             visit(inner, false, home, &mut roots)?;
         }
     }

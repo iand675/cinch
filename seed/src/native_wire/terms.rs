@@ -149,22 +149,26 @@ impl Encoder<'_> {
         })
     }
 
-    /// Enter a quote (or return to the surrounding expression for a
-    /// splice). Move the span buffer with the traversal, even on failure.
-    fn in_quote_scope(&self, outer: Option<&[String]>, f: impl FnOnce(&Encoder<'_>) -> R<J>) -> R<J> {
-        let encoder = Encoder {
+    /// The constructed syntax has its own binders. Its splices return
+    /// to the exact enclosing encoder, including any meta operators
+    /// and outer quotation. Both use the same stream of locations.
+    fn in_quote_scope(&self, scope: &[String], f: impl FnOnce(&Encoder<'_>) -> R<J>) -> R<J> {
+        let quoted = Encoder {
             home: self.home, resolve: self.resolve, header: self.header.clone(),
-            meta_body: std::cell::Cell::new(outer.is_none() && self.meta_body.get()),
-            splice_scope: outer, spans: std::cell::RefCell::new(self.spans.take()),
+            meta_body: Default::default(), splice_scope: Some((self, scope)),
+            spans: std::cell::RefCell::new(self.spans.take()),
         };
-        let result = f(&encoder);
-        self.spans.replace(encoder.spans.into_inner());
+        let result = f(&quoted);
+        self.spans.replace(quoted.spans.into_inner());
         result
     }
 
     pub(super) fn splice_expression(&self, body: &Term) -> R<J> {
-        let outer = self.splice_scope.ok_or_else(|| err("splice outside a quotation"))?;
-        self.in_quote_scope(None, |encoder| encoder.carried_term(body, outer))
+        let (outer, scope) = self.splice_scope.ok_or_else(|| err("splice outside a quotation"))?;
+        self.spans.swap(&outer.spans);
+        let result = outer.carried_term(body, scope);
+        self.spans.swap(&outer.spans);
+        result
     }
 
     fn quoted_values(&self, declarations: &[ast::Decl]) -> R<J> {
@@ -197,21 +201,21 @@ impl Encoder<'_> {
     /// The type being built has its own binders. Expressions in its
     /// splices instead close over the deriver's lexical environment.
     #[crate::grows_stack]
-    fn quote_target(&self, ty: &ast::Type, scope: &[String]) -> R<J> {
+    fn quote_target(&self, ty: &ast::Type) -> R<J> {
         Ok(match ty {
             ast::Type::Splice(term, span) => {
                 self.at(*span);
-                node("QSplice", [self.carried_term(term, scope)?])
+                node("QSplice", [self.splice_expression(term)?])
             }
             ast::Type::App(head, operand, span) => {
                 self.at(*span);
-                node("QApply", [self.quote_target(head, scope)?, self.quote_target(operand, scope)?])
+                node("QApply", [self.quote_target(head)?, self.quote_target(operand)?])
             }
             _ => node("QType", [self.ty(ty)?]),
         })
     }
 
-    fn quote_instance(&self, inst: &ast::InstDecl, scope: &[String]) -> R<J> {
+    fn quote_instance(&self, inst: &ast::InstDecl) -> R<J> {
         if inst.named || inst.name.is_some() || !inst.forall_binders.is_empty()
             || !inst.method_sigs.is_empty() || !inst.repr_builders.is_empty()
             || !inst.repr_justifies.is_empty() || !inst.repr_specializes.is_empty() {
@@ -222,11 +226,11 @@ impl Encoder<'_> {
         let bounds = inst.ctx.iter().map(|bound| Ok(match bound {
             ast::Oblig::Splice(term, span) => {
                 self.at(*span);
-                node("QSplice", [self.carried_term(term, scope)?])
+                node("QSplice", [self.splice_expression(term)?])
             }
             _ => node("QBounds", [self.bounds(std::slice::from_ref(bound))?]),
         })).collect::<R<Vec<_>>>()?;
-        let target = self.quote_target(&inst.target, scope)?;
+        let target = self.quote_target(&inst.target)?;
         let methods = inst.methods.iter().map(|eq| self.equation(eq)).collect::<R<Vec<_>>>()?;
         Ok(node("EInstance", [params, J::Arr(bounds), target, J::Arr(methods)]))
     }
@@ -236,8 +240,8 @@ impl Encoder<'_> {
         Ok(match term {
             Term::QuoteBlock { kind, body, span } => {
                 self.at(*span);
-                self.in_quote_scope(Some(scope), |quoted| match (kind, body) {
-                    (ast::QuoteKind::Instance, ast::QuoteBody::Instance(inst)) => quoted.quote_instance(inst, scope),
+                self.in_quote_scope(scope, |quoted| match (kind, body) {
+                    (ast::QuoteKind::Instance, ast::QuoteBody::Instance(inst)) => quoted.quote_instance(inst),
                     (ast::QuoteKind::Value, ast::QuoteBody::Decls(decls)) => quoted.quoted_values(decls),
                     (ast::QuoteKind::Value, ast::QuoteBody::Value(value)) =>
                         Ok(node("EValue", [quoted.carried_term(value, &[])?])),
@@ -248,7 +252,7 @@ impl Encoder<'_> {
             }
             Term::Quote { body, span } => {
                 self.at(*span);
-                node("ECode", [self.in_quote_scope(Some(scope), |quoted| quoted.carried_term(body, &[]))?])
+                node("ECode", [self.in_quote_scope(scope, |quoted| quoted.carried_term(body, &[]))?])
             }
             Term::Splice { kind, body, span } => {
                 self.at(*span);
