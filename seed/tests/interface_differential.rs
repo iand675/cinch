@@ -749,6 +749,24 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
     assert!(stderr.contains("E-OPEN-SEALED-PACKAGE") && stderr.contains("Status"), "{stderr}");
 }
 
+#[test]
+fn an_unsupported_world_template_refuses_import_not_the_source_build() {
+    let util = format!("{OPEN_EVENTS}
+score: Event -> Int
+score e = case e of
+  Click n -> eval [| 2 |]
+  _ -> 0
+");
+    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = observe Close\n", &util);
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let refused = cinch(dir.path(), cache.path(), &["check", "main.cinch", "--package-object",
+        object.to_str().unwrap(), "--dependency-checking", "interface"]);
+    assert!(!refused.status.success());
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(stderr.contains("text/util.score: open-type template"), "{stderr}");
+}
+
 const FAMILIES: &str = "\
 export Pick, Storage, bump
 

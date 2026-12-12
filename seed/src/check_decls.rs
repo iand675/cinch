@@ -918,12 +918,20 @@ impl ModuleEquations {
 
 /// A world constructor may occur only in a pattern, or be passed as a
 /// value. Neither is necessarily visible in the enclosing function's type.
-fn uses_world_constructor(body: &crate::core::Core, symbols: &HashSet<GlobalId>) -> bool {
+fn uses_world_constructor(body: &crate::core::Core, checker: &Checker) -> bool {
     use crate::core::{Core, CPat};
     let mut stack = vec![body];
     while let Some(term) = stack.pop() {
         match term {
-            Core::Global(id, _) | Core::Ctor(id, _) if symbols.contains(id) => return true,
+            Core::Global(id, _) | Core::Ctor(id, _) => {
+                let Some((home, _)) = id.0.split_once('.') else { continue };
+                if checker.meta_open_variants.get(home).is_some_and(|variants| variants.iter().any(|v|
+                    v.ctor_symbol == id.0.as_str()
+                        && checker.open_type_scopes.get(&v.type_identity) == Some(&ast::OpenScope::World)))
+                {
+                    return true;
+                }
+            }
             // child_slots_imm enumerates arguments, not the callee.
             Core::App(head, args) => {
                 stack.push(head.as_ref());
@@ -11170,9 +11178,6 @@ impl Checker {
             self.check_instance(module, &inst)?;
         }
 
-        let world_symbols: HashSet<_> = self.meta_open_variants.values().flatten()
-            .filter(|v| self.open_type_scopes.get(&v.type_identity) == Some(&ast::OpenScope::World))
-            .map(|v| GlobalId::new(&v.ctor_symbol)).collect();
         // Groups are appended in the order of their first equation, and
         // checked in that order but for the generic definitions each one
         // refers to, which are checked first (`top_group_check_order`).
@@ -11215,11 +11220,6 @@ impl Checker {
             self.current_check_fn = prev_check_fn;
             self.record_top_value = false;
             r?;
-            if !world_symbols.is_empty() && !self.logical.contains(&key)
-                && self.fns[fns_before..].iter().any(|f| uses_world_constructor(&f.body, &world_symbols))
-            {
-                self.top_eqs_by_module.get_mut(module).unwrap().world_groups.insert(group);
-            }
             // Axioms are explicit assumptions, not checked proofs. Never
             // grant optimizer or sealed-proof authority based on the text
             // of a todo's user-supplied reason.
@@ -19533,6 +19533,23 @@ impl Checker {
                 if let Some(capture) = self.source_captures.get(&definition.id) {
                     capture.bind_source_locals(std::mem::take(&mut self.obligations))
                         .map_err(Error::plain)?;
+                }
+            }
+            // `done` belongs to exactly one definition, including when a
+            // compile-time caller demanded it before the normal body pass.
+            if !erased && !self.meta_open_variants.is_empty()
+                && done.iter().any(|f| uses_world_constructor(&f.body, self))
+            {
+                if let Some((module, member)) = done[0].id.0.split_once('.') {
+                    if !self.imported_modules.contains(module)
+                        && !self.staging.contains(&(module.into(), member.into()))
+                    {
+                        if let Some(groups) = self.top_eqs_by_module.get_mut(module) {
+                            if let Some(&group) = groups.by_name.get(member) {
+                                groups.world_groups.insert(group);
+                            }
+                        }
+                    }
                 }
             }
             for f in &mut done {

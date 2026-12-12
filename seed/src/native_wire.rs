@@ -842,10 +842,16 @@ pub(crate) fn add_world_equations<'a>(
     let Some(J::Arr(rows)) = fields.get_mut("declarations") else { return Err(err("missing declarations")) };
     let mut index = provenance.iter().map(|(i, _)| *i).max().unwrap_or(0);
     let mut ordered: Vec<_> = rows.drain(..).zip(provenance.drain(..)).collect();
+    let mut unsupported = BTreeSet::new();
     for (ordinal, eq) in equations {
         let member = &eq.name.text;
-        let body = encoder.equation(eq)
-            .map_err(|e| format!("{home}.{member}: cannot encode open-type template: {e}"))?;
+        let Ok(body) = encoder.equation(eq) else {
+            // Source checking does not depend on wire coverage. Refuse
+            // the incomplete package only when a consumer imports it.
+            encoder.spans.take();
+            unsupported.insert(format!("{home}.{member}: open-type template"));
+            continue;
+        };
         let row = node("DWorld", [encoder.definition(member), J::Num(ordinal as u64), J::Null, body]);
         index += 1;
         ordered.push((row, (index, encoder.spans.take())));
@@ -854,6 +860,12 @@ pub(crate) fn add_world_equations<'a>(
     for (row, origin) in ordered {
         rows.push(row);
         provenance.push(origin);
+    }
+    if !unsupported.is_empty() {
+        let Some(J::Arr(missing)) = fields.get_mut("unsupported_headers") else { return Err(err("missing header inventory")) };
+        missing.extend(unsupported.into_iter().map(J::from));
+        missing.sort();
+        missing.dedup();
     }
     Ok(())
 }
