@@ -1616,6 +1616,14 @@ main =
     );
     let run_m = std::process::Command::new(&multi_bin).output().unwrap();
     assert!(run_m.status.success(), "multi_bin exited non-zero: {:?}", run_m.status.code());
+    let interfaces = read_package_interfaces(&dir.join("multi/build/ModC.cpk")).unwrap();
+    let consumer = &interfaces.iter().find(|(iface, _)| iface.module == "ModC").unwrap().0;
+    let score = consumer.exports.values.iter().find(|v| v.name == "score").unwrap();
+    let tag = score.resolved.as_ref().unwrap().nominals.iter().find(|n| n.identity == "ModA.MTag").unwrap();
+    let mut ctors = tag.constructors.clone().unwrap();
+    ctors.sort();
+    assert_eq!(ctors, ["ModA.T0", "ModB.T1", "ModC.T2"]);
+    assert!(tag.usage.is_none(), "ModA alone cannot certify its siblings' fields");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

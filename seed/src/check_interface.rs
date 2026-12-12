@@ -1225,6 +1225,10 @@ impl Checker {
         let mut local_refs = std::collections::BTreeSet::new();
         for (name, _) in &info.ctors {
             let constructor = self.ctor_of_type(info, name).ok()?;
+            // A private ownership proof may describe only the declaring
+            // module's own constructors. A sibling's extension is a real
+            // variant, not a private declaration in this module.
+            if constructor.module != info.module { return None; }
             let scheme = &constructor.scheme;
             if !scheme.ctx.is_empty() || !scheme.obligs.is_empty() || !scheme.evidence_params.is_empty()
                 || !scheme.idx_params.is_empty() || !scheme.val_params.is_empty() || !scheme.prop_params.is_empty()
@@ -1351,10 +1355,12 @@ impl Checker {
                 constructors: if refined || signature || info.opaque {
                     None
                 } else {
-                    Some(info.ctors.iter()
-                        .filter(|(c, _)| self.open_type_scopes.get(&info.identity) != Some(&ast::OpenScope::World)
-                            || self.qualified.contains_key(&(module.clone(), c.clone())))
-                        .map(|(c, _)| format!("{module}.{c}")).collect())
+                    let world = self.open_type_scopes.get(&info.identity) == Some(&ast::OpenScope::World);
+                    Some(info.ctors.iter().filter_map(|(ctor, _)| {
+                        let owner = self.data_family_ctor_modules.get(&(info.identity.clone(), ctor.clone()))
+                            .unwrap_or(&module);
+                        (!world || owner == &module).then(|| format!("{owner}.{ctor}"))
+                    }).collect())
                 },
             });
         }
