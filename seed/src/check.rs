@@ -5851,6 +5851,9 @@ struct Want {
     /// A method call's dictionary want (its instance's per-argument
     /// refinement obligations discharge at the call's arguments).
     method: bool,
+    /// For a method want, the method's index in its class: the dictionary
+    /// slot, which names the selected instance's own unit.
+    method_slot: Option<usize>,
     evidence_index: Option<ITerm>,
     /// A closed dictionary already selected once at its original producer.
     solved: Option<DictExpr>,
@@ -7231,6 +7234,11 @@ struct Checker {
     /// Per module, each method occurrence's source span and the instance
     /// dictionary its want resolved to (`record_method_dispatch`).
     method_dispatch: HashMap<String, Vec<(ast::Span, Option<GlobalId>)>>,
+    /// Call-graph edges a method call adds: the caller reaches the selected
+    /// instance's method unit. Kept apart from `runtime_refs` because a
+    /// speculative attempt rolls that row back, and a dispatch edge is a fact
+    /// about the checked body, not about the attempt.
+    dispatch_edges: HashMap<(String, String), Vec<(String, String)>>,
     /// The named instance a `with` supply binds to each local (`with (sub
     /// = WrappingSubI64) in ...`), by its dictionary's unit.
     supplied_dicts: HashMap<LocalId, GlobalId>,
@@ -8496,6 +8504,7 @@ impl Checker {
             want_counter: 0,
             wants: Vec::new(),
             method_dispatch: HashMap::new(),
+            dispatch_edges: HashMap::new(),
             supplied_dicts: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
@@ -18471,14 +18480,54 @@ impl Checker {
     /// readers consult it to read `+` or `<` as arithmetic only where the
     /// base library's instance runs (`termination_vocab`).
     fn record_method_dispatch(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
-        let sites = self.method_dispatch.entry(self.current_module.clone()).or_default();
+        let caller = self.current_declaration.clone();
+        let mut sites = Vec::with_capacity(wants.len());
+        let mut edges: Vec<((String, String), (String, String))> = Vec::new();
         for want in wants.iter().filter(|want| want.method) {
             let instance = match solutions.get(&want.id) {
                 Some(DictExpr::Instance(id, ..)) => Some(id.clone()),
                 Some(DictExpr::Binder(local)) => self.supplied_dicts.get(local).cloned(),
                 _ => None,
             };
+            // A method call is a call: the definition checking now reaches
+            // the selected instance's own method unit. The unit's name is the
+            // instance plus the method's declared name, so it is known from
+            // the instance header and the class signature, both of which exist
+            // before any body is checked (the instance's own bodies come
+            // later). A dictionary a caller passes in selects no instance here
+            // and adds no edge; its back edge appears where it is supplied.
+            if let (Some(instance), Some(slot), Some((caller_module, caller_name))) =
+                (&instance, want.method_slot, caller.rsplit_once('.'))
+            {
+                if let Some(info) = self.instance_header(instance) {
+                    let class = info.target.class.clone();
+                    let method_name = class
+                        .rsplit_once('.')
+                        .and_then(|(module, name)| {
+                            self.qualified_sigs.get(&(module.to_string(), name.to_string()))
+                        })
+                        .and_then(|sig| sig.methods.get(slot))
+                        .map(|(method, _)| method.clone());
+                    if let Some(method_name) = method_name {
+                        let caller = (caller_module.to_string(), caller_name.to_string());
+                        if !self.logical.contains(&caller) {
+                            edges.push((caller, (info.module.clone(), format!("{}.{method_name}", info.name))));
+                        }
+                    }
+                }
+            }
             sites.push((want.span, instance));
+        }
+        self.method_dispatch
+            .entry(self.current_module.clone())
+            .or_default()
+            .extend(sites);
+        for (caller, callee) in edges {
+            let row = self.dispatch_edges.entry(caller).or_default();
+            if !row.contains(&callee) {
+                row.push(callee);
+            }
+            self.runtime_refs_dirty = true;
         }
     }
 
@@ -22807,7 +22856,8 @@ impl Checker {
             let wants: Vec<_> = originals.iter().map(|want| Want {
                 id: deferred.wants[&want.id], class: rename.class(&want.class), span: want.span,
                 scope: want.scope.iter().map(|(local, class)| (rename.local(*local), rename.class(class))).collect(),
-                method: want.method, evidence_index: want.evidence_index.as_ref().map(|index| rename.index(index)),
+                method: want.method, method_slot: want.method_slot,
+                evidence_index: want.evidence_index.as_ref().map(|index| rename.index(index)),
                 solved: want.solved.clone(),
             }).collect();
             let indices: Vec<_> = parts.indices.iter().map(|index| {
@@ -23115,6 +23165,7 @@ impl Checker {
             span,
             scope: env.dicts.clone(),
             method: false,
+            method_slot: None,
             evidence_index: None,
             solved: None,
         });

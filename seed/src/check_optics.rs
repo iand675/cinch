@@ -1712,6 +1712,7 @@ impl Checker {
                             scope: Vec::new(),
                             span: *espan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
                         });
@@ -1723,6 +1724,7 @@ impl Checker {
                             scope: Vec::new(),
                             span: *espan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
                         });
@@ -1807,6 +1809,7 @@ impl Checker {
                             scope: Vec::new(),
                             span: *kspan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
                         });
@@ -1818,6 +1821,7 @@ impl Checker {
                             scope: Vec::new(),
                             span: *kspan,
                             method: false,
+                            method_slot: None,
                             evidence_index: None,
                             solved: None,
                         });
@@ -3591,6 +3595,7 @@ impl Checker {
                 scope: env.dicts.clone(),
                 span,
                 method: false,
+                method_slot: None,
                 evidence_index: None,
                 solved: None,
             });
@@ -4968,6 +4973,7 @@ impl Checker {
                 scope: env.dicts.clone(),
                 span,
                 method: false,
+                method_slot: None,
                 evidence_index: None,
                 solved: None,
             });

@@ -2325,3 +2325,52 @@ fn a_local_letrec_member_that_only_passes_the_value_is_still_checked() {
          main = va 0\n",
     );
 }
+
+// ---------------------------------------- method dispatch back edges
+
+#[test]
+fn a_call_back_through_a_user_instance_is_a_cycle() {
+    // `run` is a class method, and this instance's `run` calls `helper`,
+    // which calls `run` again. A method call dispatches to the selected
+    // instance's unit, so the back edge through it closes a real cycle.
+    rejects(
+        "instance-method-back-edge",
+        "signature Run a\n\
+         \x20 run: a -> Nat -> Int\n\
+         \n\
+         data T\n\
+         \x20 | T0: T\n\
+         \n\
+         instance Run_T: Run T\n\
+         \x20 run t n = helper t n\n\
+         \n\
+         helper: T -> Nat -> Int\n\
+         helper t n = run t n\n\
+         \n\
+         main: Int\n\
+         main = helper T0 3\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_method_call_that_descends_is_still_admitted() {
+    // The positive half: an instance method whose recursion descends over
+    // its own argument is a structural cycle and stays admitted. The edge is
+    // read, and it descends.
+    accepts(
+        "instance-method-descends",
+        "data Peano\n\
+         \x20 | Pz\n\
+         \x20 | Ps Peano\n\
+         \n\
+         signature Down a\n\
+         \x20 down: a -> Int\n\
+         \n\
+         instance Down_Peano: Down Peano\n\
+         \x20 down p = case p of Pz -> 0; Ps q -> down q\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}

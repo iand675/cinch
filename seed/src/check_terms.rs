@@ -15982,6 +15982,7 @@ impl Checker {
                 if let ECore::Hole(want) = &dict {
                     if let Some(w) = self.wants.iter_mut().find(|w| w.id == *want) {
                         w.method = true;
+                        w.method_slot = Some(*idx);
                     }
                 }
                 // The slot holds the method value itself, or a closure

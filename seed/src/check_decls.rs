@@ -11285,7 +11285,13 @@ impl Checker {
         self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
         self.constructor_units(module, headers)?;
-        self.check_defaults_and_instances(module, headers)
+        self.check_defaults_and_instances(module, headers)?;
+        // A class method call is a call into the selected instance's unit, and
+        // those units' bodies are checked by `check_defaults_and_instances`,
+        // after the ordinary bodies. Run the cycle pass again so a back edge
+        // through a method is judged with both halves in the graph.
+        self.runtime_refs_dirty = true;
+        self.check_runtime_cycles()
     }
 
     // Constructor layouts are derived from headers, not dependency code.
@@ -12949,9 +12955,17 @@ impl Checker {
         if !self.runtime_refs_dirty {
             return Ok(());
         }
-        let names: Vec<(String, String)> = self
-            .runtime_refs
+        // Rows come from `runtime_call_sites` (every checked definition's
+        // recorded calls, including instance methods, whose bodies are checked
+        // inside a speculative attempt that rolls `runtime_refs` back) and from
+        // the method-dispatch edges, which live outside that rollback. A
+        // definition with no recorded calls still needs a node when a dispatch
+        // edge points at it.
+        let mut names: Vec<(String, String)> = self
+            .runtime_call_sites
             .keys()
+            .chain(self.dispatch_edges.keys())
+            .chain(self.runtime_refs.keys())
             .filter(|(m, n)| {
                 let key = (m.clone(), n.clone());
                 let id = fn_id(m, n);
@@ -12961,13 +12975,19 @@ impl Checker {
             })
             .cloned()
             .collect();
+        names.sort();
+        names.dedup();
         let index: HashMap<&(String, String), usize> =
             names.iter().enumerate().map(|(i, name)| (name, i)).collect();
         let edges: Vec<Vec<usize>> = names
             .iter()
             .map(|name| {
-                self.runtime_refs[name]
-                    .iter()
+                self.runtime_refs
+                    .get(name)
+                    .into_iter()
+                    .flatten()
+                    .chain(self.runtime_call_sites.get(name).into_iter().flat_map(|(_, sites)| sites.iter().map(|site| &site.callee)))
+                    .chain(self.dispatch_edges.get(name).into_iter().flatten())
                     .filter_map(|reference| index.get(reference).copied())
                     .collect()
             })
@@ -13069,6 +13089,14 @@ impl Checker {
                     let Some(&dst_idx) = scc_index.get(&site.callee) else {
                         continue;
                     };
+                    // A call inside the cycle with no recorded argument sites
+                    // descends nowhere. Dropping it would leave the cycle
+                    // without the edge it actually takes, so the graph would
+                    // look acyclic and pass vacuously.
+                    if site.args.is_empty() {
+                        sct_ok = false;
+                        break 'collect;
+                    }
                     let dst_arity = arities[dst_idx];
                     let prefix = site.args.len().saturating_sub(dst_arity);
                     if site.args.len() < dst_arity
@@ -18104,8 +18132,16 @@ impl Checker {
         let (owner, member) = id.0.rsplit_once('.').ok_or_else(|| {
             Error::plain("checked proof dependency caller has no defining global identity")
         })?;
+        // Merge: a method-dispatch edge for this definition was recorded while
+        // its body was being checked, and the body's own references are a
+        // separate set. Overwriting would drop the dispatch edge.
         let refs_copy = self.pending_refs.clone();
-        self.runtime_refs.insert((owner.to_owned(), member.to_owned()), refs_copy);
+        let row = self.runtime_refs.entry((owner.to_owned(), member.to_owned())).or_default();
+        for reference in &refs_copy {
+            if !row.contains(reference) {
+                row.push(reference.clone());
+            }
+        }
         self.runtime_refs_dirty = true;
         self.logical_refs.insert(
             (owner.to_owned(), member.to_owned()),
@@ -19008,6 +19044,25 @@ impl Checker {
             }
         }
 
+        /// The method unit a `DictProj` dispatches to, when its dictionary
+        /// selects a named instance. A dictionary a caller passes in selects
+        /// nothing here.
+        fn selected_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
+            let instance = match dict {
+                ECore::InstDict(id, ..) => id.clone(),
+                ECore::Hole(want_id) => {
+                    let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
+                    checker.live_dispatch(&want)?.base_id.clone()
+                }
+                _ => return None,
+            };
+            let info = checker.instance_list.iter().find(|info| info.base_id == instance)?;
+            let class = info.target.class.rsplit_once('.')?;
+            let sig = checker.qualified_sigs.get(&(class.0.to_string(), class.1.to_string()))?;
+            let (method, _) = sig.methods.get(slot)?;
+            Some(GlobalId(format!("{}.{}.{method}", info.module, info.name).into()))
+        }
+
         /// The base definitions that really visit a container's elements one
         /// level down. A combinator is identified by the checked unit its call
         /// dispatches to, never by a method's spelling: any class may declare
@@ -19039,27 +19094,7 @@ impl Checker {
             match head {
                 ECore::Global(gid, _) => meaning(gid.0.as_str()),
                 ECore::DictProj(dict, slot, _, _) => {
-                    let (method, _) = dict_proj_info(checker, dict, *slot)?;
-                    // The selected instance's own method unit: the class's
-                    // method order is the instance's, so the slot picks it.
-                    let instance = match &**dict {
-                        ECore::InstDict(id, ..) => id,
-                        ECore::Hole(want_id) => {
-                            let class = &checker.wants.iter().find(|w| w.id == *want_id)?.class;
-                            let chosen = checker.live_dispatch(&checker.wants.iter().find(|w| w.id == *want_id)?.clone())?;
-                            &chosen.base_id
-                        }
-                        _ => return None,
-                    };
-                    let info = checker.instance_list.iter().find(|info| info.base_id == *instance)?;
-                    if !crate::driver::is_prelude_module(&info.module) {
-                        return None;
-                    }
-                    // The instance's checked method units, in the class's
-                    // declared order (the dictionary's slots).
-                    let def = checker.instance_defs.iter().find(|def| def.id == *instance)?;
-                    let unit = def.methods.get(*slot)?;
-                    let _ = method;
+                    let unit = selected_method_unit(checker, dict, *slot)?;
                     meaning(unit.0.as_str())
                 }
                 _ => None,
@@ -19353,6 +19388,32 @@ impl Checker {
                             for argument in arguments {
                                 walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                             }
+                        }
+                    } else if let ECore::DictProj(dict, slot, _, _) = head {
+                        // A class method call dispatches to the selected
+                        // instance's unit. Record it as a call with this
+                        // call's own arguments, so a back edge through the
+                        // method is an edge in the cycle the graph checks.
+                        if let Some(unit) = selected_method_unit(checker, dict, *slot) {
+                            if let Some((m, n)) = unit.0.rsplit_once('.') {
+                                let recorded = arguments
+                                    .iter()
+                                    .map(|arg| {
+                                        (
+                                            is_erased_prefix_arg(arg),
+                                            term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
+                                        )
+                                    })
+                                    .collect();
+                                peer_calls.push(LogicalCallSite {
+                                    callee: (m.to_string(), n.to_string()),
+                                    args: recorded,
+                                });
+                            }
+                        }
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                        for argument in args {
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                         }
                     } else {
                         walk(checker, f, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
