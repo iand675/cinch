@@ -431,7 +431,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
-        ("DTransparent" | "DWorld", [def, J::Num(_), modifier, equation]) => {
+        (tag @ ("DTransparent" | "DWorld"), [def, J::Num(_), modifier, equation]) => {
             if tag == "DWorld" && modifier != &J::Null { return Err(err("modified world equation")); }
             let identity = raw(text(def)?)?;
             let member = owned(home, &identity)?;

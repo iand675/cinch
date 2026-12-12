@@ -918,12 +918,12 @@ impl ModuleEquations {
 
 /// A world constructor may occur only in a pattern, or be passed as a
 /// value. Neither is necessarily visible in the enclosing function's type.
-fn uses_world_constructor(body: &crate::core::Core, symbols: &HashSet<&str>) -> bool {
+fn uses_world_constructor(body: &crate::core::Core, symbols: &HashSet<GlobalId>) -> bool {
     use crate::core::{Core, CPat};
     let mut stack = vec![body];
     while let Some(term) = stack.pop() {
         match term {
-            Core::Global(id, _) | Core::Ctor(id, _) if symbols.contains(id.0.as_str()) => return true,
+            Core::Global(id, _) | Core::Ctor(id, _) if symbols.contains(id) => return true,
             Core::Case { alts, .. } if alts.iter().any(|alt| {
                 matches!(alt.pat, CPat::Con { tag, .. } if tag >= 0x4000_0000)
             }) => return true,
@@ -11165,6 +11165,9 @@ impl Checker {
             self.check_instance(module, &inst)?;
         }
 
+        let world_symbols: HashSet<_> = self.meta_open_variants.values().flatten()
+            .filter(|v| self.open_type_scopes.get(&v.type_identity) == Some(&ast::OpenScope::World))
+            .map(|v| GlobalId::new(&v.ctor_symbol)).collect();
         // Groups are appended in the order of their first equation, and
         // checked in that order but for the generic definitions each one
         // refers to, which are checked first (`top_group_check_order`).
@@ -11207,13 +11210,10 @@ impl Checker {
             self.current_check_fn = prev_check_fn;
             self.record_top_value = false;
             r?;
-            if !self.meta_open_variants.is_empty() && !self.logical.contains(&key) {
-                let symbols: HashSet<_> = self.meta_open_variants.values().flatten()
-                    .filter(|v| self.open_type_scopes.get(&v.type_identity) == Some(&ast::OpenScope::World))
-                    .map(|v| v.ctor_symbol.as_str()).collect();
-                if !symbols.is_empty() && self.fns[fns_before..].iter().any(|f| uses_world_constructor(&f.body, &symbols)) {
-                    self.top_eqs_by_module.get_mut(module).unwrap().world_groups.insert(group);
-                }
+            if !world_symbols.is_empty() && !self.logical.contains(&key)
+                && self.fns[fns_before..].iter().any(|f| uses_world_constructor(&f.body, &world_symbols))
+            {
+                self.top_eqs_by_module.get_mut(module).unwrap().world_groups.insert(group);
             }
             // Axioms are explicit assumptions, not checked proofs. Never
             // grant optimizer or sealed-proof authority based on the text
@@ -38558,13 +38558,13 @@ fn check_program_multi_full_prepared_core(
         .as_ref()
         .filter(|_| !base_native_hit && entry_checkpoint.is_some())
         .map(|_| std::collections::BTreeMap::new());
-    let mut publish = |module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
+    let mut publish = |c: &Checker, module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
         if refs.is_none() {
             if let Some(groups) = c.top_eqs_by_module.get(module).filter(|g| !g.world_groups.is_empty()) {
                 let equations = groups.world_groups.iter().flat_map(|&index| {
                     groups.groups[index].iter().enumerate().map(|(ordinal, &pos)| (ordinal, c.top_eqs[pos].2.as_ref()))
                 });
-                let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
+                let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
                 crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
                     .map_err(Error::plain)?;
             }
@@ -38602,7 +38602,7 @@ fn check_program_multi_full_prepared_core(
             continue;
         }
         if let Some((table, provenance, refs, _)) = cached_base_native.remove(module) {
-            publish(module, provenance_file(&c, scx, module), table, provenance, Some(refs))?;
+            publish(&c, module, provenance_file(&c, scx, module), table, provenance, Some(refs))?;
             continue;
         }
         c.set_scope(module);
@@ -38630,12 +38630,15 @@ fn check_program_multi_full_prepared_core(
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
             let (table, provenance) = crate::native_wire::encode(source, module, source_hash, &bindings, &resolve)
                 .map_err(|message| Error::at(source.span, format!("native interface table for {module}: {message}")))?;
-            publish(module, provenance_file(&c, scx, module), table, provenance, None)?;
+            publish(&c, module, provenance_file(&c, scx, module), table, provenance, None)?;
         }
     }
     if let Some(mut spill) = native_decls_spill {
         use std::io::{Read, Seek, SeekFrom};
         for (module, span, source_hash, off, len, unsupported, headers, provenance, bindings) in spilled_jobs {
+            if c.top_eqs_by_module.get(module).is_some_and(|g| !g.world_groups.is_empty()) {
+                c.set_scope(module);
+            }
             spill.seek(SeekFrom::Start(off))
                 .map_err(|e| Error::plain(format!("native decl spill seek for {module}: {e}")))?;
             let mut raw = vec![0u8; len];
@@ -38651,7 +38654,7 @@ fn check_program_multi_full_prepared_core(
             };
             let (table, provenance) = crate::native_wire::finish_encode(module, source_hash, declarations, provenance, unsupported, headers, &bindings)
                 .map_err(|message| Error::at(span, format!("native interface table for {module}: {message}")))?;
-            publish(module, provenance_file(&c, scx, module), table, provenance, None)?;
+            publish(&c, module, provenance_file(&c, scx, module), table, provenance, None)?;
         }
     }
     drop(publish);
