@@ -590,7 +590,7 @@ main = eval (let q = quote-value { True } in q) + 40
 #[test]
 fn an_undecided_quotation_body_is_checked_as_its_code_type() {
     match build_and_run("undecided_eval_neg", &[("Main.cinch", UNDECIDED_EVAL_NEG_SRC)]) {
-        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Err(out) => assert!(out.contains("cannot have type Bool"), "{out}"),
         Ok(code) => panic!("a Bool quotation added to an Int built and exited {code}"),
     }
 }
