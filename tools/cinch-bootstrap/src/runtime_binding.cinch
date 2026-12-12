@@ -121,7 +121,7 @@
 
   -- Only retained producer metadata and actual selected archive bytes can enter
   -- the private constructor. A source hash or native-looking profile is insufficient.
-  read-selected-runtime-artifact: forall r. (io: Io r) => TargetProfile -> String -> [IO r] Option SelectedRuntimeArtifact
+  read-selected-runtime-artifact: forall r. TargetProfile -> String -> [IO r] Option SelectedRuntimeArtifact
   read-selected-runtime-artifact profile archive-file = case (runtime-selected-provider, runtime-selected-build-record, runtime-implementation-hash) of
     (Some (abi, archive, source, triple), Some build-document, Some implementation) ->
       if abi /= runtime-abi || implementation /= runtime-audited-implementation-hash || profile.triple /= triple then None else

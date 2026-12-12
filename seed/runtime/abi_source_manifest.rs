@@ -68,8 +68,8 @@ pub fn cinch_identity_declarations(implementation: Option<&str>) -> String {
     source.push_str(
         "  export runtime-implementation-hash, runtime-audited-implementation-hash\n\
          -- Source identity only: a selected archive still needs its actual build receipt.\n\
-         runtime-implementation-hash: Option String\n\
-         runtime-implementation-hash = "
+         \x20 runtime-implementation-hash: Option String\n\
+         \x20 runtime-implementation-hash = "
     );
     match implementation {
         Some(hash) => write!(&mut source, "Some \"{hash}\"\n"),
@@ -77,7 +77,7 @@ pub fn cinch_identity_declarations(implementation: Option<&str>) -> String {
     }.expect("writing to a String cannot fail");
     source.push_str(
         "  runtime-audited-implementation-hash: String\n\
-         runtime-audited-implementation-hash = \""
+         \x20 runtime-audited-implementation-hash = \""
     );
     for byte in AUDITED_PHYSICAL_PIN {
         write!(&mut source, "{byte:02x}").expect("writing to a String cannot fail");
@@ -97,10 +97,10 @@ pub fn cinch_selected_runtime_declarations(
     let mut source = format!(
         "  export runtime-selected-provider\n\
          -- The admitted producer epoch, not the current root's implementation digest.\n\
-         runtime-selected-provider: Option (Nat, String, String, String)\n\
-         runtime-selected-provider = {value}\n\
-         runtime-selected-build-record: Option String\n\
-         runtime-selected-build-record = "
+         \x20 runtime-selected-provider: Option (Nat, String, String, String)\n\
+         \x20 runtime-selected-provider = {value}\n\
+         \x20 runtime-selected-build-record: Option String\n\
+         \x20 runtime-selected-build-record = "
     );
     match record {
         None => source.push_str("None\n"),

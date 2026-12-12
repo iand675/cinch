@@ -480,7 +480,6 @@ source-identity-expr value = case value of
   EBinding sp name rhs rest -> JArr (JStr "EBinding") (JArr (JStr name) (JArr (source-identity-expr rhs) (JArr (source-identity-expr rest) JArrEnd)))
   EAltsEnd sp -> JArr (JStr "EAltsEnd") JArrEnd
   EAlt sp pat body rest -> JArr (JStr "EAlt") (JArr (source-identity-pat pat) (JArr (source-identity-expr body) (JArr (source-identity-expr rest) JArrEnd)))
-  ELocalEnd sp -> JArr (JStr "ELocalEnd") JArrEnd
   EOptic part0 part1 part2 -> JArr (JStr "EOptic") (JArr (source-identity-optic-path part2) (JArr (source-identity-optic-seg part1) JArrEnd))
   EOpticEnd part0 -> JArr (JStr "EOpticEnd") JArrEnd
   ETypeApp part0 part1 part2 -> JArr (JStr "ETypeApp") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) JArrEnd))
@@ -524,12 +523,6 @@ source-identity-expr value = case value of
   ESupplied part0 part1 part2 -> JArr (JStr "ESupplied") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EWith part0 part1 part2 -> JArr (JStr "EWith") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
   EWithRepr part0 part1 part2 part3 -> JArr (JStr "EWithRepr") (JArr (source-identity-type part1) (JArr (JStr part2) (JArr (source-identity-expr part3) JArrEnd)))
-  EArg part0 part1 part2 -> JArr (JStr "EArg") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  EArgsEnd part0 -> JArr (JStr "EArgsEnd") (JArrEnd)
-  EBinding part0 part1 part2 part3 -> JArr (JStr "EBinding") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-  EBindingsEnd part0 -> JArr (JStr "EBindingsEnd") (JArrEnd)
-  EAlt part0 part1 part2 part3 -> JArr (JStr "EAlt") (JArr (source-identity-pat part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
-  EAltsEnd part0 -> JArr (JStr "EAltsEnd") (JArrEnd)
   EUnmodeled part0 part1 -> JArr (JStr "EUnmodeled") (JArr (JStr part1) (JArrEnd))
   EQuote part0 part1 -> JArr (JStr "EQuote") (JArr (source-identity-expr part1) JArrEnd)
   -- A macro call's identity is its name and its argument's token
