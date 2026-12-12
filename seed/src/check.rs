@@ -7897,6 +7897,10 @@ struct Checker {
     /// section 11's manifest).
     prims: Vec<crate::core::PrimPlan>,
     prims_by_unit: HashMap<String, usize>,
+    /// Proof artifacts keyed by defining module and exact semantic goal.
+    /// They never grant authority by themselves: import replays each one
+    /// with the target's checker and trust policy.
+    prim_evidence: RefCell<HashMap<String, std::collections::BTreeMap<String, crate::interface::JsonValue>>>,
     /// The compile target profile: every atom of a `prim` body's `when`
     /// condition is read off this profile, never off the build host
     /// (primitive operations and inline target IR specification
@@ -8729,6 +8733,7 @@ impl Checker {
             spec_equations: HashMap::new(),
             prims: Vec::new(),
             prims_by_unit: HashMap::new(),
+            prim_evidence: RefCell::new(HashMap::new()),
             target: None,
             build: None,
             law_obligations: Vec::new(),

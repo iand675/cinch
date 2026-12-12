@@ -683,6 +683,23 @@ impl VerifierEngine {
         }
     }
 
+    /// Package admission checks the supplied evidence against the actual
+    /// reconstructed goal. Neither the solver portfolio nor an unrelated
+    /// local cache entry may repair missing or tampered package evidence.
+    pub(crate) fn replay_packaged(
+        &self,
+        obligation: &Obligation,
+        evidence: &Evidence,
+    ) -> Result<TrustReceipt, String> {
+        let receipt = self.check_evidence(obligation, evidence)?;
+        self.policy.admits(&receipt)?;
+        if receipt.goal_hash != obligation.goal_hash || receipt.semantics_id != obligation.semantics_id
+            || receipt.tier == TrustTier::Assumed {
+            return Err("package receipt does not discharge this obligation".into());
+        }
+        Ok(receipt)
+    }
+
     fn check_evidence(
         &self,
         obligation: &Obligation,

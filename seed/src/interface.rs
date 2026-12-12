@@ -1752,7 +1752,7 @@ impl Iface {
         let mut exports = exports;
         if let JsonValue::Obj(map) = &mut exports {
             for (k, v) in &self.exports.extra {
-                if contract && k == "typed_templates" { continue; }
+                if contract && matches!(k.as_str(), "typed_templates" | "prim_evidence") { continue; }
                 if contract && k == "family_layout" {
                     if let JsonValue::Obj(layout) = v {
                         let mut projection = layout.clone();
@@ -1971,10 +1971,14 @@ impl Iface {
             .extra
             .get("native_module")
             .map_or(JsonValue::Null, |table| crate::native_wire::split_implementation(table).1);
-        match self.exports.extra.get("typed_templates") {
-            Some(templates) => content_hash(&JsonValue::Arr(vec![body, templates.clone()]).to_canonical_string()),
-            None => content_hash(&body.to_canonical_string()),
+        let mut bytes = body.to_canonical_string();
+        for key in ["typed_templates", "prim_evidence"] {
+            if let Some(value) = self.exports.extra.get(key) {
+                bytes.push_str(key);
+                value.write_canonical(&mut bytes);
+            }
         }
+        content_hash(&bytes)
     }
 
     /// What a consumer built in `scope` records for this dependency: the
@@ -2437,7 +2441,7 @@ impl Iface {
         }
         let call_summary = parse_call_summary(get("call_summary")?.as_object()?)?;
         let mut extra = BTreeMap::new();
-        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases", "family_layout", "typed_templates"] {
+        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases", "family_layout", "typed_templates", "prim_evidence"] {
             if let Some(v) = exports_obj.get(key) {
                 extra.insert(key.to_string(), v.clone());
             }

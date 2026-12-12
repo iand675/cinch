@@ -19876,6 +19876,45 @@ impl Checker {
         }
     }
 
+    fn discharge_prim_goal(
+        &self,
+        module: &str,
+        engine: &mut crate::prim_verify::VerifierEngine,
+        goal: &crate::prim_verify::sem::Obligation,
+    ) -> Result<crate::prim_verify::ObligationReport> {
+        use crate::prim_verify::{ObligationReport, VerificationStatus};
+        use crate::interface::JsonValue as J;
+        if self.imported_modules.contains(module) {
+            let fail = |message: String| Error::plain(format!("{}: package proof for {}: {message}", module, goal.name));
+            let entry = self.fold_scx.as_ref().and_then(|cx| cx.imported.get(module))
+                .and_then(|iface| iface.exports.extra.get("prim_evidence"));
+            let Some(J::Obj(evidence)) = entry else { return Err(fail("missing evidence table".into())); };
+            let row = evidence.get(&goal.goal_hash).ok_or_else(|| fail("missing evidence for this goal".into()))?;
+            let evidence = serde_json::from_value(crate::interface::iface_json_to_serde_json(row))
+                .map_err(|e| fail(e.to_string()))?;
+            let receipt = engine.replay_packaged(goal, &evidence).map_err(fail)?;
+            return Ok(ObligationReport {
+                name: goal.name.clone(), goal_hash: goal.goal_hash.clone(), kind: goal.kind.to_string(),
+                status: VerificationStatus::Verified { receipt, from_cache: true },
+            });
+        }
+        let report = engine.verify(goal);
+        if let VerificationStatus::Verified { receipt, .. } = &report.status {
+            if receipt.tier != crate::prim_verify::TrustTier::Assumed {
+                let mut packages = self.prim_evidence.borrow_mut();
+                let evidence = packages.entry(module.to_owned()).or_default();
+                if !evidence.contains_key(&goal.goal_hash) {
+                    let artifact = engine.store.get_checked(&goal.goal_hash, &receipt.evidence_format)
+                        .map_err(Error::plain)?
+                        .ok_or_else(|| Error::plain(format!("{}: missing accepted proof evidence", goal.name)))?;
+                    let row = serde_json::to_value(artifact).map_err(|e| Error::plain(e.to_string()))?;
+                    evidence.insert(goal.goal_hash.clone(), crate::interface::serde_json_to_iface_json(&row));
+                }
+            }
+        }
+        Ok(report)
+    }
+
     fn verify_prim_body_formally(
         &self,
         module: &str,
@@ -19970,7 +20009,7 @@ impl Checker {
         let mut receipts = Vec::with_capacity(obligations.len());
         let mut all_discharged = true;
         for ob in &obligations {
-            let report = engine.verify(ob);
+            let report = self.discharge_prim_goal(module, &mut engine, ob)?;
             match report.status {
                 VerificationStatus::Verified { receipt, .. } => {
                     if receipt.tier == TrustTier::Assumed {
@@ -20090,7 +20129,7 @@ impl Checker {
         let mut receipts = Vec::with_capacity(obligations.len());
         let mut all_discharged = true;
         for ob in &obligations {
-            let report = engine.verify(ob);
+            let report = self.discharge_prim_goal(module, &mut engine, ob)?;
             match report.status {
                 VerificationStatus::Verified { receipt, .. } => {
                     if receipt.tier == TrustTier::Assumed {
@@ -36303,6 +36342,13 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
              the package publishes `{published}`, the interface check gives `{replayed}`"
         ))
     };
+    let mut checked_prims = checked.prim_proofs.iter().collect::<Vec<_>>();
+    let mut packaged_prims = package.prim_proofs.iter().collect::<Vec<_>>();
+    checked_prims.sort_unstable();
+    packaged_prims.sort_unstable();
+    if checked_prims != packaged_prims {
+        return Err(Error::plain(format!("{module}: replayed primitive proofs disagree with package receipts")));
+    }
     let replayed: HashMap<&str, &crate::interface::ValueExport> =
         checked.exports.values.iter().map(|v| (v.name.as_str(), v)).collect();
     for value in &package.exports.values {
@@ -38253,6 +38299,9 @@ fn check_program_multi_full_prepared_core(
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
             templates.remove(module).unwrap_or_default().publish(&mut iface);
+            if let Some(evidence) = c.prim_evidence.borrow_mut().remove(module) {
+                iface.exports.extra.insert("prim_evidence".into(), crate::interface::JsonValue::Obj(evidence));
+            }
             iface.seal_items(|symbol, proof| {
                 let Some(name) = symbol.strip_prefix(module).and_then(|s| s.strip_prefix('.')) else { return false };
                 let key = (module.to_string(), name.to_string());

@@ -33,6 +33,7 @@ pub fn interface_hash(doc: &Json) -> Result<String, String> {
     copy.remove("provenance");
     if let Some(Json::Object(exports)) = copy.get_mut("exports") {
         exports.remove("typed_templates");
+        exports.remove("prim_evidence");
         if let Some(Json::Object(layout)) = exports.get_mut("family_layout") {
             layout.remove("units");
         }
