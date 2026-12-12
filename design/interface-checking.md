@@ -407,7 +407,7 @@ An exploration receipt distinguishes `explored` from `incomplete` independently 
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.
 
-The importer can run dependency rules over packaged declarations and facts. Declaration order is part of the contract even when the wire tables are sorted. A snapshot path on the producer is not evidence available to the consumer. Until the package carries the frozen input, the importer refuses the snapshot.
+The importer can run dependency rules over packaged declarations and facts. Declaration order is part of the contract even when the wire tables are sorted. For a snapshot, the package carries the typed cells inserted by the producer, not its file or the contents of a shared table. The consumer checks the table owner, cell types and declaring module before replay. An empty snapshot is valid; a missing one is an error. The importer never reads a replacement file or environment override.
 
 ### 6.6 Selecting an installed base
 
