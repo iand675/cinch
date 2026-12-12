@@ -6656,6 +6656,9 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
         }
         ECore::Case { scrut, alts } => {
             if matches!(**scrut, ECore::Var(l) if l == local) {
+                // A `case` on a *function* value aliases it; the domain check
+                // at the definition site only records thunks, so a scrutinee
+                // here is a forced thunk.
                 out.push(CoreParamUse::Force);
                 return;
             }
@@ -6669,6 +6672,7 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
         | ECore::PolyIntro { body: inner, .. }
         | ECore::BoxGet(inner, _)
         | ECore::BoxClear(inner, _)
+        | ECore::EffCheck(inner, _)
         | ECore::Demand(inner, _) => core_one_shot_uses_in(inner, local, out),
         ECore::Let(bound, value, body) => {
             core_one_shot_uses_in(value, local, out);
@@ -6692,7 +6696,7 @@ fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUs
 fn core_one_shot_uses_in_oneshot(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
     match core {
         ECore::Lam { body, .. } => core_one_shot_uses_in_oneshot(body, local, out),
-        ECore::At(_, inner) => core_one_shot_uses_in_oneshot(inner, local, out),
+        ECore::At(_, inner) | ECore::EffCheck(inner, _) => core_one_shot_uses_in_oneshot(inner, local, out),
         ECore::Let(_, value, body) => {
             core_one_shot_uses_in_oneshot(value, local, out);
             core_one_shot_uses_in_oneshot(body, local, out);

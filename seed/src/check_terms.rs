@@ -8956,6 +8956,7 @@ impl Checker {
     /// `false` and the rule is monotone, a recursive cycle never grants the
     /// authority it would need to justify itself.
     fn resolve_concurrent_param_oneshot(&mut self) {
+        self.concurrent_param_resolved_facts = self.core_param_uses.len();
         // The premise about each definition's own body: no uses at all, or
         // a single preserving use.
         let facts: Vec<(String, usize, Vec<CoreParamUse>)> = self
@@ -8989,18 +8990,27 @@ impl Checker {
                         let Some(callee_value) = self.lookup_qualified_by_fn_id(callee) else {
                             return false;
                         };
-                        let visible = callee_value.scheme.ty.arity();
+                        // The callee's *visible* parameter count, which is
+                        // its equation arity, not its arrow count (the arrows
+                        // include the result's own arrows).
+                        let Some(&visible) = self.top_visible_arity.get(callee.as_str()) else {
+                            return false;
+                        };
                         // The Core spine counts implicit arguments (module
                         // parameters, dictionaries) ahead of the visible
-                        // ones, and the visible ones are supplied in order.
-                        // So the visible position is the spine index minus
-                        // the callee's implicit count.
+                        // ones. A *saturated* call supplies exactly the
+                        // visible parameters: a partial application yields a
+                        // closure that re-runs the callee's body, so it
+                        // grants nothing.
                         let implicit = self
                             .module_params
                             .get(&callee_value.module)
                             .map_or(0, Vec::len)
                             + callee_value.scheme.ctx.len()
                             + callee_value.scheme.val_params.len();
+                        if *spine != visible + implicit {
+                            return false;
+                        }
                         if *index < implicit {
                             return false;
                         }

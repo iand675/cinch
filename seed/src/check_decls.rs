@@ -17301,14 +17301,20 @@ impl Checker {
         // refuses), never the shadowed definition. The verdict is a
         // premise about this definition alone; its callers read it, and the
         // transitive walk is resolved later to a least fixed point.
-        for (i, local) in value_params.iter().enumerate() {
-            let Some(domain) = param_domains.get(i) else { continue };
-            let domain = self.uni.zonk(domain);
-            let computation = matches!(domain, Ty::Thunk { .. } | Ty::Fun(..) | Ty::Pi { .. });
-            if computation && mults.get(i) == Some(&Mult::One) {
-                let direct = core_one_shot_uses(&body, *local);
-                self.core_param_uses
-                    .insert((fn_id(&self.current_module, name).0.to_string(), i), direct);
+        // Only a definition reached through its scheme has caller-checked
+        // parameters (a method or default does not), and only a `Thunk`
+        // parameter is *forced*: a `case` on a function value aliases it
+        // rather than running it, so a `Fun`/`Pi` parameter's uses are judged
+        // by the task-builtin and global-position rules alone.
+        if called_through_scheme {
+            let unit = fn_id(&self.current_module, name).0.to_string();
+            for (i, local) in value_params.iter().enumerate() {
+                let Some(domain) = param_domains.get(i) else { continue };
+                let domain = self.uni.zonk(domain);
+                if matches!(domain, Ty::Thunk { .. }) && mults.get(i) == Some(&Mult::One) {
+                    let direct = core_one_shot_uses(&body, *local);
+                    self.core_param_uses.insert((unit.clone(), i), direct);
+                }
             }
         }
         // A result whose type carries a `Concurrent` computation is one a

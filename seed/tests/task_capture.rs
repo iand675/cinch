@@ -505,6 +505,115 @@ main = 0
     );
 }
 
+/// A `%1` computation parameter grants the one-shot promise only when the
+/// definition hands it to a *saturated* task position. A partial application
+/// yields a closure that re-runs the callee, and a `case` on a function value
+/// aliases it rather than forcing it, so neither preserves the promise.
+#[test]
+fn a_partial_application_or_function_alias_does_not_preserve_the_promise() {
+    const CONSUME: &str = "\
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+";
+    // A partial application of a `%1` helper: `h 1 + h 2` forces twice.
+    refused(
+        "partial-application-position",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (consume x)
+fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+fwd c = let h = g c in h 1 + h 2
+g: forall e. ( [..e] Nat) %1 -> Nat -> [..e] Nat
+g t n = case t of m -> m + n
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    // A `case` on a function value aliases it; `g () + g ()` runs twice.
+    refused(
+        "function-valued-case-alias",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (\\u -> consume x)
+fwd: forall e. Concurrent e => (Unit -> [..e] Nat) %1 -> [..e] Nat
+fwd f = case f of g -> g () + g ()
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+}
+
+/// A `%1` capture moves through the shipped prelude forwarders, whose own
+/// bodies pass their computation to a task builtin. The `timeout` chain is
+/// the deepest: `timeout` forces `run-timeout`, which spawns its worker.
+/// Both must stay accepted, and their laundering counterparts refused.
+#[test]
+fn prelude_forwarders_accept_a_moved_capture() {
+    checks(
+        "par-both-scope",
+        r#"
+import effect/concurrent (par-both-scope)
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
+work x = par-both-scope (Ok (consume x)) (Ok 1)
+main: Int
+main = 0
+"#,
+    );
+    checks(
+        "clock-timeout",
+        r#"
+import effect/clock (timeout, Duration, Timeout)
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = case timeout (Duration 100) (consume x) of
+  Finished n -> n
+  TimedOut -> 0
+main: Int
+main = 0
+"#,
+    );
+    // The same shapes with a shared buffer stay refused.
+    refused(
+        "par-both-scope-shared",
+        r#"
+import effect/concurrent (par-both-scope)
+#[diverges]
+work: forall r. Bytes -> [Async r, IO r, Cancel r] Result Int (Nat, Nat)
+work x = par-both-scope (Ok (bytes-len x)) (Ok 1)
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+    refused(
+        "clock-timeout-shared",
+        r#"
+import effect/clock (timeout, Duration, Timeout)
+#[diverges]
+work: forall r. Bytes -> [Async r, IO r, Cancel r] Nat
+work x = case timeout (Duration 100) (bytes-len x) of
+  Finished n -> n
+  TimedOut -> 0
+main: Int
+main = 0
+"#,
+        SHARE,
+    );
+}
+
 /// A definition's `%1` computation parameter is a transfer position only
 /// when its own body uses it exactly once without laundering the promise.
 /// The verdict must not depend on declaration order (a forward reference is
