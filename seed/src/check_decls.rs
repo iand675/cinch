@@ -6399,53 +6399,145 @@ impl Checker {
                     names_in(f, out);
                     names_in(a, out);
                 }
-                ast::Type::Infix(terms, _, _) | ast::Type::Tuple(terms, _) | ast::Type::List(terms, _) => {
+                ast::Type::Fun { arg, res, .. } => {
+                    names_in(arg, out);
+                    names_in(res, out);
+                }
+                ast::Type::DepFun(_, dom, _, res, _) => {
+                    names_in(dom, out);
+                    names_in(res, out);
+                }
+                ast::Type::Forall(binders, body, _) => {
+                    for b in binders {
+                        if let Some(ann) = &b.ann {
+                            names_in(ann, out);
+                        }
+                    }
+                    names_in(body, out);
+                }
+                ast::Type::Infix(terms, _, _)
+                | ast::Type::Tuple(terms, _)
+                | ast::Type::List(terms, _) => {
                     for t in terms {
                         names_in(t, out);
                     }
                 }
+                ast::Type::Sigma(_, dom, cod, _) | ast::Type::Exists(_, dom, cod, _) => {
+                    names_in(dom, out);
+                    names_in(cod, out);
+                }
+                ast::Type::Comp(row, inner, _) => {
+                    for lt in row.label_tys.iter().flatten() {
+                        names_in(lt, out);
+                    }
+                    names_in(inner, out);
+                }
+                ast::Type::Via(inner, _, _)
+                | ast::Type::Lam(_, inner, _)
+                | ast::Type::Proj(inner, _, _)
+                | ast::Type::IndexAnnotated(inner, _, _) => names_in(inner, out),
                 _ => {}
             }
         }
-        // The former is `refined (P) T` / `refined (P)`, an application spine
-        // whose head is the `refined` constructor.
-        let mut args: Vec<&ast::Type> = Vec::new();
-        let mut head = rhs;
-        while let ast::Type::App(f, a, _) = head {
-            args.push(a);
-            head = f;
+
+        /// The first of the alias's parameters that a `refined` former at
+        /// `ty` takes as its refined value, if any.
+        ///
+        /// The former has no stated binder, so its refined value is the
+        /// predicate's one free value name absent from the enclosing scope.
+        /// A parameter of the alias is never free for it, so a predicate
+        /// whose only free value names are the alias's parameters would make
+        /// the former read the parameter as the refined value. The check
+        /// recurses through every type former, so a former nested inside
+        /// `Option`, a tuple, a function arrow or a row is inspected too
+        /// (`type Bad (i: Nat) (n: Nat) = Option (refined (i < n) Nat)`).
+        #[crate::grows_stack]
+        fn former_parameter(ty: &ast::Type, params: &[String]) -> Option<String> {
+            match ty {
+                ast::Type::App(..) => {
+                    // An application spine whose head is the former.
+                    let mut args: Vec<&ast::Type> = Vec::new();
+                    let mut head = ty;
+                    while let ast::Type::App(f, a, _) = head {
+                        args.push(a);
+                        head = f;
+                    }
+                    args.reverse();
+                    // `refined` is spelled like a value name, so the parser
+                    // yields `Type::Var`; a qualified `Con` spelling is
+                    // accepted too.
+                    let is_former = match head {
+                        ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
+                        ast::Type::Var(name, _) => name.text == "refined",
+                        _ => false,
+                    };
+                    if is_former {
+                        if let Some(pred) = args.first() {
+                            let mut names = Vec::new();
+                            names_in(pred, &mut names);
+                            // Operators (`<`, `&&`, `+`) also arrive as
+                            // `Type::Var`, and they are not value binders.
+                            let values: Vec<&String> = names
+                                .iter()
+                                .filter(|n| {
+                                    n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                                })
+                                .collect();
+                            // `refined (out == n) Nat` binds `out` and names
+                            // the parameter `n`, which is fine; only a
+                            // predicate whose *every* free value name is an
+                            // alias parameter is refused.
+                            let own: Vec<&&String> =
+                                values.iter().filter(|n| params.iter().any(|p| p == **n)).collect();
+                            if own.len() == values.len() && !own.is_empty() {
+                                return own.first().map(|n| (***n).clone());
+                            }
+                        }
+                    }
+                    for a in args {
+                        if let Some(hit) = former_parameter(a, params) {
+                            return Some(hit);
+                        }
+                    }
+                    former_parameter(head, params)
+                }
+                ast::Type::Fun { arg, res, .. } => {
+                    former_parameter(arg, params).or_else(|| former_parameter(res, params))
+                }
+                ast::Type::DepFun(_, dom, _, res, _) => {
+                    former_parameter(dom, params).or_else(|| former_parameter(res, params))
+                }
+                ast::Type::Forall(binders, body, _) => {
+                    for b in binders {
+                        if let Some(ann) = &b.ann {
+                            if let Some(hit) = former_parameter(ann, params) {
+                                return Some(hit);
+                            }
+                        }
+                    }
+                    former_parameter(body, params)
+                }
+                ast::Type::Infix(terms, _, _)
+                | ast::Type::Tuple(terms, _)
+                | ast::Type::List(terms, _) => terms.iter().find_map(|t| former_parameter(t, params)),
+                ast::Type::Sigma(_, dom, cod, _) | ast::Type::Exists(_, dom, cod, _) => {
+                    former_parameter(dom, params).or_else(|| former_parameter(cod, params))
+                }
+                ast::Type::Comp(row, inner, _) => row
+                    .label_tys
+                    .iter()
+                    .flatten()
+                    .find_map(|lt| former_parameter(lt, params))
+                    .or_else(|| former_parameter(inner, params)),
+                ast::Type::Via(inner, _, _)
+                | ast::Type::Lam(_, inner, _)
+                | ast::Type::Proj(inner, _, _)
+                | ast::Type::IndexAnnotated(inner, _, _) => former_parameter(inner, params),
+                _ => None,
+            }
         }
-        args.reverse();
-        // `refined` is spelled like a value name, so the parser yields
-        // `Type::Var`; a qualified `Con` spelling is accepted too.
-        let is_former = match head {
-            ast::Type::Con(path, _) => path.parts().as_slice() == ["refined"],
-            ast::Type::Var(name, _) => name.text == "refined",
-            _ => false,
-        };
-        if !is_former {
-            return None;
-        }
-        let pred = args.first()?;
-        let mut names = Vec::new();
-        names_in(pred, &mut names);
-        // Operators (`<`, `&&`, `+`) also arrive as `Type::Var`, and they are
-        // not value binders: keep only identifier-shaped names.
-        let values: Vec<&String> = names
-            .iter()
-            .filter(|n| n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_'))
-            .collect();
-        // The former's refined value is the predicate's free name that is not
-        // an enclosing parameter: `refined (out == n) Nat` binds `out` and
-        // names the parameter `n`, which is fine. The alias is refused only
-        // when the predicate's *only* free value names are its own parameters,
-        // so the former would take a parameter as the refined value
-        // (`type Bad (i: Nat) = refined (i < 5) Nat`).
-        let own: Vec<&&String> = values.iter().filter(|n| params.iter().any(|p| p == **n)).collect();
-        if own.len() == values.len() && !own.is_empty() {
-            return own.first().map(|n| (***n).clone());
-        }
-        None
+
+        former_parameter(rhs, params)
     }
 
     fn expand_pending_type_aliases(&mut self, defer_unknown: bool) -> Result<()> {
@@ -14258,6 +14350,16 @@ impl Checker {
                     || self.hyps.iter().any(|p| pterm_mentions(p, name))
                     || self.subterms.iter().any(|(k, v)| k == name || v == name)
                     || self.sorts.vars.iter().any(|(v, _)| v == name)
+                    // The alias equations and their exactness sides are read
+                    // by the step resolution, so a rebinding must rewrite them
+                    // too (`shadow_var`); a `let n = ...` that left the old
+                    // `n` in them let the resolution substitute through a
+                    // cycle and "prove" a step the loop does not take.
+                    || self.local_eqs.iter().any(|(k, v)| k == name || iterm_mentions(v, name))
+                    || self
+                        .alias_sides
+                        .iter()
+                        .any(|(k, sides)| k == name || sides.iter().any(|p| pterm_mentions(p, name)))
             }
 
             /// Record `name`'s integer sort from the term it is bound to.
@@ -14307,6 +14409,25 @@ impl Checker {
                 for (v, _) in &mut self.sorts.vars {
                     if v == name {
                         *v = fresh.clone();
+                    }
+                }
+                // The alias equations and their exactness sides name the same
+                // variable the hypothesis does, so a rebinding rewrites them
+                // the same way. Leaving the old name there let the step
+                // resolution substitute through a stale cycle (`let m = n + 1`
+                // then `let n = m - 10` made `m - 36 < n` look like a step).
+                for (key, rhs) in &mut self.local_eqs {
+                    if *key == name {
+                        *key = fresh.clone();
+                    }
+                    *rhs = rhs.subst(name, &fresh_it);
+                }
+                for (key, sides) in &mut self.alias_sides {
+                    if *key == name {
+                        *key = fresh.clone();
+                    }
+                    for side in sides {
+                        *side = side.subst(name, &fresh_it);
                     }
                 }
                 fresh

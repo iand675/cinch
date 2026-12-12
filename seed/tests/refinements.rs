@@ -1064,3 +1064,53 @@ main = 0
 "#,
     );
 }
+
+#[test]
+fn a_nested_refined_former_in_an_alias_also_needs_a_free_binder() {
+    // The alias check must recurse through every type former, not just the
+    // right-hand side's own application spine: a former nested inside
+    // `Option`, a tuple or a function arrow has no stated binder either, so a
+    // predicate whose only free value name is an alias parameter would make
+    // that parameter the refined value.
+    for (name, declaration) in [
+        (
+            "nested-option-former",
+            "type Bad (i: Nat) (n: Nat) = Option (refined (i < n) Nat)",
+        ),
+        (
+            "nested-tuple-former",
+            "type Bad (i: Nat) (n: Nat) = (refined (i < n) Nat, Nat)",
+        ),
+        (
+            "nested-single-parameter",
+            "type Bad (i: Nat) = Option (refined (i < 5) Nat)",
+        ),
+        (
+            "nested-arrow-former",
+            "type Bad (i: Nat) (n: Nat) = Nat -> refined (i < n) Nat",
+        ),
+    ] {
+        expect_err(
+            name,
+            &format!("{declaration}\n\nmain: Int\nmain = 0\n"),
+            &["must mention the refined binder"],
+        );
+    }
+    // A nested former whose predicate keeps a free name for itself is fine:
+    // `out` is the refined value and `n` stays a parameter.
+    expect_checks(
+        "nested-former-free-binder",
+        r#"
+type At (n: Nat) = Option (refined (out == n) Nat)
+type Pair (lo: Int) (hi: Int) a = (refined (lo <= x && x <= hi) a, Nat)
+
+v: At 3
+v = Some 3
+w: Pair 0 10 Nat
+w = (1, 2)
+
+main: Int
+main = 0
+"#,
+    );
+}

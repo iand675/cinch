@@ -1962,3 +1962,44 @@ fn a_with_supplied_wrapping_instance_still_needs_its_side_condition() {
         ),
     }
 }
+
+#[test]
+fn a_rebound_measure_variable_drops_its_stale_alias_equations() {
+    // `let m = n + 1` records `m == n + 1`, and the inner `let n = m - 10`
+    // rebinds `n`. The alias equations name the same variable the hypothesis
+    // does, so the rebinding must rewrite them too: left stale, the step
+    // resolution substituted through the cycle (`m -> n + 1 -> m - 9 -> ...`)
+    // and "proved" `m - 36 < n` from the correct `m == n + 1`, accepting
+    // `walk 20 -> walk 21 -> ...` forever.
+    rejects(
+        "shadow-stale-alias-equation",
+        "#[decreases(n)]\n\
+         walk: U64 -> U64\n\
+         walk n =\n\
+         \x20 let m = wrapping-add-u64 n 1 in\n\
+         \x20 if gt-u64 m 10 then (let n = wrapping-sub-u64 m 10 in walk m) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "termination proof failed",
+    );
+}
+
+#[test]
+fn a_rebound_measure_variable_keeps_a_real_descent() {
+    // The same rebinding shape, but the step really descends: the inner
+    // `let k = m - 1` is a genuine countdown, so the loop is total. This is
+    // the positive half of the stale-alias rule, and it must not be lost to
+    // the fix.
+    accepts(
+        "shadow-real-descent",
+        "#[decreases(n)]\n\
+         walk: U64 -> U64\n\
+         walk n =\n\
+         \x20 let m = n in\n\
+         \x20 if gt-u64 m 1 then (let k = wrapping-sub-u64 m 1 in walk k) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
