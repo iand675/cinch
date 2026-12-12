@@ -71,3 +71,22 @@ fn list_refinement_contracts_keep_the_checked_carrier_and_predicate() {
     assert_eq!(refinement.refinement.as_ref(), Some(template));
     common::cleanup(&dir);
 }
+
+#[test]
+fn private_ascii_alias_retains_its_string_carrier_without_exporting_the_alias() {
+    let dir = common::project("ascii_refinement_closure", &[
+        ("A.cinch", "import data/string\nexport as-text\ntype Plain = { s: String | Ascii s }\nas-text: Plain -> String\nas-text s = unrefine s\n"),
+        ("Main.cinch", "import A\nmain: Int\nmain = 0\n"),
+    ]);
+    common::check(&dir, "Main.cinch").expect("check an ASCII alias");
+    let owner = common::project_interface(&dir, "Main.cinch", "A");
+    assert!(owner.exports.types.is_empty());
+    let value = owner.exports.values.iter().find(|v| v.name == "as-text").unwrap();
+    let scheme = value.resolved.as_ref().expect("private ASCII predicate");
+    let plain = scheme.nominals.iter().find(|n| n.identity == "A.Plain").unwrap();
+    let template = plain.refinement.as_ref().unwrap();
+    assert_eq!(template.carrier, "data/string.String");
+    assert_eq!(template.predicate, "Ascii s");
+    assert!(scheme.nominals.iter().any(|n| n.identity == "data/string.String"));
+    common::cleanup(&dir);
+}

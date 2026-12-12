@@ -120,22 +120,22 @@ fn checked_machine_comparisons_export_but_machine_arithmetic_stays_opaque() {
     let masked = a.exports.values.iter().find(|value| value.name == "masked-value").unwrap()
         .resolved.as_ref().expect("inline primitive must retain its checked defining contract");
     if masked.scheme.contains("InRange") {
-        assert!(masked.nominals.iter().any(|nominal| nominal.identity == "Algebra.Arithmetic.InRange"),
+        assert!(masked.nominals.iter().any(|nominal| nominal.identity == "algebra/arithmetic.InRange" && nominal.refinement.is_some()),
             "a named primitive refinement needs its defining nominal identity");
     } else {
         assert!(masked.scheme.contains("9223372036854775807") && masked.scheme.contains("0 <="),
             "an expanded primitive refinement must retain its checked input bounds: {}", masked.scheme);
     }
-    assert!(masked.scheme.contains("refined") && masked.scheme.contains("I64"), "{}", masked.scheme);
+    assert!(masked.scheme.contains("cinch-result: I64") && masked.scheme.contains("cinch-result <= mask"), "{}", masked.scheme);
     // Type-position arithmetic reads the checked scalar mathematically; these
     // two bodies are identities, not runtime additions. Real wrapping runtime
     // addition is checked independently by the consumer and execution below.
     assert!(a.exports.values.iter().find(|v| v.name == "mathematical-machine-predicate").unwrap().resolved.is_some());
     assert!(a.exports.values.iter().find(|v| v.name == "mathematical-character-predicate").unwrap().resolved.is_some());
-    for (module, name) in [("Data.Nat", "nat-to-i64"), ("Data.Nat", "nat-from-i64"), ("Data.Int", "int-to-i64")] {
+    for (module, name) in [("data/nat", "nat-to-i64"), ("data/nat", "nat-from-i64"), ("data/int", "int-to-i64")] {
         let iface = read(module);
         let value = iface.exports.values.iter().find(|v| v.name == name).unwrap().resolved.as_ref().expect(name);
-        assert!(value.scheme.contains("using") && value.scheme.contains("refined") && value.scheme.contains("I64"), "{module}.{name}: {}", value.scheme);
+        assert!(value.scheme.contains(" => ") && value.scheme.contains("cinch-result ==") && value.scheme.contains("I64"), "{module}.{name}: {}", value.scheme);
         assert_eq!(Iface::from_json(&iface.to_json()).unwrap(), iface);
     }
     let character = a.exports.values.iter().find(|v| v.name == "codepoint").unwrap().resolved.as_ref().unwrap();

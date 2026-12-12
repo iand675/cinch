@@ -1694,6 +1694,12 @@ mod tests {
 
     #[test]
     fn native_wire_base_contracts_keep_checked_alias_bounds_and_borrow_indices() {
+        for name in crate::base_artifact::base_module_names() {
+            let module = iface(&name);
+            for value in &module.exports.values {
+                assert!(value.resolved.is_some(), "{}: {} has no resolved scheme", value.symbol, value.scheme);
+            }
+        }
         let scheme = |module: &str, name: &str| {
             let value = iface(module).exports.values.iter().find(|v| v.name == name).unwrap();
             value.resolved.as_ref().unwrap_or_else(|| panic!("{module}.{name}: {}", value.scheme)).scheme.as_str()
