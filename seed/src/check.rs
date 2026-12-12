@@ -6558,6 +6558,156 @@ fn concurrent_positions(scheme: &Scheme) -> Vec<usize> {
     positions
 }
 
+/// How one use of a `%1` computation parameter appears in checked Core.
+#[derive(Clone, Debug, crate::Snap)]
+pub(crate) enum CoreParamUse {
+    /// The scrutinee of a `case`: a direct force, exactly once.
+    Force,
+    /// The argument of a global application: the callee's identity, the
+    /// argument's index in the flattened spine (implicit arguments
+    /// included), and the spine's length. The visible parameter position
+    /// follows once the callee's implicit count is known.
+    Global { callee: String, index: usize, spine: usize },
+    /// The argument of a task builtin that runs the computation once and
+    /// joins it.
+    TaskBuiltin,
+    /// Anything else: an alias, a tuple element, a projection, a partial
+    /// application, a call to a local. Nothing preserves the promise.
+    Opaque,
+}
+
+/// The uses of `local` in `core`, as checked Core records them. A callee is
+/// an `ECore::Global` (an unambiguous identity); a `Var` head is a local and
+/// refuses. A value under a lambda body or a nested task body is a capture
+/// of that closure, not a use of the computation itself, so it is opaque.
+fn core_one_shot_uses(core: &ECore, local: LocalId) -> Vec<CoreParamUse> {
+    let mut uses = Vec::new();
+    core_one_shot_uses_in(core, local, &mut uses);
+    uses
+}
+
+fn core_one_shot_uses_in(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
+    let opaque_below = |c: &ECore, out: &mut Vec<CoreParamUse>| {
+        if core_mentions_local(c, local) {
+            out.push(CoreParamUse::Opaque);
+        }
+    };
+    match core {
+        ECore::Var(l) => {
+            if *l == local {
+                out.push(CoreParamUse::Opaque);
+            }
+        }
+        ECore::App(head, args)
+            if matches!(&**head, ECore::Prim(PrimOp::Conc(ConcOp::WithScope))) =>
+        {
+            // `withScope` runs its scope body exactly once and joins it, so
+            // the body is a one-shot position, not a closure capture: look
+            // inside it, entering its lambda.
+            for a in args {
+                core_one_shot_uses_in_oneshot(a, local, out);
+            }
+        }
+        ECore::App(head, args) => {
+            // A callee identity, and the visible parameter position the
+            // value occupies, are read from the flattened spine.
+            let mut flat: Vec<&ECore> = args.iter().collect();
+            let mut head = &**head;
+            while let ECore::App(inner, more) = head {
+                flat.splice(0..0, more.iter());
+                head = inner;
+            }
+            let value_at = flat.iter().position(|a| matches!(a, ECore::Var(l) if *l == local));
+            match head {
+                ECore::Global(id, _) => {
+                    if let Some(index) = value_at {
+                        out.push(CoreParamUse::Global {
+                            callee: id.0.to_string(),
+                            index,
+                            spine: flat.len(),
+                        });
+                    } else {
+                        for a in &flat {
+                            core_one_shot_uses_in(a, local, out);
+                        }
+                    }
+                }
+                ECore::Prim(PrimOp::Force)
+                    if matches!(flat.as_slice(), [ECore::Var(l)] if *l == local) =>
+                {
+                    out.push(CoreParamUse::Force);
+                }
+                ECore::Prim(PrimOp::Conc(
+                    ConcOp::Spawn
+                        | ConcOp::WithBackground
+                        | ConcOp::Timeout
+                        | ConcOp::Race
+                        | ConcOp::RunBlocking
+                        | ConcOp::RunBlockingWithCancel,
+                )) => {
+                    // The computation is built inside an argument; it runs
+                    // once and is joined.
+                    if core_mentions_local(core, local) {
+                        out.push(CoreParamUse::TaskBuiltin);
+                    }
+                }
+                _ => opaque_below(core, out),
+            }
+        }
+        ECore::Case { scrut, alts } => {
+            if matches!(**scrut, ECore::Var(l) if l == local) {
+                out.push(CoreParamUse::Force);
+                return;
+            }
+            core_one_shot_uses_in(scrut, local, out);
+            for alt in alts {
+                core_one_shot_uses_in(&alt.body, local, out);
+            }
+        }
+        ECore::At(_, inner)
+        | ECore::WithRepr { body: inner, .. }
+        | ECore::PolyIntro { body: inner, .. }
+        | ECore::BoxGet(inner, _)
+        | ECore::BoxClear(inner, _)
+        | ECore::Demand(inner, _) => core_one_shot_uses_in(inner, local, out),
+        ECore::Let(bound, value, body) => {
+            core_one_shot_uses_in(value, local, out);
+            core_one_shot_uses_in(body, local, out);
+            let _ = bound;
+        }
+        ECore::If(cond, yes, no) => {
+            core_one_shot_uses_in(cond, local, out);
+            core_one_shot_uses_in(&yes.body, local, out);
+            core_one_shot_uses_in(&no.body, local, out);
+        }
+        // A closure body is a capture of the closure, not a use of the
+        // computation at this point.
+        ECore::Lam { .. } => opaque_below(core, out),
+        _ => opaque_below(core, out),
+    }
+}
+
+/// Like [`core_one_shot_uses_in`], but a lambda here is a body that runs
+/// exactly once (the argument of a one-shot builtin), so its body is walked.
+fn core_one_shot_uses_in_oneshot(core: &ECore, local: LocalId, out: &mut Vec<CoreParamUse>) {
+    match core {
+        ECore::Lam { body, .. } => core_one_shot_uses_in_oneshot(body, local, out),
+        ECore::At(_, inner) => core_one_shot_uses_in_oneshot(inner, local, out),
+        ECore::Let(_, value, body) => {
+            core_one_shot_uses_in_oneshot(value, local, out);
+            core_one_shot_uses_in_oneshot(body, local, out);
+        }
+        other => core_one_shot_uses_in(other, local, out),
+    }
+}
+
+/// Whether `local` occurs free in `core`.
+fn core_mentions_local(core: &ECore, local: LocalId) -> bool {
+    let mut free = Vec::new();
+    free_locals(core, &mut Vec::new(), &mut free);
+    free.contains(&local)
+}
+
 /// Whether a pattern binds the source name `binder` anywhere inside it.
 fn pat_binds(pat: &ast::Pat, binder: &str) -> bool {
     match pat {
@@ -7351,6 +7501,14 @@ struct Checker {
     /// promise. A caller's `%1` capture may move into such a position and
     /// nowhere else.
     concurrent_param_oneshot: HashMap<String, bool>,
+    /// Per definition unit, its `%1` computation parameters and how the
+    /// checked Core uses each one: the uses recorded at the definition's
+    /// end, before any caller is judged. Resolved to a least fixed point by
+    /// [`Checker::resolve_concurrent_param_oneshot`].
+    core_param_uses: HashMap<(String, usize), Vec<CoreParamUse>>,
+    /// The number of `core_param_uses` entries the last resolution saw, so a
+    /// later caller re-resolves once new definitions have recorded facts.
+    concurrent_param_resolved_facts: usize,
     top_eqs_by_module: HashMap<String, ModuleEquations>,
     /// Built only if index reduction needs the source equations for a symbol.
     top_eqs_by_symbol: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
@@ -8593,6 +8751,8 @@ impl Checker {
             top_eqs: Vec::new(),
             top_visible_arity: HashMap::new(),
             concurrent_param_oneshot: HashMap::new(),
+            core_param_uses: HashMap::new(),
+            concurrent_param_resolved_facts: 0,
             top_eqs_by_module: HashMap::new(),
             top_eqs_by_symbol: std::cell::OnceCell::new(),
             top_recursion_groups: RefCell::new(HashMap::new()),

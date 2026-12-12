@@ -8948,66 +8948,85 @@ impl Checker {
         }
     }
 
-    /// Record the one-shot verdict for every `%1` computation parameter of
-    /// `module`'s top-level definitions. Runs while the module's own
-    /// equations are present: `check_module_bodies` releases them once its
-    /// bodies are done. A definition that forwards its parameter to another
-    /// is read against that callee's recorded verdict, so a later module's
-    /// forwards resolve against the earlier module's record.
-    fn record_module_concurrent_param_oneshot(&mut self, module: &str) {
-        let mut targets: Vec<(String, usize)> = Vec::new();
-        for (name, _) in self
-            .top_eqs_by_module
-            .get(module)
-            .map(|equations| {
-                equations
-                    .by_name
-                    .keys()
-                    .map(|name| (name.clone(), ()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-        {
-            let Some(value) = self
-                .values
-                .get(&name)
-                .and_then(|values| values.iter().find(|v| v.module == module))
-                .cloned()
-            else {
-                continue;
-            };
-            if !matches!(value.kind, ValueKind::TopFn) {
-                continue;
-            }
-            // Every `%1` computation parameter is a position a caller may
-            // move a `%1` capture into, provided the definition uses it
-            // exactly once without laundering it.
-            let mut rest = &value.scheme.ty;
-            let mut position = 0;
-            while let Ty::Fun(dom, m, _, cod) | Ty::Pi { dom, mult: m, cod, .. } = rest {
-                if *m == Mult::One && matches!(&**dom, Ty::Thunk { .. } | Ty::Fun(..) | Ty::Pi { .. }) {
-                    targets.push((name.clone(), position));
+    /// Resolve every `%1` computation parameter's one-shot verdict to a
+    /// least fixed point over the uses recorded on checked Core. A verdict
+    /// starts `false` and flips to `true` only when every use of the
+    /// parameter is a direct force, a task builtin, or a global application
+    /// whose callee's verdict is already `true`. Because the seed is
+    /// `false` and the rule is monotone, a recursive cycle never grants the
+    /// authority it would need to justify itself.
+    fn resolve_concurrent_param_oneshot(&mut self) {
+        // The premise about each definition's own body: no uses at all, or
+        // a single preserving use.
+        let facts: Vec<(String, usize, Vec<CoreParamUse>)> = self
+            .core_param_uses
+            .iter()
+            .map(|((unit, position), uses)| (unit.clone(), *position, uses.clone()))
+            .collect();
+        // Seed every verdict `false`: authority is only ever granted by a
+        // proof, never assumed, so a cycle cannot justify itself.
+        let mut verdict: HashMap<(String, usize), bool> = HashMap::new();
+        for (unit, position, _) in &facts {
+            verdict.entry((unit.clone(), *position)).or_insert(false);
+        }
+        loop {
+            let mut changed = false;
+            for (unit, position, uses) in &facts {
+                let key = (unit.clone(), *position);
+                if verdict.get(&key).copied().unwrap_or(false) {
+                    continue;
                 }
-                position += 1;
-                rest = cod;
+                if uses.is_empty() {
+                    continue;
+                }
+                let preserving = uses.iter().all(|use_form| match use_form {
+                    CoreParamUse::Force | CoreParamUse::TaskBuiltin => true,
+                    CoreParamUse::Global { callee, index, spine } => {
+                        // The value's parameter position within the callee,
+                        // once its implicit arguments are accounted for: the
+                        // callee supplies them from the right, so the
+                        // position is counted back from the callee's arity.
+                        let Some(callee_value) = self.lookup_qualified_by_fn_id(callee) else {
+                            return false;
+                        };
+                        let visible = callee_value.scheme.ty.arity();
+                        // The Core spine counts implicit arguments (module
+                        // parameters, dictionaries) ahead of the visible
+                        // ones, and the visible ones are supplied in order.
+                        // So the visible position is the spine index minus
+                        // the callee's implicit count.
+                        let implicit = self
+                            .module_params
+                            .get(&callee_value.module)
+                            .map_or(0, Vec::len)
+                            + callee_value.scheme.ctx.len()
+                            + callee_value.scheme.val_params.len();
+                        if *index < implicit {
+                            return false;
+                        }
+                        let callee_position = index - implicit;
+                        if callee_position >= visible {
+                            return false;
+                        }
+                        verdict
+                            .get(&(callee.clone(), callee_position))
+                            .copied()
+                            .unwrap_or(false)
+                    }
+                    CoreParamUse::Opaque => false,
+                });
+                if preserving {
+                    verdict.insert(key, true);
+                    changed = true;
+                }
+            }
+            if !changed {
+                break;
             }
         }
-        targets.sort();
-        targets.dedup();
-        for (name, position) in &targets {
-            let key = format!("{module}.{name}#{position}");
-            self.concurrent_param_oneshot.entry(key).or_insert(true);
-        }
-        for (name, position) in &targets {
-            let key = format!("{module}.{name}#{position}");
-            let equations: Vec<Arc<ast::Equation>> = self
-                .top_equation_indices(module, name)
-                .iter()
-                .map(|&index| Arc::clone(&self.top_eqs[index].2))
-                .collect();
-            let refs: Vec<&ast::Equation> = equations.iter().map(|e| &**e).collect();
-            let preserving = self.parameter_used_one_shot(module, &refs, *position);
-            self.concurrent_param_oneshot.insert(key, preserving);
+        for ((unit, position), preserving) in verdict {
+            self.concurrent_param_oneshot
+                .insert(format!("{unit}#{position}"), preserving);
         }
     }
 
@@ -9330,10 +9349,7 @@ impl Checker {
         // The callee's own verdict: it may be recorded already, or this is a
         // definition checked later in the same module.
         let key = format!("{}.{}#{position}", value.module, value.name);
-        if let Some(&known) = self.concurrent_param_oneshot.get(&key) {
-            return known;
-        }
-        false
+        self.concurrent_param_oneshot.get(&key).copied().unwrap_or(false)
     }
 
     /// Whether the `Concurrent` position a call fills is one whose callee
@@ -9346,7 +9362,7 @@ impl Checker {
             head = identity_let_value(function);
         }
         let ECore::Global(id, _) = head else { return false };
-        let Some(value) = self.lookup_qualified_by_fn_id(&id.0) else { return false };
+        let Some(value) = self.lookup_qualified_by_fn_id(&id.0).cloned() else { return false };
         match value.kind {
             ValueKind::Prim(PrimOp::Conc(
                 ConcOp::Spawn
@@ -9357,8 +9373,13 @@ impl Checker {
                     | ConcOp::RunBlockingWithCancel,
             )) => true,
             ValueKind::TopFn => {
-                // The verdict was recorded while the callee's own body was
-                // checked; its equations are released by now.
+                // Resolve on demand: a caller is checked after every module
+                // whose bodies it can see has recorded its own facts, so the
+                // fixed point over the facts present now is complete for
+                // everything it can reach.
+                if self.concurrent_param_resolved_facts != self.core_param_uses.len() {
+                    self.resolve_concurrent_param_oneshot();
+                }
                 let key = format!("{}.{}#{position}", value.module, value.name);
                 self.concurrent_param_oneshot.get(&key).copied().unwrap_or(false)
             }

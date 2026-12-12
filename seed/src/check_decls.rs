@@ -10727,10 +10727,6 @@ impl Checker {
             let work = headers.get(name).unwrap_or(&empty);
             let prev_world_scope = self.in_world_root_scope;
             self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(name);
-            // Record this module's one-shot verdicts while its equations
-            // are present: they are released once its bodies are done, and a
-            // later module's forwards must resolve against them.
-            self.record_module_concurrent_param_oneshot(name);
             let body_res = if self.imported_modules.contains(name) {
                 self.admit_imported_module(name, work)
             } else {
@@ -17268,6 +17264,9 @@ impl Checker {
             },
             _ => rest.clone(),
         };
+        // The domains are consumed by the row compiler; the one-shot
+        // recording below reads them after the body is checked.
+        let param_domains = doms.clone();
         let body = if n_pats == 0 && rows.iter().all(|row| row.guard.is_none()) {
             self.check_pattern_row(&rows[0], &mut env.clone(), &body_rest, eqs[0].span, &CoveragePath::Root("an argument combination"))
         } else {
@@ -17294,6 +17293,23 @@ impl Checker {
         let mut body = body?;
         if let Some(rt_local) = main_root_rt_local {
             body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
+        }
+        // Record, on the checked Core, whether each `%1` computation
+        // parameter is used exactly once without laundering its one-shot
+        // promise. The Core names a callee by its global identity, so a
+        // local shadowing a top-level name is a `Var` (a local, which
+        // refuses), never the shadowed definition. The verdict is a
+        // premise about this definition alone; its callers read it, and the
+        // transitive walk is resolved later to a least fixed point.
+        for (i, local) in value_params.iter().enumerate() {
+            let Some(domain) = param_domains.get(i) else { continue };
+            let domain = self.uni.zonk(domain);
+            let computation = matches!(domain, Ty::Thunk { .. } | Ty::Fun(..) | Ty::Pi { .. });
+            if computation && mults.get(i) == Some(&Mult::One) {
+                let direct = core_one_shot_uses(&body, *local);
+                self.core_param_uses
+                    .insert((fn_id(&self.current_module, name).0.to_string(), i), direct);
+            }
         }
         // A result whose type carries a `Concurrent` computation is one a
         // caller may send to another task as it is: what this definition
@@ -37406,6 +37422,12 @@ fn check_program_multi_full_prepared_core(
                 (c, completed)
             }
         };
+        // The base was checked by this same checker, so its own one-shot
+        // facts are recorded here and resolve on the program's first
+        // caller. (A base loaded from an artifact has no facts: admitting
+        // its verdicts from the interface is the remaining step, and the
+        // entry would sit beside the scheme.)
+        c.resolve_concurrent_param_oneshot();
         apply_program(&mut c);
         let base_set: HashSet<&str> = base_names.iter().map(String::as_str).collect();
         let is_base_unit = |id: &str| id.rsplit_once('.').is_some_and(|(m, _)| base_set.contains(m));
@@ -37546,6 +37568,10 @@ fn check_program_multi_full_prepared_core(
             let mut completed_body_headers = CheckedModuleBodyHeaders::default();
             c.check_module_bodies(family_names.iter().map(String::as_str), None,
                 &mut completed_body_headers, BodyRelease::Program)?;
+            // The family's own one-shot facts are recorded now; resolve them
+            // before the program's bodies are checked, so a program caller
+            // reads a prelude forwarder's verdict.
+            c.resolve_concurrent_param_oneshot();
             trace_checker_phase(phase_trace, "prepare", "embedded_bodies.end", None);
             (c, family_names, completed_body_headers)
         }

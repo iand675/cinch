@@ -505,6 +505,71 @@ main = 0
     );
 }
 
+/// A definition's `%1` computation parameter is a transfer position only
+/// when its own body uses it exactly once without laundering the promise.
+/// The verdict must not depend on declaration order (a forward reference is
+/// not optimistically trusted) and must resolve a callee by identity, not by
+/// spelling (a local binding shadows a top-level name).
+#[test]
+fn a_forwarder_verdict_is_order_independent_and_shadowing_is_refused() {
+    const CONSUME: &str = "\
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+";
+    const HEADER: &str = "\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (consume x)
+main: Int
+main = 0
+";
+    // The laundering callee sorts *after* the forwarder (a forward
+    // reference) and *before* it: both refuse.
+    for (name, callee_name) in [("forward-reference", "zzz"), ("backward-reference", "aaa")] {
+        refused(
+            name,
+            &format!(
+                "{CONSUME}{HEADER}\
+fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+fwd c = {callee_name} c
+{callee_name}: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+{callee_name} c = both c
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+"
+            ),
+            SHARE,
+        );
+    }
+    // A local lambda shadows the top-level `keep`; the forwarder's own body
+    // forces its parameter twice, so it does not preserve the promise.
+    refused(
+        "shadowed-top-level-name",
+        &format!(
+            "{CONSUME}{HEADER}\
+fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+fwd c = let keep = \\t -> (case t of n -> n) + (case t of m -> m) in keep c
+keep: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+keep t = case t of n -> n
+"
+        ),
+        SHARE,
+    );
+    // A local named like the `spawn` builtin does not grant task authority.
+    refused(
+        "shadowed-builtin-name",
+        &format!(
+            "{CONSUME}{HEADER}\
+fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+fwd c = let spawn = \\t -> both t in spawn c
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+"
+        ),
+        SHARE,
+    );
+}
+
 /// A `%1` value of type-parameter type also moves through a prelude
 /// forwarder's `Concurrent` position: it is used exactly once there, so
 /// the move transfers.
