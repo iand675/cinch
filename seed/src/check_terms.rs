@@ -23479,7 +23479,13 @@ impl Checker {
                 let snap = self.uni.snapshot();
                 let unifies = self.uni.unify(x, y).is_ok();
                 self.uni.rollback_to(snap);
-                unifies
+                // A type argument mentioning a rigid parameter (`handler
+                // Put a` inside `handler Put Nat`) is a skolem, not a
+                // concrete type: it never unifies with anything, yet the
+                // handler may still answer the operation once the outer
+                // binder is instantiated. Only a closed pair that fails to
+                // unify proves the labels differ.
+                unifies || x.mentions_rigid_parameter() || y.mentions_rigid_parameter()
             }
             (None, None) => true,
             _ => false,

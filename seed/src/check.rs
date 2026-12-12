@@ -9679,7 +9679,14 @@ impl Checker {
             Ty::Int | Ty::Nat | Ty::Bool | Ty::Unit | Ty::Bytes | Ty::Sym | Ty::Prim(_) | Ty::Idx(_) => false,
             Ty::Tuple(items) => items.iter().any(|item| self.ty_may_hold_evidence(item)),
             Ty::Adt(head, arguments) => {
-                if let Some(RefineView { base: Some(base), .. }) = self.refine_view(ty) {
+                if let Some(RefineView { base: Some(base), pred, .. }) = self.refine_view(ty) {
+                    // A refinement whose predicate observes buffer content
+                    // (`{ r: Nat | rd0 b <= r }`) is evidence about the
+                    // buffer as surely as a `Prop` is: holding the value
+                    // holds that evidence, which a write invalidates.
+                    if self.ev_prop_observes_bytes(&pred, &Env::default()) {
+                        return true;
+                    }
                     return self.ty_may_hold_evidence(&self.uni.zonk(&base));
                 }
                 !self.evidence_free_types.contains(head.as_str())
@@ -9744,9 +9751,15 @@ impl Checker {
                 let local = self.value_aliases.get(local).copied().unwrap_or(*local);
                 if self.local_may_hold_evidence(local) { consider(local, oldest); }
             }
-            ECore::Let(origin, value, _) if matches!(**value, ECore::Unit) => {
-                consider(*origin, oldest);
-                ecore_each_child(core, &mut |child| self.ev_oldest_in(child, floor, oldest));
+            // A `let` whose bound value is not the result: only the body is
+            // the value. A dead binding's origin (`let d0 = decide ...` whose
+            // `d0` the body never mentions) is not part of what the
+            // expression returns, so it must not age it. An origin wrapped
+            // around a body (`capture_ev_carrier`) annotates that body and
+            // does count.
+            ECore::Let(origin, value, body) => {
+                if matches!(**value, ECore::Unit) { consider(*origin, oldest); }
+                self.ev_oldest_in(body, floor, oldest);
             }
             ECore::Lam { params, body } => {
                 let floor = match params.iter().min_by_key(|param| param.0) {
@@ -10915,8 +10928,10 @@ impl Checker {
         callee: &ECore,
     ) {
         // A lambda whose body writes nothing writes nothing, whatever its
-        // still open effect row would allow.
-        if self.callee_runs_clean(callee) {
+        // still open effect row would allow. So does a settled operator's
+        // selected method (`(<=)` on `Nat`), whose row a source signature
+        // leaves open.
+        if self.callee_runs_clean(callee) || self.method_runs_clean(callee) {
             return;
         }
         // The steps this call can perform, computed before any push.
@@ -10973,7 +10988,7 @@ impl Checker {
     /// Pure effects are not a frame theorem for aliased Bytes. Unclassified
     /// runtime calls advance only the byte-content epoch; ordinary immutable
     /// values and borrow-region evidence keep their existing rules.
-    fn call_needs_byte_epoch(&self, callee: &ECore) -> bool {
+    fn call_needs_byte_epoch(&mut self, callee: &ECore) -> bool {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0
             || self.current_logical.is_some() { return false; }
         match callee {
@@ -10985,6 +11000,11 @@ impl Checker {
                     | BytesOp::LoadU128 | BytesOp::LoadU128At | BytesOp::Data
                     | BytesOp::Compare)),
             ECore::Ctor(..) => false,
+            // A desugared operator is a projection of a settled dictionary
+            // (`(<=)` on `Nat` is `Ord_Nat`'s method). It advances no byte
+            // epoch when the selected method's own body touches no byte
+            // content: `2 <= 3` is not a write.
+            ECore::DictProj(..) => !self.method_runs_clean(callee),
             _ => true,
         }
     }
