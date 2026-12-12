@@ -14084,10 +14084,16 @@ fn collect_binders(e: &Core, out: &mut Vec<LocalId>) {
         | Core::EvAllocEntry
         | Core::Bubble
         | Core::Zero(_)
-        | Core::Quote { .. }
         | Core::DeclsQuote { .. }
         | Core::SyntaxLit(..)
         | Core::StrLit(_) => {}
+        // The body is a constant program, but its holes are evaluated
+        // in the enclosing function when it constructs the code value.
+        Core::Quote { holes, .. } => {
+            for hole in holes {
+                collect_binders(hole, out);
+            }
+        }
         Core::DictProj(d, ..) => collect_binders(d, out),
         Core::Proj(d, _)
         | Core::ClosureIs { closure: d, .. }
