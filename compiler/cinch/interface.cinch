@@ -161,30 +161,19 @@ array-stop b open = brackets-scan b (open + 1) 1 0
 -- The scan runs inside `depth` open brackets, at least one (the
 -- array's own): the close at depth one ends it, so a deeper close has
 -- a level to drop.
+#[decreases(bytes-len b - i)]
 brackets-scan: (1 <= depth) => Bytes -> Nat -> (depth: Nat) -> Nat -> Nat
 brackets-scan b i depth in-str =
   if i < bytes-len b then
-    if nat-cmp in-str 1 == 0 then in-string-scan b i depth
-    else in-array b i depth
+    let byte = bytes-get b i in
+    if in-str == 1 && byte == 92 then brackets-scan b (i + 2) depth 1
+    else if byte == 34 then brackets-scan b (i + 1) depth (if in-str == 1 then 0 else 1)
+    else if in-str == 1 then brackets-scan b (i + 1) depth 1
+    else if byte == 91 then brackets-scan b (i + 1) (depth + 1) 0
+    else if byte == 93 then
+      if depth == 1 then i else brackets-scan b (i + 1) (depth - 1) 0
+    else brackets-scan b (i + 1) depth 0
   else i
-
-in-string-scan: (1 <= depth, i < bytes-len b) => (b: Bytes) -> (i: Nat) -> (depth: Nat) -> Nat
-in-string-scan b i depth =
-  if nat-cmp (bytes-get b i) 92 == 0 then brackets-scan b (i + 2) depth 1
-  else if nat-cmp (bytes-get b i) 34 == 0 then brackets-scan b (i + 1) depth 0
-  else brackets-scan b (i + 1) depth 1
-
-in-array: (1 <= depth, i < bytes-len b) => (b: Bytes) -> (i: Nat) -> (depth: Nat) -> Nat
-in-array b i depth =
-  if nat-cmp (bytes-get b i) 34 == 0 then brackets-scan b (i + 1) depth 1
-  else if nat-cmp (bytes-get b i) 91 == 0 then brackets-scan b (i + 1) (depth + 1) 0
-  else if nat-cmp (bytes-get b i) 93 == 0 then close-bracket b i depth
-  else brackets-scan b (i + 1) depth 0
-
-close-bracket: (1 <= depth) => Bytes -> Nat -> (depth: Nat) -> Nat
-close-bracket b i depth =
-  if depth == 1 then i
-  else brackets-scan b (i + 1) (depth - 1) 0
 
 -- A top-level key's needle: the canonical printer writes a key as `"key":`
 -- with no whitespace at all, keys in byte order (interface.rs's `to_json`
@@ -199,22 +188,27 @@ key-at hay needle at = at + bytes-len needle <= bytes-len hay
 
 -- The compiler field precedes the exports. Only compare a needle at an
 -- outer string, skipping nested contracts and escaped quotes in values.
+#[decreases(bytes-len hay - i)]
 forward-key: Bytes -> Bytes -> Nat -> Nat -> Option Nat
 forward-key hay needle i depth = if i < bytes-len hay then
   let byte = bytes-get hay i in
   if byte == 34 then if depth == 1 && key-at hay needle i then Some i
-    else forward-key hay needle (string-stop hay (i + 1) + 1) depth
+    else
+      let next = string-stop hay (i + 1) + 1 in
+      if i < next then forward-key hay needle next depth else None
   else if byte == 123 || byte == 91 then forward-key hay needle (i + 1) (depth + 1)
   else if byte == 125 || byte == 93 then if depth > 0 then forward-key hay needle (i + 1) (depth - 1) else None
   else forward-key hay needle (i + 1) depth
   else None
 
 -- A quote is escaped exactly when an odd run of backslashes precedes it.
+#[decreases(i)]
 quote-escaped: Bytes -> Nat -> Bool -> Bool
 quote-escaped hay i odd = if i > 0 && i <= bytes-len hay then
   if bytes-get hay (i - 1) == 92 then quote-escaped hay (i - 1) (not odd) else odd
   else odd
 
+#[decreases(end)]
 string-open: Bytes -> Nat -> Nat
 string-open hay end = if end > 0 && end <= bytes-len hay then
   let i = end - 1 in
@@ -223,11 +217,13 @@ string-open hay end = if end > 0 && end <= bytes-len hay then
 
 -- source_hash and units follow the exports in canonical files. Start at
 -- the end so a small suffix does not require scanning the export table.
+#[decreases(end)]
 backward-key: Bytes -> Bytes -> Nat -> Nat -> Option Nat
 backward-key hay needle end depth = if end > 0 && end <= bytes-len hay then
   let i = end - 1 in let byte = bytes-get hay i in
   if byte == 34 then let open = string-open hay i in
-    if depth == 1 && key-at hay needle open then Some open else backward-key hay needle open depth
+    if depth == 1 && key-at hay needle open then Some open
+    else if open < end then backward-key hay needle open depth else None
   else if byte == 125 || byte == 93 then backward-key hay needle i (depth + 1)
   else if byte == 123 || byte == 91 then if depth > 0 then backward-key hay needle i (depth - 1) else None
   else backward-key hay needle i depth
@@ -271,33 +267,9 @@ empty-array-field hay key = case value-start hay key of
 
 -- -------------------------------------------------------------------- fnv
 
--- The decimal spelling of a `U64`, the form the interface records both
--- hashes in. A `U64` can exceed `I64`, so it is rendered by division rather
--- than through a signed conversion.
+-- Interface hashes use the full unsigned decimal representation.
 u64-decimal: U64 -> String
-u64-decimal h = if eq-u64 h 0 then "0" else u64-decimal-acc h empty-string
-
-u64-decimal-acc: U64 -> String -> String
-u64-decimal-acc h acc =
-  if eq-u64 h 0 then acc
-  else case checked-rem-u64 h 10 of
-    Some r -> case checked-div-u64 h 10 of
-      Some q -> u64-decimal-acc q (string-concat (u64-digit r) acc)
-      None -> acc
-    None -> acc
-
-u64-digit: U64 -> String
-u64-digit d =
-  if eq-u64 d 0 then "0"
-  else if eq-u64 d 1 then "1"
-  else if eq-u64 d 2 then "2"
-  else if eq-u64 d 3 then "3"
-  else if eq-u64 d 4 then "4"
-  else if eq-u64 d 5 then "5"
-  else if eq-u64 d 6 then "6"
-  else if eq-u64 d 7 then "7"
-  else if eq-u64 d 8 then "8"
-  else "9"
+u64-decimal h = string-from-u64 h
 
 -- The FNV-1a 64 spelling the interface's `source_hash` must carry for these
 -- source bytes (`interface::content_hash`).
@@ -323,9 +295,11 @@ fnv-json-value hash value = case value of
   JStr text -> fnv-json-string hash text
   JArr first rest -> fnv-json-array (fnv-json-value (fnv-byte hash 91) first) rest
   JArrEnd -> fnv-byte (fnv-byte hash 91) 93
-  JObj key entry rest -> fnv-json-fields (fnv-byte hash 123) value
+  JObj key entry rest ->
+    let field = fnv-json-value (fnv-byte (fnv-json-string (fnv-byte hash 123) key) 58) entry in
+    fnv-json-fields field rest
   JObjEnd -> fnv-byte (fnv-byte hash 123) 125
-  JTerm term -> fnv-json-value hash (term-document term)
+  JTerm _ -> fnv64a-update hash (ordered-json-bytes value)
 
 fnv-json-array: U64 -> Json -> U64
 fnv-json-array hash rest = case rest of
@@ -336,13 +310,11 @@ fnv-json-array hash rest = case rest of
 fnv-json-fields: U64 -> Json -> U64
 fnv-json-fields hash object = case object of
   JObj key value rest ->
-    let field = fnv-json-value (fnv-byte (fnv-json-string hash key) 58) value in
-    (case rest of
-      JObjEnd -> fnv-byte field 125
-      other -> fnv-json-fields (fnv-byte field 44) rest)
+    let field = fnv-json-value (fnv-byte (fnv-json-string (fnv-byte hash 44) key) 58) value in
+    fnv-json-fields field rest
   JObjEnd -> fnv-byte hash 125
   other ->
-    let prefix = fnv-byte (fnv-byte (fnv-byte hash 34) 34) 58 in
+    let prefix = fnv-byte (fnv-byte (fnv-byte (fnv-byte hash 44) 34) 34) 58 in
     fnv-byte (fnv-json-value prefix other) 125
 
 fnv-json-string: U64 -> String -> U64

@@ -739,11 +739,14 @@ dropped-names d = case d of
 collect-conditions: List Decl -> List Expr -> List (String, List Expr) -> List (String, List Expr)
 collect-conditions decls clauses found = case decls of
   [] -> found
-  first : rest -> case first of
-    DConditional sp when inner -> collect-conditions rest clauses (collect-conditions [inner] (clauses <> when) found)
-    other -> case definition-name other of
-      Some name -> collect-conditions rest clauses ((name, clauses) : found)
-      None -> collect-conditions rest clauses found
+  first : rest -> collect-conditions rest clauses (collect-condition first clauses found)
+
+collect-condition: Decl -> List Expr -> List (String, List Expr) -> List (String, List Expr)
+collect-condition decl clauses found = case decl of
+  DConditional _ when inner -> collect-condition inner (clauses <> when) found
+  other -> case definition-name other of
+    Some name -> (name, clauses) : found
+    None -> found
 
 -- The disjointness rule for a name two declarations define (modules
 -- specification section 11). A name's clauses are ONE definition when they
@@ -857,12 +860,17 @@ apply-view profile m dropped = case prune-decls profile dropped (module-decls m)
 dropped-modules: TargetProfile -> List Decl -> List String -> Result String (List String)
 dropped-modules profile decls acc = case decls of
   [] -> Ok acc
-  first : rest -> case first of
-    DConditional sp when inner -> case condition-holds when profile of
-      Err message -> Err message
-      Ok True -> dropped-modules profile (inner : rest) acc
-      Ok False -> dropped-modules profile rest (dropped-names inner <> acc)
-    other -> dropped-modules profile rest acc
+  first : rest -> case dropped-by-decl profile first acc of
+    Err message -> Err message
+    Ok next -> dropped-modules profile rest next
+
+dropped-by-decl: TargetProfile -> Decl -> List String -> Result String (List String)
+dropped-by-decl profile decl acc = case decl of
+  DConditional _ when inner -> case condition-holds when profile of
+    Err message -> Err message
+    Ok True -> dropped-by-decl profile inner acc
+    Ok False -> Ok (dropped-names inner <> acc)
+  other -> Ok acc
 
 -- The target's view of the declaration list, in source order, with every
 -- export that named a dropped module filtered out.
