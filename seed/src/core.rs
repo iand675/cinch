@@ -4222,6 +4222,7 @@ pub mod big {
 /// the contract projection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum InlineHint {
     /// `#[inline]`: inlining is desirable at the optimizer's discretion
     /// (LLVM `inlinehint`).
@@ -4243,6 +4244,7 @@ pub enum InlineHint {
 /// (the metadata has no terminator to attach to and none is emitted).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum UnrollHint {
     /// `#[unroll(N)]` with `N >= 1`: `!llvm.loop.unroll.count` with `N`.
     /// The parser maps `0` to [`UnrollHint::Disable`], so `Count` is never
@@ -4259,6 +4261,7 @@ pub enum UnrollHint {
 /// projection.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FnHints {
     pub inline: Option<InlineHint>,
     /// `#[cold]` on a function declaration: the function is unlikely to
@@ -4286,6 +4289,7 @@ pub struct FnHints {
 /// [`FnDef`] so the optimizer can consult it on residual programs.
 #[derive(Clone, Debug)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FnMeta {
     /// Parameters with a `%1` or `%aff` usage multiplicity (`(index,
     /// mult)`); every unlisted parameter behaves as `%many`. Driving
@@ -4354,6 +4358,7 @@ impl Default for FnMeta {
 /// asserts.
 #[derive(Clone, Debug, Default)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct ParamContract {
     /// The parameter's type is a machine scalar, `Bool` or `Char`: the
     /// word is never undef or poison (`noundef`).
@@ -4386,6 +4391,7 @@ pub struct ParamContract {
 /// caller mirrors it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Crossing {
     /// A machine scalar of this many bits (`U8`/`I16`/`F32` and their
     /// siblings), whatever the target. `signed` says how the narrowed
@@ -4415,6 +4421,7 @@ pub enum Crossing {
 /// `None` and the attribute is omitted rather than guessed.
 #[derive(Clone, Debug, Default)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FnContract {
     /// The result value's range `[lo, hi)` as canonical words when the
     /// result type is bounded (`U8` and friends, `Bool`, `Fin n`):

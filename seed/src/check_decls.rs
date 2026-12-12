@@ -10711,6 +10711,7 @@ impl Checker {
     /// header work (method schemes, units and dictionary shape).
     fn admit_imported_module(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
         self.build_scope(module, true);
+        self.constructor_units(module, headers)?;
         for signature in &headers.defaults {
             for (method, equations) in &signature.defaults {
                 let body = self.portable_default_body(equations).ok_or_else(|| {
@@ -11010,7 +11011,13 @@ impl Checker {
         self.check_logical_cycles()?;
         self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
+        self.constructor_units(module, headers)?;
+        self.check_defaults_and_instances(module, headers)
+    }
 
+    // Constructor layouts are derived from headers, not dependency code.
+    // A family field needs the consumer's own reduced class vector.
+    fn constructor_units(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
         // Constructors as code generation units: the block stores the
         // non-erased fields only (core specification section 3). The
         // type order is fixed so the emitted units are reproducible.
@@ -11323,6 +11330,10 @@ impl Checker {
                 },
             });
         }
+        Ok(())
+    }
+
+    fn check_defaults_and_instances(&mut self, module: &str, headers: &ModuleBodyHeaders) -> Result<()> {
         // Method defaults of this module's classes, checked once at the
         // method's own scheme (the class dictionary is `ctx[0]`), so a
         // broken default is reported at the class even before any instance
@@ -37781,6 +37792,13 @@ fn check_program_multi_full_prepared_core(
     let prelude = prelude_buf.as_slice();
     let modules = modules_buf.as_slice();
     trace_checker_phase(phase_trace, "prepare", "source_bodies.begin", None);
+    // Install the checked templates before an imported instance records
+    // whether its dictionary needs closed-type copies.
+    for module in modules {
+        if let Some(iface) = scx.imported.get(&module.name.text) {
+            c.import_templates(iface)?;
+        }
+    }
     // The final header pass has now resolved every genuinely deferred
     // declaration. Complete that pending family work as well as new source
     // work; successful groups, headers and instances are consumed only once.
@@ -37890,6 +37908,7 @@ fn check_program_multi_full_prepared_core(
         return Err(Error::plain("no modules to check"));
     }
     c.refuse_family_layout_uses()?;
+    let mut templates = templates::Tables::collect(&c)?;
     // P20: the group-level safety claims (`#[recursion]`, `#[stack]`)
     // verify against the checked program's D104 groups before any
     // interface is emitted (decisions D112-D114).
@@ -38062,15 +38081,6 @@ fn check_program_multi_full_prepared_core(
     c.set_scope(&saved_scope);
     let native_dependencies = native_interface_dependencies(&c, &native_refs)?;
     drop(native_refs);
-    // A scheme alone cannot tell whether the body projects or constructs
-    // a field whose layout depends on a family. Include methods and private
-    // helpers too: an imported dictionary can reach them without an export.
-    let mut family_layout = HashMap::<&str, Vec<crate::interface::JsonValue>>::new();
-    for id in c.family_layout_defs.keys() {
-        let owner = c.unit_owner(&id.0)
-            .ok_or_else(|| Error::plain(format!("family-layout dependent unit {} has no defining module", id.0)))?;
-        family_layout.entry(owner).or_default().push(id.0.as_str().into());
-    }
     // Interfaces in dependency order: imports are known when built.
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
@@ -38146,12 +38156,7 @@ fn check_program_multi_full_prepared_core(
                 ))
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
-            let mut dependent = family_layout.remove(module).unwrap_or_default();
-            dependent.sort_unstable();
-            iface.exports.extra.insert("family_layout".into(), crate::interface::JsonValue::obj([
-                ("schema", crate::interface::JsonValue::Num(1)),
-                ("dependent", crate::interface::JsonValue::Arr(dependent)),
-            ]));
+            templates.remove(module).unwrap_or_default().publish(&mut iface);
             iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {
                 iface.exports.extra.insert(
@@ -52527,7 +52532,8 @@ impl Checker {
         }
 
         for f in &self.fns {
-            let fn_mod = f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or("");
+            let fn_mod = self.specialization_owners.get(&f.id).map(String::as_str)
+                .unwrap_or_else(|| f.id.0.rsplit_once('.').map(|(m, _)| m).unwrap_or(""));
             if fn_mod == "<builtin>" || self.embedded_modules.contains(fn_mod) {
                 continue;
             }

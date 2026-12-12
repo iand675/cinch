@@ -555,7 +555,7 @@ main = 0
 }
 
 #[test]
-fn family_layout_projection_without_a_specialization_body_is_refused() {
+fn family_layout_projection_specializes_without_source() {
     let (dir, object) = linked_with("\
 module main
 import text/util
@@ -578,13 +578,11 @@ data Row a = { cell: Field a }
 project: forall a. Row a -> Field a
 project row = row.cell
 ");
-    let caches = tempfile::tempdir().unwrap();
-    let result = cinch(dir.path(), caches.path(), &[
-        "check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface",
-    ]);
-    let stderr = String::from_utf8_lossy(&result.stderr);
-    assert!(!result.status.success());
-    assert!(stderr.contains("E-FAMILY-LAYOUT") && stderr.contains("text/util.project"), "{stderr}");
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(key, _)| key == "run status").unwrap().1, b"Some(42)");
 }
 
 #[test]

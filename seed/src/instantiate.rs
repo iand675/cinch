@@ -187,6 +187,42 @@ impl Instantiator {
     }
 }
 
+/// A private dictionary's static block must name a local closure. Give
+/// polymorphic foreign slots a forwarding unit with the method's ABI. The
+/// wrapper specializes with the dictionary and its call demands the actual
+/// method from the linked object or an instantiation object. The method's
+/// body stays on the far side of the lowering boundary.
+pub(crate) fn bind_dictionary_slots(program: &mut Program, templates: &[FnDef]) {
+    use crate::core::{GlobalId, LocalId};
+    if templates.is_empty() { return; }
+    let methods: std::collections::HashMap<_, _> = templates.iter()
+        .map(|f| (f.id, f)).collect();
+    let mut present: std::collections::HashSet<_> = program.fns.iter().map(|f| f.id).collect();
+    for instance in &mut program.instances {
+        if instance.tparams == 0 && instance.own.iter().all(|n| *n == 0) { continue; }
+        for method in &mut instance.methods {
+            if present.contains(method) { continue; }
+            let Some(template) = methods.get(method) else { continue };
+            let wrapper = GlobalId::new(format!("{}#dict-entry", method.0));
+            if present.insert(wrapper) {
+                let classes = (0..template.repr.tparams).map(|i| Class::Param(i as u16)).collect();
+                let args = (0..template.params.len()).map(|i| Core::Var(LocalId(i))).collect();
+                program.fns.push(FnDef {
+                    id: wrapper,
+                    params: template.params.clone(),
+                    body: Core::App(Box::new(Core::Global(*method, classes)), args),
+                    repr: template.repr.clone(),
+                    prim: None,
+                    ctor: None,
+                    hints: Default::default(),
+                    meta: crate::core::FnMeta { pure: false, ..Default::default() },
+                });
+            }
+            *method = wrapper;
+        }
+    }
+}
+
 /// Every unit a body names: globals, constructors, lambdas and
 /// dictionaries.
 #[crate::grows_stack]

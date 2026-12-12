@@ -26,7 +26,7 @@ This is done through the interface importer, specified in [`design/interface-che
 | 1 types, values, effects | done |
 | 2 classes, instances, coherence | done |
 | 2b templates + instantiation objects (deduped across the link, cached in `<shared>/instantiation/`) | done |
-| 3 families, Transparent bodies, open-type templates | in progress: type family equations and instances imported; layout-dependent bodies next |
+| 3 families, Transparent bodies, open-type templates | in progress: family equations, instances and checked specialization templates; general unfolding and open types next |
 | 4 sealed facts | todo |
 | 5 meta and reflection (also removes the exclusion that leaves base modules loaded through the prelude facade with no reflection rows; the user wants the base covered) | todo |
 | 6 compile-time evaluation | todo |
@@ -37,7 +37,7 @@ Things the next slices must respect:
 
 - **No eager copies, no fallback.** Layout specialises by class vector, so no single copy of a polymorphic function serves every consumer. A copy a program needs is either one the defining object already has or an instantiation object built from the package's template. Eager per-vector copies were measured (base.o tripled, trivial runs 11% slower) and dropped. Until slice 7 the importer is opt-in (`dependency_checking = Interface`) and refuses what it can't import, naming the declaration. It never falls back to source.
 - **Slice 3 family rule:** an interface must record whether a value is family-layout dependent and, if it is, carry a body to copy. Otherwise a use that needs the specialisation stays refused. It is never silently checked against the generic form.
-  - `DTypeFamily` and `DTypeInstance` now replay through header collection. The seed no longer has separate `data family` declarations. `exports.family_layout` lists dependent units including methods; interface mode refuses a module with any such unit until it can specialize the checked body. Older packages without this table must be rebuilt. Next: carry the inputs of `emit_specialized_copy` for dependent functions and dictionaries, then admit them with differential tests based on `family_layout_instances`. Do not substitute a class-vector template.
+  - `DTypeFamily` and `DTypeInstance` replay through header collection. The seed no longer has separate `data family` declarations. `exports.family_layout` schema 2 lists the units needing typed copies, including methods. `typed_templates` carries the checked inputs to `emit_specialized_copy`. A missing or unsupported template refuses import by name. See `family_layout_instances` for two layouts, dictionary methods and effect-polymorphic calls with the source removed. Keep extending the portable subset as coverage grows.
 - **Differential tests:** at `module`/`local` scope the source path and the interface path must produce byte-identical `.ll`. At `whole` scope only behaviour is compared until slice 6 (the documented exception). See "A differential test can be vacuous when a CLI flag is silently dropped" in the agent log: check that the flag under test actually reached the build.
   - `cargo test --test interface_differential family_` runs the family probes. The source-free comparison also checks the consumer's `total_body` graph through a dependency's arithmetic helper. Numeric closures from value and method contracts now feed this graph; this is not general Transparent unfolding.
 

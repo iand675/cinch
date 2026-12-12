@@ -363,6 +363,9 @@ impl Checker {
                 }
             }
         }
+        for unit in &done {
+            self.specialization_owners.insert(unit.id, self.current_module.clone());
+        }
         self.fns.extend(done);
         self.instance_defs.extend(polys);
         Ok(None)

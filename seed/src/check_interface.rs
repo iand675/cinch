@@ -530,7 +530,14 @@ impl Checker {
                 else if parts.len() == 1 && (Scalar::parse(&name).is_some()
                     || matches!(name.as_str(), "Int" | "Nat" | "Bool" | "Unit" | "Bytes" | "Symbol" | "Array" | "Tensor" | "Columnar" | "TVar" | "MVarCell" | "AtomicCell" | "RwLockCell" | "ChannelCell" | "SelectCell" | "Later")) { name }
                 else {
-                    let info = self.lookup_type(&parts).ok()?;
+                    let Ok(info) = self.lookup_type_path(path) else {
+                        // A promoted constructor is not a nominal type.
+                        // Its parent's contract carries its defining identity.
+                        let ctor = self.lookup_promoted_ctor_path(path)?;
+                        let parent = self.known_type(&ctor.parent_identity)?;
+                        references.insert((parent.module.clone(), parent.name.clone()));
+                        return Some(format!("{}.{}", ctor.module, ctor.name));
+                    };
                     // Scope and Task are owned kernel type constructors,
                     // not nominal declarations in a fabricated module. Resolve
                     // the actual declaration before recognizing them, so a
@@ -1306,9 +1313,17 @@ impl Checker {
             let refined = info.refine.is_some();
             if info.param_kinds.iter().any(|k| match k {
                 ParamKind::Type | ParamKind::Con(_) | ParamKind::Region => false,
+                ParamKind::Data(Ty::Adt(identity, _)) => self.known_type(identity).is_none(),
                 ParamKind::Val(ty) if refined || info.opaque => !matches!(ty, Ty::Nat | Ty::Int | Ty::Bytes),
                 _ => true,
             }) { return None }
+            for kind in &info.param_kinds {
+                if let ParamKind::Data(Ty::Adt(identity, _)) = kind {
+                    let parent = self.known_type(identity)?;
+                    let dep = (parent.module.clone(), parent.name.clone());
+                    if visited.insert(dep.clone()) { queue.push(dep); }
+                }
+            }
             let refinement = if refined { Some(self.resolved_refinement_template(info)?) } else { None };
             let signature = self.qualified_sigs.contains_key(&(module.clone(), name.clone()))
                 && !self.is_user_capability(&self.signature_key(&module, &name));

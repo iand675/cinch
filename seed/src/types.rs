@@ -37,6 +37,7 @@ use std::fmt;
 /// types like every scalar's; their operations live in `Data.Wide`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Scalar {
     I8,
     I16,
@@ -327,6 +328,7 @@ pub struct RowMetaId(pub usize);
 /// design, section 2): erased, linear, affine or unrestricted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[derive(crate::Snap)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Mult {
     /// `%0`: never used at runtime.
     Zero,

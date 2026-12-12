@@ -2248,26 +2248,6 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
             if iface.compiler != compiler {
                 return Err(refuse(format!("module {} was built by cinch {}, and this is cinch {compiler}", iface.module, iface.compiler)));
             }
-            // A class-vector template is not a family specialization: two
-            // indices of the same class can select different field layouts.
-            // Until the package carries the checked body for a closed-type
-            // copy, refuse the module, including methods behind dictionaries.
-            use crate::interface::JsonValue as J;
-            let dependent = match iface.exports.extra.get("family_layout") {
-                Some(J::Obj(layout)) if layout.get("schema") == Some(&J::Num(1)) => {
-                    layout.get("dependent").and_then(|ids| ids.as_array().ok()).map(Vec::as_slice)
-                }
-                _ => None,
-            };
-            match dependent {
-                Some([]) => {}
-                Some([J::Str(id), ..]) => {
-                    return Err(refuse(format!(
-                        "E-FAMILY-LAYOUT: `{id}` needs a family-layout specialization, but its interface carries no body to specialize"
-                    )));
-                }
-                _ => return Err(refuse(format!("module {} lacks valid family-layout information; rebuild the package", iface.module))),
-            }
             // Every value's contract must carry its resolved scheme, or the
             // replayed header could not be validated against it. The values
             // without one are proofs (propositions as types), refinement-typed
@@ -9639,6 +9619,9 @@ fn driver_with_profile_opts_impl(
         Ok(crate::instantiate::Instantiator::new(source, package_templates, contracts))
     })
     .transpose()?;
+    if let Some(inst) = &instantiator {
+        crate::instantiate::bind_dictionary_slots(&mut program, &inst.templates);
+    }
     // Core dumps (design/core-output.md section 2): the checked program
     // prints here, and the ownership stage prints the count pass applied to
     // that same program, which is why the two are target independent.

@@ -359,6 +359,9 @@ fn run_against_package_object(tag: &str, extra: &[&str]) {
     assert_eq!(code, 0);
     let caches = tempfile::tempdir().expect("cache dir");
     let cpk = package.join("build/package.cpk");
+    if extra.contains(&"--dependency-checking") {
+        std::fs::remove_file(package.join("data/rows.cinch")).unwrap();
+    }
     let mut args: Vec<&str> = vec!["build", "main.cinch", "-o", "bin", "--package-object", object.to_str().unwrap()];
     for flag in extra {
         args.push(if *flag == "<cpk>" { cpk.to_str().unwrap() } else { flag });
@@ -383,11 +386,16 @@ fn run_against_package_object(tag: &str, extra: &[&str]) {
 /// Copies specialized for this program, of the package's instance, of its
 /// dependent and effect-polymorphic functions, and of the program's own
 /// instance over the package's row, are the program's units: the package
-/// object was built before the program existed and cannot hold them. (The
-/// package is checked from source: checking against its interface refuses
-/// the type-family schemes it exports.)
+/// object was built before the program existed and cannot hold them.
 #[test]
 fn specialized_copies_of_a_package_s_code_link_into_the_program() {
     run_against_package_object("package object", &[]);
     run_against_package_object("interface optimisations", &["--interface-optimisations", "<cpk>"]);
+}
+
+#[test]
+fn specialized_copies_from_checked_templates_link_without_source() {
+    for scope in ["whole", "module", "local"] {
+        run_against_package_object(scope, &["--dependency-checking", "interface", "--lowering-scope", scope]);
+    }
 }

@@ -7598,6 +7598,9 @@ struct Checker {
     ev_poly_defs: HashMap<GlobalId, Arc<EvPolyDef>>,
     /// Specialized `$ev_<hash>` units already emitted for `ev_poly_defs`.
     ev_poly_emitted: HashSet<GlobalId>,
+    /// A closed-type copy belongs to the module which requested it, not
+    /// the module whose name prefixes its linker symbol.
+    specialization_owners: HashMap<GlobalId, String>,
     /// Generic definitions (and their hoisted units) whose code needs the
     /// layout of a type family application their type parameters leave
     /// unreduced, with the reason ([`Checker::family_layout_dependence`]).
@@ -8607,6 +8610,7 @@ impl Checker {
             type_param_effects: HashSet::new(),
             ev_poly_defs: HashMap::new(),
             ev_poly_emitted: HashSet::new(),
+            specialization_owners: HashMap::new(),
             family_layout_defs: HashMap::new(),
             family_layout_instances: HashMap::new(),
             family_method_defs: HashMap::new(),
@@ -23621,6 +23625,8 @@ include!("check_erasure.rs");
 include!("check_promote.rs");
 include!("check_sing.rs");
 include!("check_family_layout.rs");
+#[path = "check_templates.rs"]
+mod templates;
 
 #[cfg(test)]
 mod proof_value_scope_tests {
