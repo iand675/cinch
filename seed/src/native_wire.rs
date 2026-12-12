@@ -981,6 +981,58 @@ pub(crate) fn referenced_globals(table: &J) -> R<BTreeSet<&str>> {
     Ok(references)
 }
 
+/// Reconstruct a conditional method's guarded arithmetic from its defining
+/// clause, independently of the exported summary. Only a single unguarded
+/// equation over distinct parameter names can supply this projection.
+pub(crate) fn guarded_method(
+    table: &J, instance: &str, method: &str, is_subtract: impl Fn(&str) -> bool,
+) -> Option<interface::GuardedNatBody> {
+    use interface::GuardedNatExpr as Expr;
+    fn expression(
+        term: &J, names: &[&str], is_subtract: &impl Fn(&str) -> bool, depth: usize,
+    ) -> Option<Expr> {
+        if depth > 64 { return None }
+        match parts(term).ok()? {
+            ("EVar", [J::Str(name)]) => Some(Expr::Argument(
+                names.iter().position(|n| *n == name.as_str())? as u64,
+            )),
+            ("EApp", [left, b]) => {
+                let ("EApp", [head, a]) = parts(left).ok()? else { return None };
+                let ("EVar", [J::Str(id)]) = parts(head).ok()? else { return None };
+                if !is_subtract(&raw(id).ok()?) { return None }
+                Some(Expr::Subtract(
+                    Box::new(expression(a, names, is_subtract, depth + 1)?),
+                    Box::new(expression(b, names, is_subtract, depth + 1)?),
+                ))
+            }
+            _ => None,
+        }
+    }
+    let J::Obj(fields) = table else { return None };
+    let identity = interface::interface_global(instance);
+    for row in array(fields.get("declarations")?).ok()? {
+        let ("DInstance", [_, J::Str(id), _, _, members]) = parts(row).ok()? else { continue };
+        if id != &identity { continue }
+        for member in array(members).ok()? {
+            let ("DFun", [J::Str(name), J::Arr(clauses)]) = parts(member).ok()? else { continue };
+            if name != method { continue }
+            let [J::Arr(clause)] = clauses.as_slice() else { return None };
+            let [J::Arr(args), body] = clause.as_slice() else { return None };
+            let mut names = Vec::with_capacity(args.len());
+            for arg in args {
+                let ("PVar", [J::Str(name)]) = parts(arg).ok()? else { return None };
+                let name = local(name).ok()?;
+                if names.contains(&name) { return None }
+                names.push(name);
+            }
+            return Some(interface::GuardedNatBody {
+                parameters: args.len() as u64, root: expression(body, &names, &is_subtract, 0)?,
+            });
+        }
+    }
+    None
+}
+
 /// The portable statement is the signature row, including its attributes.
 /// Source positions are carried separately and do not identify a theorem.
 pub(crate) fn logical_statements(table: &J, mut visit: impl FnMut(String, &str, &J)) -> R<()> {

@@ -1055,7 +1055,7 @@ fn pending_guarded_nat(body: &ECore, scope: &[(LocalId, usize)]) -> Option<Pendi
     })
 }
 impl Checker {
-    fn guarded_nat_body(&self, identity: &GlobalId, scheme: &Scheme) -> Option<crate::interface::GuardedNatBody> {
+    fn guarded_nat_arity(scheme: &Scheme) -> Option<usize> {
         let mut ty = &scheme.ty; let mut arity = 0usize;
         loop {
             match ty {
@@ -1067,6 +1067,11 @@ impl Checker {
                 _ => return None,
             }
         }
+        Some(arity)
+    }
+
+    fn guarded_nat_body(&self, identity: &GlobalId, scheme: &Scheme) -> Option<crate::interface::GuardedNatBody> {
+        let arity = Self::guarded_nat_arity(scheme)?;
         let (count, pending) = self.interface_guarded_bodies.get(identity.0.as_str())?;
         if *count != arity { return None }
         #[crate::grows_stack]

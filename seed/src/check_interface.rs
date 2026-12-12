@@ -255,12 +255,28 @@ impl Checker {
         if info.base || !info.params.is_empty() || !info.ctx.is_empty() { return None }
         if definition.tparams != 0 || definition.subdict_count != 0 { return None }
         let implementation = definition.methods.get(slot)?;
-        if !functions.contains(implementation) { return None }
+        let (_, method, scheme) = info.method_contracts.iter().find(|(index, _, _)| *index == slot)?;
+        let body = if self.imported_modules.contains(&info.module) {
+            // An imported implementation is not a local function. Its
+            // signature and slot were reconstructed by check_instance.
+            self.interface_method_schemes.get(implementation)?;
+            let iface = self.fold_scx.as_ref()?.imported.get(&info.module)?;
+            let table = iface.exports.extra.get("native_module")?;
+            crate::native_wire::guarded_method(table, &definition.id.0, method, |id| {
+                self.lookup_qualified_by_fn_id(id).is_some_and(|value| {
+                    matches!(value.kind, ValueKind::Prim(PrimOp::Nat(NatOp::Sub)))
+                        && value_index_id(value) == id
+                })
+            }).filter(|body| Self::guarded_nat_arity(scheme) == Some(body.parameters as usize))
+        } else {
+            if !functions.contains(implementation) { return None }
+            self.guarded_nat_body(implementation, scheme)
+        };
         Some(crate::interface::CheckedInstanceMethod {
             head: self.resolved_interface_scheme(&info.module, &format!("@conditional-head:{}", info.name))?,
             implementation: implementation.0.to_string(),
             resolved: self.resolved_interface_scheme(&info.module, &format!("@conditional-method:{}:{slot}", info.name))?,
-            body: info.method_contracts.iter().find(|(index, _, _)| *index == slot).and_then(|(_, _, scheme)| self.guarded_nat_body(implementation, scheme)),
+            body,
         })
     }
 
