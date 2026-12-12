@@ -19600,6 +19600,7 @@ impl Checker {
                 let tag = crate::types::effect_label_hash(&hash_key, None) as u64;
                 let suffix = format!("$ev_{tag:x}");
                 let spec_id = GlobalId(format!("{}{}", g.0, suffix).into());
+                self.record_body_dependency(&g.0, None);
                 if self.ev_poly_emitted.insert(spec_id.clone()) {
                     if let Some(reason) = self.emit_specialized_copy(g, &spec_id, &def, &map, &suffix)? {
                         return Err(Error::plain(family_layout_rank_n_refusal(g, &reason)));
@@ -36559,6 +36560,11 @@ pub fn check_program_multi_full_recorded(
         false,
     )?;
     report.staged_body_reads = prepared.checker.staged_body_reads.clone();
+    // A relational read can range over every module's Core, including
+    // definitions with no direct call edge to the rule's owner.
+    if prepared.checker.record_call_spans_demand || prepared.checker.step3_demand.materialize_all {
+        report.staged_body_reads.extend(modules.iter().map(|m| m.name.text.clone()));
+    }
     let (mut program, safety_records, searches) = prepared.finish_recorded()?;
     report.safety = verify_safety_groups(&safety_records, &program, &ifaces.interfaces)?;
     finalize_global_allocator(&mut program, &safety_records, &mut report.safety)?;
@@ -42359,13 +42365,7 @@ impl Checker {
     fn ensure_fn(&mut self, cx: &mut StageCx, id: &str) -> Result<()> {
         // Record before the memo lookup: a cached callee is still an
         // implementation dependency of the current staging run.
-        if self.record_instance_searches {
-            if let Some((module, _)) = id.split_once('.') {
-                if !self.staged_body_reads.contains(module) {
-                    self.staged_body_reads.insert(module.to_owned());
-                }
-            }
-        }
+        self.record_body_dependency(id, Some(&cx.origin));
         if cx.fns.contains_key(id) {
             return Ok(());
         }

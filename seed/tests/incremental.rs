@@ -381,6 +381,30 @@ main = answer
 }
 
 #[test]
+fn a_family_projection_copy_is_rebuilt_with_its_template() {
+    let base = r#"type family Field a: Type {
+  Field Int = Int;
+  Field a = Bool
+}
+data Row a = { lhs: Field a, rhs: Field a }
+project: forall a. Row a -> Field a
+project row = row.lhs
+"#;
+    let main = "import Base\nrow: Row Int\nrow = Row 42 17\nmain: Int\nmain = project row\n";
+    let dir = write_project(&[("Base.cinch", base), ("Main.cinch", main)]);
+    let (mut session, _) = open(&dir);
+    let before = session.ir_artifact().unwrap().to_owned();
+    let edited = base.replace("row.lhs", "row.rhs");
+    session.set_source(&key(&dir, "Base.cinch"), &edited);
+    let report = session.rebuild_edits().expect("re-specialize the projection");
+    assert!(report.typed_modules.iter().any(|m| m == "Main"), "{report:?}");
+    std::fs::write(dir.join("Base.cinch"), edited).unwrap();
+    let (fresh, _) = open(&dir);
+    assert_ne!(fresh.ir_artifact(), Some(before.as_str()));
+    assert_eq!(session.ir_artifact(), fresh.ir_artifact());
+}
+
+#[test]
 fn body_change_rechecks_only_its_declaration() {
     let dir = probe_project();
     let (mut session, _cold) = open(&dir);

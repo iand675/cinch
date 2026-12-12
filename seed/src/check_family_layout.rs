@@ -110,6 +110,7 @@ impl Checker {
         let tag = crate::types::effect_label_hash(&key, None) as u64;
         let suffix = format!("$fl_{tag:x}");
         let spec = GlobalId(format!("{}{suffix}", inst.0).into());
+        self.record_body_dependency(&inst.0, None);
         if self.family_instances_emitted.insert(spec.clone()) {
             let mut methods = Vec::with_capacity(def.methods.len());
             for m in &def.methods {

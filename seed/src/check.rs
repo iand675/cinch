@@ -13466,6 +13466,16 @@ impl Checker {
         std::mem::replace(&mut self.current_declaration, decl.to_string())
     }
 
+    /// The evaluator's origin can differ from the definition being
+    /// checked. Specialization reads on behalf of the current module.
+    fn record_body_dependency(&mut self, unit: &str, origin: Option<&str>) {
+        if !self.record_instance_searches { return; }
+        let Some(module) = self.unit_owner(unit) else { return };
+        if module != origin.unwrap_or(&self.current_module) && !self.staged_body_reads.contains(module) {
+            self.staged_body_reads.insert(module.to_owned());
+        }
+    }
+
     /// The search rows recorded so far, drained: the caller files them
     /// with the checked program.
     pub(crate) fn take_instance_searches(&mut self) -> Vec<(String, String, String)> {
