@@ -737,61 +737,82 @@ main = helper 0
 }
 
 #[test]
-fn m1_3b_transitive_hidesymbol_and_param_needs_unconstrained_source_instance_cli() {
-    // 1. Transitive `HideSymbol` across `app -> dep.wrapper-fn -> dep.secret-fn` (via dep `.cpk` `call_summary`)
-    let dir = scratch_dir("hide_transitive");
-    std::fs::create_dir_all(dir.join("vendor/dep")).unwrap();
-    std::fs::write(
-        dir.join("package.toml"),
-        base_manifest(
-            "acme/app-hide",
-            r#"[{ "path": "app.cinch", "name": "app", "exposed": true }]"#,
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("vendor/dep/package.toml"),
-        no_prelude_manifest(
-            "acme/dep-hide",
-            r#"[{ "path": "dep.cinch", "name": "dep", "exposed": true }]"#,
-        ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("vendor/dep/dep.cinch"),
-        "\
+fn m1_3b_hidesymbol_spread_by_rule_and_param_needs_unconstrained_source_instance_cli() {
+    // 1. A `HideSymbol` row hides exactly its symbol: `app -> dep.wrapper-fn -> dep.secret-fn`
+    //    passes with only `dep/secret-fn` hidden, and a rule that spreads the row up
+    //    `world/meta/calls` (dep's `.cpk` `call_summary`) hides `dep/wrapper-fn` by name.
+    let hide_rule = |spread: bool| {
+        let spread_rule = if spread {
+            "meta rule hide-callers = do
+  m <- meta/modules
+  guard (m.path == module-path \"app\")
+  c <- world/meta/calls { callee = 'dep/secret-fn }
+  insert (compiler/HideSymbol { in_module = module-path \"app\", symbol = c.caller, reason = \"calls the secret\", span = m.span })
+"
+        } else {
+            ""
+        };
+        format!(
+            "\
+import dep
+meta rule hide-secret = do
+  m <- meta/modules
+  guard (m.path == module-path \"app\")
+  insert (compiler/HideSymbol {{ in_module = module-path \"app\", symbol = 'dep/secret-fn, reason = \"forbidden secret\", span = m.span }})
+{spread_rule}main: Int
+main = wrapper-fn 1
+"
+        )
+    };
+    for spread in [false, true] {
+        let dir = scratch_dir("hide_transitive");
+        std::fs::create_dir_all(dir.join("vendor/dep")).unwrap();
+        std::fs::write(
+            dir.join("package.toml"),
+            base_manifest(
+                "acme/app-hide",
+                r#"[{ "path": "app.cinch", "name": "app", "exposed": true }]"#,
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("vendor/dep/package.toml"),
+            no_prelude_manifest(
+                "acme/dep-hide",
+                r#"[{ "path": "dep.cinch", "name": "dep", "exposed": true }]"#,
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("vendor/dep/dep.cinch"),
+            "\
 export secret-fn, wrapper-fn
 secret-fn: Int -> Int
 secret-fn x = x
 wrapper-fn: Int -> Int
 wrapper-fn x = secret-fn x
 ",
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("app.cinch"),
-        "\
-import dep
-meta rule hide-secret = do
-  m <- meta/modules
-  guard (m.path == module-path \"app\")
-  insert (compiler/HideSymbol { in_module = module-path \"app\", symbol = 'dep/secret-fn, reason = \"forbidden secret\", span = m.span })
-main: Int
-main = wrapper-fn 1
-",
-    )
-    .unwrap();
-    let hide_out = cinch_cmd(&dir)
-        .args(["check", "app.cinch"])
-        .output()
-        .expect("run transitive HideSymbol check");
-    assert!(!hide_out.status.success(), "transitive call to hidden symbol must fail");
-    let hide_err = String::from_utf8_lossy(&hide_out.stderr);
-    assert!(
-        hide_err.contains("E-META-HIDDEN-SYMBOL") && hide_err.contains("dep/secret-fn"),
-        "expected E-META-HIDDEN-SYMBOL for dep/secret-fn, got:\n{hide_err}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+        )
+        .unwrap();
+        std::fs::write(dir.join("app.cinch"), hide_rule(spread)).unwrap();
+        let hide_out = cinch_cmd(&dir)
+            .args(["check", "app.cinch"])
+            .output()
+            .expect("run HideSymbol check");
+        let hide_err = String::from_utf8_lossy(&hide_out.stderr);
+        if spread {
+            assert!(
+                !hide_out.status.success()
+                    && hide_err.contains("E-META-HIDDEN-SYMBOL")
+                    && hide_err.contains("dep/wrapper-fn")
+                    && hide_err.contains("calls the secret"),
+                "expected E-META-HIDDEN-SYMBOL for dep/wrapper-fn, got:\n{hide_err}"
+            );
+        } else {
+            assert!(hide_out.status.success(), "a caller of a hidden symbol is not itself hidden:\n{hide_err}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     // 2. `ParamNeeds` with unconstrained `instance EqSig (Ptr a)` must yield `needed = false` for `Box a = MkBox (Ptr a)`,
     //    while `Rose a = Node a (List (Rose a))` still yields `needed = true`!

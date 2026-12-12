@@ -1030,11 +1030,51 @@ main = 0
     }
 }
 
+/// A lattice probe `v <- L[k]` reads the cell at the key an earlier draw
+/// bound, row by row, and yields no row where that cell is `bottom`.
+#[test]
+fn a_lattice_probe_reads_each_rows_cell_and_skips_bottom() {
+    let src = "\
+meta lattice Seen (fn: Symbol): BoolOr
+meta lattice Copied (fn: Symbol): BoolOr
+
+meta rule seed-seen = do
+  f <- meta/functions { name = \"leaf\" }
+  join-cell Seen f.symbol True
+
+meta rule copy = do
+  c <- meta/calls
+  v <- Seen[c.callee]
+  join-cell Copied c.caller v
+
+#[noinline]
+leaf: Int -> Int
+leaf x = x
+
+#[noinline]
+mid: Int -> Int
+mid x = leaf x
+
+main: Int
+main = mid 1
+";
+    let (_, _, rep) = check_sources_full_report(src, "Main.cinch").expect("the probe rules check");
+    let rows: Vec<(String, bool)> = table_rows(&rep, "Copied")
+        .iter()
+        .map(|row| {
+            let caller = row[0].as_str_like().expect("a caller symbol").to_string();
+            (caller, matches!(row[1], cinch::meta_tables::MetaValue::Bool(true)))
+        })
+        .collect();
+    assert_eq!(rows, vec![("Main/mid".to_string(), true)], "{rows:?}");
+}
+
 /// Design walkthrough 7 ("Safe Cinch"), its code read verbatim from the
 /// specification: in a `#![safe]` module every function that reaches a
-/// `prim`, a `foreign import` or an `#[unsafe]` function is hidden, and in
-/// a `#![no-alloc]` module every function that allocates on the heap is.
-/// The attributes it reads are declared beside it.
+/// `prim`, a `foreign import` or an `#[unsafe]` function without passing
+/// a `#[trustworthy]` one is hidden, and in a `#![no-alloc]` module every
+/// function that allocates on the heap is. The attributes it reads are
+/// declared beside it.
 #[test]
 fn walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid() {
     let spec = include_str!("../../design/relational-metaprogramming-proposal.md");
@@ -1044,21 +1084,22 @@ fn walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid() {
         "meta attr safe on Module\nmeta attr no-alloc on Module\nmeta attr unsafe on Fn\nmeta attr trustworthy on Fn\n\n{walkthrough}"
     );
     let lib = "\
-export poke, wrapped, total, singleton, rc-probe
+export poke, wrapped, vetted, total, singleton, rc-probe
 
 #[unsafe]
-#[noinline]
 poke: Int -> Int
 poke x = x
 
-#[noinline]
 wrapped: Int -> Int
 wrapped x = poke x
+
+#[trustworthy]
+vetted: Int -> Int
+vetted x = poke x
 
 total: Int -> Int
 total x = x
 
-#[noinline]
 singleton: Int -> List Int
 singleton x = [x]
 
@@ -1066,7 +1107,9 @@ foreign import ccall \"rc_probe\" rc-probe: I64 -> [IO] I64
 ";
     let main = |header: &str, body: &str| format!("#![{header}]\nimport Safe\nimport Lib\n\nmain: Int\nmain = 0\n\n{body}\n");
     for (tag, header, body, refused) in [
-        ("safe_unsafe", "safe", "use: Int -> Int\nuse x = wrapped x", Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_unsafe", "safe", "use: Int -> Int\nuse x = poke x", Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_spread", "safe", "use: Int -> Int\nuse x = wrapped x", Some("references hidden symbol `Lib/wrapped` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_trustworthy", "safe", "use: Int -> Int\nuse x = vetted x", None),
         ("safe_foreign", "safe", "use: I64 -> [IO] I64\nuse n = rc-probe n", Some("references hidden symbol `Lib/rc-probe` in `Main`")),
         ("safe_total", "safe", "use: Int -> Int\nuse x = total x", None),
         (

@@ -52875,7 +52875,7 @@ impl Checker {
         if self.meta_state.hidden_symbols.is_empty() {
             return Ok(());
         }
-        use std::collections::{BTreeMap, BTreeSet, VecDeque};
+        use std::collections::{BTreeMap, BTreeSet};
 
         let mut adj: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
         if let Some(tid) = engine.registry.id_of("meta/calls") {
@@ -52935,7 +52935,7 @@ impl Checker {
             }
         }
 
-        for caller in adj.keys() {
+        for (caller, targets) in &adj {
             let (caller_mod, caller_short) = crate::meta_tables::split_meta_symbol(caller).unwrap_or(("", caller));
             if caller_mod.is_empty()
                 || !self.meta_state.hidden_symbols.contains_key(caller_mod)
@@ -52943,18 +52943,13 @@ impl Checker {
             {
                 continue;
             }
-            let mut visited: HashSet<String> = HashSet::new();
-            let mut queue: VecDeque<String> = VecDeque::new();
-            visited.insert(caller.clone());
-            if let Some(neighbors) = adj.get(caller) {
-                for n in neighbors {
-                    if visited.insert(n.clone()) {
-                        queue.push_back(n.clone());
-                    }
-                }
-            }
-            while let Some(target) = queue.pop_front() {
-                if let Some(hidden) = self.meta_state.is_symbol_hidden(caller_mod, &target) {
+            // A row hides exactly its symbol: only a direct reference is
+            // refused. Hiding what reaches the symbol is the inserting
+            // rule's work (Safe Cinch propagates `UsesUnsafe` across
+            // `meta/calls`), which is how a `#[trustworthy]` function
+            // stops it.
+            for target in targets {
+                if let Some(hidden) = self.meta_state.is_symbol_hidden(caller_mod, target) {
                     return Err(Error::at(
                         hidden.span,
                         format!(
@@ -52962,13 +52957,6 @@ impl Checker {
                             hidden.reason
                         ),
                     ));
-                }
-                if let Some(nexts) = adj.get(&target) {
-                    for n in nexts {
-                        if visited.insert(n.clone()) {
-                            queue.push_back(n.clone());
-                        }
-                    }
                 }
             }
         }
@@ -61755,7 +61743,7 @@ main = hot-fn 1 + cold-fn 2
         assert!(hot.hints.inline.is_some(), "expected Inline hint on Main.hot-fn");
         assert!(cold.hints.cold, "expected Cold hint on Main.cold-fn");
 
-        // 4. Step 3/4 transitive `HideSymbol` across `call_summary` from external `world_ifaces` triggers `E-META-HIDDEN-SYMBOL`.
+        // 4. A Step 3/4 `HideSymbol` row refuses a direct reference recorded in `call_summary` from external `world_ifaces` triggers `E-META-HIDDEN-SYMBOL`.
         let dep_src = "\
 export secret-fn
 secret-fn: Int -> Int
