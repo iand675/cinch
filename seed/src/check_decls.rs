@@ -18069,8 +18069,17 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
-                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name, true)?;
-                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls));
+                // A logical definition's local `letrec` group is part of its
+                // body: a loop that lives inside the group would inhabit a
+                // `Prop` just as one in the body would, so the group is
+                // checked here too.
+                let calls = self.check_termination_with_group(
+                    id, &value_params, &body, eqs[0].span, name, true, &local_rec_members,
+                )?;
+                self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls.clone()));
+                self.check_local_recursion_group(
+                    id, name, value_params.len(), &calls, &local_rec_members, eqs[0].span,
+                )?;
             }
             self.logical_refs.insert(
                 (self.current_module.clone(), name.to_string()),

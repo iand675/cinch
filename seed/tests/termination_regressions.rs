@@ -2263,6 +2263,22 @@ fn a_local_letrec_self_loop_is_refused() {
 }
 
 #[test]
+fn a_local_letrec_self_loop_inside_a_spec_is_refused() {
+    // The logical path checks the definition's own body; a loop hidden in a
+    // local `letrec` group would still inhabit a `Prop`, so the group is
+    // checked there too.
+    rejects(
+        "local-letrec-spec-loop",
+        "spec s: Nat -> Int\n\
+         s n = letrec go: Nat -> Int; go = \\k -> go k in go n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "a local `letrec` group must descend",
+    );
+}
+
+#[test]
 fn a_local_letrec_member_descending_structurally_is_admitted() {
     // The positive half: a group member that really descends stays admitted.
     accepts(
