@@ -713,10 +713,35 @@ ordered xs = case xs of
 #[diverges]
 main: [STM] Int
 main =
-  let q = tqueue-new-io in
+  let q = atomically (tqueue-new: STM (TQueue Nat)) in
   let r = atomically (script q) in
   let again = atomically (stm-then (tqueue-write q 3) (stm-then (tqueue-write q 4) (tqueue-flush q))) in
   if r == 12392 then (if ordered again then 0 else 2) else 1
+"#,
+        1,
+    );
+}
+
+/// `tqueue-new-io` answers a fresh, empty queue. It is a nullary
+/// `[STM] TQueue a` value, so every use of it runs the computation
+/// again and allocates new cells: a program that needs one queue must
+/// bind it once (or build it in a transaction, as the FIFO test does).
+/// This test uses it exactly once, which is what the type supports.
+#[test]
+fn tqueue_new_io_answers_one_fresh_empty_queue_per_use() {
+    expect_clean(
+        "tqueue_new_io",
+        r#"
+import effect/stm
+import effect/stm/tqueue
+import data/list
+
+#[diverges]
+main: [STM] Int
+main =
+  let q = tqueue-new-io in
+  let e = atomically (tqueue-is-empty q) in
+  if e then 0 else 1
 "#,
         1,
     );
