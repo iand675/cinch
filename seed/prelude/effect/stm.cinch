@@ -53,10 +53,11 @@
 -- * An attempt starts by reading the clock: its tx-clock version.
 -- * A read takes the lock word, the value, and the lock word again. The
 --   value belongs to the tx-clock when the word did not change and its
---   version is no newer than the tx-clock. A newer version does not
---   abandon the attempt at once: the attempt reads the clock again and
---   checks that nothing it has read so far changed, which moves its
---   tx-clock forward to now.
+--   version is no newer than the tx-clock. A cell a commit holds, or a
+--   value replaced under the load, abandons the attempt, which runs
+--   again from a fresh tx-clock. A version newer than the tx-clock may
+--   be absorbed once, by reading the clock again and checking that
+--   nothing read so far changed; a second one abandons the attempt.
 -- * A write stages the value in a private cell and touches nothing
 --   shared.
 -- * Commit locks the written variables, advances the clock, checks the
@@ -65,9 +66,12 @@
 --   releases the locks with the new version. A read-only attempt
 --   commits with no shared write at all.
 --
--- Nothing ever blocks while holding a lock: a lock that is not free
--- after a bounded spin abandons the attempt, which backs off (a random
--- spin, then yielding the processor) and runs again.
+-- Nothing ever waits on a lock, and nothing blocks while holding one: a
+-- commit takes a cell's lock only when the word is free and releases
+-- the ones it took when another is held. A read that meets a held cell
+-- abandons the attempt rather than spin on it. An abandoned attempt
+-- backs off (a bounded random spin, then yielding the processor) and
+-- runs again.
 --
 -- # Values and reference counts
 --
@@ -358,13 +362,6 @@ uncounted w = if w == 0 then True else bit-and-i64 w 1 == 1
 clock-now: [STM] I64
 clock-now = word-load (rt-state 0) 0
 
--- How long a reader or a committer spins on a cell another thread
--- holds before it abandons its attempt. A pin is held for a few
--- instructions and a write lock for one commit's validation, so a
--- holder that is still there after this many hints has been
--- descheduled, and waiting longer only burns the waiter's time slice.
-spin-limit: I64
-spin-limit = 100
 
 -- ---------------------------------------------------------------------
 -- The log
@@ -463,23 +460,26 @@ staged-value tv box =
   let w = value-of box in
   if format-of box == 0 then cell-open tv w else cell-open tv (rt-keep w)
 
--- Read a variable into an attempt. `spins` counts the times this read
--- found the cell held or changing.
-#[diverges]
-read-shared: forall a. TVar a -> I64 -> List Seen -> List Staged -> I64 -> I64 -> [STM] Step a
-read-shared tv tx-clock seen staged filter spins =
+-- Read a variable into an attempt. Nothing waits: a cell a commit holds,
+-- a value replaced under the load, or a second version newer than the
+-- tx-clock abandons the attempt, which runs again from a fresh snapshot.
+-- `fuel` bounds the one absorption of a newer version, so the walk is a
+-- single step of bounded work rather than a spin on a holder.
+read-shared: forall a. TVar a -> I64 -> List Seen -> List Staged -> I64 -> Nat -> [STM] Step a
+read-shared tv tx-clock seen staged filter fuel =
   let w1 = lock-of tv in
   if bit-and-i64 w1 1 == 1 then
-    -- A commit is installing a value. It will not be long.
-    (if spins < spin-limit then
-       (case cpu-relax spins of
-          _ -> read-shared tv tx-clock seen staged filter (wrapping-add-i64 spins 1))
-     else Stale)
+    -- A commit is installing a value and holds the lock across its whole
+    -- write set, so this attempt gives it the processor: waiting here
+    -- would keep the commit that would release this cell from running.
+    Stale
   else if tx-clock < word-version w1 then
     -- Written since the tx-clock. The read can still stand if nothing
-    -- read so far has changed: the tx-clock moves to now.
-    (let now = clock-now in
-     if seen-current seen then read-shared tv now seen staged filter spins else Stale)
+    -- read so far has changed: the tx-clock moves to now, once.
+    (if fuel == 0 then Stale
+     else
+       (let now = clock-now in
+        if seen-current seen then read-shared tv now seen staged filter (fuel - 1) else Stale))
   else
     let x = value-of tv in
     if (if format-of tv == 0 then True else uncounted x) then
@@ -487,53 +487,27 @@ read-shared tv tx-clock seen staged filter spins =
       -- change around the load.
       (if word-unpinned (lock-of tv) == word-unpinned w1 then
          Done (cell-open tv x) (MkTx tx-clock (Cons (MkSeen (cell-cast tv) (word-version w1)) seen) staged filter)
-       else read-shared tv tx-clock seen staged filter (wrapping-add-i64 spins 1))
+       else Stale)
     else if (if bit-and-i64 w1 2 == 0 then cas-lock tv w1 (bit-or-i64 w1 2) else False) then
       -- Pinned: no commit can replace the value until the pin goes, so
       -- the reference is taken to a live block.
       (let y = rt-keep (value-of tv) in
        case set-lock tv w1 of
          _ -> Done (cell-open tv y) (MkTx tx-clock (Cons (MkSeen (cell-cast tv) (word-version w1)) seen) staged filter))
-    else if spins < spin-limit then
-      (case cpu-relax spins of
-         _ -> read-shared tv tx-clock seen staged filter (wrapping-add-i64 spins 1))
-    else Stale
+    else
+      -- Another reader holds the pin. A commit cannot replace the value
+      -- while it does, so this attempt runs again rather than wait.
+      Stale
 
 read-var: forall a. TVar a -> Tx -> [STM] Step a
 read-var tv tx = case tx of
   MkTx tx-clock seen staged filter ->
     let addr = cell-addr tv in
-    if bit-and-i64 filter (addr-bit addr) == 0 then read-shared tv tx-clock seen staged filter 0
+    if bit-and-i64 filter (addr-bit addr) == 0 then read-shared tv tx-clock seen staged filter 1
     else case find-staged addr staged of
       Some box -> Done (staged-value tv box) tx
-      None -> read-shared tv tx-clock seen staged filter 0
+      None -> read-shared tv tx-clock seen staged filter 1
 
--- The variable's value now, outside any transaction: the same read
--- with no tx-clock to belong to, so it waits out a commit instead of
--- giving up.
-read-now: forall a. TVar a -> I64 -> [STM] a
-read-now tv spins =
-  let w1 = lock-of tv in
-  if bit-and-i64 w1 1 == 1 then pause-then-read tv spins
-  else
-    let x = value-of tv in
-    if (if format-of tv == 0 then True else uncounted x) then
-      (if word-unpinned (lock-of tv) == word-unpinned w1 then cell-open tv x else pause-then-read tv spins)
-    else if (if bit-and-i64 w1 2 == 0 then cas-lock tv w1 (bit-or-i64 w1 2) else False) then
-      (let y = rt-keep (value-of tv) in
-       case set-lock tv w1 of
-         _ -> cell-open tv y)
-    else pause-then-read tv spins
-
-#[diverges]
-pause-then-read: forall a. (Nonempty a) => TVar a -> I64 -> [STM] a
-pause-then-read tv spins =
-  if spins < spin-limit then
-    (case cpu-relax spins of
-       _ -> read-now tv (wrapping-add-i64 spins 1))
-  else
-    (case rt-yield 0 of
-       _ -> read-now tv 0)
 
 -- ---------------------------------------------------------------------
 -- Writing
@@ -557,11 +531,37 @@ write-var tv x tx = case tx of
 
 -- Make every staged value safe to store in its variable (the first
 -- rule of the runtime's `stm.rs`). Marking one value can turn another
--- written variable from private to shared, so the pass repeats until
--- it marks nothing.
-#[diverges]
+-- written variable from private to shared, so the pass repeats until it
+-- marks nothing.
+--
+-- A pass reports how many values it marked, and it only marks a value
+-- that was unmarked when the pass reached it. So a pass that reports a
+-- nonzero count has consumed at least one of the write set's values, and
+-- with `n` staged values at most `n` passes can report nonzero. The pass
+-- after the last of them reports zero and ends the walk, so `n + 1`
+-- passes always suffice. That bound is tight: when the write set is a
+-- reverse-dependency chain (each entry's value is only reachable from the
+-- one before it in the staging order, so the pass marks one entry per
+-- sweep), `n` marking passes plus the settling pass are needed. A commit
+-- therefore cannot drop or release a partially published transaction:
+-- the walk stops only on a pass that marked nothing, which is the
+-- fixpoint the rule requires, never on fuel running out.
 publish-all: List Staged -> [STM] I64
-publish-all staged = if publish-pass staged 0 == 0 then 0 else publish-all staged
+publish-all staged = publish-until-settled staged (staged-count staged + 1)
+
+#[decreases(fuel)]
+publish-until-settled: List Staged -> Nat -> [STM] I64
+publish-until-settled staged fuel =
+  if fuel == 0 then 0
+  else if publish-pass staged 0 == 0 then 0
+  else publish-until-settled staged (fuel - 1)
+
+-- How many variables a commit writes: one publish pass, plus the one
+-- repeat a value it marked can force.
+staged-count: List Staged -> Nat
+staged-count staged = case staged of
+  Nil -> 0
+  Cons _ rest -> 1 + staged-count rest
 
 publish-pass: List Staged -> I64 -> [STM] I64
 publish-pass staged marked = case staged of
@@ -572,15 +572,13 @@ publish-pass staged marked = case staged of
       publish-pass rest (wrapping-add-i64 marked m)
 
 -- Take one variable's write lock: the word must be free of both bits.
-#[diverges]
-lock-cell: TVar Erased -> I64 -> [STM] Bool
-lock-cell c spins =
+-- This is a try-lock, never a wait: a commit that meets a held cell
+-- releases what it took and abandons the attempt, so no lock is ever
+-- held while another is waited on.
+lock-cell: TVar Erased -> [STM] Bool
+lock-cell c =
   let w = lock-of c in
-  if (if bit-and-i64 w 3 == 0 then cas-lock c w (bit-or-i64 w 1) else False) then True
-  else if spins < spin-limit then
-    (case cpu-relax spins of
-       _ -> lock-cell c (wrapping-add-i64 spins 1))
-  else False
+  if bit-and-i64 w 3 == 0 then cas-lock c w (bit-or-i64 w 1) else False
 
 -- Lock every written variable, counting how many are held, or release
 -- the ones taken and report failure. Nothing waits on a lock while
@@ -590,7 +588,7 @@ lock-all all rest held = case rest of
   Nil -> True
   Cons e more -> case e of
     MkStaged dest _ ->
-      if lock-cell dest 0 then lock-all all more (wrapping-add-i64 held 1)
+      if lock-cell dest then lock-all all more (wrapping-add-i64 held 1)
       else (case unlock-first all held of
               _ -> False)
 
@@ -666,10 +664,11 @@ commit tx = case tx of
 -- Running
 -- ---------------------------------------------------------------------
 
-#[diverges]
+-- A bounded spin: `fuel` hints, one per step.
+#[decreases(fuel)]
 spin-for: I64 -> [STM] I64
-spin-for n = if n < 1 then 0 else case cpu-relax n of
-  _ -> spin-for (wrapping-sub-i64 n 1)
+spin-for fuel = if fuel < 1 then 0 else case cpu-relax fuel of
+  _ -> spin-for (wrapping-sub-i64 fuel 1)
 
 -- Wait before running an abandoned attempt again. The spin grows with
 -- the number of attempts (16 hints doubling up to 4096) and its length
@@ -828,8 +827,13 @@ tvar-new-io x = cell-new x
 -- The variable's committed value at some instant during the call,
 -- outside any transaction. Two such reads are two instants: use a
 -- transaction to read variables consistently with one another.
-tvar-read-io: forall a. TVar a -> [STM] a
-tvar-read-io tv = read-now tv 0
+--
+-- The read is an ordinary one-variable transaction, so it shares the
+-- read path (and its abort-on-contention rule) with every other read:
+-- a value replaced while the attempt runs makes it run again rather
+-- than return a value that never existed on its own.
+tvar-read-io: forall a. (Nonempty a) => TVar a -> [STM] a
+tvar-read-io tv = atomically (tvar-read tv)
 
 -- ---------------------------------------------------------------------
 -- The class instances (design/base-library.md: instances live with
