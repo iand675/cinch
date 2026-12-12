@@ -6955,9 +6955,27 @@ struct PresObligation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[derive(crate::Snap)]
 pub(crate) enum DictActual {
-    Instance(crate::core::GlobalId),
+    Instance(crate::core::GlobalId, Vec<DictActual>),
     /// A dictionary forwarded from the caller's own parameter local.
     Binder(LocalId),
+}
+
+impl DictActual {
+    /// The instance this actual names, if it is concrete.
+    pub(crate) fn instance(&self) -> Option<&crate::core::GlobalId> {
+        match self {
+            DictActual::Instance(id, _) => Some(id),
+            DictActual::Binder(_) => None,
+        }
+    }
+    /// The sub-dictionaries this actual passes to the instance's own
+    /// parameters, in the instance's signature order.
+    pub(crate) fn subs(&self) -> &[DictActual] {
+        match self {
+            DictActual::Instance(_, subs) => subs,
+            DictActual::Binder(_) => &[],
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -7264,17 +7282,20 @@ struct Checker {
     /// `propagate_param_dispatches` turns into real edges at each resolved
     /// call. Interior mutability because the termination collector reads the
     /// body with `&self`.
-    param_dispatch: std::cell::RefCell<HashMap<(String, String), HashMap<LocalId, (String, Vec<usize>)>>>,
+    param_dispatch: std::cell::RefCell<HashMap<(String, String), Vec<(LocalId, String, Vec<usize>)>>>,
     /// The method wants the termination walk resolved to a concrete instance
     /// unit (it recorded the call with its arguments). Solve time must not add
     /// a second, descent-less site for these, but must add one for every other
     /// method want: deduping by callee would drop a descent-less edge whenever
     /// another call to the same unit was resolved with descent.
     walk_resolved_wants: std::cell::RefCell<std::collections::HashSet<usize>>,
-    /// The concrete instance each resolved dictionary argument names, per
-    /// call site's span and module. `propagate_param_dispatches` reads it to
-    /// turn a callee's parameter-dispatch summary into the caller's edges.
-    call_dict_actuals: HashMap<String, HashMap<(u32, u32), Vec<GlobalId>>>,
+    /// The resolution tree each applied dictionary argument transports, keyed
+    /// by the *applied call's* want id and the dictionary's position. A
+    /// `fill_evidence`-solved dictionary argument becomes an `InstDict` in the
+    /// core, but the tree (including sub-dictionaries and forwarded binders)
+    /// is what a callee that dispatches through the parameter needs, so it is
+    /// carried here from resolution, not re-derived from the lowered shape.
+    applied_dict_actuals: HashMap<(String, String), Vec<(usize, usize, DictActual)>>,
     /// Each definition's parameter dictionaries in signature order: the local,
     /// the class it is a dictionary for, and its position in the definition's
     /// leading argument list (the erased dictionary arguments a call passes
@@ -8545,7 +8566,7 @@ impl Checker {
             supplied_dicts: HashMap::new(),
             param_dispatch: std::cell::RefCell::new(HashMap::new()),
             walk_resolved_wants: std::cell::RefCell::new(std::collections::HashSet::new()),
-            call_dict_actuals: HashMap::new(),
+            applied_dict_actuals: HashMap::new(),
             param_dictionary_order: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
@@ -18567,63 +18588,76 @@ impl Checker {
     /// A callee that dispatches a method through that parameter reaches the
     /// supplying instance's method, so the caller's edge is added from here.
     fn record_call_dict_actuals(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
-        // Attach each resolved dictionary want to the call site it belongs to
-        // (its span), at the callee's parameterized position. A want solved to
-        // a concrete instance is that instance; a want solved to a binder is
-        // a dictionary the caller forwards from its own parameter, which a
-        // chain of forwarding definitions follows. A `with`-supplied binder
-        // resolves through `supplied_dicts` to its named instance.
+        // Transport each applied dictionary argument's *resolution tree*,
+        // keyed by the caller, the callee it belongs to, and its position in
+        // that callee's parameter order. The want's span picks its own call,
+        // so two calls to one callee do not exchange dictionaries. The tree
+        // (sub-dictionaries and forwarded binders included) is what a callee
+        // that dispatches through the parameter needs.
         let caller = self.current_declaration.clone();
         let Some((module, name)) = caller.rsplit_once('.') else { return };
         let key = (module.to_string(), name.to_string());
-        let mut attachments: Vec<((String, String), usize, DictActual)> = Vec::new();
-        for want in wants {
-            let actual = match solutions.get(&want.id) {
-                Some(DictExpr::Instance(id, ..)) => DictActual::Instance(id.clone()),
-                Some(DictExpr::Binder(local)) => match self.supplied_dicts.get(local) {
-                    Some(id) => DictActual::Instance(id.clone()),
-                    None => DictActual::Binder(*local),
-                },
-                _ => continue,
-            };
-            let Some((_, sites)) = self.runtime_call_sites.get(&key) else { continue };
-            for site in sites {
-                // Match the want to its own call by span: two calls to the
-                // same callee in one definition must not exchange their
-                // dictionaries. A site whose span was not recorded (a body
-                // elaborated without spans) falls back to the class match.
-                if let Some(site_span) = site.span {
-                    if site_span != want.span {
-                        continue;
+        let Some((_, sites)) = self.runtime_call_sites.get(&key) else { return };
+        let sites: Vec<(String, String, Option<ast::Span>, Option<Vec<String>>)> = sites
+            .iter()
+            .map(|site| {
+                let classes = self
+                    .param_dictionary_order
+                    .get(&site.callee)
+                    .map(|order| order.iter().map(|(_, class)| class.clone()).collect());
+                (site.callee.0.clone(), site.callee.1.clone(), site.span, classes)
+            })
+            .collect();
+        let mut entries: Vec<(usize, usize, DictActual)> = Vec::new();
+        for want in wants.iter().filter(|want| !want.method) {
+            let Some(dictionary) = solutions.get(&want.id) else { continue };
+            let Some(actual) = Self::dict_actual(dictionary, &self.supplied_dicts) else { continue };
+            // The call this want belongs to: the site whose span is the want's
+            // own. A body elaborated without spans falls back to every site
+            // whose order has the want's class.
+            let mut chosen: Vec<(usize, usize)> = Vec::new();
+            for (callee_m, callee_n, span, classes) in &sites {
+                // An imported callee has no parameter order here; its
+                // dictionary actual is still what this call supplies, so
+                // record it at position 0 for the fail-closed rule.
+                let Some(classes) = classes else {
+                    if span.map(|span| span == want.span).unwrap_or(true) {
+                        let _ = (callee_m, callee_n);
+                        entries.push((want.id, 0, actual.clone()));
+                    }
+                    continue;
+                };
+                let by_span = span.map(|span| span == want.span).unwrap_or(false);
+                if let Some(position) = classes.iter().position(|class| *class == want.class.class) {
+                    if by_span || span.is_none() {
+                        let _ = (callee_m, callee_n);
+                        chosen.push((position, want.id));
                     }
                 }
-                let position = self.param_dictionary_order.get(&site.callee).and_then(|order| {
-                    order.iter().position(|(local, class)| {
-                        *class == want.class.class
-                            && self.param_dispatch.borrow().get(&site.callee).and_then(|d| d.get(local)).is_some()
-                    })
-                });
-                // A callee whose body is not here (an imported package object)
-                // has no order entry; its dictionary actual is still the one
-                // this call supplies, and the fail-closed rule needs it.
-                attachments.push((site.callee.clone(), position.unwrap_or(0), actual.clone()));
+            }
+            for (position, want_id) in chosen {
+                entries.push((want_id, position, actual.clone()));
             }
         }
-        if attachments.is_empty() {
-            return;
+        if !entries.is_empty() {
+            self.applied_dict_actuals.entry(key).or_default().extend(entries);
         }
-        if let Some((_, sites)) = self.runtime_call_sites.get_mut(&key) {
-            for site in sites.iter_mut() {
-                for (callee, position, actual) in &attachments {
-                    if site.callee != *callee {
-                        continue;
-                    }
-                    if !site.dict_actuals.contains(actual) {
-                        site.dict_actuals.push(actual.clone());
-                    }
-                    let _ = position;
-                }
-            }
+    }
+
+    /// The resolution tree of one dictionary, as a transportable actual: a
+    /// concrete instance with its sub-dictionaries, or a forwarded binder
+    /// (resolved through `supplied_dicts` when it names a `with` instance).
+    fn dict_actual(dictionary: &DictExpr, supplied: &HashMap<LocalId, GlobalId>) -> Option<DictActual> {
+        match dictionary {
+            DictExpr::Instance(id, subs, _) => Some(DictActual::Instance(
+                id.clone(),
+                subs.iter().filter_map(|sub| Self::dict_actual(sub, supplied)).collect(),
+            )),
+            DictExpr::Binder(local) => match supplied.get(local) {
+                Some(id) => Some(DictActual::Instance(id.clone(), Vec::new())),
+                None => Some(DictActual::Binder(*local)),
+            },
+            _ => None,
         }
     }
 
