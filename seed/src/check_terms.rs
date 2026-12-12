@@ -21682,6 +21682,7 @@ impl Checker {
                             ret_ty: ret_ty.clone(),
                         };
                         if !self.perform_runs_clean(label) { self.note_deferred_run(span); }
+                        if self.perform_clause_writes_region(label) { self.note_ev_write_opaque(span); }
                         return Ok((perform, *inner));
                     }
                     _ => {
@@ -21765,6 +21766,7 @@ impl Checker {
                             ret_ty: self.uni.zonk(&ty),
                         };
                         if !self.perform_runs_clean(label) { self.note_deferred_run(span); }
+                        if self.perform_clause_writes_region(label) { self.note_ev_write_opaque(span); }
                         return Ok((wrap_lets(binds, perform), ty));
                     }
                     _ => {
@@ -23332,7 +23334,8 @@ impl Checker {
                 let resume: Vec<LocalId> = k_binders.iter().flatten().copied().collect();
                 let byte_free = !any_multishot && !k_escapes && self.handler_clauses_byte_free(&ev_hcore, &resume);
                 self.handler_bytes.push(HandlerBytes {
-                    label: (*label).clone(), byte_free, lam: self.lam_depth, memo: self.memo_depth,
+                    label: (*label).clone(), byte_free, writes_region: clauses_write_region,
+                    lam: self.lam_depth, memo: self.memo_depth,
                 });
                 let body_res = self.check(env, handled, &input);
                 self.handler_bytes.pop();
@@ -23557,6 +23560,29 @@ impl Checker {
     /// before resuming: the innermost frame whose label is the performed
     /// one, with no frame inside it and no handler extent that may answer
     /// instead.
+    /// Whether a perform of `label` runs a clause that writes a `Mut`
+    /// region: the answering inline handler frame's clauses write one. The
+    /// write executes at the perform point, between the code before and
+    /// after the perform in the handled body.
+    fn perform_clause_writes_region(&mut self, label: &EffLabel) -> bool {
+        for extent in 0..self.extents.len() {
+            let handler = self.extents[extent].label.clone();
+            if self.label_relation(&handler, label) != Some(false) { return false; }
+        }
+        for frame in (0..self.handler_bytes.len()).rev() {
+            let handler = self.handler_bytes[frame].label.clone();
+            match self.label_relation(&handler, label) {
+                Some(false) => continue,
+                Some(true) => {
+                    let frame = &self.handler_bytes[frame];
+                    return frame.writes_region && frame.lam == self.lam_depth && frame.memo == self.memo_depth;
+                }
+                None => return false,
+            }
+        }
+        false
+    }
+
     fn perform_runs_clean(&mut self, label: &EffLabel) -> bool {
         for extent in 0..self.extents.len() {
             let handler = self.extents[extent].label.clone();

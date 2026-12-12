@@ -6154,6 +6154,9 @@ struct HandlerExtent {
 struct HandlerBytes {
     label: crate::types::EffLabel,
     byte_free: bool,
+    /// Whether a clause writes a `Mut` region: a perform answered here
+    /// runs that write at the perform point.
+    writes_region: bool,
     lam: usize,
     memo: usize,
 }
