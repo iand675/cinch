@@ -8,20 +8,23 @@
 //! where this shows up first, since a default is generic code over the
 //! class's own methods.
 
-use std::path::{Path, PathBuf};
+mod common;
+use std::path::Path;
 use std::process::Command;
 
 fn run(source: &str, artifact: bool) -> (Option<i32>, String) {
     let dir = tempfile::tempdir().expect("project dir");
     std::fs::write(dir.path().join("Main.cinch"), source).unwrap();
-    let mut cmd = Command::new(PathBuf::from(env!("CARGO_BIN_EXE_cinch")));
+    let mut cmd = Command::new(common::compiler_executable());
     let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("prelude");
     cmd.current_dir(dir.path())
         .args(["run", "Main.cinch"])
         .env("CINCH_BASE", &base)
         .env("CINCH_STDLIB", &base)
         .env("CINCH_NO_QUERY_CACHE", "1");
-    if !artifact {
+    if artifact {
+        cmd.env_remove("CINCH_BASE_ARTIFACT");
+    } else {
         cmd.env("CINCH_BASE_ARTIFACT", "0");
     }
     let out = cmd.output().expect("run cinch");
