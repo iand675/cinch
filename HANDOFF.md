@@ -106,3 +106,22 @@ Contains: XML parser termination proofs (36 of 44 marks), `atomically-or-cancel`
 
 - A bare `quote-value` inside a list literal becomes `Code`.
 - A quotation whose kind is undecided, checked as `Code`, keeps no reified body.
+
+## lane/termination-sound (dictionary dispatch and termination soundness)
+
+**Latest code SHA:** `5559e70c` (pushed to `lane/termination-sound`). Not landed; no merge.
+
+Landed on this lane since `9ea5c853`: lambda-value arity, peer references, combinator identity by checked unit, effect branches, runtime wording, eager cycles; local `letrec` as one size-change component (sibling nodes, capture prefixes, logical path); method-dispatch edges keyed like every other row and recorded as sites; per-want dedupe; row-less callers via `runtime_refs`; member-to-outside merge; self-key conversion; dictionary resolution trees transported per applied want and position; interface `DispatchFact` carrying per-slot proven origins and arity, read back on import.
+
+**Test evidence at `5559e70c`:**
+- `cargo test --test termination_regressions`: 120 passed, 0 failed, 4 ignored.
+- `cargo test --test letrec`: 19 passed, 0 failed, 0 ignored.
+- `cargo test --test interface_differential a_source_removed_dependency`: 2 passed (diverging instance refused; growing-argument instance refused), 1 ignored.
+- `cargo build --bin cinch` clean.
+
+**Open review findings (unresolved):**
+1. A source-removed dependency whose constrained helper dispatches back to a *descending* instance is still refused. The exported per-slot origins are now read, but the composition for that shape still verifies as non-descending. Test `a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted` is `#[ignore]`d with that reason.
+2. The guarded-countdown-inside-a-`letrec`-member false rejection: a member's walk does not receive the measure-synthesis guard facts the top-level fallback supplies.
+3. Two `seed/tests/letrec.rs` fixtures were rewritten to `Nat`/guarded forms because their original `Int` countdowns genuinely diverge for negative input; restoring them byte-identical needs `#[diverges]`, which weakens what they test.
+4. F5's descent-less conservatism: terminating polymorphic recursion through a dictionary is refused by design.
+5. Binder forwarded to a summary-less imported callee marks every slot of the class; no control yet.
