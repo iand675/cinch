@@ -66,7 +66,7 @@ Earlier review cases to retain as controls:
 - Regressions vs round 2: R1 only the `decide` builtin attaches an evaluation origin; every call whose result may hold evidence needs one (u3 handle post-resume write, u4 return clause write). R2 refined components in Option/List/user fields (y3, y4, y6), same cause as N2.
 - Pre-existing: P1 a later argument writes after an earlier proof/decision argument (`use-p b w W`): record every argument's uses again at the call point after the last argument (u5, u6, w4, w5). P2 constructor dated after its last field instead of its first (x1). P3 callee-made decision then a write in a tuple/argument (u1, u2).
 - False refusals: k1/k2 (fresh decide after a write counted stale), v3n (refined value compared, no write).
-- Also still open from earlier: decisions about `Mut` region values are not tracked at all (`Dec (0 < copyOut m)` across `refSet m 0`).
+- The lane now tracks region footprints, including writes in perform clauses. Re-review the `Mut` controls (`Dec (0 < copyOut m)` across `refSet m 0`) with the byte cases.
 - Design summary of the lane: deferred code (memo demand, codata observation, force, effect performs, after-resume handler code, FromList literals, provider binds) writes where it runs; evidence age = oldest age a value holds or captures (generic walk over every Core node); uses recorded at args/fields/list elements/results; a call into a function whose body (transitively) does no byte reads/writes is not a write barrier.
 
 ### lane/task-capture = 5eadeaf7: mutable state must not cross into spawned tasks
@@ -110,4 +110,4 @@ Lambda bodies, non-call peer references, effect branches and local `letrec` now 
 ## Meta and quotation follow-ups
 
 - The seed now checks bare `quote-value` elements against the expected list element type. Keep the positive and negative cases in `meta_quote_capabilities` for Stage 3.
-- A quotation whose kind is undecided, checked as `Code`, keeps no reified body.
+- The seed retains the body when uses select `Code`, and checks untyped syntax where it lands. `eval_executes_the_deferred_hole_body` exercises the runtime program, not just template splicing. Preserve this distinction in the self-hosted evaluator.
