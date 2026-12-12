@@ -304,11 +304,9 @@ handle-frame state frame = case get-i16-be frame 4 (bytes-len-i64 frame) of
 
 -- Exact reads tolerate arbitrary pipe fragmentation without quadratic
 -- prefix concatenation. Clean EOF is permitted only before a new frame.
-#[diverges]
 read-exact: forall (r: Region). Nat -> [IO r] Result Unit (Option Bytes)
 read-exact count = let buffer = bytes-new count in read-fill buffer 0
 
-#[diverges]
 read-fill: forall (r: Region). (filled <= bytes-len buffer) => (buffer: Bytes) -> (filled: Nat) -> [IO r] Result Unit (Option Bytes)
 read-fill buffer filled =
   if filled == bytes-len buffer then Ok (Some buffer)
@@ -325,7 +323,6 @@ read-fill buffer filled =
 dropped-ack-frame: Unit -> Bytes
 dropped-ack-frame _ = run-wire-put (\bb -> put-i32-be bb -1)
 
-#[diverges]
 broker-loop: forall (r: Region). MockCluster r -> [IO r, Mut r] Int
 broker-loop cluster = case read-exact 4 of
   Err _ -> 1
@@ -349,7 +346,6 @@ broker-loop cluster = case read-exact 4 of
             Err _ -> ioWrite (dropped-ack-frame ())) in
           broker-loop cluster
 
-#[diverges]
 main: forall (r: Region). [IO r, Mut r] Int
 main =
   broker-loop (mock-cluster-new (mock-cluster-state-new "native-wire-fixture"))

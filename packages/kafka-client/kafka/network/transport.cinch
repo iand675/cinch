@@ -50,12 +50,16 @@ transport-connect-tls addr tls-cfg =
 transport-loopback: forall (r: Region). (Bytes -> [Mut r] Result KafkaError Bytes) -> Transport r
 transport-loopback loop-fn = LoopbackTransport loop-fn
 
-write-all-tcp: forall (r: Region). Socket -> Bytes -> U64 -> [IO r] Result KafkaError Unit
-write-all-tcp sock buf pos =
-  let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
-  if ge-u64 pos total then Ok ()
+write-all-tcp: forall (r: Region). Socket -> Bytes -> [IO r] Result KafkaError Unit
+write-all-tcp sock buf = write-all-tcp-from sock buf 0 (wrapping-i64-to-u64 (bytes-len-i64 buf))
+
+-- | Write the `rem` bytes of `buf` that start at `pos`. Every accepted write
+-- consumes at least one and at most `rem` of them, so `rem` shrinks.
+#[decreases(rem, 1)]
+write-all-tcp-from: forall (r: Region). Socket -> Bytes -> U64 -> U64 -> [IO r] Result KafkaError Unit
+write-all-tcp-from sock buf pos rem =
+  if eq-u64 rem 0 then Ok ()
   else
-    let rem = wrapping-sub-u64 total pos in
     let chunk = (
       if eq-u64 pos 0 then buf
       else case (checked-u64-to-i64 pos, checked-u64-to-i64 rem) of
@@ -72,31 +76,59 @@ write-all-tcp sock buf pos =
     ) in
     case net-write sock chunk of
       Err _ -> Err (mk-kafka-error NetworkError "TCP write failed")
-      Ok n ->
-        if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TCP write returned 0 bytes")
-        else write-all-tcp sock buf (wrapping-add-u64 pos n)
+      Ok n -> write-all-tcp-advance sock buf pos rem n
 
-read-exact-tcp: forall (r: Region). Socket -> U64 -> Bytes -> [IO r] Result KafkaError Bytes
-read-exact-tcp sock need acc =
-  let have = wrapping-i64-to-u64 (bytes-len-i64 acc) in
-  if ge-u64 have need then Ok acc
+-- | Account for a write of `n` bytes, then write the rest.
+#[decreases(rem, 0)]
+write-all-tcp-advance: forall (r: Region). Socket -> Bytes -> U64 -> U64 -> U64 -> [IO r] Result KafkaError Unit
+write-all-tcp-advance sock buf pos rem n =
+  if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TCP write returned 0 bytes")
+  else if gt-u64 n rem then Err (mk-kafka-error NetworkError "TCP write reported more bytes than requested")
+  else write-all-tcp-from sock buf (wrapping-add-u64 pos n) (wrapping-sub-u64 rem n)
+
+read-exact-tcp: forall (r: Region). Socket -> U64 -> [IO r] Result KafkaError Bytes
+read-exact-tcp sock need = read-exact-tcp-from sock need (bytes-new 0)
+
+-- | Append reads to `acc` until `rem` more bytes have arrived; every
+-- non-empty read short of `rem` shrinks it.
+#[decreases(rem, 1)]
+read-exact-tcp-from: forall (r: Region). Socket -> U64 -> Bytes -> [IO r] Result KafkaError Bytes
+read-exact-tcp-from sock rem acc =
+  if eq-u64 rem 0 then Ok acc
   else
-    case net-read sock (wrapping-sub-u64 need have) of
+    case net-read sock rem of
       Err _ -> Err (mk-kafka-error NetworkError "TCP read failed")
-      Ok chunk ->
-        if eq-i64 (bytes-len-i64 chunk) 0 then Err (mk-kafka-error NetworkError "TCP unexpected EOF")
-        else read-exact-tcp sock need (bytes-concat [acc, chunk])
+      Ok chunk -> read-exact-tcp-append sock rem (bytes-concat [acc, chunk]) (wrapping-i64-to-u64 (bytes-len-i64 chunk))
 
-read-exact-tls: forall (r: Region). TlsConn r -> U64 -> Bytes -> [IO r] Result KafkaError (Bytes, TlsConn r)
-read-exact-tls conn need acc =
-  let have = wrapping-i64-to-u64 (bytes-len-i64 acc) in
-  if ge-u64 have need then Ok (acc, conn)
+-- | Account for a read of `n` bytes already appended to `acc`.
+#[decreases(rem, 0)]
+read-exact-tcp-append: forall (r: Region). Socket -> U64 -> Bytes -> U64 -> [IO r] Result KafkaError Bytes
+read-exact-tcp-append sock rem acc n =
+  if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TCP unexpected EOF")
+  else if ge-u64 n rem then Ok acc
+  else read-exact-tcp-from sock (wrapping-sub-u64 rem n) acc
+
+read-exact-tls: forall (r: Region). TlsConn r -> U64 -> [IO r] Result KafkaError (Bytes, TlsConn r)
+read-exact-tls conn need = read-exact-tls-from conn need (bytes-new 0)
+
+-- | `read-exact-tcp-from` over a TLS connection.
+#[decreases(rem, 1)]
+read-exact-tls-from: forall (r: Region). TlsConn r -> U64 -> Bytes -> [IO r] Result KafkaError (Bytes, TlsConn r)
+read-exact-tls-from conn rem acc =
+  if eq-u64 rem 0 then Ok (acc, conn)
   else
-    case tls-read conn (wrapping-sub-u64 need have) of
+    case tls-read conn rem of
       Err e -> Err (mk-kafka-error NetworkError (tls-io-error-message e))
       Ok (chunk, next-conn) ->
-        if eq-i64 (bytes-len-i64 chunk) 0 then Err (mk-kafka-error NetworkError "TLS unexpected EOF")
-        else read-exact-tls next-conn need (bytes-concat [acc, chunk])
+        read-exact-tls-append next-conn rem (bytes-concat [acc, chunk]) (wrapping-i64-to-u64 (bytes-len-i64 chunk))
+
+-- | `read-exact-tcp-append` over a TLS connection.
+#[decreases(rem, 0)]
+read-exact-tls-append: forall (r: Region). TlsConn r -> U64 -> Bytes -> U64 -> [IO r] Result KafkaError (Bytes, TlsConn r)
+read-exact-tls-append conn rem acc n =
+  if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TLS unexpected EOF")
+  else if ge-u64 n rem then Ok (acc, conn)
+  else read-exact-tls-from conn (wrapping-sub-u64 rem n) acc
 
 -- | Send a complete length-prefixed Kafka request frame and read back the
 -- response frame body (without its 4-byte length prefix).
@@ -113,10 +145,10 @@ transport-roundtrip-frame tr framed-req = case tr of
             Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
             Ok (payload, _) -> Ok (payload, tr)
   TcpTransport sock ->
-    case write-all-tcp sock framed-req 0 of
+    case write-all-tcp sock framed-req of
       Err e -> Err e
       Ok _ ->
-        case read-exact-tcp sock 4 (bytes-new 0) of
+        case read-exact-tcp sock 4 of
           Err e -> Err e
           Ok len-bytes ->
             case decode-frame-length len-bytes of
@@ -126,7 +158,7 @@ transport-roundtrip-frame tr framed-req = case tr of
                 if lt-i64 flen 0 || gt-i64 flen 268435456 then
                   Err (mk-kafka-error NetworkError "invalid TCP response frame length")
                 else if 0 <= flen then
-                  case read-exact-tcp sock (wrapping-i64-to-u64 flen) (bytes-new 0) of
+                  case read-exact-tcp sock (wrapping-i64-to-u64 flen) of
                     Err e -> Err e
                     Ok payload -> Ok (payload, tr)
                 else Err (mk-kafka-error NetworkError "negative TCP frame length")
@@ -134,7 +166,7 @@ transport-roundtrip-frame tr framed-req = case tr of
     case tls-write conn framed-req of
       Err e -> Err (mk-kafka-error NetworkError (tls-io-error-message e))
       Ok (_, conn1) ->
-        case read-exact-tls conn1 4 (bytes-new 0) of
+        case read-exact-tls conn1 4 of
           Err e -> Err e
           Ok (len-bytes, conn2) ->
             case decode-frame-length len-bytes of
@@ -144,7 +176,7 @@ transport-roundtrip-frame tr framed-req = case tr of
                 if lt-i64 flen 0 || gt-i64 flen 268435456 then
                   Err (mk-kafka-error NetworkError "invalid TLS response frame length")
                 else if 0 <= flen then
-                  case read-exact-tls conn2 (wrapping-i64-to-u64 flen) (bytes-new 0) of
+                  case read-exact-tls conn2 (wrapping-i64-to-u64 flen) of
                     Err e -> Err e
                     Ok (payload, conn3) -> Ok (payload, TlsTransport conn3)
                 else Err (mk-kafka-error NetworkError "negative TLS frame length")
@@ -211,12 +243,16 @@ transport-connect-numeric original numeric tls-cfg deadline honor-cancel =
               Err (bounded-tls-error ConnectError e)
   else Err (mk-kafka-error ConnectError "negative TCP port")
 
-write-all-tcp-until: forall (r: Region). Socket -> Bytes -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
-write-all-tcp-until sock buf pos deadline honor-cancel =
-  let total = wrapping-i64-to-u64 (bytes-len-i64 buf) in
-  if ge-u64 pos total then Ok ()
+write-all-tcp-until: forall (r: Region). Socket -> Bytes -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
+write-all-tcp-until sock buf deadline honor-cancel =
+  write-all-tcp-until-from sock buf 0 (wrapping-i64-to-u64 (bytes-len-i64 buf)) deadline honor-cancel
+
+-- | `write-all-tcp-from` under a deadline.
+#[decreases(remaining, 1)]
+write-all-tcp-until-from: forall (r: Region). Socket -> Bytes -> U64 -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
+write-all-tcp-until-from sock buf pos remaining deadline honor-cancel =
+  if eq-u64 remaining 0 then Ok ()
   else
-    let remaining = wrapping-sub-u64 total pos in
     let chunk = (
       if eq-u64 pos 0 then buf
       else case (checked-u64-to-i64 pos, checked-u64-to-i64 remaining) of
@@ -235,17 +271,28 @@ write-all-tcp-until sock buf pos deadline honor-cancel =
       else net-write-deadline sock chunk deadline) in
     case written of
       Err ne -> Err (bounded-net-error NetworkError "TCP frame write failed" ne)
-      Ok n ->
-        if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TCP write returned 0 bytes")
-        else write-all-tcp-until sock buf (wrapping-add-u64 pos n) deadline honor-cancel
+      Ok n -> write-all-tcp-until-advance sock buf pos remaining n deadline honor-cancel
+
+-- | `write-all-tcp-advance` under a deadline.
+#[decreases(remaining, 0)]
+write-all-tcp-until-advance: forall (r: Region). Socket -> Bytes -> U64 -> U64 -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError Unit
+write-all-tcp-until-advance sock buf pos remaining n deadline honor-cancel =
+  if eq-u64 n 0 then Err (mk-kafka-error NetworkError "TCP write returned 0 bytes")
+  else if gt-u64 n remaining then Err (mk-kafka-error NetworkError "TCP write reported more bytes than requested")
+  else write-all-tcp-until-from sock buf (wrapping-add-u64 pos n) (wrapping-sub-u64 remaining n) deadline honor-cancel
 
 -- | Fill one allocation instead of repeatedly concatenating partial frames.
-read-exact-until: forall (r: Region). Transport r -> Bytes -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError (Bytes, Transport r)
-read-exact-until tr buffer pos deadline honor-cancel =
-  let need = wrapping-i64-to-u64 (bytes-len-i64 buffer) in
-  if ge-u64 pos need then Ok (buffer, tr)
+read-exact-until: forall (r: Region). Transport r -> Bytes -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError (Bytes, Transport r)
+read-exact-until tr buffer deadline honor-cancel =
+  read-exact-until-from tr buffer 0 (wrapping-i64-to-u64 (bytes-len-i64 buffer)) deadline honor-cancel
+
+-- | Fill the `rem` bytes of `buffer` that start at `pos`; every non-empty
+-- read is at most `rem` bytes, so `rem` shrinks.
+#[decreases(rem, 1)]
+read-exact-until-from: forall (r: Region). Transport r -> Bytes -> U64 -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError (Bytes, Transport r)
+read-exact-until-from tr buffer pos rem deadline honor-cancel =
+  if eq-u64 rem 0 then Ok (buffer, tr)
   else
-    let rem = wrapping-sub-u64 need pos in
     let read-result = (case tr of
       TcpTransport sock ->
         let received = (
@@ -262,22 +309,29 @@ read-exact-until tr buffer pos deadline honor-cancel =
     case read-result of
       Err e -> Err e
       Ok (chunk, next) ->
-        let n = bytes-len chunk in
-        if n == 0 then Err (mk-kafka-error NetworkError "unexpected EOF in response frame")
-        else case checked-u64-to-i64 pos of
-          Some p ->
-            if 0 <= p then
-              let np = nat-from-i64 p in
-              if n <= bytes-len chunk && np + n <= bytes-len buffer then
-                let _ = bytes-copy-range buffer chunk np 0 n in
-                read-exact-until next buffer (wrapping-add-u64 pos (wrapping-i64-to-u64 (bytes-len-i64 chunk))) deadline honor-cancel
-              else Err (mk-kafka-error NetworkError "response read exceeded requested size")
-            else Err (mk-kafka-error NetworkError "response read invalid offset")
-          None -> Err (mk-kafka-error NetworkError "response read exceeded requested size")
+        read-exact-until-copy next buffer pos rem chunk (wrapping-i64-to-u64 (bytes-len-i64 chunk)) deadline honor-cancel
+
+-- | Copy a read `chunk` of `got` bytes into `buffer` at `pos`, then fill the rest.
+#[decreases(rem, 0)]
+read-exact-until-copy: forall (r: Region). Transport r -> Bytes -> U64 -> U64 -> Bytes -> U64 -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError (Bytes, Transport r)
+read-exact-until-copy tr buffer pos rem chunk got deadline honor-cancel =
+  let n = bytes-len chunk in
+  if eq-u64 got 0 then Err (mk-kafka-error NetworkError "unexpected EOF in response frame")
+  else if gt-u64 got rem then Err (mk-kafka-error NetworkError "response read exceeded requested size")
+  else case checked-u64-to-i64 pos of
+    Some p ->
+      if 0 <= p then
+        let np = nat-from-i64 p in
+        if n <= bytes-len chunk && np + n <= bytes-len buffer then
+          let _ = bytes-copy-range buffer chunk np 0 n in
+          read-exact-until-from tr buffer (wrapping-add-u64 pos got) (wrapping-sub-u64 rem got) deadline honor-cancel
+        else Err (mk-kafka-error NetworkError "response read exceeded requested size")
+      else Err (mk-kafka-error NetworkError "response read invalid offset")
+    None -> Err (mk-kafka-error NetworkError "response read exceeded requested size")
 
 read-response-until: forall (r: Region). Transport r -> I64 -> Bool -> [IO r, Cancel r] Result KafkaError (Bytes, Transport r)
 read-response-until tr deadline honor-cancel =
-  case read-exact-until tr (bytes-new 4) 0 deadline honor-cancel of
+  case read-exact-until tr (bytes-new 4) deadline honor-cancel of
     Err e -> Err e
     Ok (header, next) -> case decode-frame-length header of
       Err we -> Err (mk-kafka-error NetworkError (wire-error-message we))
@@ -286,7 +340,7 @@ read-response-until tr deadline honor-cancel =
         if lt-i64 flen 0 || gt-i64 flen 268435456 then
           Err (mk-kafka-error NetworkError "invalid response frame length")
         else if 0 <= flen then
-          read-exact-until next (bytes-new (nat-from-i64 flen)) 0 deadline honor-cancel
+          read-exact-until next (bytes-new (nat-from-i64 flen)) deadline honor-cancel
         else Err (mk-kafka-error NetworkError "negative response frame length")
 
 -- | One absolute budget spans request write, length prefix, body, TLS
@@ -298,7 +352,7 @@ transport-roundtrip-until tr frame deadline honor-cancel =
   let result = (case tr of
     LoopbackTransport _ -> transport-roundtrip-frame tr frame
     TcpTransport sock ->
-      case write-all-tcp-until sock frame 0 deadline honor-cancel of
+      case write-all-tcp-until sock frame deadline honor-cancel of
         Err e -> Err e
         Ok _ -> read-response-until tr deadline honor-cancel
     TlsTransport conn ->

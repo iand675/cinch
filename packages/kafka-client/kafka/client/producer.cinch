@@ -192,7 +192,7 @@ bump-seq target-tp delta xs = case xs of
 
 now-ms: forall (r: Region). [IO r] I64
 now-ms =
-  let ns = clock-wall-ns () in
+  let ns = clock-wall-ns in
   let ms = div-u64 ns 1000000 in
   case checked-u64-to-i64 ms of
     Some v -> v

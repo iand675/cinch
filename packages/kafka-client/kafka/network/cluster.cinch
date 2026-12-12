@@ -460,7 +460,10 @@ retry-pause pool delay = case check-pool-deadline pool of
         let _ = if 0 < pause-ms then ioSleep (nat-from-i64 pause-ms) else () in
         check-pool-deadline pool
 
-request-routed: forall (r: Region) a. BrokerPool r -> ( [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress) -> ( [IO r, Mut r, Cancel r] Result KafkaError Unit) -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I64 -> I32 -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError a
+-- Exhausted retries are fatal (`classify-exhausted-is-fatal`), so every retry
+-- runs with `attempt < retries` and `retries - attempt` shrinks.
+#[decreases(retries - attempt)]
+request-routed: forall (r: Region) a. BrokerPool r -> [IO r, Mut r, Cancel r] Result KafkaError BrokerAddress %many -> [IO r, Mut r, Cancel r] Result KafkaError Unit %many -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I64 -> I32 -> I32 -> [IO r, Mut r, Cancel r] Result KafkaError a
 request-routed pool resolve refresh msg-meta ver body decode base-ms attempt retries =
   case check-pool-deadline pool of
     Err e -> Err e
@@ -472,6 +475,7 @@ request-routed pool resolve refresh msg-meta ver body decode base-ms attempt ret
         Ok value -> Ok value
         Err e ->
           if terminal-error e then Err e
+          else if ge-i32 attempt retries then Err e
           else case classify-error e base-ms 5000 attempt retries of
             FailFatal -> Err e
             RetryRefreshMetadata delay ->
@@ -489,12 +493,12 @@ request-routed pool resolve refresh msg-meta ver body decode base-ms attempt ret
 pool-rpc-leader: forall (r: Region) a. BrokerPool r -> TopicPartition -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
 pool-rpc-leader pool tp msg-meta ver body decode retries backoff-ms =
   let bounded = request-view pool in
-  request-routed bounded (\_ -> leader-address bounded tp) (\_ -> refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
+  request-routed bounded (leader-address bounded tp) (refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
 
 pool-rpc-coordinator: forall (r: Region) a. BrokerPool r -> String -> I8 -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
 pool-rpc-coordinator pool key key-type msg-meta ver body decode retries backoff-ms =
   let bounded = request-view pool in
-  request-routed bounded (\_ -> pool-find-coordinator bounded key key-type) (\_ -> refresh-coordinator bounded key key-type) msg-meta ver body decode backoff-ms 0 retries
+  request-routed bounded (pool-find-coordinator bounded key key-type) (refresh-coordinator bounded key key-type) msg-meta ver body decode backoff-ms 0 retries
 
 controller-address: forall (r: Region). BrokerPool r -> [Mut r] Result KafkaError BrokerAddress
 controller-address pool =
@@ -522,17 +526,17 @@ any-address pool = case pool of
 pool-rpc-controller: forall (r: Region) a. BrokerPool r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
 pool-rpc-controller pool msg-meta ver body decode retries backoff-ms =
   let bounded = request-view pool in
-  request-routed bounded (\_ -> controller-address bounded) (\_ -> refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
+  request-routed bounded (controller-address bounded) (refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
 
 pool-rpc-any: forall (r: Region) a. BrokerPool r -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
 pool-rpc-any pool msg-meta ver body decode retries backoff-ms =
   let bounded = request-view pool in
-  request-routed bounded (\_ -> any-address bounded) (\_ -> refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
+  request-routed bounded (any-address bounded) (refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
 
 pool-rpc-at: forall (r: Region) a. BrokerPool r -> BrokerAddress -> MessageMeta -> I16 -> Bytes -> (Bytes -> Result KafkaError a) -> I32 -> I64 -> [IO r, Mut r, Cancel r] Result KafkaError a
 pool-rpc-at pool addr msg-meta ver body decode retries backoff-ms =
   let bounded = request-view pool in
-  request-routed bounded (\_ -> Ok addr) (\_ -> refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
+  request-routed bounded (Ok addr) (refresh-leader bounded) msg-meta ver body decode backoff-ms 0 retries
 
 abort-connections: forall (r: Region). List (BrokerConnection r) -> [IO r, Mut r] Unit
 abort-connections conns = case conns of

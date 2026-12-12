@@ -283,10 +283,13 @@ fn task_assignment_model_is_exhaustive_and_sensitive_to_actual_claim_projection(
         ("streams_task_assignment", assigner, true),
         ("streams_task_assignment_tamper", tampered.as_str(), false),
     ] {
+        // The formal spec is a package module the runtime fixture leaves out,
+        // so it goes back in at its package path next to the assignor it checks.
         let dir = common::kafka_broker::project(label, &[
-            ("kafka/streams/assignor-spec.cinch", include_str!("../../packages/kafka-client/kafka/streams/assignor-spec.cinch")),
             ("Main.cinch", "import data/int\nimport kafka/streams/assignor-spec\nmain: Int\nmain = 0\n"),
         ]).unwrap();
+        std::fs::write(dir.join("kafka/streams/assignor-spec.cinch"),
+            include_str!("../../packages/kafka-client/kafka/streams/assignor-spec.cinch")).unwrap();
         std::fs::write(dir.join("kafka/streams/assignor.cinch"), source).unwrap();
         let result = common::drive_with_profile(
             Mode::Check, StageMode::Refresh, &dir, "Main.cinch", None, &TargetProfile::native(),

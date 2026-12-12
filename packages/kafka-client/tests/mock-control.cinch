@@ -190,7 +190,6 @@ mock-control-relocate conn address =
 -- The production library deliberately has no environment-read capability.
 -- printenv's portable interface takes one name, including on Darwin.
 -- Read both real inherited values without a shell or compiled endpoint.
-#[diverges]
 mock-address-from-env: forall (r: Region). [IO r] Result KafkaError BrokerAddress
 mock-address-from-env = case read-native-env "CINCH_KAFKA_MOCK_HOST" of
   Err error -> Err error
@@ -198,7 +197,6 @@ mock-address-from-env = case read-native-env "CINCH_KAFKA_MOCK_HOST" of
     Err error -> Err error
     Ok port -> parse-env-host host port 0
 
-#[diverges]
 read-native-env: forall (r: Region). String -> [IO r] Result KafkaError Bytes
 read-native-env name = case process-run (command (path-from-string "/usr/bin/printenv") [name]) "" of
   Err _ -> Err (mk-kafka-error ConnectError "cannot read native Mock environment")

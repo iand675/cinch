@@ -320,8 +320,8 @@ build-av-entries xs = case xs of
   Cons info rest ->
     Cons (AvResp/ApiVersion {
       api-key = info.api-key,
-      min-version = info.meta.min-version,
-      max-version = info.meta.max-version
+      min-version = info.msg-meta.min-version,
+      max-version = info.msg-meta.max-version
     }) (build-av-entries rest)
 
 handle-api-versions: I16 -> MockClusterState -> Result KafkaError (MockClusterState, Bytes)
@@ -1863,7 +1863,7 @@ mock-handle-frame st framed =
               Ok (api-ver, _) ->
                 let (hdr-ver, resp-hdr-ver) = (case lookup-api-key api-key of
                   None -> ((1: I16), (0: I16))
-                  Some info -> (request-header-version info.meta api-ver, response-header-version info.meta api-ver)) in
+                  Some info -> (request-header-version info.msg-meta api-ver, response-header-version info.msg-meta api-ver)) in
                 case decode-request-frame hdr-ver payload of
                   Err we -> (st, Err (mk-kafka-error NetworkError (wire-error-message we)))
                   Ok (hdr, body) ->

@@ -64,7 +64,7 @@ request-frame: (seq: ResultSequencing String) => I16 -> I16 -> Result WireError 
 request-frame key version encoded = do
   body <- wire encoded
   info <- case lookup-api-key key of None -> Err "missing API metadata"; Some x -> Ok x
-  wire (encode-request-frame (request-header-version info.meta version) key version 91 (Some "mock-txn-test") body)
+  wire (encode-request-frame (request-header-version info.msg-meta version) key version 91 (Some "mock-txn-test") body)
 
 rpc: forall a. (seq: ResultSequencing String) => I16 -> I16 -> (Bytes -> Result WireError a) -> Result WireError Bytes -> MockClusterState -> Result String (MockClusterState, a)
 rpc key version decode encoded st = do
@@ -76,7 +76,7 @@ rpc key version decode encoded st = do
   payload-pair <- wire (get-raw-bytes response 4 (bytes-len-i64 response) (wrapping-i32-to-i64 size))
   let (payload, _) = payload-pair
   info <- case lookup-api-key key of None -> Err "missing response metadata"; Some x -> Ok x
-  decoded-pair <- wire (decode-response-frame (response-header-version info.meta version) payload)
+  decoded-pair <- wire (decode-response-frame (response-header-version info.msg-meta version) payload)
   let (correlation, body) = decoded-pair
   _ <- check "response correlation" (eq-i32 correlation 91)
   result <- wire (decode body)
@@ -223,8 +223,9 @@ marker-is commit b = if not b.attributes.is-control || not b.attributes.is-trans
         _ -> False
     _ -> False
 
+#[decreases(count)]
 lose-end-acks: (seq: ResultSequencing String) => I32 -> String -> I64 -> I16 -> MockClusterState -> Result String MockClusterState
-lose-end-acks count tid pid epoch st = if eq-i32 count 0 then Ok st else do
+lose-end-acks count tid pid epoch st = if le-i32 count 0 then Ok st else do
   frame <- request-frame 26 3 (finish-body tid pid epoch True)
   let (next, reply) = mock-handle-frame st frame
   _ <- check "successful EndTxn must lose its ACK" (case reply of Err _ -> True; Ok _ -> False)
@@ -764,7 +765,7 @@ test-join-member-authority _ = do
   final-offset <- read-offset True fresh-state2
   check "join rejection and recovery never mutate committed offsets" (eq-i64 final-offset.committed-offset 42)
 
-run-all: (seq: ResultSequencing String) => Unit -> Result String Unit
+run-all: (seq: ResultSequencing String) => Result String Unit
 run-all = do
   _ <- test-commit-and-ack-loss ()
   _ <- test-abort-fencing-and-new-transaction ()

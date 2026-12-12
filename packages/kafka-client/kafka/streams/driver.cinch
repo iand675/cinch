@@ -305,7 +305,6 @@ finish-live-commit prod drv processed = case drv of
 -- | Live bridge with local checkpoint recovery. Remote outputs and source
 -- offsets are NOT an atomic transaction: use external coordination for EOS.
 -- After driver-crash/restore callers must seek input to their saved offsets.
-#[diverges]
 run-streams-poll-cycle: forall (r: Region). Consumer r -> Producer r -> TopologyTestDriver r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Nat
 run-streams-poll-cycle cons prod drv timeout-ms = case drv of
   MkTestDriver _ _ recovery-var _ ->

@@ -339,11 +339,21 @@ txn-offset-parts offsets = case offsets of
 txn-offset-groups: List (TopicPartition, I64) -> List TocReq/TxnOffsetCommitRequestTopic
 txn-offset-groups offsets = case offsets of
   Nil -> Nil
-  Cons (tp, _) _ ->
-    let (topic, rest) = span (\(other, _) -> eq-i64 (string-compare tp.topic (other: TopicPartition).topic) 0) offsets in
-    Cons (TocReq/TxnOffsetCommitRequestTopic {
-      name = mk-kafka-string tp.topic, partitions = mk-kafka-array (txn-offset-parts topic)
-    }) (txn-offset-groups rest)
+  Cons (tp, offset) rest -> txn-offset-group tp.topic [(tp, offset)] rest
+
+-- Collect the run of `topic` entries (newest first in `run`) into one topic
+-- entry, then start the next run.
+txn-offset-group: String -> List (TopicPartition, I64) -> List (TopicPartition, I64) -> List TocReq/TxnOffsetCommitRequestTopic
+txn-offset-group topic run offsets = case offsets of
+  Nil -> [txn-offset-topic topic run]
+  Cons (tp, offset) rest ->
+    if eq-i64 (string-compare tp.topic topic) 0 then txn-offset-group topic (Cons (tp, offset) run) rest
+    else Cons (txn-offset-topic topic run) (txn-offset-group tp.topic [(tp, offset)] rest)
+
+txn-offset-topic: String -> List (TopicPartition, I64) -> TocReq/TxnOffsetCommitRequestTopic
+txn-offset-topic topic run = TocReq/TxnOffsetCommitRequestTopic {
+  name = mk-kafka-string topic, partitions = mk-kafka-array (txn-offset-parts (reverse run))
+}
 
 -- Kafka requires one topic entry containing all of that topic's partitions.
 txn-offset-topics: List (TopicPartition, I64) -> List TocReq/TxnOffsetCommitRequestTopic
