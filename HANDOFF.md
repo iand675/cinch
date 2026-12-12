@@ -1,6 +1,6 @@
 # Handoff (2026-12-12)
 
-Resume on `lane/integrate` in the `integrate` jj workspace. Read `AGENTS.md` first. The last integration code commit is `b883db69`. The four separate checkpoints below are pushed, not merged. Each has its own `HANDOFF.md`.
+Resume on `lane/integrate` in the `integrate` jj workspace. Read `AGENTS.md` first. The last integration code commit is `4a79e02c`, including the reviewed task-capture changes. The three unmerged lanes below are pushed. Each has its own `HANDOFF.md`.
 
 ## Where things are
 
@@ -10,7 +10,7 @@ Resume on `lane/integrate` in the `integrate` jj workspace. Read `AGENTS.md` fir
   - Suites: `interface_differential`, `base_artifact`, `base_cache`, `package_link`, `pkg_postgres`, `pkg_cli`, `family_layout_instances`, `meta_derive`, `generics_deriving`, `m1_3c_relational_pipeline`, `default_methods`, `instantiation_objects`, `meta_compiler_builders`, plus `tools/cinch-bootstrap` `cargo test --lib`.
   - Doc examples: `node website/scripts/verify-doc-examples.mjs --compiler seed/target/release/cinch --match <prefix> --jobs 4`.
 - **Process discipline on this machine:** at most 3 heavy processes at once, never `cargo test --tests`, never `pkill`. Do not use `lldb`.
-- **Whole-base probe:** `cd seed && ./target/debug/cinch check ../build/probe/all.cinch` exits 0 including `text/xml/stream`.
+- **Whole-base probe is red:** `cd seed && ./target/debug/cinch check ../build/probe/all.cinch` fails at `625:43` in `net/http/v2/frame.h2-frame-header-pack-clears-rbit`: `checked POD source input requires retained field-carrier metadata`. Fresh builds of both `09cae702` (before task capture) and `4a79e02c` fail identically. The earlier pass including `text/xml/stream` predates this failure.
 - **Known failures that are not regressions:** `lib_csv_record` 0/8; `concurrent_stdlib` 3/10; `type_data_families` 8 (fixed names); learn/03-functions examples 2 and 7 (7's doc is stale); reference/20 blocks 4, 5, 11, 14, 16; reference/23 blocks 6, 10, 14.
 - **Performance bar:** artifact and cache changes must not make builds slower. Measure against a binary built from the integrate head, not an older baseline binary. On this machine a trivial `cinch run` takes about 1.8 s, and a cold base artifact build takes about 15 s.
 
@@ -35,7 +35,7 @@ This is done through the interface importer, specified in [`design/interface-che
 
 **Resume slice 6 here.** `0bfb2058` loads dictionary methods and inherited defaults without emitting the dictionary twice. The staged and world method probes and all four `default_methods` tests passed. `98140777` and `b883db69` separate quotation binders from splice inputs and carry private numeric closures in `quoted_totals`. `staged_quotes`, `packaged_deriver` and `interface_total_bodies` passed on `b883db69`.
 
-Review found that `native_wire/terms.rs::in_quote_scope` loses the surrounding meta flag when returning to a splice. Preserve the enclosing context and use it for instance splices too. Check private numeric roots in `DWorld` and signature defaults, late instance demand after admission and errors at the original package path. Keep unsupported forms explicit. Do not reintroduce retired `stage`/`macro` surface syntax. Run `cargo test --test interface_differential -- staged_ packaged_deriver world_methods` and `cargo test --test base_artifact relocated_base` on a freshly built seed. The last temporary test binary was built from the parked capture merge, not the integration head.
+Review found that `native_wire/terms.rs::in_quote_scope` loses the surrounding meta flag when returning to a splice. Preserve the enclosing context and use it for instance splices too. Check private numeric roots in `DWorld` and signature defaults, late instance demand after admission and errors at the original package path. Keep unsupported forms explicit. Do not reintroduce retired `stage`/`macro` surface syntax. Run `cargo test --test interface_differential -- staged_ packaged_deriver world_methods` and `cargo test --test base_artifact relocated_base` on a freshly built seed. The temporary target's last build was the unmerged control.
 
 Things the next slices must respect:
 
@@ -57,6 +57,12 @@ Integrated `lane/termination-proofs2` through `a4c1cd26` after independent revie
 
 Integrated `lane/stm-redesign` through `902511b8`. Contended reads and locks abort the attempt. Publication and backoff are bounded; `atomically-or-cancel` polls on retry. `stm` passed 17/17 including reverse-order publication, FIFO and cancellation. The full base probe passed with `text/xml/stream` restored as `m314`.
 
+### Integrated: task capture
+
+The reviewed `lane/task-capture` code through `cc4b4870` is integrated. Its separate notes are at `13d579ad`. One-shot analysis uses checked Core identities, saturated applications and a least fixed point. `4a79e02c` restores the caller's module and imports after nested staging. This fixed `unknown name Circle`, reproduced on both the original integration code and the first merge attempt. On the combined code: `task_capture` 19/19, `base_artifact relocated_base` 1/1, `interface_differential -- staged_quotes staged_instance` 2/2.
+
+Still open: confirm whether `Concurrent e` is the sending obligation. Imported bases have no validated one-shot facts. Recheck nested closures, erased and higher-order arguments, `%aff`, `run-blocking-or-abandon`, row-parameterized ADTs, `timeout` and `par-both-scope`. Do not trust an imported one-shot flag.
+
 ### Unmerged lanes
 
 Each must go to a fix agent and then another independent `reviewer` round (effort hi) until clean before it lands. Do not land unreviewed checker changes.
@@ -73,11 +79,6 @@ Earlier review cases to retain as controls:
 - The lane now tracks region footprints, including writes in perform clauses. Re-review the `Mut` controls (`Dec (0 < copyOut m)` across `refSet m 0`) with the byte cases.
 - Design summary of the lane: deferred code (memo demand, codata observation, force, effect performs, after-resume handler code, FromList literals, provider binds) writes where it runs; evidence age = oldest age a value holds or captures (generic walk over every Core node); uses recorded at args/fields/list elements/results; a call into a function whose body (transitively) does no byte reads/writes is not a write barrier.
 
-### lane/task-capture: code `cc4b4870`, handoff `13d579ad`
-
-The reviewed one-shot analysis uses checked Core identities, saturated application and a least fixed point. All 19 `task_capture` tests passed on the resolved merge `56d0a3f0` (local bookmark `checkpoint/task-capture-integration`). **Do not promote that merge yet.** `cargo test --test base_artifact relocated_base` failed at `tests/base_artifact.rs:480` with `unknown name Circle (in Main.cinch)`. The subsequent quote and whole-base checks did not run. Compare the same test at `b883db69` first; the cause has not been isolated. The merge keeps `top_visible_arity` in `register_equations`, checked one-shot resolution before `apply_program`, and fallible proof preparation.
-
-Confirm whether `Concurrent e` is the sending obligation. Imported bases have no validated one-shot facts. Recheck nested closures, erased and higher-order arguments, `%aff`, `run-blocking-or-abandon`, row-parameterized ADTs, `timeout` and `par-both-scope`. Do not trust an imported one-shot flag.
 
 ### lane/termination-sound: code `5559e70c`, handoff `64f18752`
 
