@@ -51857,11 +51857,20 @@ impl Checker {
                         Core::Foreign(fname) => {
                             let target = format!("foreign:{fname}");
                             if let Some(tid) = cx.calls_tid {
+                                // A `foreign import` binding's callee is the
+                                // symbol it declares (`Lib/rc-probe`), the one
+                                // `meta/functions` and `compiler/HideSymbol`
+                                // name; a bare external name keeps its tag.
+                                let callee = if fname.contains('.') {
+                                    MetaValue::global_symbol(fname)
+                                } else {
+                                    MetaValue::Symbol(target.clone())
+                                };
                                 cx.engine.insert_fact(
                                     tid,
                                     &[
                                         MetaValue::global_symbol(cx.caller_sym),
-                                        MetaValue::Symbol(target.clone()),
+                                        callee,
                                         MetaValue::Bool(cx.in_loop),
                                         MetaValue::Bool(is_tail),
                                         sp.clone(),
