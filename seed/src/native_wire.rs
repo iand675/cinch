@@ -877,9 +877,10 @@ pub(crate) fn world_methods(iface: &interface::Iface) -> R<WorldMethods> {
             let document = iface.provenance.as_ref().ok_or_else(|| err("missing world method provenance"))?;
             origins = Some(provenance_rows(document)?.1);
         }
-        let (_, spans) = origins.as_ref().and_then(|rows| rows.get(index))
+        let origin = origins.and_then(|rows| rows.get(index))
             .ok_or_else(|| err("missing world method location"))?;
-        let mut decoder = Decoder::new(spans);
+        let (_, spans) = provenance_row(origin)?;
+        let mut decoder = Decoder::new(&spans);
         let equations = clauses.iter().map(|clause| decoder.equation(clause)).collect::<R<Vec<_>>>()?;
         decoder.finish()?;
         if methods.insert(id, equations).is_some() { return Err(err("duplicate world method")); }
@@ -1305,24 +1306,30 @@ pub(crate) fn provenance_document(file: &str, rows: &RowProvenance) -> J {
     ])
 }
 
-fn provenance_row(row: &J) -> R<(usize, Vec<Span>)> {
-    let number = |value: &J| -> R<u32> {
-        let J::Num(n) = value else { return Err(err("invalid provenance number")) };
-        u32::try_from(*n).map_err(|_| err("invalid provenance number"))
-    };
-    let [index, spans] = array(row)? else { return Err(err("invalid provenance row")) };
-    let spans = array(spans)?.iter().map(|span| {
-        let [line, col] = array(span)? else { return Err(err("invalid provenance span")) };
-        Ok(Span::new(number(line)?, number(col)?))
-    }).collect::<R<Vec<_>>>()?;
-    Ok((number(index)? as usize, spans))
+fn coordinate(value: &J) -> R<u32> {
+    let J::Num(n) = value else { return Err(err("invalid provenance number")) };
+    u32::try_from(*n).map_err(|_| err("invalid provenance number"))
 }
 
-fn provenance_rows(document: &J) -> R<(&str, Vec<(usize, Vec<Span>)>)> {
+fn origin_parts(row: &J) -> R<(usize, &[J])> {
+    let [index, spans] = array(row)? else { return Err(err("invalid provenance row")) };
+    Ok((coordinate(index)? as usize, array(spans)?))
+}
+
+fn source_span(value: &J) -> R<Span> {
+    let [line, col] = array(value)? else { return Err(err("invalid provenance span")) };
+    Ok(Span::new(coordinate(line)?, coordinate(col)?))
+}
+
+fn provenance_row(row: &J) -> R<(usize, Vec<Span>)> {
+    let (index, spans) = origin_parts(row)?;
+    Ok((index, spans.iter().map(source_span).collect::<R<_>>()?))
+}
+
+fn provenance_rows(document: &J) -> R<(&str, &[J])> {
     let fields = object(document, &["schema", "file", "rows"])?;
     if fields["schema"] != J::Num(1) { return Err(err("unsupported provenance schema")); }
-    let rows = array(&fields["rows"])?.iter().map(provenance_row).collect::<R<Vec<_>>>()?;
-    Ok((text(&fields["file"])?, rows))
+    Ok((text(&fields["file"])?, array(&fields["rows"])?))
 }
 
 /// Called by the interface parser: the provenance table is well formed and
@@ -1331,6 +1338,11 @@ pub(crate) fn validate_provenance(document: &J, table: &J) -> R<()> {
     let (_, rows) = provenance_rows(document)?;
     let fields = object(table, &TABLE_KEYS)?;
     if rows.len() != array(&fields["declarations"])?.len() { return Err(err("provenance is not parallel to the native table")); }
+    // Admission validates every coordinate, but ordinary bodies should
+    // not allocate decoded span vectors until the evaluator asks for one.
+    for row in rows {
+        for span in origin_parts(row)?.1 { source_span(span)?; }
+    }
     Ok(())
 }
 
@@ -1357,15 +1369,20 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
     let (file, provenance) = provenance_rows(provenance)?;
     let declarations = array(&fields["declarations"])?;
     if provenance.len() != declarations.len() { return Err(err("provenance is not parallel to the native table")); }
-    let mut rows: Vec<(usize, &J, &[Span])> = declarations
-        .iter()
-        .zip(&provenance)
-        .map(|(row, (index, spans))| (*index, row, spans.as_slice()))
-        .collect();
+    let mut rows = Vec::new();
+    for (row, origin) in declarations.iter().zip(provenance) {
+        let (tag, args) = parts(row)?;
+        if !headers::is_header(tag) || matches!((tag, args), ("DWorld", [_, J::Arr(_)])) {
+            continue;
+        }
+        let (index, spans) = origin_parts(origin)?;
+        rows.push((index, row, spans));
+    }
     rows.sort_by_key(|(index, _, _)| *index);
     let mut rows = rows.into_iter();
     let Some((0, first, spans)) = rows.next() else { return Err(err("native table has no module row")) };
-    let mut decoder = Decoder::new(spans);
+    let mut locations = spans.iter().map(source_span).collect::<R<Vec<_>>>()?;
+    let mut decoder = Decoder::new(&locations);
     let header = decoder.module_row(first)?;
     decoder.finish()?;
     let mut imports = Vec::with_capacity(header.imports);
@@ -1375,9 +1392,9 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
     for (index, row, spans) in rows {
         let (tag, _) = parts(row)?;
         if tag == "DModule" { return Err(err("duplicate module row")); }
-        if !headers::is_header(tag) { continue; }
-        if matches!(parts(row)?, ("DWorld", [_, J::Arr(_)])) { continue; }
-        let mut decoder = Decoder::new(spans);
+        locations.clear();
+        for span in spans { locations.push(source_span(span)?); }
+        let mut decoder = Decoder::new(&locations);
         if index <= header.imports {
             imports.push(decoder.import(row)?);
         } else {

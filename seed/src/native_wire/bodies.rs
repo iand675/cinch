@@ -19,8 +19,8 @@ pub(crate) fn equations(iface: &Iface, name: &str) -> R<Vec<ast::Equation>> {
             _ => None,
         }
     }).ok_or_else(|| err(&format!("no portable compile-time body for `{id}`")))?;
-    let Some(J::Obj(origin)) = &iface.provenance else { return Err(err("missing body provenance")) };
-    let row = array(&origin["rows"])?.get(index).ok_or_else(|| err("missing body location"))?;
+    let origin = iface.provenance.as_ref().ok_or_else(|| err("missing body provenance"))?;
+    let row = super::provenance_rows(origin)?.1.get(index).ok_or_else(|| err("missing body location"))?;
     let (_, spans) = super::provenance_row(row)?;
     let mut decoder = Decoder::new(&spans);
     let mut equations = Vec::new();
