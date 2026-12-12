@@ -9745,8 +9745,11 @@ fn driver_with_profile_opts_impl(
             packages.extend(package_object_modules(object)?);
         }
         program.fns.retain(|f| {
+            // Constructor rows describe layout even when the linked
+            // object owns the callable entry. A string literal, for
+            // example, needs its descriptor without calling the unit.
             let unit = f.id.0.as_ref();
-            !crate::core::symbol_in_modules(unit, &packages)
+            f.ctor.is_some() || !crate::core::symbol_in_modules(unit, &packages)
                 || !crate::core::symbol_in_modules(unit.strip_suffix("#tail").unwrap_or(unit), &own)
         });
     }

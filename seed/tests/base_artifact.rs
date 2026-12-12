@@ -479,6 +479,10 @@ fn relocated_base_checks_and_links_without_sources_or_snapshots() {
         assert_eq!(result.code, Some(0), "{}", result.stderr);
         assert!(notes.iter().any(|line| line.starts_with("imported ") && line.contains("package.cpk")), "{notes:?}");
     }
+    let provided = ir_definitions(&std::fs::read_to_string(built.join("base.ll")).unwrap());
+    let consumer = ir_definitions(&std::fs::read_to_string(project.path().join("app.ll")).unwrap());
+    let duplicates = consumer.intersection(&provided).collect::<Vec<_>>();
+    assert!(duplicates.is_empty(), "base entries emitted again: {duplicates:?}");
     let status = Command::new(project.path().join("app")).status().unwrap();
     assert_eq!(status.code(), Some(27));
 
