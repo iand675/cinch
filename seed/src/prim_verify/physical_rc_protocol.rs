@@ -913,7 +913,7 @@ fn physical_backedge_argument(g: &mut SemGraph, expected: &CoreVal, actual: &Cor
 #[allow(clippy::too_many_arguments)]
 fn prove_actual_physical_protocol_entry(g: &mut SemGraph, definition: &FnDef,
     arguments: &[CoreVal], header: usize, reach: NodeId, memory: &DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, word_bits: u16,
     registry: &mut UfRegistry) -> Result<PhysicalProtocolEntryLemma, String> {
@@ -1243,7 +1243,7 @@ struct PhysicalConditionalProtocolAudit {
 fn audit_actual_physical_protocol_entries(g: &mut SemGraph, registry: &mut UfRegistry,
     production: &crate::driver::CountedProgramView<'_>, pod: PodContext<'_>,
     word_bits: u16, _memory: &DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>) -> Result<PhysicalConditionalProtocolAudit, String> {
     let request = registry.physical.protocol_request.as_ref()
@@ -1608,7 +1608,7 @@ fn prepare_core_physical_protocol(pod: PodContext<'_>, root: &FnDef,
 fn finish_core_physical_protocol(pod: PodContext<'_>, root: &FnDef,
     request: &CorePhysicalProtocolRequest, g: &mut SemGraph, memory: &DmaMem,
     registry: &mut UfRegistry,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>) -> Result<(), String> {
     let production = pod.production.ok_or("protocol closure has no actual counted view")?;
     if !std::ptr::eq(production.definition(&root.id)?, root)
@@ -1657,7 +1657,7 @@ fn finish_core_physical_protocol(pod: PodContext<'_>, root: &FnDef,
 fn lower_physical_protocol_recursive_call(g: &mut SemGraph, registry: &mut UfRegistry,
     production: &crate::driver::CountedProgramView<'_>, definition: &FnDef,
     arguments: &[CoreVal], reach: NodeId, memory: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, word_bits: u16)
     -> Result<Option<CoreVal>, String> {

@@ -76,7 +76,7 @@ fn collect_core_loop_terminals<'a>(expression: &'a Core,
 #[allow(clippy::too_many_arguments)]
 fn lower_core_val_ext(g: &mut SemGraph, expression: &Core,
     env: &HashMap<LocalId, CoreVal>, reach: NodeId, memory: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, visiting: &mut HashSet<String>,
     word_bits: u16, registry: &mut UfRegistry, allow_uf: bool) -> Result<CoreVal, String> {
@@ -129,7 +129,7 @@ fn cut_actual_core_loop_call(g: &mut SemGraph, definition: &FnDef, arguments: &[
 #[allow(clippy::too_many_arguments)]
 fn lower_actual_core_loop_step(g: &mut SemGraph, definition: &FnDef,
     arguments: &[CoreVal], reach: NodeId, memory: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, word_bits: u16,
     registry: &mut UfRegistry) -> Result<Vec<CoreLoopTerminal>, String> {
@@ -553,7 +553,7 @@ fn infer_core_loop_abi(pod: PodContext<'_>, definition: &FnDef,
 struct ActualCorePrefixLowering<'a> {
     pod: PodContext<'a>,
     definitions: &'a HashMap<String, &'a FnDef>,
-    primitives: &'a HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &'a PrimBodies,
     signatures: &'a HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &'a HashSet<String>,
     abi: loop_prefix::CorePrefixAbi,
@@ -706,7 +706,7 @@ impl<'a> loop_prefix::CorePrefixLowering<'a> for ActualCorePrefixLowering<'a> {
 #[allow(clippy::too_many_arguments)]
 fn actual_core_loop_entry_domain<'a>(graph: &mut SemGraph, definition: &'a FnDef,
     arguments: &[CoreVal], reach: NodeId, memory: &mut DmaMem,
-    prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &'a FnDef>, llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'a>, visiting: &mut HashSet<String>,
     word_bits: u16, uf: &mut UfRegistry) -> Result<NodeId, String> {
@@ -764,7 +764,7 @@ fn actual_core_loop_entry_domain<'a>(graph: &mut SemGraph, definition: &'a FnDef
 #[allow(clippy::too_many_arguments)]
 #[crate::grows_stack]
 fn plan_actual_core_prefix<'a>(definition: &'a FnDef,
-    primitives: &'a HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &'a PrimBodies,
     definitions: &'a HashMap<String, &'a FnDef>,
     signatures: &'a HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &'a HashSet<String>, pod: PodContext<'a>, stack: &mut HashSet<String>,
@@ -965,7 +965,7 @@ fn certify_actual_core_prefix(plan: ActualCoreLoopPlan, abi: loop_prefix::CorePr
 #[allow(clippy::too_many_arguments)]
 fn lower_checked_core_loop_call(g: &mut SemGraph, definition: &FnDef, arguments: &[CoreVal],
     reach: NodeId, memory: &mut DmaMem,
-    primitives: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    primitives: &PrimBodies,
     definitions: &HashMap<String, &FnDef>, signatures: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'_>, word_bits: u16,
     registry: &mut UfRegistry) -> Result<Option<CoreVal>, String> {

@@ -40,7 +40,7 @@ struct ProofSiteEvaluation<'a, 'b> {
     values: HashMap<LocalId, CoreVal>,
     local_types: &'a [(LocalId, Ty)],
     reach: NodeId,
-    prim_bodies: &'a HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    prim_bodies: &'a PrimBodies,
     all_fns: &'a HashMap<String, &'b FnDef>,
     llvm_sigs: &'a HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &'a HashSet<String>,
@@ -264,7 +264,7 @@ impl ProofSiteEvaluation<'_, '_> {
 #[allow(clippy::too_many_arguments)]
 fn check_core_proof_checkpoint<'a>(
     graph: &mut SemGraph, local: LocalId, env: &HashMap<LocalId, CoreVal>, reach: NodeId,
-    memory: &mut DmaMem, prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    memory: &mut DmaMem, prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &'a FnDef>, llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'a>, visiting: &mut HashSet<String>,
     word_bits: u16, uf: &mut UfRegistry,
@@ -374,7 +374,7 @@ fn proof_entry_prop_is_total(
 #[allow(clippy::too_many_arguments)]
 fn core_proof_entry_domain<'a>(
     graph: &mut SemGraph, env: &HashMap<LocalId, CoreVal>, reach: NodeId,
-    memory: &mut DmaMem, prim_bodies: &HashMap<String, (Vec<SemParam>, SemTy, String)>,
+    memory: &mut DmaMem, prim_bodies: &PrimBodies,
     all_fns: &HashMap<String, &'a FnDef>, llvm_sigs: &HashMap<String, (Vec<SemTy>, SemTy)>,
     inlinable: &HashSet<String>, pod: PodContext<'a>, visiting: &mut HashSet<String>,
     word_bits: u16, uf: &mut UfRegistry,
