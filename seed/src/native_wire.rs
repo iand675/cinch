@@ -903,12 +903,25 @@ pub(crate) fn world_methods(iface: &interface::Iface) -> R<WorldMethods> {
     Ok(methods)
 }
 
-/// The checked body selects world templates after ordinary declarations
+/// A helper's implementation is available for staging regardless of
+/// transparency. Only a contract-bound body may also support unfolding.
+pub(crate) fn transparent_equations(iface: &interface::Iface, name: &str) -> R<Option<Vec<ast::Equation>>> {
+    let Some(J::Obj(table)) = iface.exports.extra.get("native_module") else { return Ok(None) };
+    let id = interface::interface_global(&format!("{}.{name}", iface.module));
+    let rows = array(&table["declarations"])?;
+    if !rows.iter().any(|row| matches!(parts(row), Ok(("DTransparent", [J::Str(def), _])) if def == &id)) {
+        return Ok(None);
+    }
+    body_equations(iface, name).map(Some)
+}
+
+/// Checked body dependencies are known after ordinary declarations
 /// have been encoded (and may already have been spilled to disk).
-pub(crate) fn add_world_equations<'a>(
+pub(crate) fn add_body_contracts<'a>(
     home: &str,
     equations: impl Iterator<Item = (usize, &'a ast::Equation)>,
     methods: Option<&WorldMethods>,
+    helpers: Option<&BTreeSet<String>>,
     resolve: Resolver<'_>,
     table: &mut J,
     provenance: &mut RowProvenance,
@@ -922,6 +935,24 @@ pub(crate) fn add_world_equations<'a>(
     let mut index = provenance.iter().map(|(i, _)| *i).max().unwrap_or(0);
     let mut ordered: Vec<_> = rows.drain(..).zip(provenance.drain(..)).collect();
     let mut unsupported = BTreeSet::new();
+    if let Some(helpers) = helpers {
+        // Keep one copy of the syntax. The commitment binds the exact
+        // ordered clauses, including global identities but not locations.
+        let mut missing = helpers.clone();
+        let count = ordered.len();
+        for i in 0..count {
+            let row = &ordered[i].0;
+            let ("DFun", [def, _]) = parts(row)? else { continue };
+            let id = raw(text(def)?)?;
+            if !missing.remove(owned(home, &id)?) { continue; }
+            let marker = node("DTransparent", [def.clone(), interface::content_hash(&row.to_canonical_string()).into()]);
+            index += 1;
+            ordered.push((marker, (index, Vec::new())));
+        }
+        for name in missing {
+            unsupported.insert(format!("{home}.{name}: specification helper"));
+        }
+    }
     for (ordinal, eq) in equations {
         let member = &eq.name.text;
         let Ok(body) = encoder.equation(eq) else {
@@ -1387,7 +1418,7 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
     let mut rows = Vec::new();
     for (row, origin) in declarations.iter().zip(provenance) {
         let (tag, args) = parts(row)?;
-        if !headers::is_header(tag) || matches!((tag, args), ("DWorld", [_, J::Arr(_)])) {
+        if !headers::is_header(tag) || matches!((tag, args), ("DWorld", [_, J::Arr(_)]) | ("DTransparent", [_, _])) {
             continue;
         }
         let (index, spans) = origin_parts(origin)?;
@@ -1798,6 +1829,26 @@ pub(crate) fn validate_native_module(table: &J, module: &str, source_hash: &str)
     }
     let mut state = Declarations::default();
     declarations(&fields["declarations"], module, None, &mut state)?;
+    let rows = array(&fields["declarations"])?;
+    let mut commitments = BTreeMap::new();
+    for row in rows {
+        if let ("DTransparent", [def, digest]) = parts(row)? {
+            if commitments.insert(text(def)?, text(digest)?).is_some() {
+                return Err(err("duplicate specification helper"));
+            }
+        }
+    }
+    if !commitments.is_empty() {
+        for row in rows {
+            let ("DFun", [def, _]) = parts(row)? else { continue };
+            if let Some(digest) = commitments.remove(text(def)?) {
+                if interface::content_hash(&row.to_canonical_string()) != digest {
+                    return Err(err(&format!("specification helper `{}` differs from its contract", raw(text(def)?)?)));
+                }
+            }
+        }
+        if !commitments.is_empty() { return Err(err("missing specification helper body")); }
+    }
     let mut unsupported = BTreeSet::new();
     for identity in array(&fields["unsupported"])? {
         let identity = text(identity)?;

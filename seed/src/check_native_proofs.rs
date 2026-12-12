@@ -345,10 +345,30 @@ impl Checker {
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
     }
 
+    /// Only definitions called from this module's specifications can
+    /// make an ordinary local body part of its contract. A consumer's
+    /// proof must never change the defining module's public hash.
+    fn specification_helpers(&self) -> HashMap<String, std::collections::BTreeSet<String>> {
+        let mut helpers = HashMap::<String, std::collections::BTreeSet<String>>::new();
+        let mut pending: Vec<_> = self.specification_functions.iter()
+            .filter(|(module, _)| !self.imported_modules.contains(module)).collect();
+        while let Some(key) = pending.pop() {
+            for target in self.logical_refs.get(key).into_iter().flatten() {
+                if target.0 != key.0 || self.logical.contains(target) || self.staging.contains(target) {
+                    continue;
+                }
+                if helpers.entry(target.0.clone()).or_default().insert(target.1.clone()) {
+                    pending.push(target);
+                }
+            }
+        }
+        helpers
+    }
+
     /// Run after ordinary global headers/layouts exist, before any body is
     /// finalized. Syntax references select necessary temporary retention;
     /// they never supply an equation, readonly fact, or proof authority.
-    fn prepare_native_source_proofs(&mut self) {
+    fn prepare_native_source_proofs(&mut self) -> Result<()> {
         // Classify only checked constructor fields, including transparent
         // type aliases already resolved by ordinary header conversion.
         loop {
@@ -405,8 +425,40 @@ impl Checker {
             }
             if selected { self.native_source_cohort.insert(fn_id(&key.0, &key.1)); }
         }
+        let mut visited = HashSet::new();
         while let Some(id) = work.pop() {
+            if !visited.insert(id) { continue; }
+            self.native_source_cohort.insert(id);
             let Some((module, name)) = id.0.rsplit_once('.') else { continue };
+            if self.imported_modules.contains(module) {
+                if self.top_equation_indices(module, name).is_empty() {
+                    let iface = self.fold_scx.as_ref().and_then(|cx| cx.imported.get(module))
+                        .ok_or_else(|| Error::plain(format!("missing interface for {module}")))?;
+                    if let Some(clauses) = crate::native_wire::transparent_equations(iface, name).map_err(Error::plain)? {
+                        self.register_equations(module, clauses.into_iter().map(|eq| (name.to_owned(), Arc::new(eq))));
+                    }
+                }
+                // The codec has already resolved global names. Lexical
+                // names must not be looked up again in an import view.
+                for equation in self.top_equations(module, name) {
+                    let mut visit = |t: &ast::Term| {
+                        if let ast::Term::Var(path) = t {
+                            if let Some(binding) = path.name.resolved_binding() {
+                                work.push(fn_id(binding.module(), binding.name()));
+                            }
+                        }
+                    };
+                    for t in equation.terms() { for_each_subterm(t, &mut visit); }
+                    for decl in &equation.locals {
+                        match decl {
+                            ast::LocalDecl::Eq { body, .. } | ast::LocalDecl::Bind { body, .. }
+                            | ast::LocalDecl::Lazy { body, .. } => for_each_subterm(body, &mut visit),
+                            ast::LocalDecl::Sig { .. } => {}
+                        }
+                    }
+                }
+                continue;
+            }
             let mut references = Vec::new();
             for equation in self.top_equations(module, name) {
                 ast::collect_term_refs(&equation.body, &mut references);
@@ -428,6 +480,7 @@ impl Checker {
                 }
             }
         }
+        Ok(())
     }
 
     #[crate::grows_stack]

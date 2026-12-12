@@ -10,6 +10,7 @@
 //! DFixity assoc prec [op]
 //! DSig def modifier? type
 //! DTransparent def ordinal modifier? equation
+//! DTransparent def digest (an ordinary helper used by a specification)
 //! DWorld def ordinal null equation
 //! DWorld method_def [equation] (empty for an inherited default)
 //! DProp def [binder] type
@@ -443,6 +444,10 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
                 let ("Eq", [_, name, ..]) = parts(clause)? else { return Err(err("invalid world method")) };
                 if text(name)? != method { return Err(err("world method has the wrong head")); }
             }
+        }
+        ("DTransparent", [def, digest]) => {
+            local(owned(home, &raw(text(def)?)?)?)?;
+            text(digest)?;
         }
         (tag @ ("DTransparent" | "DWorld"), [def, J::Num(_), modifier, equation]) => {
             if tag == "DWorld" && modifier != &J::Null { return Err(err("modified world equation")); }

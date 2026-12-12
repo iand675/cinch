@@ -10129,21 +10129,7 @@ impl Checker {
         for (name, scheme) in schemes {
             self.top_schemes.insert((module.clone(), name), Arc::new(scheme));
         }
-        if !eqs.is_empty() {
-            self.top_recursion_groups.get_mut().remove(&module);
-            let equations = self.top_eqs_by_module.entry(module.clone()).or_default();
-            for (name, eq) in eqs {
-                let position = self.top_eqs.len();
-                equations.push(&name, position);
-                if let Some(index) = self.top_eqs_by_symbol.get_mut() {
-                    index.entry(fn_id(&module, &name).0.to_string()).or_default().push(position);
-                }
-                self.core_fn_def_spans
-                    .entry(fn_id(&module, &name).0.to_string())
-                    .or_insert(eq.span);
-                self.top_eqs.push((module.clone(), name, eq));
-            }
-        }
+        if !eqs.is_empty() { self.register_equations(&module, eqs); }
         // A module parameter is an ordinary binding of the module scope:
         // it must not collide with a declaration of the same name (module
         // parameters as module arguments).
@@ -10907,6 +10893,21 @@ impl Checker {
             self.module_params.insert(module, out);
         }
         Ok(())
+    }
+
+    fn register_equations(&mut self, module: &str, eqs: impl IntoIterator<Item = (String, Arc<ast::Equation>)>) {
+        self.top_recursion_groups.get_mut().remove(module);
+        let equations = self.top_eqs_by_module.entry(module.to_owned()).or_default();
+        for (name, eq) in eqs {
+            let position = self.top_eqs.len();
+            equations.push(&name, position);
+            let symbol = fn_id(module, &name).0;
+            if let Some(index) = self.top_eqs_by_symbol.get_mut() {
+                index.entry(symbol.to_string()).or_default().push(position);
+            }
+            self.core_fn_def_spans.entry(symbol.to_string()).or_insert(eq.span);
+            self.top_eqs.push((module.to_owned(), name, eq));
+        }
     }
 
     fn top_equation_indices(&self, module: &str, name: &str) -> &[usize] {
@@ -38006,7 +38007,7 @@ fn check_program_multi_full_prepared_core(
         c.build_foreign_contracts()?;
         c.check_statics()?;
         c.prepare_task_forwarders();
-        c.prepare_native_source_proofs();
+        c.prepare_native_source_proofs()?;
         let prelude_names: HashSet<&str> = family_names.iter().map(String::as_str).collect();
         c.check_prims_for(|m| prelude_names.contains(m))?;
         Ok(())
@@ -38527,6 +38528,7 @@ fn check_program_multi_full_prepared_core(
     let mut templates = templates::Tables::collect(&c, &cached_base_native)?;
     // The checker releases its equation index before interface emission.
     // Keep just the world clauses until their module's table is published.
+    let spec_helpers = c.specification_helpers();
     let mut world_clauses = HashMap::new();
     for (module, groups) in &c.top_eqs_by_module {
         if groups.world_groups.is_empty() || cached_base_native.contains_key(module) { continue; }
@@ -38615,10 +38617,11 @@ fn check_program_multi_full_prepared_core(
         .map(|_| std::collections::BTreeMap::new());
     let mut publish = |c: &Checker, module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
         let methods = c.world_methods.get(module);
-        if refs.is_none() && (world_clauses.contains_key(module) || methods.is_some()) {
+        let helpers = spec_helpers.get(module);
+        if refs.is_none() && (world_clauses.contains_key(module) || methods.is_some() || helpers.is_some()) {
             let equations = world_clauses.get(module).into_iter().flatten().map(|(ordinal, eq)| (*ordinal, eq.as_ref()));
             let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(c, kind, parts);
-            crate::native_wire::add_world_equations(module, equations, methods, &resolve, &mut table, &mut provenance)
+            crate::native_wire::add_body_contracts(module, equations, methods, helpers, &resolve, &mut table, &mut provenance)
                 .map_err(Error::plain)?;
         }
         native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
