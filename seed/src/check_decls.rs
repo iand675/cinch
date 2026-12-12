@@ -11279,6 +11279,9 @@ impl Checker {
         // `spec`/`proof` definitions (core specification sections 3
         // and 8).
         self.check_logical_cycles()?;
+        // An eager reference cycle among top-level values is also a runtime
+        // cycle; the value rule names it and its fix, so it speaks first.
+        self.check_top_value_cycles()?;
         self.check_runtime_cycles()?;
         self.check_erased_computations(module)?;
         self.constructor_units(module, headers)?;
@@ -17735,6 +17738,15 @@ impl Checker {
             body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
         }
         let performed = self.exit_perf(saved);
+        // Local `letrec` members are hoisted code units of this definition
+        // (`pending_rec`), not calls in its body. Record them so the
+        // termination check covers a loop that runs entirely inside the
+        // group, which no body-level walk can see.
+        let local_rec_members: Vec<(GlobalId, ECore)> = self.pending_rec
+            .iter()
+            .filter(|(mid, _)| mid.0.starts_with(&format!("{}.letrec#", self.current_module)))
+            .cloned()
+            .collect();
         if name.starts_with('$') {
             // A `generate do` block performs compile-time effects under its
             // capabilities (modules specification section 10): its
@@ -17966,15 +17978,32 @@ impl Checker {
                 let is_corec = self.corec.contains(&(module.clone(), name.to_string()))
                     || self.corec_proofs.contains(&(module.clone(), name.to_string()));
                 if !logical && !is_corec && !name.starts_with('$') {
+                    // A definition bound to a lambda (`va = \n -> ...`) is
+                    // that lambda: its calls apply the lambda's parameters,
+                    // so termination reads them as the definition's own. A
+                    // partial application still has fewer arguments than
+                    // that arity and stays refused.
+                    let (term_params, term_body) = if param_ids.is_empty() {
+                        let mut lambda_params = Vec::new();
+                        let mut inner = &body;
+                        while let ECore::Lam { params, body: lambda_body } = inner {
+                            lambda_params.extend(params.iter().copied());
+                            inner = lambda_body;
+                        }
+                        (lambda_params, inner)
+                    } else {
+                        (param_ids.clone(), &body)
+                    };
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span)?;
                     } else {
-                        match self.check_termination_collecting(id, &param_ids, &body, eqs[0].span, name) {
+                        match self.check_termination_with_group(id, &term_params, term_body, eqs[0].span, name, false, &local_rec_members) {
                             Ok(calls) => {
                                 if let Some((owner, member)) = id.0.rsplit_once('.') {
                                     self.runtime_call_sites
-                                        .insert((owner.to_owned(), member.to_owned()), (param_ids.len(), calls));
+                                        .insert((owner.to_owned(), member.to_owned()), (term_params.len(), calls));
                                 }
+                                self.check_local_recursion_group(id, name, &local_rec_members, eqs[0].span)?;
                             }
                             Err(err) => {
                                 let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
@@ -17993,6 +18022,22 @@ impl Checker {
                                         .is_ok()
                                     });
                                 if !fallback_ok {
+                                    // A nullary value that refers to itself
+                                    // outside any lambda loops while it
+                                    // initializes: that is the eager reference
+                                    // cycle, and the value rule names it.
+                                    if term_params.is_empty() && n_pats == 0 {
+                                        let mut edges = Vec::new();
+                                        top_rec_walk(&body, 0, 0, &mut edges);
+                                        if edges.iter().any(|(_, target, guarded)| !guarded && target == id) {
+                                            return Err(Error::at(
+                                                eqs[0].span,
+                                                format!(
+                                                    "top-level value {name} is part of an eager reference cycle; wrap its reference in a lambda or use letrec"
+                                                ),
+                                            ));
+                                        }
+                                    }
                                     return Err(Error::at(
                                         eqs[0].span,
                                         format!(
@@ -18020,7 +18065,7 @@ impl Checker {
                 ));
             }
             if !self.corec_proofs.contains(&(self.current_module.clone(), name.to_string())) {
-                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name)?;
+                let calls = self.check_termination_collecting(id, &value_params, &body, eqs[0].span, name, true)?;
                 self.logical_call_sites.insert((self.current_module.clone(), name.to_string()), (value_params.len(), calls));
             }
             self.logical_refs.insert(
@@ -18129,10 +18174,124 @@ impl Checker {
         span: ast::Span,
         name: &str,
     ) -> Result<()> {
-        let _ = self.check_termination_collecting(id, params, body, span, name)?;
+        let _ = self.check_termination_collecting(id, params, body, span, name, true)?;
         Ok(())
     }
 
+    /// Size-change termination over a local `letrec` group: the enclosing
+    /// definition and the group's own hoisted member units, as one component.
+    ///
+    /// The group's members are code units of the definition (`pending_rec`),
+    /// so a loop that lives entirely inside the group is a cycle among those
+    /// units and never appears in the definition's body. Each member is
+    /// checked for its own sites, and the whole component is verified together
+    /// so a descent spread across members is read.
+    fn check_local_recursion_group(
+        &self,
+        id: &GlobalId,
+        name: &str,
+        members: &[(GlobalId, ECore)],
+        span: ast::Span,
+    ) -> Result<()> {
+        if members.is_empty() {
+            return Ok(());
+        }
+        let mut bad = Vec::new();
+        let mut component: Vec<(GlobalId, Vec<LocalId>, Vec<crate::sct::SizeGraph>, Vec<LogicalCallSite>)> = Vec::new();
+        for (mid, core) in members {
+            let (params, body) = match core {
+                ECore::Lam { params, body } => (params.clone(), body.as_ref()),
+                other => (Vec::new(), other),
+            };
+            let (graphs, sites) = self.termination_sites(mid, &params, body, mid, &[], &mut bad)?;
+            component.push((mid.clone(), params, graphs, sites));
+        }
+        if !bad.is_empty() {
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{name}` is not proved terminating: {} (a local `letrec` member; supply structural/size-change descent or `#[diverges]`)",
+                    bad[0]
+                ),
+            ));
+        }
+        // The component is the definition plus its members, in that order.
+        let mut ids: Vec<GlobalId> = vec![id.clone()];
+        let mut arities: Vec<usize> = vec![0];
+        let mut sites: Vec<Vec<LogicalCallSite>> = vec![Vec::new()];
+        let mut graphs: Vec<crate::sct::SizeGraph> = Vec::new();
+        for (mid, params, member_graphs, member_sites) in component {
+            let idx = ids.len();
+            ids.push(mid);
+            arities.push(params.len());
+            sites.push(member_sites);
+            // The member's own self-calls were collected with the member as
+            // its own graph key; in the component the member is `idx`.
+            for graph in member_graphs {
+                let mut g = crate::sct::SizeGraph::new(idx, idx, graph.src_arity, graph.dst_arity);
+                g.edges = graph.edges;
+                graphs.push(g);
+            }
+        }
+        // The definition's own sites join the component when it has any.
+        if let Some((arity, own)) = self.runtime_call_sites.get(&(
+            id.0.rsplit_once('.').map(|(m, _)| m.to_string()).unwrap_or_default(),
+            id.0.rsplit_once('.').map(|(_, n)| n.to_string()).unwrap_or_default(),
+        )) {
+            arities[0] = *arity;
+            sites[0] = own.clone();
+        }
+        let index: HashMap<(String, String), usize> = ids
+            .iter()
+            .enumerate()
+            .filter_map(|(i, gid)| gid.0.rsplit_once('.').map(|(m, n)| ((m.to_string(), n.to_string()), i)))
+            .collect();
+        for (src_idx, src_sites) in sites.iter().enumerate() {
+            for site in src_sites {
+                let Some(&dst_idx) = index.get(&site.callee) else {
+                    continue;
+                };
+                let dst_arity = arities[dst_idx];
+                let prefix = site.args.len().saturating_sub(dst_arity);
+                if site.args.len() < dst_arity
+                    || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
+                {
+                    return Err(Error::at(
+                        span,
+                        format!(
+                            "`{name}` is not proved terminating: a call from a local `letrec` member passes the callee's parameter telescope incompletely (obligation status: unsupported)"
+                        ),
+                    ));
+                }
+                let mut g = crate::sct::SizeGraph::new(src_idx, dst_idx, arities[src_idx], dst_arity);
+                for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        g.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(g);
+            }
+        }
+        if let Err(failure) = crate::sct::verify_sct(&arities, &graphs) {
+            let names: Vec<String> = ids.iter().map(|gid| gid.0.to_string()).collect();
+            let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+            return Err(Error::at(
+                span,
+                format!(
+                    "`{name}` is not proved terminating: {} (a local `letrec` group must descend; supply structural/size-change descent or `#[diverges]`)",
+                    failure.describe(&refs)
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// The size-change termination check over one definition's body.
+    ///
+    /// `logical` says whether the definition must terminate because it is
+    /// logical (`spec`/`proof`), which changes only the wording of the
+    /// refusal: a runtime definition's message names the termination
+    /// obligation without calling it a `spec`/`proof` definition.
     fn check_termination_collecting(
         &self,
         id: &GlobalId,
@@ -18140,7 +18299,108 @@ impl Checker {
         body: &ECore,
         span: ast::Span,
         name: &str,
+        logical: bool,
     ) -> Result<Vec<LogicalCallSite>> {
+        self.check_termination_with_group(id, params, body, span, name, logical, &[])
+    }
+
+    /// [`Self::check_termination_collecting`], with the definition's local
+    /// `letrec` member units supplied as peers: a call from the body into a
+    /// member is then read as the sites the member's body contains, so a loop
+    /// that alternates between the body and the group is one cycle.
+    #[allow(clippy::too_many_arguments)]
+    fn check_termination_with_group(
+        &self,
+        id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        span: ast::Span,
+        name: &str,
+        logical: bool,
+        members: &[(GlobalId, ECore)],
+    ) -> Result<Vec<LogicalCallSite>> {
+        let mut bad = Vec::new();
+        let mut peers: Vec<(GlobalId, usize, Vec<LogicalCallSite>)> = Vec::new();
+        for (mid, core) in members {
+            let (mparams, mbody) = match core {
+                ECore::Lam { params, body } => (params.clone(), body.as_ref()),
+                other => (Vec::new(), other),
+            };
+            let (_, sites) = self.termination_sites(mid, &mparams, mbody, mid, &peers, &mut bad)?;
+            peers.push((mid.clone(), mparams.len(), sites));
+        }
+        let (mut graphs, calls) = self.termination_sites(id, params, body, id, &peers, &mut bad)?;
+        // A call that reaches this definition through a peer (a `letrec`
+        // member's body calling back, or a member reference expanding to one)
+        // is a self-call at this definition's parameters, exactly like a
+        // direct recursive application in the body.
+        let self_key = id.0.rsplit_once('.').map(|(m, n)| (m.to_string(), n.to_string()));
+        if let Some(self_key) = self_key {
+            for site in &calls {
+                if site.callee != self_key {
+                    continue;
+                }
+                let prefix = site.args.len().saturating_sub(params.len());
+                if site.args.len() < params.len()
+                    || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
+                {
+                    bad.push("a recursive use without its complete parameter telescope".into());
+                    continue;
+                }
+                let mut graph = crate::sct::SizeGraph::new(0, 0, params.len(), params.len());
+                for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        graph.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(graph);
+            }
+        }
+        let refusal = |detail: &str| -> Error {
+            if logical {
+                Error::at(
+                    span,
+                    format!(
+                        "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
+                    ),
+                )
+            } else {
+                Error::at(
+                    span,
+                    format!(
+                        "{name} is not proved terminating: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
+                    ),
+                )
+            }
+        };
+        if !bad.is_empty() {
+            return Err(refusal(&bad[0]));
+        }
+        if let Err(failure) = crate::sct::verify_single_fn(params.len(), &graphs) {
+            let detail = failure.describe(&[name]);
+            return Err(refusal(&detail));
+        }
+        Ok(calls)
+    }
+
+    /// Collect the size-change call sites of one body as graphs keyed by
+    /// `graph_key` (the function whose parameters the graphs describe), and
+    /// the calls it makes into functions whose bodies are supplied as
+    /// `peers`.
+    ///
+    /// A `letrec` member's body is checked with the member's own unit as its
+    /// graph key and the enclosing definition's sites carried in `peers`, so
+    /// a cycle through the group is a cycle in one graph.
+    #[allow(clippy::too_many_arguments)]
+    fn termination_sites(
+        &self,
+        id: &GlobalId,
+        params: &[LocalId],
+        body: &ECore,
+        graph_key: &GlobalId,
+        peers: &[(GlobalId, usize, Vec<LogicalCallSite>)],
+        bad: &mut Vec<String>,
+    ) -> Result<(Vec<crate::sct::SizeGraph>, Vec<LogicalCallSite>)> {
         use crate::sct::{SizeGraph, SizeRel};
 
         type Origins = HashMap<LocalId, Vec<(usize, SizeRel)>>;
@@ -18725,22 +18985,59 @@ impl Checker {
             }
         }
 
-        fn ho_combinator_kind(checker: &Checker, head: &ECore) -> Option<&'static str> {
-            match head {
-                ECore::Global(gid, _) => match gid.0.as_str() {
-                    "data/list.map" | "list.map" | "map" | "data/array.array-map" => Some("map"),
-                    "data/list.foldr" | "list.foldr" | "foldr" | "data/array.array-foldr" => Some("foldr"),
-                    "data/list.foldl" | "list.foldl" | "foldl" | "data/array.array-foldl" => Some("foldl"),
+        /// The base definitions that really visit a container's elements one
+        /// level down. A combinator is identified by the checked unit its call
+        /// dispatches to, never by a method's spelling: any class may declare
+        /// `map`/`fmap`/`foldr`/`foldl`, and a user instance's `map` may
+        /// recurse or reverse instead of descending.
+        ///
+        /// A method head is read through the instance its dictionary selects,
+        /// and only a base instance whose body is the structural one counts.
+        /// `Foldable_List.foldr`, `Functor_List.map` and the concrete
+        /// `data/list.map` all descend; `Functor_Option.map` rebuilds one
+        /// level (`f x` on the single element, never recursing), and a
+        /// module's own instance is never trusted.
+        fn structural_combinator(checker: &Checker, head: &ECore) -> Option<&'static str> {
+            let meaning = |unit: &str| -> Option<&'static str> {
+                match unit {
+                    "data/list.map"
+                    | "data/array.array-map"
+                    | "data/list.Functor_List.map"
+                    | "data/array.Functor_Array.map" => Some("map"),
+                    "data/list.foldr"
+                    | "data/array.array-foldr"
+                    | "data/list.Foldable_List.foldr"
+                    | "data/array.Foldable_Array.foldr"
+                    | "data/option.Foldable_Option.foldr" => Some("foldr"),
+                    "data/list.foldl" | "data/list.Foldable_List.foldl" => Some("foldl"),
                     _ => None,
-                },
+                }
+            };
+            match head {
+                ECore::Global(gid, _) => meaning(gid.0.as_str()),
                 ECore::DictProj(dict, slot, _, _) => {
                     let (method, _) = dict_proj_info(checker, dict, *slot)?;
-                    match method.as_str() {
-                        "map" | "fmap" => Some("map"),
-                        "foldr" => Some("foldr"),
-                        "foldl" => Some("foldl"),
-                        _ => None,
+                    // The selected instance's own method unit: the class's
+                    // method order is the instance's, so the slot picks it.
+                    let instance = match &**dict {
+                        ECore::InstDict(id, ..) => id,
+                        ECore::Hole(want_id) => {
+                            let class = &checker.wants.iter().find(|w| w.id == *want_id)?.class;
+                            let chosen = checker.live_dispatch(&checker.wants.iter().find(|w| w.id == *want_id)?.clone())?;
+                            &chosen.base_id
+                        }
+                        _ => return None,
+                    };
+                    let info = checker.instance_list.iter().find(|info| info.base_id == *instance)?;
+                    if !crate::driver::is_prelude_module(&info.module) {
+                        return None;
                     }
+                    // The instance's checked method units, in the class's
+                    // declared order (the dictionary's slots).
+                    let def = checker.instance_defs.iter().find(|def| def.id == *instance)?;
+                    let unit = def.methods.get(*slot)?;
+                    let _ = method;
+                    meaning(unit.0.as_str())
                 }
                 _ => None,
             }
@@ -18771,6 +19068,53 @@ impl Checker {
             }
         }
 
+        /// The call sites of a peer body: a group member's own body, whose
+        /// calls are already graph-ready, so a call through it contributes
+        /// those sites under a remapped argument position.
+        type PeerBody = (GlobalId, usize, Vec<LogicalCallSite>);
+        type Peers = [PeerBody];
+
+        /// Record one call to a peer body as the sites it contains: each
+        /// site's arguments are rewritten through the call's actual
+        /// arguments, which is exact only when the peer's body is a
+        /// straight-line call tree (the shape a size-change edge needs).
+        fn peer_sites(
+            checker: &Checker,
+            peer: &PeerBody,
+            actuals: &[&ECore],
+            origins: &Origins,
+            aliases: &Aliases,
+            ctors: &CtorCtx,
+            positive_vars: &PositiveVars,
+        ) -> Vec<LogicalCallSite> {
+            let (_, arity, sites) = peer;
+            let prefix = actuals.len().saturating_sub(*arity);
+            if actuals.len() < *arity {
+                return Vec::new();
+            }
+            let mut out = Vec::with_capacity(sites.len());
+            for site in sites {
+                let mut args = Vec::with_capacity(site.args.len());
+                for (erased, site_origins) in &site.args {
+                    let mut mapped: Vec<(usize, SizeRel)> = Vec::new();
+                    for &(col, rel) in site_origins {
+                        if col < prefix {
+                            continue;
+                        }
+                        let actual = actuals[col];
+                        for (src_col, src_rel) in
+                            term_origins(checker, actual, origins, aliases, ctors, positive_vars, 0)
+                        {
+                            merge_origin_vec(&mut mapped, src_col, src_rel.compose(rel));
+                        }
+                    }
+                    args.push((*erased, mapped));
+                }
+                out.push(LogicalCallSite { callee: site.callee.clone(), args });
+            }
+            out
+        }
+
         #[allow(clippy::too_many_arguments)]
         #[crate::grows_stack]
         fn walk(
@@ -18782,6 +19126,7 @@ impl Checker {
             ctors: &CtorCtx,
             positive_vars: &PositiveVars,
             params: &[LocalId],
+            peers: &Peers,
             self_graphs: &mut Vec<SizeGraph>,
             peer_calls: &mut Vec<LogicalCallSite>,
             bad: &mut Vec<String>,
@@ -18794,9 +19139,36 @@ impl Checker {
                         } else {
                             bad.push("a recursive use with no decreasing argument".to_string());
                         }
+                    } else if let Some((peer_id, peer_arity, _)) =
+                        peers.iter().find(|(pid, _, _)| pid == g).map(|(pid, arity, sites)| (pid, *arity, sites))
+                    {
+                        // A reference to a group member that is not the head of
+                        // a direct application (`apply vb n`, `let g = vb`, a
+                        // tuple or record field, `list/map vb`) still reaches
+                        // it: whatever holds the reference can apply it. The
+                        // reference says nothing about the arguments, so the
+                        // site it records descends nowhere. A cycle that turns
+                        // on such a reference therefore fails, which is the
+                        // sound answer; a reference off every cycle costs
+                        // nothing.
+                        if let Some((m, n)) = peer_id.0.rsplit_once('.') {
+                            peer_calls.push(LogicalCallSite {
+                                callee: (m.to_string(), n.to_string()),
+                                args: vec![(false, Vec::new()); peer_arity],
+                            });
+                        }
                     } else if let Some((m, n)) = g.0.rsplit_once('.') {
+                        // Any reference to a top-level definition that is not
+                        // the head of a direct application (`apply vb n`,
+                        // `let g = vb`, a tuple or record field, `list/map vb`)
+                        // is a use of it: whatever holds the reference may
+                        // apply it, at a size this site says nothing about. A
+                        // site with no argument descent is the honest record,
+                        // and a cycle that turns on one is refused. The SCC
+                        // filter drops the site when the callee is not a peer
+                        // of the same cycle, so an ordinary use costs nothing.
                         let key = (m.to_string(), n.to_string());
-                        if checker.logical.contains(&key) {
+                        if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
                                 args: Vec::new(),
@@ -18811,7 +19183,7 @@ impl Checker {
                     // Higher-order structural descent through `map`/`foldr`/`foldl`:
                     // elements visited from a collection `xs` are strictly smaller
                     // than `xs`'s enclosing container.
-                    if let Some(kind) = ho_combinator_kind(checker, head) {
+                    if let Some(kind) = structural_combinator(checker, head) {
                         let val_args: Vec<&ECore> = arguments
                             .iter()
                             .copied()
@@ -18838,10 +19210,10 @@ impl Checker {
                                 let elem_origins = strictify_origins(&xs_origins);
                                 if let Some((lam_origins, lam_body)) = bind_lam_element(func_arg, elem_pos, &elem_origins, origins) {
                                     for a in extra_args {
-                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                     }
-                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
-                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                    walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                                    walk(checker, lam_body, id, &lam_origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                     return;
                                 }
                                 // Eta-reduced `map f xs` or `map (f prefix...) xs` where `f` is a direct SCC callee.
@@ -18868,12 +19240,12 @@ impl Checker {
                                                 }
                                                 self_graphs.push(graph);
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         } else if let Some((m, n)) = callee_gid.0.rsplit_once('.') {
@@ -18891,12 +19263,12 @@ impl Checker {
                                                 recorded.push((false, elem_origins));
                                                 peer_calls.push(LogicalCallSite { callee: key, args: recorded });
                                                 for a in extra_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 }
                                                 for a in f_args {
-                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                    walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 }
-                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                                walk(checker, xs_arg, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                                                 return;
                                             }
                                         }
@@ -18926,7 +19298,15 @@ impl Checker {
                                 self_graphs.push(graph);
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                            }
+                        } else if let Some(peer) = peers.iter().find(|(pid, _, _)| pid == g) {
+                            // A direct application of a group member is a
+                            // call into it: the peer's own sites, read through
+                            // this call's actuals, are the descent.
+                            peer_calls.extend(peer_sites(checker, peer, &arguments, origins, aliases, ctors, positive_vars));
+                            for argument in arguments {
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                             }
                         } else {
                             if let Some((m, n)) = g.0.rsplit_once('.') {
@@ -18948,13 +19328,13 @@ impl Checker {
                                 }
                             }
                             for argument in arguments {
-                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                                walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                             }
                         }
                     } else {
-                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, f, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                         for argument in args {
-                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                            walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                         }
                     }
                 }
@@ -18969,18 +19349,18 @@ impl Checker {
                 | ECore::At(_, d)
                 | ECore::PolyIntro { body: d, .. }
                 | ECore::BoxInit(_, d, _) => {
-                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, d, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad)
                 }
                 ECore::InstDict(_, args, _, _) | ECore::MkClos { env: args, .. } => {
                     for a in args {
-                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::Lam { body, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad)
                 }
                 ECore::Let(l, v, b) => {
-                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, v, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     let mut nested_origins = origins.clone();
                     let mut nested_aliases = aliases.clone();
                     let mut nested_ctors = ctors.clone();
@@ -18994,38 +19374,55 @@ impl Checker {
                     if let ECore::Var(src) = &**v {
                         nested_aliases.insert(*l, resolve_alias(*src, aliases));
                     }
-                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, b, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                 }
                 ECore::Join { body, rest, .. } => {
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
-                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                    walk(checker, rest, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                 }
                 ECore::Jump { args, .. } => {
                     for arg in args {
-                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, arg, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     }
                 }
                 ECore::If(c, t, f) => {
-                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, c, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     let (pos_then, pos_else) = extract_nat_guards(checker, c, aliases);
                     let mut then_pos = positive_vars.clone();
                     then_pos.extend(pos_then);
                     let mut else_pos = positive_vars.clone();
                     else_pos.extend(pos_else);
-                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, self_graphs, peer_calls, bad);
-                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, self_graphs, peer_calls, bad);
+                    walk(checker, &t.body, id, origins, aliases, ctors, &then_pos, params, peers, self_graphs, peer_calls, bad);
+                    walk(checker, &f.body, id, origins, aliases, ctors, &else_pos, params, peers, self_graphs, peer_calls, bad);
                 }
                 ECore::LazyInit(_, t) => {
-                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad)
+                    walk(checker, t, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad)
                 }
                 ECore::Quote { holes, body, .. } => {
                     for h in holes {
-                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, h, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     }
-                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                }
+                // An evidence-passing handler runs its body under the handler,
+                // and a perform site runs the operation's arguments: both are
+                // ordinary evaluation, so a recursive call under either is a
+                // call. Without these arms a loop that recurses through an
+                // effectful call is invisible to the reader.
+                ECore::HandleEvidence { handler, body, .. } => {
+                    walk(checker, handler, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                    walk(checker, body, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                }
+                ECore::Perform { args, .. } => {
+                    for a in args {
+                        walk(checker, a, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
+                    }
+                }
+                ECore::EffCheck(inner, _) => {
+                    walk(checker, inner, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad)
                 }
                 ECore::Case { scrut, alts } => {
-                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                    walk(checker, scrut, id, origins, aliases, ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     let scrut_origins = term_origins(checker, scrut, origins, aliases, ctors, positive_vars, 0);
                     let scrut_inline = if scrut_origins.is_empty() {
                         inline_ctor_components(checker, scrut, origins, aliases, ctors, positive_vars, 0)
@@ -19074,7 +19471,7 @@ impl Checker {
                             }
                             CPat::Wild => {}
                         }
-                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, self_graphs, peer_calls, bad);
+                        walk(checker, &a.body, id, &nested_origins, &nested_aliases, &nested_ctors, positive_vars, params, peers, self_graphs, peer_calls, bad);
                     }
                 }
                 _ => {}
@@ -19088,39 +19485,21 @@ impl Checker {
         let init_pos = PositiveVars::new();
         let mut self_graphs = Vec::new();
         let mut peer_calls = Vec::new();
-        let mut bad = Vec::new();
         walk(
             self,
             body,
-            id,
+            graph_key,
             &init_origins,
             &Aliases::new(),
             &CtorCtx::default(),
             &init_pos,
             params,
+            peers,
             &mut self_graphs,
             &mut peer_calls,
-            &mut bad,
+            bad,
         );
-        if !bad.is_empty() {
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {} (obligation status: unsupported; supply a structural or size-change decrease)",
-                    bad[0]
-                ),
-            ));
-        }
-        if let Err(failure) = crate::sct::verify_single_fn(params.len(), &self_graphs) {
-            let detail = failure.describe(&[name]);
-            return Err(Error::at(
-                span,
-                format!(
-                    "{name} is a `spec`/`proof` definition and must terminate: {detail} (obligation status: unsupported; supply a structural or size-change decrease)"
-                ),
-            ));
-        }
-        Ok(peer_calls)
+        Ok((self_graphs, peer_calls))
     }
 
     /// Solve the equation's dictionary wants, reify implicit index

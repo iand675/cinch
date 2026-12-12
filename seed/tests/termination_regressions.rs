@@ -2003,3 +2003,358 @@ fn a_rebound_measure_variable_keeps_a_real_descent() {
          main = 0\n",
     );
 }
+
+// ---------------------------------------- top-level lambda values
+
+#[test]
+fn a_top_level_lambda_value_reads_the_lambdas_parameters() {
+    // `va = \n -> ...` records no pattern arity, so a call `va (n - 1)` from a
+    // mutual group carried more arguments than the definition's own arity and
+    // the size-change check gave up. The value is that lambda: its parameters
+    // are the definition's, and the descent is real.
+    accepts(
+        "top-lambda-mutual-descent",
+        "va: Nat -> Int\n\
+         va = \\n -> if n == 0 then 0 else vb (n - 1)\n\
+         vb: Nat -> Int\n\
+         vb = \\n -> if n == 0 then 1 else va (n - 1)\n\
+         \n\
+         main: Int\n\
+         main = if va 4 == 0 then (if vb 5 == 0 then (if vb 4 == 1 then 0 else 1) else 1) else 1\n",
+    );
+}
+
+#[test]
+fn a_top_level_lambda_value_that_does_not_descend_is_refused() {
+    // Reading the lambda's parameters must not turn the arity fix into a
+    // proof: this loop applies its own parameter unchanged at the same size.
+    rejects(
+        "top-lambda-self-loop",
+        "va: Nat -> Int\n\
+         va = \\n -> va n\n\
+         \n\
+         main: Int\n\
+         main = va 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_partial_application_of_a_top_level_lambda_value_is_refused() {
+    // The lambda takes one parameter; a call that supplies fewer arguments
+    // than that arity is a partial application, not a full call, and it
+    // descends nowhere.
+    rejects(
+        "top-lambda-partial-application",
+        "va: Nat -> Nat -> Int\n\
+         va = \\n m -> va n\n\
+         \n\
+         main: Int\n\
+         main = va 1 2\n",
+        "not proved terminating",
+    );
+}
+
+// --------------------------------------- eager value cycles
+
+#[test]
+fn an_eager_self_referencing_value_is_named_as_an_eager_cycle() {
+    // A nullary value that reads itself outside any lambda loops while it
+    // initializes. The refusal names the eager reference cycle rather than
+    // reporting a termination failure of a `spec`/`proof` definition.
+    rejects(
+        "eager-value-self",
+        "a: Nat\n\
+         a = a + 1\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "is part of an eager reference cycle",
+    );
+}
+
+#[test]
+fn a_runtime_spin_does_not_claim_to_be_a_spec_definition() {
+    // A runtime definition that fails its termination check is refused as a
+    // runtime definition. The message must not call it a `spec`/`proof`
+    // definition, which it is not.
+    rejects(
+        "runtime-spin-wording",
+        "spin: Nat -> Int\n\
+         spin n = spin n\n\
+         \n\
+         main: Int\n\
+         main = spin 0\n",
+        "is not proved terminating",
+    );
+}
+
+#[test]
+fn a_runtime_spin_is_never_described_as_a_spec() {
+    // The same refusal must not mention the logical fragment's wording.
+    let source = "spin: Nat -> Int\n\
+         spin n = spin n\n\
+         \n\
+         main: Int\n\
+         main = spin 0\n";
+    match check("runtime-spin-wording-absent", source) {
+        Ok(()) => panic!("runtime-spin-wording-absent: expected the module to be refused"),
+        Err(error) => assert!(
+            !error.contains("`spec`/`proof` definition"),
+            "runtime-spin-wording-absent: error {error:?} calls a runtime definition a `spec`/`proof` definition"
+        ),
+    }
+}
+
+#[test]
+fn a_spec_still_says_it_is_a_spec_definition() {
+    // The logical wording stays where it belongs.
+    rejects(
+        "spec-wording",
+        "spec s: Nat -> Int\n\
+         s n = s n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "is a `spec`/`proof` definition and must terminate",
+    );
+}
+
+// ---------------------------------- non-call recursive references
+
+#[test]
+fn a_recursive_value_passed_as_an_argument_is_a_cycle() {
+    // `fa` and `fb` are mutually recursive, and `fb` reaches `fa` only by
+    // being passed to `apply`. A reference that is not the head of a call
+    // still reaches the definition, so the cycle must be refused.
+    rejects(
+        "non-call-peer-reference",
+        "apply: (Nat -> Int) -> Nat -> Int\n\
+         apply f x = f x\n\
+         \n\
+         fa: Nat -> Int\n\
+         fa n = apply fb n\n\
+         \n\
+         fb: Nat -> Int\n\
+         fb n = fa n\n\
+         \n\
+         main: Int\n\
+         main = fa 3\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_recursive_value_aliased_by_a_let_is_a_cycle() {
+    // `let g = vb` holds the reference; applying `g` runs `vb`, which calls
+    // back. The alias must not hide the cycle.
+    rejects(
+        "let-alias-peer-reference",
+        "vb: Nat -> Int\n\
+         vb n = vb n\n\
+         \n\
+         use: Nat -> Int\n\
+         use n =\n\
+         \x20 let g = vb in\n\
+         \x20 g n\n\
+         \n\
+         main: Int\n\
+         main = use 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_recursive_value_stored_in_a_tuple_field_is_a_cycle() {
+    // A tuple field holds the reference; a cycle that turns on the field is
+    // still a cycle.
+    rejects(
+        "tuple-field-peer-reference",
+        "pair: (Nat -> Int, Nat)\n\
+         pair = (\\n -> fst pair n, 0)\n\
+         \n\
+         fst: (Nat -> Int, Nat) -> (Nat -> Int)\n\
+         fst p = case p of (f, _) -> f\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+// ------------------------------ structural combinators by identity
+
+#[test]
+fn a_user_classes_map_is_not_a_structural_combinator() {
+    // Any class may declare `map`. This one's `map` applies the function to a
+    // value it already had, without descending, so the recursion below never
+    // gets smaller and must be refused.
+    rejects(
+        "user-class-map-not-structural",
+        "signature Mapper c\n\
+         \x20 map: (c -> Int) -> c -> Int\n\
+         \n\
+         instance Mapper_Nat: Mapper Nat\n\
+         \x20 map g x = g (x + 1)\n\
+         \n\
+         spec s: Nat -> Int\n\
+         s n = map s n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_user_classes_map_that_descends_nothing_is_refused_for_a_runtime_definition_too() {
+    // The same shape without `spec`: a runtime definition must also be
+    // refused, and named as a runtime definition.
+    rejects(
+        "user-class-map-runtime",
+        "signature Mapper c\n\
+         \x20 map: (c -> Int) -> c -> Int\n\
+         \n\
+         instance Mapper_Nat: Mapper Nat\n\
+         \x20 map g x = g (x + 1)\n\
+         \n\
+         f: Nat -> Int\n\
+         f n = map f n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+// ------------------------------------------ local letrec groups
+
+#[test]
+fn a_local_letrec_self_loop_is_refused() {
+    // A local `letrec` member's recursion is a real loop. It used to be
+    // invisible to the reader, which only walked the definition's body.
+    rejects(
+        "local-letrec-self-loop",
+        "main: Int\n\
+         main =\n\
+         \x20 letrec go: Nat -> Int; go = \\k -> go (k + 1) in\n\
+         \x20 go 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_local_letrec_member_descending_structurally_is_admitted() {
+    // The positive half: a group member that really descends stays admitted.
+    accepts(
+        "local-letrec-structural",
+        "data Peano\n\
+         \x20 | Pz\n\
+         \x20 | Ps Peano\n\
+         \n\
+         main: Int\n\
+         main =\n\
+         \x20 letrec down: Peano -> Int; down = \\p -> case p of Pz -> 0; Ps q -> down q in\n\
+         \x20 down Pz\n",
+    );
+}
+
+#[test]
+fn a_local_letrec_member_reaching_the_enclosing_definition_is_refused() {
+    // A group member that calls the enclosing definition at the same size is
+    // a cycle through the group.
+    rejects(
+        "local-letrec-into-enclosing",
+        "va: Nat -> Int\n\
+         va = \\n -> letrec go: Nat -> Int; go = \\k -> va (k + 1) in go n\n\
+         \n\
+         main: Int\n\
+         main = va 0\n",
+        "not proved terminating",
+    );
+}
+
+// -------------------------------- effectful calls carry recursion
+
+#[test]
+fn recursion_through_an_effectful_call_is_seen() {
+    // The call walk had no `EffCheck`/`HandleEvidence`/`Perform` arm, so a
+    // recursive call under an effectful wrapper was invisible. This loop
+    // recurses at the same size and must be refused.
+    rejects(
+        "effectful-recursion",
+        "import effect/throw\n\
+         \n\
+         spin: Nat -> [Throw String] Int\n\
+         spin n = spin n\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_structural_effectful_task_stays_admitted() {
+    // The positive half: an effectful function that descends structurally is
+    // still admitted, so the new arms do not refuse ordinary effectful code.
+    accepts(
+        "effectful-structural",
+        "import effect/throw\n\
+         \n\
+         data Peano\n\
+         \x20 | Pz\n\
+         \x20 | Ps Peano\n\
+         \n\
+         down: Peano -> [Throw String] Int\n\
+         down p = case p of\n\
+         \x20 Pz -> 0\n\
+         \x20 Ps q -> down q\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
+
+// ---------------------------------------- method dispatch back edges
+
+#[test]
+fn a_call_back_through_a_user_instance_is_a_cycle() {
+    // `run` is a class method, and this instance's `run` calls `helper`,
+    // which calls `run` again. A method call dispatches to code, so the
+    // back edge through it is a cycle.
+    rejects(
+        "instance-method-back-edge",
+        "signature Run a\n\
+         \x20 run: a -> Nat -> Int\n\
+         \n\
+         data T\n\
+         \x20 | T0: T\n\
+         \n\
+         instance Run_T: Run T\n\
+         \x20 run t n = helper t n\n\
+         \n\
+         helper: T -> Nat -> Int\n\
+         helper t n = run t n\n\
+         \n\
+         main: Int\n\
+         main = helper T0 3\n",
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_call_through_a_base_instance_that_descends_is_admitted() {
+    // The positive half: the base list `foldr` descends structurally over
+    // the list, so a fold that recurses over the tail is admitted.
+    accepts(
+        "base-foldr-descends",
+        "import data/list (List, Nil, Cons, foldr)\n\
+         \n\
+         sum-list: List Nat -> Nat\n\
+         sum-list xs = foldr (\\y acc -> y + acc) 0 xs\n\
+         \n\
+         main: Int\n\
+         main = 0\n",
+    );
+}
