@@ -245,12 +245,12 @@ fn imported_tactic_lemmas_need_checked_evidence() {
     law bound: (x: a) -> Eq (val x) 0
   instance ClaimNat: Claim Nat
     val n = if n < 3 then 0 else 1
-  proof same: (n: Nat) -> n == n
-  same n = refl
+  proof flip-twice: (b: Bool) -> not (not b) == b
+  flip-twice b = not-not b
 module Main
   import Lib
-  proof use-same: (n: Nat) -> n == n
-  use-same n = by rw [Lib/same]
+  proof use-flip: (b: Bool) -> not (not b) == b
+  use-flip b = by rw [Lib/flip-twice]
 "#;
     check_sources(source, "Main.cinch").expect("a checked imported equality is admissible");
     for tactic in ["rw", "simp"] {
@@ -374,4 +374,6 @@ instance ToggleSwitch: Toggle Switch
     assert_eq!(layout.repr, "unpack(bits)");
     assert!(main.laws.iter().any(|l| l.instance == "Main.ToggleSwitch"
         && l.law == "involution" && l.status == "checked (3 samples)"), "{:?}", main.laws);
+    let broken = source.replace("BitsOf (not a) b", "BitsOf True b");
+    expect_err("broken-unpack", &broken, "instance `Main.ToggleSwitch` breaks class law");
 }

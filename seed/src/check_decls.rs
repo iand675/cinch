@@ -22347,14 +22347,25 @@ impl Checker {
                     let mut field_sets: Vec<Vec<Value>> = Vec::new();
                     let mut ok = true;
                     let ctor = fn_id(&tk.module, cname);
-                    let (storage, slots): (_, Vec<Ty>) = if let Some(plan) = self.unpacked_records.get(&ctor) {
-                        (UnpackedRecord::storage_unit(&ctor), plan.fields.iter().flat_map(|f| f.slots.iter().cloned()).collect())
+                    let (storage, slots): (_, Vec<(Ty, bool)>) = if let Some(plan) = self.unpacked_records.get(&ctor) {
+                        // Packed field extraction produces raw words. Sample
+                        // those physical slots in the same representation.
+                        (UnpackedRecord::storage_unit(&ctor), plan.fields.iter().flat_map(|f| {
+                            let packed = matches!(&f.ctor, Some(ECore::Ctor(id, _))
+                                if matches!(self.niche_ctors.get(id), Some((_, NicheCtorPlan::Packed { .. }))));
+                            f.slots.iter().cloned().map(move |ty| (ty, packed))
+                        }).collect())
                     } else {
                         (ctor, field_tys.iter().zip(field_erased).filter(|(_, erased)| !**erased)
-                            .map(|(ft, _)| Self::subst_ty(ft, &map)).collect())
+                            .map(|(ft, _)| (Self::subst_ty(ft, &map), false)).collect())
                     };
-                    for ft in slots {
-                        let samples = self.law_samples(&ft, depth - 1);
+                    for (ft, packed) in slots {
+                        let mut samples = self.law_samples(&ft, depth - 1);
+                        if packed {
+                            for sample in &mut samples {
+                                if let Value::Bool(b) = sample { *sample = Value::Word(i64::from(*b)); }
+                            }
+                        }
                         if samples.is_empty() {
                             ok = false;
                             break;
