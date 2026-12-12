@@ -1791,7 +1791,7 @@ fn parse_dependencies(manifest: &Value, owner: &str) -> Result<Vec<Dependency>> 
     Ok(out)
 }
 
-fn resolve_dependency_dir(base: &Path, path: &str) -> PathBuf {
+pub(crate) fn resolve_dependency_dir(base: &Path, path: &str) -> PathBuf {
     let joined = if Path::new(path).is_absolute() {
         PathBuf::from(path)
     } else {

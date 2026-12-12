@@ -351,6 +351,12 @@ pub struct Package {
     /// metadata. Applied last, excluded from the lock, and recorded in
     /// the build so a reproducibility check can refuse the artifact.
     pub local_link: LinkSpec,
+    /// The `[dependencies]` entries whose source is a path: the package
+    /// directories this one depends on. The project loader follows them, so
+    /// a dependent's manifest is found where its package lives, not only
+    /// under a `vendor/` directory (`design/package-management.md`,
+    /// "Sources").
+    pub path_dependencies: Vec<PathBuf>,
     /// The manifest bytes' content hash, recorded by [`Package::parse`].
     /// The package store keys on it (see `crate::store::package_key`), so
     /// an edit to the manifest that changes the module set or paths moves
@@ -439,6 +445,22 @@ impl Package {
                 }
             }
         }
+        let mut path_dependencies: Vec<PathBuf> = Vec::new();
+        if let Some(deps) = obj.get("dependencies") {
+            for dep in deps.as_array().map_err(wrap)? {
+                let dep = dep.as_object().map_err(wrap)?;
+                if dep.get("source").and_then(|s| s.as_str().ok()) != Some("path") {
+                    continue;
+                }
+                let path = dep
+                    .get("path")
+                    .and_then(|p| p.as_str().ok())
+                    .ok_or_else(|| {
+                        Error::plain("package manifest: a path dependency needs `path`")
+                    })?;
+                path_dependencies.push(PathBuf::from(path));
+            }
+        }
         let mut meta_plugins: Vec<crate::pkg::MetaPluginGrant> = Vec::new();
         if let Some(raw_plugins) = obj.get("meta_plugins") {
             for (i, entry) in raw_plugins.as_array().map_err(wrap)?.iter().enumerate() {
@@ -475,6 +497,7 @@ impl Package {
             link,
             raw_link,
             local_link,
+            path_dependencies,
             manifest_hash: crate::interface::content_hash(text),
             meta_plugins,
         })
@@ -2881,13 +2904,28 @@ fn discover_manifests(dir: &Path) -> Result<Vec<DiscoveredManifest>> {
 /// Every manifest a project contains, parsed once. Both profiles of the
 /// build resolve these, and a refusal reads the declarations they carry,
 /// so the discovery and the parse happen here rather than per profile.
-/// Also returns the directories of the vendored manifests: the project's
+/// Also returns the directories of the dependency manifests: the project's
 /// dependencies, as opposed to its own packages.
+///
+/// A `[dependencies]` entry with a path source names a package wherever it
+/// lives, so the loader follows it from the manifest that declares it, the
+/// way the source path does (`design/package-management.md`, "Sources"),
+/// instead of requiring the package to be vendored under the project. A
+/// followed package is a dependency of the whole project, so it joins the
+/// vendored set: its modules are dependency modules, and its sources are
+/// checked the way a vendored dependency's are.
 fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<PathBuf>)> {
     let mut out: Vec<(PathBuf, Package)> = Vec::new();
     let mut vendored: HashSet<PathBuf> = HashSet::new();
     let mut local_names: HashSet<String> = HashSet::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut pending: Vec<PathBuf> = Vec::new();
     for entry in discover_manifests(dir)? {
+        let canonical = std::fs::canonicalize(&entry.package_dir)
+            .unwrap_or_else(|_| entry.package_dir.clone());
+        if !seen.insert(canonical) {
+            continue;
+        }
         let pkg = Package::parse(&entry.text).map_err(|e| {
             Error::plain(format!("{}: {e}", entry.manifest_path.display()))
         })?;
@@ -2899,9 +2937,77 @@ fn project_manifests(dir: &Path) -> Result<(Vec<(PathBuf, Package)>, HashSet<Pat
         } else {
             local_names.insert(pkg.name.clone());
         }
+        // The project's own manifests are the ones a build resolves from:
+        // their path dependencies must exist. A vendored manifest's paths
+        // describe the project it was installed from, so it contributes no
+        // directory of its own; the packages it names are reached from the
+        // project's manifests.
+        if !entry.is_vendor {
+            follow_path_dependencies(&entry, &pkg, true, &mut pending)?;
+        }
         out.push((entry.package_dir, pkg));
     }
+    // Then the packages those manifests reach by path, in directory order,
+    // so discovery does not depend on the order the declarations appear in.
+    let mut dependencies: Vec<(PathBuf, Package)> = Vec::new();
+    let mut pending = pending;
+    while let Some(dep_dir) = pending.pop() {
+        let canonical = std::fs::canonicalize(&dep_dir).unwrap_or_else(|_| dep_dir.clone());
+        if !seen.insert(canonical) {
+            continue;
+        }
+        let manifest_path = dep_dir.join(crate::manifest::PACKAGE_MANIFEST);
+        let text = std::fs::read_to_string(&manifest_path)
+            .map_err(|e| Error::plain(format!("{}: {e}", manifest_path.display())))?;
+        let pkg = Package::parse(&text).map_err(|e| {
+            Error::plain(format!("{}: {e}", manifest_path.display()))
+        })?;
+        // A path dependency the project declares itself is the project's
+        // package, already loaded: its copy is the one that counts.
+        if local_names.contains(&pkg.name) {
+            continue;
+        }
+        let entry = DiscoveredManifest { package_dir: dep_dir, manifest_path, text, is_vendor: true };
+        follow_path_dependencies(&entry, &pkg, false, &mut pending)?;
+        vendored.insert(entry.package_dir.clone());
+        dependencies.push((entry.package_dir, pkg));
+    }
+    dependencies.sort_by(|a, b| a.0.cmp(&b.0));
+    out.extend(dependencies);
     Ok((out, vendored))
+}
+
+/// Queue the package directories `pkg` names as path dependencies, resolved
+/// from the manifest that declares them. With `strict` a declared path that
+/// is not a package is an error; otherwise a dependency this project
+/// already has another way is simply not followed from here.
+fn follow_path_dependencies(
+    entry: &DiscoveredManifest,
+    pkg: &Package,
+    strict: bool,
+    pending: &mut Vec<PathBuf>,
+) -> Result<()> {
+    for path in &pkg.path_dependencies {
+        let dep_dir = crate::pkg::resolve_dependency_dir(
+            &entry.package_dir,
+            &path.to_string_lossy(),
+        );
+        if !dep_dir.join(crate::manifest::PACKAGE_MANIFEST).is_file() {
+            if strict {
+                return Err(Error::plain(format!(
+                    "{}: package {} declares path dependency `{}`, and {} has no {}",
+                    entry.manifest_path.display(),
+                    pkg.name,
+                    path.display(),
+                    dep_dir.display(),
+                    crate::manifest::PACKAGE_MANIFEST
+                )));
+            }
+            continue;
+        }
+        pending.push(dep_dir);
+    }
+    Ok(())
 }
 
 /// Resolve every package in a project for one profile, and refuse two
@@ -12018,6 +12124,62 @@ modules = [{ path = "main.cinch" }]
         )
         .unwrap();
         assert_eq!(pkg.name, "acme/shorthand");
+        assert_eq!(pkg.path_dependencies, vec![PathBuf::from("../local")], "only the path entry is a directory to follow");
+    }
+
+    /// A package declares its dependency by path: the loader follows it from
+    /// that manifest, so the dependency's modules are in the project without
+    /// being vendored under it (`design/package-management.md`, "Sources").
+    #[test]
+    fn path_dependencies_are_followed_from_the_declaring_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("app")).unwrap();
+        std::fs::create_dir_all(root.join("libs/util")).unwrap();
+        std::fs::write(
+            root.join("libs/util/package.toml"),
+            "schema = 2\nname = \"acme/util\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"util.cinch\", exposed = true }]\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("libs/util/util.cinch"), "export answer\nanswer = 42\n").unwrap();
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/util\" }\n",
+        )
+        .unwrap();
+        std::fs::write(root.join("app/main.cinch"), "import util\nmain = answer\n").unwrap();
+        let loaded = load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        )
+        .unwrap();
+        assert!(loaded.order.contains(&"util".to_string()), "the dependency's module is in the project: {:?}", loaded.order);
+        assert!(loaded.order.contains(&"main".to_string()));
+        assert_eq!(loaded.packages.len(), 2, "the project and its dependency");
+        // The dependency is a dependency, not a project package: a
+        // diagnostic names it `<package>/<path>`.
+        assert_eq!(loaded.display.get("util").map(String::as_str), Some("acme/util/util.cinch"));
+
+        // A path that names no package is refused, not silently skipped.
+        std::fs::write(
+            root.join("app/package.toml"),
+            "schema = 2\nname = \"acme/app\"\nversion = \"0.1.0\"\nprelude = \"none\"\nmodules = [{ path = \"main.cinch\" }]\n\n[dependencies]\n\"acme/util\" = { path = \"../libs/absent\" }\n",
+        )
+        .unwrap();
+        let err = match load_project_for(
+            &root.join("app/main.cinch"),
+            &crate::core::BuildProfiles::native(),
+            None,
+            None,
+            true,
+        ) {
+            Ok(_) => panic!("a path dependency without a manifest must be refused"),
+            Err(e) => e,
+        };
+        assert!(err.to_string().contains("libs/absent"), "{err}");
     }
 }
 

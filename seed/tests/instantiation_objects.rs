@@ -35,8 +35,18 @@ total: forall a. (p: Pretty a) => a -> Int
 total x = pretty-twice x + 1
 ";
 
-const APP_MANIFEST: &str =
-    "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n";
+/// The program's manifest: `main`, a path dependency on `acme/util` at
+/// `lib/util`, and one on each package `dependencies` names (package name,
+/// directory relative to the project).
+fn app_manifest(dependencies: &[(String, String)]) -> String {
+    let mut text = String::from(
+        "schema = 2\nname = \"demo/app\"\nversion = \"0.1.0\"\n\nmodules = [\n  { path = \"main.cinch\" },\n]\n\n[dependencies]\n\"acme/util\" = { path = \"lib/util\" }\n",
+    );
+    for (name, dir) in dependencies {
+        text.push_str(&format!("\"acme/{name}\" = {{ path = \"{dir}\" }}\n"));
+    }
+    text
+}
 
 const A: &str = "\
 export a-total
@@ -56,9 +66,18 @@ b-total: Int -> Int
 b-total n = total (Circle n) + 1
 ";
 
-/// A vendored package's manifest: one module.
-fn manifest(name: &str, module: &str) -> String {
-    format!("schema = 2\nname = \"acme/{name}\"\nversion = \"0.1.0\"\n\nmodules = [\n  {{ path = \"{module}.cinch\" }},\n]\n")
+/// A package's manifest: one module, and a path dependency on each of
+/// `dependencies` (package name, directory relative to this one).
+fn manifest(name: &str, module: &str, dependencies: &[(&str, &str)]) -> String {
+    let mut text = format!(
+        "schema = 2\nname = \"acme/{name}\"\nversion = \"0.1.0\"\n\nmodules = [\n  {{ path = \"{module}.cinch\" }},\n]\n"
+    );
+    for (dep, dir) in dependencies {
+        text.push_str(&format!(
+            "\n[dependencies]\n\"{dep}\" = {{ path = \"{dir}\" }}\n"
+        ));
+    }
+    text
 }
 
 fn write_files(root: &Path, files: &[(&str, &str)]) {
@@ -90,20 +109,28 @@ fn ok(result: Output, what: &str) -> String {
     stderr
 }
 
-/// A project of `main` vendoring `acme/util` (from `util`) and, by
-/// manifest and source, the packages `extra` names, with `acme/util`'s
-/// package object built: the project and the object.
+/// A project of `main` whose `package.toml` depends on `acme/util` by path
+/// (`lib/util`), plus the packages `extra` names in `packages/`, each
+/// depending on `acme/util` by path too. Nothing is vendored: an
+/// interface-checked build follows the declared path dependencies
+/// (design/package-management.md, "Sources"). `acme/util`'s package object
+/// is built from its source: the project and the object.
 fn project(main: &str, util: &str, extra: &[(&str, &str, &str)], caches: &Path) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("project dir");
+    let declared: Vec<(String, String)> = extra
+        .iter()
+        .map(|(name, _, _)| ((*name).to_string(), format!("packages/{name}")))
+        .collect();
+    let manifest_text = app_manifest(&declared);
     write_files(dir.path(), &[
-        ("package.toml", APP_MANIFEST),
+        ("package.toml", &manifest_text),
         ("main.cinch", main),
-        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
-        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+        ("lib/util/package.toml", UTIL_MANIFEST),
+        ("lib/util/text/util.cinch", util),
     ]);
     for (name, module, source) in extra {
-        write_files(&dir.path().join(format!("vendor/acme/{name}/0.1.0")), &[
-            ("package.toml", &manifest(name, module)),
+        write_files(&dir.path().join(format!("packages/{name}")), &[
+            ("package.toml", &manifest(name, module, &[("acme/util", "../../lib/util")])),
             (&format!("{module}.cinch"), source),
         ]);
     }
@@ -113,7 +140,7 @@ fn project(main: &str, util: &str, extra: &[(&str, &str, &str)], caches: &Path) 
 
 /// Build `acme/util`'s package object from its current source.
 fn build_util(project: &Path, caches: &Path) -> PathBuf {
-    let package = project.join("vendor/acme/util/0.1.0");
+    let package = project.join("lib/util");
     let object = package.join("util.o");
     ok(
         cinch(&package, caches, &["emit-object", "text/util.cinch", "-o", object.to_str().unwrap(), "--package-module", "text/util"]),
@@ -125,14 +152,13 @@ fn build_util(project: &Path, caches: &Path) -> PathBuf {
 /// Build the package object of `module` (package `name`, from `source`)
 /// in its own directory under `project`, linking `util` and checked from
 /// its interface: `<name>.o` beside `build/package.cpk`. The package
-/// vendors `acme/util`'s manifest, which is all an interface-checked
-/// build reads of it.
+/// declares its `acme/util` dependency by path, and an interface-checked
+/// build follows it to `lib/util` for the manifest alone.
 fn build_package(project: &Path, caches: &Path, name: &str, module: &str, source: &str, util: &Path, scope: &str) -> PathBuf {
     let package = project.join("packages").join(name);
     write_files(&package, &[
-        ("package.toml", &manifest(name, module)),
+        ("package.toml", &manifest(name, module, &[("acme/util", "../../lib/util")])),
         (&format!("{module}.cinch"), source),
-        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
     ]);
     let object = package.join(format!("{name}.o"));
     let source = format!("{module}.cinch");
@@ -147,9 +173,16 @@ fn build_package(project: &Path, caches: &Path, name: &str, module: &str, source
 /// Build and run `main.cinch` in `dir` linking `objects`, checked from
 /// their interfaces: the run's exit code and the build's stderr.
 fn build_and_run(dir: &Path, caches: &Path, objects: &[&Path], scope: &str) -> (Option<i32>, String) {
-    let stderr = build_with_cache(dir, caches, objects, scope, false);
+    let stderr = build(dir, caches, objects, scope);
     let run = Command::new(dir.join("bin")).output().expect("run the program");
     (run.status.code(), stderr)
+}
+
+/// Build `main.cinch` in `dir` linking `objects` and return the build's
+/// stderr, with the query cache switched off: every build checks and
+/// instantiates afresh.
+fn build(dir: &Path, caches: &Path, objects: &[&Path], scope: &str) -> String {
+    build_with_cache(dir, caches, objects, scope, false)
 }
 
 /// The same build, reusing and storing the query cache when `cache` holds:
@@ -292,7 +325,7 @@ fn a_package_body_edit_replaces_the_instantiation_but_not_a_module_scope_consume
     let before = instantiations(caches.path());
     // The same contract, another body for `total`.
     let edited = UTIL.replace("total x = pretty-twice x + 1", "total x = pretty-twice x + 2");
-    std::fs::write(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch"), edited).unwrap();
+    std::fs::write(dir.path().join("lib/util/text/util.cinch"), edited).unwrap();
     let util = build_util(dir.path(), caches.path());
     let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
     assert!(std::fs::read(&a).unwrap() == a_before, "the consumer's object does not change");
@@ -345,6 +378,8 @@ fn an_instantiation_cache_hit_refreshes_the_object_time() {
     let objects = instantiations(caches.path());
     assert_eq!(objects.len(), 1, "one instantiation: {objects:?}");
     let object = objects[0].join("instantiation.o");
+    // An object used a fortnight ago is old enough for the default
+    // `cache gc` age limit.
     let old = std::time::SystemTime::now() - std::time::Duration::from_secs(14 * 24 * 60 * 60);
     let file = std::fs::OpenOptions::new().write(true).open(&object).unwrap();
     file.set_modified(old).unwrap();
@@ -355,4 +390,38 @@ fn an_instantiation_cache_hit_refreshes_the_object_time() {
     assert_eq!(instantiations(caches.path()), objects, "no object is rebuilt");
     let refreshed = std::fs::metadata(&object).unwrap().modified().unwrap();
     assert!(refreshed > old, "the hit refreshed the object's time");
+}
+
+/// An interface-checked build resolves its path dependencies from their
+/// manifests and never needs their sources: with `acme/util`'s `.cinch`
+/// files gone, the dependent package and the program still build and run
+/// against its interface.
+#[test]
+fn an_interface_build_follows_a_path_dependency_without_its_source() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/a\n\nmain: Int\nmain = a-total 2\n";
+    let (dir, util) = project(main, UTIL, &[("a", "text/a", A)], caches.path());
+    // Only `acme/util`'s manifest stays. The dependent package builds from
+    // its interface, and the program from the dependent's: the path
+    // dependency is resolved from the manifest, and no source is read.
+    std::fs::remove_dir_all(dir.path().join("lib/util/text")).unwrap();
+    let a = build_package(dir.path(), caches.path(), "a", "text/a", A, &util, "module");
+    let (code, stderr) = build_and_run(dir.path(), caches.path(), &[&util, &a], "module");
+    assert_eq!(code, Some(9), "{stderr}");
+}
+
+/// A path dependency whose directory has no manifest is refused by name
+/// instead of silently vanishing from the build.
+#[test]
+fn a_path_dependency_without_a_manifest_is_refused() {
+    let caches = tempfile::tempdir().unwrap();
+    let main = "module main\n\nimport text/util\n\nmain: Int\nmain = total (Square 2)\n";
+    let (dir, util) = project(main, UTIL, &[], caches.path());
+    std::fs::remove_file(dir.path().join("lib/util/package.toml")).unwrap();
+    let mut args = vec!["build", "main.cinch", "-o", "bin", "--package-object", util.to_str().unwrap()];
+    args.extend(["--dependency-checking", "interface", "--lowering-scope", "whole"]);
+    let result = cinch(dir.path(), caches.path(), &args);
+    let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
+    assert_ne!(result.status.code(), Some(0), "a missing dependency manifest is refused: {stderr}");
+    assert!(stderr.contains("lib/util") && stderr.contains("package.toml"), "{stderr}");
 }
