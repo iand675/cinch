@@ -6558,6 +6558,23 @@ fn concurrent_positions(scheme: &Scheme) -> Vec<usize> {
     positions
 }
 
+/// Whether a pattern binds the source name `binder` anywhere inside it.
+fn pat_binds(pat: &ast::Pat, binder: &str) -> bool {
+    match pat {
+        ast::Pat::Var(n, _) => n.text == binder,
+        ast::Pat::As(n, inner, _) => n.text == binder || pat_binds(inner, binder),
+        ast::Pat::Con(_, args, _) | ast::Pat::Tuple(args, _) | ast::Pat::List(args, _) => {
+            args.iter().any(|p| pat_binds(p, binder))
+        }
+        ast::Pat::Cons(head, tail, _) => pat_binds(head, binder) || pat_binds(tail, binder),
+        ast::Pat::Record { fields, .. } => fields.iter().any(|f| match f {
+            ast::PatRecordField::Field(_, Some(inner)) => pat_binds(inner, binder),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
 /// Whether what a definition of `arity` visible parameters returns
 /// carries a `Concurrent` computation: the definition checks the captures
 /// of the value it returns, so its callers may send the result to another
@@ -7329,6 +7346,11 @@ struct Checker {
     /// equation no longer carries its patterns; the arity must not be
     /// read from the released equation.
     top_visible_arity: HashMap<String, usize>,
+    /// Which `(module, name, position)` `%1` `Concurrent` parameters are
+    /// used exactly once in a form that preserves the caller's one-shot
+    /// promise. A caller's `%1` capture may move into such a position and
+    /// nowhere else.
+    concurrent_param_oneshot: HashMap<String, bool>,
     top_eqs_by_module: HashMap<String, ModuleEquations>,
     /// Built only if index reduction needs the source equations for a symbol.
     top_eqs_by_symbol: std::cell::OnceCell<HashMap<String, Vec<usize>>>,
@@ -8570,6 +8592,7 @@ impl Checker {
             syntax_context_values: HashMap::new(),
             top_eqs: Vec::new(),
             top_visible_arity: HashMap::new(),
+            concurrent_param_oneshot: HashMap::new(),
             top_eqs_by_module: HashMap::new(),
             top_eqs_by_symbol: std::cell::OnceCell::new(),
             top_recursion_groups: RefCell::new(HashMap::new()),

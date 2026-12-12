@@ -205,6 +205,18 @@ impl CoveragePath<'_> {
     }
 }
 
+/// How one occurrence of a `%1` `Concurrent` parameter is used.
+enum ParamUse {
+    /// A bare reference: an alias, a tuple element, a partial application's
+    /// argument, or a value use. Nothing preserves the promise.
+    Bare,
+    /// The scrutinee of a `case`: the computation is forced exactly once.
+    Force,
+    /// An argument of an application, at its position counted from the end
+    /// of the flattened spine (the callee's last parameter).
+    Application(ast::Term, usize),
+}
+
 impl Checker {
     // ------------------------------------------------------------ terms
 
@@ -783,7 +795,10 @@ impl Checker {
                     eff: EffRow::closed(vec![EffLabel::with_arg("IO", r.clone())]),
                     inner: Box::new(Ty::Unit),
                 };
-                let cancel_core = self.check_joined_task_body(env, &args[0], &cancel_ty)?;
+                // The wake-up hook runs zero or one times (only when the
+                // caller cancels), so it never receives a moved capture: it
+                // is checked against the ordinary `Share` rule.
+                let cancel_core = self.check(env, &args[0], &cancel_ty)?;
                 let work_row = EffRow {
                     labels: vec![EffLabel::plain("Blocking")],
                     tail: e.tail.clone(),
@@ -2497,7 +2512,14 @@ impl Checker {
                         // drop it without running it (`%aff`, the default for
                         // a computation), so a `%1` capture must not move
                         // into it: those positions keep the `Share` rule.
+                        // The callee must also use the parameter exactly
+                        // once in a form that preserves the promise: a `%1`
+                        // parameter passed to a `%many` position, stored in
+                        // a tuple field, partially applied or aliased would
+                        // let the callee consume the caller's capture zero
+                        // or many times.
                         transferred = Self::call_arrow_mult(&ty) == Mult::One
+                            && self.concurrent_position_oneshot(&core, position)
                             && self.argument_is_fresh_closure(env, a, &Self::call_arrow_domain(&ty));
                         if transferred {
                             // The scope the callee spawns into. With more than
@@ -2520,7 +2542,7 @@ impl Checker {
                             });
                         }
                     }
-                    let checked = match ty {
+                    let checked: Result<(Option<ECore>, Ty, Ty, EffRow)> = (|| match ty {
                         Ty::Fun(dom, m, eff, cod) => {
                             self.check_performed_blocking(&eff, *span)?;
                             self.perform(&eff)?;
@@ -2555,7 +2577,7 @@ impl Checker {
                             if !apply_erased {
                                 self.check_handle_param(&dom, m, a.span())?;
                             }
-                            (c, *dom, *cod, eff)
+                            Ok((c, *dom, *cod, eff))
                         }
                         Ty::Pi { var, dom, mult, eff, cod } => {
                             self.check_performed_blocking(&eff, *span)?;
@@ -2588,7 +2610,7 @@ impl Checker {
                                 a.span(), "this argument has no index reading (this function's result type mentions its argument)",
                             ))?;
                             call_args.push((Some(subst.clone()), self.uni.zonk(&dom), a.span()));
-                            (c, *dom, cod.subst_idx(&var, &subst), eff)
+                            Ok((c, *dom, cod.subst_idx(&var, &subst), eff))
                         }
                         other
                             if matches!(other, Ty::Meta(_))
@@ -2609,19 +2631,19 @@ impl Checker {
                             self.uni.set_family_eq_span(prev_span);
                             ures?;
                             self.perform(&eff)?;
-                            (Some(self.check(env, a, &dom)?), dom, cod, eff)
+                            Ok((Some(self.check(env, a, &dom)?), dom, cod, eff))
                         }
                         other => {
-                            return Err(Error::at(
+                            Err(Error::at(
                                 a.span(),
                                 crate::diagnostic!("cannot apply a value of type {}", other),
-                            ));
+                            ))
                         }
-                    };
+                    })();
                     if transferred {
                         self.oneshot_frames.pop();
                     }
-                    let (arg_core, arg_dom, cod, effects) = checked;
+                    let (arg_core, arg_dom, cod, effects) = checked?;
                     // An argument the callee may send to another task: its
                     // signature carries a `Concurrent` computation here, so
                     // what is passed must be shareable across tasks (surface
@@ -8923,6 +8945,424 @@ impl Checker {
                 _ => Vec::new(),
             },
             _ => Vec::new(),
+        }
+    }
+
+    /// Record the one-shot verdict for every `%1` computation parameter of
+    /// `module`'s top-level definitions. Runs while the module's own
+    /// equations are present: `check_module_bodies` releases them once its
+    /// bodies are done. A definition that forwards its parameter to another
+    /// is read against that callee's recorded verdict, so a later module's
+    /// forwards resolve against the earlier module's record.
+    fn record_module_concurrent_param_oneshot(&mut self, module: &str) {
+        let mut targets: Vec<(String, usize)> = Vec::new();
+        for (name, _) in self
+            .top_eqs_by_module
+            .get(module)
+            .map(|equations| {
+                equations
+                    .by_name
+                    .keys()
+                    .map(|name| (name.clone(), ()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default()
+        {
+            let Some(value) = self
+                .values
+                .get(&name)
+                .and_then(|values| values.iter().find(|v| v.module == module))
+                .cloned()
+            else {
+                continue;
+            };
+            if !matches!(value.kind, ValueKind::TopFn) {
+                continue;
+            }
+            // Every `%1` computation parameter is a position a caller may
+            // move a `%1` capture into, provided the definition uses it
+            // exactly once without laundering it.
+            let mut rest = &value.scheme.ty;
+            let mut position = 0;
+            while let Ty::Fun(dom, m, _, cod) | Ty::Pi { dom, mult: m, cod, .. } = rest {
+                if *m == Mult::One && matches!(&**dom, Ty::Thunk { .. } | Ty::Fun(..) | Ty::Pi { .. }) {
+                    targets.push((name.clone(), position));
+                }
+                position += 1;
+                rest = cod;
+            }
+        }
+        targets.sort();
+        targets.dedup();
+        for (name, position) in &targets {
+            let key = format!("{module}.{name}#{position}");
+            self.concurrent_param_oneshot.entry(key).or_insert(true);
+        }
+        for (name, position) in &targets {
+            let key = format!("{module}.{name}#{position}");
+            let equations: Vec<Arc<ast::Equation>> = self
+                .top_equation_indices(module, name)
+                .iter()
+                .map(|&index| Arc::clone(&self.top_eqs[index].2))
+                .collect();
+            let refs: Vec<&ast::Equation> = equations.iter().map(|e| &**e).collect();
+            let preserving = self.parameter_used_one_shot(module, &refs, *position);
+            self.concurrent_param_oneshot.insert(key, preserving);
+        }
+    }
+
+    /// Whether a definition's `%1` `Concurrent` parameter is used in a
+    /// form that preserves the exactly-once promise its callers rely on:
+    /// each equation binds the parameter and uses it once, and that use
+    /// hands it on without laundering it, either
+    /// - directly to a task builtin (`spawn`, `race`, `timeout`,
+    ///   `with-background`, `run-blocking*`), which runs it once and joins
+    ///   it,
+    /// - at another `%1` `Concurrent` position of a top-level definition
+    ///   whose own parameter is one-shot-preserving (checked recursively),
+    ///   or
+    /// - as the scrutinee of a `case`, which forces it exactly once.
+    ///
+    /// A constructor or tuple field, a partial application, a `%many` or
+    /// `%aff` position, a plain `let` alias, or a value use refuses: those
+    /// let the callee run the closure more than once or drop it, so the
+    /// caller's capture would be consumed zero or many times.
+    ///
+    /// Called while the definition's own equations are present (a checked
+    /// module's equations are released once its bodies are done).
+    fn parameter_used_one_shot(
+        &mut self,
+        module: &str,
+        eqs: &[&ast::Equation],
+        position: usize,
+    ) -> bool {
+        let mut result = true;
+        for equation in eqs {
+            let binder = match equation.pats.get(position) {
+                Some(ast::Pat::Var(binder, _)) => binder.text.clone(),
+                _ => return false,
+            };
+            if equation.guard.is_some() {
+                return false;
+            }
+            let mut uses = Vec::new();
+            self.collect_param_uses(&equation.body, &binder, &mut uses);
+            if uses.len() != 1 {
+                return false;
+            }
+            if !self.use_preserves_one_shot(&uses[0], module) {
+                result = false;
+                break;
+            }
+        }
+        result
+    }
+
+    /// Every occurrence of `binder` in a term, each paired with how it is
+    /// used: the `case` that forces it, or the application whose argument
+    /// list holds it and the position there.
+    fn collect_param_uses(&self, term: &ast::Term, binder: &str, out: &mut Vec<ParamUse>) {
+        let is_binder =
+            |t: &ast::Term| matches!(t, ast::Term::Var(p) if p.quals.is_empty() && p.name.text == binder);
+        match term {
+            ast::Term::Var(_) if is_binder(term) => out.push(ParamUse::Bare),
+            ast::Term::App(f, args, _) => {
+                // Collect the spine outermost-first (`f a b` is
+                // `App(App(f,[a]),[b])`), so the argument order matches the
+                // source.
+                let mut head: &ast::Term = f;
+                let mut flat: Vec<&ast::Term> = args.iter().collect();
+                while let ast::Term::App(inner, more, _) = head {
+                    flat.splice(0..0, more.iter());
+                    head = inner;
+                }
+                if let Some(position) = flat.iter().position(|a| is_binder(a)) {
+                    // Record the position counted from the end of the spine:
+                    // a curried call supplies the callee's parameters from
+                    // the right, so the last argument is its last parameter,
+                    // whatever leading operands an operator carries.
+                    out.push(ParamUse::Application(term.clone(), flat.len() - 1 - position));
+                }
+                for a in flat {
+                    if !is_binder(a) {
+                        self.collect_param_uses(a, binder, out);
+                    }
+                }
+            }
+            ast::Term::Case(scrut, alts, _) => {
+                if is_binder(scrut) {
+                    out.push(ParamUse::Force);
+                    return;
+                }
+                self.collect_param_uses(scrut, binder, out);
+                for alt in alts {
+                    match alt {
+                        ast::Alt::Arm(arm) => {
+                            if !pat_binds(&arm.pat, binder) {
+                                self.collect_param_uses(&arm.body, binder, out);
+                            }
+                        }
+                        ast::Alt::Splice(t, _) => self.collect_param_uses(t, binder, out),
+                    }
+                }
+            }
+            ast::Term::Lam(pats, body, _) => {
+                if !pats.iter().any(|p| pat_binds(p, binder)) {
+                    self.collect_param_uses(body, binder, out);
+                }
+            }
+            ast::Term::Let(decls, body, _) | ast::Term::Letrec(decls, body, _) => {
+                for d in decls {
+                    match d {
+                        ast::LocalDecl::Sig { .. } => {}
+                        ast::LocalDecl::Eq { name, body: b, .. } => {
+                            if name.text != binder {
+                                self.collect_param_uses(b, binder, out);
+                            }
+                        }
+                        ast::LocalDecl::Bind { body: b, .. }
+                        | ast::LocalDecl::Lazy { body: b, .. } => {
+                            self.collect_param_uses(b, binder, out);
+                        }
+                    }
+                }
+                self.collect_param_uses(body, binder, out);
+            }
+            ast::Term::If { cond, then, els, .. } => {
+                for t in [&**cond, &**then, &**els] {
+                    self.collect_param_uses(t, binder, out);
+                }
+            }
+            ast::Term::Tuple(items, _) | ast::Term::List(items, _) => {
+                for t in items {
+                    self.collect_param_uses(t, binder, out);
+                }
+            }
+            ast::Term::Ann(inner, _, _)
+            | ast::Term::Proj(inner, _, _)
+            | ast::Term::TypeApp(inner, _, _)
+            | ast::Term::Forget { value: inner, .. }
+            | ast::Term::WithRepr { body: inner, .. }
+            | ast::Term::Neg(inner, _)
+            | ast::Term::Splice { body: inner, .. } => self.collect_param_uses(inner, binder, out),
+            ast::Term::Do { stmts, .. } => {
+                for s in stmts {
+                    match s {
+                        ast::DoStmt::Bind { term, .. } | ast::DoStmt::Expr { term, .. } => {
+                            self.collect_param_uses(term, binder, out)
+                        }
+                        ast::DoStmt::Splice { body, .. } => self.collect_param_uses(body, binder, out),
+                        ast::DoStmt::Let { decls, .. } => {
+                            for d in decls {
+                                match d {
+                                    ast::LocalDecl::Sig { .. } => {}
+                                    ast::LocalDecl::Eq { body: b, .. }
+                                    | ast::LocalDecl::Bind { body: b, .. }
+                                    | ast::LocalDecl::Lazy { body: b, .. } => {
+                                        self.collect_param_uses(b, binder, out)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            ast::Term::Handle(e, h, _) => {
+                self.collect_param_uses(e, binder, out);
+                self.collect_param_uses(h, binder, out);
+            }
+            ast::Term::Handler(h) => {
+                if let Some((_, body)) = &h.ret_clause {
+                    self.collect_param_uses(body, binder, out);
+                }
+                for clause in &h.clauses {
+                    self.collect_param_uses(&clause.body, binder, out);
+                }
+            }
+            ast::Term::With { value, body, .. } => {
+                self.collect_param_uses(value, binder, out);
+                self.collect_param_uses(body, binder, out);
+            }
+            ast::Term::CapApply { head, supplies, .. } => {
+                self.collect_param_uses(head, binder, out);
+                for (_, value) in supplies {
+                    if let Some(t) = value.as_term() {
+                        self.collect_param_uses(t, binder, out);
+                    }
+                }
+            }
+            ast::Term::Map(kvs, _) => {
+                for (k, v) in kvs {
+                    self.collect_param_uses(k, binder, out);
+                    self.collect_param_uses(v, binder, out);
+                }
+            }
+            ast::Term::Record { spread, fields, .. } => {
+                if let Some(sp) = spread {
+                    self.collect_param_uses(sp, binder, out);
+                }
+                for f in fields {
+                    if let ast::RecordFieldInit::Field { value: Some(v), .. } = f {
+                        self.collect_param_uses(v, binder, out);
+                    }
+                }
+            }
+            ast::Term::Narrow { value, witness, .. } => {
+                self.collect_param_uses(value, binder, out);
+                self.collect_param_uses(witness, binder, out);
+            }
+            ast::Term::Range(a, step, b, _) => {
+                self.collect_param_uses(a, binder, out);
+                if let Some(step) = step {
+                    self.collect_param_uses(step, binder, out);
+                }
+                self.collect_param_uses(b, binder, out);
+            }
+            ast::Term::Infix(terms, _, _) => {
+                for t in terms {
+                    self.collect_param_uses(t, binder, out);
+                }
+            }
+            ast::Term::CpsWrap(inner, _) => self.collect_param_uses(inner, binder, out),
+            ast::Term::Optic(segs, _) => {
+                for seg in segs {
+                    if let ast::OpticSeg::Ix(k, _) = seg {
+                        self.collect_param_uses(k, binder, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether one use of a `%1` `Concurrent` parameter hands it on
+    /// without laundering its exactly-once promise.
+    fn use_preserves_one_shot(&mut self, use_term: &ParamUse, module: &str) -> bool {
+        match use_term {
+            // A `case` over the value is a direct force: it runs the
+            // computation exactly once and binds its result.
+            ParamUse::Force => true,
+            // `f ... value ...`: the value may sit at a task builtin or at
+            // another `%1` `Concurrent` position of a top-level definition.
+            ParamUse::Application(term, from_end) => {
+                self.application_preserves_one_shot(term, *from_end, module)
+            }
+            ParamUse::Bare => false,
+        }
+    }
+
+    /// Whether an application whose spine mentions the value hands it on
+    /// one-shot-preservingly: to a task builtin, or to a `%1` `Concurrent`
+    /// position of a top-level definition that preserves it.
+    fn application_preserves_one_shot(
+        &mut self,
+        term: &ast::Term,
+        from_end: usize,
+        module: &str,
+    ) -> bool {
+        let mut head = term;
+        let mut args: Vec<&ast::Term> = Vec::new();
+        while let ast::Term::App(f, inner, _) = head {
+            args.extend(inner.iter());
+            head = f;
+        }
+        args.reverse();
+        let ast::Term::Var(path) = head else { return false };
+        if !path.quals.is_empty() {
+            return false;
+        }
+        // The callee is resolved the way a body in `module` resolves it: its
+        // own definitions (private ones included) first, then what its
+        // imports bring into scope. A surface lookup would miss a private
+        // name, and the pre-pass has no ambient module to scope by.
+        let value = self
+            .values
+            .get(&path.name.text)
+            .and_then(|values| values.iter().find(|v| v.module == module))
+            .cloned();
+        let Ok(value) = value.map(Ok).unwrap_or_else(|| self.lookup_value(None, &path.name.text)) else {
+            return false;
+        };
+        // A task builtin: the closure built in its argument runs once and is
+        // joined, so the value may sit anywhere inside that argument.
+        if matches!(
+            value.kind,
+            ValueKind::Prim(PrimOp::Conc(
+                ConcOp::Spawn
+                    | ConcOp::WithBackground
+                    | ConcOp::Timeout
+                    | ConcOp::Race
+                    | ConcOp::RunBlocking
+                    | ConcOp::RunBlockingWithCancel
+            ))
+        ) {
+            return true;
+        }
+        if !matches!(value.kind, ValueKind::TopFn) {
+            return false;
+        }
+        // The value sits `from_end` positions before the end of the
+        // argument list, which is the callee's last parameter: its parameter
+        // position is counted back from the callee's arity.
+        let visible = value.scheme.ty.arity();
+        if from_end >= visible {
+            return false;
+        }
+        let position = visible - 1 - from_end;
+        let mut rest = &value.scheme.ty;
+        let mut m = Mult::Flex;
+        for _ in 0..=position {
+            match rest {
+                Ty::Fun(_, layer, _, cod) => {
+                    m = *layer;
+                    rest = cod;
+                }
+                Ty::Pi { mult, cod, .. } => {
+                    m = *mult;
+                    rest = cod;
+                }
+                _ => return false,
+            }
+        }
+        if m != Mult::One {
+            return false;
+        }
+        // The callee's own verdict: it may be recorded already, or this is a
+        // definition checked later in the same module.
+        let key = format!("{}.{}#{position}", value.module, value.name);
+        if let Some(&known) = self.concurrent_param_oneshot.get(&key) {
+            return known;
+        }
+        false
+    }
+
+    /// Whether the `Concurrent` position a call fills is one whose callee
+    /// uses the argument exactly once, preserving the caller's one-shot
+    /// promise. A builtin that runs its computation once and joins it
+    /// qualifies; a top-level definition only when its own body does.
+    fn concurrent_position_oneshot(&mut self, core: &ECore, position: usize) -> bool {
+        let mut head = identity_let_value(core);
+        while let ECore::App(function, _) = head {
+            head = identity_let_value(function);
+        }
+        let ECore::Global(id, _) = head else { return false };
+        let Some(value) = self.lookup_qualified_by_fn_id(&id.0) else { return false };
+        match value.kind {
+            ValueKind::Prim(PrimOp::Conc(
+                ConcOp::Spawn
+                    | ConcOp::WithBackground
+                    | ConcOp::Timeout
+                    | ConcOp::Race
+                    | ConcOp::RunBlocking
+                    | ConcOp::RunBlockingWithCancel,
+            )) => true,
+            ValueKind::TopFn => {
+                // The verdict was recorded while the callee's own body was
+                // checked; its equations are released by now.
+                let key = format!("{}.{}#{position}", value.module, value.name);
+                self.concurrent_param_oneshot.get(&key).copied().unwrap_or(false)
+            }
+            _ => false,
         }
     }
 

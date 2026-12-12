@@ -424,6 +424,87 @@ main = 0
     );
 }
 
+/// A `%1` `Concurrent` parameter is a transfer position only when the
+/// definition uses it exactly once in a form that preserves the promise.
+/// Laundering it through a `%many` position, a tuple field or a partial
+/// application would run the caller's capture zero or many times.
+#[test]
+fn a_forwarder_that_launders_its_parameter_is_not_a_transfer_position() {
+    const CONSUME: &str = "\
+consume: forall r. Bytes %1 -> [IO r] Nat
+consume b = bytes-len b
+";
+    // Through a `%many` position.
+    refused(
+        "launder-through-many",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = fwd (consume x)
+fwd: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+fwd c = both c
+both: forall e. Concurrent e => ( [..e] Nat) %many -> [..e] Nat
+both c = c + c
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    // Through a tuple field.
+    refused(
+        "launder-through-tuple",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = keep (consume x)
+keep: forall e. Concurrent e => ( [..e] Nat) %1 -> [..e] Nat
+keep c = let p = (c, 0) in case p of
+  (c1, _) -> c1 + c1
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    // Through a partial application.
+    refused(
+        "launder-through-partial-application",
+        &format!(
+            "{CONSUME}\
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Nat
+work x = twice2 (\\a b -> consume x)
+twice2: forall e. Concurrent e => (Nat -> Nat -> [..e] Nat) %1 -> [..e] Nat
+twice2 f = let g = f 1 in g 2 + g 3
+main: Int
+main = 0
+"
+        ),
+        SHARE,
+    );
+    // A forwarder that only passes the computation to `spawn` preserves it,
+    // so the caller may move a capture in.
+    checks(
+        "forwarder-that-spawns-preserves",
+        &format!(
+            "{CONSUME}\
+fork: forall r s x a e. Concurrent e => Scope r s -> ( [..e] Result x a) %1 -> [Async r, ..e] Task s x a
+fork scope body = spawn scope body
+#[diverges]
+work: forall r. Bytes %1 -> [Async r, IO r, Cancel r] Result Int Nat
+work x = withScope $ \\s -> do
+  h <- fork s (Ok (consume x))
+  joinAllOrCancel s h
+main: Int
+main = 0
+"
+        ),
+    );
+}
+
 /// A `%1` value of type-parameter type also moves through a prelude
 /// forwarder's `Concurrent` position: it is used exactly once there, so
 /// the move transfers.

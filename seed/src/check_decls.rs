@@ -10727,6 +10727,10 @@ impl Checker {
             let work = headers.get(name).unwrap_or(&empty);
             let prev_world_scope = self.in_world_root_scope;
             self.in_world_root_scope = self.allow_world_root_scope && self.entry_modules.contains(name);
+            // Record this module's one-shot verdicts while its equations
+            // are present: they are released once its bodies are done, and a
+            // later module's forwards must resolve against them.
+            self.record_module_concurrent_param_oneshot(name);
             let body_res = if self.imported_modules.contains(name) {
                 self.admit_imported_module(name, work)
             } else {
