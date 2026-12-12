@@ -501,6 +501,7 @@ fn build_cpu_check_prim(unit: &str, mask: u64) -> (PrimPlan, FnDef) {
         pure: true,
         tier: PrimTier::Verified,
         laws: Vec::new(),
+        proofs: Vec::new(),
         spec: None,
         selected: 0,
         selected_why: "synthesized runtime CPU ISA bitmask probe".to_string(),

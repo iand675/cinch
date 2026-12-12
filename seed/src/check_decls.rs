@@ -19844,6 +19844,7 @@ impl Checker {
             let mut bodies: Vec<crate::core::PrimBodyPlan> = Vec::new();
             let mut conds: Vec<Option<WhenCond>> = Vec::new();
             let mut laws: Vec<String> = Vec::new();
+            let mut proofs = Vec::new();
             let mut all_justified = true;
             let mut all_verified = !p.bodies.is_empty();
             let spec_id = match &p.spec {
@@ -19890,7 +19891,7 @@ impl Checker {
                     }
                     Some(j) => {
                         all_verified = false;
-                        self.check_prim_justify(j, &unit, arity, b.span)?
+                        self.check_prim_justify(j, &unit, &arg_tys, b.span, &mut proofs)?
                     }
                     None => {
                         all_justified = false;
@@ -20115,7 +20116,9 @@ impl Checker {
                     )
                 }
                 crate::core::PrimTier::Justified => {
-                    format!("prim:{unit}:{}:laws[{}]", render_scheme(&s), laws.join(","))
+                    let mut identity = format!("prim:{unit}:{}:laws[{}]", render_scheme(&s), laws.join(","));
+                    for proof in &proofs { identity.push_str(&format!(":proof[{proof}]")); }
+                    identity
                 }
                 crate::core::PrimTier::Assumed => {
                     let mut body_text = String::new();
@@ -20185,6 +20188,7 @@ impl Checker {
                 pure,
                 tier,
                 laws,
+                proofs,
                 spec: spec_id,
                 selected,
                 selected_why,
@@ -20248,7 +20252,9 @@ impl Checker {
     fn prim_verify_strategy(tm: &ast::Term) -> Option<&str> {
         match tm {
             ast::Term::Var(vp)
-                if vp.quals.is_empty()
+                if vp.quals.is_empty() && vp.name.resolved_binding().is_none()
+                    && vp.name.local_binding().is_none() && vp.name.scoped_reference().is_none()
+                    && vp.name.declaration_binding().is_none()
                     && matches!(
                         vp.name.text.as_str(),
                         "verify" | "verify-lrat" | "verify-compiled-lrat"
@@ -20793,15 +20799,17 @@ impl Checker {
     /// `Eq (<prim> x1 ... xn) meaning` over the prim's own argument
     /// binders, exactly the shape a law method of a `signature` (or a
     /// `law` member) declares (decision D55's checked obligation). The
-    /// law identity is the assumption; declared `proof`/`spec` code is
-    /// kernel evidence and records nothing. Returns the identities.
+    /// law identity is an assumption. A checked proof is a separate
+    /// dependency, bound to the statement by the interface seal.
     fn check_prim_justify(
         &mut self,
         tm: &ast::Term,
         unit: &str,
-        arity: usize,
+        arguments: &[Ty],
         span: ast::Span,
+        proofs: &mut Vec<String>,
     ) -> Result<Vec<String>> {
+        let arity = arguments.len();
         let shape_err = |detail: &str| {
             Error::at(
                 span,
@@ -20847,7 +20855,19 @@ impl Checker {
                     let (_, class) = value.scheme.ctx.first().ok_or_else(|| shape_err("missing method owner"))?;
                     Some(format!("{}.{}", class.class, value.name))
                 }
-                _ => None,
+                _ => {
+                    let key = (value.module, value.name);
+                    if !self.checked_proofs.contains(&key) || self.assumed_proofs.contains(&key) {
+                        return Err(shape_err("a proof justification requires a checked proof, not an assumption"));
+                    }
+                    if !value.scheme.ctx.is_empty() || !value.scheme.obligs.is_empty()
+                        || !value.scheme.quantifiers.is_empty() {
+                        return Err(shape_err("a proof justification cannot require additional premises"));
+                    }
+                    let id = fn_id(&key.0, &key.1).0.to_string();
+                    if !proofs.contains(&id) { proofs.push(id); }
+                    None
+                }
             };
             (value.scheme, assumption)
         };
@@ -20856,7 +20876,10 @@ impl Checker {
         let mut cur = self.uni.zonk(&ty);
         loop {
             match cur {
-                Ty::Pi { var, cod, .. } => {
+                Ty::Pi { var, dom, cod, eff, .. } => {
+                    if !eff.is_pure() || !arguments.get(vars.len()).is_some_and(|arg| crate::types::ty_eq(arg, &dom)) {
+                        return Err(shape_err("the justification must quantify the primitive's own argument types"));
+                    }
                     vars.push(var.to_string());
                     cur = self.uni.zonk(&cod);
                 }
@@ -20877,6 +20900,7 @@ impl Checker {
         }
         let lhs = match self.uni.zonk(&cur) {
             Ty::Prp(p) => match *p {
+                PTerm::Eq(l, r) if l == r => return Err(shape_err("a reflexive equation gives no meaning for the primitive")),
                 PTerm::Eq(l, _) => l,
                 _ => return Err(shape_err("the conclusion is an `Eq` equation")),
             },
@@ -35792,6 +35816,15 @@ impl Checker {
                 crate::core::PrimTier::Justified => {
                     for l in &p.laws {
                         iface.assumptions.declared.push(l.clone());
+                    }
+                    for proof in &p.proofs {
+                        iface.prim_proofs.push(crate::interface::PrimProofFact {
+                            name: p.name.clone(),
+                            spec: proof.clone(),
+                            semantics_id: "cinch-logic-1".into(),
+                            tier: "checked".into(),
+                            tcb: vec!["cinch-checker".into()],
+                        });
                     }
                 }
                 crate::core::PrimTier::Assumed => {

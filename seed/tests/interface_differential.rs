@@ -621,6 +621,52 @@ prim mask: U64 -> U64
     assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
 }
 
+const JUSTIFIED_DOUBLE: &str = "\
+import prim/machine (wrapping-add-u32)
+export twice
+prim twice: U32 -> U32
+  llvm {
+    %s = add i32 %0, %0
+    ret i32 %s
+  } justify double-correct
+
+proof double-correct: (x: U32) -> Eq (twice x) (wrapping-add-u32 x x)
+double-correct x = by bv_decide
+";
+
+#[test]
+fn a_proof_justified_primitive_requires_a_checked_statement() {
+    let unproved = JUSTIFIED_DOUBLE.replace("proof double-correct", "axiom double-correct")
+        .replace("double-correct x = by bv_decide", "");
+    let refused = common::source_frontend::check_source_interfaces(&unproved, "counter.cinch")
+        .err().expect("an axiom is not a proof of the primitive");
+    assert!(refused.contains("requires a checked proof"), "{refused}");
+    let reflexive = JUSTIFIED_DOUBLE.replace("(wrapping-add-u32 x x)", "(twice x)").replace("by bv_decide", "by refl");
+    let refused = common::source_frontend::check_source_interfaces(&reflexive, "counter.cinch")
+        .err().expect("the operation cannot justify itself by reflexivity");
+    assert!(refused.contains("reflexive equation"), "{refused}");
+    let wrong = JUSTIFIED_DOUBLE.replace("add i32", "sub i32");
+    let refused = common::source_frontend::check_source_interfaces(&wrong, "counter.cinch")
+        .err().expect("the checked statement does not hold on subtraction");
+    assert!(refused.contains("Disproved"), "{refused}");
+}
+
+#[test]
+fn a_proof_justified_primitive_binds_the_sealed_statement_without_source() {
+    let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = if twice 21 == 42 then 42 else 0\n",
+        JUSTIFIED_DOUBLE);
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    assert!(iface.prim_proofs.iter().any(|p| p.name == "twice" && p.spec == "text/util.double-correct" && p.tier == "checked"));
+    assert!(!iface.assumptions.declared.iter().any(|a| a.contains("double-correct")));
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)");
+}
+
 #[test]
 fn a_law_justified_primitive_retains_its_assumption_without_sources() {
     let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = if twice 21 == 42 then 42 else 0\n", "\

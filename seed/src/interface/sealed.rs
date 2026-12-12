@@ -132,6 +132,10 @@ impl Iface {
                 "report", vec![law.status.clone()], LOGIC));
         }
         for prim in &self.prim_proofs {
+            if prim.tier == "checked" && !facts.iter().any(|fact| fact.name == prim.spec
+                && fact.sealed && matches!(fact.kind.as_str(), "proof" | "corec proof")) {
+                return Err(format!("{}: primitive justification requires a sealed proof `{}`", prim.name, prim.spec));
+            }
             let statement = J::Arr(vec![name(&prim.name).into(), (&prim.spec).into(),
                 statements.get(&prim.spec).cloned().into()]);
             facts.push(SealedFact::new(name(&prim.name), "prim", &statement, prim.tier != "assumed",

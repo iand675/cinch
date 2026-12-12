@@ -689,10 +689,13 @@ impl Decoder<'_> {
                 }
                 ("RewriteTerm", [expression]) => {
                     let ("EVar", [word]) = parts(expression)? else { return Err(err("unsupported primitive justification")); };
-                    if !matches!(text(word)?, "verify" | "verify-lrat" | "verify-compiled-lrat") {
-                        return Err(err("unrecognized verification strategy"));
-                    }
-                    ast::VarPath { quals: Vec::new(), name: self.name(word)? }
+                    let name = if matches!(text(word)?, "verify" | "verify-lrat" | "verify-compiled-lrat") {
+                        self.name(word)?
+                    } else {
+                        raw(text(word)?)?;
+                        super::types::bound_name(ast::RefKind::Value, text(word)?, self.span()?)?
+                    };
+                    ast::VarPath { quals: Vec::new(), name }
                 }
                 _ => return Err(err("unsupported primitive law application")),
             };
