@@ -11714,9 +11714,25 @@ impl Checker {
                 },
                 _ => return false,
             };
-            self.uni.promoted_fn_cloned(identity).is_some_and(|definition|
+            if self.uni.promoted_fn_cloned(identity).is_some_and(|definition|
                 definition.arity() == supplied
                     && matches!(&definition.ret_ty, Ty::Prim(primitive) if primitive.is_int_like()))
+            {
+                return true;
+            }
+            // A declared primitive has no source equation to promote.
+            // Route its saturated machine result to the same checked
+            // payload verifier that handles a source wrapper around it.
+            let Some(value) = self.lookup_qualified_by_head(identity) else { return false };
+            if !matches!(value.kind, ValueKind::PrimDecl { .. }) { return false; }
+            let mut ty = &value.scheme.ty;
+            for _ in 0..supplied {
+                match ty {
+                    Ty::Fun(_, _, eff, cod) | Ty::Pi { eff, cod, .. } if eff.is_pure() => ty = cod,
+                    _ => return false,
+                }
+            }
+            matches!(ty, Ty::Prim(primitive) if primitive.is_int_like())
         };
         match goal {
             PTerm::Eq(left, right) | PTerm::Cmp(_, left, right) =>
