@@ -2417,7 +2417,7 @@ impl Iface {
         }
         let call_summary = parse_call_summary(get("call_summary")?.as_object()?)?;
         let mut extra = BTreeMap::new();
-        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases"] {
+        for key in ["type_families", "data_families", "promoted_ctors", "data_param_kinds", "promoted_fns", "native_module", "parent_module", "type_aliases", "family_layout"] {
             if let Some(v) = exports_obj.get(key) {
                 extra.insert(key.to_string(), v.clone());
             }

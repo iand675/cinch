@@ -644,8 +644,15 @@ impl Checker {
             identity: id.0.to_string(), parameters: parameters_sort, result, body,
         });
     }
+    // A method identity contains both the instance and method after the
+    // module prefix. Modules themselves may be nested.
+    fn unit_owner<'a>(&self, identity: &'a str) -> Option<&'a str> {
+        identity.rmatch_indices('.').map(|(i, _)| &identity[..i])
+            .find(|prefix| self.module_names.contains(*prefix))
+    }
+
     #[crate::grows_stack]
-    fn checked_total_bodies(&self) -> crate::total::CheckedGraph {
+    fn checked_total_bodies(&self, imported: &HashMap<String, crate::interface::Iface>) -> Result<crate::total::CheckedGraph> {
         let mut primitives: std::collections::BTreeMap<String, crate::total::Op> = self.fns.iter().filter_map(|function| {
             let operation = function
                 .prim
@@ -684,12 +691,48 @@ impl Checker {
             primitives, graph: crate::total::CheckedGraph::empty(),
             visiting: std::collections::BTreeSet::new(), refused: std::collections::BTreeSet::new(),
         };
+        // A consumer's own total graph may call an imported value or
+        // dictionary method. Its checked closure travels in the contract.
+        // A dependency cannot supply a replacement for another module:
+        // check each foreign member against the defining interface or
+        // against the body built here (for example a base arithmetic op).
+        if !imported.is_empty() {
+            let mut owners = HashMap::new();
+            for iface in imported.values() {
+                for graph in interface_total_graphs(iface) {
+                    for def in graph.definitions() {
+                        if self.unit_owner(&def.identity) == Some(iface.module.as_str()) {
+                            owners.insert(def.identity.as_str(), def);
+                        }
+                    }
+                }
+            }
+            let mut modules = imported.keys().collect::<Vec<_>>();
+            modules.sort_unstable();
+            for module in modules {
+                for graph in interface_total_graphs(&imported[module]) {
+                    for def in graph.definitions() {
+                        let actual = match owners.get(def.identity.as_str()) {
+                            Some(owned) => Some(*owned),
+                            None => {
+                                producer.definition(&def.identity);
+                                producer.graph.get(&def.identity)
+                            }
+                        };
+                        if actual != Some(def) {
+                            return Err(Error::plain(format!("{module}: total body for {} differs from its definition", def.identity)));
+                        }
+                    }
+                    producer.graph.merge(graph).map_err(|error| Error::plain(error.0))?;
+                }
+            }
+        }
         // Roots come from hash maps; a recursive group admits whichever
         // member is visited first, so the visit runs in identity order.
         roots.sort_unstable();
         roots.dedup();
         for identity in roots { producer.definition(&identity); }
-        producer.graph
+        Ok(producer.graph)
     }
 }
 

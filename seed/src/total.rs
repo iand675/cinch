@@ -286,6 +286,24 @@ impl CheckedGraph {
         }
         graph
     }
+    /// Closed graphs can share definitions but cannot disagree on them.
+    /// Check the intersection before changing membership: identical shared
+    /// definitions keep both closures intact, including their outgoing edges.
+    pub(crate) fn merge(&mut self, other: &Self) -> Result<(), Invalid> {
+        for definition in other.definitions() {
+            if self.get(&definition.identity).is_some_and(|old| old != definition) {
+                return Err(Invalid(format!("conflicting total bodies for {}", definition.identity)));
+            }
+        }
+        let definitions = self.owned_mut();
+        for (id, entry) in other.owned().iter() {
+            if !definitions.contains_key(id) {
+                definitions.insert(Arc::clone(id), Arc::clone(entry));
+            }
+        }
+        Ok(())
+    }
+
     /// Add a body only after all its callees. Inference uses checked existing
     /// definitions; a self/forward reference has no authority in this graph.
     pub fn define(&mut self, identity: String, parameters: Vec<Sort>, body: Expr) -> Result<(), Invalid> {

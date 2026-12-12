@@ -13,6 +13,8 @@
 //! DRecord def [binder] kind? ctor-def? [field]
 //! DCodata def [binder] [field]
 //! DTypeAlias def [binder] kind? type
+//! DTypeFamily def [binder] kind? closed [[[type], type]]
+//! DTypeInstance ref [type] type
 //! DOpaque def [binder] kind
 //! DEffect def [[name, kind?]] [[def, type, multishot]]
 //! DAttributed [attr] row
@@ -50,6 +52,10 @@ impl Encoder<'_> {
 
     fn optional_type(&self, ty: &Option<ast::Type>) -> R<J> {
         match ty { Some(ty) => self.ty(ty), None => Ok(J::Null) }
+    }
+
+    fn family_patterns(&self, patterns: &[ast::Type]) -> R<J> {
+        Ok(J::Arr(patterns.iter().map(|ty| self.ty(ty)).collect::<R<_>>()?))
     }
 
     fn fields(&self, fields: &[ast::FieldDecl]) -> R<J> {
@@ -180,6 +186,26 @@ impl Encoder<'_> {
                 let params = self.params(&alias.params)?;
                 let kind = self.optional_type(&alias.kind)?;
                 node("DTypeAlias", [def, params, kind, self.ty(&alias.rhs)?])
+            }
+            Decl::TypeFamily(family) => {
+                self.at(family.span);
+                let def = self.named(&family.name);
+                let params = self.params(&family.params)?;
+                let kind = self.optional_type(&family.return_kind)?;
+                // The head is the enclosing definition. Keep the equations
+                // nested: the table sorts rows, but the first matching rule wins.
+                let equations = family.eqs.iter().map(|eq| {
+                    if eq.head.text != family.name.text { return Err(err("wrong type family equation head")); }
+                    self.at(eq.span);
+                    self.at(eq.head.span);
+                    Ok(J::Arr(vec![self.family_patterns(&eq.lhs_args)?, self.ty(&eq.rhs)?]))
+                }).collect::<R<Vec<_>>>()?;
+                node("DTypeFamily", [def, params, kind, family.closed.into(), J::Arr(equations)])
+            }
+            Decl::TypeInstance(inst) => {
+                self.at(inst.span);
+                let family = self.reference(ast::RefKind::Type, &inst.family)?;
+                node("DTypeInstance", [family, self.family_patterns(&inst.lhs_args)?, self.ty(&inst.rhs)?])
             }
             Decl::OpaqueType(opaque) => {
                 self.at(opaque.span);
@@ -365,6 +391,26 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             if !matches!(kind, J::Null) { type_syntax(kind)?; }
             type_syntax(rhs)?;
         }
+        ("DTypeFamily", [def, params, kind, closed, equations]) => {
+            define("type-definition", def)?;
+            params_syntax(params)?;
+            if !matches!(kind, J::Null) { type_syntax(kind)?; }
+            let equations = array(equations)?;
+            if !boolean(closed)? && !equations.is_empty() { return Err(err("equations inside an open type family")); }
+            let arity = array(params)?.len();
+            for equation in equations {
+                let [args, rhs] = array(equation)? else { return Err(err("invalid type family equation")) };
+                let args = array(args)?;
+                if args.len() != arity { return Err(err("wrong type family equation arity")); }
+                for arg in args { type_syntax(arg)?; }
+                type_syntax(rhs)?;
+            }
+        }
+        ("DTypeInstance", [family, args, rhs]) => {
+            raw(text(family)?)?;
+            for arg in array(args)? { type_syntax(arg)?; }
+            type_syntax(rhs)?;
+        }
         ("DOpaque", [def, params, kind]) => { define("type-definition", def)?; params_syntax(params)?; type_syntax(kind)?; }
         ("DEffect", [def, params, kinds_given, ops]) => {
             define("effect", def)?;
@@ -395,7 +441,8 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 /// Whether a row is a header row (as opposed to a body or class row).
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
-        | "DCodata" | "DTypeAlias" | "DOpaque" | "DEffect" | "DAttributed" | "DSignature" | "DInstanceHead")
+        | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
+        | "DAttributed" | "DSignature" | "DInstanceHead")
 }
 
 fn deriving_syntax(value: &J) -> R<()> {
@@ -581,6 +628,26 @@ impl Decoder<'_> {
                 let params = self.params(params)?;
                 let kind = self.optional_type(kind)?;
                 Decl::TypeAlias(ast::TypeAliasDecl { name, params, kind, rhs: self.ty(rhs)?, span })
+            }
+            ("DTypeFamily", [def, params, kind, closed, equations]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let params = self.params(params)?;
+                let return_kind = self.optional_type(kind)?;
+                let eqs = array(equations)?.iter().map(|equation| {
+                    let [args, rhs] = array(equation)? else { return Err(err("invalid type family equation")) };
+                    let span = self.span()?;
+                    let head = Name::new(name.text.clone(), self.span()?);
+                    let lhs_args = self.types(args)?;
+                    Ok(ast::TypeFamilyEq { head, lhs_args, rhs: self.ty(rhs)?, span })
+                }).collect::<R<Vec<_>>>()?;
+                Decl::TypeFamily(ast::TypeFamilyDecl { name, params, return_kind, closed: boolean(closed)?, eqs, span })
+            }
+            ("DTypeInstance", [family, args, rhs]) => {
+                let span = self.span()?;
+                let family = self.reference(ast::RefKind::Type, family)?;
+                let lhs_args = self.types(args)?;
+                Decl::TypeInstance(ast::TypeInstanceDecl { family, lhs_args, rhs: self.ty(rhs)?, span })
             }
             ("DOpaque", [def, params, kind]) => {
                 let span = self.span()?;

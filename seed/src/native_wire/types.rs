@@ -382,7 +382,7 @@ impl<'a> Decoder<'a> {
         })
     }
 
-    fn types(&mut self, items: &J) -> R<Vec<Type>> {
+    pub(super) fn types(&mut self, items: &J) -> R<Vec<Type>> {
         array(items)?.iter().map(|t| self.ty(t)).collect()
     }
 

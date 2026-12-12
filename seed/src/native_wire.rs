@@ -581,7 +581,8 @@ impl Encoder<'_> {
                     let bodies = primitive.bodies.iter().map(|body| self.primitive_body(body)).collect::<R<Vec<_>>>()?;
                     Some(node("DPrim", [self.definition(&primitive.name.text), self.ty(&primitive.ty)?, spec, J::Arr(bodies)]))
                 },
-                Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::Foreign(_) => None,
+                Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::Foreign(_)
+                | Decl::TypeFamily(_) | Decl::TypeInstance(_) => None,
                 _ => return Err(err("unsupported native declaration")),
             }))();
             match emitted {

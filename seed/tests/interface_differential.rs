@@ -2,15 +2,15 @@
 //! (design/interface-checking.md section 5). Every build output a program
 //! produces (exit status, stdout, stderr, the `.ll`, the checked Core dump,
 //! the published interface package and the build manifest) must be
-//! byte-identical between two ways of checking its dependencies. Until the
-//! importer exists the two ways are both the source path, run cold twice, so
-//! any nondeterminism in what the runner compares surfaces before the
-//! interface path is measured against it.
+//! byte-identical between source and interface checking at local and
+//! module scope. Cold source-only runs check determinism separately.
 //!
 //! The remaining tests pin the two properties interface checking relies on:
 //! a program's generated names do not depend on its dependencies' bodies,
 //! and a diagnostic inside a dependency names the file the same way
 //! wherever the package is installed.
+
+mod common;
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -77,20 +77,22 @@ main: Int
 main = if True then \"text\" else 0
 ";
 
-/// One `cinch` invocation in `dir`, isolated from every cache and from the
-/// caller's base override, so each run checks the base from source.
-fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_cinch"))
-        .current_dir(dir)
-        .args(args)
+/// Each comparison arm owns a fresh cache. Never reuse a consumer build.
+fn isolated_command(dir: &Path, caches: &Path) -> Command {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_cinch"));
+    cmd.current_dir(dir)
         .env_remove("CINCH_BASE")
         .env_remove("CINCH_STDLIB")
-        .env("CINCH_BASE_CACHE", "0")
+        .env_remove("CINCH_BASE_CACHE")
         .env("CINCH_NO_QUERY_CACHE", "1")
         .env("CINCH_SHARED_CACHE", caches.join("shared"))
-        .env("CINCH_STORE", caches.join("store"))
-        .output()
-        .expect("run cinch")
+        .env("CINCH_STORE", caches.join("store"));
+    cmd
+}
+
+/// Cold runs also check the base from source on every invocation.
+fn cinch(dir: &Path, caches: &Path, args: &[&str]) -> Output {
+    isolated_command(dir, caches).env("CINCH_BASE_CACHE", "0").args(args).output().expect("run cinch")
 }
 
 /// Everything one cold pass over `entry` produces, labelled for the diff.
@@ -320,8 +322,8 @@ fn linked_outputs(dir: &Path, object: &Path, checking: &str, scope: &str) -> Vec
         ("emit-ir", vec!["emit-ir", "main.cinch", "-o", "out.ll"]),
         ("build", vec!["build", "main.cinch", "-o", "bin"]),
     ] {
-        let args: Vec<&str> = args.into_iter().chain(flags).collect();
-        let result = cinch(dir, caches.path(), &args);
+        // Reuse check's base for emit-ir and build, never across arms.
+        let result = isolated_command(dir, caches.path()).args(args).args(flags).output().expect("run cinch");
         out.push((format!("{label} status"), format!("{:?}", result.status.code()).into_bytes()));
         out.push((format!("{label} stdout"), result.stdout));
         out.push((format!("{label} stderr"), result.stderr));
@@ -374,7 +376,9 @@ fn json_differences(a: &serde_json::Value, b: &serde_json::Value, path: &str, ou
 fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
     // A command that succeeds one way and fails the other is reported
     // with what each run said.
-    for ((label, a), (_, b)) in source.iter().zip(interface) {
+    assert_eq!(source.len(), interface.len(), "different sets of outputs");
+    for ((label, a), (other, b)) in source.iter().zip(interface) {
+        assert_eq!(label, other, "different outputs compared");
         if let Some(command) = label.strip_suffix(" status").filter(|_| a != b) {
             let stderr = |side: &[(String, Vec<u8>)]| side.iter().find(|(l, _)| *l == format!("{command} stderr")).map(|(_, s)| String::from_utf8_lossy(s).into_owned()).unwrap_or_default();
             panic!("{command} exits {} from source and {} from the interface\n--- source stderr\n{}\n--- interface stderr\n{}",
@@ -399,15 +403,20 @@ fn assert_same(source: &[(String, Vec<u8>)], interface: &[(String, Vec<u8>)]) {
             let (left, right) = (documents(a), documents(b));
             let names = |side: &[(String, String)]| side.iter().map(|(m, _)| m.clone()).collect::<std::collections::BTreeSet<_>>();
             assert_eq!(names(&left), names(&right), "{label}: the packages publish different modules");
-            let (left, right): (Vec<String>, Vec<String>) = (left.into_iter().map(|d| d.1).collect(), right.into_iter().map(|d| d.1).collect());
-            for (a, b) in left.iter().zip(&right) {
-                assert!(a == b, "{label}: a module's interface differs:\n--- source\n{a}\n--- interface\n{b}");
-            }
             if let Some(keep) = std::env::var_os("CINCH_DIFFERENTIAL_KEEP") {
                 let keep = std::path::PathBuf::from(keep);
                 std::fs::write(keep.join("source.cpk"), a).unwrap();
                 std::fs::write(keep.join("interface.cpk"), b).unwrap();
             }
+            for ((module, x), (other, y)) in left.iter().zip(&right) {
+                assert_eq!(module, other, "{label}: different module order");
+                if x != y {
+                    let mut differences = Vec::new();
+                    json_differences(&serde_json::from_str(x).unwrap(), &serde_json::from_str(y).unwrap(), "", &mut differences);
+                    panic!("{label}: {module} differs (source | interface):\n{}", differences.join("\n"));
+                }
+            }
+            panic!("{label}: packed bytes differ but module documents match");
         }
         assert!(
             a == b,
@@ -459,6 +468,123 @@ fn interface_checking_never_reads_the_dependency_s_source() {
     }
     let program = Command::new(dir.path().join("bin")).output().expect("run the program");
     assert_eq!(program.status.code(), Some(5), "main is bump (area (Square 2))");
+}
+
+const FAMILIES: &str = "\
+export Pick, Storage, bump
+
+type family Pick (a: Type): Type {
+  Pick Int = Int;
+  Pick a = Bool
+}
+
+type family Storage a: Type
+type instance Storage Bool = Int
+
+bump: Int -> Int
+bump x = x + 1
+";
+
+#[test]
+fn family_equations_reduce_in_order_without_dependency_source() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+
+type instance Storage Int = Bool
+
+flag: Storage Int
+flag = True
+
+value: Storage Bool
+value = 41
+
+choose: Pick Bool -> Pick Int
+choose b = if b then bump value else 0
+
+main: Int
+main = choose flag
+", FAMILIES);
+    let scopes = ["local", "module", "whole"];
+    let source = scopes.map(|scope| linked_outputs(dir.path(), &object, "source", scope));
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    for (scope, expected) in scopes.into_iter().zip(source) {
+        let output = |label| &expected.iter().find(|(name, _)| name == label).unwrap().1;
+        assert_eq!(output("run status"), b"Some(42)", "{scope}: {}", String::from_utf8_lossy(output("build stderr")));
+        if scope != "whole" { assert!(!output("out.ll").is_empty()); }
+        assert_same(&expected, &linked_outputs(dir.path(), &object, "interface", scope));
+    }
+}
+
+#[test]
+fn family_equations_but_not_their_positions_change_the_contract() {
+    let contract = |source: &str| {
+        // No object or linker needed to inspect the contract.
+        let source = format!("module helper\n{source}");
+        let ifaces = common::source_frontend::check_source_interfaces(&source, "helper.cinch").unwrap();
+        ifaces.iter().find(|iface| iface.module == "helper").unwrap().iface_hash()
+    };
+    let original = contract(FAMILIES);
+    assert_eq!(original, contract(&format!("\n\n{FAMILIES}")));
+    assert_ne!(original, contract(&FAMILIES.replace("Pick a = Bool", "Pick a = Int")));
+    assert_ne!(original, contract(&FAMILIES.replace("Storage Bool = Int", "Storage Bool = Bool")));
+}
+
+#[test]
+fn family_overlap_with_an_imported_equation_is_refused() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+
+type instance Storage Bool = Bool
+
+main: Int
+main = 0
+", FAMILIES);
+    let caches = tempfile::tempdir().unwrap();
+    let check = |mode| cinch(dir.path(), caches.path(), &[
+        "check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", mode,
+    ]);
+    let source = check("source");
+    assert!(!source.status.success());
+    let message = String::from_utf8_lossy(&source.stderr);
+    assert!(message.contains("overlap") && message.contains("Storage"), "{message}");
+    let interface = check("interface");
+    assert_eq!(interface.status, source.status);
+    assert_eq!(String::from_utf8_lossy(&interface.stderr), message);
+}
+
+#[test]
+fn family_layout_projection_without_a_specialization_body_is_refused() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+
+row: Row Int
+row = Row 42
+
+main: Int
+main = project row
+", "\
+export Row, Field, project
+
+type family Field a: Type {
+  Field Int = Int;
+  Field a = Bool
+}
+
+data Row a = { cell: Field a }
+
+project: forall a. Row a -> Field a
+project row = row.cell
+");
+    let caches = tempfile::tempdir().unwrap();
+    let result = cinch(dir.path(), caches.path(), &[
+        "check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface",
+    ]);
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success());
+    assert!(stderr.contains("E-FAMILY-LAYOUT") && stderr.contains("text/util.project"), "{stderr}");
 }
 
 #[test]

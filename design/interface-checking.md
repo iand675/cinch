@@ -1,6 +1,6 @@
 # Checking against compiled interfaces
 
-Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented; slices 3 to 8 are not.
+Status: approved by the integration owner (decisions in section 8). Slices 0, 1, 2 and 2b are implemented. Slice 3 is in progress (section 6.3).
 
 This document specifies how the seed compiler (`seed/`) checks a program against a dependency's compiled interface package instead of re-reading, re-parsing and re-checking that dependency's `.cinch` source. The base library is the first dependency it applies to; every vendored package follows the same path. It replaces the checked-checker snapshot in `seed/src/base_cache.rs`, and it makes the seed read the same structured interface content that the self-hosted compiler (`compiler/`, Stage 3) already writes and reads.
 
@@ -361,6 +361,14 @@ What landed, and where it settles questions the sections above left open.
 - **A program's copies of linked units are its own.** A program that specialises a unit some linked object defines, by type (`total@W` from a body it holds) or by value (`data/list.map@TT.sp0`, `text/util.Eq_Colour.==.sp84`), defines the copy itself with internal linkage, whether the object is the base artifact or a package (`driver::linked_private_units`, which replaced the base-only split). Code generation emits a private copy's tail worker (`name#tail`) with it: before, a private copy in a lending tail group kept its owned wrapper but lost its worker, so the program called `data/list.map@OO.sp121#tail`, which nothing defined, once the base artifact defined `map@OO`.
 
 ---
+
+### 6.3 Slice 3: type family contracts and numeric bodies
+
+`DTypeFamily` keeps the ordered equations inside the family row. Sorting them as separate declarations would lose which overlapping closed equation wins. `DTypeInstance` names the open family by identity. Patterns and right-hand sides use the header type syntax. Both rows enter the contract hash, while their locations stay in provenance. A consumer may extend an open family with a disjoint instance. Overlap and closed-family checks are the same as for source.
+
+`exports.family_layout` (schema 1) lists the dependent units in `dependent`, including instance methods and private helpers. An empty list is distinct from a missing table. Until the package carries a body that can be specialized at closed types, the importer refuses a module with any listed unit, even if the consumer does not call it. A package built without the table must be rebuilt.
+
+The consumer builds its own numeric `total_body` graphs against the checked closures of imported values and instance methods. Each definition in a closure must agree with its defining module. For example, a package that calls the base's integer addition cannot replace the definition of addition. The consumer keeps the checked graph, not a second runtime implementation.
 
 ## 7. Risks
 

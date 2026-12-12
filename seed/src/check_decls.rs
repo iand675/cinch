@@ -22239,7 +22239,10 @@ impl Checker {
         // The `compiler/WrapFn` package-scope lowering runs on the
         // assembled unit set, so it sees every checked scheme and body.
         self.lower_wrap_rows()?;
-        let total_bodies = self.interface_checked_bodies.clone().unwrap_or_else(|| self.checked_total_bodies());
+        let total_bodies = match self.interface_checked_bodies.clone() {
+            Some(graph) => graph,
+            None => self.checked_total_bodies(&HashMap::new())?,
+        };
         let (plans, foreigns) = self.build_abi_maps();
         let global_allocator = self.resolve_global_allocator()?;
         let mut program = Program::from_functions(self.fns);
@@ -35439,12 +35442,8 @@ fn interface_nominal_dependencies(
     Ok(dependencies)
 }
 
-fn interface_total_body_dependencies(
-    iface: &crate::interface::Iface,
-    known_modules: &HashSet<&str>,
-) -> std::collections::BTreeSet<String> {
-    let mut dependencies = std::collections::BTreeSet::new();
-    let graphs = iface
+fn interface_total_graphs(iface: &crate::interface::Iface) -> impl Iterator<Item = &crate::total::CheckedGraph> {
+    iface
         .exports
         .values
         .iter()
@@ -35456,8 +35455,15 @@ fn interface_total_body_dependencies(
                 .iter()
                 .flat_map(|i| &i.method_bodies)
                 .map(|b| &b.total_body),
-        );
-    for graph in graphs {
+        )
+}
+
+fn interface_total_body_dependencies(
+    iface: &crate::interface::Iface,
+    known_modules: &HashSet<&str>,
+) -> std::collections::BTreeSet<String> {
+    let mut dependencies = std::collections::BTreeSet::new();
+    for graph in interface_total_graphs(iface) {
         for def in graph.definitions() {
             let owner = def
                 .identity
@@ -37919,7 +37925,7 @@ fn check_program_multi_full_prepared_core(
         crate::driver::trim_allocator();
     }
     // Body-dependent contracts are finalized only after all checked bodies.
-    c.interface_checked_bodies = Some(c.checked_total_bodies());
+    c.interface_checked_bodies = Some(c.checked_total_bodies(&scx.imported)?);
     if std::env::var_os("CINCH_MEM_PROFILE").is_some() {
         if let Some((rss, hwm)) = crate::driver::read_proc_mem_mib() {
             let core_nodes: usize = c.fns.iter().map(|f| crate::core::size_of(&f.body)).sum();
@@ -38056,6 +38062,15 @@ fn check_program_multi_full_prepared_core(
     c.set_scope(&saved_scope);
     let native_dependencies = native_interface_dependencies(&c, &native_refs)?;
     drop(native_refs);
+    // A scheme alone cannot tell whether the body projects or constructs
+    // a field whose layout depends on a family. Include methods and private
+    // helpers too: an imported dictionary can reach them without an export.
+    let mut family_layout = HashMap::<&str, Vec<crate::interface::JsonValue>>::new();
+    for id in c.family_layout_defs.keys() {
+        let owner = c.unit_owner(&id.0)
+            .ok_or_else(|| Error::plain(format!("family-layout dependent unit {} has no defining module", id.0)))?;
+        family_layout.entry(owner).or_default().push(id.0.as_str().into());
+    }
     // Interfaces in dependency order: imports are known when built.
     let mut ifaces = Vec::new();
     let mut hashes = Vec::new();
@@ -38131,6 +38146,12 @@ fn check_program_multi_full_prepared_core(
                 ))
             })?;
             iface.exports.extra.insert("native_module".into(), native_table);
+            let mut dependent = family_layout.remove(module).unwrap_or_default();
+            dependent.sort_unstable();
+            iface.exports.extra.insert("family_layout".into(), crate::interface::JsonValue::obj([
+                ("schema", crate::interface::JsonValue::Num(1)),
+                ("dependent", crate::interface::JsonValue::Arr(dependent)),
+            ]));
             iface.provenance = native_provenance.remove(module);
             if let Some(parent) = plan.module.parent_module.as_deref() {
                 iface.exports.extra.insert(
