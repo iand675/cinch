@@ -9569,6 +9569,19 @@ impl Checker {
         }
     }
 
+    /// A runtime field that can hold byte evidence keeps the derivation of
+    /// the value it is taken from, as an erased proof field does: a tuple,
+    /// record or constructor holding a decision is as old as the value, not
+    /// as fresh as the pattern that opens it.
+    fn inherit_ev_fields(&mut self, scrutinee: &ECore, fields: &[LocalId], types: &[Ty]) {
+        let ECore::Var(package) = scrutinee else { return };
+        for (field, ty) in fields.iter().zip(types) {
+            if self.native_type_carries_byte_evidence(&self.uni.zonk(ty)) {
+                self.inherit_ev_derivation(*field, *package);
+            }
+        }
+    }
+
     #[crate::grows_stack]
     fn ev_carrier_local(&self, core: &ECore, byte_branches: bool) -> Option<LocalId> {
         let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
@@ -9595,6 +9608,9 @@ impl Checker {
             ECore::Case { scrut, alts } if byte_branches => alts.iter()
                 .filter_map(|alt| self.ev_carrier_local(&alt.body, true))
                 .fold(self.ev_carrier_local(scrut, true), |left, right| oldest(left, Some(right))),
+            // A field that can hold evidence holds what the value held.
+            ECore::Proj(base, _, field, _) if self.native_type_carries_byte_evidence(&self.uni.zonk(field)) =>
+                self.ev_carrier_local(base, byte_branches),
             _ => None,
         }
     }
@@ -9617,6 +9633,48 @@ impl Checker {
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
+    }
+
+    /// The oldest byte evidence passed into a call: the uses recorded while
+    /// checking each argument whose type is a proof, can carry evidence, or
+    /// is not known yet. The elaborated call names its runtime carriers
+    /// itself (`ev_carrier_local`), but an erased proof argument is absent
+    /// from it, and a constructor checked at a type only the call's own
+    /// unification fixes captured no origin.
+    fn passed_byte_evidence(&self, windows: &[(usize, usize, Ty)]) -> Option<(usize, ast::Span)> {
+        let uses = self.ev_uses.borrow();
+        windows.iter()
+            .filter(|(_, _, domain)| {
+                let domain = self.uni.zonk(domain);
+                matches!(domain, Ty::Prp(_) | Ty::Meta(_)) || self.native_type_carries_byte_evidence(&domain)
+            })
+            .flat_map(|(start, end, _)| {
+                let end = (*end).min(uses.len());
+                uses[(*start).min(end)..end].iter()
+            })
+            .filter(|(_, footprint, _, _)| footprint.iter().any(|location| Self::native_live_byte_location(location)))
+            .filter_map(|(local, _, _, _)| self.ev_derivs.get(local).copied())
+            .min_by_key(|(epoch, _)| *epoch)
+    }
+
+    /// A call's result holds nothing but what the call was given and what
+    /// its body derived, so where it can carry byte evidence it is no
+    /// fresher than the oldest evidence passed in: `relay b w` returns the
+    /// `w` it was handed, after every write the call made. Evidence the
+    /// callee derived itself is only made older, never fresher.
+    fn age_call_result(&mut self, call: ECore, result: &Ty, windows: &[(usize, usize, Ty)]) -> ECore {
+        let result = self.uni.zonk(result);
+        if !matches!(result, Ty::Prp(_) | Ty::Meta(_)) && !self.native_type_carries_byte_evidence(&result) {
+            return call;
+        }
+        let Some(passed) = self.passed_byte_evidence(windows) else { return call };
+        if self.ev_carrier_derivation(&call).is_some_and(|(epoch, _)| epoch <= passed.0) {
+            return call;
+        }
+        let origin = self.fresh_local();
+        self.note_local_ty(origin, &Ty::Unit);
+        self.ev_derivs.insert(origin, passed);
+        ECore::Let(origin, Box::new(ECore::Unit), Box::new(call))
     }
 
     /// Register the binding carried by syntax, alongside the ordinary source

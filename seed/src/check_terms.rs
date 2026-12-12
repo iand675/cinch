@@ -2425,6 +2425,9 @@ impl Checker {
                 self.note_opaque_write_from(&core, *span);
                 let byte_epoch_barrier = self.call_needs_byte_epoch(&core);
                 let mut call_args: Vec<(Option<ITerm>, Ty, ast::Span)> = Vec::new();
+                // The evidence uses each argument's check records, judged
+                // by the argument's type once the call has fixed it.
+                let mut evidence_windows: Vec<(usize, usize, Ty)> = Vec::new();
                 for (position, a) in args.iter().enumerate() {
                     ty = self.uni.zonk_arrow_head(ty);
                     if matches!(ty, Ty::Forall(_) | Ty::Qual(_, _)) {
@@ -2436,6 +2439,7 @@ impl Checker {
                     // Do not copy an arbitrarily large partial application.
                     let write_core = matches!(&core, ECore::Global(..)).then(|| core.clone());
                     let mut apply_erased = false;
+                    let uses_start = self.ev_uses.borrow().len();
                     let (arg_core, arg_dom, cod, effects) = match ty {
                         Ty::Fun(dom, m, eff, cod) => {
                             self.check_performed_blocking(&eff, *span)?;
@@ -2534,6 +2538,7 @@ impl Checker {
                             ));
                         }
                     };
+                    evidence_windows.push((uses_start, self.ev_uses.borrow().len(), arg_dom.clone()));
                     if forwarder && position == 1 {
                         let Some((_, scope_ty, _)) = call_args.first() else {
                             return Err(Error::at(*span, "task forwarding requires a checked scope argument"));
@@ -2799,7 +2804,7 @@ impl Checker {
                         span: *span,
                     });
                 }
-                if byte_epoch_barrier {
+                if byte_epoch_barrier && !self.checked_call_leaves_bytes(&core) {
                     self.note_ev_write(Some(BYTE_CONTENT_EPOCH.to_owned()), *span);
                 }
                 self.maybe_upgrade_finite_float_op(env, &mut core, args, *span);
@@ -2809,7 +2814,8 @@ impl Checker {
                 if let Some(callee_ty) = &source_call_type {
                     core = self.capture_checked_ordinary_call(core, callee_ty, &ty, source_call_domains, source_builtin.as_ref());
                 }
-                Ok((wrap_lets(call_binds, core), ty))
+                let call = wrap_lets(call_binds, core);
+                Ok((self.age_call_result(call, &ty, &evidence_windows), ty))
             }
             ast::Term::Lam(_, _, _) => {
                 let t = self.uni.fresh();
@@ -18388,6 +18394,7 @@ impl Checker {
                     for (f, t) in fields.iter().zip(&branch_tys) {
                         self.note_local_ty(*f, t);
                     }
+                    self.inherit_ev_fields(&col0, &fields, &branch_tys);
                     branch_tys.extend(types[1..].iter().cloned());
                     let weights = BranchWeights::of(&branch);
                     let mut branch_rows = branch;
@@ -18962,6 +18969,7 @@ impl Checker {
                 for (f, t) in fields.iter().zip(&branch_tys) {
                     self.note_local_ty(*f, t);
                 }
+                self.inherit_ev_fields(&col0, &fields, &branch_tys);
                 let field_types = branch_tys.clone();
                 branch_tys.extend(types[1..].iter().cloned());
                 let core = self.compile_rows(

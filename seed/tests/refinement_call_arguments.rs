@@ -4,7 +4,8 @@
 //! about that term. The negatives keep what makes this sound: the callee's
 //! refinement must imply the obligation, an effectful call is no term,
 //! a local that shadows a refined global carries no refinement, and a
-//! fact about buffer contents does not survive a write to the buffer.
+//! fact about buffer contents does not survive a write to the buffer,
+//! whether it is held, handed through a call, or kept in data.
 
 mod common;
 
@@ -580,4 +581,194 @@ main = 0
     expect_checks("cell-unwritten", &source("()"));
     expect_refused("cell-written", &source("refSet m q"),
         &["the obligation `(data/bytes.bytes-len out) == m`", "needs `Dec` evidence"]);
+}
+
+/// The proof a proposition-polymorphic relay hands back: inside `relay`,
+/// `h: p` reads nothing, and only the caller knows that `p` is `rd0 b <=
+/// 3`. The `Dec p` it receives holds the `w` it passed in, so it is as old
+/// as `w`, and the call (which writes `b`) is the write that ends it.
+/// Without the write, `relay` touches no buffer and the call ends nothing.
+const RELAY: &str = "module Main
+import data/bytes
+rd0: Bytes -> Nat
+rd0 b = if 0 < bytes-len b then bytes-get b 0 else 0
+need-rd-proof: (b: Bytes) -> (h: rd0 b <= 3) -> Nat
+need-rd-proof b h = rd0 b
+relay: forall (p: Prop). (b: Bytes) -> (h: p) -> Dec p
+relay b h = let u = {write} in Yes h
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (case relay b w of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0)
+  No _ -> 0
+main: Int
+main = 0
+";
+
+#[test]
+fn a_proof_relayed_through_a_writing_call_is_stale() {
+    expect_refused("relayed-across-write", &RELAY.replace("{write}", BUFFER_WRITE),
+        &["stale evidence", "derived at 11:7", "invalidated by the write at 11:18"]);
+    expect_checks("relayed-without-write", &RELAY.replace("{write}", "()"));
+}
+
+/// A record that can hold a decision about a buffer.
+const HELD: &str = r#"
+data Held (p: Prop) = {
+  n: Nat,
+  d: Dec p,
+}
+"#;
+
+/// The relay returning the proof inside data: a pair, a record read by
+/// its field or by a pattern, and an option. A field that can hold a
+/// decision is as old as the value it is taken from.
+#[test]
+fn a_proof_relayed_inside_returned_data_is_stale() {
+    for (name, received) in [
+        ("pair", "case relay-pair b w of
+    (n, d) -> (case d of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)"),
+        ("record-field", "case (relay-held b w).d of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0"),
+        ("record-pattern", "case relay-held b w of
+    Held { n = n, d = d } -> (case d of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)"),
+        ("option", "case relay-some b w of
+    Some d -> (case d of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)
+    None -> 0"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{HELD}
+relay-pair: forall (p: Prop). (b: Bytes) -> (h: p) -> (Nat, Dec p)
+relay-pair b h = let u = {write} in (0, Yes h)
+
+relay-held: forall (p: Prop). (b: Bytes) -> (h: p) -> Held p
+relay-held b h = let u = {write} in Held {{ n = 0, d = Yes h }}
+
+relay-some: forall (p: Prop). (b: Bytes) -> (h: p) -> Option (Dec p)
+relay-some b h = let u = {write} in Some (Yes h)
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> ({received})
+  No _ -> 0
+
+main: Int
+main = 0
+");
+        expect_refused(&format!("{name}-relayed-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-relayed-without-write"), &source("()"));
+    }
+}
+
+/// A relay that calls a function it is given writes whatever that function
+/// writes: here a closure over `b`, made before the decision.
+#[test]
+fn a_proof_relayed_past_a_writing_function_argument_is_stale() {
+    expect_refused("relayed-past-writing-closure", &format!("{BUFFER_PROOF}
+relay2: forall (p: Prop). (Unit -> Unit) -> (h: p) -> Dec p
+relay2 f h = let u = f () in Yes h
+
+probe: Bytes -> Nat
+probe b = let poke = (\\u -> {BUFFER_WRITE}) in case decide (rd0 b <= 3) of
+  Yes w -> (case relay2 poke w of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0)
+  No _ -> 0
+
+main: Int
+main = 0
+"), &["stale evidence", "`$byte-content`"]);
+}
+
+/// A type variable hides a decision from the callee as a proposition
+/// variable does: `pass` sees an `a`, and only the caller knows that `a`
+/// is `Dec (rd0 b <= 3)`.
+#[test]
+fn a_decision_relayed_at_a_type_variable_is_stale() {
+    expect_refused("decision-at-type-variable", &format!("{BUFFER_PROOF}
+pass: forall a. (b: Bytes) -> a -> a
+pass b x = let u = {BUFFER_WRITE} in x
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (case pass b (Yes w) of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0)
+  No _ -> 0
+
+main: Int
+main = 0
+"), &["stale evidence", "`$byte-content`"]);
+}
+
+/// A decision kept in a local pair, option or record is no fresher than
+/// when it was stored: opening the value after a write yields nothing.
+#[test]
+fn a_decision_kept_in_local_data_does_not_survive_a_write() {
+    for (name, kept, opened) in [
+        ("pair", "let t: (Nat, Dec (rd0 b <= 3)); t = (0, Yes w) in", "case t of
+      (n, d) -> (case d of
+        Yes w2 -> need-rd-proof b w2
+        No _ -> 0)"),
+        ("option", "let o: Option (Dec (rd0 b <= 3)); o = Some (Yes w) in", "case o of
+      Some d -> (case d of
+        Yes w2 -> need-rd-proof b w2
+        No _ -> 0)
+      None -> 0"),
+        ("record", "let r: Held (rd0 b <= 3); r = Held { n = 0, d = Yes w } in", "case r.d of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{HELD}
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> ({kept}
+    let u = {write} in
+    {opened})
+  No _ -> 0
+
+main: Int
+main = 0
+");
+        expect_refused(&format!("{name}-kept-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-kept-without-write"), &source("()"));
+    }
+}
+
+/// A proof forwarded through calls that touch no buffer is still usable
+/// after them (the `named-proof-forwarding` shape, then the same over a
+/// proposition about `b`): `forward` sees an `h: p` it cannot read and
+/// calls only `take`, so neither call writes and `w` survives both.
+#[test]
+fn a_proof_forwarded_through_buffer_free_calls_survives_them() {
+    let forward = "take: forall (p: Prop). (h: p) -> Int
+take h = 21
+
+forward: forall (p: Prop). (h: p) -> Int
+forward h = take h + take h
+";
+    expect_checks("named-proof-forwarding", &format!("{forward}
+main: Int
+main = case decide True of
+  Yes h -> forward h
+  No _ -> 1
+"));
+    expect_checks("byte-proof-forwarding", &format!("{BUFFER_PROOF}{forward}
+probe: Bytes -> Int
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> forward w + nat-to-int (need-rd-proof b w)
+  No _ -> 0
+
+main: Int
+main = 0
+"));
 }

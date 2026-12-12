@@ -141,6 +141,11 @@ their owned local identities. Byte-proof closures check those observations
 after strict argument evaluation, before each stage's own may-writes.
 Conditional byte carriers conservatively retain the oldest global byte epoch;
 this is not a way to combine independent mutable-region proofs.
+A call's result that can carry byte evidence is no fresher than the oldest
+evidence passed into the call, erased proofs and arguments at type variables
+included, and a field or projection that can carry it keeps its value's epoch.
+A saturated call of a checked unit whose body observes no byte content advances
+no byte epoch.
 A computed prefix without an established returned-capture identity remains
 conservatively byte-dependent, even when its erased proof is not a runtime
 free variable; this is not a complete closure call-stage parity receipt.

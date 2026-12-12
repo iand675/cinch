@@ -198,6 +198,28 @@ impl Checker {
             .or_else(|| self.byte_free_units.get(id).copied())
     }
 
+    /// A saturated call of a checked unit whose actual body, with every
+    /// body it calls, observes no byte content (the scan footprints trust)
+    /// cannot write a buffer either, so it advances no byte epoch. Any
+    /// other head, an over-application (it runs the function the unit
+    /// returns), a callee not checked yet and a body the scan cannot close
+    /// all stay barriers. Arguments already recorded their own writes.
+    fn checked_call_leaves_bytes(&self, call: &ECore) -> bool {
+        let (head, supplied) = match call {
+            ECore::App(head, arguments) => (&**head, arguments.len()),
+            head => (head, 0),
+        };
+        let ECore::Global(id, _) = head else { return false };
+        if let Some(observes) = self.native_known_leaf_observes_bytes(&id.0) {
+            return !observes;
+        }
+        if !self.native_unit_arity(id).is_some_and(|arity| supplied <= arity) {
+            return false;
+        }
+        let mut missing = false;
+        !self.native_callable_effect(id, None, &mut missing, true) && !missing
+    }
+
     /// The visible parameters among a unit's `runtime` ones. A definition's
     /// leading runtime parameters are its module's parameters, its class
     /// dictionaries and its implicit values, none of which a source
@@ -220,12 +242,21 @@ impl Checker {
     /// `Lazy`) or a value of a type variable (which may be either) is never
     /// recorded: what its result does when applied or forced is not in its
     /// body (`pass t = t`). Its result is what remains of its type after
-    /// its visible parameters; `arity` counts its runtime ones.
+    /// its visible parameters and the proof and type binders among and
+    /// after them, which take no runtime word; `arity` counts its runtime
+    /// ones.
     fn note_released_byte_free(&mut self, id: &GlobalId, arity: usize, body: &ECore) {
         let Some(visible) = self.native_visible_arity(id, arity) else { return };
         let Some(value) = self.lookup_qualified_by_head(&id.0) else { return };
+        let transparent = |ty: &Ty| matches!(ty, Ty::Fun(domain, ..) | Ty::Pi { dom: domain, .. }
+            if matches!(self.uni.zonk(domain), Ty::Prp(_) | Ty::Sort(_)));
         let mut result = &value.scheme.ty;
-        for _ in 0..visible {
+        for position in 0..=visible {
+            while transparent(result) {
+                let (Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. }) = result else { return };
+                result = cod;
+            }
+            if position == visible { break; }
             match result {
                 Ty::Fun(_, _, _, cod) | Ty::Pi { cod, .. } => result = cod,
                 _ => return,
