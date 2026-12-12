@@ -1623,15 +1623,16 @@ fn expect_src_err(name: &str, src: &str, needle: &str) {
 /// as the guarded-letrec rule: an eager reference cycle refuses at
 /// check time with the named diagnostic. The working lazy case is
 /// pinned beside it: mutual recursion whose references sit under a
-/// lambda (the toolkit's `MkParser` wrapping workaround) runs as ever.
+/// lambda (the toolkit's `MkParser` wrapping workaround) runs as ever,
+/// and its termination reads each lambda's parameter as the value's own.
 #[test]
 fn top_level_lazy_value_recursion_runs() {
     expect_src_exit(
         "top-lazy-mutual",
         r#"
-va: Int -> Int
+va: Nat -> Int
 va = \n -> if n == 0 then 0 else vb (n - 1)
-vb: Int -> Int
+vb: Nat -> Int
 vb = \n -> if n == 0 then 1 else va (n - 1)
 main: Int
 main = if va 4 == 0 then (if vb 5 == 0 then (if vb 4 == 1 then 0 else 1) else 1) else 1

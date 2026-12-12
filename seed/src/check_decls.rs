@@ -17520,11 +17520,26 @@ impl Checker {
                     if let Some((measures, dec_span)) = self.decreases_attrs.get(id.0.as_str()).cloned() {
                         self.verify_decreases_attribute(&module, name, eqs, &doms_safety, &measures, dec_span)?;
                     } else {
-                        match self.check_termination_collecting(id, &param_ids, &body, eqs[0].span, name) {
+                        // A definition bound to a lambda (`va = \n -> ...`)
+                        // is that lambda: its calls apply the lambda's
+                        // parameters, so termination reads them as the
+                        // definition's own.
+                        let (term_params, term_body) = if param_ids.is_empty() {
+                            let mut lambda_params = Vec::new();
+                            let mut inner = &body;
+                            while let ECore::Lam { params, body: lambda_body } = inner {
+                                lambda_params.extend(params.iter().copied());
+                                inner = lambda_body;
+                            }
+                            (lambda_params, inner)
+                        } else {
+                            (param_ids.clone(), &body)
+                        };
+                        match self.check_termination_collecting(id, &term_params, term_body, eqs[0].span, name) {
                             Ok(calls) => {
                                 if let Some((owner, member)) = id.0.rsplit_once('.') {
                                     self.runtime_call_sites
-                                        .insert((owner.to_owned(), member.to_owned()), (param_ids.len(), calls));
+                                        .insert((owner.to_owned(), member.to_owned()), (term_params.len(), calls));
                                 }
                             }
                             Err(err) => {
