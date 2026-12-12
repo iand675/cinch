@@ -42449,8 +42449,15 @@ impl Checker {
             )));
         }
         let mut eqs: Vec<_> = self.top_equations(module, name)
+            .filter(|equation| !equation.name.text.is_empty())
             .map(|equation| equation.as_ref().clone())
             .collect();
+        if eqs.is_empty() && self.imported_modules.contains(module) && !self.logical.contains(&key) {
+            let iface = self.fold_scx.as_ref().and_then(|scx| scx.imported.get(module))
+                .ok_or_else(|| Error::plain(format!("missing interface for `{module}`")))?;
+            eqs = crate::native_wire::body_equations(iface, name)
+                .map_err(|reason| Error::plain(format!("cannot evaluate `{module}.{name}`: {reason}")))?;
+        }
         if eqs.is_empty() {
             return Err(Error::plain(format!("no definition for {name}")));
         }

@@ -508,6 +508,41 @@ foreign export ccall "cinch_package_identity" identity64: I64 -> I64
 }
 
 #[test]
+fn a_generator_evaluates_the_packages_private_helpers_without_source() {
+    let (dir, object) = linked_with(r#"module main
+import text/util
+import meta/compiler (decl)
+
+private-step: Int -> Int
+private-step n = 0
+
+meta selected: ValueDeclAst
+meta selected = if choose True 20 == 42
+  then quote-value { answer: Int; answer = 42 }
+  else quote-value { answer: Int; answer = 1 }
+
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here selected)
+
+main: Int
+main = answer
+"#, r#"export choose
+private-step: Int -> Int
+private-step n = n + 1
+
+choose: Bool -> Int -> Int
+choose True n = let x = private-step n in x + x
+choose False _ = 0
+"#);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(key, _)| key == "run status").unwrap().1, b"Some(42)");
+}
+
+#[test]
 fn meta_tables_facts_and_rules_survive_removing_the_dependency_source() {
     let (dir, object) = linked_with("\
 module main

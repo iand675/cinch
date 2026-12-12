@@ -8,6 +8,8 @@ use crate::interface::{self, JsonValue as J, ResolvedScheme};
 use crate::lexer::Span;
 use std::collections::{BTreeMap, BTreeSet};
 
+mod bodies;
+pub(crate) use bodies::equations as body_equations;
 mod headers;
 mod meta;
 mod terms;
@@ -212,6 +214,7 @@ impl Encoder<'_> {
     fn definition(&self, member: &str) -> J { interface::interface_global(&format!("{}.{}", self.home, member)).into() }
     #[crate::grows_stack]
     fn pat(&self, pattern: &Pat, locals: &mut Vec<String>) -> R<J> {
+        if !self.header.get() { self.at(pattern.span()); }
         if let Pat::Var(n, _) | Pat::As(n, _, _) = pattern {
             if n.local_binding().is_some() || n.declaration_binding().is_some() { return Err(err("nonportable lexical pattern handle")); }
         }
@@ -233,6 +236,16 @@ impl Encoder<'_> {
     }
     #[crate::grows_stack]
     fn term(&self, term: &Term, locals: &[String]) -> R<J> {
+        // The native wire uses binary spines, even when the parser
+        // grouped several arguments in one source application.
+        if !self.header.get() {
+            let count = match term {
+                Term::App(_, args, _) => args.len(),
+                Term::Infix(_, ops, _) => ops.len(),
+                _ => 1,
+            };
+            for _ in 0..count { self.at(term.span()); }
+        }
         if let Term::Var(v) = term {
             if v.name.local_binding().is_some() || v.name.declaration_binding().is_some() { return Err(err("nonportable lexical expression handle")); }
         }
@@ -266,6 +279,7 @@ impl Encoder<'_> {
                 let mut rows = Vec::with_capacity(alts.len());
                 for alt in alts {
                     let ast::Alt::Arm(alt) = alt else { return Err(err("unsupported splice alternative")); };
+                    if !self.header.get() { self.at(alt.span); }
                     if !alt.attrs.is_empty() || !alt.guard_attrs.is_empty() { return Err(err("unsupported alternative attributes")); }
                     let mut bound = Vec::new();
                     let pattern = self.pat(&alt.pat, &mut bound)?;
@@ -282,10 +296,18 @@ impl Encoder<'_> {
             Term::Infix(values, ops, _) if values.len() == ops.len() + 1 => {
                 let mut values = values.iter();
                 let mut result = self.term(values.next().ok_or_else(|| err("empty infix term"))?, locals)?;
-                for (op, rhs) in ops.iter().zip(values) { result = node("EBin", [self.global(RefKind::Value, &ast::ConPath { segments: vec![op.clone()] })?.into(), result, self.term(rhs, locals)?]); }
+                for (op, rhs) in ops.iter().zip(values) {
+                    if !self.header.get() { self.at(op.span); }
+                    let name = self.global(RefKind::Value, &ast::ConPath { segments: vec![op.clone()] })?;
+                    result = node("EBin", [name.into(), result, self.term(rhs, locals)?]);
+                }
                 result
             },
-            Term::Proj(value, field, _) => node("EProject", [self.term(value, locals)?, field.text.as_str().into()]),
+            Term::Proj(value, field, _) => {
+                let value = self.term(value, locals)?;
+                if !self.header.get() { self.at(field.span); }
+                node("EProject", [value, field.text.as_str().into()])
+            }
             Term::ProjSplice { .. } => return Err(err("unsupported projection splice")),
             Term::Record { con: Some(p), spread: None, fields, .. } => {
                 let mut rows = Vec::with_capacity(fields.len());
@@ -303,6 +325,7 @@ impl Encoder<'_> {
                             &pun_term
                         }
                     };
+                    if !self.header.get() { self.at(label.span); }
                     rows.push(node("ERecordField", [local(&label.text)?.into(), self.term(value, locals)?]));
                 }
                 node("ERecord", [self.global(RefKind::Value, p)?.into(), J::Arr(rows)])
@@ -337,10 +360,19 @@ impl Encoder<'_> {
         }
         let mut rows = Vec::new();
         for decl in decls {
+            if !self.header.get() {
+                let span = match decl {
+                    ast::LocalDecl::Sig { span, .. } | ast::LocalDecl::Eq { span, .. }
+                    | ast::LocalDecl::Bind { span, .. } | ast::LocalDecl::Lazy { span, .. } => *span,
+                };
+                self.at(span);
+            }
             match decl {
                 ast::LocalDecl::Sig { name, ty, .. } => rows.push(node("ELocalSignature", [local(&name.text)?.into(), self.ty(ty)?])),
                 ast::LocalDecl::Eq { name, pats, body, .. } => {
+                    if !self.header.get() && !pats.is_empty() { self.at(name.span); }
                     let value = if pats.is_empty() { self.term(body, &bound)? } else { self.lambda(pats, body, &bound)? };
+                    if !self.header.get() { self.at(name.span); }
                     rows.push(node("ELocalStrict", [node("PVar", [local(&name.text)?.into()]), value]));
                     if !recursive { bound.push(name.text.clone()); }
                 },
@@ -362,9 +394,12 @@ impl Encoder<'_> {
         let mut clauses = Vec::new();
         for eq in equations {
             if !eq.attrs.is_empty() { return Err(err("unsupported clause attributes")); }
+            self.at(eq.span);
+            self.at(eq.name.span);
             let mut locals = Vec::new();
             let patterns = eq.pats.iter().map(|p| self.pat(p, &mut locals)).collect::<R<Vec<_>>>()?;
             let body = if eq.locals.is_empty() { self.term(&eq.body, &locals)? } else {
+                self.at(eq.span);
                 let (bindings, bound) = self.locals(&eq.locals, &locals, true)?;
                 node("ELetRec", [bindings, self.term(&eq.body, &bound)?])
             };
@@ -569,8 +604,7 @@ impl Encoder<'_> {
                 attributes_supported &= attrs.iter().all(|a| a.path.len() == 1 && a.path[0].text == "mutator" && a.args.is_none());
                 inner = next;
             }
-            // Body rows: the portable bodies compile-time execution reads.
-            // Their spans are not recorded yet (slice 6 of the design).
+            // Body rows carry their own provenance, outside the body hash.
             let emitted: R<Option<J>> = (|| Ok(match inner {
                 Decl::ValueSig { name, .. } if transparent.contains(name.text.as_str()) => None,
                 Decl::Equation { eq, .. } if transparent.contains(eq.name.text.as_str()) => None,
@@ -1271,21 +1305,23 @@ pub(crate) fn provenance_document(file: &str, rows: &RowProvenance) -> J {
     ])
 }
 
-fn provenance_rows(document: &J) -> R<(&str, Vec<(usize, Vec<Span>)>)> {
-    let fields = object(document, &["schema", "file", "rows"])?;
-    if fields["schema"] != J::Num(1) { return Err(err("unsupported provenance schema")); }
+fn provenance_row(row: &J) -> R<(usize, Vec<Span>)> {
     let number = |value: &J| -> R<u32> {
         let J::Num(n) = value else { return Err(err("invalid provenance number")) };
         u32::try_from(*n).map_err(|_| err("invalid provenance number"))
     };
-    let rows = array(&fields["rows"])?.iter().map(|row| {
-        let [index, spans] = array(row)? else { return Err(err("invalid provenance row")) };
-        let spans = array(spans)?.iter().map(|span| {
-            let [line, col] = array(span)? else { return Err(err("invalid provenance span")) };
-            Ok(Span::new(number(line)?, number(col)?))
-        }).collect::<R<Vec<_>>>()?;
-        Ok((number(index)? as usize, spans))
+    let [index, spans] = array(row)? else { return Err(err("invalid provenance row")) };
+    let spans = array(spans)?.iter().map(|span| {
+        let [line, col] = array(span)? else { return Err(err("invalid provenance span")) };
+        Ok(Span::new(number(line)?, number(col)?))
     }).collect::<R<Vec<_>>>()?;
+    Ok((number(index)? as usize, spans))
+}
+
+fn provenance_rows(document: &J) -> R<(&str, Vec<(usize, Vec<Span>)>)> {
+    let fields = object(document, &["schema", "file", "rows"])?;
+    if fields["schema"] != J::Num(1) { return Err(err("unsupported provenance schema")); }
+    let rows = array(&fields["rows"])?.iter().map(provenance_row).collect::<R<Vec<_>>>()?;
     Ok((text(&fields["file"])?, rows))
 }
 
