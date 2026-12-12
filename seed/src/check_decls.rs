@@ -13276,10 +13276,10 @@ impl Checker {
             // A re-export cannot grant properties to another module's
             // definition. Read its defining interface instead. In
             // particular, do not make a shadowed private value opaque.
-            let id = fn_id(&iface.module, &fact.name);
-            if !iface.exports.values.iter().any(|v| v.name == fact.name && v.symbol == id.0.as_str()) {
-                continue;
-            }
+            let Some(value) = iface.exports.values.iter().find(|v| v.name == fact.name) else { continue };
+            let Some((home, member)) = value.symbol.split_once('.') else { continue };
+            if home != iface.module { continue; }
+            let id = fn_id(home, member);
             self.safety_facts.insert(id.0.to_string(), fact.facts.clone());
             let has_diverges = fact.facts.iter().any(|f| f == "diverges" || f.starts_with("diverges="));
             if has_diverges {
@@ -25813,9 +25813,6 @@ impl SafetySet {
         }
         if self.diverges.is_some() {
             out.push("diverges".to_string());
-            if self.diverges_cancellable {
-                out.push("diverges=cancellable".to_string());
-            }
         }
         out
     }
@@ -30639,21 +30636,16 @@ impl Checker {
         if jpl {
             fact_strings.push("profile=jpl".to_string());
         }
-        if self.diverges_has_cancel.contains(key) {
-            fact_strings.push("diverges=cancellable".to_string());
-        } else if self.reaches_uncancellable_diverges.contains(key)
-            || self.diverges_defs.contains(key)
-        {
+        // Cancellation is one status, not two accumulating flags. A
+        // transitive uncancellable edge overrides a local cancellation
+        // point and any preliminary status recorded before propagation.
+        fact_strings.retain(|fact| !fact.starts_with("diverges="));
+        if self.reaches_uncancellable_diverges.contains(key) {
             fact_strings.push("diverges=uncancellable".to_string());
-        }
-        if let Some(existing) = self.safety_facts.get(key) {
-            for s in existing {
-                if (s == "diverges=cancellable" || s == "diverges=uncancellable")
-                    && !fact_strings.iter().any(|x| x == s)
-                {
-                    fact_strings.push(s.clone());
-                }
-            }
+        } else if self.diverges_has_cancel.contains(key) {
+            fact_strings.push("diverges=cancellable".to_string());
+        } else if self.diverges_defs.contains(key) {
+            fact_strings.push("diverges=uncancellable".to_string());
         }
         fact_strings.sort();
         fact_strings.dedup();
