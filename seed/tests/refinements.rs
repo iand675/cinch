@@ -222,6 +222,35 @@ main = 0
 "#,
         &["must mention the refined binder"],
     );
+    // A predicate that never names the refined binder states nothing about
+    // the refined value, so it is refused rather than read through
+    // `pred_binder`'s first-free-name fallback (which let a *parameter*
+    // stand in as the refined value and made a callee's own check prove the
+    // substituted constant).
+    expect_err(
+        "binder-free-constant",
+        r#"
+type Bad = { n: Nat | 3 < 5 }
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
+    // The same hole through a result refinement that names a parameter
+    // instead of its own binder: `f i = 0` was accepted because the checker
+    // read `i` as the refined value.
+    expect_err(
+        "binder-free-parameter",
+        r#"
+f: (i: Nat) -> { r: Nat | i < 5 }
+f i = 0
+
+main: Int
+main = 0
+"#,
+        &["must mention the refined binder"],
+    );
     // A `type` alias is not a refinement: refused naming the form.
     expect_err(
         "type-alias",

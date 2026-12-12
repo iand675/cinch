@@ -19763,6 +19763,24 @@ impl Checker {
                 } else {
                     pred_p.subst(&binder.text, &ITerm::Var("$it".to_string().into()))
                 };
+                // A refinement predicate must reference the refined binder
+                // (refinement types design, "compound predicates"). A
+                // predicate that never names it (`{ r: Nat | i < 5 }`,
+                // `type Bad = { n: Nat | 3 < 5 }`) says nothing about the
+                // refined value, so every consumer that substitutes the
+                // value for the binder would read a fact nobody stated:
+                // `pred_binder`'s first-free-name fallback let a *parameter*
+                // (`i`) stand in as the refined value, and a callee's own
+                // check then proved the substituted constant (`0 < 5`).
+                if binder.text != "_" && !pred_it.mentions("$it") {
+                    return Err(Error::at(
+                        *span,
+                        format!(
+                            "a refinement predicate must mention the refined binder `{}`: `{pred_it}` states nothing about the refined value",
+                            binder.text
+                        ),
+                    ));
+                }
                 let carrier = self.uni.zonk(&admissible_base);
                 if !matches!(carrier, Ty::Param(_) | Ty::Meta(_)) {
                     self.check_pred_admissible(&pred_it, "$it", &carrier, *span)?;
@@ -23657,7 +23675,11 @@ impl Checker {
             let Some(base) = rv.base.clone() else {
                 continue;
             };
-            let binder = pred_binder(&rv.pred);
+            // The refined binder is the view's own binder, not the
+            // predicate's first free name: a predicate naming a parameter
+            // (`refined (i < 5) Nat`) must not substitute that parameter's
+            // value for the refined one.
+            let binder = rv.binder.clone();
             let mut map: HashMap<String, Ty> = HashMap::new();
             for (i, p) in sig.params.iter().enumerate() {
                 if let Some(a) = wanted.args.get(i) {
