@@ -101,9 +101,9 @@ decode-request framed =
         None -> Err (mk-kafka-error UnknownError "routing fixture received an unknown API")
         Some info -> case get-raw-bytes framed 4 end (wrapping-sub-i64 end 4) of
           Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
-          Ok (payload, _) -> case decode-request-frame (request-header-version info.meta version) payload of
+          Ok (payload, _) -> case decode-request-frame (request-header-version info.msg-meta version) payload of
             Err e -> Err (mk-kafka-error NetworkError (wire-error-message e))
-            Ok (header, body) -> Ok (info.meta, header, body)
+            Ok (header, body) -> Ok (info.msg-meta, header, body)
 
 delegate: forall (r: Region). RoutingFixture r -> Bytes -> [Mut r] Result KafkaError Bytes
 delegate fixture frame =
@@ -150,7 +150,6 @@ connect-endpoint fixture address =
   let _ = var-write fixture.connects (wrapping-add-i32 (var-read fixture.connects) 1) in
   conn-from-transport address default-connection-config (transport-loopback (\frame -> route-frame fixture address frame))
 
-#[diverges]
 run-routing: forall (r: Region). RoutingFixture r -> BrokerPool r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-routing fixture pool =
   and-then (producer-from-pool default-producer-config pool) (\producer ->
@@ -183,7 +182,6 @@ run-routing fixture pool =
 record-count: List ConsumerRecord -> I64
 record-count records = case records of Nil -> 0; Cons _ rest -> wrapping-add-i64 1 (record-count rest)
 
-#[diverges]
 main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
 main =
   let cluster = mock-cluster-new (mock-cluster-add-topic "routing" 2 (mock-cluster-state-new "native-routing")) in

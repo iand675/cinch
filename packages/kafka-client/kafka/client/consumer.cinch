@@ -67,7 +67,7 @@ data ConsumerRebalanceHooks (r: Region) = {
 }
 default-consumer-rebalance-hooks: forall (r: Region). ConsumerRebalanceHooks r
 default-consumer-rebalance-hooks = ConsumerRebalanceHooks {
-  before-rejoin = \_ -> Ok (), revoked = \_ -> Ok (),
+  before-rejoin = Ok (), revoked = \_ -> Ok (),
   lost = \_ -> Ok (), assigned = \_ -> Ok ()
 }
 
@@ -209,7 +209,6 @@ consumer-group-service c = case c of
 
 -- | Subscribe through the coordinator; explicit consumer-assign remains the
 -- manual-assignment API. A subscription resumes broker-committed offsets.
-#[diverges]
 consumer-subscribe: forall (r: Region). GroupService -> Consumer r -> List String -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe service c topics = consumer-subscribe-group service c (GroupConfig {
   consumer = consumer-config c, topics = topics, assignor-name = "range",
@@ -255,7 +254,6 @@ initialize-subscription c reset partitions = case partitions of
           OffsetNone -> Err (kafka-error-from-code 1 "no committed offset and auto-offset-reset is none")) in
       case seek of Err e -> Err e; Ok _ -> initialize-subscription c reset rest
 
-#[diverges]
 consumer-subscribe-group: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 consumer-subscribe-group service c group = case service-event service of
   Some (ServiceFailed error) -> Err error
@@ -274,7 +272,6 @@ retained-positions keep positions = case positions of
   Cons position rest -> if tp-in position.tp keep then Cons position (retained-positions keep rest)
     else retained-positions keep rest
 
-#[diverges]
 cooperative-release: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> AssignorStrategy -> List (String, I32) -> ConsumerRebalanceHooks r -> List TopicPartition -> GroupMembership -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError GroupMembership
 cooperative-release service c group strategy counts hooks previous membership =
   case service-set-membership service membership of
@@ -294,7 +291,6 @@ cooperative-release service c group strategy counts hooks previous membership =
                 Err error -> Err error
                 Ok next -> cooperative-release service c group strategy counts hooks keep next
 
-#[diverges]
 checked-subscription-hook: GroupService -> Result KafkaError Unit -> [MVar] Result KafkaError Unit
 checked-subscription-hook service outcome = case outcome of
   Err _ -> outcome
@@ -303,7 +299,6 @@ checked-subscription-hook service outcome = case outcome of
     Some (ReprepareRequired error) -> Err error
     _ -> outcome
 
-#[diverges]
 subscribe-with-hooks: forall (r: Region). GroupService -> Consumer r -> GroupConfig -> ConsumerRebalanceHooks r -> Bool -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List TopicPartition)
 subscribe-with-hooks service c group hooks lost = case c of
   MkConsumer cfg pool st-var ->
@@ -318,7 +313,7 @@ subscribe-with-hooks service c group hooks lost = case c of
           None -> Ok ()
           Some previous ->
             if lost then hooks.lost st.assigned
-            else hooks.before-rejoin ()) in
+            else hooks.before-rejoin) in
         let prepared = checked-subscription-hook service prepare in
         case prepared of
           Err error -> Err error
@@ -645,11 +640,9 @@ poll-partitions cfg pool isolation assigned positions paused timeout-ms = case a
                 Err e -> Err e
                 Ok (more, final-positions) -> Ok (list-append records more, final-positions)
 
-#[diverges]
 consumer-poll: forall (r: Region). Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll c timeout-ms = consumer-poll-with-hooks default-consumer-rebalance-hooks c timeout-ms
 
-#[diverges]
 consumer-poll-with-hooks: forall (r: Region). ConsumerRebalanceHooks r -> Consumer r -> I32 -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError (List ConsumerRecord)
 consumer-poll-with-hooks hooks c timeout-ms =
   let ready = (case c of
@@ -697,7 +690,6 @@ rewind-unreturned records positions = case records of
     rewind-unreturned rest (upsert-pos tp offset positions)
 
 -- | Commit explicit `(TopicPartition, offset)` pairs to the consumer group coordinator.
-#[diverges]
 consumer-commit-offsets: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-offsets c offs =
   let permit = (case c of
@@ -719,7 +711,6 @@ commit-permitted-offsets c offs = case c of
 
 -- Fire-and-forget needs a visible owner to drain and surface failures. It is
 -- never a synchronous alias and never silently detaches a task/socket.
-#[diverges]
 consumer-commit-offsets-async: forall (r: Region). Consumer r -> List (TopicPartition, I64) -> [Mut r, MVar] Result KafkaError Unit
 consumer-commit-offsets-async c offsets = case c of
   MkConsumer _ _ state -> case (var-read state).subscription of
@@ -732,7 +723,6 @@ pos-to-pairs xs = case xs of
   Cons pp rest -> Cons (pp.tp, pp.offset) (pos-to-pairs rest)
 
 -- | Commit current positions for all assigned partitions synchronously.
-#[diverges]
 consumer-commit-sync: forall (r: Region). Consumer r -> [IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 consumer-commit-sync c = case c of
   MkConsumer _ _ st-var ->

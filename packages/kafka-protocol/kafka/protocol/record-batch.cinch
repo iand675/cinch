@@ -501,6 +501,9 @@ decode-record-batch buf = case decode-record-batch-at buf 0 (bytes-len-i64 buf) 
 -- | Decode a sequence of consecutive RecordBatches (as returned in a FetchResponse).
 -- Trailing partial batches (intentionally cut by broker max_bytes) are ignored cleanly
 -- once at least one complete batch has been decoded.
+-- Each decoded batch must end past its start and within `end`, so `end - pos`
+-- shrinks.
+#[decreases(end - pos)]
 decode-batches-rev: Bytes -> I64 -> I64 -> List RecordBatch -> Result BatchError (List RecordBatch)
 decode-batches-rev buf pos end acc =
   if ge-i64 pos end then Ok (reverse acc)
@@ -518,7 +521,10 @@ decode-batches-rev buf pos end acc =
         else
           case decode-record-batch-at buf pos end of
             Err e -> Err e
-            Ok (rb, next) -> decode-batches-rev buf next end (Cons rb acc)
+            Ok (rb, next) ->
+              if le-i64 next pos then Err (BatchTruncated "record batch did not advance")
+              else if gt-i64 next end then Err (BatchTruncated "record batch overran the fetched bytes")
+              else decode-batches-rev buf next end (Cons rb acc)
 
 decode-record-batches: Bytes -> Result BatchError (List RecordBatch)
 decode-record-batches buf =

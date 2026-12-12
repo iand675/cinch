@@ -290,10 +290,26 @@ remove-member-partition mid tp assignments = case assignments of
 
 sticky-rebalance: List MemberSubscription -> List MemberAssignment -> List MemberAssignment
 sticky-rebalance subs assignments =
-  case sticky-find-move assignments subs assignments of
+  let p = assigned-partition-count assignments 0 in
+  sticky-rebalance-moves (p * p) subs assignments
+
+assigned-partition-count: List MemberAssignment -> Nat -> Nat
+assigned-partition-count assignments acc = case assignments of
+  Nil -> acc
+  Cons assignment rest -> assigned-partition-count rest (acc + list-len-nat assignment.partitions 0)
+
+-- A move takes a partition from a member holding at least two more than its
+-- recipient, which strictly lowers the sum of squared member loads. That sum
+-- starts at most `p * p` for `p` assigned partitions, so a budget of `p * p`
+-- moves is never the reason the loop stops.
+#[decreases(budget)]
+sticky-rebalance-moves: Nat -> List MemberSubscription -> List MemberAssignment -> List MemberAssignment
+sticky-rebalance-moves budget subs assignments =
+  if budget == 0 then assignments
+  else case sticky-find-move assignments subs assignments of
     None -> assignments
     Some (donor, recipient, tp) ->
-      sticky-rebalance subs (add-tp-for-member recipient tp (remove-member-partition donor tp assignments))
+      sticky-rebalance-moves (budget - 1) subs (add-tp-for-member recipient tp (remove-member-partition donor tp assignments))
 
 -- A target may retain its own partition, but a cooperative reassignment
 -- must wait until every previous owner advertises revocation.

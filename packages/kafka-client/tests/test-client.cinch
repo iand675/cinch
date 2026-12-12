@@ -315,7 +315,6 @@ test-produce-codec cluster label codec =
           let _ = pool-close pool in
           res
 
-#[diverges]
 test-e2e-mock-cluster: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 test-e2e-mock-cluster =
   let st0 = mock-cluster-state-new "mock-cluster-1" in
@@ -713,7 +712,6 @@ test-streams-dsl =
       None -> Err "ss-join val None"
     Nil -> Err "ss-join empty")))))))))))))))
 
-#[diverges]
 test-streams-live-bridge: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 test-streams-live-bridge =
   let st0 = mock-cluster-add-topic "stream-out" 1 (mock-cluster-add-topic "stream-in" 1 (mock-cluster-state-new "streams-cluster")) in
@@ -814,7 +812,6 @@ run-named name res = case res of
     let _ = println (string-concat "  [FAIL] " (string-concat name (string-concat ": " msg))) in
     Err msg
 
-#[diverges]
 run-all: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Result String Unit
 run-all =
   let _ = println "Running kafka/client + Kafka.Streams test suite..." in
@@ -831,7 +828,6 @@ run-all =
   and-then (run-named "Streams runtime checkpoint/crash/restore/migrate" (test-streams-recovery)) (\_ ->
   run-named "Streams live bridge (Consumer -> Topology -> Producer over MockCluster)" (test-streams-live-bridge))))))))))))
 
-#[diverges]
 main: forall (r: Region). [Async r, IO r, Mut r, Cancel r, MVar] Int
 main =
   case run-all of
