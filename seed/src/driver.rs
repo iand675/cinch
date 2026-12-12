@@ -3368,7 +3368,7 @@ fn load_project_importing(
             if !locks.contains_key(root) {
                 locks.insert(root, crate::pkg::read_lock(root)?);
             }
-            let object = package_dir.join("package.o");
+            let mut object = package_dir.join("package.o");
             if let Some(row) = locks[root].get(&package.name) {
                 let matches = |field: &str, expected: &Path| row.get(field)
                     .and_then(serde_json::Value::as_str).is_some_and(|rel| root.join(rel) == expected);
@@ -3380,10 +3380,24 @@ fn load_project_importing(
             } else if !object.is_file() && !package_execution_path(&object).is_file() {
                 // Editable source dependencies have no installed artifact.
                 continue;
+            } else if !object.is_file() {
+                if let Ok(abi) = crate::package_interfaces::read_abi(&package_execution_path(&object)) {
+                    if let Some(file_name) = abi.as_object().ok()
+                        .and_then(|map| map.get("object"))
+                        .and_then(|val| val.as_str().ok())
+                    {
+                        if Path::new(file_name).file_name().and_then(|s| s.to_str()) == Some(file_name) {
+                            let candidate = package_dir.join(file_name);
+                            if candidate.is_file() {
+                                object = candidate;
+                            }
+                        }
+                    }
+                }
             }
             artifact_dirs.insert(package_dir.clone());
             for m in &package.modules {
-                installed.insert(m.name.as_str(), (package_dir, package));
+                installed.insert(m.name.as_str(), (package, object.clone()));
             }
         }
     }
@@ -3397,11 +3411,10 @@ fn load_project_importing(
             continue;
         }
         if let Some(name) = manifest_paths.get(&path) {
-            if let Some(&(package_dir, package)) = installed.get(name.as_str()) {
+            if let Some((package, object)) = installed.get(name.as_str()) {
                 if !imported.contains_key(name) {
-                    let object = package_dir.join("package.o");
                     let importer = artifacts.as_deref_mut().expect("installed packages require interface checking");
-                    imported.extend(importer.discover(&object, package, profile)?);
+                    imported.extend(importer.discover(object, package, profile)?);
                 }
             }
         }
@@ -8478,13 +8491,8 @@ fn package_non_escape_modes(objects: &[PathBuf]) -> Result<std::collections::BTr
 }
 
 fn parse_abi_class(val: &serde_json::Value) -> Option<crate::core::Class> {
-    match val.as_str()? {
-        "R" => Some(crate::core::Class::Raw),
-        "O" => Some(crate::core::Class::Obj),
-        "T" => Some(crate::core::Class::TObj),
-        "W" => Some(crate::core::Class::Wide),
-        _ => None,
-    }
+    let classes = crate::repr::parse_classes(val.as_str()?, false)?;
+    (classes.len() == 1).then(|| classes[0])
 }
 
 /// Optional per-unit higher-order / lambda-set summaries (`"lss"`) and
@@ -8504,13 +8512,18 @@ fn package_lss_and_units(
                 continue;
             };
             if let Some(params_arr) = unit.get("params").and_then(serde_json::Value::as_array) {
-                if let Some(params) = params_arr.iter().map(parse_abi_class).collect::<Option<Vec<_>>>() {
-                    let result = match unit.get("result") {
-                        None | Some(serde_json::Value::Null) => None,
-                        Some(v) => parse_abi_class(v),
-                    };
-                    unit_out.insert(symbol.to_string(), crate::core::ImportedUnitAbi { params, result });
-                }
+                let params = params_arr
+                    .iter()
+                    .map(parse_abi_class)
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| Error::plain(format!("{}: malformed params class for {symbol}", object.display())))?;
+                let result = match unit.get("result") {
+                    None | Some(serde_json::Value::Null) => None,
+                    Some(v) => Some(parse_abi_class(v).ok_or_else(|| {
+                        Error::plain(format!("{}: malformed result class for {symbol}", object.display()))
+                    })?),
+                };
+                unit_out.insert(symbol.to_string(), crate::core::ImportedUnitAbi { params, result });
             }
             let Some(lss) = unit.get("lss").and_then(serde_json::Value::as_object) else {
                 continue;
@@ -10901,7 +10914,15 @@ pub(crate) fn build_instantiation(
     let mut excluded = modules;
     excluded.extend(program.private_modules.iter().cloned());
     crate::simplify::prune_excluding(&mut program, &emit, &excluded);
-    let program = count_program(program, profile, opts, Mode::EmitObject, &emit)?;
+    // An instantiation object is cached by its templates and contracts alone,
+    // independent of whichever demander triggered it: do not read lent modes
+    // from or validate lent_imports of the demander's package objects here.
+    let inst_count_opts = DriverOptions {
+        package_objects: Vec::new(),
+        lent_objects: Vec::new(),
+        ..opts.clone()
+    };
+    let program = count_program(program, profile, &inst_count_opts, Mode::EmitObject, &emit)?;
     let mut program = program;
     crate::coalesce::coalesce(&mut program, profile)?;
     let program = stack_alloc(program, profile, opts);

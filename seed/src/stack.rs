@@ -769,6 +769,13 @@ impl Facts {
         let mut ctors = HashMap::new();
         let mut params = HashMap::new();
         let mut has_val_sig = BTreeSet::new();
+        for (name, u) in &p.imported_units {
+            arity.insert(name.clone(), u.params.len());
+            params.insert(name.clone(), u.params.clone());
+            if u.params.iter().any(|c| c.is_val()) || u.result.is_some_and(|c| c.is_val()) {
+                has_val_sig.insert(name.clone());
+            }
+        }
         for f in &p.fns {
             arity.insert(f.id.0.to_string(), f.arity());
             params.insert(f.id.0.to_string(), f.repr.params.clone());

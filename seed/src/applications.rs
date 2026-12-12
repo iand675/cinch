@@ -18,10 +18,16 @@ impl Arities {
     /// Include separately compiled declarations and foreign wrappers too.
     fn of(program: &Program) -> Self {
         let mut arities: HashMap<_, _> = program
-            .fns
+            .imported_units
             .iter()
-            .map(|f| (f.id.0.to_string(), f.params.len()))
+            .map(|(name, abi)| (name.clone(), abi.params.len()))
             .collect();
+        arities.extend(
+            program
+                .fns
+                .iter()
+                .map(|f| (f.id.0.to_string(), f.params.len())),
+        );
         arities.extend(
             program
                 .foreigns

@@ -1057,6 +1057,21 @@ fn pod_checked_constructor<'a>(pod: PodContext<'a>, identity: &crate::core::Glob
     }
 }
 
+fn pod_checked_value_record<'a>(pod: PodContext<'a>, identity: &str)
+    -> Result<(u32, Vec<Cow<'a, Ty>>), String> {
+    let (layout_id, field_tys) = match (pod.source, pod.production) {
+        (Some(source), None) => source.value_record(identity)?,
+        (None, Some(production)) => production.source_header().value_record(identity)?,
+        (None, None) => return Err("a checked value record requires a checked/counting authority".into()),
+        (Some(_), Some(_)) => return Err("a value record has competing checked/counting authorities".into()),
+    };
+    let resolved = field_tys
+        .into_iter()
+        .map(|ty| pod_resolved_type(pod, ty))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((layout_id, resolved))
+}
+
 fn pod_checked_profile(pod: PodContext<'_>) -> Result<&crate::core::TargetProfile, String> {
     match (pod.source, pod.production) {
         (Some(source), None) => source.target().ok_or("checked source has no selected target profile".into()),
@@ -1324,6 +1339,88 @@ fn flatten_pod_layout_id(layouts: &[ValueLayout], layout_id: u32) -> Option<(u64
         Some((layout.size, fields))
     } else {
         None
+    }
+}
+
+#[crate::grows_stack]
+fn flatten_checked_pod_layout(
+    pod: PodContext<'_>,
+    layout: &ValueLayout,
+    ty: &Ty,
+    base_off: u64,
+    word_bits: u16,
+    out: &mut Vec<(u64, u16, Ty)>,
+) -> Result<(), String> {
+    let resolved = pod_resolved_type(pod, ty)?;
+    match &layout.kind {
+        ValueLayoutKind::Scalar { is_float: false, is_ptr: false, .. } => {
+            let bits = match layout.size {
+                0 => 64,
+                1 => 8,
+                2 => 16,
+                4 => 32,
+                8 => 64,
+                16 => 128,
+                s => return Err(format!("unsupported checked POD scalar size {s}")),
+            };
+            match resolved.as_ref() {
+                Ty::Unit if layout.size == 0 => {}
+                Ty::Bool if layout.size == 1 => {}
+                Ty::Prim(scalar)
+                    if !scalar.is_float()
+                        && layout.size > 0
+                        && (scalar.width_for(u32::from(word_bits)) as u16) == bits => {}
+                _ => {
+                    return Err(format!(
+                        "checked POD scalar field type `{resolved:?}` does not match {}-byte layout",
+                        layout.size
+                    ));
+                }
+            }
+            out.push((base_off, bits, resolved.into_owned()));
+            Ok(())
+        }
+        ValueLayoutKind::Struct { fields } => {
+            let Ty::Adt(sub_id, args) = resolved.as_ref() else {
+                return Err(format!(
+                    "checked POD struct field `{resolved:?}` is not a value record datatype"
+                ));
+            };
+            if !args.is_empty() {
+                return Err(format!(
+                    "checked POD struct field `{sub_id}` must be monomorphic"
+                ));
+            }
+            let (sub_lid, sub_field_tys) = pod_checked_value_record(pod, sub_id)?;
+            let sub_layout = pod
+                .layouts
+                .get(sub_lid as usize)
+                .ok_or_else(|| format!("unknown checked POD layout #{sub_lid}"))?;
+            if sub_layout.size != layout.size || sub_layout.align != layout.align {
+                return Err(format!(
+                    "checked POD nested struct `{sub_id}` layout mismatch"
+                ));
+            }
+            if fields.len() != sub_field_tys.len() {
+                return Err(format!(
+                    "checked POD nested struct `{sub_id}` field count mismatch ({} vs {})",
+                    fields.len(),
+                    sub_field_tys.len()
+                ));
+            }
+            for (field, field_ty) in fields.iter().zip(sub_field_tys.iter()) {
+                flatten_checked_pod_layout(
+                    pod,
+                    &field.layout,
+                    field_ty.as_ref(),
+                    base_off + field.offset,
+                    word_bits,
+                    out,
+                )?;
+            }
+            Ok(())
+        }
+        _ => Err(format!("unsupported checked POD layout kind `{:?}`", layout.kind)),
     }
 }
 
@@ -1656,38 +1753,94 @@ fn lower_core_fn_rich(
             param_specs.push(CoreParamSpec::SourceNatural);
             flat_idx += 2;
         } else if let Class::Val { size, align } = cls {
-            if pod.has_checked_program() {
-                return Err("checked POD source input requires retained field-carrier metadata".to_owned());
-            }
-            let layout_id = inferred_layouts.get(&idx).copied().or_else(|| {
-                let matches: Vec<usize> = pod
-                    .layouts
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, l)| {
-                        l.size == u64::from(size)
-                            && l.align == u64::from(align)
-                            && matches!(l.kind, ValueLayoutKind::Struct { .. })
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                if matches.len() == 1 {
-                    Some(matches[0] as u32)
-                } else {
-                    None
+            let (lid, total_bytes, flat_fields, leaf_tys) = if pod.has_checked_program() {
+                let Some(source_ty) = &source_ty else {
+                    return Err(format!(
+                        "checked POD parameter {idx} of `{}` has no source type",
+                        f.id.0
+                    ));
+                };
+                let Ty::Adt(adt_id, args) = source_ty.as_ref() else {
+                    return Err(format!(
+                        "checked POD parameter {idx} of `{}` (`{:?}`) is not a monomorphic value record",
+                        f.id.0,
+                        source_ty.as_ref()
+                    ));
+                };
+                if !args.is_empty() {
+                    return Err(format!(
+                        "checked POD parameter {idx} of `{}` (`{adt_id}`) must be monomorphic",
+                        f.id.0
+                    ));
                 }
-            });
-            let Some(lid) = layout_id else {
-                return Err(format!(
-                    "non-scalar parameter class `Val {{ size: {size}, align: {align} }}` with unresolved layout on `{}`",
-                    f.id.0
-                ));
-            };
-            let Some((total_bytes, flat_fields)) = flatten_pod_layout_id(pod.layouts, lid) else {
-                return Err(format!(
-                    "unsupported non-POD layout #{lid} on `{}`",
-                    f.id.0
-                ));
+                let (lid, _) = pod_checked_value_record(pod, adt_id)?;
+                if let Some(&inferred_lid) = inferred_layouts.get(&idx) {
+                    if inferred_lid != lid {
+                        return Err(format!(
+                            "checked POD parameter {idx} of `{}` inferred layout #{inferred_lid} disagrees with retained layout #{lid}",
+                            f.id.0
+                        ));
+                    }
+                }
+                let layout = pod.layouts.get(lid as usize).ok_or_else(|| {
+                    format!(
+                        "checked POD parameter {idx} of `{}` references unknown layout #{lid}",
+                        f.id.0
+                    )
+                })?;
+                if layout.size != u64::from(size) || layout.align != u64::from(align) {
+                    return Err(format!(
+                        "checked POD parameter {idx} of `{}` layout #{lid} ({}, {}) disagrees with ABI class Val {{ size: {size}, align: {align} }}",
+                        f.id.0, layout.size, layout.align
+                    ));
+                }
+                let mut typed_fields = Vec::new();
+                flatten_checked_pod_layout(pod, layout, source_ty.as_ref(), 0, word_bits, &mut typed_fields)?;
+                if typed_fields.is_empty() {
+                    return Err(format!(
+                        "unsupported empty checked POD layout #{lid} on `{}`",
+                        f.id.0
+                    ));
+                }
+                let mut flat_fields = Vec::with_capacity(typed_fields.len());
+                let mut leaf_tys = Vec::with_capacity(typed_fields.len());
+                for (off, bits, leaf_ty) in typed_fields {
+                    flat_fields.push((off, bits));
+                    leaf_tys.push(leaf_ty);
+                }
+                (lid, layout.size, flat_fields, Some(leaf_tys))
+            } else {
+                let layout_id = inferred_layouts.get(&idx).copied().or_else(|| {
+                    let matches: Vec<usize> = pod
+                        .layouts
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, l)| {
+                            l.size == u64::from(size)
+                                && l.align == u64::from(align)
+                                && matches!(l.kind, ValueLayoutKind::Struct { .. })
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if matches.len() == 1 {
+                        Some(matches[0] as u32)
+                    } else {
+                        None
+                    }
+                });
+                let Some(lid) = layout_id else {
+                    return Err(format!(
+                        "non-scalar parameter class `Val {{ size: {size}, align: {align} }}` with unresolved layout on `{}`",
+                        f.id.0
+                    ));
+                };
+                let Some((total_bytes, flat_fields)) = flatten_pod_layout_id(pod.layouts, lid) else {
+                    return Err(format!(
+                        "unsupported non-POD layout #{lid} on `{}`",
+                        f.id.0
+                    ));
+                };
+                (lid, total_bytes, flat_fields, None)
             };
             let mut field_nodes = Vec::with_capacity(flat_fields.len());
             let mut spec_fields = Vec::with_capacity(flat_fields.len());
@@ -1695,12 +1848,19 @@ fn lower_core_fn_rich(
                 let fty = SemTy::Bv(bits);
                 let fname = format!("{pname}_f{fi}");
                 let node = g.param(flat_idx, fname.clone(), fty);
+                let leaf_ty = leaf_tys.as_ref().map(|tys| &tys[fi]);
+                if let Some(leaf_ty) = leaf_ty {
+                    let domain = source_scalar_domain(&mut g, node, leaf_ty, word_bits)?;
+                    input_domain = g.and(input_domain, domain);
+                }
                 params.push((
                     SemParam {
                         index: flat_idx,
                         name: fname,
                         ty: fty,
-                        signed: true,
+                        signed: leaf_ty.map_or(true, |ty| {
+                            matches!(ty, Ty::Prim(scalar) if scalar.is_signed())
+                        }),
                     },
                     node,
                 ));
@@ -7279,5 +7439,71 @@ mod primitive_slot_tests {
             }
             other => panic!("the misread slot must yield a refused countermodel: {other:?}"),
         }
+    }
+
+    #[test]
+    fn checked_pod_record_input_proof_constrains_scalar_field_domains() {
+        let ok_src = r#"
+#[repr(C, value)]
+data InnerPod = {
+  flag: Bool,
+  byte: U8,
+
+}
+
+#[repr(C, value)]
+data OuterPod = {
+  inner: InnerPod,
+  signed-tag: I16,
+  word: U32,
+
+}
+
+pod-flag: OuterPod -> Bool
+pod-flag p = p.inner.flag
+
+pod-byte: OuterPod -> U8
+pod-byte p = p.inner.byte
+
+pod-tag: OuterPod -> I16
+pod-tag p = p.signed-tag
+
+pod-word: OuterPod -> U32
+pod-word p = p.word
+
+proof pod-domain-holds: (p: OuterPod) ->
+  (Eq (pod-flag p) True || Eq (pod-flag p) False)
+  && Eq (le-u8 (pod-byte p) 255) True
+  && Eq (ge-i16 (pod-tag p) (-32768)) True
+  && Eq (le-u32 (pod-word p) 4294967295) True
+pod-domain-holds p = by bv_decide
+
+main: Int
+main = 0
+"#;
+        crate::driver::check_sources(ok_src, "<pod-domain-ok>")
+            .expect("checked POD input with Bool/U8/I16/U32 fields must verify via bv_decide");
+
+        let bad_src = r#"
+#[repr(C, value)]
+data SmallPod = {
+  signed-tag: I16,
+  word: U32,
+
+}
+
+small-tag: SmallPod -> I16
+small-tag p = p.signed-tag
+
+proof pod-false-bound: (p: SmallPod) -> Eq (ge-i16 (small-tag p) 0) True
+pod-false-bound p = by bv_decide
+
+main: Int
+main = 0
+"#;
+        assert!(
+            crate::driver::check_sources(bad_src, "<pod-domain-bad>").is_err(),
+            "negative I16 value in POD record must disprove non-negative claim"
+        );
     }
 }

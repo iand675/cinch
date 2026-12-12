@@ -5651,6 +5651,32 @@ impl SourceDeclarations {
             .ok_or_else(|| Error::plain(format!("datatype `{identity}` has no actual checked declaration")))?;
         Ok(CheckedDatatype { kind })
     }
+    pub(crate) fn value_record(&self, identity: &str) -> Result<(u32, Vec<&Ty>)> {
+        let (module, name) = identity.rsplit_once('.')
+            .ok_or_else(|| Error::plain("value record identity is not declaration-qualified"))?;
+        let layout_id = self.value_records.iter()
+            .find(|((declaring_module, declaration), _)|
+                declaring_module == module && declaration == name)
+            .map(|(_, layout)| *layout)
+            .ok_or_else(|| Error::plain(format!("value record `{identity}` has no retained layout")))?;
+        let _datatype = self.datatype(identity)?;
+        let value = self.values.get(&(module.to_owned(), name.to_owned()))
+            .filter(|value| value.module == module && value.name == name)
+            .or_else(|| self.visible_values.values().flatten().find(|value|
+                value.module == module && value.name == name))
+            .ok_or_else(|| Error::plain(format!("value record `{identity}` constructor has no actual checked source value")))?;
+        let ValueKind::Ctor { arity, runtime_arity, field_tys, field_erased, refine, .. } = &value.kind else {
+            return Err(Error::plain(format!("value record `{identity}` constructor is not a checked constructor")));
+        };
+        if refine.is_some() || field_tys.len() != *arity || field_erased.len() != *arity
+            || field_erased.iter().filter(|erased| !**erased).count() != *runtime_arity {
+            return Err(Error::plain(format!("value record `{identity}` constructor fields do not have the ordinary runtime ABI")));
+        }
+        let runtime_field_tys = field_tys.iter().zip(field_erased)
+            .filter_map(|(ty, erased)| (!erased).then_some(ty))
+            .collect();
+        Ok((layout_id, runtime_field_tys))
+    }
     pub(crate) fn constructor<'a>(&'a self, program: &'a Program, identity: &GlobalId)
         -> Result<CheckedConstructor<'a>> {
         let definition = program.fns.iter().find(|function| function.id == *identity)

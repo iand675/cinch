@@ -965,7 +965,9 @@ impl Checker {
         // Keep existing canonical application parentheses for contracts
         // without predicates, higher-rank binders, or non-pure effect rows.
         if scheme.row_params.is_empty() && !needs_checked_walk(checked) && !Self::interface_type_mentions_cell_effect(checked) {
-            return self.resolved_source_type(source, scheme, vars, references, display);
+            if let Some(rendered) = self.resolved_source_type(source, scheme, vars, references, display) {
+                return Some(rendered);
+            }
         }
         // Print propositions from their checked structure. Operator source
         // syntax has already been resolved into application spines, whose
@@ -1085,10 +1087,25 @@ impl Checker {
                 let inner_text = self.resolved_checked_source_type(inner, inner_ty, scheme, vars, references, arguments, display)?;
                 Some(format!("({effects} {inner_text})"))
             }
+            (_, Ty::Idx(idx)) if matches!(idx.as_ref(), ITerm::Num(_)) => {
+                let ITerm::Num(n) = idx.as_ref() else { unreachable!() };
+                Some(n.to_string())
+            }
             (ast::Type::App(..), Ty::Adt(_, types) | Ty::App(_, types)) if source_args.len() == types.len() => {
-                let head = self.resolved_source_type(head, scheme, vars, references, display)?;
-                let args = source_args.iter().zip(types).map(|(s, t)| self.resolved_checked_source_type(s, t, scheme, vars, references, arguments, display)).collect::<Option<Vec<_>>>()?;
-                Some(format!("({head} {})", args.join(" ")))
+                let mut out = self.resolved_source_type(head, scheme, vars, references, display)?;
+                let args = source_args
+                    .iter()
+                    .zip(types)
+                    .map(|(s, t)| self.resolved_checked_source_type(s, t, scheme, vars, references, arguments, display))
+                    .collect::<Option<Vec<_>>>()?;
+                if display {
+                    Some(format!("({out} {})", args.join(" ")))
+                } else {
+                    for arg in args {
+                        out = format!("({out} {arg})");
+                    }
+                    Some(out)
+                }
             }
             _ if Self::interface_type_mentions_cell_effect(checked) => None,
             _ => self.resolved_source_type(source, scheme, vars, references, display),

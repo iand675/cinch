@@ -830,6 +830,10 @@ impl CheckedSourceHeader {
         self.declarations.datatype(identity).map_err(|error| error.to_string())
     }
     #[crate::grows_stack]
+    pub fn value_record(&self, identity: &str) -> Result<(u32, Vec<&Ty>), String> {
+        self.declarations.value_record(identity).map_err(|error| error.to_string())
+    }
+    #[crate::grows_stack]
     pub fn is_exported(&self, identity: &GlobalId) -> Result<bool, String> {
         self.declarations.is_exported(identity).map_err(|error| error.to_string())
     }
@@ -998,6 +1002,11 @@ impl<'a> CheckedCoreAssertionContext<'a> {
     #[crate::grows_stack]
     pub fn datatype(&self, identity: &str) -> Result<crate::check::CheckedDatatype<'a>, String> {
         self.source.declarations.datatype(identity).map_err(|error| error.to_string())
+    }
+
+    #[crate::grows_stack]
+    pub fn value_record(&self, identity: &str) -> Result<(u32, Vec<&'a Ty>), String> {
+        self.source.declarations.value_record(identity).map_err(|error| error.to_string())
     }
 
     #[crate::grows_stack]

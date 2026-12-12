@@ -205,7 +205,7 @@ fn insert_with_projection_impl(
     // behind its owned symbol (`crate::core::LentEntry`), which a wide
     // position cannot cross; a wide unit there keeps every parameter owned.
     if boundary.is_some_and(|b| !b.closed) {
-        let wide: std::collections::HashSet<&str> = program
+        let mut wide: std::collections::HashSet<&str> = program
             .fns
             .iter()
             .filter(|f| {
@@ -214,6 +214,16 @@ fn insert_with_projection_impl(
             })
             .map(|f| f.id.0.as_str())
             .collect();
+        wide.extend(
+            program
+                .imported_units
+                .iter()
+                .filter(|(_, u)| {
+                    u.result.is_some_and(|c| c == crate::repr::Class::Wide || c.is_val())
+                        || u.params.iter().any(|c| *c == crate::repr::Class::Wide || c.is_val())
+                })
+                .map(|(name, _)| name.as_str()),
+        );
         if !wide.is_empty() {
             modes.retain(|k, _| !wide.contains(k.as_str()));
         }
@@ -587,6 +597,19 @@ fn borrow_modes(
             if f.prim.is_some() {
                 prims.insert(f.id.0.to_string());
             }
+        }
+    }
+    for (symbol, (m, _)) in boundary.imported {
+        if defines(symbol) || modes.contains_key(symbol) || excluded.contains(symbol.as_str()) {
+            continue;
+        }
+        if program
+            .imported_units
+            .get(symbol)
+            .is_some_and(|u| m.len() == u.params.len() && m.iter().any(|b| *b))
+        {
+            modes.insert(symbol.clone(), m.clone());
+            fixed.insert(symbol.clone());
         }
     }
     for (symbol, op) in prim_ops {
@@ -3328,11 +3351,17 @@ fn prove_uniqueness(program: &mut Program, closed: bool) {
         .filter(|f| f.ctor.is_some_and(|(_, arity)| arity > 0))
         .map(|f| f.id.0.as_str())
         .collect();
-    let arities: HashMap<&str, usize> = program
-        .fns
+    let mut arities: HashMap<&str, usize> = program
+        .imported_units
         .iter()
-        .map(|f| (f.id.0.as_str(), f.arity()))
+        .map(|(name, u)| (name.as_str(), u.params.len()))
         .collect();
+    arities.extend(
+        program
+            .fns
+            .iter()
+            .map(|f| (f.id.0.as_str(), f.arity())),
+    );
     let exported: HashSet<&str> = program
         .foreigns
         .values()

@@ -1425,8 +1425,8 @@ fn emit_module_cow(
         }
     }
 
+    let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     if !emit_modules.is_empty() {
-        let mut declared: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
         for f in &program.fns {
             if emitted_symbol(&f.id.0, emit_modules) || primitive_symbols.contains(f.id.0.as_str()) {
                 continue;
@@ -1459,15 +1459,23 @@ fn emit_module_cow(
                 quote(&format!("{}.object-closure", f.id.0))
             ));
         }
+    }
+    if !emit_modules.is_empty() || !reg.external_units.is_empty() {
         for (sym, u) in &program.imported_units {
-            if emitted_symbol(sym, emit_modules)
+            let is_external = reg.external_units.contains(sym.as_str());
+            if (!is_external && (emit_modules.is_empty() || emitted_symbol(sym, emit_modules)))
                 || primitive_symbols.contains(sym.as_str())
                 || !declared.insert(sym.clone())
             {
                 continue;
             }
-            let params = vec!["i64"; u.params.len()].join(", ");
-            out.push_str(&format!("declare i64 @{}({params})\n", quote(sym)));
+            if let Some(vsig) = reg.val_sigs.get(sym.as_str()) {
+                let sig = reg.narrow_sigs.get(sym.as_str());
+                out.push_str(&format!("{}\n", fn_declare_val(sym, u.params.len(), sig, vsig)));
+            } else {
+                let params = vec!["i64"; u.params.len()].join(", ");
+                out.push_str(&format!("declare i64 @{}({params})\n", quote(sym)));
+            }
             if let Some(&width) = reg.tail_width.get(sym.as_str()) {
                 let words = vec!["i64"; width].join(", ");
                 out.push_str(&format!("declare i64 @{}({words})\n", quote(&tail_worker(sym))));
@@ -1477,6 +1485,8 @@ fn emit_module_cow(
                 quote(&format!("{sym}.object-closure"))
             ));
         }
+    }
+    if !emit_modules.is_empty() {
         for inst in &program.instances {
             let name = format!("{}.mk", inst.id.0);
             if emitted_symbol(&name, emit_modules) || !declared.insert(name.clone()) {
@@ -3039,6 +3049,19 @@ impl Registry {
                 reg.tail_width.remove(f.id.0.as_str());
                 reg.tailcc.remove(f.id.0.as_str());
                 reg.cpr.remove(f.id.0.as_str());
+            }
+        }
+        for (sym, u) in &p.imported_units {
+            if reg.val_sigs.contains_key(sym.as_str()) {
+                continue;
+            }
+            let params: Vec<Option<(u64, u64)>> = u.params.iter().map(|c| c.val_layout()).collect();
+            let ret = u.result.and_then(|c| c.val_layout());
+            if params.iter().any(|v| v.is_some()) || ret.is_some() {
+                reg.val_sigs.insert(sym.clone(), ValueSig { params, ret });
+                reg.tail_width.remove(sym.as_str());
+                reg.tailcc.remove(sym.as_str());
+                reg.cpr.remove(sym.as_str());
             }
         }
         // A foreign import's wrapper takes and gives a `__int128` as `i128`
@@ -15452,8 +15475,9 @@ impl CoreEmitter<'_, '_> {
             return Ok(call_unit(self.b, self.reg, name, &[]));
         }
         let r = self.b.reg();
-        if !emitted_symbol(name, &self.reg.emit_modules)
-            && !self.reg.prims.iter().any(|op| op.symbol() == name)
+        if self.reg.external_units.contains(name)
+            || (!emitted_symbol(name, &self.reg.emit_modules)
+                && !self.reg.prims.iter().any(|op| op.symbol() == name))
         {
             // Another object's static closure storage is module-local.
             // Its published accessor supplies the first-class value.

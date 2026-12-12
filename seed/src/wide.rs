@@ -64,7 +64,7 @@ struct Sig {
 /// already saw, and to one that never reaches reference counting (an
 /// inspection emit of a checked program).
 pub fn with_edges(program: &Program) -> std::borrow::Cow<'_, Program> {
-    if program.wide_edges_inserted || !program.fns.iter().any(mentions_wide) {
+    if program.wide_edges_inserted || !program_mentions_wide(program) {
         return std::borrow::Cow::Borrowed(program);
     }
     let mut p = program.clone();
@@ -80,7 +80,7 @@ pub fn insert_edges(program: &mut Program) {
         return;
     }
     program.wide_edges_inserted = true;
-    if !program.fns.iter().any(mentions_wide) {
+    if !program_mentions_wide(program) {
         return;
     }
     let sigs = signatures(program);
@@ -135,10 +135,25 @@ fn mentions_wide(f: &FnDef) -> bool {
     found
 }
 
+/// Whether any local or imported unit boundary or body mentions a wide class.
+fn program_mentions_wide(program: &Program) -> bool {
+    program.fns.iter().any(mentions_wide)
+        || program
+            .imported_units
+            .values()
+            .any(|u| u.result == Some(Class::Wide) || u.params.contains(&Class::Wide))
+}
+
 /// Every callee's boundary, by unit name: functions and constructors from
 /// their classes, primitives over wide scalars from their signatures.
 fn signatures(program: &Program) -> HashMap<String, Sig> {
     let mut out = HashMap::new();
+    for (name, u) in &program.imported_units {
+        out.insert(
+            name.clone(),
+            Sig { params: u.params.iter().map(|c| rep(*c)).collect(), ret: u.result.map_or(Rep::Word, rep) },
+        );
+    }
     for f in &program.fns {
         let params = if f.ctor.is_some() { &f.repr.fields } else { &f.repr.params };
         out.insert(
