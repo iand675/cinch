@@ -27,17 +27,21 @@ fn contract_row(row: &mut Json, schema12: bool) -> bool {
     }
     if !schema12 { return true; }
     let mut inner = fields;
-    while let [Json::Str(tag), _, Json::Array(child)] = inner.as_mut_slice() {
-        if tag != "DAttributed" { return true; }
-        inner = child;
-    }
-    if let [Json::Str(tag), _, _, _, Json::Array(bodies)] = inner.as_mut_slice() {
-        if tag == "DPrim" && bodies.iter().all(|body| matches!(body, Json::Array(items)
-            if matches!(items.as_slice(), [Json::Str(kind), _, _, Json::Bool(false), _, proof, _, _]
-                if kind == "PrimBody" && !matches!(proof, Json::Null)))) {
-            for body in bodies {
-                if let Json::Array(items) = body { items[2] = Json::Null; }
-            }
+    let bodies = loop {
+        match inner.as_mut_slice() {
+            [Json::Str(tag), _, Json::Array(child)] if tag == "DAttributed" => inner = child,
+            [Json::Str(tag), _, _, _, Json::Array(bodies)] if tag == "DPrim" => break bodies,
+            _ => return true,
+        }
+    };
+    let checked = bodies.iter().all(|body| {
+        let Json::Array(items) = body else { return false };
+        matches!(items.as_slice(), [Json::Str(kind), _, _, Json::Bool(false), _, proof, _, _]
+            if kind == "PrimBody" && !matches!(proof, Json::Null))
+    });
+    if checked {
+        for body in bodies {
+            if let Json::Array(items) = body { items[2] = Json::Null; }
         }
     }
     true
