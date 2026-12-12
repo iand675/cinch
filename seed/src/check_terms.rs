@@ -21554,8 +21554,8 @@ impl Checker {
         args: &[ast::Term],
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
-        let (slot, op_is_multishot, head) = match &v.kind {
-            ValueKind::EffectOp { slot, multishot, head } => (*slot, *multishot, head.clone()),
+        let (slot, op_is_multishot) = match &v.kind {
+            ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
             _ => unreachable!("infer_operation_args is called for effect operations"),
         };
         let mut ty = op_ty;
@@ -21588,7 +21588,7 @@ impl Checker {
                             tuple_ctor: None,
                             ret_ty: ret_ty.clone(),
                         };
-                        if !self.perform_runs_clean(&head) { self.note_deferred_run(span); }
+                        if !self.perform_runs_clean(label) { self.note_deferred_run(span); }
                         return Ok((perform, *inner));
                     }
                     _ => {
@@ -21671,7 +21671,7 @@ impl Checker {
                             tuple_ctor,
                             ret_ty: self.uni.zonk(&ty),
                         };
-                        if !self.perform_runs_clean(&head) { self.note_deferred_run(span); }
+                        if !self.perform_runs_clean(label) { self.note_deferred_run(span); }
                         return Ok((wrap_lets(binds, perform), ty));
                     }
                     _ => {
@@ -23236,7 +23236,7 @@ impl Checker {
                 let resume: Vec<LocalId> = k_binders.iter().flatten().copied().collect();
                 let byte_free = !any_multishot && !k_escapes && self.handler_clauses_byte_free(&ev_hcore, &resume);
                 self.handler_bytes.push(HandlerBytes {
-                    head: label.head.to_string(), byte_free, lam: self.lam_depth, memo: self.memo_depth,
+                    label: (*label).clone(), byte_free, lam: self.lam_depth, memo: self.memo_depth,
                 });
                 let body_res = self.check(env, handled, &input);
                 self.handler_bytes.pop();
@@ -23415,6 +23415,53 @@ impl Checker {
         let prompt = ECore::Lam { params: vec![pv], body: Box::new(prompt_body) };
         let handled_core = wrap_lets(vec![(hv, hcore), (kv0_local, prompt)], ecode);
         Ok((wrap_lets(aged.into_iter().map(|origin| (origin, ECore::Unit)).collect(), handled_core), output))
+    }
+
+    /// How a handler's label relates to a performed operation's: the same
+    /// label (`Some(true)`), labels that can never be equal (`Some(false)`),
+    /// or labels that may yet unify (`None`). Handler discharge compares the
+    /// whole label, its region and type arguments too, and so does this.
+    fn label_relation(&mut self, handler: &EffLabel, performed: &EffLabel) -> Option<bool> {
+        if handler.head != performed.head { return Some(false); }
+        let (handler, performed) = (self.zonk_label(handler), self.zonk_label(performed));
+        if handler == performed { return Some(true); }
+        // Distinct region names may still be one region variable.
+        let regions_may_match = matches!((&handler.arg, &performed.arg), (Some(_), Some(_)) | (None, None));
+        let types_may_match = match (&handler.ty_arg, &performed.ty_arg) {
+            (Some(x), Some(y)) => {
+                let snap = self.uni.snapshot();
+                let unifies = self.uni.unify(x, y).is_ok();
+                self.uni.rollback_to(snap);
+                unifies
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if regions_may_match && types_may_match { None } else { Some(false) }
+    }
+
+    /// Whether an operation performed here with `label` is answered by an
+    /// inline handler in this lexical body that touches no byte content
+    /// before resuming: the innermost frame whose label is the performed
+    /// one, with no frame inside it and no handler extent that may answer
+    /// instead.
+    fn perform_runs_clean(&mut self, label: &EffLabel) -> bool {
+        for extent in 0..self.extents.len() {
+            let handler = self.extents[extent].label.clone();
+            if self.label_relation(&handler, label) != Some(false) { return false; }
+        }
+        for frame in (0..self.handler_bytes.len()).rev() {
+            let handler = self.handler_bytes[frame].label.clone();
+            match self.label_relation(&handler, label) {
+                Some(false) => continue,
+                Some(true) => {
+                    let frame = &self.handler_bytes[frame];
+                    return frame.byte_free && frame.lam == self.lam_depth && frame.memo == self.memo_depth;
+                }
+                None => return false,
+            }
+        }
+        false
     }
 
     fn zonk_label(&mut self, label: &EffLabel) -> EffLabel {

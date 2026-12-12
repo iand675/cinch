@@ -6107,7 +6107,7 @@ struct HandlerExtent {
 /// every clause, up to its tail resumption, touches no byte content.
 #[derive(crate::Snap)]
 struct HandlerBytes {
-    head: String,
+    label: crate::types::EffLabel,
     byte_free: bool,
     lam: usize,
     memo: usize,
@@ -10932,16 +10932,6 @@ impl Checker {
         let ECore::Var(local) = core else { return false };
         let local = self.value_aliases.get(local).copied().unwrap_or(*local);
         self.byte_free_deferred.contains(&local)
-    }
-
-    /// Whether an operation of `head` performed here is answered by the
-    /// innermost inline handler of that label, in this lexical body, and
-    /// that handler touches no byte content before resuming. A handler
-    /// extent of the label opened inside it answers instead.
-    fn perform_runs_clean(&self, head: &str) -> bool {
-        self.handler_bytes.iter().rev().find(|frame| frame.head == head)
-            .is_some_and(|frame| frame.byte_free && frame.lam == self.lam_depth && frame.memo == self.memo_depth)
-            && !self.extents.iter().any(|extent| &*extent.label.head == head)
     }
 
     /// Whether a desugaring's call of a class method touches no byte
