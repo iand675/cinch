@@ -1343,3 +1343,102 @@ meta lint verify-dom = do
   guard (d.dom_block == d.block)
   warn-at (1, 1) \"W-DOM-SEEN\" \"euler dom seen\"");
 }
+
+/// A rigid label argument never unifies with a concrete one, yet the
+/// handler may still answer once the outer binder is instantiated, so the
+/// pair is a may-match. Reading it as "cannot match" would let an outer
+/// clean handler clear an operation the inner writing handler may answer;
+/// the whole-label rule conservatively refuses it either way.
+#[test]
+fn a_rigid_label_argument_may_match_a_concrete_one() {
+    expect_refused("rigid-inner-writes", &probe_source("effect Put a
+  put: a -> [Put a] Unit
+
+f: Unit -> Nat
+f u = 0
+
+poly: forall a. (b: Bytes) -> a -> Nat
+poly b x = handle (handle (case decide (rd0 b <= 3) of
+        Yes w -> (let y = f (put (bytes-len b)) in need-rd-proof b w)
+        No _ -> 0)
+      with (handler Put a
+        return r -> r
+        put v resume k -> k {write}))
+    with (handler Put Nat
+      return r -> r
+      put v resume k -> k ())", BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+    expect_refused("rigid-inner-clean", &probe_source("effect Put a
+  put: a -> [Put a] Unit
+
+f: Unit -> Nat
+f u = 0
+
+poly: forall a. (b: Bytes) -> a -> Nat
+poly b x = handle (handle (case decide (rd0 b <= 3) of
+        Yes w -> (let y = f (put (bytes-len b)) in need-rd-proof b w)
+        No _ -> 0)
+      with (handler Put a
+        return r -> r
+        put v resume k -> k ()))
+    with (handler Put Nat
+      return r -> r
+      put v resume k -> k ())", BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+}
+
+/// A refinement whose predicate observes buffer content is evidence about
+/// the buffer, so holding the refined value across a write makes that
+/// evidence stale, whether it is held in a `let` or passed as an argument.
+/// Without the write it discharges the obligation. (A refined value stored
+/// in a `#[repr(value)]` record field is not covered: constructing such a
+/// record emits a value-record application the byte scan still treats as
+/// a write.)
+#[test]
+fn a_refinement_that_observes_a_buffer_does_not_survive_a_write() {
+    let head = "need-small: (rd0 b <= 3) => (b: Bytes) -> Nat
+need-small b = rd0 b
+
+get-ge: (b: Bytes) -> { r: Nat | rd0 b <= r }
+get-ge b = rd0 b
+";
+    let held = format!("{head}
+probe: Bytes -> Nat
+probe b = let m = get-ge b in let u = {{write}} in
+  case decide (m <= 3) of
+    Yes h -> need-small b
+    No _ -> 0");
+    expect_stale_only_across_the_write("refined-held", &held);
+    let passed = format!("{head}
+use-m2: (b: Bytes) -> (m: {{ r: Nat | rd0 b <= r }}) -> Nat
+use-m2 b m = case decide (m <= 3) of
+  Yes h -> need-small b
+  No _ -> 0
+
+probe: Bytes -> Nat
+probe b = let m = get-ge b in let u = {{write}} in use-m2 b m");
+    expect_stale_only_across_the_write("refined-passed", &passed);
+}
+
+/// A decision made after a write is fresh: a dead `let d0 = decide ...`
+/// whose `d0` the value never mentions is not part of the value, so it
+/// does not age a later decision returned from the same body, nor one
+/// passed as an argument.
+#[test]
+fn a_dead_decision_does_not_age_a_fresh_one() {
+    expect_checks("fresh-result-after-a-write", &probe_source(
+        "mk: (b: Bytes) -> Dec (rd0 b <= 3)
+mk b = let d0 = decide (rd0 b <= 3) in let u = {write} in decide (rd0 b <= 3)
+
+probe: Bytes -> Nat
+probe b = case mk b of
+  Yes w -> need-rd-proof b w
+  No _ -> 0", BUFFER_WRITE));
+    expect_checks("fresh-argument-after-a-write", &probe_source(
+        "use2: (b: Bytes) -> Dec (rd0 b <= 3) -> Nat
+use2 b d = case d of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+probe: Bytes -> Nat
+probe b = use2 b (let d0 = decide (rd0 b <= 3) in let u = {write} in decide (rd0 b <= 3))",
+        BUFFER_WRITE));
+}
