@@ -2,26 +2,29 @@
 filter: forall a n region. (copy: Copy a) =>
           (a -> Bool) -> Ref region (Vec n a)
           -> Sigma (m: Nat). Vec m a
-filter predicate xs = filterFrom predicate xs 0
+filter predicate xs = filterFrom predicate xs 0 n
 
 -- Matching Nil/Cons against `Vec n a` at a rigid `n` is refused (D35:
 -- this slice does not refine rigid indices), so the walk dispatches
 -- through `decide` and reads elements at computed indices with
 -- checked bounds. The output length builds at computed indices too.
-#[decreases(n - i)]
+-- The caller starts with `i + remaining == n`. The countdown bounds
+-- recursion independently of the proof used for each borrowed read.
+#[decreases(remaining)]
 filterFrom: forall a n region. (copy: Copy a) =>
-              (a -> Bool) -> Ref region (Vec n a) -> Nat
+              (a -> Bool) -> Ref region (Vec n a) -> Nat -> Nat
               -> Sigma (m: Nat). Vec m a
-filterFrom predicate xs i = case decide (i < n) of
-  No _ -> (0, Nil)
-  Yes bound ->
-    let elem = Vec/getCopy xs (Fin i bound)
-        keep = predicate elem
-        packed = filterFrom predicate xs (i + 1)
-    in case packed of
-      (m, tail) -> if keep
-        then (m + 1, Cons elem tail)
-        else (m, tail)
+filterFrom predicate xs i remaining =
+  if remaining == 0 then (0, Nil) else case decide (i < n) of
+    No _ -> (0, Nil)
+    Yes bound ->
+      let elem = Vec/getCopy xs (Fin i bound)
+          keep = predicate elem
+          packed = filterFrom predicate xs (i + 1) (remaining - 1)
+      in case packed of
+        (m, tail) -> if keep
+          then (m + 1, Cons elem tail)
+          else (m, tail)
 
 -- Strict let preserves source predicate order: the decision at index
 -- i is recorded before the walk continues to i + 1.
