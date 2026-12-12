@@ -363,6 +363,68 @@ main = let t = tvar-new-io (0: Nat) in
     );
 }
 
+/// A task waits in `atomically-or-cancel` for a value its sibling never
+/// writes, while the sibling commits to the same variable in a loop, so
+/// the waiter's attempts keep running again. A third task fails once the
+/// writer has committed 100 times (it waits for that in a transaction, not
+/// a sleep), which cancels the scope. The waiter must return `None` on a
+/// retry, record that it did, and let the join return the failure; a
+/// retry path without a cancellation check would keep it running.
+#[test]
+fn a_cancelled_task_stops_retrying_a_contended_transaction() {
+    expect_clean(
+        "cancel_contended",
+        r#"
+import effect/stm
+
+wait-one: (seq: StmSequencing) => TVar Nat -> STM Nat
+wait-one t = do
+  n <- tvar-read t
+  if n == 1 then pure n else retry
+
+wait-past: (seq: StmSequencing) => TVar Nat -> Nat -> STM Nat
+wait-past t k = do
+  n <- tvar-read t
+  if n >= k then pure n else retry
+
+#[diverges]
+waiter: forall r. TVar Nat -> TVar Nat -> [STM, Cancel r] Result LoadError Nat
+waiter t seen = case atomically-or-cancel (wait-one t) of
+  Some n -> Ok n
+  None -> case atomically (tvar-write seen 1) of
+    _ -> Ok 0
+
+#[diverges]
+writer: forall r. TVar Nat -> Nat -> [STM, Cancel r] Result LoadError Nat
+writer t n = if pollCancel () then Ok n else case atomically (tvar-write t (n + 2)) of
+  _ -> writer t (n + 2)
+
+#[diverges]
+trigger: forall r. TVar Nat -> [STM, Cancel r] Result LoadError Nat
+trigger t = case atomically-or-cancel (wait-past t 200) of
+  _ -> Err (LoadError 2)
+
+#[diverges]
+work: forall r. TVar Nat -> TVar Nat -> [Async r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work t seen = withScope $ \s -> do
+  a <- spawn s (\() -> waiter t seen)
+  b <- spawn s (\() -> writer t 0)
+  c <- spawn s (\() -> trigger t)
+  joinAllOrCancel s a b c
+
+#[diverges]
+main: [Async r, Cancel r, STM] Int
+main = let t = tvar-new-io (0: Nat) in
+  let seen = tvar-new-io (0: Nat) in
+  case work t seen of
+    Ok _ -> 1
+    Err e -> (case e of
+      LoadError c -> if c == 2 then (if tvar-read-io seen == 1 then 0 else 3) else 2)
+"#,
+        3,
+    );
+}
+
 /// Two tasks keep replacing a list in a shared variable while two others
 /// read it and sum it, 20000 times each. Every list sums to 100, so a
 /// reader that got a list a writer had already released (a count taken

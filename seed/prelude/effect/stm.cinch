@@ -729,19 +729,20 @@ attempt-or-cancel m tries =
     Done x tx ->
       if commit tx then Some x
       else (case backoff tries of
-              _ -> attempt-or-cancel m (wrapping-add-i64 tries 1))
+              _ -> if pollCancel () then None else attempt-or-cancel m (wrapping-add-i64 tries 1))
     Blocked tx -> case tx of
       MkTx _ seen _ _ ->
         if await-change seen 1 then (if pollCancel () then None else attempt-or-cancel m 0)
-        else attempt-or-cancel m 0
+        else (if pollCancel () then None else attempt-or-cancel m 0)
     Stale -> case backoff tries of
-      _ -> attempt-or-cancel m (wrapping-add-i64 tries 1)
+      _ -> if pollCancel () then None else attempt-or-cancel m (wrapping-add-i64 tries 1)
 
--- `atomically` for a task that must stay cancellable while it waits:
--- `None` when the task's cancellation was requested while the
--- transaction was waiting in `retry`, with nothing committed. A
--- request does not interrupt an attempt that is running, and a
--- transaction that never waits never observes it.
+-- `atomically` for a task that must stay cancellable while it waits or
+-- contends: `None` when the task's cancellation was requested before
+-- an attempt that had to run again (it waited in `retry`, or another
+-- commit got in first), with nothing committed. A request does not
+-- interrupt an attempt that is running, and a transaction that commits
+-- on its first attempt never observes it.
 #[diverges]
 atomically-or-cancel: forall r a. STM a -> [STM, Cancel r] Option a
 atomically-or-cancel m = attempt-or-cancel m 0
