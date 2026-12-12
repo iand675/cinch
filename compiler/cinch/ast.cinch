@@ -492,7 +492,7 @@ data Expr
   | ETypeApp: Span -> Expr -> TypeExpr -> Expr
   -- `.a.b.[0]`: a first-class optic literal. The spine ends in
   -- `EOpticEnd`.
-  | EOptic: Span -> OpticSeg -> Expr
+  | EOptic: Span -> OpticSeg -> Expr -> Expr
   | EOpticEnd: Span -> Expr
   | EArg: Span -> Expr -> Expr -> Expr
   | EArgsEnd: Span -> Expr
@@ -613,7 +613,7 @@ expr-span e = case e of
   EWith s bs body -> s
   EWithRepr s ty inst body -> s
   ETypeApp s fn ty -> s
-  EOptic s segs -> s
+  EOptic s seg rest -> s
   EOpticEnd s -> s
   EArg s x rest -> s
   EArgsEnd s -> s

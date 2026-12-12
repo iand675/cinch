@@ -61,11 +61,7 @@ type-unmodeleds ts = case ts of
 bounds-unmodeled: List (String, TypeExpr) -> Nat
 bounds-unmodeled bs = case bs of
   [] -> 0
-  b : rest -> bound-unmodeled b + bounds-unmodeled rest
-
-bound-unmodeled: (String, TypeExpr) -> Nat
-bound-unmodeled b = case b of
-  (name, t) -> type-unmodeled-count t
+  (name, t) : rest -> type-unmodeled-count t + bounds-unmodeled rest
 
 pat-unmodeled-count: Pat -> Nat
 pat-unmodeled-count p = case p of
@@ -176,29 +172,17 @@ exprs-unmodeled es = case es of
 bindings-unmodeled: List (String, Expr) -> Nat
 bindings-unmodeled bs = case bs of
   [] -> 0
-  b : rest -> binding-unmodeled b + bindings-unmodeled rest
-
-binding-unmodeled: (String, Expr) -> Nat
-binding-unmodeled b = case b of
-  (name, e) -> expr-unmodeled-count e
+  (name, e) : rest -> expr-unmodeled-count e + bindings-unmodeled rest
 
 alts-unmodeled: List (Pat, Expr) -> Nat
 alts-unmodeled alts = case alts of
   [] -> 0
-  a : rest -> alt-unmodeled a + alts-unmodeled rest
-
-alt-unmodeled: (Pat, Expr) -> Nat
-alt-unmodeled a = case a of
-  (p, e) -> pat-unmodeled-count p + expr-unmodeled-count e
+  (p, e) : rest -> pat-unmodeled-count p + expr-unmodeled-count e + alts-unmodeled rest
 
 clauses-unmodeled: List (List Pat, Expr) -> Nat
 clauses-unmodeled cs = case cs of
   [] -> 0
-  c : rest -> clause-unmodeled c + clauses-unmodeled rest
-
-clause-unmodeled: (List Pat, Expr) -> Nat
-clause-unmodeled c = case c of
-  (pats, body) -> pats-unmodeled pats + expr-unmodeled-count body
+  (pats, body) : rest -> pats-unmodeled pats + expr-unmodeled-count body + clauses-unmodeled rest
 
 ctors-unmodeled: List (String, TypeExpr) -> Nat
 ctors-unmodeled cs = case cs of
@@ -426,6 +410,34 @@ source-identity-record-fields value = case value of
     JArr (JArr (JStr "ERecordField") (JArr (JStr label) (JArr (source-identity-expr val) JArrEnd))) (source-identity-record-fields rest)
   other -> source-identity-expr other
 
+-- One field initializer of a record literal or update: its written path and,
+-- when the field is assigned rather than punned, its value.
+source-identity-record-init: Expr -> Json
+source-identity-record-init value = case value of
+  EArgsEnd sp -> JArrEnd
+  ERecordInit sp path val rest ->
+    JArr (JArr (JStr "ERecordInit") (JArr (source-identity-names path) (JArr (source-identity-optional-expr val) JArrEnd))) (source-identity-record-init rest)
+  ERecordSpread sp spread rest ->
+    JArr (JArr (JStr "ERecordSpread") (JArr (source-identity-expr spread) JArrEnd)) (source-identity-record-init rest)
+  other -> source-identity-expr other
+
+source-identity-optional-expr: Option Expr -> Json
+source-identity-optional-expr value = case value of
+  None -> JNull
+  Some inner -> source-identity-expr inner
+
+-- A first-class optic literal is unmodeled in the portable identity: its
+-- `.[k]` segment holds a term, so a complete identity would recurse from an
+-- `Expr` into its own segment index, which is not a subterm relation the
+-- checker can follow. The portable decoder has no optic tag either (it
+-- cannot reconstruct one), so the literal is one opaque node whose segment
+-- count keeps two literals of different lengths distinct.
+optic-path-length: Expr -> Nat
+optic-path-length value = case value of
+  EOpticEnd sp -> 0
+  EOptic sp seg rest -> 1 + optic-path-length rest
+  other -> 0
+
 source-identity-local-list: Expr -> Json
 source-identity-local-list value = case value of
   ELocalEnd sp -> JArrEnd
@@ -449,8 +461,13 @@ source-identity-expr value = case value of
   EVar part0 part1 -> JArr (JStr "EVar") (JArr (JStr part1) (JArrEnd))
   EFamilyCon sp fallback candidate args -> JArr (JStr "EFamilyCon") (JArr (JStr fallback) (JArr (JStr candidate) (JArr (source-identity-expr args) JArrEnd)))
   ECon part0 part1 part2 -> JArr (JStr "ECon") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArrEnd)))
-  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-record-fields part2) (JArrEnd)))
+  ERecord part0 part1 part2 -> JArr (JStr "ERecord") (JArr (JStr part1) (JArr (source-identity-record-init part2) (JArrEnd)))
   ERecordField part0 part1 part2 part3 -> JArr (JStr "ERecordField") (JArr (JStr part1) (JArr (source-identity-expr part2) (JArr (source-identity-expr part3) (JArrEnd))))
+  ERecordInit part0 part1 part2 part3 -> JArr (JStr "ERecordInit") (JArr (source-identity-names part1) (JArr (source-identity-optional-expr part2) (JArr (source-identity-expr part3) JArrEnd)))
+  ERecordSpread part0 part1 part2 -> JArr (JStr "ERecordSpread") (JArr (source-identity-expr part1) (JArr (source-identity-expr part2) JArrEnd))
+  EOptic part0 part1 part2 -> JArr (JStr "unmodeled-optic") (JArr (JStr (nat-to-string (optic-path-length (EOptic part0 part1 part2)))) JArrEnd)
+  EOpticEnd part0 -> JArr (JStr "EOpticEnd") JArrEnd
+  ETypeApp part0 part1 part2 -> JArr (JStr "ETypeApp") (JArr (source-identity-expr part1) (JArr (source-identity-type part2) JArrEnd))
   EProject part0 part1 part2 -> JArr (JStr "EProject") (JArr (source-identity-expr part1) (JArr (JStr part2) (JArrEnd)))
   ELitInt part0 part1 -> JArr (JStr "ELitInt") (JArr (JStr part1) (JArrEnd))
   ELitFloat part0 part1 -> JArr (JStr "ELitFloat") (JArr (JStr part1) (JArrEnd))
@@ -538,6 +555,12 @@ macro-token-identity-spelling t = case t of
   MWord s -> s
   MPunct s -> s
   MAttr s -> s
+  MInnerAttr s -> s
+  MColon -> ":"
+  MQualSlash -> "/"
+  MProjDot -> "."
+  MOpticDot -> "."
+  MLArrowOpt -> "->"
   MPrimFrag s -> s
   MTickName s -> s
   MTickType s -> s
@@ -1178,8 +1201,15 @@ meta-unmodeled d = case d of
 
 fact-payload-unmodeled: FactPayload -> Nat
 fact-payload-unmodeled p = case p of
-  FactRow fields -> fields-unmodeled fields
+  FactRow fields -> fact-row-unmodeled fields
   FactCell keys value -> expr-unmodeled-count value
+
+-- A fact row is `name = expression` initializers, so its payload is the
+-- expressions, not type expressions.
+fact-row-unmodeled: List (String, Expr) -> Nat
+fact-row-unmodeled fields = case fields of
+  [] -> 0
+  (name, value) : rest -> expr-unmodeled-count value + fact-row-unmodeled rest
 
 fields-unmodeled: List (String, TypeExpr) -> Nat
 fields-unmodeled fields = case fields of
