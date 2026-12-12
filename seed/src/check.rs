@@ -18150,11 +18150,17 @@ impl Checker {
     /// refinement names something other than the parameters (an implicit
     /// `forall` value, a global) that the caller cannot state.
     ///
-    /// The refinement is checked at the callee (or is a foreign import's
-    /// contract, which every call already relies on), so reading it as a
-    /// fact about the call's result is sound: a caller's measure may rely on
-    /// a callee's postcondition, exactly as it may rely on an argument's
-    /// precondition.
+    /// Only a refinement the compiler checked is read: a definition's is
+    /// checked against its body, an instance method's against its class, an
+    /// effect operation's at every `resume`, and an intrinsic's against the
+    /// compiler's own promise. Reading such a refinement as a fact about the
+    /// call's result is sound: a caller's measure may rely on a callee's
+    /// postcondition, exactly as it may rely on an argument's precondition. A
+    /// foreign import's refined result is the C side's promise instead,
+    /// recorded in the build manifest as a trusted assumption
+    /// (`#[trust-contract]`, or Cinch's own runtime externs), and a `prim`
+    /// declaration's is its target fragment's claim. Calls rely on those for
+    /// typing, but a totality claim must not rest on them, so neither is read.
     ///
     /// A refinement that names a parameter (`(i: Nat) -> { r: Nat | i <= r }`)
     /// states it positionally (`$a0 <= $it`; an arrow that stays dependent
@@ -18180,6 +18186,12 @@ impl Checker {
         binder: &str,
     ) -> Option<PTerm> {
         let value = self.resolve_call_head(module, callee)?;
+        if !matches!(
+            value.kind,
+            ValueKind::TopFn | ValueKind::Prim(_) | ValueKind::Method { .. } | ValueKind::EffectOp { .. }
+        ) {
+            return None;
+        }
         let mut params: Vec<String> = Vec::new();
         let mut result = &value.scheme.ty;
         loop {

@@ -19,10 +19,11 @@
 //!   short-circuit guards  a true `&&` and a false `||` state each side on
 //!                   its own, and a partly unreadable chain is never
 //!                   negated;
-//!   callee postconditions  a dependent result refinement is a fact about
-//!                   the value a `let` binds, stated over the arguments the
-//!                   call passed, and the declared result type gives that
-//!                   value its sort;
+//!   callee postconditions  a checked result refinement that names its own
+//!                   binder is a fact about the value a `let` binds, stated
+//!                   over the arguments the call passed (a trusted foreign
+//!                   contract is not), and the declared result type gives
+//!                   that value its sort;
 //!   vocabulary      a call reads as arithmetic, a comparison or a length
 //!                   only when its head resolves to the base library's
 //!                   definition, so a module's own `not` or `lt-any` is an
@@ -1773,6 +1774,30 @@ fn a_result_refinement_binder_may_not_be_a_parameter() {
         Err(e) => assert!(
             e.contains("termination proof failed"),
             "parameter-binder-refinement: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_trusted_foreign_contract_proves_no_termination() {
+    // `labs` is a C function whose refined result is only an assumption the
+    // build manifest records (`#[trust-contract]`); nothing checked `i < r`.
+    // The real `labs 5` is `5`, so `walk 10 5` never moves. A totality claim
+    // must not rest on such a contract, so the measure has no step.
+    let source = "#[trust-contract(\"probe\")]\n\
+         foreign import ccall \"labs\" up: (i: I64) -> [IO] { r: I64 | i < r }\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: I64 -> I64 -> [IO] I64\n\
+         walk n i = if lt-i64 i n then (let j = up i in walk n j) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "trusted-foreign-contract.cinch") {
+        Ok(()) => panic!("trusted-foreign-contract: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "trusted-foreign-contract: error {e:?} does not name the termination failure"
         ),
     }
 }
