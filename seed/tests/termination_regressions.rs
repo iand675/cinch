@@ -1726,3 +1726,53 @@ fn a_signed_count_difference_is_not_a_nat() {
         ),
     }
 }
+
+// ----------------------------------- callee postconditions, round two
+
+#[test]
+fn a_result_refinement_that_never_names_its_binder_states_nothing() {
+    // `{ r: Nat | i < 5 }` says nothing about `r`. The callee's check reads
+    // it as a bound on its result (`0 < 5` holds of `f i = 0`), so `i < 5` was
+    // never checked; reading it at the call as a fact about the argument let
+    // `walk 0` climb forever under the measure `5 - i`.
+    let source = "f: (i: Nat) -> { r: Nat | i < 5 }\n\
+         f i = 0\n\
+         \n\
+         #[decreases(5 - i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let j = f i in walk (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "binder-free-refinement.cinch") {
+        Ok(()) => panic!("binder-free-refinement: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "binder-free-refinement: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_result_refinement_binder_may_not_be_a_parameter() {
+    // The second parameter's refinement keeps the arrows dependent, so the
+    // result predicate `n < 5` names the parameter `n`, and the refined
+    // binder falls back to that same `n`. Substituting the argument for both
+    // stated `i < 5` at the call, a bound the callee never proved.
+    let source = "f: (n: Nat) -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }\n\
+         f n m = 0\n\
+         \n\
+         #[decreases(5 - i)]\n\
+         walk: Nat -> Nat\n\
+         walk i = let j = f i 0 in walk (i + 1)\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "parameter-binder-refinement.cinch") {
+        Ok(()) => panic!("parameter-binder-refinement: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "parameter-binder-refinement: error {e:?} does not name the termination failure"
+        ),
+    }
+}

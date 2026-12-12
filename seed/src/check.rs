@@ -18161,6 +18161,17 @@ impl Checker {
     /// keeps its own variable), so the parameters are read off the arrows in
     /// order and substituted all at once: an argument that mentions another
     /// parameter's name is not rewritten again.
+    ///
+    /// The refinement must state its fact over the refined value, and that
+    /// value must not be a parameter. A predicate that never names its binder
+    /// (`{ r: Nat | i < 5 }`) has none, and `pred_binder`'s fallback then
+    /// captures the first free name instead: a dependent parameter (`(n: Nat)
+    /// -> (m: { k: Nat | k <= n }) -> { r: Nat | n < 5 }` reads `n` as the
+    /// refined value), or nothing at all once the parameter is positional.
+    /// The callee's own check reads such a predicate through the same
+    /// capture, so it proved `0 < 5` of a body returning `0`, never `n < 5`;
+    /// substituting the arguments here would state of the caller's argument
+    /// a bound nobody checked.
     pub(crate) fn call_result_refinement(
         &self,
         module: &str,
@@ -18190,10 +18201,13 @@ impl Checker {
         let RefineView { base: Some(_), pred, binder: refined } = self.refine_view(result)? else {
             return None;
         };
-        let mut actuals: Vec<(String, ITerm)> = params.into_iter().zip(args.iter().cloned()).collect();
-        actuals.push((refined, ITerm::Var(binder.to_string().into())));
         let mut mentioned = Vec::new();
         pred.free_vars(&mut mentioned);
+        if !mentioned.iter().any(|v| *v == refined) || params.iter().any(|p| *p == refined) {
+            return None;
+        }
+        let mut actuals: Vec<(String, ITerm)> = params.into_iter().zip(args.iter().cloned()).collect();
+        actuals.push((refined, ITerm::Var(binder.to_string().into())));
         if !mentioned.iter().all(|v| actuals.iter().any(|(formal, _)| formal == v)) {
             return None;
         }
