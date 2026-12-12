@@ -1869,3 +1869,51 @@ fn a_module_s_own_nat_div_is_no_size_change() {
         "not proved terminating",
     );
 }
+
+// ------------------------------------------- the instance a method runs
+
+#[test]
+fn a_user_instance_s_plus_is_not_arithmetic() {
+    // The base defines `Add` only at `Nat` and `Int`, so this module may
+    // give `U64` one, and its `+` ignores the step. The name `+` resolves to
+    // the base method, but the call dispatches through this instance, so
+    // `i + 1` is no step and `walk 10 0` never moves.
+    let source = "instance Add_U64: Add U64\n\
+         \x20 (+) a b = a\n\
+         \n\
+         #[decreases(n - i)]\n\
+         walk: U64 -> U64 -> U64\n\
+         walk n i = if lt-u64 i n then walk n (i + 1) else i\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "user-add-instance.cinch") {
+        Ok(()) => panic!("user-add-instance: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("termination proof failed"),
+            "user-add-instance: error {e:?} does not name the termination failure"
+        ),
+    }
+}
+
+#[test]
+fn a_user_instance_s_minus_is_no_size_change() {
+    // The same through the size-change fallback: with no annotation, `n - 1`
+    // read as the base subtraction was a strict descent, but this `Sub U64`
+    // instance returns `n`.
+    let source = "instance Sub_U64: Sub U64\n\
+         \x20 (-) a b = a\n\
+         \n\
+         walk: U64 -> U64\n\
+         walk n = if gt-u64 n 0 then walk (n - 1) else 0\n\
+         \n\
+         main: Int\n\
+         main = 0\n";
+    match crate::common::source_frontend::check_sources(source, "user-sub-instance.cinch") {
+        Ok(()) => panic!("user-sub-instance: expected the module to be refused"),
+        Err(e) => assert!(
+            e.contains("not proved terminating"),
+            "user-sub-instance: error {e:?} does not name the termination failure"
+        ),
+    }
+}

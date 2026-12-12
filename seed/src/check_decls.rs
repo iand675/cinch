@@ -13224,12 +13224,17 @@ impl Checker {
         /// unqualified head means what the module's scope resolves it to, and
         /// only the base library's own definitions have an arithmetic meaning
         /// (`Checker::termination_vocab`): a module's own top-level
-        /// `bytes-len-i64`, `not` or `lt-any` is an ordinary function.
+        /// `bytes-len-i64`, `not` or `lt-any` is an ordinary function, and a
+        /// method call means arithmetic only where the base library's own
+        /// instance runs. `measure` marks a measure expression: it is written
+        /// in arithmetic and never elaborated, so its operators are read
+        /// without a dispatch.
         #[derive(Clone, Copy)]
         struct Rd<'a> {
             checker: &'a Checker,
             module: &'a str,
             locals: &'a std::collections::HashSet<String>,
+            measure: bool,
         }
 
         impl<'a> Rd<'a> {
@@ -13238,7 +13243,7 @@ impl Checker {
             where
                 'a: 'b,
             {
-                Rd { checker: self.checker, module: self.module, locals }
+                Rd { checker: self.checker, module: self.module, locals, measure: self.measure }
             }
 
             /// The canonical vocabulary name an unqualified head resolves to,
@@ -13247,15 +13252,16 @@ impl Checker {
                 if !p.quals.is_empty() {
                     return None;
                 }
-                self.resolve(&p.name.text)
+                self.resolve(&p.name.text, p.span())
             }
 
-            /// The same for a bare name, such as an operator written infix.
-            fn resolve(self, name: &str) -> Option<&'static str> {
+            /// The same for a bare name at `site`, such as an operator
+            /// written infix.
+            fn resolve(self, name: &str, site: ast::Span) -> Option<&'static str> {
                 if self.locals.contains(name) {
                     return None;
                 }
-                self.checker.termination_vocab(self.module, name)
+                self.checker.termination_vocab(self.module, name, (!self.measure).then_some(site))
             }
         }
 
@@ -13294,10 +13300,22 @@ impl Checker {
                         Box::new(term_to_iterm_with(other, sides, steps, rd)?),
                     )),
                 },
-                ast::Term::Infix(terms, ops, _) if terms.len() == ops.len() + 1 => {
+                ast::Term::Infix(terms, ops, span) if terms.len() == ops.len() + 1 => {
+                    // An operator means what its call runs (`Rd::resolve`).
+                    // The `-` a `with (sub = WrappingSubI64)` supply runs is
+                    // `wrapping-sub-i64`, so it reads exactly as the prefix
+                    // call of the operator does, which is that intrinsic's
+                    // reading with its side conditions.
+                    if let ([lhs, rhs], [op]) = (terms.as_slice(), ops.as_slice()) {
+                        if !matches!(rd.resolve(&op.text, op.span)?, "+" | "-" | "*") {
+                            let head = ast::Term::Var(ast::VarPath { quals: Vec::new(), name: op.clone() });
+                            let call = ast::Term::App(Box::new(head), vec![lhs.clone(), rhs.clone()], *span);
+                            return term_to_iterm_with(&call, sides, steps, rd);
+                        }
+                    }
                     let mut acc = term_to_iterm_with(&terms[0], sides, steps, rd)?;
                     for (op, rhs) in ops.iter().zip(&terms[1..]) {
-                        let bin = match rd.resolve(&op.text)? {
+                        let bin = match rd.resolve(&op.text, op.span)? {
                             "+" => crate::types::IdxOp::Add,
                             "-" => crate::types::IdxOp::Sub,
                             "*" => crate::types::IdxOp::Mul,
@@ -13805,7 +13823,7 @@ impl Checker {
                             Box::new(term_to_pterm(&terms[1], rd)?),
                         ));
                     }
-                    let name = rd.resolve(op)?;
+                    let name = rd.resolve(op, ops[0].span)?;
                     relation(name, term_to_iterm(&terms[0], rd)?, term_to_iterm(&terms[1], rd)?)
                 }
                 ast::Term::App(f, args, _) => {
@@ -14372,7 +14390,7 @@ impl Checker {
                 }
                 let mut its = Vec::with_capacity(args.len());
                 for a in args {
-                    let Some(t) = term_to_iterm(a, Rd { checker, module, locals: &env.bound_names }) else { return };
+                    let Some(t) = term_to_iterm(a, Rd { checker, module, locals: &env.bound_names, measure: false }) else { return };
                     its.push(t.subst(bound, outer));
                 }
                 if let Some(pred) = checker.call_result_refinement(module, &p.name.text, &its, bound) {
@@ -14486,7 +14504,7 @@ impl Checker {
                             // alias records the arithmetic the helper
                             // performs, not an opaque call.
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names }, rhs, &mut alias_sides);
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
                             let mut rhs_vp = if let ast::Term::Var(vp) = rhs {
                                 if vp.quals.is_empty() {
                                     Some(vp.name.text.clone())
@@ -14589,7 +14607,7 @@ impl Checker {
                         // opaque name.
                         if pats.is_empty() {
                             let mut alias_sides = Vec::new();
-                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names }, rhs, &mut alias_sides);
+                            let mut rhs_it = local_binding_iterm_sided(Rd { checker, module, locals: &env.bound_names, measure: false }, rhs, &mut alias_sides);
                             let fresh = env.shadow_var(&name.text, shadow_seq);
                             let fresh_it = ITerm::Var(fresh.clone().into());
                             if let Some(it) = &mut rhs_it {
@@ -14695,7 +14713,7 @@ impl Checker {
                         (
                             param_names.to_vec(),
                             measures.to_vec(),
-                            measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names })).collect(),
+                            measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect(),
                         )
                     } else {
                         let callee_id = fn_id(module, callee_name);
@@ -14740,7 +14758,7 @@ impl Checker {
                             }
                         }
                         let c_iterms =
-                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names })).collect();
+                            c_measures.iter().map(|m| term_to_iterm(m, Rd { checker, module, locals: &env.bound_names, measure: true })).collect();
                         (c_pnames, c_measures.clone(), c_iterms)
                     };
 
@@ -14799,12 +14817,12 @@ impl Checker {
                                 }
                                 let mut actuals = Vec::with_capacity(hargs.len());
                                 for a in &hargs {
-                                    actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names })?);
+                                    actuals.push(arg_to_iterm(a, &mut helper_sides, Rd { checker, module, locals: &env.bound_names, measure: false })?);
                                 }
-                                helper_step(Rd { checker, module, locals: &env.bound_names }, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
+                                helper_step(Rd { checker, module, locals: &env.bound_names, measure: false }, head.name.text.as_str(), &actuals, &mut helper_sides, 0)
                             });
                             let mut direct_sides = Vec::new();
-                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names });
+                            let direct_read = arg_to_iterm(call_args[idx], &mut direct_sides, Rd { checker, module, locals: &env.bound_names, measure: false });
                             let read = match (helper_read, direct_read) {
                                 (Some(it), _) => {
                                     step_sides.append(&mut helper_sides);
@@ -15017,13 +15035,13 @@ impl Checker {
                     // branch. Without this the guard contributes nothing and
                     // a measure bound it states cannot be proved.
                     let mut then_env = env.clone();
-                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names }, &mut then_env.hyps);
+                    cond_facts(cond, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut then_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, then, &then_env, shadow_seq, dec_span,
                     )?;
                     let mut else_env = env.clone();
-                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names }, &mut else_env.hyps);
+                    cond_facts(cond, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut else_env.hyps);
                     walk_decreases(
                         checker, module, self_name, group, param_names,
                         measures, els, &else_env, shadow_seq, dec_span,
@@ -15072,8 +15090,8 @@ impl Checker {
                             if let ast::Pat::Con(c, args, _) = &arm.pat {
                                 if args.is_empty() {
                                     match c.parts().last().copied() {
-                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names }, &mut alt_env.hyps),
-                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names }, &mut alt_env.hyps),
+                                        Some("True") => cond_facts(scrut, true, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
+                                        Some("False") => cond_facts(scrut, false, Rd { checker, module, locals: &env.bound_names, measure: false }, &mut alt_env.hyps),
                                         _ => {}
                                     }
                                 }
@@ -15083,7 +15101,7 @@ impl Checker {
                                     checker, module, self_name, group, param_names,
                                     measures, g, &alt_env, shadow_seq, dec_span,
                                 )?;
-                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names }, &mut alt_env.hyps);
+                                cond_facts(g, true, Rd { checker, module, locals: &alt_env.bound_names, measure: false }, &mut alt_env.hyps);
                             }
                             walk_decreases(
                                 checker, module, self_name, group, param_names,
@@ -15209,7 +15227,7 @@ impl Checker {
                                         _ => None,
                                     };
                                     if let (ast::Pat::Var(vn, _), Some(inner_rhs)) = (pat, unwrapped_rhs) {
-                                        let mut rhs_it = term_to_iterm(inner_rhs, Rd { checker, module, locals: &do_env.bound_names });
+                                        let mut rhs_it = term_to_iterm(inner_rhs, Rd { checker, module, locals: &do_env.bound_names, measure: false });
                                         let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                         if let Some(ref mut it) = rhs_it {
                                             *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15226,7 +15244,7 @@ impl Checker {
                                         }
                                     }
                                 } else if let ast::Pat::Var(vn, _) = pat {
-                                    let mut rhs_it = term_to_iterm(rhs, Rd { checker, module, locals: &do_env.bound_names });
+                                    let mut rhs_it = term_to_iterm(rhs, Rd { checker, module, locals: &do_env.bound_names, measure: false });
                                     let fresh = do_env.shadow_var(&vn.text, shadow_seq);
                                     if let Some(ref mut it) = rhs_it {
                                         *it = it.subst(&vn.text, &ITerm::Var(fresh.into()));
@@ -15580,7 +15598,7 @@ impl Checker {
             names.into_iter().collect()
         };
         let init_measure_iterms: Vec<Option<ITerm>> =
-            measures.iter().map(|m| term_to_iterm(m, Rd { checker: self, module, locals: &measure_locals })).collect();
+            measures.iter().map(|m| term_to_iterm(m, Rd { checker: self, module, locals: &measure_locals, measure: true })).collect();
         let init_measure_struct_vars: Vec<Option<String>> = measures
             .iter()
             .map(|m| {
@@ -15698,7 +15716,7 @@ impl Checker {
                     &mut shadow_seq,
                     dec_span,
                 )?;
-                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names }, &mut env.hyps);
+                cond_facts(g, true, Rd { checker: self, module, locals: &env.bound_names, measure: false }, &mut env.hyps);
             }
             walk_decreases(
                 self,
@@ -17649,7 +17667,7 @@ impl Checker {
                                 }
                             }
                             Err(err) => {
-                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head| self.termination_vocab(&module, head));
+                                let facts = collect_body_facts(&module, name, eqs, &self.foreign_marks(), &[], &|head, site| self.termination_vocab(&module, head, Some(site)));
                                 let display = format!("{module}.{name}");
                                 let fallback_ok = structural_proof_for(eqs, &doms_safety, &facts, eqs[0].span).is_some()
                                     || sct_termination_proof_for(eqs, &doms_safety, &facts, &display).is_ok()
@@ -25970,7 +25988,7 @@ struct FactWalk<'a> {
     /// (`Checker::termination_vocab`): the size changes and positivity
     /// guards below are read only from the base library's definitions, so a
     /// module's own `nat-sub` or `not` is an ordinary function.
-    vocab: &'a dyn Fn(&str) -> Option<&'static str>,
+    vocab: &'a dyn Fn(&str, ast::Span) -> Option<&'static str>,
     facts: &'a mut BodyFacts,
 }
 
@@ -26211,14 +26229,14 @@ impl<'a> FactWalk<'a> {
             ast::Term::App(f, args, _) if args.len() == 2 => {
                 if let ast::Term::Var(p) = &**f {
                     if p.quals.is_empty() && !self.in_scope(&p.name.text) {
-                        return Some(((self.vocab)(&p.name.text)?, &args[0], &args[1]));
+                        return Some(((self.vocab)(&p.name.text, p.span())?, &args[0], &args[1]));
                     }
                 }
                 None
             }
             ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                 let op = ops[0].text.as_str();
-                let name = if matches!(op, "&&" | "||") { op } else { (self.vocab)(op)? };
+                let name = if matches!(op, "&&" | "||") { op } else { (self.vocab)(op, ops[0].span)? };
                 Some((name, &terms[0], &terms[1]))
             }
             _ => None,
@@ -26231,7 +26249,7 @@ impl<'a> FactWalk<'a> {
         if let ast::Term::App(f, args, _) = c {
             if args.len() == 1 {
                 if let ast::Term::Var(p) = &**f {
-                    if p.quals.is_empty() && !self.in_scope(&p.name.text) && (self.vocab)(&p.name.text) == Some("not") {
+                    if p.quals.is_empty() && !self.in_scope(&p.name.text) && (self.vocab)(&p.name.text, p.span()) == Some("not") {
                         let (t, f) = self.extract_ast_pos_guards(&args[0]);
                         return (f, t);
                     }
@@ -26954,7 +26972,7 @@ fn collect_body_facts(
     eqs: &[&ast::Equation],
     foreign: &ForeignMarks,
     constructor_allocations: &[(ast::SyntaxNode, bool)],
-    vocab: &dyn Fn(&str) -> Option<&'static str>,
+    vocab: &dyn Fn(&str, ast::Span) -> Option<&'static str>,
 ) -> BodyFacts {
     let mut facts = BodyFacts::default();
     for (i, e) in eqs.iter().enumerate() {
@@ -29846,7 +29864,7 @@ impl Checker {
         let display = format!("{module}.{name}");
         let exported = self.surface_value(module, name);
         let marks = self.foreign_marks();
-        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations, &|head| self.termination_vocab(module, head));
+        let mut facts = collect_body_facts(module, name, eqs, &marks, &self.cur_constructor_allocations, &|head, site| self.termination_vocab(module, head, Some(site)));
         facts.runtime_decides = std::mem::take(&mut self.cur_runtime_decides);
 
         // Opaque types of the signature (the `#[no-raw-ptr]` rule).

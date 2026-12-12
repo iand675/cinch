@@ -23803,6 +23803,12 @@ impl Checker {
                 self.note_local_ty(local, &z);
                 self.bind_syntax_local(env, &name, local, Scheme::mono(z.clone()), Some(Mult::Many), span)?;
                 env.dicts.push((local, ClassApp { class: class.clone().to_string(), args: args.clone() }));
+                // A named instance elaborates to its dictionary
+                // (`named_instance_value`); any other supplied value is
+                // opaque to the termination readers.
+                if let ECore::InstDict(id, ..) = &core {
+                    self.supplied_dicts.insert(local, id.clone());
+                }
                 if let Some(binding) = name.local_binding() {
                     env.syntax_dictionaries.insert(binding.clone(), local);
                 }

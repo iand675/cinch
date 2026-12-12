@@ -203,7 +203,7 @@ impl Checker {
             &eq_refs,
             &marks,
             &[],
-            &|head| self.termination_vocab(&module, head),
+            &|head, site| self.termination_vocab(&module, head, Some(site)),
         );
         if facts.self_calls.is_empty() {
             return Err(Error::at(

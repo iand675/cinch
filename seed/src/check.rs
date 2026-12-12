@@ -7215,6 +7215,12 @@ struct Checker {
     forall_binder_counter: Cell<usize>,
     want_counter: usize,
     wants: Vec<Want>,
+    /// Per module, each method occurrence's source span and the instance
+    /// dictionary its want resolved to (`record_method_dispatch`).
+    method_dispatch: HashMap<String, Vec<(ast::Span, Option<GlobalId>)>>,
+    /// The named instance a `with` supply binds to each local (`with (sub
+    /// = WrappingSubI64) in ...`), by its dictionary's unit.
+    supplied_dicts: HashMap<LocalId, GlobalId>,
     /// Module currently being checked, used for unqualified resolution.
     current_module: String,
     /// Modules whose exports are in scope unqualified.
@@ -8466,6 +8472,8 @@ impl Checker {
             forall_binder_counter: Cell::new(0),
             want_counter: 0,
             wants: Vec::new(),
+            method_dispatch: HashMap::new(),
+            supplied_dicts: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
             scope_views: Vec::new(),
@@ -9169,6 +9177,7 @@ impl Checker {
         let saved_uses = self.uses.clone();
         let saved_uses_stack = self.uses_stack.clone();
         let saved_wants_len = self.wants.len();
+        let saved_dispatch_len = self.method_dispatch.get(&self.current_module).map_or(0, Vec::len);
         let saved_want_counter = self.want_counter;
         let saved_next_local = self.next_local;
         let saved_param_counter = self.param_counter;
@@ -9244,6 +9253,10 @@ impl Checker {
         self.uses = saved_uses;
         self.uses_stack = saved_uses_stack;
         self.wants.truncate(saved_wants_len);
+        if let Some(sites) = self.method_dispatch.get_mut(&self.current_module) {
+            sites.truncate(saved_dispatch_len);
+        }
+        self.supplied_dicts.retain(|k, _| k.0 < saved_next_local);
         self.want_counter = saved_want_counter;
         self.next_local = saved_next_local;
         self.param_counter = saved_param_counter;
@@ -18269,7 +18282,17 @@ impl Checker {
     /// The result is the definition's own name, so a renamed import keeps
     /// its meaning, except that `string-count-add` is defined as
     /// `wrapping-add-i64` and reads as it.
-    pub(crate) fn termination_vocab(&self, module: &str, name: &str) -> Option<&'static str> {
+    ///
+    /// A class method (`+`, `<`) means what the instance it dispatches
+    /// through computes, and the base defines `Add`, `Sub` and `Mul` only
+    /// at `Nat` and `Int`: a module may give `U64` an `Add` instance whose
+    /// `+` ignores its second operand. So a method call at `site` has a
+    /// meaning only by the instance its dictionary selects there
+    /// (`dispatch_meaning`); a dictionary passed in by a caller, or a
+    /// module's own instance, leaves it an ordinary function. A measure is
+    /// written in arithmetic and never elaborated, so it is read with no
+    /// site.
+    pub(crate) fn termination_vocab(&self, module: &str, name: &str, site: Option<ast::Span>) -> Option<&'static str> {
         let value = self.resolve_call_head(module, name)?;
         let (canonical, home) = Self::termination_vocab_home(&value.name)?;
         let declared_at_home = value.module == home
@@ -18277,7 +18300,116 @@ impl Checker {
         if !declared_at_home || !crate::driver::is_prelude_module(&value.module) {
             return None;
         }
+        if let (ValueKind::Method { .. }, Some(site)) = (&value.kind, site) {
+            return self.dispatch_meaning(module, site, canonical);
+        }
         Some(canonical)
+    }
+
+    /// The meaning of the method occurrence at `site`, by the instance its
+    /// dictionary selects. The base library's own implicit instance at an
+    /// integer carrier computes the operator itself (`operator`). A base
+    /// named instance of the machine families, supplied with `with (sub =
+    /// WrappingSubI64)`, is defined as one intrinsic of its carrier
+    /// (`(-) x y = wrapping-sub-i64 x y` in `data/machine`), and the call
+    /// reads as that intrinsic, side conditions and all. Any other
+    /// dictionary, a module's own instance or one a caller passes in,
+    /// leaves the call opaque.
+    ///
+    /// A definition is termination-checked before its own wants are
+    /// solved, so a live want is resolved here exactly as the solver will
+    /// resolve it (`live_dispatch`). An occurrence in an earlier definition
+    /// was recorded when its want was solved (`record_method_dispatch`).
+    /// A class's default method is elaborated once per instance at the
+    /// same span, so a recorded site has a meaning only when every
+    /// recording of it selected the same instance.
+    fn dispatch_meaning(&self, module: &str, site: ast::Span, operator: &'static str) -> Option<&'static str> {
+        let info = match self.wants.iter().rev().find(|want| want.method && want.span == site) {
+            Some(want) => self.live_dispatch(want)?,
+            None => {
+                let mut recorded =
+                    self.method_dispatch.get(module)?.iter().filter(|(span, _)| *span == site).map(|(_, id)| id);
+                let first = recorded.next()?;
+                if recorded.any(|id| id != first) {
+                    return None;
+                }
+                self.instance_header(first.as_ref()?)?
+            }
+        };
+        if !crate::driver::is_prelude_module(&info.module) {
+            return None;
+        }
+        let machine = match info.target.args.first()? {
+            Ty::Nat | Ty::Int => None,
+            Ty::Prim(scalar) if !scalar.is_float() && *scalar != crate::types::Scalar::Char => Some(*scalar),
+            _ => return None,
+        };
+        if info.implicit {
+            return Some(operator);
+        }
+        // `WrappingSubI64: Sub I64` is `(-) x y = wrapping-sub-i64 x y`: the
+        // machine families' named instances (`data/machine`, and `data/wide`
+        // for the 128-bit carriers) each call the intrinsic their name spells.
+        // The family, the operation and the carrier are read off the name,
+        // and the operation must be the one called and the carrier the
+        // instance's own type.
+        let carrier = machine.filter(|_| matches!(info.module.as_str(), "data/machine" | "data/wide"))?;
+        let (family, rest) = [("Wrapping", "wrapping"), ("Saturating", "saturating")]
+            .iter()
+            .find_map(|(prefix, family)| info.name.strip_prefix(prefix).map(|rest| (*family, rest)))?;
+        let op = [("Add", "add", "+"), ("Sub", "sub", "-"), ("Mul", "mul", "*")]
+            .iter()
+            .find(|(prefix, _, spelled)| *spelled == operator && rest.strip_prefix(prefix) == Some(carrier.name()))
+            .map(|(_, op, _)| *op)?;
+        Self::termination_vocab_home(&format!("{family}-{op}-{}", carrier.lower_name())).map(|(canonical, _)| canonical)
+    }
+
+    /// The instance a live method want selects, resolved as the solver
+    /// will resolve it: a dictionary it already selected, else a trial
+    /// resolution under a snapshot of the unifier that commits nothing
+    /// (`checked_comparison_method` reads its comparisons the same way).
+    /// A want whose class still has undetermined types could be answered
+    /// differently once they are known, so it selects nothing yet. A
+    /// dictionary bound in scope is an instance only when a `with` supply
+    /// bound it to a named instance (`supplied_dicts`).
+    fn live_dispatch(&self, want: &Want) -> Option<&InstanceInfo> {
+        let selected;
+        let dictionary = match &want.solved {
+            Some(dictionary) => dictionary,
+            None => {
+                let wanted = self.uni.zonk_class(&want.class);
+                if wanted.args.iter().any(|ty| !self.uni.free_metas(ty).is_empty()) {
+                    return None;
+                }
+                let (_, _guard) = self.uni.enter_snapshot();
+                let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
+                let Solved(dictionary) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
+                selected = dictionary;
+                &selected
+            }
+        };
+        match dictionary {
+            DictExpr::Instance(id, ..) => self.instance_header(id),
+            DictExpr::Binder(local) => self.instance_header(self.supplied_dicts.get(local)?),
+            _ => None,
+        }
+    }
+
+    /// Record, for each method occurrence whose want just resolved, the
+    /// instance dictionary it dispatches through (`None` for one a caller
+    /// passes in), keyed by the occurrence's source span. The termination
+    /// readers consult it to read `+` or `<` as arithmetic only where the
+    /// base library's instance runs (`termination_vocab`).
+    fn record_method_dispatch(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
+        let sites = self.method_dispatch.entry(self.current_module.clone()).or_default();
+        for want in wants.iter().filter(|want| want.method) {
+            let instance = match solutions.get(&want.id) {
+                Some(DictExpr::Instance(id, ..)) => Some(id.clone()),
+                Some(DictExpr::Binder(local)) => self.supplied_dicts.get(local).cloned(),
+                _ => None,
+            };
+            sites.push((want.span, instance));
+        }
     }
 
     /// The declared result type of an unqualified call with `nargs`
@@ -22959,6 +23091,7 @@ impl Checker {
                 // obligations discharge now that their wants resolved
                 // to instances (the `Dec` evidence path).
                 self.discharge_prop_calls(&wants, &solutions)?;
+                self.record_method_dispatch(&wants, &solutions);
                 return Ok(Some(solutions));
             }
             if !progress {
