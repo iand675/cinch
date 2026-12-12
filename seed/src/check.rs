@@ -11132,6 +11132,15 @@ impl Checker {
     fn call_needs_byte_epoch(&self, callee: &ECore) -> bool {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0
             || self.current_logical.is_some() { return false; }
+        // Applying a value returned by a call whose result carries a
+        // call-point origin (`(mk b) ()`): the closure's own writes were
+        // journaled where its body was checked, and what it captured is
+        // aged by the origin, so the application itself writes nothing.
+        if let ECore::Let(origin, value, _) = callee {
+            if matches!(**value, ECore::Unit) && self.ev_derivs.contains_key(origin) {
+                return false;
+            }
+        }
         match callee {
             ECore::Prim(op) => !op.is_pure_arith() && !matches!(op,
                 PrimOp::Bytes(BytesOp::Len | BytesOp::LenI64 | BytesOp::Get
