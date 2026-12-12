@@ -407,6 +407,8 @@ An exploration receipt distinguishes `explored` from `incomplete` independently 
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.
 
+The same admitted modules supply declarations, instance coherence, constructor layouts and world facts. An archive lent only for linking or optimization can supply additional metadata, but cannot replace an admitted module. World rules and their variable names have a deterministic order in the package.
+
 The importer can run dependency rules over packaged declarations and facts. Declaration order is part of the contract even when the wire tables are sorted. For a snapshot, the package carries the typed cells inserted by the producer, not its file or the contents of a shared table. The consumer checks the table owner, cell types and declaring module before replay. An empty snapshot is valid; a missing one is an error. The importer never reads a replacement file or environment override.
 
 A deriving clause activates the package's scoped rule without a separate `use meta`. The rule can quote an instance of its signature for the consumer's type. Its constraint splice reads the type's parameters, so deriving for `Box a` can require an instance for `a` without imposing that requirement on phantom parameters. The generated instance belongs to the consumer.

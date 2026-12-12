@@ -2196,7 +2196,6 @@ fn scan_source_tokens_inner(
 struct ImportedPackages {
     ifaces: HashMap<String, crate::interface::Iface>,
     headers: HashMap<String, crate::ast::Module>,
-    // Retain the other products of the same verified read for this build.
     // Link-only metadata in the archive, never a second copy of an
     // admitted module. Even an empty entry means the archive was read.
     companions: HashMap<PathBuf, Vec<crate::interface::Iface>>,
@@ -2323,8 +2322,8 @@ fn import_package_interfaces(objects: &[PathBuf], profile: &crate::core::TargetP
             let header = crate::native_wire::decode_module(table, provenance, parent).map_err(refuse)?;
             iface.admit_seals().map_err(refuse)?;
             imported.headers.insert(iface.module.clone(), header.module);
-            if imported.ifaces.insert(iface.module.clone(), iface).is_some() {
-                return Err(refuse("multiple package objects provide the same module".into()));
+            if let Some(first) = imported.ifaces.insert(iface.module.clone(), iface) {
+                return Err(refuse(format!("multiple package objects provide module {}", first.module)));
             }
         }
     }

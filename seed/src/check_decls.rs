@@ -39386,8 +39386,7 @@ impl Default for StagingCx {
 impl StagingCx {
     /// Admitted package modules supply both headers and world facts.
     /// The prelude is reflected by the base pass, not a second copy
-    /// of the world's summaries. Keep one deterministic module order
-    /// whether a dependency is checked as source or from an object.
+    /// of the world's summaries. Order-sensitive callers sort by module.
     pub(crate) fn world_interfaces(&self) -> impl Iterator<Item = &crate::interface::Iface> {
         self.imported.values()
             .filter(|i| !crate::driver::is_prelude_module(&i.module))
@@ -54945,7 +54944,7 @@ impl Checker {
             .as_ref()
             .map(|s| s.registry.clone())
             .unwrap_or(crate::meta_driver::build_meta_registry(&self.meta_state)?);
-        for dep in scx.world_interfaces() {
+        for dep in &world {
             for ms in &dep.meta_schemas {
                 let is_lat = ms.kind == "Lattice";
                 let cols: Vec<(String, crate::meta_tables::MetaColType)> = ms
@@ -55042,7 +55041,7 @@ impl Checker {
         // Only link-only modules can be absent from header reflection.
         if !scx.linked_only.is_empty() {
             if let Some(mod_tid) = engine.registry.id_of("meta/modules") {
-                for dep in scx.world_interfaces() {
+                for dep in scx.linked_only.values() {
                     if self.module_names.contains(&dep.module)
                         || self.embedded_modules.contains(&dep.module)
                     {
@@ -55247,7 +55246,7 @@ impl Checker {
             }
         }
 
-        for dep in scx.world_interfaces() {
+        for dep in &world {
             for mf in &dep.meta_facts {
                 if let Some(tid) = registry.id_of(&mf.table) {
                     dep_written_tables.insert(tid);
@@ -62867,7 +62866,7 @@ main = hot-fn 1 + cold-fn 2
         assert!(hot.hints.inline.is_some(), "expected Inline hint on Main.hot-fn");
         assert!(cold.hints.cold, "expected Cold hint on Main.cold-fn");
 
-        // 4. A Step 3/4 `HideSymbol` row refuses a direct reference recorded in `call_summary` from external `world_ifaces` triggers `E-META-HIDDEN-SYMBOL`.
+        // A link-only call summary must respect a world HideSymbol rule.
         let dep_src = "\
 export secret-fn
 secret-fn: Int -> Int
