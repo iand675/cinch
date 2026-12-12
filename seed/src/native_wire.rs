@@ -446,7 +446,20 @@ impl Encoder<'_> {
             J::Arr(arguments.iter().map(|argument| self.term(argument, &[])).collect::<R<Vec<_>>>()?)]))
     }
     fn primitive_body(&self, body: &ast::PrimBody) -> R<J> {
+        self.at(body.span);
+        self.at(body.family.span);
+        self.at(body.fragment_span);
+        let when = body.when.iter().map(|atom| {
+            self.at(atom.span());
+            condition_document(atom)
+        }).collect::<R<Vec<_>>>()?;
+        let proof = match &body.justify {
+            Some(proof) => { self.at(proof.span()); self.justification(proof)? }
+            None => J::Null,
+        };
         let uses = body.uses.iter().map(|use_site| {
+            self.at(use_site.span);
+            self.at(use_site.name.span);
             let path = ast::ConPath { segments: vec![use_site.name.clone()] };
             let identity = self.global(RefKind::Value, &path)?;
             raw(&identity)?;
@@ -454,9 +467,8 @@ impl Encoder<'_> {
         }).collect::<R<Vec<_>>>()?;
         Ok(node("PrimBody", [
             local(&body.family.text)?.into(), body.fragment.as_str().into(), body.unverified.into(),
-            J::Arr(body.when.iter().map(condition_document).collect::<R<Vec<_>>>()?),
-            match &body.justify { Some(proof) => self.justification(proof)?, None => J::Null },
-            J::Arr(uses), J::Arr(body.immarg.iter().map(|(index, _)| J::Num(*index)).collect()),
+            J::Arr(when), proof, J::Arr(uses),
+            J::Arr(body.immarg.iter().map(|(index, span)| { self.at(*span); J::Num(*index) }).collect()),
         ]))
     }
 
@@ -592,11 +604,7 @@ impl Encoder<'_> {
                     let inst_name = instance.name.as_ref().map(|n| n.text.clone()).unwrap_or_else(|| format!("_inst_{}_{}", instance.span.line(), instance.span.col()));
                     Some(node("DInstance", [(!instance.named).into(), self.definition(&inst_name), self.params(&params)?, target, J::Arr(members)]))
                 },
-                Decl::Prim(primitive) if attributes_supported => {
-                    let spec = match &primitive.spec { Some(spec) => self.term(spec, &[])?, None => J::Null };
-                    let bodies = primitive.bodies.iter().map(|body| self.primitive_body(body)).collect::<R<Vec<_>>>()?;
-                    Some(node("DPrim", [self.definition(&primitive.name.text), self.ty(&primitive.ty)?, spec, J::Arr(bodies)]))
-                },
+                Decl::Prim(_) => None,
                 Decl::Import(_) | Decl::Export(_) | Decl::Fixity(_) | Decl::Foreign(_)
                 | Decl::TypeFamily(_) | Decl::TypeInstance(_) | Decl::OpenData(_) | Decl::Extend(_) => None,
                 _ => return Err(err("unsupported native declaration")),
@@ -672,10 +680,9 @@ fn condition_document(term: &Term) -> R<J> {
     }
     syntax(term)
 }
-fn condition(value: &J) -> R<()> {
+fn condition_term(value: &J, span: ast::Span) -> R<Term> {
     #[crate::grows_stack]
-    fn syntax(value: &J) -> R<Term> {
-        let span = ast::Span::new(1, 1);
+    fn syntax(value: &J, span: ast::Span) -> R<Term> {
         Ok(match parts(value)? {
             ("EVar", [label]) => Term::Var(ast::VarPath { quals: Vec::new(), name: ast::Name::new(local(text(label)?)?, span) }),
             ("ECon", [label, tail]) if matches!(parts(tail)?, ("EArgsEnd", [])) => {
@@ -685,8 +692,8 @@ fn condition(value: &J) -> R<()> {
             },
             ("ELitInt", [literal]) if integer(text(literal)?) => Term::Int(text(literal)?.into(), span),
             ("EApp", [head, argument]) => {
-                let head = syntax(head)?;
-                let argument = syntax(argument)?;
+                let head = syntax(head, span)?;
+                let argument = syntax(argument, span)?;
                 match head {
                     Term::App(head, mut arguments, _) => { arguments.push(argument); Term::App(head, arguments, span) },
                     head => Term::App(Box::new(head), vec![argument], span),
@@ -695,7 +702,11 @@ fn condition(value: &J) -> R<()> {
             _ => return Err(err("malformed primitive target predicate")),
         })
     }
-    crate::core::WhenAtom::lower(&syntax(value)?).map_err(|error| err(&error.message))?;
+    syntax(value, span)
+}
+
+fn condition(value: &J) -> R<()> {
+    crate::core::WhenAtom::lower(&condition_term(value, ast::Span::new(1, 1))?).map_err(|error| err(&error.message))?;
     Ok(())
 }
 #[crate::grows_stack]
@@ -1432,7 +1443,6 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
             ("DMutator", [member]) => member,
             ("DSig" | "DFun" | "DLaw", [member, _]) => member,
             ("DMethod" | "DClass", [member, _, _]) => member,
-            ("DPrim", [member, _, _, _]) => member,
             ("DInstance", [_, member, _, _, _]) => member,
             _ => return Err(err("unsupported or malformed declaration")),
         };
@@ -1441,7 +1451,7 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
         if !state.names.insert((tag.into(), identity.clone())) { return Err(err("duplicate declaration")); }
         let namespace = match tag {
             "DClass" => Some("type-definition"),
-            "DFun" | "DInstance" | "DPrim" => Some("value-definition"),
+            "DFun" | "DInstance" => Some("value-definition"),
             _ => None,
         };
         if let Some(namespace) = namespace {
@@ -1457,13 +1467,6 @@ fn declarations(value: &J, home: &str, scope: Option<&str>, state: &mut Declarat
                 let id = raw(text(symbol)?)?;
                 if id != format!("{}.{}", scope.unwrap(), label) { return Err(err("method identity differs from its defining class slot")); }
                 type_syntax(annotation)?;
-            },
-            ("DPrim", [_, annotation, spec, bodies]) if !nested => {
-                type_syntax(annotation)?;
-                if !matches!(spec, J::Null) { expression(spec, &BTreeSet::new())?; }
-                let bodies = array(bodies)?;
-                if bodies.is_empty() { return Err(err("primitive has no target body")); }
-                for body in bodies { primitive_body(body)?; }
             },
             ("DClass", [_, params, members]) => { params_syntax(params)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
             ("DInstance", [flag, _, params, target, members]) => { boolean(flag)?; params_syntax(params)?; type_syntax(target)?; declarations(members, home, Some(&identity), &mut Declarations::default())?; },
@@ -1623,6 +1626,13 @@ mod tests {
                 Decl::Fixity(d) => d.span,
                 Decl::Signature(d) => d.span,
                 Decl::Instance(d) => d.span,
+                Decl::Prim(d) => d.span,
+                Decl::Equation { eq, .. } => eq.span,
+                Decl::Prop(d) => d.span,
+                Decl::TypeFamily(d) => d.span,
+                Decl::TypeInstance(d) => d.span,
+                Decl::OpenData(d) => d.span,
+                Decl::Extend(d) => d.span,
                 _ => panic!("not a header declaration"),
             };
             (span.line(), span.col())

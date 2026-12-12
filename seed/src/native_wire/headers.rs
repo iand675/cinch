@@ -11,6 +11,7 @@
 //! DSig def modifier? type
 //! DTransparent def ordinal modifier? equation
 //! DProp def [binder] type
+//! DPrim def type spec? [PrimBody]
 //! DData def [binder] kind? [[def, [attr], type]]
 //! DOpenData def scope? [binder] kind? [ctor] [deriving]
 //! DExtend ref [ctor]
@@ -154,6 +155,21 @@ impl Encoder<'_> {
                 *count += 1;
                 let modifier = match modifier { Some(m) => { self.at(m.span); J::from(m.text.as_str()) } None => J::Null };
                 node("DTransparent", [self.definition(&eq.name.text), J::Num(ordinal), modifier, self.equation(eq)?])
+            }
+            Decl::Prim(primitive) => {
+                self.at(primitive.span);
+                let def = self.named(&primitive.name);
+                let ty = self.ty(&primitive.ty)?;
+                let spec = match &primitive.spec {
+                    None => J::Null,
+                    Some(term @ ast::Term::Var(path)) => {
+                        self.at(path.span());
+                        self.term(term, &[])?
+                    }
+                    _ => return Err(err("inline primitive specification requires a portable lambda")),
+                };
+                let bodies = primitive.bodies.iter().map(|body| self.primitive_body(body)).collect::<R<Vec<_>>>()?;
+                node("DPrim", [def, ty, spec, J::Arr(bodies)])
             }
             Decl::Prop(prop) => {
                 self.at(prop.span);
@@ -408,6 +424,14 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             let ("Eq", [_, name, ..]) = parts(equation)? else { return Err(err("invalid transparent equation")) };
             if text(name)? != member { return Err(err("transparent equation has the wrong head")); }
         }
+        ("DPrim", [def, ty, spec, bodies]) => {
+            define("value-definition", def)?;
+            type_syntax(ty)?;
+            if !matches!(spec, J::Null) { super::expression(spec, &std::collections::BTreeSet::new())?; }
+            let bodies = array(bodies)?;
+            if bodies.is_empty() { return Err(err("primitive has no target body")); }
+            for body in bodies { super::primitive_body(body)?; }
+        }
         ("DProp", [def, params, body]) => {
             define("proposition", def)?;
             params_syntax(params)?;
@@ -510,7 +534,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
         | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
-        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp")
+        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp" | "DPrim")
 }
 
 fn deriving_syntax(value: &J) -> R<()> {
@@ -558,6 +582,38 @@ impl Decoder<'_> {
 
     fn optional_type(&mut self, value: &J) -> R<Option<ast::Type>> {
         match value { J::Null => Ok(None), ty => Ok(Some(self.ty(ty)?)) }
+    }
+
+    fn prim_body(&mut self, row: &J) -> R<ast::PrimBody> {
+        let ("PrimBody", [family, fragment, unsafe_body, conditions, proof, uses, immediate]) = parts(row)? else {
+            return Err(err("malformed primitive body"));
+        };
+        let span = self.span()?;
+        let family = self.name(family)?;
+        let fragment_span = self.span()?;
+        let when = array(conditions)?.iter().map(|atom| super::condition_term(atom, self.span()?)).collect::<R<_>>()?;
+        let justify = if matches!(proof, J::Null) {
+            None
+        } else {
+            let ("RewriteTerm", [expression]) = parts(proof)? else { return Err(err("unsupported primitive law")); };
+            let ("EVar", [word]) = parts(expression)? else { return Err(err("unsupported primitive justification")); };
+            if !matches!(text(word)?, "verify" | "verify-lrat" | "verify-compiled-lrat") {
+                return Err(err("unrecognized verification strategy"));
+            }
+            Some(ast::Term::Var(ast::VarPath { quals: Vec::new(), name: self.name(word)? }))
+        };
+        let uses = array(uses)?.iter().map(|item| {
+            let [symbol, ty] = array(item)? else { return Err(err("invalid primitive use")); };
+            let span = self.span()?;
+            let name = super::types::bound_name(ast::RefKind::Value, text(symbol)?, self.span()?)?;
+            Ok(ast::PrimUse { name, ty: self.ty(ty)?, span })
+        }).collect::<R<_>>()?;
+        let immarg = array(immediate)?.iter().map(|n| {
+            let J::Num(index) = n else { return Err(err("invalid primitive immediate")); };
+            Ok((*index, self.span()?))
+        }).collect::<R<_>>()?;
+        Ok(ast::PrimBody { family, fragment: text(fragment)?.into(), fragment_span, when, justify,
+            uses, immarg, unverified: boolean(unsafe_body)?, span })
     }
 
     fn constructors(&mut self, home: &str, value: &J) -> R<Vec<ast::CtorDecl>> {
@@ -672,6 +728,20 @@ impl Decoder<'_> {
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 let eq = std::sync::Arc::new(self.equation(equation)?);
                 Decl::Equation { eq, modifier }
+            }
+            ("DPrim", [def, ty, spec, bodies]) => {
+                let span = self.span()?;
+                let name = self.definition(home, def)?;
+                let ty = self.ty(ty)?;
+                let spec = if matches!(spec, J::Null) {
+                    None
+                } else {
+                    let ("EVar", [symbol]) = parts(spec)? else { return Err(err("unsupported primitive specification")) };
+                    let name = super::types::bound_name(ast::RefKind::Value, text(symbol)?, self.span()?)?;
+                    Some(ast::Term::Var(ast::VarPath { quals: Vec::new(), name }))
+                };
+                let bodies = array(bodies)?.iter().map(|row| self.prim_body(row)).collect::<R<Vec<_>>>()?;
+                Decl::Prim(ast::PrimDecl { name, ty, spec, bodies, span })
             }
             ("DProp", [def, params, body]) => {
                 let span = self.span()?;

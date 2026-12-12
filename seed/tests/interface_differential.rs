@@ -471,6 +471,29 @@ fn interface_checking_never_reads_the_dependency_s_source() {
 }
 
 #[test]
+fn verified_primitive_checks_and_links_from_the_package() {
+    let (dir, object) = linked_with("\
+module main
+import text/util
+main: Int
+main = if mask 42 == 42 then 42 else 1
+", "\
+export mask
+prim mask: U64 -> U64
+  llvm {
+    %r = and i64 %0, 255
+    ret i64 %r
+  } justify verify
+");
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let stderr = &actual.iter().find(|(k, _)| k == "build stderr").unwrap().1;
+    assert_eq!(actual.iter().find(|(k, _)| k == "run status").unwrap().1, b"Some(42)", "{}", String::from_utf8_lossy(stderr));
+}
+
+#[test]
 fn an_assumed_proof_does_not_supply_a_seal() {
     let (dir, object) = linked_with("module main\nimport text/util\nmain: Int\nmain = bump 1\n",
         &format!("{UTIL}\naxiom not-a-lemma: (x: Nat) -> x == 0\n"));
