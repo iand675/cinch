@@ -111,8 +111,9 @@ impl Encoder<'_> {
                 self.at(field.span);
                 node("TProj", [inner, local(&field.text)?.into()])
             }
+            Type::Splice(term, _) => node("TSplice", [self.splice_expression(term)?]),
             Type::Elaborated(..) | Type::IndexOperand(..) | Type::IndexAnnotated(..)
-            | Type::SpliceConstraint(..) | Type::Splice(..) => {
+            | Type::SpliceConstraint(..) => {
                 return Err(err("unsupported native source type"))
             }
         })
@@ -203,6 +204,7 @@ pub(super) fn type_syntax(value: &J) -> R<()> {
             reference_syntax(reference)?;
         }
         ("TUnit", []) => {}
+        ("TSplice", [term]) => super::terms::term_syntax(term)?,
         ("TAp", [f, a]) => { type_syntax(f)?; type_syntax(a)?; }
         ("TComp", [row, t]) => { row_syntax(row)?; type_syntax(t)?; }
         ("TArrow", [usage, a, r]) => { usage_syntax(usage)?; type_syntax(a)?; type_syntax(r)?; }
@@ -332,6 +334,7 @@ impl<'a> Decoder<'a> {
                 Type::Con(self.reference(kind, reference)?, span)
             }
             ("TUnit", []) => Type::Unit(span),
+            ("TSplice", [term]) => Type::Splice(Box::new(self.term(term)?), span),
             ("TAp", [f, a]) => Type::App(Box::new(self.ty(f)?), Box::new(self.ty(a)?), span),
             ("TComp", [row, t]) => Type::Comp(self.row(row)?, Box::new(self.ty(t)?), span),
             ("TArrow", [usage, a, r]) => {

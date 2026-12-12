@@ -1232,6 +1232,34 @@ main = observe (make-click 32) + observe Close + observe (Another 0)
 }
 
 #[test]
+fn staged_quotes_keep_the_producers_private_names_and_the_splices_outer_scope() {
+    let (dir, object) = linked_with(r#"module main
+import text/util (answer-decl)
+import meta/compiler (decl)
+hidden: Bool
+hidden = False
+meta rule emit = do
+  m <- meta/modules { path = module-path "main" }
+  insert compiler/ValueDecl (decl/here (answer-decl [| 2 |]))
+main: Int
+main = answer 0
+"#, "\
+export answer-decl
+hidden: Int
+hidden = 40
+meta answer-decl: Code Int -> ValueDeclAst
+meta answer-decl n = quote-value
+  answer: Int -> Int
+  answer n = hidden + $(n) + n
+");
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    assert_eq!(actual.iter().find(|(key, _)| key == "run status").unwrap().1, b"Some(42)");
+}
+
+#[test]
 fn staged_instance_uses_packaged_clauses_and_inherited_defaults() {
     let util = "\
 export Shape, Square, Circle, Score, score, bonus

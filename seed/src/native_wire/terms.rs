@@ -46,10 +46,13 @@ impl Encoder<'_> {
     /// One equation of a class default (or any portable clause carried
     /// with its header).
     pub(super) fn equation(&self, eq: &ast::Equation) -> R<J> {
+        self.equation_in(eq, Vec::new())
+    }
+
+    fn equation_in(&self, eq: &ast::Equation, mut scope: Vec<String>) -> R<J> {
         self.at(eq.span);
         let attrs = self.attributes(&eq.attrs)?;
         self.at(eq.name.span);
-        let mut scope = Vec::new();
         let pats = eq.pats.iter().map(|p| self.pattern(p, &mut scope)).collect::<R<Vec<_>>>()?;
         let locals = self.local_decls(&eq.locals, &mut scope, false)?;
         let guard = match &eq.guard { Some(g) => self.carried_term(g, &scope)?, None => J::Null };
@@ -146,6 +149,51 @@ impl Encoder<'_> {
         })
     }
 
+    /// Enter a quote (or return to the surrounding expression for a
+    /// splice). Move the span buffer with the traversal, even on failure.
+    fn in_quote_scope(&self, outer: Option<&[String]>, f: impl FnOnce(&Encoder<'_>) -> R<J>) -> R<J> {
+        let encoder = Encoder {
+            home: self.home, resolve: self.resolve, header: self.header.clone(),
+            meta_body: std::cell::Cell::new(outer.is_none() && self.meta_body.get()),
+            splice_scope: outer, spans: std::cell::RefCell::new(self.spans.take()),
+        };
+        let result = f(&encoder);
+        self.spans.replace(encoder.spans.into_inner());
+        result
+    }
+
+    pub(super) fn splice_expression(&self, body: &Term) -> R<J> {
+        let outer = self.splice_scope.ok_or_else(|| err("splice outside a quotation"))?;
+        self.in_quote_scope(None, |encoder| encoder.carried_term(body, outer))
+    }
+
+    fn quoted_values(&self, declarations: &[ast::Decl]) -> R<J> {
+        // Sibling names are owned by the new declaration group, not by
+        // the module which will eventually receive the declarations.
+        let mut names = Vec::new();
+        for decl in declarations {
+            let name = match decl {
+                ast::Decl::ValueSig { name, modifier: None, .. } => name,
+                ast::Decl::Equation { eq, modifier: None } => &eq.name,
+                _ => return Err(err("unsupported quoted value declaration")),
+            };
+            if name.splice_expr().is_some() || name.splice_hole().is_some() {
+                return Err(err("dynamic quoted declaration name"));
+            }
+            if !names.contains(&name.text) { names.push(name.text.clone()); }
+        }
+        let rows = declarations.iter().map(|decl| match decl {
+            ast::Decl::ValueSig { name, ty, span, .. } => {
+                self.at(*span);
+                self.at(name.span);
+                Ok(node("QSig", [name.text.as_str().into(), self.ty(ty)?]))
+            }
+            ast::Decl::Equation { eq, .. } => self.equation_in(eq, names.clone()),
+            _ => unreachable!(),
+        }).collect::<R<Vec<_>>>()?;
+        Ok(node("EValues", [J::Arr(rows)]))
+    }
+
     /// The type being built has its own binders. Expressions in its
     /// splices instead close over the deriver's lexical environment.
     #[crate::grows_stack]
@@ -186,9 +234,30 @@ impl Encoder<'_> {
     #[crate::grows_stack]
     pub(super) fn carried_term(&self, term: &Term, scope: &[String]) -> R<J> {
         Ok(match term {
-            Term::QuoteBlock { kind: ast::QuoteKind::Instance, body: ast::QuoteBody::Instance(inst), span } => {
+            Term::QuoteBlock { kind, body, span } => {
                 self.at(*span);
-                self.quote_instance(inst, scope)?
+                self.in_quote_scope(Some(scope), |quoted| match (kind, body) {
+                    (ast::QuoteKind::Instance, ast::QuoteBody::Instance(inst)) => quoted.quote_instance(inst, scope),
+                    (ast::QuoteKind::Value, ast::QuoteBody::Decls(decls)) => quoted.quoted_values(decls),
+                    (ast::QuoteKind::Value, ast::QuoteBody::Value(value)) =>
+                        Ok(node("EValue", [quoted.carried_term(value, &[])?])),
+                    (ast::QuoteKind::Type, ast::QuoteBody::Type(ty)) =>
+                        Ok(node("ETypeQuote", [quoted.ty(ty)?])),
+                    _ => Err(err("unsupported quoted declaration group")),
+                })?
+            }
+            Term::Quote { body, span } => {
+                self.at(*span);
+                node("ECode", [self.in_quote_scope(Some(scope), |quoted| quoted.carried_term(body, &[]))?])
+            }
+            Term::Splice { kind, body, span } => {
+                self.at(*span);
+                let tag = match kind {
+                    ast::SpliceKind::Term => "ESplice",
+                    ast::SpliceKind::Args => "EArgsSplice",
+                    _ => return Err(err("unsupported quotation splice")),
+                };
+                node(tag, [self.splice_expression(body)?])
             }
             Term::TableQuery { table, kind, span } => {
                 self.at(*span);
@@ -439,6 +508,16 @@ pub(super) fn term_syntax(value: &J) -> R<()> {
     match parts(value)? {
         (tag @ ("EQuery" | "EProbe"), [table, args]) => super::meta::query_syntax(tag, table, args)?,
         ("ERelation", [path]) => super::meta::path_syntax(path)?,
+        ("ECode" | "EValue" | "ESplice" | "EArgsSplice", [body]) => term_syntax(body)?,
+        ("ETypeQuote", [ty]) => type_syntax(ty)?,
+        ("EValues", [rows]) => {
+            for row in array(rows)? {
+                match parts(row)? {
+                    ("QSig", [name, ty]) => { super::local(text(name)?)?; type_syntax(ty)?; }
+                    _ => equation_syntax(row)?,
+                }
+            }
+        }
         ("EInstance", [params, bounds, target, methods]) => {
             #[crate::grows_stack]
             fn quoted_type(value: &J) -> R<()> {
@@ -623,6 +702,36 @@ impl Decoder<'_> {
     #[crate::grows_stack]
     pub(crate) fn term(&mut self, value: &J) -> R<Term> {
         Ok(match parts(value)? {
+            ("EValues", [rows]) => {
+                let span = self.span()?;
+                let decls = array(rows)?.iter().map(|row| Ok(match parts(row)? {
+                    ("QSig", [name, ty]) => {
+                        let span = self.span()?;
+                        ast::Decl::ValueSig { name: self.name(name)?, modifier: None, ty: self.ty(ty)?, span }
+                    }
+                    _ => ast::Decl::Equation { eq: std::sync::Arc::new(self.equation(row)?), modifier: None },
+                })).collect::<R<Vec<_>>>()?;
+                Term::QuoteBlock { kind: ast::QuoteKind::Value, body: ast::QuoteBody::Decls(decls), span }
+            }
+            ("EValue", [value]) => {
+                let span = self.span()?;
+                Term::QuoteBlock { kind: ast::QuoteKind::Value,
+                    body: ast::QuoteBody::Value(Box::new(self.term(value)?)), span }
+            }
+            ("ETypeQuote", [ty]) => {
+                let span = self.span()?;
+                Term::QuoteBlock { kind: ast::QuoteKind::Type,
+                    body: ast::QuoteBody::Type(Box::new(self.ty(ty)?)), span }
+            }
+            ("ECode", [value]) => {
+                let span = self.span()?;
+                Term::Quote { body: Box::new(self.term(value)?), span }
+            }
+            (tag @ ("ESplice" | "EArgsSplice"), [value]) => {
+                let span = self.span()?;
+                let kind = if tag == "ESplice" { ast::SpliceKind::Term } else { ast::SpliceKind::Args };
+                Term::Splice { kind, body: Box::new(self.term(value)?), span }
+            }
             ("EInstance", [params, bounds, target, methods]) => {
                 let span = self.span()?;
                 let instance_span = self.span()?;

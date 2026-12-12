@@ -162,6 +162,9 @@ struct Encoder<'a> {
     header: std::cell::Cell<bool>,
     /// Only meta syntax has contextual query and sink operators.
     meta_body: std::cell::Cell<bool>,
+    /// A splice reads the surrounding meta expression, not binders in
+    /// the syntax being constructed.
+    splice_scope: Option<&'a [String]>,
 }
 impl Encoder<'_> {
     fn global(&self, kind: RefKind, p: &ast::ConPath) -> R<String> {
@@ -587,7 +590,7 @@ impl Encoder<'_> {
             }
             match inner {
                 Decl::ValueSig { modifier: Some(m), .. }
-                | Decl::Equation { modifier: Some(m), .. } if matches!(m.text.as_str(), "spec" | "stage") => {
+                | Decl::Equation { modifier: Some(m), .. } if matches!(m.text.as_str(), "spec" | "stage" | "macro") => {
                     if let Some(member) = declaration_member(inner) { transparent.insert(member); }
                 }
                 _ => {}
@@ -849,7 +852,7 @@ fn declaration_member(decl: &Decl) -> Option<&str> {
 pub(crate) fn spec_equation_hash(home: &str, eq: &ast::Equation, resolve: Resolver<'_>) -> R<String> {
     let encoder = Encoder {
         home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
-        meta_body: Default::default(),
+        meta_body: Default::default(), splice_scope: None,
     };
     Ok(interface::content_hash(&encoder.equation(eq)?.to_canonical_string()))
 }
@@ -859,7 +862,7 @@ pub(crate) fn spec_equation_hash(home: &str, eq: &ast::Equation, resolve: Resolv
 pub(crate) fn inline_spec_hash(home: &str, lambda: &ast::Term, resolve: Resolver<'_>) -> R<String> {
     let encoder = Encoder {
         home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
-        meta_body: Default::default(),
+        meta_body: Default::default(), splice_scope: None,
     };
     Ok(interface::content_hash(&encoder.carried_term(lambda, &[])?.to_canonical_string()))
 }
@@ -939,7 +942,7 @@ pub(crate) fn add_body_contracts<'a>(
 ) -> R<()> {
     let encoder = Encoder {
         home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
-        meta_body: Default::default(),
+        meta_body: Default::default(), splice_scope: None,
     };
     let J::Obj(fields) = table else { return Err(err("invalid world template table")) };
     let Some(J::Arr(rows)) = fields.get_mut("declarations") else { return Err(err("missing declarations")) };
@@ -1031,7 +1034,7 @@ fn parameterized(module: &ast::Module, identity: &str, unsupported: &mut BTreeSe
 /// release `module.decls` before typechecking bodies.
 pub(crate) fn encode_decls(module: &ast::Module, identity: &str, resolve: Resolver<'_>) -> R<EncodedRows> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default(), splice_scope: None };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let rows = if module.params.is_empty() {
@@ -1056,7 +1059,7 @@ pub(crate) fn encode_decls_to_writer(
     scratch: &mut String,
 ) -> R<(usize, BTreeSet<String>, BTreeSet<String>, Vec<(Vec<Span>, usize)>)> {
     if module.name.text != identity { return Err(err("module identity mismatch")); }
-    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default() };
+    let encoder = Encoder { home: identity, resolve, spans: Default::default(), header: Default::default(), meta_body: Default::default(), splice_scope: None };
     let mut unsupported = BTreeSet::new();
     let mut headers = BTreeSet::new();
     let mut provenance = Vec::new();
