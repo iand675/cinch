@@ -39,11 +39,13 @@ fn build_and_run(tag: &str, files: &[(&str, &str)]) -> Result<i32, String> {
     for (name, src) in files {
         std::fs::write(dir.join(name), src).unwrap();
     }
-    let exe = dir.join("app");
-    if let Err(error) = common::build_executable(&dir, "Main.cinch", &exe) {
-        let _ = std::fs::remove_dir_all(&dir);
-        return Err(error);
-    }
+    let exe = match common::build_executable(&dir, "Main.cinch", "app") {
+        Ok(path) => path,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            return Err(error);
+        }
+    };
     let code = std::process::Command::new(&exe).output().expect("run").status.code().expect("exit code");
     let _ = std::fs::remove_dir_all(&dir);
     Ok(code)
