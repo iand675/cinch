@@ -238,6 +238,28 @@ main = if val (6: Nat) == 1 then 42 else 1
 }
 
 #[test]
+fn imported_tactic_lemmas_need_checked_evidence() {
+    let source = r#"module Lib
+  signature Claim a
+    val: a -> Nat
+    law bound: (x: a) -> Eq (val x) 0
+  instance ClaimNat: Claim Nat
+    val n = if n < 3 then 0 else 1
+  proof same: (n: Nat) -> n == n
+  same n = refl
+module Main
+  import Lib
+  proof use-same: (n: Nat) -> n == n
+  use-same n = by rw [Lib/same]
+"#;
+    check_sources(source, "Main.cinch").expect("a checked imported equality is admissible");
+    for tactic in ["rw", "simp"] {
+        let claim = format!("{source}\n  proof collapse: (n: Nat) -> val n == 0\n  collapse n = by {{ {tactic} [Claim/bound]; refl }}\n");
+        expect_err("imported-law", &claim, "a signature law is not a checked proof");
+    }
+}
+
+#[test]
 fn rewrite_equations_retain_generic_instantiations_and_explicit_annotations() {
     let source = r#"echo: forall a. a -> a
 echo value = value

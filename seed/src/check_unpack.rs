@@ -243,7 +243,18 @@ impl UnpackedRecord {
         let mut cases = Vec::new();
         let mut next = params.len();
         for (i, field) in self.fields.iter().enumerate() {
-            if field.ctor.is_some() {
+            if let Some(ECore::Ctor(ctor, _)) = &field.ctor {
+                // A packed product arrives as a word, not an ADT block.
+                // Use the same field extraction as a source pattern.
+                if let Some((_, NicheCtorPlan::Packed { fields, .. })) = ck.niche_ctors.get(ctor) {
+                    let own = HashSet::new();
+                    let cx = LowerCx::new(ck, &[], &own);
+                    for packed in fields {
+                        classes.push(Class::Raw);
+                        args.push(lower(&decode_packed_field_ecore(packed, LocalId(i)), &cx));
+                    }
+                    continue;
+                }
                 let mut locals = Vec::new();
                 let mut inner = Vec::new();
                 for ty in &field.slots {

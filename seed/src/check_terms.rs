@@ -10494,6 +10494,7 @@ impl Checker {
                 format!("tactic `{tactic}` could not find lemma or hypothesis `{raw_name}`"),
             )
         })?;
+        self.check_proof_former(&v, span)?;
         let key = (v.module.clone(), v.name.clone());
         let is_checked_proof = if v.module == self.current_module {
             self.checked_proofs.contains(&key) || self.assumed_proofs.contains(&key)
