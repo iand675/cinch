@@ -399,6 +399,8 @@ A primitive can instead cite a checked proof of its equation over its own argume
 
 Machine claims belong to the module declaring the predicate or refinement view. The claim identifies the machines by module and name. A consumer explores the linked transitions and compares its completed claims with the package's receipts. Capped searches supply no seal. A liveness target, assumption or refinement measure contributes its checked helper dependencies just like the main predicate.
 
+The checker loads sealed safety assertions before reading consumer headers. An uncancellable function stays opaque through wrappers and renamed imports, even in an index on a proof signature. A re-export follows the original definition and cannot add assertions to it. A cancellation point does not override an uncancellable path through a callee.
+
 ### 6.5 Reflection and executable rules
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.

@@ -740,6 +740,21 @@ prim double: U32 -> U32 spec double-spec
 }
 
 #[test]
+fn bounded_scalar_sum_handles_empty_borrows_and_wraparound() {
+    let dir = project(&[("main.cinch", "\
+module main
+main: Int
+main =
+  let empty = scalar-sum-wrap32 (borrow (Nil: Vec 0 U32))
+      total = scalar-sum-wrap32 (borrow (Cons 4294967295 (Cons 41 (Cons 2 Nil))))
+  in if empty == 0 && total == 42 then 42 else 0
+")]);
+    let exe = common::build_executable(dir.path(), "main.cinch", "app").expect("compile borrowed sums");
+    let result = Command::new(exe).env("CINCH_RC_DEBUG", "1").env("CINCH_LEAK_CHECK", "1").output().unwrap();
+    assert_eq!(result.status.code(), Some(42), "{}", String::from_utf8_lossy(&result.stderr));
+}
+
+#[test]
 fn transitive_divergence_is_opaque_in_consumer_headers_without_source() {
     let main = "\
 module main
