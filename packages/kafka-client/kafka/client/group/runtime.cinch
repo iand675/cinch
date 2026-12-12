@@ -327,6 +327,7 @@ handle-records gc callback on-error records = case records of
             Ok False -> let _ = prevent-restart gc in let _ = rewind-records gc records in Ok False
             Ok True -> handle-records gc callback on-error rest
 
+#[diverges]
 record-loop: forall (r: Region). GroupConsumer r -> (ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 record-loop gc callback on-error =
   if pollCancel () then Ok ()
@@ -338,6 +339,7 @@ record-loop gc callback on-error =
       Ok False -> Ok ()
       Ok True -> record-loop gc callback on-error
 
+#[diverges]
 batch-loop: forall (r: Region). GroupConsumer r -> (List ConsumerRecord -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> (KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Bool) -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 batch-loop gc callback on-error =
   if pollCancel () then Ok ()
@@ -453,6 +455,7 @@ recover-membership foreground pending = case pending of
           -- Only UNKNOWN_MEMBER_ID proves the old member is already gone.
           if eq-i16 error.error-code 25 then Ok () else Err error
 
+#[diverges]
 run-prepared-loop: forall (r: Region). BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 run-prepared-loop raw connection cfg driver state pinned hosts pending =
   -- Never enter the resolver after observing cancellation.
@@ -477,6 +480,7 @@ run-prepared-loop raw connection cfg driver state pinned hosts pending =
               Ok _ -> Ok ()
               Err error -> restart-after-resolution raw connection cfg driver state (Some actual) hosts None error
 
+#[diverges]
 restart-after-resolution: forall (r: Region). BrokerPool r -> ConnectionConfig -> GroupConfig -> (GroupConsumer r -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit) -> Var r Acknowledgements -> Option String -> List (String, I32) -> Option PendingLeave -> KafkaError -> [Async r, IO r, Mut r, Cancel r, MVar] Result KafkaError Unit
 restart-after-resolution raw connection cfg driver state pinned hosts pending error =
   if not (var-read state).restart-allowed then Err error

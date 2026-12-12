@@ -756,11 +756,21 @@ offset-partitions offsets = case offsets of
 offset-topics: List (TopicPartition, I64) -> List OcReq/OffsetCommitRequestTopic
 offset-topics offsets = case offsets of
   Nil -> Nil
-  Cons (tp, _) _ ->
-    let (topic, rest) = span (\(other, _) -> eq-i64 (string-compare tp.topic (other: TopicPartition).topic) 0) offsets in
-    Cons (OcReq/OffsetCommitRequestTopic {
-      name = mk-kafka-string tp.topic, partitions = mk-kafka-array (offset-partitions topic)
-    }) (offset-topics rest)
+  Cons (tp, offset) rest -> offset-topic-run tp.topic [(tp, offset)] rest
+
+-- Collect the run of `topic` entries (newest first in `run`) into one topic
+-- entry, then start the next run.
+offset-topic-run: String -> List (TopicPartition, I64) -> List (TopicPartition, I64) -> List OcReq/OffsetCommitRequestTopic
+offset-topic-run topic run offsets = case offsets of
+  Nil -> [offset-topic topic run]
+  Cons (tp, offset) rest ->
+    if eq-i64 (string-compare tp.topic topic) 0 then offset-topic-run topic (Cons (tp, offset) run) rest
+    else Cons (offset-topic topic run) (offset-topic-run tp.topic [(tp, offset)] rest)
+
+offset-topic: String -> List (TopicPartition, I64) -> OcReq/OffsetCommitRequestTopic
+offset-topic topic run = OcReq/OffsetCommitRequestTopic {
+  name = mk-kafka-string topic, partitions = mk-kafka-array (offset-partitions (reverse run))
+}
 
 unique-offsets: List (TopicPartition, I64) -> Bool
 unique-offsets offsets = case offsets of
