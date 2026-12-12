@@ -1853,7 +1853,9 @@ fn emit_module_cow(
     // The C-callable entries (foreign function interface specification
     // section 2).
     for plan in reg.foreigns.values() {
-        if plan.export {
+        // The contract is visible to every consumer, but only the
+        // artifact shipping the defining module owns the C entry.
+        if plan.export && emitted_symbol(&plan.unit, &shipped_modules) {
             export_entry(&mut out, plan, &reg, &cx)?;
         }
     }

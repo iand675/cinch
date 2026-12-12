@@ -36813,6 +36813,20 @@ fn validate_imported_contract(checked: &crate::interface::Iface, package: &crate
     if checked.exports.instances.len() != package.exports.instances.len() {
         return Err(disagree("its exported instances", &package.exports.instances.len().to_string(), &checked.exports.instances.len().to_string()));
     }
+    if checked.exports.foreign != package.exports.foreign {
+        // File order is not part of the contract. Retain multiplicity:
+        // a missing or extra binding changes the ABI even for private names.
+        let mut actual: Vec<_> = checked.exports.foreign.iter().collect();
+        let mut declared: Vec<_> = package.exports.foreign.iter().collect();
+        actual.sort_unstable();
+        declared.sort_unstable();
+        if actual != declared {
+            let index = actual.iter().zip(&declared).position(|(a, b)| a != b)
+                .unwrap_or(actual.len().min(declared.len()));
+            return Err(disagree("a foreign binding", &format!("{:?}", declared.get(index)),
+                &format!("{:?}", actual.get(index))));
+        }
+    }
     if checked.layouts != package.layouts {
         return Err(disagree("its type layouts", &format!("{:?}", package.layouts), &format!("{:?}", checked.layouts)));
     }

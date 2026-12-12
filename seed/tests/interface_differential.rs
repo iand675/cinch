@@ -277,11 +277,12 @@ fn build_util(package: &Path, profile: &cinch::core::TargetProfile) -> std::path
     let object = package.join("util.o");
     let mut options = cinch::driver::DriverOptions::default();
     options.emit_modules = vec!["text/util".to_string()];
-    let code = cinch::driver::driver_with_profile_opts(
+    let code = common::drive_with_profile_opts(
         cinch::driver::Mode::EmitObject,
         cinch::driver::StageMode::Refresh,
-        &package.join("text/util.cinch"),
-        Some(&object),
+        package,
+        "text/util.cinch",
+        Some(object.clone()),
         profile,
         &options,
     )
@@ -468,6 +469,30 @@ fn interface_checking_never_reads_the_dependency_s_source() {
     }
     let program = Command::new(dir.path().join("bin")).output().expect("run the program");
     assert_eq!(program.status.code(), Some(5), "main is bump (area (Square 2))");
+}
+
+#[test]
+fn foreign_export_is_defined_only_by_the_linked_package() {
+    let (dir, object) = linked_with(r#"module main
+import text/util
+
+foreign import ccall "cinch_package_identity" from-package: I64 -> I64
+main: Int
+main = int-from-i64 (from-package (identity64 42))
+"#, r#"export identity64
+identity64: I64 -> I64
+identity64 x = x
+foreign export ccall "cinch_package_identity" identity64: I64 -> I64
+"#);
+    let expected = linked_outputs(dir.path(), &object, "source", "module");
+    std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
+    let actual = linked_outputs(dir.path(), &object, "interface", "module");
+    assert_same(&expected, &actual);
+    let field = |key| &actual.iter().find(|(k, _)| k == key).unwrap().1;
+    assert_eq!(field("run status"), b"Some(42)", "{}", String::from_utf8_lossy(field("build stderr")));
+    let ir = std::str::from_utf8(field("out.ll")).unwrap();
+    let references = |kind: &str| ir.lines().any(|line| line.starts_with(kind) && line.contains("cinch_package_identity"));
+    assert!(references("declare") && !references("define"), "the C entry must come from the package");
 }
 
 #[test]
