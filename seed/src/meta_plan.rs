@@ -1481,10 +1481,14 @@ fn query_fn_call<'t>(
     let Some((vp, args, span)) = head_name(term) else {
         return Ok(None);
     };
-    if vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_some() {
-        return Ok(None);
-    }
-    let name = var_path_text(vp);
+    let name = if let Some(binding) = vp.name.resolved_binding() {
+        format!("{}.{}", binding.module(), binding.name())
+    } else {
+        if vp.quals.is_empty() && cx.lookup_var(&vp.name.text).is_some() {
+            return Ok(None);
+        }
+        var_path_text(vp)
+    };
     let Some(f) = cx.typing.and_then(|typing| typing.query_fn(&cx.module, &name)) else {
         return Ok(None);
     };

@@ -37411,7 +37411,12 @@ fn native_reference(c: &Checker, kind: ast::RefKind, parts: &[&str]) -> Option<S
         ast::RefKind::Value => {
             let (name, qualifiers) = parts.split_last()?;
             let path = ast::VarPath { quals: qualifiers.iter().map(|part| ast::Name::new(*part, span)).collect(), name: ast::Name::new(*name, span) };
-            c.resolve_var(&path, span).ok().and_then(|value| c.default_value(&value))
+            let value = c.resolve_var(&path, span).ok()?;
+            if matches!(value.kind, ValueKind::StageFn) {
+                Some(interface_global(&format!("{}.{}", value.module, value.name)))
+            } else {
+                c.default_value(&value)
+            }
         }
         ast::RefKind::Effect => {
             let path = ast::ConPath { segments: parts.iter().map(|part| ast::Name::new(*part, span)).collect() };
