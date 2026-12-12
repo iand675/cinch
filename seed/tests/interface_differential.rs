@@ -660,7 +660,9 @@ extend Event | Close
 open data Status (scope = package) | Ready
 extend Status | Done
 
-export Event, Click, Close, Status, Ready, Done, observe
+export Event, Click, Close, Status, Ready, Done, observe, make-click
+make-click: Int -> Event
+make-click n = Click n
 observe: Event -> Int
 observe e = case e of
   Click n -> n
@@ -676,8 +678,14 @@ import text/util
 extend Event | Another Int
 
 main: Int
-main = observe (Click 32) + observe Close + observe (Another 0)
+main = observe (make-click 32) + observe Close + observe (Another 0)
 ", OPEN_EVENTS);
+    let package = object.parent().unwrap().join("build/package.cpk");
+    let iface = cinch::interface::read_package(&package).unwrap().into_iter()
+        .find(|(i, _)| i.module == "text/util").unwrap().0;
+    // Both the producer and the pattern match need finalization, even
+    // though the object can already link using symbolic tags.
+    assert_eq!(iface.to_json().matches("\"DWorld\"").count(), 2);
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(dir.path().join("vendor/acme/util/0.1.0/text/util.cinch")).unwrap();
     let actual = linked_outputs(dir.path(), &object, "interface", "module");

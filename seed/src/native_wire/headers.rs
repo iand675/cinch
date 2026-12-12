@@ -10,6 +10,7 @@
 //! DFixity assoc prec [op]
 //! DSig def modifier? type
 //! DTransparent def ordinal modifier? equation
+//! DWorld def ordinal null equation
 //! DProp def [binder] type
 //! DPrim def type spec? [PrimBody]
 //! DData def [binder] kind? [[def, [attr], type]]
@@ -430,7 +431,8 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
             segments_syntax(ops)?;
         }
         ("DSig", [def, modifier, ty]) => { define("value-signature", def)?; optional_text(modifier)?; type_syntax(ty)?; }
-        ("DTransparent", [def, J::Num(_), modifier, equation]) => {
+        ("DTransparent" | "DWorld", [def, J::Num(_), modifier, equation]) => {
+            if tag == "DWorld" && modifier != &J::Null { return Err(err("modified world equation")); }
             let identity = raw(text(def)?)?;
             let member = owned(home, &identity)?;
             optional_text(modifier)?;
@@ -555,7 +557,7 @@ pub(super) fn header_syntax(value: &J, home: &str, defined: &mut Vec<(&'static s
 pub(super) fn is_header(tag: &str) -> bool {
     matches!(tag, "DModule" | "DImport" | "DExport" | "DFixity" | "DSig" | "DData" | "DRecord"
         | "DCodata" | "DTypeAlias" | "DTypeFamily" | "DTypeInstance" | "DOpaque" | "DEffect"
-        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DProp"
+        | "DAttributed" | "DSignature" | "DInstanceHead" | "DOpenData" | "DExtend" | "DTransparent" | "DWorld" | "DProp"
         | "DPrim" | "DMeta" | "DForeign")
 }
 
@@ -746,7 +748,7 @@ impl Decoder<'_> {
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 Decl::ValueSig { name, modifier, ty: self.ty(ty)?, span }
             }
-            ("DTransparent", [_, J::Num(_), modifier, equation]) => {
+            ("DTransparent" | "DWorld", [_, J::Num(_), modifier, equation]) => {
                 let modifier = match modifier { J::Null => None, m => Some(self.name(m)?) };
                 let eq = std::sync::Arc::new(self.equation(equation)?);
                 Decl::Equation { eq, modifier }

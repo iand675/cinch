@@ -794,6 +794,39 @@ pub(crate) fn spec_equation_hash(home: &str, eq: &ast::Equation, resolve: Resolv
     Ok(interface::content_hash(&encoder.equation(eq)?.to_canonical_string()))
 }
 
+/// The checked body selects world templates after ordinary declarations
+/// have been encoded (and may already have been spilled to disk).
+pub(crate) fn add_world_equations<'a>(
+    home: &str,
+    equations: impl Iterator<Item = (usize, &'a ast::Equation)>,
+    resolve: Resolver<'_>,
+    table: &mut J,
+    provenance: &mut RowProvenance,
+) -> R<()> {
+    let encoder = Encoder {
+        home, resolve, spans: Default::default(), header: std::cell::Cell::new(true),
+        meta_body: Default::default(),
+    };
+    let J::Obj(fields) = table else { return Err(err("invalid world template table")) };
+    let Some(J::Arr(rows)) = fields.get_mut("declarations") else { return Err(err("missing declarations")) };
+    let mut index = provenance.iter().map(|(i, _)| *i).max().unwrap_or(0);
+    let mut ordered: Vec<_> = rows.drain(..).zip(provenance.drain(..)).collect();
+    for (ordinal, eq) in equations {
+        let member = &eq.name.text;
+        let body = encoder.equation(eq)
+            .map_err(|e| format!("{home}.{member}: cannot encode open-type template: {e}"))?;
+        let row = node("DWorld", [encoder.definition(member), J::Num(ordinal as u64), J::Null, body]);
+        index += 1;
+        ordered.push((row, (index, encoder.spans.take())));
+    }
+    ordered.sort_by(|a, b| a.0.cmp(&b.0));
+    for (row, origin) in ordered {
+        rows.push(row);
+        provenance.push(origin);
+    }
+    Ok(())
+}
+
 /// One module's encoded rows, each with the spans recorded while encoding it
 /// and its position in source order; the members whose portable bodies could
 /// not be encoded; and the declarations whose headers could not.
@@ -1094,7 +1127,7 @@ pub(crate) fn split_implementation(table: &J) -> (J, J) {
             }
             ("declarations", J::Arr(rows)) => {
                 let (bodies, headers): (Vec<J>, Vec<J>) =
-                    rows.iter().cloned().partition(|row| matches!(parts(row), Ok(("DFun", _))));
+                    rows.iter().cloned().partition(|row| matches!(parts(row), Ok(("DFun" | "DWorld", _))));
                 contract.insert(key.clone(), J::Arr(headers));
                 body.insert(key.clone(), J::Arr(bodies));
             }
@@ -1202,7 +1235,7 @@ pub(crate) fn decode_module(table: &J, provenance: &J, parent_module: Option<Str
                 if *ordinal != meta_ordinal { return Err(err("meta declaration order disagrees with provenance")); }
                 meta_ordinal += 1;
             }
-            if let ("DTransparent", [def, J::Num(ordinal), ..]) = parts(inner)? {
+            if let ("DTransparent" | "DWorld", [def, J::Num(ordinal), ..]) = parts(inner)? {
                 let next = clause_counts.entry(text(def)?).or_default();
                 if *ordinal != *next { return Err(err("transparent clause order disagrees with provenance")); }
                 *next += 1;

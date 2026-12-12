@@ -894,6 +894,8 @@ struct CheckedModuleBodyHeaders {
 #[derive(crate::Snap)]
 struct ModuleEquations {
     by_name: HashMap<String, usize>,
+    /// Keep only the groups whose checked code depends on world variants.
+    world_groups: std::collections::BTreeSet<usize>,
     /// Each group is numbered by the position of its first equation.
     groups: Vec<Vec<usize>>,
 }
@@ -912,6 +914,23 @@ impl ModuleEquations {
         };
         self.groups[group].push(position);
     }
+}
+
+/// A world constructor may occur only in a pattern, or be passed as a
+/// value. Neither is necessarily visible in the enclosing function's type.
+fn uses_world_constructor(body: &crate::core::Core, symbols: &HashSet<&str>) -> bool {
+    use crate::core::{Core, CPat};
+    let mut stack = vec![body];
+    while let Some(term) = stack.pop() {
+        match term {
+            Core::Global(id, _) | Core::Ctor(id, _) if symbols.contains(id.0.as_str()) => return true,
+            Core::Case { alts, .. } if alts.iter().any(|alt| {
+                matches!(alt.pat, CPat::Con { tag, .. } if tag >= 0x4000_0000)
+            }) => return true,
+            _ => stack.extend(crate::core::child_slots_imm(term)),
+        }
+    }
+    false
 }
 
 /// The prelude signature an `instance Upgrade Old New` names (`data/upgrade`).
@@ -10949,8 +10968,14 @@ impl Checker {
             let positions = &self.top_eqs_by_module[module].groups[group];
             let key = (module.to_owned(), self.top_eqs[positions[0]].1.clone());
             let id = fn_id(module, &key.1);
-            if !self.native_source_cohort.contains(&id) || self.checked_early.contains(&key)
-                || !self.logical.contains(&key) {
+            if self.checked_early.contains(&key) || self.staging.contains(&key) {
+                continue;
+            }
+            // Non-logical equations in an imported header are the
+            // world templates. Recheck them in their defining scope after
+            // the program's extensions have been collected. The package
+            // still owns the callable entries and uses symbolic tags.
+            if self.logical.contains(&key) && !self.native_source_cohort.contains(&id) {
                 continue;
             }
             let Some(scheme) = self.top_schemes.get(&key).cloned() else { continue };
@@ -11054,7 +11079,8 @@ impl Checker {
             };
             if can_release_user_eqs && releasable {
                 if let Some(mod_eqs) = self.top_eqs_by_module.get(name) {
-                    for group in &mod_eqs.groups {
+                    for (index, group) in mod_eqs.groups.iter().enumerate() {
+                        if mod_eqs.world_groups.contains(&index) { continue; }
                         for &pos in group {
                             if let Some(slot) = self.top_eqs.get_mut(pos) {
                                 slot.2 = Arc::clone(&dummy_eq);
@@ -11181,6 +11207,14 @@ impl Checker {
             self.current_check_fn = prev_check_fn;
             self.record_top_value = false;
             r?;
+            if !self.meta_open_variants.is_empty() && !self.logical.contains(&key) {
+                let symbols: HashSet<_> = self.meta_open_variants.values().flatten()
+                    .filter(|v| self.open_type_scopes.get(&v.type_identity) == Some(&ast::OpenScope::World))
+                    .map(|v| v.ctor_symbol.as_str()).collect();
+                if !symbols.is_empty() && self.fns[fns_before..].iter().any(|f| uses_world_constructor(&f.body, &symbols)) {
+                    self.top_eqs_by_module.get_mut(module).unwrap().world_groups.insert(group);
+                }
+            }
             // Axioms are explicit assumptions, not checked proofs. Never
             // grant optimizer or sealed-proof authority based on the text
             // of a todo's user-supplied reason.
@@ -38524,7 +38558,17 @@ fn check_program_multi_full_prepared_core(
         .as_ref()
         .filter(|_| !base_native_hit && entry_checkpoint.is_some())
         .map(|_| std::collections::BTreeMap::new());
-    let mut publish = |module: &str, file: String, table: crate::interface::JsonValue, provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
+    let mut publish = |module: &str, file: String, mut table: crate::interface::JsonValue, mut provenance: crate::native_wire::RowProvenance, refs: Option<Vec<String>>| -> Result<()> {
+        if refs.is_none() {
+            if let Some(groups) = c.top_eqs_by_module.get(module).filter(|g| !g.world_groups.is_empty()) {
+                let equations = groups.world_groups.iter().flat_map(|&index| {
+                    groups.groups[index].iter().enumerate().map(|(ordinal, &pos)| (ordinal, c.top_eqs[pos].2.as_ref()))
+                });
+                let resolve = |kind: ast::RefKind, parts: &[&str]| native_reference(&c, kind, parts);
+                crate::native_wire::add_world_equations(module, equations, &resolve, &mut table, &mut provenance)
+                    .map_err(Error::plain)?;
+            }
+        }
         native_provenance.insert(module.to_string(), crate::native_wire::provenance_document(&file, &provenance));
         let refs: Vec<String> = match refs {
             Some(refs) => refs,
