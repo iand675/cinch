@@ -10919,9 +10919,10 @@ impl Checker {
             self.current_check_fn = prev_check_fn;
             self.record_top_value = false;
             r?;
-            let has_todo = self.proof_todos[todos_before..]
-                .iter()
-                .any(|t| !t.1.contains("(axiom "));
+            // Axioms are explicit assumptions, not checked proofs. Never
+            // grant optimizer or sealed-proof authority based on the text
+            // of a todo's user-supplied reason.
+            let has_todo = self.proof_todos.len() != todos_before;
             if self.logical.contains(&key) && !has_todo && Self::scheme_concludes_prop(&scheme) {
                 self.checked_proofs.insert(key.clone());
                 let has_rewrite_attr = self

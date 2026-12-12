@@ -2969,7 +2969,7 @@ impl<'a> Parser<'a> {
                         .collect();
                     let todo_term = Term::App(
                         Box::new(Term::Var(VarPath {
-                            quals: vec![Name::new("proof", span)],
+                            quals: vec![Name::new("Proof", span)],
                             name: Name::new("todo", span),
                         })),
                         vec![Term::Str(format!("axiom {}", name.text), span)],

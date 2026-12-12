@@ -208,6 +208,15 @@ fn calc_blocks_assert_by_and_have_by() {
 }
 
 #[test]
+fn axioms_are_disclosed_in_the_defining_interface() {
+    let source = "module main\naxiom named-assumption: (n: Nat) -> n == 0\nmain: Int\nmain = 42\n";
+    let interfaces = common::source_frontend::check_source_interfaces(source, "main.cinch").unwrap();
+    let main = interfaces.iter().find(|i| i.module == "main").unwrap();
+    assert!(main.assumptions.declared.iter().any(|a| a.contains("axiom named-assumption")),
+        "the axiom must be disclosed in the contract: {:?}", main.assumptions);
+}
+
+#[test]
 fn axioms_and_grind_quantifier_ematching() {
     checks(r#"
   -- Manifest-tracked erased classical axiom in `Prop`.
