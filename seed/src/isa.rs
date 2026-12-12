@@ -7,7 +7,7 @@
 //! to 128+ bits per architecture without sharing bits across architectures).
 //!
 //! Bit positions MUST stay in 1:1 agreement with
-//! `seed/runtime/src/cpu_features.rs` and `compiler/Cinch.Target.cinch`.
+//! `seed/runtime/src/cpu_features.rs` and `compiler/cinch/target.cinch`.
 
 /// Canonical ISA capability metadata.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

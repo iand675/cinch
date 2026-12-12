@@ -1818,7 +1818,7 @@ fn emit_module_cow(
     // They are `internal`, so the assembler deleted them anyway: this is
     // IR size and the assembler's parse, not code size.
     let rc_helpers_ir = if reg.reclaim && !reg.rc_debug {
-        // Static thread-locality specialization (parity with `Cinch.Ownership.program-uses-concurrency`):
+        // Static thread-locality specialization (parity with `cinch/ownership/program-uses-concurrency`):
         // a closed executable with no concurrency primitives or C exports never marks any block
         // atomic, so header loads stay plain non-atomic loads and MT branches are omitted.
         let concurrent = object
@@ -23007,17 +23007,19 @@ mod counted_primitive_occurrence_tests {
             let directory = tempfile::tempdir().unwrap();
             let input = directory.path().join("Main.cinch");
             let output = directory.path().join("Main.ll");
-            std::fs::write(&input, r#"module Main where
-  import Data.Core (Result, Err, Ok)
-  work :: forall r. using (io :: Io r) => Unit ->{Async r, Cancel r, Diverge} Result Int (Nat, Bool)
-  work u = withScope $ \scope -> do
-    first <- spawn scope (\() -> Ok 7)
-    second <- spawn scope (\() -> Ok True)
-    joinAllOrCancel scope first second
-  main :: Unit ->{Async r, Cancel r, Diverge} Int
-  main u = with (io = newIO ()) in case work () of
-    Ok pair -> 0
-    Err problem -> 1
+            std::fs::write(&input, r#"module Main
+import data/core (Result, Err, Ok)
+
+work: forall r. Unit -> [Async r, IO r, Cancel r] Result Int (Nat, Bool)
+work u = withScope $ \scope -> do
+  first <- spawn scope (\() -> Ok 7)
+  second <- spawn scope (\() -> Ok True)
+  joinAllOrCancel scope first second
+
+main: [Async r, IO r, Cancel r] Int
+main = case work () of
+  Ok pair -> 0
+  Err problem -> 1
 "#).unwrap();
             let mut profile = crate::core::TargetProfile::native();
             profile.reclaim = true;

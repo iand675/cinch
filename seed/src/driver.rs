@@ -7062,7 +7062,7 @@ pub struct DriverOptions {
     /// every argument after the entry file (`cinch run f.cinch a b`, or
     /// everything after `--` verbatim). They land on the built program's
     /// own command line, so the program reads them with
-    /// `Effect.Process`'s `process-args` (`word 0` of that capture is
+    /// `effect/process`'s `process-args` (`word 0` of that capture is
     /// the program itself, not one of these). Empty for a library
     /// caller, which is every test: only the CLI has words to forward.
     /// `--per-module` (for `emit-ir`): emit one `<Module>.ll` file per Cinch

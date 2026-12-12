@@ -1451,7 +1451,7 @@ impl Checker {
     /// .. e3]`): `from-list (enum-from-to e1 e2)` or `from-list
     /// (enum-from-then-to e1 e2 e3)` at the expected type's `FromList c
     /// e` instance, the enumeration stepping through the `Enum` class
-    /// (Data.Enum). `expected` is the check position's container type;
+    /// (`data/enum`). `expected` is the check position's container type;
     /// in inference position the container is a fresh type the instance
     /// solve defaults to `List` (decision D142). Like every collection
     /// construction the call is a `LitFold` boundary: the fold pass
@@ -2346,7 +2346,7 @@ impl Checker {
                 // at the call's arguments (refinement types design,
                 // "instance heads at refinements"): a signature's own
                 // obligations now, an instance's after resolution.
-                // A qualified callee (`Data.Nat.nat-sub a b`) carries its
+                // A qualified callee (`data/nat/nat-sub a b`) carries its
                 // obligations exactly like a bare one.
                 // Only a variable callee is "applied directly": its
                 // obligations discharge below. Any other callee form (a
@@ -7119,7 +7119,7 @@ impl Checker {
     }
 
     /// Recognize standard IEEE-754 float classification and comparison primitives
-    /// from `Data.Machine` / `Data.Float` in branch conditions.
+    /// from `data/machine` and `data/float` in branch conditions.
     fn float_cond_op(&self, env: &Env, op: &ast::VarPath, arity: usize) -> Option<&'static str> {
         if op.quals.is_empty() && env.lookup_name(&op.name).is_some() {
             return None;
@@ -7271,7 +7271,7 @@ impl Checker {
         self.discharge_oblig(ev, &obl, span).is_ok()
     }
 
-    /// Sound `nnan` fast-math upgrade: when calling `Data.Machine.{add,sub,mul,div}-{f32,f64}`
+    /// Sound `nnan` fast-math upgrade: when calling `data/machine/{add,sub,mul,div}-{f32,f64}`
     /// on operands proven `Finite` (plus `NonZero` divisor for `div`), lower to the
     /// corresponding `*-finite-*` prim which emits `nnan` (never `reassoc` or `contract`).
     #[crate::grows_stack]
@@ -20028,7 +20028,7 @@ impl Checker {
     }
 }
 
-/// Lower bound for a `Nat`-sorted index term (matching `compiler/Cinch.Infer.cinch`'s
+/// Lower bound for a `Nat`-sorted index term (matching `compiler/cinch/infer/imports.cinch`'s
 /// `natural-index-minimum` / `coverage-index-apart`).
 #[crate::grows_stack]
 fn nat_idx_min(it: &ITerm) -> Option<i128> {
@@ -25349,7 +25349,7 @@ fn compile_string_dispatch(
         ctor: &crate::core::GlobalId,
     ) -> ECore {
         // Two-level length + discriminating-byte dispatch (mirrors Stage 3's
-        // `string-switch-value` in Cinch.RuntimeIr.cinch).
+        // `string-switch-value` in `compiler/cinch/runtime-ir/expr.cinch`).
         let mut by_len: std::collections::BTreeMap<usize, Vec<(i64, &str)>> =
             std::collections::BTreeMap::new();
         for (i, b) in branches.iter().enumerate() {
