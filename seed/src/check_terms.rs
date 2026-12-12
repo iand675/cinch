@@ -1589,6 +1589,10 @@ impl Checker {
                     self.perform(&eff)?;
                     let core = ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone());
                     if !self.byte_free_deferred.contains(&l) { self.note_deferred_run(p.span()); }
+                    // Date the cell after this demand's own run record, so
+                    // the run it performs is not counted as a write that
+                    // invalidates the value it just produced.
+                    self.note_memo_demand(l, p.span());
                     let (core, ty) = self.apply_remaining_insts_caps(env, core, *inner, &insts[consumed..], consumed, consumed > 0, full_span, pre_caps)?;
                     return Ok((core, ty, obligations, None));
                 }

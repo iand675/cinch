@@ -508,6 +508,21 @@ impl Checker {
         let used = self.captured_ev_derivation(env, uses_start, locals_start);
         if let Some(derivation) = held.into_iter().chain(used).min_by_key(|(epoch, _)| *epoch) {
             self.ev_derivs.insert(cell, derivation);
+            return;
+        }
+        // The body derives its own byte evidence (a `decide` or a call) and
+        // runs once, at the first demand. The value it hands over is dated
+        // there; every later demand reuses that age (`note_memo_demand`).
+        if self.local_tys.get(&cell).is_none_or(|ty| self.native_type_carries_byte_evidence(&self.uni.zonk(ty))) {
+            self.memo_cells.insert(cell);
+        }
+    }
+
+    /// A memo cell's cached value is dated at its first demand: the body
+    /// ran then, so evidence it derived is that old at every later demand.
+    fn note_memo_demand(&mut self, cell: LocalId, span: ast::Span) {
+        if self.memo_cells.remove(&cell) {
+            self.ev_derivs.insert(cell, (self.ev_writes.len(), span));
         }
     }
 

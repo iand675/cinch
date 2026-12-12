@@ -7552,6 +7552,10 @@ struct Checker {
     /// codata literal) whose bodies the byte scan found touch no byte
     /// content, so running it cannot write a buffer (`note_deferred_run`).
     byte_free_deferred: HashSet<LocalId>,
+    /// Memo cells whose cached value can hold byte evidence: their body
+    /// runs once, at the first demand, so the value it derives is dated
+    /// there and every later demand reuses that age (`note_memo_demand`).
+    memo_cells: HashSet<LocalId>,
     /// Locals bound to a lambda whose body touches no byte content, with
     /// its parameter count: a saturated call of one writes nothing.
     byte_free_closures: HashMap<LocalId, usize>,
@@ -8641,6 +8645,7 @@ impl Checker {
             proof_pattern_values: HashSet::new(),
             quantified_value_locals: HashSet::new(),
             byte_free_deferred: HashSet::new(),
+            memo_cells: HashSet::new(),
             byte_free_closures: HashMap::new(),
             handler_bytes: Vec::new(),
             decide_origin_pending: false,
@@ -9330,6 +9335,7 @@ impl Checker {
         self.proof_pattern_values.retain(|k| k.0 < saved_next_local);
         self.quantified_value_locals.retain(|k| k.0 < saved_next_local);
         self.byte_free_deferred.retain(|k| k.0 < saved_next_local);
+        self.memo_cells.retain(|k| k.0 < saved_next_local);
         self.byte_free_closures.retain(|k, _| k.0 < saved_next_local);
         self.native_pending_locals.retain(|k, _| k.0 < saved_next_local);
         if let Some(m) = self.source_primitive_calls.as_mut() {
@@ -9571,6 +9577,7 @@ impl Checker {
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
         self.byte_free_deferred.clear();
+        self.memo_cells.clear();
         self.byte_free_closures.clear();
         self.handler_bytes.clear();
         self.col_readings.clear();
