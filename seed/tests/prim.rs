@@ -419,8 +419,11 @@ main: Int
 main =
   if twice 21 == 42 then 0 else 1
 "#;
-    let code = run_source(src).expect("the justified prim compiles and runs");
-    assert_eq!(code, 0);
+    // Keep the module name identical for the qualified law, the
+    // executable and the interface. An anonymous source uses `main`.
+    let dir = write_project("run-justified", src);
+    let exe = common::build_executable(&dir, "Main.cinch", "app").expect("build the justified prim");
+    assert_eq!(std::process::Command::new(exe).status().unwrap().code(), Some(0));
     let m = manifest_of("tier-justified", src, &TargetProfile::native());
     assert!(m.contains("\"tier\":\"justified\""), "{m}");
     assert!(m.contains("Main.twiceLaw"), "{m}");
@@ -432,7 +435,9 @@ main =
     assert_eq!(original.iface_hash(), changed.iface_hash());
     assert_ne!(original.body_hash(), changed.body_hash());
     let other_equation = src.replace("Eq (Main/twice x)", "Eq (wrapping-add-u32 x x)");
-    expect_err("wrong-primitive-law", &other_equation, "equation");
+    let refused = common::source_frontend::check_source_interfaces(&other_equation, "Main.cinch")
+        .err().expect("a law about another function is not justification");
+    assert!(refused.contains("not the prim's own application"), "{refused}");
 }
 
 #[test]
