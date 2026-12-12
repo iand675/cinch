@@ -1442,3 +1442,122 @@ probe: Bytes -> Nat
 probe b = use2 b (let d0 = decide (rd0 b <= 3) in let u = {write} in decide (rd0 b <= 3))",
         BUFFER_WRITE));
 }
+
+/// A later argument that writes is read by the callee after the earlier
+/// argument's evidence was made, so the earlier proof or decision is stale
+/// where the call runs. Each shape names a proof, a decision, a refined
+/// value, or a decision kept in a tuple, with the write in the last
+/// argument. Without the write the call checks.
+#[test]
+fn a_later_argument_that_writes_uses_the_earlier_arguments_evidence() {
+    let use2 = "use2: (b: Bytes) -> Dec (rd0 b <= 3) -> Unit -> Nat
+use2 b d u = case d of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+check-it: (b: Bytes) -> Dec (rd0 b <= 3)
+check-it b = decide (rd0 b <= 3)";
+    expect_stale_only_across_the_write("decision-then-write-arg", &format!("{use2}
+probe: Bytes -> Nat
+probe b = use2 b (check-it b) {{write}}"));
+    let use_p = "use-p: (b: Bytes) -> (w: rd0 b <= 3) -> Unit -> Nat
+use-p b w u = need-rd-proof b w";
+    expect_stale_only_across_the_write("proof-then-write-arg", &format!("{use_p}
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> use-p b w {{write}}
+  No _ -> 0"));
+    // The same relay through a tuple: a later write in a tuple's second
+    // component leaves the decision in its first component stale.
+    expect_stale_only_across_the_write("tuple-second-write", "check-it: (b: Bytes) -> Dec (rd0 b <= 3)
+check-it b = decide (rd0 b <= 3)
+
+probe: Bytes -> Nat
+probe b = let t = (check-it b, {write}) in
+  case t of
+    (Yes w2, _) -> need-rd-proof b w2
+    _ -> 0");
+}
+
+/// A call returning a decision makes it at the call, not only the `decide`
+/// builtin: a write after the call leaves the result stale. A call that
+/// writes nothing after the decision leaves it fresh, as a decision made
+/// after the write is.
+#[test]
+fn a_returned_decision_is_made_at_the_call() {
+    let head = "check-it: (b: Bytes) -> Dec (rd0 b <= 3)
+check-it b = decide (rd0 b <= 3)";
+    expect_refused("returned-decision-across-write", &probe_source(&format!("{head}
+poke: Bytes -> Unit
+poke b = {{write}}
+
+probe: Bytes -> Nat
+probe b = case (let d = check-it b in let u = poke b in d) of
+  Yes w2 -> need-rd-proof b w2
+  No _ -> 0"), BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+    expect_checks("returned-decision-no-write", &probe_source(&format!("{head}
+probe: Bytes -> Nat
+probe b = let d0 = decide (rd0 b <= 3) in let u = {{write}} in
+  case decide (rd0 b <= 3) of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0"), BUFFER_WRITE));
+}
+
+/// A constructor is dated at its first field: a proof field beside a later
+/// field that writes leaves the value stale, so the proof it opens no
+/// longer proves the buffer. Without the write it does.
+#[test]
+fn a_constructor_is_dated_at_its_first_field() {
+    expect_stale_only_across_the_write("ctor-proof-before-write-field", "data PBox (b: Bytes)
+  | PBox: (h: rd0 b <= 3) -> Unit -> PBox b
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (case PBox w {write} of
+    PBox h _ -> need-rd-proof b h)
+  No _ -> 0");
+}
+
+/// A refined value passed as an argument is evidence about the buffer made
+/// where the argument is evaluated, so a later argument that writes leaves
+/// it stale. Without the write the callee's obligation is discharged by the
+/// refinement.
+#[test]
+fn a_refined_argument_is_used_where_it_is_passed() {
+    let head = "need-small: (rd0 b <= 3) => (b: Bytes) -> Nat
+need-small b = rd0 b
+
+get-ge: (b: Bytes) -> { r: Nat | rd0 b <= r }
+get-ge b = rd0 b
+
+use-m: (b: Bytes) -> (m: { r: Nat | rd0 b <= r }) -> Unit -> Nat
+use-m b m u = case decide (m <= 3) of
+  Yes h -> need-small b
+  No _ -> 0";
+    expect_stale_only_across_the_write("refined-arg-then-write", &format!("{head}
+probe: Bytes -> Nat
+probe b = use-m b (get-ge b) {{write}}"));
+}
+
+/// A decision about a `Mut` region cell is invalidated by a write to that
+/// cell: a `refSet` after the decision makes the pre-write evidence stale.
+/// Without the write the obligation is discharged.
+#[test]
+fn a_mut_region_decision_does_not_survive_a_write() {
+    let source = |write: &str| format!("module Main
+import data/nat
+
+prog: Mut region Nat -> Option (Fin 5)
+prog m =
+  case decide (copyOut m < 5) of
+    Yes bound ->
+      let u = {write} in
+      Some (Fin (copyOut m) bound)
+    No _ -> None
+
+main: Int
+main = 0
+");
+    expect_refused("mut-decision-across-write", &source("refSet m 9"), &["stale evidence"]);
+    expect_checks("mut-decision-no-write", &source("()"));
+}
