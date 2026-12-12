@@ -1030,65 +1030,60 @@ main = 0
     }
 }
 
-/// Design walkthrough 7 ("Safe Cinch"): `#![safe]` hides every function
-/// that transitively reaches an `#[unsafe]` one. Written against the
-/// tables that exist: `meta/functions` has no `is_prim`/`is_foreign`
-/// columns, attributes are read from `f.attrs` (there is no symbol-level
-/// `has-attr`), and a lattice cell is bound whole and its value guarded.
+/// Design walkthrough 7 ("Safe Cinch"), its code read verbatim from the
+/// specification: in a `#![safe]` module every function that reaches a
+/// `prim`, a `foreign import` or an `#[unsafe]` function is hidden, and in
+/// a `#![no-alloc]` module every function that allocates on the heap is.
+/// The attributes it reads are declared beside it.
 #[test]
-fn walkthrough_safe_modules_hide_transitively_unsafe_functions() {
+fn walkthrough_safe_and_no_alloc_modules_hide_what_they_forbid() {
+    let spec = include_str!("../../design/relational-metaprogramming-proposal.md");
+    let start = spec.find("-- meta/safe.cinch\n").expect("walkthrough 7's code in the specification");
+    let walkthrough = &spec[start..start + spec[start..].find("```").expect("the end of walkthrough 7's code")];
+    let safe = format!(
+        "meta attr safe on Module\nmeta attr no-alloc on Module\nmeta attr unsafe on Fn\nmeta attr trustworthy on Fn\n\n{walkthrough}"
+    );
     let lib = "\
-meta attr unsafe on Fn
-
-export poke, wrapped
+export poke, wrapped, total, singleton, rc-probe
 
 #[unsafe]
+#[noinline]
 poke: Int -> Int
 poke x = x
 
+#[noinline]
 wrapped: Int -> Int
 wrapped x = poke x
+
+total: Int -> Int
+total x = x
+
+#[noinline]
+singleton: Int -> List Int
+singleton x = [x]
+
+foreign import ccall \"rc_probe\" rc-probe: I64 -> [IO] I64
 ";
-    let main = "\
-#![safe]
-import Lib
-
-meta attr safe on Module
-meta attr trustworthy on Fn
-
-meta lattice UsesUnsafe (fn: Symbol): BoolOr
-
-meta rule seed-unsafe = do
-  f <- world/meta/functions
-  guard (has-attr-in f.attrs \"unsafe\")
-  join-cell UsesUnsafe f.symbol True
-
-meta rule propagate-unsafe = do
-  c <- world/meta/calls
-  u <- world/UsesUnsafe[c.callee]
-  guard u
-  join-cell UsesUnsafe c.caller True
-
-#[allow(meta-cartesian)]
-meta rule enforce-safe-modules = do
-  m <- package/meta/modules
-  guard (has-attr-in m.attrs \"safe\")
-  cell <- world/UsesUnsafe
-  guard cell.value
-  insert compiler/HideSymbol {
-    in_module = m.path,
-    symbol    = cell.fn,
-    reason    = \"transitively uses unsafe code (forbidden in #![safe] module)\",
-    span      = m.span,
-  }
-
-main: Int
-main = wrapped 0
-";
-    let (dir, ok, out) = check_files("walkthrough_safe", &[("Lib.cinch", lib), ("Main.cinch", main)]);
-    assert!(
-        !ok && out.contains("E-META-HIDDEN-SYMBOL: `Main/main` references hidden symbol `Lib/"),
-        "{out}"
-    );
-    let _ = std::fs::remove_dir_all(&dir);
+    let main = |header: &str, body: &str| format!("#![{header}]\nimport Safe\nimport Lib\n\nmain: Int\nmain = 0\n\n{body}\n");
+    for (tag, header, body, refused) in [
+        ("safe_unsafe", "safe", "use: Int -> Int\nuse x = wrapped x", Some("references hidden symbol `Lib/poke` in `Main`: transitively uses unsafe/prim/FFI code")),
+        ("safe_foreign", "safe", "use: I64 -> [IO] I64\nuse n = rc-probe n", Some("references hidden symbol `Lib/rc-probe` in `Main`")),
+        ("safe_total", "safe", "use: Int -> Int\nuse x = total x", None),
+        (
+            "no_alloc_allocating",
+            "no-alloc",
+            "use: Int -> Int\nuse x = case singleton x of\n  Nil -> 0\n  _ -> 1",
+            Some("references hidden symbol `Lib/singleton` in `Main`: allocates heap memory (forbidden in #![no-alloc] module)"),
+        ),
+        ("no_alloc_total", "no-alloc", "use: Int -> Int\nuse x = total x", None),
+    ] {
+        let src = main(header, body);
+        let (dir, ok, out) =
+            check_files(tag, &[("Safe.cinch", safe.as_str()), ("Lib.cinch", lib), ("Main.cinch", src.as_str())]);
+        match refused {
+            Some(expected) => assert!(!ok && out.contains("E-META-HIDDEN-SYMBOL") && out.contains(expected), "{tag}: expected `{expected}` in:\n{out}"),
+            None => assert!(ok, "{tag}: {out}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
