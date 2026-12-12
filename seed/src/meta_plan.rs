@@ -2726,7 +2726,7 @@ pub fn lower_meta_rule_decl(
 /// it. `None` for a table that is not reflection or has no such column.
 fn reflection_owner_col(registry: &TableRegistry, tid: TableId) -> Option<&'static str> {
     let schema = registry.get_by_id(tid)?;
-    if !schema.canonical_name.starts_with("meta/") || schema.lattice.is_some() {
+    if !(schema.canonical_name.starts_with("meta/") || schema.canonical_name.starts_with("attr/")) || schema.lattice.is_some() {
         return None;
     }
     ["module", "owner", "symbol"].into_iter().find(|name| {

@@ -29747,6 +29747,9 @@ impl Checker {
             if let Some(owner) = scx.module_owners.get(cur) {
                 return owner.clone();
             }
+            if self.embedded_modules.contains(cur) {
+                return "cinch/stdlib".to_string();
+            }
             match self.parent_module.get(cur) {
                 Some(parent) => cur = parent,
                 None => return scx.root_package.clone(),
@@ -29764,6 +29767,18 @@ impl Checker {
         let package_of = |m: &str| self.meta_module_package(scx, m);
         let module_packages: HashMap<String, String> = self.module_names.iter().map(|m| (m.clone(), package_of(m))).collect();
         let mut package_deps: HashMap<String, HashSet<String>> = HashMap::new();
+        // The prelude is an implicit dependency even when the source has
+        // no explicit imports. A no-prelude package still needs an import.
+        for module in &self.module_names {
+            if self.embedded_modules.contains(module) { continue; }
+            let prelude = match self.module_preludes.get(module) {
+                Some(name) if name != module => name,
+                _ => &self.prelude_default,
+            };
+            if !prelude.is_empty() {
+                package_deps.entry(package_of(module)).or_default().insert(package_of(prelude));
+            }
+        }
         for (module, imports) in &self.module_imports {
             let home = package_of(module);
             for imported in imports {
@@ -29782,9 +29797,11 @@ impl Checker {
         let derive_reqs = self.collect_pending_derive_requests();
         // The signature's package is the one the active-rule filter reads:
         // an unowned base module (`relation/eq`) belongs to `cinch/stdlib`.
+        let attr_uses = self.declared_attr_uses();
         let activations = self.meta_state.use_metas.iter()
             .flat_map(|(importer, uses)| uses.iter().map(move |u| (importer.as_str(), package_of(&u.plugin_module))))
             .chain(scx.active_meta_uses.iter().flat_map(|(importer, plugins)| plugins.iter().map(move |p| (importer.as_str(), package_of(p)))))
+            .chain(attr_uses.iter().map(|(module, _, owner)| (module.as_str(), package_of(owner))))
             .chain(derive_reqs.iter().filter_map(|(module, _, sig, ..)| {
                 let (sig_module, _) = sig.rsplit_once('.')?;
                 Some((module.as_str(), scx.module_package(sig_module).map_or_else(|| package_of(sig_module), str::to_string)))
@@ -46913,9 +46930,6 @@ impl Checker {
         let src_decl_tid = engine.registry.id_of("meta/source-decls");
 
         for mname in &self.module_names {
-            if self.embedded_modules.contains(mname) {
-                continue;
-            }
             if let Some(tid) = mod_tid {
                 let pkg = self.meta_module_package(scx, mname);
                 let exports = self
@@ -47006,9 +47020,6 @@ impl Checker {
 
         let exports = self.meta_export_names();
         for (module, flat) in &self.meta_state.source_decls_snap {
-            if self.embedded_modules.contains(module) {
-                continue;
-            }
             for (decl_attrs, d) in flat {
                 let (dname, dkind, dspan) = decl_name_and_kind(d);
                 let sym = crate::meta_tables::qualified_meta_symbol(module, &dname);
@@ -47021,12 +47032,10 @@ impl Checker {
                             MetaValue::ModulePath(module.clone()),
                             MetaValue::String(dname.clone()),
                             MetaValue::Symbol(dkind.to_string()),
-                            // An instance is global; a `meta` declaration
-                            // has no name an export list could hold.
-                            MetaValue::Bool(
-                                matches!(dkind, "Instance" | "Meta" | "Decl")
-                                    || exports.get(module).is_none_or(|names| names.contains(&dname)),
-                            ),
+                            // Instances are global. An unnamed statement
+                            // contributes no exported declaration.
+                            MetaValue::Bool(dkind == "Instance" || (!matches!(dkind, "Meta" | "Decl")
+                                && exports.get(module).is_none_or(|names| names.contains(&dname)))),
                             MetaValue::List(attr_vals),
                             MetaValue::Span(dspan.line(), dspan.col()),
                         ],
@@ -47345,6 +47354,32 @@ impl Checker {
         out
     }
 
+    /// Reflection names the defining type, not the package that would
+    /// own an orphan instance. In particular, List is data/core.List,
+    /// not a primitive just because the prelude exports it.
+    fn reflected_head(&self, module: &str, ty: &ast::Type) -> String {
+        let mut head = ty;
+        while let ast::Type::App(f, ..) | ast::Type::Via(f, ..) | ast::Type::IndexAnnotated(f, ..) = head {
+            head = f;
+        }
+        let ast::Type::Con(path, _) = head else {
+            return crate::meta_driver::type_head_name(head).unwrap_or_default();
+        };
+        let Some((name, qualifiers)) = path.segments.split_last() else { return String::new() };
+        let reference = ast::RefSite {
+            kind: ast::RefKind::Type,
+            quals: qualifiers.iter().map(|q| q.text.clone()).collect(),
+            name: name.text.clone(),
+            span: name.span,
+        };
+        let resolved = name.resolved_binding().map(|binding| (binding.module().to_string(), binding.name().to_string()))
+            .or_else(|| self.resolve_top(module, &reference));
+        match resolved {
+            Some((owner, member)) if owner != "<builtin>" => crate::meta_tables::qualified_meta_symbol(&owner, &member),
+            _ => name.text.clone(),
+        }
+    }
+
     fn populate_meta_step2_tables(
         &self,
         engine: &mut crate::meta_eval::MetaEngine<'_>,
@@ -47380,6 +47415,7 @@ impl Checker {
         let mut source_ctor_attrs: HashMap<(String, String), Vec<MetaValue>> = HashMap::new();
         let mut source_decl_attrs: HashMap<(String, String), Vec<MetaValue>> = HashMap::new();
         for (mn, flat) in &self.meta_state.source_decls_snap {
+            if !include_frozen_sources && self.embedded_modules.contains(mn) { continue; }
             for (decl_attrs, d) in flat {
                 let named = match d {
                     ast::Decl::Data(x) => Some(&x.name),
@@ -47504,7 +47540,7 @@ impl Checker {
             .flatten()
             .chain(self.qualified_types.values())
             .filter_map(|tk| {
-                if tk.module == "<builtin>" || self.embedded_modules.contains(&tk.module) {
+                if tk.module == "<builtin>" || (!include_frozen_sources && self.embedded_modules.contains(&tk.module)) {
                     return None;
                 }
                 let key = (tk.module.clone(), tk.name.clone());
@@ -47533,10 +47569,11 @@ impl Checker {
                             _ => false,
                         },
                     });
-            let shape = if tk.fields.is_some() {
-                "Record"
-            } else if tk.opaque {
+            let abstract_base = self.embedded_modules.contains(module) && engine.visibility.abstract_types.contains(&sym);
+            let shape = if tk.opaque || abstract_base {
                 "Opaque"
+            } else if tk.fields.is_some() {
+                "Record"
             } else if type_family_names.contains(&(module.clone(), name.clone())) {
                 "DataFamily"
             } else if is_open {
@@ -47675,7 +47712,7 @@ impl Checker {
                 self.qualified_type_aliases.iter().collect();
             aliases_sorted.sort_by(|a, b| a.0.cmp(b.0));
             for ((module, _), ta) in aliases_sorted {
-                if module == "<builtin>" || self.embedded_modules.contains(module) {
+                if module == "<builtin>" || (!include_frozen_sources && self.embedded_modules.contains(module)) {
                     continue;
                 }
                 engine.insert_fact(
@@ -47711,7 +47748,7 @@ impl Checker {
         let mut qualified_sorted: Vec<(&(String, String), &ValueInfo)> = self.qualified.iter().collect();
         qualified_sorted.sort_by(|a, b| a.0.cmp(b.0));
         for ((module, name), vi) in qualified_sorted {
-            if module == "<builtin>" || self.embedded_modules.contains(module) {
+            if module == "<builtin>" || (!include_frozen_sources && self.embedded_modules.contains(module)) {
                 continue;
             }
             if matches!(vi.kind, ValueKind::Ctor { .. }) {
@@ -47752,7 +47789,7 @@ impl Checker {
             let mut sigs_sorted: Vec<(&(String, String), &SigInfo)> = self.qualified_sigs.iter().collect();
             sigs_sorted.sort_by(|a, b| a.0.cmp(b.0));
             for ((module, name), sig) in sigs_sorted {
-                if module == "<builtin>" || self.embedded_modules.contains(module) {
+                if module == "<builtin>" || (!include_frozen_sources && self.embedded_modules.contains(module)) {
                     continue;
                 }
                 let law_vals: Vec<MetaValue> = sig
@@ -47845,9 +47882,7 @@ impl Checker {
             inst_targets.push((id, true));
         }
         for inst in &self.instance_list {
-            if inst.base || self.embedded_modules.contains(&inst.module) {
-                continue;
-            }
+            if inst.base || (!include_frozen_sources && self.embedded_modules.contains(&inst.module)) { continue; }
             let sym = crate::meta_tables::qualified_meta_symbol(&inst.module, &inst.name);
             let head_ctor = inst
                 .target
@@ -47892,9 +47927,6 @@ impl Checker {
             }
         }
         for (module, inst_decl) in &self.pending_instance_heads {
-            if self.embedded_modules.contains(module) {
-                continue;
-            }
             // A pending head names its signature and head type as written;
             // the row carries the same qualified identities a converted
             // instance's row does, so a query keyed by them finds it, and
@@ -47902,7 +47934,7 @@ impl Checker {
             // two rows.
             let iname = inst_decl_name(inst_decl);
             let sym = crate::meta_tables::qualified_meta_symbol(module, &iname);
-            let (class_name, head_ctor_opt) = crate::meta_driver::inst_class_and_head(inst_decl);
+            let (class_name, args) = crate::meta_driver::inst_class_and_spine(inst_decl);
             let class_path = ast::ConPath {
                 segments: class_name
                     .split(['/', '.'])
@@ -47911,11 +47943,8 @@ impl Checker {
                     .collect(),
             };
             let signature = MetaValue::global_symbol(&self.resolve_sig_canonical(module, &class_path));
-            let head_ctor = head_ctor_opt.unwrap_or_default();
-            let head_sym = match self.resolve_type_module_in_scope(module, &head_ctor) {
-                Some(tm) if tm != "<builtin>" => crate::meta_tables::qualified_meta_symbol(&tm, &head_ctor),
-                _ => head_ctor.clone(),
-            };
+            let head_ctor = args.first().and_then(|t| crate::meta_driver::type_head_name(t)).unwrap_or_default();
+            let head_sym = args.first().map(|t| self.reflected_head(module, t)).unwrap_or_default();
             for &(tid, with_origin) in &inst_targets {
                 let mut row = vec![
                     MetaValue::Symbol(sym.clone()),
@@ -47941,9 +47970,7 @@ impl Checker {
 
         if let Some(tid) = engine.registry.id_of("meta/effects") {
             for eff in self.effects.values() {
-                if self.embedded_modules.contains(&eff.module) {
-                    continue;
-                }
+                if !include_frozen_sources && self.embedded_modules.contains(&eff.module) { continue; }
                 engine.insert_fact(
                     tid,
                     &[
@@ -49891,10 +49918,15 @@ impl Checker {
                 if is_denied {
                     sev = "Error".into();
                 }
+                // Reporting a row's source location is distinct from
+                // being authorized to target a declaration in that module.
+                let location = if target_sym_opt.is_none() {
+                    engine.reflected_span_module(tid, rid, sp)
+                } else { None };
                 let rec = crate::meta_driver::MetaDiagnosticRecord {
                     severity: sev.clone(),
                     code: code.clone(),
-                    module: target_mod.clone(),
+                    module: location.clone().unwrap_or_else(|| target_mod.clone()),
                     span: sp,
                     message: msg.clone(),
                     notes,
@@ -49917,7 +49949,9 @@ impl Checker {
                     informational: sev == "Info" || sev == "Hint",
                 });
                 if sev == "Error" && first_error_diag.is_none() {
-                    first_error_diag = Some((sp, format!("E-META-DIAGNOSTIC [{code}]: {msg}")));
+                    let origin = location.as_ref().and_then(|m| self.module_files.get(m))
+                        .map_or_else(String::new, |file| format!(" (in {file})"));
+                    first_error_diag = Some((sp, format!("E-META-DIAGNOSTIC [{code}]: {msg}{origin}")));
                 }
             }
             if let Some((err_sp, err_msg)) = first_error_diag {

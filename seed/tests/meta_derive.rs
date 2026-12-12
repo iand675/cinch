@@ -131,6 +131,59 @@ fn queries_read_the_reflection_tables_for_the_given_type() {
     );
 }
 
+#[test]
+fn reflection_includes_base_exports_and_instances_but_not_private_helpers() {
+    let _ = BASE.as_path();
+    let (_, _, report) = check_sources_full_report(r#"
+import meta/compiler (package, world, local)
+import meta/derive (has-instance, ctors-of)
+
+meta table BaseSeen = { ctors: Nat, local-ctors: Nat, written: Nat, has: Bool, public-count: Nat, private-count: Nat }
+
+meta rule inspect-base = do
+  t <- package/meta/types { symbol = 'data/core/List }
+  insert BaseSeen {
+    ctors = count (ctors-of world t.symbol),
+    local-ctors = count (ctors-of local t.symbol),
+    written = count (world/meta/source-instances { symbol = 'data/list/Eq_List }),
+    has = has-instance package 'relation/eq/Eq t.symbol,
+    public-count = count (world/meta/functions { symbol = 'data/list/reverse }),
+    private-count = count (world/meta/functions { symbol = 'data/list/reverse-into }),
+  }
+
+main: Int
+main = 0
+"#, "main.cinch").unwrap();
+    assert_eq!(table_rows(&report, "/BaseSeen"),
+        vec![vec![V::Nat(2), V::Nat(0), V::Nat(1), V::Bool(true), V::Nat(1), V::Nat(0)]]);
+}
+
+#[test]
+fn a_lint_on_a_base_row_reports_its_module_without_granting_write_access() {
+    let dir = scratch_dir("base-lint");
+    let src = r#"import meta/compiler (diag, world)
+
+meta lint see-base = do
+  t <- world/meta/types { symbol = 'data/core/List }
+  insert compiler/Diagnostic (diag/warning "W-SEE" t.span t.name)
+
+main: Int
+main = 0
+"#;
+    let file = dir.join("Main.cinch");
+    std::fs::write(&file, src).unwrap();
+    let run = || cinch_cmd(&dir).args(["check", "Main.cinch"]).output().unwrap();
+    let check = run();
+    let text = String::from_utf8_lossy(&check.stderr);
+    assert!(check.status.success() && text.lines().any(|line|
+        line.contains("data/core:") && line.contains("warning [W-SEE]: List")), "{text}");
+    std::fs::write(&file, src.replace("t.name)", "t.name |> diag/for-symbol t.symbol)")).unwrap();
+    let denied = run();
+    let text = String::from_utf8_lossy(&denied.stderr);
+    assert!(!denied.status.success() && text.contains("E-META-CAPABILITY"), "{text}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 const PLUG_SRC: &str = "\
 import meta/compiler (decl, package)
 import meta/derive (DerivedConstraint, fields-of, ctors-of, source-instance, has-instance, derived-constraints)

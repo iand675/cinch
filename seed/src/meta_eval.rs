@@ -2588,6 +2588,39 @@ impl<'a> MetaEngine<'a> {
             .collect()
     }
 
+    /// A lint may forward a reflection row's span without naming a target.
+    /// Consult only the inputs of this derivation, never unrelated rows
+    /// with the same line and column. Ambiguous origins stay unattributed.
+    pub(crate) fn reflected_span_module(&self, table: TableId, row: usize, span: Span) -> Option<String> {
+        let mut work = vec![(table, row)];
+        let mut seen = std::collections::HashSet::new();
+        let mut owner = None;
+        while let Some((table, row)) = work.pop() {
+            if !seen.insert((table, row)) { continue; }
+            if let Some(entry) = self.provenance.by_table.get(&table).and_then(|v| v.get(row)).copied().flatten() {
+                work.extend(self.provenance.resolve_entry(entry).inputs.into_iter().map(|f| (f.table, f.row_id as usize)));
+            }
+            let Some(schema) = self.registry.get_by_id(table) else { continue };
+            if !schema.canonical_name.starts_with("meta/") { continue; }
+            let Some(index) = schema.col_index("span") else { continue };
+            let values = self.decode_row(table, row);
+            if !matches!(values.get(index), Some(MetaValue::Span(line, col)) if (*line, *col) == (span.line(), span.col())) {
+                continue;
+            }
+            let module = match schema.col_index("module").and_then(|i| values.get(i)) {
+                Some(MetaValue::ModulePath(module)) => module.as_str(),
+                _ => {
+                    let Some(MetaValue::Symbol(symbol)) = schema.col_index("owner").and_then(|i| values.get(i)) else { continue };
+                    let Some((module, _)) = crate::meta_tables::split_meta_symbol(symbol) else { continue };
+                    module
+                }
+            };
+            if owner.as_deref().is_some_and(|m| m != module) { return None; }
+            owner.get_or_insert_with(|| module.to_string());
+        }
+        owner
+    }
+
     pub fn table_rows_decoded(&self, table: TableId) -> Vec<Vec<MetaValue>> {
         let Some(tbl) = self.tables.get(&table) else {
             return Vec::new();
