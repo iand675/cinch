@@ -134,7 +134,7 @@ impl Decoder<'_> {
             ("ELam", [patterns, body]) => Term::Lam(self.body_patterns(patterns)?, Box::new(self.body_term(body)?), span),
             ("EIf", [c, t, e]) => Term::If {
                 cond: Box::new(self.body_term(c)?), then: Box::new(self.body_term(t)?), els: Box::new(self.body_term(e)?),
-                cond_attrs: Vec::new(), then_attrs: Vec::new(), else_attrs: Vec::new(), span,
+                cond_attrs: Default::default(), then_attrs: Default::default(), else_attrs: Default::default(), span,
             },
             ("ECase", [subject, arms]) => {
                 let mut alts = Vec::new();
