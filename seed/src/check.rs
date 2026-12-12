@@ -6957,6 +6957,11 @@ struct LogicalCallSite {
     /// For each argument in the flattened `App` spine:
     /// `(is_trivial_erased_prefix_arg, structural_origins_in_caller)`.
     args: Vec<(bool, Vec<(usize, crate::sct::SizeRel)>)>,
+    /// The instance dictionary each erased dictionary argument names, when it
+    /// is a concrete `InstDict`. A callee that dispatches a method through a
+    /// parameter dictionary reaches the method of whichever instance the
+    /// caller passes here, so the caller's edge is added from this.
+    dict_actuals: Vec<Option<crate::core::GlobalId>>,
 }
 
 #[derive(Clone, Debug)]
@@ -7237,6 +7242,30 @@ struct Checker {
     /// The named instance a `with` supply binds to each local (`with (sub
     /// = WrappingSubI64) in ...`), by its dictionary's unit.
     supplied_dicts: HashMap<LocalId, GlobalId>,
+    /// For each definition, the method slots it dispatches through a
+    /// dictionary *parameter* (a `Run a =>` context binder or a `with`-bound
+    /// parameter), keyed by that parameter's local and by the class it is a
+    /// dictionary for. A caller that supplies a concrete instance at such a
+    /// parameter reaches that instance's methods through this summary, which
+    /// `propagate_param_dispatches` turns into real edges at each resolved
+    /// call. Interior mutability because the termination collector reads the
+    /// body with `&self`.
+    param_dispatch: std::cell::RefCell<HashMap<(String, String), HashMap<LocalId, (String, Vec<usize>)>>>,
+    /// The method wants the termination walk resolved to a concrete instance
+    /// unit (it recorded the call with its arguments). Solve time must not add
+    /// a second, descent-less site for these, but must add one for every other
+    /// method want: deduping by callee would drop a descent-less edge whenever
+    /// another call to the same unit was resolved with descent.
+    walk_resolved_wants: std::cell::RefCell<std::collections::HashSet<usize>>,
+    /// The concrete instance each resolved dictionary argument names, per
+    /// call site's span and module. `propagate_param_dispatches` reads it to
+    /// turn a callee's parameter-dispatch summary into the caller's edges.
+    call_dict_actuals: HashMap<String, HashMap<(u32, u32), Vec<GlobalId>>>,
+    /// Each definition's parameter dictionaries in signature order: the local,
+    /// the class it is a dictionary for, and its position in the definition's
+    /// leading argument list (the erased dictionary arguments a call passes
+    /// before the value arguments).
+    param_dictionary_order: HashMap<(String, String), Vec<(LocalId, String)>>,
     /// Module currently being checked, used for unqualified resolution.
     current_module: String,
     /// Modules whose exports are in scope unqualified.
@@ -8500,6 +8529,10 @@ impl Checker {
             wants: Vec::new(),
             method_dispatch: HashMap::new(),
             supplied_dicts: HashMap::new(),
+            param_dispatch: std::cell::RefCell::new(HashMap::new()),
+            walk_resolved_wants: std::cell::RefCell::new(std::collections::HashSet::new()),
+            call_dict_actuals: HashMap::new(),
+            param_dictionary_order: HashMap::new(),
             current_module: String::new(),
             visible: Vec::new(),
             scope_views: Vec::new(),
@@ -18445,6 +18478,29 @@ impl Checker {
     /// differently once they are known, so it selects nothing yet. A
     /// dictionary bound in scope is an instance only when a `with` supply
     /// bound it to a named instance (`supplied_dicts`).
+    /// The dictionary a live want selects, without resolving it to an
+    /// instance header: a `Binder` is a parameter dictionary the caller
+    /// supplies.
+    fn live_dispatch_dict(&self, want: &Want) -> Option<LocalId> {
+        let dictionary = match &want.solved {
+            Some(dictionary) => dictionary.clone(),
+            None => {
+                let wanted = self.uni.zonk_class(&want.class);
+                if wanted.args.iter().any(|ty| !self.uni.free_metas(ty).is_empty()) {
+                    return None;
+                }
+                let (_, _guard) = self.uni.enter_snapshot();
+                let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
+                let Solved(dictionary) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
+                dictionary
+            }
+        };
+        match dictionary {
+            DictExpr::Binder(local) => Some(local),
+            _ => None,
+        }
+    }
+
     fn live_dispatch(&self, want: &Want) -> Option<&InstanceInfo> {
         let selected;
         let dictionary = match &want.solved {
@@ -18473,10 +18529,52 @@ impl Checker {
     /// passes in), keyed by the occurrence's source span. The termination
     /// readers consult it to read `+` or `<` as arithmetic only where the
     /// base library's instance runs (`termination_vocab`).
+    /// Record, per call span, the instance each resolved dictionary argument
+    /// names. A call `poly t n` passes `Run T`'s dictionary as an erased
+    /// argument; at walk time it is a `Hole`, resolved only when wants solve.
+    /// A callee that dispatches a method through that parameter reaches the
+    /// supplying instance's method, so the caller's edge is added from here.
+    fn record_call_dict_actuals(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
+        // A want that solved to a concrete instance and sits at a call into a
+        // definition with a dictionary parameter is that call's supplied
+        // instance. Attach it to the caller's site for that callee, so
+        // `propagate_param_dispatches` can name the callee's dispatched
+        // methods without a span on the site.
+        let caller = self.current_declaration.clone();
+        let Some((module, name)) = caller.rsplit_once('.') else { return };
+        let mut by_callee: Vec<((String, String), GlobalId)> = Vec::new();
+        for want in wants {
+            let instance = match solutions.get(&want.id) {
+                Some(DictExpr::Instance(id, ..)) => id.clone(),
+                _ => continue,
+            };
+            let Some(site_span) = Some(want.span) else { continue };
+            let Some((_, sites)) = self.runtime_call_sites.get(&(module.to_string(), name.to_string())) else { continue };
+            for site in sites {
+                let Some(_) = self.param_dictionary_order.get(&site.callee) else { continue };
+                let _ = site_span;
+                by_callee.push((site.callee.clone(), instance.clone()));
+            }
+        }
+        if by_callee.is_empty() {
+            return;
+        }
+        if let Some((_, sites)) = self.runtime_call_sites.get_mut(&(module.to_string(), name.to_string())) {
+            for site in sites.iter_mut() {
+                for (callee, instance) in &by_callee {
+                    if site.callee == *callee && !site.dict_actuals.contains(&Some(instance.clone())) {
+                        site.dict_actuals.push(Some(instance.clone()));
+                    }
+                }
+            }
+        }
+    }
+
     fn record_method_dispatch(&mut self, wants: &[Want], solutions: &HashMap<usize, DictExpr>) {
         let caller = self.current_declaration.clone();
+        let resolved_wants = self.walk_resolved_wants.borrow().clone();
         let mut sites = Vec::with_capacity(wants.len());
-        let mut edges: Vec<((String, String), (String, String))> = Vec::new();
+        let mut edges: Vec<(usize, (String, String), (String, String))> = Vec::new();
         for want in wants.iter().filter(|want| want.method) {
             let instance = match solutions.get(&want.id) {
                 Some(DictExpr::Instance(id, ..)) => Some(id.clone()),
@@ -18510,7 +18608,7 @@ impl Checker {
                             // `runtime_call_sites` and the walk key them.
                             let unit = format!("{}.{}.{method_name}", info.module, info.name);
                             if let Some((owner, member)) = unit.rsplit_once('.') {
-                                edges.push((caller, (owner.to_string(), member.to_string())));
+                                edges.push((want.id, caller.clone(), (owner.to_string(), member.to_string())));
                             }
                         }
                     }
@@ -18522,18 +18620,27 @@ impl Checker {
             .entry(self.current_module.clone())
             .or_default()
             .extend(sites);
-        for (caller, callee) in edges {
-            let Some((arity, sites)) = self.runtime_call_sites.get_mut(&caller) else { continue };
-            // The walk records the call with its arguments whenever it could
-            // resolve the dictionary, which is where the descent lives. Only a
-            // call the walk could not resolve (a free metavariable at walk
-            // time) lands here, and it descends nowhere: an empty argument
-            // list makes the cycle check fail closed rather than pass.
-            if sites.iter().any(|site| site.callee == callee) {
+        for (want_id, caller, callee) in edges {
+            // Skip only a want the walk already resolved: that call's site
+            // carries the descent, and this one would duplicate it. A want
+            // the walk could not resolve (a free metavariable then) has no
+            // site of its own, so its descent-less site is added even when
+            // another call to the same unit was resolved.
+            if resolved_wants.contains(&want_id) {
                 continue;
             }
-            let _ = arity;
-            sites.push(LogicalCallSite { callee, args: Vec::new() });
+            if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
+                sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+            } else {
+                // A caller with no row (`#[decreases]`, `corec`, a `$`
+                // definition) still reaches the method: record it in the
+                // reference graph, which needs no arity, so the cycle forms
+                // and the mixed-`#[decreases]` refusal can see it.
+                let row = self.runtime_refs.entry(caller).or_default();
+                if !row.contains(&callee) {
+                    row.push(callee);
+                }
+            }
             self.runtime_refs_dirty = true;
         }
     }
@@ -23237,6 +23344,7 @@ impl Checker {
                 // obligations discharge now that their wants resolved
                 // to instances (the `Dec` evidence path).
                 self.discharge_prop_calls(&wants, &solutions)?;
+                self.record_call_dict_actuals(&wants, &solutions);
                 self.record_method_dispatch(&wants, &solutions);
                 return Ok(Some(solutions));
             }

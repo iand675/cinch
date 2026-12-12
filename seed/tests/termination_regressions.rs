@@ -2483,7 +2483,6 @@ fn a_local_letrec_member_that_captures_is_still_admitted() {
 // --------------------- a propagated dictionary's back edge (F5)
 
 #[test]
-#[ignore = "open: the supply edge from a callee that dispatches on a caller-supplied dictionary back to the instance needs a caller-side graph mutation the termination collector does not have (it takes &self); the design is recorded with the lane"]
 fn a_method_call_through_a_propagated_dictionary_is_a_cycle() {
     // `poly` takes the `Run` dictionary from its caller, and the instance's
     // own `run` calls `poly`. The supply site is where the definition reaches
@@ -2500,6 +2499,46 @@ fn a_method_call_through_a_propagated_dictionary_is_a_cycle() {
          poly x n = run x n\n\
          main: Int\n\
          main = 0\n",
+        "not proved terminating",
+    );
+}
+
+// -------- a wrapping I64 countdown wraps for negatives and diverges
+
+#[test]
+fn an_unguarded_wrapping_i64_countdown_in_a_local_member_is_refused() {
+    // `wrapping-sub-i64 k 1` underflows at `k = minBound`, so a member that
+    // steps by it never reaches zero from a negative argument. The guard is
+    // written so it cannot bound the step.
+    rejects(
+        "letrec-wrapping-i64-countdown",
+        r#"
+recur: I64 -> Int
+recur n =
+  letrec f: I64 -> Int; f = \k -> if gt-i64 0 k then 0 else f (wrapping-sub-i64 k 1) in
+  f n
+main: Int
+main = 0
+"#,
+        "not proved terminating",
+    );
+}
+
+#[test]
+fn a_mutual_local_group_stepping_a_wrapping_i64_is_refused() {
+    // The same divergence spread over two members.
+    rejects(
+        "letrec-wrapping-i64-mutual",
+        r#"
+main: Int
+main =
+  letrec
+    ev: I64 -> Int
+    od: I64 -> Int
+    ev = \k -> if gt-i64 0 k then 0 else od (wrapping-sub-i64 k 1)
+    od = \k -> if gt-i64 0 k then 1 else ev (wrapping-sub-i64 k 1)
+  in ev 3
+"#,
         "not proved terminating",
     );
 }

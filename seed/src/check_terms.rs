@@ -23827,14 +23827,6 @@ impl Checker {
                 // opaque to the termination readers.
                 if let ECore::InstDict(id, ..) = &core {
                     self.supplied_dicts.insert(local, id.clone());
-                    // Supplying a named instance binds its dictionary, and
-                    // the methods that dictionary provides are code the
-                    // supplying definition reaches: a `with` supply of an
-                    // instance whose method calls back through the supplied
-                    // dictionary is a cycle through this definition. Record
-                    // each of the instance's methods as a descent-less call
-                    // site, which fails closed when it closes a cycle.
-                    self.note_supplied_instance_methods(id);
                 }
                 if let Some(binding) = name.local_binding() {
                     env.syntax_dictionaries.insert(binding.clone(), local);

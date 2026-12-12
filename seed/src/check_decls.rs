@@ -11288,8 +11288,10 @@ impl Checker {
         self.check_defaults_and_instances(module, headers)?;
         // A class method call is a call into the selected instance's unit, and
         // those units' bodies are checked by `check_defaults_and_instances`,
-        // after the ordinary bodies. Run the cycle pass again so a back edge
-        // through a method is judged with both halves in the graph.
+        // after the ordinary bodies. Turn every definition's parameter-dispatch
+        // summary into the caller's real edges first, then run the cycle pass
+        // again so a back edge through a method, direct or propagated, is
+        // judged with both halves in the graph.
         self.runtime_refs_dirty = true;
         self.check_runtime_cycles()
     }
@@ -17411,8 +17413,10 @@ impl Checker {
         } else {
             None
         };
+        let mut param_dicts: Vec<(LocalId, String)> = Vec::new();
         for (n, c, l) in &ctx {
             let l = *l;
+            param_dicts.push((l, c.class.clone()));
             env.dicts.push((l, c.clone()));
             let syntax_name = self.syntax_context_values.get(&(self.current_module.clone(), name.into()))
                 .and_then(|names| names.iter().find(|name| name.text == *n)).cloned();
@@ -17476,6 +17480,7 @@ impl Checker {
             .filter(|(_, c)| SEQ_CLASSES.contains(&c.class.as_str()))
             .map(|(_, c)| c.clone())
             .collect();
+        self.note_param_dictionaries(id, &param_dicts);
         let n_pats = eqs[0].pats.len();
         for e in eqs {
             if e.pats.len() != n_pats {
@@ -18375,28 +18380,99 @@ impl Checker {
     /// and a method that calls back through the dictionary is a cycle through
     /// this definition. A site with no argument descent fails closed when it
     /// closes a cycle and costs nothing otherwise.
-    fn note_supplied_instance_methods(&mut self, instance: &GlobalId) {
-        let Some(info) = self.instance_header(instance) else { return };
-        let definition = self.cur_def_name.clone();
-        let Some((module, name)) = definition.rsplit_once('.') else { return };
-        let caller = (module.to_string(), name.to_string());
-        if self.logical.contains(&caller) {
+    fn note_param_dictionaries(&mut self, id: &GlobalId, dicts: &[(LocalId, String)]) {
+        let Some((module, name)) = id.0.rsplit_once('.') else { return };
+        self.param_dictionary_order
+            .insert((module.to_string(), name.to_string()), dicts.to_vec());
+    }
+
+    /// Turn each definition's parameter-dispatch summary into real edges.
+    ///
+    /// A definition that dispatches `Class.method` through a dictionary
+    /// parameter does not name a concrete unit: the caller chooses the
+    /// instance. For every resolved call `caller(args...)` into such a
+    /// definition, the caller supplies each parameter dictionary at a known
+    /// position, so the method the callee dispatches becomes the supplying
+    /// instance's own method unit, and the caller reaches it. This runs after
+    /// every body is checked (the summaries and the call sites are complete)
+    /// and before the final cycle pass.
+    fn propagate_param_dispatches(&mut self) {
+        let summary = self.param_dispatch.borrow().clone();
+        if summary.is_empty() {
             return;
         }
-        let Some(class) = info.target.class.rsplit_once('.') else { return };
-        let Some(sig) = self.qualified_sigs.get(&(class.0.to_string(), class.1.to_string())) else { return };
-        let methods: Vec<(String, String)> = sig
-            .methods
-            .iter()
-            .map(|(method, _)| (format!("{}.{}", info.module, info.name), method.clone()))
-            .collect();
-        let entry = self.runtime_call_sites.entry(caller).or_insert_with(|| (0, Vec::new()));
-        for callee in methods {
-            if !entry.1.iter().any(|site| site.callee == callee) {
-                entry.1.push(LogicalCallSite { callee, args: Vec::new() });
+        // A definition that dispatches a method through a dictionary parameter
+        // records the class and slot, not a concrete unit: its caller chooses
+        // the instance. For each resolved call the caller makes into such a
+        // definition, every concrete instance it supplies at a dictionary
+        // position of that class is the instance whose method the callee
+        // dispatches, so the caller reaches that method. Matching by class and
+        // position (not by the parameter's local identity) is what survives
+        // the different checkers a base module and a program module use.
+        let mut added: Vec<((String, String), (String, String))> = Vec::new();
+        for (caller, (_, sites)) in &self.runtime_call_sites {
+            for site in sites.iter() {
+                let Some(dispatch) = summary.get(&site.callee) else { continue };
+                let mut classes: Vec<(&String, &Vec<usize>)> = dispatch.values().map(|(c, s)| (c, s)).collect();
+                classes.sort();
+                for (class, slots) in classes {
+                    for supplied in &site.dict_actuals {
+                        let Some(instance) = supplied else { continue };
+                        let Some(info) = self.instance_header(instance) else { continue };
+                        if info.target.class != **class {
+                            continue;
+                        }
+                        let Some(class_parts) = info.target.class.rsplit_once('.') else { continue };
+                        let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else { continue };
+                        for &slot in slots.iter() {
+                            let Some((method, _)) = sig.methods.get(slot) else { continue };
+                            let unit = format!("{}.{}.{}", info.module, info.name, method);
+                            let Some((owner, member)) = unit.rsplit_once('.') else { continue };
+                            // The edge belongs to the *callee*: it is the
+                            // definition that dispatches through the
+                            // parameter, so it reaches the method the caller
+                            // supplied. Adding it to the caller would name a
+                            // call the caller never makes.
+                            added.push((site.callee.clone(), (owner.to_string(), member.to_string())));
+                        }
+                    }
+                }
             }
         }
-        self.runtime_refs_dirty = true;
+        for (caller, callee) in added {
+            if let Some((_, sites)) = self.runtime_call_sites.get_mut(&caller) {
+                if !sites.iter().any(|site| site.callee == callee) {
+                    sites.push(LogicalCallSite { callee, args: Vec::new(), dict_actuals: Vec::new() });
+                }
+            } else {
+                let row = self.runtime_refs.entry(caller).or_default();
+                if !row.contains(&callee) {
+                    row.push(callee);
+                }
+            }
+            self.runtime_refs_dirty = true;
+        }
+    }
+
+    /// Record, for the definition being checked, that it dispatches method
+    /// `slot` of the class `class` through the parameter dictionary `local`.
+    /// The definition's own graph cannot name the concrete method: the
+    /// instance is chosen by whoever supplies the dictionary. This summary is
+    /// what `propagate_param_dispatches` reads at each resolved call.
+    fn record_param_dispatch(&self, local: LocalId, class: &str, slot: usize) {
+        let (module, name) = match self.cur_def_name.rsplit_once('.') {
+            Some(parts) => parts,
+            None => return,
+        };
+        let key = (module.to_string(), name.to_string());
+        let mut table = self.param_dispatch.borrow_mut();
+        let entry = table.entry(key).or_default();
+        let (_, slots) = entry
+            .entry(local)
+            .or_insert_with(|| (class.to_string(), Vec::new()));
+        if !slots.contains(&slot) {
+            slots.push(slot);
+        }
     }
 
     /// The instance method unit `(owner, member)` names, with the method's
@@ -18503,7 +18579,41 @@ impl Checker {
         if !bad.is_empty() {
             return Err(refusal(&bad[0]));
         }
+        // A site whose callee is this definition is a self-call: a dispatched
+        // recursive method call and a reference that descends nowhere both
+        // arrive here rather than as a walk self-graph. Convert each into the
+        // self-graph the single-function check reads; an empty-argument one
+        // descends nowhere and contributes an all-`None` graph, which fails.
+        let self_key = id.0.rsplit_once('.').map(|(m, n)| (m.to_string(), n.to_string()));
+        if let Some(self_key) = &self_key {
+            for site in &calls {
+                if site.callee != *self_key {
+                    continue;
+                }
+                if site.args.is_empty() {
+                    graphs.push(crate::sct::SizeGraph::new(0, 0, params.len(), params.len()));
+                    continue;
+                }
+                let prefix = site.args.len().saturating_sub(params.len());
+                if site.args.len() < params.len()
+                    || site.args[..prefix].iter().any(|(erased_ok, _)| !*erased_ok)
+                {
+                    bad.push("a recursive use without its complete parameter telescope".into());
+                    continue;
+                }
+                let mut graph = crate::sct::SizeGraph::new(0, 0, params.len(), params.len());
+                for (dst_col, (_, origins)) in site.args[prefix..].iter().enumerate() {
+                    for &(src_col, rel) in origins {
+                        graph.add_edge(src_col, dst_col, rel);
+                    }
+                }
+                graphs.push(graph);
+            }
+        }
         if members.is_empty() {
+            if !bad.is_empty() {
+                return Err(refusal(&bad[0]));
+            }
             if let Err(failure) = crate::sct::verify_single_fn(params.len(), &graphs) {
                 return Err(refusal(&failure.describe(&[name])));
             }
@@ -18514,11 +18624,24 @@ impl Checker {
         let mut ids: Vec<GlobalId> = vec![id.clone()];
         let mut arities: Vec<usize> = vec![params.len()];
         let mut sites: Vec<Vec<LogicalCallSite>> = vec![calls.clone()];
+        let mut calls = calls;
         for (mid, core) in members {
             let (mparams, mbody) = member_body(core);
             let prefix = group.iter().find(|(gid, _, _)| gid == mid).map(|(_, _, p)| *p).unwrap_or(0);
             let (_, member_sites) =
                 self.termination_sites_in_group(mid, &mparams, mbody, mid, &group, prefix, &mut bad)?;
+            // A member's call to a unit outside the group (`other k`) is the
+            // definition's call: the group runs inside it. Merge each such
+            // site into the definition's row, descent-less, so the global
+            // cycle through that unit is not cut.
+            for site in &member_sites {
+                if group.iter().any(|(gid, _, _)| gid.0 == format!("{}.{}", site.callee.0, site.callee.1)) {
+                    continue;
+                }
+                if !calls.iter().any(|seen| seen.callee == site.callee) {
+                    calls.push(LogicalCallSite { callee: site.callee.clone(), args: Vec::new(), dict_actuals: Vec::new() });
+                }
+            }
             ids.push(mid.clone());
             arities.push(prefix + mparams.len());
             sites.push(member_sites);
@@ -19199,7 +19322,24 @@ impl Checker {
                 ECore::InstDict(id, ..) => id.clone(),
                 ECore::Hole(want_id) => {
                     let want = checker.wants.iter().find(|w| w.id == *want_id)?.clone();
-                    checker.live_dispatch(&want)?.base_id.clone()
+                    // A want a *parameter* answers (its dictionary is a context
+                    // binder or a `with` supply) selects no concrete instance
+                    // here: the caller chooses it. Record the slot the
+                    // definition dispatches through that parameter, so the
+                    // caller's edge can be added where the instance is known.
+                    if let Some(DictExpr::Binder(local)) = &want.solved {
+                        checker.record_param_dispatch(*local, &want.class.class, slot);
+                        return None;
+                    }
+                    match checker.live_dispatch(&want) {
+                        Some(selected) => selected.base_id.clone(),
+                        None => {
+                            if let Some(local) = checker.live_dispatch_dict(&want) {
+                                checker.record_param_dispatch(local, &want.class.class, slot);
+                            }
+                            return None;
+                        }
+                    }
                 }
                 _ => return None,
             };
@@ -19318,8 +19458,7 @@ impl Checker {
                         {
                             peer_calls.push(LogicalCallSite {
                                 callee: key,
-                                args: Vec::new(),
-                            });
+                                args: Vec::new(), dict_actuals: Vec::new() });
                         }
                     }
                 }
@@ -19408,7 +19547,7 @@ impl Checker {
                                                     })
                                                     .collect();
                                                 recorded.push((false, elem_origins));
-                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded });
+                                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new() });
                                                 for a in extra_args {
                                                     walk(checker, a, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
                                                 }
@@ -19482,7 +19621,7 @@ impl Checker {
                                         term_origins(checker, arg, origins, aliases, ctors, positive_vars, 0),
                                     )
                                 }));
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded });
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals: Vec::new() });
                             } else if checker.logical.contains(&key) || checker.top_schemes.contains_key(&key) {
                                 let recorded = arguments
                                     .iter()
@@ -19493,7 +19632,18 @@ impl Checker {
                                         )
                                     })
                                     .collect();
-                                peer_calls.push(LogicalCallSite { callee: key, args: recorded });
+                                // The concrete instance each erased dictionary
+                                // argument names, so a callee that dispatches
+                                // through a parameter dictionary can be read
+                                // as the instance this call supplies.
+                                let dict_actuals = arguments
+                                    .iter()
+                                    .map(|arg| match arg {
+                                        ECore::InstDict(id, ..) => Some(id.clone()),
+                                        _ => None,
+                                    })
+                                    .collect();
+                                peer_calls.push(LogicalCallSite { callee: key, args: recorded, dict_actuals });
                             }
                             for argument in arguments {
                                 walk(checker, argument, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad);
@@ -19509,6 +19659,9 @@ impl Checker {
                         // call's own arguments, so a back edge through the
                         // method is an edge in the cycle the graph checks.
                         if let Some(unit) = selected_method_unit(checker, dict, *slot) {
+                            if let ECore::Hole(want_id) = &**dict {
+                                checker.walk_resolved_wants.borrow_mut().insert(*want_id);
+                            }
                             if let Some((m, n)) = unit.0.rsplit_once('.') {
                                 let recorded = arguments
                                     .iter()
@@ -19521,8 +19674,7 @@ impl Checker {
                                     .collect();
                                 peer_calls.push(LogicalCallSite {
                                     callee: (m.to_string(), n.to_string()),
-                                    args: recorded,
-                                });
+                                    args: recorded, dict_actuals: Vec::new() });
                             }
                         }
                         // Walk the dictionary, not the projection: this call
@@ -19552,8 +19704,7 @@ impl Checker {
                         if let Some((m, n)) = unit.0.rsplit_once('.') {
                             peer_calls.push(LogicalCallSite {
                                 callee: (m.to_string(), n.to_string()),
-                                args: Vec::new(),
-                            });
+                                args: Vec::new(), dict_actuals: Vec::new() });
                         }
                     }
                     walk(checker, dict, id, origins, aliases, ctors, positive_vars, params, group, offset, self_graphs, peer_calls, bad)
@@ -38903,6 +39054,11 @@ fn check_program_multi_full_prepared_core(
         if probe.is_none() { BodyRelease::All } else { BodyRelease::Program })?;
     trace_checker_phase(phase_trace, "prepare", "source_bodies.end", None);
     c.check_assumption_order()?;
+    c.propagate_param_dispatches();
+    // The propagated edges close cycles that span modules, which no per-module
+    // pass saw. One final pass judges them.
+    c.runtime_refs_dirty = true;
+    c.check_runtime_cycles()?;
     c.propagate_uncancellable_diverges()?;
     c.validate_scheme_and_type_opacity()?;
     let log_phase_mem = |tag: &str| {
