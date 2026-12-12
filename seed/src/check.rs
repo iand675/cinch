@@ -18511,6 +18511,24 @@ impl Checker {
         }
     }
 
+    /// The dictionary a live want resolves to, as a `DictExpr`, so its
+    /// sub-dictionaries can be read before lowering.
+    fn live_dispatch_dict_expr(&self, want: &Want) -> Option<DictExpr> {
+        match &want.solved {
+            Some(dictionary) => Some(dictionary.clone()),
+            None => {
+                let wanted = self.uni.zonk_class(&want.class);
+                if wanted.args.iter().any(|ty| !self.uni.free_metas(ty).is_empty()) {
+                    return None;
+                }
+                let (_, _guard) = self.uni.enter_snapshot();
+                let mut resolver = DictionaryResolver { checker: self, uni: ResolverUni::Shared(&self.uni), transfers: Vec::new() };
+                let Solved(dictionary) = resolver.solve(&wanted, &want.scope, 0, want.span).ok()? else { return None };
+                Some(dictionary)
+            }
+        }
+    }
+
     fn live_dispatch(&self, want: &Want) -> Option<&InstanceInfo> {
         let selected;
         let dictionary = match &want.solved {

@@ -2590,3 +2590,34 @@ main = helper Pz
         "not proved terminating",
     );
 }
+
+// ---- an instance reached through its own sub-dictionary
+
+#[test]
+fn a_method_reached_through_an_instance_sub_dictionary_is_a_cycle() {
+    // `Run (List a)` is given `Run a` and its `run` dispatches `run` on an
+    // element, while `Run_T.run` hands itself to `poly`, which wraps an
+    // element and dispatches through `Run (List a)`. The sub-dictionary is
+    // resolved before lowering, so the cycle is read even though no separate
+    // `Run_List` unit is emitted.
+    rejects(
+        "dispatch-sub-dictionary",
+        r#"
+data List a
+  | Nil
+  | Cons a (List a)
+signature Run a
+  run: a -> Nat -> Int
+data T | T0: T
+instance Run_T: Run T
+  run t n = poly t n
+poly: Run a => a -> Nat -> Int
+poly x n = run (Cons x Nil) n
+instance Run_List: Run a => Run (List a)
+  run xs n = case xs of Nil -> 0; Cons y _ -> run y n
+main: Int
+main = 0
+"#,
+        "not proved terminating",
+    );
+}

@@ -18420,7 +18420,38 @@ impl Checker {
             let mut added: Vec<((String, String), (String, String))> = Vec::new();
             for (caller, (_, sites)) in &self.runtime_call_sites {
                 for site in sites.iter() {
-                    let Some(dispatch) = summary.get(&site.callee) else { continue };
+                    let Some(dispatch) = summary.get(&site.callee) else {
+                        // The callee's body is not in this checker (an imported
+                        // module), so it has no summary. If the call supplies a
+                        // concrete instance, the callee may dispatch any of
+                        // that instance's methods back into the program, and
+                        // there is no body here to prove otherwise. Fail
+                        // closed: every method of the supplied instance's class
+                        // is reached, descent-less.
+                        if self.param_dictionary_order.contains_key(&site.callee) {
+                            continue;
+                        }
+                        let mut added_here = false;
+                        for actual in &site.dict_actuals {
+                            let DictActual::Instance(instance) = actual else { continue };
+                            let Some(info) = self.instance_header(instance) else { continue };
+                            let Some(class_parts) = info.target.class.rsplit_once('.') else { continue };
+                            let Some(sig) = self.qualified_sigs.get(&(class_parts.0.to_string(), class_parts.1.to_string())) else { continue };
+                            let methods: Vec<(String, String)> = sig.methods.iter()
+                                .map(|(method, _)| {
+                                    let unit = format!("{}.{}.{}", info.module, info.name, method);
+                                    unit.rsplit_once('.').map(|(o, m)| (o.to_string(), m.to_string()))
+                                })
+                                .collect::<Option<Vec<_>>>()
+                                .unwrap_or_default();
+                            for callee in methods {
+                                added.push((site.callee.clone(), callee));
+                                added_here = true;
+                            }
+                        }
+                        let _ = added_here;
+                        continue;
+                    };
                     for actual in &site.dict_actuals {
                         let instance = match actual {
                             DictActual::Instance(id) => id.clone(),
@@ -19400,6 +19431,40 @@ impl Checker {
         /// The method unit a `DictProj` dispatches to, when its dictionary
         /// selects a named instance. A dictionary a caller passes in selects
         /// nothing here.
+        /// The dictionaries a resolved dictionary passes to its instance's
+        /// own parameters, in the instance's signature order, read from the
+        /// resolution tree before lowering. An instance that requires
+        /// `Run a` to provide `Run (List a)` receives that sub-dictionary
+        /// here; the instance's method dispatches through it.
+        fn sub_dict_actuals(checker: &Checker, dict: &ECore) -> Vec<DictActual> {
+            match dict {
+                ECore::InstDict(_, subs, _, _) => subs
+                    .iter()
+                    .filter_map(|sub| match sub {
+                        ECore::InstDict(id, ..) => Some(DictActual::Instance(id.clone())),
+                        ECore::Var(local) => Some(DictActual::Binder(*local)),
+                        _ => None,
+                    })
+                    .collect(),
+                ECore::Hole(want_id) => {
+                    let Some(want) = checker.wants.iter().find(|w| w.id == *want_id).cloned() else {
+                        return Vec::new();
+                    };
+                    let Some(DictExpr::Instance(_, subs, _)) = checker.live_dispatch_dict_expr(&want) else {
+                        return Vec::new();
+                    };
+                    subs.iter()
+                        .filter_map(|sub| match sub {
+                            DictExpr::Instance(id, ..) => Some(DictActual::Instance(id.clone())),
+                            DictExpr::Binder(local) => Some(DictActual::Binder(*local)),
+                            _ => None,
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        }
+
         fn selected_method_unit(checker: &Checker, dict: &ECore, slot: usize) -> Option<GlobalId> {
             let instance = match dict {
                 ECore::InstDict(id, ..) => id.clone(),
@@ -19761,9 +19826,14 @@ impl Checker {
                                         )
                                     })
                                     .collect();
+                                // The sub-dictionaries this dispatch
+                                // supplies to the selected instance's own
+                                // parameters: an instance method that
+                                // dispatches through them is reached by them.
+                                let dict_actuals = sub_dict_actuals(checker, dict);
                                 peer_calls.push(LogicalCallSite {
                                     callee: (m.to_string(), n.to_string()),
-                                    args: recorded, dict_actuals: Vec::new() });
+                                    args: recorded, dict_actuals });
                             }
                         }
                         // Walk the dictionary, not the projection: this call
