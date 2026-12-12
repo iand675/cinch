@@ -11181,16 +11181,36 @@ impl Checker {
     /// Pure effects are not a frame theorem for aliased Bytes. Unclassified
     /// runtime calls advance only the byte-content epoch; ordinary immutable
     /// values and borrow-region evidence keep their existing rules.
+    /// Whether the value a call returns is a closure whose checked body
+    /// writes memory: unknown (no erasure body) counts as writing, so an
+    /// application of it stays a barrier.
+    fn returned_closure_writes(&self, inner: &ECore) -> bool {
+        let mut head = inner;
+        loop {
+            match head {
+                ECore::At(_, i) | ECore::EffCheck(i, _) => head = i,
+                ECore::App(f, _) => head = f,
+                _ => break,
+            }
+        }
+        let ECore::Global(id, _) = head else { return true };
+        match self.erasure_bodies.get(id) {
+            Some((_, body)) => Self::core_has_write(body),
+            None => true,
+        }
+    }
+
     fn call_needs_byte_epoch(&self, callee: &ECore) -> bool {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0
             || self.current_logical.is_some() { return false; }
         // Applying a value returned by a call whose result carries a
-        // call-point origin (`(mk b) ()`): the closure's own writes were
-        // journaled where its body was checked, and what it captured is
-        // aged by the origin, so the application itself writes nothing.
-        if let ECore::Let(origin, value, _) = callee {
+        // call-point origin (`(mk b) ()`): the closure's body was checked
+        // in another definition, so it is a write exactly when that body
+        // writes. A clean returned closure (`\u -> d`) is not a barrier;
+        // a returned closure that writes (`\u -> refSet/bytes-set ..`) is.
+        if let ECore::Let(origin, value, inner) = callee {
             if matches!(**value, ECore::Unit) && self.ev_derivs.contains_key(origin) {
-                return false;
+                return self.returned_closure_writes(inner);
             }
         }
         match callee {
@@ -11215,7 +11235,14 @@ impl Checker {
         if self.ev_derivs.is_empty() || self.ev_erased_depth != 0 || self.current_logical.is_some() {
             return;
         }
-        self.note_ev_write(Some(BYTE_CONTENT_EPOCH.to_owned()), span);
+        // Deferred code runs where it is forced, demanded, observed,
+        // performed or called by a desugaring. Its body may write a `Mut`
+        // region (directly, through a callee, or through a closure
+        // parameter), which the body's own journal recorded where it was
+        // checked, not here. An opaque write invalidates every mutable
+        // fact derived before the run, region evidence included, which is
+        // the same conservatism the byte epoch already applied to buffers.
+        self.note_ev_write_opaque(span);
     }
 
     /// [`Self::note_deferred_run`] for running the deferred code `local`
