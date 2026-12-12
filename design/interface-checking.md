@@ -383,6 +383,8 @@ A world-sensitive instance method names its dictionary slot. It carries the orde
 
 A specification also commits its package to the ordinary helpers it calls, transitively. Each helper's defining module includes a `DTransparent` digest of its ordered `DFun` clauses. The reader rejects duplicate commitments, missing bodies and digest mismatches. Proof checking loads the committed clauses on demand and checks them in their original scope. A consumer cannot make another package's unmarked body transparent. Naming a call result for proof checking changes neither the provider's total graph nor its runtime call and flow summaries.
 
+Machines carry their state type, initializer, actions, fairness lists, symmetry types, state limit and optional observation. An action has a label for fairness and a separate binding to the function that runs. The package commits to the same transition functions and helpers that the runtime uses. The consumer explores the machine again; a portable declaration alone does not certify that an invariant holds.
+
 ### 6.4 Slice 4: proof admission
 
 The `sealed` table (schema 1) records the defining checker's acceptance of an identity-qualified statement, or its assumed status. Receipt hashes protect consistency, not authenticity. Law sampling remains a report, never a kernel proof. An axiom may be cited explicitly, but the citing proof inherits its assumption. A forward citation that would have registered a checked rule before its assumption became known is refused. A package with unfinished proofs cannot supply trusted proofs. The same registration step installs a checked simp lemma from source or from a validated interface.
