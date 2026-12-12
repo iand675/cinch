@@ -2,9 +2,8 @@
 //! operations and inline target IR specification section 5): the
 //! shipped classes state their equations, instances are checked against
 //! them sample-wise where the machinery can decide it, a law-breaking
-//! instance is rejected naming the law, and a `rewrite` cites a law by
-//! identity (`Semigroup.assoc`), with the undischarged law identity
-//! recorded in the artifact manifest's declared assumptions.
+//! instance is rejected naming the law, and a sampled law is never
+//! sufficient evidence for a kernel proof or optimizer rule.
 
 mod common;
 
@@ -349,6 +348,8 @@ instance ToggleSwitch: Toggle Switch
 "#;
     let ifaces = check_source_interfaces(source, "Main.cinch").unwrap();
     let main = ifaces.iter().find(|i| i.module == "Main").unwrap();
+    let layout = main.layouts.iter().find(|layout| layout.name == "Switch").unwrap();
+    assert_eq!(layout.repr, "unpack(bits)");
     assert!(main.laws.iter().any(|l| l.instance == "Main.ToggleSwitch"
         && l.law == "involution" && l.status == "checked (3 samples)"), "{:?}", main.laws);
 }

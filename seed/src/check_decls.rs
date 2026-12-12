@@ -8729,6 +8729,21 @@ impl Checker {
                                         format!("duplicate field {}", f.name.text),
                                     ));
                                 }
+                                if let Some(unpack) = fset.unpack {
+                                    let record = fn_id(&module, &data.name.text);
+                                    if unpack {
+                                        if !params.is_empty() || ctor_name.text != data.name.text
+                                            || set.repr.is_some() || fset.repr.is_some()
+                                        {
+                                            return Err(Error::at(f.span,
+                                                "unpack requires a monomorphic native record with its default constructor"));
+                                        }
+                                        self.unpack_requests.entry(record).or_default()
+                                            .insert(f.name.text.clone(), f.span);
+                                    } else {
+                                        self.nounpack_requests.entry(record).or_default().insert(f.name.text.clone());
+                                    }
+                                }
                                 let frepr = fset.repr.clone().unwrap_or_default();
                                 fnames.push(f.name.text.clone());
                                 field_reprs.push(frepr);
