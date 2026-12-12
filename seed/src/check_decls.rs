@@ -19844,7 +19844,7 @@ impl Checker {
             let mut bodies: Vec<crate::core::PrimBodyPlan> = Vec::new();
             let mut conds: Vec<Option<WhenCond>> = Vec::new();
             let mut laws: Vec<String> = Vec::new();
-            let mut proofs = Vec::new();
+            let mut proof = None;
             let mut all_justified = true;
             let mut all_verified = !p.bodies.is_empty();
             let spec_id = match &p.spec {
@@ -19891,7 +19891,13 @@ impl Checker {
                     }
                     Some(j) => {
                         all_verified = false;
-                        self.check_prim_justify(j, &unit, &arg_tys, b.span, &mut proofs)?
+                        let (law, citation) = self.check_prim_justify(j, &unit, &arg_tys, b.span)?;
+                        if let Some(name) = citation {
+                            if proof.replace((body_idx, name)).is_some() {
+                                return Err(Error::at(b.span, "a checked proof justifies only the selected primitive body; other bodies require independent justification"));
+                            }
+                        }
+                        law.into_iter().collect()
                     }
                     None => {
                         all_justified = false;
@@ -20089,6 +20095,14 @@ impl Checker {
                     ));
                 }
             };
+            // The native proof engine lowers exactly plan.bodies[selected].
+            // The same statement cannot vouch for another target fragment.
+            if let Some((index, _)) = &proof {
+                if *index != selected {
+                    return Err(Error::at(p.bodies[*index].span, "a checked proof justifies only the selected primitive body"));
+                }
+            }
+            let proof = proof.map(|(_, name)| name);
             // The tier and the identity rules (section 5): a formally
             // verified prim's contract is its signature, spec identity, and
             // verification tier (bodies are representation-only); a law-
@@ -20117,7 +20131,7 @@ impl Checker {
                 }
                 crate::core::PrimTier::Justified => {
                     let mut identity = format!("prim:{unit}:{}:laws[{}]", render_scheme(&s), laws.join(","));
-                    for proof in &proofs { identity.push_str(&format!(":proof[{proof}]")); }
+                    if let Some(proof) = &proof { identity.push_str(&format!(":proof[{proof}]")); }
                     identity
                 }
                 crate::core::PrimTier::Assumed => {
@@ -20169,6 +20183,9 @@ impl Checker {
                         .then_with(|| b.required_isa.cmp(&a.required_isa))
                 });
             }
+            if proof.is_some() && !runtime_variants.is_empty() {
+                return Err(Error::at(p.span, "a checked proof of the selected primitive body does not cover runtime dispatch variants"));
+            }
             let selected_required_isa = conds[selected]
                 .as_ref()
                 .map(|c| c.static_isa_mask(target))
@@ -20188,7 +20205,7 @@ impl Checker {
                 pure,
                 tier,
                 laws,
-                proofs,
+                proof,
                 spec: spec_id,
                 selected,
                 selected_why,
@@ -20807,8 +20824,7 @@ impl Checker {
         unit: &str,
         arguments: &[Ty],
         span: ast::Span,
-        proofs: &mut Vec<String>,
-    ) -> Result<Vec<String>> {
+    ) -> Result<(Option<String>, Option<String>)> {
         let arity = arguments.len();
         let shape_err = |detail: &str| {
             Error::at(
@@ -20842,6 +20858,7 @@ impl Checker {
                 self.lookup_sig(&path).ok()
             }
         };
+        let mut proof = None;
         let (scheme, assumption) = if let Some(signature) = signature {
             let (_, scheme) = signature.laws.into_iter().find(|(name, _)| name == &p.name.text)
                 .ok_or_else(|| Error::at(p.span(), format!("no law `{}` in signature `{}`", p.name.text, signature.name)))?;
@@ -20864,8 +20881,7 @@ impl Checker {
                         || !value.scheme.quantifiers.is_empty() {
                         return Err(shape_err("a proof justification cannot require additional premises"));
                     }
-                    let id = fn_id(&key.0, &key.1).0.to_string();
-                    if !proofs.contains(&id) { proofs.push(id); }
+                    proof = Some(fn_id(&key.0, &key.1).0.to_string());
                     None
                 }
             };
@@ -20925,7 +20941,7 @@ impl Checker {
                 lhs
             )));
         }
-        Ok(assumption.into_iter().collect())
+        Ok((assumption, proof))
     }
 
     /// Check every instance against its class's laws, sample-wise where
@@ -35817,7 +35833,7 @@ impl Checker {
                     for l in &p.laws {
                         iface.assumptions.declared.push(l.clone());
                     }
-                    for proof in &p.proofs {
+                    if let Some(proof) = &p.proof {
                         iface.prim_proofs.push(crate::interface::PrimProofFact {
                             name: p.name.clone(),
                             spec: proof.clone(),

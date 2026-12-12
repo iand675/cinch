@@ -5633,8 +5633,8 @@ pub struct PrimPlan {
     /// The law identities the contract is stated over (the justified
     /// tier's contract identity).
     pub laws: Vec<String>,
-    /// Checked proof identities, not assumptions or solver certificates.
-    pub proofs: Vec<String>,
+    /// Checked proof of the selected body, not a law or solver certificate.
+    pub proof: Option<String>,
     /// Optional resolved specification identity (`Module.spec#<hash>`) from
     /// a `prim ... spec <expr> where` declaration.
     pub spec: Option<String>,

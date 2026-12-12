@@ -645,6 +645,16 @@ fn a_proof_justified_primitive_requires_a_checked_statement() {
     let refused = common::source_frontend::check_source_interfaces(&reflexive, "counter.cinch")
         .err().expect("the operation cannot justify itself by reflexivity");
     assert!(refused.contains("reflexive equation"), "{refused}");
+    let variants = JUSTIFIED_DOUBLE.replace("  llvm {", "\
+  llvm { ret i32 0 } when arch never-selected justify double-correct
+  llvm {");
+    let mut target = cinch::core::TargetProfile::native();
+    target.runtime_dispatch = true;
+    for multi in [variants.clone(), variants.replacen("} justify double-correct", "} justify verify", 1)] {
+        let refused = common::source_frontend::check_source_interfaces_profile(&multi, "counter.cinch", &target)
+            .err().expect("an unselected transition cannot reuse the selected body's proof");
+        assert!(refused.contains("justifies only the selected primitive body"), "{refused}");
+    }
     let wrong = JUSTIFIED_DOUBLE.replace("add i32", "sub i32");
     let refused = common::source_frontend::check_source_interfaces(&wrong, "counter.cinch")
         .err().expect("the checked statement does not hold on subtraction");

@@ -395,6 +395,8 @@ The verifier lowers the same resolved equation the receipt names, including acro
 
 A primitive can cite a signature law as a declared assumption. Its identity includes the module, signature and member. Neither a successful sample check nor that citation makes the law a checked lemma. Direct proof terms and `rw` and `simp` tactics enforce the same distinction.
 
+A primitive can instead cite a checked proof of its equation over its own arguments. A citation needs the proof's identity and sealed statement. An axiom, a reflexive equation or a proof with extra premises does not suffice. This proof covers the selected target body only. Use independent verification for multiple target implementations and runtime dispatch.
+
 ### 6.5 Reflection and executable rules
 
 The prelude facade contributes reflection rows under `cinch/stdlib`. Import visibility and representation visibility still apply. Concrete instances keep their identities. In a package with extensions, each constructor belongs to the module that introduced it. A diagnostic may point at that module without granting a consumer permission to generate declarations there.

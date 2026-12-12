@@ -27,7 +27,7 @@ This is done through the interface importer, specified in [`design/interface-che
 | 2 classes, instances, coherence | done |
 | 2b templates + instantiation objects (deduped across the link, cached in `<shared>/instantiation/`) | done |
 | 3 families, Transparent bodies, open-type templates | Seed importer done. Family equations, checked specializations, proof-demanded spec unfolding through private and sibling helpers, world-tag linking and machine bodies work without source. Constructor and match templates include explicit methods and inherited defaults, including first demand by a generator. Machine exploration rechecks transitions; admitting sealed temporal results belongs to slice 4. |
-| 4 sealed facts | Checked proof and spec seals, assumption rejection, assertion and simp replay, conditional Nat methods, qualified law assumptions and packaged LRAT replay for named and inline specs work. Sampled laws cannot supply checked evidence. Proof-justified primitives, machines and full receipt coverage remain. |
+| 4 sealed facts | Checked proof and spec seals, assumption rejection, assertion and simp replay, conditional Nat methods, qualified law assumptions and packaged LRAT replay for named and inline specs work. Checked proof citations cover the selected primitive body, not alternate implementations. Sampled laws cannot supply checked evidence. Temporal receipts and full fact coverage remain. |
 | 5 meta and reflection | Base reflection includes concrete instances and exported rows. A packaged rule produces facts without its source. Finish reflection and instance parity, frozen snapshots, activation of derivers and executable meta coverage. |
 | 6 compile-time evaluation | todo |
 | 7 vendored packages check through the importer by default | todo |
