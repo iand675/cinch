@@ -7,8 +7,6 @@
 
 mod common;
 
-use cinch::check::StageMode;
-use cinch::core::TargetProfile;
 use common::source_frontend::{check_source_interfaces, check_sources};
 use std::path::PathBuf;
 
@@ -41,23 +39,6 @@ fn write_project(name: &str, src: &str) -> PathBuf {
     dir
 }
 
-/// The artifact manifest of one checked source.
-fn manifest_of(name: &str, src: &str) -> String {
-    let dir = write_project(name, src);
-    common::drive_with_profile(
-        Mode::Check,
-        StageMode::Refresh,
-        &dir,
-        "Main.cinch",
-        None,
-        &TargetProfile::native(),
-    )
-    .unwrap_or_else(|e| panic!("{name}: check run failed: {e}"));
-    std::fs::read_to_string(dir.join("build/Main.manifest.json"))
-        .unwrap_or_else(|e| panic!("{name}: manifest missing: {e}"))
-}
-
-use cinch::driver::Mode;
 
 // ------------------------------------- the shipped classes' equations
 
@@ -130,49 +111,33 @@ fn checked_class_laws_travel_with_the_defining_interfaces() {
 
 #[test]
 fn class_laws_state_the_equations() {
-    // Each shipped law cites by identity and justifies the rule that
-    // states its own equation: `Semigroup.assoc` proves association,
-    // `Monoid.left-unit` proves the left unit, `Functor.map-identity`
-    // proves the identity law (the equations of the P25-approved law
-    // layer).
-    let src = r#"
-import algebra/semigroup
-import algebra/monoid
-import category/functor
-import function/combinators
-
-
-rewrite assocRule forall (x: U32) (y: U32) (z: U32). (sg: Semigroup U32) where
-  match ((x <> y) <> z)
-  replace (x <> (y <> z))
-  justify semigroup/assoc x y z
-
-rewrite leftUnitRule forall (x: U32). (sg: Semigroup U32, mo: Monoid U32) where
-  match (mempty <> x)
-  replace x
-  justify monoid/left-unit x
-
-rewrite mapIdentityRule forall (x: List U32). (fu: Functor List) where
-  match (map identity x)
-  replace x
-  justify functor/map-identity x
-"#;
-    check_sources(src, "cite").expect("every shipped law proves its own equation");
-
-    // A rule claiming a different equation is not proved by the law.
-    expect_err(
-        "cite-fail",
-        r#"
-import algebra/semigroup
-
-
-rewrite wrongRule forall (x: U32) (y: U32). (sg: Semigroup U32) where
-  match ((x <> y) <> y)
-  replace (x <> y)
-  justify semigroup/assoc x y y
-"#,
-        "justification does not prove",
-    );
+    // Compare the checked equations themselves. A signature law is not
+    // permission to install an optimizer rule.
+    use serde_json::{json, Value};
+    let interfaces = check_source_interfaces("import category/functor\nmain: Int\nmain = 0\n", "Main.cinch").unwrap();
+    let equation = |module: &str, class: &str, law: &str| {
+        let owner = interfaces.iter().find(|i| i.module == module).unwrap();
+        let signature = owner.exports.signatures.iter().find(|s| s.name == class).unwrap();
+        let row = signature.laws.iter().find(|l| l.name == law).unwrap();
+        let syntax: Value = serde_json::from_str(&row.syntax_json().unwrap()).unwrap();
+        let mut term = &syntax;
+        while term[0] == "LawForall" || term[0] == "LawArrow" {
+            term = term.as_array().unwrap().last().unwrap();
+        }
+        term.clone()
+    };
+    let var = |name: &str| json!(["EVar", name]);
+    let global = |name: &str| var(&cinch::interface::interface_global(name));
+    let app = |f: Value, x: Value| json!(["EApp", f, x]);
+    let combine = |a, b| app(app(global("algebra/semigroup.Semigroup.<>"), a), b);
+    let assoc = equation("algebra/semigroup", "Semigroup", "assoc");
+    assert_eq!(assoc, json!(["LawEquation",
+        combine(combine(var("x"), var("y")), var("z")),
+        combine(var("x"), combine(var("y"), var("z")))]));
+    assert_eq!(equation("algebra/monoid", "Monoid", "left-unit"), json!(["LawEquation",
+        combine(global("algebra/monoid.Monoid.mempty"), var("x")), var("x")]));
+    assert_eq!(equation("category/functor", "Functor", "map-identity"), json!(["LawEquation",
+        app(app(global("category/functor.Functor.map"), global("function/combinators.identity")), var("x")), var("x")]));
 }
 
 // --------------------------------------------- sample-wise checking
@@ -265,35 +230,35 @@ fn rewrite_equations_retain_generic_instantiations_and_explicit_annotations() {
 echo value = value
 through: (Int -> Int) -> Int -> Int
 through function value = function value
-signature EchoEquations
-  sameWord: (x: U32) -> Eq (echo x) (echo x)
-  sameInteger: (x: Int) -> Eq (echo x) (echo x)
-  sameLambda: (x: Int) -> Eq (through (\y -> echo y) x) (through (\y -> echo y) x)
-rewrite wordEcho forall (x: U32). where
-  match (echo: U32 -> U32) (x: U32)
-  replace echo x
-  justify EchoEquations.sameWord x
-rewrite integerEcho forall (x: Int). where
-  match (echo: Int -> Int) (x: Int)
-  replace echo x
-  justify EchoEquations.sameInteger x
-rewrite lambdaEcho forall (x: Int). where
-  match through (\y -> echo y) x
-  replace through (\y -> echo y) x
-  justify EchoEquations.sameLambda x
+word: U32 -> U32
+word x = (echo: U32 -> U32) (x: U32)
+integer: Int -> Int
+integer x = (echo: Int -> Int) (x: Int)
+via-lambda: Int -> Int
+via-lambda x = through (\y -> echo y) x
+
+#[rewrite]
+proof word-echo: (x: U32) -> word x == echo x
+word-echo x = refl
+#[rewrite]
+proof integer-echo: (x: Int) -> integer x == echo x
+integer-echo x = refl
+#[rewrite]
+proof lambda-echo: (x: Int) -> via-lambda x == through (\y -> echo y) x
+lambda-echo x = refl
 main: Int
 main = 42
 "#;
     check_sources(source, "annotated-generic-rewrites.cinch")
         .expect("both instantiations preserve their checked equation and annotations");
     for (name, before, after) in [
-        ("different-word-equation", "replace echo x\n    justify EchoEquations.sameWord", "replace echo 1\n    justify EchoEquations.sameWord"),
-        ("different-integer-equation", "replace echo x\n    justify EchoEquations.sameInteger", "replace echo 1\n    justify EchoEquations.sameInteger"),
-        ("different-lambda-equation", "replace through (\\y -> echo y) x", "replace through (\\y -> echo 1) x"),
+        ("different-word-equation", "word x == echo x", "word x == echo 1"),
+        ("different-integer-equation", "integer x == echo x", "integer x == echo 1"),
+        ("different-lambda-equation", "== through (\\y -> echo y) x", "== through (\\y -> echo 1) x"),
     ] {
         let wrong = source.replace(before, after);
         assert_ne!(wrong, source, "the refusal fixture must change its equation");
-        expect_err(name, &wrong, "justification does not prove");
+        expect_err(name, &wrong, "refl");
     }
 }
 
