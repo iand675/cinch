@@ -1,11 +1,11 @@
 # Handoff (2026-12-12)
 
-State of the work when the previous set of agents stopped, and what to do next. Everything that passed review is on one branch, `lane/integrate`. Read `AGENTS.md` first. This file only covers the work that is in flight.
+Resume on `lane/integrate` in the `integrate` jj workspace. Read `AGENTS.md` first. The last integration code commit is `b883db69`. The four separate checkpoints below are pushed, not merged. Each has its own `HANDOFF.md`.
 
 ## Where things are
 
 - **Branch:** `lane/integrate`. Everything below marked done is on it. `main` was not moved by this round, and the pins and telemetry baseline were not bumped.
-- **Gates every change has been held to** (run each test target separately from `seed/`; a run that dies to an external SIGTERM is rerun alone):
+- **Verification still owed:** rerun the full matrix on the final tree. The last full `interface_differential` run passed 35/35 before the suite grew to 51 tests. Later runs were focused. Run each target separately from `seed/`; rerun externally terminated targets alone.
   - `env -u CINCH_BASE -u CARGO_TARGET_DIR CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 cargo test --lib`: 776 passed, 42 failed. The 42 are a known set: compare failing names, not counts.
   - Suites: `interface_differential`, `base_artifact`, `base_cache`, `package_link`, `pkg_postgres`, `pkg_cli`, `family_layout_instances`, `meta_derive`, `generics_deriving`, `m1_3c_relational_pipeline`, `default_methods`, `instantiation_objects`, `meta_compiler_builders`, plus `tools/cinch-bootstrap` `cargo test --lib`.
   - Doc examples: `node website/scripts/verify-doc-examples.mjs --compiler seed/target/release/cinch --match <prefix> --jobs 4`.
@@ -29,9 +29,13 @@ This is done through the interface importer, specified in [`design/interface-che
 | 3 families, Transparent bodies, open-type templates | Seed importer done. Family equations, checked specializations, proof-demanded spec unfolding through private and sibling helpers, world-tag linking and machine bodies work without source. Constructor and match templates include explicit methods and inherited defaults, including first demand by a generator. Machine exploration rechecks transitions; admitting sealed temporal results belongs to slice 4. |
 | 4 sealed facts | Seed importer done. Proof and spec seals, assumption rejection, assertion and simp replay, conditional Nat methods, qualified law assumptions and packaged LRAT replay for named and inline specs work. Checked proof citations cover only the selected primitive body. Assumed primitives and sample reports are unsealed. Machine exploration is distinct from predicate receipts. Sealed divergence applies before consumer headers; re-exports follow defining symbols. |
 | 5 meta and reflection | Seed importer done for portable declarations. Package reflection respects visibility and reports all instances with defining identities. Derivers activate from the class request. Snapshot rows, rule plans and world metadata survive source removal. Unsupported quotation forms remain named refusals. |
-| 6 compile-time evaluation | Ordinary functions and private helpers load on demand. Complete general instance evaluation and quotation hygiene, and verify the original diagnostic positions. |
+| 6 compile-time evaluation | In progress. Ordinary functions, private helpers and instance methods load on demand. Quoted declarations and private numeric dependencies survive source removal. Finish nested splice scope, quotation coverage and expansion diagnostics. |
 | 7 vendored packages check through the importer by default | todo |
 | 8 the base checked through the importer; delete `base_cache.rs` and `Snap` | Opt-in `CINCH_BASE` installation works with just `base.o` and `build/package.cpk`, including cache hits and IR relinks. All 56 facade modules have resolved exported value schemes. See design section 6.6 for remaining outputs and plugins. Default and checkpoint removal still open. |
+
+**Resume slice 6 here.** `0bfb2058` loads dictionary methods and inherited defaults without emitting the dictionary twice. The staged and world method probes and all four `default_methods` tests passed. `98140777` and `b883db69` separate quotation binders from splice inputs and carry private numeric closures in `quoted_totals`. `staged_quotes`, `packaged_deriver` and `interface_total_bodies` passed on `b883db69`.
+
+Review found that `native_wire/terms.rs::in_quote_scope` loses the surrounding meta flag when returning to a splice. Preserve the enclosing context and use it for instance splices too. Check private numeric roots in `DWorld` and signature defaults, late instance demand after admission and errors at the original package path. Keep unsupported forms explicit. Do not reintroduce retired `stage`/`macro` surface syntax. Run `cargo test --test interface_differential -- staged_ packaged_deriver world_methods` and `cargo test --test base_artifact relocated_base` on a freshly built seed. The last temporary test binary was built from the parked capture merge, not the integration head.
 
 Things the next slices must respect:
 
@@ -57,9 +61,9 @@ Integrated `lane/stm-redesign` through `902511b8`. Contended reads and locks abo
 
 Each must go to a fix agent and then another independent `reviewer` round (effort hi) until clean before it lands. Do not land unreviewed checker changes.
 
-### lane/solver-relay = 76b65825: byte-evidence staleness
+### lane/solver-relay: code `881c2ee2`, handoff `f2642e3d`
 
-50/50 call-argument tests pass, including `tv1`, forwarding and dropped-formal controls. Review still found stale evidence through partial application, implicit and erased argument offsets, aliased formals, higher-order writes and repeated forwarding. Track formal origins with the evidence carriers rather than scanning source names. Applying returned closures and deferred writes through handlers still miss barriers. Preserve region footprints through closure, memo and call results. Round 4 probes: `/tmp/relay-review/r4/RESULTS.md`.
+`af801c46` preserves region footprints. `881c2ee2` adds barriers for deferred writes and returned closures. Three targeted controls passed; full `refinement_call_arguments` and independent review are still required. Open: partial application, erased and dictionary argument offsets, aliased formals, indirect writes, repeated forwarding and shadowed proof uses. Carry actual formal identities through evidence carriers instead of scanning source names. Round 4 probes: `/tmp/relay-review/r4/RESULTS.md` if available.
 
 Earlier review cases to retain as controls:
 - New in the lane: N1 a handler label with a rigid type parameter (`handler Put a` inside `handler Put Nat`) is judged "cannot match" and skipped; fix: a label argument mentioning a type parameter is "may match", like regions (z1-rigid-inner-writes). N2 a refinement type whose predicate observes buffer content (`{ r: Nat | rd0 b <= r }`) is treated as evidence-free in `ty_may_hold_evidence`, `field_free`, `local_may_hold_evidence` (y7, y8, y9).
@@ -69,19 +73,19 @@ Earlier review cases to retain as controls:
 - The lane now tracks region footprints, including writes in perform clauses. Re-review the `Mut` controls (`Dec (0 < copyOut m)` across `refSet m 0`) with the byte cases.
 - Design summary of the lane: deferred code (memo demand, codata observation, force, effect performs, after-resume handler code, FromList literals, provider binds) writes where it runs; evidence age = oldest age a value holds or captures (generic walk over every Core node); uses recorded at args/fields/list elements/results; a call into a function whose body (transitively) does no byte reads/writes is not a write barrier.
 
-### lane/task-capture = 5eadeaf7: mutable state must not cross into spawned tasks
+### lane/task-capture: code `cc4b4870`, handoff `13d579ad`
 
-15/15 on the lane, but `/tmp/tcrev/p82.cinch` and `p83.cinch` double-consume through forward references and local shadowing. Resolve global identity before propagating one-shot facts. Start from false, not optimistic truth. Preserve checked prelude facts across split and interface checking; `par-both-scope` and `timeout` must still work.
-- f088fd02: the capture obligation travels in `Concurrent`/`ParSafe` rows: a parameter whose type holds a computation with a Concurrent-constrained row variable is a sending position, checked at every caller; every crossing (spawn, with-background, timeout, both race branches) judged by what the body reaches; `prepare_task_forwarders` removed. New suite task_capture 6/6; concurrency suite same failing names as base; whole-base probe exit 0.
-- 0f0dcd17 (stdlib API change, separate commit): `Effect.Clock.timeout` spawned its `work` with a closed row, a real capture bug; `timeout`, `run-timeout`, `worker-body`, `Effect.Time.timeout-after` now carry a `Concurrent e` work row.
-- Spec question to confirm: spec 7.5 `Concurrent e` read as the sending obligation (alternative reading: an explicit Share marker on forwarders).
-- Not yet run: stm, generics_deriving, pkg_postgres, --lib, stack_array_capture, reclamation_tasks, concurrent_stdlib (mk-tasks closed-row thunk list), salsa_compiler par-map-scope, channel race tests, lib_time_a. Not covered: run-blocking-with-cancel capture, a %1 value of type-parameter type moved into a task, globals as captures.
-- Needs an independent review, then land.
+The reviewed one-shot analysis uses checked Core identities, saturated application and a least fixed point. All 19 `task_capture` tests passed on the resolved merge `56d0a3f0` (local bookmark `checkpoint/task-capture-integration`). **Do not promote that merge yet.** `cargo test --test base_artifact relocated_base` failed at `tests/base_artifact.rs:480` with `unknown name Circle (in Main.cinch)`. The subsequent quote and whole-base checks did not run. Compare the same test at `b883db69` first; the cause has not been isolated. The merge keeps `top_visible_arity` in `register_equations`, checked one-shot resolution before `apply_program`, and fallible proof preparation.
 
-### lane/termination-sound = 1530ebeb: not ready
+Confirm whether `Concurrent e` is the sending obligation. Imported bases have no validated one-shot facts. Recheck nested closures, erased and higher-order arguments, `%aff`, `run-blocking-or-abandon`, row-parameterized ADTs, `timeout` and `par-both-scope`. Do not trust an imported one-shot flag.
 
-108 passed, 4 ignored. The direct dispatch probes `inst1`, `inst1f`, `inst2` now refuse. Independent review found holes for dispatch resolved after literal defaulting, methods passed as values, caller-supplied dictionaries and sibling or partially applied `letrec` members. A captured local also causes false refusals. Every edge needs a consistent unit key and a checked call site, including calls with no proven descent. Preserve these findings from the earlier parked lane:
-3fae22aa (top-level `va = \n -> ...` values checked by the lambda's parameters) + 1572dd48 (eager self-reference named as eager cycle; spec/proof wording only for logical definitions). Review (LambdaTermReview) found it unsound through existing blind spots: (1) non-call references to recursion-group members (`apply vb n`, `let g = vb`, tuple/record field, `list/map vb`) produce no size-change edge; (2) any class method named map/fmap/foldr/foldl is trusted as structural. Pre-existing termination holes found there too: local `letrec` is never termination-checked; the call walk has no EffCheck/HandleEvidence/Perform branches (recursion through effectful calls invisible); class-dispatch calls are not edges; all-hidden-edge cycles accepted; `spec s n = fmap s n` accepted. Fix all in one termination-soundness lane on top of termination-proofs2, re-probe the base, review, land.
+### lane/termination-sound: code `5559e70c`, handoff `64f18752`
+
+The agent reports `termination_regressions` 120 passed / 4 ignored, `letrec` 19/19 and two source-free refusals. The descending imported callback control is still ignored because it is falsely refused. The final change exports per-slot origins, removes the fallback that reused the supplier's argument origins, and forwards sub-dictionaries. It has not had independent re-review. Check rewrapping and reordered arguments, signature positions with repeated classes, transitive sub-dictionaries and binder forwarding to an import with no summary. Unknown relations must fail closed. Also revisit the guarded countdown inside `letrec` and retain unannotated inference coverage.
+
+### lane/selfhost-iface: code `672ab429`, handoff `6df3d4c5`
+
+The reader and projection probes passed on the lane, but real package parity is unverified. The writer still emits schema 10. `module-build` stopped at `unknown object unit root algebra/bits.&`. Run `bootstrap_interface` against an actual reader before landing. Include frozen snapshots and `quoted_totals` in the parity check.
 
 ## Stdlib / corpus work queue
 
