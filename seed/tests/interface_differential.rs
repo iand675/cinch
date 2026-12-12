@@ -517,7 +517,7 @@ private-step: Int -> Int
 private-step n = 0
 
 meta selected: ValueDeclAst
-meta selected = if choose True 20 == 42
+meta selected = if choose True 20 == 42 && choose True 0 == 7
   then quote-value { answer: Int; answer = 42 }
   else quote-value { answer: Int; answer = 1 }
 
@@ -531,8 +531,14 @@ main = answer
 private-step: Int -> Int
 private-step n = n + 1
 
+positive: Bool
+positive = False
+
 choose: Bool -> Int -> Int
-choose True n = let x = private-step n in x + x
+choose True n | positive = let x = private-step n in x + x
+  where
+    positive = n > 0
+choose True _ = 7
 choose False _ = 0
 "#);
     let expected = linked_outputs(dir.path(), &object, "source", "module");

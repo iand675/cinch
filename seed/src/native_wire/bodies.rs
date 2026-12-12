@@ -29,8 +29,16 @@ pub(crate) fn equations(iface: &Iface, name: &str) -> R<Vec<ast::Equation>> {
         let span = decoder.span()?;
         let name = Name::new(name, decoder.span()?);
         let pats = decoder.body_patterns(patterns)?;
+        let (locals, body) = match parts(body)? {
+            ("ELocalGroup", [bindings, guarded]) if matches!(parts(guarded)?, ("EGuarded", _)) => {
+                decoder.span()?;
+                let locals = array(bindings)?.iter().map(|d| decoder.body_binding(d)).collect::<R<_>>()?;
+                (locals, guarded)
+            }
+            _ => (Vec::new(), body),
+        };
         let (body, guard) = decoder.guarded_body(body)?;
-        equations.push(ast::Equation { name, span, pats, body, guard, attrs: Vec::new(), locals: Vec::new() });
+        equations.push(ast::Equation { name, span, pats, body, guard, attrs: Vec::new(), locals });
     }
     decoder.finish()?;
     Ok(equations)

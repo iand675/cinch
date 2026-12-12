@@ -398,12 +398,23 @@ impl Encoder<'_> {
             self.at(eq.name.span);
             let mut locals = Vec::new();
             let patterns = eq.pats.iter().map(|p| self.pat(p, &mut locals)).collect::<R<Vec<_>>>()?;
-            let body = if eq.locals.is_empty() { self.term(&eq.body, &locals)? } else {
-                self.at(eq.span);
-                let (bindings, bound) = self.locals(&eq.locals, &locals, true)?;
-                node("ELetRec", [bindings, self.term(&eq.body, &bound)?])
+            // A guarded equation checks its `where` group once, before
+            // choosing the branch. Its names scope over both expressions.
+            let clause = |scope: &[String]| -> R<J> {
+                let body = self.term(&eq.body, scope)?;
+                Ok(match &eq.guard {
+                    Some(g) => node("EGuarded", [self.term(g, scope)?, body]),
+                    None => body,
+                })
             };
-            let body = match &eq.guard { Some(g) => node("EGuarded", [self.term(g, &locals)?, body]), None => body };
+            let body = if eq.locals.is_empty() {
+                clause(&locals)?
+            } else {
+                self.at(eq.span);
+                let recursive = eq.guard.is_none();
+                let (bindings, bound) = self.locals(&eq.locals, &locals, recursive)?;
+                node(if recursive { "ELetRec" } else { "ELocalGroup" }, [bindings, clause(&bound)?])
+            };
             clauses.push(J::Arr(vec![J::Arr(patterns), body]));
         }
         if clauses.is_empty() { return Err(err("empty function clauses")); }
