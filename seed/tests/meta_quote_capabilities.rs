@@ -509,3 +509,173 @@ fn a_let_bound_quotation_takes_its_kind_from_its_uses() {
         Ok(code) => panic!("a Bool added to an Int built and exited {code}"),
     }
 }
+
+const LIST_ELEM_QUOTE_SRC: &str = "\
+import meta/compiler (decl)
+import data/list
+
+meta args-for: List ExprAst
+meta args-for = [quote-value { 1 }, quote-value { 2 }]
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    pair: Int
+    pair = tuple-add $(#args args-for)))
+
+tuple-add: Int -> Int -> Int
+tuple-add a b = a + b
+
+main: Int
+main = pair
+";
+
+/// A bare `quote-value` inside a list literal takes its kind from the
+/// list's expected element type: at `List ExprAst` each element is untyped
+/// syntax, spliced into a template as `$(#args ...)` supplies arguments.
+#[test]
+fn a_bare_quote_in_a_list_takes_the_element_type_from_context() {
+    assert_eq!(build_and_run("list_elem_quote", &[("Main.cinch", LIST_ELEM_QUOTE_SRC)]), Ok(3));
+}
+
+const LIST_ELEM_QUOTE_NEG_SRC: &str = "\
+import meta/compiler (decl)
+import data/list
+
+meta args-for: List ExprAst
+meta args-for = [quote-value { 1 }, quote-value { True }]
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    pair: Int
+    pair = tuple-add $(#args args-for)))
+
+tuple-add: Int -> Int -> Int
+tuple-add a b = a + b
+
+main: Int
+main = pair
+";
+
+/// The element type the context gives a list literal's quotations is
+/// enforced where they land: a `True` argument at an `Int` position is a
+/// type error, not a silently untyped piece of syntax.
+#[test]
+fn a_list_element_quote_is_checked_where_it_lands() {
+    match build_and_run("list_elem_quote_neg", &[("Main.cinch", LIST_ELEM_QUOTE_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool argument at an Int position built and exited {code}"),
+    }
+}
+
+const DEFERRED_TYPED_SRC: &str = "\
+import meta/compiler (decl)
+
+meta idc: Code Int -> Code Int
+meta idc c = c
+
+meta mk: Code Int
+meta mk = let q = quote-value { 2 } in idc q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    got: Int
+    got = $(mk) + 40))
+
+main: Int
+main = got
+";
+
+/// A `quote-value` in a meta definition, bound by a `let` and decided typed
+/// by its uses, is checked as `Code Int` and keeps the reified body its
+/// template describes: splicing it into a definition and running the
+/// program observes 42, not a code value with no program.
+#[test]
+fn a_deferred_typed_quotation_keeps_its_reified_body() {
+    assert_eq!(build_and_run("deferred_typed", &[("Main.cinch", DEFERRED_TYPED_SRC)]), Ok(42));
+}
+
+const DEFERRED_TYPED_NEG_SRC: &str = "\
+import meta/compiler (decl)
+
+meta idc: Code Int -> Code Int
+meta idc c = c
+
+meta mk: Code Int
+meta mk = let q = quote-value { True } in idc q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    got: Int
+    got = $(mk) + 40))
+
+main: Int
+main = got
+";
+
+/// The reified body is the checked template, so a deferred quotation whose
+/// body is not its `Code` type's payload is still refused where the code
+/// lands.
+#[test]
+fn a_deferred_typed_quotation_body_is_checked_as_its_code_type() {
+    match build_and_run("deferred_typed_neg", &[("Main.cinch", DEFERRED_TYPED_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("type mismatch"), "{out}"),
+        Ok(code) => panic!("a Bool deferred quotation built and exited {code}"),
+    }
+}
+
+const DEFERRED_UNTYPED_SRC: &str = "\
+import meta/compiler (decl)
+
+meta wrap: ExprAst -> ExprAst
+meta wrap c = quote-value { $(c) + 0 }
+
+meta picked-syntax: ExprAst
+meta picked-syntax = let q = quote-value { 2 } in wrap q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(picked-syntax)))
+
+main: Int
+main = picked
+";
+
+/// A quotation whose uses decide it untyped syntax (`ExprAst`) keeps no
+/// reified body and is checked where it lands: the whole-definition path
+/// clears its decision marker even when no pending quotation was decided
+/// typed, so it reaches lowering and runs (2), rather than tripping the
+/// lowering assertion.
+#[test]
+fn a_deferred_untyped_quotation_is_checked_where_it_lands() {
+    assert_eq!(build_and_run("deferred_untyped", &[("Main.cinch", DEFERRED_UNTYPED_SRC)]), Ok(2));
+}
+
+const DEFERRED_UNTYPED_NEG_SRC: &str = "\
+import meta/compiler (decl)
+
+meta wrap: ExprAst -> ExprAst
+meta wrap c = quote-value { $(c) + 0 }
+
+meta picked-syntax: ExprAst
+meta picked-syntax = let q = quote-value { True } in wrap q
+
+meta rule emit = do
+  insert compiler/ValueDecl (decl/here (quote-value
+    picked: Int
+    picked = $(picked-syntax)))
+
+main: Int
+main = picked
+";
+
+/// The untyped syntax a quotation becomes is still checked where it lands:
+/// a `True` spliced at an `Int` position is a type error, not accepted
+/// because its kind was undecided.
+#[test]
+fn a_deferred_untyped_quotation_is_type_checked_where_it_lands() {
+    match build_and_run("deferred_untyped_neg", &[("Main.cinch", DEFERRED_UNTYPED_NEG_SRC)]) {
+        Err(out) => assert!(out.contains("cannot have type Bool"), "{out}"),
+        Ok(code) => panic!("a Bool untyped quotation built and exited {code}"),
+    }
+}

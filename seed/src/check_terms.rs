@@ -1385,7 +1385,19 @@ impl Checker {
             }
             Ty::Tuple(vec![k, v])
         } else {
-            let e = self.uni.fresh();
+            // An element is checked at the container's element type when
+            // the expected container names it (`List e`), so a bare
+            // quotation there takes the syntax kind the context gives it
+            // (`List ExprAst`); otherwise the element type is a fresh
+            // variable the other elements and uses fix.
+            let e = match expected.map(|t| self.uni.zonk(t)) {
+                Some(Ty::Adt(name, args))
+                    if (name == crate::known::LIST || name.ends_with(".List")) && args.len() == 1 =>
+                {
+                    args[0].clone()
+                }
+                _ => self.uni.fresh(),
+            };
             for it in items {
                 cores.push(self.check(env, it, &e)?);
             }
@@ -4896,6 +4908,7 @@ impl Checker {
             template: Box::new(template),
             holes: hole_cores,
             body: Box::new(body),
+            deferred: None,
         })
     }
 
@@ -4935,9 +4948,20 @@ impl Checker {
         ast::collect_template_holes(&mut template, &mut holes);
         let (hole_cores, hole_tys) = self.elaborate_holes(env, &holes)?;
         let ty = self.uni.fresh();
-        self.pending_quotes.push(PendingQuote { template: template.clone(), hole_tys, ty: ty.clone(), span });
+        // The node carries the marker of the decision that will fill its
+        // reified body: until then it holds none, so a quotation its uses
+        // leave undecided can never reach code generation with an empty
+        // program.
+        let id = self.pending_quote_counter;
+        self.pending_quote_counter += 1;
+        self.pending_quotes.push(PendingQuote { id, template: template.clone(), hole_tys, ty: ty.clone(), span });
         Ok((
-            ECore::Quote { template: Box::new(template), holes: hole_cores, body: Box::new(ECore::Unit) },
+            ECore::Quote {
+                template: Box::new(template),
+                holes: hole_cores,
+                body: Box::new(ECore::Unit),
+                deferred: Some(id),
+            },
             ty,
         ))
     }
@@ -4956,6 +4980,9 @@ impl Checker {
             template: Box::new(template),
             holes: hole_cores,
             body: Box::new(ECore::Unit),
+            // Untyped syntax is checked where it lands, so it keeps no
+            // reified body of its own.
+            deferred: None,
         })
     }
 
@@ -5013,6 +5040,8 @@ impl Checker {
                 }),
                 holes: hole_cores,
                 body: Box::new(ECore::Unit),
+                // A type quotation is its template; it has no runtime body.
+                deferred: None,
             },
             Ty::Adt(crate::known::TYPE_EXPR.into(), Vec::new()),
         ))

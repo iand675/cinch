@@ -179,6 +179,12 @@ enum ECore {
         /// The retained elaboration of the template in closed
         /// runtime-side scope: the reified program `eval` runs.
         body: Box<ECore>,
+        /// The [`PendingQuote`] that will decide this quotation's kind, for
+        /// a `quote-value` its uses had not decided when it was elaborated.
+        /// The reified body is `Unit` until that decision fills it
+        /// ([`Checker::decide_pending_quote`]); a decided quotation carries
+        /// `None`, and reaching lowering still marked is an internal error.
+        deferred: Option<usize>,
     },
     /// A `quoteDecls` template under construction (modules specification
     /// section 8). `name_holes` marks the holes that fill declaration
@@ -583,6 +589,27 @@ fn undetermined_hint(uni: &Unifier, wanted: &ClassApp) -> &'static str {
         " (a literal's type is not determined by context; add a type annotation)"
     } else {
         ""
+    }
+}
+
+/// Fill the reified body of every decided `quote-value` node in `e` and
+/// clear its decision marker: a let-generalized binding's copies share the
+/// marker, and each keeps its own holes, so the checked body is cloned into
+/// every copy. An undecided node's marker is cleared without a body.
+fn fill_pending_quote_bodies(e: &mut ECore, decided: &HashMap<usize, ECore>) {
+    let mut pending = vec![e];
+    while let Some(node) = pending.pop() {
+        {
+            if let ECore::Quote { body, deferred, .. } = node {
+                if let Some(id) = *deferred {
+                    if let Some(checked) = decided.get(&id) {
+                        **body = checked.clone();
+                    }
+                    *deferred = None;
+                }
+            }
+        }
+        push_ecore_children(node, &mut pending);
     }
 }
 
@@ -1353,7 +1380,7 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
         ECore::EffCheck(inner, ty) => ECore::EffCheck(Box::new(remap_ecore(inner, r)), r.ty(ty)),
         ECore::SyntaxLit(toks, scope) => ECore::SyntaxLit(toks.clone(), scope.clone()),
         ECore::StrLit(s) => ECore::StrLit(s.clone()),
-        ECore::Quote { template, holes, body } => ECore::Quote {
+        ECore::Quote { template, holes, body, deferred } => ECore::Quote {
             template: {
                 let mut template = template.clone();
                 template.visit_types_mut(&mut |annotation| r.annotation(annotation));
@@ -1361,6 +1388,7 @@ fn remap_ecore(e: &ECore, r: &Remap) -> ECore {
             },
             holes: holes.iter().map(|h| remap_ecore(h, r)).collect(),
             body: Box::new(remap_ecore(body, r)),
+            deferred: *deferred,
         },
         ECore::DeclsQuote { template, holes, name_holes } => ECore::DeclsQuote {
             template: template.iter().map(|declaration| {
@@ -2449,10 +2477,11 @@ fn subst_ev_ecore(
         ECore::RefSet(l, v, ty) => ECore::RefSet(*l, Box::new(go(v)), st(ty)),
         ECore::BoxGet(v, ty) => ECore::BoxGet(Box::new(go(v)), st(ty)),
         ECore::BoxClear(v, ty) => ECore::BoxClear(Box::new(go(v)), st(ty)),
-        ECore::Quote { template, holes, body } => ECore::Quote {
+        ECore::Quote { template, holes, body, deferred } => ECore::Quote {
             template: template.clone(),
             holes: holes.iter().map(go).collect(),
             body: Box::new(go(body)),
+            deferred: *deferred,
         },
         ECore::DeclsQuote { template, holes, name_holes } => ECore::DeclsQuote {
             template: template.clone(),
@@ -4888,11 +4917,20 @@ fn lower_plain(e: &ECore, cx: &LowerCx) -> crate::core::Core {
             unreachable!("evidence-passing nodes are lowered by lower_ev")
         }
         ECore::QuoteHole(idx) => C::SpliceVal(*idx),
-        ECore::Quote { template, holes, body } => C::Quote {
-            template: cx.ck.lower_code_expectation(template),
-            holes: holes.iter().map(low).collect(),
-            body: Some(Box::new(low(body))),
-        },
+        ECore::Quote { template, holes, body, deferred } => {
+            // Every quotation's kind is decided before its definition
+            // lowers (`Checker::check_pending_splices`), so a marker here
+            // would emit a code value with no program.
+            assert!(
+                deferred.is_none(),
+                "internal error: a quotation whose kind its uses left undecided reached lowering"
+            );
+            C::Quote {
+                template: cx.ck.lower_code_expectation(template),
+                holes: holes.iter().map(low).collect(),
+                body: Some(Box::new(low(body))),
+            }
+        }
         ECore::DeclsQuote { template, holes, name_holes } => C::DeclsQuote {
             template: template.clone().into(),
             holes: holes.iter().map(low).collect(),
@@ -5899,6 +5937,9 @@ struct PendingSplice {
 /// they made it syntax.
 #[derive(crate::Snap)]
 struct PendingQuote {
+    /// The `deferred` marker of the [`ECore::Quote`] node this decision
+    /// fills, so the decided body lands in exactly that node.
+    id: usize,
     template: ast::Term,
     hole_tys: Vec<Ty>,
     ty: Ty,
@@ -7329,6 +7370,9 @@ struct Checker {
     pending_splices: Vec<PendingSplice>,
     /// Quotations awaiting the kind their uses give them.
     pending_quotes: Vec<PendingQuote>,
+    /// The next [`PendingQuote`] id, never reused, so a decided
+    /// quotation's body lands in the node its marker came from.
+    pending_quote_counter: usize,
     /// Optic literals whose source type was still unconstrained when visited (e.g. `map .name users`).
     pending_optics: Vec<PendingOptic>,
     pending_optic_combinators: Vec<PendingOpticCombinator>,
@@ -8531,6 +8575,7 @@ impl Checker {
             literal_pends: Vec::new(),
             pending_splices: Vec::new(),
             pending_quotes: Vec::new(),
+            pending_quote_counter: 0,
             pending_optics: Vec::new(),
             pending_optic_combinators: Vec::new(),
             pending_optic_counter: 0,
@@ -12232,8 +12277,20 @@ impl Checker {
     /// expression's type was unknown where their template was elaborated
     /// ([`PendingSplice`]), now that the definition's unification has
     /// fixed it.
-    fn check_pending_splices(&mut self) -> Result<()> {
-        for q in std::mem::take(&mut self.pending_quotes) {
+    fn check_pending_splices(&mut self, body: &mut ECore, recs: &mut [(GlobalId, ECore)]) -> Result<()> {
+        // The kind of each undecided quotation is now fixed by its uses.
+        // A typed one gets its reified body, checked in closed
+        // runtime-side scope; an untyped one is syntax checked where it
+        // lands and keeps none. Either way the marker is cleared, so no
+        // undecided node can reach lowering.
+        let pending = std::mem::take(&mut self.pending_quotes);
+        // Every taken decision clears its node's marker, whether it decided
+        // the quotation typed or left it untyped syntax, so the fill runs
+        // whenever a node may carry one: an all-untyped definition would
+        // otherwise reach lowering still marked.
+        let took_any = !pending.is_empty();
+        let mut decided: HashMap<usize, ECore> = HashMap::new();
+        for q in pending {
             if let Ty::Adt(name, args) = self.uni.zonk(&q.ty) {
                 if args.is_empty() && untyped_syntax_type(&name) {
                     continue;
@@ -12241,7 +12298,14 @@ impl Checker {
             }
             let t = self.uni.fresh();
             self.uni.unify(&q.ty, &Ty::Adt("Code".into(), vec![t.clone()])).map_err(|m| Error::at(q.span, m))?;
-            self.check_template_body(&q.template, q.hole_tys, &t)?;
+            let checked = self.check_template_body(&q.template, q.hole_tys, &t)?;
+            decided.insert(q.id, checked);
+        }
+        if took_any {
+            fill_pending_quote_bodies(body, &decided);
+            for (_, core) in recs.iter_mut() {
+                fill_pending_quote_bodies(core, &decided);
+            }
         }
         for p in std::mem::take(&mut self.pending_splices) {
             let ty = self.uni.zonk(&p.ty);
@@ -24285,7 +24349,7 @@ mod index_substitution_tests {
         scope.ctx.push(("provider".into(), ClassApp { class: "Measure".into(), args: vec![identity(1)] }));
         scope.obligs.push(PropOblig::Pred(PTerm::Eq(Box::new(ITerm::Evidence(IndexEvidence::Local(0))), Box::new(ITerm::num(42)))));
         let template = ast::Term::Ann(Box::new(ast::Term::Var(ast::VarPath { quals: vec![], name: name.clone() })), Box::new(ast::Type::Elaborated(Box::new(scope), span)), span);
-        let quote = ECore::Quote { template: Box::new(template), holes: vec![], body: Box::new(ECore::Var(LocalId(0))) };
+        let quote = ECore::Quote { template: Box::new(template), holes: vec![], body: Box::new(ECore::Var(LocalId(0))), deferred: None };
         let ECore::Quote { template, body, .. } = rewrite_locals(&quote, &HashMap::from([(LocalId(0), LocalId(1)), (LocalId(1), LocalId(2))])) else { panic!("lost quote") };
         assert!(matches!(*body, ECore::Var(LocalId(1))));
         let ast::Term::Ann(body, ty, _) = *template else { panic!("lost checked annotation") };
