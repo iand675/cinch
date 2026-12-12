@@ -546,6 +546,76 @@ main = let outer = tvar-new-io (tvar-new-io [100]) in
     );
 }
 
+/// The publish walk marks one level of a created-and-stored chain per
+/// sweep, so a three-deep chain needs three marking passes plus the
+/// settling pass: the `n + 1` bound `publish-all` is written with. A
+/// commit that stopped a pass early would install a value that was still
+/// private (or release one still reachable), which the readers, the leak
+/// check and the debug build's freed-block trap would all catch.
+#[test]
+fn a_three_deep_created_chain_is_published_whole() {
+    expect_clean(
+        "publish_chain",
+        r#"
+import effect/stm
+import data/machine
+import data/list
+
+-- Three nested levels created in one transaction, each stored into the
+-- level above it in the reverse of the order the publish pass walks
+-- (deepest first, then its parent, then the outer variable), so one
+-- sweep marks one level and the walk needs three marking passes plus
+-- the settling pass.
+chain: (seq: StmSequencing) => TVar (TVar (TVar (List Nat))) -> STM Unit
+chain outer = do
+  deep <- tvar-new [7, 7]
+  mid <- tvar-new deep
+  _ <- tvar-write outer mid
+  _ <- tvar-write mid deep
+  tvar-write deep [11]
+
+peek: (seq: StmSequencing) => TVar (TVar (TVar (List Nat))) -> STM Nat
+peek outer = do
+  mid <- tvar-read outer
+  deep <- tvar-read mid
+  xs <- tvar-read deep
+  pure (sum-list 0 xs)
+
+#[decreases(n)]
+writer: forall r. TVar (TVar (TVar (List Nat))) -> I64 -> [STM, Cancel r] Result LoadError Nat
+writer outer n = if n < 1 then Ok 0 else case atomically-or-cancel (chain outer) of
+  Some _ -> writer outer (wrapping-sub-i64 n 1)
+  None -> Ok 0
+
+#[decreases(n)]
+reader: forall r. TVar (TVar (TVar (List Nat))) -> I64 -> Nat -> [STM, Cancel r] Result LoadError Nat
+reader outer n bad = if n < 1 then Ok bad else
+  case atomically-or-cancel (peek outer) of
+    Some s -> reader outer (wrapping-sub-i64 n 1) (if s == 11 then bad else bad + 1)
+    None -> Ok bad
+
+#[diverges]
+work: forall r. TVar (TVar (TVar (List Nat))) -> [Async r, IO r, Cancel r, STM] Result LoadError (Nat, Nat, Nat)
+work outer = withScope $ \s -> do
+  a <- spawn s (\() -> writer outer 20000)
+  b <- spawn s (\() -> reader outer 20000 0)
+  c <- spawn s (\() -> reader outer 20000 0)
+  joinAllOrCancel s a b c
+
+#[diverges]
+main: [Async r, IO r, Cancel r, STM] Int
+main = let outer = tvar-new-io (tvar-new-io (tvar-new-io [11])) in
+  case work outer of
+    Ok p -> (case p of
+      (_, bad1, bad2) -> if bad1 + bad2 == 0 then (case atomically-or-cancel (peek outer) of
+        Some s -> if s == 11 then 0 else 3
+        None -> 4) else 1)
+    Err _ -> 2
+"#,
+        3,
+    );
+}
+
 /// A bounded queue of capacity 4 between one producer and two consumers:
 /// every element arrives exactly once (the sum), in order per consumer is
 /// not claimed, and the producer never finds more than the capacity

@@ -532,11 +532,20 @@ write-var tv x tx = case tx of
 -- Make every staged value safe to store in its variable (the first
 -- rule of the runtime's `stm.rs`). Marking one value can turn another
 -- written variable from private to shared, so the pass repeats until it
--- marks nothing. A pass marks only cells that are shared and values that
--- are not, and a variable a transaction creates is private when the
--- commit begins, so the pass that follows the one that marked it marks
--- nothing new; one repeat is therefore enough, and `fuel` (one more than
--- the write set's size) bounds the walk even if it is not.
+-- marks nothing.
+--
+-- A pass reports how many values it marked, and it only marks a value
+-- that was unmarked when the pass reached it. So a pass that reports a
+-- nonzero count has consumed at least one of the write set's values, and
+-- with `n` staged values at most `n` passes can report nonzero. The pass
+-- after the last of them reports zero and ends the walk, so `n + 1`
+-- passes always suffice. That bound is tight: when the write set is a
+-- reverse-dependency chain (each entry's value is only reachable from the
+-- one before it in the staging order, so the pass marks one entry per
+-- sweep), `n` marking passes plus the settling pass are needed. A commit
+-- therefore cannot drop or release a partially published transaction:
+-- the walk stops only on a pass that marked nothing, which is the
+-- fixpoint the rule requires, never on fuel running out.
 publish-all: List Staged -> [STM] I64
 publish-all staged = publish-until-settled staged (staged-count staged + 1)
 
