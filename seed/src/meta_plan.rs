@@ -26,7 +26,7 @@
 //!   `W-META-CARTESIAN`, and cross-rule CSE / `#[materialize]`.
 
 use crate::ast::{
-    Attribute, ConPath, DoStmt, HoleExpr, LocalDecl, MetaDecl, Name, OpticSeg, Pat, PatRecordField,
+    Alt, AltArm, Attribute, ConPath, DoStmt, HoleExpr, LocalDecl, MetaDecl, Name, OpticSeg, Pat, PatRecordField,
     QuoteBody, RecordFieldInit, TableQueryKind, TableRef, TableScope, Term, VarPath,
 };
 use crate::lexer::Span;
@@ -1966,9 +1966,10 @@ fn lower_stmt_list(
             marks.push((stmt_span, plan.clone()));
         }
         match stmt {
-            DoStmt::Bind { pat, term, span, .. } => {
-                lower_bind_stmt(cx, pat, term, *span, plan, tstmts)?;
-            }
+            DoStmt::Bind { pat, term, span, .. } => match matching_bind(cx, pat, term, *span) {
+                Some(stmts) => lower_stmt_list(cx, &stmts, false, plan, marks, tstmts)?,
+                None => lower_bind_stmt(cx, pat, term, *span, plan, tstmts)?,
+            },
             DoStmt::Let { decls, .. } => {
                 for d in decls {
                     let (pat, body) = match d {
@@ -2002,6 +2003,108 @@ fn lower_stmt_list(
         }
     }
     Ok(())
+}
+
+/// A draw whose pattern can fail (`True <- world/UsesUnsafe[c.callee]`),
+/// or a tuple drawn from a lattice (`(fn, True) <- world/UsesUnsafe`, its
+/// keys then its value), as the statements it means: the row is drawn
+/// whole, and a row the pattern does not match is dropped as a `guard`
+/// drops it (a query is a list of rows, and a failed match yields none).
+/// The pattern's variables are then drawn one at a time from the one-row
+/// or empty list its match gives. `None` for a draw that needs none of
+/// this.
+fn matching_bind(cx: &mut LowerCx<'_>, pat: &Pat, term: &Term, span: Span) -> Option<Vec<DoStmt>> {
+    let lattice_cols: Option<Vec<String>> = match (pat, peel_parens(term)) {
+        (Pat::Tuple(ps, _), rhs @ (Term::Con(_) | Term::Var(_))) => {
+            cx.resolve_table_term(rhs)
+                .and_then(|(tid, _)| cx.registry.get_by_id(tid))
+                .filter(|schema| schema.lattice.is_some() && schema.columns.len() == ps.len())
+                .map(|schema| schema.columns.iter().map(|c| c.name.clone()).collect())
+        }
+        _ => None,
+    };
+    if lattice_cols.is_none() && !pat_is_refutable(pat) {
+        return None;
+    }
+    let row = format!("__meta-match{}", cx.agg_counter);
+    cx.agg_counter += 1;
+    let row_term = t_var(&row, span);
+    let scrutinee = match &lattice_cols {
+        Some(cols) => Term::Tuple(
+            cols.iter().map(|c| Term::Proj(Box::new(row_term.clone()), Name::new(c, span), span)).collect(),
+            span,
+        ),
+        None => row_term,
+    };
+    let matched = |result: Term, otherwise: Term| {
+        let arm = |pat: Pat, body: Term| {
+            Alt::Arm(AltArm { attrs: Vec::new(), pat, guard: None, guard_attrs: Vec::new(), body, span })
+        };
+        Term::Case(Box::new(scrutinee.clone()), vec![arm(pat.clone(), result), arm(Pat::Wild(span), otherwise)], span)
+    };
+    let mut stmts = vec![DoStmt::Bind { pat: Pat::Var(Name::new(&row, span), span), term: term.clone(), fallible: false, span }];
+    let mut vars = Vec::new();
+    pat_vars(pat, &mut vars);
+    if vars.is_empty() {
+        let con = |name: &str| Term::Con(ConPath { segments: vec![Name::new(name, span)] });
+        stmts.push(DoStmt::Expr {
+            term: Term::App(Box::new(t_var("guard", span)), vec![matched(con("True"), con("False"))], span),
+            span,
+        });
+    }
+    for v in vars {
+        stmts.push(DoStmt::Bind {
+            pat: Pat::Var(v.clone(), span),
+            term: matched(Term::List(vec![t_var(&v.text, span)], span), Term::List(Vec::new(), span)),
+            fallible: false,
+            span,
+        });
+    }
+    Some(stmts)
+}
+
+/// Whether some value of the pattern's type fails to match it: it holds a
+/// constructor or a literal.
+#[crate::grows_stack]
+fn pat_is_refutable(pat: &Pat) -> bool {
+    match pat {
+        Pat::Wild(_) | Pat::Var(..) | Pat::Unit(_) | Pat::Splice(..) => false,
+        Pat::As(_, inner, _) => pat_is_refutable(inner),
+        Pat::Tuple(ps, _) => ps.iter().any(pat_is_refutable),
+        Pat::Record { fields, .. } => fields.iter().any(|f| match f {
+            PatRecordField::Field(_, Some(p)) => pat_is_refutable(p),
+            _ => false,
+        }),
+        _ => true,
+    }
+}
+
+/// The variables a pattern binds, in order.
+#[crate::grows_stack]
+fn pat_vars(pat: &Pat, out: &mut Vec<Name>) {
+    match pat {
+        Pat::Var(n, _) => out.push(n.clone()),
+        Pat::As(n, inner, _) => {
+            out.push(n.clone());
+            pat_vars(inner, out);
+        }
+        Pat::Tuple(ps, _) | Pat::List(ps, _) => ps.iter().for_each(|p| pat_vars(p, out)),
+        Pat::Con(_, ps, _) => ps.iter().for_each(|p| pat_vars(p, out)),
+        Pat::Cons(h, t, _) => {
+            pat_vars(h, out);
+            pat_vars(t, out);
+        }
+        Pat::Record { fields, .. } => {
+            for f in fields {
+                match f {
+                    PatRecordField::Field(n, None) => out.push(n.clone()),
+                    PatRecordField::Field(_, Some(p)) => pat_vars(p, out),
+                    PatRecordField::Splice(..) => {}
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// One `pat <- source` statement.

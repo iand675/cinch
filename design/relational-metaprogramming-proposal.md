@@ -200,6 +200,8 @@ Inside a `meta rule` (or any `meta` function returning `Query a` or `Rule`), `do
 
 > **Design rule:** `any?` and `reach+`/`reach*` are monotone and allowed inside recursive cycles; `none?`, `group-by`, `sort-by`, `count`, `to-list`, and `shortest-witness` are stratified and wait for the tables they read to converge.
 
+A draw's pattern may fail to match. `True <- world/UsesUnsafe[c.callee]` keeps the rows whose cell holds `True`, `(fn, True) <- world/UsesUnsafe` draws a lattice row as its keys then its value and keeps those whose value is `True`, and `Some x <- q` keeps the rows holding `Some`, binding `x`. A row the pattern does not match is dropped exactly as a `guard` drops it: a query is a list of rows, and a failed match yields none (list-monad, `MonadFail` semantics). This holds only in `meta rule` and `Query` bodies; an ordinary `do` block still requires an exhaustive pattern.
+
 ### 2.4 Ergonomic row builders & multi-slot `quote-decls` templates
 
 Two standard-library ergonomics prevent metaprogramming code from drowning in boilerplate:
