@@ -4618,7 +4618,17 @@ impl Checker {
         let ty = self.uni.zonk(&prefix_ty());
         self.note_local_ty(function, &ty);
         binds.push((function, std::mem::replace(prefix, ECore::Var(function))));
+        let observes = self.ev_prop_observes_bytes(&refinement.pred, env);
         let (value, reading) = self.capture_checked_scalar_refinement(env, refinement, argument.span())?;
+        // A refined argument whose predicate observes buffer content carries
+        // evidence about the buffer, made where the argument is evaluated.
+        // Its runtime value is a plain container, so it gets that age here
+        // and the use is recorded where it is passed: a callee that writes
+        // after it makes it stale.
+        if observes {
+            self.ev_derivs.entry(value).or_insert((self.ev_writes.len(), argument.span()));
+            self.record_ev_carrier_use(value, argument.span());
+        }
         binds.push((value, checked));
         Ok((ECore::Var(value), Some(reading)))
     }

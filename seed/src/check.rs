@@ -9868,7 +9868,14 @@ impl Checker {
     /// resumption) invalidates it. A refined value's runtime form is its
     /// container, so the observation is in the predicate, not the value.
     fn result_evidence_observes_bytes(&self, result: &Ty) -> bool {
-        matches!(&self.uni.zonk(result), Ty::Adt(name, _) if name == "Dec")
+        let zonked = self.uni.zonk(result);
+        if matches!(&zonked, Ty::Adt(name, _) if name == "Dec") {
+            return true;
+        }
+        // A refinement whose predicate observes buffer content is evidence
+        // about the buffer, made where the call runs.
+        self.refine_view(&zonked)
+            .is_some_and(|view| self.ev_prop_observes_bytes(&view.pred, &Env::default()))
     }
 
     /// Every argument's evidence is used again where the call runs: a later
