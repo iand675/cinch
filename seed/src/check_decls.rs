@@ -17282,6 +17282,7 @@ impl Checker {
         self.param_facts = outer_facts;
         self.result_params = outer_result_params;
         let mut body = body?;
+        self.record_ev_result_use(&body, &body_rest, eqs[0].span);
         if let Some(rt_local) = main_root_rt_local {
             body = ECore::Let(rt_local, Box::new(ECore::Unit), Box::new(body));
         }

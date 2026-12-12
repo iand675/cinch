@@ -49,10 +49,18 @@ impl Checker {
     fn native_type_carries_byte_evidence(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Prp(prop) => self.ev_prop_observes_bytes(prop, &Env::default()),
+            // An index that reads a buffer can be what a proof field of
+            // the type is about (`Pkg (rd0 b)` holding `rd0 b <= 3`).
             Ty::Adt(head, arguments) => self.native_live_evidence_types.contains(head.as_str())
-                || arguments.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
+                || arguments.iter().any(|ty| match ty {
+                    Ty::Idx(term) => self.ev_index_observes_bytes(term, &Env::default()),
+                    ty => self.native_type_carries_byte_evidence(ty),
+                }),
             Ty::Tuple(fields) => fields.iter().any(|ty| self.native_type_carries_byte_evidence(ty)),
             Ty::Ref(_, inner) | Ty::Mut(_, inner) => self.native_type_carries_byte_evidence(inner),
+            // Deferred code hands over what it holds when it runs.
+            Ty::Later { inner, .. } | Ty::Thunk { inner, .. } | Ty::Lazy { inner, .. } =>
+                self.native_type_carries_byte_evidence(inner),
             Ty::Fun(_, _, _, result) | Ty::Pi { cod: result, .. } =>
                 self.native_type_carries_byte_evidence(result),
             _ => false,
@@ -323,8 +331,9 @@ impl Checker {
                 self.closed_comparison_method(instance, *slot).is_none_or(|method|
                     self.native_callable_effect(method, visiting, missing, defer_missing))
             }
+            // A pending literal (`Lit`) resolves to one of these constants.
             ECore::Int(_) | ECore::Wide(_) | ECore::ConstBig { .. } | ECore::ConstBytes(_)
-                | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_)
+                | ECore::ConstString { .. } | ECore::ConstSym(_) | ECore::Bool(_) | ECore::Lit(_)
                 | ECore::Unit | ECore::Var(_) | ECore::Ctor(..) | ECore::StrLit(_) => false,
             _ => true,
         }
@@ -348,6 +357,52 @@ impl Checker {
         if self.ev_derivs.contains_key(&local) {
             self.note_pattern_scope_read();
             self.ev_uses.borrow_mut().push((local, vec![BYTE_CONTENT_EPOCH.to_owned()], self.ev_writes.len(), span));
+        }
+    }
+
+    /// A runtime argument that can carry byte evidence hands the callee
+    /// whatever it holds, however it is spelled (a call's aged result, a
+    /// field, a chosen branch), and the callee takes it as fresh: passing
+    /// it is a use of the oldest carrier it holds.
+    fn record_ev_argument_use(&self, argument: &ECore, domain: &Ty, span: ast::Span) {
+        if !self.native_type_carries_byte_evidence(&self.uni.zonk(domain)) {
+            return;
+        }
+        if let Some(local) = self.ev_carrier_local(argument, true) {
+            self.record_ev_carrier_use(local, span);
+        }
+    }
+
+    /// A definition's result goes to its caller, who takes it as made at
+    /// the call: returning it is a use of the oldest carrier it holds,
+    /// after every write the body made.
+    fn record_ev_result_use(&self, body: &ECore, result: &Ty, span: ast::Span) {
+        if !self.native_type_carries_byte_evidence(&self.uni.zonk(result)) {
+            return;
+        }
+        if let Some(local) = self.ev_result_carrier(body) {
+            self.record_ev_carrier_use(local, span);
+        }
+    }
+
+    /// The oldest carrier a body's result can hold: what each branch
+    /// returns, not what the branch was chosen by.
+    #[crate::grows_stack]
+    fn ev_result_carrier(&self, core: &ECore) -> Option<LocalId> {
+        let oldest = |left: Option<LocalId>, right: Option<LocalId>| match (left, right) {
+            (Some(left), Some(right)) =>
+                Some(if self.ev_derivs[&left].0 <= self.ev_derivs[&right].0 { left } else { right }),
+            (left, right) => left.or(right),
+        };
+        match core {
+            ECore::Let(origin, value, _) if matches!(**value, ECore::Unit) && self.ev_derivs.contains_key(origin) =>
+                Some(*origin),
+            ECore::Let(_, _, body) => self.ev_result_carrier(body),
+            ECore::If(_, yes, no) => oldest(self.ev_result_carrier(&yes.body), self.ev_result_carrier(&no.body)),
+            ECore::Case { alts, .. } => alts.iter().map(|alt| self.ev_result_carrier(&alt.body)).fold(None, oldest),
+            ECore::Join { body, rest, .. } => oldest(self.ev_result_carrier(body), self.ev_result_carrier(rest)),
+            ECore::Jump { args, .. } => args.iter().map(|argument| self.ev_carrier_local(argument, false)).fold(None, oldest),
+            other => self.ev_carrier_local(other, false),
         }
     }
 

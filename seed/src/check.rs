@@ -6101,6 +6101,18 @@ struct HandlerExtent {
     memo: usize,
 }
 
+/// An inline evidence handler around the body being checked. An operation
+/// performed directly in that body runs one of its clauses before the
+/// code after the perform resumes, so the perform is a byte write unless
+/// every clause, up to its tail resumption, touches no byte content.
+#[derive(crate::Snap)]
+struct HandlerBytes {
+    head: String,
+    byte_free: bool,
+    lam: usize,
+    memo: usize,
+}
+
 /// Compiler-known sequencing provider class heads, as class keys
 /// ([`Checker::signature_key`]): the three of the embedded family through
 /// the registry, and the transaction provider at its defining module,
@@ -7491,6 +7503,13 @@ struct Checker {
     proof_pattern_values: HashSet<LocalId>,
     /// Runtime forall parameters already represented by identity in types.
     quantified_value_locals: HashSet<LocalId>,
+    /// Locals holding deferred code (a memo cell, a `delay`ed thunk, a
+    /// codata literal) whose bodies the byte scan found touch no byte
+    /// content, so running it cannot write a buffer (`note_deferred_run`).
+    byte_free_deferred: HashSet<LocalId>,
+    /// The inline evidence handlers around the body being checked,
+    /// innermost last.
+    handler_bytes: Vec<HandlerBytes>,
     /// Binders whose class is fixed without a type: dictionaries,
     /// capability evidence and markers.
     local_cls: HashMap<LocalId, crate::repr::Class>,
@@ -8564,6 +8583,8 @@ impl Checker {
             proof_pattern_equalities: HashMap::new(),
             proof_pattern_values: HashSet::new(),
             quantified_value_locals: HashSet::new(),
+            byte_free_deferred: HashSet::new(),
+            handler_bytes: Vec::new(),
             local_cls: HashMap::new(),
             capability_types: HashSet::new(),
             local_origin: HashMap::new(),
@@ -9247,6 +9268,7 @@ impl Checker {
         self.proof_pattern_equalities.retain(|k, _| k.0 < saved_next_local);
         self.proof_pattern_values.retain(|k| k.0 < saved_next_local);
         self.quantified_value_locals.retain(|k| k.0 < saved_next_local);
+        self.byte_free_deferred.retain(|k| k.0 < saved_next_local);
         self.native_pending_locals.retain(|k, _| k.0 < saved_next_local);
         if let Some(m) = self.source_primitive_calls.as_mut() {
             m.retain(|k, _| k.0 < saved_next_local);
@@ -9486,6 +9508,8 @@ impl Checker {
         self.tactic_memo.get_mut().clear();
         self.ev_erased_depth = 0;
         self.ev_pre.clear();
+        self.byte_free_deferred.clear();
+        self.handler_bytes.clear();
         self.col_readings.clear();
         self.inline_cols.clear();
         self.lam_depth = 0;
@@ -9633,6 +9657,20 @@ impl Checker {
         self.note_local_ty(origin, &Ty::Unit);
         self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
         ECore::Let(origin, Box::new(ECore::Unit), Box::new(core))
+    }
+
+    /// An origin derived now for a result that can carry byte evidence and
+    /// that code about to be noted as a write ran after: the result is no
+    /// fresher than that write.
+    fn result_origin(&mut self, result: &Ty, span: ast::Span) -> Option<LocalId> {
+        let result = self.uni.zonk(result);
+        if !matches!(result, Ty::Prp(_) | Ty::Meta(_)) && !self.native_type_carries_byte_evidence(&result) {
+            return None;
+        }
+        let origin = self.fresh_local();
+        self.note_local_ty(origin, &Ty::Unit);
+        self.ev_derivs.insert(origin, (self.ev_writes.len(), span));
+        Some(origin)
     }
 
     /// The oldest byte evidence passed into a call: the uses recorded while
@@ -10836,6 +10874,93 @@ impl Checker {
             ECore::Ctor(..) => false,
             _ => true,
         }
+    }
+
+    /// Deferred code runs where it is forced, demanded, observed, performed
+    /// into or called by a desugaring, not where its body was checked: the
+    /// writes that body recorded sit where it was checked, so running it is
+    /// a write here. Callers skip this only for a body known to touch no
+    /// byte content.
+    fn note_deferred_run(&mut self, span: ast::Span) {
+        if self.ev_derivs.is_empty() || self.ev_erased_depth != 0 || self.current_logical.is_some() {
+            return;
+        }
+        self.note_ev_write(Some(BYTE_CONTENT_EPOCH.to_owned()), span);
+    }
+
+    /// Whether deferred code touches no byte content (the scan footprints
+    /// trust): running it from `cell` then cannot write a buffer.
+    fn note_deferred_body(&mut self, cell: LocalId, body: &ECore) {
+        let mut missing = false;
+        if !self.native_core_effect(body, None, &mut missing, true) && !missing {
+            self.byte_free_deferred.insert(cell);
+        }
+    }
+
+    /// A local bound to a `delay`ed closure or a codata literal holds code
+    /// that runs when it is forced or observed. Its bodies are known here.
+    fn note_deferred_value(&mut self, local: LocalId, core: &ECore) {
+        let mut value = core;
+        loop {
+            match value {
+                ECore::Let(_, bound, body) if matches!(**bound, ECore::Unit) => value = body,
+                ECore::Let(bound, inner, body) if matches!(&**body, ECore::Var(v) if v == bound) => value = inner,
+                _ => break,
+            }
+        }
+        let ECore::App(head, arguments) = value else { return };
+        let deferred = match &**head {
+            ECore::Prim(PrimOp::Delay) | ECore::Ctor(..) => arguments.iter()
+                .map(|argument| match argument {
+                    ECore::Lam { params, body } if params.len() == 1 => Some(&**body),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let Some(bodies) = deferred.filter(|bodies| !bodies.is_empty()) else { return };
+        let mut missing = false;
+        if bodies.iter().all(|body| !self.native_core_effect(body, None, &mut missing, true)) && !missing {
+            self.byte_free_deferred.insert(local);
+        }
+    }
+
+    /// Whether running the deferred code `core` names is known to touch no
+    /// byte content: a local recorded by `note_deferred_body` or
+    /// `note_deferred_value`, under any alias.
+    fn deferred_runs_clean(&self, core: &ECore) -> bool {
+        let ECore::Var(local) = core else { return false };
+        let local = self.value_aliases.get(local).copied().unwrap_or(*local);
+        self.byte_free_deferred.contains(&local)
+    }
+
+    /// Whether an operation of `head` performed here is answered by the
+    /// innermost inline handler of that label, in this lexical body, and
+    /// that handler touches no byte content before resuming. A handler
+    /// extent of the label opened inside it answers instead.
+    fn perform_runs_clean(&self, head: &str) -> bool {
+        self.handler_bytes.iter().rev().find(|frame| frame.head == head)
+            .is_some_and(|frame| frame.byte_free && frame.lam == self.lam_depth && frame.memo == self.memo_depth)
+            && !self.extents.iter().any(|extent| &*extent.label.head == head)
+    }
+
+    /// Whether a desugaring's call of a class method touches no byte
+    /// content: the method's dictionary is settled now when its types are
+    /// closed, and the selected instance method, already checked, is then
+    /// scanned. A method of an instance that takes no dictionaries cannot
+    /// run code of its type parameters, so its own body is all it runs.
+    /// An instance of the module being checked is checked after its
+    /// definitions, so its literals stay barriers.
+    fn method_runs_clean(&mut self, method: &ECore) -> bool {
+        let mut probe = method.clone();
+        self.settle_closed_method_dictionary(&mut probe, None);
+        let ECore::DictProj(dictionary, slot, ..) = &probe else { return false };
+        let ECore::InstDict(instance, contexts, _, _) = &**dictionary else { return false };
+        let Some(def) = self.instance_defs.iter().find(|def| def.id == *instance) else { return false };
+        if !contexts.is_empty() || def.subdict_count != 0 || def.own.get(*slot) != Some(&0) { return false }
+        let Some(unit) = def.methods.get(*slot) else { return false };
+        let mut missing = false;
+        !self.native_callable_effect(unit, None, &mut missing, true) && !missing
     }
 
     /// Register a binder's usage obligation (first registration for a

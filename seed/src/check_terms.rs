@@ -1426,6 +1426,9 @@ impl Checker {
             folded: false,
             result_ty: result.clone(),
         });
+        if !self.method_runs_clean(&mcore) && !matches!(self.uni.zonk(&result), Ty::Adt(name, _) if name == crate::known::LIST) {
+            self.note_deferred_run(span);
+        }
         Ok((
             ECore::LitFold {
                 idx,
@@ -1506,6 +1509,11 @@ impl Checker {
             folded: false,
             result_ty: result.clone(),
         });
+        let builtin = matches!(self.uni.zonk(&result), Ty::Adt(name, _) if name == crate::known::LIST)
+            && matches!(self.uni.zonk(&a), Ty::Nat | Ty::Int | Ty::Prim(_));
+        if !builtin && !(self.method_runs_clean(&mcore) && self.method_runs_clean(&ecore)) {
+            self.note_deferred_run(span);
+        }
         Ok((
             ECore::LitFold {
                 idx,
@@ -1578,6 +1586,7 @@ impl Checker {
                     })?;
                     self.perform(&eff)?;
                     let core = ECore::Demand(Box::new(ECore::Var(l)), (*inner).clone());
+                    if !self.byte_free_deferred.contains(&l) { self.note_deferred_run(p.span()); }
                     let (core, ty) = self.apply_remaining_insts_caps(env, core, *inner, &insts[consumed..], consumed, consumed > 0, full_span, pre_caps)?;
                     return Ok((core, ty, obligations, None));
                 }
@@ -1926,6 +1935,7 @@ impl Checker {
         {
             // A codata observation runs the field's closure (codata
             // and guardedness design, section 2).
+            if !self.deferred_runs_clean(&core) { self.note_deferred_run(span); }
             return Ok((
                 app_spine(
                     ECore::Proj(
@@ -1996,6 +2006,7 @@ impl Checker {
         if let Ty::Thunk { eff, inner } = ty_z {
             self.check_performed_blocking(&eff, term.span())?;
             self.perform(&eff)?;
+            if !self.deferred_runs_clean(&core) { self.note_deferred_run(term.span()); }
             return Ok((app_spine(ECore::Prim(PrimOp::Force), vec![core]), *inner));
         }
         Ok((core, ty))
@@ -2461,6 +2472,9 @@ impl Checker {
                                 (if logical { None } else { Some(c) }, reading)
                             };
                             call_args.push((reading, self.uni.zonk(&dom), a.span()));
+                            if let Some(argument) = &c {
+                                self.record_ev_argument_use(argument, &dom, a.span());
+                            }
                             if let Some(local) = callee_evidence {
                                 self.record_ev_carrier_use(local, *span);
                             }
@@ -2495,6 +2509,9 @@ impl Checker {
                                 } else { c };
                                 (if logical { None } else { Some(c) }, reading)
                             };
+                            if let Some(argument) = &c {
+                                self.record_ev_argument_use(argument, &dom, a.span());
+                            }
                             if let Some(local) = callee_evidence {
                                 self.record_ev_carrier_use(local, *span);
                             }
@@ -3224,6 +3241,7 @@ impl Checker {
                 // record, and a `HasField` constraint in scope answers a
                 // type parameter (surface syntax v2 section 4.6).
                 if matches!(ty, Ty::Meta(_) | Ty::Param(_)) {
+                    self.note_deferred_run(*span);
                     let result = self.uni.fresh();
                     let class = ClassApp {
                         class: "HasField".into(),
@@ -4362,6 +4380,7 @@ impl Checker {
                     if let Ty::Thunk { eff, inner } = self.uni.zonk(&ty) {
                         self.check_performed_blocking(&eff, term.span())?;
                         self.perform(&eff)?;
+                        if !self.deferred_runs_clean(&core) { self.note_deferred_run(term.span()); }
                         core = app_spine(ECore::Prim(PrimOp::Force), vec![core]);
                         ty = *inner;
                     }
@@ -5470,6 +5489,7 @@ impl Checker {
                 let Ty::Later { inner: res_inner, .. } = self.uni.zonk(&inst_ty) else {
                     unreachable!("checked above");
                 };
+                if !self.deferred_runs_clean(&inst_core) { self.note_deferred_run(span); }
                 Ok((app_spine(ECore::Prim(PrimOp::Force), vec![inst_core]), *res_inner))
             }
             "ignore" => {
@@ -5505,6 +5525,7 @@ impl Checker {
                     // observation: it runs the guard body and performs no
                     // effects beyond what the body does (core language
                     // specification section 9).
+                    if !self.deferred_runs_clean(&arg) { self.note_deferred_run(span); }
                     return Ok((app_spine(ECore::Prim(PrimOp::Force), vec![arg]), *inner));
                 }
                 let eff = self.uni.fresh_row();
@@ -5516,6 +5537,7 @@ impl Checker {
                     })?;
                 self.check_performed_blocking(&eff, span)?;
                 self.perform(&eff)?;
+                if !self.deferred_runs_clean(&arg) { self.note_deferred_run(span); }
                 Ok((app_spine(ECore::Prim(PrimOp::Force), vec![arg]), inner))
             }
             "demand" => {
@@ -5549,6 +5571,9 @@ impl Checker {
                             tail: RowTail::Closed,
                         })?;
                         self.perform(&eff)?;
+                        if !self.deferred_runs_clean(&arg) {
+                            self.note_deferred_run(span);
+                        }
                         Ok((
                             ECore::Demand(Box::new(arg), (*inner).clone()),
                             Ty::Ref(region, inner),
@@ -8666,12 +8691,44 @@ impl Checker {
         })
     }
 
+    /// Whether every clause of an evidence handler touches no byte content
+    /// itself. A resumption `k` a clause calls runs the rest of the handled
+    /// body, whose own writes that body records; the caller rules out a
+    /// resumption called twice or kept past the handler.
+    fn handler_clauses_byte_free(&self, handler: &ECore, resume: &[LocalId]) -> bool {
+        let ECore::App(_, closures) = handler else { return false };
+        let mut missing = false;
+        closures.iter().all(|closure| matches!(closure, ECore::Lam { body, .. }
+            if self.clause_runs_clean(body, resume, &mut missing))) && !missing
+    }
+
+    #[crate::grows_stack]
+    fn clause_runs_clean(&self, core: &ECore, resume: &[LocalId], missing: &mut bool) -> bool {
+        if !resume.iter().any(|k| ecore_mentions_local(core, *k)) {
+            return !self.native_core_effect(core, None, missing, true);
+        }
+        match core {
+            ECore::App(head, arguments) if matches!(&**head, ECore::Var(k) if resume.contains(k)) =>
+                arguments.iter().all(|argument| self.clause_runs_clean(argument, resume, missing)),
+            ECore::EffCheck(inner, _) => self.clause_runs_clean(inner, resume, missing),
+            ECore::Let(_, value, body) => self.clause_runs_clean(value, resume, missing)
+                && self.clause_runs_clean(body, resume, missing),
+            ECore::If(condition, yes, no) => self.clause_runs_clean(condition, resume, missing)
+                && self.clause_runs_clean(&yes.body, resume, missing)
+                && self.clause_runs_clean(&no.body, resume, missing),
+            ECore::Case { scrut, alts } => self.clause_runs_clean(scrut, resume, missing)
+                && alts.iter().all(|alt| self.clause_runs_clean(&alt.body, resume, missing)),
+            _ => false,
+        }
+    }
+
     /// Check an erased proof term against the proposition it must prove.
     /// Proof terms check and vanish: they never become runtime code (core
     /// specification section 3), and a failed check never produces
     /// evidence.
     fn note_value_alias(&mut self, local: LocalId, core: &ECore) {
         self.note_ev_carrier(local, core);
+        self.note_deferred_value(local, core);
         self.note_native_pending_local(local, core);
         let mut bare = core;
         while let ECore::At(_, inner) = bare {
@@ -16347,6 +16404,8 @@ impl Checker {
                             // generalize under the value restriction, as a
                             // variable binding does.
                             let def = is_syntactic_value(body).then(|| bc.clone());
+                            // The components are as old as the value.
+                            self.note_value_alias(l, &bc);
                             out.push((l, bc));
                             self.destructure_bind(env, &expanded, l, &bt, def, &mut out)?;
                             continue;
@@ -16379,6 +16438,7 @@ impl Checker {
                 self.memo_depth -= 1;
                 let performed = self.exit_perf(saved);
                 let bc = checked?;
+                self.note_deferred_body(*l, &bc);
                 self.uni
                     .require_lacks(&performed, g.label.clone())
                     .map_err(|m| {
@@ -16720,6 +16780,7 @@ impl Checker {
                 let checked = self.infer(env, m.body);
                 self.memo_depth -= 1;
                 let (bc, bt) = checked?;
+                self.note_deferred_body(m.l, &bc);
                 let performed = self.exit_perf(saved);
                 self.uni
                     .require_lacks(&performed, g.label.clone())
@@ -17032,6 +17093,7 @@ impl Checker {
                     let field =
                         ECore::Proj(Box::new(ECore::Var(l)), ProjField::slot(i, Class::Raw), comps[i].clone(), comps[..i].to_vec());
                     let fdef = def.as_ref().map(|d| ECore::Let(l, Box::new(d.clone()), Box::new(field.clone())));
+                    self.note_ev_carrier(fl, &field);
                     out.push((fl, field));
                     self.destructure_bind(env, item, fl, &comps[i], fdef, out)?;
                 }
@@ -17094,6 +17156,9 @@ impl Checker {
                             ast::Pat::Var(n, _) => {
                                 let fl = self.fresh_local();
                                 self.note_local_ty(fl, &fty);
+                                if matches!(fty, Ty::Prp(_)) {
+                                    self.inherit_ev_derivation(fl, l);
+                                }
                                 self.bind_syntax_local(env, n, fl, Scheme::mono(fty), Some(Mult::Zero), n.span)?;
                                 out.push((fl, ECore::Unit));
                             }
@@ -17119,6 +17184,7 @@ impl Checker {
                     let fl = self.fresh_local();
                     self.note_local_ty(fl, &fty);
                     let fdef = def.as_ref().map(|d| ECore::Let(l, Box::new(d.clone()), Box::new(proj.clone())));
+                    self.note_ev_carrier(fl, &proj);
                     out.push((fl, proj));
                     self.destructure_bind(env, arg_pat, fl, &fty, fdef, out)?;
                     before_tys.push(fty);
@@ -20851,6 +20917,9 @@ impl Checker {
             self.flow_cont(kv, &ty, term.span())?;
             return Ok(app_spine(ECore::Var(kv.kv), vec![core]));
         }
+        // A term that may dispatch an operation runs the handler before its
+        // continuation, and this elaboration checks the continuation first.
+        self.note_deferred_run(term.span());
         match term {
             ast::Term::App(f, args, span) => self.cps_app(env, f, args, kv, *span),
             ast::Term::Neg(e, span) => {
@@ -21485,8 +21554,8 @@ impl Checker {
         args: &[ast::Term],
         span: ast::Span,
     ) -> Result<(ECore, Ty)> {
-        let (slot, op_is_multishot) = match &v.kind {
-            ValueKind::EffectOp { slot, multishot, .. } => (*slot, *multishot),
+        let (slot, op_is_multishot, head) = match &v.kind {
+            ValueKind::EffectOp { slot, multishot, head } => (*slot, *multishot, head.clone()),
             _ => unreachable!("infer_operation_args is called for effect operations"),
         };
         let mut ty = op_ty;
@@ -21519,6 +21588,7 @@ impl Checker {
                             tuple_ctor: None,
                             ret_ty: ret_ty.clone(),
                         };
+                        if !self.perform_runs_clean(&head) { self.note_deferred_run(span); }
                         return Ok((perform, *inner));
                     }
                     _ => {
@@ -21601,6 +21671,7 @@ impl Checker {
                             tuple_ctor,
                             ret_ty: self.uni.zonk(&ty),
                         };
+                        if !self.perform_runs_clean(&head) { self.note_deferred_run(span); }
                         return Ok((wrap_lets(binds, perform), ty));
                     }
                     _ => {
@@ -22369,6 +22440,8 @@ impl Checker {
                         self.register_obligation(l, "_", None, payload, sspan)
                     }
                 }
+                // The provider's `bind` runs before the rest of the block.
+                self.note_deferred_run(sspan);
                 self.conts.push(ContFrame { kind, risky, consumes_linear: false });
                 self.cont_depth += 1;
                 let rest_code = self.elab_do_with_mode(&mut env2, mode, rest, shape, None, sp);
@@ -23158,7 +23231,20 @@ impl Checker {
                     self.active_exact_labels.push((*label).clone());
                 }
                 let saved = self.enter_perf();
+                // A clause that writes runs at each perform, and its code
+                // after a resumption runs once the handled body is done.
+                let resume: Vec<LocalId> = k_binders.iter().flatten().copied().collect();
+                let byte_free = !any_multishot && !k_escapes && self.handler_clauses_byte_free(&ev_hcore, &resume);
+                self.handler_bytes.push(HandlerBytes {
+                    head: label.head.to_string(), byte_free, lam: self.lam_depth, memo: self.memo_depth,
+                });
                 let body_res = self.check(env, handled, &input);
+                self.handler_bytes.pop();
+                // What the body returns was made before that code ran.
+                let aged = (!byte_free).then(|| self.result_origin(&output, span)).flatten();
+                if !byte_free {
+                    self.note_deferred_run(span);
+                }
                 if all_exact_once {
                     self.active_exact_labels.pop();
                 }
@@ -23230,7 +23316,7 @@ impl Checker {
                     );
                     return Ok((wrapped, output));
                 }
-                return Ok((ev_node, output));
+                return Ok((wrap_lets(aged.into_iter().map(|origin| (origin, ECore::Unit)).collect(), ev_node), output));
             }
         }
         // The prompt: the return clause, then the surrounding
@@ -23276,6 +23362,9 @@ impl Checker {
         let saved = self.enter_perf();
         let ecode = self.cps(env, handled, &kv0);
         self.extents.pop();
+        // The clauses' code after a resumption runs once the body is done.
+        let aged = self.result_origin(&output, span);
+        self.note_deferred_run(span);
         self.cont_depth -= 1;
         let ecode = ecode?;
         let pe = self.exit_perf(saved);
@@ -23324,7 +23413,8 @@ impl Checker {
         self.perform(&pe)?;
         self.perform(&clause_eff)?;
         let prompt = ECore::Lam { params: vec![pv], body: Box::new(prompt_body) };
-        Ok((wrap_lets(vec![(hv, hcore), (kv0_local, prompt)], ecode), output))
+        let handled_core = wrap_lets(vec![(hv, hcore), (kv0_local, prompt)], ecode);
+        Ok((wrap_lets(aged.into_iter().map(|origin| (origin, ECore::Unit)).collect(), handled_core), output))
     }
 
     fn zonk_label(&mut self, label: &EffLabel) -> EffLabel {

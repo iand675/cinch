@@ -772,3 +772,351 @@ main: Int
 main = 0
 "));
 }
+
+/// Deferred code runs where it is demanded, observed or forced, not where
+/// its body was checked, so a write in it lands between a decision made
+/// before that point and a use after it, whether an argument runs it
+/// (`f x`, `f xs.hd`, `f (force t)`) or a binding does. A body that
+/// touches no buffer runs without ending anything.
+#[test]
+fn deferred_code_writes_where_it_runs() {
+    for (name, deferred, running) in [
+        ("memo-demand", "let ~x = (let u = {write} in 7) in", "x"),
+        ("codata-observation", "let xs = S { hd = (let u = {write} in 7) } in", "xs.hd"),
+        ("forced-thunk", "let t = delay (\\() -> (let u = {write} in 7)) in", "force t"),
+    ] {
+        for (form, run) in [("argument", format!("f ({running})")), ("binding", running.to_string())] {
+            let source = |write: &str| format!("{BUFFER_PROOF}
+codata S = {{
+  hd: Nat,
+}}
+
+f: Nat -> Nat
+f y = y
+
+probe: Bytes -> Nat
+probe b = {} case decide (rd0 b <= 3) of
+  Yes w -> let y = {run} in need-rd-proof b w
+  No _ -> 0
+
+main: Int
+main = 0
+", deferred.replace("{write}", write));
+            expect_refused(&format!("{name}-{form}-across-write"), &source(BUFFER_WRITE),
+                &["stale evidence", "`$byte-content`"]);
+            expect_checks(&format!("{name}-{form}-without-write"), &source("()"));
+        }
+    }
+}
+
+/// An operation runs its handler's clause where it is performed, and the
+/// clause's code after `resume` runs once the handled body is done. A
+/// write before the resumption lands between a decision and its use after
+/// the operation; a write after it lands between a decision the body
+/// returns and its use after the `handle`. A handler that touches no
+/// buffer ends nothing.
+#[test]
+fn a_handler_writes_where_its_operations_run() {
+    let effect = "effect Ev
+  ping: Unit -> [Ev] Nat
+
+f: Nat -> Nat
+f y = y
+";
+    for (form, performed) in [("argument", "f (ping ())"), ("binding", "ping ()")] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{effect}
+probe: Bytes -> Nat
+probe b = handle (case decide (rd0 b <= 3) of
+      Yes w -> let y = {performed} in need-rd-proof b w
+      No _ -> 0)
+  with (handler Ev
+      return x -> x
+      ping u resume k -> k (let u2 = {write} in 7))
+
+main: Int
+main = 0
+");
+        expect_refused(&format!("before-resume-{form}-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("before-resume-{form}-without-write"), &source("()"));
+    }
+    let after = |write: &str| format!("{BUFFER_PROOF}{effect}
+probe: Bytes -> Nat
+probe b =
+  let d = handle (let y = ping () in decide (rd0 b <= 3)) with (handler Ev
+            return x -> x
+            ping u resume k -> (let r = k 7 in let u2 = {write} in r))
+  in case d of
+    Yes w -> need-rd-proof b w
+    No _ -> 0
+
+main: Int
+main = 0
+");
+    expect_refused("after-resume-across-write", &after(BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+    expect_checks("after-resume-without-write", &after("()"));
+}
+
+/// A list literal at a type with a `FromList` instance calls that
+/// instance's `from-list` where the literal is. One that runs the closures
+/// it is given writes what they write (and is a write whatever they do,
+/// since a closure's body is not known there). An instance already
+/// checked, as an imported one is, that touches no buffer ends nothing.
+#[test]
+fn a_literal_runs_the_from_list_it_desugars_to() {
+    expect_refused("from-list-running-a-writer", &format!("{BUFFER_PROOF}
+import data/from-list
+
+data Runs
+  | Runs: Nat -> Runs
+
+run-all: List (Unit -> Nat) -> Nat
+run-all fs = case fs of
+  Nil -> 0
+  Cons f rest -> f () + run-all rest
+
+instance FromList_Runs: FromList Runs (Unit -> Nat)
+  from-list fs = Runs (run-all fs)
+
+probe: Bytes -> Nat
+probe b = let g: Unit -> Nat; g = (\\u -> let v = {BUFFER_WRITE} in 7) in case decide (rd0 b <= 3) of
+  Yes w -> (let r: Runs; r = [g] in need-rd-proof b w)
+  No _ -> 0
+
+main: Int
+main = 0
+"), &["stale evidence", "`$byte-content`"]);
+    expect_checks("imported-from-list-touching-no-buffer", "
+module Lib
+  export Count, FromList_Count
+  import data/from-list
+  import data/list
+
+  data Count
+    | Count: Nat -> Count
+
+  instance FromList_Count: FromList Count Nat
+    from-list xs = Count (list-length xs)
+
+module main
+  import data/bytes
+  import Lib
+
+  rd0: Bytes -> Nat
+  rd0 b = if 0 < bytes-len b then bytes-get b 0 else 0
+
+  need-rd-proof: (b: Bytes) -> (w: rd0 b <= 3) -> Nat
+  need-rd-proof b w = 0
+
+  probe: Bytes -> Nat
+  probe b = case decide (rd0 b <= 3) of
+    Yes w -> (let n: Nat; n = 1 in let r: Count; r = [n, n] in need-rd-proof b w)
+    No _ -> 0
+
+  main: Int
+  main = 0
+");
+}
+
+/// A `do` block through a provider binder calls the provider's `bind`
+/// before the rest of the block, and the caller chooses the instance, so
+/// each statement is a write there. A plain `do` is a sequence of lets.
+#[test]
+fn a_provider_bind_runs_before_the_rest_of_the_block() {
+    expect_refused("provider-bind", &format!("{BUFFER_PROOF}
+step: (seq: OptionSequencing) => Bytes -> Option Nat -> Option Nat
+step b o = case decide (rd0 b <= 3) of
+  Yes w -> do
+    x <- o
+    pure (x + need-rd-proof b w)
+  No _ -> None
+
+main: Int
+main = 0
+"), &["stale evidence", "`$byte-content`"]);
+    expect_checks("plain-do", &format!("{BUFFER_PROOF}
+step: Bytes -> Nat -> Nat
+step b o = case decide (rd0 b <= 3) of
+  Yes w -> do
+    x <- o
+    need-rd-proof b w + x
+  No _ -> 0
+
+main: Int
+main = 0
+"));
+}
+
+/// Passing evidence is a use of it, however the argument is spelled: a
+/// relay's result that holds a proof older than the relay's write, or a
+/// field of a record made before a write, is stale when it is passed on,
+/// as it is when bound first.
+#[test]
+fn stale_evidence_passed_as_an_argument_is_refused() {
+    for (name, passed) in [
+        ("relayed-result", "use-dec b (relay b w)"),
+        ("record-field", "(let r: Held (rd0 b <= 3); r = Held { n = 0, d = Yes w } in
+    let u = {write} in
+    use-dec b r.d)"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{HELD}
+relay: forall (p: Prop). (b: Bytes) -> (h: p) -> Dec p
+relay b h = let u = {write} in Yes h
+
+use-dec: (b: Bytes) -> Dec (rd0 b <= 3) -> Nat
+use-dec b d = case d of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> {}
+  No _ -> 0
+
+main: Int
+main = 0
+", passed.replace("{write}", write));
+        expect_refused(&format!("{name}-passed-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-passed-without-write"), &source("()"));
+    }
+}
+
+/// A caller takes a function's result as made at the call, so a body that
+/// returns evidence older than one of its writes is refused: directly,
+/// through a call that hands it back, or through a field.
+#[test]
+fn stale_evidence_returned_to_the_caller_is_refused() {
+    for (name, returned) in [("direct", "d"), ("through-a-call", "ident d"), ("through-a-field", "r.d")] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{HELD}
+ident: forall a. a -> a
+ident x = x
+
+check: (b: Bytes) -> Dec (rd0 b <= 3)
+check b = let d = decide (rd0 b <= 3) in
+  let r: Held (rd0 b <= 3); r = Held {{ n = 0, d = d }} in
+  let u = {write} in
+  {returned}
+
+probe: Bytes -> Nat
+probe b = case check b of
+  Yes w -> need-rd-proof b w
+  No _ -> 0
+
+main: Int
+main = 0
+");
+        expect_refused(&format!("{name}-returned-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-returned-without-write"), &source("()"));
+    }
+}
+
+/// A deferred value hands over what it holds when it is forced. A relay
+/// returning a `Later (Dec p)` built from the proof it was given is no
+/// fresher than that proof (the relay's closure keeps its call a write
+/// even without one), and a thunk kept across a write yields a stale
+/// decision; without the write the kept thunk yields a usable one.
+#[test]
+fn a_decision_inside_a_deferred_value_is_as_old_as_its_proof() {
+    expect_refused("later-relayed-across-write", &format!("{BUFFER_PROOF}
+relay-later: forall (p: Prop). (b: Bytes) -> (h: p) -> Later (Dec p)
+relay-later b h = let u = {BUFFER_WRITE} in delay (\\() -> Yes h)
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (case force (relay-later b w) of
+    Yes w2 -> need-rd-proof b w2
+    No _ -> 0)
+  No _ -> 0
+
+main: Int
+main = 0
+"), &["stale evidence", "`$byte-content`"]);
+    let kept = |write: &str| format!("{BUFFER_PROOF}
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> (let t: Later (Dec (rd0 b <= 3)); t = delay (\\() -> Yes w) in
+    let u = {write} in
+    case force t of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)
+  No _ -> 0
+
+main: Int
+main = 0
+");
+    expect_refused("later-kept-across-write", &kept(BUFFER_WRITE), &["stale evidence", "`$byte-content`"]);
+    expect_checks("later-kept-without-write", &kept("()"));
+}
+
+/// A `let` that destructures a value binds components as old as the
+/// value, as a `case` does: a pair or record a relay returned, or a local
+/// pair opened after a write, yields a stale decision.
+#[test]
+fn a_destructuring_let_keeps_the_age_of_the_value() {
+    for (name, opened) in [
+        ("relayed-pair", "let (n, d) = relay-pair b w in"),
+        ("relayed-record", "let Held { n = n, d = d } = relay-held b w in"),
+        ("kept-pair", "let t: (Nat, Dec (rd0 b <= 3)); t = (0, Yes w) in
+    let v = {write} in
+    let (n, d) = t in"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}{HELD}
+relay-pair: forall (p: Prop). (b: Bytes) -> (h: p) -> (Nat, Dec p)
+relay-pair b h = let u = {write} in (0, Yes h)
+
+relay-held: forall (p: Prop). (b: Bytes) -> (h: p) -> Held p
+relay-held b h = let u = {write} in Held {{ n = 0, d = Yes h }}
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> ({}
+    case d of
+      Yes w2 -> need-rd-proof b w2
+      No _ -> 0)
+  No _ -> 0
+
+main: Int
+main = 0
+", opened.replace("{write}", write));
+        expect_refused(&format!("{name}-destructured-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-destructured-without-write"), &source("()"));
+    }
+}
+
+/// A type indexed by a buffer reading can carry evidence about it even
+/// when none of its declared fields mentions a buffer: `Pkg (rd0 b)`
+/// holds a proof of `rd0 b <= 3`. Relayed through a writing call or kept
+/// across a write, it yields a stale proof.
+#[test]
+fn an_index_that_reads_a_buffer_makes_a_carrier() {
+    for (name, opened) in [
+        ("relayed", "case relay-pkg b w of
+      MkPkg w2 -> need-rd-proof b w2"),
+        ("kept", "let k: Pkg (rd0 b); k = MkPkg w in
+    let v = {write} in
+    case k of
+      MkPkg w2 -> need-rd-proof b w2"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}
+data Pkg (n: Nat)
+  | MkPkg: (h: n <= 3) -> Pkg n
+
+relay-pkg: forall (n: Nat). (b: Bytes) -> (h: n <= 3) -> Pkg n
+relay-pkg b h = let u = {write} in MkPkg h
+
+probe: Bytes -> Nat
+probe b = case decide (rd0 b <= 3) of
+  Yes w -> ({})
+  No _ -> 0
+
+main: Int
+main = 0
+", opened.replace("{write}", write));
+        expect_refused(&format!("{name}-package-across-write"), &source(BUFFER_WRITE),
+            &["stale evidence", "`$byte-content`"]);
+        expect_checks(&format!("{name}-package-without-write"), &source("()"));
+    }
+}
