@@ -1182,7 +1182,7 @@ main = 0
 /// descends over the instance's own argument, so it is admitted. This is the
 /// positive half, and it must not be refused by the fail-closed rule.
 #[test]
-#[ignore = "open: the imported summary names the reached method and the propagated edge now carries the supplier's real call-site origins, but the SCC still verifies as non-descending for this shape; the remaining work is the exact composition through the imported callee's own dispatch position"]
+#[ignore = "open: the exported per-slot origins are read on import and the propagated edge composes them, but this shape still verifies as non-descending; the remaining gap is the exact origin composition for the imported callee's own dispatch"]
 fn a_source_removed_dependency_dispatching_through_a_descending_dictionary_is_admitted() {
     let dir = project(&[
         ("package.toml", APP_MANIFEST),
@@ -1213,5 +1213,56 @@ main = 0
         result.status.code(),
         Some(0),
         "a descending instance reached through a source-removed dependency's dictionary must be admitted; stderr:\n{stderr}"
+    );
+}
+
+/// A source-removed dependency whose constrained helper *grows* its argument
+/// before dispatching (`run x (Ps p)`). The imported summary must record the
+/// proven origin of that argument, so the caller reads the growth as no
+/// descent, not as an identity. Diverges, so it is refused.
+#[test]
+fn a_source_removed_dependency_that_grows_the_dispatch_argument_is_a_cycle() {
+    let util = "\
+export Run, run, grow-through
+
+signature Run a
+  run: a -> Peano -> Int
+
+grow-through: Run a => a -> Peano -> Int
+grow-through x p = run x (Ps p)
+
+data Peano
+  | Pz
+  | Ps Peano
+";
+    let dir = project(&[
+        ("package.toml", APP_MANIFEST),
+        (
+            "main.cinch",
+            "\
+import text/util (Run, run, grow-through, Peano, Pz, Ps)
+data T | T0: T
+instance Run_T: Run T
+  run t p = case p of Pz -> 0; Ps q -> grow-through t q
+main: Int
+main = run T0 (Ps Pz)
+",
+        ),
+        ("vendor/acme/util/0.1.0/package.toml", UTIL_MANIFEST),
+        ("vendor/acme/util/0.1.0/text/util.cinch", util),
+    ]);
+    let package = dir.path().join("vendor/acme/util/0.1.0");
+    let object = build_util(&package, &cinch::core::TargetProfile::native());
+    std::fs::remove_file(package.join("text/util.cinch")).expect("remove the dependency source");
+    let caches = tempfile::tempdir().expect("cache dir");
+    let result = isolated_command(dir.path(), caches.path())
+        .args(["check", "main.cinch", "--package-object", object.to_str().unwrap(), "--dependency-checking", "interface"])
+        .output()
+        .expect("run cinch");
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert_ne!(
+        result.status.code(),
+        Some(0),
+        "the dependency grows the argument before dispatching, so the cycle has no descent and must be refused; stderr:\n{stderr}"
     );
 }

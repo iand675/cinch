@@ -13257,9 +13257,13 @@ impl Checker {
                 Some(d) => {
                     for slot in &fact.slots {
                         if !d.slots.iter().any(|(s, _)| *s == *slot as usize) {
-                            // An imported summary carries no origins: the
-                            // mapping is unknown, never an assumed identity.
-                            d.slots.push((*slot as usize, Vec::new()));
+                            let origins = fact.origins.iter()
+                                .find(|(s, _)| s == slot)
+                                .map(|(_, o)| o.iter()
+                                    .map(|(src, rel)| (*src as usize, match rel { 2 => crate::sct::SizeRel::Lt, 1 => crate::sct::SizeRel::Le, _ => crate::sct::SizeRel::None }))
+                                    .collect())
+                                .unwrap_or_default();
+                            d.slots.push((*slot as usize, origins));
                         }
                     }
                 }
@@ -13267,7 +13271,17 @@ impl Checker {
                     binder: LocalId(usize::MAX),
                     position: fact.position as usize,
                     class: fact.class.clone(),
-                    slots: fact.slots.iter().map(|s| (*s as usize, Vec::new())).collect(),
+                    // The proven origins the dependency exported for each
+                    // slot; an empty list is unknown, never an identity.
+                    slots: fact.slots.iter().map(|slot| {
+                        let origins = fact.origins.iter()
+                            .find(|(s, _)| s == slot)
+                            .map(|(_, o)| o.iter()
+                                .map(|(src, rel)| (*src as usize, match rel { 2 => crate::sct::SizeRel::Lt, 1 => crate::sct::SizeRel::Le, _ => crate::sct::SizeRel::None }))
+                                .collect())
+                            .unwrap_or_default();
+                        (*slot as usize, origins)
+                    }).collect(),
                 }),
             }
         }
@@ -18594,15 +18608,28 @@ impl Checker {
                                         // what the supplier actually passes to
                                         // the dictionary-taking parameter,
                                         // never an assumed identity.
-                                        let mapped = if origins.is_empty() {
-                                            site.args
-                                                .iter()
-                                                .skip(1)
-                                                .flat_map(|(_, o)| o.iter().copied())
-                                                .collect()
-                                        } else {
-                                            origins.clone()
-                                        };
+                                        // An imported summary carries no
+                                        // origins, so the relation is
+                                        // unknown: never copy the supplier's
+                                        // call-site origins here. The
+                                        // supplier's `q < p` proves descent on
+                                        // supplier -> callee only, not on
+                                        // callee -> dispatch.
+                                        let mapped = origins.clone();
+                                        // The instance's own context
+                                        // dispatches through its
+                                        // sub-dictionaries: feed them to the
+                                        // method unit as its actuals, so its
+                                        // summary is supplied (finding 3).
+                                        let subs = actual.subs();
+                                        if !subs.is_empty() {
+                                            self.applied_dict_actuals
+                                                .entry((owner.clone(), member.clone()))
+                                                .or_default()
+                                                .extend(subs.iter().enumerate().map(|(i, sub)| {
+                                                    ((site.callee.0.clone(), site.callee.1.clone()), i, sub.clone())
+                                                }));
+                                        }
                                         added.push((site.callee.clone(), (owner, member), mapped));
                                     }
                                 }
@@ -36458,13 +36485,43 @@ impl Checker {
                         if let Some(dispatch) = self.param_dispatch.borrow().get(&(d.module.clone(), d.name.clone())) {
                             for entry in dispatch.iter() {
                                 let (position, class, slots) = (entry.position, &entry.class, &entry.slots);
-                                let mut slots: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
-                                slots.sort_unstable();
+                                let mut slot_ids: Vec<u32> = slots.iter().map(|(s, _)| *s as u32).collect();
+                                slot_ids.sort_unstable();
+                                // Per-slot proven origins, so a caller
+                                // composes a real relation instead of
+                                // assuming one.
+                                let origins: Vec<(u32, Vec<(u32, u8)>)> = slots
+                                    .iter()
+                                    .map(|(slot, o)| {
+                                        (*slot as u32, o.iter().map(|(src, rel)| (*src as u32, *rel as u8)).collect())
+                                    })
+                                    .collect();
+                                // The dispatched method's arity, so a caller
+                                // places the edge without guessing.
+                                let class_parts = class.rsplit_once('.');
+                                let arity = class_parts
+                                    .and_then(|(m, n)| self.qualified_sigs.get(&(m.to_string(), n.to_string())))
+                                    .and_then(|sig| slot_ids.first().and_then(|s| sig.methods.get(*s as usize)))
+                                    .map(|(_, scheme)| {
+                                        let mut n = 0;
+                                        let mut cur = &scheme.ty;
+                                        loop {
+                                            match cur {
+                                                Ty::Fun(_, _, _, cod) => { n += 1; cur = cod; }
+                                                Ty::Pi { cod, .. } => { n += 1; cur = cod; }
+                                                _ => break,
+                                            }
+                                        }
+                                        n as u32
+                                    })
+                                    .unwrap_or(0);
                                 iface.dispatch.push(crate::interface::DispatchFact {
                                     name: local.clone(),
                                     position: position as u32,
                                     class: class.clone(),
-                                    slots,
+                                    slots: slot_ids,
+                                    origins,
+                                    arity,
                                 });
                             }
                         }

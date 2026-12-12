@@ -970,6 +970,13 @@ pub struct DispatchFact {
     pub position: u32,
     pub class: String,
     pub slots: Vec<u32>,
+    /// Per dispatched slot, the proven structural origins of the arguments
+    /// passed at the dispatch site: `(slot, [(source column, relation)])`,
+    /// where the source column is a parameter of `name`. A caller composes
+    /// these with what it supplies; an empty list is an unknown relation.
+    pub origins: Vec<(u32, Vec<(u32, u8)>)>,
+    /// The method unit's own arity, so a caller can place the edge.
+    pub arity: u32,
 }
 
 /// One definition's verified temporal contract (core specification
@@ -1856,6 +1863,18 @@ impl Iface {
                         ("position", JsonValue::Num(d.position as u64)),
                         ("class", (&d.class).into()),
                         ("slots", JsonValue::arr(&d.slots, |s| JsonValue::Num(*s as u64))),
+                        ("arity", JsonValue::Num(d.arity as u64)),
+                        ("origins", JsonValue::arr(&d.origins, |(slot, o)| {
+                            JsonValue::obj([
+                                ("slot", JsonValue::Num(*slot as u64)),
+                                ("from", JsonValue::arr(o, |(src, rel)| {
+                                    JsonValue::obj([
+                                        ("col", JsonValue::Num(*src as u64)),
+                                        ("rel", JsonValue::Num(*rel as u64)),
+                                    ])
+                                })),
+                            ])
+                        })),
                     ])
                 }),
             ),
@@ -2420,6 +2439,19 @@ impl Iface {
         if let Ok(rows) = get("dispatch") {
             for item in rows.as_array()? {
                 let o = item.as_object().map_err(|_| ParseError("dispatch entry".into()))?;
+                let origins = o.get("origins").and_then(|v| v.as_array().ok())
+                    .map(|a| a.iter().filter_map(|row| {
+                        let row = row.as_object().ok()?;
+                        let slot = row.get("slot")?.as_num().ok()? as u32;
+                        let from = row.get("from").and_then(|v| v.as_array().ok())
+                            .map(|items| items.iter().filter_map(|item| {
+                                let item = item.as_object().ok()?;
+                                Some((item.get("col")?.as_num().ok()? as u32, item.get("rel")?.as_num().ok()? as u8))
+                            }).collect())
+                            .unwrap_or_default();
+                        Some((slot, from))
+                    }).collect())
+                    .unwrap_or_default();
                 dispatch.push(DispatchFact {
                     name: field_str(o, "name")?,
                     position: field_num(o, "position")? as u32,
@@ -2427,6 +2459,8 @@ impl Iface {
                     slots: o.get("slots").and_then(|v| v.as_array().ok())
                         .map(|a| a.iter().filter_map(|v| v.as_num().ok().map(|n| n as u32)).collect())
                         .unwrap_or_default(),
+                    origins,
+                    arity: o.get("arity").and_then(|v| v.as_num().ok()).unwrap_or(0) as u32,
                 });
             }
         }
