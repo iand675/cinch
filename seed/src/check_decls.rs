@@ -20250,7 +20250,8 @@ impl Checker {
         }
         let report = engine.verify(goal);
         if let VerificationStatus::Verified { receipt, .. } = &report.status {
-            if receipt.tier != crate::prim_verify::TrustTier::Assumed {
+            if receipt.tier != crate::prim_verify::TrustTier::Assumed
+                && receipt.evidence_format == crate::prim_verify::bitblast::LRAT_FORMAT_ID {
                 let mut packages = self.prim_evidence.borrow_mut();
                 let evidence = packages.entry(module.to_owned()).or_default();
                 if !evidence.contains_key(&goal.goal_hash) {

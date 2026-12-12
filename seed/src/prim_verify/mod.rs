@@ -691,6 +691,12 @@ impl VerifierEngine {
         obligation: &Obligation,
         evidence: &Evidence,
     ) -> Result<TrustReceipt, String> {
+        // A local solver attestation is not a portable proof. Only the
+        // LRAT checker reconstructs the obligation independently of the
+        // package producer's solver and its claims about solver output.
+        if evidence.format != bitblast::LRAT_FORMAT_ID {
+            return Err(format!("{} is not an independently replayable package certificate", evidence.format));
+        }
         let receipt = self.check_evidence(obligation, evidence)?;
         self.policy.admits(&receipt)?;
         if receipt.goal_hash != obligation.goal_hash || receipt.semantics_id != obligation.semantics_id
@@ -1402,6 +1408,13 @@ module Tamper
         };
         let checker = KernelLratChecker::default();
         assert!(checker.check(ob, &bogus).is_err());
+        let engine = VerifierEngine::default_engine(Policy::dev_default());
+        assert!(engine.replay_packaged(ob, &bogus).is_err());
+        for format in [smt::SMT_ATTESTATION_FORMAT_ID, smt::ALETHE_FORMAT_ID] {
+            let attestation = Evidence { format: format.into(), ..bogus.clone() };
+            let err = engine.replay_packaged(ob, &attestation).unwrap_err();
+            assert!(err.contains("not an independently replayable package certificate"), "{err}");
+        }
     }
 
     #[test]
