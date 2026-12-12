@@ -576,8 +576,9 @@ bump x = x + 1
     let object = build_util(&package, &cinch::core::TargetProfile::native());
     let producer = cinch::interface::read_package(&package.join("build/package.cpk")).unwrap();
     let input = &producer.iter().find(|(i, _)| i.module == "text/util").unwrap().0;
-    let rows = input.exports.extra.get("meta_snapshots").expect("snapshot data survives the package codec");
-    assert!(rows.to_canonical_string().contains("frozen"));
+    let document: serde_json::Value = serde_json::from_str(&input.to_json()).unwrap();
+    let rows = &document["exports"]["meta_snapshots"]["items"];
+    assert!(rows.is_array() && rows.to_string().contains("frozen"), "{rows}");
     let expected = linked_outputs(dir.path(), &object, "source", "module");
     std::fs::remove_file(package.join("text/util.cinch")).unwrap();
     std::fs::write(package.join("text/rows.json"), r#"[{"label":"replacement"}]"#).unwrap();
