@@ -37,6 +37,10 @@ pub(super) fn selected() -> Result<Option<&'static InstalledBase>> {
     BASE.as_ref().map(Option::as_ref).map_err(|message| Error::plain(message.clone()))
 }
 
+pub(crate) fn is_installed() -> Result<bool> {
+    selected().map(|base| base.is_some())
+}
+
 pub(crate) fn fingerprint() -> Option<&'static str> {
     selected().expect("base admission precedes cache selection").map(|base| base.fingerprint.as_str())
 }

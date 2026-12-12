@@ -346,11 +346,11 @@ fn note(message: &str) {
 /// Check an explicit installation before CLI commands that need the
 /// prelude inventory but do not enter the ordinary project driver.
 pub fn validate_selection() -> Result<()> {
-    crate::driver::installed_base::selected().map(|_| ())
+    crate::driver::installed_base::is_installed().map(|_| ())
 }
 
 fn require_source_base() -> Result<()> {
-    if crate::driver::installed_base::selected()?.is_some() {
+    if crate::driver::installed_base::is_installed()? {
         return Err(Error::plain("building a base artifact requires a source package; set CINCH_BASE to the source directory"));
     }
     Ok(())
