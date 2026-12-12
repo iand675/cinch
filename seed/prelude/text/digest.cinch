@@ -149,7 +149,7 @@ bytes-hex b =
     out-len = case checked-mul-i64 n 2 of
       Some v -> v
       None -> 9223372036854775807
-    out = bytes-new (if 0 <= out-len then nat-from-i64 out-len else 0)
+    out = if 0 <= out-len then bytes-new (nat-from-i64 out-len) else bytes-new 0
     _ = bytes-hex-loop b 0 n out (bytes-len-i64 out)
   in case string-from-bytes out of
     Some s -> s

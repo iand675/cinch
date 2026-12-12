@@ -492,3 +492,92 @@ fn a_field_of_a_local_record_survives_a_write() {
   Yes w -> let u = {write} in need-record r
   No _ -> 0", BUFFER_WRITE));
 }
+
+/// The `text/digest` allocation. A call's result refinement is a fact on
+/// the path that evaluated the call: the first arm's `bytes-len out ==
+/// nat-from-i64 total` is not demanded of the second arm, where
+/// `nat-from-i64 total` never ran (its precondition fails there), and the
+/// `if` is a `Bytes`. In either arm order, and with a converter that
+/// states no result relation, so that no fact about the unevaluated call
+/// could make the second arm's facts contradictory.
+#[test]
+fn a_result_refinement_is_not_demanded_of_the_other_arm() {
+    for (name, choice) in [
+        ("allocate-first", "if 0 <= total then bytes-new (nat-from-i64 total) else bytes-new 0"),
+        ("allocate-second", "if total < 0 then bytes-new 0 else bytes-new (nat-from-i64 total)"),
+        ("allocate-unrelated", "if 0 <= total then bytes-new (to-nat total) else bytes-new 0"),
+    ] {
+        expect_checks(name, &format!("module Main
+import data/bytes
+import data/nat
+to-nat: (0 <= x) => (x: I64) -> Nat
+to-nat x = nat-from-i64 x
+mk: I64 -> Bytes
+mk total =
+  let out = {choice}
+  in out
+main: Int
+main = nat-to-int (bytes-len (mk 3)) + 39
+"));
+    }
+}
+
+/// An inferred `if` keeps the conjuncts of its first arm's refinement that
+/// hold of its second arm's value too, stated by that value's refinement
+/// (a `let` has no index reading, so only its type states it) or proved by
+/// the facts of its branch, and no other. A binding that states a
+/// refinement the second arm does not satisfy is refused, and so is a use
+/// that needs one only the first arm has.
+#[test]
+fn an_if_keeps_the_refinement_both_arms_satisfy() {
+    let source = |body: &str| format!("import data/bytes
+import data/nat
+
+need-len: (bytes-len o == k) => (o: Bytes) -> (k: Nat) -> Nat
+need-len o k = k
+
+mk: Nat -> I64 -> Nat
+mk k total =
+  {body}
+
+main: Int
+main = 0
+");
+    expect_checks("both-arms-state-it",
+        &source("let out = if 0 <= total then bytes-new k else (let z = bytes-new k in z) in need-len out k"));
+    expect_checks("branch-facts-prove-it",
+        &source("if k == 0 then (let out = if 0 <= total then bytes-new k else bytes-new 0 in need-len out k) else 0"));
+    for (name, body) in [
+        ("one-arm-states-it", "let out = if 0 <= total then bytes-new k else bytes-new 0 in need-len out k"),
+        ("branch-facts-refute-it", "if k == 1 then (let out = if 0 <= total then bytes-new k else bytes-new 0 in need-len out k) else 0"),
+    ] {
+        expect_refused(name, &source(body), &["the obligation `(data/bytes.bytes-len out) == k`", "needs `Dec` evidence"]);
+    }
+    expect_refused("annotated-binding", &source("let out: { o: Bytes | bytes-len o == k }
+      out = if 0 <= total then bytes-new k else bytes-new 0
+  in need-len out k"), &["the obligation `(data/bytes.bytes-len (data/bytes.bytes-new 0)) == k`", "needs `Dec` evidence"]);
+}
+
+/// The facts that carry a first arm's conjunct over to the second arm are
+/// evidence like any other: stated about a mutable cell before a write,
+/// they carry nothing after it. The second arm's length is then not the
+/// first arm's, and the use that needs it is refused (where it was once
+/// demanded of the second arm through the stale fact).
+#[test]
+fn an_if_keeps_no_refinement_by_stale_facts() {
+    let source = |write: &str| format!("import data/bytes
+import data/nat
+
+need-len: (bytes-len o == k) => (o: Bytes) -> (k: Nat) -> Nat
+need-len o k = k
+
+probe: forall region. Mut region Nat -> Nat -> I64 -> Nat
+probe m q total = if copyOut m == 0 then (let u = {write} in let out = if 0 <= total then bytes-new (copyOut m) else bytes-new 0 in need-len out (copyOut m)) else 0
+
+main: Int
+main = 0
+");
+    expect_checks("cell-unwritten", &source("()"));
+    expect_refused("cell-written", &source("refSet m q"),
+        &["the obligation `(data/bytes.bytes-len out) == m`", "needs `Dec` evidence"]);
+}
