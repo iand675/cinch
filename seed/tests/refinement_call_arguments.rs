@@ -366,3 +366,47 @@ main = 0
   Yes w -> let u = {write} in need (force (lz b))
   No _ -> 0", write), &["stale evidence", "`$byte-content`"]);
 }
+
+/// A buffer reader, and a function that needs a proof about it.
+const BUFFER_PROOF: &str = r#"import data/bytes
+
+rd0: Bytes -> Nat
+rd0 b = if 0 < bytes-len b then bytes-get b 0 else 0
+
+need-rd-proof: (b: Bytes) -> (w: rd0 b <= 3) -> Nat
+need-rd-proof b w = 0
+
+prop Small (b: Bytes) = rd0 b <= 3
+"#;
+
+/// A hypothesis that is an implication, an equivalence, a quantified
+/// statement or a defined proposition about a buffer's contents reads the
+/// buffer as a comparison does. After a write it proves nothing (`by
+/// grind` applies the implication to the antecedent `p`, or instantiates
+/// the quantifier) and cannot be passed on; without the write it can. The
+/// antecedent is a proof parameter because a branch on `0 < bytes-len b`
+/// would itself be a call, which already ends any byte-content fact.
+#[test]
+fn a_compound_hypothesis_about_a_buffer_does_not_survive_a_write() {
+    for (name, hypothesis, using) in [
+        ("implication-applied", "0 < bytes-len b ==> rd0 b <= 3", "need-rd-proof b (by grind)"),
+        ("implication-passed", "0 < bytes-len b ==> rd0 b <= 3", "pass-on b h"),
+        ("equivalence-passed", "rd0 b <= 3 <-> True", "pass-on b h"),
+        ("quantified-applied", "forall (i: Nat). rd0 b <= 3", "need-rd-proof b (by grind)"),
+        ("defined-passed", "Small b", "pass-on b h"),
+    ] {
+        let source = |write: &str| format!("{BUFFER_PROOF}
+pass-on: (b: Bytes) -> (h: {hypothesis}) -> Nat
+pass-on b h = 0
+
+use: (b: Bytes) -> (p: 0 < bytes-len b) -> (h: {hypothesis}) -> Nat
+use b p h = let u = {write} in {using}
+
+main: Int
+main = 0
+");
+        expect_checks(&format!("{name}-without-write"), &source("()"));
+        expect_refused(&format!("{name}-across-write"),
+            &source("(if 0 < bytes-len b then bytes-set b 0 200 else ())"), &["stale evidence", "`$byte-content`"]);
+    }
+}

@@ -5334,6 +5334,10 @@ include!("check_native_proofs.rs");
 /// their logical contents, not object identity, allocation or permission.
 const BYTE_CONTENT_EPOCH: &str = "$byte-content";
 
+/// How deep a footprint scan unfolds defined propositions inside one
+/// another; a proposition nested deeper counts as an observer.
+const EV_PROP_UNFOLDS: usize = 16;
+
 /// One refinement transfer recorded at a resolved want (refinement
 /// types design, "composability"): the instance serving a refined point
 /// owes the point's preservation check (the closure `post p p = p`) and
@@ -9759,19 +9763,43 @@ impl Checker {
         self.ev_prop_observes_bytes_with_pending(prop, env, &mut None)
     }
 
-    #[crate::grows_stack]
+    /// A proposition observes what any proposition or term inside it
+    /// observes: `0 < bytes-len b ==> rd0 b <= 3` reads the buffer as surely
+    /// as its consequent does, and so does a quantified body.
     fn ev_prop_observes_bytes_with_pending(&self, prop: &PTerm, env: &Env,
         pending: &mut Option<Vec<String>>) -> bool {
+        self.ev_prop_observes_bytes_unfolding(prop, env, pending, EV_PROP_UNFOLDS)
+    }
+
+    /// `ev_prop_observes_bytes_with_pending`, unfolding defined propositions
+    /// at most `unfolds` deep; a deeper one counts as an observer.
+    #[crate::grows_stack]
+    fn ev_prop_observes_bytes_unfolding(&self, prop: &PTerm, env: &Env,
+        pending: &mut Option<Vec<String>>, unfolds: usize) -> bool {
         match prop {
             PTerm::Eq(left, right) | PTerm::Cmp(_, left, right) =>
                 self.ev_index_observes_bytes_with_pending(left, env, pending)
                     || self.ev_index_observes_bytes_with_pending(right, env, pending),
-            PTerm::And(left, right) | PTerm::Or(left, right) =>
-                self.ev_prop_observes_bytes_with_pending(left, env, pending)
-                    || self.ev_prop_observes_bytes_with_pending(right, env, pending),
-            PTerm::Not(prop) => self.ev_prop_observes_bytes_with_pending(prop, env, pending),
+            PTerm::And(left, right) | PTerm::Or(left, right)
+            | PTerm::Implies(left, right) | PTerm::Iff(left, right) =>
+                self.ev_prop_observes_bytes_unfolding(left, env, pending, unfolds)
+                    || self.ev_prop_observes_bytes_unfolding(right, env, pending, unfolds),
+            PTerm::Not(prop) | PTerm::Forall(_, _, prop) | PTerm::Exists(_, _, prop) =>
+                self.ev_prop_observes_bytes_unfolding(prop, env, pending, unfolds),
             PTerm::Pred(_, value) => self.ev_index_observes_bytes_with_pending(value, env, pending),
-            _ => false,
+            // A defined proposition states its body of its arguments
+            // (`prop Small (b: Bytes) = rd0 b <= 3`), and a proposition over
+            // a buffer may state anything about its contents.
+            PTerm::App(name, arguments) => arguments.iter().any(|argument|
+                    self.ev_index_is_bytes(argument, env)
+                        || self.ev_index_observes_bytes_with_pending(argument, env, pending))
+                || self.unfold_prop_app(name, arguments).is_some_and(|body| unfolds == 0
+                    || self.ev_prop_observes_bytes_unfolding(&body, env, pending, unfolds - 1)),
+            // Bisimilarity relates every observation of two codata values,
+            // and each observation runs a closure over what the value
+            // captured (`ev_index_codata_observation`).
+            PTerm::Bisim(..) => true,
+            PTerm::Lit(_) | PTerm::Var(_) | PTerm::MVar(_) => false,
         }
     }
 
