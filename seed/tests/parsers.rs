@@ -13,18 +13,13 @@
 //! failure rather than a silent divergence.
 //!
 //! Every program is a real `Main` compiled and run through the same
-//! driver the CLI uses. The toolkit modules beside it are the checked
-//! in `seed/prelude/Text/*.cinch` sources (the driver does not
-//! embed them yet: see the P30 note in the report).
+//! driver the CLI uses. The toolkit modules it imports (`text/lex`,
+//! `text/scan`, `text/parse`) come from the base library.
 
 mod common;
 
 use cinch::driver::Mode;
 use std::path::PathBuf;
-
-const LEX_SRC: &str = include_str!("../prelude/text/lex.cinch");
-const SCAN_SRC: &str = include_str!("../prelude/text/scan.cinch");
-const PARSE_SRC: &str = include_str!("../prelude/text/parse.cinch");
 
 // ----------------------------------------------------------------
 // Shared helpers
@@ -229,9 +224,6 @@ fn write_project(name: &str, main: &str) -> PathBuf {
     ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp project dir");
-    std::fs::write(dir.join("text/lex.cinch"), LEX_SRC).expect("write Text.Lex");
-    std::fs::write(dir.join("text/scan.cinch"), SCAN_SRC).expect("write Text.Scan");
-    std::fs::write(dir.join("text/parse.cinch"), PARSE_SRC).expect("write Text.Parse");
     std::fs::write(dir.join("main.cinch"), main).expect("write main");
     dir
 }

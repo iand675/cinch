@@ -155,7 +155,7 @@ fn native_managed_consumer_acceptance() {
     let project = Project(kafka_broker::project("kafka_managed_native", &[
         ("TestManaged.cinch", include_str!("../../packages/kafka-client/tests/test-managed.cinch")),
     ]).expect("assemble manifest sources plus actual native broker/control/client"));
-    let broker_executable = kafka_broker::build(&project.0, "MockBroker.cinch", "mock-broker")
+    let broker_executable = kafka_broker::build(&project.0, "mock-broker.cinch", "mock-broker")
         .expect("selected frontend builds actual native Mock broker");
     let executable = kafka_broker::build(&project.0, "TestManaged.cinch", "managed-client")
         .expect("selected frontend builds production managed consumer acceptance entry");
