@@ -13779,19 +13779,17 @@ impl Checker {
             match t {
                 ast::Term::Infix(terms, ops, _) if terms.len() == 2 && ops.len() == 1 => {
                     let op = ops[0].text.as_str();
-                    // A conjunction's convertible conjuncts are all
-                    // hypotheses; an unconvertible one (`ascii-block b i`, a
-                    // call the arithmetic world does not model) contributes
-                    // nothing rather than discarding the bound beside it
-                    // (`i + 8 <= bytes-len b && ascii-block b i`).
+                    // A conjunction is one proposition only when both sides
+                    // are: this reading has no polarity, and its result may
+                    // be negated for an else branch, where keeping the
+                    // readable side alone would claim `not A` from `not (A
+                    // && B)`. Each side of a true conjunction is still a fact
+                    // through `cond_facts`, which knows the polarity.
                     if op == "&&" {
-                        let l = term_to_pterm(&terms[0], locals);
-                        let r = term_to_pterm(&terms[1], locals);
-                        return match (l, r) {
-                            (Some(a), Some(b)) => Some(PTerm::And(Box::new(a), Box::new(b))),
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        };
+                        return Some(PTerm::And(
+                            Box::new(term_to_pterm(&terms[0], locals)?),
+                            Box::new(term_to_pterm(&terms[1], locals)?),
+                        ));
                     }
                     // A disjunction needs both sides: neither alternative
                     // alone is a fact.
